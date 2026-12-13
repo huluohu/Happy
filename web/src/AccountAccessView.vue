@@ -4,6 +4,7 @@ import { api, APIError, type State } from "./api";
 import { ReadEpoch } from "./request-gate";
 import { ProfileGate, type ProfileAccount } from "./profile-model";
 import {
+  confirmsAccountCancellation,
   scopePayload,
   accessEditReceipt,
   type AccessEditReceipt,
@@ -76,14 +77,16 @@ function credentialState(
   credentialUnknown.value = unknown;
   credentialAwaiting.value = awaiting;
 }
+// A row or editor switch is not a substitute for cancelling an approval.
+const reviewOpen = computed(() => !!plan.value || credentialAwaiting.value);
+function openAuthority(mode: "access" | "scope") {
+  if (held.value || reviewOpen.value) return;
+  editMode.value = mode;
+  password.value = "";
+  showPassword.value = false;
+}
 async function openCredential(mode: "create" | "password") {
-  if (
-    !props.active ||
-    busy.value ||
-    uncertain.value ||
-    credentialPending.value ||
-    credentialUnknown.value
-  )
+  if (held.value || reviewOpen.value || !data.value?.canWriteCredentials)
     return;
   invalidate();
   password.value = "";
@@ -235,6 +238,7 @@ function draftDiffers(a: ProfileAccount) {
 }
 function choose(a: ProfileAccount) {
   if (
+    reviewOpen.value ||
     busy.value ||
     uncertain.value ||
     credentialPending.value ||
@@ -296,7 +300,13 @@ async function refresh() {
   await read();
 }
 async function preview() {
-  if (held.value || !current.value || needsScopeReview.value) return;
+  if (
+    held.value ||
+    reviewOpen.value ||
+    !current.value ||
+    needsScopeReview.value
+  )
+    return;
   error.value = notice.value = auditReceipt.value = "";
   let payload:
     | ReturnType<typeof accessPayload>
@@ -521,19 +531,27 @@ async function cancel() {
       plan.value.operation === "identity.scope"
         ? "access-scoped"
         : "access-role";
+  const approval = plan.value;
+  const sameReview = () => currentManagement() && plan.value === approval;
   let completed = false;
   busy.value = true;
+  error.value = "";
   try {
-    await api(
-      `account/${plan.value.operation === "identity.scope" ? "scope" : "access"}-cancel`,
-      { planId: plan.value.id },
+    const reply = await api<unknown>(
+      `account/${approval.operation === "identity.scope" ? "scope" : "access"}-cancel`,
+      { planId: approval.id },
     );
-    if (currentManagement()) {
+    if (!sameReview()) return;
+    if (!confirmsAccountCancellation(reply))
+      throw new APIError("connection_unknown");
+    plan.value = null;
+    completed = true;
+  } catch (e) {
+    if (!sameReview()) return;
+    if (e instanceof APIError && e.code === "plan_missing") {
       plan.value = null;
       completed = true;
-    }
-  } catch (e) {
-    if (currentManagement()) report(e);
+    } else report(e);
   } finally {
     if (alive) {
       busy.value = false;
@@ -634,19 +652,19 @@ onUnmounted(() => {
       <p>{{ t("accountAccessIntro") }}</p>
       <div class="actions">
         <button
-          :disabled="held || !data?.canWriteCredentials"
+          :disabled="held || reviewOpen || !data?.canWriteCredentials"
           @click="openCredential('create')"
         >
           {{ t("accountCreate") }}</button
         ><button
-          :disabled="held || !data?.canWriteCredentials"
+          :disabled="held || reviewOpen || !data?.canWriteCredentials"
           @click="openCredential('password')"
         >
           {{ t("accountPasswordChange") }}</button
         ><button
           v-if="editMode === 'create' || editMode === 'password'"
-          :disabled="held"
-          @click="editMode = 'access'"
+          :disabled="held || reviewOpen"
+          @click="openAuthority('access')"
         >
           {{ t("accountAccessEdit") }}
         </button>
@@ -724,6 +742,7 @@ onUnmounted(() => {
               <td>
                 <button
                   :disabled="
+                    reviewOpen ||
                     busy ||
                     !!uncertain ||
                     credentialPending ||
@@ -746,22 +765,14 @@ onUnmounted(() => {
         <button
           :disabled="held || !!plan"
           :aria-pressed="editMode === 'access'"
-          @click="
-            editMode = 'access';
-            password = '';
-            showPassword = false;
-          "
+          @click="openAuthority('access')"
         >
           {{ t("accountAccessEdit") }}
         </button>
         <button
           :disabled="held || !!plan"
           :aria-pressed="editMode === 'scope'"
-          @click="
-            editMode = 'scope';
-            password = '';
-            showPassword = false;
-          "
+          @click="openAuthority('scope')"
         >
           {{ t("accountScopeEdit") }}
         </button>

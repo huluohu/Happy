@@ -3,6 +3,19 @@ import {
   type ProfileAccount,
   type AccountPlan,
 } from "./profile-model.ts";
+// The three account cancellation routes return precisely {"ok":true}.
+// A generic successful HTTP response does not retire the owner's review.
+export function confirmsAccountCancellation(reply: unknown): boolean {
+  return (
+    !!reply &&
+    typeof reply === "object" &&
+    !Array.isArray(reply) &&
+    Object.keys(reply).length === 1 &&
+    Object.hasOwn(reply, "ok") &&
+    (reply as { ok: unknown }).ok === true
+  );
+}
+
 export interface AccountsState {
   canWriteCredentials: boolean;
   passwordPolicy?: { fingerprint: string; source: string; license: string };

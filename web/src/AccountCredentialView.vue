@@ -9,7 +9,10 @@ import {
   type CredentialDraft,
   type CredentialPlan,
 } from "./account-credential-model";
-import type { AccountsState } from "./account-access-model";
+import {
+  confirmsAccountCancellation,
+  type AccountsState,
+} from "./account-access-model";
 import ApprovalReview from "./ApprovalReview.vue";
 import { messages, type MessageKey } from "./locales";
 import { creationScopeCopy } from "./account-scope-refresh-locales";
@@ -330,18 +333,34 @@ async function execute() {
   }
 }
 async function cancel() {
-  if (props.blocked || busy.value || !plan.value || uncertain.value) return;
-  const focus = lease();
+  if (held.value || !plan.value) return;
+  const focus = lease(),
+    approval = plan.value;
+  const { sessionStamp, ownerStamp } = props.state;
+  const sameReview = () =>
+    alive &&
+    props.state.canManageAccounts === true &&
+    props.state.sessionStamp === sessionStamp &&
+    props.state.ownerStamp === ownerStamp &&
+    plan.value === approval;
   let completed = false;
   busy.value = true;
+  error.value = "";
   try {
-    await api("account/credential-cancel", { planId: plan.value.id });
-    if (alive) {
+    const reply = await api<unknown>("account/credential-cancel", {
+      planId: approval.id,
+    });
+    if (!sameReview()) return;
+    if (!confirmsAccountCancellation(reply))
+      throw new APIError("connection_unknown");
+    plan.value = null;
+    completed = true;
+  } catch (e) {
+    if (!sameReview()) return;
+    if (e instanceof APIError && e.code === "plan_missing") {
       plan.value = null;
       completed = true;
-    }
-  } catch (e) {
-    if (alive) report(e);
+    } else report(e);
   } finally {
     if (alive) {
       clearSecrets();
