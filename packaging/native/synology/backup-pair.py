@@ -21,6 +21,10 @@ still be healthy. This is NOT disaster recovery. Use restore-preflight pins plus
 Use create-v2 instead of create for independent offline integrity checks.
 With both original sources still present, compare-v2 takes the installed
 compare arguments and verifies the V2 pair against the stopped installation.
+seal-upgrade-v2 and compare-upgrade-v2 add --prior-binary-sha256 and
+--next-binary-sha256 to compare-v2. Withdraw manual launch first and
+retain the pre-change digest independently for --upgrade-sha256 on the
+second command. This read-only check does not authorize a version change.
 verify-cold-v2 uses compare arguments with an independently approved retained
 copy of the tool and --tool-sha256 only (no --lifecycle-sha256).
 prepare-cold-v2 adds both candidate paths and IDs to verify-cold-v2 and
@@ -616,11 +620,16 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
 
 
 def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins, lifecycle_pins,
-           recipients=None, candidates=None, *, v2=False):
+           recipients=None, candidates=None, *, v2=False, upgrade=None):
     if v2:
         need(recipients is None and candidates is None
              and not any(k.startswith("SYNOPKG_") for k in os.environ))
     need(candidates is None or (recipients is not None and set(candidates) == {"app", "store"}))
+    if upgrade is not None:
+        prior, upcoming, seal = upgrade
+        need(v2 and previous is not None and prior != upcoming
+             and re.fullmatch(HEX, prior) and re.fullmatch(HEX, upcoming)
+             and binary_pin == (prior if seal is None else upcoming))
     create = previous is None
     need(re.fullmatch(HEX, binary_pin) and re.fullmatch(HEX, registration_pin)
          and (create or re.fullmatch(HEX, previous)))
@@ -726,8 +735,9 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
                     evidence[entry] = stamp(entry.lstat())
                     need(evidence[entry][0] == before[0])
                 hooks["verify_reaped"](app, receipt, command_name)
-            if recipients is not None:
+            if upgrade is not None or recipients is not None:
                 need("enable" not in names)
+            if recipients is not None:
                 for path, expected in zip((app, store), recipients):
                     hooks["folder"](path, owners, 0o700)
                     current = os.fstat(held[path])
@@ -738,6 +748,11 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
             current = {p: stamp(p.lstat()) for p in (var, app, store, media, target/"bin"/"happy",
                                                      *app.iterdir(), *store.iterdir())}
             need(before == current[app] and all(stamp(p.lstat()) == value for p, value in evidence.items()))
+            if upgrade is not None:
+                need(set(os.listdir(pair_fd)) == {"receipt.json", "app.tar", "media.tar"})
+                for path in (pair, pair/"receipt.json", pair/"app.tar", pair/"media.tar"):
+                    current[path] = stamp(path.lstat())
+                    need(current[path][0] == st.st_dev)
             return current | evidence
 
         initial = snapshot()
@@ -753,6 +768,11 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
         if v2:
             record.update(format=V2, members=members)
             need(len(canonical(record)) <= 24 << 10)
+        if upgrade is not None:
+            # The *installed* binary signed off by the operator performed the
+            # checks. Compare its complete observations to the old receipt
+            # under that receipt's original binary field. No other substitution.
+            record["binary"] = prior
         digest = sha(canonical(record))
         if create:
             with (pair/"receipt.json").open("xb") as out:
@@ -772,6 +792,16 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
         need(observe() == witness and snapshot() == initial)
         stable()
         check_layout()
+        if upgrade is not None:
+            # Package replacement legitimately changes target and may touch
+            # directory ctimes. Bind retained root identities, not those times.
+            roots = [(sha(os.fsencode(p)), initial[p][:2]) for p in (app, media, store)]
+            proof = sha(canonical(dict(format="happy-dsm-upgrade-continuity-v2",
+                         uid=os.getuid(), gid=os.getgid(), roots=roots, prior=prior, upcoming=upcoming,
+                         receipt=digest, parent=parent_id, path=sha(os.fsencode(pair)), pair=initial[pair],
+                         files={n: initial[pair/n] for n in ("receipt.json", "app.tar", "media.tar")})))
+            need(seal is None or seal == proof)
+            return proof
         if recipients is not None and digest != previous:
             raise RecipientDiffers
         if candidates is not None:
@@ -793,11 +823,13 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore",
+                                         "seal-upgrade-v2", "compare-upgrade-v2",
                                          "create-v2", "compare-v2", "verify-cold-v2", "prepare-cold-v2",
                                          "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2"])
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
                  "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
                  "candidate-app", "candidate-store", "candidate-app-id", "candidate-store-id",
+                 "prior-binary-sha256", "next-binary-sha256", "upgrade-sha256",
                  "journal-dir", "journal-id", "journal-sha256"):
         parser.add_argument("--"+name, action="append", default=[])
     args = parser.parse_args()
@@ -809,6 +841,13 @@ def main():
         resume = finishing or inspecting
         offline = args.mode == "prepare-cold-v2" or staging or resume
         preparing = args.mode == "prepare-restore" or offline
+        transition = args.mode in ("seal-upgrade-v2", "compare-upgrade-v2")
+        need(len(args.prior_binary_sha256) == len(args.next_binary_sha256) == int(transition)
+             and len(args.upgrade_sha256) == int(args.mode == "compare-upgrade-v2"))
+        upgrade = None
+        if transition:
+            upgrade = (args.prior_binary_sha256[0], args.next_binary_sha256[0],
+                       args.upgrade_sha256[0] if args.upgrade_sha256 else None)
         need(len(args.journal_dir) == len(args.journal_id) == int(staging or resume)
              and len(args.journal_sha256) == int(resume))
         journal = None
@@ -850,7 +889,7 @@ def main():
         digest = backup(Path(args.output[0]), args.parent_id[0], args.binary_sha256[0],
                         args.registration_sha256[0], None if create else args.receipt_sha256[0],
                         args.tool_sha256, args.lifecycle_sha256, recipients, candidates,
-                        v2=args.mode in ("create-v2", "compare-v2"))
+                        v2=transition or args.mode in ("create-v2", "compare-v2"), upgrade=upgrade)
     except RecipientDiffers:
         parser.exit(2, "Pinned archive hashes match; recipient differs. No restore performed.\n")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):
@@ -865,6 +904,9 @@ def main():
         if args.mode == "verify-cold-v2":
             parser.exit(1, "Cold backup not verified. Keep both private archives and the independent receipt.\n")
         parser.exit(1, "DSM pair not confirmed. Keep Happy stopped and inspect the private destination.\n")
+    if transition:
+        print("sealed-upgrade-v2" if upgrade[2] is None else "unchanged-upgrade-v2", digest)
+        return
     if preparing:
         print("prepared-inactive-same-source", digest)
         return

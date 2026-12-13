@@ -604,6 +604,48 @@ and `.happy-store.incomplete` or `happy-store.inactive` on the second.
 Neither name indicates a usable pair. There is no automatic cleanup,
 activation, restore, upgrade authorization or downgrade.
 
+### Check both retained disks across an approved binary change
+
+Use this optional check only when the reviewed old and new installations
+both include these commands. It does not install, approve or authenticate
+an upgrade. First verify the two package versions, both different ELF
+digests and both sets of maintenance scripts independently. Prepare and
+verify a V2 backup on its own private filesystem as above. Stop Happy and
+withdraw manual launch under the old version. Keep it stopped throughout.
+Use the same package user without callback variables and the installed
+tool path above, never a copy from a backup.
+
+While the **old** binary is still installed, run:
+
+```sh
+/usr/bin/python3 -IBS "$tool" seal-upgrade-v2 \
+  --binary-sha256 "$OLD_ELF" --prior-binary-sha256 "$OLD_ELF" --next-binary-sha256 "$NEW_ELF" \
+  --tool-sha256 "$OLD_TOOL" --lifecycle-sha256 "$OLD_LIFECYCLE" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" --output "$PAIR" \
+  --parent-id "$VAULT_ID" --receipt-sha256 "$V2_RECEIPT"
+```
+
+Retain the digest after `sealed-upgrade-v2` in an independent trusted record
+**before** changing packages. It is not signed or timestamped. If this
+step was missed, do not reconstruct the record after the fact.
+After an independently authorized package change, verify the new installed
+scripts first. Before enabling or starting Happy, use the original record:
+
+```sh
+/usr/bin/python3 -IBS "$tool" compare-upgrade-v2 \
+  --binary-sha256 "$NEW_ELF" --prior-binary-sha256 "$OLD_ELF" --next-binary-sha256 "$NEW_ELF" \
+  --tool-sha256 "$NEW_TOOL" --lifecycle-sha256 "$NEW_LIFECYCLE" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" --output "$PAIR" \
+  --parent-id "$VAULT_ID" --receipt-sha256 "$V2_RECEIPT" --upgrade-sha256 "$PRE_CHANGE_DIGEST"
+```
+
+`unchanged-upgrade-v2` means the retained app and media roots, backup
+files, original mounted-library observation and complete archived contents
+matched under those two reviewed binaries. A remount or a replacement
+archive can invalidate the check even with identical bytes. Keep both
+disks and the original backup if it fails. Neither command grants launch,
+performs migration, proves version compatibility or authorizes rollback.
+
 ### Service and upgrade behavior
 
 The service callback accepts `start`, `status` and `stop`. Status 0 requires

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -552,6 +553,106 @@ else:
         approval = install(source)
         pin = self.run_tool(ok=True, env={}, extra=approval)
         self.compare_v2(args=[*self.args, *approval, "--receipt-sha256", pin])
+
+    def upgrade_fixture(self):
+        self.cold_fixture(keep_installed=True)
+        (self.f.app/"enable").unlink()
+        self.old = self.args[-3]
+        self.fresh = self.f.worker.read_bytes()+b"\n# next package\n"
+        self.next_pin = sha(self.fresh)
+
+    def switch_package(self):
+        installed = self.f.worker.parents[1]
+        replacement = self.f.base/"replacement"
+        shutil.copytree(installed, replacement)
+        (replacement/"bin"/"happy").write_bytes(self.fresh)
+        installed.rename(self.f.base/"previous")
+        replacement.rename(installed)
+
+    def continuity(self, seal=None, *, ok=False, extra=(), env=None):
+        mode = "seal-upgrade-v2" if seal is None else "compare-upgrade-v2"
+        args = self.compare_args.copy()
+        if seal is not None:
+            args[args.index("--binary-sha256")+1] = self.next_pin
+            args += ["--upgrade-sha256", seal]
+        args += ["--prior-binary-sha256", self.old, "--next-binary-sha256", self.next_pin]
+        got = subprocess.run([sys.executable, "-IBS", str(self.command), mode, *args, *extra],
+                             env={} if env is None else env, capture_output=True, timeout=10)
+        if ok:
+            self.assertEqual(got.returncode, 0, got.stderr)
+            self.assertEqual(got.stderr, b"")
+            if seal is None:
+                self.assertRegex(got.stdout, rb"^sealed-upgrade-v2 [0-9a-f]{64}\n$")
+                return got.stdout.split()[1].decode()
+            self.assertEqual(got.stdout, ("unchanged-upgrade-v2 "+seal+"\n").encode())
+        else:
+            self.assertEqual(got.returncode, 1, got.stderr)
+            self.assertEqual(got.stdout, b"")
+            self.assertNotIn(b"Traceback", got.stderr)
+            self.assertNotIn(str(self.f.base).encode(), got.stderr)
+            for value in (self.old, self.next_pin, self.registration["owner"]):
+                self.assertNotIn(value.encode(), got.stderr)
+
+    def test_upgrade_preserves_stopped_pair_across_package_directory_switch(self):
+        self.upgrade_fixture()
+        def snapshot():
+            return {p: (p.stat().st_ino, p.stat().st_ctime_ns, p.stat().st_size)
+                    for root in (self.f.app, self.store, self.dest) for p in (root, *root.rglob("*"))}
+        before = snapshot()
+        seal = self.continuity(ok=True)
+        self.assertNotEqual(seal, self.pin)
+        self.continuity(seal)
+        self.switch_package()
+        self.continuity()  # too late to seal a prior package
+        self.compare_v2()
+        self.continuity(seal, ok=True)
+        self.assertEqual(before, snapshot())
+        self.assertFalse((self.f.app/"enable").exists())
+
+    def test_upgrade_binds_archive_and_both_live_directories(self):
+        self.upgrade_fixture()
+        seal = self.continuity(ok=True)
+        self.switch_package()
+        for root in (self.f.app, self.store):
+            held = root.with_name("held")
+            root.rename(held)
+            shutil.copytree(held, root)
+            self.continuity(seal)
+            root.rename(root.with_name("other"))
+            held.rename(root)
+        self.continuity(seal, ok=True)
+        archive = self.pair/"media.tar"
+        archive.rename(self.dest/"original")
+        shutil.copy2(self.dest/"original", archive)
+        self.continuity(seal)
+        self.assertEqual(archive.read_bytes(), (self.dest/"original").read_bytes())
+
+    def test_upgrade_requires_original_context_and_unmodified_data(self):
+        self.upgrade_fixture()
+        self.continuity(extra=("--next-binary-sha256", self.next_pin))
+        self.continuity(env=self.f.env)
+        with (self.f.app/"state.json.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.continuity()
+        new = self.next_pin
+        self.next_pin = self.old
+        self.continuity()
+        self.next_pin = new
+        seal = self.continuity(ok=True)
+        self.switch_package()
+        self.continuity("0"*64)
+        self.continuity(seal, extra=("--upgrade-sha256", seal))
+        self.continuity(seal, ok=True)
+        for path in (self.f.app/"state.json", self.store/BLOB):
+            raw = path.read_bytes()
+            path.write_bytes(b"!" + raw[1:])
+            self.continuity(seal)
+            path.write_bytes(raw)
+        grant = self.f.app/"enable"
+        grant.write_text(new+"\n")
+        grant.chmod(0o600)
+        self.continuity(seal)
+        self.assertEqual(grant.read_text(), new+"\n")
 
     def cold_fixture(self, transform=lambda s: s, *, keep_installed=False):
         install, source, _ = self.installed_fixture(transform(self.fixture))
