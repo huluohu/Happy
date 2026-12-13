@@ -32,6 +32,23 @@ FIXTURE_PIN = sha256(json.dumps(FIXTURE_DEPS, separators=(',', ':')).encode()).h
 
 
 class ProducerSelection(unittest.TestCase):
+    def test_commit_tree_and_status_use_the_original_objects(self):
+        commit, original, local = 'b'*40, 'c'*40, 'd'*40
+        def read(args, **kwargs):
+            self.assertEqual(args[0], 'git')
+            canonical = '--no-replace-objects' in args
+            if 'status' in args:
+                return b' M app' if changed and canonical else b''
+            self.assertIn('rev-parse', args)
+            return (commit + '\n' + (original if canonical else local) + '\n').encode()
+
+        with patch.object(cohort.subprocess, 'check_output', read):
+            changed = False
+            self.assertEqual(cohort.source(commit), original)
+            changed = True
+            with self.assertRaisesRegex(ValueError, 'clean checkout'):
+                cohort.source(commit)
+
     def test_one_explicit_selection_reaches_assembly_unchanged(self):
         commit = 'a'*40
         with patch.object(cohort, 'assemble') as assemble:
@@ -105,6 +122,7 @@ class Cohort(unittest.TestCase):
                 return (b'example.invalid/lib v1.0.0 h1:original\nexample.invalid/lib v0.9.0 h1:old\n'
                         b'github.com/go-filesystems/smb v0.22.0 h1:stock\n')
             if 'cat-file' in args:
+                self.assertIn('--no-replace-objects', args)
                 self.assertEqual(args[-2:], ['blob', self.commit + ':scripts/build-managed-stcp.py'])
                 return (self.checkout/'scripts/build-managed-stcp.py').read_bytes() + (
                     b'different' if self.bad == 'tracked' else b'')

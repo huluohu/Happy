@@ -37,7 +37,9 @@ def need(ok, message):
 
 def source(expected):
     def git(*args):
-        return subprocess.check_output(['git', '--no-optional-locks', *args], cwd=ROOT)
+        # Use the same object view as the helper projection and owner module pins.
+        return subprocess.check_output(['git', '--no-optional-locks', '--no-replace-objects', *args],
+                                       cwd=ROOT, env={**os.environ, 'GIT_NO_LAZY_FETCH': '1'})
     need(not git('status', '--porcelain', '--untracked-files=normal'), 'clean checkout required')
     commit, tree = git('rev-parse', 'HEAD', 'HEAD^{tree}').decode('ascii').splitlines()
     need(re.fullmatch('[0-9a-f]{40}', commit) and expected == commit and
@@ -467,8 +469,9 @@ def client_payloads(stage, clients, *, private=False):
 def stage_checker(stage, commit):
     name = 'build-managed-stcp.py'
     source_file = ROOT / 'scripts' / name
-    raw = subprocess.check_output(['git', '--no-optional-locks', 'cat-file', 'blob',
-                                   commit + ':scripts/' + name], cwd=ROOT)
+    raw = subprocess.check_output(
+        ['git', '--no-optional-locks', '--no-replace-objects', 'cat-file', 'blob', commit + ':scripts/' + name],
+        cwd=ROOT, env={**os.environ, 'GIT_NO_LAZY_FETCH': '1'})
     pin = sha256(raw).hexdigest()
     need(0 < len(raw) <= 256 << 10 and digest(source_file) == pin, 'unreviewed service checker')
     with (stage / name).open('xb') as stream:

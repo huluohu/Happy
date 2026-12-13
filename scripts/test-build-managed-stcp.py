@@ -23,7 +23,7 @@ def sha(data):
 
 class OfflineInputs(unittest.TestCase):
     def test_module_policy_is_local_for_checks_and_both_pair_members(self):
-        inherited = dict(GOPRIVATE='github.com', GONOPROXY='*', GONOSUMDB='*',
+        inherited = dict(GIT_NO_REPLACE_OBJECTS='0', GOPRIVATE='github.com', GONOPROXY='*', GONOSUMDB='*',
                          GOINSECURE='*', GOVCS='*:all', GOPROXY='direct',
                          GOSUMDB='sum.golang.org https://example.invalid', GOAUTH='netrc',
                          GOAMD64='v3', GOARM64='v9.0', GOMODCACHE='/approved/go-modules')
@@ -45,6 +45,8 @@ class OfflineInputs(unittest.TestCase):
             self.assertIn('-mod=readonly', argv)
             stamped = stamp and argv[-1] == './cmd/happy'
             self.assertIn('-buildvcs=true' if stamped else '-buildvcs=false', argv)
+            if stamped:
+                self.assertEqual(env.get('GIT_NO_REPLACE_OBJECTS'), '1')
             if argv[-1] == './cmd/happy':
                 raise EndOfBuild
 
