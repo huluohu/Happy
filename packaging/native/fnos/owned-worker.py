@@ -321,17 +321,39 @@ def owns_management_listener(worker, port=16666):
     if worker.status() != 0:
         return False
     pid = worker.process.pid
-    address = f"0100007F:{port:04X}"
-    inodes = set()
+    address = f"0100007F:{port:04X}".encode("ascii")
+    listener = None
+    # This table covers the entire network namespace, not just Happy.
+    # Bound both work and memory, and require EOF even after finding a match.
     with open(f"/proc/{pid}/net/tcp", "rb") as f:
-        table = f.read((128 << 10) + 1)
-    if len(table) > 128 << 10:
-        return False
-    for row in table.decode("ascii").splitlines()[1:]:
-        cols = row.split()
-        if len(cols) >= 10 and cols[1] == address and cols[3] == "0A" and cols[9].isdigit():
-            inodes.add(f"socket:[{cols[9]}]")
-    if len(inodes) != 1:
+        total = lines = 0
+        while True:
+            row = f.readline(4097)
+            if not row:
+                break
+            total += len(row)
+            lines += 1
+            if (total > 4 << 20 or lines > 32769 or len(row) > 4096
+                    or not row.endswith(b"\n") or not row.isascii()):
+                return False
+            cols = row.split()
+            if lines == 1:
+                if cols[:4] != [b"sl", b"local_address", b"rem_address", b"st"]:
+                    return False
+                continue
+            if len(cols) < 10:
+                return False
+            if cols[1].upper() != address:
+                continue
+            if (cols[1] != address or len(cols[3]) != 2
+                    or any(c not in b"0123456789ABCDEF" for c in cols[3])):
+                return False
+            if cols[3] == b"0A":
+                if (listener is not None or not cols[9].isdigit() or cols[9].startswith(b"0")
+                        or len(cols[9]) > 20 or cols[2] != b"00000000:0000"):
+                    return False
+                listener = f"socket:[{cols[9].decode('ascii')}]"
+    if listener is None:
         return False
     entries = f"/proc/{pid}/fd"
     with os.scandir(entries) as files:
@@ -339,7 +361,7 @@ def owns_management_listener(worker, port=16666):
             if index >= 4096:
                 return False
             try:
-                if os.readlink(entry.path) in inodes:
+                if os.readlink(entry.path) == listener:
                     return worker.status() == 0
             except FileNotFoundError:
                 continue

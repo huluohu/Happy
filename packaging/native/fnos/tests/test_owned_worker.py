@@ -293,6 +293,60 @@ class ActiveReceiptTest(unittest.TestCase):
                     self.assertEqual(code, 0 if change == "none" or verb == "stop" else 1)
 
 class OwnedWorkerTest(unittest.TestCase):
+    def test_bound_requires_one_owned_listener_in_complete_namespace(self):
+        import contextlib
+        import io
+        import struct
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        header = b"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+
+        def row(index, local, state, inode):
+            remote = "00000000:0000" if state == "0A" else "0100007F:1F90"
+            return (f"{index:4d}: {local} {remote} {state} 00000000:00000000 "
+                    f"00:00000000 00000000  1000  0 {inode} 1 0000000000000000 100 0 0 10 0\n").encode()
+
+        target = row(0, "0100007F:411A", "0A", 123)
+        other = row(1, "0100007F:411A", "0A", 456)
+        busy = b"".join(row(i, f'0100007F:{20000 + i:04X}', "01", 500 + i) for i in range(1, 1301))
+        self.assertGreater(len(busy), 128 << 10)
+        own = "socket:[123]"
+        for label, body, link, states, ok in (
+            ("short", target, own, [0, 0], True),
+            ("busy", target + busy, own, [0, 0], True),
+            ("late", busy + target, own, [0, 0], True),
+            ("second", target + busy + other, own, [0, 0], False),
+            ("invalid-inode", target + other.replace(b" 456 ", b" unknown "), own, [0, 0], False),
+            ("truncated", target + busy[:100], own, [0, 0], False),
+            ("wide", target + b" " * 4096 + row(1, "0100007F:211A", "01", 899), own, [0, 0], False),
+            ("foreign", target, "socket:[456]", [0], False),
+            ("exited", target, own, [0, 3], False),
+        ):
+            with self.subTest(case=label):
+                worker, channel = Mock(), Mock()
+                worker.process.pid = 234
+                worker.status.side_effect = states
+                channel.getsockopt.return_value = struct.pack("=iII", 321, 1000, 1000)
+                channel.recvmsg.return_value = (b"bound", [], 0, None)
+                table = io.BytesIO(header + body)
+                opened = Mock(return_value=table)
+                files = [SimpleNamespace(path="/proc/234/fd/8")]
+                with patch.dict(serve_one.__globals__, open=opened), \
+                        patch.object(os, "geteuid", return_value=1000), \
+                        patch.object(os, "getegid", return_value=1000), \
+                        patch.object(os, "scandir", return_value=contextlib.nullcontext(files)) as scan, \
+                        patch.object(os, "readlink", return_value=link) as readlink:
+                    serve_one(channel, worker)
+                channel.sendall.assert_called_once_with(b"\x00" if ok else b"\x01")
+                opened.assert_called_once_with("/proc/234/net/tcp", "rb")
+                if ok:
+                    scan.assert_called_once_with("/proc/234/fd")
+                    readlink.assert_called_once_with(files[0].path)
+                    self.assertEqual(worker.status.call_count, 2)
+                elif label not in ("foreign", "exited"):
+                    scan.assert_not_called()
+
     def test_named_lifetime_retains_custody_across_independent_clients(self):
         import tempfile
         import threading
