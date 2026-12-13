@@ -200,6 +200,54 @@ def verify_header(header, roster, version, control_size, data_size):
     need(qdk.digest(header) == HEADER_SHA256[targets[0]], "QPKG header or target CPU differs")
 
 
+def verify_payload(data, roster):
+    # qinstall extracts these relative names directly under the Happy package
+    # root. Matching qbuild's input alone cannot establish mode or membership.
+    targets = [arch for arch in qdk.MACHINES if arch+"/bin/happy" in roster]
+    need(len(targets) == 1, "ambiguous payload architecture")
+    arch = targets[0]
+    programs = {arch+"/bin/happy", "shared/Happy.sh"}
+    markers = {arch+"/share/source.json", "shared/share/happy/THIRD_PARTY_NOTICES.md"}
+    optional = {arch+"/bin/"+qdk.ACTOR_HELPER, "shared/"+qdk.ACTOR_HOOK}
+    if optional.intersection(roster):
+        programs |= optional
+    need(set(roster) == programs | markers | {"qpkg.cfg", "package_routines"},
+         "unexpected payload roster")
+    block = tarfile.BLOCKSIZE
+    with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as source:
+        seen = set()
+        for key in sorted(programs | markers):
+            name = key.split("/", 1)[1]
+            for parent in reversed(Path(name).parents):
+                if parent == Path(".") or parent in seen:
+                    continue
+                directory = tarfile.TarInfo("./"+str(parent))
+                directory.type, directory.mode = tarfile.DIRTYPE, 0o755
+                need(source.read(block) == directory.tobuf(tarfile.USTAR_FORMAT),
+                     "QPKG payload directory differs")
+                seen.add(parent)
+            header = source.read(block)
+            size = tarfile.TarInfo.frombuf(header, "utf-8", "strict").size
+            expected = tarfile.TarInfo("./"+name)
+            expected.mode, expected.size = (0o755 if key in programs else 0o644), size
+            need(0 < size <= 64 << 20 and header == expected.tobuf(tarfile.USTAR_FORMAT),
+                 "QPKG payload path, mode or type differs")
+            digest = hashlib.sha256()
+            left = size
+            while left:
+                chunk = source.read(min(left, 1 << 20))
+                need(chunk, "truncated QPKG payload")
+                digest.update(chunk)
+                left -= len(chunk)
+            pad = -size % block
+            need(digest.hexdigest() == roster[key] and source.read(pad) == bytes(pad),
+                 "QPKG payload content differs")
+        # The project packer always writes two EOF blocks then record padding.
+        tail = 2*block
+        tail += -(source.tell()+tail) % tarfile.RECORDSIZE
+        need(source.read(tail+1) == bytes(tail), "QPKG payload tail differs")
+
+
 def verify(raw, data, guarded, roster, version):
     # The outer shell is not executed. Read back the two sections at the
     # same byte offsets advertised by the QDK 2.5.4 self-extracting header.
@@ -221,6 +269,7 @@ def verify(raw, data, guarded, roster, version):
          and raw[-40:] == b"Happy".ljust(20)+version.encode().ljust(10)+b"QNAPQPKG  ",
          "QPKG trailer differs")
     verify_header(raw[:start], roster, version, length, size)
+    verify_payload(data, roster)
     controls = read_controls(raw[start:end])
     expected = {"qpkg.cfg": roster["qpkg.cfg"], "package_routines": roster["package_routines"],
                 "qinstall.sh": qdk.digest(guarded)}
