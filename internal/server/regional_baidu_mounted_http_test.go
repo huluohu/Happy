@@ -29,6 +29,9 @@ const baiduOwnedPairOutName = "local-出站.txt"
 const baiduOwnedPairOut = "local retained exact bytes 本地\n"
 
 type baiduOwnedPairProvider struct {
+	outbound                                                          string
+	flipAfterAdmission                                                atomic.Bool
+	createBarrier                                                     *baiduCreateBarrier
 	unsavedPair                                                       bool
 	changeUK                                                          atomic.Bool
 	loseCreateReply                                                   bool
@@ -63,6 +66,9 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 			response = `{"errno":0,"uk":72}`
 		} else {
 			response = `{"errno":0,"uk":71}`
+		}
+		if p.flipAfterAdmission.Swap(false) {
+			p.changeUK.Store(true)
 		}
 	case "pan.baidu.com/rest/2.0/xpan/file":
 		if r.Method == "GET" && q.Get("method") == "list" && q.Get("dir") == p.folder {
@@ -456,6 +462,10 @@ func testBaiduColdPairFinish(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 		start["reviewedGrant"] = baiduHTTPPairReview("happy:baidu:scheduled-pair:v1\x00", restoredGrant)
 		identityOnly("explicitly choosing the unsaved pair", 3, 2)
 	}
+	if p.outbound != "" {
+		testBaiduColdOutbound(t, c, p, baiduHTTPPairTarget(again), restoredGrant, oldGrant, denied)
+		return
+	}
 	if r := c.call(t, base+"pair-schedule/start", start); r.status != 200 {
 		t.Fatal("original pair Start refused", r.status, string(r.body))
 	}
@@ -538,6 +548,26 @@ func checkBaiduLostCreate(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairP
 		}
 		return st
 	}
+	if b := p.createBarrier; b != nil {
+		func() {
+			defer close(b.release)
+			select {
+			case <-b.stored:
+			case <-time.After(5 * time.Second):
+				t.Fatal("provider never received the scheduled create")
+			}
+			before := p.operations.Load()
+			// A next-round timer is armed only after a successful round.
+			// Let two nominal periods elapse before losing the first reply.
+			time.Sleep(2 * baiduColdRoundInterval)
+			busy := status()
+			if !busy.Active || !busy.PresetLocked || busy.State != "scanning" || busy.Rounds != 0 ||
+				busy.Next != nil || busy.CheckUploadName != "" || busy.CheckUploadReceiptRevision != "" ||
+				p.operations.Load() != before || p.writes() != ([3]int32{1, 1, 1}) || p.inboundBodies.Load() != 0 {
+				t.Fatalf("another round or premature receipt during create: %+v", busy)
+			}
+		}()
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	st := status()
@@ -554,6 +584,16 @@ func checkBaiduLostCreate(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairP
 		len(st.PairRows) != 2 || st.PairRows[0] != (storageSchedulePairRow{baiduOwnedPairOutName, "upload", "unknown"}) ||
 		st.PairRows[1] != (storageSchedulePairRow{p.inboundName, "import", "not-started"}) {
 		t.Fatalf("lost create was not available for scoped read-only reconciliation: %+v", st)
+	}
+	if p.createBarrier != nil {
+		before := p.operations.Load()
+		time.Sleep(2 * baiduColdRoundInterval)
+		idle := status()
+		if idle.Active || idle.PresetLocked || idle.State != "check-remote" || idle.Next != nil || idle.Rounds != 1 ||
+			idle.CheckUploadReceiptRevision != st.CheckUploadReceiptRevision || idle.CheckUploadName != st.CheckUploadName ||
+			p.operations.Load() != before || p.writes() != ([3]int32{1, 1, 1}) || p.inboundBodies.Load() != 0 {
+			t.Fatalf("automatic retry or lost receipt after drain: %+v", idle)
+		}
 	}
 	proof := fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut)))
 	review := func(g, revision, sum string, want int) {
@@ -609,5 +649,76 @@ func checkBaiduLostCreate(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairP
 	if after.Active || after.State != st.State || after.CheckUploadReceiptRevision != st.CheckUploadReceiptRevision ||
 		after.TotalUploaded != 0 || after.TotalImported != 0 || p.writes() != ([3]int32{1, 1, 1}) || p.inboundBodies.Load() != 0 {
 		t.Fatal("read-only comparison retried or acknowledged the missing result")
+	}
+}
+
+// Start an unsaved outbound timer on the recovered library. A valid grant
+// can outlive a change of account; no data may be sent under that change.
+func testBaiduColdOutbound(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider, target cloudBatchTarget, grant, retired string, denied func() int32) {
+	t.Helper()
+	const base = "/api/cloud-storage/baidu/"
+	const domain = "happy:baidu:scheduled-upload:v1\x00"
+	payload := map[string]any{"remoteFolder": p.folder, "localSource": target, "confirm": true, "reviewedGrant": baiduHTTPPairReview(domain, retired)}
+	before := p.operations.Load()
+	start := func(status int) {
+		t.Helper()
+		if r := c.call(t, base+"upload-schedule/start", payload); r.status != status {
+			t.Fatal("unexpected outbound start", r.status, string(r.body))
+		}
+	}
+	start(http.StatusConflict)
+	payload["reviewedGrant"] = baiduHTTPPairReview(domain, grant)
+	stale := target
+	stale.Revision++
+	payload["localSource"] = stale
+	start(http.StatusConflict)
+	if p.operations.Load() != before {
+		t.Fatal("retired grant or stale local selection reached provider")
+	}
+	payload["localSource"] = target
+	p.flipAfterAdmission.Store(p.outbound == "changed")
+	start(http.StatusOK)
+	status := func() storageScheduleStatus {
+		t.Helper()
+		r := c.call(t, base+"upload-schedule/status", nil)
+		var st storageScheduleStatus
+		if r.status != 200 || json.Unmarshal(r.body, &st) != nil {
+			t.Fatal("cannot read outbound timer", r.status)
+		}
+		return st
+	}
+	stopBy := time.Now().Add(5 * time.Second)
+	st := status()
+	for st.Active {
+		if time.Now().After(stopBy) {
+			t.Fatal("outbound timer did not terminate")
+		}
+		time.Sleep(20 * time.Millisecond)
+		st = status()
+	}
+	if st.Next != nil || st.Copied != 0 || st.Rounds != 1 || p.inboundBodies.Load() != 0 || p.staleToken.Load() != 0 || denied() != 0 {
+		t.Fatalf("invalid outbound terminal receipt: %+v", st)
+	}
+	if p.outbound == "changed" {
+		if st.State != "stopped" || st.CheckUploadName != "" || p.operations.Load() != before+2 || p.roster.Load() != 0 || p.writes() != ([3]int32{}) {
+			t.Fatalf("new account reached scheduled transfer: %+v", st)
+		}
+		return
+	}
+	if st.State != "check-remote" || st.CheckUploadName != baiduOwnedPairOutName || p.uinfo.Load() <= before || p.writes() != ([3]int32{1, 1, 1}) {
+		t.Fatalf("lost upload reply not scoped to original file: %+v", st)
+	}
+	proof := map[string]any{"name": baiduOwnedPairOutName, "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut))), "size": len(baiduOwnedPairOut), "grant": retired}
+	before = p.operations.Load()
+	if r := c.call(t, base+"verify-file", proof); r.status != 412 || p.operations.Load() != before {
+		t.Fatal("retired verification reached provider", r.status)
+	}
+	proof["grant"] = grant
+	var result struct{ Result string }
+	if r := c.call(t, base+"verify-file", proof); r.status != 200 || json.Unmarshal(r.body, &result) != nil || result.Result != "equal" {
+		t.Fatal("fresh read-only verification failed", r.status)
+	}
+	if after := status(); after.Active || after.Next != nil || after.State != st.State || after.CheckUploadName != st.CheckUploadName || after.Copied != 0 || after.Rounds != 1 || p.writes() != ([3]int32{1, 1, 1}) || denied() != 0 {
+		t.Fatalf("read-only check changed the outbound timer: %+v", after)
 	}
 }

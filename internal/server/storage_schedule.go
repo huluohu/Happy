@@ -420,20 +420,20 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 					problem(w, 409, "baidu_preset_unavailable")
 					return
 				}
-				if provider == baiduPairSchedule {
-					// Refuse an unavailable or changed local target before
-					// looking up provider identity. The normal checks below
-					// still verify the preset and recheck the live target.
-					if localErr := s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
+				// Refuse an unavailable or changed local target before
+				// looking up provider identity. The normal checks below
+				// still verify the preset and recheck the live target.
+				if localErr := s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
+					if provider == baiduPairSchedule {
 						if err := media.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
 							return err
 						}
-						_, err := loadCloudBatchTarget(v, a, in.Destination)
-						return err
-					}); localErr != nil {
-						pairAdmissionProblem(w, localErr)
-						return
 					}
+					_, err := loadCloudBatchTarget(v, a, in.Destination)
+					return err
+				}); localErr != nil {
+					pairAdmissionProblem(w, localErr)
+					return
 				}
 				if in.Preset != "" {
 					// Reject a live but different local selection before
@@ -446,12 +446,12 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 						return
 					}
 				}
-				if provider == baiduPairSchedule && in.Preset == "" {
-					// Derive once, before publishing. Keep the exact write
-					// binding on the worker and only its job-scoped proof on drain.
+				if in.Preset == "" {
+					// Pin both explicit upload and pair jobs before publishing.
+					// Only a pair has a job-scoped receipt after drain.
 					var key string
 					key, e = bound.PresetAccount(r.Context())
-					if e == nil {
+					if e == nil && provider == baiduPairSchedule {
 						receiptAccount, e = cloudstorage.NewBaiduPairReceiptAccount(receiptRevision, key)
 					}
 					if e == nil {

@@ -51,7 +51,30 @@ func TestBaiduOwnedColdHTTPUnsavedPairReceiptAccount(t *testing.T) {
 	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, loseCreateReply: true, unsavedPair: true})
 }
 
+const baiduColdRoundInterval = 350 * time.Millisecond
+
+func TestBaiduOwnedColdHTTPPairLostCreateAcrossIntervals(t *testing.T) {
+	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{
+		appLocal: true, loseCreateReply: true, unsavedPair: true,
+		createBarrier: &baiduCreateBarrier{stored: make(chan struct{}), release: make(chan struct{})},
+	})
+}
+
+type baiduCreateBarrier struct {
+	stored, release chan struct{}
+}
+
+func TestBaiduOwnedColdHTTPTimedOutbound(t *testing.T) {
+	for _, mode := range []string{"changed", "lost"} {
+		t.Run(mode, func(t *testing.T) {
+			testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, unsavedPair: true, loseCreateReply: true, outbound: mode})
+		})
+	}
+}
+
 type baiduColdLibrary struct {
+	outbound        string
+	createBarrier   *baiduCreateBarrier
 	unsavedPair     bool
 	appLocal        bool
 	mount           string
@@ -83,6 +106,8 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		pairProvider = newBaiduOwnedPairProvider(folder, "明细.txt", payload)
 		pairProvider.loseCreateReply = library.loseCreateReply
 		pairProvider.unsavedPair = library.unsavedPair
+		pairProvider.outbound = library.outbound
+		pairProvider.createBarrier = library.createBarrier
 	}
 	var renamed, renameAfterBody atomic.Bool
 	var callbacks atomic.Value
@@ -104,6 +129,18 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 				if pairProvider.loseCreateReply && q.Get("method") == "create" {
 					// The provider has stored the original bytes. Only its reply is lost.
 					_ = response.Body.Close()
+					// handle has released its mutex; an accidental second
+					// round would be able to reach this transport.
+					if b := pairProvider.createBarrier; b != nil {
+						close(b.stored)
+						select {
+						case <-b.release:
+						case <-r.Context().Done():
+							return nil, r.Context().Err()
+						case <-time.After(5 * time.Second):
+							return nil, context.DeadlineExceeded
+						}
+					}
 					return nil, io.ErrUnexpectedEOF
 				}
 				return response, nil
@@ -258,7 +295,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 			t.Fatal(err)
 		}
 		if pairProvider != nil {
-			g.storageScheduleInterval = 350 * time.Millisecond
+			g.storageScheduleInterval = baiduColdRoundInterval
 		}
 		h.Config.Handler = g
 		h.StartTLS()

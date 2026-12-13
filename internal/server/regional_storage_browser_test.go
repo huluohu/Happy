@@ -614,7 +614,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			}
 			switch r.URL.Path {
 			case "/rest/2.0/xpan/nas":
-				if (!baiduTimedPair && !baiduSyncRelay) || r.Method != "GET" || q.Get("method") != "uinfo" {
+				if (!baiduTimedPair && !baiduTimedUpload && !baiduSyncRelay) || r.Method != "GET" || q.Get("method") != "uinfo" {
 					t.Error("unexpected Baidu account lookup")
 					w.WriteHeader(403)
 					return
