@@ -75,10 +75,18 @@ Docker 内写入或 NAS；不要把这个试用入口当作生产写入方案。
 - 单独准备一个在 Docker 主机上由 UID 10001 独占、权限为 0700 的目录，作为
   `HAPPY_BAIDU_RELAY_DIR`。不能放在数据卷或配置目录内，也不要挂载给其他服务。
   主机回调助手与容器 Happy 必须使用同一个实际 Linux UID；拒绝 root、符号链接和不同 UID。此配置未验收 Docker 用户命名空间重映射或 Docker Desktop。
-- 使用现有本机 HTTPS 配置目录 `HAPPY_REGIONAL_INPUT`，在其中放只读的 `baidu.json`，
-  其密钥文件路径按容器内 `/run/happy-cloud/` 填写。固定回调必须用
-  `http://127.0.0.1:<端口>/<注册路径>`，不能用 `localhost`、外部地址或管理台端口。
-  此入口拒绝任何上传记录配置。
+- 只读、手动上传和定时补齐三种百度配置都将主机上的 `HAPPY_REGIONAL_INPUT` 目录
+  只读挂载到容器的 `/run/happy-cloud`。首次切换前，确认该目录已存在、由 UID 10001
+  独占（0700），且与应用数据、文件库、回调目录和上传记录分开。逐项核对：
+  - `management-tls.json`：管理台启动读取的原有 HTTPS 证书及私钥配置（0600），证书须适用于 `localhost`。
+  - `ca.pem`：健康检查使用的对应公开 CA 证书，不能放私钥。普通独立文件盘配置使用的
+    `/var/lib/happy/management-ca.pem` 不会自动映射到 `/run/happy-cloud/ca.pem`。
+  - `baidu.json` 和独立的应用密钥文件（均为 0600）：`clientSecretFile` 填容器内绝对路径，
+    例如 `/run/happy-cloud/baidu.secret`，不是主机路径。
+
+  若缺少原有材料或无法确认对应关系，先不要切换。不要重新生成密钥、覆盖已有文件或关闭证书验证。
+- 固定回调必须用 `http://127.0.0.1:<端口>/<注册路径>`，不能用 `localhost`、外部地址或管理台端口。
+  只读回调入口拒绝任何上传记录配置。
 - 用同发行版 Happy Linux 二进制、以与容器相同的 UID 运行
   `happy baidu-callback-relay <主机上的专用目录> <完全一致的回调URL>`。
   Compose 只叠加 `docker-compose.yml` 与 `docker-compose.baidu-local-relay.yml`，
