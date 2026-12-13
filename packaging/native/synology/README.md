@@ -497,6 +497,20 @@ the digest printed with `staged-inactive-v2` separately as `JOURNAL_SHA256`.
 If staging did not return this digest, stop. Do not infer approval from
 the local file. Previous unjournaled copies cannot be adopted.
 
+Before deciding whether to finish, use the **same pinned tool that staged
+the pair**, with the original checkpoint digest. Checkpoints created by a
+tool without inspection support cannot be adopted by a newer tool.
+
+```sh
+offline_pair inspect-inactive-v2 --journal-sha256 "$JOURNAL_SHA256"
+```
+
+This rereads the exact backup, checkpoint and inactive files without
+renaming or syncing either destination. The result after `inactive-v2` is
+`both-staged`, `app-renamed` (store still staged), or `both-renamed`.
+Even the last result only describes current names, not durable completion.
+Use the original finish command to complete or retry the operation:
+
 ```sh
 offline_pair finish-inactive-v2 --confirm finish-inactive-only \
   --journal-sha256 "$JOURNAL_SHA256"

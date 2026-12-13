@@ -670,6 +670,11 @@ else:
     def journal_fixture(self):
         self.break_at = self.f.base/"interrupt"
         def fault(source):
+            source = source.replace("def main():", "def main():\n"
+                "    import sys\n"
+                "    if 'inspect-inactive-v2' in sys.argv:\n"
+                "        def refuse_sync(*args): raise AssertionError('inspection attempted sync')\n"
+                "        os.fsync = refuse_sync\n", 1)
             return source.replace("        publish(parent_fd, pending, final)",
                 f"        publish(parent_fd, pending, final)\n"
                 f"        flag = Path({str(self.break_at)!r})\n"
@@ -696,6 +701,71 @@ else:
             self.assertRegex(p.stdout, b"^"+label+rb" [a-f0-9]{64}\n$")
             return p.stdout.split()[1].decode()
         self.assertEqual(p.stdout, b"")
+
+    def inspect_journal(self, ticket, layout=None, extra=()):
+        roots = (*self.targets, self.journal, self.pair)
+        def snapshot():
+            return {p: (p.stat().st_ino, p.stat().st_size, p.stat().st_ctime_ns)
+                    for root in roots for p in (root, *root.rglob("*"))}
+        before = snapshot()
+        pins = [] if ticket is None else ["--journal-sha256", ticket]
+        p = subprocess.run([sys.executable, "-IBS", str(self.offline), "inspect-inactive-v2",
+                            *self.cold_args, *self.target_args, *self.journal_args, *pins, *extra],
+                           env={}, capture_output=True, timeout=10)
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(p.returncode, 0 if layout else 1, p.stderr)
+        self.assertEqual(p.stdout, ("inactive-v2 "+layout+"\n").encode() if layout else b"")
+        for token in (DATA, self.pin.encode(), BLOB.encode(), self.registration["owner"].encode(),
+                      str(self.f.base).encode()):
+            self.assertNotIn(token, p.stdout+p.stderr)
+
+    def test_inspect_journal_staged_interrupted_and_both_names(self):
+        self.journal_fixture()
+        ticket = self.journal_call()
+        self.inspect_journal(ticket, "both-staged")
+        self.break_at.write_text("app")
+        self.journal_call(ticket, code=79)
+        self.inspect_journal(ticket, "app-renamed")
+        self.break_at.write_text("store")
+        self.journal_call(ticket, code=79)
+        self.inspect_journal(ticket, "both-renamed")
+        self.break_at.unlink()
+        proof = self.journal_call(ticket)
+        self.assertEqual(self.journal_call(ticket), proof)
+        self.inspect_journal(ticket, "both-renamed")
+
+    def test_inspect_journal_requires_immutable_pair_no_extra_or_replacement(self):
+        self.journal_fixture()
+        self.inspect_journal("0"*64)
+        self.assertFalse(any(list(p.iterdir()) for p in (*self.targets, self.journal)))
+        ticket = self.journal_call()
+        self.inspect_journal(None)
+        self.inspect_journal("0"*64)
+        self.inspect_journal(ticket, extra=["--confirm","finish-inactive-only"])
+        app, store = self.targets
+        pending = store/".happy-store.incomplete"
+        fd = os.open(app, os.O_RDONLY|os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX|fcntl.LOCK_NB)
+            self.inspect_journal(ticket)
+        finally:
+            os.close(fd)
+        stray = pending/"unexpected"
+        stray.write_bytes(b"foreign")
+        self.inspect_journal(ticket)
+        self.assertEqual(stray.read_bytes(), b"foreign")
+        stray.unlink()
+        final = pending.rename(store/"happy-store.inactive")
+        self.inspect_journal(ticket)  # Store cannot have moved before app.
+        final.rename(pending)
+        self.inspect_journal(ticket, "both-staged")
+        blob = pending/(BLOB+".inactive")
+        saved = blob.rename(self.f.base/"saved-blob")
+        blob.write_bytes(saved.read_bytes())
+        blob.chmod(0o600)
+        self.inspect_journal(ticket)
+        self.assertEqual(blob.read_bytes(), DATA)
+        self.assertFalse((app/"happy-app.inactive").exists())
 
     def test_journal_resume_after_each_publish_and_repeat_without_overwriting(self):
         for role in ("app", "store"):

@@ -28,6 +28,8 @@ requires --confirm prepare-inactive-cold-v2. No live directory is switched.
 For resumable publication, stage-cold-v2 then finish-inactive-v2 each
 require --journal-dir DIR --journal-id DEV:INO. Finish additionally
 requires the separately retained --journal-sha256 PIN.
+inspect-inactive-v2 uses the finish arguments except --confirm. It only
+reports which inactive names exist, not durability or activation.
 This does not migrate data, transfer authority, approve an upgrade or restore.
 """
 import argparse
@@ -277,10 +279,11 @@ def verify_cold(args, candidates=None, journal=None):
                                          pairPath=sha(os.fsencode(output)), logPath=sha(os.fsencode(journal[0])),
                                          pair=seen[output][:2], files={n:seen[output/n] for n in names})))
             journal = (*journal, custody)
-        return prepare_cold(record, sha(raw), candidates, original, output, base, seen, device, check, stack, journal)
+        return prepare_cold(record, sha(raw), candidates, original, output, base, seen, device, check, stack, journal,
+                            inspect=args.mode == "inspect-inactive-v2")
 
 
-def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal):
+def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False):
     # Read only the original media name, never inspect or follow it.
     binding = json.loads(original)
     need(type(binding) is dict and binding.get("largeMediaProfile") == "mounted-media-v1")
@@ -328,7 +331,7 @@ def prepare_cold(record, pin, candidates, original, output, base, seen, device, 
 
     verify, result = prepare_inactive(candidates, base, (output.parent, old), profiles,
                                       {"folder": folder, "regular": regular}, hold, stack,
-                                      check, pin, cold_device=device, journal=journal)
+                                      check, pin, cold_device=device, journal=journal, inspect=inspect)
     verify()
     return result
 
@@ -496,12 +499,13 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id):
 
 
 def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest, *,
-                     cold_device=None, journal=None):
+                     cold_device=None, journal=None, inspect=False):
     # The two volumes have no shared transaction. Neither pending nor final
     # names are install paths; no callback consumes them. Never remove either.
     parents = {}
     owners = {os.getuid()}
     resuming = journal is not None and journal[2] is not None
+    need(not inspect or (resuming and cold_device is not None))
     if journal is not None:
         log, approved, ticket, custody = journal
         need(cold_device is not None and log.resolve(strict=True) == log)
@@ -525,7 +529,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         fd = hold(parent)
         st = os.fstat(fd)
         need(identity == f"{st.st_dev}:{st.st_ino}" and (resuming or not os.listdir(fd))
-             and not os.fstatvfs(fd).f_flag & os.ST_RDONLY)
+             and (inspect or not os.fstatvfs(fd).f_flag & os.ST_RDONLY))
         devices.add(st.st_dev)
         parents[role] = parent, fd
     if cold_device is None:
@@ -585,6 +589,14 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
     if journal is not None:
         ticket, verify_log = checkpoint(log_fd, ticket, digest, parents, staged, custody)
         verify(False)
+        if inspect:
+            # The full byte readback and pinned checkpoint above must match.
+            # Do not enter either the fsync retry or the rename loop.
+            names = (staged["app"][0], staged["store"][0])
+            layout = {(".happy-app.incomplete", ".happy-store.incomplete"): "both-staged",
+                      ("happy-app.inactive", ".happy-store.incomplete"): "app-renamed",
+                      ("happy-app.inactive", "happy-store.inactive"): "both-renamed"}
+            return lambda: verify(False), layout[names]
         if not resuming:
             return lambda: verify(False), ticket
     for role, (parent, parent_fd) in parents.items():
@@ -765,7 +777,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore",
                                          "create-v2", "compare-v2", "verify-cold-v2", "prepare-cold-v2",
-                                         "stage-cold-v2", "finish-inactive-v2"])
+                                         "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2"])
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
                  "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
                  "candidate-app", "candidate-store", "candidate-app-id", "candidate-store-id",
@@ -776,13 +788,15 @@ def main():
         create = args.mode in ("create", "create-v2")
         staging = args.mode == "stage-cold-v2"
         finishing = args.mode == "finish-inactive-v2"
-        offline = args.mode == "prepare-cold-v2" or staging or finishing
+        inspecting = args.mode == "inspect-inactive-v2"
+        resume = finishing or inspecting
+        offline = args.mode == "prepare-cold-v2" or staging or resume
         preparing = args.mode == "prepare-restore" or offline
-        need(len(args.journal_dir) == len(args.journal_id) == int(staging or finishing)
-             and len(args.journal_sha256) == int(finishing))
+        need(len(args.journal_dir) == len(args.journal_id) == int(staging or resume)
+             and len(args.journal_sha256) == int(resume))
         journal = None
-        if staging or finishing:
-            journal = (Path(args.journal_dir[0]), args.journal_id[0], args.journal_sha256[0] if finishing else None)
+        if staging or resume:
+            journal = (Path(args.journal_dir[0]), args.journal_id[0], args.journal_sha256[0] if resume else None)
         options = (args.candidate_app, args.candidate_store, args.candidate_app_id, args.candidate_store_id)
         candidates = None
         if preparing:
@@ -792,7 +806,9 @@ def main():
         else:
             need(not any(options))
         confirmation = ["prepare-inactive-cold-v2"] if offline else ["prepare-private-plaintext"]
-        if staging or finishing:
+        if inspecting:
+            confirmation = []
+        elif staging or finishing:
             confirmation = ["stage-private-plaintext" if staging else "finish-inactive-only"]
         need(all(len(x) == 1 for x in (args.output, args.parent_id, args.binary_sha256, args.registration_sha256))
              and (args.confirm == ["private-plaintext"] and not args.receipt_sha256 if create else
@@ -804,6 +820,9 @@ def main():
             recipients = (args.app_id[0], args.store_id[0])
         else:
             need(not args.app_id and not args.store_id)
+        if inspecting:
+            print("inactive-v2", verify_cold(args, candidates, journal))
+            return
         if offline:
             print("staged-inactive-v2" if staging else "prepared-inactive-cold-v2",
                   verify_cold(args, candidates, journal))
@@ -818,6 +837,8 @@ def main():
     except RecipientDiffers:
         parser.exit(2, "Pinned archive hashes match; recipient differs. No restore performed.\n")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):
+        if inspecting:
+            parser.exit(1, "Inactive layout not verified. Preserve the checkpoint and both copies.\n")
         if staging or finishing:
             parser.exit(1, "Both sides inactive, result unconfirmed. Preserve journal and both copies. "
                         "Retry finish only with the originally retained checkpoint digest.\n")
