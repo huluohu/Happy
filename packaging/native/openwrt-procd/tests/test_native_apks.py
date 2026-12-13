@@ -328,6 +328,35 @@ class NativeAPKs(unittest.TestCase):
         self.builder.assert_not_called()
         self.assertFalse(self.output.exists())
 
+    def test_apk_cli_requires_distinct_approved_imagebuilders(self):
+        def run():
+            argv = [str(path)] + ["--" + k.replace("_", "-") + "=" + str(v)
+                                  for k, v in self.options.items()]
+            with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=io.StringIO), \
+                    patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+                pair.main()
+                return out.getvalue()
+
+        host = self.options["amd64_host"]
+        alias = self.root/"same-host"
+        alias.symlink_to(host, target_is_directory=True)
+        with patch.object(pair.apk, "read_signing_key") as signing, patch.object(pair.subprocess, "run") as tool:
+            for duplicate in (host, alias, self.root/"arm"/".."/"x86"):
+                with patch.dict(self.options, arm64_host=duplicate):
+                    with self.assertRaises(SystemExit) as error:
+                        run()
+                    self.assertEqual(error.exception.code, 1)
+                    self.identity.assert_not_called()
+                    pair.native.subprocess.check_output.assert_not_called()
+                    self.builder.assert_not_called()
+                    self.assertFalse(self.output.exists())
+            # Two independent hosts remain valid even with byte-identical host tools.
+            self.assertEqual(run().split(), ["openwrt_pair_sha256", pair.native.digest(self.output/"openwrt-pair.json")])
+            self.assertEqual([call.args[3] for call in self.builder.call_args_list],
+                             [host, self.options["arm64_host"]])
+            signing.assert_not_called()
+            tool.assert_not_called()
+
     def test_invalid_approvals_fail_before_metadata_or_packaging(self):
         for value in ("", "A"*64, self.options["arm64_sha256"]):
             with self.subTest(pin=value), self.assertRaisesRegex(ValueError, "distinct approved"):

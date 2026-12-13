@@ -116,6 +116,9 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     approved = {"amd64": amd64_sha256, "arm64": arm64_sha256}
     native.require(all(apk.STAGE.SHA256.fullmatch(pin) for pin in approved.values())
                    and amd64_sha256 != arm64_sha256, "Expected distinct approved native ELF SHA-256 values")
+    # The 25.12 receiver requires separate ImageBuilders. Check the actual
+    # directories before reading build records or handing either target to a signer.
+    native.require(not amd64_host.samefile(arm64_host), "Use distinct 25.12 ImageBuilder hosts")
     source = native.source_identity(ROOT)
     native.require(source["sourceCommit"] == revision, "Checkout differs from the approved revision")
     hosts = {"amd64": amd64_host, "arm64": arm64_host}
