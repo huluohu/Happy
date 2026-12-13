@@ -174,6 +174,12 @@ python3 scripts/build-managed-stcp.py review --bundle /opt/happy-kit-amd64 \
 不接管已有安装，也不自动启动中继。管理端固定使用 `https://127.0.0.1:16666`，
 请勿与其他服务共用该端口或数据目录。先关停用来准备配置的实例，保留原配置和撤销记录。
 
+构建双架构套件时，可为 `build-managed-stcp-cohort.py` 加上 `--systemd-checker`，
+与 `--frpc-archives` 分开或同时使用。此时 `$OUT/build-managed-stcp.py` 与两个架构
+目录平级，不要放进任一程序目录。用已独立审核的同版脚本和第三版 `cohort.json`
+中的 `systemdChecker` 核对文件名和 SHA-256，不要直接运行收到的脚本。安装时仍需
+独立取得脚本、包清单和配置三项批准摘要。
+
 请管理员预置以下路径。程序、脚本、unit 及它们的父目录由 root 持有，组和其他用户
 均不可写，不使用符号链接或硬链接。用专门的无特权本机账号运行，UID、主 GID
 固定在 1 至 65533，不与其他服务共用。

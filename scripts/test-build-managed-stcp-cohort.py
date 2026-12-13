@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 import tempfile
 import tarfile
@@ -64,6 +65,10 @@ class Cohort(unittest.TestCase):
 
     def git(self, args, **kwargs):
         if args[0] == 'git':
+            if 'cat-file' in args:
+                self.assertEqual(args[-2:], ['blob', self.commit + ':scripts/build-managed-stcp.py'])
+                return (self.checkout/'scripts/build-managed-stcp.py').read_bytes() + (
+                    b'different' if self.bad == 'tracked' else b'')
             if 'status' in args:
                 return b' M source' if self.bad == 'dirty' else b''
             return (self.commit + '\n' + 'c'*40 + '\n').encode()
@@ -159,11 +164,101 @@ class Cohort(unittest.TestCase):
         if arch == 'arm64' and self.bad == 'pair':
             (dest.parent/'amd64'/'happy').write_text('changed')
 
-    def invoke(self, clients=None):
+        if arch == 'arm64' and self.bad == 'checker':
+            (dest.parent/'build-managed-stcp.py').write_bytes(b'changed')
+
+    def invoke(self, clients=None, checker=False):
         with patch.object(cohort, 'HELPER_DEPS_SHA256', FIXTURE_PIN, create=True), \
              patch.object(cohort,'ROOT',self.checkout), patch.object(cohort,'build_pair',self.build), \
              patch.object(cohort.subprocess, 'check_output', self.git), patch.object(cohort.subprocess, 'run', self.npm):
-            cohort.assemble(self.root/'pinned.zip', self.commit, self.dest, clients=clients)
+            cohort.assemble(self.root/'pinned.zip', self.commit, self.dest, clients=clients, systemd_checker=checker)
+
+    def stage_script(self):
+        (self.checkout/'scripts').mkdir()
+        data = SCRIPT.with_name('build-managed-stcp.py').read_bytes()
+        (self.checkout/'scripts/build-managed-stcp.py').write_bytes(data)
+        return data
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_published_cohort_preserves_late_empty_target(self):
+        self.stage_script()
+        original = Path.is_symlink
+        competitor = []
+        def late(path):
+            result = original(path)
+            if path == self.dest and len(self.calls) == 2 and not competitor:
+                # Occupy the destination only after the final freshness check.
+                path.mkdir()
+                competitor.append(path.stat())
+            return result
+        with patch.object(Path, 'is_symlink', late), self.assertRaises(FileExistsError):
+            self.invoke(checker=True)
+        self.assertEqual(len(competitor), 1)
+        self.assertTrue(os.path.samestat(competitor[0], self.dest.stat()))
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_no_rename_fallback_without_libc_support(self):
+        with patch('ctypes.CDLL', return_value=object()), self.assertRaisesRegex(ValueError, 'renameat2'):
+            self.invoke()
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.dest.exists())
+
+    def test_non_linux_keeps_only_legacy_publication(self):
+        with patch.object(sys, 'platform', 'darwin'):
+            self.assertIs(cohort.pair['native_publisher'](), Path.rename)
+            with self.assertRaisesRegex(ValueError, 'Linux'):
+                self.invoke(checker=True)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.calls, [])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_same_source_systemd_export_roundtrips_through_real_checker(self):
+        data = self.stage_script()
+        previous = os.umask(0o002)
+        try:
+            self.invoke(checker=True)
+        finally:
+            os.umask(previous)
+        receipt = self.dest/'cohort.json'
+        report = json.loads(receipt.read_bytes())
+        self.assertEqual(report['format'], 'happy-managed-stcp-cohort-v3')
+        self.assertNotIn('clientSupplements', report)
+        self.assertEqual(report['systemdChecker'], dict(file='build-managed-stcp.py',
+                                                      sha256=sha256(data).hexdigest()))
+        self.assertEqual(stat.S_IMODE(self.dest.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(receipt.stat().st_mode), 0o600)
+        output = self.dest/'build-managed-stcp.py'
+        self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o644)
+        self.assertEqual(output.read_bytes(), data)
+        for arch in cohort.ARCHES:
+            self.assertEqual(cohort.bundle_pin(self.dest/arch, arch), report['bundles'][arch])
+        with cohort.pair['reviewed_directory'](self.dest) as fd:
+            cohort.pair['check_systemd_export'](fd, report['systemdChecker'])
+            output.write_bytes(data + b'changed')
+            with self.assertRaises(ValueError):
+                cohort.pair['check_systemd_export'](fd, report['systemdChecker'])
+            with self.assertRaises(ValueError):
+                cohort.pair['check_systemd_export'](fd, dict(file=output.name,
+                                                           sha256=sha256(output.read_bytes()).hexdigest()))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_rejects_untracked_checker_substitution_before_build(self):
+        self.stage_script()
+        self.bad = 'tracked'
+        with self.assertRaises(ValueError):
+            self.invoke(checker=True)
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.dest.exists())
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_rechecks_checker_after_build(self):
+        self.stage_script()
+        self.bad = 'checker'
+        with self.assertRaises(ValueError):
+            self.invoke(checker=True)
+        self.assertEqual(self.calls, ['amd64', 'arm64'])
+        self.assertFalse(self.dest.exists())
 
     def test_client_only_payload_is_bound_to_the_same_arch_and_outside_approval(self):
         archives = []
@@ -215,6 +310,8 @@ class Cohort(unittest.TestCase):
         report = json.loads((self.dest/'cohort.json').read_bytes())
         self.assertEqual(report['sourceCommit'],self.commit)
         self.assertEqual(report['format'],'happy-managed-stcp-cohort-v1')
+        self.assertFalse((self.dest/'build-managed-stcp.py').exists())
+        self.assertNotIn('systemdChecker', report)
         self.assertNotIn('clientSupplements', report)
         self.assertEqual(report['frontend'], {'node': self.node, 'npm': '11.19.1',
                          'lockSHA256':sha256(self.lock.read_bytes()).hexdigest()})

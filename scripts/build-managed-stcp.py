@@ -104,7 +104,7 @@ def check_file(directory, name, pin, arch):
     binary = name in ('happy', HELPER)
     limit = {'happy': 128 << 20, HELPER: 96 << 20, 'FRP-LICENSE': 1 << 20,
              'managed-stcp.json': 4096, 'approved.json': 96 << 10,
-             'cohort.json': 8192, 'docker-pair.json': 64 << 10}[name]
+             'build-managed-stcp.py': 256 << 10, 'cohort.json': 8192, 'docker-pair.json': 64 << 10}[name]
     original = os.stat(name, dir_fd=directory, follow_symlinks=False)
     if not stat.S_ISREG(original.st_mode):
         raise ValueError
@@ -115,6 +115,7 @@ def check_file(directory, name, pin, arch):
                 before.st_uid not in (0, os.geteuid()) or before.st_mode & 0o7022 or
                 not 0 < before.st_size <= limit or
                 private and (before.st_uid != os.geteuid() or stat.S_IMODE(before.st_mode) != 0o600) or
+                name == 'build-managed-stcp.py' and stat.S_IMODE(before.st_mode) != 0o644 or
                 binary and stat.S_IMODE(before.st_mode) != 0o755):
             raise ValueError
         if binary:
@@ -241,6 +242,16 @@ def reviewed_routes(approved, leaf_pins):
                 'namedTLSHost': '', 'clients': clients}
 
 
+def check_systemd_export(fd, entry):
+    # Never execute the supplied script. The reviewing copy is independently
+    # trusted; require that exact file as a sibling, not inside either kit.
+    name = 'build-managed-stcp.py'
+    pin = digest(Path(__file__))
+    if entry != {'file': name, 'sha256': pin}:
+        raise ValueError
+    check_file(fd, name, pin, None)
+
+
 def select_bundle(args):
     # Compare the reviewed receipts, not VCS stamps inside the native
     # binaries. No Docker payload is loaded or used as a native owner/helper.
@@ -256,7 +267,12 @@ def select_bundle(args):
         report = check_file(fd, 'cohort.json', args.cohort_sha256, args.arch)
         pair = check_file(release, 'docker-pair.json', args.docker_pair_sha256, args.arch)
         fields = {'format', 'sourceCommit', 'sourceTree', 'frontend', 'webSHA256', 'bundles'}
-        if report['format'] == 'happy-managed-stcp-cohort-v2':
+        if report['format'] == 'happy-managed-stcp-cohort-v3':
+            fields.add('systemdChecker')
+            if 'clientSupplements' in report:
+                fields.add('clientSupplements')
+            check_systemd_export(fd, report['systemdChecker'])
+        elif report['format'] == 'happy-managed-stcp-cohort-v2':
             # Client supplements are not selected by this review.
             fields.add('clientSupplements')
         elif report['format'] != 'happy-managed-stcp-cohort-v1':
@@ -468,11 +484,36 @@ def main():
     args = parser.parse_args()
     try:
         build_pair(args.frp_zip, args.arch, args.output, check_inputs=args.check_inputs)
-    except ValueError as error:
+    except (ValueError, OSError) as error:
         parser.error(str(error))
 
 
+def native_publisher(*, require_exclusive=False):
+    # As for the Linux Docker archive publisher, a final existence check
+    # alone cannot protect another writer's newly created empty directory.
+    if sys.platform != 'linux':
+        if require_exclusive:
+            raise ValueError('dedicated service export requires Linux renameat2')
+        return Path.rename  # existing non-Linux kit and v1/v2 behaviour
+    try:
+        import ctypes
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except (ImportError, AttributeError, OSError):
+        raise ValueError('native kit export requires libc renameat2') from None
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+
+    def publish(stage, output):
+        at_fdcwd, no_replace = -100, 1
+        if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(output), no_replace):
+            error = ctypes.get_errno()
+            raise OSError(error, 'native kit renameat2(RENAME_NOREPLACE) failed: ' + os.strerror(error))
+    return publish
+
+
 def build_pair(archive, arch, output, *, check_inputs=False, stamp_owner=False):
+    if not check_inputs:
+        publish = native_publisher()
     env = dict(os.environ, GOENV='off', GOWORK='off', GOFLAGS='', GOTOOLCHAIN='local',
                GOOS='linux', GOARCH=arch, CGO_ENABLED='0', GOPROXY='off',
                # Go tries inherited GONOPROXY (default GOPRIVATE) before
@@ -521,7 +562,7 @@ def build_pair(archive, arch, output, *, check_inputs=False, stamp_owner=False):
             os.fchmod(created.fileno(), 0o644)
         bundle.chmod(0o755)
         checked_bundle(bundle, arch, hashlib.sha256(raw).hexdigest())
-        bundle.rename(dest)
+        publish(bundle, dest)
 
 
 if __name__ == '__main__':

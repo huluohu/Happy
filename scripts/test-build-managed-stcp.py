@@ -240,6 +240,19 @@ class Review(unittest.TestCase):
                 'frpcSHA256': '2'*64} for a in kits})
         self.assertEqual(self.run_review(approval + options(v2), True), self.run_review(approval, True))
         self.run_review(approval[:-1] + ['f'*64] + options(v2))
+        checker = self.base / 'build-managed-stcp.py'
+        raw_script = SCRIPT.read_bytes()
+        export = dict(file=checker.name, sha256=sha(raw_script))
+        v3 = dict(v2, format='happy-managed-stcp-cohort-v3', systemdChecker=export)
+        self.run_review(approval + options(v3))  # missing sibling
+        checker.write_bytes(raw_script)
+        checker.chmod(0o644)
+        self.assertEqual(self.run_review(approval + options(v3), True), self.run_review(approval, True))
+        self.run_review(approval + options(dict(v3, systemdChecker=dict(export, file='other.py'))))
+        checker.write_bytes(raw_script + b'changed')
+        self.run_review(approval + options(v3))
+        self.run_review(approval + options(dict(v3, systemdChecker=dict(export, sha256=sha(checker.read_bytes())))))
+        checker.unlink()
         self.run_review(self.prepare + options(doc, 'example/wrong'))
         for change in (dict(sourceCommit='1'*40), dict(sourceTree='2'*40),
                        dict(bundles=dict(kits, arm64='f'*64)), dict(bundles={'arm64': self.pin})):

@@ -183,17 +183,32 @@ def client_payloads(stage, clients):
     return receipts
 
 
-def assemble(archive, commit, dest, *, clients=None):
+def stage_checker(stage, commit):
+    name = 'build-managed-stcp.py'
+    source_file = ROOT / 'scripts' / name
+    raw = subprocess.check_output(['git', '--no-optional-locks', 'cat-file', 'blob',
+                                   commit + ':scripts/' + name], cwd=ROOT)
+    pin = sha256(raw).hexdigest()
+    need(0 < len(raw) <= 256 << 10 and digest(source_file) == pin, 'unreviewed service checker')
+    with (stage / name).open('xb') as stream:
+        stream.write(raw)
+        os.fchmod(stream.fileno(), 0o644)
+    return {'file': name, 'sha256': pin}
+
+
+def assemble(archive, commit, dest, *, clients=None, systemd_checker=False):
     dest = dest.absolute()
     need(dest.parent.resolve(strict=True) == dest.parent and not dest.is_relative_to(ROOT)
          and not dest.exists() and not dest.is_symlink(), 'fresh output outside checkout required')
+    publish = pair['native_publisher'](require_exclusive=systemd_checker)
     tree = source(commit)
     dist = ROOT / 'web/dist'
     need(not dist.exists() and not dist.is_symlink(), 'use a fresh checkout without web/dist')
     pins = {}
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         stage = Path(tmp) / 'cohort'
-        stage.mkdir()
+        stage.mkdir(mode=0o700)
+        checker = stage_checker(stage, commit) if systemd_checker else None
         extras = client_payloads(stage, clients) if clients is not None else {}
         inputs = frontend(ROOT / 'web')
         web = web_digest(dist)
@@ -213,9 +228,19 @@ def assemble(archive, commit, dest, *, clients=None):
             need(all(digest(stage / entry['file']) == entry['sha256'] for entry in extras.values()),
                  'client supplement changed during build')
             report.update(format='happy-managed-stcp-cohort-v2', clientSupplements=extras)
-        (stage / 'cohort.json').write_text(json.dumps(report, sort_keys=True) + '\n')
+        if checker:
+            report.update(format='happy-managed-stcp-cohort-v3', systemdChecker=checker)
+        raw = (json.dumps(report, sort_keys=True) + '\n').encode('utf-8')
+        with (stage / 'cohort.json').open('xb') as output:
+            output.write(raw)
+            os.fchmod(output.fileno(), 0o600)
+        with pair['reviewed_directory'](stage, private=True) as fd:
+            need(pair['check_file'](fd, 'cohort.json', sha256(raw).hexdigest(), None) == report,
+                 'cohort receipt changed')
+            if checker:
+                pair['check_systemd_export'](fd, checker)
         need(not dest.exists() and not dest.is_symlink(), 'output no longer fresh')
-        stage.rename(dest)
+        publish(stage, dest)
 
 
 if __name__ == '__main__':
@@ -223,6 +248,8 @@ if __name__ == '__main__':
     parser.add_argument('--frp-zip', type=Path, required=True)
     parser.add_argument('--source-commit', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--systemd-checker', action='store_true',
+                        help='include the same-source dedicated service checker outside both program kits')
     parser.add_argument('--frpc-archives', nargs=2, type=Path, action='append', metavar=('AMD64','ARM64'),
                         help='stage client-only supplements from both pinned Linux release archives')
     args = parser.parse_args()
@@ -230,6 +257,7 @@ if __name__ == '__main__':
         parser.error('--frpc-archives may only be supplied once')
     try:
         assemble(args.frp_zip, args.source_commit, args.output,
-                 clients=args.frpc_archives[0] if args.frpc_archives else None)
+                 clients=args.frpc_archives[0] if args.frpc_archives else None,
+                 systemd_checker=args.systemd_checker)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.CalledProcessError) as e:
         parser.error(str(e))
