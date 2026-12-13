@@ -26,6 +26,8 @@ const copy: Record<Locale, readonly string[]> = {
     "保留撤销记录并恢复监听",
     "批准的撤销目标",
     "不在撤销范围内",
+    "继续保持撤销",
+    "可重新连接（尚未验证可达）",
   ],
   "zh-Hant": [
     "本機受管 STCP",
@@ -45,6 +47,8 @@ const copy: Record<Locale, readonly string[]> = {
     "保留撤銷記錄並恢復監聽",
     "已核准的撤銷目標",
     "不在撤銷範圍內",
+    "繼續保持撤銷",
+    "可重新連線（尚未驗證可達性）",
   ],
   "lzh-Hant": [
     "本機所管 STCP",
@@ -64,6 +68,8 @@ const copy: Record<Locale, readonly string[]> = {
     "存撤役之記而復聽",
     "所准撤之役",
     "不在撤列",
+    "仍撤之役",
+    "可復接之役（未驗其通）",
   ],
   en: [
     "Local managed STCP",
@@ -83,6 +89,8 @@ const copy: Record<Locale, readonly string[]> = {
     "Resume listener with retirement preserved",
     "Approved retirement target",
     "Outside the retirement scope",
+    "Remains retired",
+    "Eligible to reconnect (reachability not verified)",
   ],
   fr: [
     "STCP local géré",
@@ -102,6 +110,8 @@ const copy: Record<Locale, readonly string[]> = {
     "Reprendre l’écoute en conservant le retrait",
     "Service dont le retrait est approuvé",
     "Hors du périmètre du retrait",
+    "Reste retiré",
+    "Reconnexion autorisée (accès non vérifié)",
   ],
   eo: [
     "Loka administrata STCP",
@@ -121,6 +131,8 @@ const copy: Record<Locale, readonly string[]> = {
     "Reaŭskulti konservante la revokon",
     "Aprobita celo de revoko",
     "Ekster la amplekso de la revoko",
+    "Restas revokita",
+    "Rekonekto permesata (atingeblo nekontrolita)",
   ],
 };
 const t = computed(() => copy[props.locale]);
@@ -276,6 +288,16 @@ function exactReceiptWire(
 async function readManagedState(response: Response) {
   const raw = await response.text();
   const result = JSON.parse(raw);
+  if (result?.status === "resume") {
+    // readOrdinary counts 1 + the number of retired entries, with exactly
+    // two slots here. Only version 2 leaves the approved sibling eligible.
+    if (
+      !shape(result) ||
+      ![2, 3].includes(result.version) ||
+      Object.keys(result).length !== 6
+    )
+      throw Error();
+  }
   if (result && Object.hasOwn(result, "receipt")) {
     if (!shape(result) || result.status !== "recorded" || result.version < 2)
       throw Error();
@@ -442,6 +464,7 @@ async function send(kind: "read" | "review" | "confirm") {
       if (
         !sameScope(result, before!) ||
         result.status !== "preview" ||
+        (before!.status === "resume" && Object.keys(result).length !== 7) ||
         result.version !== before!.version ||
         typeof result.preview !== "string" ||
         !/^[A-Za-z0-9_-]{20,64}$/.test(result.preview)
@@ -614,9 +637,20 @@ defineExpose({ retirements });
     </p>
     <div class="actions">
       <template v-if="review">
-        <strong
-          >{{ title }}: <bdi>{{ state.service }}</bdi></strong
-        >
+        <div v-if="state.status === 'resume'">
+          <strong>{{ title }}</strong>
+          <dl class="fields">
+            <div>
+              <dt id="stcp-resume-retired-label">{{ t[17] }}</dt>
+              <dd><bdi id="stcp-resume-retired">{{ state.service }}</bdi></dd>
+            </div>
+            <div v-if="state.version === 2">
+              <dt id="stcp-resume-eligible-label">{{ t[18] }}</dt>
+              <dd><bdi id="stcp-resume-eligible">{{ state.otherService }}</bdi></dd>
+            </div>
+          </dl>
+        </div>
+        <strong v-else>{{ title }}: <bdi>{{ state.service }}</bdi></strong>
         <button
           id="stcp-confirm"
           type="button"

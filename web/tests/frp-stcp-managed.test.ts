@@ -158,7 +158,10 @@ for (const [status, action] of [
   ["stopped", ""],
 ]) {
   test("only the reviewed next action for " + status, async (t) => {
-    const { h, has, calls } = setup(t, status!);
+    const { h, has, calls } = setup(
+      t, status!, undefined, undefined,
+      status === "resume" ? { GET: { version: 2 }, preview: { version: 2 } } : {},
+    );
     await flush();
     assert.equal(has("stcp-review"), !!action);
     if (action) {
@@ -171,7 +174,9 @@ for (const [status, action] of [
 }
 
 test("owner can compare the approved pair and exact config after restart, without contacting either proxy", async (t) => {
-  const { h, calls, props } = setup(t, "resume");
+  const { h, calls, props } = setup(t, "resume", undefined, undefined, {
+    GET: { version: 2 },
+  });
   const { locales } = await import("../src/preferences.ts");
   for (const locale of locales) {
     props.locale = locale;
@@ -648,3 +653,129 @@ for (const [status, version, after] of [
     }
   });
 }
+
+for (const second of [false, true]) {
+  test(
+    "resume review distinguishes the retired service from the eligible sibling: " +
+      (second ? "second" : "first"),
+    async (t) => {
+      const pair = {
+        service: second ? "media" : "files",
+        otherService: second ? "files" : "media",
+        version: 2,
+      };
+      const { h, has, calls, props } = setup(
+        t,
+        "resume",
+        undefined,
+        undefined,
+        {
+          GET: pair,
+          preview: pair,
+          receipt: { ...pair, status: "bound" },
+        },
+      );
+      await flush();
+      await click(h.id("stcp-review"));
+      const { locales } = await import("../src/preferences.ts");
+      const labels = {
+        "zh-Hans": ["继续保持撤销", "可重新连接（尚未验证可达）"],
+        "zh-Hant": ["繼續保持撤銷", "可重新連線（尚未驗證可達性）"],
+        "lzh-Hant": ["仍撤之役", "可復接之役（未驗其通）"],
+        en: [
+          "Remains retired",
+          "Eligible to reconnect (reachability not verified)",
+        ],
+        fr: ["Reste retiré", "Reconnexion autorisée (accès non vérifié)"],
+        eo: ["Restas revokita", "Rekonekto permesata (atingeblo nekontrolita)"],
+      };
+      for (const locale of locales) {
+        props.locale = locale;
+        await flush();
+        assert.equal(h.id("stcp-resume-retired-label").text, labels[locale][0]);
+        assert.equal(
+          h.id("stcp-resume-eligible-label").text,
+          labels[locale][1],
+        );
+        assert.equal(h.id("stcp-resume-retired").text, pair.service);
+        assert.equal(h.id("stcp-resume-eligible").text, pair.otherService);
+      }
+      assert.deepEqual(
+        calls.map((c) => c.method),
+        ["GET", "POST"],
+      );
+      await click(h.id("stcp-confirm"));
+      assert.deepEqual(JSON.parse(String(calls[2]?.body)), {
+        action: "start",
+        confirm: true,
+        preview: token,
+      });
+      assert.equal(has("stcp-resume-eligible"), false);
+      assert.equal(has("stcp-review"), false);
+      assert.equal(calls.length, 3);
+    },
+  );
+}
+
+test("two recorded retirements offer no eligible service on resume", async (t) => {
+  const { h, has, calls } = setup(t, "resume", undefined, undefined, {
+    GET: { version: 3 },
+    preview: { version: 3 },
+  });
+  await flush();
+  await click(h.id("stcp-review"));
+  assert.equal(h.id("stcp-resume-retired").text, approved.service);
+  assert.equal(has("stcp-resume-eligible"), false);
+  await click(h.id("stcp-cancel"));
+  assert.equal(calls.length, 2);
+});
+
+for (const [phase, change] of [
+  ["GET", { version: 1 }],
+  ["GET", { version: 4 }],
+  ["GET", { version: 2, extra: true }],
+  ["preview", { version: 3 }],
+  ["preview", { receipt: {} }],
+  ["preview", { otherService: "replacement" }],
+] as const) {
+  test(
+    "no resume selection from an inconsistent " +
+      phase +
+      " " +
+      JSON.stringify(change),
+    async (t) => {
+      const { h, has, calls } = setup(t, "resume", undefined, undefined, {
+        GET: { version: 2 },
+        preview: { version: 2 },
+        [phase]: Object.assign({ version: 2 }, change),
+      });
+      await flush();
+      if (phase === "preview") await click(h.id("stcp-review"));
+      assert.equal(has("stcp-resume-eligible"), false);
+      assert.equal(has("stcp-confirm"), false);
+      assert.equal(has("stcp-review"), false);
+      assert.equal(calls.length, phase === "preview" ? 2 : 1);
+    },
+  );
+}
+test("changed resume review leaves a stale confirmation inert", async (t) => {
+  const preview = { version: 2, otherService: approved.otherService };
+  const { h, has, calls } = setup(t, "resume", undefined, undefined, {
+    GET: { version: 2 },
+    preview,
+  });
+  await flush();
+  await click(h.id("stcp-review"));
+  const old = h.id("stcp-confirm");
+  await click(h.id("stcp-cancel"));
+  preview.otherService = "replacement";
+  await click(h.id("stcp-review"));
+  assert.match(h.id("stcp-result").text ?? "", /unconfirmed/i);
+  assert.equal(has("stcp-confirm"), false);
+  await click(old);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["GET", "POST", "POST"],
+  );
+  assert.ok(calls.slice(1).every((c) => !JSON.parse(String(c.body)).confirm));
+});
