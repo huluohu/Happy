@@ -278,6 +278,11 @@ func (c *BaiduApprovedCatalog) sendBaiduUpload(ctx context.Context, name string,
 		Needed []int  `json:"block_list"`
 	}
 	e = c.baiduUploadRequest(ctx, c.base, endpoint, url.Values{"method": {"precreate"}}, form, []byte(values.Encode()), &pre)
+	// A rejected XPan write grant ends this lease. Keep uncertainty as
+	// well: the reservation is durable and no retry is authorized.
+	if e == nil && pre.Errno != nil && *pre.Errno == -6 {
+		return empty, errors.Join(ErrBaiduUploadUncertain, ErrBaiduGrant)
+	}
 	// Instant-create cannot safely be inferred or replayed without a created object ID.
 	if e != nil || pre.Errno == nil || *pre.Errno != 0 || pre.Type != 1 || len(pre.ID) > 512 || !bearer.MatchString(pre.ID) {
 		return empty, ErrBaiduUploadUncertain
@@ -306,7 +311,11 @@ func (c *BaiduApprovedCatalog) sendBaiduUpload(ctx context.Context, name string,
 		Size  *int        `json:"size"`
 		IsDir *int        `json:"isdir"`
 	}
-	if e = c.baiduUploadRequest(ctx, c.base, endpoint, url.Values{"method": {"create"}}, form, []byte(values.Encode()), &made); e != nil || made.Errno == nil || *made.Errno != 0 || made.Size == nil || *made.Size != len(data) || made.IsDir == nil || *made.IsDir != 0 {
+	e = c.baiduUploadRequest(ctx, c.base, endpoint, url.Values{"method": {"create"}}, form, []byte(values.Encode()), &made)
+	if e == nil && made.Errno != nil && *made.Errno == -6 {
+		return empty, errors.Join(ErrBaiduUploadUncertain, ErrBaiduGrant)
+	}
+	if e != nil || made.Errno == nil || *made.Errno != 0 || made.Size == nil || *made.Size != len(data) || made.IsDir == nil || *made.IsDir != 0 {
 		return empty, ErrBaiduUploadUncertain
 	}
 	if priorIDs[made.ID.String()] || noRename && made.Path != remote {
