@@ -356,6 +356,81 @@ def inspect_recovery(path, *, execute=run):
     return result
 
 
+def observe_live_bind(call, cid, media_path, host_stamp):
+    raw = call("container", "exec", cid, "/usr/bin/stat", "-c", "%d:%i", "--", STATE, MEDIA)
+    # One namespace observation of both roots. This does not establish
+    # physical separation of nested mounts or their descendants.
+    need(isinstance(raw, bytes) and len(raw) <= 86
+         and re.fullmatch(rb"[0-9]{1,20}:[1-9][0-9]{0,19}\n[0-9]{1,20}:[1-9][0-9]{0,19}\n", raw),
+         "running_mount_identity_unverified")
+    state_root, media_root = (tuple(map(int, line.split(b":"))) for line in raw.splitlines())
+    need(state_root != media_root, "application_and_storage_share_root")
+    need(media_root == host_stamp and host_identity(media_path) == host_stamp,
+         "running_bind_differs_from_host_directory")
+    return state_root, media_root
+
+
+# Do not request Config.Env, health logs, or unrelated labels for a mode probe.
+OWNER_FIELDS = (
+    '{"Id":{{json .Id}},"Image":{{json .Image}},"RestartCount":{{json .RestartCount}},'
+    '"Mounts":{{json .Mounts}},"State":{"Status":{{json .State.Status}},"Running":{{json .State.Running}},'
+    '"Restarting":{{json .State.Restarting}},"StartedAt":{{json .State.StartedAt}},"Pid":{{json .State.Pid}},'
+    '"Health":{"Status":{{json .State.Health.Status}}}},'
+    '"Config":{"User":{{json .Config.User}},"Entrypoint":{{json .Config.Entrypoint}},'
+    '"Cmd":{{json .Config.Cmd}},"Healthcheck":{"Test":{{json .Config.Healthcheck.Test}}},'
+    '"ExposedPorts":{{json .Config.ExposedPorts}},"Labels":{'
+    '"com.docker.compose.project":{{json (index .Config.Labels "com.docker.compose.project")}},'
+    '"com.docker.compose.service":{{json (index .Config.Labels "com.docker.compose.service")}},'
+    '"com.docker.compose.oneoff":{{json (index .Config.Labels "com.docker.compose.oneoff")}}}},'
+    '"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},'
+    '"PortBindings":{{json .HostConfig.PortBindings}}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}},'
+    '"Networks":{{json .NetworkSettings.Networks}}}}'
+)
+
+
+def check_owner_status(cid, image):
+    need(PAIR.IDS.fullmatch(cid) and PAIR.IMAGES.fullmatch(image), "use_full_local_ids")
+    docker, env = docker_connection(run)
+
+    def call(*argv, timeout=10):
+        return run(docker + list(argv), env, timeout)
+
+    def inspect_owner():
+        raw = call("container", "inspect", "--format", OWNER_FIELDS, cid)
+        need(len(raw) <= 1 << 20, "invalid_container_status")
+        return PAIR.read_json(raw)
+
+    def observe():
+        engine = engine_identity(call)
+        item = inspect_owner()
+        project, port, subnet, app, media = topology(item, cid, "running")
+        state = item["State"]
+        engine_timestamp(state["StartedAt"])
+        need(item["Image"] == image and int(port) >= 1024 and type(state["Pid"]) is int and state["Pid"] > 0
+             and type(item["RestartCount"]) is int and item["RestartCount"] >= 0, "unexpected_owner_target")
+        need(item["Config"]["Cmd"] == [
+            "-data", STATE, "-listen", "127.0.0.1:" + port, "-container-bind", "0.0.0.0:" + port,
+            "-password-policy", STATE + "/password-policy.json", "-container-management-network", subnet,
+            "-management-origin", "https://localhost:" + port, "-management-tls-input", STATE + "/management-tls.json"
+        ], "unexpected_management_command")
+        verify_application_volume(call, app)
+        peers = recovery_peer_snapshot(call, cid, project, app, media)
+        path = media["Source"]
+        roots = observe_live_bind(call, cid, path, host_identity(path))
+        need(inspect_owner() == item and engine_identity(call) == engine, "owner_target_changed")
+        return port, engine, item, peers, roots
+
+    before = observe()
+    port = before[0]
+    reply = call("container", "exec", cid, "/usr/local/bin/happy", "owner-enrollment-status",
+                 "--listen", "127.0.0.1:" + port, "--management-origin", "https://localhost:" + port,
+                 "--management-ca", STATE + "/management-ca.pem", timeout=5)
+    need(reply in (b"owner_enrolled_login_not_checked\n", b"owner_enrollment_required\n",
+                   b"owner_recovery_required\n"), "invalid_owner_status")
+    need(observe() == before, "owner_target_changed")
+    return {"status": reply[:-1].decode("ascii"), "container": cid, "image": image}
+
+
 def upgrade(args, *, execute=run):
     need(sys.platform == "linux" and PAIR.IDS.fullmatch(args.source_container)
          and PAIR.IMAGES.fullmatch(args.image), "use_full_local_ids")
@@ -450,18 +525,6 @@ def upgrade(args, *, execute=run):
         need(PAIR.IDS.fullmatch(cid), "expected_one_project_service")
         return cid
 
-    def verify_live_bind(cid):
-        raw = call("container", "exec", cid, "/usr/bin/stat", "-c", "%d:%i", "--", STATE, MEDIA)
-        # One namespace observation of both roots. This does not establish
-        # physical separation of nested mounts or their descendants.
-        need(isinstance(raw, bytes) and len(raw) <= 86
-             and re.fullmatch(rb"[0-9]{1,20}:[1-9][0-9]{0,19}\n[0-9]{1,20}:[1-9][0-9]{0,19}\n", raw),
-             "running_mount_identity_unverified")
-        state_root, media_root = (tuple(map(int, line.split(b":"))) for line in raw.splitlines())
-        need(state_root != media_root, "application_and_storage_share_root")
-        need(media_root == host_stamp and host_identity(media_path) == host_stamp,
-             "running_bind_differs_from_host_directory")
-
     def render(iid):
         model = PAIR.read_json(call(*compose_for(iid), "config", "--format", "json"))
         validate_render(model, project, port, subnet, media_path, old["Config"]["Cmd"], old["Config"]["Healthcheck"]["Test"])
@@ -501,7 +564,7 @@ def upgrade(args, *, execute=run):
              and (not pinned or (live["Config"]["Image"] == image_id and live["Config"]["Cmd"] == old["Config"]["Cmd"]))
              and selected(image_id) == cid, "deployment_changed")
         if status == "running":
-            verify_live_bind(cid)
+            observe_live_bind(call, cid, media_path, host_stamp)
         return live
 
     def wait_healthy(cid, expected_image, deployment_network):
@@ -633,7 +696,11 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, epilog=PREVIEW_SCOPE, allow_abbrev=False)
     parser.add_argument("--source-container")
-    parser.add_argument("--image", help="Exact replacement image ID already in this local Docker engine")
+    parser.add_argument("--image", help="Exact local replacement image ID, or approved current ID for --check-owner-status")
+    parser.add_argument("--check-owner-status", metavar="RUNNING_CONTAINER_ID",
+                        help="On an approved split-storage instance, use only with --image CURRENT_IMAGE_ID. "
+                             "Read the local HTTPS owner mode; no login, file check, backup or upgrade. "
+                             "Exit zero means mode observed, not necessarily enrolled.")
     parser.add_argument("--source-pin", type=Path, help="Original absolute pin-docker-native.py override")
     parser.add_argument("--target-pin", type=Path, help="Separate approved override for the replacement image")
     parser.add_argument("--private-parent", help="Existing private directory for the matched backup pair")
@@ -643,7 +710,14 @@ def main():
     parser.add_argument("--inspect-recovery", metavar="RECEIPT",
                         help="Read-only inspection of a saved upgrade and its matching cold pair")
     args = parser.parse_args()
-    if args.inspect_recovery:
+    if args.check_owner_status is not None:
+        if (not args.image or not args.check_owner_status or args.inspect_recovery is not None
+                or args.source_container is not None or args.private_parent is not None or args.apply
+                or args.resume_on_backup_refusal or args.source_pin or args.target_pin
+                or any(sum(arg.split("=", 1)[0] == key for arg in sys.argv[1:]) != 1
+                       for key in ("--check-owner-status", "--image"))):
+            parser.error("--check-owner-status requires only --image CURRENT_IMAGE_ID")
+    elif args.inspect_recovery:
         if (args.source_container or args.image or args.private_parent or args.apply or args.resume_on_backup_refusal
                 or args.source_pin or args.target_pin):
             parser.error("--inspect-recovery cannot be combined with upgrade options")
@@ -652,7 +726,10 @@ def main():
     elif not all((args.source_container, args.image, args.private_parent)) or args.resume_on_backup_refusal and not args.apply:
         parser.error("source, image and private parent required; resumption requires --apply")
     try:
-        result = inspect_recovery(args.inspect_recovery) if args.inspect_recovery else upgrade(args)
+        if args.check_owner_status is not None:
+            result = check_owner_status(args.check_owner_status, args.image)
+        else:
+            result = inspect_recovery(args.inspect_recovery) if args.inspect_recovery else upgrade(args)
         print(json.dumps(result), flush=True)
     except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, subprocess.SubprocessError) as exc:
         reason = exc.args[0] if type(exc) in (ValueError, BackupMetadataRefusal) and exc.args else ""

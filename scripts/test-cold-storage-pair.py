@@ -191,6 +191,121 @@ class PairedBackupInventory(unittest.TestCase):
                 self.assertEqual(list(dest.iterdir()), [])
 
 
+class StorageOwnerStatus(unittest.TestCase):
+    def test_exact_split_owner_probe(self):
+        for mode in ("owner_enrolled_login_not_checked", "owner_enrollment_required", "owner_recovery_required"):
+            with self.subTest(mode=mode):
+                self.exercise(mode)
+
+    def test_no_unverified_probe_or_status(self):
+        for failure in ("image", "origin", "volume", "shared", "engine", "restart", "host", "app",
+                        "mount", "late", "reply", "timeout", "mixed", "missing", "duplicate"):
+            with self.subTest(failure=failure):
+                self.exercise("owner_enrolled_login_not_checked", failure)
+
+    def exercise(self, mode, failure=None):
+        import re
+        t = upgrade_tool
+        cid, image = "a" * 64, "sha256:" + "b" * 64
+        port, subnet = "17666", "172.30.92.0/24"
+        addr, origin = "127.0.0.1:" + port, "https://localhost:" + port
+        command = ["-data", t.STATE, "-listen", addr, "-container-bind", "0.0.0.0:" + port,
+                   "-password-policy", t.STATE + "/password-policy.json", "-container-management-network", subnet,
+                   "-management-origin", origin, "-management-tls-input", t.STATE + "/management-tls.json"]
+        ca = t.STATE + "/management-ca.pem"
+        health = ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", addr,
+                  "-management-origin", origin, "-management-ca", ca]
+        ports = {port + "/tcp": [{"HostIp": "127.0.0.1", "HostPort": port}]}
+        app = {"Name": "lab_happy_data", "Type": "volume", "Source": "/fixture/app",
+               "Driver": "local", "Destination": t.STATE, "RW": True}
+        media = {"Type": "bind", "Source": "/fixture/files", "Destination": t.MEDIA,
+                 "Propagation": "rprivate", "RW": True}
+        endpoint = "unix:///var/run/docker.sock"
+        probes = []
+        calls = []
+
+        def execute(argv, env, timeout):
+            calls.append(argv)
+            if argv == ["docker", "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"]:
+                return json.dumps(endpoint).encode()
+            self.assertEqual(argv[:3], ["docker", "--host", endpoint])
+            op = argv[3:]
+            if op == ["info", "--format", "{{.ID}}"]:
+                return b"engine-changed" if failure == "engine" and probes else b"engine-fixed"
+            if op[:3] == ["container", "inspect", "--format"]:
+                self.assertEqual(op[4:], [cid])
+                self.assertNotIn(".Config.Env", op[3])
+                inspections = sum("--format" in c and "container" in c for c in calls)
+                changed = failure == "restart" and probes or failure == "late" and inspections == 4
+                epoch = "2026-12-11T00:10:00.12345678" + ("8Z" if changed else "9Z")
+                record = {"Id": cid, "Image": "sha256:" + "c"*64 if failure == "image" else image,
+                    "Mounts": [app, media], "RestartCount": 0,
+                    "State": {"Status": "running", "Running": True, "Restarting": False,
+                              "StartedAt": epoch, "Pid": 123, "Health": {"Status": "healthy"}},
+                    "Config": {"Image": image, "User": t.UID, "Entrypoint": ["/usr/local/bin/happy"],
+                               "Labels": {"com.docker.compose.project": "lab", "com.docker.compose.service": "happy",
+                                          "com.docker.compose.oneoff": "False"},
+                               "Cmd": command, "Healthcheck": {"Test": health}, "ExposedPorts": {}},
+                    "HostConfig": {"Privileged": False, "ReadonlyRootfs": True, "PortBindings": ports},
+                    "NetworkSettings": {"Networks": {"lab_happy_storage_management": {}}, "Ports": ports}}
+                def field(match):
+                    name = match[1]
+                    if name.startswith("(index .Config.Labels "):
+                        return json.dumps(record["Config"]["Labels"][name.split('"')[1]])
+                    value = record
+                    for key in name.lstrip(".").split("."):
+                        value = value[key]
+                    return json.dumps(value)
+                return re.sub(r"\{\{json ([^{}]+)\}\}", field, op[3]).encode()
+            if op == ["volume", "inspect", app["Name"]]:
+                return json.dumps([{"Name": app["Name"], "Driver": "local", "Scope": "local",
+                                    "Mountpoint": app["Source"],
+                                    "Options": {"o": "bind"} if failure == "volume" else None}]).encode()
+            if op == ["container", "ls", "-aq", "--no-trunc"]:
+                return ((cid + "\n") * (2 if failure == "shared" else 1)).encode()
+            if op == ["container", "exec", cid, "/usr/bin/stat", "-c", "%d:%i", "--", t.STATE, t.MEDIA]:
+                if failure == "app" and probes:
+                    return b"7:9\n2:3\n"
+                if failure == "mount":
+                    return b"2:3\n2:3\n"
+                return b"1:8\n2:3\n"
+            self.assertEqual(op, ["container", "exec", cid, "/usr/local/bin/happy", "owner-enrollment-status",
+                                   "--listen", addr, "--management-origin", origin, "--management-ca", ca])
+            probes.append(cid)
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(op, timeout)
+            return (mode + "\n" + ("private-test-value" if failure == "reply" else "")).encode()
+
+        if failure == "origin":
+            command[11] = "https://other.invalid:" + port
+        args = ["probe", "--check-owner-status", cid, "--image", image]
+        if failure == "mixed":
+            args.append("--apply")
+        if failure == "missing":
+            args = args[:-2]
+        if failure == "duplicate":
+            args += ["--image", image]
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(t, "run", execute), patch.object(sys, "argv", args), \
+                patch.object(t, "host_identity", side_effect=lambda _: (2, 4 if probes and failure == "host" else 3)), \
+                patch.dict(os.environ, {}, clear=True), patch.object(sys, "stderr", err), redirect_stdout(out):
+            if failure in ("mixed", "missing", "duplicate"):
+                with self.assertRaises(SystemExit) as refused:
+                    t.main()
+                self.assertEqual(refused.exception.code, 2)
+                self.assertFalse(calls)
+                return
+            result = t.main()
+        if failure is None:
+            self.assertEqual(result, 0)
+            self.assertEqual(json.loads(out.getvalue()), {"status": mode, "container": cid, "image": image})
+        else:
+            self.assertEqual(result, 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertNotIn("private-test-value", err.getvalue())
+        self.assertEqual(probes, [] if failure in ("image", "origin", "volume", "shared", "mount") else [cid])
+
+
 class UpgradePinnedStorage(unittest.TestCase):
     def test_pinned_pair_and_standard_tag(self):
         for case in ("preview", "apply", "standard", "missing", "swapped", "same-image",
