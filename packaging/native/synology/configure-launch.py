@@ -27,6 +27,17 @@ hooks = runpy.run_path(str(Path(__file__).with_name("lifecycle.py")))
 require = hooks["require"]
 
 
+class PendingGrant(ValueError):
+    pass
+
+
+def check_fresh_slot(directory, own=None):
+    # Do not strand an interrupted approval beside a second grant. A name
+    # alone can block a fresh grant but can never authorize a staged one.
+    if any(name.startswith(".launch-") and name != own for name in os.listdir(directory)):
+        raise PendingGrant()
+
+
 class PendingInputs:
     """Run the unchanged private-input checks before exposing the new enable file."""
 
@@ -203,6 +214,7 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                     require(grant.read(66) == (pin+"\n").encode("ascii"))
                     inputs = app
                 else:
+                    check_fresh_slot(directory)
                     # Publish from the same locked directory: if the process
                     # exits after rename, no empty staging directory can remain
                     # alongside enable and block the strict backup roster.
@@ -254,6 +266,8 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                     os.fsync(directory)
                     reviewed()
                     return
+                if not resume:
+                    check_fresh_slot(directory, pending.name)
                 require(stamp(pending.lstat()) == staged)
                 publish(pending, directory)
                 os.fsync(directory)
@@ -292,6 +306,10 @@ def main(argv=None):
         return
     try:
         configure(args.binary_sha256[0], revoke=revoke, grant_id=args.grant_id[0] if finish or resume else None, resume=resume)
+    except PendingGrant:
+        parser.exit(1, "Pending grant found. Keep Happy stopped and preserve the files. "
+                       "Only after independent review of a single complete staged grant, "
+                       "use finish-staged-manual-start with its approved --grant-id.\n")
     except (OSError, KeyError, ValueError, TypeError, RecursionError, subprocess.SubprocessError):
         parser.exit(1, "Manual authorization change not confirmed. Check package identity, stopped state, deployment and existing enable file before retrying.\n")
     if finish:

@@ -279,6 +279,36 @@ class ConfigureLaunch(unittest.TestCase):
         return pending, [*self.args[:-1], "finish-staged-manual-start", "--grant-id",
                          f"{before.st_dev}:{before.st_ino}"]
 
+    def test_retry_after_interruption_cannot_bypass_staged_grant(self):
+        pending, args = self.interrupted_grant()
+        original = pending.lstat()
+        data = pending.read_bytes()
+        result = self.call(*self.args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"finish-staged-manual-start", result.stderr)
+        self.assertFalse(os.path.lexists(self.grant))
+        self.assertEqual(list(self.f.app.glob(".launch-*")), [pending])
+        self.assertTrue(os.path.samestat(original, pending.lstat()))
+        self.assertEqual(pending.read_bytes(), data)
+        approved = self.call(*args)
+        self.assertEqual(approved.returncode, 0, approved.stderr)
+        self.assertTrue(os.path.samestat(original, self.grant.lstat()))
+        self.assertFalse(list(self.f.app.glob(".launch-*")))
+        self.assertEqual(self.f.invoke("status"), 3)
+
+    def test_late_foreign_pending_prevents_fresh_publication(self):
+        marker = '                hooks["check_start_inputs"](app, exe)\n'
+        source = self.command.read_text()
+        self.assertEqual(source.count(marker), 1)
+        self.command.write_text(source.replace(marker, marker +
+            '                (app/".launch-other123").write_bytes(b"unrelated")\n'))
+        result = self.call(*self.args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(os.path.lexists(self.grant))
+        other = self.f.app/".launch-other123"
+        self.assertEqual(list(self.f.app.glob(".launch-*")), [other])
+        self.assertEqual(other.read_bytes(), b"unrelated")
+
     def test_finish_staged_grant_after_abrupt_exit_before_publish(self):
         f = self.f
         pending, args = self.interrupted_grant()
