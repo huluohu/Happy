@@ -354,6 +354,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			return
 		}
 		var in storageScheduleInput
+		var read115Revision string
 		var accountReview string
 		var previous *storageScheduleJob
 		var ticket *baiduScheduledWriteReview
@@ -391,6 +392,18 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 			in = storageScheduleInput{SourceFolder: out.Remote, Destination: out.Local, Confirm: out.Confirm, Preset: out.Preset, ReviewedGrant: out.ReviewedGrant}
+		} else if provider == cloudstorage.Official115Provider {
+			var inbound struct {
+				SourceFolder string           `json:"sourceFolder"`
+				Destination  cloudBatchTarget `json:"destination"`
+				Confirm      bool             `json:"confirm"`
+				ReadRevision string           `json:"readRevision"`
+			}
+			if !decodeFrontendTLS(w, r, &inbound) {
+				return
+			}
+			read115Revision = inbound.ReadRevision
+			in = storageScheduleInput{SourceFolder: inbound.SourceFolder, Destination: inbound.Destination, Confirm: inbound.Confirm}
 		} else if provider == "baidu" {
 			var inbound struct {
 				SourceFolder  string           `json:"sourceFolder"`
@@ -588,7 +601,11 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				problem(w, 404, "cloud_storage_unavailable")
 				return
 			}
-			source, e = c.BindOfficial115ScheduledRead(p.Session, in.SourceFolder)
+			source, e = c.BindOfficial115ScheduledRead(p.Session, in.SourceFolder, read115Revision)
+			if e != nil {
+				problem(w, 409, "official115_review_changed")
+				return
+			}
 		} else if provider == "baidu" {
 			b, ok := s.regionalStorage["baidu"].(scheduledBaiduBinder)
 			if !ok {
@@ -691,7 +708,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		// Disconnect may have revoked this lease after the earlier Active
 		// check but before the worker acquired the single admission slot.
-		if isBaiduSchedule(provider) && source.Context().Err() != nil {
+		if (isBaiduSchedule(provider) || provider == cloudstorage.Official115Provider) && source.Context().Err() != nil {
 			s.storageScheduleMu.Unlock()
 			problem(w, 409, "cloud_storage_disconnected")
 			return

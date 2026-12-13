@@ -140,7 +140,7 @@ func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 				}
 				scans = 0
 				defer c.Disconnect("owner")
-				job, err := c.BindOfficial115ScheduledRead("owner", "21")
+				job, err := c.BindOfficial115ScheduledRead("owner", "21", c.Status("owner").Official115ReadRevision)
 				if err != nil {
 					t.Fatal(err)
 				}

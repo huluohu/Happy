@@ -2,6 +2,9 @@ package cloudstorage
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"time"
 )
 
@@ -22,12 +25,19 @@ func official115ReadAllowed(ctx context.Context) bool {
 	guard, _ := ctx.Value(official115ReadGuardKey{}).(func() bool)
 	return guard == nil || guard()
 }
-func (c *BrowserConnection) BindOfficial115ScheduledRead(owner, folder string) (*Official115ScheduledRead, error) {
+func newOfficial115ReadRevision() string {
+	var raw [32]byte
+	rand.Read(raw[:])
+	return hex.EncodeToString(raw[:])
+}
+
+func (c *BrowserConnection) BindOfficial115ScheduledRead(owner, folder, revision string) (*Official115ScheduledRead, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.prune(c.clock())
 	l := c.lease
-	if c.provider != Official115Provider || c.folder != folder || !l.owned(owner) {
+	if c.provider != Official115Provider || c.folder != folder || !l.owned(owner) ||
+		len(revision) != 64 || subtle.ConstantTimeCompare([]byte(l.official115ReadRevision), []byte(revision)) != 1 {
 		return nil, ErrScope
 	}
 	r, ok := l.reader.(*official115Catalog)

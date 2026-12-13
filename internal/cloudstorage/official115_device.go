@@ -277,6 +277,7 @@ func (c *BrowserConnection) PollOfficial115Device(ctx context.Context, owner, ha
 	oldCancel := l.cancel
 	l.ctx, l.cancel = context.WithTimeout(context.Background(), remaining)
 	l.reader, l.expires = reader, grant.expires
+	l.official115ReadRevision = newOfficial115ReadRevision()
 	c.expire115(l, l.ctx)
 	oldCancel()
 	return "connected", nil

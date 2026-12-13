@@ -174,7 +174,7 @@ func TestOfficial115CallbackChecksFixedDirectory(t *testing.T) {
 				t.Fatalf("err=%v scans=%d connected=%t authorized=%t", err, reads.Load(), st.Connected, st.Authorized)
 			}
 			if connected {
-				reader, e := c.BindOfficial115ScheduledRead("owner", folder)
+				reader, e := c.BindOfficial115ScheduledRead("owner", folder, st.Official115ReadRevision)
 				if e != nil || !reader.Active() || st.Awaiting {
 					t.Fatal("current folder is not available for the approved import")
 				}
@@ -184,11 +184,43 @@ func TestOfficial115CallbackChecksFixedDirectory(t *testing.T) {
 						t.Fatal("old authorization page replaced an active scheduled read")
 					}
 				}
-				if _, e := c.BindOfficial115ScheduledRead("owner", "9007199254740992"); !errors.Is(e, ErrScope) {
+				if _, e := c.BindOfficial115ScheduledRead("owner", "9007199254740992", st.Official115ReadRevision); !errors.Is(e, ErrScope) {
 					t.Fatal("another directory inherited the approved scope")
+				}
+				if len(st.Official115ReadRevision) != 64 || c.Status("another-owner").Official115ReadRevision != "" {
+					t.Fatal("review identity not held by the original management session")
+				}
+				for _, stale := range []string{"", "wrong", strings.Repeat("z", 64)} {
+					if _, e := c.BindOfficial115ScheduledRead("owner", folder, stale); !errors.Is(e, ErrScope) {
+						t.Fatal("unreviewed schedule accepted")
+					}
 				}
 				if exchanges.Load() != before || int(reads.Load()) != tc.scans {
 					t.Fatal("duplicate authorization made an upstream request")
+				}
+				if tc.mode == "readable" {
+					c.Disconnect("owner")
+					renew := begin()
+					if c.Status("owner").Official115ReadRevision != "" || reader.Active() {
+						t.Fatal("pending replacement revived old authorization")
+					}
+					if e := complete(renew); e != nil {
+						t.Fatal(e)
+					}
+					next := c.Status("owner").Official115ReadRevision
+					if next == st.Official115ReadRevision || len(next) != 64 {
+						t.Fatal("same folder reused a prior review")
+					}
+					if _, e := c.BindOfficial115ScheduledRead("owner", folder, st.Official115ReadRevision); !errors.Is(e, ErrScope) {
+						t.Fatal("old review bound a new connection to the same folder")
+					}
+					if _, e := c.BindOfficial115ScheduledRead("other", folder, next); !errors.Is(e, ErrScope) {
+						t.Fatal("different owner bound a scheduled reader")
+					}
+					reader, e = c.BindOfficial115ScheduledRead("owner", folder, next)
+					if e != nil || !reader.Active() || renewed.Load() != 2 || exchanges.Load() != 2 || reads.Load() != 2 {
+						t.Fatal("fresh review was not local to the new authorization", e)
+					}
 				}
 				now = now.Add(55 * time.Second)
 				if reader.Active() || reader.Context().Err() == nil {

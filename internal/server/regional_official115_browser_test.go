@@ -389,6 +389,24 @@ func runOwnedOfficial115Browser(t *testing.T, f *official115OwnedFixture, dir st
 			t.Fatal("failed to create a schedule target", got)
 		}
 		f.scheduledTarget = id
+		before := f.calls.Load()
+		checked := js(`(async()=>{
+			const read=` + readonly + `;
+			const [code,body]=await read("status",null);
+			const state=JSON.parse(body);
+			if(code!==200||!/^[0-9a-f]{64}$/.test(state.official115ReadRevision))return false;
+			const {sessionStamp}=await(await fetch("/api/state")).json();
+			const directory=await(await fetch("/api/files/folders?parent="+` + strconv.Quote(id) + `,{headers:{"X-Happy-Session":sessionStamp}})).json();
+			const request={sourceFolder:state.folder,destination:{parent:directory.current.id,parentRevision:directory.current.revision,version:directory.version,generation:directory.generation},confirm:true};
+			for(const r of [request,{...request,readRevision:"0".repeat(64)}]){
+				const [status,reason]=await read("schedule/start",r);
+				if(status!==409||JSON.parse(reason).code!=="official115_review_changed")return false;
+			}
+			return true;
+		})()`)
+		if checked != true || f.calls.Load() != before {
+			t.Fatal("unreviewed scheduled read was not refused locally")
+		}
 		click("选择本机目录")
 		click(folder)
 		js(`(()=>{const fetch0=window.fetch.bind(window);window.scheduleTrace=null;window.fetch=async(path,opts)=>{const r=await fetch0(path,opts);if(path==="/api/cloud-storage/115-open/schedule/start"){window.scheduleTrace={status:r.status,req:opts.body,body:await r.clone().text()}}return r}})()`)

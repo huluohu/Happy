@@ -24,6 +24,10 @@ type BrowserStatus struct {
 	// already connected Baidu lease in this management session.
 	BaiduDisconnectRevision string `json:"baiduDisconnectRevision,omitempty"`
 
+	// Opaque selector only; an authenticated owner and the same live
+	// connection are still required to start a local scheduled import.
+	Official115ReadRevision string `json:"official115ReadRevision,omitempty"`
+
 	Official115Device   bool     `json:"official115Device,omitempty"`
 	QuarkOwnedWrite     bool     `json:"quarkOwnedWrite,omitempty"`
 	AlipanQR            bool     `json:"alipanQR,omitempty"`
@@ -79,6 +83,7 @@ type BrowserConnection struct {
 
 type browserLease struct {
 	baiduDisconnectRevision string
+	official115ReadRevision string
 
 	owned115PairBinding    string
 	owner                  string
@@ -222,6 +227,9 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 		s.Authorized = l.reader != nil || l.grant != ""
 		s.Connected = l.reader != nil
 		if s.Connected {
+			if c.provider == Official115Provider {
+				s.Official115ReadRevision = l.official115ReadRevision
+			}
 			s.BaiduGrantID = l.baiduDirectoryGrant
 			if c.provider == "baidu" && owner != "" {
 				s.BaiduDisconnectRevision = l.baiduDisconnectRevision
@@ -369,6 +377,9 @@ func (c *BrowserConnection) Complete(ctx context.Context, owner, state, code str
 		return ErrScope
 	}
 	l.reader = reader
+	if c.provider == Official115Provider && reader != nil {
+		l.official115ReadRevision = newOfficial115ReadRevision()
+	}
 	if c.provider == "baidu" && reader != nil {
 		l.baiduDisconnectRevision = newBaiduDisconnectRevision()
 	}

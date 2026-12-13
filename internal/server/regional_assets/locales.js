@@ -303,6 +303,13 @@ translations["lzh-Hant"].push("未啟：原盤掛載之獨識未可驗。請核�
 translations.en.push("Not started: the original mount could not be identified. Check the volume and system support for unique mount IDs.","Stopped: the original mount could not be verified. Check the volume and both folders. Completed writes have not been undone.");
 translations.fr.push("Non démarré : impossible de vérifier le montage initial. Vérifiez le volume et la prise en charge des identifiants de montage uniques.","Arrêt : impossible de vérifier le montage initial. Vérifiez le volume et les deux dossiers. Les écritures terminées sont conservées.");
 translations.eo.push("Ne komencita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj la sisteman subtenon por unikaj muntaj identigiloj.","Haltigita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj ambaŭ dosierujojn. Finitaj skriboj restas.");
+keys.push("official115ReviewChanged","official115StartUnknown");
+translations["zh-Hans"].push("无法确认原 115 授权，未启动。请刷新页面后重新选择本地目录。","无法确认 115 定时导入是否已启动。请先检查任务状态，勿重复提交。");
+translations["zh-Hant"].push("無法確認原 115 授權，未啟動。請重新整理頁面後再選取本機目錄。","無法確認 115 定時匯入是否已啟動。請先檢查工作狀態，勿重複提交。");
+translations["lzh-Hant"].push("115 舊授未驗，事未啟。請重載此頁，復擇本機之錄。","115 定時匯入未明。先察其況，勿復啟。");
+translations.en.push("Original 115 approval not confirmed. Nothing started. Reload and choose the local folder again.","115 import start unconfirmed. Check the job before trying again.");
+translations.fr.push("Autorisation 115 initiale non confirmée. Rien n’a démarré. Rechargez et choisissez à nouveau le dossier local.","Démarrage de l’import 115 non confirmé. Vérifiez la tâche avant de réessayer.");
+translations.eo.push("La origina rajtigo de 115 ne estas konfirmita. Nenio komenciĝis. Reŝargu kaj reelektu la lokan dosierujon.","Komenco de la importo de 115 ne konfirmita. Kontrolu la taskon antaŭ reprovo.");
 keys.push("official115ReadReconnect","official115ListRefused");
 translations["zh-Hans"].push("115 已断开。请重新授权后再浏览目录。","未能核对 115 目录。请重新浏览。");
 translations["zh-Hant"].push("115 已斷開。請重新授權後再瀏覽目錄。","未能核對 115 目錄。請重新瀏覽。");

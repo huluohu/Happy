@@ -32,6 +32,12 @@
     const r = await fetch("/api/cloud-storage/" + provider + "/" + action, init);
     if (!r.ok) {
       const failure=Object.assign(Error("refused"),{status:r.status});
+      if(provider==="115-open"&&action==="schedule/start"&&r.status===409&&!r.redirected){
+        try {
+          const detail=await r.json();
+          failure.stale115Review=detail?.code==="official115_review_changed"&&Object.keys(detail).length===1;
+        } catch { /* A lost response does not prove the job was refused. */ }
+      }
       if(provider==="115-open"&&["list","download-reviewed","import"].includes(action)&&r.status===409&&!r.redirected){
         try {
           const detail=await r.json();
@@ -934,6 +940,11 @@
         scheduleConnected=!!state.connected;
         scheduleFolder=state.folder;
         scheduleGrant=typeof state.baiduDirectoryGrant==="string"?state.baiduDirectoryGrant:null;
+        if(open115){
+          scheduleGrant=state.authorized===true&&typeof state.official115ReadRevision==="string"&&
+            /^[0-9a-f]{64}$/.test(state.official115ReadRevision)?state.official115ReadRevision:null;
+          scheduleConnected=scheduleConnected&&!!scheduleGrant;
+        }
         scheduleSelection="";
         lastUploadIssue=null;
         if(alipanPair){alipanReceipt=null;alipanCheckKey=null;scheduleStatusRead=null;}
@@ -950,6 +961,7 @@
         }
         add(schedulePanel,"h3",t(open115?"official115Schedule":quark&&pair?"quarkTimedPair":quark&&outbound?"quarkOwnedOutbound":pair?"baiduPairSchedule":outbound?"baiduUploadSchedule":"baiduSchedule"));
         add(schedulePanel,"p",t(open115?"official115ScheduleScope":quark&&pair?"quarkTimedPairScope":quark&&outbound?"quarkOwnedOutboundScope":quark?"quarkOwnedScheduleScope":pair?"baiduPairScheduleScope":outbound?"baiduUploadScheduleScope":"baiduScheduleScope"));
+        if(open115&&state.connected&&!scheduleConnected)add(schedulePanel,"p",t("official115ReviewChanged"));
         const pick=add(schedulePanel,"div");
         pick.dataset.scheduleTarget="";
         if(supportsPreset){add(schedulePanel,"div").dataset.baiduPreset="";queueMicrotask(()=>paintPreset().catch(()=>{}));}
@@ -969,6 +981,7 @@
         if(pair&&(provider==="baidu"||ref115))add(schedulePanel,"ul").dataset.regionalTimedPairRows="";
         if(baiduPair||baiduOutbound)add(schedulePanel,"div").dataset.baiduScheduledRecovery="";
         const choose=button(schedulePanel,t("baiduScheduleChoose"),()=>{
+          if(open115&&(!choose.isConnected||!scheduleConnected||scheduleMutation||scheduleActive))return;
           clearBaiduEdit();
           return chooseScheduleFolder("root",pick);
         });
@@ -1154,6 +1167,28 @@
             if(!alipanReady()||!current()||document.hidden||preset!==prior)return;
             observeAlipan(null);
           }
+          if(open115){
+            // Re-read only Happy's local status. Never substitute a new
+            // connection for the one shown when choosing the destination.
+            if(!current()||document.hidden||scheduleActive||scheduleMutation||!editGrant)return;
+            checkingGrant=true;
+            let valid=false;
+            try{
+              const r=await req(provider,"status");
+              const now=r.status===200&&!r.redirected&&await r.json();
+              valid=now?.available===true&&now.connected===true&&now.authorized===true&&!now.awaiting&&
+                now.folder===scheduleFolder&&now.official115ReadRevision===editGrant&&
+                (now.official115Device===true)===device115Mode;
+            }catch{ /* Cannot confirm the selection. */ }
+            finally{checkingGrant=false;}
+            if(!current()||document.hidden||scheduleActive||scheduleMutation)return;
+            if(!valid||editGrant!==scheduleGrant){
+              schedulePick++;
+              pick.replaceChildren();
+              report(t("official115ReviewChanged"));
+              return;
+            }
+          }
           if(freshBaidu&&(scheduleMutation||!grantCurrent()))return;
           if(denial)denial.textContent="";
           if(reviewingSavedBaidu){savedStartNotice=null;showSavedStartNotice();}
@@ -1212,11 +1247,20 @@
               clearBaiduScheduleCheck();
             }
             submitted=true;
-            await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:scheduleSelection||scheduleFolder,localSource:local,...(prior?{presetId:prior.id}:{}),...(reviewedGrant?{reviewedGrant}:{}),...(directBaidu?{accountReview}:{})}:
-              {confirm:true,sourceFolder:scheduleFolder,destination:local,...(inboundBaidu?{reviewedGrant}:{})});
-            if((denial||freshBaidu)&&!current())return;
+            const startResponse=await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:scheduleSelection||scheduleFolder,localSource:local,...(prior?{presetId:prior.id}:{}),...(reviewedGrant?{reviewedGrant}:{}),...(directBaidu?{accountReview}:{})}:
+              {confirm:true,sourceFolder:scheduleFolder,destination:local,...(inboundBaidu?{reviewedGrant}:open115?{readRevision:editGrant}:{})});
+            if(open115&&(startResponse.status!==200||startResponse.redirected))throw Error();
+            if((denial||freshBaidu||open115)&&!current())return;
             pick.replaceChildren();schedulePick++;
           }catch(e){
+            if(open115&&submitted){
+              if(current()){
+                schedulePick++;
+                pick.replaceChildren();
+                report(t(e?.stale115Review?"official115ReviewChanged":"official115StartUnknown"));
+              }
+              return;
+            }
             if(freshBaidu&&submitted){
               if(current()){
                 schedulePick++;
@@ -1299,7 +1343,11 @@
     const callback115Status=(s,folder)=>{
       if(s?.available!==true||typeof folder!=="string"||!/^(0|[1-9][0-9]{0,19})$/.test(folder)||s.folder!==folder)return false;
       const allowed=["available","connected","folder"];
-      if(s.connected===true&&s.authorized===true)allowed.push("authorized");
+      if(s.connected===true&&s.authorized===true){
+        allowed.push("authorized");
+        if(typeof s.official115ReadRevision==="string"&&/^[0-9a-f]{64}$/.test(s.official115ReadRevision))
+          allowed.push("official115ReadRevision");
+      }
       else if(s.connected!==false)return false;
       else if(s.awaiting===true)allowed.push("awaiting");
       return Object.keys(s).every(k=>allowed.includes(k));
