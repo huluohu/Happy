@@ -78,6 +78,44 @@ class Handoff(unittest.TestCase):
         if ok:
             return json.loads(out.getvalue())
 
+    def test_reported_dsm_micro_version_keeps_original_spk(self):
+        self.args[self.args.index("--dsm-version")+1] = "7.2.2-72806"
+        originals = {Path(p):Path(p).read_bytes() for p in (self.old[0],self.old[2],self.new[0],self.new[2])}
+        result = self.run_cli(self.args, True)
+        for path, expected in originals.items():
+            self.assertEqual(path.read_bytes(), expected)
+        self.assertEqual(result["archiveSHA256"], self.new[-1])
+        self.assertEqual(Path(self.args[-1]).read_bytes(), Path(self.new[2]).read_bytes())
+        self.assertFalse(result["compatibilityVerified"])
+        self.assertFalse(result["installationAuthorized"])
+
+    def test_reported_dsm_update_arm_still_checks_both_package_minima(self):
+        self.old = self.package("previous-arm", "1.9-9", "rtd1619b", "7.1-72806", 183)
+        self.new = self.package("incoming-arm", "1.10-10", "rtd1619b", "7.2-72805", 183)
+        self.record["binary"] = sha(self.f.program)
+        self.seal()
+        self.args[self.args.index("--dsm-arch")+1] = "rtd1619b"
+        self.args[-1] = str(self.out/"Happy-1.10-10-rtd1619b.spk")
+        i = self.args.index("--dsm-version")+1
+        for value in ("7.2.2-72805 Update 3", "7.1.9-72806 Update 3"):
+            self.args[i] = value
+            self.run_cli(self.args)
+            self.assertFalse(Path(self.args[-1]).exists())
+        self.args[i] = "7.2.2-72806 Update 3"
+        result = self.run_cli(self.args, True)
+        self.assertEqual(result["archiveSHA256"], self.new[-1])
+        self.assertFalse(result["liveStateVerified"])
+
+    def test_reported_dsm_version_rejects_unknown_labels_and_overflow(self):
+        for value in ("7.2.2-72805 Update 99", "7.2.2-72806 RC", "7.2.2-72806 Update 0",
+                      "7.2.2-72806 Update 1x", "7.2.2-72806 Update 2147483648",
+                      "7.2.2147483648-72806", "7.2.2-2147483648", "7.2.2.1-72806",
+                      "7.2.2-72806\n", "DSM 7.2.2-72806", "8.0.0-80000"):
+            with self.subTest(version=value):
+                self.args[self.args.index("--dsm-version")+1] = value
+                self.run_cli(self.args)
+                self.assertFalse(Path(self.args[-1]).exists())
+
     def test_package_handoff_is_exact_and_not_authority(self):
         result = self.run_cli(self.args, True)
         self.assertEqual(result["status"], "unsigned-handoff-copied")

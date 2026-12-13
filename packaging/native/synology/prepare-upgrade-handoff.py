@@ -5,6 +5,8 @@ Supply separately approved old and new Happy review and archive hashes, the
 private V2 receipt copy with its independent digest and original registration
 digest, and the private one-line stdout of compare-v2. Get the installed
 version, exact DSM architecture label and DSM version from the operator.
+Use the numeric DSM version, e.g. 7.2-72806, 7.2.2-72806 or
+"7.2.2-72806 Update 3". The update suffix never increases the build.
 These statements are not device attestations. Never provide application or
 media archives. Does not install, sign, contact DSM or establish compatibility.
 """
@@ -70,15 +72,25 @@ def compare(args, binary):
          "unexpected registration or marker")
 
 
+def reported_dsm(value):
+    # Release labels may include a micro version and update suffix. DSM
+    # INFO os_min_ver deliberately only uses major.minor-build.
+    match = re.fullmatch(r"(7\.[0-9]{1,2})(\.[0-9]{1,10})?-([0-9]{5,10})(?: Update ([1-9][0-9]{0,9}))?", value)
+    need(match and int(match[4] or "0") <= 2**31-1, "unsupported DSM version label")
+    major_minor, micro, build, _ = match.groups()
+    feature, serial = parts(major_minor+(micro or "")+"-"+build)
+    return major_minor+"-"+build, feature, serial
+
+
 def package(specification, args):
     review, pin, archive, expected = specification
     for path in (Path(review), Path(archive)):
         need(path.is_absolute() and path.resolve(strict=True) == path, "canonical paths required")
     r = spk.review_input(review, pin)
+    label, feature, serial = reported_dsm(args.dsm_version)
     need(r["dsmArch"] == args.dsm_arch
-         and spk.META.identifiers("Happy", r["version"], r["dsmArch"], args.dsm_version),
+         and spk.META.identifiers("Happy", r["version"], r["dsmArch"], label),
          "unmatched DSM target")
-    feature, serial = parts(args.dsm_version)
     required, floor = parts(r["minimumDSM"])
     need(feature >= required and serial >= floor >= 40314, "unsupported target floor")
     content = spk.read_retained(Path(archive), expected, args.dsm_arch, r)
