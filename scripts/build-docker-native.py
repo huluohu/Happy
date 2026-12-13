@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Export two local Docker archives using the Linux programs produced by package.sh."""
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import stat
 import subprocess
@@ -90,7 +92,32 @@ def build_argv(revision, source, arch, product, *, source_epoch, bundled=False):
             '--output', 'type=docker,dest=-', '-']
 
 
-def verify_pair_member(row, source):
+def check_creation(config, epoch):
+    # BuildKit clamps, not necessarily replaces, the image time. Never
+    # compare inherited base history with this checkout's epoch. If the
+    # top-level time was omitted, require the final new history timestamp.
+    created = config.get('created')
+    if created is None:
+        history = config.get('history')
+        if isinstance(history, list) and history and isinstance(history[-1], dict):
+            created = history[-1].get('created')
+    invalid = 'invalid Docker image creation time'
+    require(isinstance(created, str), invalid)
+    parts = re.fullmatch(r'([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})'
+                         r'(?:\.([0-9]{1,9}))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])', created)
+    require(parts is not None, invalid)
+    try:
+        instant = datetime.fromisoformat(parts[1] + parts[3])
+    except ValueError:
+        raise ValueError(invalid) from None
+    # fromisoformat truncates sub-microsecond digits. Compare the whole
+    # second separately so epoch + 1 ns cannot pass as an exact match.
+    limit = datetime.fromtimestamp(epoch, timezone.utc)
+    require(instant < limit or (instant == limit and not int(parts[2] or '0')),
+            'Docker image creation time exceeds the approved source epoch')
+
+
+def verify_pair_member(row, source, epoch):
     # Each archive has passed the cohort's image/layer and revision checks.
     # Recheck the finished pair, including the repository requested by the
     # operator: a Git commit can exist in more than one repository.
@@ -99,6 +126,7 @@ def verify_pair_member(row, source):
     with tarfile.open(path) as archive:
         manifest = COHORT['metadata'](archive, 'manifest.json')
         config = COHORT['metadata'](archive, manifest[0]['Config'])
+        check_creation(config, epoch)
         require(config['config']['Labels'].get('org.opencontainers.image.source') == source,
                 'Docker repository label differs from the requested source')
 
@@ -283,12 +311,12 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
         rows.append(row)
     require(NATIVE['source_identity'](ROOT) == source, 'source changed during distribution build')
     for row in rows:
-        verify_pair_member(row, plan['source'])
+        verify_pair_member(row, plan['source'], source['sourceDateEpoch'])
     if oci_layout:
         index, inventory, bindings, oci_receipt = write_layout(output, rows, source, products, plan['source'])
         require(NATIVE['source_identity'](ROOT) == source, 'source changed during OCI export')
         for row in rows:
-            verify_pair_member(row, plan['source'])
+            verify_pair_member(row, plan['source'], source['sourceDateEpoch'])
     if publish is not None:
         for row in rows:
             row['path'] = str(publish / Path(row['path']).name)

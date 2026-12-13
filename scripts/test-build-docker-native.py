@@ -1,4 +1,5 @@
 """Local Git and Buildx boundary fixtures. No Docker daemon, download or product execution."""
+from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
 import io
@@ -116,7 +117,7 @@ class NativeDistribution(unittest.TestCase):
 
     def export(self, source='https://github.com/example/happy', *, replace_amd64=False, oci=False,
                damage=None, wrong_arch=False, scratch_on_output=False, omit_on_arm=False, frp_dir=None, bundled=None,
-               cross_layers=False, late_damage=None, on_arm=None, alias=None):
+               cross_layers=False, late_damage=None, on_arm=None, alias=None, adjust_time=None):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
         build.__globals__['ROOT'] = self.root
@@ -228,6 +229,10 @@ class NativeDistribution(unittest.TestCase):
                 config['rootfs']['diff_ids'].insert(0, 'sha256:' + hashlib.sha256(base.getvalue()).hexdigest())
                 if wrong_arch and arch == 'arm64':
                     config['architecture'] = 'amd64'
+            stamp = datetime.fromtimestamp(int(epoch), timezone.utc)
+            config['created'] = stamp.isoformat()
+            if adjust_time:
+                adjust_time(arch, config, stamp)
             manifest = [dict(Config='config.json', Layers=list(layers))]
             extra = {}
             if alias == (arch, 'tags'):
@@ -533,6 +538,51 @@ class NativeDistribution(unittest.TestCase):
             _, calls = self.export()
             self.assertEqual(calls, ['amd64', 'arm64'])
             self.assertEqual(os.environ['SOURCE_DATE_EPOCH'], ambient)
+
+    @linux_oci
+    def test_export_rejects_unclamped_or_unconfirmed_image_times(self):
+        for oci, target, defect in ((False, 'amd64', 'future'), (True, 'arm64', 'nanosecond'),
+                                    (True, 'amd64', 'invalid'), (False, 'arm64', 'missing'),
+                                    (True, 'arm64', 'unconfirmed')):
+            def adjust(arch, config, stamp):
+                if arch != target:
+                    return
+                config['history'] = [{'created': stamp.isoformat()}]
+                if defect == 'future':
+                    config['created'] = (stamp + timedelta(seconds=1)).isoformat()
+                elif defect == 'nanosecond':
+                    config['created'] = stamp.strftime('%Y-%m-%dT%H:%M:%S.000000001Z')
+                elif defect == 'invalid':
+                    config['created'] = '1999-02-30T00:00:00Z'
+                else:
+                    del config['created']
+                    if defect == 'missing':
+                        del config['history']
+                    else:
+                        config['history'].append({})
+
+            with self.subTest(oci=oci, target=target, defect=defect):
+                fixture = NativeDistribution()
+                fixture.setUp()
+                self.addCleanup(fixture.doCleanups)
+                with self.assertRaisesRegex(ValueError, 'Docker image creation time'):
+                    fixture.export(oci=oci, adjust_time=adjust)
+                self.assertFalse((fixture.root / 'bin/packages/happy-docker-v1').exists())
+
+    @linux_oci
+    def test_export_accepts_older_cache_and_final_history_with_offset(self):
+        def adjust(arch, config, stamp):
+            # A base image timestamp need not have been clamped by this build.
+            config['history'] = [{'created': (stamp + timedelta(days=1)).isoformat()}]
+            if arch == 'amd64':
+                config['created'] = (stamp - timedelta(seconds=1)).strftime('%Y-%m-%dT%H:%M:%S.999999999Z')
+            else:
+                del config['created']
+                config['history'].append({'created': stamp.astimezone(timezone(timedelta(hours=8))).isoformat()})
+
+        result, calls = self.export(oci=True, adjust_time=adjust)
+        self.assertEqual(calls, ['amd64', 'arm64'])
+        self.assertEqual(len(result['artifacts']), 2)
 
     def test_pair_export_uses_both_verified_inputs_and_checks_last_layer(self):
         result, calls = self.export()
