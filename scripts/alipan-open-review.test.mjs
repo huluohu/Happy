@@ -299,3 +299,115 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
   assert.ok(button("authorize"));
  });
 }
+
+// A disconnect acknowledgement and the current local grant are different facts.
+for(const mode of ["ack","invalid-folder","missing-grant","lost","still-connected","wrong-folder","unknown","redirect",
+  "forbidden","stale","detached","during","verified-import","lost-import","pending-import","old-check"]){
+ test("Alipan official disconnect: "+mode,async()=>{
+  const body=new Element("body"),root=new Element("main"),notice=new Element("p");
+  body.append(root);body.append(notice);
+  const pane=()=>root.all().find(n=>n.id==="provider-alipan-open");
+  const button=label=>pane().all().find(n=>n.tag==="button"&&n.textContent===label);
+  const prefix="/api/cloud-storage/alipan-open/",calls=[];
+  const reply=(value,status=200,redirected=false)=>({ok:status===200,status,redirected,json:async()=>value});
+  const off={available:true,connected:false,folder:"approved"},on={...off,connected:true,authorized:true};
+  const file={id:"owned",kind:"binary",name:"one.txt",bytes:5,version:"ali-v1."+"a".repeat(64)};
+  let release,started;
+  const paused=new Promise(done=>{started=done;});
+  const pause=()=>new Promise(done=>{release=done;started();});
+  const fetch=async(url,init)=>{
+   if(url==="/api/state")return reply({sessionStamp:"owned"});
+   if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",revision:3},version:2,generation:1,children:[]});
+   if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
+   const op=url.slice(prefix.length);
+   calls.push(op);
+   if(op==="list")return reply({coverage:"authorized-subset",entries:[file]});
+   if(op==="import"){
+    if(mode==="lost-import")throw Error();
+    if(mode==="pending-import")await pause();
+    return reply({name:file.name,bytes:file.bytes,sha256:"b".repeat(64)});
+   }
+   if(op==="disconnect"){
+    if(mode==="during")await pause();
+    if(mode==="lost")throw Error();
+    return reply({disconnected:true});
+   }
+   if(op!=="status")throw Error();
+   if(calls.length===1){
+    if(mode==="invalid-folder")return reply({...on,folder:"root"});
+    if(mode==="missing-grant")return reply({...on,authorized:false});
+    return reply(on);
+   }
+   if(calls.filter(c=>c==="status").length===2){
+    if(mode==="still-connected")return reply(on);
+    if(mode==="wrong-folder")return reply({...off,folder:"other"});
+    if(mode==="unknown"||mode==="old-check")throw Error();
+    if(mode==="redirect")return reply(off,200,true);
+    if(mode==="forbidden")return reply({},403);
+   }
+   return reply(off);
+  };
+  await vm.runInNewContext(source,{fetch,URL,structuredClone,window:{setInterval(){}},
+   document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)}});
+  const disconnect=button("disconnect"),browse=button("browse");
+  const expected=["status"];
+  let pending;
+  if(mode.endsWith("-import")){
+   await browse.click();await button("importChoose").click();
+   pending=button("importConfirm").click();
+   if(mode==="pending-import")await paused;else await pending;
+   expected.push("list","import");
+  }
+  if(mode==="detached")disconnect.remove();
+  const run=disconnect.click();
+  if(mode==="during"){
+   await paused;
+   assert.equal(button("browse"),undefined);
+   await browse.click();
+   release();
+  }
+  await run;
+  if(["detached","invalid-folder","missing-grant"].includes(mode)){assert.deepEqual(calls,expected);return;}
+  expected.push("disconnect","status");
+  if(mode==="pending-import"){release();await pending;}
+  if(mode==="stale"){await disconnect.click();await browse.click();}
+  if(mode==="still-connected"){
+   assert.ok(button("browse"));
+   assert.equal(notice.textContent,"alipanOpenStillConnected");
+  }else{
+   if(["wrong-folder","unknown","redirect","forbidden","old-check"].includes(mode)){
+    assert.equal(button("authorize"),undefined);
+    assert.equal(button("disconnect"),undefined);
+    assert.equal(notice.textContent,"alipanOpenDisconnectUnknown");
+    const check=button("alipanOpenRecheck");
+    await check.click();expected.push("status");
+    if(mode==="old-check")await check.click();
+   }
+   assert.ok(button("authorize"));
+   assert.equal(button("browse"),undefined);
+   assert.equal(notice.textContent,"alipanOpenReconnect");
+  }
+  if(mode==="verified-import")assert.ok(pane().all().some(n=>n.textContent==="SHA-256 "+"b".repeat(64)));
+  if(["lost-import","pending-import"].includes(mode)){
+   assert.ok(pane().all().some(n=>n.textContent==="importCheck"));
+   assert.ok(pane().all().some(n=>n.textContent==="one.txt → root"));
+  }
+  assert.deepEqual(calls,expected);
+ });
+}
+
+test("Alipan connection checks are localized",()=>{
+ const translations=fs.readFileSync(new URL("../internal/server/regional_assets/locales.js",import.meta.url),"utf8");
+ for(const key of ["alipanOpenDisconnectUnknown","alipanOpenRecheck","alipanOpenStillConnected"]){
+  const labels=new Set();
+  for(const locale of ["zh-Hans","zh-Hant","lzh-Hant","en","fr","eo"]){
+   const window={};
+   vm.runInNewContext(translations,{window,document:{documentElement:{},querySelectorAll:()=>[],querySelector:()=>null},
+    localStorage:{getItem:()=>JSON.stringify({locale})}});
+   const label=window.happyRegionalTranslate(key);
+   assert.ok(label&&label!==key);
+   labels.add(label);
+  }
+  assert.equal(labels.size,6);
+ }
+});

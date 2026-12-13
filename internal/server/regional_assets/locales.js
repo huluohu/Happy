@@ -632,6 +632,13 @@ translations["lzh-Hant"].push("阿里雲盤已斷。請復授權而後覽。");
 translations.en.push("Alipan is disconnected. Authorize it again to browse.");
 translations.fr.push("Alipan est déconnecté. Autorisez à nouveau l’accès pour parcourir vos fichiers.");
 translations.eo.push("Alipan estas malkonektita. Rajtigu ĝin denove por foliumi.");
+keys.push("alipanOpenDisconnectUnknown","alipanOpenRecheck","alipanOpenStillConnected");
+translations["zh-Hans"].push("无法确认阿里云盘是否已断开。请重新核对连接状态。","只核对连接状态","当前会话仍连接着阿里云盘。请确认后再决定是否断开。");
+translations["zh-Hant"].push("無法確認阿里雲盤是否已斷開。請重新核對連線狀態。","只核對連線狀態","目前工作階段仍連著阿里雲盤。請確認後再決定是否中斷連線。");
+translations["lzh-Hant"].push("阿里雲藏斷否未明，請復查。","惟查通斷","今尚通阿里雲藏，請察而後斷。");
+translations.en.push("Could not confirm whether Alipan is disconnected. Check the connection again.","Check connection only","This session is still connected to Alipan. Review the connection before deciding whether to disconnect.");
+translations.fr.push("Impossible de confirmer la déconnexion d’Alipan. Vérifiez à nouveau la connexion.","Vérifier la connexion uniquement","Cette session est toujours connectée à Alipan. Vérifiez la connexion avant de décider de la couper.");
+translations.eo.push("Ne eblis konfirmi la malkonekton de Alipan. Kontrolu la konekton denove.","Nur kontroli la konekton","Ĉi tiu seanco ankoraŭ estas konektita al Alipan. Kontrolu la konekton antaŭ ol decidi ĉu malkonekti.");
 let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";

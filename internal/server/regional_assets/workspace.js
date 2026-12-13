@@ -1596,13 +1596,16 @@
       });
       preview.dataset.action=write?"baidu-fill-preview":"baidu-compare";
     };
-    const alipanDisconnected = async (folder) => {
+    let alipanImportReceipt;
+    const readAlipanGrant = async (folder, includeConnected=false) => {
       try {
         const response=await req(provider,"status");
         if(response.status!==200||response.redirected)return;
         const now=await response.json();
-        if(now?.available===true&&now.connected===false&&typeof folder==="string"&&folder&&
-           now.folder===folder&&Object.keys(now).every(key=>["available","connected","folder"].includes(key)))return now;
+        if(now?.available!==true||typeof folder!=="string"||!folder||now.folder!==folder)return;
+        if(now.connected===false&&Object.keys(now).every(key=>["available","connected","folder"].includes(key)))return now;
+        if(includeConnected&&now.connected===true&&now.authorized===true&&
+           Object.keys(now).every(key=>["available","connected","folder","authorized"].includes(key)))return now;
       } catch { /* A failed status read does not establish disconnection. */ }
     };
     const renderSingleImport = async (folder, lineage, file, listed, remoteFolder) => {
@@ -1634,6 +1637,7 @@
         if(openAli){
           if(submitted||!confirm.isConnected)return;
           submitted=true;
+          alipanImportReceipt={turn:generation,lines:[file.name+" → "+folderPath.join(" / "),t("importCheck")]};
         }
         choices.replaceChildren();
         add(importPanel,"p",t("checking"));
@@ -1646,8 +1650,10 @@
           if (item.name!==file.name || item.bytes!==file.bytes || !/^[a-f0-9]{64}$/.test(item.sha256)) throw Error();
           if (generation !== importLoad || listed !== pageGeneration) return;
           importPanel.replaceChildren();
-          add(importPanel,"p",t("importSuccess") + " " + folderPath.join(" / ") + " / " + item.name);
+          const success=t("importSuccess") + " " + folderPath.join(" / ") + " / " + item.name;
+          add(importPanel,"p",success);
           add(importPanel,"p","SHA-256 " + item.sha256);
+          if(openAli)alipanImportReceipt={turn:generation,lines:[success,"SHA-256 "+item.sha256]};
         } catch (error) {
           if (generation !== importLoad || listed !== pageGeneration) return;
           if (provider === "baidu" && error?.status === 410) {
@@ -1661,7 +1667,7 @@
           add(importPanel,"p",t("importCheck"));
           if(openAli&&error?.alipanReadRefused){
             // A lost acknowledgement is not proof of a failed local save. Never retry.
-            const now=await alipanDisconnected(remoteFolder);
+            const now=await readAlipanGrant(remoteFolder);
             if(!now||generation!==importLoad||listed!==pageGeneration)return;
             await paint(null,now);
             if(pageGeneration===listed+1&&importLoad===generation+1){
@@ -2799,7 +2805,7 @@
             if(openAli&&e?.alipanReadRefused){
               // Read Happy's status once. Never replay the transfer or start OAuth here.
               if(turn!==importLoad)return;
-              const now=await alipanDisconnected(s.folder);
+              const now=await readAlipanGrant(s.folder);
               if(generation!==pageGeneration||turn!==importLoad)return;
               if(now&&!importPanel.children.length){
                 await paint(null,now);
@@ -3022,8 +3028,51 @@
             updateSelection();
           }
         };
-        button(actions,t("browse"),()=>browse()).dataset.action=provider+"-browse";
+        const listButton=button(actions,t("browse"),()=> (!openAli||listButton.isConnected)&&browse());
+        listButton.dataset.action=provider+"-browse";
         const disconnect=button(actions, t("disconnect"), async () => {
+          if(openAli){
+            if(!disconnect.isConnected)return;
+            if(s.connected!==true||s.authorized!==true||typeof s.folder!=="string"||
+               !/^[A-Za-z0-9_-]{1,192}$/.test(s.folder)||s.folder==="root"){
+              report(t("alipanOpenDisconnectUnknown"));
+              return;
+            }
+            // Retire this view synchronously. An acknowledgement alone says
+            // nothing about a later grant, and a lost reply is not a retry.
+            const receipt=alipanImportReceipt?.turn===importLoad?alipanImportReceipt.lines:[];
+            alipanImportReceipt=null;
+            clearCurrentView();
+            const generation=pageGeneration;
+            const showReceipt=()=>{for(const line of receipt)add(importPanel,"p",line);};
+            showReceipt();
+            context.textContent=t("checking");
+            report(t("checking"));
+            const check=async()=>{
+              const now=await readAlipanGrant(s.folder,true);
+              if(generation!==pageGeneration)return;
+              if(now){
+                await paint(null,now);
+                if(pageGeneration===generation+1){
+                  showReceipt();
+                  if(now.connected&&receipt.length)alipanImportReceipt={turn:importLoad,lines:receipt};
+                  report(t(now.connected?"alipanOpenStillConnected":"alipanOpenReconnect"));
+                }
+                return;
+              }
+              context.textContent=t("alipanOpenDisconnectUnknown");
+              report(context.textContent);
+              const retry=button(actions,t("alipanOpenRecheck"),async()=>{
+                if(generation!==pageGeneration||!retry.isConnected)return;
+                retry.remove();
+                context.textContent=t("checking");
+                await check();
+              });
+            };
+            try{await req(provider,"disconnect",{});}catch{ /* Query Happy, not the provider. */ }
+            if(generation===pageGeneration)await check();
+            return;
+          }
           if(provider==="baidu"){
             if(!disconnect.isConnected||baiduDisconnect)return;
             if(pendingLocalStop){report(t("checking"));return;}
