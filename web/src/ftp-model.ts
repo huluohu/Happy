@@ -415,7 +415,32 @@ export function ftpPortField(f: FTPForm) {
     ? "portConflict"
     : null;
 }
-export function ftpField(f: FTPForm): keyof FTPForm | null {
+interface RestartSource {
+  inventory: FTPStatus;
+  selected: FTPService;
+}
+
+// Saved Go durations are integer nanoseconds, not necessarily whole seconds.
+// Only an unchanged, currently selected locked row may reuse those integers.
+// Never reconstruct them by multiplying a fractional display value.
+function retainedTimeouts(f: FTPForm, source?: RestartSource) {
+  if (!source) return;
+  const { inventory, selected } = source;
+  if (
+    selected.runtime !== "restart_locked" ||
+    !selected.enabled ||
+    selected.phase !== "ready" ||
+    !inventory.services.includes(selected) ||
+    selected.config.ServiceID !== selected.resourceId ||
+    !decodeFTPConfig(selected.config)
+  )
+    return;
+  const original = ftpForm(selected);
+  if ((Object.keys(original) as (keyof FTPForm)[]).every((k) => f[k] === original[k]))
+    return selected.config;
+}
+
+export function ftpField(f: FTPForm, source?: RestartSource): keyof FTPForm | null {
   if (!named(f.name)) return "name";
   const port = ftpPortField(f);
   if (port) return port === "portConflict" ? "listen" : port;
@@ -423,10 +448,12 @@ export function ftpField(f: FTPForm): keyof FTPForm | null {
   if (cidrs.length < 1 || cidrs.length > 8 || !cidrs.every(prefix))
     return "cidrs";
   if (!rawInt(f.maxSessions, 1, 32)) return "maxSessions";
-  if (!rawInt(f.idleSeconds, 1, 60)) return "idleSeconds";
-  if (!rawInt(f.transferSeconds, 1, 3600)) return "transferSeconds";
-  if (!rawInt(f.sessionSeconds, +f.transferSeconds, 86400))
-    return "sessionSeconds";
+  if (!retainedTimeouts(f, source)) {
+    if (!rawInt(f.idleSeconds, 1, 60)) return "idleSeconds";
+    if (!rawInt(f.transferSeconds, 1, 3600)) return "transferSeconds";
+    if (!rawInt(f.sessionSeconds, +f.transferSeconds, 86400))
+      return "sessionSeconds";
+  }
   if (!named(f.certificate)) return "certificate";
   return null;
 }
@@ -435,9 +462,12 @@ export function ftpPayload(
   version: number,
   authStageId: string,
   materialId: string,
+  source?: RestartSource,
 ): FTPDraft {
+  const retained = retainedTimeouts(f, source);
   if (
-    ftpField(f) ||
+    ftpField(f, source) ||
+    (retained && source?.inventory.version !== version) ||
     !uint(version) ||
     !hex(authStageId, 48) ||
     !hex(materialId, 48)
@@ -454,9 +484,9 @@ export function ftpPayload(
       ServiceID: "",
       ImplicitTLS: f.implicit,
       MaxSessions: +f.maxSessions,
-      IdleTimeout: +f.idleSeconds * 1e9,
-      TransferTimeout: +f.transferSeconds * 1e9,
-      SessionTimeout: +f.sessionSeconds * 1e9,
+      IdleTimeout: retained?.IdleTimeout ?? +f.idleSeconds * 1e9,
+      TransferTimeout: retained?.TransferTimeout ?? +f.transferSeconds * 1e9,
+      SessionTimeout: retained?.SessionTimeout ?? +f.sessionSeconds * 1e9,
     },
     authStageId,
     certificate: f.certificate,

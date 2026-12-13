@@ -226,7 +226,14 @@ const secretHeld = computed(
     !secure(),
 );
 const portConflict = computed(() => ftpPortField(draft) === "portConflict");
-const field = computed(() => (tried.value ? ftpField(draft) : null));
+const restartSource = computed(() =>
+  fresh.value && !loadedRetired.value && data.value && loaded.value
+    ? { inventory: data.value, selected: loaded.value }
+    : undefined,
+);
+const field = computed(() =>
+  tried.value ? ftpField(draft, restartSource.value) : null,
+);
 const certificates = computed(() =>
   props.state.services.filter(
     (s) =>
@@ -1040,9 +1047,10 @@ async function preview(stop?: FTPService) {
   if (!stop) {
     if (loadedRetired.value) return;
     tried.value = true;
-    if (ftpField(draft)) {
+    const invalid = ftpField(draft, restartSource.value);
+    if (invalid) {
       error.value = "invalid";
-      focusField("ftp-" + ftpField(draft));
+      focusField("ftp-" + invalid);
       return;
     }
     if (live.value || !!conflicting.value || !stagesReady()) {
@@ -1065,6 +1073,7 @@ async function preview(stop?: FTPService) {
         data.value.version,
         credentialStage.value!.id,
         tlsStage.value!.id,
+        restartSource.value,
       );
   const certificate = certificates.value.find(
     (s) => s.name === request?.certificate,

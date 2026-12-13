@@ -1106,6 +1106,65 @@ const savedStatus = (record: any) => ({
   tlsMode: "short-term-sealed-memory",
 });
 
+for (const replaced of [false, true]) {
+  test("FTPS restart uses the exact retained nanoseconds, replaced=" + replaced, async (t) => {
+    const saved = await savedFixture();
+    const row = {
+      ...saved,
+      enabled: true,
+      runtime: "restart_locked",
+      config: {
+        ...saved.config,
+        IdleTimeout: 1_000_000_001,
+        TransferTimeout: 2_000_000_003,
+        SessionTimeout: 2_000_000_004,
+      },
+    };
+    const x = setup();
+    t.after(() => x.view.app.unmount());
+    await flush();
+    x.setModule(savedStatus(row));
+    await click(x.host.id("ftp-refresh"));
+    await click(x.host.id("ftp-load-owned-ftps"));
+    assert.equal(x.host.id("ftp-idleSeconds").value, "1.000000001");
+    assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+    assert.equal(x.host.nodes().filter((n) => n.type === "fieldset")[0].props.disabled, true);
+    await set(x.host.id("ftp-password-0"), "synthetic-only FTPS password 93!");
+    await click(x.host.id("ftp-credentials"));
+    await stageFixtureKey(x);
+    assert.equal(x.host.id("ftp-prepare").props.disabled, false);
+    if (replaced) {
+      const resourceId = "ftp-" + "7".repeat(32);
+      x.setModule(savedStatus({
+        ...row,
+        resourceId,
+        revision: 2,
+        digest: "8".repeat(64),
+        config: { ...row.config, ServiceID: resourceId },
+      }));
+      await click(x.host.id("ftp-refresh"));
+      assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+    }
+    await x.host.nodes().find((n) => n.type === "form")!.props.onSubmit({ preventDefault() {} });
+    await flush();
+    const previews = x.calls.filter((c) => c.path === "ftp/preview");
+    assert.equal(previews.length, replaced ? 0 : 1);
+    assert.ok(!x.calls.some((c) => c.path === "ftp/execute"));
+    if (replaced) return;
+    assert.deepEqual(previews[0].body.config, { ...row.config, ServiceID: "" });
+    assert.deepEqual(x.review().record.config, row.config);
+    assert.deepEqual(x.review().record.subjects, row.subjects);
+    assert.ok(x.host.id("ftp-review"));
+    const confirm = x.host.nodes().find(
+      (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+    );
+    assert.ok(confirm);
+    await click(confirm);
+    await flush();
+    assert.equal(x.calls.filter((c) => c.path === "ftp/execute").length, 1);
+  });
+}
+
 test("two reads of a same-name FTPS replacement do not rebind the previous selection or its credentials", async (t) => {
   const r1 = await savedFixture();
   const resourceId = "ftp-" + "8".repeat(32);

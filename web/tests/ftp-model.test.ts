@@ -91,6 +91,53 @@ test("FTP form keeps raw invalid policy, exact scope and every budget", () => {
   assert.equal(ftpField(copy), "sessionSeconds");
   assert.equal(copy.sessionSeconds, "1");
 });
+test("FTPS fractional seconds round-trip only from the selected restart-locked inventory", () => {
+  const { review } = fixture();
+  const row = {
+    ...review.record,
+    revision: 1,
+    enabled: true,
+    phase: "ready",
+    runtime: "restart_locked",
+    config: {
+      ...review.record.config,
+      IdleTimeout: 1_000_000_001,
+      TransferTimeout: 2_000_000_003,
+      SessionTimeout: 2_000_000_004,
+    },
+  };
+  const inventory = decodeFTPStatus({
+    version: 1,
+    services: [row],
+    credentialMode: "transient-business-verifiers",
+    tlsMode: "short-term-sealed-memory",
+  });
+  assert.ok(inventory);
+  const selected = inventory.services[0]!;
+  const source = { inventory, selected };
+  const form = ftpForm(selected);
+  assert.equal(ftpField(form), "idleSeconds");
+  assert.equal(ftpField(form, source), null);
+  assert.deepEqual(ftpPayload(form, 1, h(48), h(48), source).config, {
+    ...row.config,
+    ServiceID: "",
+  });
+  assert.throws(() => ftpPayload(form, 1, h(48), h(48)));
+  assert.throws(() => ftpPayload(form, 2, h(48), h(48), source));
+  assert.throws(() => ftpPayload(form, 1, h(48), h(48), {
+    inventory, selected: { ...selected, resourceId: "ftp-" + h(32, "7") },
+  }));
+  for (const patch of [
+    { idleSeconds: "1.5" },
+    { transferSeconds: "2.000000005" },
+    { sessionSeconds: "2.000000002" },
+    { listen: "127.0.0.1:24100" },
+  ])
+    assert.throws(() => ftpPayload({ ...form, ...patch }, 1, h(48), h(48), source));
+  selected.runtime = "stopped";
+  assert.throws(() => ftpPayload(form, 1, h(48), h(48), source));
+});
+
 test("FTP closed status/review validates nested policy and original request binding", () => {
   const { review, request, record } = fixture();
   assert.ok(
