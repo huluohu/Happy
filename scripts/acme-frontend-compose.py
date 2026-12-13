@@ -75,6 +75,49 @@ def private(p, mode, kind):
         raise ValueError("custody files may not be hard links")
     if p.resolve(strict=True) != p:
         raise ValueError("custody paths may not use symbolic links")
+    return s
+
+
+def verify_outcome_source(a, approved):
+    # The complete dual-site command names one particular renewal policy.
+    # Bind that reference without opening the policy, TLS inputs or journals.
+    def identity(s):
+        return (s.st_dev, s.st_ino, s.st_mode, s.st_uid, s.st_gid, s.st_nlink,
+                s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("ambiguous frontend profile")
+        return obj
+
+    limit = 16 << 10
+    with a.profile.open("rb") as f:
+        if not 0 < approved.st_size <= limit or identity(os.fstat(f.fileno())) != identity(approved):
+            raise ValueError("frontend profile unavailable")
+        raw = f.read(limit + 1)
+        if (len(raw) != approved.st_size or identity(os.fstat(f.fileno())) != identity(approved)
+                or identity(private(a.profile, 0o600, stat.S_ISREG)) != identity(approved)):
+            raise ValueError("frontend profile changed")
+    try:
+        profile = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid frontend profile") from None
+    sites = profile.get("sites") if isinstance(profile, dict) else None
+    if (not isinstance(sites, list) or len(sites) != 2 or type(profile.get("version")) is not int
+            or profile["version"] != 1 or set(profile) != {"version", "sites", "listen"}):
+        raise ValueError("expected the original dual-site frontend profile")
+    policies = []
+    for site in sites:
+        if (not isinstance(site, dict) or not {"host", "tlsInput", "leafSHA256"} <= set(site)
+                or set(site) - {"host", "tlsInput", "leafSHA256", "http01", "renewalPolicy", "mappingDirectory"}
+                or not all(isinstance(v, str) for v in site.values())
+                or bool(site.get("renewalPolicy")) != bool(site.get("http01"))):
+            raise ValueError("invalid frontend site")
+        if site.get("renewalPolicy"):
+            policies.append(site["renewalPolicy"])
+    if policies != [str(a.policy)]:
+        raise ValueError("outcome requires the renewal policy referenced by this frontend")
 
 
 def verify_custody(a):
@@ -90,9 +133,10 @@ def verify_custody(a):
     if a.action not in ("ps", "down"):
         private(a.data, 0o700, stat.S_ISDIR)
         private(a.data / "state.json", 0o600, stat.S_ISREG)
-        private(a.profile, 0o600, stat.S_ISREG)
+        profile = private(a.profile, 0o600, stat.S_ISREG)
         if a.policy:
             private(a.policy, 0o600, stat.S_ISREG)
+            verify_outcome_source(a, profile)
 
 
 def run(argv, doc=None, *, capture=False):

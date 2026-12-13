@@ -184,6 +184,91 @@ class ACMEOperator(unittest.TestCase):
                     acme.main(argv)
                 self.assertFalse(calls)
 
+                # Restore the fixture and check the full path, including the
+                # identity of the descriptor that supplied the profile bytes.
+                marker.write_bytes(acme.MARKER)
+                marker.chmod(0o600)
+                full.data.mkdir(mode=0o700)
+                (full.data / "state.json").touch(mode=0o600)
+                full.profile.write_text(json.dumps({
+                    "version": 1, "listen": "127.0.0.1:18443", "sites": [
+                        {"host": "b.demo.test", "tlsInput": str(root / "b.json"), "leafSHA256": "b"*64},
+                        {"host": "a.demo.test", "tlsInput": str(root / "a.json"), "leafSHA256": "a"*64,
+                         "renewalPolicy": str(policy), "http01": "127.0.0.1:18080"},
+                    ]}))
+                full.profile.chmod(0o600)
+                previous = root / "previous.json"
+                previous.touch(mode=0o600)
+                fstat = os.fstat
+
+                def fd_owner(fd):
+                    values = list(fstat(fd))
+                    values[stat.ST_UID] = owner
+                    values[stat.ST_GID] = 10001
+                    return os.stat_result(values)
+
+                with patch.object(os, "fstat", fd_owner):
+                    acme.verify_custody(full)
+                    full.policy = previous
+                    with self.assertRaises(ValueError):
+                        acme.verify_custody(full)
+
+    def test_full_outcome_uses_only_the_original_frontends_policy(self):
+        root = Path("/srv/acme")
+        policy = str(root / "renew.json")
+        old = str(root / "previous.json")
+        pair = {"version": 1, "listen": "127.0.0.1:18443", "sites": [
+            {"host": "b.demo.test", "tlsInput": str(root / "b.json"), "leafSHA256": "b"*64},
+            {"host": "a.demo.test", "tlsInput": str(root / "a.json"), "leafSHA256": "a"*64,
+             "renewalPolicy": policy, "http01": "127.0.0.1:18080"},
+        ]}
+        from io import BytesIO
+        original = json.dumps(pair).encode()
+        ambiguous = original.replace(b'"renewalPolicy":', b'"renewalPolicy":"/srv/acme/old.json","renewalPolicy":')
+        both = json.dumps(dict(pair, sites=[dict(pair["sites"][0], renewalPolicy=old), pair["sites"][1]])).encode()
+        for label, raw, selected, cold, accepted in [
+            ("matching", original, policy, False, True),
+            ("unrelated signed history", original, old, False, False),
+            ("two policy fields", ambiguous, policy, False, False),
+            ("two renewing sites", both, policy, False, False),
+            ("oversized", original + b" "*16384, policy, False, False),
+            ("independent history", b"", old, True, True),
+        ]:
+            calls = []
+            argv = (["outcome", "--image", "sha256:"+"a"*64, "--root", str(root)]
+                    if cold else self.opts("outcome")) + ["--policy", selected]
+            def read_file(p, mode):
+                self.assertEqual(mode, "rb")
+                if p == root / ".happy-acme-root":
+                    return BytesIO(acme.MARKER)
+                self.assertFalse(cold)
+                self.assertEqual(p, root / "front.json")
+                stream = BytesIO(raw)
+                stream.fileno = lambda: 9101
+                return stream
+            def fake_run(command, doc=None, *, capture=False):
+                if command[-1] == "{{.Server.Version}}":
+                    return "29.0.0"
+                if command[3] == "ps":
+                    return ""
+                self.assertEqual(command[-5:], ("run", "--rm", "--no-deps", "-T", "happy"))
+                service = json.loads(doc)["services"]["happy"]
+                self.assertEqual(service["network_mode"], "none")
+                self.assertTrue(service["volumes"][0]["read_only"])
+                calls.append(service["command"])
+            info = os.stat_result([stat.S_IFREG | 0o600, 101, 1, 1, 10001, 10001, len(raw), 1, 2, 3])
+            with self.subTest(label=label), patch.object(acme, "private", return_value=info), \
+                    patch.object(Path, "open", read_file), patch.object(os, "fstat", return_value=info), \
+                    patch.object(acme, "run", side_effect=fake_run), redirect_stdout(StringIO()) as out:
+                if accepted:
+                    acme.main(argv)
+                    self.assertEqual(calls, [["acme-renewal-outcome", "--policy", selected]])
+                else:
+                    with self.assertRaises(ValueError):
+                        acme.main(argv)
+                    self.assertEqual(calls, [])
+                self.assertEqual(out.getvalue(), "")
+
     def test_cold_options_do_not_authorize_frontend_actions_or_partial_profiles(self):
         base = ["--image", "sha256:" + "a"*64, "--root", "/srv/acme"]
         for action in ("check", "up", "ps", "down"):
