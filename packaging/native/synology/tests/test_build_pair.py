@@ -458,6 +458,43 @@ class Pair(unittest.TestCase):
         args.next_after = None
         return prepare, args, receipt
 
+    def check_separate_output(self, fixture, flag):
+        prepare, args, receipt = fixture()
+        archive = receipt.parent
+        subdir = archive/"private"
+        subdir.mkdir(mode=0o700)
+        cli = ["--native-version", args.native_version, "--icons", str(args.icons),
+               "--amd64", *args.amd64, "--arm64", *args.arm64, flag, str(receipt),
+               self.native.digest(receipt), "--output"]
+
+        def snapshot():
+            result = {}
+            for path in [archive, *archive.rglob("*")]:
+                info = path.lstat()
+                result[path] = (info.st_ino, info.st_ctime_ns,
+                                path.read_bytes() if path.is_file() else None)
+            return result
+
+        before = snapshot()
+        for parent in (archive, subdir):
+            with self.subTest(parent=parent), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    prepare.main(cli+[str(parent/"candidate")])
+                self.assertEqual(error.exception.code, 1)
+                self.assertEqual(snapshot(), before)
+        with contextlib.redirect_stdout(io.StringIO()):
+            prepare.main(cli+[str(args.output)])
+        for arch in ("amd64", "arm64"):
+            review = json.loads((args.output/arch/"review.json").read_bytes())
+            self.assertEqual(review["version"], "1.2-8")
+        self.assertEqual(snapshot(), before)
+
+    def test_separate_output_for_retained_pair(self):
+        self.check_separate_output(self.predecessor, "--next-after")
+
+    def test_separate_output_for_relocated_pair(self):
+        self.check_separate_output(self.relocated_pair, "--relocated-predecessor")
+
     def test_relocated_predecessor_new_host_reaches_both_reviewed_stages(self):
         prepare, args, receipt = self.relocated_pair()
         before = {p.name:p.read_bytes() for p in receipt.parent.iterdir()}

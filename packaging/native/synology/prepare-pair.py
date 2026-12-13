@@ -47,6 +47,14 @@ def previous_release(args):
     spk.need(spk.valid(spk.DIGEST, pin) and receipt.name == "dsm-pair.json"
              and receipt.is_absolute() and str(receipt) == path and receipt.resolve(strict=True) == receipt,
              "canonical predecessor pair and independent digest required")
+    # The current receipt and both packages form one retained input.
+    # Both it and the output parent are canonical; also reject an alias
+    # of that directory among the output ancestors. Never resolve paths
+    # recorded by the original host for a relocated pair.
+    archive = receipt.parent.stat()
+    spk.need(not args.output.is_relative_to(receipt.parent)
+             and not any(os.path.samestat(parent.stat(), archive) for parent in args.output.parents),
+             "use an output directory outside the predecessor pair")
     if moved is None:
         return read_previous(args, receipt, pin)
     # Use only the local siblings of the approved receipt. The recorded
