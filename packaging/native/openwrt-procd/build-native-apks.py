@@ -46,6 +46,64 @@ class BuiltPair(dict):
         self.ipk_pin = ipk_pin
 
 
+def outside_release(output, original, scratch=None):
+    """Recognize closed release footprints by names/types only, never as approval."""
+    parent = output.parent
+    native.require(parent.resolve(strict=True) == parent and os.path.samestat(original, parent.stat()),
+                   "Output parent changed")
+    labels = tuple(apk.APK_ARCH.values())
+
+    def layout(folder, limit):
+        items = {}
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                # Only our private staging child disappears on return.
+                if scratch is not None and folder == parent and entry.name == scratch.name:
+                    continue
+                if len(items) == limit:
+                    return {}
+                items[entry.name] = ("file" if entry.is_file(follow_symlinks=False) else
+                                     "dir" if entry.is_dir(follow_symlinks=False) else "other")
+        return items
+
+    def version(entries, label):
+        suffix = "-" + label + ".apk"
+        for name, kind in entries.items():
+            if kind == "file" and name.startswith("happy-") and name.endswith(suffix):
+                value = name[6:-len(suffix)]
+                if apk.VERSION.fullmatch(value):
+                    return value
+
+    def retained(folder):
+        entries = layout(folder, 4)
+        if entries.get("openwrt-pair.json") == "file":
+            if entries.get("opkg-24.10") == "dir":
+                del entries["opkg-24.10"]
+            if len(entries) != 3:
+                return False
+            versions = [version(entries, cpu) for cpu in labels]
+        elif entries == dict.fromkeys(labels, "dir"):
+            versions = []
+            for cpu in labels:
+                leg = layout(folder/cpu, 2)
+                if leg.get("packages.adb") != "file":
+                    return False
+                versions.append(version(leg, cpu))
+        else:
+            return False
+        return versions[0] is not None and versions[0] == versions[1]
+
+    # A closed pair contains files and optionally one opkg subtree. Only
+    # these relative positions can be an ancestor with an intact footprint.
+    candidates = [parent]
+    if parent.name in labels:
+        candidates.append(parent.parent)
+    if candidates[-1].name == "opkg-24.10":
+        candidates.append(candidates[-1].parent)
+    native.require(not any(retained(folder) for folder in candidates),
+                   "Choose an output outside retained OpenWrt APK pairs and repositories")
+
+
 def publish(ready, output, parent, members, pins, rename):
     """The caller has verified both packages. Expose no intermediate directory."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -78,6 +136,7 @@ def publish(ready, output, parent, members, pins, rename):
         directory = os.open(ready, flags)
         try:
             native.require(apk.STAGE.input_stamp(os.fstat(directory)) == pins[ready], "Pair root changed")
+            outside_release(output, parent, ready.parent)
             if rename(fd, os.fsencode(ready.relative_to(output.parent)), fd, os.fsencode(output.name), 1):
                 raise OSError(ctypes.get_errno(), "Cannot publish APK pair")
             os.fsync(fd)
@@ -108,6 +167,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     native.require(output.is_absolute() and output.parent.resolve(strict=True) == output.parent and
                    stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.geteuid(),
                    "Use a new output directory under a private canonical 0700 parent")
+    outside_release(output, info)
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     native.require(sys.platform == "linux" and rename is not None, "Linux atomic no-replace rename required")
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
@@ -181,6 +241,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
         if dual or ipk:
             feed_module = dual.ipk if dual else ipk
             scope.enter_context(feed_module.APK.source_notices(revision))
+        outside_release(output, info)
         tmp = scope.enter_context(tempfile.TemporaryDirectory(prefix=".happy-apks-", dir=output.parent))
         work = Path(tmp)
         ready = work / "pair"
@@ -190,6 +251,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             feed = ready / "opkg-24.10"
             # The standalone pair builder publishes only into our private
             # scratch. Its own receipt stays relative and independently verifiable.
+            outside_release(output, info, work)
             feed_pin = dual.build(**feed_args, native_version=native_version,
                                   signing_key=ipk_signing_key, output=feed)
             members[feed] = {"openwrt-ipk-pair.json", "x86_64", "aarch64_generic"}
@@ -205,6 +267,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
         for arch, host in hosts.items():
             product = products[arch]
             name = f"happy-{version}-{apk.APK_ARCH['linux-' + arch]}.apk"
+            outside_release(output, info, work)
             digest = apk.build(Path(product["path"]), approved[arch], version, host,
                                signing_key, pinned, ready / name, "linux-" + arch)
             pins[ready / name] = apk.STAGE.input_stamp((ready / name).lstat())
@@ -215,6 +278,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             feed = ready / "opkg-24.10"
             opkg_pub = work / "opkg.pub"
             opkg_pub.write_bytes(feed_public)
+            outside_release(output, info, work)
             package_hash = ipk.build(Path(program["path"]), approved[feed_arch], version,
                                      ipk_host, ipk_signing_key, opkg_pub, feed, ipk_target)
             for entry in feed.iterdir():
@@ -359,6 +423,7 @@ def build_indexes(args, *, apks_only=False):
                    and output.parent.resolve(strict=True) == output.parent and parent.st_uid == os.geteuid()
                    and stat.S_IMODE(parent.st_mode) == 0o700 and args.pair not in output.parents,
                    "Expected new separate destination under private directory")
+    outside_release(output, parent)
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     native.require(sys.platform == "linux" and rename is not None, "Linux no-replace required")
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
@@ -389,6 +454,7 @@ def build_indexes(args, *, apks_only=False):
 
     spec = INDEX_SPEC
     hashes = {}
+    outside_release(output, parent)
     with tempfile.TemporaryDirectory(prefix=".happy-indexes-", dir=output.parent) as temp:
         scratch = Path(temp)
         ready, keys = scratch/"repos", scratch/"keys"
@@ -422,6 +488,7 @@ def build_indexes(args, *, apks_only=False):
             stable()
             native.require(native.digest(package) == row["sha256"], "Staged APK differs")
             # The operator's local apk alone opens the explicit signing path.
+            outside_release(output, parent, scratch)
             subprocess.run([str(host/"bin/apk"), "--no-network", "--no-cache", "--no-logfile",
                             "--repositories-file", "/dev/null", "--keys-dir", str(keys), "mkndx",
                             "--hash", "sha256", "--pkgname-spec", spec, "--sign-key", str(signing),

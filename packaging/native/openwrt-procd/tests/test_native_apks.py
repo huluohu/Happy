@@ -328,6 +328,79 @@ class NativeAPKs(unittest.TestCase):
         self.builder.assert_not_called()
         self.assertFalse(self.output.exists())
 
+    def closed_apk_release(self, root, *, indexes=False):
+        root.mkdir(mode=0o700, exist_ok=True)
+        for cpu in ("x86_64", "aarch64_generic"):
+            folder = root
+            if indexes:
+                folder = root/cpu
+                folder.mkdir(mode=0o700)
+                (folder/"packages.adb").write_bytes(b"fixture")
+            (folder/f"happy-1.0.0-r0-{cpu}.apk").write_bytes(b"fixture")
+        if not indexes:
+            (root/"openwrt-pair.json").write_bytes(b"fixture")
+        return root
+
+    def test_apk_cli_never_stages_inside_retained_pair_or_repositories(self):
+        saved = self.closed_apk_release(self.root/"saved")
+        repos = self.closed_apk_release(self.root/"old-repos", indexes=True)
+        alias = self.root/"old"
+        alias.symlink_to(repos, target_is_directory=True)
+
+        def dispatch(parent):
+            with patch.object(sys, "argv", APKPairCLI().argv(dict(self.options, output=parent/"new"))), \
+                    patch.object(sys, "stderr", new_callable=io.StringIO), \
+                    patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+                pair.main()
+                return out.getvalue()
+
+        def previous():
+            return {p:pair.apk.STAGE.input_stamp(p.lstat()) for d in (saved,repos) for p in (d,*d.rglob("*"))}
+
+        original = previous()
+        for parent in (saved, repos, repos/"x86_64", repos/"aarch64_generic", alias/"x86_64"):
+            with self.assertRaises(SystemExit) as exc:
+                dispatch(parent)
+            self.assertEqual(exc.exception.code, 1)
+            self.assertEqual(previous(), original)
+            self.builder.assert_not_called()
+            self.identity.assert_not_called()
+        # A sibling and a lone marker in a workspace are not releases.
+        other = self.root/"other"
+        other.mkdir(mode=0o700)
+        (other/"openwrt-pair.json").touch()
+        for parent in (other, self.root):
+            self.assertTrue(dispatch(parent).startswith("openwrt_pair_sha256 "))
+        self.assertEqual(previous(), original)
+
+    def test_index_cli_preserves_other_retained_apks_before_tools(self):
+        opts = self.indexes(apks_only=True)
+        saved = self.closed_apk_release(self.root/"saved")
+        repos = self.closed_apk_release(self.root/"old-repos", indexes=True)
+        for parent in (saved, repos, repos/"x86_64", repos/"aarch64_generic"):
+            before = pair.apk.STAGE.input_stamp(parent.lstat())
+            self.index_cli(dict(opts, output=parent/"new"), mode="--build-apk-indexes", reject=True)
+            self.assertEqual(pair.apk.STAGE.input_stamp(parent.lstat()), before)
+            self.assertEqual(self.signs, [])
+        self.index_cli(opts, mode="--build-apk-indexes")
+        self.assertEqual(len(self.signs), 2)
+
+    def test_recheck_retained_apks_before_final_rename(self):
+        parent = self.root/"concurrent"
+        parent.mkdir(mode=0o700)
+        output = parent/"new"
+        sync = pair.os.fsync
+
+        def late(fd):
+            sync(fd)
+            if pair.stat.S_ISDIR(pair.os.fstat(fd).st_mode) and not (parent/"openwrt-pair.json").exists():
+                self.closed_apk_release(parent)
+
+        with patch.object(pair.os, "fsync", side_effect=late), self.assertRaisesRegex(ValueError, "outside retained"):
+            pair.build(**dict(self.options, output=output))
+        self.assertEqual({p.name for p in parent.iterdir()},
+                         {"openwrt-pair.json","happy-1.0.0-r0-x86_64.apk","happy-1.0.0-r0-aarch64_generic.apk"})
+
     def test_apk_cli_requires_distinct_approved_imagebuilders(self):
         def run():
             argv = [str(path)] + ["--" + k.replace("_", "-") + "=" + str(v)
