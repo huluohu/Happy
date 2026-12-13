@@ -61,6 +61,60 @@ class Pair(unittest.TestCase):
                 revision=fixture.REV,tree=fixture.TREE,output=review.parent))
             setattr(self.args, arch, [str(review),self.native.digest(review)])
 
+    def test_native_pair_rejects_inconsistent_icons_before_assembly(self):
+        # Each pin separately authorizes valid artwork, but the one --icons
+        # directory must describe a single release across both architectures.
+        for name, side in (("PACKAGE_ICON.PNG", 64), ("PACKAGE_ICON_256.PNG", 256)):
+            with self.subTest(icon=name):
+                icon = self.args.icons/name
+                original = icon.read_bytes()
+                compress = fixture.zlib.compress
+                with patch.object(fixture.zlib, "compress", lambda data: compress(data, 1)):
+                    alternate = fixture.image(side)
+                self.assertNotEqual(original, alternate)
+                review = Path(self.args.arm64[0])
+                record = json.loads(review.read_bytes())
+                record["files"][name] = fixture.sha(alternate)
+                second = self.f.base/(name+".json")
+                second.write_text(json.dumps(record))
+                request = argparse.Namespace(**vars(self.args))
+                request.arm64 = [str(second), self.native.digest(second)]
+                request.output = self.f.base/("pair-"+name)
+                build = pair.builder.build
+
+                def rotate(args):
+                    digest = build(args)
+                    if args.dsm_arch == "geminilake":
+                        icon.write_bytes(alternate)
+                    return digest
+
+                try:
+                    with patch.object(pair.builder, "build", side_effect=rotate) as make:
+                        with self.assertRaisesRegex(ValueError, "icons differ"):
+                            pair.build(request)
+                        make.assert_not_called()
+                    self.assertFalse(request.output.exists())
+                finally:
+                    icon.write_bytes(original)
+
+    def test_native_pair_unchanged_pins_block_mid_build_icon_swap(self):
+        icon = self.args.icons/"PACKAGE_ICON.PNG"
+        compress = fixture.zlib.compress
+        with patch.object(fixture.zlib, "compress", lambda data: compress(data, 1)):
+            alternate = fixture.image(64)
+        build = pair.builder.build
+
+        def rotate(args):
+            digest = build(args)
+            icon.write_bytes(alternate)
+            return digest
+
+        with patch.object(pair.builder, "build", side_effect=rotate) as make:
+            with self.assertRaises(ValueError):
+                pair.build(self.args)
+            self.assertEqual(make.call_count, 2)
+        self.assertFalse(self.args.output.exists())
+
     def test_pair_reads_back_and_joins(self):
         pair.build(self.args)
         receipt = self.args.output/"dsm-pair.json"

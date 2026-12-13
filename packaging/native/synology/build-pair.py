@@ -99,7 +99,7 @@ def build(args):
     source = native.source_identity()
     revision, tree = source["sourceCommit"], source["sourceTree"]
     inputs, hashes = {}, {}
-    version = None
+    version = icons = None
     for arch in ("amd64", "arm64"):
         path, pin = getattr(args, arch)
         if stages is not None:
@@ -110,10 +110,10 @@ def build(args):
              "review source or architecture differs")
         need(version is None or version == review["version"], "DSM package versions differ")
         version = review["version"]
+        artwork = {name: review["files"][name] for name in builder.spk.ICONS}
+        need(icons is None or icons == artwork, "DSM pair icons differ")
+        icons = artwork
         if stages is not None:
-            if inputs:
-                need(all(review["files"][name] == inputs["amd64"].record["files"][name]
-                         for name in builder.spk.ICONS), "DSM pair icons differ")
             hashes[arch] = review["binarySHA256"]
             inputs[arch] = argparse.Namespace(dsm_arch=review["dsmArch"], record=review)
             continue
