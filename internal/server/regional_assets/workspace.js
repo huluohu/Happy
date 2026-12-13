@@ -156,7 +156,7 @@
       schedulePanel.className="regional-import baidu-schedule";
       schedulePanel.dataset.scheduleDirection=mode;
       let scheduleEnabled=false, scheduleConnected=false, scheduleFolder="", scheduleSelection="", schedulePick=0;
-      let scheduleGrant=null,savedStartNotice=null;
+      let scheduleGrant=null,savedStartNotice=null,lastUploadIssue=null;
       const showSavedStartNotice=()=>{
         schedulePanel.querySelector("[data-baidu-saved-start-notice]")?.remove();
         if(!savedStartNotice)return;
@@ -592,12 +592,18 @@
           }
           const info=schedulePanel.querySelector("[data-schedule-receipt]");
           if(info) {
-            // Another tab's upload can finish before the next poll. A newly
-            // observed local failure also retires a review still being hashed.
-            if(baiduOutbound&&((result.active===true&&!scheduleActive)||
-                (result.state==="check-local"&&info.dataset.state!==result.state))){
-              schedulePick++;
-              schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+            // A different tab may finish between polls. A newly observed
+            // uncertainty invalidates an older folder review, even while its
+            // grant is being hashed. Repeated polls must not undo a fresh
+            // choice. These fields signal a change, not permission to retry.
+            if(baiduOutbound){
+              const issue=["check-local","check-remote","check-prior","auth-failed"].includes(result.state)?
+                JSON.stringify([result.state,result.source,result.destination,result.checkUploadName]):null;
+              if((result.active===true&&!scheduleActive)||(issue!==null&&issue!==lastUploadIssue)){
+                schedulePick++;
+                schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+              }
+              lastUploadIssue=issue;
             }
             // A different tab can start and stop a pair between two inactive
             // polls. Retire even a pending digest on new media-stop evidence.
@@ -754,6 +760,8 @@
         scheduleFolder=state.folder;
         scheduleGrant=typeof state.baiduDirectoryGrant==="string"?state.baiduDirectoryGrant:null;
         scheduleSelection="";
+        lastUploadIssue=null;
+        if(baiduOutbound)scheduleStatusRead=null; // Let the replacement view read its receipt immediately.
         scheduledCheck=null;
         scheduleEnabled=(open115&&!pair&&!outbound&&state.available)||(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
         schedulePick++;

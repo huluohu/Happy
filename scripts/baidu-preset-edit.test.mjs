@@ -681,12 +681,35 @@ async function scenario(kind){
     const review=createHash("sha256").update(domain).update(createHash("sha256").update(grantA).digest()).digest("hex");
     assert.deepEqual(directStarts,[]);
     if(kind.startsWith("direct-outbound-retire-")){
-      const poll=async state=>{
-        uploadReceipt={active:state==="waiting",state,source:"root",destination:"/approved",rounds:1,copied:0,kept:0};
+      const poll=async(state,name="local.txt")=>{
+        uploadReceipt={active:state==="waiting",state,source:"root",destination:"/approved",rounds:1,copied:0,kept:0,
+          ...(["check-remote","check-prior"].includes(state)&&!kind.endsWith("-unnamed")&&!kind.endsWith("-expired")?{checkUploadName:name}:{})};
         for(const refresh of intervals)await refresh();
         await tick();
         assert.equal(section.querySelector("[data-schedule-receipt]").dataset.state,state);
       };
+      if(kind.endsWith("-expired")){
+        // The task receipt arrives before the separate directory status.
+        // The server already withdrew the grant and withheld the filename.
+        grant=null;
+        holdFinishStatus=true;
+        const terminal=kind.includes("-remote")?"check-remote":"auth-failed";
+        const refreshing=poll(terminal);
+        await tick();
+        assert.equal(typeof releaseFinishStatus,"function");
+        await start.listeners.click();
+        assert.deepEqual(directStarts,[],"old Start submitted while the revoked directory status was pending");
+        assert.equal(start.isConnected,false);
+        releaseFinishStatus();
+        await refreshing;
+        await tick();
+        assert.equal(section.querySelector("[data-baidu-scheduled-check]"),null);
+        assert.equal(section.querySelector("[data-schedule-choose]").hidden,true);
+        assert.ok(pane.querySelector("[data-baidu-directory-begin]"));
+        assert.equal(traces.filter(([,method])=>method==="POST").length,0);
+        assert.deepEqual(unexpected,[]);
+        return;
+      }
       let pending;
       if(kind.endsWith("-hashing")){
         pauseDigest=1;
@@ -698,7 +721,7 @@ async function scenario(kind){
       // A different tab can run this same schedule while a review is open.
       const running=kind.endsWith("-running");
       if(running)await poll("waiting");
-      const terminal=running?"stopped":"check-local";
+      const terminal=running?"stopped":kind.includes("-remote")?"check-remote":kind.includes("-prior")?"check-prior":"check-local";
       await poll(terminal);
       if(pending){digestGate();await pending;}
       await start.listeners.click();
@@ -708,10 +731,20 @@ async function scenario(kind){
       const reads=folderReads;
       await section.querySelector("[data-schedule-choose]").click();
       assert.equal(folderReads,reads+1);
-      const fresh=section.querySelector("[data-schedule-start]");
+      let fresh=section.querySelector("[data-schedule-start]");
       assert.ok(fresh?.isConnected);
       await poll(terminal);
       assert.equal(section.querySelector("[data-schedule-start]"),fresh,"unchanged receipt retired a fresh review");
+      if(["check-remote","check-prior"].includes(terminal)&&!kind.endsWith("-unnamed")){
+        const check=()=>section.querySelector("[data-baidu-scheduled-check]");
+        assert.match(check().textContent,/local[.]txt/);
+        await poll(terminal,"another.txt");
+        assert.equal(fresh.isConnected,false);
+        await fresh.listeners.click();
+        assert.match(check().textContent,/another[.]txt/);
+        await section.querySelector("[data-schedule-choose]").click();
+        fresh=section.querySelector("[data-schedule-start]");
+      }
       assert.deepEqual(directStarts,[]);
       await fresh.click();
       await fresh.listeners.click();
@@ -2965,6 +2998,6 @@ for(const state of ["before","after","unavailable","current","prior"]){
   test("Baidu stopped upload: read-only comparison and separate restart decision "+state,()=>scenario("direct-outbound-recovery-"+state));
 }
 
-for(const phase of ["idle","hashing","running"]){
+for(const phase of ["idle","hashing","running","remote","remote-hashing","remote-unnamed","prior","prior-hashing","remote-expired","auth-expired"]){
   test("Baidu upload retires a prior local review after another job or media stop: "+phase,()=>scenario("direct-outbound-retire-"+phase));
 }
