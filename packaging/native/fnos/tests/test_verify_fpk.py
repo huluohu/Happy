@@ -1,5 +1,6 @@
 """Receiver readback of controlled native artifacts; no fnpack, install or external tools."""
 import contextlib
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -15,6 +16,79 @@ sha = tests["fixture"]["sha"]
 
 
 class Receive(unittest.TestCase):
+    def test_publisher_check_never_falls_back_without_cryptography(self):
+        main = runpy.run_path(str(HERE / "verify-fpk.py"))["main"]
+        with patch.dict(sys.modules, {"cryptography.hazmat.primitives.asymmetric.ed25519": None}), \
+                patch.dict(main.__globals__, verify_received=lambda *_: self.fail("unexpected fallback")), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refusal:
+            main(["--directory", "/unused", "--receipt-sha256", "1" * 64,
+                  "--happy-public-key", "12" * 32, "--happy-key-sha256", sha(b"\x12" * 32),
+                  "--happy-receipt-signature", "ab" * 64])
+        self.assertEqual(refusal.exception.code, 1)
+
+    @unittest.skipUnless(importlib.util.find_spec("cryptography"), "optional publisher verification")
+    def test_detached_happy_publisher_requires_original_trio_and_independent_pins(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+        main = runpy.run_path(str(HERE / "verify-fpk.py"))["main"]
+        fixture = tests["BuildFPK"]()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.release()
+        with patch.dict(fixture.build.__globals__, pack=fixture.pack_fixture):
+            fixture.build(*fixture.args)
+        folder = fixture.output
+        raw = (folder / "fnos.json").read_bytes()
+        digest = sha(raw)
+        issuer = Ed25519PrivateKey.generate()
+        key = issuer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        domain = b"Happy/fnOS/unsigned-receipt/v1\x00"
+        message = domain + bytes.fromhex(digest)
+        signature = issuer.sign(message).hex()
+        base = ["--directory", str(folder), "--receipt-sha256", digest]
+        options = ["--happy-public-key", key.hex(), "--happy-key-sha256", sha(key),
+                   "--happy-receipt-signature", signature]
+
+        def check(extra, success=False, code=1):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                    patch("subprocess.Popen") as spawn:
+                if success:
+                    main(base + extra)
+                    report = json.loads(out.getvalue())
+                    self.assertEqual(report["status"], "unsigned_fpk_verified")
+                    self.assertIs(report["signed"], False)
+                    self.assertEqual(report["happyReceiptSignerSHA256"], sha(key))
+                    self.assertNotIn(signature, out.getvalue())
+                else:
+                    with self.assertRaises(SystemExit) as refused:
+                        main(base + extra)
+                    self.assertEqual(refused.exception.code, code)
+                    self.assertEqual(out.getvalue(), "")
+                spawn.assert_not_called()
+
+        check(options, True)
+        for i in (0, 2, 4):
+            check(options[:i] + options[i + 2:])
+            check(options + options[i:i + 2], code=2)
+        check(options[:3] + ["a" * 64] + options[4:])
+        for bad in (issuer.sign(bytes.fromhex(digest)), issuer.sign(domain + bytes(32)),
+                    Ed25519PrivateKey.generate().sign(message), bytes(63), bytes(64)):
+            check(options[:-1] + [bad.hex()])
+        with patch.dict(sys.modules, {"cryptography.hazmat.primitives.asymmetric.ed25519": None}):
+            check(options)
+        replacement = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        check(options[:1] + [replacement.hex()] + options[2:])
+        for member in folder.iterdir():
+            before = member.read_bytes()
+            member.write_bytes(before + b"x")
+            check(options)
+            member.write_bytes(before)
+        base[-1] = sha(raw + b"\n")
+        (folder / "fnos.json").write_bytes(raw + b"\n")
+        check(options)
+
     def test_coherent_trio_still_requires_reviewed_package_commands_and_config(self):
         # A package and lock made from the same incomplete or mixed stage
         # agree with each other. Neither defines the project's own scripts.

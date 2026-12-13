@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import stat
 import tarfile
@@ -87,16 +88,48 @@ def verify_received(directory, pin, *, include_native_archive=False):
         return result
 
 
+def verify_publisher(pin, key_hex, fingerprint, signature_hex):
+    if key_hex is None and fingerprint is None and signature_hex is None:
+        return None
+    need(all(isinstance(value, str) and re.fullmatch("[0-9a-f]{%d}" % size, value)
+             for value, size in ((pin, 64), (key_hex, 64), (fingerprint, 64), (signature_hex, 128))),
+         "expected explicit Happy receipt signature, key and independent fingerprints")
+    key = bytes.fromhex(key_hex)
+    need(hashlib.sha256(key).hexdigest() == fingerprint, "Happy publisher differs")
+    try:
+        from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except ImportError:
+        raise ValueError("Ed25519 support required") from None
+    try:
+        Ed25519PublicKey.from_public_bytes(key).verify(
+            bytes.fromhex(signature_hex), b"Happy/fnOS/unsigned-receipt/v1\x00" + bytes.fromhex(pin))
+    except (InvalidSignature, UnsupportedAlgorithm):
+        raise ValueError("Happy receipt signature not verified") from None
+    return fingerprint
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--directory", required=True, action=custody["StoreOnce"])
     parser.add_argument("--receipt-sha256", required=True, action=custody["StoreOnce"])
+    parser.add_argument("--happy-public-key", action=custody["StoreOnce"], help="raw Ed25519 public key, lowercase hex")
+    parser.add_argument("--happy-key-sha256", action=custody["StoreOnce"], help="independently pinned public key digest")
+    parser.add_argument("--happy-receipt-signature", action=custody["StoreOnce"],
+                        help="detached Happy receipt signature, lowercase hex; NOT an fnOS signature")
     args = parser.parse_args(argv)
+    try:
+        publisher = verify_publisher(args.receipt_sha256, args.happy_public_key,
+                                     args.happy_key_sha256, args.happy_receipt_signature)
+    except ValueError:
+        parser.exit(1, "Happy receipt signature not verified. Check the independent pins, proof and Ed25519 support.\n")
     try:
         report = verify_received(args.directory, args.receipt_sha256)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError,
             tarfile.TarError, EOFError, zlib.error):
         parser.exit(1, "Unsigned fnOS handoff not verified. Check the approved receipt and three files.\n")
+    if publisher is not None:
+        report["happyReceiptSignerSHA256"] = publisher
     print(json.dumps(report, sort_keys=True))
 
 

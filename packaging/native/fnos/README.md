@@ -75,6 +75,18 @@ FPK contents and embedded amd64 product without running fnpack or Happy.
 `unsigned_fpk_verified` does not establish a signature, reproduce the
 original native build, install the application or authorize a launch.
 
+To additionally check a detached **Happy publisher** signature, use Python
+with `cryptography` (Ed25519) and add all three options to the command above:
+`--happy-public-key "$ED25519_KEY_HEX" --happy-key-sha256 "$TRUSTED_KEY_SHA256" --happy-receipt-signature "$SIGNATURE_HEX"`.
+Require the receipt digest and publisher key fingerprint from an independent
+trusted channel, never from the received files. Use lowercase hex for the
+32-byte raw public key, its SHA-256 and the 64-byte signature. The publisher
+signs ASCII `Happy/fnOS/unsigned-receipt/v1`, one NUL byte and the 32 raw
+SHA-256 bytes of the original `fnos.json`, in that order. Keep this proof
+outside the trio. Require `happyReceiptSignerSHA256` matching the trusted
+fingerprint on success. The FPK stays `signed: false`; this is neither an
+fnOS signature nor official installation approval.
+
 ## Stage only, without executing fnpack
 
 Start with a reviewed Happy Linux amd64 native bundle, **not** a container
