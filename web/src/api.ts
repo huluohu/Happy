@@ -1870,6 +1870,20 @@ async function ordinaryJSON<T>(
           managementErrorCode(value, response.status, strictProfile),
           response.status,
         );
+      // A rejected check can expire the active console. A conflicting
+      // response, redirect or another session's denial cannot do that.
+      if (
+        /^ddns\/read-check\/(prepare|enable|status|cancel|discard-review)$/.test(path) &&
+        value.code === "unauthorized"
+      ) {
+        if (response.status !== 401 || response.redirected || Object.keys(value).length !== 1)
+          throw new APIError("connection_unknown");
+        if (
+          !expectedSessionStamp ||
+          (ownedHeaders as Record<string, string>)["X-Happy-Session"] !== expectedSessionStamp
+        )
+          throw new APIError("session_state_invalid");
+      }
       throw new APIError(value.code ?? "request_failed");
     }
     complete = true;

@@ -11,12 +11,14 @@ const props = defineProps<{
   recordType: string;
   enabled: boolean;
   state: State;
+  currentState?: () => State | null;
   blocked: boolean;
   locale: Locale;
 }>();
 const emit = defineEmits<{
   "check-state": [service: string, occupied: boolean];
   interacting: [];
+  unauthorized: [];
 }>();
 const otherService = computed(() => props.otherCheck?.(props.name));
 const sharedSlotCopy: Record<Locale, string> = {
@@ -234,9 +236,10 @@ const states: Record<string, number> = {
   reading_read_only: 16,
   expired_before_read: 18,
 };
+const denied = ref(false);
 const disabled = computed(
   () =>
-    props.blocked || busy.value || props.state.writeBlocked || !props.enabled,
+    denied.value || props.blocked || busy.value || props.state.writeBlocked || !props.enabled,
 );
 function indicatesActiveCheck(state?: string) {
   return state === "scheduled_read_only" || state === "reading_read_only";
@@ -291,6 +294,15 @@ watch(
     () => props.state.sessionStamp,
     () => props.state.ownerStamp,
     () => props.state.identityVersion,
+  ],
+  () => {
+    denied.value = false;
+    reset();
+  },
+  { flush: "sync" },
+);
+watch(
+  [
     () => props.name,
     () => props.recordName,
     () => props.recordType,
@@ -414,6 +426,19 @@ function forSchedule(shown: CheckStatus) {
     if (result.value === shown) return call("cancel");
   };
 }
+function currentActor() {
+  const current = props.currentState?.();
+  const { sessionStamp, ownerStamp, identityVersion } = props.state;
+  return (
+    !!current &&
+    /^[a-f0-9]{64}$/.test(sessionStamp ?? "") &&
+    /^[a-f0-9]{64}$/.test(ownerStamp ?? "") &&
+    Number.isSafeInteger(identityVersion) &&
+    current.sessionStamp === sessionStamp &&
+    current.ownerStamp === ownerStamp &&
+    current.identityVersion === identityVersion
+  );
+}
 async function call(
   action: "prepare" | "enable" | "status" | "cancel" | "discard-review",
 ) {
@@ -441,6 +466,7 @@ async function call(
     if (!held || !exactReview(held)) return;
     if (!remaining || remaining() <= 0) return expireReview();
   }
+  if (props.currentState && !currentActor()) return;
   emit("interacting");
   // A plain status request does not occupy the shared slot. A refresh of a
   // known timer keeps its reservation until the new status arrives.
@@ -543,6 +569,22 @@ async function call(
     }
   } catch (error) {
     if (request !== controller) return;
+    if (
+      error instanceof APIError &&
+      (error.code === "unauthorized" || error.code === "session_state_invalid")
+    ) {
+      // The synchronous stamp watchers detached any replaced request.
+      // The live page can still be hidden or ahead of this row's props.
+      const active = error.code === "unauthorized" && currentActor();
+      reset();
+      if (active) {
+        denied.value = true;
+        emit("unauthorized");
+      } else {
+        unknown.value = true;
+      }
+      return;
+    }
     if (
       action === "discard-review" &&
       error instanceof APIError &&
