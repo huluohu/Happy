@@ -16,6 +16,48 @@ pair = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pair)
 
 
+class APKPairCLI(unittest.TestCase):
+    required = dict(native_version="fixture", version="1.2.3-r1", revision="a"*40,
+                    amd64_sha256="a"*64, arm64_sha256="b"*64, public_key_sha256="c"*64,
+                    amd64_host=Path("/x86"), arm64_host=Path("/arm"), signing_key=Path("/sign"),
+                    public_key=Path("/pub"), output=Path("/reviewed"))
+    feed = dict(ipk_host=Path("/host"), ipk_signing_key=Path("/usign"),
+                ipk_public_key=Path("/trust"), ipk_public_key_sha256="d"*64)
+
+    def argv(self, options):
+        return [str(path)] + ["--" + key.replace("_", "-") + "=" + str(value)
+                              for key, value in options.items()]
+
+    def test_dispatch_preserves_reviewed_inputs(self):
+        for extra in ({}, self.feed, dict(self.feed, ipk_target="linux-arm64")):
+            options = dict(self.required, **extra)
+            with self.subTest(feed=list(extra)), patch.object(sys, "argv", self.argv(options)), \
+                    patch.object(pair, "build") as build, patch.object(pair.native, "digest"), \
+                    patch.object(sys, "stdout", new_callable=io.StringIO):
+                pair.main()
+                expected = dict.fromkeys([*self.feed, "ipk_target"])
+                expected.update(options)
+                build.assert_called_once_with(**expected)
+
+    def test_reject_duplicate_or_empty_inputs_before_build(self):
+        options = dict(self.required, **self.feed, ipk_target="linux-arm64")
+        for key, value in options.items():
+            flag = "--" + key.replace("_", "-")
+            other = dict(version="9.8.7-r3", output="/other", ipk_target="linux-amd64").get(key, str(value))
+            rest = {k: v for k, v in options.items() if k != key}
+            for tail in ([flag, other], [flag + "=" + str(value)], [flag + "="]):
+                argv = self.argv(rest if tail == [flag + "="] else options) + tail
+                with self.subTest(tail=tail), patch.object(sys, "argv", argv), \
+                        patch.object(sys, "stderr", new_callable=io.StringIO), \
+                        patch.object(sys, "stdout", new_callable=io.StringIO), \
+                        patch.object(pair, "build") as build, patch.object(pair.native, "digest") as digest:
+                    with self.assertRaises(SystemExit) as exc:
+                        pair.main()
+                    self.assertEqual(exc.exception.code, 2)
+                    build.assert_not_called()
+                    digest.assert_not_called()
+
+
 class NativeAPKs(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

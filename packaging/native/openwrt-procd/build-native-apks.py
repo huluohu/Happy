@@ -178,24 +178,31 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     return receipt
 
 
+def nonempty(value):
+    if not value:
+        raise argparse.ArgumentTypeError("expected a nonempty input")
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+
+    def option(name, *, path=False, **kwargs):
+        parser.add_argument("--" + name, action=apk.STAGE.SingleInput,
+                            type=(lambda value: Path(nonempty(value))) if path else nonempty, **kwargs)
+
     for name in ("native-version", "version", "revision", "public-key-sha256"):
-        parser.add_argument("--" + name, required=True)
+        option(name, required=True)
     for arch in ("amd64", "arm64"):
-        parser.add_argument("--" + arch + "-sha256", required=True, help="independently approved Linux Happy ELF SHA-256")
+        option(arch + "-sha256", required=True, help="independently approved Linux Happy ELF SHA-256")
     for name in ("amd64-host", "arm64-host", "signing-key", "public-key", "output"):
-        parser.add_argument("--" + name, required=True, type=Path)
+        option(name, required=True, path=True)
     for name in ("ipk-host", "ipk-signing-key", "ipk-public-key"):
-        parser.add_argument("--" + name, type=Path)
-    parser.add_argument("--ipk-public-key-sha256")
-    parser.add_argument("--ipk-target", choices=("linux-amd64", "linux-arm64"), action="append",
-                        help="Select one optional 24.10 feed (default linux-amd64); requires all IPK options")
+        option(name, path=True)
+    option("ipk-public-key-sha256")
+    option("ipk-target", choices=("linux-amd64", "linux-arm64"),
+           help="Select one optional 24.10 feed (default linux-amd64); requires all IPK options")
     args = parser.parse_args()
-    if args.ipk_target is not None:
-        if len(args.ipk_target) != 1:
-            parser.error("provide --ipk-target only once")
-        args.ipk_target = args.ipk_target[0]
     try:
         build(**vars(args))
         print("openwrt_pair_sha256", native.digest(args.output / "openwrt-pair.json"))
