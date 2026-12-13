@@ -344,6 +344,42 @@ names, sizes, modes and SHA-256 values. It does not prove a different
 machine can use the contents, extract files, contact old mounts, restore
 a service, change registration or approve an upgrade.
 
+### Prepare inactive copies from a V2 backup with the live disks absent
+
+Use the same trusted backup, independent pins and reviewed offline tool as
+for `verify-cold-v2`. Keep the service stopped. Independently approve
+two **new, empty** 0700 directories owned by the Happy account, one on
+each of two separate, encrypted filesystems other than the backup volume.
+Keep them outside any deployed package or user library. Record each
+decimal device and inode (`stat -c '%d:%i'`) after checking the mounts.
+The tool rejects the original registered media path, but the V2 inventory
+cannot identify an old device mounted elsewhere or determine encryption.
+Do not proceed unless both destinations are known to be unused.
+
+```sh
+/usr/bin/python3 -IBS "$REVIEWED_TOOL_COPY" prepare-cold-v2 \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$V2_RECEIPT_SHA256" \
+  --candidate-app "$EMPTY_APP" --candidate-app-id "$EMPTY_APP_ID" \
+  --candidate-store "$EMPTY_STORE" --candidate-store-id "$EMPTY_STORE_ID" \
+  --confirm prepare-inactive-cold-v2
+```
+
+The command verifies the full backup before writing either destination.
+`prepared-inactive-cold-v2` plus a digest confirms readback of both
+inactive copies. Treat these plaintext files as confidential. Only the
+identity-required marker keeps its original name. Registration, account
+state, TLS, settings, the index and user blobs all have an extra
+`.inactive` suffix. The old registration still points at the original
+storage. There is **no service restoration**: safe remapping, fresh owner
+review and activation are not provided. Never rename or launch the copies.
+
+There is no transaction across filesystems. A failed operation may leave
+`.happy-app.incomplete` or `happy-app.inactive` and/or
+`.happy-store.incomplete` or `happy-store.inactive`. Preserve them
+privately for inspection. No cleanup, replacement or startup is attempted.
+
 ### Read-only restore preflight
 
 Use only on the same stopped installation, after separately withdrawing its

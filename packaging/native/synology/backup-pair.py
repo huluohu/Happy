@@ -21,6 +21,8 @@ still be healthy. This is NOT disaster recovery. Use restore-preflight pins plus
 Use create-v2 instead of create for independent offline integrity checks.
 verify-cold-v2 uses compare arguments with an independently approved retained
 copy of the tool and --tool-sha256 only (no --lifecycle-sha256).
+prepare-cold-v2 adds both candidate paths and IDs to verify-cold-v2 and
+requires --confirm prepare-inactive-cold-v2. No live directory is switched.
 This does not migrate data, transfer authority, approve an upgrade or restore.
 """
 import argparse
@@ -164,6 +166,7 @@ def verify_stream(stream, role, entries, expected, registration_pin):
         need(role == "media" and INDEX in entries and 1 <= len(entries) <= 65
              and all(n == INDEX or re.fullmatch(r"b-[0-9a-f]{32}", n) for n in entries))
         prefix = STORE+"/"
+    registration = None
     digest = hashlib.sha256()
 
     def consume(n):
@@ -187,6 +190,8 @@ def verify_stream(stream, role, entries, expected, registration_pin):
         remaining = info.size
         while remaining:
             block = consume(min(1 << 20, remaining))
+            if name == REG:
+                registration = block  # bounded to 4096 bytes
             member.update(block)
             remaining -= len(block)
         need(member.hexdigest() == item["sha256"])
@@ -197,9 +202,10 @@ def verify_stream(stream, role, entries, expected, registration_pin):
         padding = -info.size % 512
         need(consume(padding) == bytes(padding))
     need(consume(1024) == bytes(1024) and not stream.read(1) and digest.hexdigest() == expected)
+    return registration
 
 
-def verify_cold(args):
+def verify_cold(args, candidates=None):
     # Neither the original installation nor its registration path is opened.
     # Trust comes from the independently reviewed tool and retained pins.
     need(not any(k.startswith("SYNOPKG_") for k in os.environ)
@@ -251,11 +257,67 @@ def verify_cold(args):
             name = role+".tar"
             with os.fdopen(os.open(base/name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as cold:
                 need(stamp(os.fstat(cold.fileno())) == seen[output/name])
-                verify_stream(cold, role, record["members"][role], record["archives"][role], record["registration"])
+                reg = verify_stream(cold, role, record["members"][role], record["archives"][role], record["registration"])
+                if role == "app":
+                    original = reg
                 need(stamp(os.fstat(cold.fileno())) == seen[output/name])
-        need(output.resolve(strict=True) == output and set(os.listdir(fd)) == names
-             and all(stamp(p.lstat()) == value for p, value in seen.items()))
-        return sha(raw)
+        def check():
+            need(output.resolve(strict=True) == output and set(os.listdir(fd)) == names
+                 and all(stamp(p.lstat()) == value for p, value in seen.items()))
+        check()
+        if candidates is None:
+            return sha(raw)
+        return prepare_cold(record, sha(raw), candidates, original, output, base, seen, device, check, stack)
+
+
+def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack):
+    # Read only the original media name, never inspect or follow it.
+    binding = json.loads(original)
+    need(type(binding) is dict and binding.get("largeMediaProfile") == "mounted-media-v1")
+    old = Path(binding["mediaRoot"])
+    need(old.is_absolute() and old != Path("/") and ".." not in old.parts and str(old) == binding["mediaRoot"])
+    for path, _ in candidates.values():
+        need(path.is_absolute() and path.anchor == "/" and ".." not in path.parts
+             and not any(p.startswith("@") for p in path.parts)
+             and path != Path("/var/packages") and not str(path).startswith("/var/packages/") and old != path
+             and old not in path.parents and path not in old.parents)
+    profiles = {}
+    for role, archive_name in (("app", "app"), ("store", "media")):
+        members = {k: (v["size"], v["sha256"]) for k, v in record["members"][archive_name].items()}
+        profiles[role] = None, members, record["archives"][archive_name]
+    held = {}
+
+    def hold(path):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held[path] = fd
+        return fd
+
+    def folder(path, owners, mode):
+        st = path.lstat()
+        need(stat.S_ISDIR(st.st_mode) and st.st_uid in owners and stat.S_IMODE(st.st_mode) == mode)
+
+    def check():
+        stable()
+        for path, fd in held.items():
+            folder(path, {os.getuid()}, 0o700)
+            need(path.resolve(strict=True) == path and os.path.samestat(os.fstat(fd), path.lstat()))
+
+    def regular(path, owners, mode, limit):
+        stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb")
+        st = os.fstat(stream.fileno())
+        if (stamp(st) != seen[output/path.name] or not stat.S_ISREG(st.st_mode)
+                or st.st_uid not in owners or stat.S_IMODE(st.st_mode) != mode or st.st_size > limit):
+            stream.close()
+            raise ValueError("cold input changed")
+        return stream
+
+    verify, result = prepare_inactive(candidates, base, (output.parent, old), profiles,
+                                      {"folder": folder, "regular": regular}, hold, stack,
+                                      check, pin, cold_device=device)
+    verify()
+    return result
 
 
 def readback(pair, record, hooks):
@@ -348,20 +410,25 @@ def cold_record(pair, expected, live):
 
 
 def materialize(pair, role, source, members, fd, hooks):
-    # Member names, sizes and order come from the checked live profile, never
+    # Member names, sizes and order come from the live profile or V2 inventory, never
     # from a tar parser. No links, path interpretation or metadata replay.
     archive_name = "app" if role == "app" else "media"
     prefix = "happy/" if role == "app" else STORE+"/"
     created = {}
     with hooks["regular"](pair/(archive_name+".tar"), {os.getuid()}, 0o600, 3 << 30) as cold:
         for name in sorted(members):
-            expected = read(source, name, members[name][0])
+            limit, member_pin = members[name]
+            expected = read(source, name, limit) if source is not None else None
             header = tarfile.TarInfo(prefix+name)
-            header.mode, header.size = 0o600, len(expected)
+            header.mode, header.size = 0o600, len(expected) if expected is not None else limit
             need(cold.read(512) == header.tobuf(format=tarfile.USTAR_FORMAT))
-            data = cold.read(len(expected))
-            padding = -len(expected) % 512
-            need(data == expected and cold.read(padding) == bytes(padding))
+            data = cold.read(header.size)
+            padding = -header.size % 512
+            need(len(data) == header.size and cold.read(padding) == bytes(padding))
+            if expected is None:
+                need(sha(data) == member_pin)
+            else:
+                need(data == expected)
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
             entry = inactive_name(name)
             with os.fdopen(os.open(entry, flags, 0o600, dir_fd=fd), "wb") as out:
@@ -375,12 +442,12 @@ def materialize(pair, role, source, members, fd, hooks):
     return created
 
 
-def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest):
+def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest, *, cold_device=None):
     # The two volumes have no shared transaction. Neither pending nor final
     # names are install paths; no callback consumes them. Never remove either.
     parents = {}
     owners = {os.getuid()}
-    devices = {p.stat().st_dev for p in excluded[:3]}
+    devices = {p.stat().st_dev for p in excluded[:3]} if cold_device is None else {cold_device}
     for role, (parent, identity) in candidates.items():
         need(parent.is_absolute() and parent.resolve(strict=True) == parent)
         for other in (*excluded, *(entry[0] for entry in parents.values())):
@@ -392,7 +459,12 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
              and not os.fstatvfs(fd).f_flag & os.ST_RDONLY)
         devices.add(st.st_dev)
         parents[role] = parent, fd
-    need(len(devices) == 5)
+    if cold_device is None:
+        need(len(devices) == 5)
+        tag = "happy-dsm-inactive-same-source-v1"
+    else:
+        need(len(devices) == 3)
+        tag = "happy-dsm-inactive-cold-v2"
     check()
 
     staged = {}
@@ -435,7 +507,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         publish(parent_fd, pending, final)
         staged[role] = final, fd, created
     verify(False)
-    return lambda: verify(False), sha(canonical(dict(format="happy-dsm-inactive-same-source-v1", receipt=digest,
+    return lambda: verify(False), sha(canonical(dict(format=tag, receipt=digest,
                               parents={key: value[1] for key, value in candidates.items()})))
 
 
@@ -599,7 +671,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore",
-                                         "create-v2", "verify-cold-v2"])
+                                         "create-v2", "verify-cold-v2", "prepare-cold-v2"])
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
                  "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
                  "candidate-app", "candidate-store", "candidate-app-id", "candidate-store-id"):
@@ -607,7 +679,8 @@ def main():
     args = parser.parse_args()
     try:
         create = args.mode in ("create", "create-v2")
-        preparing = args.mode == "prepare-restore"
+        offline = args.mode == "prepare-cold-v2"
+        preparing = args.mode == "prepare-restore" or offline
         options = (args.candidate_app, args.candidate_store, args.candidate_app_id, args.candidate_store_id)
         candidates = None
         if preparing:
@@ -616,16 +689,20 @@ def main():
                           "store": (Path(args.candidate_store[0]), args.candidate_store_id[0])}
         else:
             need(not any(options))
+        confirmation = ["prepare-inactive-cold-v2"] if offline else ["prepare-private-plaintext"]
         need(all(len(x) == 1 for x in (args.output, args.parent_id, args.binary_sha256, args.registration_sha256))
              and (args.confirm == ["private-plaintext"] and not args.receipt_sha256 if create else
-                  args.confirm == (["prepare-private-plaintext"] if preparing else [])
+                  args.confirm == (confirmation if preparing else [])
                   and len(args.receipt_sha256) == 1))
         recipients = None
-        if args.mode == "restore-preflight" or preparing:
+        if args.mode in ("restore-preflight", "prepare-restore"):
             need(len(args.app_id) == len(args.store_id) == 1)
             recipients = (args.app_id[0], args.store_id[0])
         else:
             need(not args.app_id and not args.store_id)
+        if offline:
+            print("prepared-inactive-cold-v2", verify_cold(args, candidates))
+            return
         if args.mode == "verify-cold-v2":
             print("cold-verified-v2", verify_cold(args))
             return

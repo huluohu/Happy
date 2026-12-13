@@ -156,18 +156,29 @@ else:
         self.assertEqual(list(self.dest.iterdir()), [])
 
     def test_late_change_and_competing_target(self):
-        for action in ('(app/"state.json").write_bytes(b"changed")',
-                       '(pair/"media.tar").write_bytes(b"truncated")'):
-            self.assertEqual(self.fixture.count("\n        stable()\n"), 1)
-            self.assertEqual(self.fixture.count("\n        need(observe() == witness and snapshot() == initial)\n"), 1)
-            self.command.write_text(self.fixture.replace("\n        stable()\n", "\n        "+action+"\n        stable()\n", 1)
-                                    if "media.tar" in action else
-                                    self.fixture.replace("\n        need(observe() == witness and snapshot() == initial)\n",
-                                                         "\n        "+action+"\n        need(observe() == witness and snapshot() == initial)\n", 1))
+        # Scope every injection to the production backup() body. The cold
+        # verifier and inactive copy helper have independent final checks.
+        prefix, signature, tail = self.fixture.partition("\ndef backup(")
+        body, following, suffix = tail.partition("\ndef main():")
+        self.assertTrue(signature and following)
+
+        def inject(before, action):
+            self.assertEqual(body.count(before), 1)
+            patched = body.replace(before, action+before, 1)
+            source = prefix+signature+patched+following+suffix
+            compile(source, str(self.command), "exec")
+            self.command.write_text(source)
+
+        for before, action in (
+            ('\n        need(observe() == witness and snapshot() == initial)\n',
+             '\n        (app/"state.json").write_bytes(b"changed")'),
+            ('\n        stable()\n        check_layout()\n',
+             '\n        (pair/"media.tar").write_bytes(b"truncated")'),
+        ):
+            inject(before, action)
             self.run_tool()
             self.assertEqual(list(self.dest.iterdir()), [])
-        self.command.write_text(self.fixture.replace("            publish(dest, pair, output.name)",
-                                                     "            output.mkdir()\n            publish(dest, pair, output.name)"))
+        inject('\n            publish(dest, pair, output.name)\n', '\n            output.mkdir()')
         self.run_tool()
         self.assertEqual(list(self.pair.iterdir()), [])
 
@@ -405,8 +416,8 @@ else:
         self.assertEqual(list(self.app_out.iterdir()), [])
         self.assertEqual(list(self.media_out.iterdir()), [])
 
-    def cold_fixture(self):
-        install, source, _ = self.installed_fixture()
+    def cold_fixture(self, transform=lambda s: s):
+        install, source, _ = self.installed_fixture(transform(self.fixture))
         approval = install(source)
         result = subprocess.run([sys.executable, "-IBS", str(self.command), "create-v2",
                                  "--confirm", "private-plaintext", *self.args, *approval],
@@ -494,3 +505,101 @@ else:
         path.write_bytes(original)
         media.write_bytes(raw)
         self.cold(ok=True)
+
+    def cold_destinations(self, transform=lambda s: s, simulated=True):
+        def fixture(text):
+            if simulated:
+                text = text.replace("need(len(devices) == 3)", "need(True)")
+            return transform(text)
+        self.cold_fixture(fixture)
+        self.targets = [self.f.base/"offline-app", self.f.base/"offline-store"]
+        self.target_args = []
+        for role, root in zip(("app", "store"), self.targets):
+            root.mkdir(mode=0o700)
+            st = root.stat()
+            self.target_args += ["--candidate-"+role, str(root), "--candidate-"+role+"-id",
+                                 f"{st.st_dev}:{st.st_ino}"]
+
+    def cold_prepare(self, ok=False, confirm="prepare-inactive-cold-v2", targets=None):
+        got = subprocess.run([sys.executable, "-IBS", str(self.offline), "prepare-cold-v2",
+                              *self.cold_args, *(self.target_args if targets is None else targets),
+                              "--confirm", confirm], env={}, capture_output=True, timeout=10)
+        self.assertEqual(got.returncode == 0, ok, (got.stdout, got.stderr))
+        if ok:
+            self.assertRegex(got.stdout, rb"^prepared-inactive-cold-v2 [a-f0-9]{64}\n$")
+        else:
+            self.assertEqual(got.stdout, b"")
+            self.assertIn(b"inactive", got.stderr)
+        for item in (DATA, BLOB.encode(), self.registration["owner"].encode(), str(self.f.base).encode()):
+            self.assertNotIn(item, got.stdout+got.stderr)
+
+    def test_offline_preparation_after_both_sources_and_installation_are_gone(self):
+        self.cold_destinations()
+        def original():
+            return {p:(p.stat().st_ino,p.stat().st_ctime_ns,p.stat().st_size)
+                    for p in self.dest.rglob("*")}
+        before = original()
+        self.cold_prepare(ok=True)
+        app = self.targets[0]/"happy-app.inactive"
+        store = self.targets[1]/"happy-store.inactive"
+        self.assertEqual((store/(BLOB+".inactive")).read_bytes(), DATA)
+        self.assertEqual((app/"state.json.inactive").read_bytes(), b"{}")
+        self.assertEqual((app/"state.json.identity-required").read_bytes(), b"happy-identity-required-v1\n")
+        self.assertEqual(json.loads((app/(REG+".inactive")).read_bytes()), self.registration)
+        for root, names in ((app, ("enable", "state.json.lock", "state.json", REG)), (store, ("index.json", BLOB))):
+            for name in names:
+                self.assertFalse(os.path.lexists(root/name))
+            for path in root.iterdir():
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.cold_prepare()
+        self.cold(ok=True)
+        self.assertEqual(before, original())
+        for path in (self.f.worker.parents[1], self.f.var, self.media):
+            self.assertFalse(os.path.lexists(path))
+
+    def test_cold_prepare_rejects_bad_inputs_before_any_output(self):
+        self.cold_destinations()
+        self.cold_prepare(confirm="private-plaintext")
+        self.cold_prepare(targets=self.target_args[:-2])
+        self.cold_prepare(targets=self.target_args[:-1]+["1:2"])
+        self.cold_prepare(targets=self.target_args+self.target_args[:2])
+        old_mount = self.media
+        old_mount.mkdir(mode=0o700)
+        st = old_mount.stat()
+        self.cold_prepare(targets=self.target_args[:5]+[str(old_mount), self.target_args[6], f"{st.st_dev}:{st.st_ino}"])
+        self.assertEqual(list(old_mount.iterdir()), [])
+        old_mount.rmdir()
+        conflict = self.targets[1]/"foreign"
+        conflict.write_bytes(b"original")
+        self.cold_prepare()
+        self.assertEqual(conflict.read_bytes(), b"original")
+        conflict.unlink()
+        self.targets[1].chmod(0o750)
+        self.cold_prepare()
+        self.targets[1].chmod(0o700)
+        path = self.pair/"media.tar"
+        raw = path.read_bytes()
+        path.write_bytes(raw[:-1]+b"!")
+        self.cold_prepare()
+        path.write_bytes(raw)
+        for target in self.targets:
+            self.assertEqual(list(target.iterdir()), [])
+        self.cold_prepare(ok=True)
+
+    def test_cold_prepare_rejects_shared_device(self):
+        self.cold_destinations(simulated=False)
+        self.cold_prepare()
+        for target in self.targets:
+            self.assertEqual(list(target.iterdir()), [])
+
+    def test_cold_prepare_keeps_interrupted_work_inert(self):
+        def inject(source):
+            return source.replace("        publish(parent_fd, pending, final)",
+                '        if role == "store":\n            (parent/final).mkdir()\n'
+                '        publish(parent_fd, pending, final)')
+        self.cold_destinations(inject)
+        self.cold_prepare()
+        self.assertFalse((self.targets[0]/"happy-app.inactive"/REG).exists())
+        self.assertTrue((self.targets[0]/"happy-app.inactive"/(REG+".inactive")).is_file())
+        self.assertEqual(list((self.targets[1]/"happy-store.inactive").iterdir()), [])
+        self.assertEqual((self.targets[1]/".happy-store.incomplete"/(BLOB+".inactive")).read_bytes(), DATA)
