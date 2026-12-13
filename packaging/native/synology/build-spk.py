@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Assemble an unsigned DSM 7 SPK from independently reviewed staging inputs."""
 import argparse
+from contextlib import ExitStack
 import ctypes
 import gzip
 import hashlib
@@ -245,9 +246,15 @@ def assemble(output, content, *, expected=None):
          "output must be an absolute .spk path in a canonical directory")
     need(not output.exists() and not output.is_symlink(), "output already exists")
     need(not output.parent.stat().st_mode & 0o022, "output parent is writable by other principals")
-    with tempfile.TemporaryDirectory(prefix=".happy-spk-", dir=output.parent) as work:
+    with ExitStack() as stack:
+        parent = META.open_directory(output.parent)
+        stack.callback(os.close, parent)
+        work = stack.enter_context(tempfile.TemporaryDirectory(prefix=".happy-spk-", dir=output.parent))
         candidate = Path(work) / "candidate"
-        with tarfile.open(candidate, "w", format=tarfile.USTAR_FORMAT) as archive:
+        product = stack.enter_context(candidate.open("x+b"))
+        fd = product.fileno()
+        os.fchmod(fd, 0o600)
+        with tarfile.open(fileobj=product, mode="w", format=tarfile.USTAR_FORMAT) as archive:
             for name in ("conf", "scripts"):
                 info = tarfile.TarInfo(name)
                 info.type, info.mode = tarfile.DIRTYPE, 0o755
@@ -256,7 +263,11 @@ def assemble(output, content, *, expected=None):
                 info = tarfile.TarInfo(name)
                 info.mode, info.size = mode, len(raw)
                 archive.addfile(info, io.BytesIO(raw))
-        with tarfile.open(candidate, "r:") as archive:
+        product.flush()
+        os.fsync(fd)
+        original = os.fstat(fd)
+        product.seek(0)
+        with tarfile.open(fileobj=product, mode="r:") as archive:
             seen = set()
             for member in archive:
                 name = member.name
@@ -272,14 +283,28 @@ def assemble(output, content, *, expected=None):
                     need(hashlib.file_digest(stream, "sha256").hexdigest() == pinned(raw),
                          "SPK member readback differs: " + name)
             need(seen == FILES | {"conf", "scripts"}, "SPK readback roster differs")
-        with candidate.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            os.fchmod(stream.fileno(), 0o600)
-            os.fsync(stream.fileno())
+        product.seek(0)
+        digest = hashlib.file_digest(product, "sha256").hexdigest()
+        need(META.stamp(original) == META.stamp(os.fstat(fd)) == META.stamp(candidate.lstat())
+             and original.st_nlink == 1 and stat.S_IMODE(original.st_mode) == 0o600
+             and os.path.samestat(os.fstat(parent), output.parent.lstat()), "SPK changed before publication")
         # A retained package must reproduce exactly, including the outer tar
         # header order and padding. Never publish a merely similar replacement.
         need(expected is None or digest == expected, "reconstructed SPK differs from retained release")
         publish_spk(candidate, output)
+        # Re-read the held inode, not a potentially different output. A
+        # failed acknowledgement never removes or replaces the final name.
+        os.fsync(parent)
+        published = os.fstat(fd)
+        product.seek(0)
+        need(published.st_size == original.st_size and published.st_mode == original.st_mode
+             and published.st_nlink == 1 and published.st_uid == original.st_uid
+             and published.st_gid == original.st_gid
+             and hashlib.file_digest(product, "sha256").hexdigest() == digest
+             and META.stamp(published) == META.stamp(os.fstat(fd)) == META.stamp(output.lstat())
+             and os.path.samestat(os.fstat(parent), output.parent.lstat())
+             and not os.fstat(parent).st_mode & 0o022 and output.parent.resolve(strict=True) == output.parent,
+             "published SPK could not be confirmed")
         return digest
 
 

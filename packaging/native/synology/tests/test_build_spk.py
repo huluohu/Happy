@@ -240,6 +240,48 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             race.assert_called_once()
         self.assertEqual(self.out.read_bytes(), b"other")
 
+    def test_published_spk_must_still_be_the_read_back_file(self):
+        spec = importlib.util.spec_from_file_location("spk", ENTRY)
+        spk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(spk)
+        reviewed = spk.review_input(self.review, self.pin())
+        content = spk.read_stage(self.stage, reviewed)
+        publish = spk.publish_spk
+
+        for change in ("replace", "truncate", "rewrite", "link", "mode", "move"):
+            with self.subTest(change=change):
+                out = self.base/(change+".spk")
+                saved = self.base/(change+".saved")
+                evidence = {}
+
+                def interrupted(candidate, destination):
+                    publish(candidate, destination)
+                    if change in ("replace", "move"):
+                        destination.rename(saved)
+                        if change == "replace":
+                            destination.write_bytes(saved.read_bytes())
+                            destination.chmod(0o600)
+                    elif change == "truncate":
+                        destination.write_bytes(b"short")
+                    elif change == "rewrite":
+                        with destination.open("r+b") as stream:
+                            stream.write(b"X")
+                    elif change == "mode":
+                        destination.chmod(0o644)
+                    else:
+                        os.link(destination, saved)
+                    for p in (out, saved):
+                        if p.exists():
+                            evidence[p] = (spk.META.stamp(p.lstat()), sha(p.read_bytes()))
+
+                with patch.object(spk, "publish_spk", side_effect=interrupted) as race:
+                    with self.assertRaises((OSError, ValueError)):
+                        spk.assemble(out, content)
+                    race.assert_called_once()
+                self.assertTrue(evidence)
+                self.assertEqual(evidence, {p: (spk.META.stamp(p.lstat()), sha(p.read_bytes()))
+                                            for p in (out, saved) if p.exists()})
+
     def test_no_clobber_and_bad_review_pin(self):
         pin=self.pin()
         self.refused("0"*64,"review")
