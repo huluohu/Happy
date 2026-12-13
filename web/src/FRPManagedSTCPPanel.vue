@@ -437,11 +437,14 @@ async function send(kind: "read" | "review" | "confirm") {
           response.headers.get("Content-Length") === String(wire.length) &&
           (await response.text()) === wire &&
           !signal.aborted &&
-          valid(c)
+          sameOwner(c)
         ) {
+          // The exact refusal settles this request even when hidden. Only
+          // a fresh foreground read can make the next review available.
           if (enrolling) pendingEnrollment = "";
           if (retiring) unresolvedRetirement = undefined;
           observedOwner = true;
+          if (document.visibilityState === "hidden") return;
           retryRead.value = true;
         }
       }

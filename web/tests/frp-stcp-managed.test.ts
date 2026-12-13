@@ -1203,3 +1203,90 @@ for (const change of ["new token", "replacement pair"]) {
     });
   }
 }
+
+for (const status of ["bound", "new"]) {
+  for (const outcome of [
+    "refused",
+    "offline",
+    "other",
+    "lost",
+    "timeout",
+    "logout",
+  ]) {
+    test(status + ": hidden reply: " + outcome, async (t) => {
+      const pending = Promise.withResolvers<Response>();
+      const read = Promise.withResolvers<Response>();
+      const reads: Promise<Response>[] = [];
+      const { h, calls, has, props } = setup(
+        t,
+        status,
+        undefined,
+        undefined,
+        {},
+        pending.promise,
+        reads,
+      );
+      await flush();
+      await click(h.id("stcp-review"));
+      const timeout = new AbortController();
+      const original = AbortSignal.timeout;
+      if (outcome === "timeout")
+        t.mock.method(AbortSignal, "timeout", (ms: number) =>
+          ms === 48000 ? timeout.signal : original.call(AbortSignal, ms),
+        );
+      const finished = click(h.id("stcp-confirm"));
+      await flush();
+      h.setVisibility("hidden");
+      await flush();
+      if (outcome === "timeout") timeout.abort();
+      if (outcome === "logout") props.session = "f".repeat(64);
+      if (outcome === "lost") pending.reject(Error("offline"));
+      else if (outcome === "other") pending.resolve(refusedRead(409, "other"));
+      else pending.resolve(refusedRead());
+      await finished;
+      await flush();
+      assert.equal(calls.length, 3);
+      assert.equal(has("stcp-read"), false);
+      assert.equal(has("stcp-target"), false);
+      reads.push(read.promise);
+      h.setVisibility("visible");
+      await flush();
+      assert.equal(has("stcp-review"), false);
+      if (outcome === "logout") {
+        assert.equal(calls.length, 3);
+        return;
+      }
+      assert.deepEqual(
+        calls.map((c) => c.method),
+        ["GET", "POST", "POST", "GET"],
+      );
+      if (outcome === "offline") {
+        read.reject(Error("status unavailable"));
+        await flush();
+        assert.equal(has("stcp-review"), false);
+        assert.equal(has("stcp-read"), true);
+        await click(h.id("stcp-read"));
+        assert.equal(has("stcp-review"), true);
+        assert.deepEqual(
+          calls.map((c) => c.method),
+          ["GET", "POST", "POST", "GET", "GET"],
+        );
+        return;
+      }
+      read.resolve(reply(JSON.stringify({ status, ...approved })));
+      await flush();
+      assert.equal(has("stcp-confirm"), false);
+      assert.equal(has("stcp-review"), outcome === "refused");
+      if (outcome !== "refused") {
+        assert.equal(has("stcp-read"), true);
+        return;
+      }
+      await click(h.id("stcp-review"));
+      assert.deepEqual(JSON.parse(String(calls[4]?.body)), {
+        action: status === "bound" ? "retire" : "enroll",
+      });
+      assert.equal(has("stcp-confirm"), true);
+      await click(h.id("stcp-cancel"));
+    });
+  }
+}
