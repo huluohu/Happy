@@ -590,43 +590,52 @@ export const ownedFileCopy: Record<
 
 export const ownedSingleMoveCopy: Record<
   Locale,
-  Record<"moveFile" | "fileSubject" | "fileMoving" | "fileMoved", string>
+  Record<
+    "moveFile" | "fileSubject" | "fileMoving" | "fileMoved" | "fileMoveReceipt",
+    string
+  >
 > = {
   en: {
     moveFile: "Move file",
     fileSubject: "File",
     fileMoving: "Moving file…",
     fileMoved: "File moved.",
+    fileMoveReceipt: "Happy acknowledged the original file move.",
   },
   "zh-Hans": {
     moveFile: "移动文件",
     fileSubject: "文件",
     fileMoving: "正在移动文件…",
     fileMoved: "文件已移动。",
+    fileMoveReceipt: "已收到原文件移动的成功回执。",
   },
   "zh-Hant": {
     moveFile: "移動檔案",
     fileSubject: "檔案",
     fileMoving: "正在移動檔案…",
     fileMoved: "檔案已移動。",
+    fileMoveReceipt: "已收到原檔案移動的成功回執。",
   },
   "lzh-Hant": {
     moveFile: "徙檔",
     fileSubject: "其檔",
     fileMoving: "方徙其檔…",
     fileMoved: "檔已徙。",
+    fileMoveReceipt: "已得前徙檔之成報。",
   },
   fr: {
     moveFile: "Déplacer le fichier",
     fileSubject: "Fichier",
     fileMoving: "Déplacement du fichier…",
     fileMoved: "Fichier déplacé.",
+    fileMoveReceipt: "Happy a confirmé le déplacement initial du fichier.",
   },
   eo: {
     moveFile: "Movi dosieron",
     fileSubject: "Dosiero",
     fileMoving: "Movado de dosiero…",
     fileMoved: "Dosiero movita.",
+    fileMoveReceipt: "Happy konfirmis la originan movon de la dosiero.",
   },
 };
 

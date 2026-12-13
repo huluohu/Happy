@@ -3624,3 +3624,173 @@ for (const mode of [
     },
   );
 }
+
+for (const mode of [
+  "exact",
+  "large",
+  "expired",
+  "changed owner",
+  "new session",
+  "reopened",
+  "version",
+  "generation",
+  "destination",
+  "profile",
+  "revision",
+  "namesake",
+  "different hash",
+  "lost",
+  "invalid",
+  "denied",
+]) {
+  test(
+    "confirmed original move after a failed destination read: " + mode,
+    async (t) => {
+      const from = "d-" + "1".repeat(32),
+        to = "d-" + "2".repeat(32);
+      const file = {
+        id: "f-" + "a".repeat(32),
+        name: "record.wav",
+        revision: 1,
+        bytes: mode === "large" ? 16777220 : 1,
+        sha256: "a".repeat(64),
+        trashed: false,
+      };
+      const moved = { ...file, revision: 2 };
+      let writes = 0,
+        reads = 0;
+      const h = setup(
+        t,
+        (path, _, init) => {
+          const source = {
+            id: from,
+            name: "Source",
+            revision: 2 + writes,
+            parent: "root",
+          };
+          const destination = {
+            id: to,
+            name: "Target",
+            revision: 1 + writes + (writes && mode === "destination" ? 1 : 0),
+            parent: "root",
+          };
+          const state = {
+            version: 4 + writes + (writes && mode === "version" ? 1 : 0),
+            generation: 5 + writes + (writes && mode === "generation" ? 1 : 0),
+            children: [],
+          };
+          if (path === "/api/files/folders?parent=root")
+            return {
+              ...state,
+              current: { id: "root", name: "root", parent: "", revision: 3 },
+              children: [source, destination],
+            };
+          if (path === "/api/files/folders?parent=" + from)
+            return {
+              ...state,
+              current: source,
+              mountedMedia: "mounted-media-v1",
+              items: writes ? [] : [file],
+            };
+          if (path === "/api/files/folders/move-file") {
+            assert.equal(init.method, "POST");
+            writes++;
+            if (mode === "lost") throw new TypeError("no response");
+            return mode === "invalid" ? file : moved;
+          }
+          if (path === "/api/files/folders?parent=" + to) {
+            if (
+              writes &&
+              ++reads === 1 &&
+              mode !== "lost" &&
+              mode !== "invalid"
+            ) {
+              const denied = mode === "denied";
+              return new Response(
+                JSON.stringify({
+                  code: denied
+                    ? "files_forbidden"
+                    : "files_storage_unavailable",
+                }),
+                {
+                  status: denied ? 403 : 503,
+                  headers: {
+                    "Content-Type": "application/json",
+                    "Cache-Control": "no-store",
+                  },
+                },
+              );
+            }
+            return {
+              ...state,
+              current: destination,
+              ...(writes && mode === "profile"
+                ? {}
+                : { mountedMedia: "mounted-media-v1" }),
+              items: writes
+                ? [
+                    {
+                      ...moved,
+                      ...(mode === "namesake"
+                        ? { id: "f-" + "d".repeat(32) }
+                        : {}),
+                      ...(mode === "revision" ? { revision: 3 } : {}),
+                      ...(mode === "different hash"
+                        ? { sha256: "c".repeat(64) }
+                        : {}),
+                    },
+                  ]
+                : [],
+            };
+          }
+        },
+        ["./OwnedFoldersPane.vue"],
+      );
+      const receipt = () =>
+        h.nodes().some((n) => n.text === "已收到原文件移动的成功回执。");
+      const open = async () => {
+        await click(h.id("owned-folders-toggle"));
+        await click(h.button("Target"));
+      };
+      await flush();
+      await click(h.id("nav-files"));
+      await click(h.id("owned-folders-toggle"));
+      await click(h.button("Source"));
+      await click(h.id("owned-folder-move-file-" + file.id));
+      await click(h.button("上一级"));
+      await click(h.button("Target"));
+      await click(h.id("owned-folder-review"));
+      await click(h.id("owned-folder-confirm"));
+      const before = mode === "lost" || mode === "invalid" ? 0 : 1;
+      assert.equal(reads, before);
+      assert.equal(writes, 1);
+      assert.equal(receipt(), false);
+      const now = Date.now;
+      try {
+        if (mode === "expired") Date.now = () => now() + 61000;
+        if (mode === "changed owner") {
+          h.current.ownerStamp = "d".repeat(64);
+          await h.refresh();
+          await open();
+        } else if (mode === "new session") {
+          await click(h.id("account-expiry"));
+          h.current.sessionStamp = "c".repeat(64);
+          await h.login();
+          await click(h.id("nav-files"));
+          await open();
+        } else if (mode === "reopened") {
+          await click(h.id("owned-folders-toggle"));
+          await open();
+        } else await click(h.button("刷新目录"));
+      } finally {
+        Date.now = now;
+      }
+      assert.equal(reads, before + 1);
+      assert.equal(writes, 1);
+      assert.equal(receipt(), mode === "exact" || mode === "large");
+      await click(h.button("刷新目录"));
+      assert.equal(receipt(), false);
+      assert.equal(writes, 1);
+    },
+  );
+}

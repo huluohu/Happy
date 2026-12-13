@@ -673,7 +673,53 @@ const heading = ref<HTMLElement>(),
 let flight: AbortController | null = null;
 const cancelFolderDownload = shallowRef<(() => Promise<void>) | null>(null);
 
+// Only a validated move-file response can create this one-use reminder.
+// A later GET cannot identify the physical volume or prove a lost POST.
+let acknowledgedMove: {
+  scope: string;
+  folder: Folder;
+  mountedMedia: FolderView["mountedMedia"];
+  version: number;
+  generation: number;
+  item: FileItem;
+  wall: number;
+  monotonic: number;
+} | null = null;
+let moveReceiptTimer: ReturnType<typeof setTimeout> | undefined;
+function forgetMoveReceipt() {
+  if (moveReceiptTimer !== undefined) clearTimeout(moveReceiptTimer);
+  moveReceiptTimer = undefined;
+  acknowledgedMove = null;
+}
+function showMoveReceipt(next: FolderView) {
+  const result = acknowledgedMove;
+  if (
+    result &&
+    result.scope === props.scope &&
+    props.canCreate &&
+    props.trashReadback !== "held" &&
+    Date.now() < result.wall &&
+    performance.now() < result.monotonic &&
+    next.current.id === result.folder.id &&
+    next.current.name === result.folder.name &&
+    next.current.parent === result.folder.parent &&
+    next.current.revision === result.folder.revision + 1 &&
+    next.mountedMedia === result.mountedMedia &&
+    next.version === result.version + 1 &&
+    next.generation === result.generation + 1 &&
+    next.items.some(
+      (row) =>
+        row.id === result.item.id &&
+        row.name === result.item.name &&
+        row.revision === result.item.revision &&
+        row.sha256 === result.item.sha256 &&
+        row.bytes === result.item.bytes,
+    )
+  )
+    status.value = "fileMoveReceipt";
+}
 function reset() {
+  forgetMoveReceipt();
   clearSetup();
   clearMediaObservation();
   pendingTrashRead = null;
@@ -713,6 +759,7 @@ watch(
       : props.trashReadback !== "available",
   (held) => {
     if (held) {
+      forgetMoveReceipt();
       pendingTrashRead = null;
       collapsedTrash.value = null;
       if (
@@ -781,6 +828,28 @@ async function load(
   // Remember only a direct parent proven by this owner's last listing.
   // Refreshing a failed child may retry its read, never a mutation.
   const previous = view.value;
+  if (saved || acknowledgedMove?.folder.id !== id) forgetMoveReceipt();
+  if (
+    previous &&
+    previous.current.id === id &&
+    saved === "fileMoved" &&
+    expected &&
+    !("parent" in expected) &&
+    props.canCreate &&
+    props.trashReadback !== "held"
+  ) {
+    acknowledgedMove = {
+      scope,
+      folder: { ...previous.current },
+      mountedMedia: previous.mountedMedia,
+      version: previous.version,
+      generation: previous.generation,
+      item: { ...expected },
+      wall: Date.now() + 60_000,
+      monotonic: performance.now() + 60_000,
+    };
+    moveReceiptTimer = setTimeout(forgetMoveReceipt, 60_000);
+  }
   const parent = saved
     ? ""
     : previous?.children.some(
@@ -849,6 +918,8 @@ async function load(
                   : "uploadUnknown";
       needsRead.value = true;
     }
+    if (!saved) showMoveReceipt(next);
+    forgetMoveReceipt();
     if (!saved) {
       observeMedia(next);
       reconcileTrash(next);
@@ -889,6 +960,13 @@ async function load(
         (error.code === "files_storage_unavailable" ||
           error.code === "files_storage_read_only");
       if (problem !== "files_busy" && !retryableMount) pendingMedia = null;
+      if (
+        problem !== "files_busy" &&
+        problem !== "connection_unknown" &&
+        problem !== "files_storage_unavailable" &&
+        problem !== "files_storage_read_only"
+      )
+        forgetMoveReceipt();
       if (
         pendingTrashRead?.awaitingRead &&
         problem !== "files_busy" &&
