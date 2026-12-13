@@ -699,6 +699,9 @@ exec /bin/sleep 40
     def test_preworker_fork_failure_is_retryable(self):
         self.check_preworker_failure("os.fork()", 11)
 
+    def test_preworker_descriptor_discovery_failure_is_retryable(self):
+        self.check_preworker_failure('os.listdir("/proc/self/fd")', 24)
+
     def test_preworker_callback_remains_exclusive_until_marker(self):
         self.install()
         self.enroll()

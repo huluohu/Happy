@@ -197,17 +197,19 @@ def supervise(app, exe, notify, lock, media, lease, recheck):
     folder(app, {os.getuid()}, 0o700)
     require(os.path.samestat(os.fstat(lock), app.parent.lstat())
             and os.path.samestat(os.fstat(lease), app.lstat()))
-    recheck()
-    os.mkdir("active", mode=0o700, dir_fd=lease)
-    os.close(lock)
+    # Complete descriptor discovery before publishing the worker marker.
+    # Keep both leases during cleanup and recheck the inputs immediately after.
     fd = exe.fileno()
     for name in os.listdir("/proc/self/fd"):
         other = int(name)
-        if other > 2 and other not in (fd, lease, notify):
+        if other > 2 and other not in (fd, lock, lease, notify):
             try:
                 os.close(other)
             except OSError:
                 pass
+    recheck()
+    os.mkdir("active", mode=0o700, dir_fd=lease)
+    os.close(lock)
     worker = subprocess.Popen(
         [f"/proc/self/fd/{fd}", "-data", str(app), "-listen", "127.0.0.1:16666",
          "-password-policy", str(app/"password-policy.json"),
