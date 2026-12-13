@@ -26,6 +26,27 @@ func sameBaiduScheduleOwner(j *storageScheduleJob, p core.Principal) bool {
 		j.owner.Role == p.Role && j.owner.Scoped == p.Scoped && maps.Equal(j.owner.ServiceNames, p.ServiceNames)
 }
 
+// Caller holds storageScheduleMu. A status selector belongs only to the
+// displayed run. It neither grants access nor depends on current cloud custody.
+func baiduStopJob(j *storageScheduleJob, p core.Principal, provider string) string {
+	if !isBaiduSchedule(provider) || !sameBaiduScheduleOwner(j, p) || j.provider != provider ||
+		j.done == nil || j.cancel == nil || len(j.baiduPairReceiptRevision) != 48 {
+		return ""
+	}
+	select {
+	case <-j.done:
+		return ""
+	default:
+	}
+	domain := "happy:baidu:stop:v1\x00" + provider + "\x00"
+	if provider == baiduPairSchedule {
+		// Keep the existing local stop contract when the journal disappears.
+		domain = "happy:baidu:pair-local-stop:v1\x00"
+	}
+	id := sha256.Sum256([]byte(domain + j.baiduPairReceiptRevision))
+	return hex.EncodeToString(id[:])
+}
+
 // Caller holds storageScheduleMu. The revision is generated once per start;
 // the derived selector identifies that worker, not the preset or directory.
 func localBaiduPairView(j *storageScheduleJob, p core.Principal) baiduPairLocalView {
@@ -35,12 +56,8 @@ func localBaiduPairView(j *storageScheduleJob, p core.Principal) baiduPairLocalV
 	}
 	v := baiduPairLocalView{State: j.status.State, Rounds: j.status.Rounds,
 		TotalUploaded: j.status.TotalUploaded, TotalImported: j.status.TotalImported}
-	select {
-	case <-j.done:
-	default:
-		id := sha256.Sum256([]byte("happy:baidu:pair-local-stop:v1\x00" + j.baiduPairReceiptRevision))
-		v.Running, v.Job = true, hex.EncodeToString(id[:])
-	}
+	v.Job = baiduStopJob(j, p, baiduPairSchedule)
+	v.Running = v.Job != ""
 	return v
 }
 
@@ -67,6 +84,12 @@ func (s *Server) baiduPairLocalControl(w http.ResponseWriter, r *http.Request, p
 		problem(w, 405, "method")
 		return
 	}
+	s.stopBaiduJob(w, r, p, baiduPairSchedule)
+}
+
+// Both routes reject an empty legacy request. No session-only fallback:
+// another tab may have already replaced the run, even on the same path.
+func (s *Server) stopBaiduJob(w http.ResponseWriter, r *http.Request, p core.Principal, provider string) {
 	var in struct {
 		Job string `json:"job"`
 	}
@@ -85,7 +108,7 @@ func (s *Server) baiduPairLocalControl(w http.ResponseWriter, r *http.Request, p
 	}
 	s.storageScheduleMu.Lock()
 	j := s.storageSchedule
-	if r.Context().Err() != nil || localBaiduPairView(j, p).Job != in.Job {
+	if r.Context().Err() != nil || baiduStopJob(j, p, provider) != in.Job {
 		s.storageScheduleMu.Unlock()
 		problem(w, 409, "cloud_storage_busy")
 		return

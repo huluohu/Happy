@@ -2917,7 +2917,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					wait("current remote roster did not show the exact expected name", func() bool {
 						return js(`document.querySelector(`+strconv.Quote(zone+" [data-baidu-verify-file-result]")+`)?.dataset.baiduVerifyFileResult==="not-visible"`) == true
 					})
-					if calls.Load() != before+2 || baiduFillWrites.Load() != wantAfterUnknown {
+					// Two account checks enclose the two roster reads.
+					if calls.Load() != before+4 || baiduFillWrites.Load() != wantAfterUnknown {
 						t.Fatal("comparison was not a single current read-only check")
 					}
 				}

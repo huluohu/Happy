@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -11,24 +12,36 @@ import (
 )
 
 type regionalBaiduComparator interface {
-	CompareBaiduDirectory(context.Context, string, string, []cloudstorage.BaiduCompareFile, func(context.Context) error) (cloudstorage.BaiduCompareResult, error)
+	CompareBaiduDirectory(context.Context, string, string, string, []cloudstorage.BaiduCompareFile, func(context.Context) error) (cloudstorage.BaiduCompareResult, error)
 }
 
 func (s *Server) regionalBaiduCompare(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider) {
 	comparator, ok := c.(regionalBaiduComparator)
-	if !ok || !c.Status(p.Session).Connected {
+	state := c.Status(p.Session)
+	if !ok || !state.Connected {
 		problem(w, 404, "cloud_storage_unavailable")
 		return
 	}
 	var in struct {
-		Folder string `json:"folder"`
+		Folder string  `json:"folder"`
+		Grant  *string `json:"grant,omitempty"`
 	}
 	if !decodeFrontendTLS(w, r, &in) {
 		return
 	}
-	if !folderIDWire.MatchString(in.Folder) {
+	if !folderIDWire.MatchString(in.Folder) || (!state.Directory && in.Grant != nil) {
 		problem(w, 400, "invalid_input")
 		return
+	}
+	// A folder path is not a lease. Refuse stale directory reviews before
+	// reading local bytes, even if a new consent chose the same path.
+	grant := ""
+	if state.Directory {
+		if in.Grant == nil || len(*in.Grant) != 43 || *in.Grant != state.BaiduGrantID {
+			problem(w, http.StatusPreconditionFailed, "baidu_recovery_grant_unverified")
+			return
+		}
+		grant = *in.Grant
 	}
 	deadline := time.Now().Add(55 * time.Second)
 	controller := http.NewResponseController(w)
@@ -62,7 +75,17 @@ func (s *Server) regionalBaiduCompare(w http.ResponseWriter, r *http.Request, p 
 		}
 		return retryDropboxLocalSnapshot(ctx, func() error { return s.gateway.VerifyOneDriveFillSource(ctx, p, proof) })
 	}
-	result, err := comparator.CompareBaiduDirectory(ctx, p.Session, proof.Name(), items, check)
+	result, err := comparator.CompareBaiduDirectory(ctx, p.Session, grant, proof.Name(), items, check)
+	if state.Directory && !errors.Is(err, cloudstorage.ErrBaiduGrant) {
+		live := c.Status(p.Session)
+		if !live.Connected || !live.Directory || live.Folder != state.Folder || live.BaiduGrantID != grant ||
+			errors.Is(err, cloudstorage.ErrBaiduRecoveryGrant) || (err == nil && result.Destination != state.Folder) {
+			if s.regionalAfterProvider(w, r, p, nil) {
+				problem(w, http.StatusPreconditionFailed, "baidu_recovery_grant_unverified")
+			}
+			return
+		}
+	}
 	if s.regionalAfterProvider(w, r, p, err) {
 		write(w, http.StatusOK, result)
 	}

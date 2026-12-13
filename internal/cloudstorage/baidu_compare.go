@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 
@@ -36,6 +37,10 @@ func baiduCompareKey(name string) string {
 }
 
 func compareBaiduCatalog(ctx context.Context, reader BinaryReader, local []BaiduCompareFile) ([]BaiduCompareRow, error) {
+	return compareBaiduCatalogForLease(ctx, reader, local, false)
+}
+
+func compareBaiduCatalogForLease(ctx context.Context, reader BinaryReader, local []BaiduCompareFile, directory bool) ([]BaiduCompareRow, error) {
 	if len(local) == 0 || len(local) > 8 {
 		return nil, ErrInvalid
 	}
@@ -56,6 +61,9 @@ func compareBaiduCatalog(ctx context.Context, reader BinaryReader, local []Baidu
 	}
 	scoped := func() (map[string][]Entry, error) {
 		c, err := reader.List(ctx)
+		if directory && errors.Is(err, ErrBaiduGrant) {
+			return nil, err
+		}
 		if err != nil || c.Coverage != AuthorizedSubset {
 			return nil, ErrIncomplete
 		}
@@ -88,6 +96,10 @@ func compareBaiduCatalog(ctx context.Context, reader BinaryReader, local []Baidu
 			row.ExistingName, row.Result = item.Name, "conflict"
 			if item.Kind == KindBinary && item.Name == f.Name && item.Bytes == int64(len(f.Data)) {
 				found, err := reader.Download(ctx, item.ID)
+				if directory && errors.Is(err, ErrBaiduGrant) {
+					clear(found.Data)
+					return nil, err
+				}
 				switch {
 				case err != nil || found.Entry != item:
 					row.Result = "unverified"
@@ -114,18 +126,22 @@ func compareBaiduCatalog(ctx context.Context, reader BinaryReader, local []Baidu
 	return out, nil
 }
 
-func (c *BrowserConnection) CompareBaiduDirectory(ctx context.Context, owner, source string, local []BaiduCompareFile, check func(context.Context) error) (BaiduCompareResult, error) {
+func (c *BrowserConnection) CompareBaiduDirectory(ctx context.Context, owner, grant, source string, local []BaiduCompareFile, check func(context.Context) error) (BaiduCompareResult, error) {
+	directory := c.openDirectory != nil
+	if (directory && len(grant) != 43) || (!directory && grant != "") {
+		return BaiduCompareResult{}, ErrBaiduRecoveryGrant
+	}
 	if c.provider != "baidu" || check == nil || !safeName(source) || !c.archiveBusy.CompareAndSwap(false, true) {
 		return BaiduCompareResult{}, ErrScope
 	}
 	defer c.archiveBusy.Store(false)
 	var out BaiduCompareResult
-	err := c.run(ctx, owner, func(ctx context.Context, r BinaryReader) error {
+	err := c.runForBaiduGrant(ctx, owner, grant, func(ctx context.Context, r BinaryReader) error {
 		reader, ok := r.(*BaiduApprovedCatalog)
 		if !ok || check(ctx) != nil {
 			return ErrScope
 		}
-		rows, e := compareBaiduCatalog(ctx, reader, local)
+		rows, e := compareBaiduCatalogForLease(ctx, reader, local, directory)
 		if e != nil {
 			return e
 		}

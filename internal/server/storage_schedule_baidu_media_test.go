@@ -75,6 +75,36 @@ func TestBaiduPairMediaAdmission(t *testing.T) {
 	}
 }
 
+func TestBaiduUploadMediaStopRetainsEffects(t *testing.T) {
+	s, owner, _ := baiduDisconnectFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	job := &storageScheduleJob{provider: baiduUploadSchedule, owner: owner, source: baiduDrainSource{ctx},
+		cancel: cancel, done: make(chan struct{}), status: storageScheduleStatus{State: "waiting", Active: true}}
+	live := core.MountedFolderMediaReviewScope{MountID: 42, Inode: 10}
+	if err := job.baiduPairMedia.observe(live, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.storageScheduleInterval = time.Millisecond
+	calls := 0
+	s.runStorageSchedule(ctx, job, func(context.Context, *storageScheduleJob) (storageScheduleStatus, error) {
+		calls++
+		if calls == 1 {
+			return storageScheduleStatus{Copied: 1}, nil
+		}
+		if calls != 2 {
+			t.Fatal("retried a changed upload volume")
+		}
+		live.MountID++
+		return storageScheduleStatus{Copied: 1}, job.baiduPairMedia.observe(live, nil)
+	})
+	got := job.status
+	if calls != 2 || got.Active || got.Next != nil || got.State != "pair-media-unavailable" ||
+		got.Copied != 1 || got.CheckUploadName != "" || job.source != nil || job.baiduPairMedia.observed {
+		t.Fatalf("unverified upload volume did not stop cleanly: %+v", got)
+	}
+}
+
 func TestBaiduPairMediaStopRetainsEffects(t *testing.T) {
 	s, owner, _ := baiduDisconnectFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)

@@ -80,6 +80,15 @@ func privateBaiduReceiptServer(t *testing.T) *Server {
 }
 
 func TestBaiduPairReceiptRejectsGrantRetiredAfterVerification(t *testing.T) {
+	testBaiduScheduledReceiptRetirement(t, baiduPairSchedule, "verify-pair-receipt")
+}
+
+func TestBaiduUploadReceiptRejectsGrantRetiredAfterVerification(t *testing.T) {
+	testBaiduScheduledReceiptRetirement(t, baiduUploadSchedule, "verify-upload-receipt")
+}
+
+func testBaiduScheduledReceiptRetirement(t *testing.T, schedule, action string) {
+	t.Helper()
 	const folder = "/approved"
 	original, replacement := strings.Repeat("a", 43), strings.Repeat("b", 43)
 	rev := strings.Repeat("c", 48)
@@ -107,13 +116,17 @@ func TestBaiduPairReceiptRejectsGrantRetiredAfterVerification(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.storageSchedule = &storageScheduleJob{provider: baiduPairSchedule, owner: principal, done: done,
+			s.storageSchedule = &storageScheduleJob{provider: schedule, owner: principal, done: done,
 				baiduGrantFingerprint: sha256.Sum256([]byte(original)), baiduPairReceiptRevision: rev,
 				baiduPairReceiptAccount: account,
 				status: storageScheduleStatus{
 					State: "check-remote", Target: folder, baiduPairProof: proof,
 					PairRows: []storageSchedulePairRow{{Name: proof.Name, Direction: "upload", State: "unknown"}},
 				},
+			}
+			if schedule == baiduUploadSchedule {
+				s.storageSchedule.status.PairRows = nil
+				s.storageSchedule.status.CheckUploadName = proof.Name
 			}
 			f.atReturn = func() {
 				switch mode {
@@ -144,7 +157,7 @@ func TestBaiduPairReceiptRejectsGrantRetiredAfterVerification(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := httptest.NewRequest("POST", s.origin+"/api/cloud-storage/baidu/verify-pair-receipt", strings.NewReader(string(wire)))
+			req := httptest.NewRequest("POST", s.origin+"/api/cloud-storage/baidu/"+action, strings.NewReader(string(wire)))
 			req.AddCookie(owner)
 			req.Header.Set("X-Happy-Session", stamp)
 			req.Header.Set("Origin", s.origin)
@@ -172,7 +185,7 @@ func TestBaiduPairReceiptRejectsGrantRetiredAfterVerification(t *testing.T) {
 	}
 }
 
-// An upload whose create reply was lost uses verify-file, not the paired
+// A manual upload whose create reply was lost uses verify-file, not the scheduled
 // receipt route. The read must stay on the grant present at admission, even
 // when the caller selected a legacy single digest or a batch without a grant.
 type baiduDirectGrantFixture struct {

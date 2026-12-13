@@ -65,13 +65,20 @@ const reviewFingerprint=grant=>createHash("sha256").update("happy:baidu:saved-pa
 const savedReviewFingerprint=grant=>createHash("sha256").update("happy:baidu:pair-preset-save:v1\x00").update(createHash("sha256").update(grant).digest()).digest("hex");
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
+  const guarded=typeof kind==="string"&&kind.startsWith("guard-stop-");
+  const [, ,mode,outcome]=guarded?kind.split("-"):[];
+  const guardedRoute=mode==="pair"?"pair-schedule":mode==="outbound"?"upload-schedule":"schedule";
+  const observed="1".repeat(64), replacement="2".repeat(64), stopBodies=[];
+  let currentStop={active:true,state:"scanning",stopJob:observed,source:"root",destination:"/approved",rounds:2,totalUploaded:2,totalImported:1};
+  let delayStopPoll=false, releaseStopPoll;
   const disconnecting=typeof kind==="string"&&kind.startsWith("disconnect-");
   let finishDisconnect, invalidGrant=false;
   const revisionA="1".repeat(64), revisionB="2".repeat(64);
   let connectionRevision=kind==="disconnect-legacy"?undefined:revisionA;
   const handoff=typeof kind==="string"&&kind.startsWith("handoff-")?kind.slice(8):"";
   const savedNames=[];
-  const plainBaidu=kind==="disconnect-readonly"||handoff.startsWith("plain-");
+  const compare=typeof kind==="string"&&kind.startsWith("compare-source-")?kind.slice("compare-source-".length):"";
+  const plainBaidu=compare==="reference"||kind==="disconnect-readonly"||handoff.startsWith("plain-");
   const batch=typeof kind==="string"&&kind.startsWith("baidu-batch-");
   const entries=[{id:"71",name:"keep.txt",bytes:4,kind:"binary"},{id:"72",name:"remove.txt",bytes:6,kind:"binary"}];
   let finishBatch;
@@ -237,8 +244,36 @@ async function scenario(kind){
       return reject("unexpected provider action");
     }
     const route=url.slice(prefix.length);
-    if(stoppedUpload&&route==="verify-file"&&method==="POST"){
+    if(guarded&&route===guardedRoute+"/status"&&method==="GET"){
+      const reply=result(currentStop);
+      if(delayStopPoll){
+        delayStopPoll=false;
+        return new Promise(resolve=>{releaseStopPoll=()=>resolve(reply);});
+      }
+      return reply;
+    }
+    if(guarded&&route===guardedRoute+"/stop"&&method==="POST"){
+      stopBodies.push(JSON.parse(init.body));
+      if(outcome==="changed")return result({code:"cloud_storage_busy"},409);
+      if(outcome==="lost")throw Error("response lost");
+      if(outcome==="malformed")return result({stopped:false});
+      currentStop={...currentStop,active:false,state:"stopped",stopJob:undefined};
+      return result({stopped:true});
+    }
+    if(compare&&route==="compare"&&method==="POST"){
       payloadSeen=JSON.parse(init.body);
+      if(compare==="changed-after")grant=grantB;
+      if(compare==="retired")return result({code:"baidu_recovery_grant_unverified"},412);
+      if(compare==="expired")return result({code:"cloud_storage_grant_expired"},410);
+      const answer=result({source:child.name,destination:compare==="other"?"/other":setupFolder,rows:[fillPlan[0]]});
+      if(compare==="redirect")answer.redirected=true;
+      return answer;
+    }
+    if(stoppedUpload&&route==="verify-upload-receipt"&&method==="POST"){
+      payloadSeen=JSON.parse(init.body);
+      if(stoppedUpload==="changed")return result({code:"baidu_recovery_snapshot_mismatch"},422);
+      if(stoppedUpload==="account")return result({code:"baidu_recovery_account_unverified"},412);
+      if(stoppedUpload==="replaced")return result({code:"baidu_recovery_grant_unverified"},412);
       if(stoppedUpload==="after")grant=grantB;
       if(stoppedUpload==="unavailable")failStatus=true;
       return result({result:stoppedUpload==="prior"?"not-visible":"equal"});
@@ -302,7 +337,7 @@ async function scenario(kind){
       if(plainBaidu)return result({available:true,connected:!!grant,authorized:!!grant,folder:setupFolder,baiduDisconnectRevision:connectionRevision});
       const response=result({...((disconnecting||handoff)&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
         ...(disconnecting&&awaiting?{awaiting:true,ready:false,baiduDirectoryReview:reviewID}:{}),
-        available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:directSchedule&&kind.endsWith("-missing")?undefined:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
+        available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:compare==="incomplete"||directSchedule&&kind.endsWith("-missing")?undefined:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
       if(kind.refreshOriginal==="redirected authority"&&refusedAdmission)response.redirected=true;
@@ -517,17 +552,17 @@ async function scenario(kind){
     case "schedule/status":return result(inboundReceipt??{active:inboundStarted,state:inboundStarted?"waiting":"idle"});
     case "upload-schedule/status":return result(uploadReceipt??(stoppedUpload?
       {active:false,state:stoppedUpload==="prior"?"check-prior":"check-remote",source:"root",destination:"/approved",
-       ...(grant===grantA?{checkUploadName:"local.txt"}:{})}:{active:false,state:"idle"}));
+       ...(grant===grantA?{checkUploadName:"local.txt",checkUploadReceiptRevision:stoppedUpload==="no-revision"?undefined:"c".repeat(48)}:{})}:{active:false,state:"idle"}));
     case "pair-schedule/stop":
       assert.ok(journalReceipt.stopWhileReading);
-      assert.deepEqual(JSON.parse(init.body),{});
+      assert.deepEqual(JSON.parse(init.body),{job:observed});
       pairReceipt=journalReceipt.after;
       return result({stopped:true});
     case "pair-schedule/status":{
       if(initialLoss&&job)ready=false;
       if((initialLoss||staleIdle)&&!ready)return result({code:"cloud_storage_unavailable"},404);
-      if(liveLoss)return ready?result({active:true,state:"waiting",rounds:1,totalUploaded:3,totalImported:2}):result({code:"cloud_storage_unavailable"},404);
-      const response=result(pairReceipt??{active:false,state:readOnly?"auth-failed":"idle"});
+      if(liveLoss)return ready?result({active:true,stopJob:observed,state:"waiting",rounds:1,totalUploaded:3,totalImported:2}):result({code:"cloud_storage_unavailable"},404);
+      const response=result(pairReceipt?.active?{stopJob:observed,...pairReceipt}:pairReceipt??{active:false,state:readOnly?"auth-failed":"idle"});
       if(kind.refreshOriginal==="redirected receipt"&&refusedAdmission)response.redirected=true;
       if(terminal)response.headers={get:name=>name.toLowerCase()==="date"?serverTime:null};
       if(holdPairRefresh){
@@ -642,27 +677,88 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(stoppedUpload||handoff||journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
+  if(guarded||compare||stoppedUpload||handoff||journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(guarded){
+    const zone=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction="+mode+"]");
+    const stop=()=>zone.querySelector("[data-schedule-stop]");
+    const state=()=>zone.querySelector("[data-schedule-receipt]").dataset.state;
+    const notice=()=>zone.querySelector("[data-baidu-stop-unknown]");
+    const poll=async()=>{await Promise.all(intervals.map(fn=>fn()));await tick();};
+    const old=stop();
+    assert.equal(old.hidden,false);
+    if(outcome==="observed"||outcome==="missing"){
+      currentStop={...currentStop,stopJob:outcome==="missing"?undefined:replacement};
+      await poll();
+      await old.listeners.click();
+      assert.deepEqual(stopBodies,[],"detached control cannot stop a replacement");
+      assert.equal(stop().hidden,outcome==="missing");
+      if(outcome==="observed"){
+        await stop().click();
+        assert.deepEqual(stopBodies,[{job:replacement}]);
+        assert.equal(state(),"stopped");
+      }
+    }else{
+      delayStopPoll=true;
+      const stale=poll();
+      assert.equal(typeof releaseStopPoll,"function");
+      if(outcome==="changed")currentStop={...currentStop,stopJob:replacement,state:"waiting"};
+      await old.click();
+      const immediate=state();
+      releaseStopPoll();
+      await stale;
+      await old.listeners.click();
+      assert.deepEqual(stopBodies,[{job:observed}]);
+      const latest=outcome==="changed"?"waiting":outcome==="drained"?"stopped":"scanning";
+      assert.equal(immediate,latest);
+      assert.equal(state(),latest);
+      assert.equal(stop().hidden,outcome==="drained");
+      if(outcome!=="drained"){
+        assert.match(notice()?.textContent??"",/未确认/);
+        await poll();
+        assert.deepEqual(stopBodies,[{job:observed}]);
+      }else assert.ok(!notice()?.textContent);
+    }
+    assert.equal(traces.filter(([,method])=>method==="POST").length,stopBodies.length);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(directSchedule){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const section=pane.querySelector("[data-schedule-direction="+direction+"]");
     if(stoppedUpload){
       const action=name=>section.querySelector("[data-baidu-"+name+"]");
+      if(stoppedUpload==="no-revision"){
+        assert.equal(action("scheduled-check"),null);
+        assert.ok(!traces.some(([,method])=>method==="POST"));
+        return;
+      }
       await action("scheduled-check").click();
       const picker=action("verify-file-input"),run=action("verify-file-run");
-      picker.files=[new File(["hello"],"local.txt")];
+      const value=stoppedUpload==="changed"?"other":"hello";
+      picker.files=[new File([value],"local.txt")];
       if(stoppedUpload==="before")grant=grantB;
       await run.click();
       const posts=()=>traces.filter(([,method])=>method==="POST").map(([path])=>path.split("/baidu/")[1]);
-      const expected=stoppedUpload==="before"?[]:["verify-file"];
+      const expected=stoppedUpload==="before"?[]:["verify-upload-receipt"];
       assert.deepEqual(posts(),expected);
-      if(expected.length)assert.deepEqual(payloadSeen,{grant:grantA,name:"local.txt",size:5,
-        sha256:createHash("sha256").update("hello").digest("hex")});
-      if(["before","after","unavailable"].includes(stoppedUpload)){
+      if(expected.length)assert.deepEqual(payloadSeen,{grant:grantA,name:"local.txt",size:5,receiptRevision:"c".repeat(48),
+        sha256:createHash("sha256").update(value).digest("hex")});
+      if(stoppedUpload==="replaced"){
+        assert.equal(action("verify-file-result"),null);
+        assert.equal(pane.querySelector("[data-baidu-outbound-recovery-notice]"),null);
+        uploadReceipt={active:false,state:"check-remote",source:"root",destination:"/approved",checkUploadName:"local.txt",checkUploadReceiptRevision:"d".repeat(48)};
+        await action("scheduled-refresh-status").click();
+        await tick();
+        assert.ok(pane.querySelector("[data-baidu-scheduled-check]"));
+        await run.listeners.click();
+      }else if(stoppedUpload==="changed"||stoppedUpload==="account"){
+        assert.equal(action("verify-file-result"),null);
+        assert.ok(action(stoppedUpload==="changed"?"manual-recovery-mismatch":"verify-account-unverified"));
+      }else if(["before","after","unavailable"].includes(stoppedUpload)){
         assert.equal(action("verify-file-result"),null);
         assert.ok(pane.querySelector("[data-baidu-outbound-recovery-notice]"));
         assert.equal(run.isConnected,false);
@@ -687,9 +783,9 @@ async function scenario(kind){
     const review=createHash("sha256").update(domain).update(createHash("sha256").update(grantA).digest()).digest("hex");
     assert.deepEqual(directStarts,[]);
     if(kind.startsWith("direct-outbound-retire-")){
-      const poll=async(state,name="local.txt")=>{
+      const poll=async(state,name="local.txt",revision="c".repeat(48))=>{
         uploadReceipt={active:state==="waiting",state,source:"root",destination:"/approved",rounds:1,copied:0,kept:0,
-          ...(["check-remote","check-prior"].includes(state)&&!kind.endsWith("-unnamed")&&!kind.endsWith("-expired")?{checkUploadName:name}:{})};
+          ...(["check-remote","check-prior"].includes(state)&&!kind.endsWith("-unnamed")&&!kind.endsWith("-expired")?{checkUploadName:name,checkUploadReceiptRevision:revision}:{})};
         for(const refresh of intervals)await refresh();
         await tick();
         assert.equal(section.querySelector("[data-schedule-receipt]").dataset.state,state);
@@ -727,7 +823,7 @@ async function scenario(kind){
       // A different tab can run this same schedule while a review is open.
       const running=kind.endsWith("-running");
       if(running)await poll("waiting");
-      const terminal=running?"stopped":kind.includes("-remote")?"check-remote":kind.includes("-prior")?"check-prior":"check-local";
+      const terminal=running?"stopped":kind.includes("-remote")?"check-remote":kind.includes("-prior")?"check-prior":kind.includes("-mount")?"pair-media-unavailable":"check-local";
       await poll(terminal);
       if(pending){digestGate();await pending;}
       await start.listeners.click();
@@ -744,6 +840,11 @@ async function scenario(kind){
       if(["check-remote","check-prior"].includes(terminal)&&!kind.endsWith("-unnamed")){
         const check=()=>section.querySelector("[data-baidu-scheduled-check]");
         assert.match(check().textContent,/local[.]txt/);
+        await poll(terminal,"local.txt","d".repeat(48));
+        assert.equal(fresh.isConnected,false,"replacement job kept the same name but changed the receipt");
+        await fresh.listeners.click();
+        await section.querySelector("[data-schedule-choose]").click();
+        fresh=section.querySelector("[data-schedule-start]");
         await poll(terminal,"another.txt");
         assert.equal(fresh.isConnected,false);
         await fresh.listeners.click();
@@ -1438,6 +1539,36 @@ async function scenario(kind){
     assert.equal(pane.querySelectorAll("[data-batch-status=stored]").length,expected.length,"retain the receipt for work already sent");
     await commit.listeners.click();
     assert.equal(commits.length,1);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
+  if(compare){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const all=node=>[node,...node.children.flatMap(all)];
+    const pick=label=>all(pane).find(node=>node.tag==="button"&&node.textContent===label);
+    const posts=()=>traces.filter(([,method])=>method==="POST").map(([url])=>url.split("/baidu/")[1]);
+    const open=pick("对比百度网盘目录");
+    if(compare==="incomplete"){
+      assert.ok(!open);
+      assert.deepEqual(posts(),[]);
+      return;
+    }
+    await open.click();
+    await pick(child.name).click();
+    const run=pane.querySelector("[data-action=baidu-compare]");
+    if(compare==="changed-before")grant=grantB;
+    if(compare==="unavailable")failStatus=true;
+    await run.click();
+    const success=compare==="current"||compare==="reference";
+    const rows=pane.querySelectorAll("[data-baidu-compare-result]").map(n=>n.dataset.baiduCompareResult);
+    assert.deepEqual(rows,success?["equal"]:[]);
+    const skipped=compare==="changed-before"||compare==="unavailable";
+    if(!success){
+      assert.ok(pane.querySelector("[data-baidu-fill-reload]"));
+      await run.listeners.click();
+    }
+    assert.deepEqual(posts(),skipped?[]:["compare"]);
+    if(!skipped)assert.deepEqual(payloadSeen,compare==="reference"?{folder:d}:{folder:d,grant:grantA});
     assert.deepEqual(unexpected,[]);
     return;
   }
@@ -2986,6 +3117,10 @@ test("Every scheduled Baidu limit receipt explains both count and byte budgets",
   }
 });
 
+for(const mode of ["inbound","outbound","pair"])
+  for(const action of ["observed","missing","changed","lost","malformed","drained"])
+    test("Baidu explicit stop "+mode+" "+action,()=>scenario("guard-stop-"+mode+"-"+action));
+
 test("Baidu stopping a pair retires an in-flight active poll before reading the stopped receipt",()=>scenario({
   initial:{...completedPair,state:"scanning",active:true,presetLocked:true},
   stopWhileReading:true,after:{...completedPair,state:"stopped"},
@@ -3064,6 +3199,9 @@ for (const mode of ["lost","source","destination","hash","truncated","wrong-orde
 for(const mode of ["unavailable","empty","active","retry","grant","late","absent"])
   test("Baidu mount recovery re-reads an idle saved pair and current authority before restoring actions: "+mode,()=>scenario("setup-restore-"+mode));
 
+for(const mode of ["current","reference","changed-before","changed-after","retired","expired","other","redirect","unavailable","incomplete"])
+  test("Baidu compare source pins the reviewed directory: "+mode,()=>scenario("compare-source-"+mode));
+
 for(const direction of ["pair","outbound"])
   for(const mode of ["fresh","replaced","lost","hidden","missing","media","reselect"])
     test("Baidu direct "+direction+" start binds its own reviewed grant: "+mode,()=>scenario("direct-"+direction+"-"+mode));
@@ -3075,11 +3213,11 @@ for(const mode of ["plain","directory"])for(const action of ["download","export"
   }
 }
 
-for(const state of ["before","after","unavailable","current","prior"]){
+for(const state of ["before","after","unavailable","current","prior","no-revision","changed","account","replaced"]){
   test("Baidu stopped upload: read-only comparison and separate restart decision "+state,()=>scenario("direct-outbound-recovery-"+state));
 }
 
-for(const phase of ["idle","hashing","running","remote","remote-hashing","remote-unnamed","prior","prior-hashing","remote-expired","auth-expired"]){
+for(const phase of ["idle","hashing","running","remote","remote-hashing","remote-unnamed","prior","prior-hashing","mount","mount-hashing","remote-expired","auth-expired"]){
   test("Baidu upload retires a prior local review after another job or media stop: "+phase,()=>scenario("direct-outbound-retire-"+phase));
 }
 

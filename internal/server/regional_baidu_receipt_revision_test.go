@@ -31,7 +31,7 @@ func TestBaiduPairReceiptRevisionSelectsExactTerminalJob(t *testing.T) {
 	a, b := makeJob("d-"+strings.Repeat("a", 32), first), makeJob("d-"+strings.Repeat("b", 32), second)
 	s := &Server{storageSchedule: a}
 	selectJob := func(revision string) *storageScheduleJob {
-		j, _ := s.currentBaiduPairReceipt("owned session", "/approved", grant, revision)
+		j, _ := s.currentBaiduReceipt(baiduPairSchedule, "owned session", "/approved", grant, revision)
 		return j
 	}
 	if selectJob(first) != a {

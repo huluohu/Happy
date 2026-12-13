@@ -67,24 +67,37 @@ func oneDriveSameEvidence(want, now OneDriveFillSourceProof) bool {
 // SnapshotOneDriveFillSource reads a capped list of direct, active files
 // through the existing enrolled Files session and custody mechanism.
 func (g *Gateway) SnapshotOneDriveFillSource(ctx context.Context, p Principal, id string) (OneDriveFillSourceProof, []onedrive.FillSourceFile, error) {
-	return g.snapshotCloudFillSource(ctx, p, id, 1, maxOneDriveLocalFillCount, maxOneDriveLocalFillBytes)
+	return g.snapshotCloudFillSource(ctx, p, id, 1, maxOneDriveLocalFillCount, maxOneDriveLocalFillBytes, nil)
 }
+
+// A Baidu scheduler supplies its original admission check. Invoke it only
+// inside the same open volume callback as the read or send authorization;
+// a separate path probe could observe a different mount.
+type baiduUploadPlacementCheck func(MountedFolderMediaReviewScope, error) error
 
 // An empty folder is a valid no-op during a schedule. Other over-limit
 // snapshots must never result in a partial, undisclosed source selection.
-func (g *Gateway) SnapshotBaiduScheduledUploadSource(ctx context.Context, p Principal, id string) (OneDriveFillSourceProof, []onedrive.FillSourceFile, error) {
-	return g.SnapshotCappedScheduledUploadSource(ctx, p, id)
+func (g *Gateway) SnapshotBaiduScheduledUploadSource(ctx context.Context, p Principal, id string, check baiduUploadPlacementCheck) (OneDriveFillSourceProof, []onedrive.FillSourceFile, error) {
+	if check == nil {
+		return OneDriveFillSourceProof{}, nil, fileError("files_storage_unavailable")
+	}
+	return g.snapshotCloudFillSource(ctx, p, id, 0, 4, 16<<20, check)
 }
 
 func (g *Gateway) SnapshotCappedScheduledUploadSource(ctx context.Context, p Principal, id string) (OneDriveFillSourceProof, []onedrive.FillSourceFile, error) {
-	return g.snapshotCloudFillSource(ctx, p, id, 0, 4, 16<<20)
+	return g.snapshotCloudFillSource(ctx, p, id, 0, 4, 16<<20, nil)
 }
 
-func (g *Gateway) snapshotCloudFillSource(ctx context.Context, p Principal, id string, least, most int, maxBytes int64) (proof OneDriveFillSourceProof, files []onedrive.FillSourceFile, err error) {
+func (g *Gateway) snapshotCloudFillSource(ctx context.Context, p Principal, id string, least, most int, maxBytes int64, check baiduUploadPlacementCheck) (proof OneDriveFillSourceProof, files []onedrive.FillSourceFile, err error) {
 	if ctx == nil || !oneDriveLocalFolder.MatchString(id) {
 		return OneDriveFillSourceProof{}, nil, fileError("files_invalid")
 	}
 	err = g.WithEnrolledFolderMedia(ctx, p, func(v *fb.FolderMedia, a fb.Access) error {
+		if check != nil {
+			if e := check(g.PairedFolderMediaScope(a)); e != nil {
+				return e
+			}
+		}
 		var e error
 		proof, e = oneDriveFolderEvidence(v, a, id)
 		if e != nil {
@@ -119,6 +132,11 @@ func (g *Gateway) snapshotCloudFillSource(ctx context.Context, p Principal, id s
 			}
 			files = append(files, onedrive.FillSourceFile{Name: item.Name, Data: out.Bytes()})
 		}
+		if check != nil {
+			if e := check(g.PairedFolderMediaScope(a)); e != nil {
+				return e
+			}
+		}
 		final, e := oneDriveFolderEvidence(v, a, id)
 		if e != nil {
 			return e
@@ -138,10 +156,26 @@ func (g *Gateway) snapshotCloudFillSource(ctx context.Context, p Principal, id s
 }
 
 func (g *Gateway) VerifyOneDriveFillSource(ctx context.Context, p Principal, proof OneDriveFillSourceProof) error {
+	return g.verifyCloudFillSource(ctx, p, proof, nil)
+}
+
+func (g *Gateway) VerifyBaiduScheduledUploadSource(ctx context.Context, p Principal, proof OneDriveFillSourceProof, check baiduUploadPlacementCheck) error {
+	if check == nil {
+		return fileError("files_storage_unavailable")
+	}
+	return g.verifyCloudFillSource(ctx, p, proof, check)
+}
+
+func (g *Gateway) verifyCloudFillSource(ctx context.Context, p Principal, proof OneDriveFillSourceProof, check baiduUploadPlacementCheck) error {
 	if ctx == nil || !oneDriveLocalFolder.MatchString(proof.folder.ID) || len(proof.items) < 1 || len(proof.items) > maxOneDriveLocalFillCount {
 		return fileError("files_invalid")
 	}
 	return g.WithEnrolledFolderMedia(ctx, p, func(v *fb.FolderMedia, a fb.Access) error {
+		if check != nil {
+			if e := check(g.PairedFolderMediaScope(a)); e != nil {
+				return e
+			}
+		}
 		now, e := oneDriveFolderEvidence(v, a, proof.folder.ID)
 		if e != nil {
 			return e

@@ -7,6 +7,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +24,7 @@ import (
 
 	"happy.local/happy/internal/cloudstorage"
 	"happy.local/happy/internal/core"
+	fb "happy.local/happy/internal/filebrowser"
 	"happy.local/happy/internal/identity"
 )
 
@@ -64,6 +66,10 @@ type baiduCreateBarrier struct {
 	stored, release chan struct{}
 }
 
+func TestBaiduOwnedColdHTTPCompareGrant(t *testing.T) {
+	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, compareOnly: true})
+}
+
 func TestBaiduOwnedColdHTTPTimedOutbound(t *testing.T) {
 	for _, mode := range []string{"changed", "lost"} {
 		t.Run(mode, func(t *testing.T) {
@@ -72,7 +78,59 @@ func TestBaiduOwnedColdHTTPTimedOutbound(t *testing.T) {
 	}
 }
 
+// Exercise the real enrolled application library, presenting different
+// admission evidence as a negative control. No physical mount is implied.
+func testBaiduColdUploadMediaProof(t *testing.T, s *Server, p *baiduOwnedPairProvider) {
+	t.Helper()
+	s.storageScheduleMu.Lock()
+	j := s.storageSchedule
+	s.storageScheduleMu.Unlock()
+	if j == nil || j.provider != baiduUploadSchedule {
+		t.Fatal("missing original upload job")
+	}
+	select {
+	case <-j.done:
+	default:
+		t.Fatal("proof exposed before drain")
+	}
+	before := p.operations.Load()
+	ctx := t.Context()
+	ordinary := baiduPairPlacement{observed: true}
+	other := baiduPairPlacement{observed: true, scope: core.MountedFolderMediaReviewScope{MountID: 42, Inode: 17}}
+	g := s.gateway
+	if _, data, err := g.SnapshotBaiduScheduledUploadSource(ctx, j.owner, j.target.Parent, other.observe); !errors.Is(err, errBaiduPairMedia) || len(data) != 0 {
+		t.Fatal("replacement source returned data under the previous placement")
+	}
+	checks := 0
+	proof, data, err := g.SnapshotBaiduScheduledUploadSource(ctx, j.owner, j.target.Parent, func(scope core.MountedFolderMediaReviewScope, err error) error {
+		checks++
+		return ordinary.observe(scope, err)
+	})
+	for _, f := range data {
+		defer clear(f.Data)
+	}
+	if err != nil || checks != 2 || len(data) != 1 || data[0].Name != baiduOwnedPairOutName || string(data[0].Data) != baiduOwnedPairOut {
+		t.Fatal("unchanged ordinary library did not pass both scope checks", err, checks)
+	}
+	verify := func(check func(core.MountedFolderMediaReviewScope, error) error) error {
+		return g.VerifyBaiduScheduledUploadSource(ctx, j.owner, proof, check)
+	}
+	if verify(ordinary.observe) != nil || !errors.Is(verify(other.observe), errBaiduPairMedia) || verify(nil) == nil {
+		t.Fatal("same filename and content did not require the original placement at transfer")
+	}
+	readOnly := &fb.Error{Code: "files_storage_read_only"}
+	if err := verify(func(scope core.MountedFolderMediaReviewScope, _ error) error {
+		return ordinary.observe(scope, readOnly)
+	}); err != readOnly {
+		t.Fatal("read-only admission was ignored")
+	}
+	if p.operations.Load() != before || j.status.State != "check-remote" || j.status.Copied != 0 || j.status.CheckUploadName != baiduOwnedPairOutName || j.baiduPairMedia.observed {
+		t.Fatal("local evidence recheck modified or resumed the uncertain job")
+	}
+}
+
 type baiduColdLibrary struct {
+	compareOnly     bool
 	outbound        string
 	createBarrier   *baiduCreateBarrier
 	unsavedPair     bool
@@ -107,6 +165,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		pairProvider.loseCreateReply = library.loseCreateReply
 		pairProvider.unsavedPair = library.unsavedPair
 		pairProvider.outbound = library.outbound
+		pairProvider.compareOnly = library.compareOnly
 		pairProvider.createBarrier = library.createBarrier
 	}
 	var renamed, renameAfterBody atomic.Bool
@@ -461,7 +520,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		}
 	}
 	checkPrivateFile(secretPath, []byte(appSecret+"\n"))
-	cold, _, _, callback, held := start(coldPath)
+	cold, _, coldServer, callback, held := start(coldPath)
 	if err := held.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -486,6 +545,9 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		testBaiduColdPairFinish(t, cold, pairProvider, pair, library.mount, originalGrant, func(retired string) string {
 			return authorizeFixture(cold, callback, retired)
 		}, func() string { return grantOf(cold) }, func() string { return revisionOf(cold) }, retiredReview, func() int32 { return exchanges.Load() }, func() int32 { return denied.Load() })
+		if pairProvider.outbound == "lost" {
+			testBaiduColdUploadMediaProof(t, coldServer.Config.Handler.(*Server), pairProvider)
+		}
 		checkPrivateFile(secretPath, []byte(appSecret+"\n"))
 		last, err := os.ReadFile(originalState)
 		if err != nil || sha256.Sum256(last) != sha256.Sum256(originalBytes) {

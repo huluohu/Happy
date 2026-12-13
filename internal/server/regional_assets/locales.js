@@ -219,6 +219,13 @@ translations["lzh-Hant"].push("重取可行之事（清此頁預覽及暫存回�
 translations.en.push("Reload available actions (clears previews and temporary receipts on this page)");
 translations.fr.push("Actualiser les actions disponibles (efface les aperçus et les reçus temporaires de cette page)");
 translations.eo.push("Reŝargi disponeblajn agojn (forigas antaŭvidojn kaj provizorajn kvitancojn de ĉi tiu paĝo)");
+keys.push("baiduStopUnconfirmed");
+translations["zh-Hans"].push("未确认原任务是否已停止。下方状态仅对应当前任务，请核对后再操作。");
+translations["zh-Hant"].push("未確認原任務是否已停止。下方狀態僅對應目前任務，請核對後再操作。");
+translations["lzh-Hant"].push("舊役止否未明。下示今役之狀，請察而後行。");
+translations.en.push("The original stop is unconfirmed. Check the current job below before taking any further action.");
+translations.fr.push("Arrêt de la tâche initiale non confirmé. Vérifiez la tâche actuelle ci-dessous avant de poursuivre.");
+translations.eo.push("La haltigo de la origina tasko ne estas konfirmita. Kontrolu la nunan taskon sube antaŭ pluaj agoj.");
 keys.push("baiduLocalPairDrained","baiduLocalPairUnconfirmed");
 translations["zh-Hans"].push("本次双向任务已结束。已发送的请求仍可能完成，请重新检查接入状态核对结果。","暂时无法确认双向任务状态。请重新检查接入状态。");
 translations["zh-Hant"].push("本次雙向任務已結束。已送出的請求仍可能完成，請重新檢查接入狀態核對結果。","暫時無法確認雙向任務狀態。請重新檢查接入狀態。");

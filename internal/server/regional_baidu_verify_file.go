@@ -41,7 +41,15 @@ func decodeBaiduVerifyFile(w http.ResponseWriter, r *http.Request, pairReceipt b
 	return baiduVerifyFileInput{wire.Name, wire.SHA256, wire.Size, wire.Grant}, wire.ReceiptRevision, true
 }
 
-func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider, batch, pairReceipt bool) {
+func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider, action string) {
+	batch := action == "verify-files"
+	var schedule string
+	switch action {
+	case "verify-pair-receipt":
+		schedule = baiduPairSchedule
+	case "verify-upload-receipt":
+		schedule = baiduUploadSchedule
+	}
 	verify, ok := c.(regionalBaiduFilesVerifier)
 	state := c.Status(p.Session)
 	if !ok || !state.Directory || !state.Connected {
@@ -49,7 +57,7 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 		return
 	}
 	timeout := 45 * time.Second
-	var pairJob *storageScheduleJob
+	var receiptJob *storageScheduleJob
 	var files []cloudstorage.BaiduFileDigest
 	var grant string
 	if batch {
@@ -62,13 +70,13 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 		}
 		files = in.Files
 	} else {
-		in, revision, ok := decodeBaiduVerifyFile(w, r, pairReceipt)
+		in, revision, ok := decodeBaiduVerifyFile(w, r, schedule != "")
 		if !ok {
 			return
 		}
 		files = []cloudstorage.BaiduFileDigest{{Name: in.Name, SHA256: in.SHA256, Size: in.Size}}
 		grant = in.Grant
-		if pairReceipt {
+		if schedule != "" {
 			if len(revision) != 48 {
 				problem(w, http.StatusPreconditionFailed, "baidu_recovery_receipt_unverified")
 				return
@@ -77,8 +85,8 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 				problem(w, http.StatusPreconditionFailed, "baidu_recovery_grant_unverified")
 				return
 			}
-			job, proof := s.currentBaiduPairReceipt(p.Session, state.Folder, sha256.Sum256([]byte(grant)), revision)
-			if job == nil || !s.baiduPairReceiptStillCurrent(r.Context(), p, job) {
+			job, proof := s.currentBaiduReceipt(schedule, p.Session, state.Folder, sha256.Sum256([]byte(grant)), revision)
+			if job == nil || !s.baiduReceiptStillCurrent(r.Context(), p, job) {
 				problem(w, http.StatusPreconditionFailed, "baidu_recovery_grant_unverified")
 				return
 			}
@@ -86,7 +94,7 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 				problem(w, http.StatusUnprocessableEntity, "baidu_recovery_snapshot_mismatch")
 				return
 			}
-			pairJob = job
+			receiptJob = job
 		}
 	}
 	// A legacy single selection and a batch carry no grant on the wire.
@@ -102,7 +110,7 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	jobCurrent := func() bool {
-		return pairJob == nil || s.baiduPairReceiptStillCurrent(ctx, p, pairJob)
+		return receiptJob == nil || s.baiduReceiptStillCurrent(ctx, p, receiptJob)
 	}
 	binding, err := s.gateway.BaiduRecoveryBinding(ctx, p)
 	refuseBinding := func(code string) {
@@ -120,9 +128,9 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 	if binding.Pinned() {
 		pinned = binding.Matches
 	}
-	if pairJob != nil && pairJob.baiduPairPresetID == "" {
+	if receiptJob != nil && receiptJob.baiduPairPresetID == "" {
 		// A manual namesake does not inherit this terminal job's proof.
-		pinned, err = pairJob.baiduPairReceiptAccount.Verifier(pairJob.baiduPairReceiptRevision, state.Folder, pinned)
+		pinned, err = receiptJob.baiduPairReceiptAccount.Verifier(receiptJob.baiduPairReceiptRevision, state.Folder, pinned)
 		if err != nil {
 			refuseBinding("baidu_recovery_account_unverified")
 			return
@@ -180,10 +188,27 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 	}
 }
 
-// baiduPairReceiptStillCurrent protects terminal history's read-only action, not
+// Call under storageScheduleMu. Only an exact pending original upload is
+// eligible, never a successful or canceled round or a filename alone.
+func (j *storageScheduleJob) baiduTerminalCheckName() string {
+	st := j.status
+	if j.provider == baiduPairSchedule {
+		return baiduTerminalPairCheckName(st)
+	}
+	if j.provider != baiduUploadSchedule || st.Active || st.Next != nil ||
+		(st.State != "check-remote" && st.State != "check-prior") || j.baiduPairPresetID != "" ||
+		st.CheckUploadName == "" || st.CheckUploadName != st.baiduPairProof.Name ||
+		st.baiduPairProof.Size < 1 || len(st.baiduPairProof.SHA256) != 64 ||
+		j.baiduPairReceiptAccount == (cloudstorage.BaiduPairReceiptAccount{}) {
+		return ""
+	}
+	return st.CheckUploadName
+}
+
+// baiduReceiptStillCurrent protects terminal history's read-only action, not
 // the historical rows. Saved jobs must still belong to the authoritative
 // original preset, even when a replacement kept the same provider and grant.
-func (s *Server) baiduPairReceiptStillCurrent(ctx context.Context, p core.Principal, j *storageScheduleJob) bool {
+func (s *Server) baiduReceiptStillCurrent(ctx context.Context, p core.Principal, j *storageScheduleJob) bool {
 	if ctx.Err() != nil {
 		return false
 	}
@@ -192,30 +217,30 @@ func (s *Server) baiduPairReceiptStillCurrent(ctx context.Context, p core.Princi
 	current := func() bool {
 		s.storageScheduleMu.Lock()
 		defer s.storageScheduleMu.Unlock()
-		return s.storageSchedule == j && j.owner.Session == p.Session && baiduTerminalPairCheckName(j.status) != ""
+		return s.storageSchedule == j && j.owner.Session == p.Session && j.baiduTerminalCheckName() != ""
 	}
 	if !current() {
 		return false
 	}
 	if j.baiduPairPresetID == "" {
-		return ctx.Err() == nil // Legacy explicit pair scope did not use a saved preset.
+		return ctx.Err() == nil // Explicit jobs do not use a saved preset.
 	}
 	binding, err := s.gateway.BaiduRecoveryBinding(ctx, p)
 	return err == nil && binding.MatchesPresetID(j.baiduPairPresetID) && ctx.Err() == nil && current()
 }
 
-func (s *Server) currentBaiduPairReceipt(session, folder string, grant [32]byte, revision string) (*storageScheduleJob, cloudstorage.BaiduFileDigest) {
+func (s *Server) currentBaiduReceipt(schedule, session, folder string, grant [32]byte, revision string) (*storageScheduleJob, cloudstorage.BaiduFileDigest) {
 	s.storageScheduleMu.Lock()
 	defer s.storageScheduleMu.Unlock()
 	j := s.storageSchedule
-	if j == nil || j.provider != baiduPairSchedule || j.owner.Session != session ||
+	if j == nil || j.provider != schedule || j.owner.Session != session ||
 		folder == "" || j.status.Target != folder || grant == ([32]byte{}) || j.baiduGrantFingerprint != grant ||
 		len(revision) != 48 || j.baiduPairReceiptRevision != revision {
 		return nil, cloudstorage.BaiduFileDigest{}
 	}
 	select {
 	case <-j.done:
-		if baiduTerminalPairCheckName(j.status) != "" {
+		if j.baiduTerminalCheckName() != "" {
 			return j, j.status.baiduPairProof
 		}
 	default:

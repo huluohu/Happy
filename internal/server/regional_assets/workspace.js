@@ -58,7 +58,7 @@
       if(provider==="115-reference" && action==="write/preview" && r.status===410 && !r.redirected){
         try { failure.referenceExpired=(await r.json())?.code==="cloud_storage_grant_expired"; } catch { /* Not a confirmed expiry. */ }
       }
-      if(provider==="baidu"&&action==="verify-pair-receipt"&&r.status===412&&!r.redirected){
+      if(provider==="baidu"&&(action==="verify-pair-receipt"||action==="verify-upload-receipt")&&r.status===412&&!r.redirected){
         try { failure.pairAccountUnverified=(await r.json())?.code==="baidu_recovery_account_unverified"; } catch { /* Keep the normal stale-receipt path. */ }
       }
       throw failure;
@@ -617,9 +617,36 @@
         reload.dataset.baiduPresetReload="";
       }
 
+      // Replace the control, not just the payload, when another tab starts
+      // a different worker. Even a queued click must retain the job it saw.
+      let stopJob=null;
+      function showBaiduStop(job){
+        const old=schedulePanel.querySelector("[data-schedule-stop]");
+        if(old&&stopJob===job)return;
+        old?.remove();
+        stopJob=job;
+        const stop=button(schedulePanel,t(pair?"baiduPairScheduleStop":outbound?"baiduUploadScheduleStop":"baiduScheduleStop"),async()=>{
+          if(!job||!stop.isConnected||stop.hidden||!scheduleActive||scheduleMutation||localPairOnly||job!==stopJob)return;
+          scheduleStatusRead=null;
+          scheduleMutation=true;
+          const notice=schedulePanel.querySelector("[data-baidu-stop-unknown]");
+          showBaiduStop(null);
+          let drained=false;
+          try{
+            const r=await req(provider,route+"/stop",{job});
+            const ack=await r.json();
+            drained=r.status===200&&!r.redirected&&ack?.stopped===true&&Object.keys(ack).length===1;
+          }catch{ /* A delayed stop may already have completed. Never replay it. */ }
+          finally{scheduleMutation=false;}
+          if(notice?.isConnected)notice.textContent=drained?"":t("baiduStopUnconfirmed");
+          await showScheduledImport();
+        });
+        stop.dataset.scheduleStop="";
+        stop.hidden=!job;
+      }
       async function showScheduledImport(refreshBinding=null) {
         if(!scheduleEnabled||scheduleStatusRead||scheduleMutation||document.hidden||(baiduPair&&pendingLocalStop))return;
-        // A Baidu pair mutation retires the pending read. Its late response
+        // A Baidu schedule mutation retires the pending read. Its late response
         // must neither restore old controls nor release a newer read's slot.
         const read={}, generation=pageGeneration, pendingEdit=baiduEditReceipt;
         scheduleStatusRead=read;
@@ -657,6 +684,12 @@
             throw error;
           }
           if(!currentRead()||baiduEditReceipt!==pendingEdit||(baiduPair||alipanPair)&&scheduleMutation)return;
+          if(provider==="baidu"){
+            const bound=statusReply.status===200&&!statusReply.redirected&&
+              (result?.active===true||(baiduPair&&result?.presetLocked===true))&&
+              typeof result.stopJob==="string"&&/^[0-9a-f]{64}$/.test(result.stopJob);
+            showBaiduStop(bound?result.stopJob:null);
+          }
           const firstAlipan=alipanPair&&alipanReceipt===null;
           if(alipanPair){
             // The server does not issue a reusable permission to restart.
@@ -694,8 +727,8 @@
             // grant is being hashed. Repeated polls must not undo a fresh
             // choice. These fields signal a change, not permission to retry.
             if(baiduOutbound){
-              const issue=["check-local","check-remote","check-prior","auth-failed"].includes(result.state)?
-                JSON.stringify([result.state,result.source,result.destination,result.checkUploadName]):null;
+              const issue=["check-local","check-remote","check-prior","auth-failed","pair-media-unavailable"].includes(result.state)?
+                JSON.stringify([result.state,result.source,result.destination,result.checkUploadName,result.checkUploadReceiptRevision]):null;
               if((result.active===true&&!scheduleActive)||(issue!==null&&issue!==lastUploadIssue)){
                 schedulePick++;
                 schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
@@ -768,10 +801,10 @@
             const unresolved=comparable&&typeof result.checkUploadName==="string"?result.checkUploadName:"";
             const opener=openBaiduScheduleCheck;
             const eligibleGrant=!baiduOutbound||scheduleGrant!==refusedBaiduOutboundGrant;
-            const receiptRevision=baiduPair&&typeof result.checkUploadReceiptRevision==="string"&&
+            const receiptRevision=typeof result.checkUploadReceiptRevision==="string"&&
               /^[a-f0-9]{48}$/.test(result.checkUploadReceiptRevision)?result.checkUploadReceiptRevision:"";
             const name=!result.active&&scheduleConnected&&result.destination===scheduleFolder&&opener&&unresolved&&eligibleGrant&&
-              (!baiduPair||receiptRevision)?unresolved:null;
+              receiptRevision?unresolved:null;
             const source=typeof result.source==="string"?result.source:"";
             const target=typeof result.destination==="string"?result.destination:"";
             const state=result.state;
@@ -831,7 +864,7 @@
           const start=schedulePanel.querySelector("[data-schedule-choose]");
           const stop=schedulePanel.querySelector("[data-schedule-stop]");
           if(start)start.hidden=(alipanPair&&alipanReceipt===null)||restorePending||scheduleActive||!scheduleConnected||baiduEditFenced()||(requireSavedResume&&(!presetLoaded||!!preset));
-          if(stop)stop.hidden=!scheduleActive;
+          if(stop&&provider!=="baidu")stop.hidden=!scheduleActive;
           if(baiduPair&&statusReply.status===200&&!statusReply.redirected&&
              (result.state==="complete"||result.state==="stopped")){
             await checkTerminalWindow(result,statusReply.headers?.get("Date"),currentRead);
@@ -891,7 +924,7 @@
         scheduleSelection="";
         lastUploadIssue=null;
         if(alipanPair){alipanReceipt=null;alipanCheckKey=null;scheduleStatusRead=null;}
-        if(baiduOutbound)scheduleStatusRead=null; // Let the replacement view read its receipt immediately.
+        if(provider==="baidu")scheduleStatusRead=null; // Let the replacement view read its receipt immediately.
         scheduledCheck=null;
         scheduleEnabled=(open115&&!pair&&!outbound&&state.available)||(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
         schedulePick++;
@@ -907,6 +940,11 @@
         const pick=add(schedulePanel,"div");
         pick.dataset.scheduleTarget="";
         if(supportsPreset){add(schedulePanel,"div").dataset.baiduPreset="";queueMicrotask(()=>paintPreset().catch(()=>{}));}
+        if(provider==="baidu"){
+          const notice=add(schedulePanel,"p");
+          notice.dataset.baiduStopUnknown="";
+          notice.setAttribute("role","status");
+        }
         const receipt=add(schedulePanel,"p");
         receipt.setAttribute("role","status");receipt.dataset.scheduleReceipt="";
         if(quark&&outbound)add(schedulePanel,"ul").dataset.quarkOutboundRows="";
@@ -923,14 +961,16 @@
         });
         choose.dataset.scheduleChoose="";choose.hidden=!scheduleConnected||requireSavedResume||baiduEditFenced()||baiduPair;
         if(ali&&pair) choose.textContent=t("baiduScheduleChoose")+" · "+scheduleFolder;
-        const stop=button(schedulePanel,t(pair?"baiduPairScheduleStop":outbound?"baiduUploadScheduleStop":"baiduScheduleStop"),async()=>{
-          if(baiduPair&&(!stop.isConnected||scheduleMutation||!scheduleActive||localPairOnly))return;
-          scheduleMutation=true;
-          if(baiduPair||alipanPair)scheduleStatusRead=null;
-          try{await req(provider,route+"/stop",{});}
-          finally{scheduleMutation=false;await showScheduledImport()}
-        });
-        stop.dataset.scheduleStop="";stop.hidden=true;
+        if(provider==="baidu")showBaiduStop(null);
+        else{
+          const stop=button(schedulePanel,t(pair?"baiduPairScheduleStop":outbound?"baiduUploadScheduleStop":"baiduScheduleStop"),async()=>{
+            scheduleMutation=true;
+            if(alipanPair)scheduleStatusRead=null;
+            try{await req(provider,route+"/stop",{});}
+            finally{scheduleMutation=false;await showScheduledImport()}
+          });
+          stop.dataset.scheduleStop="";stop.hidden=true;
+        }
         queueMicrotask(()=>showScheduledImport().catch(()=>{}));
       }
       async function chooseScheduleFolder(id,pick,prior=null,edit=null,denied=false) {
@@ -1430,10 +1470,10 @@
       });
     };
     const renderBaiduCompare = async (folder, write=false, scope=null) => {
-      if(write&&(!scope||scope!==baiduManualFillScope))return;
+      if((write&&!scope)||(scope&&scope!==baiduManualFillScope))return;
       if (!/^(root|d-[a-f0-9]{32})$/.test(folder)) throw Error();
       const generation = ++folderLoad;
-      const current = () => generation === folderLoad&&(!write||scope===baiduManualFillScope);
+      const current = () => generation === folderLoad&&(!scope||scope===baiduManualFillScope);
       const again = () => renderBaiduCompare(folder,write,scope);
       const cancel = () => { folderLoad++; fill.replaceChildren(); };
       fill.replaceChildren();
@@ -1548,19 +1588,25 @@
       const live=control=>current()&&control.isConnected;
       const verifyFill=async(control)=>{
         if(!live(control))return false;
-        if(await grantCurrent(true))return live(control);
+        if(await grantCurrent(write))return live(control);
         if(live(control))discard();
         return false;
       };
       const preview=button(choices,t(write?"preview":"baiduCompareRun"),async()=>{
         if(!live(preview))return;
-        if(write&&(!await verifyFill(preview)||!live(preview)))return;
-        const response=await req(provider,write?"fill/preview":"compare",{folder});
+        if(scope&&(!await verifyFill(preview)||!live(preview)))return;
+        let response;
+        try{
+          response=await req(provider,write?"fill/preview":"compare",scope&&!write?{folder,grant:scope.grant}:{folder});
+        }catch(error){
+          if(scope&&!write&&[404,410,412].includes(error.status))return discard();
+          throw error;
+        }
         if(!live(preview))return;
-        if(write&&(response.status!==200||response.redirected))return discard();
+        if(scope&&(response.status!==200||response.redirected))return discard();
         const reply=await response.json();
         if(!live(preview))return;
-        if(write){
+        if(scope){
           if(reply?.source!==(dir.current.name||folder)||reply.destination!==scope.folder)return discard();
           if(!await verifyFill(preview)||!live(preview))return;
         }
@@ -2214,7 +2260,7 @@
           });
           return;
         }
-        if (provider === "baidu") {
+        if (provider === "baidu"&&!s.directory) {
           button(actions,t("baiduCompare"),()=>renderBaiduCompare("root"));
         }
         const mountBaiduVerifier=(mount,current,onExpired,expected=null)=>{
@@ -2227,9 +2273,8 @@
           const output=add(mount,"div");
           output.setAttribute("role","status");
           let selection=0, accountRefused=false;
-          // Only the paired receipt uses the job-bound verifier. A stopped
-          // one-way upload uses verify-file too; pin its directory before
-          // sending the digest and again before displaying the comparison.
+          // Keep the explicit one-way directory rechecks in addition to
+          // the job-bound receipt checks for both scheduled directions.
           const checkDirectory=!expected?.pairReceipt;
           const scope=baiduManualFillScope;
           const originalDirectory=async selected=>{
@@ -2281,13 +2326,13 @@
             if(expected&&!expected.scheduled&&digests[0].sha256!==expected.sha256){mismatch();return;}
             if(checkDirectory&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
             const isBatch=digests.length>1;
-            const payload=isBatch?{files:digests}:expected?{...digests[0],grant:expected.grant,...(expected.pairReceipt?{receiptRevision:expected.receiptRevision}:{})}:{...digests[0],grant:scope.grant};
+            const payload=isBatch?{files:digests}:expected?{...digests[0],grant:expected.grant,...(expected.scheduled?{receiptRevision:expected.receiptRevision}:{})}:{...digests[0],grant:scope.grant};
             let response;
             try {
-              response=await(await req(provider,isBatch?"verify-files":expected?.pairReceipt?"verify-pair-receipt":"verify-file",payload)).json();
+              response=await(await req(provider,isBatch?"verify-files":expected?.pairReceipt?"verify-pair-receipt":expected?.scheduled?"verify-upload-receipt":"verify-file",payload)).json();
             } catch(error) {
               if(!current()||selected!==selection)return;
-              if(expected?.pairReceipt&&error.pairAccountUnverified){
+              if(expected?.scheduled&&error.pairAccountUnverified){
                 accountRefused=true;
                 mount.replaceChildren();
                 const notice=add(mount,"p",t("baiduVerifyAccountUnverified"));
@@ -2295,8 +2340,14 @@
                 notice.setAttribute("role","status");
                 return;
               }
-              if(expected?.pairReceipt&&error.status===422){
+              if(expected?.scheduled&&error.status===422){
                 add(output,"p",t("baiduManualRecoveryMismatch")).dataset.baiduManualRecoveryMismatch="";
+                return;
+              }
+              if(expected?.scheduled&&!expected.pairReceipt&&error.status===412){
+                // A replacement job can share the same lease. Do not retire
+                // the entire directory just because its older job is gone.
+                if(await originalDirectory(selected)&&current()&&selected===selection)await onExpired(true);
                 return;
               }
               if(error.status===410||expected&&[404,412].includes(error.status)){
@@ -2347,13 +2398,13 @@
             baiduManualFillScope=Object.freeze({folder:s.folder,grant:s.baiduDirectoryGrant});
             openBaiduScheduleCheck=(review,current,name,mode,receiptRevision,refreshStatus)=>{
               add(review,"p",t("baiduScheduledCheckScope"));
-              mountBaiduVerifier(review,current,()=>{
-                if(mode!=="outbound"){
+              mountBaiduVerifier(review,current,(replaced=false)=>{
+                if(mode!=="outbound"||replaced){
                   review.replaceChildren();
                   add(review,"p",t("baiduScheduledTaskNotVerified")).setAttribute("role","status");
                   const refresh=button(review,t("baiduScheduledRefreshStatus"),async()=>{
                     if(!current())return;
-                    try {await refreshStatus();}
+                    try {if(replaced)await paint();else await refreshStatus();}
                     catch {if(current())report(t("fail"));}
                   });
                   refresh.dataset.baiduScheduledRefreshStatus="";
@@ -2385,6 +2436,7 @@
             };
           }
           const verifiedDirectory=baiduManualFillScope;
+          if(verifiedDirectory)button(actions,t("baiduCompare"),()=>renderBaiduCompare("root",false,verifiedDirectory));
           if(verifiedDirectory)button(actions,t("baiduVerifyFileOpen"),()=>{
             if(verifiedDirectory!==baiduManualFillScope||!importPanel.isConnected)return;
             const page=pageGeneration, generation=++importLoad;

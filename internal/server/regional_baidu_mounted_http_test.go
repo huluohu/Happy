@@ -29,6 +29,8 @@ const baiduOwnedPairOutName = "local-出站.txt"
 const baiduOwnedPairOut = "local retained exact bytes 本地\n"
 
 type baiduOwnedPairProvider struct {
+	compareOnly                                                       bool
+	expireCompare                                                     atomic.Bool
 	outbound                                                          string
 	flipAfterAdmission                                                atomic.Bool
 	createBarrier                                                     *baiduCreateBarrier
@@ -73,6 +75,10 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 	case "pan.baidu.com/rest/2.0/xpan/file":
 		if r.Method == "GET" && q.Get("method") == "list" && q.Get("dir") == p.folder {
 			p.roster.Add(1)
+			if p.expireCompare.Swap(false) {
+				response = `{"errno":-6}`
+				break
+			}
 			response = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, inPath, p.inboundName, len(p.inbound))
 			if p.stored {
 				response += fmt.Sprintf(`,{"fs_id":75,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, outPath, baiduOwnedPairOutName, len(baiduOwnedPairOut))
@@ -450,6 +456,43 @@ func testBaiduColdPairFinish(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 		again.Items[0].Name != baiduOwnedPairOutName || again.Items[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut))) {
 		t.Fatal("refused starts changed the original local target or contents")
 	}
+	if p.compareOnly {
+		// Both retired grants used the same remote path. The explicit new
+		// consent and the old local folder are both required to compare.
+		api := base + "compare"
+		body := map[string]string{"folder": again.Current.ID}
+		before := p.operations.Load()
+		for _, stale := range []string{"", oldGrant, wrongGrant} {
+			if stale != "" {
+				body["grant"] = stale
+			}
+			if got := c.call(t, api, body); got.status != http.StatusPreconditionFailed || p.operations.Load() != before {
+				t.Fatal("stale directory reached provider", got.status)
+			}
+		}
+		body["grant"] = restoredGrant
+		got := c.call(t, api, body)
+		var comparison struct {
+			Source      string
+			Destination string
+			Rows        []struct{ Name, Result string }
+		}
+		if got.status != http.StatusOK || json.Unmarshal(got.body, &comparison) != nil ||
+			comparison.Source != again.Current.Name || comparison.Destination != p.folder ||
+			len(comparison.Rows) != 1 || comparison.Rows[0].Name != baiduOwnedPairOutName ||
+			comparison.Rows[0].Result != "not-visible" || p.operations.Load() != before+2 {
+			t.Fatal("fresh comparison did not use exactly two read-only roster checks", got.status)
+		}
+		p.expireCompare.Store(true)
+		if got := c.call(t, api, body); got.status != http.StatusGone || p.operations.Load() != before+3 {
+			t.Fatal("expired directory authorization did not stop comparison", got.status)
+		}
+		if got := c.call(t, api, body); got.status != http.StatusNotFound || p.operations.Load() != before+3 ||
+			p.writes() != ([3]int32{}) || p.inboundBodies.Load() != 0 || denied() != 0 {
+			t.Fatal("comparison retried or reached a retired account", got.status)
+		}
+		return
+	}
 	start["localSource"] = baiduHTTPPairTarget(again)
 	start["reviewedGrant"] = baiduHTTPPairReview("happy:baidu:saved-pair-start:v1\x00", restoredGrant)
 	if p.unsavedPair {
@@ -511,7 +554,10 @@ poll:
 		exchanges() != 3 || p.inboundBodies.Load() != 1 || p.writes() != ([3]int32{1, 1, 1}) || p.staleToken.Load() != 0 || denied() != 0 {
 		t.Fatalf("unexpected pair transfer, replay or credential use: %+v", st)
 	}
-	if r := c.call(t, base+"pair-schedule/stop", struct{}{}); r.status != 200 {
+	if len(st.StopJob) != 64 {
+		t.Fatal("missing exact pair stop selector")
+	}
+	if r := c.call(t, base+"pair-schedule/stop", map[string]string{"job": st.StopJob}); r.status != 200 {
 		t.Fatal("pair stop failed", r.status)
 	}
 	l = listBaiduOwnedPairFolder(t, c, l.Current.ID, root)
@@ -689,7 +735,7 @@ func testBaiduColdOutbound(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPair
 	}
 	stopBy := time.Now().Add(5 * time.Second)
 	st := status()
-	for st.Active {
+	for st.Active || (st.State == "check-remote" && st.CheckUploadReceiptRevision == "") {
 		if time.Now().After(stopBy) {
 			t.Fatal("outbound timer did not terminate")
 		}
@@ -705,20 +751,49 @@ func testBaiduColdOutbound(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPair
 		}
 		return
 	}
-	if st.State != "check-remote" || st.CheckUploadName != baiduOwnedPairOutName || p.uinfo.Load() <= before || p.writes() != ([3]int32{1, 1, 1}) {
+	if st.State != "check-remote" || st.CheckUploadName != baiduOwnedPairOutName || len(st.CheckUploadReceiptRevision) != 48 || p.uinfo.Load() <= before || p.writes() != ([3]int32{1, 1, 1}) {
 		t.Fatalf("lost upload reply not scoped to original file: %+v", st)
 	}
-	proof := map[string]any{"name": baiduOwnedPairOutName, "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut))), "size": len(baiduOwnedPairOut), "grant": retired}
+	const route = base + "verify-upload-receipt"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut)))
+	proof := map[string]any{"name": baiduOwnedPairOutName, "sha256": digest, "size": len(baiduOwnedPairOut), "grant": retired, "receiptRevision": st.CheckUploadReceiptRevision}
 	before = p.operations.Load()
-	if r := c.call(t, base+"verify-file", proof); r.status != 412 || p.operations.Load() != before {
-		t.Fatal("retired verification reached provider", r.status)
+	reject := func(path string, want int) {
+		t.Helper()
+		r := c.call(t, path, proof)
+		if r.status != want || p.operations.Load() != before {
+			t.Fatal("rejected outbound receipt reached provider or wrong status", r.status, want)
+		}
 	}
+	reject(route, http.StatusPreconditionFailed)
 	proof["grant"] = grant
+	reject(base+"verify-pair-receipt", http.StatusPreconditionFailed)
+	proof["sha256"] = strings.Repeat("0", 64)
+	reject(route, http.StatusUnprocessableEntity)
+	proof["sha256"] = digest
+	delete(proof, "receiptRevision")
+	reject(route, http.StatusPreconditionFailed)
+	proof["receiptRevision"] = strings.Repeat("0", 48)
+	if st.CheckUploadReceiptRevision == proof["receiptRevision"] {
+		proof["receiptRevision"] = strings.Repeat("1", 48)
+	}
+	reject(route, http.StatusPreconditionFailed)
+	proof["receiptRevision"] = st.CheckUploadReceiptRevision
+	identities := p.uinfo.Load()
+	p.changeUK.Store(true)
+	wrong := c.call(t, route, proof)
+	p.changeUK.Store(false)
+	var failure map[string]string
+	if wrong.status != http.StatusPreconditionFailed || json.Unmarshal(wrong.body, &failure) != nil ||
+		len(failure) != 1 || failure["code"] != "baidu_recovery_account_unverified" ||
+		p.operations.Load() != before+1 || p.uinfo.Load() != identities+1 {
+		t.Fatal("another account reached a listing or byte comparison", wrong.status)
+	}
 	var result struct{ Result string }
-	if r := c.call(t, base+"verify-file", proof); r.status != 200 || json.Unmarshal(r.body, &result) != nil || result.Result != "equal" {
+	if r := c.call(t, route, proof); r.status != 200 || json.Unmarshal(r.body, &result) != nil || result.Result != "equal" || p.uinfo.Load() != identities+3 {
 		t.Fatal("fresh read-only verification failed", r.status)
 	}
-	if after := status(); after.Active || after.Next != nil || after.State != st.State || after.CheckUploadName != st.CheckUploadName || after.Copied != 0 || after.Rounds != 1 || p.writes() != ([3]int32{1, 1, 1}) || denied() != 0 {
+	if after := status(); after.Active || after.Next != nil || after.State != st.State || after.CheckUploadName != st.CheckUploadName || after.CheckUploadReceiptRevision != st.CheckUploadReceiptRevision || after.Copied != 0 || after.Rounds != 1 || p.writes() != ([3]int32{1, 1, 1}) || denied() != 0 {
 		t.Fatalf("read-only check changed the outbound timer: %+v", after)
 	}
 }

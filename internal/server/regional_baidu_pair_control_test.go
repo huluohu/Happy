@@ -28,6 +28,7 @@ func TestBaiduPairLocalControlWithoutWriteCustody(t *testing.T) {
 	s.requireTLS, s.origin = true, "https://127.0.0.1:16666"
 	f := &baiduReceiptGrantFixture{scope: cloudstorage.BrowserStatus{Available: true, Directory: true, Connected: true}}
 	s.regionalStorage = map[string]regionalStorageProvider{"baidu": f}
+	route := "pair-schedule"
 	call := func(user *http.Cookie, action, body string) *httptest.ResponseRecorder {
 		method := "GET"
 		if body != "" {
@@ -35,7 +36,7 @@ func TestBaiduPairLocalControlWithoutWriteCustody(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		r := httptest.NewRequest(method, s.origin+regionalPrefix+"baidu/pair-schedule/"+action, strings.NewReader(body)).WithContext(ctx)
+		r := httptest.NewRequest(method, s.origin+regionalPrefix+"baidu/"+route+"/"+action, strings.NewReader(body)).WithContext(ctx)
 		r.AddCookie(user)
 		r.Header.Set("X-Happy-Session", s.sessionStamp(s.sessions[user.Value].principal))
 		r.Header.Set("Origin", s.origin)
@@ -120,5 +121,93 @@ func TestBaiduPairLocalControlWithoutWriteCustody(t *testing.T) {
 	if got := read(); got.Running || got.Job != "" || got.TotalUploaded != 3 || got.State != "check-remote" ||
 		j.baiduPairPresetID != "private-preset" || j.status.CheckUploadName != "private-file" || f.compared+f.downloads+f.disconnects != 0 {
 		t.Fatal("stop erased effects, receipt or preset, or touched the provider", got)
+	}
+
+	// Restore the normal routes. Only the specific worker observed by the
+	// owner can be stopped, not a replacement in the same session and folder.
+	f.scope.BaiduScheduleUpload = true
+	seen := make(map[string]bool)
+	for _, tc := range []struct{ route, provider string }{
+		{"schedule", "baidu"}, {"upload-schedule", baiduUploadSchedule}, {"pair-schedule", baiduPairSchedule},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			route = tc.route
+			worker, end := context.WithCancel(t.Context())
+			defer end()
+			job := &storageScheduleJob{provider: tc.provider, owner: p, cancel: end, done: make(chan struct{}),
+				baiduPairReceiptRevision: strings.Repeat("a", 48),
+				status:                   storageScheduleStatus{Active: true, State: "scanning", Rounds: 3, TotalCopied: 7}}
+			s.storageSchedule = job
+			readJob := func() string {
+				w := call(owner, "status", "")
+				var view struct {
+					StopJob string `json:"stopJob"`
+				}
+				if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &view) != nil || strings.Contains(w.Body.String(), job.baiduPairReceiptRevision) {
+					t.Fatal("invalid stop status", w.Code, w.Body.String())
+				}
+				return view.StopJob
+			}
+			first := readJob()
+			if len(first) != 64 || first != readJob() || seen[first] {
+				t.Fatal("missing or unstable worker selector")
+			}
+			seen[first] = true
+			body := `{"job":"` + first + `"}`
+			if call(owner, "stop", "{}").Code != 400 || call(viewer, "stop", body).Code != 403 {
+				t.Fatal("unbound stop accepted")
+			}
+			for _, change := range []string{"session", "identity", "direction", "replacement"} {
+				other := *job
+				switch change {
+				case "session":
+					other.owner.Session += "-next"
+				case "identity":
+					other.owner.IdentityEpoch += "-next"
+				case "direction":
+					other.provider = baiduPairSchedule
+					if tc.provider == baiduPairSchedule {
+						other.provider = baiduUploadSchedule
+					}
+				case "replacement":
+					other.baiduPairReceiptRevision = strings.Repeat("b", 48)
+				}
+				s.storageSchedule = &other
+				id := readJob()
+				if change == "replacement" {
+					if len(id) != 64 || id == first {
+						t.Fatal("same-path restart reused selector")
+					}
+				} else if id != "" {
+					t.Fatal("foreign selector disclosed", change)
+				}
+				if call(owner, "stop", body).Code != 409 || worker.Err() != nil {
+					t.Fatal("stale stop reached another worker", change)
+				}
+			}
+			s.storageSchedule = job
+			go func() { stopped <- call(owner, "stop", body) }()
+			select {
+			case <-worker.Done():
+			case <-time.After(time.Second):
+				t.Fatal("exact job still running")
+			}
+			select {
+			case <-stopped:
+				t.Fatal("early stop acknowledgement")
+			default:
+			}
+			s.storageScheduleMu.Lock()
+			job.status.Active, job.status.State = false, "check-local"
+			close(job.done)
+			s.storageScheduleMu.Unlock()
+			if w := <-stopped; w.Code != 200 || !strings.Contains(w.Body.String(), `"stopped":true`) {
+				t.Fatal("drained job not acknowledged", w.Code)
+			}
+			if readJob() != "" || call(owner, "stop", body).Code != 409 || job.status.State != "check-local" ||
+				job.status.Rounds != 3 || job.status.TotalCopied != 7 || f.compared+f.downloads+f.disconnects != 0 {
+				t.Fatal("terminal job or original outcomes changed")
+			}
+		})
 	}
 }

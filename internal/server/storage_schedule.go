@@ -84,6 +84,7 @@ type storageScheduleStatus struct {
 
 	CheckUploadName            string `json:"checkUploadName,omitempty"`
 	CheckUploadReceiptRevision string `json:"checkUploadReceiptRevision,omitempty"`
+	StopJob                    string `json:"stopJob,omitempty"`
 	PresetLocked               bool   `json:"presetLocked,omitempty"`
 	baiduPairProof             cloudstorage.BaiduFileDigest
 	AlipanReceiptRevision      string `json:"alipanReceiptRevision,omitempty"`
@@ -137,7 +138,7 @@ type storageScheduleJob struct {
 	baiduGrantFingerprint    [32]byte
 	baiduPairPresetID        string                               // immutable original preset; empty for an unsaved pair
 	baiduPairReceiptRevision string                               // opaque identity of this job, not an authorization
-	baiduPairReceiptAccount  cloudstorage.BaiduPairReceiptAccount // unsaved pair only; no lease or provider credentials
+	baiduPairReceiptAccount  cloudstorage.BaiduPairReceiptAccount // explicit upload or unsaved pair; no lease or provider credentials
 }
 
 func (s *Server) storageScheduleAuthority(p core.Principal) bool {
@@ -244,25 +245,31 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			problem(w, 405, "method")
 			return
 		}
+		if isBaiduSchedule(provider) {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		s.storageScheduleMu.Lock()
 		state := storageScheduleStatus{State: "idle"}
 		var original [32]byte
 		var receiptJob *storageScheduleJob
 		if j := s.storageSchedule; j != nil && j.owner.Session == p.Session && j.provider == provider {
 			state = j.status
+			if isBaiduSchedule(provider) {
+				state.StopJob = baiduStopJob(j, p, provider)
+			}
 			original = j.baiduGrantFingerprint
 			if provider == alipanPairSchedule && !s.storageScheduleClosing && alipanHeldUpload(j, p) != "" {
 				state.AlipanReceiptRevision = j.alipanJobRevision
 			}
-			if provider == baiduPairSchedule {
+			if provider == baiduPairSchedule || provider == baiduUploadSchedule {
 				state.CheckUploadName = ""
 				state.CheckUploadReceiptRevision = ""
 				select {
 				case <-j.done:
-					state.CheckUploadName = baiduTerminalPairCheckName(state)
+					state.CheckUploadName = j.baiduTerminalCheckName()
 					receiptJob = j
 				default:
-					state.PresetLocked = true
+					state.PresetLocked = provider == baiduPairSchedule
 				}
 			}
 		}
@@ -280,7 +287,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			}
 		}
 		if state.CheckUploadName != "" && receiptJob != nil {
-			if receiptJob.baiduPairReceiptRevision == "" || !s.baiduPairReceiptStillCurrent(r.Context(), p, receiptJob) {
+			if receiptJob.baiduPairReceiptRevision == "" || !s.baiduReceiptStillCurrent(r.Context(), p, receiptJob) {
 				state.CheckUploadName = ""
 			} else {
 				state.CheckUploadReceiptRevision = receiptJob.baiduPairReceiptRevision
@@ -290,6 +297,10 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 	case "stop":
 		if r.Method != "POST" {
 			problem(w, 405, "method")
+			return
+		}
+		if isBaiduSchedule(provider) {
+			s.stopBaiduJob(w, r, p, provider)
 			return
 		}
 		var empty struct{}
@@ -358,7 +369,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 		}
-		if provider == baiduPairSchedule {
+		if isBaiduSchedule(provider) {
 			// An unavailable selector must not start a job. Read it before
 			// acquiring schedule locks, contacting the provider or making a timer.
 			var err error
@@ -444,10 +455,8 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				// looking up provider identity. The normal checks below
 				// still verify the preset and recheck the live target.
 				if localErr := s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
-					if provider == baiduPairSchedule {
-						if err := media.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
-							return err
-						}
+					if err := media.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
+						return err
 					}
 					_, err := loadCloudBatchTarget(v, a, in.Destination)
 					return err
@@ -468,10 +477,10 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				}
 				if in.Preset == "" {
 					// Pin both explicit upload and pair jobs before publishing.
-					// Only a pair has a job-scoped receipt after drain.
+					// Retain the account comparison hash after either worker drains.
 					var key string
 					key, e = bound.PresetAccount(r.Context())
-					if e == nil && provider == baiduPairSchedule {
+					if e == nil {
 						receiptAccount, e = cloudstorage.NewBaiduPairReceiptAccount(receiptRevision, key)
 					}
 					if e == nil {
@@ -554,7 +563,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		var dest, parent string
 		e = s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
-			if provider == baiduPairSchedule {
+			if provider == baiduPairSchedule || provider == baiduUploadSchedule {
 				if err := media.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
 					return err
 				}
@@ -611,10 +620,14 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			j.alipanJobRevision = receiptRevision
 		}
 		if provider == baiduPairSchedule {
-			j.baiduPairMedia = media
 			j.baiduPairPresetID = in.Preset
-			j.baiduPairReceiptRevision = receiptRevision
+		}
+		if provider == baiduPairSchedule || provider == baiduUploadSchedule {
+			j.baiduPairMedia = media
 			j.baiduPairReceiptAccount = receiptAccount
+		}
+		if isBaiduSchedule(provider) {
+			j.baiduPairReceiptRevision = receiptRevision
 		}
 		if provider == alipanPairSchedule || provider == baiduPairSchedule {
 			// Operator-facing upper bound for this explicit, non-renewing
@@ -825,7 +838,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 			set("stopped", false, nil, partial)
 			return
 		}
-		if j.provider == baiduPairSchedule && errors.Is(e, errBaiduPairMedia) {
+		if (j.provider == baiduPairSchedule || j.provider == baiduUploadSchedule) && errors.Is(e, errBaiduPairMedia) {
 			set("pair-media-unavailable", false, nil, &result)
 			return
 		}
