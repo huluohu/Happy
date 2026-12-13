@@ -1868,7 +1868,26 @@
            Object.keys(now).every(key=>["available","connected","folder","authorized"].includes(key)))return now;
       } catch { /* A failed status read does not establish disconnection. */ }
     };
-    const renderSingleImport = async (folder, lineage, file, listed, remoteFolder) => {
+    // A folder can move without changing its ID. Never combine the old
+    // breadcrumb with a new namespace version accepted by the import CAS.
+    const baiduImportChild=(dir,child)=>provider==="baidu"?{
+      parent:dir.current.id,name:child.name,revision:child.revision,
+      version:dir.version,generation:dir.generation,profile:dir.mountedMedia
+    }:null;
+    const baiduImportTarget=(response,dir,id,from)=>{
+      const row=dir?.current;
+      if(response.status!==200||response.redirected||row?.id!==id||!Array.isArray(dir.children)||
+         typeof row.name!=="string"||!row.name||typeof row.parent!=="string"||
+         ![row.revision,dir.version,dir.generation].every(v=>Number.isSafeInteger(v)&&v>0))return false;
+      // Root omits the profile. The first child establishes whether this
+      // library reports a mounted profile; deeper levels must agree.
+      if(id==="root")return !from&&row.parent===""&&!Object.hasOwn(dir,"mountedMedia");
+      return !!from&&row.parent===from.parent&&row.name===from.name&&row.revision===from.revision&&
+        dir.version===from.version&&dir.generation===from.generation&&
+        (!Object.hasOwn(dir,"mountedMedia")||dir.mountedMedia==="mounted-media-v1")&&
+        (from.parent==="root"||dir.mountedMedia===from.profile);
+    };
+    const renderSingleImport = async (folder, lineage, file, listed, remoteFolder, from=null) => {
       if (!/^(root|d-[a-f0-9]{32})$/.test(folder) || listed !== pageGeneration) return;
       const generation = ++importLoad;
       importPanel.replaceChildren();
@@ -1880,6 +1899,10 @@
       if (!rsp.ok) { add(importPanel,"p",t("importUnavailable")); return; }
       const dir = await rsp.json();
       if (generation !== importLoad || listed !== pageGeneration) return;
+      if(provider==="baidu"&&!baiduImportTarget(rsp,dir,folder,from)){
+        add(importPanel,"p",t("importUnavailable"));
+        return;
+      }
       if (dir.current?.id !== folder || !Array.isArray(dir.children) ||
           ![dir.current.revision,dir.version,dir.generation].every(Number.isSafeInteger)) throw Error();
       const folderPath = [...lineage, dir.current.name ?? folder];
@@ -1888,9 +1911,11 @@
       add(importPanel,"p",t("importNoOverwrite"));
       const choices = add(importPanel,"div");
       choices.className="actions";
-      if (folder !== "root") button(choices,t("rootCompare"),()=>renderSingleImport("root",[],file,listed,remoteFolder));
-      for (const child of dir.children) button(choices,child.name,()=>renderSingleImport(child.id,folderPath,file,listed,remoteFolder));
-      button(choices,t("cancelFill"),()=>{importLoad++;importPanel.replaceChildren()});
+      const currentChoice=()=>provider!=="baidu"||(generation===importLoad&&listed===pageGeneration&&choices.isConnected);
+      if (folder !== "root") button(choices,t("rootCompare"),()=>currentChoice()&&renderSingleImport("root",[],file,listed,remoteFolder));
+      for (const child of dir.children) button(choices,child.name,()=>currentChoice()&&
+        renderSingleImport(child.id,folderPath,file,listed,remoteFolder,baiduImportChild(dir,child)));
+      button(choices,t("cancelFill"),()=>{if(!currentChoice())return;importLoad++;importPanel.replaceChildren()});
       let submitted=false;
       const confirm = button(choices,t("importConfirm"),async()=>{
         if (generation !== importLoad || listed !== pageGeneration) return;
@@ -2001,7 +2026,7 @@
     // An unsent Baidu batch belongs to the exact file selection it previewed.
     // Once sent, preserve its receipt even if the user selects the next files.
     let pendingBaiduBatch=null;
-    const renderCloudBatch = async (folder, lineage, selected, listed) => {
+    const renderCloudBatch = async (folder, lineage, selected, listed, from=null) => {
       if (!/^(root|d-[a-f0-9]{32})$/.test(folder) || listed !== pageGeneration) return;
       const generation = ++importLoad;
       if(provider==="baidu")pendingBaiduBatch=generation;
@@ -2020,6 +2045,10 @@
       if (!res.ok) { add(importPanel,"p",t("importUnavailable")); return; }
       const dir=await res.json();
       if (!current()) return;
+      if(provider==="baidu"&&!baiduImportTarget(res,dir,folder,from)){
+        add(importPanel,"p",t("importUnavailable"));
+        return;
+      }
       if (dir.current?.id!==folder || !Array.isArray(dir.children) ||
           ![dir.current.revision,dir.version,dir.generation].every(Number.isSafeInteger)) throw Error();
       const folderPath=[...lineage,dir.current.name || folder];
@@ -2029,7 +2058,7 @@
       const choices=add(importPanel,"div");
       choices.className="actions";
       if(folder!=="root")button(choices,t("rootCompare"),()=>reviewing(choices)&&renderCloudBatch("root",[],selected,listed));
-      for(const child of dir.children) button(choices,child.name,()=>reviewing(choices)&&renderCloudBatch(child.id,folderPath,selected,listed));
+      for(const child of dir.children) button(choices,child.name,()=>reviewing(choices)&&renderCloudBatch(child.id,folderPath,selected,listed,baiduImportChild(dir,child)));
       const table=(payload,title)=>{
         if (!Array.isArray(payload.rows) || payload.rows.length!==selected.length) throw Error();
         importPanel.replaceChildren();

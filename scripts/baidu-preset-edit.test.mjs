@@ -79,9 +79,12 @@ async function scenario(kind){
   const savedNames=[];
   const compare=typeof kind==="string"&&kind.startsWith("compare-source-")?kind.slice("compare-source-".length):"";
   const plainBaidu=compare==="reference"||kind==="disconnect-readonly"||handoff.startsWith("plain-");
-  const save=kind?.save;
+  const target=kind?.target, leaf={id:"d-"+"2".repeat(32),name:"photos",parent:d,revision:3};
+  let firstWalk=true;
+  const expectedTree=["mounted","ordinary"].includes(target)?{version:5,generation:8}:{version:7,generation:10};
+  const save=kind?.save||(target&&!kind.multi?"target":"");
   let finishSave;
-  const batch=!!save||typeof kind==="string"&&kind.startsWith("baidu-batch-");
+  const batch=!!target||!!save||typeof kind==="string"&&kind.startsWith("baidu-batch-");
   const entries=[{id:"71",name:"keep.txt",bytes:4,kind:"binary"},{id:"72",name:"remove.txt",bytes:6,kind:"binary"}];
   let finishBatch;
   const commits=[];
@@ -193,11 +196,37 @@ async function scenario(kind){
     };
     if(url==="/api/state"&&method==="GET")return result({sessionStamp:"local-fixture"});
     if(init?.headers?.["X-Happy-Session"]!=="local-fixture")return reject("unexpected session");
+    if(target&&method==="GET"&&url.startsWith("/api/files/folders?parent=")){
+      const at=url.split("parent=")[1], current=at==="root"?rootFolder:at===d?child:leaf;
+      assert.equal(current.id,at);
+      const listing={current:{...current},children:at==="root"?[child]:at===d?[leaf]:[],
+        version:firstWalk?5:7,generation:firstWalk?8:10};
+      if(at!=="root"&&target!=="ordinary")listing.mountedMedia="mounted-media-v1";
+      const reply=result(listing);
+      if(at===leaf.id&&firstWalk){
+        firstWalk=false;
+        if(target==="moved"){
+          listing.current.parent="root";
+          listing.current.revision++;
+          listing.version++;
+          listing.generation++;
+        }
+        if(target==="ancestor"){listing.version++;listing.generation++;}
+        if(target==="renamed")listing.current.name="other";
+        if(target==="revision")listing.current.revision++;
+        if(target==="generation")listing.generation++;
+        if(target==="profile")delete listing.mountedMedia;
+        if(target==="unsupported")listing.mountedMedia="future-media";
+        if(target==="partial")reply.status=206;
+        if(target==="redirect")reply.redirected=true;
+      }
+      return reply;
+    }
     if(method==="GET"&&(url==="/api/files/folders?parent=root"||url==="/api/files/folders?parent="+d)){
       folderReads++;
       if(navigation==="folder"&&folderReads===1)return holdNavigation(result({current:rootFolder,children:[child],version:3,generation:1}));
       if(save)return result({current:url.endsWith("root")?rootFolder:child,children:url.endsWith("root")?[child]:[],
-        mountedMedia:"mounted-media-v1",version:3,generation:1,items:[],trash:[]});
+        ...(url.endsWith("root")?{}:{mountedMedia:"mounted-media-v1"}),version:3,generation:1,items:[],trash:[]});
       if(pickerMode&&(url.endsWith(d)||pickerReply==="root-profile")){
         const current=url.endsWith(d)?child:rootFolder;
         if(pickerReply==="read-only")return result({code:"files_storage_read_only"},503);
@@ -448,6 +477,13 @@ async function scenario(kind){
       }};
     }
     case "import":{
+      if(target){
+        assert.deepEqual(JSON.parse(init.body),{selected:entries[0],confirm:true,
+          destination:{name:"keep.txt",parent:leaf.id,parentRevision:3,...expectedTree}});
+        return {...result({id:"f-"+"3".repeat(32),name:"keep.txt",bytes:4,
+          sha256:createHash("sha256").update("keep").digest("hex"),revision:1,trashed:false}),
+          status:201,redirected:false,url:"https://happy.test/api/cloud-storage/baidu/import"};
+      }
       assert.deepEqual(JSON.parse(init.body),{selected:entries[0],confirm:true,
         destination:{name:"keep.txt",parent:d,parentRevision:2,version:3,generation:1}});
       return new Promise((resolve,reject)=>{finishSave=()=>{
@@ -470,6 +506,11 @@ async function scenario(kind){
       const payload=JSON.parse(init.body);
       const committing=route==="batch/commit";
       assert.equal(payload.confirm,committing);
+      if(target){
+        assert.deepEqual(payload.destination,{parent:leaf.id,parentRevision:3,...expectedTree});
+        assert.deepEqual(payload.selected,entries);
+        return result({destination:leaf.name,rows:entries.map(({name,bytes})=>({name,bytes,status:committing?"stored":"available"}))});
+      }
       assert.deepEqual(payload.destination,{parent:"root",parentRevision:1,version:3,generation:1});
       if(committing)commits.push(payload.selected);
       const reply=result({destination:"root",rows:payload.selected.map(({name,bytes})=>({
@@ -2017,6 +2058,46 @@ async function scenario(kind){
     const all=node=>[node,...node.children.flatMap(all)];
     const control=key=>all(pane).find(x=>x.tag==="button"&&x.textContent.startsWith(env.window.happyRegionalTranslate(key)));
     await pane.querySelector("[data-action=baidu-browse]").click();
+    if(target){
+      const open=async()=>{
+        if(kind.multi){
+          const boxes=all(pane).filter(x=>x.type==="checkbox");
+          for(const box of boxes){box.checked=true;box.listeners.change();}
+          await control("batchOpen").click();
+        }else await pane.querySelector("[data-action=baidu-import-choose]").click();
+      };
+      let departed;
+      const walk=async()=>{
+        await open();
+        for(const name of [child.name,leaf.name]){
+          const next=all(pane).find(x=>x.tag==="button"&&x.textContent===name);
+          departed??=next;
+          await next.click();
+        }
+      };
+      const action=()=>kind.multi?control("batchPreview"):pane.querySelector("[data-action=baidu-import-confirm]");
+      const posts=()=>traces.filter(([,m])=>m==="POST").map(([url])=>url.split("/baidu/")[1]);
+      await walk();
+      if(!["mounted","ordinary"].includes(target)){
+        assert.ok(!action(),"changed path was offered for approval: "+target);
+        assert.deepEqual(posts(),[]);
+        assert.ok(all(pane).some(x=>x.textContent===env.window.happyRegionalTranslate("importUnavailable")));
+        await walk();
+      }
+      assert.ok(all(pane).some(x=>x.textContent?.includes("root / new folder / photos")));
+      assert.deepEqual(posts(),[]);
+      const send=action(), before=traces.length;
+      await departed.listeners.click();
+      assert.equal(traces.length,before,"retired breadcrumb replaced the new destination");
+      assert.equal(action(),send);
+      await send.click();
+      if(kind.multi)await control("batchCommit").click();
+      await send.listeners.click();
+      assert.deepEqual(posts(),kind.multi?["batch/preview","batch/commit"]:["import"]);
+      assert.deepEqual(unexpected,[]);
+      if(!kind.multi)assert.ok(all(pane).some(x=>x.textContent===env.window.happyRegionalTranslate("importSuccess")));
+      return;
+    }
     if(save){
       const choose=pane.querySelectorAll("[data-action=baidu-import-choose]");
       await choose[0].click();
@@ -3999,3 +4080,6 @@ for(const settling of ["stored","lost","cancel","partial","accepted","redirected
 for(const save of ["stored","next-stored","next-lost","lost","generic","accepted","redirect","other",
   "wrong-id","missing-id","no-trash","trashed","revision","hash","name","length","detach"])
   test("Baidu manual import keeps the exact local creation receipt: "+save,()=>scenario({save}));
+
+for(const multi of [false,true])for(const target of ["mounted","ordinary","moved","ancestor","renamed","revision","generation","profile","unsupported","partial","redirect"])
+  test("Baidu import destination lineage "+(multi?"batch":"single")+": "+target,()=>scenario({target,multi}));
