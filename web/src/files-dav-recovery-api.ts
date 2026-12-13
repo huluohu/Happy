@@ -226,6 +226,26 @@ export function validDAVRecoveryCopyName(name: string, original: string) {
   );
 }
 
+// Only a matching Happy refusal can clear an outstanding restore. An
+// intermediary status or a rejected fetch is not proof that no write ran.
+const restoreRefusals: Readonly<Record<number, readonly string[]>> = {
+  400: ["dav_source_input"],
+  401: ["unauthorized"],
+  403: ["files_forbidden"],
+  404: ["dav_source_write_disabled", "dav_source_recovery_unavailable"],
+  409: [
+    "dav_source_changed",
+    "dav_source_recovery_changed",
+    "dav_source_file_exists",
+  ],
+  412: ["dav_source_revision_changed"],
+  413: ["dav_source_size"],
+  415: ["content_type"],
+  424: ["dav_source_access_denied"],
+  429: ["files_busy"],
+};
+class RestoreRefusal extends Error {}
+
 export async function restoreDAVRecovery(
   authority: Authority,
   lifetime: AbortSignal,
@@ -275,18 +295,14 @@ export async function restoreDAVRecovery(
       signal,
     });
     signal.throwIfAborted();
-    if (response.status === 403 || response.status === 401)
-      throw Error("files_forbidden");
-    if (response.status === 429) throw Error("files_busy");
-    if ([400, 404, 409, 412, 413, 415, 424].includes(response.status))
-      throw Error("dav_restore_rejected");
+    const status = response.status;
     if (
-      response.status !== 201 ||
+      (status !== 201 && !Object.hasOwn(restoreRefusals, status)) ||
       response.headers.get("Content-Type") !== "application/json"
     )
       throw Error("dav_restore_unconfirmed");
     const length = response.headers.get("Content-Length") ?? "";
-    const limit = copyName === undefined ? 256 : 2048;
+    const limit = status === 201 && copyName !== undefined ? 2048 : 256;
     if (!/^[1-9][0-9]{0,3}$/.test(length) || Number(length) > limit)
       throw Error("dav_restore_unconfirmed");
     const bytes = await readExactly(response, signal, Number(length));
@@ -294,6 +310,23 @@ export async function restoreDAVRecovery(
       new TextDecoder("utf-8", { fatal: true }).decode(bytes),
       limit,
     ) as Record<string, unknown> | null;
+    if (status !== 201) {
+      if (
+        !value ||
+        Object.keys(value).length !== 1 ||
+        !Object.hasOwn(value, "code") ||
+        typeof value.code !== "string" ||
+        !restoreRefusals[status]?.includes(value.code)
+      )
+        throw Error("dav_restore_unconfirmed");
+      throw new RestoreRefusal(
+        status === 401 || status === 403
+          ? "files_forbidden"
+          : status === 429
+            ? "files_busy"
+            : "dav_restore_rejected",
+      );
+    }
     if (
       !value ||
       Object.keys(value).length !== (copyName === undefined ? 3 : 4) ||
@@ -304,13 +337,7 @@ export async function restoreDAVRecovery(
     )
       throw Error("dav_restore_unconfirmed");
   } catch (error) {
-    if (
-      error instanceof Error &&
-      ["files_forbidden", "files_busy", "dav_restore_rejected"].includes(
-        error.message,
-      )
-    )
-      throw error;
+    if (error instanceof RestoreRefusal) throw error;
     throw Error("dav_restore_unconfirmed", { cause: error });
   } finally {
     local.abort();
