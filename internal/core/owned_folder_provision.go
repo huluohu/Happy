@@ -3,6 +3,8 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -42,7 +44,21 @@ func (c *LocalIdentity) EnrollOwnedFoldersWithMountedMedia(ctx context.Context, 
 	return c.enrollOwnedFolders(ctx, ownerInput, mediaRoot, ownedFolderLargeMediaV1, confirm)
 }
 
+// EnrollOwnedFoldersWithMountedMediaReceipt performs a new enrollment only.
+// The digest is not recoverable through this method from an existing library.
+func (c *LocalIdentity) EnrollOwnedFoldersWithMountedMediaReceipt(ctx context.Context, ownerInput, mediaRoot string, confirm func(LocalFolderEnrollmentPlan) bool) (string, error) {
+	var digest string
+	if err := c.enrollOwnedFoldersOnce(ctx, ownerInput, mediaRoot, ownedFolderLargeMediaV1, confirm, &digest); err != nil {
+		return "", err
+	}
+	return digest, nil
+}
+
 func (c *LocalIdentity) enrollOwnedFolders(ctx context.Context, ownerInput, mediaRoot, profile string, confirm func(LocalFolderEnrollmentPlan) bool) error {
+	return c.enrollOwnedFoldersOnce(ctx, ownerInput, mediaRoot, profile, confirm, nil)
+}
+
+func (c *LocalIdentity) enrollOwnedFoldersOnce(ctx context.Context, ownerInput, mediaRoot, profile string, confirm func(LocalFolderEnrollmentPlan) bool, receipt *string) error {
 	if c == nil || c.localIdentityData == nil || confirm == nil || ctx.Err() != nil {
 		return fail("folders_enrollment_cancelled")
 	}
@@ -143,11 +159,20 @@ func (c *LocalIdentity) enrollOwnedFolders(ctx context.Context, ownerInput, medi
 	if err == nil {
 		c.spent = true
 	}
+	if err == nil && receipt != nil {
+		// Keep Close from releasing the state lease before the one-shot
+		// publication and readback. No terminal or output under the mutex.
+		defer g.mu.Unlock()
+		if !c.folderRegistrationLeaseHeld() {
+			return fail("local_custody_changed")
+		}
+		return c.publishNewFolderVolume(ctx, b, seed, manifest, approvedMount, pin, receipt)
+	}
 	g.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	return c.publishNewFolderVolume(ctx, b, seed, manifest, approvedMount, pin)
+	return c.publishNewFolderVolume(ctx, b, seed, manifest, approvedMount, pin, nil)
 }
 
 func minTime(a, b time.Time) time.Time {
@@ -157,7 +182,7 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
-func (c *LocalIdentity) publishNewFolderVolume(ctx context.Context, b ownedFolderRegistration, seed, manifest []byte, approvedMount os.FileInfo, pin func(*os.File) error) error {
+func (c *LocalIdentity) publishNewFolderVolume(ctx context.Context, b ownedFolderRegistration, seed, manifest []byte, approvedMount os.FileInfo, pin func(*os.File) error, receipt *string) error {
 	uncertain := func() error { return fail("folders_enrollment_incomplete") }
 	if ctx.Err() != nil {
 		return fail("folders_enrollment_cancelled")
@@ -232,16 +257,24 @@ func (c *LocalIdentity) publishNewFolderVolume(ctx context.Context, b ownedFolde
 			return uncertain()
 		}
 	}
-	if err := c.publishFolderRegistration(manifest); err != nil {
+	if err := c.publishFolderRegistration(manifest, receipt); err != nil {
 		return uncertain()
 	}
 	return nil
 }
 
+func (c *LocalIdentity) folderRegistrationLeaseHeld() bool {
+	dir, de := os.Lstat(c.directory)
+	named, ne := c.root.Lstat("state.json.lock")
+	held, he := c.g.lock.Stat()
+	return de == nil && ne == nil && he == nil && os.SameFile(c.directoryInfo, dir) &&
+		os.SameFile(held, named) && localPrivateFile(c.g.lock, held)
+}
+
 // A temporary single-link file is synced before publishing. Link refuses a
 // pre-existing destination. Readers require exactly one link, so interruption
 // between link and remove never creates usable registration.
-func (c *LocalIdentity) publishFolderRegistration(raw []byte) error {
+func (c *LocalIdentity) publishFolderRegistration(raw []byte, receipt *string) error {
 	tmp := ".folders-enrollment-" + NewID()
 	f, err := c.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -265,6 +298,17 @@ func (c *LocalIdentity) publishFolderRegistration(raw []byte) error {
 	if err = f.Sync(); err != nil {
 		return err
 	}
+	var retained *os.File
+	if receipt != nil {
+		retained, err = siteOpen(c.root, tmp)
+		if err != nil {
+			return err
+		}
+		defer retained.Close()
+		if held, e := retained.Stat(); e != nil || !os.SameFile(info, held) || !localPrivateFile(retained, held) {
+			return fail("local_file_unsafe")
+		}
+	}
 	if err = f.Close(); err != nil {
 		return err
 	}
@@ -278,10 +322,32 @@ func (c *LocalIdentity) publishFolderRegistration(raw []byte) error {
 	if err = c.syncDirectory(); err != nil {
 		return err
 	}
+	if receipt != nil {
+		if err := c.checkpoint("folders.registration-published"); err != nil {
+			return err
+		}
+	}
 	now, err := localRead(c.root, ownedFolderRegistrationName, 4096)
 	defer clear(now)
 	if err != nil || !bytes.Equal(now, raw) {
 		return fail("local_file_unsafe")
+	}
+	if receipt != nil {
+		// Bind this answer to the exact inode created above, its original
+		// bytes, and the still-held lock, not a later observation by path.
+		committed := make([]byte, len(raw))
+		defer clear(committed)
+		if n, e := retained.ReadAt(committed, 0); e != nil || n != len(raw) || !bytes.Equal(committed, raw) {
+			return fail("local_custody_changed")
+		}
+		observed, oe := retained.Stat()
+		published, pe := c.root.Lstat(ownedFolderRegistrationName)
+		if oe != nil || observed.Size() != int64(len(raw)) || !localPrivateFile(retained, observed) || pe != nil ||
+			!os.SameFile(info, published) || !c.folderRegistrationLeaseHeld() {
+			return fail("local_custody_changed")
+		}
+		sum := sha256.Sum256(raw)
+		*receipt = hex.EncodeToString(sum[:])
 	}
 	return nil
 }

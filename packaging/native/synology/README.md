@@ -363,6 +363,29 @@ Repeating it with no grant is safe. It does not stop a running service,
 change settings or access user media. To start again, review and grant
 permission again before using the package start action.
 
+For a **new empty** library on a separate persistent filesystem, keep
+Happy stopped. Use the approved installed Happy executable and the same
+dedicated package account in a private foreground terminal. Verify the
+resolved absolute application directory (`APP_DATA` is the installed
+`$SYNOPKG_PKGVAR/happy`) and mounted private user-files directory first.
+Keep the private owner-input file outside both directories; supply only
+its absolute path. The existing owner must review the plan and type its
+exact ID. Do not use this operation on a backup or an existing library.
+
+```sh
+/var/packages/Happy/target/bin/happy folders-enroll \
+  --data="$APP_DATA" --owner-input="$OWNER_INPUT" \
+  --media-root="$PRIVATE_MEDIA_MOUNT" --media-profile=mounted-media-v1 \
+  --registration-receipt=sha256
+```
+
+Only after successful exit and a final `enrolled` result, review and
+retain `registrationSHA256` separately for `APPROVED_REGISTRATION_SHA256`
+below. This is a digest of the new registration, not permission to restore
+or start. Omitting the receipt option keeps the original status-only result.
+If output was lost or enrollment was interrupted, preserve both directories.
+Do not retry to obtain a digest or infer approval from an existing file.
+
 After the owner has explicitly enrolled an independent library with Happy
 (`folders-enroll` with `-media-root` and `-media-profile mounted-media-v1`),
 the next start reads Happy's private registration and passes its exact path
