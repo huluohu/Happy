@@ -304,6 +304,11 @@ class Project(unittest.TestCase):
             user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
             user.return_value.pw_gid = os.getgid()
             self.assertEqual(main("install_callback"), 0)
+            with patch.object(modules["owned-worker"], "lifetime_request") as ipc:
+                self.assertEqual(main("check-config"), 1)
+                ipc.assert_not_called()
+            launch.assert_not_called()
+            probe.assert_not_called()
             write(cfg / "launch-review.json", raw)
             write(cfg / "launch-approval.json", json.dumps(approval).encode())
             state.mkdir(mode=0o700)
@@ -353,6 +358,47 @@ class Project(unittest.TestCase):
             self.assertEqual(probe.call_count, 3)
             probe.reset_mock()
             launch.assert_not_called()
+
+            # The explicit manual check runs exactly the approved inspection
+            # argv. Never dispatch a launch, health request, or control action.
+            with patch.object(modules["owned-worker"], "lifetime_request") as ipc:
+                lifecycle = roles["app"] / "happy-lifecycle"
+                with lifecycle.joinpath("worker.stopped").open("rb") as marker:
+                    before = os.fstat(marker.fileno())
+                    lease = os.open(lifecycle, os.O_DIRECTORY | os.O_RDONLY)
+                    try:
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        self.assertEqual(main("check-config"), 1)
+                    finally:
+                        os.close(lease)
+                    probe.assert_not_called()
+                    exe = str(target / "bin/happy")
+                    self.assertEqual(main("check-config"), 0)
+                    self.assertEqual([call.args[0] for call in probe.call_args_list], [
+                        [exe, "management-tls-check", "--data=" + str(state), "--listen=127.0.0.1:16666"],
+                        [exe, "password-policy-check", "--file", str(cfg / "happy/password-policy.json")],
+                        [exe, "--data=" + str(state), "--recovery-inspect=" + str(state / "state.json"),
+                         "--listen=deliberately-not-a-listener"]])
+                    self.assertEqual(list(lifecycle.iterdir()), [lifecycle / "worker.stopped"])
+                    self.assertTrue(os.path.samestat(before, (lifecycle / "worker.stopped").stat()))
+                    probe.reset_mock()
+                with patch.object(modules["owned-worker"], "confirmed_stopped", return_value=False):
+                    self.assertEqual(main("check-config"), 1)
+                    probe.assert_not_called()
+                for index, reason in enumerate(("management-tls", "password-policy", "owner-state")):
+                    ok = subprocess.CompletedProcess([], 0, stdout=json.dumps(report).encode())
+                    probe.side_effect = [ok] * index + [subprocess.CompletedProcess([], 1, stderr=b"private")]
+                    with patch("sys.stderr", new_callable=io.StringIO) as stream:
+                        self.assertEqual(main("check-config"), 1)
+                        self.assertEqual(stream.getvalue(), "Happy check-config refused: " + reason + ".\n")
+                    self.assertEqual(probe.call_count, index + 1)
+                    probe.reset_mock(side_effect=True)
+                with patch.object(modules["owned-worker"], "confirmed_stopped", side_effect=[True, False]):
+                    self.assertEqual(main("check-config"), 1)
+                    self.assertEqual(probe.call_count, 3)
+                    probe.reset_mock()
+                ipc.assert_not_called()
+                launch.assert_not_called()
 
             # Show which private setup step failed, never the underlying
             # command, path, certificate, input, or native error text.

@@ -1,5 +1,6 @@
 """Private one-worker lifecycle core for the fnOS package adapter (Linux)."""
 
+from contextlib import ExitStack
 import errno
 import os
 import select
@@ -207,6 +208,43 @@ def run_lifetime(directory_fd, executable_fd, argv, ready=None):
     os.fsync(directory_fd)
 
 
+def active_transition(stack, directory, supervisor, endpoint):
+    """Keep the replying supervisor and both live names pinned until readback."""
+    if supervisor <= 0 or not callable(getattr(os, "pidfd_open", None)):
+        raise ValueError("no supervisor custody")
+    peer = os.pidfd_open(supervisor)
+    stack.callback(os.close, peer)
+    marker = b"happy-fnos-owned-worker-v1\n"
+    held = {}
+
+    def stamp(st):
+        return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid, st.st_nlink,
+                st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+    for name, mode in (("worker.sock", stat.S_IFSOCK), ("launch.pending", stat.S_IFREG)):
+        fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+        stack.callback(os.close, fd)
+        st = os.fstat(fd)
+        if ((st.st_mode, st.st_nlink, st.st_uid, st.st_gid) !=
+                (mode | 0o600, 1, os.geteuid(), os.getegid())
+                or (name == "worker.sock" and stamp(st) != stamp(endpoint))):
+            raise ValueError("invalid active transition")
+        held[name] = (fd, stamp(st))
+    record = os.open(f"/proc/self/fd/{held['launch.pending'][0]}", os.O_RDONLY | os.O_CLOEXEC)
+    stack.callback(os.close, record)
+
+    def current():
+        return (stamp(os.fstat(record)) == held["launch.pending"][1]
+                and os.pread(record, len(marker) + 1, 0) == marker
+                and set(os.listdir(directory)) == set(held)
+                and all(stamp(os.fstat(fd)) == expected ==
+                        stamp(os.stat(name, dir_fd=directory, follow_symlinks=False))
+                        for name, (fd, expected) in held.items())
+                and not exited(peer))
+
+    return current
+
+
 def lifetime_request(directory_fd, action, expected_pid=None):
     if action not in ("status", "stop", "ready"):
         return 1
@@ -222,7 +260,7 @@ def lifetime_request(directory_fd, action, expected_pid=None):
             endpoint.st_uid, endpoint.st_gid, stat.S_IMODE(endpoint.st_mode)
         ) != (*own, 0o600):
             return 1
-        with private_socket() as client:
+        with ExitStack() as held, private_socket() as client:
             client.settimeout(6)
             client.connect(f"/proc/self/fd/{directory_fd}/worker.sock")
             pid, uid, gid = struct.unpack("=iII", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
@@ -231,10 +269,19 @@ def lifetime_request(directory_fd, action, expected_pid=None):
             current = os.stat("worker.sock", dir_fd=directory_fd, follow_symlinks=False)
             if (current.st_dev, current.st_ino) != (endpoint.st_dev, endpoint.st_ino):
                 return 1
+            if action in ("status", "ready"):
+                try:
+                    active = active_transition(held, directory_fd, pid, endpoint)
+                except ValueError:
+                    return 1
+                if not active():
+                    return 1
             client.sendall(action.encode("ascii"))
             raw, _, flags, _ = client.recvmsg(1)
             permitted = (b"\x00", b"\x01", b"\x03") if action == "status" else (b"\x00", b"\x01")
             if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or raw not in permitted:
+                return 1
+            if action in ("status", "ready") and raw == b"\x00" and not active():
                 return 1
             if action == "stop" and raw == b"\x00":
                 # Do not let a subsequent upgrade race the owner's durable

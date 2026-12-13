@@ -18,6 +18,31 @@ lifetime_request = MODULE["lifetime_request"]
 
 
 class TerminalReceiptTest(unittest.TestCase):
+    def test_live_status_is_bound_to_original_installation(self):
+        import tempfile
+        main = runpy.run_path(str(Path(__file__).resolve().parents[1] / "happy-fnos-lifecycle.py"))["main"]
+        ns = main.__globals__
+        modules = {name: ns["load"](name) for name in ("installer-input-preflight", "owned-worker")}
+        with tempfile.TemporaryDirectory(prefix="happy-fnos-status-") as app:
+            state = Path(app) / "happy-lifecycle"
+            state.mkdir(mode=0o700)
+            env = {"TRIM_PKGVAR": app, "TRIM_PKGETC": app + "-cfg", "TRIM_APPDEST": app + "-dest"}
+
+            def transition(directory, action):
+                self.assertEqual(action, "status")
+                self.assertTrue(os.path.samestat(os.fstat(directory), state.stat()))
+                state.rename(Path(app) / "previous")
+                state.mkdir(mode=0o700)
+                return 0
+
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.dict(ns, load=modules.__getitem__, verify_package_labels=lambda *_: None), \
+                    patch.object(modules["owned-worker"], "lifetime_request", return_value=0) as ipc:
+                self.assertEqual(main("status"), 0)
+                ipc.side_effect = transition
+                self.assertEqual(main("status"), 1)
+                self.assertEqual(ipc.call_count, 2)
+
     def test_manager_requires_durable_released_stop(self):
         import tempfile
         with tempfile.TemporaryDirectory(prefix="happy-fnos-terminal-") as app:
@@ -98,6 +123,97 @@ class TerminalReceiptTest(unittest.TestCase):
         finally:
             os.close(peer)
 
+
+
+class ActiveReceiptTest(unittest.TestCase):
+    def test_positive_reply_belongs_to_original_live_transition(self):
+        # A real peer-credential channel and a pidfd for this test process.
+        # Only the lifecycle file identities and the hand-over are modeled.
+        import contextlib
+        import types
+        ns = lifetime_request.__globals__
+        own = (os.geteuid(), os.getegid())
+        marker = b"happy-fnos-owned-worker-v1\n"
+        for verb in ("ready", "status", "stop"):
+            for change in ("none", "socket", "journal", "permissions", "record", "exit"):
+                with self.subTest(verb=verb, change=change), contextlib.ExitStack() as stack:
+                    client, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                    stack.enter_context(client)
+                    stack.enter_context(peer)
+                    client.settimeout(1)
+                    peer.settimeout(1)
+                    peer.sendall(b"\0")
+                    received = False
+
+                    def attrs(number, mode):
+                        return types.SimpleNamespace(st_dev=1, st_ino=number, st_mode=mode,
+                                                     st_uid=own[0], st_gid=own[1], st_nlink=1,
+                                                     st_size=len(marker), st_mtime_ns=1, st_ctime_ns=1)
+
+                    directory, endpoint, journal = -10, -11, -12
+                    original = {directory: attrs(1, 0o40700), endpoint: attrs(2, 0o140600),
+                                journal: attrs(3, 0o100600)}
+                    names = {"worker.sock": endpoint, "launch.pending": journal}
+
+                    class Files:
+                        def __getattr__(self, name):
+                            return getattr(os, name)
+
+                        def open(self, name, flags, *, dir_fd=None):
+                            if name == f"/proc/self/fd/{journal}":
+                                return journal
+                            assert dir_fd == directory and flags & os.O_NOFOLLOW
+                            return names[name]
+
+                        def close(self, fd):
+                            if fd not in (endpoint, journal):
+                                os.close(fd)
+
+                        def fstat(self, fd):
+                            return original[fd]
+
+                        def stat(self, name, *, dir_fd, follow_symlinks):
+                            assert dir_fd == directory and not follow_symlinks
+                            if received and change == "socket" and name == "worker.sock":
+                                return attrs(4, 0o140600)
+                            if received and change == "journal" and name == "launch.pending":
+                                return attrs(5, 0o100600)
+                            if received and change == "permissions" and name == "worker.sock":
+                                return attrs(2, 0o140666)
+                            return original[names[name]]
+
+                        def listdir(self, fd):
+                            assert fd == directory
+                            return list(names)
+
+                        def pread(self, fd, n, offset):
+                            assert fd == journal and offset == 0
+                            return b"invalid" if received and change == "record" else marker
+
+                    class Channel:
+                        def __getattr__(self, name):
+                            return getattr(client, name)
+
+                        def connect(self, address):
+                            assert address == f"/proc/self/fd/{directory}/worker.sock"
+
+                        def recvmsg(self, size):
+                            nonlocal received
+                            reply = client.recvmsg(size)
+                            received = True
+                            return reply
+
+                    poll = ns["exited"]
+
+                    def observed(fd):
+                        return poll(fd) or (received and change == "exit")
+
+                    with patch.dict(ns, os=Files(), exited=observed,
+                                    private_socket=lambda: contextlib.nullcontext(Channel()),
+                                    confirmed_stopped=lambda _: received and verb == "stop"):
+                        code = lifetime_request(directory, verb, expected_pid=os.getpid())
+                    self.assertEqual(peer.recv(8), verb.encode("ascii"))
+                    self.assertEqual(code, 0 if change == "none" or verb == "stop" else 1)
 
 class OwnedWorkerTest(unittest.TestCase):
     def test_named_lifetime_retains_custody_across_independent_clients(self):

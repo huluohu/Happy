@@ -300,7 +300,13 @@ def terminal_result(action, code, held, lifetime, preflight, edges, app_fd, stat
 def main(action):
     hooks = ("install_callback", "upgrade_init", "upgrade_callback",
              "config_init", "config_callback", "uninstall_init")
-    if action not in ("start", "status", "stop", *hooks):
+    if action == "--help":
+        print('Usage: /usr/bin/python3 -IB "$TRIM_APPDEST/libexec/happy-fnos-lifecycle.py" check-config')
+        print("Run as the approved package actor while stopped, after setup verify.")
+        print("Checks private management TLS, password policy and enrolled owner state.")
+        print("Exit 0: these checks passed; 1: unconfirmed. No start, IPC or login.")
+        return 0
+    if action not in ("start", "status", "stop", "check-config", *hooks):
         return 1
     preflight, lifetime = load("installer-input-preflight"), load("owned-worker")
     uid, gid = preflight.actor()
@@ -319,7 +325,7 @@ def main(action):
         private_dir(state_dir, uid, gid)
         # A concurrent start may hold the lock before writing its journal.
         # Do not acknowledge an idle stop/status during that interval.
-        if action in hooks or action == "start" or lifetime.confirmed_stopped(state_dir):
+        if action in hooks or action in ("start", "check-config") or lifetime.confirmed_stopped(state_dir):
             try:
                 lock_transition(state_dir)
             except BlockingIOError:
@@ -344,9 +350,18 @@ def main(action):
                 return 1
             preflight.unchanged(edges)
             return 0
-        if action != "start":
+        if action in ("stop", "status"):
+            original = preflight.stamp(os.fstat(state_dir)) if action == "status" else None
             code = lifetime.lifetime_request(state_dir, action)
+            if action == "status" and code == 0:
+                edges.append((app_fd, "happy-lifecycle", state_dir, original))
+                try:
+                    preflight.unchanged(edges)
+                except (OSError, ValueError):
+                    return 1
             return terminal_result(action, code, held, lifetime, preflight, edges, app_fd, state_dir, uid, gid)
+        if action == "check-config":
+            edges.append((app_fd, "happy-lifecycle", state_dir, preflight.stamp(os.fstat(state_dir))))
         conf = preflight.held_path(held, preflight.components(cfg), uid, edges)
         private_dir(conf, uid, gid)
         if not lifetime.confirmed_stopped(state_dir):
@@ -382,7 +397,7 @@ def main(action):
         # The manager may display stderr. Never relay paths, raw probe output
         # or exceptions from an installed configuration to that surface.
         def refused(step):
-            print(f"Happy start refused: {step}.", file=sys.stderr)
+            print(f"Happy {action} refused: {step}.", file=sys.stderr)
             return 1
 
         inputs = []
@@ -463,6 +478,11 @@ def main(action):
             return 1
         preflight.unchanged(edges)
         recheck_mounts(preflight, inputs)
+        if action == "check-config":
+            if not lifetime.confirmed_stopped(state_dir):
+                return 1
+            preflight.unchanged(edges)
+            return 0
         return lifetime.launch_and_wait(state_dir, exe, start, lambda: probe(health))
 
 
