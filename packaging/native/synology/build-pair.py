@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -50,7 +51,7 @@ def assemble_stage(path, review, output):
     return spk.assemble(output, content)
 
 
-def publish_pair(stage, output, rows, raw):
+def publish_pair(stage, output, rows, raw, packages):
     # The paired receipt is the next build's input. Never report a digest
     # computed from whatever happens to occupy its pathname after the move.
     meta = builder.spk.META
@@ -64,11 +65,10 @@ def publish_pair(stage, output, rows, raw):
             os.fchmod(fd, 0o600)
             os.fsync(fd)
             original = meta.stamp(os.fstat(fd))
-            packages = {}
             for row in rows:
                 path = stage/Path(row["path"]).name
-                packages[path.name] = meta.stamp(path.lstat())
-                need(check["sha"](path) == row["sha256"], "DSM package changed before publication")
+                need(meta.stamp(path.lstat()) == packages[path.name] and check["sha"](path) == row["sha256"],
+                     "DSM package changed before publication")
 
             def verify(parent):
                 need(os.path.samestat(parent.lstat(), os.fstat(directory))
@@ -122,7 +122,7 @@ def build(args):
         hashes[arch] = product["sha256"]
         inputs[arch] = argparse.Namespace(review=Path(path), review_sha256=pin, dsm_arch=review["dsmArch"],
                                           icons=args.icons, binary=Path(product["path"]))
-    rows = []
+    rows, packages = [], {}
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".dsm-pair-") as tmp:
         stage = Path(tmp)/"pair"
         stage.mkdir(mode=0o700)
@@ -133,13 +133,19 @@ def build(args):
                 digest = builder.build(request)
             else:
                 digest = assemble_stage(stages/arch/"stage", request.record, request.output)
+            # Keep the original private SPK through assembly of its sibling.
+            # A byte-identical hard link would not be a usable predecessor.
+            original = request.output.lstat()
+            need(stat.S_ISREG(original.st_mode) and stat.S_IMODE(original.st_mode) == 0o600
+                 and original.st_nlink == 1, "DSM package changed before publication")
+            packages[name] = builder.spk.META.stamp(original)
             row = dict(platform="dsm", architecture=arch, path=str(request.output), sha256=digest)
             check["artifact"](row, revision, tree, hashes[arch], None)
             row["path"] = str(output/name)
             rows.append(row)
         need(native.source_identity() == source, "source changed during DSM build")
         raw = native.json_bytes(dict(source=revision, tree=tree, binaries=hashes, artifacts=rows))
-        return publish_pair(stage, output, rows, raw)
+        return publish_pair(stage, output, rows, raw, packages)
 
 
 def main(argv=None):

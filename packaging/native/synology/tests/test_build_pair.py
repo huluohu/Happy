@@ -228,6 +228,44 @@ class Pair(unittest.TestCase):
                 pair.build(self.args)
         self.assertFalse(self.args.output.exists())
 
+    def test_first_spk_must_remain_the_private_original_until_second_finishes(self):
+        _, reviewed = self.stages()
+        args = self.args
+        native = ["--native-version", args.native_version, "--icons", str(args.icons),
+                  "--amd64", *args.amd64, "--arm64", *args.arm64, "--output", str(args.output)]
+        artifact = pair.check["artifact"]
+        for change, cli in (("link", native), ("mode", reviewed), ("replace", reviewed)):
+            with self.subTest(change=change):
+                first = []
+                saved = self.f.base/(change+".spk")
+                output = self.f.base/("pair-"+change)
+                request = [str(output) if item == str(args.output) else item for item in cli]
+
+                def check(row, *rest):
+                    proof = artifact(row, *rest)
+                    if row["architecture"] == "amd64":
+                        first.append(Path(row["path"]))
+                    else:
+                        path, = first
+                        if change == "link":
+                            os.link(path, saved)
+                        elif change == "mode":
+                            path.chmod(0o660)
+                        else:
+                            path.rename(saved)
+                            path.write_bytes(saved.read_bytes())
+                            path.chmod(0o600)
+                    return proof
+
+                with patch.dict(pair.check, {"artifact": check}), contextlib.redirect_stdout(io.StringIO()) as log, \
+                        contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as failure:
+                    pair.main(request)
+                self.assertEqual((failure.exception.code, log.getvalue()), (1, ""))
+                self.assertIn("changed before publication", error.getvalue())
+                self.assertFalse(output.exists())
+                if change != "mode":
+                    self.assertTrue(saved.is_file())
+
     def test_pair_requires_matching_release_and_both_verified_products(self):
         path = Path(self.args.arm64[0])
         self.args.arm64[1] = "0"*64
