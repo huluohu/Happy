@@ -40,7 +40,11 @@ func newNamedHTTPAttestedServerAt(t *testing.T, origin string) *server.Server {
 
 func newOwnedFRPHTTPFixtureGateway(t *testing.T) *core.Gateway {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "state.json")
+	return seedOwnedFRPHTTPFixtureGateway(t, filepath.Join(t.TempDir(), "state.json"))
+}
+
+func seedOwnedFRPHTTPFixtureGateway(t *testing.T, path string) *core.Gateway {
+	t.Helper()
 	first, e := core.Open(path)
 	if e != nil {
 		t.Fatal(e)

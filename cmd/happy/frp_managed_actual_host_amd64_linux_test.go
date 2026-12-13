@@ -18,6 +18,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/frpingress"
 	"happy.local/happy/internal/server"
 )
@@ -33,10 +35,22 @@ import (
 // This opt-in test needs a separately reviewed, matching managed helper next
 // to the compiled test executable. It never falls back to an external relay.
 func TestOrdinaryManagedSTCPOwnedHostStreams(t *testing.T) {
+	runOrdinaryManagedSTCPOwnedHost(t, false)
+}
+
+func TestOrdinaryManagedSTCPOwnedColdOwner(t *testing.T) {
+	if os.Getenv("HAPPY_ORDINARY_OWNED_COLD_APPROVED") != "1" {
+		t.Skip("additional cold owner test approval required")
+	}
+	runOrdinaryManagedSTCPOwnedHost(t, true)
+}
+
+func runOrdinaryManagedSTCPOwnedHost(t *testing.T, cold bool) {
 	if os.Getenv("HAPPY_ORDINARY_OWNED_LOOPBACK_APPROVED") != "1" {
 		t.Skip("explicit isolated host loopback approval required")
 	}
-	if *managedSTCPRoot != "" || *managedSTCPPin != "" || *managedSTCPPreparePins != "" {
+	second := cold && os.Getenv("HAPPY_ORDINARY_COLD_CHILD") == "1"
+	if !second && (*managedSTCPRoot != "" || *managedSTCPPin != "" || *managedSTCPPreparePins != "" || managedSTCPResumePin != "") {
 		t.Fatal("no existing installation allowed")
 	}
 	defer func() { *managedSTCPRoot, *managedSTCPPin, *managedSTCPPreparePins = "", "", "" }()
@@ -53,13 +67,35 @@ func TestOrdinaryManagedSTCPOwnedHostStreams(t *testing.T) {
 	pinnedNamedHostBinary(t, filepath.Join(filepath.Dir(exe), "happy-frp-managed-helper"), pin)
 	ctx, cancel := context.WithTimeout(t.Context(), 105*time.Second)
 	defer cancel()
-	dir := t.TempDir()
-
-	if e = os.Chmod(dir, 0700); e != nil {
-		t.Fatal(e)
+	var ports [5]int
+	var handoff ordinaryOwnerHandoff
+	var gateway *core.Gateway
+	var data, dir, work string
+	if second {
+		work, e = os.Getwd()
+		if e != nil {
+			t.Fatal(e)
+		}
+		data, dir = filepath.Join(work, "data"), filepath.Join(work, "profile")
+		handoff = receiveOrdinaryOwnerHandoff(t, exe, dir)
+		ports = handoff.Ports
+		gateway, e = core.Open(filepath.Join(data, "state.json"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(gateway.Close)
+	} else {
+		work = t.TempDir()
+		data, dir = filepath.Join(work, "data"), filepath.Join(work, "profile")
+		for _, folder := range []string{data, dir} {
+			if e := os.Mkdir(folder, 0700); e != nil {
+				t.Fatal(e)
+			}
+		}
+		gateway = seedOwnedFRPHTTPFixtureGateway(t, filepath.Join(data, "state.json"))
 	}
-	data := t.TempDir()
-	gateway := newOwnedFRPHTTPFixtureGateway(t)
+	var session [32]byte
+	var closeClients func()
 	type request func(string, string, any, int, any)
 	open := func(activate bool) (request, func()) {
 		t.Helper()
@@ -81,6 +117,16 @@ func TestOrdinaryManagedSTCPOwnedHostStreams(t *testing.T) {
 			t.Fatal("native loopback account fixture required")
 		}
 		closeOwner, e := configureOwnerSTCP(ctx, router, data, native)
+		if second && handoff.CheckStale {
+			if closeOwner != nil {
+				closeOwner()
+				t.Fatal("old ledger pin installed an owner")
+			}
+			if !errors.Is(e, frpingress.ErrRetirementUnavailable) {
+				t.Fatal("old ledger pin not refused by owner configuration")
+			}
+			return nil, nil
+		}
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -96,7 +142,8 @@ func TestOrdinaryManagedSTCPOwnedHostStreams(t *testing.T) {
 			router.ConfigureFRPConnector(clients.slot(2))
 			router.ConfigureFRPConnectorSecondary(clients.slot(3))
 
-			t.Cleanup(clients.Close)
+			closeClients = sync.OnceFunc(clients.Close)
+			t.Cleanup(closeClients)
 		}
 		tlsHTTP.Config.Handler = router
 		tlsHTTP.StartTLS()
@@ -145,14 +192,163 @@ func TestOrdinaryManagedSTCPOwnedHostStreams(t *testing.T) {
 		if stamps.OwnerStamp == "" || stamps.SessionStamp == "" {
 			t.Fatal("real owner stamps missing")
 		}
+		session = sha256.Sum256([]byte(stamps.SessionStamp))
 		round := httpClient.Transport
 		httpClient.Transport = hostNamedStampTransport{round, stamps.OwnerStamp, stamps.SessionStamp}
 
 		return call, stop
 	}
-	var aAccepted atomic.Uint64
+	echo := func(c net.Conn, word string) (string, error) {
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, e := fmt.Fprintln(c, word); e != nil {
+			return "", e
+		}
+		line, e := bufio.NewReader(io.LimitReader(c, 256)).ReadString('\n')
+		suffix := ":" + word + "\n"
+		if e != nil || !strings.HasSuffix(line, suffix) {
+			return "", errors.New("fixture echo unavailable")
+		}
+		return strings.TrimSuffix(line, suffix), nil
+	}
+	dial := func(i int) (net.Conn, error) {
+		return net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", fmt.Sprint(ports[1+i])), time.Second)
+	}
+	wait := func(i int, word string) (net.Conn, string) {
+		until := time.Now().Add(17 * time.Second)
+		for time.Now().Before(until) && ctx.Err() == nil {
+			if c, e := dial(i); e == nil {
+				if id, e := echo(c, word); e == nil {
+					return c, id
+				}
+				_ = c.Close()
+			}
+			time.Sleep(120 * time.Millisecond)
+		}
+		t.Fatalf("no managed visitor payload for slot %d", i)
+		return nil, ""
+	}
+	noA := func() {
+		for range 2 {
+			conn, e := dial(0)
+			if e != nil {
+				t.Fatal("unexpected A connect result", e)
+			}
+			_ = conn.SetDeadline(time.Now().Add(9 * time.Second))
+			if _, e = fmt.Fprintln(conn, "retired"); e != nil {
+				_ = conn.Close()
+				t.Fatal("could not send ordinary A payload", e)
+			}
+			n, e := conn.Read(make([]byte, 1))
+			_ = conn.Close()
+			if n != 0 || (e != io.EOF && !errors.Is(e, syscall.ECONNRESET)) {
+				t.Fatalf("new A not definitely refused: %d %v", n, e)
+			}
+		}
+	}
+	const path = "/api/frp-peer/managed-stcp"
+	peerNames := [2][2]string{{"connector", "visitor"}, {"connector-secondary", "visitor-secondary"}}
+	if second {
+		call, stop := open(true)
+		if handoff.CheckStale {
+			gateway.Close()
+			fmt.Println("cold-owner-rejected-stale")
+			return
+		}
+		if session == handoff.Session {
+			t.Fatal("the next process must log in afresh")
+		}
+		want := handoff.Recorded
+		want.Status = "resume"
+		unstarted := func() {
+			t.Helper()
+			var v frpingress.ManagedSTCPResult
+			call("GET", path, nil, 200, &v)
+			if v != want {
+				t.Fatal("unexpected authorization, receipt or scope before approval")
+			}
+			// Mere visibility of the recorded disposition must not start
+			// the helper. No outbound connection or synthetic login attempt.
+			l, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", fmt.Sprint(ports[0])))
+			if err != nil {
+				t.Fatal("relay port in use before approval", err)
+			}
+			if err := l.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for _, names := range peerNames {
+				for _, name := range names {
+					var current server.FRPVisitorView
+					call("GET", "/api/frp-peer/"+name, nil, 200, &current)
+					if current.State != "stopped" {
+						t.Fatal("saved client was auto-started or lost", name)
+					}
+				}
+			}
+		}
+		unstarted()
+		var review, done frpingress.ManagedSTCPResult
+		call("POST", path, map[string]any{"action": "start"}, 200, &review)
+		if review.Status != "preview" || review.Preview == "" {
+			t.Fatal("new confirmation missing")
+		}
+		token := review.Preview
+		review.Status, review.Preview = "resume", ""
+		if review != want {
+			t.Fatal("wrong retirement scope under review")
+		}
+		unstarted()
+		call("POST", path, map[string]any{"action": "start", "confirm": true, "preview": token}, 200, &done)
+		want.Status = "bound"
+		if done != want {
+			t.Fatal("resume did not bind exactly the recorded scope")
+		}
+		// Start the saved local clients, including both A roles. A's
+		// visitor must actually accept a payload; a missing listener is
+		// not evidence that the helper excluded the retired service.
+		for j := range 2 {
+			for i := range 2 {
+				target, visitor := ports[3+i], 0
+				if j == 1 {
+					target, visitor = 0, ports[1+i]
+				}
+				route := "/api/frp-peer/" + peerNames[i][j]
+				var v, started server.FRPVisitorView
+				call("GET", route, nil, 200, &v)
+				if v.State != "stopped" || v.ServiceName != [2]string{"app-a", "app-b"}[i] ||
+					v.NamedTLSHost != "" || v.RelayIP != "127.0.0.1" || v.RelayPort != ports[0] ||
+					v.TargetPort != target || v.VisitorPort != visitor || v.Revision == "" {
+					t.Fatal("saved role is not the original loopback fixture", i, j)
+				}
+				call("POST", route, server.FRPVisitorCommand{Action: "start", Revision: v.Revision, Confirm: true}, 200, &started)
+				if started.State != "running" && started.State != "starting" {
+					t.Fatal("saved role was not dispatched", i, j)
+				}
+			}
+		}
+		b3, id3 := wait(1, "b-cold")
+		defer b3.Close()
+		if !strings.HasPrefix(id3, "b-") || id3 == handoff.OldB || id3 == handoff.FreshB {
+			t.Fatal("cold B did not create a new stream")
+		}
+		noA()
+		if id, err := echo(b3, "b-still-live"); err != nil || id != id3 {
+			t.Fatal("cold B lost its stream")
+		}
+		var final frpingress.ManagedSTCPResult
+		call("GET", path, nil, 200, &final)
+		if final != handoff.Recorded {
+			t.Fatal("retirement changed or old receipt replayed")
+		}
+		_ = b3.Close()
+		closeClients()
+		stop()
+		gateway.Close()
+		fmt.Println("cold-owner-checked-v2")
+		return
+	}
+
+	var aAccepted, bAccepted atomic.Uint64
 	var lis [5]net.Listener
-	var ports [5]int
 	for i := range lis {
 		lis[i], e = net.Listen("tcp4", "127.0.0.1:0")
 		if e != nil {
@@ -172,6 +368,8 @@ func TestOrdinaryManagedSTCPOwnedHostStreams(t *testing.T) {
 				seq++
 				if label == 'a' {
 					aAccepted.Add(1)
+				} else {
+					bAccepted.Add(1)
 				}
 				id := fmt.Sprintf("%c-%d", label, seq)
 				go func(c net.Conn, id string) {
@@ -223,7 +421,6 @@ func TestOrdinaryManagedSTCPOwnedHostStreams(t *testing.T) {
 		p.TargetPort, p.VisitorPort = 0, ports[1+i]
 		configs[i][2] = p
 	}
-	const path = "/api/frp-peer/managed-stcp"
 	*managedSTCPRoot, *managedSTCPPreparePins = dir, strings.Join(pins[:], ",")
 	prepare, closeReview := open(false)
 	var ready, proposal, stored frpingress.STCPPrepareResult
@@ -244,7 +441,7 @@ func TestOrdinaryManagedSTCPOwnedHostStreams(t *testing.T) {
 	}
 	closeReview()
 	*managedSTCPPreparePins, *managedSTCPPin = "", stored.Digest
-	call, _ := open(true)
+	call, closeOwner := open(true)
 	command := func(action, want string, version uint64) frpingress.ManagedSTCPResult {
 		t.Helper()
 		var review, done frpingress.ManagedSTCPResult
@@ -265,8 +462,11 @@ func TestOrdinaryManagedSTCPOwnedHostStreams(t *testing.T) {
 		}
 	}
 	command("enroll", "enrolled", 1)
+	var stale [32]byte
+	if cold {
+		stale = readOwnedLedger(t, dir, 1)
+	}
 	command("start", "bound", 1)
-	peerNames := [2][2]string{{"connector", "visitor"}, {"connector-secondary", "visitor-secondary"}}
 	peer := func(i, j int) {
 		path := "/api/frp-peer/" + peerNames[i][j]
 		var v server.FRPVisitorView
@@ -289,53 +489,6 @@ func TestOrdinaryManagedSTCPOwnedHostStreams(t *testing.T) {
 	for j := range 2 {
 		for i := range 2 {
 			peer(i, j)
-		}
-	}
-	echo := func(c net.Conn, word string) (string, error) {
-		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
-		if _, e := fmt.Fprintln(c, word); e != nil {
-			return "", e
-		}
-		line, e := bufio.NewReader(io.LimitReader(c, 256)).ReadString('\n')
-		suffix := ":" + word + "\n"
-		if e != nil || !strings.HasSuffix(line, suffix) {
-			return "", errors.New("fixture echo unavailable")
-		}
-		return strings.TrimSuffix(line, suffix), nil
-	}
-	dial := func(i int) (net.Conn, error) {
-		return net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", fmt.Sprint(ports[1+i])), time.Second)
-	}
-	wait := func(i int, word string) (net.Conn, string) {
-		until := time.Now().Add(17 * time.Second)
-		for time.Now().Before(until) && ctx.Err() == nil {
-			if c, e := dial(i); e == nil {
-				if id, e := echo(c, word); e == nil {
-					return c, id
-				}
-				_ = c.Close()
-			}
-			time.Sleep(120 * time.Millisecond)
-		}
-		t.Fatalf("no managed visitor payload for slot %d", i)
-		return nil, ""
-	}
-	noA := func() {
-		for range 2 {
-			conn, e := dial(0)
-			if e != nil {
-				t.Fatal("unexpected A connect result", e)
-			}
-			_ = conn.SetDeadline(time.Now().Add(9 * time.Second))
-			if _, e = fmt.Fprintln(conn, "retired"); e != nil {
-				_ = conn.Close()
-				t.Fatal("could not send ordinary A payload", e)
-			}
-			n, e := conn.Read(make([]byte, 1))
-			_ = conn.Close()
-			if n != 0 || (e != io.EOF && !errors.Is(e, syscall.ECONNRESET)) {
-				t.Fatalf("new A not definitely refused: %d %v", n, e)
-			}
 		}
 	}
 	aa, aid := wait(0, "a-before")
@@ -378,5 +531,131 @@ func TestOrdinaryManagedSTCPOwnedHostStreams(t *testing.T) {
 	if aAccepted.Load() != oldA {
 		t.Fatal("retired A created a new target connection")
 	}
-	t.Logf("ordinary managed A=%s closed, new A refused, B-original=%s B-fresh=%s, matching owner receipt v%d", aid, bid, id2, view.Version)
+	t.Logf("ordinary managed A=%s closed, no new A backend, B-original=%s B-fresh=%s, matching owner receipt v%d", aid, bid, id2, view.Version)
+	if !cold {
+		return
+	}
+	// The trust anchor is the original process's completed transaction.
+	// No recovery-side file, helper output or stored login supplies it.
+	witness := readOwnedLedger(t, dir, 2)
+	_ = aa.Close()
+	_ = bb.Close()
+	_ = b2.Close()
+	closeClients()
+	closeOwner()
+	gateway.Close()
+	if stoppedOwnedLedger(t, dir) != witness {
+		t.Fatal("original completed record changed during shutdown")
+	}
+	oldB := bAccepted.Load()
+	if witness == stale {
+		t.Fatal("enrollment record did not advance")
+	}
+	reopen := func(ledger [32]byte, checkStale bool, marker string) {
+		t.Helper()
+		payload, err := json.Marshal(ordinaryOwnerHandoff{
+			Recorded: view, Ports: ports, Session: session, Ledger: ledger, CheckStale: checkStale,
+			OldB: bid, FreshB: id2,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		child := exec.CommandContext(ctx, exe, "-test.run=^TestOrdinaryManagedSTCPOwnedColdOwner$", "-test.timeout=65s",
+			"--frp-managed-stcp-dir="+dir, "--frp-managed-stcp-sha256="+stored.Digest,
+			"--frp-managed-stcp-resume-sha256="+hex.EncodeToString(ledger[:]))
+		child.Dir = work
+		child.Env = []string{
+			"HAPPY_ORDINARY_OWNED_LOOPBACK_APPROVED=1", "HAPPY_ORDINARY_OWNED_COLD_APPROVED=1",
+			"HAPPY_ORDINARY_COLD_CHILD=1", "HAPPY_ORDINARY_FRPC=" + frpc,
+			"HAPPY_ORDINARY_REVIEWED_HELPER_SHA256=" + pin, "TMPDIR=" + work, "HOME=" + work,
+		}
+		child.Stdin = bytes.NewReader(payload)
+		child.WaitDelay = 3 * time.Second
+		output, err := child.Output()
+		if err != nil || bytes.Count(output, []byte(marker+"\n")) != 1 {
+			t.Fatalf("cold owner proof failed or skipped: %v", err)
+		}
+	}
+	reopen(witness, false, "cold-owner-checked-v2")
+	if stoppedOwnedLedger(t, dir) != witness {
+		t.Fatal("cold owner changed the original ledger")
+	}
+	// A generic unpinned reopen can also show resume on a v2 record.
+	// Prove that the actual command path enforces the supplied pin by
+	// presenting the original enrollment digest without changing any file.
+	reopen(stale, true, "cold-owner-rejected-stale")
+	if aAccepted.Load() != oldA || bAccepted.Load() <= oldB || stoppedOwnedLedger(t, dir) != witness {
+		t.Fatal("unexpected target traffic or changed ledger across cold resume")
+	}
+	t.Log("new owner process: fresh review and B traffic, no A backend, original v2 ledger, no old receipt")
+}
+
+type ordinaryOwnerHandoff struct {
+	Recorded   frpingress.ManagedSTCPResult
+	Ports      [5]int
+	Session    [32]byte
+	Ledger     [32]byte
+	OldB       string
+	FreshB     string
+	CheckStale bool
+}
+
+func receiveOrdinaryOwnerHandoff(t *testing.T, exe, dir string) ordinaryOwnerHandoff {
+	t.Helper()
+	parent, err := os.Stat(fmt.Sprintf("/proc/%d/exe", os.Getppid()))
+	self, selfErr := os.Stat(exe)
+	stdin, pipeErr := os.Stdin.Stat()
+	if err != nil || selfErr != nil || !os.SameFile(parent, self) || pipeErr != nil || stdin.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatal("cold fixture requires this test executable as its live pipe parent")
+	}
+	var h ordinaryOwnerHandoff
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
+	if err != nil || len(raw) >= 4096 || json.Unmarshal(raw, &h) != nil ||
+		h.Session == ([32]byte{}) || h.Ledger == ([32]byte{}) || h.OldB == "" || h.FreshB == "" ||
+		h.Recorded.Status != "recorded" || h.Recorded.Version != 2 || h.Recorded.Receipt != nil ||
+		h.Recorded.Service != "app-a" || h.Recorded.OtherService != "app-b" || h.Recorded.Preview != "" ||
+		h.Recorded.Port != h.Ports[0] || *managedSTCPRoot != dir || *managedSTCPPreparePins != "" ||
+		*managedSTCPPin != h.Recorded.Digest || managedSTCPResumePin != hex.EncodeToString(h.Ledger[:]) {
+		t.Fatal("cold process did not receive the exact reviewed flags and retired scope")
+	}
+	seen := make(map[int]bool)
+	for _, port := range h.Ports {
+		if port < 1024 || port > 65535 || seen[port] {
+			t.Fatal("invalid test endpoint")
+		}
+		seen[port] = true
+	}
+	return h
+}
+
+func readOwnedLedger(t *testing.T, dir string, version uint64) [32]byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "frp-ordinary-stcp-retirement-v1.json"))
+	var record struct {
+		Format  int
+		Version uint64
+		Retired []string
+	}
+	if err != nil || json.Unmarshal(raw, &record) != nil || record.Format != 1 ||
+		record.Version != version || len(record.Retired) != 2 || record.Retired[1] != "" ||
+		(version == 1 && record.Retired[0] != "") || (version == 2 && len(record.Retired[0]) != 64) {
+		t.Fatal("wrong original enrollment or sole A retirement")
+	}
+	return sha256.Sum256(raw)
+}
+
+func stoppedOwnedLedger(t *testing.T, dir string) [32]byte {
+	t.Helper()
+	lock, err := os.Open(filepath.Join(dir, "frp-ordinary-stcp-retirement-v1.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		t.Fatal("prior helper still owns the ledger")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "frp-ordinary-stcp-retirement-v1.pending")); !os.IsNotExist(err) {
+		t.Fatal("unfinished retirement")
+	}
+	return readOwnedLedger(t, dir, 2)
 }
