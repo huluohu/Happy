@@ -1069,3 +1069,148 @@ test("WAF saved comparison returns keyboard focus to history when original row i
     x.mounted.app.unmount();
   }
 });
+
+for (const loss of ["canWrite", "writeBlocked", "enrolled"] as const) {
+  test(
+    "WAF must review the saved draft anew after temporary loss of " + loss,
+    async () => {
+      const x = comparisonFixture();
+      try {
+        await read(x);
+        await set(x.host.id("waf-rule-0-id"), 1003);
+        await prepare(x);
+        assert.ok(x.host.id("waf-review"));
+        const calls = x.calls.length;
+        if (loss === "enrolled") x.mounted.props.enrolled = false;
+        else
+          x.mounted.props.state = {
+            ...x.state,
+            [loss]: loss === "writeBlocked",
+          };
+        await flush();
+        x.mounted.props.enrolled = true;
+        x.mounted.props.state = copy(x.state);
+        await flush();
+        assert.ok(!x.host.nodes().some((n) => n.props.id === "waf-review"));
+        assert.ok(
+          !x.host
+            .nodes()
+            .some((n) => n.type === "button" && n.text === messages.en.execute),
+        );
+        assert.equal(x.host.id("waf-rule-0-id").value, 1003);
+        assert.equal(x.calls.length, calls);
+        await prepare(x);
+        assert.ok(x.host.id("waf-review"));
+        assert.deepEqual(
+          x.calls.slice(calls).map((c) => c.path),
+          ["http/waf/stage", "http/waf/preview"],
+        );
+        assert.equal(x.calls.at(-2).body.policy.rules[0].id, 1003);
+      } finally {
+        x.mounted.app.unmount();
+      }
+    },
+  );
+}
+
+test("WAF ignores a stage response crossing a same-owner write hold", async () => {
+  let finish: any;
+  const x = setup({
+    stage: () => new Promise((resolve) => (finish = resolve)),
+  });
+  try {
+    await read(x);
+    const work = prepare(x);
+    await flush();
+    x.mounted.props.state = { ...x.state, canWrite: false };
+    await flush();
+    x.mounted.props.state = copy(x.state);
+    await flush();
+    finish({
+      id: "1".repeat(48),
+      service: "protected-http",
+      digest: "d".repeat(64),
+      version: 7,
+      expires: new Date(Date.now() + 60000).toISOString(),
+    });
+    await work;
+    assert.equal(
+      x.calls.filter((c) => c.path === "http/waf/preview").length,
+      0,
+    );
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "waf-review"));
+    assert.ok(!x.host.id("waf-prepare").props.disabled);
+  } finally {
+    x.mounted.app.unmount();
+  }
+});
+
+test("WAF queued approval cannot outlive a root hold when the same owner returns before props flush", async () => {
+  let release!: () => void;
+  let count = 0;
+  const x = setup({
+    transaction: async (action: any, current: any) => {
+      if (++count === 4)
+        await new Promise<void>((resolve) => (release = resolve));
+      return current && !current() ? undefined : action();
+    },
+  });
+  try {
+    const { ref } = await import("vue");
+    const allowed = ref(true);
+    x.mounted.props.currentContext = () => ({
+      ...x.ctx,
+      allowed: allowed.value,
+    });
+    await flush();
+    await read(x);
+    await prepare(x);
+    const work = apply(x);
+    await flush();
+    allowed.value = false;
+    allowed.value = true;
+    release();
+    await work;
+    assert.equal(
+      x.calls.filter((c) => c.path === "http/waf/execute").length,
+      0,
+    );
+    assert.equal(x.events.flatMap((e) => e.recovery?.receipts ?? []).length, 0);
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "waf-review"));
+    await prepare(x);
+    assert.ok(x.host.id("waf-review"));
+  } finally {
+    x.mounted.app.unmount();
+  }
+});
+
+test("WAF write hold after dispatch preserves the original unknown receipt", async () => {
+  let lose!: (e: Error) => void;
+  const x = setup({
+    execute: () => new Promise((_, reject) => (lose = reject)),
+  });
+  try {
+    await read(x);
+    await prepare(x);
+    const work = apply(x);
+    await flush();
+    x.mounted.props.state = { ...x.state, writeBlocked: true };
+    await flush();
+    lose(Error("connection_unknown"));
+    await work;
+    x.mounted.props.state = copy(x.state);
+    await flush();
+    assert.ok(x.host.id("waf-check-" + x.review().id));
+    assert.equal(x.settled.length, 0);
+    assert.equal(
+      x.calls.filter((c) => c.path === "http/waf/execute").length,
+      1,
+    );
+    const saved = x.events.filter((e) => e.recovery).at(-1).recovery.receipts;
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].planId, x.review().id);
+    assert.equal(saved[0].state, "unknown");
+  } finally {
+    x.mounted.app.unmount();
+  }
+});

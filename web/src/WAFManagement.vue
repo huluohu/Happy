@@ -417,6 +417,23 @@ watch(
   invalidate,
   { flush: "sync" },
 );
+// A temporary loss of write authority must also retire a pending stage.
+// Keep the same-version draft, saved comparisons and dispatched receipts.
+let writeEpoch = 0;
+watch(
+  () =>
+    props.enrolled !== false &&
+    props.state.canWrite === true &&
+    !props.state.writeBlocked &&
+    props.currentContext().allowed,
+  (allowed) => {
+    if (allowed) return;
+    writeEpoch++;
+    clearPlan();
+    recoveryMode.value = false;
+  },
+  { flush: "sync" },
+);
 function fill(policy: WAFPolicy) {
   filling = true;
   try {
@@ -580,7 +597,10 @@ async function prepare(
     return;
   }
   const epoch = ++actionEpoch,
+    authority = writeEpoch,
     restarting = data.value.restartLocked;
+  const current = () =>
+    authority === writeEpoch && currentAction(origin, epoch, service);
   clearPlan();
   busy.value = true;
   error.value = false;
@@ -608,9 +628,9 @@ async function prepare(
             version: origin.version,
             policy: wafCopy(policy),
           }),
-        () => currentAction(origin, epoch, service),
+        current,
       );
-      if (!currentAction(origin, epoch, service)) return;
+      if (!current()) return;
       const stage = parseWAFStage(raw, service.name, origin.version);
       body.stageId = stage.id;
       digest = stage.digest;
@@ -620,9 +640,9 @@ async function prepare(
     }
     const raw = await authenticationTransaction(
       () => props.request("http/waf/preview", body),
-      () => currentAction(origin, epoch, service),
+      current,
     );
-    if (!currentAction(origin, epoch, service)) return;
+    if (!current()) return;
     const decoded = parseWAFPlan(raw, {
       service,
       version: origin.version,
@@ -670,7 +690,7 @@ async function prepare(
     )
       document.getElementById("waf-review")?.focus();
   } catch (e) {
-    if (at(origin) && epoch === actionEpoch) {
+    if (authority === writeEpoch && at(origin) && epoch === actionEpoch) {
       error.value = true;
       if (e instanceof APIError && e.code === "unauthorized")
         emit("unauthorized", origin);
