@@ -625,18 +625,42 @@ function setHealthService(name: string, event: Event) {
     selectedHealth[name] = value;
   }
 }
-function healthService(name: string) {
-  const service = props.state.services.find((s) => s.name === name)?.grpc;
-  const choice = selectedHealth[name];
-  return service?.serviceRoutes?.some((route) => route.service === choice)
-    ? choice
-    : service?.primaryService;
-}
-const health = ref<{
-  name: string;
+// One saved route supplies both the visible endpoint and the service sent
+// to the gateway. Never derive an observation from the editable draft.
+type HealthEndpoint = {
   service?: string;
-  status: GRPCHealth | "failed" | "checking";
-} | null>(null);
+  target: string;
+  serverName: string;
+};
+const healthEndpoints = computed(() => {
+  const endpoints = new Map<string, HealthEndpoint>();
+  if (props.readStatus !== "current") return endpoints;
+  for (const row of configs.value.rows) {
+    const spec = decodeGrpcSpec(row);
+    if (!spec) continue;
+    const { primaryService, serviceRoutes, serverName } = spec.grpc;
+    const service = selectedHealth[row.name] ?? primaryService;
+    if (service === primaryService) {
+      endpoints.set(row.name, { service, target: spec.target, serverName });
+    } else {
+      const route = serviceRoutes?.find((r) => r.service === service);
+      if (route)
+        endpoints.set(row.name, {
+          service,
+          target: route.target,
+          serverName: route.serverName,
+        });
+    }
+  }
+  return endpoints;
+});
+const health = ref<
+  | (HealthEndpoint & {
+      name: string;
+      status: GRPCHealth | "failed" | "checking";
+    })
+  | null
+>(null);
 let healthController: AbortController | null = null;
 function forgetHealth() {
   healthController?.abort();
@@ -684,10 +708,12 @@ async function probeUpstream(row: State["services"][number]) {
     origin.owner !== props.state.ownerStamp
   )
     return;
+  const endpoint = healthEndpoints.value.get(name);
+  if (!endpoint) return;
   const controller = new AbortController();
   healthController = controller;
-  const service = healthService(name);
-  health.value = { name, service, status: "checking" };
+  const checked = { name, ...endpoint };
+  health.value = { ...checked, status: "checking" };
   const current = () =>
     healthController === controller &&
     !controller.signal.aborted &&
@@ -697,12 +723,12 @@ async function probeUpstream(row: State["services"][number]) {
       name,
       origin,
       controller.signal,
-      service,
+      checked.service,
     );
-    if (current()) health.value = { name, service, status };
+    if (current()) health.value = { ...checked, status };
   } catch (cause) {
     if (current()) {
-      health.value = { name, service, status: "failed" };
+      health.value = { ...checked, status: "failed" };
       if (cause instanceof Error && cause.message === "unauthorized")
         emit("unauthorized");
     }
@@ -752,7 +778,9 @@ onUnmounted(() => {
       :data-grpc-name="s.name"
     >
       <h3>{{ s.name }}</h3>
-      <p>{{ s.listen }} → {{ s.target }}</p>
+      <p v-if="healthEndpoints.has(s.name)">
+        {{ s.listen }} → {{ healthEndpoints.get(s.name)!.target }}
+      </p>
       <p>
         {{ t("enabled") }}: {{ s.enabled }} ·
         {{ state.runtime[s.name] ?? "unknown" }}
@@ -764,6 +792,10 @@ onUnmounted(() => {
       >
         {{
           (health.service ? health.service + ": " : "") +
+          health.target +
+          " · " +
+          health.serverName +
+          " · " +
           healthCopy[health.status]
         }}
       </p>
@@ -776,6 +808,7 @@ onUnmounted(() => {
           v-if="
             s.grpc?.primaryService &&
             state.canProbeGRPCUpstream === true &&
+            healthEndpoints.has(s.name) &&
             s.enabled &&
             state.runtime[s.name] === 'listening'
           "
@@ -784,7 +817,7 @@ onUnmounted(() => {
           {{ t("routeService") }}
           <select
             :id="'grpc-health-service-' + s.name"
-            :value="healthService(s.name)"
+            :value="healthEndpoints.get(s.name)?.service"
             :disabled="held || health?.status === 'checking'"
             @change="setHealthService(s.name, $event)"
           >
@@ -803,6 +836,7 @@ onUnmounted(() => {
         <button
           v-if="
             state.canProbeGRPCUpstream === true &&
+            healthEndpoints.has(s.name) &&
             s.enabled &&
             state.runtime[s.name] === 'listening'
           "

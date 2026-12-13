@@ -977,3 +977,166 @@ test("saved-row enable cannot replace a dirty draft or dispatch after authority 
     x.v.app.unmount();
   }
 });
+
+for (const mode of [
+  "loopback",
+  "https",
+  "owner",
+  "revision",
+  "session",
+  "other route",
+  "invalid replacement",
+]) {
+  test(
+    "gRPC displayed health endpoint is the explicit saved upstream: " + mode,
+    async (t) => {
+      const { setExpectedSession } = await import("../src/api.ts");
+      const x = setup({ api: { setExpectedSession } });
+      t.after(() => {
+        x.v.app.unmount();
+        setExpectedSession("");
+      });
+      const requests: unknown[] = [];
+      let finish!: () => void;
+      const late = new Promise<void>((done) => (finish = done));
+      let delay = false;
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init: RequestInit) => {
+          assert.equal(url, "/api/grpc/upstream-health");
+          assert.equal(init.method, "POST");
+          const headers = new Headers(init.headers);
+          assert.equal(headers.get("X-Happy-Owner"), x.current.ownerStamp);
+          assert.equal(headers.get("X-Happy-Session"), x.current.sessionStamp);
+          requests.push(JSON.parse(String(init.body)));
+          if (delay) await late;
+          return Response.json({ status: "serving" });
+        },
+      );
+      await enter(x);
+      const primary = "127.0.0.1:24402",
+        secondary = "127.0.0.1:24403";
+      const rule = grpcPayload({
+        ...grpcDraft(),
+        name: "saved",
+        enabled: true,
+        listen: "127.0.0.1:24401",
+        target: primary,
+        serverName: "first.test",
+        primaryService: "corp.First",
+        serviceRoutes: [
+          {
+            service: "corp.Other",
+            target: secondary,
+            serverName: "second.test",
+            rootPEM:
+              "-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n-----END CERTIFICATE-----",
+          },
+        ],
+        ...(mode === "https"
+          ? { frontendProtocol: "https" as const, httpHost: "front.test:24401" }
+          : {}),
+      });
+      x.current.services = [rule];
+      x.current.runtime = { saved: "listening" };
+      x.current.canProbeGRPCUpstream = true;
+      await x.root().refresh();
+      await flush();
+      const select = async (value: string) => {
+        x.h
+          .id("grpc-health-service-saved")
+          .props.onChange({ target: { value } });
+        await flush();
+      };
+      const probe = () => click(x.h.id("grpc-health-saved"));
+      const result = () =>
+        x.h.nodes().find((n) => n.props.id === "grpc-health-result-saved")
+          ?.text ?? "";
+      const line = () =>
+        x.h
+          .nodes()
+          .find(
+            (n) =>
+              n.type === "p" &&
+              n.text?.includes("→") &&
+              n.text.includes(rule.listen),
+          )?.text;
+      await select("corp.Other");
+      assert.equal(requests.length, 0);
+      delay = !["loopback", "https", "invalid replacement"].includes(mode);
+      const running = probe();
+      await flush();
+      assert.deepEqual(requests, [
+        { name: "saved", version: 2, service: "corp.Other" },
+      ]);
+      if (delay) {
+        if (mode === "other route") await select("corp.First");
+        else {
+          if (mode === "owner") x.current.ownerStamp = "e".repeat(64);
+          if (mode === "revision") {
+            x.current.appliedVersion = ++x.current.version;
+            rule.grpc.serviceRoutes![0]!.target = "127.0.0.1:24404";
+          }
+          if (mode === "session") x.current.sessionStamp = "d".repeat(64);
+          await x.root().refresh();
+          await flush();
+        }
+        finish();
+        await running;
+        await flush();
+        assert.equal(result(), "");
+        assert.equal(requests.length, 1);
+        delay = false;
+      } else {
+        await running;
+        await flush();
+        assert.ok(
+          line()?.includes(secondary),
+          "the visible listener arrow must not identify the primary",
+        );
+        assert.ok(
+          result().includes("corp.Other") &&
+            result().includes(secondary) &&
+            result().includes("second.test"),
+        );
+        assert.ok(
+          !result().includes(primary) && !result().includes("CERTIFICATE"),
+        );
+        assert.match(result(), /上游报告正常服务/);
+        if (mode === "invalid replacement") {
+          rule.grpc.serviceRoutes![0]!.target = "";
+          await x.root().refresh();
+          await flush();
+          assert.equal(result(), "");
+          assert.equal(line(), undefined);
+          assert.ok(
+            !x.h.nodes().some((n) => n.props.id === "grpc-health-saved"),
+          );
+          assert.equal(requests.length, 1);
+          return;
+        }
+        await select("corp.First");
+        assert.equal(result(), "");
+      }
+      await probe();
+      await flush();
+      assert.deepEqual(requests[1], {
+        name: "saved",
+        version: x.current.version,
+        service: "corp.First",
+      });
+      assert.ok(line()?.includes(primary));
+      assert.ok(result().includes(primary) && result().includes("first.test"));
+      assert.ok(!result().includes(secondary));
+      if (mode === "revision") {
+        await select("corp.Other");
+        await probe();
+        await flush();
+        assert.ok(
+          result().includes("127.0.0.1:24404") && !result().includes(secondary),
+        );
+      }
+    },
+  );
+}
