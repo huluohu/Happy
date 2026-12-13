@@ -5,6 +5,8 @@ import { flush, harness } from "./auth-static-harness.ts";
 
 for (const mode of [
   "fresh",
+  "paste-port",
+  "paste-management",
   "existing",
   "unknown",
   "switch",
@@ -79,6 +81,20 @@ for (const mode of [
       node(id)!.props.onInput({ target: { value } });
       await flush();
     }
+    const pasteSingleLine = async (id: string, value: string) => {
+      const field = node(id)!;
+      let prevented = false;
+      field.props.onPaste?.({
+        clipboardData: { getData: () => value },
+        preventDefault() {
+          prevented = true;
+        },
+      });
+      if (!prevented)
+        field.props.onInput({ target: { value: value.replace(/[\r\n]/g, "") } });
+      await flush();
+      return prevented;
+    };
     const digest = "a1".repeat(32);
     const pin = () => node("setup-pinned");
     const parameters =
@@ -139,6 +155,38 @@ for (const mode of [
       assert.ok(!node("setup-output"));
       await input("setup-management", "9443");
       await click("setup-generate");
+      if (mode === "paste-port" || mode === "paste-management") {
+        const port = mode === "paste-port";
+        const field = port ? "setup-port" : "setup-management";
+        const valid = port ? "14445" : "9443";
+        for (const separator of ["\n", "\r\n", "\r"]) {
+          await input("setup-digest", digest);
+          await click("setup-confirm-pin");
+          assert.equal(pin()?.text, parameters);
+          const old = node("setup-confirm-pin")!.props.onClick;
+          const blocked = await pasteSingleLine(
+            field,
+            valid.slice(0, 2) + separator + valid.slice(2),
+          );
+          assert.ok(!pin() && !node("setup-output") && !node("setup-digest"));
+          await click("setup-generate");
+          assert.ok(!node("setup-output"), "line fragments became a valid port");
+          assert.ok(blocked);
+          assert.equal(node(field)!.props.value, "");
+          assert.equal(await pasteSingleLine(field, valid), false);
+          await click("setup-generate");
+          assert.equal(node("setup-output")!.text, output);
+          await input("setup-digest", digest);
+          await old();
+          await flush();
+          assert.ok(!pin());
+        }
+        await click("setup-confirm-pin");
+        assert.equal(pin()?.text, parameters);
+        assert.equal(calls.length, 1);
+        assert.deepEqual(host.storage, []);
+        return;
+      }
       if (mode === "switch" || mode === "hidden") {
         await input("setup-digest", digest);
         await click("setup-confirm-pin");
@@ -196,29 +244,15 @@ for (const mode of [
     assert.equal(pin()?.text, parameters);
     // A single-line input removes CR/LF before dispatching input. A paste
     // must not splice separate lines into a confirmable profile digest.
-    const pasteDigest = async (value: string) => {
-      const field = node("setup-digest")!;
-      let prevented = false;
-      field.props.onPaste?.({
-        clipboardData: { getData: () => value },
-        preventDefault() {
-          prevented = true;
-        },
-      });
-      if (!prevented)
-        field.props.onInput({ target: { value: value.replace(/[\r\n]/g, "") } });
-      await flush();
-      return prevented;
-    };
     for (const separator of ["\r\n", "\n", "\r"]) {
       const oldConfirm = node("setup-confirm-pin")!.props.onClick;
       const split = digest.slice(0, 32) + separator + digest.slice(32);
-      const blocked = await pasteDigest(split);
+      const blocked = await pasteSingleLine("setup-digest", split);
       await click("setup-confirm-pin");
       assert.ok(!pin(), "two clipboard lines cannot create startup arguments");
       assert.ok(blocked && node("setup-confirm-pin")!.props.disabled);
       assert.equal(node("setup-digest")!.props.value, "");
-      assert.equal(await pasteDigest(digest), false);
+      assert.equal(await pasteSingleLine("setup-digest", digest), false);
       await oldConfirm();
       await flush();
       assert.ok(!pin(), "a replacement digest always requires fresh approval");

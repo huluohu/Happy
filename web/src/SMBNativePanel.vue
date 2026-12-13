@@ -128,12 +128,25 @@ const template = computed(() =>
     ? '"dedicatedAccountTransports": true'
     : dedicatedTemplate(setup.value?.port ?? "", setup.value?.management ?? ""),
 );
+// Single-line fields discard line breaks before the input event. Do
+// not join clipboard lines into a different port or a profile digest.
+function rejectSetupPaste(event: ClipboardEvent) {
+  const pasted = event.clipboardData?.getData("text/plain");
+  if (pasted !== undefined && !/[\r\n]/.test(pasted)) return false;
+  event.preventDefault();
+  return true;
+}
+function pastePort(name: "port" | "management", event: ClipboardEvent) {
+  if (rejectSetupPaste(event)) updatePort(name, "");
+}
 function editPort(name: "port" | "management", event: Event) {
+  updatePort(name, (event.target as HTMLInputElement).value);
+}
+function updatePort(name: "port" | "management", value: string) {
   const draft = setup.value;
   if (!draft || draft.kind !== "new") return;
   draft.output = "";
   draft.pin = undefined;
-  const value = (event.target as HTMLInputElement).value;
   draft[name] = /^[0-9]{0,5}$/.test(value) ? value : "";
 }
 function generateTransport() {
@@ -146,10 +159,7 @@ function generateTransport() {
 // Never hash the placeholder template. The selected file and the local
 // admission check stay on the native host. Each edit retires its old control.
 function pastePin(entry: PinEntry, event: ClipboardEvent) {
-  // Single-line inputs remove line breaks before editPin can inspect them.
-  const pasted = event.clipboardData?.getData("text/plain");
-  if (pasted !== undefined && !/[\r\n]/.test(pasted)) return;
-  event.preventDefault();
+  if (!rejectSetupPaste(event)) return;
   const draft = setup.value;
   if (!draft || draft.pin !== entry || !eligible.value || isHidden()) return;
   draft.pin = { digest: "", confirmed: false };
@@ -707,6 +717,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
             autocomplete="off"
             data-testid="native-smb-setup-port"
             :value="setup.port"
+            @paste="pastePort('port', $event)"
             @input="editPort('port', $event)"
         /></label>
         <label
@@ -716,6 +727,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
             autocomplete="off"
             data-testid="native-smb-setup-management"
             :value="setup.management"
+            @paste="pastePort('management', $event)"
             @input="editPort('management', $event)"
         /></label>
         <p v-if="!template" role="status">{{ setupCopy[5] }}</p>
