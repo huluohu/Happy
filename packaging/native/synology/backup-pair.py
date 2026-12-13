@@ -2,22 +2,13 @@
 """Private stopped DSM pair: create or compare with the same stopped sources.
 
 For the installed tool, independently verify both scripts before execution.
-Supply --tool-sha256 PIN --lifecycle-sha256 PIN in addition to the arguments
-below, without SYNOPKG_* variables, as the existing package user.
-Reviewed source in a complete private package environment:
-python3 -IBS backup-pair.py create --binary-sha256 PIN --registration-sha256 PIN
---output /absolute/private/new-pair --parent-id DEV:INO --confirm private-plaintext.
-Use an independently selected, encrypted, package-user-owned 0700 backup directory
-on another filesystem. Parent ID is decimal stat -c '%d:%i' of that directory.
-These tar files include confidential app state and TLS material, not just settings.
-Keep the printed receipt SHA-256 separately. Use compare with the same arguments
-except --receipt-sha256 PIN instead of --confirm. Compare never extracts files.
-For restore-preflight, use the installed tool with compare arguments and both
---app-id DEV:INO and --store-id DEV:INO after withdrawing the launch grant.
-Only prepare-restore writes inactive same-source copies. Both original disks must
-still be healthy. This is NOT disaster recovery. Use restore-preflight pins plus
---candidate-app DIR --candidate-app-id DEV:INO --candidate-store DIR
---candidate-store-id DEV:INO --confirm prepare-private-plaintext.
+Supply --tool-sha256 PIN --lifecycle-sha256 PIN without SYNOPKG_* variables
+as the existing Happy user. Use an encrypted private 0700 backup parent
+on a separate filesystem; parent IDs are decimal DEV:INO. App state and
+TLS keys are confidential. Retain receipt pins independently.
+For create, compare, restore-preflight and prepare-restore see README.md.
+V1 inactive preparation requires both original healthy disks and is not
+disaster recovery. No inactive copy authorizes a launch.
 Use create-v2 instead of create for independent offline integrity checks.
 With both original sources still present, compare-v2 takes the installed
 compare arguments and verifies the V2 pair against the stopped installation.
@@ -55,7 +46,10 @@ Neither direction activates data. A past finish digest is not current status.
 verify-inactive-v1 and verify-inactive-v2 take the corresponding prepare-cold
 inputs without --confirm. Also supply --catalog-product /private/release/happy
 --catalog-product-id DEV:INO for the original approved product on independent
-read-only native media with fs-verity already enforced. Checks final inactive content only; no checkpoint operations.
+read-only native media with fs-verity already enforced. For verify-inactive-v2
+only, optionally add --next-catalog-product PATH DEV:INO SHA256 for another
+independently approved Happy release on equivalent media. Both catalog readers
+receive the same binding and index, never application state or filesystem paths.
 This does not migrate data, transfer authority, approve an upgrade or restore.
 """
 import argparse
@@ -420,7 +414,7 @@ def need_catalog_medium(fd):
     return mount, bytes(measurement[:4+length])
 
 
-def verify_inactive_catalog(product, excluded, binding, record, store, members, stable):
+def verify_inactive_catalog(product, excluded, binding, pin, store, members, stable):
     path, identity = product
     root = path.parent
     require_candidate_path(path)
@@ -451,12 +445,12 @@ def verify_inactive_catalog(product, excluded, binding, record, store, members, 
         product_hash = hashlib.sha256()
         for block in iter(lambda: exe.read(1 << 20), b""):
             product_hash.update(block)
-        need(product_hash.hexdigest() == record["binary"])
+        need(product_hash.hexdigest() == pin)
         exe.seek(0)
         index = read(store, inactive_name(INDEX), 2 << 20)
         need((len(index), sha(index)) == members[INDEX])
         need(check() == measured)
-        # Only the original product's bounded stdin catalog reader. It sees
+        # Only the approved product's bounded stdin catalog reader. It sees
         # neither a data path nor account files, and receives no write action.
         need(catalog(exe, binding, index) == members)
         need(check() == measured)
@@ -507,8 +501,16 @@ def prepare_cold(record, pin, candidates, original, output, base, seen, device, 
         return stream
 
     def check_catalog(store, stable_copy):
-        verify_inactive_catalog(product, (output.parent, old, *(p for p,_ in locations)),
-                                binding, record, store, profiles["store"][1], stable_copy)
+        location, identity, extra = product
+        excluded = (output.parent, old, *(p for p, _ in locations))
+        members = profiles["store"][1]
+        verify_inactive_catalog((location, identity), excluded, binding, record["binary"], store, members, stable_copy)
+        if extra:
+            need(re.fullmatch(r"fs-[0-9a-f]{32}", binding["store"])
+                 and all(re.fullmatch(HEX, binding[k]) for k in ("owner", "epoch")))
+            path, device_id, digest = extra[0]
+            verify_inactive_catalog((Path(path), device_id), (*excluded, location.parent),
+                                    binding, digest, store, members, stable_copy)
 
     verify, result = prepare_inactive(candidates, base, (output.parent, old), profiles,
                                       {"folder": folder, "regular": regular}, hold, stack,
@@ -1124,6 +1126,8 @@ def main():
                                          "finish-staged-checkpoint-v2", "return-inactive-v2"])
     parser.add_argument("--emit-pending-review", action="count", default=0)
     parser.add_argument("--emit-final-review", action="count", default=0)
+    parser.add_argument("--next-catalog-product", nargs=3, action="append", default=[],
+                        metavar=("PATH", "DEV:INO", "SHA256"))
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
                  "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
                  "candidate-app", "candidate-store", "candidate-app-id", "candidate-store-id",
@@ -1144,6 +1148,10 @@ def main():
         auditing = args.mode in ("verify-inactive-v1", "verify-inactive-v2")
         preparing = args.mode == "prepare-restore" or offline or auditing
         need(len(args.catalog_product) == len(args.catalog_product_id) == int(auditing))
+        extra = args.next_catalog_product
+        if extra:
+            need(args.mode == "verify-inactive-v2" and len(extra) == 1 and re.fullmatch(HEX, extra[0][2])
+                 and args.binary_sha256 != [extra[0][2]] and args.catalog_product_id != [extra[0][1]])
         transition = args.mode in ("seal-upgrade-v2", "compare-upgrade-v2")
         need(len(args.prior_binary_sha256) == len(args.next_binary_sha256) == int(transition)
              and len(args.upgrade_sha256) == int(args.mode == "compare-upgrade-v2"))
@@ -1189,8 +1197,8 @@ def main():
         else:
             need(not args.app_id and not args.store_id)
         if auditing:
-            verify_cold(args, candidates, product=(Path(args.catalog_product[0]), args.catalog_product_id[0]))
-            print("inactive-content-matched")
+            verify_cold(args, candidates, product=(Path(args.catalog_product[0]), args.catalog_product_id[0], extra))
+            print("inactive-both-catalogs-matched" if extra else "inactive-content-matched")
             return
         if inspecting:
             print("inactive-v2", verify_cold(args, candidates, journal))

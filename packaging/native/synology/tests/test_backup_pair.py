@@ -1580,7 +1580,8 @@ else:
                               *self.target_args, *(self.identify if product is None else product), *extra],
                              env={}, capture_output=True, timeout=10)
         self.assertEqual(got.returncode, 0 if ok else 1, got.stderr)
-        self.assertEqual(got.stdout, b"inactive-content-matched\n" if ok else b"")
+        status = b"inactive-both-catalogs-matched\n" if extra and "--next-catalog-product" in extra else b"inactive-content-matched\n"
+        self.assertEqual(got.stdout, status if ok else b"")
         for item in (DATA, BLOB.encode(), self.registration["owner"].encode(), str(self.f.base).encode()):
             self.assertNotIn(item, got.stdout+got.stderr)
 
@@ -1601,6 +1602,56 @@ else:
         stage.rename(app)
         (app/"state.json.inactive").write_bytes(b"[]")
         self.inactive_catalog(legacy=True)
+
+    def next_reader(self):
+        path = self.f.base/"next"/"happy"
+        path.parent.mkdir(mode=0o700)
+        # This is a wire witness, not a Happy executable or fs-verity proof.
+        # Reject any extra argument, path, original archive or account state.
+        binding = {k: self.registration[k] for k in ("store", "owner", "epoch", "largeMediaProfile")}
+        header = json.dumps(binding, separators=(",", ":")).encode()
+        wire = len(header).to_bytes(4, "big")+header+b"private index"
+        reply = dict(version=1, blobs=[dict(id=BLOB, bytes=len(DATA), sha256=sha(DATA))])
+        path.write_text("#!/usr/bin/python3 -IBS\nimport sys\n"
+                        "assert sys.argv[1:] == ['folders-cold-catalog-check']\n"
+                        f"assert sys.stdin.buffer.read() == {wire!r}\n"
+                        f"print({json.dumps(reply, separators=(',', ':'))!r})\n")
+        path.chmod(0o755)
+        st = path.stat()
+        return ["--next-catalog-product", str(path), f"{st.st_dev}:{st.st_ino}", sha(path.read_bytes())]
+
+    def test_two_catalog_products_share_only_the_bound_index(self):
+        self.inactive_catalog_fixture()
+        next_args = self.next_reader()
+        self.inactive_catalog(ok=True, extra=next_args)
+        self.inactive_catalog(ok=True)
+        self.inactive_catalog(extra=next_args*2)
+        self.inactive_catalog(extra=next_args[:-1]+["0"*64])
+        self.inactive_catalog(extra=next_args[:2]+["1:1", next_args[3]])
+        self.inactive_catalog(extra=[next_args[0], str(self.product), self.identify[-1], sha(self.product.read_bytes())])
+        self.inactive_catalog(product=[], extra=next_args)
+        # A different, independently pinned next reader that disagrees about
+        # one blob must not inherit success from the original catalog check.
+        path = Path(next_args[1])
+        path.write_bytes(path.read_bytes().replace(sha(DATA).encode(), b"0"*64))
+        self.inactive_catalog(extra=next_args[:-1]+[sha(path.read_bytes())])
+        self.inactive_catalog(ok=True)
+
+    def test_next_reader_cannot_replace_original_or_app_checks(self):
+        self.inactive_catalog_fixture()
+        next_args = self.next_reader()
+        original = self.product.read_bytes()
+        self.product.write_bytes(original+b"\n")
+        self.inactive_catalog(extra=next_args)
+        self.product.write_bytes(original)
+        self.inactive_catalog(ok=True, extra=next_args)
+        (self.targets[0]/"happy-app.inactive"/"state.json.inactive").write_bytes(b"changed")
+        self.inactive_catalog(extra=next_args)
+
+    def test_next_catalog_requires_v2(self):
+        self.inactive_catalog_fixture(legacy=True)
+        self.inactive_catalog(legacy=True, extra=self.next_reader())
+        self.inactive_catalog(legacy=True, ok=True)
 
     def test_inactive_catalog_v2_semantics_not_just_matching_archives(self):
         self.inactive_catalog_fixture()
