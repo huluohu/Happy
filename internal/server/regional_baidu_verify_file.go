@@ -64,11 +64,12 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 		timeout *= 2
 		var in struct {
 			Files []cloudstorage.BaiduFileDigest `json:"files"`
+			Grant string                         `json:"grant"`
 		}
 		if !decodeFrontendTLS(w, r, &in) {
 			return
 		}
-		files = in.Files
+		files, grant = in.Files, in.Grant
 	} else {
 		in, revision, ok := decodeBaiduVerifyFile(w, r, schedule != "")
 		if !ok {
@@ -97,10 +98,9 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 			receiptJob = job
 		}
 	}
-	// A legacy single selection and a batch carry no grant on the wire.
-	// Bind them to the exact directory lease observed before decoding, so
-	// a same-path reconnect cannot service the earlier read.
-	if grant == "" {
+	// Only the legacy single-file contract may omit the grant. Never
+	// attach a reviewed batch to a same-path replacement at admission.
+	if !batch && grant == "" {
 		grant = state.BaiduGrantID
 	}
 	if len(grant) != 43 || grant != state.BaiduGrantID {

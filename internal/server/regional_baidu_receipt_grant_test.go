@@ -187,7 +187,7 @@ func testBaiduScheduledReceiptRetirement(t *testing.T, schedule, action string) 
 
 // A manual upload whose create reply was lost uses verify-file, not the scheduled
 // receipt route. The read must stay on the grant present at admission, even
-// when the caller selected a legacy single digest or a batch without a grant.
+// when the caller selected a legacy single digest without a grant.
 type baiduDirectGrantFixture struct {
 	baiduReceiptGrantFixture
 	observed string
@@ -228,9 +228,13 @@ func TestBaiduDirectReceiptRequiresOriginalGrantAtReturn(t *testing.T) {
 	}{
 		{"upload receipt", "verify-file", baiduVerifyFileInput{first.Name, first.SHA256, first.Size, original}, `"result":"equal"`},
 		{"legacy", "verify-file", first, `"result":"equal"`},
-		{"batch", "verify-files", map[string]any{"files": []cloudstorage.BaiduFileDigest{first, second}}, `"results":["equal","equal"]`},
+		{"batch", "verify-files", map[string]any{"files": []cloudstorage.BaiduFileDigest{first, second}, "grant": original}, `"results":["equal","equal"]`},
 	} {
-		for _, mode := range []string{"unchanged", "disconnected", "same path new consent", "changed path"} {
+		modes := []string{"unchanged", "disconnected", "same path new consent", "changed path"}
+		if tc.route == "verify-files" {
+			modes = append(modes, "before admission", "missing grant", "empty grant", "short grant", "null grant")
+		}
+		for _, mode := range modes {
 			t.Run(tc.name+"/"+mode, func(t *testing.T) {
 				f := &baiduDirectGrantFixture{}
 				f.scope = cloudstorage.BrowserStatus{Available: true, Connected: true, Directory: true, Folder: "/approved", BaiduGrantID: original}
@@ -245,7 +249,20 @@ func TestBaiduDirectReceiptRequiresOriginalGrantAtReturn(t *testing.T) {
 						f.scope.Folder = "/other"
 					}
 				}
-				wire, err := json.Marshal(tc.body)
+				body := tc.body
+				rejectBeforeRead := true
+				switch mode {
+				case "before admission":
+					f.scope.BaiduGrantID = replacement
+				case "missing grant":
+					body = map[string]any{"files": []cloudstorage.BaiduFileDigest{first, second}}
+				case "empty grant", "short grant", "null grant":
+					bad := map[string]any{"empty grant": "", "short grant": original[:42], "null grant": nil}
+					body = map[string]any{"files": []cloudstorage.BaiduFileDigest{first, second}, "grant": bad[mode]}
+				default:
+					rejectBeforeRead = false
+				}
+				wire, err := json.Marshal(body)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -256,6 +273,17 @@ func TestBaiduDirectReceiptRequiresOriginalGrantAtReturn(t *testing.T) {
 				req.Header.Set("Content-Type", "application/json")
 				rec := httptest.NewRecorder()
 				s.ServeHTTP(rec, req)
+				if rejectBeforeRead {
+					expected, code := http.StatusPreconditionFailed, "baidu_recovery_grant_unverified"
+					if mode == "null grant" {
+						expected, code = http.StatusBadRequest, "invalid_input"
+					}
+					if rec.Code != expected || !strings.Contains(rec.Body.String(), code) ||
+						f.observed != "" || f.compared != 0 || f.disconnects != 0 || f.downloads != 0 || strings.Contains(rec.Body.String(), "equal") {
+						t.Fatal("unbound batch reached a directory or returned a verdict", rec.Code, f.compared)
+					}
+					return
+				}
 				if f.compared != 1 || f.observed != original || f.disconnects != 0 || f.downloads != 0 {
 					t.Fatalf("comparison not bound exactly once to admission grant: count=%d status=%d", f.compared, rec.Code)
 				}

@@ -58,6 +58,9 @@
       if(provider==="115-reference" && action==="write/preview" && r.status===410 && !r.redirected){
         try { failure.referenceExpired=(await r.json())?.code==="cloud_storage_grant_expired"; } catch { /* Not a confirmed expiry. */ }
       }
+      if(provider==="baidu"&&action==="verify-files"&&r.status===412&&!r.redirected){
+        try { failure.batchGrantChanged=(await r.json())?.code==="baidu_recovery_grant_unverified"; } catch { /* Do not infer a specific refusal. */ }
+      }
       if(provider==="baidu"&&(action==="verify-pair-receipt"||action==="verify-upload-receipt")&&r.status===412&&!r.redirected){
         try { failure.pairAccountUnverified=(await r.json())?.code==="baidu_recovery_account_unverified"; } catch { /* Keep the normal stale-receipt path. */ }
       }
@@ -2277,6 +2280,15 @@
           // the job-bound receipt checks for both scheduled directions.
           const checkDirectory=!expected?.pairReceipt;
           const scope=baiduManualFillScope;
+          const closeSelection=()=>{
+            ++selection;
+            mount.replaceChildren();
+            add(mount,"p",t("baiduVerifyChanged")).setAttribute("role","status");
+            const reload=button(mount,t("baiduSetupReload"),()=>{
+              if(current()&&reload.isConnected)return paint();
+            });
+            reload.dataset.baiduVerifyReload="";
+          };
           const originalDirectory=async selected=>{
             const live=()=>current()&&selected===selection&&picker.isConnected;
             if(!live())return false;
@@ -2288,17 +2300,12 @@
                  state.baiduDirectoryGrant===scope.grant)return live();
             }catch{ /* A local status failure cannot establish the original directory. */ }
             if(live()){
-              ++selection;
               if(expected){
+                ++selection;
                 await onExpired();
                 return false;
               }
-              mount.replaceChildren();
-              add(mount,"p",t("baiduVerifyChanged")).setAttribute("role","status");
-              const reload=button(mount,t("baiduSetupReload"),()=>{
-                if(current()&&reload.isConnected)return paint();
-              });
-              reload.dataset.baiduVerifyReload="";
+              closeSelection();
             }
             return false;
           };
@@ -2326,12 +2333,18 @@
             if(expected&&!expected.scheduled&&digests[0].sha256!==expected.sha256){mismatch();return;}
             if(checkDirectory&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
             const isBatch=digests.length>1;
-            const payload=isBatch?{files:digests}:expected?{...digests[0],grant:expected.grant,...(expected.scheduled?{receiptRevision:expected.receiptRevision}:{})}:{...digests[0],grant:scope.grant};
+            const payload=isBatch?{files:digests,grant:scope.grant}:expected?{...digests[0],grant:expected.grant,...(expected.scheduled?{receiptRevision:expected.receiptRevision}:{})}:{...digests[0],grant:scope.grant};
             let response;
             try {
-              response=await(await req(provider,isBatch?"verify-files":expected?.pairReceipt?"verify-pair-receipt":expected?.scheduled?"verify-upload-receipt":"verify-file",payload)).json();
+              const reply=await req(provider,isBatch?"verify-files":expected?.pairReceipt?"verify-pair-receipt":expected?.scheduled?"verify-upload-receipt":"verify-file",payload);
+              if(isBatch&&(reply.status!==200||reply.redirected)){
+                if(current()&&selected===selection)closeSelection();
+                return;
+              }
+              response=await reply.json();
             } catch(error) {
               if(!current()||selected!==selection)return;
+              if(isBatch&&error.batchGrantChanged)return closeSelection();
               if(expected?.scheduled&&error.pairAccountUnverified){
                 accountRefused=true;
                 mount.replaceChildren();

@@ -4267,6 +4267,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				js(`(async()=>{const original=window.fetch.bind(window);window.ownedVerifyPayloads=[];
 					const {session}=await(await fetch("/api/account/me")).json();
 					const {baiduDirectoryGrant}=await(await fetch("/api/cloud-storage/baidu/status",{headers:{"X-Happy-Session":session.stamp}})).json();
+					window.ownedBatchMatches=grant=>/^[A-Za-z0-9_-]{43}$/.test(grant)&&grant===baiduDirectoryGrant;
 					window.fetch=(url,init)=>{if(url==="/api/cloud-storage/baidu/verify-file"){
 						const body=JSON.parse(init.body);window.ownedVerifyPayloads.push([Object.keys(body).sort().join(","),body.name,body.size,body.sha256,/^[A-Za-z0-9_-]{43}$/.test(baiduDirectoryGrant)&&body.grant===baiduDirectoryGrant]);
 					}return original(url,init);};})()`)
@@ -4322,7 +4323,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				checkBatch("whole batch withheld after roster change", "unverified,unverified")
 				verifyDrift.Store(false)
 				if verifyPages.Load() != 2 || js(`window.ownedBatchPayloads.length===2&&window.ownedBatchPayloads.every(body=>
-					Object.keys(body).join(",")==="files"&&body.files.length===2&&body.files.every(f=>
+					Object.keys(body).sort().join(",")==="files,grant"&&window.ownedBatchMatches(body.grant)&&body.files.length===2&&body.files.every(f=>
 					Object.keys(f).sort().join(",")==="name,sha256,size"&&/^[0-9a-f]{64}$/.test(f.sha256)))`) != true {
 					t.Fatal("batch payload or shared roster witness did not match")
 				}

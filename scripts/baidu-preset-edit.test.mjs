@@ -84,7 +84,8 @@ async function scenario(kind){
   let finishBatch;
   const commits=[];
   const direct=typeof kind==="string"&&kind.startsWith("direct-verify-")?kind.slice("direct-verify-".length):"";
-  let payloadSeen;
+  let payloadSeen, compareBatchReads=0, delayedOriginal;
+  const holdOriginal=direct==="stale-status";
   const batchAuth=typeof kind==="string"&&kind.startsWith("device-grant-")?kind.slice("device-grant-".length):"";
   let redirectStatus=false, batchWritable=true;
   const orphan=kind==="orphan-swapped"||!!batchAuth||kind==="orphan-lost"||kind==="orphan-mismatch";
@@ -340,6 +341,9 @@ async function scenario(kind){
         available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:compare==="incomplete"||directSchedule&&kind.endsWith("-missing")?undefined:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
+      if(holdOriginal&&delayedOriginal===true)return new Promise(resolve=>{
+        delayedOriginal=()=>resolve(response);
+      });
       if(kind.refreshOriginal==="redirected authority"&&refusedAdmission)response.redirected=true;
       if(terminal){
         const exact=await response.json();
@@ -491,6 +495,14 @@ async function scenario(kind){
       }
       if(direct){
         payloadSeen=JSON.parse(init.body);
+        if(route==="verify-files"){
+          // Another tab reconnects to the same path after the page's status GET.
+          if(direct==="between")grant=grantB;
+          if(payloadSeen.grant&&payloadSeen.grant!==grant)return result({code:"baidu_recovery_grant_unverified"},412);
+          compareBatchReads++;
+          if(direct==="redirect")return {...result({results:["equal","equal"]}),redirected:true};
+          if(direct==="wrong-batch")return result({code:"baidu_recovery_account_unverified"},412);
+        }
         if(direct==="wrong")return result({code:"baidu_recovery_account_unverified"},412);
         if(direct==="swap"||direct==="single-swap")grant=grantB;
         if(direct==="offline")failStatus=true;
@@ -1357,6 +1369,25 @@ async function scenario(kind){
     await query("file-open").click();
     const field=query("file-input"),run=query("file-run");
     field.files=files;
+    if(holdOriginal){
+      delayedOriginal=true;
+      const old=run.click();
+      const deadline=Date.now()+3000;
+      while(delayedOriginal===true&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,5));
+      assert.equal(typeof delayedOriginal,"function");
+      await query("file-open").click();
+      grant=grantB;
+      const fresh=query("file-input");
+      fresh.files=files;
+      await query("file-run").click();
+      delayedOriginal();
+      await old;
+      assert.ok(query("reload")?.isConnected);
+      assert.deepEqual(posts(),[]);
+      assert.equal(compareBatchReads,0);
+      assert.equal(query("file-input"),null);
+      return;
+    }
     if(direct==="before")grant=grantB;
     if(direct==="move")setupFolder="/elsewhere";
     if(direct==="hash"){
@@ -1372,10 +1403,17 @@ async function scenario(kind){
     await done;
     const skipped=["before","hash","move"].includes(direct);
     assert.deepEqual(posts(),skipped?[]:[single?"verify-file":"verify-files"]);
-    if(!skipped)assert.deepEqual(payloadSeen,single?{...originals[0],grant:grantA}:{files:originals});
+    if(!skipped&&!single){
+      assert.equal(compareBatchReads,direct==="between"?0:1,"fresh replacement directory must never receive an earlier selection");
+    }
+    if(direct==="between"){
+      const at=traces.findIndex(([url])=>url.endsWith("/verify-files"));
+      assert.deepEqual(traces.slice(at+1),[],"no extra read after a definite grant mismatch");
+    }
+    if(!skipped)assert.deepEqual(payloadSeen,single?{...originals[0],grant:grantA}:{files:originals,grant:grantA});
     assert.deepEqual(pane.querySelectorAll("[data-baidu-verify-row]").map(x=>x.dataset.baiduVerifyRow),
       direct==="single"?["equal"]:direct==="multi"?["equal","conflict"]:[]);
-    if(direct==="wrong")assert.ok(query("account-unverified"));
+    if(direct==="wrong"||direct==="wrong-batch")assert.ok(query("account-unverified"));
     else if(!["single","multi","late"].includes(direct)){
       assert.equal(!!query("file-input"),false);
       grant=grantB;failStatus=false;setupFolder="/approved";
@@ -3190,7 +3228,7 @@ for(const phase of ["before","hash","during","redirect-review","refused-review",
 for(const phase of ["complete","stopped","current","replaced","unknown","redirect","wrong-account","late"])
   test("Baidu terminal pair rechecks the original owner at the job deadline: "+phase,()=>scenario("terminal-window-"+phase));
 
-for(const flow of ["single","multi","wrong","before","hash","move","swap","single-swap","offline","late"])
+for(const flow of ["single","multi","wrong","before","hash","move","swap","single-swap","offline","late","between","stale-status","redirect","wrong-batch"])
   test("Owner checks local files against the original approved directory: "+flow,()=>scenario("direct-verify-"+flow));
 
 for (const mode of ["lost","source","destination","hash","truncated","wrong-order","stopped","reserved","impossible","before","after","expired","late"])
