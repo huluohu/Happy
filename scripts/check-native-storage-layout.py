@@ -3,7 +3,9 @@
 
 Use --data APP_DATA --media-root FILES_MOUNT for ordinary folders. Pass
 --media-profile mounted-media-v1 for the large media layout, which requires
-different filesystems. A match is not proof of distinct physical disks,
+different filesystems. For portable Linux use --require-data-mount when
+APP_DATA must itself be mounted, not a directory on its parent filesystem.
+A match is not proof of distinct physical disks,
 registration, write authorization or successful I/O. This tool never enrolls,
 mounts, starts Happy or opens any application or user file.
 """
@@ -123,22 +125,33 @@ def observe(fd, row):
     return info
 
 
-def check(data, media, profile):
+def check(data, media, profile, *, require_data_mount=False):
     for path in (data, media):
         require(canonical(path) and path != "/" and not set(path).intersection("\\\r\n\t\x00"),
                 "absolute_directory_required")
     separate(data, media)
     require(sys.platform == "linux" and os.geteuid() != 0, "linux_service_user_required")
     require(profile in ("ordinary", "mounted-media-v1"))
-    with open_root(data) as app, open_root(media) as files:
+
+    def snapshot():
         with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape",
                   newline="\n") as source:
-            roles = select(data, media, profile, source)
+            selected = select(data, media, profile, source)
+        if require_data_mount:
+            require(selected[0].point == data, "separate_data_mount_required")
+        return selected
+
+    with open_root(data) as app, open_root(media) as files:
+        roles = snapshot()
         originals = [observe(app, roles[0]), observe(files, roles[1])]
         require(not os.path.samestat(*originals), "overlap")
         for path, row, original in zip((data, media), roles, originals):
             with open_root(path) as current:
                 require(os.path.samestat(original, observe(current, row)), "mount_changed")
+        if require_data_mount:
+            # A mount can vanish or gain a nested mount even while an open
+            # directory descriptor still points to the old filesystem.
+            require(snapshot() == roles, "mount_changed")
         return roles[0].device == roles[1].device
 
 
@@ -148,15 +161,21 @@ def main():
     parser.add_argument("--media-root", required=True)
     parser.add_argument("--media-profile", choices=("ordinary", "mounted-media-v1"), default="ordinary",
                         help="ordinary is this check's default; omit --media-profile during ordinary enrollment")
+    parser.add_argument("--require-data-mount", action="store_true",
+                        help="portable layout only: require both exact mount points, including --data; "
+                             "not an option to pass to happy folders-enroll")
     args = parser.parse_args()
     try:
-        shared = check(args.data, args.media_root, args.media_profile)
+        shared = check(args.data, args.media_root, args.media_profile, require_data_mount=args.require_data_mount)
     except (OSError, ValueError, IndexError, AttributeError) as exc:
         print(json.dumps({"status": "not_verified", "reason":
                           str(exc) if isinstance(exc, Refused) else "layout_unverified"}))
         return 1
-    print(json.dumps({"status": "layout_only", "profile": args.media_profile,
-                      "sharedFilesystem": shared, "enrollmentChecked": False}))
+    result = {"status": "layout_only", "profile": args.media_profile,
+              "sharedFilesystem": shared, "enrollmentChecked": False}
+    if args.require_data_mount:
+        result["dataMountChecked"] = True
+    print(json.dumps(result))
     return 0
 
 

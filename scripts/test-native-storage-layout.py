@@ -102,6 +102,73 @@ class Layout(unittest.TestCase):
                 else:
                     self.assertIs(layout.observe(99, row), record)
 
+    def test_explicit_two_mount_cli_requires_live_app_point_and_stable_roles(self):
+        from contextlib import nullcontext, redirect_stdout
+        import io
+        import json
+
+        direct = "8 1 8:7 / /opt/happy rw - ext4 /dev/c rw"
+        parent = direct.replace("/opt/happy", "/opt")
+        live = [root, direct, mounted]
+        fallback = [root, parent, mounted]
+
+        def run(first, last=None, *, strict=True, same_inode=False, profile=large):
+            argv = [str(entry), "--data", app, "--media-root", media]
+            if profile == large:
+                argv += ["--media-profile", large]
+            if strict:
+                argv.append("--require-data-mount")
+            snapshots = iter([first] if last is None else [first, last])
+            reads = []
+
+            def read(path, *args, **kwargs):
+                if path == "/proc/self/mountinfo":
+                    reads.append(path)
+                    return io.StringIO("\n".join(next(snapshots)) + "\n")
+                self.assertIn(path, ("/proc/self/fdinfo/8", "/proc/self/fdinfo/2"))
+                return io.StringIO("mnt_id:\t" + path.rsplit("/", 1)[1] + "\n")
+
+            def info(fd):
+                return SimpleNamespace(st_uid=88, st_mode=0o40700, st_ino=8 if same_inode else fd,
+                                       st_dev=os.makedev(8, 7 if fd == 8 or same_inode else 2))
+
+            out = io.StringIO()
+            with patch.object(sys, "argv", argv), patch.object(sys, "platform", "linux"), \
+                    patch.object(layout, "open_root", side_effect=lambda path: nullcontext({app: 8, media: 2}[path])), \
+                    patch.object(os, "geteuid", return_value=88), patch.object(os, "fstat", side_effect=info), \
+                    patch.object(os, "fstatvfs", return_value=SimpleNamespace(f_flag=0)), \
+                    patch("builtins.open", side_effect=read), redirect_stdout(out):
+                code = layout.main()
+            result = json.loads(out.getvalue())
+            self.assertEqual(code, int(result["status"] == "not_verified"))
+            self.assertEqual(len(reads), 1 if last is None else 2)
+            self.assertNotIn(app, out.getvalue())
+            self.assertNotIn(media, out.getvalue())
+            return result
+
+        self.assertEqual(run(fallback, strict=False),
+                         dict(status="layout_only", profile=large, sharedFilesystem=False, enrollmentChecked=False))
+        for profile in (large, ordinary):
+            self.assertEqual(run(fallback, profile=profile)["reason"], "separate_data_mount_required")
+            result = run(live, live[::-1], profile=profile)
+            self.assertEqual(result, dict(status="layout_only", profile=profile, sharedFilesystem=False,
+                                          enrollmentChecked=False, dataMountChecked=True))
+        alias = mounted.replace("8:2 / ", "8:7 / ")
+        self.assertEqual(run([root, direct, alias], profile=ordinary)["reason"], "overlap")
+        bind = [root, direct.replace("8:7 / ", "8:7 /state "), alias.replace("8:7 / ", "8:7 /media ")]
+        self.assertEqual(run(bind, profile=ordinary, same_inode=True)["reason"], "overlap")
+        for replacement, reason in (
+            (fallback, "separate_data_mount_required"),
+            ([root, mounted], "separate_data_mount_required"),
+            ([root, direct], "separate_media_mount_required"),
+            ([root, direct.replace("8 1", "9 1"), mounted], "mount_changed"),
+            ([root, direct, mounted.replace("2 1", "9 1")], "mount_changed"),
+            ([root, direct.replace("rw -", "ro -"), mounted], "app_not_writable"),
+            ([root, direct, mounted, "7 8 8:8 / /opt/happy/temp rw - xfs /dev/d rw"], "nested_mount"),
+        ):
+            with self.subTest(reason=reason):
+                self.assertEqual(run(live, replacement)["reason"], reason)
+
     def test_path_rejection_before_inspection(self):
         for path in ["/", "local", "//a", "/a/", "/a/../b", "/opt", "/opt/happy/files", app]:
             with self.subTest(path=path), self.assertRaises(layout.Refused):
@@ -124,6 +191,14 @@ class Layout(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn(b"overlap", result.stdout)
             self.assertNotIn(os.fsencode(temporary), result.stdout + result.stderr)
+            strict = subprocess.run(
+                [sys.executable, "-IB", str(entry), "--require-data-mount", "--data", str(alias),
+                 "--media-root", str(state)], capture_output=True, check=False,
+            )
+            self.assertEqual(strict.returncode, 1)
+            self.assertIn(b"not_verified", strict.stdout)
+            self.assertNotIn(os.fsencode(temporary), strict.stdout + strict.stderr)
+            self.assertTrue(alias.is_symlink())
             self.assertEqual(os.listdir(state), [])
 
 
