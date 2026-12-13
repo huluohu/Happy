@@ -531,6 +531,10 @@ test("STUN stop continuations stay within the session that requested them", asyn
     "during receipt",
     "before receipt dispatch",
     "removed row",
+    "leave while queued",
+    "read-only while queued",
+    "leave during cancel",
+    "read-only during cancel",
     "unchanged",
   ] as const) {
     await t.test(change, async (t) => {
@@ -558,7 +562,7 @@ test("STUN stop continuations stay within the session that requested them", asyn
             jobId: original.id,
           });
           if (path === "stun/probe-cancel") {
-            if (change === "during cancel") await parked;
+            if (change.endsWith("during cancel")) await parked;
             return {};
           }
           assert.equal(path, "stun/probe-result");
@@ -568,7 +572,8 @@ test("STUN stop continuations stay within the session that requested them", asyn
         async (action, current) => {
           const transaction = ++transactions;
           if (
-            (change === "before dispatch" && transaction === 1) ||
+            ((change === "before dispatch" || change.endsWith("while queued")) &&
+              transaction === 1) ||
             (change === "before receipt dispatch" && transaction === 2)
           )
             await parked;
@@ -619,13 +624,24 @@ test("STUN stop continuations stay within the session that requested them", asyn
         };
         await flush();
       }
+      const returned =
+        change.startsWith("leave ") || change.startsWith("read-only ");
+      if (returned) {
+        await flush();
+        if (change.startsWith("leave ")) m.props.active = false;
+        else m.props.state.canWrite = false;
+        await flush();
+        m.props.active = true;
+        m.props.state.canWrite = true;
+        await flush();
+      }
       allow();
       await done;
       assert.deepEqual(
         paths,
         change === "unchanged" || change === "during receipt"
           ? ["stun/probe-cancel", "stun/probe-result"]
-          : change === "during cancel" || change === "before receipt dispatch"
+          : change.endsWith("during cancel") || change === "before receipt dispatch"
             ? ["stun/probe-cancel"]
             : [],
       );
@@ -639,6 +655,30 @@ test("STUN stop continuations stay within the session that requested them", asyn
                 n.text?.includes(messages.en.stunCancelHelp),
             ),
           false,
+        );
+      }
+      if (returned) {
+        const prior = paths.length;
+        if (change.endsWith("while queued")) {
+          const again = h.nodes().find(
+            (n) => n.props["data-stun-cancel"] === original.id,
+          );
+          assert.ok(again && !again.props.disabled);
+          await click(again);
+          assert.deepEqual(paths.slice(prior), [
+            "stun/probe-cancel",
+            "stun/probe-result",
+          ]);
+        } else {
+          const receipt = h.nodes().find(
+            (n) => n.type === "button" && n.text === messages.en.accessReceipt,
+          );
+          assert.ok(receipt && !receipt.props.disabled);
+          await click(receipt);
+          assert.deepEqual(paths.slice(prior), ["stun/probe-result"]);
+        }
+        assert.ok(
+          !h.nodes().some((n) => n.props["data-stun-cancel"] === original.id),
         );
       }
     });

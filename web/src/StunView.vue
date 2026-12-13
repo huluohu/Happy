@@ -779,6 +779,20 @@ watch(
   (valid) => { if (!valid) earlyRun.value = null; },
   { flush: "sync" },
 );
+// The tab uses v-show. A queued stop must not revive after navigating
+// away and back or losing and regaining the original write authority.
+let stopScope = 0;
+watch(
+  [
+    () => props.active,
+    owner,
+    () => props.state.identityVersion,
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
+  ],
+  () => { stopScope++; },
+  { flush: "sync" },
+);
 async function stop(job: Job | null, early = false) {
   if (!job) return;
   const runningHere = () => {
@@ -788,14 +802,12 @@ async function stop(job: Job | null, early = false) {
   };
   if (!props.active || !owner.value || busy.value || !runningHere()) return;
 
-  const { identityVersion, sessionStamp, ownerStamp } = props.state;
+  const scope = stopScope;
   const current = () =>
     alive &&
     props.active &&
     owner.value &&
-    identityVersion === props.state.identityVersion &&
-    sessionStamp === props.state.sessionStamp &&
-    ownerStamp === props.state.ownerStamp;
+    scope === stopScope;
   busy.value = true;
   error.value = "";
   try {
