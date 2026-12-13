@@ -813,7 +813,7 @@ test("STUN setup distinguishes new, copied and explicitly selected routes", asyn
   }
 });
 
-test("expired STUN submissions allow a fresh review only after a definite rejection", async (t) => {
+test("STUN submissions require a definite rejection or non-dispatch before fresh review", async (t) => {
   class Rejection extends Error {
     constructor(publicCode: string) {
       super(publicCode);
@@ -828,6 +828,9 @@ test("expired STUN submissions allow a fresh review only after a definite reject
       "approval_consumed",
       "connection_unknown",
       "outcome_unknown",
+      "queued-identity",
+      "queued-observed",
+      "different-identity",
       "different-owner",
       "different-session",
       "observed-job",
@@ -837,6 +840,8 @@ test("expired STUN submissions allow a fresh review only after a definite reject
         const calls: string[] = [];
         const receipts: string[] = [];
         const response = Promise.withResolvers<void>();
+        const queued = failure.startsWith("queued-");
+        const lock = Promise.withResolvers<void>();
         let previews = 0;
         const host = harness(
           async (path, body) => {
@@ -844,7 +849,7 @@ test("expired STUN submissions allow a fresh review only after a definite reject
             if (path === (probe ? "stun/probe-preview" : "preview"))
               return {
                 version: 2,
-                identityVersion: 1,
+                identityVersion: previews && queued ? 2 : 1,
                 id: "review-" + ++previews,
                 actor: "owner",
                 digest: "d".repeat(64),
@@ -861,14 +866,20 @@ test("expired STUN submissions allow a fresh review only after a definite reject
               assert.equal(body.planId, "review-1");
               await response.promise;
               throw new Rejection(
-                failure.startsWith("different-") || failure === "observed-job"
-                  ? "approval_expired"
-                  : failure,
+                failure === "different-identity"
+                  ? "connection_unknown"
+                  : failure.startsWith("different-") || failure === "observed-job"
+                    ? "approval_expired"
+                    : failure,
               );
             }
             assert.fail(path);
           },
-          undefined,
+          async (action, current) => {
+            if (queued && previews === 1) await lock.promise;
+            if (current && !current()) throw Error("authentication_superseded");
+            return action();
+          },
           {
             components: ["./ConfigurationReview.vue"],
             globals: { Error },
@@ -913,11 +924,13 @@ test("expired STUN submissions allow a fresh review only after a definite reject
         };
         await preview();
         await click(button(messages.en.execute));
+        if (queued || failure === "different-identity")
+          mounted.props.state.identityVersion = 2;
         if (failure === "different-owner")
           mounted.props.state.ownerStamp = "c".repeat(64);
         if (failure === "different-session")
           mounted.props.state.sessionStamp = "c".repeat(64);
-        if (failure === "observed-job")
+        if (failure === "observed-job" || failure === "queued-observed")
           mounted.props.state.jobs = [
             {
               id: "seen",
@@ -928,16 +941,18 @@ test("expired STUN submissions allow a fresh review only after a definite reject
             },
           ];
         await flush();
+        lock.resolve();
         response.resolve();
         await flush();
         const expired =
           failure === "approval_expired" || failure === "local-expiry";
-        if (expired) {
+        const canReview = expired || failure === "queued-identity";
+        if (canReview) {
+          assert.equal(receipts.at(-1), "");
           assert.equal(
             host.id("stun-error").text,
-            messages.en.approval_expired,
+            expired ? messages.en.approval_expired : messages.en.stunChanged,
           );
-          assert.equal(receipts.at(-1), "");
           assert.equal(
             host.nodes().some((n) => n.props.id === "stun-receipt"),
             false,
@@ -947,10 +962,11 @@ test("expired STUN submissions allow a fresh review only after a definite reject
           assert.ok(host.id("stun-receipt"));
         }
         await preview();
-        assert.equal(previews, expired ? 2 : 1);
+        assert.equal(previews, canReview ? 2 : 1);
+        if (failure === "queued-identity") assert.ok(host.id("stun-review"));
         assert.equal(
           calls.filter((path) => path.endsWith("execute")).length,
-          failure === "local-expiry" ? 0 : 1,
+          queued || failure === "local-expiry" ? 0 : 1,
         );
       });
     }

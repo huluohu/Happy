@@ -505,14 +505,16 @@ async function execute() {
     plan = approval.plan,
     probe = plan.operation === "stun.binding",
     queued = gate.begin(plan.version, identityVersion ?? 0);
-  const sameSubmission = () =>
+  let enteredAPI = false;
+  const ownsSubmission = () =>
     alive &&
     props.state.sessionStamp === sessionStamp &&
     props.state.ownerStamp === ownerStamp &&
-    props.state.identityVersion === identityVersion &&
     approval.submitted &&
     approval.plan?.id === payload.planId &&
     approval.key === payload.key;
+  const sameSubmission = () =>
+    ownsSubmission() && props.state.identityVersion === identityVersion;
   busy.value = true;
   error.value = "";
   if (probe) recentBinding.value = "";
@@ -542,6 +544,7 @@ async function execute() {
           error.value = expired ? "approval_expired" : "stunChanged";
           return;
         }
+        enteredAPI = true;
         return api<Job>(probe ? "stun/probe-execute" : "execute", payload);
       },
       sameSubmission,
@@ -582,6 +585,20 @@ async function execute() {
     report(e);
     emit("refresh");
   } finally {
+    // An identity revision can retire the queued confirmation before the
+    // authentication lock invokes its callback. No receipt can arrive for
+    // that attempt. Never release an observed job or a dispatched request.
+    if (
+      !enteredAPI &&
+      ownsSubmission() &&
+      props.state.identityVersion !== identityVersion &&
+      !approval.jobId &&
+      !observedJobs.value.some((row) => row.planId === payload.planId)
+    ) {
+      submittedHere = undefined;
+      clear();
+      error.value = "stunChanged";
+    }
     if (alive) {
       busy.value = false;
       await restore(l);
