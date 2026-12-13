@@ -722,6 +722,18 @@ class Project(unittest.TestCase):
             user.return_value.pw_gid = os.getgid()
             self.assertEqual(main("install_callback"), 0)
             self.assertFalse(state.exists() or config.exists())
+            p = setup.__globals__["p"]
+            mount = p.fd_mount_id
+            lease = app / "happy-lifecycle"
+            for covered in (lease, lease / "worker.stopped"):
+                def alternate(fd):
+                    return b"90000000" if os.path.samestat(os.fstat(fd), covered.stat()) else mount(fd)
+
+                with patch.object(p, "fd_mount_id", side_effect=alternate), \
+                        patch.dict(setup.__globals__, confirm=lambda _: True):
+                    with self.assertRaises(ValueError):
+                        setup(*args)
+                self.assertFalse(state.exists() or config.exists())
             with patch.dict(setup.__globals__, confirm=lambda _: False):
                 with self.assertRaisesRegex(ValueError, "cancelled"):
                     setup(*args)

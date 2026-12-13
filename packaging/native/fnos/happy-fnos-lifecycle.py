@@ -73,6 +73,29 @@ def recheck_mounts(preflight, inputs):
             os.close(current)
 
 
+def lifecycle_mount(preflight, app, state, *, stopped=False):
+    # The supervisor owns a lock on this exact child of the private app
+    # directory. A different mount can hide a live lock or substitute a
+    # stopped marker or IPC endpoint, even on the same underlying device.
+    try:
+        with ExitStack() as held:
+            checks = []
+            private_mount(preflight, (app, "happy-lifecycle", state, None), checks)
+            for name in ("worker.stopped", "launch.pending", "worker.sock"):
+                try:
+                    fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=state)
+                except FileNotFoundError:
+                    if stopped and name == "worker.stopped":
+                        return False
+                    continue
+                held.callback(os.close, fd)
+                private_mount(preflight, (state, name, fd, None), checks)
+            recheck_mounts(preflight, checks)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def media_registration(held, edges, preflight, review, uid, gid, *, inputs=None):
     """Bind external folders to the precise reviewed grant, not an observed mount."""
     app, files = (review["roots"][role] for role in ("app", "files"))
@@ -211,6 +234,8 @@ def install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, uid, gid
         if not os.path.samestat(original, os.fstat(state)):
             return 1
         private_dir(state, uid, gid)
+        if not lifecycle_mount(preflight, app_fd, state, stopped=not fresh):
+            return 1
         lock_transition(state)
         locked = True
         if fresh:
@@ -246,7 +271,8 @@ def install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, uid, gid
         os.fsync(state)
         os.fsync(app_fd)
         if (os.listdir(conf) or os.listdir(app_fd) != [leaf]
-                or preflight.held_backing(roles) != backing or not lifetime.confirmed_stopped(state)):
+                or preflight.held_backing(roles) != backing or not lifetime.confirmed_stopped(state)
+                or not lifecycle_mount(preflight, app_fd, state, stopped=True)):
             return 1
         preflight.unchanged(edges)
         accepted = True
@@ -254,7 +280,7 @@ def install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, uid, gid
     finally:
         # Never clean up a pre-existing marker, a replacement or a foreign
         # entry. An interrupted callback cannot authorize a launch.
-        if fresh and locked and not accepted:
+        if fresh and locked and not accepted and lifecycle_mount(preflight, app_fd, state):
             if (created is not None and marker in os.listdir(state)
                     and os.path.samestat(os.fstat(created.fileno()),
                                          os.stat(marker, dir_fd=state, follow_symlinks=False))):
@@ -294,7 +320,7 @@ def terminal_result(action, code, held, lifetime, preflight, edges, app_fd, stat
         if not lifetime.confirmed_stopped(state_dir):
             return 1
         preflight.unchanged(edges)
-        return code
+        return code if lifecycle_mount(preflight, app_fd, state_dir, stopped=True) else 1
     except (OSError, ValueError):
         return 1
 
@@ -325,6 +351,8 @@ def main(action):
         state_dir = os.open("happy-lifecycle", flags, dir_fd=app_fd)
         held.callback(os.close, state_dir)
         private_dir(state_dir, uid, gid)
+        if not lifecycle_mount(preflight, app_fd, state_dir):
+            return 1
         # A concurrent start may hold the lock before writing its journal.
         # Do not acknowledge an idle stop/status during that interval.
         if action in hooks or action in ("start", "check-config") or lifetime.confirmed_stopped(state_dir):
@@ -351,11 +379,15 @@ def main(action):
             if not lifetime.confirmed_stopped(state_dir) or preflight.held_backing(roles) != backing:
                 return 1
             preflight.unchanged(edges)
-            return 0
+            return 0 if lifecycle_mount(preflight, app_fd, state_dir, stopped=True) else 1
         if action in ("stop", "status"):
             original = preflight.stamp(os.fstat(state_dir)) if action == "status" else None
+            if not lifecycle_mount(preflight, app_fd, state_dir):
+                return 1
             code = lifetime.lifetime_request(state_dir, action)
             if action == "status" and code == 0:
+                if not lifecycle_mount(preflight, app_fd, state_dir):
+                    return 1
                 edges.append((app_fd, "happy-lifecycle", state_dir, original))
                 try:
                     preflight.unchanged(edges)
@@ -484,6 +516,8 @@ def main(action):
             return 1
         preflight.unchanged(edges)
         recheck_mounts(preflight, inputs)
+        if not lifecycle_mount(preflight, app_fd, state_dir, stopped=True):
+            return 1
         if action == "check-config":
             if not lifetime.confirmed_stopped(state_dir):
                 return 1

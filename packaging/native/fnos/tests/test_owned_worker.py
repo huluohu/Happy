@@ -18,6 +18,70 @@ lifetime_request = MODULE["lifetime_request"]
 
 
 class TerminalReceiptTest(unittest.TestCase):
+    def test_covered_lifecycle_or_marker_cannot_claim_stopped_or_select_an_endpoint(self):
+        import tempfile
+        main = runpy.run_path(str(Path(__file__).resolve().parents[1] / "happy-fnos-lifecycle.py"))["main"]
+        ns = main.__globals__
+        modules = {name: ns["load"](name) for name in ("installer-input-preflight", "owned-worker")}
+        p, worker = modules["installer-input-preflight"], modules["owned-worker"]
+        mount = p.fd_mount_id
+        with tempfile.TemporaryDirectory(prefix="happy-fnos-custody-") as temp:
+            app, cfg = Path(temp) / "app", Path(temp) / "cfg"
+            app.mkdir(mode=0o700)
+            cfg.mkdir(mode=0o700)
+            env = {"TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg), "TRIM_APPDEST": temp + "/dest"}
+            state = app / "happy-lifecycle"
+            marker = state / "worker.stopped"
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.dict(ns, load=modules.__getitem__, verify_package_labels=lambda *_: None):
+                self.assertEqual(main("install_callback"), 0)
+                original = marker.stat()
+
+                def covered(fd):
+                    if os.path.samestat(os.fstat(fd), selected.stat()):
+                        return b"90000000"
+                    return mount(fd)
+
+                for selected in (state, marker):
+                    with patch.object(p, "fd_mount_id", side_effect=covered), \
+                            patch.object(worker, "lifetime_request", return_value=0) as request, \
+                            patch.object(worker, "launch_and_wait") as launch:
+                        for action in ("install_callback", "stop", "status", "uninstall_init",
+                                       "upgrade_init", "upgrade_callback", "config_init", "start"):
+                            with self.subTest(selected=selected.name, action=action):
+                                self.assertEqual(main(action), 1)
+                        request.assert_not_called()
+                        launch.assert_not_called()
+                self.assertTrue(os.path.samestat(original, marker.stat()))
+                self.assertEqual(marker.read_bytes(), worker.STOPPED)
+                # A broken configuration is unrelated to correct stop custody.
+                (cfg / "launch-approval.json").write_bytes(b"bad")
+                self.assertEqual(main("stop"), 0)
+                self.assertEqual(main("status"), 3)
+                (cfg / "launch-approval.json").unlink()
+                self.assertEqual(main("upgrade_init"), 0)
+
+                def drift(fd):
+                    return b"90000000" if replied and os.path.samestat(os.fstat(fd), original) else mount(fd)
+
+                def stopped(*_):
+                    replied.append(True)
+                    return 0
+
+                replied = []
+                with patch.object(p, "fd_mount_id", side_effect=drift), \
+                        patch.object(worker, "lifetime_request", side_effect=stopped):
+                    self.assertEqual(main("stop"), 1)
+                self.assertEqual(replied, [True])
+                marker.unlink()
+                for selected in (state / "worker.sock", state / "launch.pending"):
+                    selected.write_bytes(b"controlled")
+                    with patch.object(p, "fd_mount_id", side_effect=covered), \
+                            patch.object(worker, "lifetime_request", return_value=0) as request:
+                        self.assertEqual(main("stop"), 1)
+                        request.assert_not_called()
+                    selected.unlink()
+
     def test_live_status_is_bound_to_original_installation(self):
         import tempfile
         main = runpy.run_path(str(Path(__file__).resolve().parents[1] / "happy-fnos-lifecycle.py"))["main"]

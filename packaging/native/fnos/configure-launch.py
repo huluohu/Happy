@@ -286,6 +286,14 @@ def retained_mounts(stack, edges, roots, uid):
     return tuple(mounts)
 
 
+def stopped_in_app(edges, state):
+    for app, name, child, _ in edges:
+        if child == state and name == "happy-lifecycle":
+            return (worker.confirmed_stopped(state)
+                    and lifecycle["lifecycle_mount"](p, app, state, stopped=True))
+    return False
+
+
 def directory_status(stack, edges, parent, name, uid, gid):
     try:
         st = os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -313,7 +321,7 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
         p.components(path)
 
     def check_roots():
-        p.need(worker.confirmed_stopped(state), "a confirmed stopped package is required")
+        p.need(stopped_in_app(edges, state), "a confirmed stopped package is required")
         for fd, _, role in parents:
             lifecycle["private_dir"](fd, uid, gid)
             st = os.fstat(fd)
@@ -334,7 +342,7 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
         # A receipt binds the exact post-mkdir state, not just an empty
         # directory currently bearing the same name. Never reconstruct one
         # during inspection or completion.
-        p.need(worker.confirmed_stopped(state) and os.listdir(cfg) == (["happy"] if completed else [])
+        p.need(stopped_in_app(edges, state) and os.listdir(cfg) == (["happy"] if completed else [])
                and set(os.listdir(app)) == {"happy-lifecycle", "state"}
                and not os.listdir(child), "not an isolated partial setup")
         observed = {}
@@ -373,7 +381,7 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
             p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
             snapshot(child, completed=True)
             p.unchanged([edge for edge in edges if edge[2] != cfg])
-            p.need(not os.listdir(child) and worker.confirmed_stopped(state), "partial installation changed")
+            p.need(not os.listdir(child) and stopped_in_app(edges, state), "partial installation changed")
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             raise ValueError("completion unconfirmed; keep stopped and preserve both paths") from None
         return dict(request, stopped=True)
@@ -440,7 +448,7 @@ def create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state,
     # mkdir changes the parent stamps. Rewalk the same approved identities
     # and check each new leaf and the original locked lifecycle descriptor.
     p.need(set(os.listdir(app)) == {"happy-lifecycle", "state"} and os.listdir(cfg) == ["happy"]
-           and worker.confirmed_stopped(state), "installation changed during preparation")
+           and stopped_in_app(edges, state), "installation changed during preparation")
     p.unchanged(children + [edge for edge in edges if edge[2] == state])
 
 
@@ -467,7 +475,7 @@ def withdraw_review(stack, edges, state, cfg, draft, prior_pin, inputs):
 
     def check(name):
         p.need(set(os.listdir(cfg)) in ({name}, {name, "happy"}), "ambiguous launch records")
-        p.need(worker.confirmed_stopped(state), "package status changed")
+        p.need(stopped_in_app(edges, state), "package status changed")
         return p.stamp(os.stat(name, dir_fd=cfg, follow_symlinks=False))
 
     original = check(REVIEW)
@@ -524,7 +532,7 @@ def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin,
         retained = {APPROVAL, REVIEW} if moved else {APPROVAL}
         p.need(names in (expected, expected | {"happy"}) and set(os.listdir(folder)) == retained,
                "ambiguous revocation records")
-        p.need(worker.confirmed_stopped(state), "package status changed")
+        p.need(stopped_in_app(edges, state), "package status changed")
         return os.stat(REVIEW, dir_fd=directory, follow_symlinks=False)
 
     original = check(cfg, False)
@@ -662,8 +670,9 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
+            lifecycle["private_mount"](p, edges[-1])
             lifecycle["lock_transition"](state)
-            p.need(worker.confirmed_stopped(state), "a confirmed stopped package is required")
+            p.need(stopped_in_app(edges, state), "a confirmed stopped package is required")
             p.unchanged(edges)
             if action in DIRECTORY_ACTIONS:
                 return prepare_directories(stack, edges, state, fd, draft, files, lock, pin, action,
@@ -687,7 +696,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                                priorApprovalSHA256=approval_pin, separateWritableMounts=True)
                 p.need(confirm(request), "upgrade approval cancelled")
                 p.need(proposal(files, lock, pin) == draft, "installed inputs changed")
-                p.need(worker.confirmed_stopped(state), "package status changed")
+                p.need(stopped_in_app(edges, state), "package status changed")
                 p.need(retained_mounts(stack, edges, review["roots"], uid) == original,
                        "retained storage mounts changed")
                 p.unchanged(edges)
@@ -697,7 +706,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 original = retained_storage(stack, edges, review, archive, prior_pin, uid, gid,
                                             draft.get("mediaRegistrationSHA256"), approval_pin)
                 p.need(proposal(files, lock, pin) == draft, "installed inputs changed")
-                p.need(worker.confirmed_stopped(state), "package status changed")
+                p.need(stopped_in_app(edges, state), "package status changed")
                 # The release readback above can be slow. A same-inode bind
                 # or read-only remount need not change stat. Retain the first
                 # handles while reopening both names in their original roles.
@@ -720,7 +729,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                        "revocation cancelled")
                 p.need(proposal(files, lock, pin, revoking=True) == draft, "reviewed inputs changed; review again")
                 p.unchanged(edges)
-                p.need(worker.confirmed_stopped(state), "package status changed")
+                p.need(stopped_in_app(edges, state), "package status changed")
                 return dict(draft, archive=archive_pair(fd, uid, gid, pins))
             existing = os.listdir(fd)
             creating_review = REVIEW not in existing
@@ -730,7 +739,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             # An interrupted first write is resumable only if the private
             # review still matches every approved byte and live directory.
             p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
-            p.need(worker.confirmed_stopped(state), "package status changed")
+            p.need(stopped_in_app(edges, state), "package status changed")
             p.need(proposal(files, lock, pin) == draft, "folder registration or release changed")
             if upgrade:
                 # Creating REVIEW changes only the configuration directory's
@@ -743,7 +752,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.read_review(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], uid, gid, stack, seen)
                 p.need(retained_mounts(stack, seen, review["roots"], uid) == original,
                        "retained storage mounts changed")
-                p.need(worker.confirmed_stopped(state), "package status changed")
+                p.need(stopped_in_app(edges, state), "package status changed")
                 if creating_review:
                     edges = [edge for edge in edges if not os.path.samestat(st, os.fstat(edge[2]))]
                 p.unchanged(edges)
@@ -778,6 +787,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             stack.callback(os.close, state)
             lifecycle["private_dir"](state, uid, gid)
             edges.append((app_fd, "happy-lifecycle", state, p.stamp(os.fstat(state))))
+            p.need(lifecycle["lifecycle_mount"](p, app_fd, state), "unconfirmed lifecycle mount")
             marker = b"happy-fnos-owned-worker-v1\n"
             p.need(set(os.listdir(state)) == {"launch.pending", "worker.sock"},
                    "no active launch to check")
@@ -789,12 +799,14 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                                     review["roots"]["target"]["path"], uid, gid)
                 p.need(proposal(files, lock, pin) == draft, "approved inputs changed")
                 p.unchanged(edges)
+                p.need(lifecycle["lifecycle_mount"](p, app_fd, state), "unconfirmed lifecycle mount")
                 return {"ownerStatus": mode}
             # Same bounded, same-actor request used by launch_and_wait.
             # A positive reply is a point-in-time report, not a login.
             p.need(worker.lifetime_request(state, "ready") == 0, "worker readiness unconfirmed")
             p.need(proposal(files, lock, pin) == draft, "approved inputs changed")
             p.unchanged(edges)
+            p.need(lifecycle["lifecycle_mount"](p, app_fd, state), "unconfirmed lifecycle mount")
             return dict(draft, enabled=True, workerReportedReady=True)
     return dict(draft, enabled=True, approvalSHA256=digest)
 
