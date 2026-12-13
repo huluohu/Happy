@@ -131,6 +131,101 @@ class ConfigureLaunch(unittest.TestCase):
             self.assertEqual(self.grant.read_bytes(), raw)
             self.assertTrue(os.path.samestat(before, self.grant.stat()))
 
+    def test_finish_existing_grant_after_late_sync_failure(self):
+        f = self.f
+        finish = [*self.args[:-1], "finish-manual-start"]
+        self.assertEqual(self.call(*finish, "--grant-id", "1:1").returncode, 1)
+        self.assertFalse(self.grant.exists())
+        # Interrupt the original publish after no-replace, before directory sync.
+        source = self.command.read_text()
+        marker = "                publish(pending, directory)\n"
+        self.assertEqual(source.count(marker), 1)
+        self.command.write_text(source.replace(marker, marker + '                raise OSError("fixture")\n'))
+        self.assertEqual(self.call(*self.args).returncode, 1)
+        self.command.write_text(source)
+        original = self.grant.stat()
+        self.assertEqual(self.call(*self.args).returncode, 1)
+        self.assertEqual(self.call(*finish).returncode, 2)
+        finish.extend(["--grant-id", f"{original.st_dev}:{original.st_ino}"])
+        self.assertEqual(self.call(*finish).returncode, 1)  # Missing state lock, no implicit creation.
+        (f.app/"state.json.lock").touch(mode=0o600)
+        for _ in range(2):
+            result = self.call(*finish)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"existing", result.stdout)
+            self.assertTrue(os.path.samestat(original, self.grant.stat()))
+            self.assertEqual(self.grant.read_text(), f.digest + "\n")
+        self.assertFalse((f.app/"worker-started").exists())
+        self.assertEqual(f.invoke("status"), 3)
+
+    def test_finish_will_not_create_repair_or_replace_any_grant(self):
+        f = self.f
+        finish = [*self.args[:-1], "finish-manual-start"]
+        self.assertEqual(self.call(*self.args).returncode, 0)
+        original = self.grant.stat()
+        finish.extend(["--grant-id", f"{original.st_dev}:{original.st_ino}"])
+        (f.app/"state.json.lock").touch(mode=0o600)
+        def refused():
+            before = self.grant.read_bytes()
+            self.assertEqual(self.call(*finish).returncode, 1)
+            self.assertEqual(self.grant.read_bytes(), before)
+            self.assertTrue(os.path.samestat(original, self.grant.stat()))
+        self.grant.write_text("0"*64+"\n")
+        refused()
+        self.grant.write_text(f.digest+"\n")
+        self.grant.chmod(0o644)
+        refused()
+        self.grant.chmod(0o600)
+        (f.app/"management-ca.pem").write_text("changed")
+        refused()
+        (f.app/"management-ca.pem").write_text("fixture")
+        (f.app/"active").mkdir()
+        refused()
+        self.assertEqual(list((f.app/"active").iterdir()), [])
+
+    def test_authorization_blocks_during_local_maintenance_and_registration_change(self):
+        f = self.f
+        lock = f.app/"state.json.lock"
+        lock.touch(mode=0o600)
+        with lock.open("rb") as file:
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX)
+            self.assertEqual(self.call(*self.args).returncode, 1)
+            self.assertFalse(self.grant.exists())
+        # A registration discovered only after input checks is not the
+        # reviewed initial selection, even when valid as a single volume.
+        changed = f.app/"file-folders-enrolled-v1.json"
+        marker = '                hooks["check_start_inputs"](app, exe)\n'
+        source = self.command.read_text()
+        self.assertEqual(source.count(marker), 1)
+        registration = ('{"store":"fs-'+"0"*32+'","owner":"'+"1"*64+'","epoch":"'+"2"*64+'"}')
+        self.command.write_text(source.replace(marker, marker +
+            '                (app/"file-folders-enrolled-v1.json").write_text('+repr(registration)+')\n'))
+        self.assertEqual(self.call(*self.args).returncode, 1)
+        self.assertEqual(changed.read_text(), registration)
+        self.assertFalse(self.grant.exists())
+        self.command.write_text(source)
+        self.assertEqual(self.call(*self.args).returncode, 0)
+
+    def test_finish_rejects_replaced_grant_and_busy_state(self):
+        f = self.f
+        lock = f.app/"state.json.lock"
+        lock.touch(mode=0o600)
+        self.assertEqual(self.call(*self.args).returncode, 0)
+        original = self.grant.stat()
+        finish = [*self.args[:-1], "finish-manual-start", "--grant-id", f"{original.st_dev}:{original.st_ino}"]
+        with lock.open("rb") as file:
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX)
+            self.assertEqual(self.call(*finish).returncode, 1)
+        self.assertEqual(self.call(*finish).returncode, 0)
+        other = f.app/"replacement"
+        other.write_bytes(self.grant.read_bytes())
+        other.chmod(0o600)
+        replacement = other.stat()
+        other.replace(self.grant)
+        self.assertEqual(self.call(*finish).returncode, 1)
+        self.assertTrue(os.path.samestat(replacement, self.grant.stat()))
+        self.assertFalse((f.app/"worker-started").exists())
+
     def test_revoke_is_repeatable_without_start_or_private_preflight_and_allows_regrant(self):
         f = self.f
         revoke = [*self.args[:-1], "revoke-manual-start"]

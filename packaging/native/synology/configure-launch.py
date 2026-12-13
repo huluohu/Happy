@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Grant or revoke manual start for a reviewed Happy binary. Never start or stop a service."""
 import argparse
+from contextlib import ExitStack
 import ctypes
 import fcntl
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import pwd
 import re
 import runpy
+import stat
 import subprocess
 import tempfile
 
@@ -55,7 +57,9 @@ def withdraw(app, directory, pin, check_identity):
     require("enable" not in os.listdir(directory))
 
 
-def configure(pin, *, revoke=False):
+def configure(pin, *, revoke=False, grant_id=None):
+    finish = grant_id is not None
+    require(not finish or not revoke and re.fullmatch(r"(?:0|[1-9][0-9]*):[1-9][0-9]*", grant_id))
     require(re.fullmatch("[a-f0-9]{64}", pin))
     actor = pwd.getpwnam("Happy")
     require(os.getuid() == os.geteuid() == actor.pw_uid > 0
@@ -80,7 +84,7 @@ def configure(pin, *, revoke=False):
 
             def stopped():
                 check_identity()
-                require((revoke or not os.path.lexists(app/"enable"))
+                require((revoke or finish or not os.path.lexists(app/"enable"))
                         and hooks["service"](app, "check-stopped") == 3)
 
             stopped()
@@ -97,24 +101,79 @@ def configure(pin, *, revoke=False):
 
                     withdraw(app, directory, pin, current_install)
                 return
-            with hooks["product"](target, pin) as exe, tempfile.TemporaryDirectory(
-                    prefix=".launch-", dir=f"/proc/self/fd/{directory}") as tmp:
-                pending = Path(tmp)/"grant"
-                with pending.open("xb") as out:
-                    os.fchmod(out.fileno(), 0o600)
-                    out.write((pin+"\n").encode("ascii"))
-                    out.flush()
-                    os.fsync(out.fileno())
-                inputs = PendingInputs(app, pending)
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with ExitStack() as scope:
+                def stamp(info):
+                    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
+
+                def entry(name):
+                    try:
+                        return stamp(os.stat(name, dir_fd=directory, follow_symlinks=False))
+                    except FileNotFoundError:
+                        return None
+
+                # Never synthesize a missing legacy lock or silently accept a
+                # change from registered to unregistered during the checks.
+                state = entry("state.json.lock")
+                require(not finish or state is not None)
+                if state is not None:
+                    meta = os.stat("state.json.lock", dir_fd=directory, follow_symlinks=False)
+                    require(stamp(meta) == state and stat.S_ISREG(meta.st_mode) and meta.st_size == 0
+                            and stat.S_IMODE(meta.st_mode) == 0o600 and meta.st_uid == actor.pw_uid
+                            and meta.st_nlink == 1)
+                    fd = os.open("state.json.lock", os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY, dir_fd=directory)
+                    scope.callback(os.close, fd)
+                    require(stamp(os.fstat(fd)) == state)
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                registration = entry("file-folders-enrolled-v1.json")
+
+                def unchanged():
+                    check_identity()
+                    names = os.listdir(directory)
+                    require("active" not in names and not any(n.startswith("stopped-") for n in names)
+                            and entry("state.json.lock") == state
+                            and entry("file-folders-enrolled-v1.json") == registration)
+
+                unchanged()
+                exe = scope.enter_context(hooks["product"](target, pin))
+                binary = stamp(os.fstat(exe.fileno()))
+                if finish:
+                    grant = scope.enter_context(hooks["regular"](app/"enable", {actor.pw_uid}, 0o600, 65))
+                    existing = stamp(os.fstat(grant.fileno()))
+                    require(grant_id == f"{existing[0]}:{existing[1]}")
+                    require(grant.read(66) == (pin+"\n").encode("ascii"))
+                    inputs = app
+                else:
+                    tmp = scope.enter_context(tempfile.TemporaryDirectory(
+                        prefix=".launch-", dir=f"/proc/self/fd/{directory}"))
+                    pending = Path(tmp)/"grant"
+                    with pending.open("xb") as out:
+                        os.fchmod(out.fileno(), 0o600)
+                        out.write((pin+"\n").encode("ascii"))
+                        out.flush()
+                        os.fsync(out.fileno())
+                    inputs = PendingInputs(app, pending)
                 snapshot = hooks["private_inputs"](inputs, pin)
                 hooks["check_start_inputs"](app, exe)
                 hooks["enrolled_media"](app, target, exe)
-                stopped()
-                with hooks["product"](target, pin) as current:
-                    require(os.path.samestat(os.fstat(exe.fileno()), os.fstat(current.fileno())))
-                require(hooks["private_inputs"](inputs, pin) == snapshot)
+
+                def reviewed():
+                    unchanged()
+                    with hooks["product"](target, pin) as current:
+                        require(stamp(os.fstat(current.fileno())) == binary)
+                    require(hooks["private_inputs"](inputs, pin) == snapshot)
+                    if finish:
+                        require(entry("enable") == existing)
+                    unchanged()
+
+                reviewed()
+                if finish:
+                    os.fsync(grant.fileno())
+                    os.fsync(directory)
+                    reviewed()
+                    return
                 publish(pending, directory)
-            os.fsync(directory)
+                os.fsync(directory)
         finally:
             os.close(directory)
     finally:
@@ -124,15 +183,23 @@ def configure(pin, *, revoke=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--binary-sha256", action="append", required=True, help="approved installed Happy ELF digest")
-    parser.add_argument("--confirm", action="append", choices=["allow-manual-start", "revoke-manual-start"], required=True)
+    parser.add_argument("--confirm", action="append", choices=["allow-manual-start", "revoke-manual-start",
+                                                             "finish-manual-start"], required=True)
+    parser.add_argument("--grant-id", action="append", help="reviewed enable DEV:INO; only for finish-manual-start")
     args = parser.parse_args(argv)
     if len(args.binary_sha256) != 1 or len(args.confirm) != 1:
         parser.error("supply each grant argument exactly once")
     revoke = args.confirm[0] == "revoke-manual-start"
+    finish = args.confirm[0] == "finish-manual-start"
+    if len(args.grant_id or []) != int(finish):
+        parser.error("finish-manual-start alone requires one --grant-id DEV:INO")
     try:
-        configure(args.binary_sha256[0], revoke=revoke)
+        configure(args.binary_sha256[0], revoke=revoke, grant_id=args.grant_id[0] if finish else None)
     except (OSError, KeyError, ValueError, TypeError, RecursionError, subprocess.SubprocessError):
         parser.exit(1, "Manual authorization change not confirmed. Check package identity, stopped state, deployment and existing enable file before retrying.\n")
+    if finish:
+        print("Confirmed existing manual start grant. Happy was not started.")
+        return
     print("Manual start is not authorized." if revoke else "Manual start granted. Happy was not started.")
 
 

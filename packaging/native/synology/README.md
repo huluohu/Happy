@@ -236,6 +236,25 @@ owner, replace an existing grant or start Happy. Use the normal package
 start action separately. If the result is uncertain, inspect the existing
 grant before retrying. Never reuse a previous version's approval.
 
+If the grant command failed **after** publishing `enable`, do not assume
+manual launch is blocked. With Happy stopped and the existing state lock
+available, the same package user can recheck and sync the existing grant.
+First review that specific file and its decimal device and inode
+(`DEV:INO`), the installed binary and the intended launch inputs. Do not
+derive approval from a file merely because it occupies the expected path.
+
+```sh
+/usr/bin/python3 -IBS /var/packages/Happy/target/share/happy/maintenance/configure-launch.py \
+  --binary-sha256 "$APPROVED_ELF_SHA256" --confirm finish-manual-start \
+  --grant-id "$APPROVED_ENABLE_DEV_INO"
+```
+
+This confirms the reviewed grant as it stands now, not the history of the
+previous command or a successful startup. It never creates or replaces a
+grant. A missing grant, unavailable state lock, changed file, failed sync or
+unverified inputs leave the result unconfirmed. Do not manufacture a lock;
+resolve the cause before retrying or withdrawing permission.
+
 To withdraw that permission without uninstalling Happy, stop the package
 first. As the same package user, outside any callback, run:
 
