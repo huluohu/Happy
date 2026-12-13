@@ -741,16 +741,21 @@ class NativeAPKs(unittest.TestCase):
         self.assertEqual(out.getvalue().split(), ["openwrt_pair_sha256", pins[0],
                                                  "openwrt_ipk_pair_sha256", pins[1]])
 
-    def received(self):
-        _, tool = self.combined()
+    def received(self, *, apks_only=False):
+        if apks_only:
+            self.patch(pair, "load", side_effect=AssertionError("no IPK toolchain"))
+            tool = self.patch(pair.subprocess, "run", side_effect=AssertionError("no external process"))
+        else:
+            _, tool = self.combined()
         pair.build(**self.options)
         self.output = self.output.rename(self.root/"received")
         options = {k: v for k, v in self.options.items()
                    if k not in ("output", "native_version", "signing_key", "ipk_signing_key")}
         options["public_key"] = self.public.rename(self.root/"other.pem")
         options.update(pair=self.output, tree=self.source["sourceTree"],
-                       receipt_sha256=pair.native.digest(self.output/"openwrt-pair.json"),
-                       ipk_receipt_sha256=pair.native.digest(self.output/"opkg-24.10/openwrt-ipk-pair.json"))
+                       receipt_sha256=pair.native.digest(self.output/"openwrt-pair.json"))
+        if not apks_only:
+            options["ipk_receipt_sha256"] = pair.native.digest(self.output/"opkg-24.10/openwrt-ipk-pair.json")
         for arch, record in self.records.items():
             options[arch+"_binary"] = Path(json.loads(record.read_bytes())["path"])
         tool.reset_mock()
@@ -794,8 +799,8 @@ class NativeAPKs(unittest.TestCase):
         self.builder.side_effect = AssertionError("no new signing")
         return options, tool
 
-    def indexes(self):
-        options, tool = self.received()
+    def indexes(self, *, apks_only=False):
+        options, tool = self.received(apks_only=apks_only)
         signing = self.root/"explicit-placeholder"
         signing.touch(mode=0o600)
         signing.write_bytes(b"placeholder, no private material")
@@ -849,8 +854,8 @@ class NativeAPKs(unittest.TestCase):
         pair.apk.bounded_adbdump.side_effect = stock
         return options
 
-    def index_cli(self, options, *tail, reject=False):
-        argv = [str(path), "--build-indexes", *APKPairCLI().argv(options)[1:], *tail]
+    def index_cli(self, options, *tail, reject=False, mode="--build-indexes"):
+        argv = [str(path), mode, *APKPairCLI().argv(options)[1:], *tail]
         with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=io.StringIO) as err, \
                 patch.object(sys, "stdout", new_callable=io.StringIO) as out:
             if reject:
@@ -862,6 +867,62 @@ class NativeAPKs(unittest.TestCase):
                 pair.main()
             self.assertNotIn("explicit-placeholder", err.getvalue()+out.getvalue())
             return out.getvalue()
+
+    def test_default_apks_verify_without_any_compatibility_feed(self):
+        opts, tool = self.received(apks_only=True)
+        argv = [str(path), "--verify-apks", *APKPairCLI().argv(opts)[1:]]
+        before = {p.name:pair.native.digest(p) for p in self.output.iterdir()}
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+            pair.main()
+        self.assertEqual(out.getvalue().split(), ["verified_openwrt_pair_sha256", opts["receipt_sha256"]])
+        self.assertEqual(tool.call_count, 2)
+        self.assertEqual(before, {p.name:pair.native.digest(p) for p in self.output.iterdir()})
+        for cmd in ([str(path), "--verify", *argv[2:]], argv+["--ipk-receipt-sha256", "a"*64],
+                    argv+["--receipt-sha256", opts["receipt_sha256"]], argv+["--signing-key", "/unused"]):
+            with patch.object(sys, "argv", cmd), patch.object(sys, "stderr", new_callable=io.StringIO), \
+                    self.assertRaises(SystemExit):
+                pair.main()
+        self.assertEqual(tool.call_count, 2)
+
+    def test_default_apk_indexes_require_exact_pair_and_separate_approval(self):
+        opts = self.indexes(apks_only=True)
+        def run(options, *tail, reject=True):
+            return self.index_cli(options, *tail, mode="--build-apk-indexes", reject=reject)
+        self.index_cli(opts, reject=True)  # The four-output mode still needs the IPKs.
+        run(opts, "--ipk-amd64-host", str(self.root))
+        run(opts, "--index-signing-key", str(opts["index_signing_key"]))
+        run({k:v for k,v in opts.items() if k != "index_signing_key"})
+        run(dict(opts, index_public_key=opts["public_key"], index_public_key_sha256=opts["public_key_sha256"]))
+        run(dict(opts, arm64_host=opts["amd64_host"]))
+        for key in ("revision", "tree", "receipt_sha256", "public_key_sha256", "amd64_sha256", "arm64_sha256"):
+            run(dict(opts, **{key:"f"*len(opts[key])}))
+        extra = self.output/"opkg-24.10"
+        extra.mkdir()
+        run(opts)
+        extra.rmdir()
+        package = next(self.output.glob("*-aarch64_generic.apk"))
+        saved = package.read_bytes()
+        package.write_bytes(saved+b"changed")
+        run(opts)
+        package.write_bytes(saved)
+        self.assertFalse(self.signs)
+        self.assertFalse(opts["output"].exists())
+        result = run(opts, reject=False)
+        self.assertEqual(len(self.signs), 2)
+        self.assertEqual(len(set(self.index_checks)), 2)
+        for label in ("x86_64", "aarch64_generic"):
+            folder = opts["output"]/label
+            name = "happy-1.2.3-r1-"+label+".apk"
+            self.assertEqual({p.name for p in folder.iterdir()}, {"packages.adb", name})
+            self.assertEqual((folder/name).read_bytes(), (self.output/name).read_bytes())
+            self.assertIn(label+" "+pair.native.digest(folder/"packages.adb"), result)
+
+    def test_default_apk_indexes_no_partial_result_on_second_leg_refusal(self):
+        opts = self.indexes(apks_only=True)
+        self.reject_index = True
+        self.index_cli(opts, mode="--build-apk-indexes", reject=True)
+        self.assertEqual(len(self.index_checks), 2)
+        self.assertFalse(opts["output"].exists())
 
     def test_index_pair_from_moved_release(self):
         opts = self.indexes()
