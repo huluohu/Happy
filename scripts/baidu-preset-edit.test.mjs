@@ -92,6 +92,8 @@ async function scenario(kind){
   const commits=[];
   const direct=typeof kind==="string"&&kind.startsWith("direct-verify-")?kind.slice("direct-verify-".length):"";
   let payloadSeen, compareBatchReads=0, delayedOriginal;
+  const invalidSingle=direct.startsWith("single-bad-")?direct.slice("single-bad-".length):"";
+  let invalidReplyPending=!!invalidSingle;
   const holdOriginal=direct==="stale-status";
   const batchAuth=typeof kind==="string"&&kind.startsWith("device-grant-")?kind.slice("device-grant-".length):"";
   let redirectStatus=false, batchWritable=true;
@@ -690,6 +692,18 @@ async function scenario(kind){
         if(direct==="wrong")return result({code:"baidu_recovery_account_unverified"},412);
         if(direct==="swap"||direct==="single-swap")grant=grantB;
         if(direct==="offline")failStatus=true;
+        if(invalidReplyPending){
+          invalidReplyPending=false;
+          const reply=result({result:"equal"});
+          if(invalidSingle==="redirect")reply.redirected=true;
+          if(invalidSingle==="201"||invalidSingle==="202")reply.status=Number(invalidSingle); // fetch.ok is true
+          if(invalidSingle==="extra")reply.json=async()=>({result:"equal",other:"conflict"});
+          if(invalidSingle==="unknown")reply.json=async()=>({result:"stored"});
+          if(invalidSingle==="empty")reply.json=async()=>null;
+          if(invalidSingle==="delayed")reply.json=()=>new Promise(resolve=>{finishRead=()=>resolve({result:"equal",stale:true});});
+          if(invalidSingle==="invalid")reply.json=async()=>{throw Error("truncated");};
+          return reply;
+        }
         const reply=route==="verify-file"?result({result:"equal"}):result({results:["equal","conflict"]});
         if(direct==="late")return new Promise(resolve=>{finishRead=()=>resolve(reply);});
         return reply;
@@ -713,6 +727,7 @@ async function scenario(kind){
       assert.deepEqual(JSON.parse(init.body),{name:"original.txt",size:originalBody.length,
         sha256:createHash("sha256").update(originalBody).digest("hex"),grant:grantA});
       if(prior){
+        if(prior==="redirect")return {...result({result:"equal"}),redirected:true};
         if(prior==="after")grant=grantB;
         if(prior==="unavailable")failStatus=true;
         if(prior==="moved")setupFolder="/new";
@@ -1981,6 +1996,18 @@ async function scenario(kind){
       files[1].arrayBuffer=async()=>{grant=grantB;return read();};
     }
     const done=run.click();
+    if(invalidSingle==="delayed"){
+      while(!finishRead)await tick();
+      field.listeners.change();
+      await run.click();
+      finishRead();
+      await done;
+      assert.equal(query("file-result")?.dataset.baiduVerifyFileResult,"equal");
+      assert.equal(query("unconfirmed"),null);
+      assert.deepEqual(posts(),["verify-file","verify-file"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(direct==="late"){
       while(!finishRead)await tick();
       await query("file-open").click();
@@ -1989,6 +2016,21 @@ async function scenario(kind){
     await done;
     const skipped=["before","hash","move"].includes(direct);
     assert.deepEqual(posts(),skipped?[]:[single?"verify-file":"verify-files"]);
+    if(invalidSingle){
+      assert.equal(query("file-result"),null,"no verdict for a noncanonical comparison");
+      assert.ok(query("unconfirmed")?.isConnected);
+      assert.equal(field.value,"");
+      await run.listeners.click();
+      assert.deepEqual(posts(),["verify-file"],"no retry with the retired selection");
+      field.files=files;
+      field.listeners.change();
+      await run.click();
+      assert.equal(query("file-result")?.dataset.baiduVerifyFileResult,"equal");
+      assert.equal(query("unconfirmed"),null);
+      assert.deepEqual(posts(),["verify-file","verify-file"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(!skipped&&!single){
       assert.equal(compareBatchReads,direct==="between"?0:1,"fresh replacement directory must never receive an earlier selection");
     }
@@ -2775,6 +2817,17 @@ async function scenario(kind){
     await pane.querySelector("[data-baidu-manual-recovery]").click();
     const compare= pane.querySelector("[data-baidu-verify-file-input]");
     compare.files=input.files;
+    if(prior==="redirect"){
+      const row=area.querySelector("[data-baidu-device-receipt=unconfirmed]");
+      const run=row.querySelector("[data-baidu-verify-file-run]");
+      await run.click();
+      assert.ok(row.isConnected&&row.querySelector("[data-baidu-verify-unconfirmed]"));
+      assert.equal(row.querySelector("[data-baidu-verify-file-result]"),null);
+      await run.listeners.click();
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/upload/preview","/api/cloud-storage/baidu/upload/commit","/api/cloud-storage/baidu/verify-file"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(prior){
       if(prior==="before")grant=grantB;
       if(prior==="folder")setupFolder="/new";
@@ -4263,6 +4316,10 @@ for(const phase of ["before","hash","during","redirect-review","refused-review",
 
 for(const phase of ["complete","stopped","current","replaced","unknown","redirect","wrong-account","late","post-window-replaced","post-window-offline","post-window-current","post-window-active"])
   test("Baidu terminal pair rechecks the original owner at the job deadline: "+phase,()=>scenario("terminal-window-"+phase));
+
+for(const mode of ["redirect","201","202","extra","unknown","empty","invalid","delayed"])
+  test("Baidu manual single check rejects a noncanonical reply and requires fresh selection: "+mode,()=>scenario("direct-verify-single-bad-"+mode));
+test("Baidu manual redirected check never settles or replays an unconfirmed upload",()=>scenario("manual-prior-redirect"));
 
 for(const flow of ["single","multi","wrong","before","hash","move","swap","single-swap","offline","late","between","stale-status","redirect","wrong-batch"])
   test("Owner checks local files against the original approved directory: "+flow,()=>scenario("direct-verify-"+flow));

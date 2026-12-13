@@ -2728,7 +2728,7 @@
           picker.dataset.baiduVerifyFileInput="";
           const output=add(mount,"div");
           output.setAttribute("role","status");
-          let selection=0, accountRefused=false;
+          let selection=0, accountRefused=false, reselect=false;
           // Keep the explicit one-way directory rechecks in addition to
           // the job-bound receipt checks for both scheduled directions.
           const checkDirectory=!expected?.pairReceipt;
@@ -2767,9 +2767,9 @@
             return false;
           };
           const clearResult=()=>{delete output.dataset.baiduVerifyFileResult;output.replaceChildren()};
-          picker.addEventListener("change",()=>{selection++;clearResult()});
+          picker.addEventListener("change",()=>{selection++;reselect=false;clearResult()});
           button(mount,t("baiduVerifyFileRun"),async()=>{
-            if(accountRefused||!picker.isConnected||!current())return;
+            if(accountRefused||reselect||!picker.isConnected||!current())return;
             const selected=++selection;
             clearResult();
             const files=Array.from(picker.files||[]);
@@ -2802,7 +2802,18 @@
                 if(current()&&selected===selection)closeSelection();
                 return;
               }
-              response=await reply.json();
+              if(!isBatch&&!expected?.scheduled){
+                if(reply.status===200&&!reply.redirected){
+                  try{response=await reply.json();}catch{ /* Incomplete read, not a verdict. */ }
+                }
+                if(!current()||selected!==selection)return;
+                if(!response||Object.keys(response).length!==1||!["equal","conflict","not-visible","unverified"].includes(response.result)){
+                  reselect=true;
+                  picker.value="";
+                  add(output,"p",t("baiduCompare-unverified")).dataset.baiduVerifyUnconfirmed="";
+                  return;
+                }
+              }else response=await reply.json();
             } catch(error) {
               if(!current()||selected!==selection)return;
               if(isBatch&&error.batchGrantChanged)return closeSelection();
