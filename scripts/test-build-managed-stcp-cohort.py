@@ -419,6 +419,137 @@ class Cohort(unittest.TestCase):
         with self.assertRaises(ValueError):
             cohort.verify_service(self.dest, self.commit, pin)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_stage_service_reopens_exact_checker_and_only_selected_arch(self):
+        from io import StringIO
+        checker = self.stage_script()
+        self.invoke(checker=True)
+        raw = (self.dest/'cohort.json').read_bytes()
+        pin = sha256(raw).hexdigest()
+        report = json.loads(raw)
+        for arch in cohort.ARCHES:
+            output = self.root/('install-' + arch)
+            argv = ['--source-commit', self.commit, '--directory', str(self.dest), '--cohort-sha256', pin,
+                    '--arch', arch, '--output', str(output)]
+            with patch('sys.stdout', StringIO()), patch('sys.stderr', StringIO()), \
+                 patch.object(cohort.subprocess, 'run', side_effect=AssertionError), \
+                 patch.object(cohort.subprocess, 'check_output', side_effect=AssertionError):
+                with self.assertRaises(SystemExit):
+                    cohort.verify_cli(argv + ['--arch', arch], staging=True)
+                with self.assertRaises(SystemExit):
+                    cohort.verify_cli(argv + ['--frpc-sha256', '9'*64], staging=True)
+                self.assertFalse(output.exists())
+                cohort.verify_cli(argv, staging=True)
+            kit = output/'happy-managed-stcp'
+            self.assertEqual({p.name for p in output.iterdir()}, {'handoff.json', kit.name})
+            self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o700)
+            self.assertEqual({p.name for p in kit.iterdir()}, {arch, 'build-managed-stcp.py'})
+            self.assertEqual((kit/'build-managed-stcp.py').read_bytes(), checker)
+            self.assertEqual(cohort.bundle_pin(kit/arch, arch), report['bundles'][arch])
+            self.assertEqual(json.loads((output/'handoff.json').read_bytes()), {
+                'format': 'happy-managed-stcp-handoff-v1', 'sourceCommit': self.commit, 'linux': arch,
+                'cohortSHA256': pin, 'bundleSHA256': report['bundles'][arch],
+                'scriptSHA256': sha256(checker).hexdigest()})
+            for path in (kit/arch).iterdir():
+                self.assertEqual(path.read_bytes(), (self.dest/arch/path.name).read_bytes())
+                self.assertFalse(path.samefile(self.dest/arch/path.name))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_stage_service_requires_explicit_matching_client(self):
+        self.stage_script()
+        archives = [self.root/arch for arch in cohort.ARCHES]
+        for path in archives:
+            path.write_bytes(path.name.encode())
+        pins = [sha256(path.read_bytes()).hexdigest() for path in archives]
+        def checked(arch, raw):
+            self.assertEqual(arch.encode(), raw)
+            return {'frpc': raw, 'frps': b'not-client', 'LICENSE': b'notice'}
+        with patch.dict(cohort.supplement, {'checked_members': checked}), \
+             patch.dict(cohort.pair['CLIENT_PINS'], dict(zip(cohort.ARCHES, pins))):
+            self.invoke(archives, checker=True)
+            pin = sha256((self.dest/'cohort.json').read_bytes()).hexdigest()
+            def stage(name, client):
+                out = self.root/name
+                cohort.stage_service(self.dest, self.commit, pin, archives, pins, 'arm64', out, client)
+                return out
+            with self.assertRaises(ValueError):
+                stage('wrong', pins[0])
+            self.assertFalse((self.root/'wrong').exists())
+            bare = stage('bare', None)
+            self.assertFalse(list(bare.glob('*.tar')))
+            self.assertNotIn('clientSupplement', json.loads((bare/'handoff.json').read_bytes()))
+            selected = stage('client', pins[1])
+            self.assertEqual([p.name for p in selected.glob('*.tar')], ['frpc-arm64.tar'])
+            self.assertEqual((selected/'frpc-arm64.tar').read_bytes(), (self.dest/'frpc-arm64.tar').read_bytes())
+            self.assertEqual(json.loads((selected/'handoff.json').read_bytes())['clientSupplement']['frpcSHA256'], pins[1])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_stage_service_refuses_changed_bytes_and_late_dest(self):
+        self.stage_script()
+        self.invoke(checker=True)
+        pin = sha256((self.dest/'cohort.json').read_bytes()).hexdigest()
+        out = self.root/'install'
+        def stage():
+            cohort.stage_service(self.dest, self.commit, pin, None, None, 'amd64', out, None)
+        original = cohort.copy_role
+        for name in ('happy', 'happy-frp-managed-helper', 'managed-stcp.json', 'build-managed-stcp.py'):
+            def change(*args):
+                original(*args)
+                if args[1] == name:
+                    with os.fdopen(os.open(name, os.O_WRONLY | os.O_TRUNC, dir_fd=args[2]), 'wb') as dest:
+                        dest.write((self.dest/'arm64'/name).read_bytes() if name == 'happy' else b'changed')
+            with patch.object(cohort, 'copy_role', change), self.assertRaises(ValueError):
+                stage()
+            self.assertFalse(out.exists())
+        previous = []
+        def race(*args):
+            original(*args)
+            if not previous:
+                out.mkdir()
+                previous.append(out.stat())
+        with patch.object(cohort, 'copy_role', race), self.assertRaises(FileExistsError):
+            stage()
+        self.assertTrue(os.path.samestat(previous[0], out.stat()))
+        self.assertEqual(list(out.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_stage_service_rejects_parent_or_handoff_replacement(self):
+        self.stage_script()
+        self.invoke(checker=True)
+        pin = sha256((self.dest/'cohort.json').read_bytes()).hexdigest()
+        original = cohort.copy_role
+        for swap in ('parent', 'stage'):
+            parent = self.root/swap
+            parent.mkdir(mode=0o700)
+            out = parent/'release'
+            replacements = []
+            def replace(*args):
+                original(*args)
+                if replacements:
+                    return
+                old = parent if swap == 'parent' else next(parent.iterdir())
+                old.rename(self.root/('old-' + swap))
+                old.mkdir(mode=0o700)
+                (old/'untouched').write_bytes(b'other tree')
+                replacements.append(old)
+            with patch.object(cohort, 'copy_role', replace), self.assertRaises(ValueError):
+                cohort.stage_service(self.dest, self.commit, pin, None, None, 'amd64', out, None)
+            self.assertFalse(out.exists())
+            other = replacements[0]
+            self.assertEqual(list(other.iterdir()), [other/'untouched'])
+            self.assertEqual((other/'untouched').read_bytes(), b'other tree')
+
+    def test_stage_service_bounds_each_role_before_open(self):
+        from types import SimpleNamespace
+        limits = {'happy': 128 << 20, 'happy-frp-managed-helper': 96 << 20,
+                  'FRP-LICENSE': 1 << 20, 'managed-stcp.json': 4096, 'build-managed-stcp.py': 256 << 10,
+                  'frpc-amd64.tar': 34 << 20, 'frpc-arm64.tar': 34 << 20}
+        with patch.object(cohort.os, 'open', side_effect=AssertionError('oversize role opened')):
+            for name, limit in limits.items():
+                for wrong in (0, limit + 1):
+                    with self.subTest(role=name, size=wrong), self.assertRaises(ValueError):
+                        cohort.copy_role(41, name, 42, 0o644, SimpleNamespace(st_size=wrong))
+
     def test_client_only_payload_is_bound_to_the_same_arch_and_outside_approval(self):
         archives = []
         for arch in ('amd64', 'arm64'):

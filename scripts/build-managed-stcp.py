@@ -619,9 +619,11 @@ def native_publisher(*, require_exclusive=False):
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
 
-    def publish(stage, output):
-        at_fdcwd, no_replace = -100, 1
-        if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(output), no_replace):
+    def publish(stage, output, *, source_fd=-100, dest_fd=-100):
+        # Both defaults are AT_FDCWD. An isolated handoff can anchor both
+        # names to a retained parent without reopening its original path.
+        no_replace = 1
+        if rename(source_fd, os.fsencode(stage), dest_fd, os.fsencode(output), no_replace):
             error = ctypes.get_errno()
             raise OSError(error, 'native kit renameat2(RENAME_NOREPLACE) failed: ' + os.strerror(error))
     return publish

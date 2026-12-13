@@ -195,6 +195,26 @@ python3 scripts/build-managed-stcp-cohort.py verify-service \
 若未打包客户端，去掉最后两个选项及其值。命令只核对收据声明的提交、双架构
 程序包、服务脚本和已选客户端；不证明编译来源，不安装或启动程序。
 
+在 Linux 上，可将同一套件中选定的架构整理到一个新的交接目录。输出路径必须为
+绝对路径，父目录须为自己独占的 0700 目录，且位于仓库及套件外。下例包含客户端：
+
+```sh
+python3 scripts/build-managed-stcp-cohort.py stage-service \
+  --directory "$OUT" --source-commit "$COMMIT" --cohort-sha256 "$COHORT_SHA" \
+  --arch amd64 --output "$HANDOFF" \
+  --frpc-archives "$FRPC_AMD64_TAR_GZ" "$FRPC_ARM64_TAR_GZ" \
+  --frpc-archive-sha256 "$AMD64_ARCHIVE_SHA" "$ARM64_ARCHIVE_SHA" \
+  --frpc-sha256 "$FRPC_SHA"
+```
+
+`FRPC_SHA` 为独立核对的所选架构客户端程序摘要。省略最后一项就不交付客户端；
+若原套件有客户端，即使本次不交付仍需核对两份原版归档。原套件没有客户端时省略
+以上所有 `--frpc-*` 选项。arm64 改用 `--arch arm64` 及其客户端摘要。
+交接目录内的 `happy-managed-stcp/` 包含对应主程序、辅助程序及同版检查脚本。
+可选客户端仍为单独的 tar。管理员应对照独立审核过的 `cohort.json` 核对
+`handoff.json` 的提交、架构和摘要，不能用交接清单本身替代审核。
+此命令不安装、不解包客户端、不写配置，也不启动程序。
+
 请管理员预置以下路径。程序、脚本、unit 及它们的父目录由 root 持有，组和其他用户
 均不可写，不使用符号链接或硬链接。用专门的无特权本机账号运行，UID、主 GID
 固定在 1 至 65533，不与其他服务共用。

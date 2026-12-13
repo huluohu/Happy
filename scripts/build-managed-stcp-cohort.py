@@ -15,6 +15,10 @@ import re
 import runpy
 import subprocess
 import sys
+import stat
+import secrets
+import shutil
+from contextlib import ExitStack, contextmanager
 import tempfile
 import tarfile
 
@@ -190,6 +194,10 @@ def client_receipt(arch, archive, approved):
 
 
 def verify_service(directory, commit, receipt, clients=None, pins=None):
+    approved_service(directory, commit, receipt, clients, pins)
+
+
+def approved_service(directory, commit, receipt, clients, pins):
     # Read only local delivery bytes. The pinned statement, not embedded
     # Git metadata or a live service, is the authority for the source commit.
     with pair['reviewed_directory'](directory) as fd:
@@ -227,9 +235,136 @@ def verify_service(directory, commit, receipt, clients=None, pins=None):
         for arch in ARCHES:
             pair['checked_bundle'](directory/arch, arch, report['bundles'][arch])
         pair['check_systemd_export'](fd, report['systemdChecker'])
+        return report
 
 
-def verify_cli(argv):
+def copy_role(directory, name, target, mode, before):
+    # Copy one regular file of the exact size just admitted by v3. Bound
+    # every read; never execute a supplied checker or expand a client tar.
+    limits = {'happy': 128 << 20, pair['HELPER']: 96 << 20, 'FRP-LICENSE': 1 << 20,
+              'managed-stcp.json': 4096, 'build-managed-stcp.py': 256 << 10,
+              'frpc-amd64.tar': 34 << 20, 'frpc-arm64.tar': 34 << 20}
+    need(0 < before.st_size <= limits.get(name, 0), 'invalid role size')
+    def unchanged(info):
+        return (os.path.samestat(info, before) and info.st_ctime_ns == before.st_ctime_ns
+                and info.st_size == before.st_size and stat.S_ISREG(info.st_mode))
+    src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(src, 'rb') as source, open_output(target, name) as output:
+        need(unchanged(os.fstat(src)), 'source role replaced')
+        left = before.st_size
+        while left:
+            chunk = source.read(min(left, 65536))
+            need(chunk, 'short source role')
+            output.write(chunk)
+            left -= len(chunk)
+        os.fchmod(output.fileno(), mode)
+        need(not source.read(1) and unchanged(os.fstat(src)) and
+             unchanged(os.stat(name, dir_fd=directory, follow_symlinks=False)), 'source role changed')
+
+
+def open_output(directory, name):
+    fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+    return os.fdopen(fd, 'w+b')
+
+
+def require_directory(parent, name, fd, mode):
+    current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    need(os.path.samestat(current, os.fstat(fd)) and stat.S_ISDIR(current.st_mode) and
+         current.st_uid == os.geteuid() and stat.S_IMODE(current.st_mode) == mode, 'handoff directory changed')
+
+
+@contextmanager
+def handoff_dirs(output, arch):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        def hold(parent, name):
+            fd = os.open(name, flags, dir_fd=parent)
+            stack.callback(os.close, fd)
+            require_directory(parent, name, fd, 0o700)
+            return fd
+        parent = hold(None, output.parent)
+        name = '.happy-handoff-' + secrets.token_hex(16)
+        os.mkdir(name, mode=0o700, dir_fd=parent)
+        stage = hold(parent, name)
+        try:
+            os.mkdir('happy-managed-stcp', mode=0o700, dir_fd=stage)
+            kit = hold(stage, 'happy-managed-stcp')
+            os.mkdir(arch, mode=0o700, dir_fd=kit)
+            selected = hold(kit, arch)
+            yield parent, name, stage, kit, selected
+        except BaseException:
+            # Only clean our own still-linked stage, never resolve the
+            # original output path for cleanup after a parent replacement.
+            if shutil.rmtree.avoids_symlink_attacks and sys.version_info >= (3, 11):
+                require_directory(parent, name, stage, 0o700)
+                shutil.rmtree(name, dir_fd=parent)
+            raise
+
+
+def stage_service(directory, commit, receipt, clients, pins, arch, output, client):
+    need(arch in ARCHES and output.is_absolute() and output.parent.resolve(strict=True) == output.parent
+         and not any(output.is_relative_to(root) for root in (ROOT, directory, pair['KIT'], pair['STATE']))
+         and not output.exists() and not output.is_symlink(), 'fresh private staging output required')
+    publish = pair['native_publisher'](require_exclusive=True)
+    with handoff_dirs(output, arch) as (parent, temporary, stage, kit, selected):
+        checker = 'build-managed-stcp.py'
+        archive = 'frpc-' + arch + '.tar'
+        with pair['reviewed_directory'](directory) as src, pair['reviewed_directory'](directory/arch) as programs:
+            roles = [(src, checker, kit, 0o644)]
+            for role in (*pair['FILES'], 'managed-stcp.json'):
+                mode = 0o755 if role in ('happy', pair['HELPER']) else 0o644
+                roles.append((programs, role, selected, mode))
+            if client is not None:
+                roles.append((src, archive, stage, 0o600))
+            # A complete v3 cohort and both original release inputs when
+            # present are still mandatory, even if staging only one kit.
+            observed = [os.stat(name, dir_fd=fd, follow_symlinks=False) for fd, name, _, _ in roles]
+            report = approved_service(directory, commit, receipt, clients, pins)
+            entry = {'format': 'happy-managed-stcp-handoff-v1', 'sourceCommit': commit, 'linux': arch,
+                     'cohortSHA256': receipt, 'bundleSHA256': report['bundles'][arch],
+                     'scriptSHA256': report['systemdChecker']['sha256']}
+            if client is not None:
+                extra = report.get('clientSupplements', {}).get(arch)
+                need(extra and pair['reviewed_pin'](client) == extra['frpcSHA256'] == pair['CLIENT_PINS'][arch],
+                     'independent matching client approval required')
+                entry['clientSupplement'] = extra
+            for role, before in zip(roles, observed):
+                copy_role(*role, before)
+
+        os.fchmod(selected, 0o755)
+        os.fchmod(kit, 0o755)
+        raw = (json.dumps(entry, sort_keys=True) + '\n').encode('ascii')
+        note = 'handoff.json'
+        with open_output(stage, note) as f:
+            f.write(raw)
+            os.fchmod(f.fileno(), 0o600)
+            f.seek(0)
+            need(f.read(len(raw) + 1) == raw, 'handoff readback failed')
+            saved = os.fstat(f.fileno())
+        # The manifest itself was checked in the full v3 review. Reopen
+        # the staged roles on the held directory using only its pinned bytes.
+        need(set(os.listdir(selected)) == {*pair['FILES'], 'managed-stcp.json'}, 'unexpected program file')
+        manifest = pair['check_file'](selected, 'managed-stcp.json', entry['bundleSHA256'], arch)
+        for role in pair['FILES']:
+            pair['check_file'](selected, role, manifest['files'][role], arch)
+        need(set(os.listdir(kit)) == {arch, checker}, 'unexpected kit file')
+        pair['check_systemd_export'](kit, report['systemdChecker'])
+        names = {note, 'happy-managed-stcp'}
+        if client is not None:
+            names.add(archive)
+            pair['check_file'](stage, archive, entry['clientSupplement']['sha256'], None)
+        current = os.stat(note, dir_fd=stage, follow_symlinks=False)
+        need(set(os.listdir(stage)) == names and os.path.samestat(saved, current) and
+             current.st_ctime_ns == saved.st_ctime_ns, 'incomplete handoff')
+        require_directory(kit, arch, selected, 0o755)
+        require_directory(stage, 'happy-managed-stcp', kit, 0o755)
+        require_directory(parent, temporary, stage, 0o700)
+        need(output.parent.resolve(strict=True) == output.parent, 'output parent changed')
+        require_directory(None, output.parent, parent, 0o700)
+        publish(temporary, output.name, source_fd=parent, dest_fd=parent)
+
+
+def verify_cli(argv, *, staging=False):
     parser = argparse.ArgumentParser(allow_abbrev=False,
         description='Check a dedicated v3 cohort against an approved receipt and commit. '
                     'For included clients also provide the release archives and their separate SHA-256 pins.')
@@ -238,13 +373,21 @@ def verify_cli(argv):
     parser.add_argument('--cohort-sha256', required=True)
     parser.add_argument('--frpc-archives', nargs=2, type=Path, metavar=('AMD64','ARM64'))
     parser.add_argument('--frpc-archive-sha256', nargs=2, metavar=('AMD64','ARM64'))
+    if staging:
+        parser.add_argument('--arch', choices=ARCHES, required=True)
+        parser.add_argument('--output', type=Path, required=True, help='fresh absolute path under a private 0700 folder')
+        parser.add_argument('--frpc-sha256', help='explicitly include this approved native client as a separate tar')
     options = [arg.partition('=')[0] for arg in argv if arg.startswith('--')]
     if len(set(options)) != len(options):
         parser.error('supply each option once')
     args = parser.parse_args(argv)
     try:
-        verify_service(args.directory, args.source_commit, args.cohort_sha256,
-                       args.frpc_archives, args.frpc_archive_sha256)
+        inputs = (args.directory, args.source_commit, args.cohort_sha256, args.frpc_archives, args.frpc_archive_sha256)
+        if staging:
+            stage_service(*inputs, args.arch, args.output, args.frpc_sha256)
+            print('Dedicated handoff staged; verify against independent pins before installation. Nothing started.')
+            return
+        verify_service(*inputs)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, OverflowError, tarfile.TarError):
         parser.error('dedicated cohort verification failed')
     print('Dedicated service delivery matches the approved receipt; nothing installed or started.')
@@ -351,6 +494,8 @@ def build_cli(argv):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['stage-service']:
+        sys.exit(verify_cli(sys.argv[2:], staging=True))
     if sys.argv[1:2] == ['verify-service']:
         sys.exit(verify_cli(sys.argv[2:]))
     build_cli(sys.argv[1:])
