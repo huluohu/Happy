@@ -122,7 +122,8 @@ test("actual Settings shows running build only for fresh enrolled owners and dis
         readRunningBuild: async (stamp: string) => {
           assert.equal(stamp, state.sessionStamp);
           calls++;
-          return owned;
+          if (calls === 2) throw Error("offline");
+          return calls === 1 ? owned : { ...owned, revision: "d".repeat(40) };
         },
       },
       expose: ["stateReadStatus", "state", "authenticated"],
@@ -139,11 +140,60 @@ test("actual Settings shows running build only for fresh enrolled owners and dis
   await click(host.id("running-build-read"));
   assert.equal(calls, 1);
   assert.equal(host.id("running-build-revision").text, owned.revision);
+  host.setVisibility("hidden");
+  await flush();
+  host.setVisibility("visible");
+  await flush();
+  const showsRevision = () => host.nodes().some(
+    (n) => n.props.id === "running-build-revision",
+  );
+  assert.equal(showsRevision(), false);
+  assert.equal(calls, 1);
+  await click(host.id("running-build-read"));
+  assert.equal(showsRevision(), false);
+  assert.equal(calls, 2);
+  await click(host.id("running-build-read"));
+  assert.equal(host.id("running-build-revision").text, "d".repeat(40));
   root.state.value = { ...root.state.value, canManageAccounts: false };
   await flush();
   assert.equal(
     host.nodes().some((n) => n.props.id === "running-build-read"),
     false,
   );
-  assert.equal(calls, 1);
+  assert.equal(calls, 3);
+});
+
+test("a delayed prior process cannot replace the newly reviewed server build", async (t) => {
+  const scope = "a".repeat(64) + ":1";
+  const old = Promise.withResolvers<unknown>();
+  const requests: AbortSignal[] = [];
+  const host = harness(async () => {
+    throw Error("no generic transport");
+  });
+  const view = host.mount("RunningBuildView.vue", {
+    scope,
+    currentScope: () => scope,
+    locale: "en",
+    request: (_: string, signal: AbortSignal) => {
+      requests.push(signal);
+      return requests.length === 1
+        ? old.promise
+        : Promise.resolve({ ...owned, revision: "f".repeat(40) });
+    },
+  });
+  t.after(() => view.app.unmount());
+  const late = click(host.id("running-build-read"));
+  await flush();
+  host.setVisibility("hidden");
+  await flush();
+  assert.equal(requests[0]?.aborted, true);
+  await click(host.id("running-build-read"));
+  host.setVisibility("visible");
+  await flush();
+  assert.equal(requests.length, 1);
+  await click(host.id("running-build-read"));
+  assert.equal(requests.length, 2);
+  old.resolve(owned);
+  await late;
+  assert.equal(host.id("running-build-revision").text, "f".repeat(40));
 });

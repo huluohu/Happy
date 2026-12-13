@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, shallowRef, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { Locale } from "./preferences";
 import { runningBuildMessages } from "./running-build-locales";
 import { decodeRunningBuild, type RunningBuild } from "./running-build-model";
@@ -27,9 +27,19 @@ function clear() {
   busy.value = failed.value = false;
 }
 watch(() => [props.scope, props.currentScope()], clear, { flush: "sync" });
-onUnmounted(clear);
+// The server can be replaced while Settings is in the background. Do not
+// carry the last observation or its request over to the next foreground.
+function visibilityChanged() {
+  if (document.visibilityState === "hidden") clear();
+}
+onMounted(() => document.addEventListener("visibilitychange", visibilityChanged));
+onUnmounted(() => {
+  document.removeEventListener("visibilitychange", visibilityChanged);
+  clear();
+});
 async function read() {
-  if (!authorized.value || busy.value) return;
+  if (!authorized.value || busy.value || document.visibilityState === "hidden")
+    return;
   clear();
   const scope = props.scope,
     owned = new AbortController();
@@ -37,6 +47,7 @@ async function read() {
   busy.value = true;
   const live = () =>
     current === owned &&
+    document.visibilityState !== "hidden" &&
     !owned.signal.aborted &&
     scope === props.scope &&
     scope === props.currentScope();
