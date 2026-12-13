@@ -136,6 +136,19 @@ def recover_inputs(project, review, stage):
     return pins
 
 
+def stage_project(flat, prepared, review, work):
+    """Rebuild and check one reviewed project without invoking vendor tools."""
+    stage = flat if prepared is None else work/"input"
+    expected = None if prepared is None else recover_inputs(prepared, review, stage)
+    files = qdk.approved_inputs(stage, review)
+    project, out = work/"project", work/"build"
+    roster = qdk.write_project(project, out, stage, files, review)
+    del files
+    # Always regenerate the configuration and source marker in private.
+    need(expected is None or expected == roster, "prepared controls differ from reviewed project")
+    return project, out, roster
+
+
 def build(args):
     qdk.output_path(args.output)
     prepared = getattr(args, "prepared_project", None)
@@ -145,14 +158,7 @@ def build(args):
     need(review["qdkArch"] == args.qdk_arch, "target differs from review")
     with tempfile.TemporaryDirectory(prefix=".happy-qdk-", dir=args.output.parent) as tmp:
         work = Path(tmp)
-        stage = args.input if prepared is None else work/"input"
-        expected = None if prepared is None else recover_inputs(prepared, review, stage)
-        files = qdk.approved_inputs(stage, review)
-        project, out = work/"project", work/"build"
-        roster = qdk.write_project(project, out, stage, files, review)
-        del files
-        # Always regenerate the configuration and source marker in private.
-        need(expected is None or expected == roster, "prepared controls differ from reviewed project")
+        project, out, roster = stage_project(args.input, prepared, review, work)
         guarded = vendor(args.qdk_deb, work)
         pack_data(project, roster, args.qdk_arch, work/"data.tar.gz")
         data = qdk.read_regular(work/"data.tar.gz", None, 140 << 20)

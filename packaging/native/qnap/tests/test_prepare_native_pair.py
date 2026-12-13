@@ -26,9 +26,13 @@ class PairArguments(unittest.TestCase):
                   "qdk-deb":"/input.deb", "x86_64-review-sha256":"a"*64, "arm_64-review-sha256":"b"*64}
         argv = [arg for key, value in fields.items() for arg in ("--"+key, value)]
         approved = parse(argv)
-        self.assertEqual(approved, argparse.Namespace(native_version="v1", review_dir=Path("/reviews"),
+        self.assertEqual(approved, argparse.Namespace(native_version="v1", review_dir=Path("/reviews"), prepared_projects=None,
                          output=Path("/packages"), qdk_deb=Path("/input.deb"), x86_64="a"*64, arm_64="b"*64))
         self.assertEqual(parse(["--"+k+"="+v for k, v in fields.items()]), approved)
+        flags = ["--prepared-projects", "/projects"]
+        self.assertEqual(parse(argv+flags).prepared_projects, Path("/projects"))
+        with patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit):
+            parse(argv+flags+flags)
         for key, value in fields.items():
             other = "c"*64 if key.endswith("-sha256") else "v2" if key == "native-version" else "/changed"
             for duplicate in (["--"+key, value], ["--"+key+"="+other]):
@@ -169,7 +173,7 @@ class NativePair(unittest.TestCase):
         out.mkdir()
         (out/f"Happy_1.0.0_{target}.qpkg").write_bytes(header+outer+data+footer)
 
-    def test_review_to_pair_to_join_with_fixture_vendor(self):
+    def fixture_pair(self):
         self.args.with_local_actor = True
         tool, args = self.pair_request()
         self.enterContext(patch.object(tool["builder"], "vendor", return_value=b"inert"))
@@ -179,6 +183,45 @@ class NativePair(unittest.TestCase):
             "x86_64": "e31b6572c19ec89b68817bb52549a192ca1bccce31a67c1a363a9c35c0e9da75",
             "arm_64": "0b88c0cf4d1a936721aefa5e2a9e0fe569b59530faed9d99e2c20bd05c39418e",
         }))
+        return tool, args
+
+    def test_rebuild_archived_pair_checks_both_before_vendor_and_never_falls_back(self):
+        tool, args = self.fixture_pair()
+        projects = self.f.root/"projects"
+        projects.mkdir(mode=0o700)
+        args.prepared_projects = projects
+        for target in pair.TARGETS:
+            base = args.review_dir/target
+            review = pair.qdk.review(base/"review.json", getattr(args, target))
+            files = pair.qdk.approved_inputs(base/"input", review)
+            pair.qdk.write_project(projects/target, self.f.root/("future-"+target), base/"input", files, review)
+        # Both flat inputs are still valid: a corrupt archive must not
+        # silently cause a different input source to be used.
+        with patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture) as pack:
+            for relative in ("qpkg.cfg", "arm_64/share/source.json", "arm_64/bin/happy"):
+                item = projects/"arm_64"/relative
+                saved = item.read_bytes()
+                item.write_bytes(saved+b"changed")
+                with self.subTest(member=relative), self.assertRaises(ValueError):
+                    tool["build"](args)
+                item.write_bytes(saved)
+            with patch.object(args, "output", projects/"new"), self.assertRaises(ValueError):
+                tool["build"](args)
+            tool["builder"].vendor.assert_not_called()
+            pack.assert_not_called()
+            self.assertFalse(args.output.exists())
+            for target in pair.TARGETS:
+                (args.review_dir/target/"input").rename(self.f.root/("offline-"+target))
+            tool["build"](args)
+            self.assertEqual([call.args[-1] for call in pack.call_args_list], list(pair.TARGETS))
+        receipt = json.loads((args.output/"qnap-pair.json").read_bytes())
+        self.assertEqual(receipt["binaries"], {arch:getattr(self.args, target) for target, arch in pair.TARGETS.items()})
+        self.assertEqual({row["architecture"] for row in receipt["artifacts"]}, set(pair.TARGETS.values()))
+        for row in receipt["artifacts"]:
+            self.assertEqual(row["sha256"], fixture.digest(Path(row["path"]).read_bytes()))
+
+    def test_review_to_pair_to_join_with_fixture_vendor(self):
+        tool, args = self.fixture_pair()
         def fail_second(work, project, out, target):
             if target == "arm_64":
                 raise ValueError("second package")

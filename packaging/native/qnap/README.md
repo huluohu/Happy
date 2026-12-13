@@ -110,6 +110,16 @@ python3 -IB packaging/native/qnap/build-pair.py \
   --qdk-deb "$QDK_AMD64_DEB" --output "$QNAP_OUTPUT"
 ```
 
+If the original flat inputs are offline, add
+`--prepared-projects "$ARCHIVED_PROJECTS"` to the same command. Place the
+intact outputs from `prepare-qdk-project.py` under
+`$ARCHIVED_PROJECTS/x86_64/` and `$ARCHIVED_PROJECTS/arm_64/`. Retain both
+original `$REVIEW_DIR/<selector>/review.json` files, their separately
+approved digests and both verified native products. Keep the new output
+outside the archive. Both projects are reconstructed and checked before
+the first vendor build; a missing or altered project never falls back to
+a flat input.
+
 Pass `--qnap-pair "$QNAP_OUTPUT/qnap-pair.json"` to
 `scripts/join-platform-cohort.py` instead of both single-package options.
 Both rows use `native-fresh-pair-v1`: join and detached verification

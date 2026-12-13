@@ -23,13 +23,20 @@ def build(args):
     need(reviews.is_absolute() and reviews.resolve(strict=True) == reviews and
          not output.is_relative_to(reviews) and not output.is_relative_to(prepare["ROOT"]),
          "separate absolute review and output directories required")
+    projects = getattr(args, "prepared_projects", None)
+    if projects is not None:
+        need(projects.is_absolute() and projects.resolve(strict=True) == projects
+             and not output.is_relative_to(projects),
+             "separate absolute QDK projects and output directories required")
     native.package_request([args.native_version])
     source = native.source_identity()
     revision, tree = source["sourceCommit"], source["sourceTree"]
     common, inputs, hashes = None, {}, {}
     for target, arch in prepare["TARGETS"].items():
         base = reviews/target
-        request = argparse.Namespace(input=base/"input", review=base/"review.json",
+        request = argparse.Namespace(input=base/"input" if projects is None else None,
+                                     prepared_project=None if projects is None else projects/target,
+                                     review=base/"review.json",
                                      review_sha256=getattr(args, target), qdk_arch=target, qdk_deb=args.qdk_deb)
         review = qdk.review(request.review, request.review_sha256)
         need((review["revision"],review["tree"],review["qdkArch"]) == (revision,tree,target),
@@ -42,7 +49,11 @@ def build(args):
         need(product["sha256"] == review["files"]["happy"], "review differs from native product")
         # Check both complete rosters before qbuild. The single-package builder
         # repeats each approved snapshot check immediately before use.
-        qdk.approved_inputs(request.input, review)
+        if projects is None:
+            qdk.approved_inputs(request.input, review)
+        else:
+            with tempfile.TemporaryDirectory(prefix=".qnap-project-", dir=output.parent) as tmp:
+                builder.stage_project(request.input, request.prepared_project, review, Path(tmp))
         inputs[arch] = request
         hashes[arch] = product["sha256"]
     need(native.source_identity() == source, "source changed before QDK build")
@@ -90,6 +101,8 @@ def parse(argv=None):
         parser.add_argument("--"+target+"-review-sha256", dest=target, required=True, action=StoreOnce)
     for name in ("review-dir","qdk-deb","output"):
         parser.add_argument("--"+name, type=Path, required=True, action=StoreOnce)
+    parser.add_argument("--prepared-projects", type=Path, action=StoreOnce,
+                        help="read archived x86_64/ and arm_64/ projects instead of flat review inputs")
     return parser.parse_args(argv)
 
 
