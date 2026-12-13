@@ -109,20 +109,62 @@ const copy: Record<Locale, readonly string[]> = {
   ],
 };
 const planLabels: Record<Locale, readonly string[]> = {
-  "zh-Hans": ["核对并显示客户端填表资料", "隐藏资料", "复制下方 JSON，在本机连接器或访客的空白表单中粘贴。只填入服务名、证书指纹和中继地址，不含凭据，也不会启动服务。"],
-  "zh-Hant": ["核對並顯示用戶端填表資料", "隱藏資料", "複製下方 JSON，貼到本機連接器或訪客的空白表單。僅填入服務名、憑證指紋和中繼位址，不含憑證密鑰，也不啟動服務。"],
-  "lzh-Hant": ["核而示客端之表", "隱表", "複下方 JSON，貼於本機接者或訪者空表。惟錄役名、憑書指紋、中繼位址，無密鑰，亦不啟役。"],
-  en: ["Check and show client settings", "Hide settings", "Copy the JSON into a blank local connector or visitor form. It supplies only the service name, certificate fingerprint and relay address. No credentials or automatic start."],
-  fr: ["Vérifier et afficher les réglages client", "Masquer", "Copiez le JSON dans un formulaire local vierge de connecteur ou de visiteur. Seuls le nom du service, l’empreinte du certificat et le relais sont fournis. Aucun secret ni démarrage automatique."],
-  eo: ["Kontroli kaj montri klientajn agordojn", "Kaŝi", "Kopiu la JSON en malplenan lokan formularon de konektilo aŭ vizitanto. Nur servonomo, atestila fingrospuro kaj relajsa adreso estas inkluzivitaj. Sen sekretoj aŭ aŭtomata lanĉo."],
+  "zh-Hans": [
+    "核对并显示客户端填表资料",
+    "隐藏资料",
+    "复制下方 JSON，在本机连接器或访客的空白表单中粘贴。只填入服务名、证书指纹和中继地址，不含凭据，也不会启动服务。",
+  ],
+  "zh-Hant": [
+    "核對並顯示用戶端填表資料",
+    "隱藏資料",
+    "複製下方 JSON，貼到本機連接器或訪客的空白表單。僅填入服務名、憑證指紋和中繼位址，不含憑證密鑰，也不啟動服務。",
+  ],
+  "lzh-Hant": [
+    "核而示客端之表",
+    "隱表",
+    "複下方 JSON，貼於本機接者或訪者空表。惟錄役名、憑書指紋、中繼位址，無密鑰，亦不啟役。",
+  ],
+  en: [
+    "Check and show client settings",
+    "Hide settings",
+    "Copy the JSON into a blank local connector or visitor form. It supplies only the service name, certificate fingerprint and relay address. No credentials or automatic start.",
+  ],
+  fr: [
+    "Vérifier et afficher les réglages client",
+    "Masquer",
+    "Copiez le JSON dans un formulaire local vierge de connecteur ou de visiteur. Seuls le nom du service, l’empreinte du certificat et le relais sont fournis. Aucun secret ni démarrage automatique.",
+  ],
+  eo: [
+    "Kontroli kaj montri klientajn agordojn",
+    "Kaŝi",
+    "Kopiu la JSON en malplenan lokan formularon de konektilo aŭ vizitanto. Nur servonomo, atestila fingrospuro kaj relajsa adreso estas inkluzivitaj. Sen sekretoj aŭ aŭtomata lanĉo.",
+  ],
 };
 const leaveLabels: Record<Locale, [string, string]> = {
-  "zh-Hans": ["服务端仍显示准备页面。返回仅结束本页的回执核对，不撤销服务器上的保存。请重新选择服务并审核。", "结束核对，返回修改"],
-  "zh-Hant": ["伺服器仍顯示準備頁面。返回只結束本頁的回執核對，不撤銷伺服器上的儲存。請重新選擇服務並審核。", "結束核對，返回修改"],
-  "lzh-Hant": ["主機猶示備簿。返改惟止此頁核據，不撤已存之簿。須重擇其役而審之。", "止核返改"],
-  en: ["The server still shows preparation. Leaving this check does not undo a server save. Select the service again for a new review.", "Leave receipt check and edit"],
-  fr: ["Le serveur indique la préparation. Quitter la vérification locale n’annule aucun enregistrement. Sélectionnez à nouveau le service pour un nouvel examen.", "Quitter la vérification et modifier"],
-  eo: ["La servilo ankoraŭ montras preparadon. Fini la lokan kontrolon ne malfaras konservon en la servilo. Reelektu la servon por nova revizio.", "Fini kontrolon kaj redakti"],
+  "zh-Hans": [
+    "服务端仍显示准备页面。返回仅结束本页的回执核对，不撤销服务器上的保存。请重新选择服务并审核。",
+    "结束核对，返回修改",
+  ],
+  "zh-Hant": [
+    "伺服器仍顯示準備頁面。返回只結束本頁的回執核對，不撤銷伺服器上的儲存。請重新選擇服務並審核。",
+    "結束核對，返回修改",
+  ],
+  "lzh-Hant": [
+    "主機猶示備簿。返改惟止此頁核據，不撤已存之簿。須重擇其役而審之。",
+    "止核返改",
+  ],
+  en: [
+    "The server still shows preparation. Leaving this check does not undo a server save. Select the service again for a new review.",
+    "Leave receipt check and edit",
+  ],
+  fr: [
+    "Le serveur indique la préparation. Quitter la vérification locale n’annule aucun enregistrement. Sélectionnez à nouveau le service pour un nouvel examen.",
+    "Quitter la vérification et modifier",
+  ],
+  eo: [
+    "La servilo ankoraŭ montras preparadon. Fini la lokan kontrolon ne malfaras konservon en la servilo. Reelektu la servon por nova revizio.",
+    "Fini kontrolon kaj redakti",
+  ],
 };
 const t = computed(() => copy[props.locale]);
 const first = ref(""),
@@ -153,7 +195,8 @@ function clientDefaults(wire: string) {
     !["a", "b"].includes(result.target) ||
     result.digest !== digest.value ||
     JSON.stringify(result.pins) !== JSON.stringify(props.pins)
-  ) return "";
+  )
+    return "";
   const text = JSON.stringify({
     format: "happy-managed-stcp-client-plan-v1",
     relayIP: "127.0.0.1",
@@ -161,14 +204,18 @@ function clientDefaults(wire: string) {
     namedTLSHost: "",
     clients: ["a", "b"].map((slot, i) => ({
       slot,
-      roles: i ? ["connector-secondary", "visitor-secondary"] : ["connector", "visitor"],
+      roles: i
+        ? ["connector-secondary", "visitor-secondary"]
+        : ["connector", "visitor"],
       serviceName: i ? result.second : result.first,
       certificateSHA256: result.pins[3 + i],
       retirementTarget: slot === result.target,
     })),
   });
-  return selectClientPlan(text, "connector") && selectClientPlan(text, "visitor-secondary")
-    ? text : "";
+  return selectClientPlan(text, "connector") &&
+    selectClientPlan(text, "visitor-secondary")
+    ? text
+    : "";
 }
 const busy = ref(false),
   notice = ref<number>(),
@@ -180,6 +227,19 @@ const names = [
   "a.crt",
   "b.crt",
 ];
+const conflictLabel: Record<Locale, string> = {
+  "zh-Hans": "此端口已由本机管理页面使用，请换一个监听端口。",
+  "zh-Hant": "此連接埠已由本機管理頁面使用，請另選監聽連接埠。",
+  "lzh-Hant": "此埠已供本機治事，請另擇聽埠。",
+  en: "Local management uses this port. Choose a different listener port.",
+  fr: "La gestion locale utilise déjà ce port. Choisissez un autre port d’écoute.",
+  eo: "La loka administra paĝo jam uzas ĉi tiun pordon. Elektu alian aŭskultan pordon.",
+};
+const portConflict = computed(
+  () =>
+    !!port.value &&
+    window.location.origin === "https://127.0.0.1:" + port.value,
+);
 const ready = computed(
   () =>
     !!target.value &&
@@ -193,7 +253,8 @@ const ready = computed(
     first.value !== second.value &&
     /^[1-9][0-9]{3,4}$/.test(port.value) &&
     Number(port.value) >= 1024 &&
-    Number(port.value) <= 65535,
+    Number(port.value) <= 65535 &&
+    !portConflict.value,
 );
 const controller = new AbortController();
 let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -221,12 +282,22 @@ function elapsed(at: number, mono: number) {
 // abandon the local wait; neither reuse the preview nor replay a request.
 const leaveCheck = ref<SavedReview>();
 function samePins(expected: SavedReview) {
-  return JSON.stringify(JSON.parse(expected.wire).pins) === JSON.stringify(props.pins);
+  return (
+    JSON.stringify(JSON.parse(expected.wire).pins) ===
+    JSON.stringify(props.pins)
+  );
 }
 function leaveReceipt() {
   const expected = leaveCheck.value;
-  if (!expected || !current() || busy.value || pending.value !== expected ||
-      digest.value || !samePins(expected)) return;
+  if (
+    !expected ||
+    !current() ||
+    busy.value ||
+    pending.value !== expected ||
+    digest.value ||
+    !samePins(expected)
+  )
+    return;
   leaveCheck.value = undefined;
   pending.value = undefined;
   notice.value = undefined;
@@ -240,8 +311,13 @@ async function checkReceipt(showPlan = false) {
   }
   const source = showPlan ? savedReview : pending;
   const expected = source.value;
-  if (!expected || !current() || busy.value ||
-      (showPlan ? digest.value !== expected.digest : !!digest.value)) return;
+  if (
+    !expected ||
+    !current() ||
+    busy.value ||
+    (showPlan ? digest.value !== expected.digest : !!digest.value)
+  )
+    return;
   leaveCheck.value = undefined;
   busy.value = true;
   const signal = AbortSignal.any([
@@ -423,12 +499,19 @@ onUnmounted(() => {
           :disabled="busy"
           :aria-expanded="!!plan"
           @click="checkReceipt(true)"
-        >{{ planLabels[locale][plan ? 1 : 0] }}</button>
+        >
+          {{ planLabels[locale][plan ? 1 : 0] }}
+        </button>
         <p v-if="notice" role="status">{{ t[notice] }}</p>
         <template v-if="plan">
           <p>{{ planLabels[locale][2] }}</p>
-          <textarea id="stcp-plan-json" readonly rows="7"
-            :aria-label="planLabels[locale][0]" :value="plan" />
+          <textarea
+            id="stcp-plan-json"
+            readonly
+            rows="7"
+            :aria-label="planLabels[locale][0]"
+            :value="plan"
+          />
         </template>
       </template>
     </template>
@@ -466,10 +549,15 @@ onUnmounted(() => {
           <input
             id="stcp-port"
             v-model="port"
+            :aria-invalid="portConflict"
+            :aria-describedby="portConflict ? 'stcp-port-conflict' : undefined"
             inputmode="numeric"
             maxlength="5"
             autocomplete="off"
         /></label>
+        <p v-if="portConflict" id="stcp-port-conflict" role="alert">
+          {{ conflictLabel[locale] }}
+        </p>
         <div class="actions">
           <button
             id="stcp-choose-a"
@@ -507,7 +595,12 @@ onUnmounted(() => {
       </button>
       <template v-if="leaveCheck && pending && samePins(leaveCheck)">
         <p>{{ leaveLabels[locale][0] }}</p>
-        <button id="stcp-prepare-forget" type="button" :disabled="busy" @click="leaveReceipt">
+        <button
+          id="stcp-prepare-forget"
+          type="button"
+          :disabled="busy"
+          @click="leaveReceipt"
+        >
           {{ leaveLabels[locale][1] }}
         </button>
       </template>

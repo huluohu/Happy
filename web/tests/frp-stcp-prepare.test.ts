@@ -11,6 +11,7 @@ function fixture(
   savedRead?: () => Promise<Response>,
   initiallySaved = false,
   refused = false,
+  managementPort = 8443,
 ) {
   const reads: RequestInit[] = [];
   const calls: Record<string, unknown>[] = [];
@@ -20,7 +21,7 @@ function fixture(
     },
     undefined,
     {
-      origin: "https://127.0.0.1:8443",
+      origin: "https://127.0.0.1:" + managementPort,
       api: { managementHeaders: () => ({ "X-Happy-Session": session }) },
       components: ["./FRPManagedSTCPSetup.vue"],
       globals: {
@@ -238,9 +239,14 @@ test("recheck the exact saved plan before showing only the four local role defau
   await click(f.h.id("stcp-prepare-confirm"));
   assert.equal(f.exists("stcp-plan-json"), false);
   for (changes of [
-    { first: "other" }, { target: "a" }, { port: 18444 },
-    { pins: [...pins].reverse() }, { digest: "e".repeat(64) },
-    { manifest: "f".repeat(64) }, { status: "prepare" }, { token: "private" },
+    { first: "other" },
+    { target: "a" },
+    { port: 18444 },
+    { pins: [...pins].reverse() },
+    { digest: "e".repeat(64) },
+    { manifest: "f".repeat(64) },
+    { status: "prepare" },
+    { token: "private" },
   ]) {
     await click(f.h.id("stcp-plan-show"));
     assert.equal(f.exists("stcp-plan-json"), false);
@@ -249,12 +255,25 @@ test("recheck the exact saved plan before showing only the four local role defau
   await click(f.h.id("stcp-plan-show"));
   const raw = f.h.id("stcp-plan-json").props.value ?? "";
   assert.deepEqual(JSON.parse(raw), {
-    format: "happy-managed-stcp-client-plan-v1", relayIP: "127.0.0.1",
-    relayPort: 18443, namedTLSHost: "", clients: [
-      { slot: "a", roles: ["connector", "visitor"], serviceName: "alpha",
-        certificateSHA256: pins[3], retirementTarget: false },
-      { slot: "b", roles: ["connector-secondary", "visitor-secondary"], serviceName: "beta",
-        certificateSHA256: pins[4], retirementTarget: true },
+    format: "happy-managed-stcp-client-plan-v1",
+    relayIP: "127.0.0.1",
+    relayPort: 18443,
+    namedTLSHost: "",
+    clients: [
+      {
+        slot: "a",
+        roles: ["connector", "visitor"],
+        serviceName: "alpha",
+        certificateSHA256: pins[3],
+        retirementTarget: false,
+      },
+      {
+        slot: "b",
+        roles: ["connector-secondary", "visitor-secondary"],
+        serviceName: "beta",
+        certificateSHA256: pins[4],
+        retirementTarget: true,
+      },
     ],
   });
   assert.equal(f.calls.length, 2);
@@ -273,7 +292,15 @@ test("recheck the exact saved plan before showing only the four local role defau
 test("a late plan cannot cross a hidden page or owner change", async (t) => {
   for (const hidden of [true, false]) {
     let resolve!: (r: Response) => void;
-    const f = fixture(t, false, undefined, () => new Promise<Response>((r) => { resolve = r; }));
+    const f = fixture(
+      t,
+      false,
+      undefined,
+      () =>
+        new Promise<Response>((r) => {
+          resolve = r;
+        }),
+    );
     await f.fill();
     await click(f.h.id("stcp-prepare-confirm"));
     const opening = click(f.h.id("stcp-plan-show"));
@@ -290,9 +317,12 @@ test("a late plan cannot cross a hidden page or owner change", async (t) => {
 
 function preparing(changes: Record<string, unknown> = {}) {
   const body = JSON.stringify({ status: "prepare", pins, ...changes });
-  return new Response(body, { headers: {
-    "Content-Type": "application/json", "Content-Length": String(body.length),
-  } });
+  return new Response(body, {
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Length": String(body.length),
+    },
+  });
 }
 
 test("an exact empty preparation lets the owner leave the old receipt locally and review again", async (t) => {
@@ -313,7 +343,11 @@ test("an exact empty preparation lets the owner leave the old receipt locally an
   await set(f.h.id("stcp-first"), "gamma");
   await click(f.h.id("stcp-prepare-review"));
   assert.deepEqual(f.calls[2], {
-    action: "prepare", first: "gamma", second: "beta", target: "a", port: 18443,
+    action: "prepare",
+    first: "gamma",
+    second: "beta",
+    target: "a",
+    port: 18443,
   });
   assert.equal(f.calls.length, 3);
   assert.equal(f.exists("stcp-prepare-confirm"), true);
@@ -357,3 +391,45 @@ test("changing the original owner session removes the local release choice", asy
   assert.equal(f.exists("stcp-prepare-review"), false);
   assert.equal(f.calls.length, 2);
 });
+
+for (const managementPort of [16666, 8443]) {
+  test(
+    "cannot seal a relay on the current local management port " +
+      managementPort,
+    async (t) => {
+      const { h, calls, exists } = fixture(
+        t,
+        false,
+        undefined,
+        undefined,
+        false,
+        false,
+        managementPort,
+      );
+      await flush();
+      await set(h.id("stcp-first"), "alpha");
+      await set(h.id("stcp-second"), "beta");
+      await set(h.id("stcp-port"), String(managementPort));
+      await click(h.id("stcp-choose-a"));
+      assert.equal(h.id("stcp-prepare-review").props.disabled, true);
+      assert.match(h.id("stcp-port-conflict").text!, /management/i);
+      await click(h.id("stcp-prepare-review"));
+      assert.equal(calls.length, 0);
+      assert.equal(exists("stcp-prepare-confirm"), false);
+      // Do not blacklist 16666 when this instance uses a different port.
+      const allowed = managementPort === 16666 ? 8443 : 16666;
+      await set(h.id("stcp-port"), String(allowed));
+      assert.equal(exists("stcp-port-conflict"), false);
+      await click(h.id("stcp-prepare-review"));
+      await click(h.id("stcp-prepare-confirm"));
+      assert.deepEqual(
+        calls.map((q) => [q.action, q.target, q.port]),
+        [
+          ["prepare", "a", allowed],
+          ["prepare", "a", allowed],
+        ],
+      );
+      assert.equal(exists("stcp-prepare-digest"), true);
+    },
+  );
+}
