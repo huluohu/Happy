@@ -210,7 +210,11 @@ def approved_inputs(stage, r):
     # Both profiles register Happy.sh with QTS. Only the separate local
     # actor entry can rely on a retained manager and its inherited FD 3.
     expected = read_regular(Path(__file__).parent/"Happy.sh",None,LIMITS["Happy.sh"])
-    need(files["Happy.sh"] != expected, "local actor hook is not a vendor lifecycle hook")
+    # The earlier packaged actor also requires FD 3. Changing the local
+    # hook must never make its predecessor a valid vendor entry.
+    prior_actor = "fe861fac03434348a618d7ff09d32eabfdbe937fdc8383813ba8979994070ee0"
+    need(files["Happy.sh"] != expected and digest(files["Happy.sh"]) != prior_actor,
+         "local actor hook is not a vendor lifecycle hook")
     if r["format"] == ACTOR_FORMAT:
         validate_elf(files[ACTOR_HELPER],r["qdkArch"])
         need(files[ACTOR_HELPER] != files["happy"], "local actor helper must be distinct from Happy")

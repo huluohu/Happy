@@ -343,11 +343,26 @@ package identity and both reviews; a named socket is not supported.
 
 Keep the client end private. Pass it as descriptor 3 to each serial
 `$PACKAGE_ROOT/Happy-local-actor.sh` invocation with one of `start`, `status`,
-`restart`, `stop`, `remove`. Supply the same four arguments above, in order,
+`restart`, `stop`, `remove`, or `quiesce`. Supply the same four arguments above, in order,
 as `HAPPY_QDK_ACTOR_FILE`, `HAPPY_QDK_ACTOR_SHA256`, `HAPPY_QDK_OWNER_REVIEW`,
 `HAPPY_QDK_OWNER_REVIEW_SHA256` in the callback environment. Wait for each
-exit status before the next call. After stop and confirmed status 3, use
-the same client descriptor to end the session:
+exit status before the next call.
+
+For an explicit maintenance stop, only a manager retaining the original
+private channel may call `"$PACKAGE_ROOT/Happy-local-actor.sh" quiesce`.
+Use the existing installed helper and hook, never the candidate's files.
+The hook checks status, requests stop once only if running, and checks
+again for status 3. Require exit 0 and exactly `stopped` on stdout. If
+either is missing, preserve the old installation and both data roots;
+do not proceed with replacement, cleanup or a second stop. This operation
+does not release the slot or prevent subsequent starts. Keep callbacks
+serialized. The receipt is a point-in-time observation, **not** a backup,
+exclusive hold or permission to overwrite an installation. Older actors
+without this action refuse it. It is not a stock App Center callback.
+
+After a confirmed maintenance stop or successful stop and status 3, use
+the same client descriptor to end the session only when ready to release
+the slot:
 
 ```sh
 "$PACKAGE_ROOT/bin/happy-qnap-owned-start" --qdk-action-as "$PACKAGE_ROOT" \
