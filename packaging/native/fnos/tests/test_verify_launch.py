@@ -1,5 +1,8 @@
 """Read-only launch observations against staged helpers, not a package manager."""
+import contextlib
 import fcntl
+import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -169,5 +172,101 @@ class VerifyLaunch(unittest.TestCase):
             self.assertEqual(list(cfg.iterdir()), [archive])
             self.assertEqual({p.name: p.read_bytes() for p in archive.iterdir()}, before)
             self.assertEqual(main("status"), 3)
+            self.assertEqual(list(files.iterdir()), [])
+            process.assert_not_called()
+
+    def test_prior_approval_binds_registered_upgrade(self):
+        project = fixture["Project"]()
+        project.setUp()
+        self.addCleanup(project.doCleanups)
+        project.stage(*project.args)
+        target = project.out / "Happy/app"
+        lock = project.out / "Happy.lock.json"
+        app, cfg, files = (project.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        args = (str(files), str(lock), fixture["sha"](lock.read_bytes()))
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            cfg_record = cfg / "launch-approval.json"
+            context = setup.__globals__
+            media = {"digest": None}
+            cli = context["cli"]
+            options = ["--files", args[0], "--lock", args[1], "--lock-sha256", args[2]]
+
+            def run(action, *extra):
+                result = io.StringIO()
+                with contextlib.redirect_stdout(result):
+                    cli([action, *options, *extra])
+                return json.loads(result.getvalue())
+
+            # No external media in this test: model only the mount pair and
+            # registration probe. Use real private records and stopped lease.
+            with patch.dict(context, confirm=lambda _: True, retained_mounts=lambda *_: (4, 7)), \
+                    patch.dict(context["lifecycle"], media_registration=lambda *_: media["digest"]):
+                for registered in (True, False):
+                    media["digest"] = "a" * 64 if registered else None
+                    issued = setup("approve", *args)
+                    self.assertEqual(issued, run("verify"))
+                    # The digest tracks actual bytes, not re-encoded JSON.
+                    cfg_record.write_bytes(b" " + cfg_record.read_bytes())
+                    expected = fixture["sha"](cfg_record.read_bytes())
+                    pre_revoke = run("verify")
+                    old = setup("revoke", *args)
+                    query = ["--archive", old["archive"], "--prior-review-sha256", old["reviewSHA256"]]
+                    pin = ["--prior-approval-sha256", expected]
+                    held = cfg / old["archive"] / cfg_record.name
+                    original = held.read_bytes()
+
+                    def denied(*extra):
+                        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                            run("check-upgrade", *query, *extra)
+                        self.assertEqual(error.exception.code, 1)
+
+                    if registered:
+                        denied()
+                    else:
+                        self.assertTrue(run("check-upgrade", *query)["stopped"])
+                    self.assertEqual(pre_revoke["approvalSHA256"], expected)
+                    denied(pin[0], "0" * 64)
+                    verified = run("check-upgrade", *query, *pin)
+                    self.assertTrue(verified["stopped"])
+                    self.assertFalse(verified["enabled"])
+                    self.assertEqual(verified["priorApprovalSHA256"], expected)
+                    self.assertEqual(held.read_bytes(), original)
+
+                    def replace_after_read(*_):
+                        replacement = held.with_name("another")
+                        replacement.write_bytes(original)
+                        replacement.chmod(0o600)
+                        replacement.replace(held)
+                        return (4, 7)
+
+                    with patch.dict(context, retained_mounts=replace_after_read):
+                        denied(*pin)
+                    if registered:
+                        media["digest"] = None
+                        denied()
+                        denied(*pin)
+                        media["digest"] = "b" * 64
+                        denied(*pin)
+                        held.write_bytes(original.replace(b"a" * 64, b"b" * 64))
+                        denied()
+                        denied(*pin)
+                    else:
+                        media["digest"] = "a" * 64
+                        denied()
+                        denied(*pin)
+                    self.assertFalse(cfg_record.exists())
             self.assertEqual(list(files.iterdir()), [])
             process.assert_not_called()

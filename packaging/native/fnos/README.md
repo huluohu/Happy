@@ -341,8 +341,14 @@ leave stopped and inspect both locations; do not repeat or restore an approval.
 
 ## Check retained storage after upgrading a configured installation
 
-Save the `archive` and `reviewSHA256` values from the revocation receipt
-**before** upgrading. Upgrade hooks refuse active or unfinished launch
+Before revoking, run `setup_happy verify` and independently retain the
+`approvalSHA256` of the verified private approval as `OLD_APPROVAL_SHA256`.
+Keep the `archive` and `reviewSHA256` from the subsequent revocation receipt.
+The directory review alone does not pin the previous media registration.
+Never calculate the missing approval digest from a received archive.
+Only a legacy installation with no registered media before or after the
+upgrade may omit `--prior-approval-sha256`; that check does not establish
+the original approval bytes. Upgrade hooks refuse active or unfinished launch
 records, even if the process has stopped. The hooks alone do not verify
 a new payload or grant permission to start it.
 
@@ -353,7 +359,8 @@ lock and the old receipt. Keep the same manager grant and package actor.
 /usr/bin/python3 -IB "$TRIM_APPDEST/libexec/installer-input-preflight.py" \
     setup check-upgrade --files "$AUTHORIZED_FILES" \
     --lock "$NEW_REVIEWED_LOCK" --lock-sha256 "$NEW_TRUSTED_LOCK_SHA256" \
-    --archive "$REVOKED_DIRECTORY_NAME" --prior-review-sha256 "$OLD_REVIEW_SHA256"
+    --archive "$REVOKED_DIRECTORY_NAME" --prior-review-sha256 "$OLD_REVIEW_SHA256" \
+    --prior-approval-sha256 "$OLD_APPROVAL_SHA256"
 ```
 
 This read-only command verifies the new executable and checks the archived

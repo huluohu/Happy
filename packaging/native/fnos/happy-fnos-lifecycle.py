@@ -28,7 +28,7 @@ def load(name):
     return mod
 
 
-def approval(directory, preflight, uid, gid):
+def approval(directory, preflight, uid, gid, *, with_digest=False):
     # Absence, wrong owner, or an explicit disabled choice never permit launch.
     with os.fdopen(os.open("launch-approval.json", os.O_RDONLY | os.O_NOFOLLOW |
                           os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory), "rb") as f:
@@ -47,6 +47,8 @@ def approval(directory, preflight, uid, gid):
         or any(not isinstance(v[k], str) or not re.fullmatch("[a-f0-9]{64}", v[k])
                for k in set(v) - {"enabled", "payloadBytes"})):
         raise ValueError("launch not explicitly approved")
+    if with_digest:
+        return v, hashlib.sha256(raw).hexdigest()
     return v
 
 

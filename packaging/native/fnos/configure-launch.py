@@ -201,7 +201,7 @@ def archive_pair(directory, uid, gid, pins):
     return name
 
 
-def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registration):
+def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registration, approval_pin):
     # Only a reviewed release target may have changed. The application,
     # configuration and user-files directories must still be the same objects.
     roots = review["roots"]
@@ -209,7 +209,18 @@ def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registr
     folder = p.held_path(stack, p.components(path), uid, edges)
     lifecycle["private_dir"](folder, uid, gid)
     p.need(set(os.listdir(folder)) == {APPROVAL, REVIEW}, "incomplete revocation archive")
-    previous = lifecycle["approval"](folder, p, uid, gid)
+    # The review pins directories, not the former executable or registration.
+    # Retain the approval inode through the final mount and release checks.
+    held = os.open(APPROVAL, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+    stack.callback(os.close, held)
+    info = os.fstat(held)
+    p.need(stat.S_ISREG(info.st_mode), "expected archived approval")
+    edges.append((folder, APPROVAL, held, p.stamp(info)))
+    previous, digest = lifecycle["approval"](folder, p, uid, gid, with_digest=True)
+    if registration is not None or "mediaRegistrationSHA256" in previous:
+        p.need(approval_pin is not None, "registered media requires original --prior-approval-sha256")
+    if approval_pin is not None:
+        p.need(approval_pin == digest, "different archived approval")
     p.need(previous["reviewSHA256"] == prior_pin, "different archived review")
     p.need(previous.get("mediaRegistrationSHA256") == registration, "retained folder registration changed")
     raw = p.read_review(path + "/" + REVIEW, prior_pin, uid, gid, stack, edges)
@@ -405,11 +416,11 @@ def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin,
 
 def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None):
     p.need(action in ACTIONS, "unknown setup command")
-    if action == "finish-revoke":
+    if action == "finish-revoke" or (action == "check-upgrade" and approval_pin is not None):
         p.need(isinstance(approval_pin, str) and re.fullmatch("[a-f0-9]{64}", approval_pin),
                "original --prior-approval-sha256 required")
     else:
-        p.need(approval_pin is None, "approval digest is only for finish-revoke")
+        p.need(approval_pin is None, "approval digest is only for finish-revoke or check-upgrade")
     if action in ("check-upgrade", "finish-revoke"):
         p.need(isinstance(archive, str) and re.fullmatch("revoked-[a-f0-9]{32}", archive)
                and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
@@ -454,7 +465,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(fd)),
                        "current launch approval or review present")
                 original = retained_storage(stack, edges, review, archive, prior_pin, uid, gid,
-                                            draft.get("mediaRegistrationSHA256"))
+                                            draft.get("mediaRegistrationSHA256"), approval_pin)
                 p.need(proposal(files, lock, pin) == draft, "installed inputs changed")
                 p.need(worker.confirmed_stopped(state), "package status changed")
                 # The release readback above can be slow. A same-inode bind
@@ -463,8 +474,11 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.need(retained_mounts(stack, edges, review["roots"], uid) == original,
                        "retained storage mounts changed")
                 p.unchanged(edges)
-                return dict(draft, stopped=True, separateWritableMounts=True, archive=archive,
-                            priorReviewSHA256=prior_pin)
+                result = dict(draft, stopped=True, separateWritableMounts=True, archive=archive,
+                              priorReviewSHA256=prior_pin)
+                if approval_pin is not None:
+                    result["priorApprovalSHA256"] = approval_pin
+                return result
             if action == "revoke":
                 pins = {member: p.stamp(os.stat(member, dir_fd=fd, follow_symlinks=False))
                         for member in (APPROVAL, REVIEW)}
@@ -498,7 +512,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.need(stat.S_ISREG(info.st_mode), "expected private launch records")
                 edges.append((fd, name, held, p.stamp(info)))
         # Use the same readers as cmd/main, not a separate looser parser.
-        p.need(lifecycle["approval"](fd, p, uid, gid) == approved, "approval readback mismatch")
+        current, digest = lifecycle["approval"](fd, p, uid, gid, with_digest=True)
+        p.need(current == approved, "approval readback mismatch")
         p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
         if action in ("verify", "check-ready"):
             p.unchanged(edges)
@@ -528,7 +543,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             p.need(proposal(files, lock, pin) == draft, "approved inputs changed")
             p.unchanged(edges)
             return dict(draft, enabled=True, workerReportedReady=True)
-    return dict(draft, enabled=True)
+    return dict(draft, enabled=True, approvalSHA256=digest)
 
 
 def cli(argv):
@@ -543,7 +558,7 @@ def cli(argv):
     parser.add_argument("--prior-review-sha256", action=p.StoreOnce,
                         help="prior reviewSHA256 from the retained revocation receipt")
     parser.add_argument("--prior-approval-sha256", action=p.StoreOnce,
-                        help="independent pre-interruption approval SHA-256 for finish-revoke")
+                        help="independently retained approval SHA-256 for finish-revoke or registered media upgrade")
     args = parser.parse_args(argv)
     try:
         result = setup(args.action, args.files, args.lock, args.lock_sha256,
