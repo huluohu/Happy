@@ -5675,14 +5675,22 @@ async function restoreBrowserSession() {
     },
   );
 }
-async function loadAuthenticationMode(locked = false) {
+async function loadAuthenticationMode(locked = false, enrollment = false) {
   const epoch = modeGate.begin();
   modeReading.value = true;
   modeError.value = false;
   const read = async () => {
     if (!modeGate.accepts(epoch)) return false;
     const mode = parseAuthMode(await api<unknown>("auth/mode"));
-    if (!modeGate.accepts(epoch)) return false;
+    if (!modeGate.accepts(epoch) || (enrollment && authenticated.value))
+      return false;
+    if (enrollment && mode !== authMode.value) {
+      token.value = "";
+      username.value = "";
+      password.value = "";
+      showPassword.value = false;
+      errorCode.value = "";
+    }
     authMode.value = mode;
     oidcIntentEpoch.value++;
     return true;
@@ -5693,13 +5701,25 @@ async function loadAuthenticationMode(locked = false) {
       : authenticationTransaction(read, () => modeGate.accepts(epoch)));
   } catch {
     if (modeGate.accepts(epoch)) {
-      authMode.value = "unknown";
+      if (!enrollment) authMode.value = "unknown";
       modeError.value = true;
     }
     return false;
   } finally {
     if (modeGate.accepts(epoch)) modeReading.value = false;
   }
+}
+async function recheckOwnerEnrollment() {
+  if (
+    authenticated.value ||
+    busy.value ||
+    modeReading.value ||
+    (authMode.value !== "bootstrap-token" && authMode.value !== "recovery")
+  )
+    return;
+  // A local administrator may have finished setup while this page was open.
+  // Only re-read the public mode; do not submit drafts or restore a session.
+  await loadAuthenticationMode(false, true);
 }
 async function retryAuthentication() {
   if (await loadAuthenticationMode()) await restoreBrowserSession();
@@ -7908,7 +7928,9 @@ onUnmounted(() => {
                   )
                 }}
               </p>
-              <button @click="retryAuthentication">{{ t("authRetry") }}</button>
+              <button v-if="authMode === 'unknown'" @click="retryAuthentication">
+                {{ t("authRetry") }}
+              </button>
             </template>
             <p v-else-if="authMode === 'recovery'" role="alert">
               {{ t("authRecovery") }}
@@ -7978,6 +8000,19 @@ onUnmounted(() => {
                 {{ t("authRetry") }}
               </button>
             </form>
+            <button
+              v-if="
+                !modeReading &&
+                (authMode === 'recovery' ||
+                  (authMode === 'bootstrap-token' && (!errorCode || modeError)))
+              "
+              id="owner-enrollment-recheck"
+              type="button"
+              :disabled="busy"
+              @click="recheckOwnerEnrollment"
+            >
+              {{ t("authRetry") }}
+            </button>
             <DeviceAuthorizationRequest
               v-if="
                 !authenticated &&
