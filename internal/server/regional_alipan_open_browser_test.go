@@ -43,6 +43,9 @@ func (a alipanOpenTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 }
 
 type ownedAlipanOpen struct {
+	reviewed                                                                           string
+	links                                                                              atomic.Int32
+	replaced                                                                           atomic.Bool
 	calls, bytes, exchanges                                                            atomic.Int32
 	wrongAccount, wrongScope, badPage, badBody, badOrigin, missingHash, movedAfterBody atomic.Bool
 	mu                                                                                 sync.Mutex
@@ -134,6 +137,9 @@ func configureOwnedAlipanOpen(t *testing.T, s *Server) *ownedAlipanOpen {
 				parent = "other-folder"
 			}
 			h := hash
+			if f.replaced.Load() {
+				h = fmt.Sprintf("%x", sha1.Sum([]byte("same size timestamp and ID")))
+			}
 			if f.missingHash.Load() {
 				h = ""
 			}
@@ -175,6 +181,7 @@ func configureOwnedAlipanOpen(t *testing.T, s *Server) *ownedAlipanOpen {
 				fail()
 			}
 		case r.Method == "POST" && r.URL.Path == "/adrive/v1.0/openFile/getDownloadUrl":
+			f.links.Add(1)
 			if in["drive_id"] != alipanOpenDrive || in["file_id"] != "owned-file" || in["expire_sec"] != float64(120) {
 				fail()
 				return
@@ -219,10 +226,24 @@ func runOwnedAlipanOpen(t *testing.T, f *ownedAlipanOpen, dir string, js func(st
 	route := func(name, body string) any {
 		return js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();const args=` + body + `;const headers={"X-Happy-Session":sessionStamp};if(args)headers["Content-Type"]="application/json";return (await fetch("/api/cloud-storage/alipan-open/` + name + `",args?{method:"POST",headers,body:JSON.stringify(args)}:{headers})).status})()`)
 	}
+	selected, ok := js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();const {entries}=await(await fetch("/api/cloud-storage/alipan-open/list",{headers:{"X-Happy-Session":sessionStamp}})).json();return JSON.stringify(entries.find(row=>row.id==="owned-file"))})()`).(string)
+	if !ok || selected == "" {
+		t.Fatal("missing reviewed Alipan file")
+	}
+	f.reviewed = selected
+	beforeCalls := f.calls.Load()
+	if got := route("download", `{id:"owned-file"}`); got != float64(400) || f.calls.Load() != beforeCalls {
+		t.Fatal("ID-only read accepted", got)
+	}
+	f.replaced.Store(true)
+	if got := route("download", selected); got != float64(409) || f.links.Load() != 0 || f.bytes.Load() != 0 {
+		t.Fatal("changed Alipan file reached link lookup", got)
+	}
+	f.replaced.Store(false)
 	for _, flag := range []*atomic.Bool{&f.wrongAccount, &f.wrongScope, &f.badPage, &f.badOrigin, &f.missingHash, &f.badBody, &f.movedAfterBody} {
 		flag.Store(true)
 		start := f.bytes.Load()
-		if got := route("download", `{id:"owned-file"}`); got != float64(409) {
+		if got := route("download", selected); got != float64(409) {
 			t.Fatal("invalid Alipan bytes escaped", got)
 		}
 		want := int32(0)
@@ -235,7 +256,7 @@ func runOwnedAlipanOpen(t *testing.T, f *ownedAlipanOpen, dir string, js func(st
 		flag.Store(false)
 		f.badPage.Store(false)
 	}
-	if got := route("download", `{id:"foreign-file"}`); got != float64(409) {
+	if got := route("download", `({...(`+selected+`),id:"foreign-file"})`); got != float64(409) {
 		t.Fatal("out-of-scope file accepted", got)
 	}
 	js(`document.querySelector('[data-action="alipan-open-download"]').click()`)
@@ -266,7 +287,7 @@ func runOwnedAlipanOpen(t *testing.T, f *ownedAlipanOpen, dir string, js func(st
 	}
 	click("断开连接")
 	start := f.calls.Load()
-	if got := route("download", `{id:"owned-file"}`); got != float64(409) || f.calls.Load() != start {
+	if got := route("download", selected); got != float64(409) || f.calls.Load() != start {
 		t.Fatal("disconnected Alipan contacted provider", got)
 	}
 	t.Log("official Alipan UI via actual Chromium and owned HTTPS: account/scope/pagination, exact download and import, duplicate denied, no provider requests after disconnect")

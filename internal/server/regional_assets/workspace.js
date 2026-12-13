@@ -2743,6 +2743,11 @@
                 });
                 if (provider === "baidu") button(row,t("importChoose"),()=>renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action="baidu-import-choose";
               } else add(row, "span", file.name);
+              if(openAli && (typeof file.id!=="string" || !file.id || typeof file.name!=="string" || !file.name ||
+                 typeof file.version!=="string" || !/^ali-v1\.[0-9a-f]{64}$/.test(file.version))) {
+                add(row,"span",t("alipanOpenReadRefused"));
+                continue;
+              }
               if(open115 && (typeof file.id!=="string" || !/^[1-9][0-9]{0,19}$/.test(file.id) ||
                 typeof file.name!=="string" || !file.name || typeof file.version!=="string" ||
                 !/^[0-9a-f]{40}:-?[0-9]+$/.test(file.version) || !Number.isSafeInteger(size) ||
@@ -2752,6 +2757,17 @@
               if ((!quark || file.id) && (!openAli || Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)) button(row, t("download"), async () => {
                 if (generation !== pageGeneration) return;
                 try {
+                  if(openAli){
+                    const reviewed={id:file.id,name:file.name,kind:file.kind,version:file.version,bytes:size};
+                    const response=await req(provider,"download",reviewed);
+                    if(response.status!==200 || response.redirected ||
+                      response.headers.get("X-Happy-Alipan-ID")!==reviewed.id ||
+                      response.headers.get("X-Happy-Alipan-Version")!==reviewed.version ||
+                      decodeURIComponent(response.headers.get("X-Happy-Alipan-Name")||"")!==reviewed.name ||
+                      response.headers.get("Content-Length")!==String(reviewed.bytes)) throw Error();
+                    await saveVerified(response,reviewed.name,"application/octet-stream",attachmentCurrent);
+                    return;
+                  }
                   if(open115){
                     const selected={id:file.id,name:file.name,kind:file.kind,bytes:size,version:file.version};
                     const response=await req(provider,"download-reviewed",selected);

@@ -3,9 +3,12 @@ package cloudstorage
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -92,23 +95,55 @@ func NewOfficialAlipanBrowser(id, secret, account, drive, folder, callback, orig
 	return c, nil
 }
 
+func (c *BrowserConnection) DownloadOfficialAlipanSelection(ctx context.Context, owner string, selected Entry) (Download, error) {
+	return c.readOfficialAlipanSelection(ctx, owner, selected, nil)
+}
+
 func (c *BrowserConnection) WithOfficialAlipanImportSource(ctx context.Context, owner string, selected Entry, save func(context.Context, Download) error) error {
-	if c.provider != OfficialAlipanProvider || selected.Kind != KindBinary || selected.Version == "" || save == nil {
+	if save == nil {
 		return ErrScope
 	}
-	return c.run(ctx, owner, func(call context.Context, r BinaryReader) error {
+	_, err := c.readOfficialAlipanSelection(ctx, owner, selected, save)
+	return err
+}
+
+func (c *BrowserConnection) readOfficialAlipanSelection(ctx context.Context, owner string, selected Entry, save func(context.Context, Download) error) (Download, error) {
+	const prefix = "ali-v1."
+	if c.provider != OfficialAlipanProvider || selected.Kind != KindBinary || !providerID.MatchString(selected.ID) || selected.ID == "root" || !safeName(selected.Name) ||
+		selected.Bytes < 0 || selected.Bytes > maxBinary || selected.DocumentExport != "" || !strings.HasPrefix(selected.Version, prefix) || len(selected.Version) != len(prefix)+64 {
+		return Download{}, ErrScope
+	}
+	if _, err := hex.DecodeString(selected.Version[len(prefix):]); err != nil {
+		return Download{}, ErrScope
+	}
+	var out Download
+	err := c.run(ctx, owner, func(call context.Context, r BinaryReader) error {
 		reader, ok := r.(*alipanReadContract)
 		if !ok || reader.pinnedBody == nil {
 			return ErrScope
 		}
-		f, err := reader.downloadChecked(call, selected.ID, nil, &selected)
-		defer clear(f.Data)
+		current, err := reader.List(call)
 		if err != nil {
 			return err
 		}
-		if call.Err() != nil || f.Entry != selected {
+		if current.Coverage != AuthorizedSubset || !slices.Contains(current.Entries, selected) {
+			return ErrScope
+		}
+		out, err = reader.downloadChecked(call, selected.ID, nil, &selected)
+		if err != nil {
+			return err
+		}
+		if call.Err() != nil || out.Entry != selected {
 			return ErrIncomplete
 		}
-		return save(call, f)
+		if save != nil {
+			return save(call, out)
+		}
+		return nil
 	})
+	if err != nil || save != nil {
+		clear(out.Data)
+		return Download{}, err
+	}
+	return out, nil
 }

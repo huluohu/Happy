@@ -169,6 +169,17 @@ func (c *alipanReadContract) project(f alipanFile) (Entry, error) {
 			return Entry{}, ErrIncomplete
 		}
 		entry.Kind, entry.Bytes = KindBinary, *f.Size
+		if c.pinnedBody != nil {
+			// The provider hash is a version signal, not a security proof.
+			// Missing metadata is display-only; do not enable a transfer.
+			entry.Version = ""
+			digest, err := hex.DecodeString(f.Hash)
+			if err == nil && len(digest) == sha1.Size && f.Updated != "" {
+				identity, _ := json.Marshal([]string{c.expectedAccount, f.Drive, f.Parent, f.ID, f.Name, f.Updated, hex.EncodeToString(digest)})
+				version := sha256.Sum256(identity)
+				entry.Version = "ali-v1." + hex.EncodeToString(version[:])
+			}
+		}
 	default:
 		return Entry{}, ErrIncomplete
 	}

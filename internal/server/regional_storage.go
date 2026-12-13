@@ -686,6 +686,38 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Happy-115-Name", url.PathEscape(file.Entry.Name))
 		writeRegionalAttachment(w, file)
 	case "download":
+		if provider == cloudstorage.OfficialAlipanProvider {
+			var reviewed struct {
+				ID      string `json:"id"`
+				Name    string `json:"name"`
+				Kind    string `json:"kind"`
+				Version string `json:"version"`
+				Bytes   *int64 `json:"bytes"`
+			}
+			if !decodeFrontendTLS(w, r, &reviewed) {
+				return
+			}
+			if reviewed.ID == "" || reviewed.Name == "" || reviewed.Kind != cloudstorage.KindBinary || reviewed.Bytes == nil || reviewed.Version == "" {
+				problem(w, 400, "invalid_input")
+				return
+			}
+			client, ok := c.(*cloudstorage.BrowserConnection)
+			if !ok {
+				problem(w, 404, "cloud_storage_unavailable")
+				return
+			}
+			selected := cloudstorage.Entry{ID: reviewed.ID, Name: reviewed.Name, Kind: reviewed.Kind, Bytes: *reviewed.Bytes, Version: reviewed.Version}
+			file, err := client.DownloadOfficialAlipanSelection(r.Context(), p.Session, selected)
+			defer clear(file.Data)
+			if !s.regionalAfterProvider(w, r, p, err) {
+				return
+			}
+			w.Header().Set("X-Happy-Alipan-Version", file.Entry.Version)
+			w.Header().Set("X-Happy-Alipan-ID", file.Entry.ID)
+			w.Header().Set("X-Happy-Alipan-Name", url.PathEscape(file.Entry.Name))
+			writeRegionalAttachment(w, file)
+			return
+		}
 		var in struct {
 			ID       string              `json:"id"`
 			Selected *cloudstorage.Entry `json:"selected,omitempty"`

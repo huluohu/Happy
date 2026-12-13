@@ -444,6 +444,9 @@ func (c *BrowserConnection) List(ctx context.Context, owner string) (Catalog, er
 	return out, nil
 }
 func (c *BrowserConnection) Download(ctx context.Context, owner, id string) (Download, error) {
+	if c.provider == OfficialAlipanProvider {
+		return Download{}, ErrScope // Official personal-drive downloads require an explicit selected row.
+	}
 	if c.provider == "baidu" {
 		return c.downloadBaiduRow(ctx, owner, id, nil)
 	}

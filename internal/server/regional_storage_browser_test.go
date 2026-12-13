@@ -4516,7 +4516,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	const {sessionStamp}=await(await fetch("/api/state")).json();
 	const headers={"X-Happy-Session":sessionStamp,"Content-Type":"application/json"};
 	const status=await(await fetch("/api/cloud-storage/alipan-open/status",{headers})).json();
-	const file=await fetch("/api/cloud-storage/alipan-open/download",{method:"POST",headers,body:JSON.stringify({id:"owned-file"})});
+	const file=await fetch("/api/cloud-storage/alipan-open/download",{method:"POST",headers,body:` + strconv.Quote(officialAlipanFixture.reviewed) + `});
 	return status.connected+":"+file.status
 })()`)
 			snapshot, _ := js(ownedBaiduScheduleSnapshotJS("root")).(map[string]any)
