@@ -106,30 +106,37 @@ def storage_guide(args, guide):
 - `owner-input.json`：在登记管理员后填入同一现有管理员的 `username` 和
   `password` 两个字段。不要把凭据放进命令行或环境变量。
 
-以下命令不拉取镜像。确认是全新测试项目与全新卷，任何一步失败都应停止：
+以下命令不拉取镜像。确认是全新测试项目与全新卷，导入期间请勿并发操作。
+主机需有 `sha256sum`，两份 HTTPS 输入分别核对、分别写入。任何一步失败都应停止，
+保留已导入的文件并核实原因，不要在非空卷上重跑本段：
 
 ~~~sh
 P=happy-qnap-trial
 dc() {{ docker compose -p "$P" -f happy-qnap.yml "$@"; }}
-dc create --no-build --pull never happy
-dc run --rm --no-deps -T --entrypoint /bin/sh happy \\
-  -c "$(cat docker/receive-private-file.sh)" -- password-policy.json < /your/private/password-policy.json
-# 将本机私有输入通过 stdin 存入尚未启动的新卷；拒绝覆盖已有文件。
-for name in management-tls.json management-ca.pem; do
-  dc run --rm --no-deps -T --entrypoint /bin/sh happy -eu -c '
-    case "$1" in management-tls.json|management-ca.pem) ;; *) exit 1;; esac
-    umask 077
-    f=$(mktemp /var/lib/happy/.private-tls.XXXXXX)
-    cleanup() {{ rm -f -- "$f"; }}
-    trap cleanup 0
-    cat > "$f"
-    test -s "$f"
-    ln -T "$f" "/var/lib/happy/$1"
-  ' -- "$name" < "/your/private/$name" || exit 1
-done
-dc run --rm --no-deps -it happy \\
-  -data /var/lib/happy -identity-action initialize-interactive \\
-  -password-policy /var/lib/happy/password-policy.json
+(
+  set +x
+  receiver=$(cat docker/receive-private-file.sh) || exit 1
+  test -n "$receiver" || exit 1
+  dc create --no-build --pull never happy || exit 1
+  # 首次导入只用于空应用卷；不清空已有卷，也不读其中的文件。
+  dc run --rm --no-deps -T --entrypoint /bin/sh happy -c '
+    cd /var/lib/happy && test -r . && test -x . || exit 1
+    for item in .[!.]* ..?* *; do
+      if test -e "$item" || test -L "$item"; then exit 1; fi
+    done
+  ' || exit 1
+  for name in management-tls.json management-ca.pem; do
+    file="/your/private/$name"
+    expected=$(sha256sum < "$file") || exit 1
+    dc run --rm --no-deps -T --entrypoint /bin/sh happy \\
+      -c "$receiver" -- "$name" "${{expected%% *}}" < "$file" || exit 1
+  done
+  dc run --rm --no-deps -T --entrypoint /bin/sh happy \\
+    -c "$receiver" -- password-policy.json < /your/private/password-policy.json || exit 1
+  dc run --rm --no-deps -it happy \\
+    -data /var/lib/happy -identity-action initialize-interactive \\
+    -password-policy /var/lib/happy/password-policy.json
+)
 ~~~
 
 先核对并输入管理员登记提示中的完整计划 ID。登记成功后才准备上述

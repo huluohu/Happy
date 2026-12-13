@@ -123,6 +123,74 @@ class PackageNASTrial(unittest.TestCase):
             self.assertNotIn("http://127.0.0.1:16971", guide)
             self.assertNotIn("privateKeyPEM", " ".join(bundle.namelist()))
 
+    def test_generated_storage_import_stops_before_enrollment_on_bad_input(self):
+        self.make(tags=[self.tag])
+        result = self.package(storage_dir="/share/Happy Trial Media")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with zipfile.ZipFile(self.output) as bundle:
+            guide = bundle.read("开始.md").decode()
+            receiver = bundle.read("docker/receive-private-file.sh").decode()
+        block = guide.split("~~~sh\nP=happy-qnap-trial\n", 1)[1].split("\n~~~", 1)[0]
+        # Run the shipped commands and receiver, remapping only local fixture
+        # paths. The local function receives Compose argv; no Docker socket.
+        driver = r"""
+P=happy-qnap-trial
+docker() {
+    [ "$1 $2 $3 $4 $5" = "compose -p happy-qnap-trial -f happy-qnap.yml" ] || return 95
+    shift 5
+    case "$1:$4" in
+        create:*) return 0 ;;
+        run:-it) : > enrolled; return 0 ;;
+        run:-T) ;;
+        *) return 96 ;;
+    esac
+    [ "$5 $6 $7" = "--entrypoint /bin/sh happy" ] || return 97
+    shift 7
+    if [ "$1" = -eu ]; then shift; fi
+    if [ "$4" = "$truncate" ] && [ -n "$truncate" ]; then
+        head -c 8 | /bin/sh "$@"
+    else
+        /bin/sh "$@"
+    fi
+}
+"""
+        names = ("management-tls.json", "management-ca.pem")
+        for case in ("ok", "short-tls", "short-ca", "existing-tls", "existing-ca", "oversize"):
+            with self.subTest(case=case):
+                work = self.archive.parent / case
+                private, volume = work / "private", work / "volume"
+                (work / "docker").mkdir(parents=True)
+                private.mkdir()
+                volume.mkdir()
+                (work / "docker/receive-private-file.sh").write_text(receiver.replace("/var/lib/happy/", "./volume/"))
+                for name in (*names, "password-policy.json"):
+                    (private / name).write_bytes(b"synthetic-private-" + name.encode())
+                target = names[1] if case.endswith("-ca") else names[0]
+                if case.startswith("existing-"):
+                    (volume / target).write_bytes(b"retained")
+                    old = (volume / target).stat()
+                    (volume / "password-policy.json").write_bytes(b"previous")
+                if case == "oversize":
+                    (private / target).write_bytes(b"x" * (98304 + 1))
+                script = block.replace("/your/private", "./private").replace("/var/lib/happy", "./volume")
+                truncate = target if case.startswith("short-") else ""
+                run = subprocess.run(["/bin/sh", "-c", driver + "\ntruncate=" + truncate + "\n" + script],
+                                     cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+                self.assertEqual(run.returncode == 0, case == "ok", run.stderr)
+                self.assertEqual((work / "enrolled").exists(), case == "ok")
+                self.assertNotIn(b"synthetic-private", run.stdout + run.stderr)
+                self.assertFalse(list(volume.glob(".private-*")))
+                if case == "ok":
+                    for name in names:
+                        self.assertEqual((volume / name).read_bytes(), (private / name).read_bytes())
+                        self.assertEqual((volume / name).stat().st_mode & 0o777, 0o600)
+                elif case.startswith("existing-"):
+                    self.assertEqual((volume / target).read_bytes(), b"retained")
+                    self.assertEqual((volume / target).stat().st_ino, old.st_ino)
+                    self.assertEqual((volume / "password-policy.json").read_bytes(), b"previous")
+                else:
+                    self.assertFalse((volume / target).exists())
+
     def test_separate_storage_trial_fails_closed_for_unreviewed_path(self):
         self.make(tags=[self.tag])
         for media in ("", "/tmp/Happy", "/share/../wrong", "/share/Happy${UNSAFE}"):
