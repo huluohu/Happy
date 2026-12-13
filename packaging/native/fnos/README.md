@@ -124,7 +124,13 @@ the same unsigned FPK, lock and receipt; the reviewed stage is not modified.
 
 The package runs as the dedicated non-root `happy_fnos` user and group.
 It requires /usr/bin/python3 (3.11+), Linux procfs, pidfd support and private
-Unix SOCK_SEQPACKET sockets. The package manager must supply canonical,
+Unix SOCK_SEQPACKET sockets. Approving and archiving launch records also
+requires libc and a configuration filesystem supporting
+`renameat2(RENAME_NOREPLACE)`. Each record is published separately. A
+reported failure after publication does not prove the record is absent:
+check with `setup_happy verify` before retrying. Do not unlink or adopt
+records with multiple links from an older interrupted setup.
+The package manager must supply canonical,
 non-symlink paths and the corresponding TRIM identity labels. This package
 does not create shares, add privileges or open an external management port.
 

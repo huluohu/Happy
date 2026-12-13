@@ -169,21 +169,37 @@ def confirm(draft):
 
 
 def write_new(directory, name, data):
-    # No replacement of an existing record, including a dangling symlink.
-    # A new record is not admissible while it has two links.
+    # Keep each published record single-linked even if the actor is
+    # interrupted immediately after publication. The pair is not atomic.
     tmp = ".happy-setup-" + secrets.token_hex(16)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                  0o600, dir_fd=directory)
-    try:
-        with os.fdopen(fd, "wb") as f:
+    with os.fdopen(fd, "wb") as f:
+        def named(member):
+            return os.stat(member, dir_fd=directory, follow_symlinks=False)
+
+        try:
             os.fchmod(fd, 0o600)
             f.write(data)
             f.flush()
             os.fsync(fd)
-        os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
-    finally:
-        os.unlink(tmp, dir_fd=directory)
-    os.fsync(directory)
+            original = os.fstat(fd)
+            p.need(original.st_nlink == 1 and p.stamp(original) == p.stamp(named(tmp)),
+                   "private record changed before publication")
+            rename_new(directory, tmp, directory, name)
+        except BaseException:
+            # Never remove a replacement or the visible record on failure.
+            try:
+                current = os.fstat(fd)
+                if current.st_nlink == 1 and os.path.samestat(named(tmp), current):
+                    os.unlink(tmp, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+            raise
+        os.fsync(directory)
+        after = p.stamp(os.fstat(fd))
+        p.need(after[:-1] == p.stamp(original)[:-1] and after == p.stamp(named(name)),
+               "configuration record changed during publication")
 
 
 def archive_pair(directory, uid, gid, pins):
@@ -452,17 +468,20 @@ def create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state,
     p.unchanged(children + [edge for edge in edges if edge[2] == state])
 
 
-def move_record(directory, archive, member, *, withdraw=False):
+def rename_new(directory, member, archive, destination):
     import ctypes
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     p.need(rename is not None, "atomic no-replace rename unavailable")
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
     rename.restype = ctypes.c_int
-    if withdraw:
-        p.need(member == REVIEW and directory == archive, "invalid withdrawal")
-    destination = WITHDRAWN if withdraw else member
     if rename(directory, member.encode(), archive, destination.encode(), 1) != 0:
         raise OSError(ctypes.get_errno(), "configuration record not moved")
+
+
+def move_record(directory, archive, member, *, withdraw=False):
+    if withdraw:
+        p.need(member == REVIEW and directory == archive, "invalid withdrawal")
+    rename_new(directory, member, archive, WITHDRAWN if withdraw else member)
 
 
 def withdraw_review(stack, edges, state, cfg, draft, prior_pin, inputs):

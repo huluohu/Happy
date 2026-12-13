@@ -14,6 +14,82 @@ fixture = runpy.run_path(str(Path(__file__).with_name("test_stage_project.py")))
 
 
 class FinishRevocation(unittest.TestCase):
+    def test_interrupted_publication_leaves_only_single_link_records(self):
+        for name in ("launch-review.json", "launch-approval.json"):
+            with self.subTest(record=name), self.installed() as (setup, main, args, cfg, files):
+                target = cfg / name
+                sync, unlink = os.fsync, os.unlink
+
+                def interrupt_sync(fd):
+                    if target.exists() and os.path.samestat(os.fstat(fd), cfg.stat()):
+                        raise InterruptedError("before directory sync")
+                    sync(fd)
+
+                def interrupt_unlink(path, **kwargs):
+                    if target.exists() and str(path).startswith(".happy-setup-"):
+                        raise InterruptedError("after separate hard link")
+                    unlink(path, **kwargs)
+
+                with patch("os.fsync", side_effect=interrupt_sync), patch("os.unlink", side_effect=interrupt_unlink):
+                    with self.assertRaises(InterruptedError):
+                        setup("approve", *args)
+                original = target.stat()
+                self.assertEqual(original.st_nlink, 1)
+                self.assertEqual(list(cfg.glob(".happy-setup-*")), [])
+                self.assertEqual(main("upgrade_init"), 1)
+                if name == "launch-review.json":
+                    self.assertFalse((cfg / "launch-approval.json").exists())
+                    self.assertTrue(setup("approve", *args)["enabled"])
+                self.assertTrue(setup("verify", *args)["enabled"])
+                self.assertTrue(os.path.samestat(original, target.stat()))
+                self.assertFalse(setup("revoke", *args)["enabled"])
+                self.assertEqual(main("upgrade_init"), 0)
+                self.assertEqual(list(files.iterdir()), [])
+
+    def test_setup_refuses_missing_noreplace_without_activating(self):
+        with self.installed() as (setup, main, args, cfg, files):
+            with patch("ctypes.CDLL", return_value=object()), self.assertRaisesRegex(ValueError, "no-replace"):
+                setup("approve", *args)
+            self.assertEqual(list(cfg.iterdir()), [])
+            self.assertEqual(main("start"), 1)
+            self.assertTrue(setup("approve", *args)["enabled"])
+            self.assertTrue(setup("verify", *args)["enabled"])
+
+    def test_setup_preserves_replaced_temporary_name(self):
+        with self.installed() as (setup, main, args, cfg, files):
+            sync = os.fsync
+
+            def replace_temp(fd):
+                sync(fd)
+                [original] = cfg.glob(".happy-setup-*")
+                original.rename(cfg / "retained")
+                original.write_bytes(b"replacement")
+
+            with patch("os.fsync", side_effect=replace_temp), self.assertRaisesRegex(ValueError, "before publication"):
+                setup("approve", *args)
+            [temporary] = cfg.glob(".happy-setup-*")
+            self.assertEqual(temporary.read_bytes(), b"replacement")
+            self.assertEqual(set(cfg.iterdir()), {temporary, cfg / "retained"})
+
+    def test_setup_racing_record_is_not_replaced(self):
+        for name in ("launch-review.json", "launch-approval.json"):
+            with self.subTest(record=name), self.installed() as (setup, main, args, cfg, files):
+                sync = os.fsync
+                target = cfg / name
+
+                def compete(fd):
+                    sync(fd)
+                    if os.path.samestat(os.fstat(fd), cfg.stat()):
+                        return
+                    if name == "launch-review.json" or (cfg / "launch-review.json").exists():
+                        target.write_bytes(b"competing record")
+
+                with patch("os.fsync", side_effect=compete), self.assertRaises(FileExistsError):
+                    setup("approve", *args)
+                self.assertEqual(target.read_bytes(), b"competing record")
+                self.assertEqual(list(cfg.glob(".happy-setup-*")), [])
+                self.assertEqual(list(files.iterdir()), [])
+
     def test_competing_archive_target_never_replaces_either_record(self):
         module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "configure-launch.py"))
         with tempfile.TemporaryDirectory() as temp:
