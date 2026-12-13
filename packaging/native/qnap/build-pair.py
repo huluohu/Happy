@@ -207,20 +207,55 @@ class StoreOnce(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
+def reviewed_inputs(args):
+    # Only the independently supplied local review paths, never names
+    # selected by a received document or the producer's absolute paths.
+    records = {}
+    for target, arch in prepare["TARGETS"].items():
+        path = args.review_dir/target/"review.json"
+        need(path.is_absolute() and path.resolve(strict=True) == path, "invalid QNAP review path")
+        record = qdk.review(path, getattr(args, target))
+        need((record["revision"], record["tree"], record["qdkArch"]) ==
+             (args.revision, args.tree, target), "review source or architecture differs")
+        records[arch] = record
+    return records
+
+
+def reviewed_profile(records, proof):
+    need(set(records) == {r["architecture"] for r in proof}, "missing reviewed architecture")
+    for item in proof:
+        record = records[item["architecture"]]
+        files = {"happy":item["happySHA256"], "Happy.sh":item["serviceSHA256"],
+                 "package_routines":item["routinesSHA256"], "THIRD_PARTY_NOTICES.md":item["noticesSHA256"]}
+        if "actorHelperSHA256" in item:
+            files[qdk.ACTOR_HELPER] = item["actorHelperSHA256"]
+            files[qdk.ACTOR_HOOK] = item["actorHookSHA256"]
+        # qdk.review requires a closed file set for the selected profile.
+        need(record["files"] == files and record["version"] == item["qpkgVersion"]
+             and record["minimumQTS"] == item["minimumQTS"], "QNAP pair differs from approved project inputs")
+    return all(record["format"] == qdk.ACTOR_FORMAT for record in records.values())
+
+
 def verify_received(args):
     binaries = {"amd64":args.amd64_sha256, "arm64":args.arm64_sha256}
     need(all(check["REV"].fullmatch(v) for v in (args.revision, args.tree))
          and all(check["H"].fullmatch(v) for v in binaries.values())
          and binaries["amd64"] != binaries["arm64"], "invalid independent source or native pins")
     source = dict(source=args.revision, tree=args.tree, binaries=binaries)
+    records = reviewed_inputs(args) if getattr(args, "review_dir", None) is not None else None
     rows, proof, _ = check["received_qnap"](args.pair, args.receipt_sha256, source, verify=True)
     check["qdk_pair"](proof)
     need(len(proof) == 2 and all(r["qpkgVersion"] == args.version and r["minimumQTS"] == args.minimum_qts
                                  for r in proof), "unexpected version or minimum firmware")
-    return dict(status="unsigned-pair-content-only", **source, receiptSHA256=args.receipt_sha256,
-                qpkgVersion=args.version, minimumQTS=args.minimum_qts,
-                packagesSHA256={r["architecture"]:r["sha256"] for r in rows},
-                signatureVerified=False, installed=False, runtimeVerified=False, releaseApproved=False)
+    report = dict(status="unsigned-pair-content-only", **source, receiptSHA256=args.receipt_sha256,
+                  qpkgVersion=args.version, minimumQTS=args.minimum_qts,
+                  packagesSHA256={r["architecture"]:r["sha256"] for r in rows},
+                  signatureVerified=False, installed=False, runtimeVerified=False, releaseApproved=False)
+    if records is not None:
+        actor = reviewed_profile(records, proof)
+        need(reviewed_inputs(args) == records, "QNAP project reviews changed during verification")
+        report.update(status="unsigned-pair-reviewed-inputs-only", localActorIncluded=actor)
+    return report
 
 
 def parse(argv=None):
@@ -231,7 +266,15 @@ def parse(argv=None):
         parser.add_argument("--pair", type=Path, required=True, action=StoreOnce)
         for name in ("receipt-sha256", "revision", "tree", "amd64-sha256", "arm64-sha256", "version", "minimum-qts"):
             parser.add_argument("--"+name, required=True, action=StoreOnce)
-        return parser.parse_args(argv[1:])
+        parser.add_argument("--review-dir", type=Path, action=StoreOnce,
+                            help="optionally match both original TARGET/review.json files and independent pins")
+        for target in prepare["TARGETS"]:
+            parser.add_argument("--"+target+"-review-sha256", dest=target, action=StoreOnce)
+        args = parser.parse_args(argv[1:])
+        selected = [args.review_dir is not None, *(getattr(args, t) is not None for t in prepare["TARGETS"])]
+        if any(selected) and not all(selected):
+            parser.error("supply --review-dir and both independently approved review digests together")
+        return args
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                      epilog="For offline receipt verification use --verify --help.")
     parser.add_argument("--native-version", required=True, action=StoreOnce)

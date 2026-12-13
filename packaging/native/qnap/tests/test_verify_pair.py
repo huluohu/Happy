@@ -24,12 +24,16 @@ class VerifyPair(unittest.TestCase):
                      "version":"1.0", "minimum-qts":"5.1.0"}
         self.make()
 
-    def make(self, change=None, *, packed=None):
+    def make(self, change=None, *, packed=None, wrappers=None):
         record = dict(source=self.args["revision"], tree=self.args["tree"], artifacts=[], binaries={})
         for arch, target, machine in (("amd64", "x86_64", 62), ("arm64", "arm_64", 183)):
             elf = b"\x7fELF\x02\x01"+bytes(12)+machine.to_bytes(2, "little")
             elf, payload = packed[arch] if packed else (elf, None)
             raw = package(arch, elf, changed=change if arch == "arm64" else None, payload=payload)
+            if wrappers:
+                span = len(raw) - 1024 - len(payload) - 100
+                self.assertEqual(len(wrappers[arch]), span)
+                raw = raw[:1024]+wrappers[arch]+raw[1024+span:]
             name = f"Happy_1.0_{target}.qpkg"
             (self.root/name).write_bytes(raw)
             record["binaries"][arch] = self.args[arch+"-sha256"] = sha256(elf).hexdigest()
@@ -62,6 +66,92 @@ class VerifyPair(unittest.TestCase):
         self.assertEqual(set(report["packagesSHA256"]), {"amd64","arm64"})
         for field in ("signatureVerified","releaseApproved","runtimeVerified","installed"):
             self.assertIs(report[field], False)
+
+    def reviewed_pair(self, actor):
+        # Only inert inputs. Prepare both real project rosters and payloads;
+        # use the existing synthetic outer QDK envelope, never run qbuild.
+        fixture = runpy.run_path(str(HERE/"tests/test_prepare_qdk_project.py"))["ProjectFixture"]
+        archive = runpy.run_path(str(HERE.parents[2]/"scripts/test-join-platform-cohort.py"))["archive"]
+        builder = runpy.run_path(str(HERE/"build-qpkg.py"))
+        qdk = builder["qdk"]
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        flags = ["--review-dir", str(root)]
+        pair, wrappers = {}, {}
+        for arch, target, machine in (("amd64", "x86_64", 62), ("arm64", "arm_64", 183)):
+            f = fixture()
+            self.addCleanup(f.doCleanups)
+            f.setUp()
+            f.elf(machine)
+            product = (f.stage/"happy").read_bytes()
+            if actor:
+                f.put(qdk.ACTOR_HOOK, (HERE/"Happy.sh").read_bytes())
+                f.put(qdk.ACTOR_HELPER, product+b"inert actor")
+            files = {p.name:sha256(p.read_bytes()).hexdigest() for p in f.stage.iterdir()}
+            pin = f.pin(target, version="1.0", minimumQTS="5.1.0", files=files,
+                        format=qdk.ACTOR_FORMAT if actor else qdk.FORMAT)
+            (root/target).mkdir()
+            (root/target/"review.json").write_bytes(f.review.read_bytes())
+            flags += ["--"+target+"-review-sha256", pin]
+            got = f.call(pin)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            data = f.root/"data.tar.gz"
+            builder["pack_data"](f.project, json.loads(got.stdout)["files"], target, data)
+            pair[arch] = (product, data.read_bytes())
+            control = {".":None, "built_info":b"time = 20261201\n", "qinstall.sh":b"installer",
+                       "qpkg.cfg":(f.project/"qpkg.cfg").read_bytes(), "package_routines":f.routines}
+            wrappers[arch] = archive({"control.tar.gz":archive(control, modes={"qinstall.sh":0o755})}, "w:")
+        self.make(packed=pair, wrappers=wrappers)
+        return flags
+
+    def test_match_each_original_review_without_builder_inputs(self):
+        for actor in (False, True):
+            flags = self.reviewed_pair(actor)
+            received = Path(flags[1])
+            before = {p:p.read_bytes() for p in received.glob("*/review.json")}
+            self.assertEqual(self.invoke(success=True)["status"], "unsigned-pair-content-only")
+            report = self.invoke(*flags, success=True)
+            self.assertEqual(report["status"], "unsigned-pair-reviewed-inputs-only")
+            self.assertIs(report["localActorIncluded"], actor)
+            for field in ("signatureVerified", "installed", "runtimeVerified", "releaseApproved"):
+                self.assertIs(report[field], False)
+            self.assertEqual(before, {p:p.read_bytes() for p in received.glob("*/review.json")})
+            self.invoke(*flags[:-2])
+            self.invoke(*flags[2:])
+            self.invoke(*flags, *flags[:2])
+            self.invoke(*flags, *flags[-2:])
+            self.invoke(*flags[:3], flags[5], flags[4], flags[3])
+            self.invoke(*flags[:-1], "f"*64)
+
+    def test_consistent_pair_does_not_replace_independent_approval(self):
+        ordinary = self.reviewed_pair(False)
+        actor = self.reviewed_pair(True)
+        self.invoke(*ordinary)
+        approved = {p:p.read_bytes() for p in Path(actor[1]).glob("*/review.json")}
+        for item in ("package_routines", "Happy.sh", "THIRD_PARTY_NOTICES.md",
+                     "Happy-local-actor.sh", "happy-qnap-owned-start", "happy", "tree", "qdkArch",
+                     "version", "minimumQTS"):
+            with self.subTest(item=item):
+                wrong = actor.copy()
+                for i, target in ((3, "x86_64"), (5, "arm_64")):
+                    file = Path(actor[1])/target/"review.json"
+                    row = json.loads(file.read_bytes())
+                    if item in row["files"]:
+                        row["files"][item] = "d"*64
+                    else:
+                        row[item] = {"tree":"c"*40, "qdkArch":"arm_64", "version":"1.1",
+                                     "minimumQTS":"5.2.0"}[item]
+                    raw = json.dumps(row).encode()
+                    file.write_bytes(raw)
+                    wrong[i] = sha256(raw).hexdigest()
+                self.invoke(*wrong)
+                for path, data in approved.items():
+                    path.write_bytes(data)
+        self.invoke(*actor, success=True)
+        self.reviewed_pair(False)
+        self.invoke(*actor)
+        self.invoke(*ordinary, success=True)
 
     def packed_pair(self, blocks):
         fixture = runpy.run_path(str(HERE/"tests/test_prepare_qdk_project.py"))["ProjectFixture"]
