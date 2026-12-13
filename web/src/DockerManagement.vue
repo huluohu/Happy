@@ -156,6 +156,11 @@ function publish() {
     evidence.value.map((e) => ({ ...e })),
   );
 }
+function clearObservation() {
+  observed.value = null;
+  resources.value = null;
+  resourceError.value = false;
+}
 function invalidate() {
   epoch++;
   controller?.abort();
@@ -164,9 +169,7 @@ function invalidate() {
   status.value = null;
   statusFresh.value = false;
   checkedDurable.value = "";
-  observed.value = null;
-  resources.value = null;
-  resourceError.value = false;
+  clearObservation();
   review.value = null;
   reviewContext.value = null;
   selected.value = "";
@@ -196,9 +199,7 @@ watch(
 watch(
   selected,
   () => {
-    observed.value = null;
-    resources.value = null;
-    resourceError.value = false;
+    clearObservation();
     review.value = null;
     reviewContext.value = null;
   },
@@ -257,9 +258,7 @@ async function refresh() {
   // Revoke the previous observation as soon as its replacement is requested.
   // Cancelling or losing that read cannot make the previous pins current again.
   statusFresh.value = false;
-  observed.value = null;
-  resources.value = null;
-  resourceError.value = false;
+  clearObservation();
   review.value = null;
   reviewContext.value = null;
   try {
@@ -292,6 +291,7 @@ async function inspect() {
     return;
   const target = selected.value,
     a = start();
+  clearObservation();
   try {
     const v = decodeDockerSnapshot(
       await props.request("inspect", { target }, a.c, a.signal, () =>
@@ -303,6 +303,7 @@ async function inspect() {
       (t) => t.Name === target,
     );
     if (
+      selected.value !== target ||
       !configured ||
       v.target !== target ||
       v.binding !== status.value?.descriptor?.binding ||
@@ -312,15 +313,8 @@ async function inspect() {
     )
       throw Error("docker_response_invalid");
     observed.value = v;
-    resources.value = null;
-    resourceError.value = false;
   } catch {
-    if (current(a)) {
-      error.value = "failed";
-      observed.value = null;
-      resources.value = null;
-      resourceError.value = false;
-    }
+    if (current(a)) error.value = "failed";
   } finally {
     finish(a);
   }
@@ -341,8 +335,9 @@ async function sampleResources() {
         () => checkObservation(a),
       ),
     );
-    if (!current(a) || !observationAllowed()) return;
+    if (!current(a)) return;
     if (
+      !observationAllowed() ||
       observed.value !== before ||
       selected.value !== v.target ||
       v.target !== before.target ||
@@ -352,7 +347,10 @@ async function sampleResources() {
       throw Error("docker_response_invalid");
     resources.value = v;
   } catch {
-    if (current(a)) resourceError.value = true;
+    if (current(a)) {
+      clearObservation();
+      resourceError.value = true;
+    }
   } finally {
     finish(a);
   }
@@ -400,9 +398,7 @@ async function preview() {
       document.getElementById("docker-review")?.focus();
   } catch {
     if (current(a)) {
-      observed.value = null;
-      resources.value = null;
-      resourceError.value = false;
+      clearObservation();
       review.value = null;
       reviewContext.value = null;
       error.value = "invalid";
@@ -476,9 +472,7 @@ async function receipt(e: DockerEvidence) {
       (x) => dockerEvidenceKey(x) !== dockerEvidenceKey(original),
     );
     review.value = null;
-    observed.value = null;
-    resources.value = null;
-    resourceError.value = false;
+    clearObservation();
     status.value = null;
     emit("refresh");
   } catch {
@@ -542,6 +536,7 @@ async function cancel() {
     controller?.abort();
     controller = null;
     busy.value = false;
+    clearObservation();
     review.value = null;
     reviewContext.value = null;
     return;
@@ -636,6 +631,7 @@ onUnmounted(() => {
         </dd>
       </dl>
       <p v-else>{{ t("unobserved") }}</p>
+      <p v-if="resourceError" role="alert">{{ t("resourceError") }}</p>
       <section
         v-if="observed?.running"
         aria-labelledby="docker-resource-heading"
@@ -649,7 +645,6 @@ onUnmounted(() => {
         >
           {{ t("resourceRead") }}
         </button>
-        <p v-if="resourceError" role="alert">{{ t("resourceError") }}</p>
         <dl v-if="resources" role="status">
           <dt>{{ t("resourceCPU") }}</dt>
           <dd>{{ cpu(resources.cpuPercentHundredths) }}</dd>

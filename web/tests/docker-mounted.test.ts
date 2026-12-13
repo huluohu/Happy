@@ -738,6 +738,15 @@ test("Docker resource reads are explicit and hidden when the inspected state no 
       /Process count 0|CPU usage 150%|Engine health Unhealthy|Network received|Network sent/,
     );
     assert.match(text(), /Sample not confirmed/);
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "docker-observation"));
+    assert.equal(x.host.id("docker-preview").props.disabled, true);
+    await x.host.id("docker-preview").props.onClick();
+    assert.ok(!x.calls.some((c) => c.action === "preview"));
+    assert.equal(x.dispatched, false);
+    await x.host.id("docker-inspect").props.onClick();
+    await flush();
+    assert.equal(x.host.id("docker-preview").props.disabled, false);
+    assert.doesNotMatch(text(), /Sample not confirmed/);
   } finally {
     x.view.app.unmount();
   }
@@ -906,7 +915,9 @@ test("Docker failed explicit refresh withdraws stale observation and approval wi
     await x.host.id("docker-inspect").props.onClick(); // even a stale host callback does not send
     assert.deepEqual(x.calls.map((c) => c.action), ["status", "inspect", "preview", "status"]);
     options.statusFail = false;
-    await refresh().props.onClick();
+    const retry = refresh();
+    assert.ok(retry);
+    await retry.props.onClick();
     await flush();
     assert.equal(x.host.id("docker-inspect").props.disabled, false);
     assert.deepEqual(x.calls.map((c) => c.action), ["status", "inspect", "preview", "status", "status"]);
@@ -925,6 +936,7 @@ test("Docker failed status read preserves the exact durable unknown without auth
     assert.ok(x.host.id(id));
     options.statusFail = true;
     const button = x.host.nodes().find((n: any) => n.type === "button" && n.text === "Refresh status");
+    assert.ok(button);
     await button.props.onClick();
     await flush();
     assert.ok(x.host.id(id));
@@ -1133,6 +1145,65 @@ for (const op of ["start", "stop"] as const) {
         JSON.parse(JSON.stringify(x.settled[0][1])),
         options.receiptReply,
       );
+    },
+  );
+}
+
+for (const action of ["inspect", "stats"] as const) {
+  test(
+    "Docker cancelled " + action + " cannot revive prior inspection",
+    async (t) => {
+      const before = golden.stopReview.before;
+      let release!: (reply: unknown) => void;
+      const wait = new Promise((resolve) => {
+        release = resolve;
+      });
+      const options = {
+        inspectReply: before,
+        statsReply: () => wait,
+        previewReply: golden.stopReview,
+        statusReply: {
+          ...golden.configured,
+          version: golden.stopReview.version,
+        },
+      };
+      const x = setup(options);
+      t.after(() => x.view.app.unmount());
+      await flush();
+      await x.host.id("docker-inspect").props.onClick();
+      await flush();
+      assert.equal(x.host.id("docker-preview").props.disabled, false);
+      options.inspectReply = wait;
+      const flight = x.host
+        .id(action === "inspect" ? "docker-inspect" : "docker-resource-sample")
+        .props.onClick();
+      await flush();
+      await x.host.id("docker-cancel-pending").props.onClick();
+      await flush();
+      release(
+        action === "inspect"
+          ? before
+          : {
+              target: before.target,
+              containerId: before.containerId,
+              stateSHA256: before.stateSHA256,
+              sampledAt: "2026-11-27T17:52:00Z",
+              pids: 1,
+            },
+      );
+      await flight;
+      await flush();
+      assert.equal(x.host.id("docker-preview").props.disabled, true);
+      await x.host.id("docker-preview").props.onClick();
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["status", "inspect", action],
+      );
+      options.inspectReply = before;
+      await prepare(x);
+      assert.ok(x.host.id("docker-review"));
+      assert.equal(x.dispatched, false);
+      assert.equal(x.events.length, 0);
     },
   );
 }
