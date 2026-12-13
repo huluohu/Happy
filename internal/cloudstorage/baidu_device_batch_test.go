@@ -264,3 +264,85 @@ func TestBaiduDeviceBatchRejectionRetiresOnlyExactLease(t *testing.T) {
 		})
 	}
 }
+
+func TestBaiduTimedIdentityRejectsOnlyItsGrant(t *testing.T) {
+	const denied = `{"errno":-6}`
+	for _, tc := range []struct {
+		name    string
+		at      int
+		reply   string
+		replace bool
+		want    error
+	}{
+		{"admission denied", 0, denied, false, ErrBaiduGrant},
+		{"before listing", 1, denied, false, ErrBaiduGrant},
+		{"after listing", 4, denied, false, ErrBaiduGrant},
+		{"late rejection", 4, denied, true, ErrScope},
+		{"temporary failure", 4, `{"errno":-1}`, false, ErrScope},
+		{"different identity", 4, `{"errno":0,"uk":72}`, false, ErrBaiduPairAccountChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := 0
+			var c *BrowserConnection
+			var journal *deviceBaiduBatchFence
+			var replacement *browserLease
+			c, journal = ownedDeviceBatch(t, func(r *http.Request) (*http.Response, error) {
+				i := n
+				n++
+				if i > tc.at || r.Method != http.MethodGet || r.URL.Query().Get("method") != [...]string{"uinfo", "uinfo", "list", "list", "uinfo"}[i] {
+					t.Fatalf("unexpected provider request %d", i)
+				}
+				if i == tc.at {
+					if tc.replace {
+						c.mu.Lock()
+						c.lease = replacement
+						c.mu.Unlock()
+					}
+					return deviceBatchResponse(tc.reply)
+				}
+				if i == 2 || i == 3 {
+					return deviceBatchResponse(`{"errno":0,"list":[]}`)
+				}
+				return deviceBatchResponse(`{"errno":0,"uk":71}`)
+			})
+			c.baiduUpload.currentData = func() bool { return true }
+			c.lease.baiduDirectoryGrant = strings.Repeat("a", 43)
+			next, stop := context.WithCancel(t.Context())
+			defer stop()
+			replacement = &browserLease{owner: "owner", reader: c.lease.reader, ctx: next, cancel: stop, expires: time.Now().Add(time.Minute), baiduDirectoryGrant: strings.Repeat("b", 43)}
+			source, err := c.BindBaiduScheduledUpload("owner", c.folder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job, err := source.WithWriteAccount(t.Context())
+			if tc.at > 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				var result BaiduScheduledUploadRound
+				result, err = job.UploadMissing(t.Context(), []BaiduCompareFile{{Name: "pending.txt", Data: []byte("pending")}}, func() bool { return true }, func(context.Context) error { return nil })
+				if result != (BaiduScheduledUploadRound{}) {
+					t.Fatal("failed identity exposed an upload result")
+				}
+			}
+			if !errors.Is(err, tc.want) || n != tc.at+1 || len(journal.names) != 0 {
+				t.Fatalf("timed identity gate: err=%v calls=%d", err, n)
+			}
+			st := c.Status("owner")
+			switch {
+			case tc.replace:
+				if !st.Connected || st.BaiduGrantID != replacement.baiduDirectoryGrant || next.Err() != nil || source.Active() {
+					t.Fatal("late failure affected current grant")
+				}
+			case tc.want == ErrBaiduGrant:
+				if st.Connected || st.BaiduGrantID != "" || source.Active() || source.Context().Err() == nil {
+					t.Fatal("rejected grant was retained")
+				}
+			default:
+				if !st.Connected || !source.Active() {
+					t.Fatal("temporary or identity mismatch retired valid grant")
+				}
+			}
+		})
+	}
+}

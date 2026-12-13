@@ -68,8 +68,20 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 	// Check owner presence per remote read without repeatedly reopening the
 	// whole local snapshot. The full check still runs at each mutation gate.
 	call = s.Guard(call, active)
-	if check(call) != nil || s.verifyWriteAccount(call) != nil {
+	if check(call) != nil {
 		return out, ErrScope
+	}
+	if err := s.verifyWriteAccount(call); err != nil {
+		return out, err
+	}
+	recheck := func() error {
+		if !baiduScheduledAllowed(call) {
+			return ErrScope
+		}
+		if err := s.verifyWriteAccount(call); err != nil {
+			return err
+		}
+		return check(call)
 	}
 	r, err := s.reader(call)
 	if err != nil {
@@ -88,8 +100,8 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 	}
 	// The identity may have changed while fetching the roster. Recheck the
 	// pinned account, then the original local selection before trusting it.
-	if !baiduScheduledAllowed(call) || s.verifyWriteAccount(call) != nil || check(call) != nil {
-		return out, ErrScope
+	if err := recheck(); err != nil {
+		return out, err
 	}
 	transfer := func(ctx context.Context) error { return s.checkTransfer(ctx, check) }
 	kept := map[string]bool{}
@@ -115,8 +127,8 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 			}
 		}
 		for _, f := range prior {
-			if !baiduScheduledAllowed(call) || s.verifyWriteAccount(call) != nil || check(call) != nil {
-				return out, ErrScope
+			if err := recheck(); err != nil {
+				return out, err
 			}
 			proof := BaiduFileDigest{Name: f.Name, SHA256: f.sum, Size: len(f.Data)}
 			var hits []Entry
@@ -130,8 +142,8 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 			if err != nil {
 				return out, err
 			}
-			if !baiduScheduledAllowed(call) || s.verifyWriteAccount(call) != nil || check(call) != nil {
-				return out, ErrScope
+			if err := recheck(); err != nil {
+				return out, err
 			}
 			if fence.lookupPriorBaidu(app, s.folder, f.Name, f.sum, len(f.Data)) != baiduPriorExact {
 				return out, ErrBaiduScheduledWrite
@@ -152,8 +164,8 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 			if !slices.Equal(view.Entries, latest.Entries) {
 				return out, ErrBaiduRosterChanged
 			}
-			if !baiduScheduledAllowed(call) || s.verifyWriteAccount(call) != nil || check(call) != nil {
-				return out, ErrScope
+			if err := recheck(); err != nil {
+				return out, err
 			}
 			for _, f := range prior {
 				if fence.lookupPriorBaidu(app, s.folder, f.Name, f.sum, len(f.Data)) != baiduPriorExact {

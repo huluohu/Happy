@@ -90,6 +90,17 @@ func (s *BaiduScheduledSource) PresetAccount(ctx context.Context) (string, error
 	call, cancel := browserOperation(ctx, s.lease.ctx)
 	defer cancel()
 	key, err := c.baiduAccountBinding(call, s.c.baiduUpload.app)
+	if errors.Is(err, ErrBaiduGrant) {
+		// Admission may run before a worker exists to retire this lease.
+		// Never let a delayed denial invalidate a new directory approval.
+		s.c.mu.Lock()
+		defer s.c.mu.Unlock()
+		if s.c.lease != s.lease || call.Err() != nil {
+			return "", ErrScope
+		}
+		s.c.clear()
+		return "", err
+	}
 	if err != nil || !s.Active() || !s.c.baiduUploadReady() {
 		return "", ErrScope
 	}
@@ -117,7 +128,15 @@ func (c *BaiduApprovedCatalog) baiduAccountBinding(call context.Context, app str
 		Errno *int  `json:"errno"`
 		UK    int64 `json:"uk"`
 	}
-	if err = readJSON(resp, &out); err != nil || out.Errno == nil || *out.Errno != 0 || out.UK <= 0 || call.Err() != nil {
+	if err = readJSON(resp, &out); err != nil || out.Errno == nil || call.Err() != nil {
+		return "", ErrScope
+	}
+	// Match the directory roster and metadata paths. An unavailable UK
+	// does not by itself mean the grant has been rejected.
+	if *out.Errno == -6 {
+		return "", ErrBaiduGrant
+	}
+	if *out.Errno != 0 || out.UK <= 0 {
 		return "", ErrScope
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte("happy-baidu-preset-v1\x00"+app+"\x00"+c.folder+"\x00"+strconv.FormatInt(out.UK, 10)))), nil

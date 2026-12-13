@@ -71,6 +71,9 @@ func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner, expecte
 				return nil
 			}
 			key, err := reader.baiduAccountBinding(ctx, c.baiduDirectoryApp)
+			if errors.Is(err, ErrBaiduGrant) {
+				return err // runForBaiduGrant retires only the matching lease.
+			}
 			if err != nil || !live() || !pinned(reader.folder, key) {
 				return ErrBaiduRecoveryAccount
 			}

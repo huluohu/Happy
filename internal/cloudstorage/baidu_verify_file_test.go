@@ -154,3 +154,92 @@ func TestBaiduVerifyReceiptRechecksLiveBeforeOpeningBody(t *testing.T) {
 		t.Fatalf("invalidated receipt returned proof, made extra requests, or revoked healthy grant: %v %v calls=%d", got, err, calls)
 	}
 }
+
+func TestBaiduRecoveryAccountGrantRejection(t *testing.T) {
+	const ok = `{"errno":0,"uk":71}`
+	const rejected = `{"errno":-6}`
+	const empty = `{"errno":0,"list":[]}`
+	grant, fresh := strings.Repeat("a", 43), strings.Repeat("b", 43)
+	for _, tc := range []struct {
+		name, reply string
+		at          int
+		replaced    bool
+		want        error
+	}{
+		{"first identity denied", rejected, 0, false, ErrBaiduGrant},
+		{"last identity denied", rejected, 3, false, ErrBaiduGrant},
+		{"late denial", rejected, 3, true, ErrScope},
+		{"unavailable identity", `{"errno":0}`, 0, false, ErrBaiduRecoveryAccount},
+		{"temporary failure", `{"errno":-1}`, 3, false, ErrBaiduRecoveryAccount},
+		{"malformed denial", `{"errno":-6,"errno":0}`, 0, false, ErrBaiduRecoveryAccount},
+		{"account changed", `{"errno":0,"uk":72}`, 3, false, ErrBaiduRecoveryAccount},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			next, stop := context.WithCancel(t.Context())
+			defer stop()
+			c := &BrowserConnection{provider: "baidu", clock: time.Now, folder: "/approved", baiduDirectoryApp: "ownedBaidu",
+				openDirectory: func(context.Context, string) (*baiduDirectorySession, error) { panic("unexpected reauthorization") }}
+			var replacement *browserLease
+			calls := 0
+			tr := verifyGrantFixtureTransport(func(r *http.Request) (*http.Response, error) {
+				i := calls
+				calls++
+				if i > tc.at || r.Method != http.MethodGet || r.URL.Query().Get("method") != [...]string{"uinfo", "list", "list", "uinfo"}[i] {
+					t.Fatalf("unexpected provider call %d", i)
+				}
+				body := empty
+				if i == 0 {
+					body = ok
+				}
+				if i == tc.at {
+					body = tc.reply
+					if tc.replaced {
+						c.mu.Lock()
+						c.lease = replacement
+						c.mu.Unlock()
+					}
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
+			})
+			reader, err := newBaiduApprovedCatalog("https://baidu-owned.invalid", c.folder, "fixture-token", tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.lease = &browserLease{owner: "owner", reader: reader, ctx: ctx, cancel: cancel, expires: time.Now().Add(time.Minute), baiduDirectoryGrant: grant}
+			replacement = &browserLease{owner: "owner", reader: reader, ctx: next, cancel: stop, expires: time.Now().Add(time.Minute), baiduDirectoryGrant: fresh}
+			var pinned string
+			verify := func() ([]string, error) {
+				return c.VerifyBaiduFiles(t.Context(), "owner", grant, []BaiduFileDigest{{Name: "report.txt", Size: 3, SHA256: strings.Repeat("a", 64)}},
+					func() bool { return true }, func(folder, key string) bool {
+						if pinned == "" {
+							pinned = key
+						}
+						return folder == c.folder && key != "" && key == pinned
+					})
+			}
+			got, err := verify()
+			if got != nil || !errors.Is(err, tc.want) || calls != tc.at+1 {
+				t.Fatalf("unexpected recovery: %v %v calls=%d", got, err, calls)
+			}
+			status := c.Status("owner")
+			if tc.want == ErrBaiduRecoveryAccount {
+				if !status.Connected || status.BaiduGrantID != grant || ctx.Err() != nil {
+					t.Fatal("ambiguous result retired live authorization")
+				}
+				return
+			}
+			if tc.replaced {
+				if !status.Connected || status.BaiduGrantID != fresh || next.Err() != nil {
+					t.Fatal("retired replacement")
+				}
+			} else if status.Connected || status.BaiduGrantID != "" || ctx.Err() == nil {
+				t.Fatal("rejected grant still connected")
+			}
+			if got, e := verify(); got != nil || !errors.Is(e, ErrBaiduRecoveryGrant) || calls != tc.at+1 {
+				t.Fatal("old proof reached provider again")
+			}
+		})
+	}
+}
