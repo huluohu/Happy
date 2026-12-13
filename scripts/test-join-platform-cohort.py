@@ -582,6 +582,144 @@ class Join(unittest.TestCase):
 
 
 
+class ReceivedDSM(unittest.TestCase):
+    """Assemble real generated unsigned sibling SPKs. Never execute the fixture ELF."""
+    def setUp(self):
+        here = Path(__file__).resolve().parents[1]/"packaging/native/synology"
+        f = runpy.run_path(str(here/"tests/test_build_spk.py"))["BuildSPK"]()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        self.fixture = Join()
+        self.fixture.native_products = {}
+        for arch, machine in (("amd64",62), ("arm64",183)):
+            f.payload(machine)
+            self.fixture.native_products[arch] = f.program
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.a, self.join, self.check = self.fixture.a, self.fixture.join, self.fixture.check
+        root = self.a.output.parent/"received-dsm"
+        root.mkdir(mode=0o700)
+        self.a.dsm_pair = root/"dsm-pair.json"
+        self.a.dsm_amd64 = self.a.dsm_arm64 = None
+        self.doc = json.loads(self.a.docker.read_bytes())
+        stage = runpy.run_path(str(here/"prepare-stage.py"))
+        spk = stage["SPK"]
+        for row, target in zip(self.doc["artifacts"], ("geminilake", "rtd1619b")):
+            arch = row["architecture"]
+            exe = f.base/arch
+            exe.write_bytes(self.fixture.native_products[arch])
+            exe.chmod(0o755)
+            out = f.base/target
+            record = stage["prepare"](argparse.Namespace(binary=exe, binary_sha256=digest(exe.read_bytes()),
+                version="1.2-7",minimum_dsm="7.2-72806",dsm_arch=target,icons=f.stage,
+                revision=self.doc["source"],tree=self.doc["tree"],output=out))
+            path = root/f"Happy-1.2-7-{target}.spk"
+            pin = spk.assemble(path, spk.read_stage(out/"stage", record))
+            row.update(platform="dsm", sha256=pin, path="/absent-producer/synology/"+path.name)
+        self.pin()
+
+    def pin(self):
+        self.a.dsm_pair.write_text(json.dumps(self.doc))
+        self.a.dsm_pair.chmod(0o600)
+        self.a.dsm_pair_sha256 = digest(self.a.dsm_pair.read_bytes())
+
+    def test_received_dsm_rechecks_both_local_archives_without_original_host(self):
+        pin = self.a.dsm_pair_sha256
+        resolve, stat = Path.resolve, Path.stat
+        def guard(method):
+            def local(path, *args, **kwargs):
+                self.assertNotIn("absent-producer", path.parts)
+                return method(path, *args, **kwargs)
+            return local
+        with patch.object(Path, "resolve", guard(resolve)), patch.object(Path, "stat", guard(stat)):
+            self.join(self.a)
+            raw = self.a.output.read_bytes()
+            self.assertNotIn(b"absent-producer", raw)
+            c = json.loads(raw)
+            self.assertEqual(c["dsmHandoffSHA256"], pin)
+            verify = self.check["verify_candidate"]
+            proof = verify(c, None, dsm_pin=pin)
+        self.assertEqual({p["architecture"] for p in proof if p["platform"] == "dsm"}, {"amd64","arm64"})
+        for options in ({}, {"dsm_pin":"f"*64}):
+            with self.assertRaises(ValueError):
+                verify(c, None, **options)
+        row = next(r for r in c["artifacts"] if r["platform"] == "dsm")
+        path = Path(row["path"])
+        row["path"] = "/not/the/pair/"+path.name
+        with self.assertRaises((OSError, ValueError)):
+            verify(c, None, dsm_pin=pin)
+        row["path"] = str(path)
+        path.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            verify(c, None, dsm_pin=pin)
+
+    def test_received_dsm_requires_two_correctly_named_and_bound_packages(self):
+        def refuse():
+            with self.assertRaises((OSError, ValueError)):
+                self.join(self.a)
+            self.assertFalse(self.a.output.exists())
+        self.a.dsm_pair_sha256 = "0"*64
+        refuse()
+        self.pin()
+        extra = self.a.dsm_pair.parent/"extra"
+        extra.write_bytes(b"extra")
+        refuse()
+        extra.unlink()
+        row = self.doc["artifacts"][1]
+        old = Path(row["path"])
+        local = self.a.dsm_pair.parent/old.name
+        for name in ("Happy-1.2-8-rtd1619b.spk","Happy-1.2-7-x86_64.spk"):
+            moved = local.rename(local.with_name(name))
+            row["path"] = str(old.with_name(name))
+            self.pin()
+            refuse()
+            moved.rename(local)
+        row["path"] = str(old)
+        row["sha256"] = "a"*64
+        self.pin()
+        refuse()
+
+    def test_received_dsm_keeps_independent_qnap_and_fnos_approvals(self):
+        self.fixture.received_pair()
+        received = self.a.output.parent/"received-fnos"
+        received.mkdir(mode=0o700)
+        self.a.fnos = self.a.fnos.rename(received/"fnos.json")
+        doc = json.loads(self.a.fnos.read_bytes())
+        fnos = doc["artifacts"][0]
+        fnos["path"] = str(received/Path(fnos["path"]).name)
+        self.a.fnos.write_text(json.dumps(doc))
+        self.a.fnos.chmod(0o600)
+        self.a.fnos_receipt_sha256 = digest(self.a.fnos.read_bytes())
+        with self.assertRaisesRegex(ValueError, "outside the received fnOS trio"):
+            self.join(argparse.Namespace(**dict(vars(self.a), output=received/"draft")))
+        self.assertFalse((received/"draft").exists())
+        verify = self.check["verify_candidate"]
+        with patch.dict(self.check, received_fnos=lambda *args: fnos), \
+                patch.dict(verify.__globals__, received_fnos=lambda *args: fnos):
+            self.join(self.a)
+            c = json.loads(self.a.output.read_bytes())
+            pins = dict(dsm_pin=self.a.dsm_pair_sha256, qnap_pin=self.a.qnap_pair_sha256,
+                        fnos_pin=self.a.fnos_receipt_sha256)
+            verify(c, None, **pins)
+            for missing in pins:
+                with self.assertRaises(ValueError):
+                    verify(c, None, **{k:v for k,v in pins.items() if k != missing})
+
+    def test_received_dsm_does_not_publish_after_same_bytes_replaced(self):
+        original = self.check["verify_candidate"]
+        def replace(*args, **kwargs):
+            proof = original(*args, **kwargs)
+            spk = next(self.a.dsm_pair.parent.glob("*.spk"))
+            copy = self.a.output.parent/"replacement"
+            copy.write_bytes(spk.read_bytes())
+            copy.chmod(0o600)
+            copy.replace(spk)
+            return proof
+        with patch.dict(self.check, verify_candidate=replace), self.assertRaisesRegex(ValueError, "changed before draft"):
+            self.join(self.a)
+        self.assertFalse(self.a.output.exists())
+
+
 class FromLinuxBuild(unittest.TestCase):
     """Real command line, records and Linux/SPK archives. Synthetic Git and Go metadata."""
 

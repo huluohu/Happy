@@ -547,6 +547,64 @@ class HandoffPin(argparse.Action):
         setattr(namespace, self.dest, value)
 
 
+def received_dsm(sidecar, pin, cohort, *, verify=False):
+    """Resolve the original pair only by basename, inside one held private directory."""
+    import os
+    import stat
+
+    native = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/synology/prepare-pair.py"))
+    spk = native["builder"].spk
+    stamp = spk.META.stamp
+    root = sidecar.parent
+    need(H.fullmatch(pin) and sidecar.name == "dsm-pair.json" and sidecar.is_absolute()
+         and root.resolve(strict=True) == root, "expected canonical DSM handoff and independent digest")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        directory = os.fstat(fd)
+        need(directory.st_uid == os.geteuid() and stat.S_IMODE(directory.st_mode) == 0o700,
+             "use a private DSM handoff directory")
+
+        def snapshot():
+            names = os.listdir(fd)
+            need(len(names) == 3 and sidecar.name in names, "expected only two SPKs and dsm-pair.json")
+            states = {n:os.stat(n, dir_fd=fd, follow_symlinks=False) for n in names}
+            need(all(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_uid == os.geteuid()
+                     and stat.S_IMODE(s.st_mode) == 0o600 for s in states.values()), "private DSM files required")
+            return {n:stamp(s) for n,s in states.items()}
+
+        before = snapshot()
+        raw, token = spk.META.read_bounded(fd, sidecar.name, mode=0o600)
+        need(token == before[sidecar.name] and sha256(raw).hexdigest() == pin, "received DSM receipt differs")
+        doc = obj(raw)
+        need(set(doc) == {"source","tree","binaries","artifacts"}
+             and all(doc[k] == cohort[k] for k in ("source","tree","binaries"))
+             and type(doc["artifacts"]) is list and len(doc["artifacts"]) == 2, "DSM pair differs from cohort")
+        rows, evidence, targets = [], [], {}
+        for arch,row in zip(native["ARCHES"], doc["artifacts"]):
+            name = Path(row["path"]).name
+            target = name.rsplit("-", 1)[-1].removesuffix(".spk")
+            need(set(row) == {"platform","architecture","path","sha256"} and row["platform"] == "dsm"
+                 and row["architecture"] == arch and H.fullmatch(row["sha256"])
+                 and name in before and name.endswith(".spk")
+                 and spk.META.PAYLOAD_MACHINE.get(target) == spk.MACHINES[arch], "incorrect DSM handoff roles")
+            targets[arch] = (target,)
+            rows.append(dict(row, path=str(root/name)))
+        if verify:
+            # Reuse the generated-pair reader, not just the generic SPK INFO
+            # check. It validates both ELF/source markers, lifecycle and version
+            # using only the received names relative to this same descriptor.
+            observed = {}
+            version = native["read_previous"](argparse.Namespace(**targets), sidecar, pin, fd, observed)
+            need(observed == before, "DSM members changed during readback")
+            evidence = [dict(platform="dsm", architecture=r["architecture"], artifactSHA256=r["sha256"],
+                             happySHA256=cohort["binaries"][r["architecture"]], dsmVersion=version) for r in rows]
+        need(before == snapshot() and stamp(directory) == stamp(os.fstat(fd)) == stamp(root.lstat())
+             and root.resolve(strict=True) == root, "mixed or changed DSM handoff")
+        return rows, evidence, (stamp(directory), before)
+    finally:
+        os.close(fd)
+
+
 def received_qnap(sidecar, pin, cohort, *, verify=False):
     """Rebase only a complete reviewed native pair. Producer paths are labels, never opened."""
     import os
@@ -662,8 +720,11 @@ def verify_fnos_receipt(cohort, pin):
     need(builder["verify"](package, lock) == fpk["sha256"], "fnOS package differs from build receipt")
 
 
-def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None):
+def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None):
     fields = {"source","tree","binaries","artifacts"}
+    if dsm_pin is not None:
+        need(H.fullmatch(dsm_pin) and c.get("dsmHandoffSHA256") == dsm_pin, "received DSM receipt pin differs")
+        fields.add("dsmHandoffSHA256")
     if qnap_pin is not None:
         need(H.fullmatch(qnap_pin) and c.get("qnapHandoffSHA256") == qnap_pin, "received QNAP receipt pin differs")
         fields.add("qnapHandoffSHA256")
@@ -682,7 +743,15 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None):
          "incomplete, duplicate, or unsupported platform cohort")
     proof = [artifact(r, c["source"], c["tree"], c["binaries"][r["architecture"]], apk_root)
              for r in rows if (fnos_pin is None or r["platform"] != "fnos")
-             and (qnap_pin is None or r["platform"] != "qnap")]
+             and (qnap_pin is None or r["platform"] != "qnap")
+             and (dsm_pin is None or r["platform"] != "dsm")]
+    if dsm_pin is not None:
+        packages = [r for r in rows if r["platform"] == "dsm"]
+        sidecar = Path(packages[0]["path"]).with_name("dsm-pair.json")
+        actual, evidence, _ = received_dsm(sidecar, dsm_pin, c, verify=True)
+        need({r["architecture"]:r for r in packages} == {r["architecture"]:r for r in actual},
+             "DSM candidate rows differ from received pair")
+        proof.extend(evidence)
     if qnap_pin is not None:
         packages = [r for r in rows if r["platform"] == "qnap"]
         sidecar = Path(packages[0]["path"]).with_name("qnap-pair.json")
@@ -746,6 +815,8 @@ def main():
     p.add_argument("--apk-root", type=Path, help="reviewed OpenWrt x86 verifier runtime root")
     p.add_argument("--fnos-receipt-sha256", action=HandoffPin,
                    help="also require the independently reviewed fnos.json digest for a received trio")
+    p.add_argument("--dsm-pair-sha256", action=HandoffPin,
+                   help="require the same independently reviewed dsm-pair.json digest for a relocated pair")
     p.add_argument("--qnap-pair-sha256", action=HandoffPin,
                    help="require the same independently reviewed qnap-pair.json digest for a received pair")
     a=p.parse_args()
@@ -757,10 +828,11 @@ def main():
         need(0 < len(raw) <= 64 << 10 and sha256(raw).hexdigest() == a.receipt_sha256,
              "detached trusted receipt differs")
         c=obj(raw)
-        proof=verify_candidate(c, a.apk_root, fnos_pin=a.fnos_receipt_sha256, qnap_pin=a.qnap_pair_sha256)
+        proof=verify_candidate(c, a.apk_root, fnos_pin=a.fnos_receipt_sha256, qnap_pin=a.qnap_pair_sha256,
+                               dsm_pin=a.dsm_pair_sha256)
         print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
                           "release":False,"runtimeVerified":False},sort_keys=True))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, EOFError, tarfile.TarError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, EOFError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as e:
         p.exit(1,"REFUSED: " + str(e) + "\n")
 
 

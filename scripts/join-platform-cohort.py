@@ -9,6 +9,7 @@ import runpy
 import subprocess
 import tarfile
 import tempfile
+import zlib
 
 check = runpy.run_path(str(Path(__file__).with_name("verify-platform-cohort.py")))
 native = runpy.run_path(str(Path(__file__).with_name("native-packages.py")))
@@ -170,7 +171,15 @@ def join(args):
             need(len({(r["key"], r["key_sha256"]) for r in items}) == 1,
                  "OpenWrt pair must use one reviewed key")
         rows.extend(items)
-    rows.extend(dsm_rows(args,cohort))
+    dsm_pin = getattr(args, "dsm_pair_sha256", None)
+    if dsm_pin is None:
+        rows.extend(dsm_rows(args,cohort))
+    else:
+        need(args.dsm_pair and not args.dsm_amd64 and not args.dsm_arm64
+             and not out.parent.samefile(args.dsm_pair.parent), "use only the received DSM pair; write outside it")
+        local, _, dsm_initial = check["received_dsm"](args.dsm_pair, dsm_pin, cohort)
+        rows.extend(local)
+        cohort["dsmHandoffSHA256"] = dsm_pin
     qnap_pin = getattr(args, "qnap_pair_sha256", None)
     if qnap_pin is None:
         rows.extend(qnap_rows(args, cohort))
@@ -182,6 +191,8 @@ def join(args):
         cohort["qnapHandoffSHA256"] = qnap_pin
     cohort["artifacts"] = sorted(rows, key=lambda r:(r["platform"],r["architecture"]))
     pins = {}
+    if dsm_pin is not None:
+        pins["dsm_pin"] = dsm_pin
     if qnap_pin is not None:
         pins["qnap_pin"] = qnap_pin
     if fnos_pin is not None:
@@ -200,6 +211,9 @@ def join(args):
         if qnap_pin is not None:
             need(check["received_qnap"](args.qnap_pair, qnap_pin, cohort)[2] == initial,
                  "QNAP handoff changed before draft publication")
+        if dsm_pin is not None:
+            need(check["received_dsm"](args.dsm_pair, dsm_pin, cohort)[2] == dsm_initial,
+                 "DSM handoff changed before draft publication")
         os.link(candidate, out, follow_symlinks=False)
 
 
@@ -222,6 +236,9 @@ def main(argv=None):
                              "here and again to verify-platform-cohort.py; output outside the trio")
     parser.add_argument("--qnap-pair-sha256", action=check["HandoffPin"],
                         help="for a received QNAP pair, pin qnap-pair.json here and in verify-platform-cohort.py")
+    parser.add_argument("--dsm-pair-sha256", action=check["HandoffPin"],
+                        help="for two relocated original 0600 SPKs and dsm-pair.json alone in one private 0700 "
+                             "directory, pin the receipt here and in verify-platform-cohort.py")
     parser.add_argument("--dsm-pair", type=Path, help="dsm-pair.json instead of separate DSM rows")
     parser.add_argument("--qnap-pair", type=Path, help="qnap-pair.json instead of separate QNAP rows")
     for name in ("dsm-amd64", "dsm-arm64", "qnap-amd64", "qnap-arm64"):
@@ -230,7 +247,7 @@ def main(argv=None):
     try:
         join(parser.parse_args(argv))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError,
-            EOFError, tarfile.TarError, subprocess.SubprocessError) as error:
+            EOFError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as error:
         parser.exit(1, "REFUSED: "+str(error)+"\n")
     print("Candidate written for independent review only. No release or runtime approval.")
 
