@@ -10,6 +10,9 @@ if [ "${1-}" = --linux-only ] || [ "${1-}" = --linux-amd64 ]; then
   if [ "$1" = --linux-amd64 ]; then amd64_only=yes; fi
   [ "$#" -eq 2 ] || usage
   linux_only=yes
+  # The Linux handoff refuses writable-by-others stages and evidence.
+  # Add restrictions only; preserve stricter caller masks and existing modes.
+  umask g-w,o-w
   shift
 fi
 [ "$#" -le 1 ] || usage

@@ -1,6 +1,7 @@
 """Synthetic, non-executable ELF fragments and private local archives only."""
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -84,6 +85,59 @@ class Transfer(unittest.TestCase):
             return json.loads(result.stdout)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, b"")
+
+    def test_linux_entry_does_not_create_group_writable_handoff(self):
+        # Run the real shell, parent checks and staging mkdirs. Stand-ins for
+        # the compilers and packager only write the synthetic bytes prepared
+        # above, using the release process's inherited creation mask.
+        for flags, mask in ((["--linux-only"], 0o002), (["--linux-amd64"], 0o002),
+                            (["--linux-only"], 0o077), (["--linux-only"], 0o022),
+                            ([], 0o002)):
+            with self.subTest(flags=flags, mask=mask), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp).resolve()
+                scripts = work/"scripts"
+                scripts.mkdir()
+                (scripts/"go.sh").write_text("exit 0\n")
+                for name in ("cp", "tar", "python3"):
+                    shim = work/name
+                    body = "exit 0\n"
+                    if name == "python3":
+                        body = """if [ "$1" = -IB ]; then exec "$PYTHON" "$@"; fi
+if [ "$2" = native ]; then exec "$PYTHON" -IBS scripts/stub.py "$@"; fi
+exit 0
+"""
+                    shim.write_text("#!/bin/sh\n"+body)
+                    shim.chmod(0o700)
+                (scripts/"stub.py").write_text("""
+import os, shutil, sys
+from pathlib import Path
+source, target = Path(os.environ["FIXTURE"]), Path("bin/packages")
+evidence = Path("native-evidence/happy-v1")
+(target/evidence).mkdir(parents=True)
+for arch in (["amd64"] if "--linux-amd64" in sys.argv else ["amd64","arm64"]):
+    for role in ("product","helper","inventory"):
+        member = evidence/f"{arch}-{role}.json"
+        shutil.copyfile(source/member, target/member)
+    archive = f"happy-native-v1-linux-{arch}.tar.gz"
+    shutil.copyfile(source/archive, target/archive)
+""")
+                env = dict(PATH=str(work)+os.pathsep+os.defpath, FIXTURE=str(self.root),
+                           PYTHON=sys.executable, TMPDIR=str(work))
+                result = subprocess.run(["sh", HERE/"package.sh", *flags, "v1"], cwd=work,
+                                        env=env, umask=mask, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                out = work/"bin/packages"
+                evidence = out/"native-evidence/happy-v1"
+                if flags == ["--linux-only"]:
+                    with patch.object(self, "root", out), patch.dict(self.args, directory=str(out)):
+                        self.assertEqual(self.invoke(success=True)["status"], "linux-pair-content-only")
+                expected = mask | 0o022 if flags else mask
+                arches = ["amd64"] if flags == ["--linux-amd64"] else ["amd64","arm64"]
+                self.assertEqual(len(list(evidence.iterdir())), len(arches)*3)
+                for directory in (evidence.parent, evidence, *(out/f"happy-v1-linux-{a}" for a in arches)):
+                    self.assertEqual(directory.stat().st_mode & 0o777, 0o777 & ~expected)
+                for member in (*evidence.iterdir(), *(out/f"happy-native-v1-linux-{a}.tar.gz" for a in arches)):
+                    self.assertEqual(member.stat().st_mode & 0o777, 0o666 & ~expected)
 
     def test_relocated_pair_without_producer_or_engine(self):
         report = self.invoke(success=True)
