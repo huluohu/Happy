@@ -521,8 +521,9 @@ func testBaiduColdPairFinish(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 		if p.outbound == "changed" {
 			// The old tab still knows a valid grant. Neither job direction
 			// may rebind that grant to the new account, even without a poll.
+			reviewBaiduOwnedSchedule(t, c, "pair-schedule", start)
 			refuse("baidu_schedule_account_changed")
-			identityOnly("stale pair on original grant", 3, 7)
+			identityOnly("stale pair on original grant", 3, 12)
 			if r := c.call(t, base+"disconnect", map[string]string{"revision": restoredRevision}); r.status != 200 {
 				t.Fatal("could not retire original grant", r.status)
 			}
@@ -531,10 +532,12 @@ func testBaiduColdPairFinish(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 				t.Fatal("consent did not replace the lease")
 			}
 			refuse("baidu_schedule_review_changed")
-			identityOnly("fresh grant without new Start", 4, 7)
+			identityOnly("fresh grant without new Start", 4, 12)
 			// Fresh consent can deliberately choose the new account.
 			// Flip back to the original only after admission, before data.
 			start["reviewedGrant"] = baiduHTTPPairReview("happy:baidu:scheduled-pair:v1\x00", fresh)
+			refuse("baidu_schedule_account_review_required")
+			reviewBaiduOwnedSchedule(t, c, "pair-schedule", start)
 			p.flipAfterAdmission.Store(true)
 			if r := c.call(t, base+"pair-schedule/start", start); r.status != http.StatusOK {
 				t.Fatal("freshly approved pair inherited an old pin", r.status)
@@ -554,15 +557,25 @@ func testBaiduColdPairFinish(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
-			identityOnly("new pair after explicit consent", 4, 9)
+			identityOnly("new pair after explicit consent", 4, 15)
 			start["reviewedGrant"] = baiduHTTPPairReview("happy:baidu:scheduled-upload:v1\x00", fresh)
+			reviewBaiduOwnedSchedule(t, c, "upload-schedule", start)
 			if r := c.call(t, base+"upload-schedule/start", start); r.status != http.StatusConflict ||
 				!strings.Contains(string(r.body), "baidu_schedule_account_changed") {
 				t.Fatal("outbound schedule rebound the new pair grant", r.status)
 			}
-			identityOnly("stale upload on new grant", 4, 10)
+			identityOnly("stale upload on new grant", 4, 17)
 		}
 		return
+	}
+	if p.unsavedPair {
+		reviewBaiduOwnedSchedule(t, c, "pair-schedule", start)
+		p.changeUK.Store(true)
+		refuse("baidu_schedule_account_changed")
+		p.changeUK.Store(false)
+		refuse("baidu_schedule_account_review_required")
+		identityOnly("account changed between review and pair start", 3, 4)
+		reviewBaiduOwnedSchedule(t, c, "pair-schedule", start)
 	}
 	if r := c.call(t, base+"pair-schedule/start", start); r.status != 200 {
 		t.Fatal("original pair Start refused", r.status, string(r.body))
@@ -577,6 +590,9 @@ func testBaiduColdPairFinish(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 			t.Fatal("unconfirmed upload or comparison changed the local folder")
 		}
 		start["localSource"] = baiduHTTPPairTarget(fresh)
+		if p.unsavedPair {
+			reviewBaiduOwnedSchedule(t, c, "pair-schedule", start)
+		}
 		if r := c.call(t, base+"pair-schedule/start", start); r.status != 200 {
 			t.Fatal("fresh explicitly reviewed start refused", r.status)
 		}
@@ -753,6 +769,61 @@ func checkBaiduLostCreate(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairP
 	}
 }
 
+func TestBaiduScheduledAccountReviewScope(t *testing.T) {
+	now := time.Unix(12345, 0)
+	scope := baiduScheduledWriteScope{
+		session: sha256.Sum256([]byte("owner session")), grant: sha256.Sum256([]byte("directory grant")),
+		actor: "owner", epoch: "first", authVersion: 4, remote: "/approved", direction: baiduUploadSchedule,
+		local: cloudBatchTarget{Parent: "one", Revision: 2, Version: 3, Generation: 7},
+		media: baiduPairPlacement{observed: true},
+	}
+	id := strings.Repeat("c", 48)
+	v := &baiduScheduledWriteReview{scope: scope, id: id, until: now.Add(2 * time.Minute)}
+	if !v.matches(scope, id, now) || v.matches(scope, id, v.until) || v.matches(scope, strings.Repeat("d", 48), now) {
+		t.Fatal("wrong expiry or selector check")
+	}
+	for _, change := range []func(*baiduScheduledWriteScope){
+		func(q *baiduScheduledWriteScope) { q.actor = "other" },
+		func(q *baiduScheduledWriteScope) { q.session[0]++ },
+		func(q *baiduScheduledWriteScope) { q.authVersion++ },
+		func(q *baiduScheduledWriteScope) { q.epoch = "second" },
+		func(q *baiduScheduledWriteScope) { q.direction = baiduPairSchedule },
+		func(q *baiduScheduledWriteScope) { q.grant[0]++ },
+		func(q *baiduScheduledWriteScope) { q.remote += "/child" },
+		func(q *baiduScheduledWriteScope) { q.local.Parent = "two" },
+		func(q *baiduScheduledWriteScope) { q.local.Revision++ },
+		func(q *baiduScheduledWriteScope) { q.local.Version++ },
+		func(q *baiduScheduledWriteScope) { q.local.Generation++ },
+		func(q *baiduScheduledWriteScope) { q.media.observed = false },
+	} {
+		other := scope
+		change(&other)
+		if v.matches(other, id, now) {
+			t.Fatal("review crossed its original scope")
+		}
+	}
+	v.reserved = true
+	if v.matches(scope, id, now) || (*baiduScheduledWriteReview)(nil).matches(scope, id, now) {
+		t.Fatal("consumed or missing review accepted")
+	}
+}
+
+// Review only the selected account and folder. No authority is inferred
+// from a known grant or from an earlier Start in the same browser.
+func reviewBaiduOwnedSchedule(t *testing.T, c *deviceHTTPSClient, route string, body map[string]any) {
+	t.Helper()
+	delete(body, "accountReview")
+	reply := c.call(t, "/api/cloud-storage/baidu/"+route+"/review", body)
+	var result map[string]string
+	if reply.status != http.StatusOK || json.Unmarshal(reply.body, &result) != nil || len(result) != 1 || len(result["accountReview"]) != 48 {
+		t.Fatal("missing private one-use schedule review", reply.status)
+	}
+	if _, err := hex.DecodeString(result["accountReview"]); err != nil {
+		t.Fatal("invalid schedule review")
+	}
+	body["accountReview"] = result["accountReview"]
+}
+
 // Start an unsaved outbound timer on the recovered library. A valid grant
 // can outlive a change of account; no data may be sent under that change.
 func testBaiduColdOutbound(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider, target cloudBatchTarget, grant, retired string, denied func() int32) {
@@ -777,6 +848,36 @@ func testBaiduColdOutbound(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPair
 		t.Fatal("retired grant or stale local selection reached provider")
 	}
 	payload["localSource"] = target
+	reviewBaiduOwnedSchedule(t, c, "upload-schedule", payload)
+	ticket := payload["accountReview"]
+	delete(payload, "accountReview")
+	start(http.StatusConflict)
+	payload["accountReview"] = strings.Repeat("x", 48)
+	start(http.StatusConflict)
+	payload["accountReview"] = ticket
+	payload["reviewedGrant"] = baiduHTTPPairReview("happy:baidu:scheduled-pair:v1\x00", grant)
+	if r := c.call(t, base+"pair-schedule/start", payload); r.status != http.StatusConflict ||
+		!strings.Contains(string(r.body), "baidu_schedule_account_review_required") {
+		t.Fatal("cross-direction receipt reached admission", r.status)
+	}
+	payload["reviewedGrant"] = baiduHTTPPairReview(domain, grant)
+	if p.operations.Load() != before+1 || p.uinfo.Load() != before+1 || p.roster.Load() != 0 || p.writes() != ([3]int32{}) {
+		t.Fatal("preview was not a single identity read")
+	}
+	if p.outbound == "changed" {
+		p.changeUK.Store(true)
+		if r := c.call(t, base+"upload-schedule/start", payload); r.status != http.StatusConflict ||
+			!strings.Contains(string(r.body), "baidu_schedule_account_changed") {
+			t.Fatal("account changed between preview and first Start", r.status)
+		}
+		p.changeUK.Store(false)
+		start(http.StatusConflict)
+		if p.operations.Load() != before+2 || p.uinfo.Load() != before+2 || p.roster.Load() != 0 || p.writes() != ([3]int32{}) {
+			t.Fatal("failed preview was replayed")
+		}
+		reviewBaiduOwnedSchedule(t, c, "upload-schedule", payload)
+	}
+	before = p.operations.Load()
 	p.flipAfterAdmission.Store(p.outbound == "changed")
 	start(http.StatusOK)
 	status := func() storageScheduleStatus {
@@ -804,11 +905,16 @@ func testBaiduColdOutbound(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPair
 		if st.CheckUploadName != "" || p.operations.Load() != before+2 || p.roster.Load() != 0 || p.writes() != ([3]int32{}) {
 			t.Fatalf("new account reached scheduled transfer: %+v", st)
 		}
+		start(http.StatusConflict)
+		if p.operations.Load() != before+2 {
+			t.Fatal("published review reused")
+		}
+		reviewBaiduOwnedSchedule(t, c, "upload-schedule", payload)
 		if r := c.call(t, base+"upload-schedule/start", payload); r.status != http.StatusConflict ||
 			!strings.Contains(string(r.body), "baidu_schedule_account_changed") {
 			t.Fatal("same grant rebound to a different account", r.status)
 		}
-		if st.State != "upload-account-changed" || status().State != st.State || p.operations.Load() != before+3 {
+		if st.State != "upload-account-changed" || status().State != st.State || p.operations.Load() != before+4 {
 			t.Fatal("new attempt replaced the account-change receipt", st.State)
 		}
 		return

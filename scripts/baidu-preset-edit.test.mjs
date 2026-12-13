@@ -139,7 +139,8 @@ async function scenario(kind){
   let uploadReceipt;
   const direction=directSchedule?kind.split("-")[1]:null;
   const directRoute=direction==="pair"?"pair-schedule/start":"upload-schedule/start";
-  const directStarts=[];
+  const directStarts=[],directReviews=[];
+  const reviewTicket="b".repeat(48);
   const inboundRequests=[];
   let inboundStarted=false,inboundReceipt;
   const coldConsent=inbound||!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
@@ -278,6 +279,14 @@ async function scenario(kind){
       if(stoppedUpload==="after")grant=grantB;
       if(stoppedUpload==="unavailable"||stoppedUpload.startsWith("retry-"))failStatus=true;
       return result({result:stoppedUpload==="prior"?"not-visible":"equal"});
+    }
+    if(directSchedule&&route===directRoute.replace("/start","/review")&&method==="POST"){
+      directReviews.push(JSON.parse(init.body));
+      if(kind.endsWith("-review-denied"))return result({code:"baidu_schedule_account_changed"},409);
+      if(kind.endsWith("-review-lost"))throw Error("lost review");
+      if(kind.endsWith("-review-invalid"))return result({accountReview:"bad"});
+      if(kind.endsWith("-review-redirect"))return Object.assign(result({accountReview:reviewTicket}),{redirected:true});
+      return result({accountReview:reviewTicket});
     }
     if(directSchedule&&route===directRoute&&method==="POST"){
       directStarts.push(JSON.parse(init.body));
@@ -819,18 +828,49 @@ async function scenario(kind){
         assert.match(guidance.textContent,status==="equal"?/手动确认启动/:/不会重传/);
         assert.equal(section.querySelector("[data-schedule-start]"),null);
         await section.querySelector("[data-schedule-choose]").click();
-        assert.ok(section.querySelector("[data-schedule-start]")?.isConnected);
+        assert.ok(section.querySelector("[data-baidu-schedule-review]")?.isConnected);
+        assert.equal(section.querySelector("[data-schedule-start]"),null);
       }
       assert.deepEqual(posts(),expected,"comparison and folder review cannot start or retry");
       assert.deepEqual(unexpected,[]);
       return;
     }
     await section.querySelector("[data-schedule-choose]").click();
-    const start=section.querySelector("[data-schedule-start]");
-    assert.ok(start?.isConnected);
+    const preflight=()=>section.querySelector("[data-baidu-schedule-review]");
+    const submit=()=>section.querySelector("[data-schedule-start]");
+    assert.ok(preflight()?.isConnected);
+    assert.equal(submit(),null);
+    assert.deepEqual(directReviews,[],"folder navigation may not contact the account");
     const domain=direction==="pair"?"happy:baidu:scheduled-pair:v1\x00":"happy:baidu:scheduled-upload:v1\x00";
     const review=createHash("sha256").update(domain).update(createHash("sha256").update(grantA).digest()).digest("hex");
     assert.deepEqual(directStarts,[]);
+    const prepare=async()=>{
+      const button=preflight();
+      const count=directReviews.length;
+      const attempt=button.click();
+      await button.listeners.click();
+      await attempt;
+      await button.listeners.click();
+      assert.deepEqual(directStarts,[],"review is not permission to start");
+      assert.equal(directReviews.length,count+1);
+      assert.deepEqual(directReviews.at(-1),{confirm:true,remoteFolder:"/approved",
+        localSource:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:review});
+      return submit();
+    };
+    if(kind.endsWith("-missing")){
+      await preflight().click();
+      assert.deepEqual(directReviews,[]);
+      assert.equal(submit(),null);
+      return;
+    }
+    const start=await prepare();
+    if(kind.includes("-review-")){
+      assert.equal(start,null);
+      assert.equal(preflight(),null);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    assert.ok(start?.isConnected);
     if(kind.startsWith("direct-outbound-retire-")){
       const poll=async(state,name="local.txt",revision="c".repeat(48))=>{
         uploadReceipt={active:state==="waiting",state,source:"root",destination:"/approved",rounds:1,copied:0,kept:0,
@@ -857,7 +897,7 @@ async function scenario(kind){
         assert.equal(section.querySelector("[data-baidu-scheduled-check]"),null);
         assert.equal(section.querySelector("[data-schedule-choose]").hidden,true);
         assert.ok(pane.querySelector("[data-baidu-directory-begin]"));
-        assert.equal(traces.filter(([,method])=>method==="POST").length,0);
+        assert.deepEqual(traces.filter(([,method])=>method==="POST").map(([path])=>path.split("/baidu/")[1]),["upload-schedule/review"]);
         assert.deepEqual(unexpected,[]);
         return;
       }
@@ -882,7 +922,7 @@ async function scenario(kind){
       const reads=folderReads;
       await section.querySelector("[data-schedule-choose]").click();
       assert.equal(folderReads,reads+1);
-      let fresh=section.querySelector("[data-schedule-start]");
+      let fresh=await prepare();
       assert.ok(fresh?.isConnected);
       await poll(terminal);
       assert.equal(section.querySelector("[data-schedule-start]"),fresh,"unchanged receipt retired a fresh review");
@@ -893,18 +933,18 @@ async function scenario(kind){
         assert.equal(fresh.isConnected,false,"replacement job kept the same name but changed the receipt");
         await fresh.listeners.click();
         await section.querySelector("[data-schedule-choose]").click();
-        fresh=section.querySelector("[data-schedule-start]");
+        fresh=await prepare();
         await poll(terminal,"another.txt");
         assert.equal(fresh.isConnected,false);
         await fresh.listeners.click();
         assert.match(check().textContent,/another[.]txt/);
         await section.querySelector("[data-schedule-choose]").click();
-        fresh=section.querySelector("[data-schedule-start]");
+        fresh=await prepare();
       }
       assert.deepEqual(directStarts,[]);
       await fresh.click();
       await fresh.listeners.click();
-      assert.deepEqual(directStarts,[{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:review}]);
+      assert.deepEqual(directStarts,[{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:review,accountReview:reviewTicket}]);
       assert.deepEqual(unexpected,[]);
       return;
     }
@@ -928,7 +968,7 @@ async function scenario(kind){
       await start.listeners.click();
       await attempt;
       await start.listeners.click();
-      assert.deepEqual(directStarts,[{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:review}]);
+      assert.deepEqual(directStarts,[{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:review,accountReview:reviewTicket}]);
       assert.equal(start.isConnected,false);
       if(kind.endsWith("-media"))assert.equal(feedback.textContent,direction==="pair"?"baiduPairMediaUnavailable":"baiduPresetLocalUnverified");
       if(kind.endsWith("-lost"))assert.equal(feedback.textContent,"baiduPresetStartOutcomeUnknown");
@@ -962,6 +1002,7 @@ async function scenario(kind){
       await pending;
       if(!["mounted","ordinary"].includes(pickerReply)){
         assert.equal(!!button("start"),false,"an unproven selection never arms a start");
+        assert.equal(picker.querySelector("[data-baidu-schedule-review]"),null);
         assert.equal(!!save(),false,"an unproven selection never arms a first save");
         assert.equal(!!button("editSave"),false,"an unproven selection never arms a replacement");
         const warning=picker.querySelector("[data-baidu-preset-local-unverified]");
@@ -976,7 +1017,8 @@ async function scenario(kind){
       assert.ok(note()?.isConnected,"show the applicable rule at the reviewed location");
       if(pickerReply==="ordinary")assert.match(note().textContent,/未标明挂载类型/);
       else assert.match(note().textContent,/唯一挂载标识.*停止/);
-      assert.equal(!!button("start"),pickerMode!=="edit");
+      assert.equal(!!button("start"),pickerMode==="saved");
+      assert.equal(!!picker.querySelector("[data-baidu-schedule-review]"),pickerMode==="first");
       assert.equal(!!save(),pickerMode==="first");
       assert.equal(!!button("editSave"),pickerMode==="edit");
     }
@@ -1290,7 +1332,7 @@ async function scenario(kind){
         if(staleIdle){
           assert.equal(choose.hidden,false);
           await choose.click();
-          assert.ok(panel.querySelector("[data-schedule-start]"));
+          assert.ok(panel.querySelector("[data-baidu-schedule-review]"));
           ready=false;
           for(const fn of intervals)await fn();
         }
@@ -1300,6 +1342,7 @@ async function scenario(kind){
         await choose.listeners.click();
         assert.equal(folderReads,reads);
         assert.equal(panel.querySelector("[data-schedule-start]"),null);
+        assert.equal(panel.querySelector("[data-baidu-schedule-review]"),null);
         for(const fn of intervals)await fn();
         assert.equal(traces.filter(([path])=>path.endsWith("/pair-schedule/local-status")).length,1);
       }
@@ -2874,10 +2917,10 @@ async function scenario(kind){
     assert.ok(retry()?.isConnected,"an unreadable preset needs a local retry");
     if(!readOnly){
       await button("choose").click();
-      assert.ok(button("start"),"independent manual review remains available");
+      assert.ok(panel.querySelector("[data-baidu-schedule-review]"),"independent manual review remains available");
       assert.equal(save(),null,"failed read is not evidence of an empty preset");
     }
-    const stale=button("start");
+    const stale=panel.querySelector("[data-baidu-schedule-review]");
     const before=reads();
     assert.equal(before,kind==="preset-read-busy"?5:1);
     for(const refresh of intervals)await refresh();
@@ -3278,7 +3321,7 @@ for(const mode of ["current","reference","changed-before","changed-after","retir
   test("Baidu compare source pins the reviewed directory: "+mode,()=>scenario("compare-source-"+mode));
 
 for(const direction of ["pair","outbound"])
-  for(const mode of ["fresh","replaced","lost","hidden","missing","media","reselect"])
+  for(const mode of ["fresh","replaced","lost","hidden","missing","media","reselect","review-lost","review-invalid","review-redirect","review-denied"])
     test("Baidu direct "+direction+" start binds its own reviewed grant: "+mode,()=>scenario("direct-"+direction+"-"+mode));
 
 for(const mode of ["plain","directory"])for(const action of ["download","export"]){

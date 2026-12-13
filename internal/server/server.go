@@ -28,6 +28,8 @@ type Server struct {
 	storagePairPresetMu     sync.Mutex
 	storageScheduleMu       sync.Mutex
 	storageSchedule         *storageScheduleJob
+	baiduWriteReview        *baiduScheduledWriteReview
+	baiduWriteReviewEpoch   uint64
 	storageScheduleClosing  bool
 	storageScheduleInterval time.Duration
 

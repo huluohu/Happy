@@ -46,6 +46,9 @@
           failure.localFolderReadOnly=code==="files_storage_read_only";
         } catch { /* Keep an unrecognized reply uncertain. */ }
       }
+      if(provider==="baidu"&&(action==="pair-schedule/start"||action==="upload-schedule/start")&&r.status===409&&!r.redirected){
+        try { failure.accountReviewDenied=["baidu_schedule_account_review_required","baidu_schedule_account_changed"].includes((await r.json())?.code); } catch {}
+      }
       if(provider==="baidu"&&action==="disconnect"&&r.status===409&&!r.redirected){
         try{
           const reply=await r.json();
@@ -1126,7 +1129,14 @@
           denial.dataset.baiduPresetDenied="";
           denial.setAttribute("role","status");
         }
-        button(pick,t(pair?"baiduPairScheduleStart":outbound?"baiduUploadScheduleStart":"baiduScheduleStart"),async()=>{
+        const renderLaunch=(accountReview="")=>{
+          const reviewing=directBaidu&&!accountReview;
+          const launch=button(pick,t(reviewing?"baiduScheduleAccountReview":pair?"baiduPairScheduleStart":outbound?"baiduUploadScheduleStart":"baiduScheduleStart"),()=>submit(launch,reviewing,accountReview));
+          if(reviewing)launch.dataset.baiduScheduleReview="";
+          else launch.dataset.scheduleStart="";
+        };
+        const submit=async(launch,reviewing,accountReview)=>{
+          if(!launch.isConnected)return;
           if(checkingGrant||generation!==schedulePick||!scheduleConnected||
              (baiduPair&&(scheduleMutation||baiduEditFenced()))||(denial&&!current()))return;
           if(alipanPair){
@@ -1141,7 +1151,7 @@
           if(freshBaidu&&(scheduleMutation||!grantCurrent()))return;
           if(denial)denial.textContent="";
           if(reviewingSavedBaidu){savedStartNotice=null;showSavedStartNotice();}
-          if(baiduOutbound){
+          if(baiduOutbound&&!reviewing){
             clearBaiduScheduleCheck();
             clearOutboundRecoveryNotice();
           }
@@ -1173,6 +1183,20 @@
                 }finally{lease.fill(0);}
               }finally{bytes.fill(0);input.fill(0);}
               if(!visibilityCurrent()||!grantCurrent()||scheduleMutation)return;
+              if(reviewing){
+                // No writes or timer: the owner must use the separate Start
+                // button after the short-lived account review comes back.
+                submitted=true;
+                const reply=await req(provider,route+"/review",{confirm:true,remoteFolder:scheduleFolder,localSource:local,reviewedGrant});
+                const approval=reply.status===200&&!reply.redirected&&await reply.json();
+                if(!grantCurrent()||!visibilityCurrent()||scheduleMutation||!launch.isConnected)return;
+                if(!approval||Object.keys(approval).length!==1||typeof approval.accountReview!=="string"||
+                   !/^[a-f0-9]{48}$/.test(approval.accountReview))throw Error();
+                launch.remove();
+                add(pick,"p",t("baiduScheduleAccountReady")).setAttribute("role","status");
+                renderLaunch(approval.accountReview);
+                return;
+              }
               ownsMutation=true;
               scheduleMutation=true;
             }
@@ -1182,7 +1206,7 @@
               clearBaiduScheduleCheck();
             }
             submitted=true;
-            await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:scheduleSelection||scheduleFolder,localSource:local,...(prior?{presetId:prior.id}:{}),...(reviewedGrant?{reviewedGrant}:{})}:
+            await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:scheduleSelection||scheduleFolder,localSource:local,...(prior?{presetId:prior.id}:{}),...(reviewedGrant?{reviewedGrant}:{}),...(directBaidu?{accountReview}:{})}:
               {confirm:true,sourceFolder:scheduleFolder,destination:local,...(inboundBaidu?{reviewedGrant}:{})});
             if((denial||freshBaidu)&&!current())return;
             pick.replaceChildren();schedulePick++;
@@ -1192,7 +1216,7 @@
                 schedulePick++;
                 pick.replaceChildren();
                 report(t(e?.pairMediaUnavailable?"baiduPairMediaUnavailable":e?.localFolderReadOnly?"baiduPresetLocalReadOnly":e?.localFolderUnavailable?"baiduPresetLocalUnverified":
-                  e?.status===409?"baiduPresetStartRefused":"baiduPresetStartOutcomeUnknown"));
+                  reviewing||e?.accountReviewDenied?"baiduScheduleAccountRetry":e?.status===409?"baiduPresetStartRefused":"baiduPresetStartOutcomeUnknown"));
               }
               return;
             }
@@ -1213,9 +1237,10 @@
             if(needsGrantReview)document.removeEventListener("visibilitychange",observeVisibility);
             checkingGrant=false;
             if(ownsMutation)scheduleMutation=false;
-            await showScheduledImport();
+            if(!reviewing)await showScheduledImport();
           }
-        }).dataset.scheduleStart="";
+        };
+        renderLaunch();
         button(pick,t("cancelFill"),()=>{schedulePick++;pick.replaceChildren()});
       }
       if(provider==="baidu" || (open115&&!pair&&!outbound) || quark || ((ref115||ali)&&pair))window.setInterval(()=>showScheduledImport().catch(()=>{}),1500);

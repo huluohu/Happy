@@ -40,6 +40,29 @@ type storageScheduleInput struct {
 	ReviewedGrant string           `json:"-"`
 }
 
+// One pending review under storageScheduleMu. Neither the browser's
+// selector nor this transient account comparison can resume a job.
+type baiduScheduledWriteScope struct {
+	session, grant          [32]byte
+	actor, epoch, direction string
+	authVersion             uint64
+	remote                  string
+	local                   cloudBatchTarget
+	media                   baiduPairPlacement
+}
+
+type baiduScheduledWriteReview struct {
+	scope    baiduScheduledWriteScope
+	id       string
+	account  string
+	until    time.Time
+	reserved bool
+}
+
+func (v *baiduScheduledWriteReview) matches(scope baiduScheduledWriteScope, id string, now time.Time) bool {
+	return v != nil && !v.reserved && len(id) == 48 && id == v.id && v.scope == scope && now.Before(v.until)
+}
+
 // The reviewed identifier is the digest of a browser-visible grant ID,
 // not an access credential or new authorization. A zero fingerprint is
 // never an acceptable binding for a saved pair.
@@ -312,7 +335,13 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			return
 		}
 		write(w, 200, map[string]bool{"stopped": true})
-	case "start":
+	case "review", "start":
+		review := strings.HasSuffix(r.URL.Path, "/review")
+		baiduWrite := provider == baiduPairSchedule || provider == baiduUploadSchedule
+		if review && !baiduWrite {
+			problem(w, 404, "not_found")
+			return
+		}
 		s.storageScheduleMu.Lock()
 		closing := s.storageScheduleClosing
 		s.storageScheduleMu.Unlock()
@@ -325,7 +354,32 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			return
 		}
 		var in storageScheduleInput
-		if provider == quarkUploadSchedule || provider == baiduUploadSchedule || storagePaired(provider) {
+		var accountReview string
+		var previous *storageScheduleJob
+		var ticket *baiduScheduledWriteReview
+		var pending *baiduScheduledWriteReview
+		var reviewEpoch uint64
+		if baiduWrite {
+			var out struct {
+				Remote        string           `json:"remoteFolder"`
+				Local         cloudBatchTarget `json:"localSource"`
+				Confirm       bool             `json:"confirm"`
+				Preset        string           `json:"presetId,omitempty"`
+				ReviewedGrant string           `json:"reviewedGrant"`
+				AccountReview *string          `json:"accountReview,omitempty"`
+			}
+			if !decodeFrontendTLS(w, r, &out) {
+				return
+			}
+			if review && out.Preset != "" || (review || out.Preset != "") && out.AccountReview != nil {
+				problem(w, 400, "invalid_input")
+				return
+			}
+			if out.AccountReview != nil {
+				accountReview = *out.AccountReview
+			}
+			in = storageScheduleInput{SourceFolder: out.Remote, Destination: out.Local, Confirm: out.Confirm, Preset: out.Preset, ReviewedGrant: out.ReviewedGrant}
+		} else if provider == quarkUploadSchedule || storagePaired(provider) {
 			var out struct {
 				Remote        string           `json:"remoteFolder"`
 				Local         cloudBatchTarget `json:"localSource"`
@@ -476,11 +530,49 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 					}
 				}
 				if in.Preset == "" {
-					// Pin both explicit upload and pair jobs before publishing.
-					// Retain the account comparison hash after either worker drains.
+					scope := baiduScheduledWriteScope{
+						session: sha256.Sum256([]byte(p.Session)), grant: grantFingerprint,
+						actor: p.Actor, epoch: p.IdentityEpoch, authVersion: p.AuthVersion,
+						direction: provider, remote: in.SourceFolder, local: in.Destination, media: media,
+					}
+					// Reserve a matching Start before a provider read. No lock is
+					// held over the lookup. A failed Start cannot reuse its review.
+					s.storageScheduleMu.Lock()
+					previous, ticket = s.storageSchedule, s.baiduWriteReview
+					if review {
+						if ticket != nil && ticket.reserved {
+							s.storageScheduleMu.Unlock()
+							problem(w, 409, "cloud_storage_busy")
+							return
+						}
+						// Guard nil -> reviewed -> consumed -> nil while this lookup is in flight.
+						reviewEpoch = s.baiduWriteReviewEpoch
+						pending = &baiduScheduledWriteReview{scope: scope, id: receiptRevision}
+					} else {
+						if !ticket.matches(scope, accountReview, time.Now()) {
+							s.storageScheduleMu.Unlock()
+							problem(w, 409, "baidu_schedule_account_review_required")
+							return
+						}
+						ticket.reserved = true
+						defer func() {
+							s.storageScheduleMu.Lock()
+							if s.baiduWriteReview == ticket {
+								s.baiduWriteReview = nil
+							}
+							s.storageScheduleMu.Unlock()
+						}()
+					}
+					s.storageScheduleMu.Unlock()
 					var key string
 					key, e = bound.PresetAccount(r.Context())
 					if e == nil {
+						if review {
+							pending.account = key
+						} else if ticket.account != key {
+							problem(w, 409, "baidu_schedule_account_changed")
+							return
+						}
 						receiptAccount, e = cloudstorage.NewBaiduPairReceiptAccount(receiptRevision, key)
 					}
 					if e == nil {
@@ -604,6 +696,29 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			problem(w, 409, "cloud_storage_disconnected")
 			return
 		}
+		if baiduWrite && in.Preset == "" {
+			// Recheck the slot and the exact review under the publication lock.
+			// A late review cannot replace a newer job, review or reserved Start.
+			if previous != s.storageSchedule || ticket != s.baiduWriteReview ||
+				(review && (reviewEpoch != s.baiduWriteReviewEpoch || ticket != nil && ticket.reserved)) ||
+				(!review && (!ticket.reserved || !time.Now().Before(ticket.until))) {
+				s.storageScheduleMu.Unlock()
+				problem(w, 409, "baidu_schedule_account_review_required")
+				return
+			}
+			if review {
+				pending.until = time.Now().Add(2 * time.Minute)
+				if bounded, ok := source.(interface{ Deadline() time.Time }); ok && bounded.Deadline().Before(pending.until) {
+					pending.until = bounded.Deadline()
+				}
+				s.baiduWriteReviewEpoch++
+				s.baiduWriteReview = pending
+				s.storageScheduleMu.Unlock()
+				w.Header().Set("Cache-Control", "no-store")
+				write(w, 200, map[string]string{"accountReview": pending.id})
+				return
+			}
+		}
 		if provider == baiduUploadSchedule || provider == baiduPairSchedule {
 			bound, ok := source.(*cloudstorage.BaiduScheduledSource)
 			if !ok || !bound.AdmitWriteAccount() {
@@ -642,6 +757,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			// job. It is not a credential or an automatic restart time.
 			j.status.WindowEnds = &ends
 		}
+		s.baiduWriteReview = nil
 		s.storageSchedule = j
 		state := j.status
 		s.storageScheduleMu.Unlock()

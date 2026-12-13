@@ -275,7 +275,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.baiduPairLocalControl(w, r, p, action == "pair-schedule/local-stop")
 		return
 	}
-	if provider == "baidu" && (action == "pair-schedule/status" || action == "pair-schedule/start" || action == "pair-schedule/stop") {
+	if provider == "baidu" && (action == "pair-schedule/review" || action == "pair-schedule/status" || action == "pair-schedule/start" || action == "pair-schedule/stop") {
 		st := c.Status(p.Session)
 		if !st.Directory || !st.BaiduScheduleUpload {
 			problem(w, 404, "cloud_storage_unavailable")
@@ -284,7 +284,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.storageScheduleRoute(w, r, p, baiduPairSchedule)
 		return
 	}
-	if provider == "baidu" && (action == "upload-schedule/status" || action == "upload-schedule/start" || action == "upload-schedule/stop") {
+	if provider == "baidu" && (action == "upload-schedule/review" || action == "upload-schedule/status" || action == "upload-schedule/start" || action == "upload-schedule/stop") {
 		st := c.Status(p.Session)
 		if !st.Directory || !st.BaiduScheduleUpload {
 			problem(w, 404, "cloud_storage_unavailable")

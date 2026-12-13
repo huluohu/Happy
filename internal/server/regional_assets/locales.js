@@ -303,6 +303,13 @@ translations["lzh-Hant"].push("未啟：原盤掛載之獨識未可驗。請核�
 translations.en.push("Not started: the original mount could not be identified. Check the volume and system support for unique mount IDs.","Stopped: the original mount could not be verified. Check the volume and both folders. Completed writes have not been undone.");
 translations.fr.push("Non démarré : impossible de vérifier le montage initial. Vérifiez le volume et la prise en charge des identifiants de montage uniques.","Arrêt : impossible de vérifier le montage initial. Vérifiez le volume et les deux dossiers. Les écritures terminées sont conservées.");
 translations.eo.push("Ne komencita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj la sisteman subtenon por unikaj muntaj identigiloj.","Haltigita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj ambaŭ dosierujojn. Finitaj skriboj restas.");
+keys.push("baiduScheduleAccountReview","baiduScheduleAccountReady","baiduScheduleAccountRetry");
+translations["zh-Hans"].push("核对网盘账号与目录","账号和目录已核对，任务尚未启动。请在两分钟内手动确认启动。","未启动任务。请确认网盘账号，重新选择目录并核对后再启动。");
+translations["zh-Hant"].push("核對網盤帳號與目錄","已核對帳號和目錄，任務尚未啟動。請在兩分鐘內手動確認啟動。","未啟動任務。請確認網盤帳號，重新選擇目錄並核對後再啟動。");
+translations["lzh-Hant"].push("驗雲帳與目錄","帳與錄已驗，事尚未啟。請於二分內手啟之。","事未啟。請核雲帳，復擇其錄，驗而後啟。");
+translations.en.push("Check drive account and folder","Account and folder checked. Nothing has started. Confirm Start within two minutes.","Not started. Check the drive account, select the folder again and repeat the review.");
+translations.fr.push("Vérifier le compte et le dossier","Compte et dossier vérifiés. Rien n’a démarré. Confirmez le démarrage dans les deux minutes.","Tâche non lancée. Vérifiez le compte, sélectionnez de nouveau le dossier et répétez la vérification.");
+translations.eo.push("Kontroli la konton kaj dosierujon","Konto kaj dosierujo kontrolitaj. Nenio komenciĝis. Konfirmu la lanĉon ene de du minutoj.","La tasko ne komenciĝis. Kontrolu la konton, reelektu la dosierujon kaj kontrolu denove.");
 keys.push("baiduSchedule-upload-account-changed");
 translations["zh-Hans"].push("上次定时上传已停止：网盘账号与启动时不同。请确认连接的是原账号，再重新选择目录并手动启动。");
 translations["zh-Hant"].push("上次定時上傳已停止：網盤帳號與啟動時不同。請確認連線的是原帳號，再重新選擇目錄並手動啟動。");

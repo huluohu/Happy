@@ -2442,6 +2442,13 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				})
 				js(`document.querySelector(` + strconv.Quote(zone+" [data-schedule-choose]") + `).click()`)
 				click(name)
+				wait("explicit unsaved account review", func() bool {
+					return js(`!!document.querySelector(`+strconv.Quote(zone+" [data-baidu-schedule-review]:enabled")+`)`) == true
+				})
+				js(`document.querySelector(` + strconv.Quote(zone+" [data-baidu-schedule-review]") + `).click()`)
+				wait("account and directory reviewed", func() bool {
+					return js(`!!document.querySelector(`+strconv.Quote(zone+" [data-schedule-start]:enabled")+`)`) == true
+				})
 				click("启动定时双向补齐")
 			}
 			check := func(state string, round, up, down int) {
@@ -2459,6 +2466,18 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				lostSave := os.Getenv("HAPPY_TEST_BAIDU_FIRST_SAVE_LOST") == "1"
 				browseWhileSaving := os.Getenv("HAPPY_TEST_BAIDU_FIRST_SAVE_BROWSE") == "1"
 				if lostSave {
+					wait("explicit unsaved account review", func() bool {
+						return js(`!!document.querySelector(`+strconv.Quote(zone+" [data-baidu-schedule-review]:enabled")+`)`) == true
+					})
+					js(`document.querySelector(` + strconv.Quote(zone+" [data-baidu-schedule-review]") + `).click()`)
+					wait("account and directory reviewed", func() bool {
+						return js(`!!document.querySelector(`+strconv.Quote(zone+" [data-schedule-start]:enabled")+`)`) == true
+					})
+					if calls.Load() != before+1 || baiduFillWrites.Load() != 0 {
+						t.Fatal("explicit account review must only request account identity")
+					}
+					before++
+					expectedCallsBeforeStart++
 					wait("first unsaved Start is rendered before arming response loss", func() bool {
 						return js(`!!document.querySelector(`+strconv.Quote(zone+" [data-schedule-start]")+`)`) == true
 					})
@@ -2857,7 +2876,11 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					wait(folder, func() bool { return js("!!("+selected+")") == true })
 					js("(" + selected + ").click()")
 					wait("explicit local → Baidu", func() bool {
-						return js(`document.querySelector(`+strconv.Quote(zone)+`)?.textContent.includes(`+strconv.Quote(folder+" → /approved")+`)&&!!document.querySelector(`+strconv.Quote(zone+" [data-schedule-start]")+`)`) == true
+						return js(`document.querySelector(`+strconv.Quote(zone)+`)?.textContent.includes(`+strconv.Quote(folder+" → /approved")+`)&&!!document.querySelector(`+strconv.Quote(zone+" [data-baidu-schedule-review]")+`)`) == true
+					})
+					js(`document.querySelector(` + strconv.Quote(zone+" [data-baidu-schedule-review]") + `).click()`)
+					wait("account and directory reviewed", func() bool {
+						return js(`!!document.querySelector(`+strconv.Quote(zone+" [data-schedule-start]:enabled")+`)`) == true
 					})
 					js(`document.querySelector(` + strconv.Quote(zone+" [data-schedule-start]") + `).click()`)
 				}
@@ -5909,9 +5932,13 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				js(`document.querySelector(` + strconv.Quote(zone+" [data-schedule-choose]") + `).click()`)
 				click("百度定时双向失败样本")
 				wait("exact failed folder selected for fresh admission", func() bool {
-					return js(`(()=>{const pick=document.querySelector(`+strconv.Quote(zone+" [data-schedule-target]")+`);return pick?.firstElementChild?.textContent==="百度定时双向失败样本 ↔ /approved"&&!!pick.querySelector("[data-schedule-start]:enabled")})()`) == true
+					return js(`(()=>{const pick=document.querySelector(`+strconv.Quote(zone+" [data-schedule-target]")+`);return pick?.firstElementChild?.textContent==="百度定时双向失败样本 ↔ /approved"&&!!pick.querySelector("[data-baidu-schedule-review]:enabled")})()`) == true
 				})
 				readsBefore := calls.Load()
+				js(`document.querySelector(` + strconv.Quote(zone+" [data-baidu-schedule-review]") + `).click()`)
+				wait("account and directory reviewed", func() bool {
+					return js(`!!document.querySelector(`+strconv.Quote(zone+" [data-schedule-start]:enabled")+`)`) == true
+				})
 				js(`document.querySelector(` + strconv.Quote(zone+" [data-schedule-start]") + `).click()`)
 				wait("cold scheduled pair is fenced on the exact uncertain name", func() bool {
 					return js(`(()=>{const panel=document.querySelector(`+strconv.Quote(zone)+`),r=panel?.querySelector("[data-schedule-receipt]"),rows=panel?.querySelector("[data-regional-timed-pair-rows]");
@@ -6052,7 +6079,11 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					const localSource={parent,parentRevision:f.current.revision,version:f.version,generation:f.generation};
 					const status=await(await fetch("/api/cloud-storage/baidu/status",{headers})).json();
 					const reviewedGrant=await (` + baiduDirectReviewJS + `)(status.baiduDirectoryGrant,"pair");
-					const r=await fetch("/api/cloud-storage/baidu/pair-schedule/start",{headers,method:"POST",body:JSON.stringify({confirm:true,remoteFolder:"/approved",localSource,reviewedGrant})});
+					const request={confirm:true,remoteFolder:"/approved",localSource,reviewedGrant};
+					const review=await fetch("/api/cloud-storage/baidu/pair-schedule/review",{headers,method:"POST",body:JSON.stringify(request)});
+					if(!review.ok)return "review"+review.status;
+					const {accountReview}=await review.json();
+					const r=await fetch("/api/cloud-storage/baidu/pair-schedule/start",{headers,method:"POST",body:JSON.stringify({...request,accountReview})});
 					return r.status;
 				})()`)
 				if dispatched != float64(200) {
@@ -6136,7 +6167,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					const request={confirm:false,remoteFolder:"/approved",localSource,reviewedGrant};
 					const refusal=await send("upload-schedule/start",request);
 					if(refusal.status!==400)return "confirm"+refusal.status;
-					return (await send("upload-schedule/start",{...request,confirm:true})).status;
+					const review=await send("upload-schedule/review",{...request,confirm:true});
+					if(!review.ok)return "review"+review.status;
+					const {accountReview}=await review.json();
+					return (await send("upload-schedule/start",{...request,confirm:true,accountReview})).status;
 				})()`)
 				if out != float64(200) {
 					t.Fatal("fresh approved scheduled write could not verify fence", out)
