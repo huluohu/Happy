@@ -86,7 +86,9 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
 }
 
 for(const mode of ["list","download","connected","other-folder","pending","authorized","no-status","redirect",
-  "other-conflict","forbidden","superseded","new-picker","new-list","prior-picker","prior-receipt"]) {
+  "other-conflict","forbidden","superseded","new-picker","new-list","prior-picker","prior-receipt",
+  "import-expired","import-pending","import-changed","import-retarget","import-rebrowse","import-denied","import-conflict",
+  "import-unreadable","import-detached","import-repeat","import-lost","import-redirect","import-extra","import-success"]) {
   test("Alipan official recovery: "+mode,async()=>{
     const root=new Element("main"),body=new Element("body"),notice=new Element("p");
     body.append(root);body.append(notice);
@@ -106,6 +108,11 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
       calls.push(op);
       if(op==="status"){
         if(calls.length===1)return reply(connected);
+        if(mode==="import-retarget")await action("import-choose").click();
+        if(mode==="import-rebrowse")await action("browse").click();
+        if(mode==="import-unreadable")throw Error();
+        if(mode==="import-pending")return reply({...disconnected,awaiting:true});
+        if(mode==="import-changed")return reply({...disconnected,folder:"renamed"});
         if(mode==="superseded")await action("browse").click();
         if(mode==="new-picker")await action("import-choose").click();
         if(mode==="no-status")return reply({},503);
@@ -116,6 +123,12 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
         return reply(disconnected,200,mode==="redirect");
       }
       if(op==="list"&&mode!=="list")return reply({coverage:"authorized-subset",entries:[file]});
+      if(op==="import"&&mode.startsWith("import-")&&mode!=="import-success"){
+        if(mode==="import-lost")throw Error();
+        if(mode==="import-conflict")return reply({code:"files_conflict"},409);
+        if(mode==="import-extra")return reply({code:"cloud_storage_operation_refused",error:"other"},409);
+        return reply({code:"cloud_storage_operation_refused"},mode==="import-denied"?403:409,mode==="import-redirect");
+      }
       if(op==="import")return reply({name:file.name,bytes:file.bytes,sha256:"b".repeat(64)});
       if(op==="download"&&mode==="new-list")await action("browse").click();
       return reply({code:mode==="other-conflict"?"other":"cloud_storage_operation_refused"},mode==="forbidden"?403:409);
@@ -124,6 +137,30 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
       document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)}});
     assert.equal(authorize(),undefined);
     await action("browse").click();
+    if(mode.startsWith("import-")){
+      await action("import-choose").click();
+      const confirm=action("import-confirm");
+      if(mode==="import-detached")confirm.remove();
+      await confirm.click();
+      if(["import-repeat","import-success","import-lost"].includes(mode))await confirm.click();
+      const expected=["status","list"];
+      if(mode!=="import-detached")expected.push("import");
+      if(["import-expired","import-repeat","import-retarget","import-rebrowse","import-pending","import-changed","import-unreadable"].includes(mode))expected.push("status");
+      if(mode==="import-rebrowse")expected.push("list");
+      assert.deepEqual(calls,expected);
+      const expired=["import-expired","import-repeat"].includes(mode);
+      assert.equal(!!authorize(),expired);
+      assert.equal(!!action("browse"),!expired);
+      if(expired){
+        assert.equal(notice.textContent,"alipanOpenReconnect");
+        assert.ok(pane().all().some(n=>n.textContent==="one.txt → root"));
+      }
+      if(mode==="import-retarget")assert.ok(action("import-confirm"));
+      else if(mode==="import-rebrowse")assert.ok(action("import-choose"));
+      else if(mode==="import-success")assert.ok(pane().all().some(n=>n.textContent==="SHA-256 "+"b".repeat(64)));
+      else if(mode!=="import-detached")assert.ok(pane().all().some(n=>n.textContent==="importCheck"));
+      return;
+    }
     if(mode.startsWith("prior-"))await action("import-choose").click();
     if(mode==="prior-receipt")await action("import-confirm").click();
     const original=action("download");

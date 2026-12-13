@@ -32,7 +32,7 @@
     const r = await fetch("/api/cloud-storage/" + provider + "/" + action, init);
     if (!r.ok) {
       const failure=Object.assign(Error("refused"),{status:r.status});
-      if(provider==="alipan-open"&&(action==="list"||action==="download")&&r.status===409&&!r.redirected){
+      if(provider==="alipan-open"&&(action==="list"||action==="download"||action==="import")&&r.status===409&&!r.redirected){
         try {
           const problem=await r.json();
           failure.alipanReadRefused=problem?.code==="cloud_storage_operation_refused"&&Object.keys(problem).length===1;
@@ -1596,7 +1596,16 @@
       });
       preview.dataset.action=write?"baidu-fill-preview":"baidu-compare";
     };
-    const renderSingleImport = async (folder, lineage, file, listed) => {
+    const alipanDisconnected = async (folder) => {
+      try {
+        const response=await req(provider,"status");
+        if(response.status!==200||response.redirected)return;
+        const now=await response.json();
+        if(now?.available===true&&now.connected===false&&typeof folder==="string"&&folder&&
+           now.folder===folder&&Object.keys(now).every(key=>["available","connected","folder"].includes(key)))return now;
+      } catch { /* A failed status read does not establish disconnection. */ }
+    };
+    const renderSingleImport = async (folder, lineage, file, listed, remoteFolder) => {
       if (!/^(root|d-[a-f0-9]{32})$/.test(folder) || listed !== pageGeneration) return;
       const generation = ++importLoad;
       importPanel.replaceChildren();
@@ -1616,11 +1625,16 @@
       add(importPanel,"p",t("importNoOverwrite"));
       const choices = add(importPanel,"div");
       choices.className="actions";
-      if (folder !== "root") button(choices,t("rootCompare"),()=>renderSingleImport("root",[],file,listed));
-      for (const child of dir.children) button(choices,child.name,()=>renderSingleImport(child.id,folderPath,file,listed));
+      if (folder !== "root") button(choices,t("rootCompare"),()=>renderSingleImport("root",[],file,listed,remoteFolder));
+      for (const child of dir.children) button(choices,child.name,()=>renderSingleImport(child.id,folderPath,file,listed,remoteFolder));
       button(choices,t("cancelFill"),()=>{importLoad++;importPanel.replaceChildren()});
+      let submitted=false;
       const confirm = button(choices,t("importConfirm"),async()=>{
         if (generation !== importLoad || listed !== pageGeneration) return;
+        if(openAli){
+          if(submitted||!confirm.isConnected)return;
+          submitted=true;
+        }
         choices.replaceChildren();
         add(importPanel,"p",t("checking"));
         try {
@@ -1645,6 +1659,17 @@
           }
           importPanel.replaceChildren();
           add(importPanel,"p",t("importCheck"));
+          if(openAli&&error?.alipanReadRefused){
+            // A lost acknowledgement is not proof of a failed local save. Never retry.
+            const now=await alipanDisconnected(remoteFolder);
+            if(!now||generation!==importLoad||listed!==pageGeneration)return;
+            await paint(null,now);
+            if(pageGeneration===listed+1&&importLoad===generation+1){
+              add(importPanel,"p",file.name + " → " + folderPath.join(" / "));
+              add(importPanel,"p",t("importCheck"));
+              report(t("alipanOpenReconnect"));
+            }
+          }
         }
       });
       confirm.dataset.action=provider+"-import-confirm";
@@ -2774,15 +2799,9 @@
             if(openAli&&e?.alipanReadRefused){
               // Read Happy's status once. Never replay the transfer or start OAuth here.
               if(turn!==importLoad)return;
-              let now;
-              try {
-                const response=await req(provider,"status");
-                if(response.status===200&&!response.redirected)now=await response.json();
-              } catch { /* Keep the ordinary refusal when the status is unknown. */ }
+              const now=await alipanDisconnected(s.folder);
               if(generation!==pageGeneration||turn!==importLoad)return;
-              if(now?.available===true&&now.connected===false&&typeof s.folder==="string"&&s.folder&&
-                 now.folder===s.folder&&Object.keys(now).every(key=>["available","connected","folder"].includes(key))&&
-                 !importPanel.children.length){
+              if(now&&!importPanel.children.length){
                 await paint(null,now);
                 if(pageGeneration===generation+1&&importLoad===turn+1)report(t("alipanOpenReconnect"));
                 return;
@@ -2909,7 +2928,7 @@
                 !/^[0-9a-f]{40}:-?[0-9]+$/.test(file.version) || !Number.isSafeInteger(size) ||
                 size<0 || size>16*1024*1024)) continue;
               if((provider==="alipan-reference"||openAli||open115||ref115||quark) && file.id && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)
-                button(row,t("importChoose"),()=> (!openAli||row.isConnected)&&renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action=provider+"-import-choose";
+                button(row,t("importChoose"),()=> (!openAli||row.isConnected)&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder)).dataset.action=provider+"-import-choose";
               if ((!quark || file.id) && (!openAli || Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)) button(row, t("download"), async () => {
                 if (generation !== pageGeneration || (openAli&&!row.isConnected)) return;
                 const turn=importLoad;
