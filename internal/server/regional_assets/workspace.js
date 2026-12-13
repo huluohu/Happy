@@ -605,15 +605,19 @@
               }
               lastUploadIssue=issue;
             }
-            // A different tab can start and stop a pair between two inactive
-            // polls. Retire even a pending digest on new media-stop evidence.
-            // An unchanged receipt must leave a fresh explicit review usable;
-            // the window is a change signal, never a mount or job identity.
-            if(baiduPair&&result.state==="pair-media-unavailable"&&
-                (info.dataset.state!==result.state||info.dataset.windowEnds!==result.windowEnds)){
-              baiduEditing=false;
-              schedulePick++;
-              schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+            // Another tab can start and stop a pair between inactive polls.
+            // Retire an older review (even mid-digest) on new uncertainty.
+            // A repeated receipt must leave a fresh manual choice usable.
+            if(baiduPair){
+              const issue=["check-remote","pair-local-record-unverified","pair-media-unavailable"].includes(result.state)?
+                JSON.stringify([result.state,result.windowEnds,result.source,result.destination,
+                  result.checkUploadName,result.checkUploadReceiptRevision]):null;
+              if(issue!==null&&issue!==lastUploadIssue){
+                baiduEditing=false;
+                schedulePick++;
+                schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+              }
+              lastUploadIssue=issue;
             }
             info.dataset.state=result.state;
             info.dataset.rounds=result.rounds;

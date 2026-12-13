@@ -2543,6 +2543,37 @@ async function scenario(kind){
     assert.equal(receipt().dataset.state,journalReceipt.initial.state);
     const stale=check();
     assert.equal(!!stale,journalReceipt.initial.state==="check-remote","only a genuinely confirmable exact receipt offers a check");
+    if(journalReceipt.changedJob){
+      await button("use").click();
+      const old=button("start");
+      assert.ok(old);
+      let pending;
+      if(journalReceipt.hashing){
+        pauseDigest=1;
+        const gate=new Promise(resolve=>{digestReached=resolve;});
+        pending=old.click();
+        await Promise.race([gate,pending]);
+        assert.equal(typeof digestGate,"function");
+      }
+      pairReceipt=journalReceipt.after;
+      const poll=async()=>{for(const refresh of intervals)await refresh();await tick();};
+      await poll();
+      if(pending){digestGate();await pending;}
+      await old.listeners.click();
+      assert.deepEqual(traces.filter(([,method])=>method==="POST"),[],"an earlier Start cannot replace a newer unverified job");
+      assert.equal(old.isConnected,false);
+      assert.equal(button("start"),null);
+      assert.equal(!!check(),!!pairReceipt.checkUploadReceiptRevision);
+      assert.equal(receipt().dataset.totalUploaded,2);
+      assert.equal(receipt().dataset.totalImported,1);
+      await button("use").click();
+      const fresh=button("start");
+      assert.ok(fresh);
+      await poll();
+      assert.equal(button("start"),fresh,"an unchanged receipt must not invalidate a fresh review");
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(journalReceipt.initial.active){
       assert.equal(stop().hidden,false,"initial reviewed round is still running");
       assert.equal(button("paused"),null,"do not advertise paused controls during a live round");
@@ -3051,3 +3082,10 @@ for(const state of ["before","after","unavailable","current","prior"]){
 for(const phase of ["idle","hashing","running","remote","remote-hashing","remote-unnamed","prior","prior-hashing","remote-expired","auth-expired"]){
   test("Baidu upload retires a prior local review after another job or media stop: "+phase,()=>scenario("direct-outbound-retire-"+phase));
 }
+
+for(const hashing of [false,true])for(const prior of ["completed","same-name","unverified"])
+  test(`Baidu pair: new uncertain job retires ${hashing?"pending digest":"old Start"} (${prior})`,()=>scenario({
+    changedJob:true,hashing,initial:prior==="completed"?completedPair:{...exactCold,totalUploaded:2,totalImported:1},
+    after:{...(prior==="unverified"?stoppedLocal:{...exactCold,checkUploadReceiptRevision:"2".repeat(48)}),
+      totalUploaded:2,totalImported:1},
+  }));
