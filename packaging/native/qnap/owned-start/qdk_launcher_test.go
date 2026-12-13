@@ -23,6 +23,8 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 		clean         bool
 	}{
 		{"normal", "start\nstatus\nstop\nstatus\nquit\n", "ready\n0\n0\n0\n3\n", true},
+		{"duplicate start", "start\nstart\nstatus\nstop\nstatus\nquit\n", "ready\n0\n1\n0\n0\n3\n", true},
+		{"unknown before start", "start\n", "ready\n1\n", false},
 		{"maintenance", "start\ncheck-owner\nstatus\nquiesce\nstatus\nquiesce\nquit\n", "ready\n0\n1\n0\n0\n3\n0\n", true},
 		{"refused inspection", "start\nquiesce\ncheck-owner\nstatus\nquit\n", "ready\n0\n0\n1\n3\n", true},
 		{"disconnect", "start\nstatus\n", "ready\n0\n0\n", false},
@@ -46,6 +48,9 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 				t.Fatal(err)
 			}
 			helper := "#!/bin/sh\nexport HAPPY_QDK_BRIDGE_FIXTURE=yes\nexec \"" + testExe + "\" -test.run='^TestQDKFixtureBridgeClient$' -- \"$@\"\n"
+			if tc.name == "unknown before start" {
+				helper = strings.Replace(helper, "#!/bin/sh\n", "#!/bin/sh\n[ \"$7\" != status ] || exit 1\n", 1)
+			}
 			if err = os.WriteFile(filepath.Join(pkg, "bin", "happy-qnap-owned-start"), []byte(helper), 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -74,17 +79,21 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = launchQDKActorSession(approved, pkg, input, &output, &w, func() (*exec.Cmd, func(), error) {
+				if child != nil {
+					t.Error("unexpected second child preparation")
+				}
 				child = exec.Command("/bin/sleep", "15")
 				return child, func() {}, nil
 			})
 			if (err == nil) != tc.clean || output.String() != tc.out {
 				t.Fatalf("session clean=%t output=%q err=%v", tc.clean, output.String(), err)
 			}
-			if tc.name != "partial" && (child == nil || child.ProcessState == nil) {
+			noStart := tc.name == "partial" || tc.name == "unknown before start"
+			if !noStart && (child == nil || child.ProcessState == nil) {
 				t.Fatal("actual retained child not reaped")
 			}
-			if tc.name == "partial" && child != nil {
-				t.Fatal("truncated operation started child")
+			if noStart && child != nil {
+				t.Fatal("unconfirmed operation started child")
 			}
 		})
 	}

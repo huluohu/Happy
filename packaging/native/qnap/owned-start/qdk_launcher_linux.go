@@ -205,6 +205,22 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 		if !qdkAction(action) {
 			return errors.New("unknown QDK launcher action")
 		}
+		if action == "start" {
+			// A duplicate start is an ordinary refusal, not a failed
+			// callback: disconnect cleanup would stop the original child.
+			switch call("status") {
+			case 0:
+				if err := emit("1\n"); err != nil {
+					return err
+				}
+				continue
+			case 3:
+				// The worker still checks its slot and fresh owner evidence.
+			default:
+				_ = emit("1\n")
+				return errors.New("QDK actor status before start not confirmed")
+			}
+		}
 		code := call(action)
 		if code == 1 {
 			_ = emit("1\n")
