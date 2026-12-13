@@ -4,11 +4,14 @@ START=95
 STOP=10
 USE_PROCD=1
 unset happy_restart
-EXTRA_COMMANDS='health check_storage check_https'
+EXTRA_COMMANDS='health check_storage check_https start_split_https'
 EXTRA_HELP='        health
         Disabled only; LAYOUT = overlay | APP_UUID [FILES_UUID]
         check_storage LAYOUT
-        check_https LAYOUT PORT'
+        check_https LAYOUT PORT
+        start_split_https APP_UUID FILES_UUID PORT'
+
+h_err() { echo "Happy: $*" >&2; return 1; }
 
 happy_mode() { stat -c '%u:%g:%a' "$1" 2>/dev/null; }
 
@@ -247,8 +250,8 @@ happy_probe() { /usr/sbin/happy "$@"; }
 
 happy_timeout() {
 	timeout -k 1 1 /bin/sh -c : >/dev/null 2>&1 && return 0
-	echo 'Happy: timeout -k required' >&2
-	return 1
+	h_err 'timeout -k required'
+	return
 }
 
 restart() {
@@ -261,7 +264,7 @@ restart() {
 	stop "$@" || { trap - TERM; return 1; }
 	trap - TERM
 	local happy_plan=$happy_restart
-	happy_same_plan || { echo 'Happy: stop checked; changed plan, no start' >&2; return 1; }
+	happy_same_plan || { h_err 'stop checked; changed plan, no start'; return; }
 	start "$@"
 }
 
@@ -291,8 +294,16 @@ happy_layout() {
 		1:*) happy_valid_uuid "$1" && want="legacy mounted $1" ;;
 		2:*) happy_valid_uuid "$1" && happy_valid_uuid "$2" && want="split $1 $2" ;;
 		*) false ;;
-	esac || { echo 'Happy: expected overlay or APP_UUID [FILES_UUID]' >&2; return 1; }
+	esac || { h_err 'expected overlay or APP_UUID [FILES_UUID]'; return; }
 	happy_service_context plan "$want"
+}
+
+start_split_https() {
+	local happy_restart=
+	[ $# = 3 ] && happy_valid_uuid "$1" && happy_valid_uuid "$2" &&
+		happy_restart=$(happy_service_context 1 "split $1 $2" &&
+			[ "$port:$management_transport" = "$3:https" ] && echo "$happy_plan") || return 1
+	start
 }
 
 check_storage() (
@@ -312,23 +323,23 @@ check_https() (
 
 happy_service_context() {
 	happy_plan=
-	happy_config_custody || { echo 'Happy: invalid UCI configuration ownership' >&2; return 1; }
+	happy_config_custody || { h_err 'invalid UCI configuration ownership'; return; }
 	config_load happy || return 1
 	config_get enabled main enabled 0
 	case "$enabled:${1-}" in
 		0:)
 			[ -z "${happy_restart+x}" ] || happy_split_uci disabled >/dev/null
 			return $? ;;
-		1:plan) echo 'Happy: disable first' >&2; return 1 ;;
-		1:|0:plan) ;;
-		*) echo 'Happy: enabled must be 0 or 1' >&2; return 1 ;;
+		1:plan) h_err 'disable first'; return ;;
+		1:|1:1|0:plan) ;;
+		*) h_err 'enabled must be 0 or 1'; return ;;
 	esac
 	config_get port main port 16666
 	case "$port" in
-		''|0*|*[!0-9]*) echo 'Happy: invalid port' >&2; return 1 ;;
+		''|0*|*[!0-9]*) h_err 'invalid port'; return ;;
 	esac
 	[ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || {
-		echo 'Happy: invalid port' >&2; return 1
+		h_err 'invalid port'; return
 	}
 	local view need
 	mount_uuid= files_uuid= app_mount= files_mount=
@@ -338,54 +349,54 @@ happy_service_context() {
 		overlay) need='legacy overlay' ;;
 		mounted)
 			config_get mount_uuid main mount_uuid ''
-			happy_valid_uuid "$mount_uuid" || { echo 'Happy: expected ext4 UUID' >&2; return 1; }
+			happy_valid_uuid "$mount_uuid" || { h_err 'expected ext4 UUID'; return; }
 			need="$(printf 'legacy mounted %s' "$mount_uuid" | tr 'A-F' 'a-f')"
 			;;
-		*) echo 'Happy: storage must be overlay or mounted' >&2; return 1 ;;
+		*) h_err 'storage must be overlay or mounted'; return ;;
 	esac
 	if [ -n "$files_uuid" ]; then
 		[ "$storage" = mounted ] && happy_valid_uuid "$files_uuid" || {
-			echo 'Happy: user-files need mounted storage and UUID' >&2
-			return 1
+			h_err 'user-files need mounted storage and UUID'
+			return
 		}
 		need="$(printf 'split %s %s' "$mount_uuid" "$files_uuid" | tr 'A-F' 'a-f')"
 	fi
 	config_get management_transport main management_transport http
 	view="$(happy_split_uci "${1:-1}" "$port:$management_transport")" || {
-		echo 'Happy: cannot verify UCI activation, endpoint or storage; check pending edits' >&2
-		return 1
+		h_err 'cannot verify UCI activation, endpoint or storage; check pending edits'
+		return
 	}
 	[ "$view" = "$need" ] || {
-		echo 'Happy: storage binding changed' >&2
-		return 1
+		h_err 'storage binding changed'
+		return
 	}
-	if [ "${1-}" = plan ] && [ "$view" != "$(printf '%s' "$2" | tr 'A-F' 'a-f')" ]; then
-		echo 'Happy: check storage, mount_uuid and user_files_uuid' >&2
-		return 1
+	if [ -n "${1-}" ] && [ "$view" != "$(printf '%s' "$2" | tr 'A-F' 'a-f')" ]; then
+		h_err 'check storage, mount_uuid and user_files_uuid'
+		return
 	fi
 	case "$storage" in
 		overlay) data=/etc/happy/state ;;
 		mounted)
-			app_mount="$(happy_mounted_custody "$mount_uuid")" || { echo 'Happy: state disk unavailable' >&2; return 1; }
+			app_mount="$(happy_mounted_custody "$mount_uuid")" || { h_err 'state disk unavailable'; return; }
 			data=/mnt/happy-data/state
 			;;
 	esac
-	happy_service_custody "$data" || { echo 'Happy: safe enrolled data and service account required' >&2; return 1; }
+	happy_service_custody "$data" || { h_err 'safe enrolled data and service account required'; return; }
 	happy_identity_transition_clear "$data" || {
-		echo 'Happy: unfinished local identity recovery' >&2
-		return 1
+		h_err 'unfinished local identity recovery'
+		return
 	}
 	if [ -n "$files_uuid" ]; then
 		[ "$(printf '%s' "$mount_uuid" | tr 'A-F' 'a-f')" != "$(printf '%s' "$files_uuid" | tr 'A-F' 'a-f')" ] &&
 			files_mount="$(happy_user_disk_custody "$app_mount" "$files_uuid")" || {
-			echo 'Happy: separate user-files disk unavailable' >&2
-			return 1
+			h_err 'separate user-files disk unavailable'
+			return
 		}
 	fi
 	case "$management_transport" in
 		http) ;;
-		https) happy_https_custody "$data" || { echo 'Happy: private HTTPS inputs are missing or unsafe' >&2; return 1; } ;;
-		*) echo 'Happy: management_transport must be http or https' >&2; return 1 ;;
+		https) happy_https_custody "$data" || { h_err 'private HTTPS inputs are missing or unsafe'; return; } ;;
+		*) h_err 'management_transport must be http or https'; return ;;
 	esac
 	happy_plan="$(printf %s "$enabled|$port|$management_transport|$storage|$data|$mount_uuid|$files_uuid|$app_mount|$files_mount" | sha256sum)" || return 1
 	happy_plan=${happy_plan%% *}
@@ -398,20 +409,19 @@ happy_same_plan() (
 )
 
 happy_https_plan() {
-	happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || { echo 'Happy: HTTPS certificate, key or CA failed verification' >&2; return 1; }
+	happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || { h_err 'HTTPS certificate, key or CA failed verification'; return; }
 	if ! happy_same_plan "${2-}" "${3-}"; then
 		echo "Happy: $storage HTTPS $1 plan changed during preflight" >&2
 		return 1
 	fi
 }
 
-health() {
-	local enabled port storage data mount_uuid management_transport files_uuid app_mount files_mount
+health() (
 	happy_service_context && [ "$enabled" = 1 ] || return 1
 	[ "$#" = 0 ] || [ "$#:$1" = "1:$happy_plan" ] || return 1
 	happy_managed_instance_running || {
-		echo 'Happy: the managed procd instance is not running' >&2
-		return 1
+		h_err 'the managed procd instance is not running'
+		return
 	}
 	if [ "$management_transport" = https ]; then
 		happy_https_plan health || return 1
@@ -420,7 +430,7 @@ health() {
 		happy_probe --healthcheck --listen "127.0.0.1:$port" || return 1
 	fi
 	happy_managed_instance_running && happy_same_plan
-}
+)
 
 service_started() {
 	local attempt
@@ -433,8 +443,8 @@ service_started() {
 		timeout -k 1 12 /etc/init.d/happy health "${happy_start#p:}" >/dev/null 2>&1 && return 0
 		[ "$attempt" = 2 ] || sleep 1 || return 1
 	done
-	echo 'Happy: readiness not confirmed; check status and health' >&2
-	return 1
+	h_err 'readiness not confirmed; check status and health'
+	return
 }
 
 start_service() {

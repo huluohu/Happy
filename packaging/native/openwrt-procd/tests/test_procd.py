@@ -177,6 +177,9 @@ stock_rc_start_shape() {
     return "$result"
 }
 start() {
+    if [ "$TEST_ACTION" = start_split_https ]; then
+        [ "$#" = 0 ] || return 100
+    fi
     [ "$TEST_HEALTH_MODE" != registration-drift ] || TEST_FILES_MOUNT_ID=35
     [ "$TEST_HEALTH_MODE" != registration-enable ] || TEST_TYPED_ACTIVATION=1
     stock_rc_start_shape "$@"
@@ -205,6 +208,9 @@ stop() {
 }
 shift
 [ "$TEST_HEALTH_MODE" != restart-trace ] || exec 9>&2
+if [ "$TEST_ACTION" = start_split_https ]; then
+    case " $EXTRA_COMMANDS " in *" start_split_https "*) ;; *) exit 127 ;; esac
+fi
 if [ "$TEST_ACTION" = check_https ]; then
     case " $EXTRA_COMMANDS " in *" check_https "*) ;; *) exit 127 ;; esac
 fi
@@ -220,6 +226,40 @@ fi
 
 
 class ProcdContract(unittest.TestCase):
+    def test_explicit_split_https_start_preserves_the_approved_layout(self):
+        files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        args = (UUID.upper(), files, "17007")
+        params = dict(enabled="1", port="17007", action="start_split_https",
+                      storage="mounted", transport="https", files_uuid=files,
+                      uuid=UUID, args=args)
+        checked = invoke(**dict(params, enabled="0", typed_activation="0", action="check_https"))
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        ok = invoke(**params, expected_checks=1)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(ok.stdout.count("open\n"), 1)
+        self.assertIn("--management-origin|https://127.0.0.1:17007|", ok.stdout)
+        self.assertIn("--require-enrolled-media-root=/mnt/happy-user-files", ok.stdout)
+        self.assertNotIn("stop\n", ok.stdout)
+        for change in (
+            dict(enabled="0", typed_activation="0"), dict(typed_activation="0"),
+            dict(port="17008"), dict(files_uuid=""), dict(storage="overlay", files_uuid=""),
+            dict(transport="http"), dict(split_projection="REFUSE"), dict(tls_preflight="1"),
+            dict(files_disk="1"), dict(mounted="1"), dict(identity_clear="1"),
+            dict(health_mode="registration-drift"), dict(plan_drift="files-remounted"),
+            dict(plan_drift="app-remounted"), dict(plan_drift="port"),
+            dict(args=()), dict(args=args[:2]), dict(args=args+("other",)),
+            dict(args=(files, UUID, "17007")), dict(args=(UUID, files, "17008")),
+            dict(args=(UUID, files+"\n", "17007")),
+        ):
+            with self.subTest(change=change):
+                failed = invoke(**dict(params, **change))
+                self.assertNotEqual(failed.returncode, 127)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertEqual(failed.stdout, "")
+        late = invoke(**params, health_mode="handoff-port")
+        self.assertNotEqual(late.returncode, 0)
+        self.assertEqual(late.stdout.count("open\n"), 1)
+
     def test_stop_checks_procd_without_changing_boot_intent(self):
         # Both stock rc.common dispatchers call service_stopped after procd_kill.
         # rc.common 24.10.8 / 25.12.6 defines restart before sourcing
