@@ -113,6 +113,15 @@ timeout() {
         return "$TEST_TLS_PREFLIGHT"
     fi
     if [ "$*" = "-k 1 1 /bin/sh -c :" ]; then
+        # The restart command checks timeout once before stop. Change only
+        # the final check inside start_service, after the mount plan was read.
+        if [ "${happy_start:-}" = refused ]; then
+            case "$TEST_HEALTH_MODE" in
+                timeout-app-remount) TEST_APP_MOUNT_ID=33;;
+                timeout-files-remount) TEST_FILES_MOUNT_ID=34;;
+                timeout-files-missing) TEST_FILES_DISK=1;;
+            esac
+        fi
         [ "$TEST_HEALTH_MODE" != no-timeout ]
         return
     fi
@@ -622,6 +631,40 @@ service_started
             result = invoke(enabled, "16666", custody=custody, action="stock_rc_start_shape",
                             managed_instance_status="1", expected_checks=0)
             self.assertEqual((result.returncode, result.stdout), (status, ""))
+
+    def test_mounted_http_checks_plan_after_timeout_before_registration(self):
+        files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        for action in ("stock_rc_start_shape", "restart"):
+            prefix = "stop\n" if action == "restart" else ""
+            for disk in ("", files):
+                opts = dict(storage="mounted", files_uuid=disk, action=action)
+                stable = invoke("1", "17007", expected_checks=1, **opts)
+                self.assertEqual(stable.returncode, 0, stable.stderr)
+                self.assertTrue(stable.stdout.startswith(prefix + "open\n"))
+                self.assertEqual(stable.stdout.count("--require-enrolled-media-root="), int(bool(disk)))
+                self.assertNotIn("parameter|respawn", stable.stdout)
+                modes = ["timeout-app-remount"]
+                if disk:
+                    modes.extend(["timeout-files-remount", "timeout-files-missing"])
+                for mode in modes:
+                    with self.subTest(action=action, files=bool(disk), mode=mode):
+                        got = invoke("1", "17007", health_mode=mode, expected_checks=0, **opts)
+                        self.assertEqual((got.returncode, got.stdout), (1, prefix), got.stderr)
+
+        overlay = invoke("1", "17007", action="stock_rc_start_shape",
+                         health_mode="timeout-app-remount", expected_checks=1)
+        self.assertEqual(overlay.returncode, 0, overlay.stderr)
+        self.assertIn("parameter|respawn|3600|5|3", overlay.stdout)
+        for mode in ("", "timeout-files-remount"):
+            tls = invoke("1", "17007", action="stock_rc_start_shape", storage="mounted",
+                         transport="https", files_uuid=files, health_mode=mode,
+                         expected_checks=int(not mode))
+            if mode:
+                self.assertEqual((tls.returncode, tls.stdout), (1, ""), tls.stderr)
+                self.assertIn("mounted HTTPS start plan changed", tls.stderr)
+            else:
+                self.assertEqual(tls.returncode, 0, tls.stderr)
+                self.assertIn("--management-origin|https://127.0.0.1:17007|", tls.stdout)
 
     def test_overlay_https_start_rechecks_plan_before_opening_an_instance(self):
         opts = dict(storage="overlay", transport="https", action="stock_rc_start_shape")

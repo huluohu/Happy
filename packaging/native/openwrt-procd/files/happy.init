@@ -439,12 +439,12 @@ start_service() {
 		return 0
 	fi
 	happy_timeout || return 1
-	if [ "$management_transport" = https ]; then
-		happy_https_plan start || return 1
-	fi
 	set -- /usr/sbin/happy --data "$data" --listen "127.0.0.1:$port" --password-policy "$data/password-policy.json"
 	if [ "$management_transport" = https ]; then
+		happy_https_plan start || return 1
 		set -- "$@" --management-origin "https://127.0.0.1:$port" --management-tls-input "$data/management-tls.json" --management-trust-ca
+	elif [ "$storage" = mounted ]; then
+		happy_same_plan || return 1
 	fi
 
 	[ -z "$files_uuid" ] || set -- "$@" --require-enrolled-media-root=/mnt/happy-user-files
@@ -453,7 +453,7 @@ start_service() {
 	procd_set_param command "$@"
 	procd_set_param user happy
 	procd_set_param group happy
-	if [ "$storage" = overlay ] && [ "$management_transport" = http ]; then
+	if [ "$storage:$management_transport" = overlay:http ]; then
 		procd_set_param respawn 3600 5 3
 	fi
 	procd_set_param stdout 0
