@@ -187,8 +187,10 @@ for (const mode of [
         renameFile: deny,
         upload: deny,
         download: deny,
-        setFileTrashed: async () => {
+        setFileTrashed: async (...args: unknown[]) => {
           writes++;
+          const dispatch = args[6] as () => void;
+          dispatch();
           throw Error("lost reply");
         },
       });

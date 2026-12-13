@@ -2507,6 +2507,12 @@ function moduleEvents(source: string) {
   };
 }
 function ownedFoldersScope(): string {
+  return ownedFolderScopeFor(ownedFolderVisit.value);
+}
+// A synchronous leave/return can be coalesced into one render. Keep the
+// visit in the pane key and local checks, never in the server identity.
+const ownedFolderVisit = ref(0);
+function ownedFolderScopeFor(visit: number): string {
   return authenticated.value &&
     tab.value === "files" &&
     authMode.value === "local-account" &&
@@ -2520,12 +2526,14 @@ function ownedFoldersScope(): string {
         sessionStamp.value,
         state.value.ownerStamp,
         state.value.identityVersion,
+        visit,
       ])
     : "";
 }
 watch(
-  ownedFoldersScope,
+  () => ownedFolderScopeFor(0),
   () => {
+    ownedFolderVisit.value++;
     ownedFolderPending.value = null;
   },
   { flush: "sync" },

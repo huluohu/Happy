@@ -1553,7 +1553,7 @@ async function confirmTrash() {
   working.value = larger ? "read" : "write";
   status.value = "";
   let changed: FileItem | undefined;
-  let dispatched = false;
+  let attempt: TrashObservation | undefined;
   try {
     if (larger) {
       // Recheck the reviewed mounted listing without adopting replacement
@@ -1588,7 +1588,7 @@ async function confirmTrash() {
       item: { ...item },
     };
     const observation = pendingTrashRead;
-    dispatched = true;
+    attempt = observation;
     changed = await props.setFileTrashed(
       {
         parent: latest.current.id,
@@ -1604,15 +1604,14 @@ async function confirmTrash() {
       run.signal,
       larger ? latest : undefined,
       () => {
-        if (current(run, scope) && pendingTrashRead === observation)
-          observation.sent = true;
+        observation.sent = true;
       },
     );
     if (!current(run, scope)) changed = undefined;
   } catch (error) {
     if (current(run, scope)) {
       needsRead.value = true;
-      if (!dispatched) {
+      if (!attempt) {
         status.value =
           code(error) === "files_storage_read_only"
             ? "storageReadOnly"
@@ -1621,17 +1620,29 @@ async function confirmTrash() {
               : "mountUnavailable";
         return;
       }
-      // A lost reply stays eligible for the same explicit directory read.
-      // A queued attempt, completed write or definitive refusal does not.
+      // An attempted review is not a dispatch. Another page can commit
+      // exactly the same transition while our request is still queued.
+      // Only the transport's validated refusal codes settle a sent request:
+      // malformed responses (including gateway errors) remain unknown.
+      const refusal =
+        error !== null && typeof error === "object" && "code" in error
+          ? error.code
+          : "";
       if (
-        pendingTrashRead?.sent &&
-        (code(error) === "connection_unknown" ||
-          code(error) === "files_storage_uncertain")
-      )
-        pendingTrashRead.awaitingRead = true;
-      if (code(error) === "files_conflict") pendingTrashRead = null;
-      status.value =
-        code(error) === "files_conflict" ? "conflict" : "trashUnknown";
+        !attempt.sent ||
+        refusal === "files_forbidden" ||
+        refusal === "files_busy" ||
+        refusal === "files_conflict"
+      ) {
+        pendingTrashRead = null;
+        status.value =
+          attempt.sent && refusal === "files_conflict"
+            ? "conflict"
+            : "trashNotApplied";
+        return;
+      }
+      if (pendingTrashRead?.sent) pendingTrashRead.awaitingRead = true;
+      status.value = "trashUnknown";
     }
   } finally {
     if (flight === run) {

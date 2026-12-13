@@ -1326,6 +1326,42 @@ test("mounted Files lets the owner list, create and enter enrolled folders witho
   );
 });
 
+test("owned folder pane closes across same-tick navigation with the same owner", async (t) => {
+  let reads = 0;
+  const h = setup(
+    t,
+    (path) => {
+      if (path === "/api/files/folders?parent=root") {
+        reads++;
+        return {
+          version: 1,
+          generation: 1,
+          current: { id: "root", parent: "", name: "root", revision: 1 },
+          children: [],
+        };
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  await click(h.id("owned-folders-toggle"));
+  assert.equal(reads, 1);
+  const pane = () => h.componentView("OwnedFoldersPane.vue").props;
+  const previous = pane().scope;
+  for (const id of ["nav-overview", "nav-files"]) {
+    const button = h.id(id);
+    button.props.onClick({ target: button });
+  }
+  await flush();
+  assert.notEqual(pane().scope, previous);
+  assert.ok(!h.nodes().some((node) => node.props.id === "owned-folder-name"));
+  assert.equal(reads, 1);
+  await click(h.id("owned-folders-toggle"));
+  assert.equal(reads, 2);
+  assert.ok(h.id("owned-folder-name"));
+});
+
 test("owned folder conflicts preserve the draft and never auto-repeat a create; late data is dropped", async (t) => {
   let post = 0;
   const pending = deferred();
@@ -3290,5 +3326,112 @@ for (const mode of [
     assert.deepEqual(requests, [...before, "sync/inspect"]);
     assert.equal(/与原复制内容一致/.test(rendered()), mode !== "changed");
     assert.match(rendered(), /结果未完全确认/);
+  });
+}
+
+for (const mode of [
+  "queued",
+  "sync",
+  "refused",
+  "busy",
+  "conflict",
+  "gateway",
+  "invalid",
+  "uncertain",
+  "lost",
+  "same name",
+  "owner",
+  "ack",
+]) {
+  test("trash refresh requires dispatch: " + mode, async (t) => {
+    const restore = ["sync", "refused", "gateway", "same name"].includes(mode);
+    const item = {
+      id: "f-" + "1".repeat(32),
+      name: "report.txt",
+      bytes: 3,
+      sha256: "b".repeat(64),
+      revision: 2,
+      trashed: restore,
+    };
+    const changed = { ...item, revision: 3, trashed: !restore };
+    const action = "/api/files/folders/" + (restore ? "restore-file" : "trash-file");
+    let reads = 0, writes = 0, queued = false;
+    const h = setup(
+      t,
+      (path) => {
+        if (path === "/api/files/folders?parent=root") {
+          // Another page can make exactly the same change after a refusal.
+          const delta = reads++ ? 1 : 0;
+          const row = !delta ? item : mode === "same name"
+            ? { ...changed, id: "f-" + "4".repeat(32) }
+            : changed;
+          return {
+            version: 3 + delta,
+            generation: 4 + delta,
+            current: { id: "root", name: "root", parent: "", revision: 2 + delta },
+            children: [],
+            ...(row.trashed ? { trash: [row] } : { items: [row] }),
+          };
+        }
+        if (path === action) {
+          writes++;
+          if (mode === "ack") return changed;
+          if (mode === "invalid") return { ...changed, revision: 1 };
+          if (["lost", "owner", "same name"].includes(mode))
+            return Promise.reject(Error("lost"));
+          const code = mode === "conflict" ? "files_conflict"
+            : mode === "busy" ? "files_busy"
+            : mode === "uncertain" ? "files_storage_uncertain" : "files_forbidden";
+          return new Response(JSON.stringify({ code }), {
+            status: mode === "refused" ? 403 : mode === "conflict" ? 409
+              : mode === "busy" ? 429 : mode === "uncertain" ? 503 : 502,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+      },
+      ["./OwnedFoldersPane.vue"],
+      () => queued ? Promise.reject(Error("queue closed")) : undefined,
+    );
+    const shown = (text: string) =>
+      h.nodes().some((n) => n.props.role === "status" && n.text === text);
+    await flush();
+    await click(h.id("nav-files"));
+    await click(h.id("owned-folders-toggle"));
+    await click(h.id((restore ? "owned-folder-restore-file-" : "owned-folder-trash-file-") + item.id));
+    queued = mode === "queued";
+    if (mode === "sync") {
+      const send = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        if (String(url) === action) throw new TypeError("not started");
+        return send(url, init);
+      };
+    }
+    const confirm = h.id("owned-folder-trash-confirm").props.onSubmit;
+    await confirm({ preventDefault() {} });
+    await flush();
+    queued = false;
+    const expected = mode === "queued" || mode === "sync" ? 0 : 1;
+    assert.equal(writes, expected);
+    assert.equal(reads, mode === "ack" ? 2 : 1);
+    const refused = expected === 0 || mode === "refused" || mode === "busy";
+    const stopped = shown("本次更改未执行。请刷新目录后重新核对。");
+    if (mode === "owner") {
+      h.current.ownerStamp = "e".repeat(64);
+      await h.refresh();
+      await click(h.id("owned-folders-toggle"));
+    } else if (mode !== "ack") await click(h.button("刷新目录"));
+    await flush();
+    assert.equal(reads, 2);
+    assert.equal(
+      shown(restore ? "已核对目录记录：原文件现位于此目录。" : "已核对目录记录：原文件现位于回收站。"),
+      ["gateway", "invalid", "uncertain", "lost"].includes(mode),
+    );
+    assert.equal(shown("当前目录记录与预期不符，无法确认原操作。未重复提交。"), mode === "same name");
+    assert.equal(stopped, refused);
+    if (mode === "ack") assert.ok(shown("文件已移入回收站。"));
+    await confirm({ preventDefault() {} });
+    await flush();
+    assert.equal(writes, expected);
+    assert.equal(reads, 2);
   });
 }
