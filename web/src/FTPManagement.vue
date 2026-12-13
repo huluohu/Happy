@@ -203,7 +203,12 @@ const conflicting = computed(() =>
 watch(
   conflicting,
   (row, previous) => {
-    if (previous && replacement.value === previous) replacement.value = null;
+    if (
+      previous &&
+      replacement.value === previous &&
+      (!row || !sameSavedBinding(previous, row))
+    )
+      replacement.value = null;
     if (row) {
       clearStages();
       if (notice.value === "staged") notice.value = null;
@@ -599,6 +604,11 @@ async function read() {
     const status = decodeFTPStatus(raw);
     if (!status) throw Error("ftp_invalid");
     data.value = status;
+    // Replacing the draft discards unsent edits. A refreshed row with
+    // the same name and resource is not necessarily the policy selected.
+    const pendingLoad = replacement.value;
+    if (pendingLoad && pendingLoad !== "new")
+      replacement.value = loadCandidate(pendingLoad) ?? null;
     page.value = Math.min(page.value, pages.value);
     fresh.value = true;
     if (plan.value?.operation === "ftp.stop" && !currentStop(plan.value.record)) {
@@ -1309,9 +1319,17 @@ async function cancelReview() {
     }
   }
 }
+function loadCandidate(target: FTPService) {
+  const row = data.value?.services.find((s) => sameSavedBinding(s, target));
+  return row &&
+    row.phase !== "initializing" &&
+    JSON.stringify(publicRecord(row)) === JSON.stringify(publicRecord(target))
+    ? row
+    : undefined;
+}
 function replace(target: FTPService | "new") {
   if (held.value || plan.value) return;
-  if (target !== "new" && target.phase === "initializing") return;
+  if (target !== "new" && !loadCandidate(target)) return;
   if (dirty.value) {
     replacement.value = target;
     focusField("ftp-keep");
@@ -1321,11 +1339,8 @@ function replace(target: FTPService | "new") {
 }
 function adopt(target: FTPService | "new") {
   if (held.value || plan.value) return;
-  const selected =
-    target === "new"
-      ? null
-      : data.value?.services.find((row) => sameSavedBinding(row, target));
-  if (selected === undefined || selected?.phase === "initializing") {
+  const selected = target === "new" ? null : loadCandidate(target);
+  if (selected === undefined) {
     replacement.value = null;
     return;
   }

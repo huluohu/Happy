@@ -2412,3 +2412,75 @@ for (const first of ["lost", "draining", "suspended"]) {
     assert.ok(present("preview") && !present("suspend"));
   });
 }
+for (const change of [
+  "policy",
+  "subjects",
+  "unchanged",
+  "unchanged-collision",
+] as const) {
+  test(
+    "FTPS replace draft uses the selected saved policy: " + change,
+    async (t) => {
+      const saved = await savedFixture();
+      const x = setup();
+      t.after(() => x.view.app.unmount());
+      await flush();
+      const refresh = () => click(x.host.id("ftp-refresh"));
+      const load = () => click(x.host.id("ftp-load-owned-ftps"));
+      const replaceButton = () =>
+        x.host
+          .nodes()
+          .find(
+            (n) =>
+              n.type === "button" && n.text?.trim() === ftpMessages.en.replace,
+          );
+      x.setModule(savedStatus(saved));
+      await refresh();
+      await set(
+        x.host.id("ftp-name"),
+        change === "unchanged-collision" ? saved.name : "my-current-draft",
+      );
+      await set(x.host.id("ftp-maxSessions"), "6");
+      await load();
+      assert.ok(replaceButton());
+      const next =
+        change === "policy"
+          ? {
+              ...saved,
+              revision: 2,
+              config: { ...saved.config, MaxSessions: 12 },
+            }
+          : change === "subjects"
+            ? {
+                ...saved,
+                revision: 2,
+                subjects: [
+                  { username: "bob", subjectId: "ftpsub-" + "9".repeat(32) },
+                ],
+              }
+            : structuredClone(saved);
+      x.setModule({ ...savedStatus(next), version: 2 });
+      await refresh();
+      if (change === "subjects" || change === "policy") {
+        if (replaceButton()) await click(replaceButton()!);
+        assert.equal(x.host.id("ftp-name").value, "my-current-draft");
+        assert.equal(x.host.id("ftp-maxSessions").value, "6");
+        assert.equal(replaceButton(), undefined);
+        await load();
+      }
+      const confirmed = replaceButton();
+      assert.ok(confirmed);
+      await click(confirmed);
+      assert.equal(x.host.id("ftp-name").value, saved.name);
+      assert.equal(
+        x.host.id("ftp-maxSessions").value,
+        String(next.config.MaxSessions),
+      );
+      assert.equal(x.host.id("ftp-user-0").value, next.subjects[0].username);
+      assert.deepEqual(
+        x.calls.map((c) => c.path),
+        ["ftp/status", "ftp/status", "ftp/status"],
+      );
+    },
+  );
+}
