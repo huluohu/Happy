@@ -114,3 +114,68 @@ class StartReview(unittest.TestCase):
         for args in (["actor", *self.common], ["owner", *self.common, "--uid", "123"]):
             with patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit):
                 self.render(args)
+
+    def reboot_inputs(self):
+        owner = self.render(["owner", *self.common])
+        self.owner.write_bytes(owner)
+        actor = self.owner.with_name("actor")
+        actor.write_bytes(self.render(["actor", *self.common, "--owner-review", str(self.owner),
+                                       "--owner-review-sha256", fixture.digest(owner)]))
+        self.identity["boot"] = "b"*8+"-1234-1234-1234-"+"b"*12
+        for root in self.roots:
+            root["ID"] += 50
+        self.obs.write_bytes(self.observed())
+        self.common[3] = fixture.digest(self.obs.read_bytes())
+        return ["after-reboot", *self.common, "--prior-owner", str(self.owner),
+                "--prior-owner-sha256", fixture.digest(owner), "--prior-actor", str(actor),
+                "--prior-actor-sha256", fixture.digest(actor.read_bytes())]
+
+    def test_reboot_requires_separate_new_owner_and_actor_approvals(self):
+        args = self.reboot_inputs()
+        previous = self.owner.read_bytes()
+        new = self.render(args)
+        self.assertNotEqual(new, previous)
+        self.assertEqual(new, self.render(["owner", *self.common]))
+        self.assertEqual(previous, self.owner.read_bytes())
+        with self.assertRaises(ValueError):
+            self.render(["actor", *self.common, "--owner-review", str(self.owner),
+                         "--owner-review-sha256", fixture.digest(previous)])
+        with patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit):
+            self.render(args[:-2])
+        for flag in ("--prior-owner-sha256", "--prior-actor-sha256", "--state-sha256",
+                     "--policy-sha256", "--marker-sha256"):
+            wrong = args.copy()
+            wrong[wrong.index(flag)+1] = "f"*64
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                self.render(wrong)
+
+    def test_reboot_rejects_different_storage_and_replayed_or_invalid_prior_records(self):
+        args = self.reboot_inputs()
+        for change in (dict(FS="8:7"), dict(Dev=709), dict(Ino=102), dict(Basis="/different"),
+                       dict(FSType="xfs"), dict(Path="/another")):
+            with self.subTest(change=change), patch.dict(self.roots[2], change):
+                self.obs.write_bytes(self.observed())
+                wrong = args.copy()
+                wrong[wrong.index("--user-files")+1] = self.roots[2]["Path"]
+                wrong[wrong.index("--observation-sha256")+1] = fixture.digest(self.obs.read_bytes())
+                with self.assertRaises(ValueError):
+                    self.render(wrong)
+        self.obs.write_bytes(self.observed())
+        owner = self.owner.read_bytes()
+        actor = Path(args[args.index("--prior-actor")+1])
+        actor_bytes = actor.read_bytes()
+        actor.write_bytes(actor_bytes.replace(fixture.digest(owner).encode(), b"a"*64))
+        with self.assertRaises(ValueError):
+            self.render(args[:-1]+[fixture.digest(actor.read_bytes())])
+        for before in (owner+b"\n", owner.replace(b'"ID":1,', b'"ID":2,'),
+                       owner.replace(b'"ID":1,', b'"ID":true,'),
+                       owner.replace(b'"productSHA256":"c', b'"productSHA256":"e'),
+                       owner.replace(json.loads(owner)["identity"]["boot"].encode(),
+                                     self.identity["boot"].encode())):
+            self.owner.write_bytes(before)
+            old_pin = fixture.digest(before)
+            actor.write_bytes(actor_bytes.replace(fixture.digest(owner).encode(), old_pin.encode()))
+            args[args.index("--prior-owner-sha256")+1] = old_pin
+            args[-1] = fixture.digest(actor.read_bytes())
+            with self.subTest(pin=old_pin), self.assertRaises(ValueError):
+                self.render(args)

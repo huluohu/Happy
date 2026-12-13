@@ -37,8 +37,7 @@ def overlap(a, b):
     return x.is_relative_to(y) or y.is_relative_to(x)
 
 
-def observation(args):
-    raw = pinned(args.observation, args.observation_sha256)
+def observation(args, raw):
     obs = json.loads(raw, object_pairs_hook=qdk["unique"])
     need(type(obs) is dict and list(obs) == ["format", "uid", "gid", "boot", "roots"]
          and obs["format"] == "happy-qnap-start-roots-v2"
@@ -72,12 +71,36 @@ class Once(argparse.Action):
         setattr(namespace, self.dest, value)
 
 
+def actor_record(obs, owner_pin):
+    return wire(dict(format="happy-qnap-package-actor-v1", uid=obs["uid"], gid=obs["gid"],
+                     reviewSHA256=owner_pin))
+
+
+def check_reboot(args, obs, candidate):
+    raw = pinned(args.prior_owner, args.prior_owner_sha256)
+    old = json.loads(raw, object_pairs_hook=qdk["unique"])
+    need(type(old) is dict and "identity" in old and wire(old) == raw,
+         "expected exact prior owner review")
+    before = observation(args, wire(old["identity"]))
+    need(before["boot"] != obs["boot"], "expected a different boot")
+    need(pinned(args.prior_actor, args.prior_actor_sha256) == actor_record(before, args.prior_owner_sha256),
+         "prior actor does not identify this prior owner review")
+    # Recreate the only allowed change from the two reviewed inputs.
+    # Do not replace whole roots: even device and inode changes need a full review.
+    before["boot"] = obs["boot"]
+    for prior, current in zip(before["roots"], obs["roots"]):
+        prior["ID"] = current["ID"]
+    old["identity"] = before
+    need(wire(old) == candidate, "deployment changed; perform a new full review")
+
+
 def render(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="kind", required=True)
-    for command in ("owner", "actor"):
+    for command, extra in (("owner", ()), ("actor", ("owner-review",)),
+                           ("after-reboot", ("prior-owner", "prior-actor"))):
         sub = commands.add_parser(command, allow_abbrev=False)
-        for name in ("observation", "project-review", "source-marker") + (("owner-review",) if command == "actor" else ()):
+        for name in ("observation", "project-review", "source-marker") + extra:
             sub.add_argument("--"+name, required=True, type=Path, action=Once)
             sub.add_argument("--"+name+"-sha256", required=True, action=Once)
         for name in ("uid", "gid", "package", "app", "user-files", "revision", "tree", "qdk-arch",
@@ -93,18 +116,20 @@ def render(argv):
     source = dict(revision=args.revision, tree=args.tree, sha256=project["files"]["happy"])
     need(pinned(args.source_marker, args.source_marker_sha256) == (json.dumps(source, sort_keys=True)+"\n").encode(),
          "package source marker differs from the reviewed project")
-    obs = observation(args)
+    obs = observation(args, pinned(args.observation, args.observation_sha256))
     need(all(match(qdk["HASH"], pin) for pin in (args.policy_sha256, args.state_sha256, args.marker_sha256)),
          "expected three independently reviewed SHA-256 values")
     owner = wire(dict(format="happy-qnap-reviewed-start-v2", identity=obs, productSHA256=project["files"]["happy"],
                       policySHA256=args.policy_sha256, stateSHA256=args.state_sha256, markerSHA256=args.marker_sha256))
     need(len(owner) <= 16384, "review would exceed the owned-start limit")
+    if args.kind == "after-reboot":
+        check_reboot(args, obs, owner)
+        return owner
     if args.kind == "owner":
         return owner
     need(pinned(args.owner_review, args.owner_review_sha256) == owner,
          "approved owner review differs from these exact inputs")
-    return wire(dict(format="happy-qnap-package-actor-v1", uid=obs["uid"], gid=obs["gid"],
-                     reviewSHA256=args.owner_review_sha256))
+    return actor_record(obs, args.owner_review_sha256)
 
 
 if __name__ == "__main__":

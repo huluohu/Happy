@@ -311,6 +311,31 @@ opens the specified target roots, grants authority or starts Happy. It
 cannot establish current target identity; any changed boot, roots, account
 or owner state requires fresh observation and review.
 
+### Review an unchanged installation after a reboot
+
+An old owner review contains the previous boot identity. Do not reuse it to
+start Happy. For the **same installed release**, collect and independently
+review fresh `--observe` output and the current pins as above. Rebuild
+`"$@"` with the new observation, using the original approved project review
+and source marker. On the offline workstation, supply both previously
+approved records and their separately retained hashes:
+
+```sh
+python3 -IB packaging/native/qnap/prepare-start-review.py after-reboot "$@" \
+  --prior-owner "$PRIOR_OWNER_FILE" --prior-owner-sha256 "$PRIOR_OWNER_SHA256" \
+  --prior-actor "$PRIOR_ACTOR_FILE" --prior-actor-sha256 "$PRIOR_ACTOR_SHA256"
+```
+
+This produces only a new **unapproved owner candidate**. A different boot
+is required. Only the boot ID and the three mount IDs may change in the
+owner record. Even a legitimate device number change needs a full review.
+Keep old records intact and save successful output to a new private file.
+Obtain new owner approval, then use `actor` with that new owner record
+and obtain fresh actor approval. Recheck locally before starting.
+The records do not identify physical disks or prove which release is
+installed. Verify both separately. This is not an upgrade, automatic boot
+authorization, recovery of a lost worker slot or evidence of a clean stop.
+
 ## Native service control boundary
 
 The QNAP owned-start helper includes a retained, package-owned Linux child
