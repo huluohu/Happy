@@ -35,7 +35,7 @@ OPERATOR_GUIDES = ('docs/native-operator-guide.md', 'docs/mcp/external-managemen
                    'docs/cloud-storage/alipan-official-qualification.md')
 
 
-def make_legacy(root, web=None, guide_replacement=None):
+def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644):
     packages = root / 'bin/packages'
     packages.mkdir(parents=True)
     (root / '.go-version').write_text(GO_VERSION + '\n')
@@ -48,6 +48,8 @@ def make_legacy(root, web=None, guide_replacement=None):
         members.update({'docs/'+name:b'doc' for name in ['rollback.md','local-identity.md','password-policy.md']})
         if archive_name.endswith(('-linux-amd64.tar.gz', '-linux-arm64.tar.gz')):
             members['happy-mcp-read-check.py'] = (REPO / 'scripts/happy-mcp-read-check.py').read_bytes()
+            if layout_mode is not None:
+                members['scripts/check-native-storage-layout.py'] = (REPO / 'scripts/check-native-storage-layout.py').read_bytes()
         for name in OPERATOR_GUIDES:
             if guide_replacement is not False:
                 members[name] = ((REPO / name).read_bytes() if not guide_replacement
@@ -55,7 +57,10 @@ def make_legacy(root, web=None, guide_replacement=None):
         members.update({'licenses/'+name:b'license' for name in ['Vue-MIT.txt','ip2region-MIT.md','go-x-crypto-LICENSE.md','go-x-text-LICENSE.md','go-x-sys-LICENSE.md']})
         with tarfile.open(packages/archive_name,'w:gz') as archive:
             for name,data in members.items():
-                member=tarfile.TarInfo(prefix+'/'+name);member.size=len(data);member.mode=0o755 if name=='happy' else 0o644;archive.addfile(member,io.BytesIO(data))
+                member=tarfile.TarInfo(prefix+'/'+name);member.size=len(data);member.mode=0o755 if name=='happy' else 0o644
+                if name == 'scripts/check-native-storage-layout.py':
+                    member.mode = layout_mode
+                archive.addfile(member,io.BytesIO(data))
     (packages/'SHA256SUMS').write_text(''.join(hashlib.sha256((packages/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in LEGACY))
     return packages
 
@@ -484,7 +489,10 @@ class NativeMCPChecker(unittest.TestCase):
                 shutil.copyfile(REPO / rel, dst)
             # Use the actual source blob for this private stage; no product execution.
             self.assertEqual(build.tracked_mcp_checker(), raw)
-            with patch.object(build, 'ROOT', root), patch.object(build, 'tracked_mcp_checker', return_value=raw):
+            layout = (REPO / 'scripts' / build.STORAGE_CHECKER).read_bytes()
+            self.assertEqual(build.tracked_linux_checker(build.STORAGE_CHECKER, 'HEAD'), layout)
+            with patch.object(build, 'ROOT', root), patch.object(build, 'tracked_mcp_checker', return_value=raw), \
+                    patch.object(build, 'tracked_linux_checker', return_value=layout) as read_storage:
                 for package in LEGACY:
                     directory = root / 'bin/packages' / package.removesuffix('.tar.gz')
                     directory.mkdir(parents=True)
@@ -494,10 +502,25 @@ class NativeMCPChecker(unittest.TestCase):
                         self.assertEqual((directory / name).stat().st_mode & 0o7777, 0o644)
                     else:
                         self.assertFalse((directory / name).exists())
+                    script = directory / 'scripts' / build.STORAGE_CHECKER
+                    if '-linux-' in package:
+                        self.assertEqual(script.read_bytes(), layout)
+                        self.assertEqual(script.stat().st_mode & 0o7777, 0o644)
+                    else:
+                        self.assertFalse(script.exists())
+                self.assertEqual(read_storage.call_count, 2)
+                read_storage.assert_called_with(build.STORAGE_CHECKER, 'HEAD')
         with owned_package() as (root, _, package):
             (package / name).write_bytes(raw + b'# changed')
             with self.assertRaisesRegex(ValueError, 'MCP checker differs'):
                 build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+
+    def test_portable_refuses_missing_or_executable_storage_checker(self):
+        for mode in (None, 0o755):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                packages = make_legacy(pathlib.Path(tmp), layout_mode=mode)
+                with self.assertRaisesRegex(ValueError, 'Linux storage checker'):
+                    verify.verify_legacy(packages / LEGACY[0])
 
     def test_portable_member_matches_tracked_checker(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -505,6 +528,11 @@ class NativeMCPChecker(unittest.TestCase):
             for package in LEGACY:
                 hashes = verify.verify_legacy(packages / package)
                 self.assertEqual('happy-mcp-read-check.py' in hashes, '-linux-' in package)
+                self.assertEqual('scripts/check-native-storage-layout.py' in hashes, '-linux-' in package)
+            with patch.object(build, 'tracked_mcp_checker', return_value=build.tracked_mcp_checker()), \
+                    patch.object(build, 'tracked_linux_checker', return_value=b'changed'):
+                with self.assertRaisesRegex(ValueError, 'Linux storage checker'):
+                    verify.verify_legacy(packages / LEGACY[1])
             with patch.object(build, 'tracked_mcp_checker', return_value=b'changed'):
                 with self.assertRaisesRegex(ValueError, 'Linux MCP checker'):
                     verify.verify_legacy(packages / LEGACY[0])
@@ -861,7 +889,7 @@ class NativeFixtureTests(unittest.TestCase):
                     output = directory / relative
                     output.parent.mkdir(parents=True,exist_ok=True)
                     output.write_bytes(archive.extractfile(member).read())
-                    if relative == 'happy-mcp-read-check.py':
+                    if relative in ('happy-mcp-read-check.py', 'scripts/check-native-storage-layout.py'):
                         output.chmod(0o644)
             for kind in ['product','helper']:
                 binary = directory / 'happy' if kind == 'product' else cls.root / ('bin/native-helper/happy-native-' + VERSION + '-linux-' + arch)

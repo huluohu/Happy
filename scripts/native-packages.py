@@ -314,11 +314,16 @@ def copy_operator_guides(directory):
             shutil.copyfile(source, staged)
             os.replace(staged, destination)
     if directory.name.endswith(('-linux-amd64', '-linux-arm64')):
-        raw = tracked_mcp_checker()
-        # Explicit python3 invocation only. Never install this as a service.
-        with (directory / MCP_CHECKER).open('xb') as file:
-            file.write(raw)
-            os.fchmod(file.fileno(), 0o644)
+        mcp = tracked_mcp_checker()
+        layout = tracked_linux_checker(STORAGE_CHECKER, 'HEAD')
+        # Keep the native member paths so the archive comparison covers
+        # both helpers. Never run either during packaging or service startup.
+        scripts = directory / 'scripts'
+        scripts.mkdir(mode=0o755)
+        for path, raw in ((directory / MCP_CHECKER, mcp), (scripts / STORAGE_CHECKER, layout)):
+            with path.open('xb') as file:
+                file.write(raw)
+                os.fchmod(file.fileno(), 0o644)
 
 
 def linked_modules(program):

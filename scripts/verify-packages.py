@@ -141,8 +141,14 @@ def verify_legacy(path, candidate_checksum=None):
             require(name in files and files[name].mode == 0o644 and files[name].size == len(raw)
                     and not files[name].issparse() and hashes[name] == hashlib.sha256(raw).hexdigest(),
                     'Missing or stale Linux MCP checker')
+            name = 'scripts/' + build.STORAGE_CHECKER
+            layout = build.tracked_linux_checker(build.STORAGE_CHECKER, 'HEAD')
+            require(name in files and files[name].mode == 0o644 and files[name].size == len(layout)
+                    and not files[name].issparse() and hashes[name] == hashlib.sha256(layout).hexdigest(),
+                    'Missing or stale Linux storage checker')
         else:
             require(build.MCP_CHECKER not in files, 'Unexpected Linux MCP checker')
+            require('scripts/' + build.STORAGE_CHECKER not in files, 'Unexpected Linux storage checker')
         return hashes
 
 
