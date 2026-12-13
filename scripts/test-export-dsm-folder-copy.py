@@ -79,6 +79,8 @@ class Export(unittest.TestCase):
 
     def run_export(self, ok=False, **changes):
         argv = [part for k,v in {**self.args, **changes}.items() for part in ("--"+k.replace("_","-"), v)]
+        if changes.get("emit_pending_review"):
+            self.assertEqual(argv.pop(), "1")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(bridge["main"](argv), 0 if ok else 1)
@@ -99,6 +101,110 @@ class Export(unittest.TestCase):
         self.stage.args.update(copy=str(target), media_sha256=result["mediaSHA256"])
         manifest = self.stage.emit()
         self.stage.receive(manifest, True)
+
+    def interrupted(self):
+        self.distinct()
+        review = io.StringIO()
+        def interrupt(*args):
+            raise InterruptedError()
+        with patch.dict(bridge["backup"], publish=interrupt), \
+                contextlib.redirect_stderr(review):
+            self.run_export(emit_pending_review="1")
+        self.pending = self.dest/bridge["PARTIAL"]
+        self.assertFalse((self.dest/bridge["FINAL"]).exists())
+        label, directory, pin = review.getvalue().split()
+        self.assertEqual(label, "pending-offline-media-v2")
+        self.assertEqual(directory, ident(self.pending))
+        self.assertRegex(pin, r"^[0-9a-f]{64}$")
+        self.finish = dict(confirm="finish-private-media-v2", pending_id=directory, pending_review_sha256=pin)
+
+    def snapshot(self, path):
+        return {p.name:(ident(p), p.read_bytes()) for p in path.iterdir()}
+
+    def test_finish_preserves_exact_pending_pair_and_never_repeats(self):
+        self.interrupted()
+        before = self.snapshot(self.pending)
+        self.run_export()
+        result = self.run_export(True, **self.finish)
+        final = self.dest/bridge["FINAL"]
+        self.assertEqual(ident(final), self.finish["pending_id"])
+        self.assertEqual(result["mediaSHA256"], sha(before["media.tgz"][1]))
+        self.run_export(**self.finish)
+        self.assertEqual(before, self.snapshot(final))
+        self.assertFalse(self.pending.exists())
+
+    def test_finish_wrong_review_or_source_stays_inactive(self):
+        self.interrupted()
+        before = self.snapshot(self.pending)
+        for key in ("pending_id", "pending_review_sha256", "receipt_sha256", "parent_id",
+                    "registration_sha256", "private_parent_id", "binary_sha256", "tool_sha256"):
+            self.run_export(**{**self.finish, key:"0"*64})
+        self.run_export(**self.finish, emit_pending_review="1")
+        source = self.src/"media.tar"
+        old = source.rename(self.vault/"retained")
+        source.write_bytes(old.read_bytes())
+        source.chmod(0o600)
+        self.run_export(**self.finish)
+        self.assertEqual(before, self.snapshot(self.pending))
+        self.assertFalse((self.dest/bridge["FINAL"]).exists())
+
+    def test_finish_replaced_same_content_since_review(self):
+        self.interrupted()
+        path = self.pending/"media.tgz"
+        temporary = self.pending/"replacement"
+        temporary.write_bytes(path.read_bytes())
+        temporary.chmod(0o600)
+        temporary.replace(path)
+        before = self.snapshot(self.pending)
+        self.run_export(**self.finish)
+        self.assertEqual(before, self.snapshot(self.pending))
+        self.assertFalse((self.dest/bridge["FINAL"]).exists())
+
+    def test_finish_truncated_file_preserved(self):
+        self.interrupted()
+        archive = self.pending/"media.tgz"
+        archive.write_bytes(archive.read_bytes()[:-1])
+        before = self.snapshot(self.pending)
+        self.run_export(**self.finish)
+        self.assertEqual(before, self.snapshot(self.pending))
+
+    def test_finish_same_bytes_replaced_during_verification_rejected(self):
+        self.interrupted()
+        original = bridge["verify"].archive_checksum
+        replaced = []
+        def swap(*args, **kw):
+            result = original(*args, **kw)
+            path = self.pending/dsm["REG"]
+            temporary = self.pending/"replace"
+            temporary.write_bytes(path.read_bytes())
+            temporary.chmod(0o600)
+            temporary.replace(path)
+            replaced.append(ident(path))
+            return result
+        with patch.object(bridge["verify"], "archive_checksum", side_effect=swap):
+            self.run_export(**self.finish)
+        self.assertEqual(replaced, [ident(self.pending/dsm["REG"])])
+        self.assertFalse((self.dest/bridge["FINAL"]).exists())
+
+    def test_finish_compression_drift_or_late_final_never_rewrites(self):
+        self.interrupted()
+        before = self.snapshot(self.pending)
+        original = bridge["pack"]
+        def drift(source, output, *args):
+            original(source, output, *args)
+            output.write(b"drift")
+        with patch.dict(bridge["main"].__globals__, pack=drift):
+            self.run_export(**self.finish)
+        self.assertEqual(before, self.snapshot(self.pending))
+        final = self.dest/bridge["FINAL"]
+        def collide(*args):
+            original(*args)
+            final.mkdir()
+            (final/"keep").write_bytes(b"kept")
+        with patch.dict(bridge["main"].__globals__, pack=collide):
+            self.run_export(**self.finish)
+        self.assertEqual((final/"keep").read_bytes(), b"kept")
+        self.assertEqual(before, self.snapshot(self.pending))
 
     def test_same_filesystem_rejected(self):
         self.run_export()
