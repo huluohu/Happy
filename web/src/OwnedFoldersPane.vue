@@ -63,7 +63,7 @@ const props = defineProps<{
     current: FileItem,
     scope: string,
     signal: AbortSignal,
-    mounted?: { from: FolderView; to: FolderView },
+    mounted?: { from: FolderView; to: FolderView; beforeDispatch: () => void },
   ) => Promise<FileItem>;
   renameFolder: (
     input: FolderRename,
@@ -1034,17 +1034,23 @@ async function confirmMove() {
     return;
   const large = largerMove(choice);
   const approval = mountedMoveReview.value;
-  if (
-    large &&
-    (!approval ||
-      approval.destination !== destination ||
-      Date.now() >= approval.wall ||
-      performance.now() >= approval.monotonic)
-  ) {
+  const validReview = () =>
+    approval &&
+    approval.destination === destination &&
+    Date.now() < approval.wall &&
+    performance.now() < approval.monotonic;
+  if (large && !validReview()) {
     clearMove();
     mountedMoveExpired.value = true;
     return;
   }
+  let expiredInQueue = false;
+  const beforeDispatch = () => {
+    if (!validReview()) {
+      expiredInQueue = true;
+      throw Error("mounted_move_expired");
+    }
+  };
   mountedMoveReview.value = null;
   const run = new AbortController();
   flight = run;
@@ -1072,7 +1078,7 @@ async function confirmMove() {
         choice.row,
         scope,
         run.signal,
-        large ? { from: choice.from, to: destination } : undefined,
+        large ? { from: choice.from, to: destination, beforeDispatch } : undefined,
       );
     } else {
       movedFolder = await props.move(
@@ -1092,6 +1098,12 @@ async function confirmMove() {
     }
   } catch (error) {
     if (current(run, scope)) {
+      if (expiredInQueue) {
+        clearMove();
+        status.value = "";
+        mountedMoveExpired.value = true;
+        return;
+      }
       needsRead.value = true;
       const c = code(error);
       clearMove();

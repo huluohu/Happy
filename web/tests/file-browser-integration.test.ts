@@ -1789,7 +1789,8 @@ test("mounted Files independently moves one file after review, with verified des
   );
 });
 
-test("mounted Files rejects stale large move and verifies same-profile destination readback", async (t) => {
+for (const delay of ["wall", "monotonic", "fresh", "lost after dispatch"])
+test("mounted Files rejects stale large move and verifies same-profile destination readback: " + delay, async (t) => {
   const from = "d-" + "1".repeat(32);
   const to = "d-" + "2".repeat(32);
   const file = {
@@ -1801,7 +1802,8 @@ test("mounted Files rejects stale large move and verifies same-profile destinati
     trashed: false,
   };
   const moved = { ...file, revision: 2 };
-  let writes = 0;
+  let writes = 0, queued = false;
+  const auth = deferred<void>(), reply = deferred<void>();
   const h = setup(
     t,
     (path, body, init) => {
@@ -1855,10 +1857,12 @@ test("mounted Files rejects stale large move and verifies same-profile destinati
           generation: 5,
         });
         writes++;
+        if (delay === "lost after dispatch") return reply.promise;
         return moved;
       }
     },
     ["./OwnedFoldersPane.vue"],
+    () => queued ? auth.promise : undefined,
   );
   await flush();
   await click(h.id("nav-files"));
@@ -1885,7 +1889,47 @@ test("mounted Files rejects stale large move and verifies same-profile destinati
   await click(h.button("上一级"));
   await click(h.button("Destination"));
   await click(h.id("owned-folder-review"));
-  await click(h.id("owned-folder-confirm"));
+  queued = true;
+  const pending = click(h.id("owned-folder-confirm"));
+  await flush();
+  assert.equal(writes, 0);
+  queued = false;
+  const expired = () => h.nodes().some((n) => n.text === "确认已过期，请重新选择文件。");
+  const uncertain = () => h.nodes().some((n) => n.text === "无法确认移动结果。请先刷新，核对原目录和目标目录。");
+  const mono = performance.now.bind(performance);
+  try {
+    if (delay === "wall") Date.now = () => realNow() + 76_000;
+    if (delay === "monotonic") t.mock.method(performance, "now", () => mono() + 76_000);
+    auth.resolve();
+    if (delay === "lost after dispatch") {
+      await flush();
+      assert.equal(writes, 1);
+      Date.now = () => realNow() + 76_000;
+      reply.reject(Error("lost after sending MOVE"));
+    }
+    await pending;
+    await flush();
+  } finally {
+    Date.now = realNow;
+    t.mock.restoreAll();
+  }
+  if (delay === "lost after dispatch") {
+    assert.equal(writes, 1);
+    assert.ok(uncertain() && !expired());
+    return;
+  }
+  if (delay !== "fresh") {
+    assert.equal(writes, 0, "queued confirmation expired before dispatch");
+    assert.ok(expired() && !uncertain());
+    assert.ok(!h.nodes().some((n) => n.props.id === "owned-folder-confirm"));
+    await click(h.button("上一级"));
+    await click(h.button("Source"));
+    await click(h.id("owned-folder-move-file-" + file.id));
+    await click(h.button("上一级"));
+    await click(h.button("Destination"));
+    await click(h.id("owned-folder-review"));
+    await click(h.id("owned-folder-confirm"));
+  }
   assert.equal(writes, 1);
   assert.ok(h.id("owned-folder-download-" + file.id));
   await click(h.button("上一级"));

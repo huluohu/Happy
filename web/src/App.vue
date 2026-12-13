@@ -2599,11 +2599,14 @@ function moveOwnedFile(
   mounted?: {
     from: import("./owned-folders-model.ts").FolderView;
     to: import("./owned-folders-model.ts").FolderView;
+    beforeDispatch: () => void;
   },
 ) {
-  return mutateOwnedFolder(scope, signal, (stamp) =>
-    ownedFoldersMoveFile(input, current, stamp, signal, mounted),
-  );
+  return mutateOwnedFolder(scope, signal, (stamp) => {
+    // The authentication queue may outlive the mounted-file review.
+    mounted?.beforeDispatch();
+    return ownedFoldersMoveFile(input, current, stamp, signal, mounted);
+  });
 }
 function renameOwnedFolder(
   input: FolderRename,
