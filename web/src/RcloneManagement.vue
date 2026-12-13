@@ -754,6 +754,7 @@ async function readOriginal() {
     }
   } catch (e) {
     if (sameOriginal()) {
+      retireRunning(expected);
       uncertain.value = true;
       report(e, "readFailed", c);
     }
@@ -881,16 +882,38 @@ async function compare() {
     if (aborter === request) aborter = undefined;
   }
 }
-async function cancelJob() {
+// A failed read or lost stop reply invalidates only the cached running
+// proof. Keep the original ledger row for a fresh, explicit receipt read.
+function retireRunning(original: RcloneRecordContext) {
+  const key = rcloneRecoveryKey(original);
+  if (
+    observed.value[key]?.status === "running" &&
+    observed.value[key]?.id === original.jobId
+  ) {
+    const next = { ...observed.value };
+    delete next[key];
+    observed.value = next;
+  }
+  if (timer) clearTimeout(timer);
+  progress.value = null;
+}
+const stopTarget = computed(() => {
+  const key = comparisonKey.value,
+    receipt = job.value;
   if (
     !readable.value ||
-    !ownRecovery.value ||
-    !recovery.value?.jobId ||
+    !key ||
     !running.value ||
-    busy.value
+    !receipt ||
+    receipt.id !== recovery.value?.jobId
   )
-    return;
-  const id = recovery.value.jobId,
+    return null;
+  return { key, receipt };
+});
+async function cancelJob(target: NonNullable<typeof stopTarget.value>) {
+  if (busy.value || target !== stopTarget.value || !recovery.value) return;
+  const original = { ...recovery.value },
+    id = target.receipt.id,
     epoch = ++generation,
     c = context();
   busy.value = true;
@@ -902,10 +925,21 @@ async function cancelJob() {
     reading.value = false;
     prior?.abort();
   }
+  const request = new AbortController();
+  aborter = request;
+  const live = () =>
+    current(epoch, c) && target === stopTarget.value && !request.signal.aborted;
   try {
-    if (!current(epoch, c) || recovery.value?.jobId !== id) return;
-    const raw = await props.request("cancel", { jobId: id });
-    if (!current(epoch, c) || recovery.value?.jobId !== id) return;
+    if (!live()) return;
+    const raw = await props.request(
+      "cancel",
+      { jobId: id },
+      request.signal,
+      () => {
+        if (!live()) throw Error("rclone_not_dispatched");
+      },
+    );
+    if (!live()) return;
     if (
       !raw ||
       typeof raw !== "object" ||
@@ -917,13 +951,14 @@ async function cancelJob() {
     notice.value = "cancelRequested";
     schedule();
   } catch (e) {
-    if (current(epoch, c) && recovery.value?.jobId === id) {
+    if (live()) {
+      retireRunning(original);
       uncertain.value = true;
       notice.value = null;
-      if (timer) clearTimeout(timer);
       report(e, "readFailed", c);
     }
   } finally {
+    if (aborter === request) aborter = undefined;
     if (current(epoch, c)) busy.value = false;
   }
 }
@@ -1314,10 +1349,11 @@ onUnmounted(() => {
           >
             {{ t("compare") }}</button
           ><button
-            v-if="running"
+            v-for="target in stopTarget ? [stopTarget] : []"
+            :key="target.key"
             id="rclone-cancel-job"
             :disabled="busy || !readable"
-            @click="cancelJob"
+            @click="cancelJob(target)"
           >
             {{ t("cancelJob") }}
           </button>

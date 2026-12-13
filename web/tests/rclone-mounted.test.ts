@@ -1253,3 +1253,182 @@ test("a failed catalog refresh cannot discard a pending original or reissue it",
     ["capability", "capability"],
   );
 });
+
+test("Rclone stop action belongs only to a currently verified running copy", async (t) => {
+  for (const mode of [
+    "lost then running",
+    "lost then unknown",
+    "lost then failed read",
+    "other copy",
+    "owner",
+    "identity",
+    "read only",
+    "temporary hold",
+    "read failure",
+    "session",
+  ]) {
+    await t.test(mode, async (t) => {
+      const a = await fixture(),
+        b = await fixture("b");
+      const owner = "b".repeat(64),
+        session = "a".repeat(64);
+      const first = receipt(a, "running"),
+        second = receipt(b, "running");
+      const deferred = Promise.withResolvers<Response>();
+      const queue = Promise.withResolvers<void>();
+      const mutations: [string, string][] = [];
+      const reads: string[] = [];
+      const states: boolean[][] = [];
+      const lost = mode.startsWith("lost");
+      const switched = mode === "other copy";
+      const recoveries = switched
+        ? [a, b].map((plan) => ({
+            ...recoveryFromReview(plan, owner),
+            jobId: receipt(plan).id,
+          }))
+        : [];
+      setExpectedSession(session);
+      t.after(() => setExpectedSession(""));
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, opts: RequestInit) => {
+          const action = url.slice("/api/rclone/".length);
+          const body = opts.body && JSON.parse(String(opts.body));
+          if (action === "capability") return Response.json(capability);
+          assert.equal(
+            new Headers(opts.headers).get("X-Happy-Session"),
+            session,
+          );
+          assert.equal(opts.method, "POST");
+          if (action === "preview") return Response.json(a);
+          if (action === "execute") {
+            mutations.push([action, body.reviewId]);
+            assert.equal(body.confirm, true);
+            return Response.json(first);
+          }
+          if (action === "cancel") {
+            mutations.push([action, body.jobId]);
+            if (lost) throw Error("cancel reply lost");
+            return Response.json({ cancelled: true });
+          }
+          if (action === "receipt") {
+            reads.push(body.jobId);
+            if (mode === "read failure") {
+              if (reads.length === 1) throw Error("receipt unavailable");
+              return deferred.promise;
+            }
+            if (lost) return deferred.promise;
+            return Response.json(body.jobId === first.id ? first : second);
+          }
+          assert.equal(action, "progress");
+          return Response.json({
+            jobId: body.jobId,
+            status: "running",
+            bytes: 0,
+            transfers: 0,
+            checks: 0,
+            errors: 0,
+            events: 0,
+          });
+        },
+      );
+      const x = setup(t, {
+        recoveries,
+        onMutationState: (...state: boolean[]) => states.push(state),
+        request: async (...args: Parameters<typeof rcloneRequest>) => {
+          if (args[0] === "cancel" && !lost && !switched) await queue.promise;
+          return rcloneRequest(...args);
+        },
+      });
+      const open = (plan: RcloneReview) =>
+        click(
+          x.h.nodes().find((n) => n.props["data-rclone-plan"] === plan.id)!,
+        );
+      if (switched) {
+        await until(() => !x.h.id("rclone-result").props.disabled);
+        await open(a);
+      } else {
+        await x.prepare();
+        await click(x.reviewButton("execute"));
+        await until(() => x.has("rclone-cancel-job"));
+        assert.deepEqual(mutations, [["execute", a.id]]);
+      }
+      const originalClick = x.h.id("rclone-cancel-job").props.onClick;
+      if (switched) {
+        await open(b);
+        await originalClick();
+        assert.deepEqual(mutations, []);
+        await click(x.h.id("rclone-cancel-job"));
+        assert.deepEqual(mutations, [["cancel", second.id]]);
+        return;
+      }
+      if (mode === "read failure") {
+        await click(x.h.id("rclone-result"));
+        assert.equal(x.has("rclone-cancel-job"), false);
+        await open(a);
+        await until(() => reads.length === 2);
+        assert.equal(x.has("rclone-cancel-job"), false);
+        deferred.resolve(Response.json(receipt(a, "unknown")));
+        await until(() => !x.h.id("rclone-result").props.disabled);
+        assert.deepEqual(mutations, [["execute", a.id]]);
+        assert.equal(x.events.at(-1)?.[0]?.jobId, first.id);
+        return;
+      }
+      const stopping = click(x.h.id("rclone-cancel-job"));
+      if (!lost) {
+        await flush();
+        if (mode === "owner") x.v.props.ownerStamp = "c".repeat(64);
+        if (mode === "session") x.v.props.sessionStamp = "c".repeat(64);
+        if (mode === "identity") x.v.props.identityVersion++;
+        if (mode === "read only" || mode === "temporary hold")
+          x.v.props.canManage = false;
+        await flush();
+        if (mode === "temporary hold") x.v.props.canManage = true;
+        await flush();
+        queue.resolve();
+        await stopping;
+        assert.deepEqual(mutations, [["execute", a.id]]);
+        assert.equal(x.has("rclone-cancel-job"), false);
+        assert.equal(x.settled.length, 0);
+        return;
+      }
+      await stopping;
+      assert.deepEqual(mutations, [
+        ["execute", a.id],
+        ["cancel", first.id],
+      ]);
+      assert.equal(x.has("rclone-cancel-job"), false);
+      const reading = open(a);
+      await until(() => reads.length === 1);
+      await flush();
+      assert.equal(
+        x.has("rclone-cancel-job"),
+        false,
+        "the old running receipt is not fresh",
+      );
+      assert.match(text(x.h.id("rclone-job-status")), /unknown/);
+      assert.deepEqual(states.at(-1), [false, true, false]);
+      await originalClick();
+      if (mode === "lost then failed read")
+        deferred.reject(Error("read failed"));
+      else
+        deferred.resolve(
+          Response.json(
+            mode === "lost then running" ? first : receipt(a, "unknown"),
+          ),
+        );
+      await reading;
+      await until(() => !x.h.id("rclone-result").props.disabled);
+      assert.equal(x.has("rclone-cancel-job"), mode === "lost then running");
+      await originalClick();
+      assert.deepEqual(mutations, [
+        ["execute", a.id],
+        ["cancel", first.id],
+      ]);
+      assert.deepEqual(reads, [first.id]);
+      assert.equal(x.events.at(-1)?.[0]?.jobId, first.id);
+      assert.equal(x.settled.length, 0);
+    });
+  }
+});
