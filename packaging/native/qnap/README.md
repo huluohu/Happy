@@ -98,6 +98,19 @@ This needs the pinned Go toolchain and cached dependencies of the
 `owned-start` module. Include its notices. The option never switches the
 vendor service, supplies a package user or grants access to a folder.
 
+For a Linux review workstation without a checkout, add `--with-start-tools`
+alongside `--with-local-actor`. Transfer the separate `$REVIEW_DIR/workstation`
+directory and verify its contents independently against the reviewed source
+before running any script. From inside that directory use Python 3.11+
+and the relative paths in [the start review instructions](#render-an-owner-or-actor-candidate-offline).
+It contains this guide, the two Python files for owner/actor review and
+handoff, and guides for [initialization](../../../docs/local-identity.md),
+[password policy](../../../docs/password-policy.md) and
+[HTTPS](../../../docs/native-management-https.md). Supply the selected
+project review, observations and approvals separately. These tools are not
+installed in the QPKG and do not include the checkout needed for builds
+or the optional `stage-media` operation.
+
 Review `input/` and independently approve `review.json` under each of
 `$REVIEW_DIR/x86_64` and `$REVIEW_DIR/arm_64`. Use each matching pair and
 its **review** pin, not the ELF pin, with the corresponding QDK selector

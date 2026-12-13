@@ -29,7 +29,8 @@ class PairArguments(unittest.TestCase):
             pair.main(argv)
             expected = argparse.Namespace(version="1.0.0", native_version="v1", minimum_qts="5.1.0",
                 vendor_dir=Path("/vendor"), output=Path("/proposal"), target=None,
-                x86_64="a"*64, arm_64="b"*64, with_local_actor=False, include_runtime_notices=False)
+                x86_64="a"*64, arm_64="b"*64, with_local_actor=False, include_runtime_notices=False,
+                with_start_tools=False)
             stage.assert_called_once_with(expected)
             stage.reset_mock()
             pair.main(["--"+k+"="+v for k,v in fields.items()]+["--with-local-actor"])
@@ -55,6 +56,11 @@ class PairArguments(unittest.TestCase):
             with patch("sys.stderr", new=io.StringIO()) as err, self.assertRaises(SystemExit):
                 pair.main(argv+["--include-runtime-notices"]*2)
             self.assertIn("--include-runtime-notices supplied more than once", err.getvalue())
+            stage.assert_not_called()
+
+            with patch("sys.stderr", new=io.StringIO()) as err, self.assertRaises(SystemExit):
+                pair.main(argv+["--with-local-actor"]+["--with-start-tools"]*2)
+            self.assertIn("--with-start-tools supplied more than once", err.getvalue())
             stage.assert_not_called()
 
     def test_pins_and_paths_must_each_be_supplied_once(self):
@@ -577,6 +583,90 @@ class NativePair(unittest.TestCase):
             pair.prepare(self.args)
         self.assertFalse(self.args.output.exists())
 
+    def workstation_source(self):
+        default = pair.native.metadata_output.side_effect
+        members = ("packaging/native/qnap/README.md", "packaging/native/qnap/prepare-start-review.py",
+                   "packaging/native/qnap/prepare-qdk-project.py", "docs/local-identity.md",
+                   "docs/password-policy.md", "docs/native-management-https.md")
+        tracked = {name:(HERE.parents[2]/name).read_bytes() for name in members}
+
+        def metadata(cmd, **kw):
+            if cmd[0] != "git":
+                return default(cmd, **kw)
+            self.assertEqual(cmd[:4], ["git", "--no-optional-locks", "--no-replace-objects", "cat-file"])
+            self.assertEqual(kw["env"]["GIT_NO_LAZY_FETCH"], "1")
+            revision, name = cmd[-1].split(":")
+            self.assertEqual(revision, fixture.REV)
+            data = tracked[name]
+            return (str(len(data))+"\n").encode() if cmd[-2] == "-s" else data
+
+        self.enterContext(patch.object(pair.native, "metadata_output", new=metadata))
+        return tracked
+
+    def test_workstation_detached_start_review_cli(self):
+        tracked = self.workstation_source()
+        out = self.args.output
+        with patch("sys.stdout", new=io.StringIO()):
+            pair.main(["--version","1.0.0","--native-version","v1","--minimum-qts","5.2.0",
+                       "--vendor-dir",str(self.f.stage),"--output",str(out),
+                       "--x86_64-sha256",self.args.x86_64,"--arm_64-sha256",self.args.arm_64,
+                       "--with-local-actor","--with-start-tools"])
+        self.assertEqual({p.name for p in out.iterdir()}, {"x86_64","arm_64","workstation"})
+        station = (out/"workstation").rename(self.f.root/"detached")
+        self.assertEqual({str(p.relative_to(station)):p.read_bytes() for p in station.rglob("*") if p.is_file()},
+                         tracked)
+        for p in (station, *station.rglob("*")):
+            self.assertFalse(p.is_symlink())
+            self.assertEqual(p.stat().st_mode & 0o7777, 0o700 if p.is_dir() else 0o644)
+        for target in pair.TARGETS:
+            self.assertEqual({p.name for p in (out/target/"input").iterdir()},
+                             fixture.REQUIRED | {"Happy-local-actor.sh", "happy-qnap-owned-start"})
+
+        def run(*args):
+            return subprocess.run([sys.executable,"-IB","packaging/native/qnap/prepare-start-review.py",*args],
+                                  cwd=station, capture_output=True, check=True).stdout
+
+        self.assertIn(b"handoff", run("--help"))
+        roots = [dict(Path=name, ID=i, FS=f"8:{i}", Basis="/", FSType="ext4",
+                      Dev=2048+i, Ino=2, Writable=i > 1, Exact=i > 1)
+                 for i, name in enumerate(("/pkg/Happy","/app","/files"), 1)]
+        observed = dict(format="happy-qnap-start-roots-v2", uid=123, gid=456,
+                        boot="a"*8+"-1234-1234-1234-"+"a"*12, roots=roots)
+        base = self.f.root
+        def pin(name, raw):
+            path = base/name
+            path.write_bytes(raw)
+            path.chmod(0o600)
+            return ["--"+name, str(path), "--"+name+"-sha256", fixture.digest(raw)]
+
+        common = pin("observation", (json.dumps(observed, separators=(",",":"))+"\n").encode())
+        review = (out/"arm_64/review.json").read_bytes()
+        common += pin("project-review", review) + pin("source-marker", pair.qdk.source_marker(json.loads(review)))
+        common += ["--revision",fixture.REV,"--tree",fixture.TREE,"--qdk-arch","arm_64","--uid","123","--gid","456",
+                   "--package","/pkg/Happy","--app","/app","--user-files","/files","--policy-sha256","1"*64,
+                   "--state-sha256","2"*64,"--marker-sha256",fixture.digest(b"happy-identity-required-v1\n")]
+        owner = run("owner", *common)
+        self.assertEqual(json.loads(owner)["productSHA256"], self.args.arm_64)
+        common += pin("owner-review", owner)
+        actor = run("actor", *common)
+        self.assertEqual(json.loads(actor)["reviewSHA256"], fixture.digest(owner))
+        common += pin("actor-review", actor)
+        result = base/"handoff"
+        self.assertEqual(run("handoff", *common, "--output",str(result)), b"")
+        self.assertEqual({p.name:p.read_bytes() for p in result.iterdir()}, {"owner.json":owner,"actor.json":actor})
+
+    def test_workstation_no_ordinary_profile_or_missing_tool(self):
+        self.args.with_start_tools = True
+        with self.assertRaisesRegex(ValueError, "local actor"):
+            pair.prepare(self.args)
+        self.identity.assert_not_called()
+        tracked = self.workstation_source()
+        self.args.with_local_actor = True
+        tracked["packaging/native/qnap/prepare-qdk-project.py"] = b""
+        with self.assertRaisesRegex(ValueError, "workstation input"):
+            pair.prepare(self.args)
+        self.assertFalse(self.args.output.exists())
+
     def notice_inputs(self):
         module = "golang.org/x/sys"
         filename = "golang.org__x__sys@v0.50.0/LICENSE"
@@ -693,6 +783,7 @@ class NativePair(unittest.TestCase):
             with patch("sys.stdout", new=io.StringIO()) as notice:
                 pair.main(argv + (["--with-local-actor"] if actor else []))
                 self.assertIn("Unapproved QDK inputs: x86_64 and arm_64", notice.getvalue())
+            self.assertFalse((out/"workstation").exists())
             self.assertEqual(self.compile.call_count, 2 if actor else 0)
             for target in ("x86_64","arm_64"):
                 proposed = out/target/"review.json"

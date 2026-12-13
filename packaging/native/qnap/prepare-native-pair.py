@@ -7,6 +7,7 @@ import ctypes
 import importlib.util
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 
@@ -64,6 +65,47 @@ def publish_pair(staged, output):
 
 
 NOTICE = "THIRD_PARTY_NOTICES.md"
+START_TOOLS = ("packaging/native/qnap/prepare-start-review.py",
+               "packaging/native/qnap/prepare-qdk-project.py",
+               "packaging/native/qnap/README.md",
+               "docs/local-identity.md", "docs/password-policy.md", "docs/native-management-https.md")
+
+
+def tracked_blob(source, name, limit, label):
+    ref = source["sourceCommit"] + ":" + name
+    git = ["git", "--no-optional-locks", "--no-replace-objects", "cat-file"]
+    env = {**os.environ, "GIT_NO_LAZY_FETCH":"1"}
+    size = int(native.metadata_output(git+["-s",ref], cwd=ROOT, env=env))
+    need(0 < size <= limit, "invalid "+label+" size")
+    raw = native.metadata_output(git+["blob",ref], cwd=ROOT, env=env)
+    need(len(raw) == size, label+" changed")
+    return raw
+
+
+def stage_start_tools(directory, source):
+    # Separate from QDK inputs and approval records. Never include a
+    # checkout, external links, generated credentials or a vendor hook.
+    limit = 128 << 10
+    directory.mkdir(mode=0o700)
+    files, parents = {}, {directory}
+    for name in START_TOOLS:
+        dest = directory/name
+        for parent in reversed(Path(name).parents):
+            sub = directory/parent
+            if sub not in parents:
+                sub.mkdir(mode=0o700)
+                parents.add(sub)
+        files[dest] = tracked_blob(source, name, limit, "workstation input")
+        with dest.open("xb") as stream:
+            need(stream.write(files[dest]) == len(files[dest]), "short workstation write")
+            os.fchmod(stream.fileno(), 0o644)
+    for path in parents:
+        mode = path.lstat().st_mode
+        need(stat.S_ISDIR(mode) and stat.S_IMODE(mode) == 0o700, "private tool directory required")
+    need(set(directory.rglob("*")) == (parents-{directory}) | set(files)
+         and all((path.lstat().st_mode & 0o7777) == 0o644
+                 and qdk.read_regular(path, None, limit) == data for path, data in files.items()),
+         "workstation toolset differs")
 
 
 def reviewed_notices(source, original, product, actor):
@@ -78,14 +120,7 @@ def reviewed_notices(source, original, product, actor):
         need(len(out) <= limit, "combined notices exceed QDK limit")
 
     for name in ("web/public/licenses/Vue-MIT.txt", "web/public/licenses/ip2region-MIT.md"):
-        ref = source["sourceCommit"] + ":" + name
-        git = ["git", "--no-optional-locks", "--no-replace-objects", "cat-file"]
-        env = {**os.environ, "GIT_NO_LAZY_FETCH":"1"}
-        size = int(native.metadata_output(git+["-s",ref], cwd=ROOT, env=env))
-        need(0 < size <= limit, "invalid frontend notice size")
-        raw = native.metadata_output(git+["blob",ref], cwd=ROOT, env=env)
-        need(len(raw) == size, "frontend notice changed")
-        append(name, raw)
+        append(name, tracked_blob(source, name, limit, "frontend notice"))
     need(native.linked_modules(product), "missing product module evidence")
     if actor:
         need("golang.org/x/sys" in native.linked_modules(actor), "missing actor module evidence")
@@ -101,6 +136,8 @@ def reviewed_notices(source, original, product, actor):
 
 
 def prepare(args):
+    with_tools = getattr(args, "with_start_tools", False)
+    need(not with_tools or args.with_local_actor, "start tools require a local actor package")
     selected = getattr(args, "target", None)
     need(selected is None or selected in TARGETS, "unknown QDK target")
     targets = TARGETS if selected is None else {selected: TARGETS[selected]}
@@ -173,6 +210,8 @@ def prepare(args):
             proposal = directory/"review.json"
             proposal.write_bytes(native.json_bytes(review))
             proposal.chmod(0o600)
+        if with_tools:
+            stage_start_tools(ready/"workstation", source)
         # Check all complete proposals after the last write, before any
         # is visible. Never merge into or replace a competing directory.
         for target, review in proposals.items():
@@ -198,6 +237,8 @@ def main(argv=None):
         parser.add_argument("--"+target+"-sha256", dest=target, action=Once, help="approved native Happy ELF SHA-256")
     for name in ("vendor-dir","output"):
         parser.add_argument("--"+name, type=Path, required=True, action=Once)
+    parser.add_argument("--with-start-tools", action=Once, nargs=0, default=False,
+                        help="include offline first-start review tools separately; requires --with-local-actor")
     parser.add_argument("--include-runtime-notices", action=Once, nargs=0, default=False,
                         help="append tracked frontend and linked-runtime notice evidence for separate review")
     parser.add_argument("--with-local-actor", action=Once, nargs=0, default=False, help="also build the separate local actor; not a QTS bridge")
