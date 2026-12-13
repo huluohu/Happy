@@ -213,14 +213,21 @@ function forget() {
   pending = undefined;
   problem.value = false;
   notSubmitted.value = false;
+  busy.value = false;
+  setup.value = undefined;
+  clearDraft();
+}
+function clearDraft() {
   receiverMode.value = false;
   listen.value = apex.value = child.value = subnet.value = "";
-  busy.value = false;
   review.value = undefined;
-  setup.value = undefined;
   account.value = "";
   renewalDays.value = "";
   if (file.value) file.value.value = "";
+}
+function unresolvedSave() {
+  clearDraft();
+  setup.value = { phase: "unknown" };
 }
 // An old control must not consume a later review, even after re-entering
 // the same page and obtaining a new challenge.
@@ -232,6 +239,7 @@ function reviewedAction(action: "install" | "cancel") {
 }
 async function run(action?: "preview" | "install" | "cancel") {
   if (!props.active || !props.authority || busy.value || (action && props.blocked)) return;
+  if (action && setup.value?.phase !== "ready") return;
   const checkingUnknown = !action && setup.value?.phase === "unknown";
   const stamp = ++epoch;
   busy.value = true;
@@ -295,6 +303,14 @@ async function run(action?: "preview" | "install" | "cancel") {
       if (request.install) notSubmitted.value = true;
       return;
     }
+    // A disabled or unreachable provider cannot establish what happened to
+    // an earlier save. Only a current setup status can reopen the editor.
+    if (checkingUnknown &&
+        (Object.keys(value).length !== 1 ||
+         !["ready", "configured", "unknown"].includes(value.phase)))
+      throw Error("setup_unconfirmed");
+    if (request.install && value.phase !== "configured")
+      throw Error("setup_unconfirmed");
     problem.value = false;
     setup.value = { phase: value.phase };
     review.value = action === "preview" && value.review ? { ...value.review, ...started } : undefined;
@@ -310,7 +326,7 @@ async function run(action?: "preview" | "install" | "cancel") {
     }
     if (action === "cancel" && !request.sent && shown && remaining(shown) <= 0) return;
     if (request.install) {
-      if (request.sent) setup.value = { phase: "unknown" };
+      if (request.sent) unresolvedSave();
       else {
         notSubmitted.value = true;
         return;
@@ -326,9 +342,14 @@ async function run(action?: "preview" | "install" | "cancel") {
 }
 watch(
   [() => props.active, () => props.authority],
-  ([active, authority]) => {
+  ([active, authority], [, previous]) => {
+    // Only retain the need for a manual status check in this same session.
+    // Drop the preview, profile inputs and any late completion on every exit.
+    const unresolved = authority && authority === previous &&
+      (setup.value?.phase === "unknown" || (pending?.install && pending.sent));
     forget();
-    if (active && authority) void run();
+    if (unresolved) setup.value = { phase: "unknown" };
+    else if (active && authority) void run();
   },
   { immediate: true, flush: "sync" },
 );
@@ -341,7 +362,7 @@ watch(
     if (!pending) return; // Read-only status requests remain valid during a hold.
     pending.interrupted = true;
     if (pending.install) {
-      if (pending.sent) setup.value = { phase: "unknown" };
+      if (pending.sent) unresolvedSave();
       else notSubmitted.value = true;
     }
   },

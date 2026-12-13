@@ -310,3 +310,139 @@ for (const scenario of ["issuer", "receiver", "queued", "late timer", "sent"] as
     assert.deepEqual(actions, [preview, preview, "install"]);
   });
 }
+
+for (const scenario of [
+  "unavailable",
+  "left during save",
+  "left after loss",
+  "changed owner",
+  "ready again",
+] as const) {
+  test("private CA unresolved save: " + scenario, async (t) => {
+    let next = "ready",
+      configured = 0;
+    let release: (() => void) | undefined;
+    const calls: string[] = [];
+    const h = harness(async (path, body) => {
+      assert.equal(path, "http/tls/compose-pair-setup");
+      calls.push(body?.action ?? "read");
+      if (!body) {
+        if (next === "offline") throw Error("connection_unknown");
+        return { phase: next };
+      }
+      if (body.action === "preview")
+        return {
+          phase: "ready",
+          review: {
+            token: "d".repeat(48),
+            listen: "127.0.0.1:18443",
+            hosts: ["owned.test", "edge.owned.test"],
+            leafSHA256: "b".repeat(64),
+            directory: "https://ca.test/acme",
+            expires: "2030-01-01T00:00:00Z",
+          },
+        };
+      assert.equal(body.action, "install");
+      assert.equal(body.confirm, true);
+      if (scenario === "left during save") {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { phase: "configured" };
+      }
+      throw Error("connection_unknown");
+    });
+    const view = h.mount("ComposePairRenewalSetup.vue", {
+      active: true,
+      blocked: false,
+      locale: "en",
+      authority: "owner-1",
+      onConfigured: () => configured++,
+    });
+    t.after(() => view.app.unmount());
+    await flush();
+    const form = () => h.nodes().find((n) => n.type === "form");
+    const words = () =>
+      h
+        .nodes()
+        .map((n) => n.text ?? "")
+        .join(" ");
+    const refresh = () => click(h.id("compose-renewal-status-refresh"));
+    const input = h.nodes().find((n) => n.props.type === "file");
+    assert.ok(input);
+    Object.assign(input, { files: [{ size: 2, text: async () => "{}" }] });
+    const account = h.nodes().find((n) => n.props.maxlength === "2048");
+    assert.ok(account);
+    account.props["onUpdate:modelValue"]("https://ca.test/acct/7");
+    await flush();
+    const original = form();
+    assert.ok(original);
+    await original.props.onSubmit({ preventDefault() {} });
+    await flush();
+    const confirm = h
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === "Confirm and save",
+      );
+    assert.ok(confirm);
+    const saving = click(confirm);
+    await flush();
+    next = "unavailable";
+    if (scenario.startsWith("left") || scenario === "changed owner") {
+      view.props.active = false;
+      await flush();
+      if (scenario === "changed owner") {
+        view.props.authority = "owner-2";
+        await flush();
+      }
+      view.props.active = true;
+      await flush();
+    }
+    release?.();
+    await saving;
+    assert.equal(configured, 0);
+    assert.doesNotMatch(words(), /owned\.test|ca\.test/);
+    if (scenario === "changed owner") {
+      assert.doesNotMatch(words(), /last save/);
+      assert.ok(
+        !h.nodes().some((n) => n.props.id === "compose-renewal-status-refresh"),
+      );
+      assert.deepEqual(calls, ["read", "preview", "install", "read"]);
+      return;
+    }
+    assert.match(words(), /last save is unconfirmed/);
+    assert.deepEqual(calls, ["read", "preview", "install"]);
+    for (const phase of ["unavailable", "offline", "unknown"]) {
+      next = phase;
+      await refresh();
+      assert.match(words(), /last save is unconfirmed/);
+      assert.equal(form(), undefined);
+      assert.equal(configured, 0);
+      await click(confirm);
+      await original.props.onSubmit({ preventDefault() {} });
+      await flush();
+    }
+    next = scenario === "ready again" ? "ready" : "configured";
+    await refresh();
+    assert.doesNotMatch(words(), /last save/);
+    assert.equal(!!form(), next === "ready");
+    if (next === "ready") {
+      const fresh = h.nodes().find((n) => n.props.maxlength === "2048");
+      assert.ok(fresh);
+      assert.equal(fresh.props.value ?? "", "");
+      assert.ok(
+        !h.nodes().some((n) => n.props.type === "file" && "files" in n),
+      );
+    }
+    assert.equal(configured, next === "configured" ? 1 : 0);
+    assert.deepEqual(calls, [
+      "read",
+      "preview",
+      "install",
+      "read",
+      "read",
+      "read",
+      "read",
+    ]);
+  });
+}
