@@ -45,14 +45,27 @@ exact_alias() {
 }
 
 unique_happy_aliases() {
-    local rcdir=${start%/*} alias
+    local rcdir=${start%/*} alias name priority target
     [ -r "$rcdir" ] && [ -x "$rcdir" ] || return 1
-    # Match rc.common's Happy alias family, including dangling aliases.
-    for alias in "$rcdir"/[SK]??happy; do
+    # procd's rcS expands S* and K*, not just rc.common's two-position
+    # disable pattern. Never execute an entry or follow foreign targets.
+    for alias in "$rcdir"/[SK]*; do
         if [ "$mode" = boot ] && { [ "$alias" = "$start" ] || [ "$alias" = "$stop" ]; }; then
             continue
         fi
-        [ ! -e "$alias" ] && [ ! -L "$alias" ] || return 1
+        name=${alias##*/}
+        case "$name" in
+            [SK]??happy) return 1 ;;
+            [SK]*happy)
+                priority=${name#?}
+                case "${priority%happy}" in *[!0-9]*) ;; *) return 1 ;; esac ;;
+        esac
+        # The name need not mention Happy. Include literal dangling links
+        # to the standard init path, even when the init has been removed.
+        if [ -L "$alias" ]; then
+            target=$(readlink "$alias") || return 1
+            case "$target" in ../init.d/happy|"$init") return 1 ;; esac
+        fi
     done
 }
 

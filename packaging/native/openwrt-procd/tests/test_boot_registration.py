@@ -15,7 +15,8 @@ class BootRegistration(unittest.TestCase):
         for case in ("exact", "missing-stop", "wrong-stop", "absolute-stop",
                      "newline-stop", "missing-start", "changed-target",
                      "linked-target", "unsafe-parent", "unsafe-target", "extra-start",
-                     "extra-stop", "extra-dangling", "foreign-services"):
+                     "extra-stop", "extra-dangling", "foreign-services", "foreign-suffix",
+                     "short-start", "long-stop", "renamed", "renamed-absolute"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
                 local = Path(temp) / "etc"
                 startup, targets = local / "rc.d", local / "init.d"
@@ -44,12 +45,18 @@ class BootRegistration(unittest.TestCase):
                 if case == "unsafe-target":
                     target.chmod(0o775)
                 extra = None
-                if case in ("extra-start", "extra-stop", "extra-dangling", "foreign-services"):
+                if case in ("extra-start", "extra-stop", "extra-dangling", "foreign-services",
+                            "foreign-suffix", "short-start", "long-stop", "renamed", "renamed-absolute"):
                     name, link = {
                         "extra-start": ("S94happy", "../init.d/happy"),
                         "extra-stop": ("K11happy", "../init.d/happy"),
                         "extra-dangling": ("S96happy", "../init.d/not-present"),
                         "foreign-services": ("S94other", "../init.d/other"),
+                        "foreign-suffix": ("S94unhappy", "../init.d/other"),
+                        "short-start": ("S9happy", "../init.d/missing"),
+                        "long-stop": ("K100happy", "../init.d/other"),
+                        "renamed": ("S99legacy", "../init.d/happy"),
+                        "renamed-absolute": ("K1legacy", str(target)),
                     }[case]
                     extra = startup / name
                     extra.symlink_to(link)
@@ -72,7 +79,7 @@ class BootRegistration(unittest.TestCase):
                 result = subprocess.run(["/bin/sh", "-s", "--", digest], input=source, text=True,
                                         capture_output=True, timeout=3)
                 self.assertEqual(self.shape(observed), before)
-                if case in ("exact", "foreign-services"):
+                if case in ("exact", "foreign-services", "foreign-suffix"):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stderr, "")
                     self.assertIn("(registration only)", result.stdout)
@@ -82,7 +89,7 @@ class BootRegistration(unittest.TestCase):
                     self.assertIn("registration check refused", result.stderr)
 
     def test_maintenance_requires_boot_and_runtime_unregistration(self):
-        for case in ("clear", "other", "start", "stop", "dangling", "wrong-init", "running",
+        for case in ("clear", "other", "start", "stop", "dangling", "legacy", "wrong-init", "running",
                      "registered-stopped", "unavailable", "timeout", "missing", "partial", "restarted", "relinked"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -97,9 +104,9 @@ class BootRegistration(unittest.TestCase):
                 approved = hashlib.sha256(target.read_bytes()).hexdigest()
                 if case == "wrong-init":
                     approved = "0"*64
-                if case in ("start", "stop", "dangling", "other"):
+                if case in ("start", "stop", "dangling", "other", "legacy"):
                     name = {"start": "S95happy", "stop": "K10happy",
-                            "dangling": "S97happy", "other": "S95other"}[case]
+                            "dangling": "S97happy", "other": "S95other", "legacy": "S123backup"}[case]
                     alias = {"other": "other", "dangling": "missing"}.get(case, "happy")
                     (startup / name).symlink_to("../init.d/" + alias)
                 # Only the manager is stubbed; timeouts, hash and local files are real.
@@ -135,7 +142,7 @@ printf '{\n}\n'
                     self.assertIn("registration only", result.stdout)
                 else:
                     self.assertEqual((result.returncode, result.stdout), (1, ""))
-                    if case in ("wrong-init", "start", "stop", "dangling"):
+                    if case in ("wrong-init", "start", "stop", "dangling", "legacy"):
                         self.assertFalse(trace.exists())
 
     @staticmethod

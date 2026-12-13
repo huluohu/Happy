@@ -1,5 +1,7 @@
 # OpenWrt procd 适配层（实验候选）
 
+Set the example variables to your own reviewed inputs or output locations before running a command.
+
 此目录提供手动暂存器、OpenWrt 25.12 x86-64 / ARM64 签名 APK 构建器，以及 OpenWrt 24.10 x86-64 签名 opkg 源构建器；打包时不会修改本机系统或路由器。
 仅准备静态 Linux amd64（x86-64 v1）与 arm64（ARMv8.0）两个候选。支持情况仍需在
 指定固件和设备上验证。旧 32 位设备不在本候选范围内。
@@ -15,10 +17,10 @@ SHA-256。工具路径应指向已经独立验证的 `staging_dir/host`。下列
 
 ```sh
 python3 packaging/native/openwrt-procd/build-signed-apk.py \
-  --target linux-amd64 --binary /private/happy-amd64 --sha256 "$APPROVED_SHA256" \
-  --version 1.0.0-r0 --imagebuilder-host /private/imagebuilder/staging_dir/host \
-  --signing-key /private/happy-signing.pem --public-key /private/happy-signing-public.pem \
-  --output /private/output/happy-1.0.0-r0.apk
+  --target linux-amd64 --binary "$OPENWRT_AMD64_BINARY" --sha256 "$APPROVED_SHA256" \
+  --version 1.0.0-r0 --imagebuilder-host "$OPENWRT_IMAGEBUILDER_HOST" \
+  --signing-key "$OPERATOR_APK_KEY" --public-key "$OPERATOR_APK_PUBLIC_KEY" \
+  --output "$OPENWRT_APK_OUTPUT"
 ```
 
 ARM64 参考平台（OpenWrt `armsr/armv8`）使用 `--target linux-arm64`、ARM64 静态二进制及对应固件的 ImageBuilder。
@@ -45,9 +47,9 @@ ARM64 参考平台（OpenWrt `armsr/armv8`）使用 `--target linux-arm64`、ARM
 python3 -B packaging/native/openwrt-procd/build-native-apks.py \
   --native-version "$NATIVE_VERSION" --revision "$APPROVED_COMMIT" --version 1.0.0-r0 \
   --amd64-sha256 "$APPROVED_AMD64_ELF_SHA256" --arm64-sha256 "$APPROVED_ARM64_ELF_SHA256" \
-  --amd64-host /private/x86/staging_dir/host --arm64-host /private/arm/staging_dir/host \
-  --signing-key /private/signing/happy.pem --public-key /private/trust/operator.pem \
-  --public-key-sha256 "$APPROVED_PUBLIC_SHA256" --output /private/output/openwrt-pair
+  --amd64-host "$AMD64_IMAGEBUILDER_HOST" --arm64-host "$ARM64_IMAGEBUILDER_HOST" \
+  --signing-key "$OPERATOR_APK_KEY" --public-key "$OPERATOR_APK_PUBLIC_KEY" \
+  --public-key-sha256 "$APPROVED_PUBLIC_SHA256" --output "$OPENWRT_PAIR_OUTPUT"
 ```
 
 输出目录须不存在，父目录权限为 0700。工具先核对两份 Linux 构建记录，再逐个签名、验签、
@@ -57,9 +59,9 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py \
 如还要为 24.10 x86-64 生成同版本签名源，在上面同一条命令末尾追加以下四个参数（上一行末尾加续行符）：
 
 ```sh
-  --ipk-host /private/openwrt-24.10-x86/staging_dir/host \
-  --ipk-signing-key /private/opkg-signing/operator.sec \
-  --ipk-public-key /private/opkg-trust/operator.pub \
+  --ipk-host "$IPK_IMAGEBUILDER_HOST" \
+  --ipk-signing-key "$OPERATOR_IPK_KEY" \
+  --ipk-public-key "$OPERATOR_IPK_PUBLIC_KEY" \
   --ipk-public-key-sha256 "$APPROVED_OPKG_PUBLIC_SHA256"
 ```
 
@@ -118,6 +120,17 @@ ARM64 请用 `--target linux-arm64`。工具仅在临时目录重建预期文件
 `initSha256` 对应下文的 `APPROVED_INSTALLED_INIT_SHA256`。这不证明设备实际装的是该包。
 软件源安装**不能使用** `localFileQ1`。若旧包与当前校验器的文件布局不同，保留旧服务，按对应版的核验流程处理。
 
+**维护前留存本地安装材料**：单独备份 APK 不足以重做上述核验，需同时保留完全匹配的原生程序。
+在原件仍可用时，把上面命令的 `--verify-local-apk` 改成 `--retain-local-apk`，其余参数保持不变，
+并追加 `--output "$NEW_PRIVATE_PAIR"`。使用 Linux 上的绝对路径，目标须为当前用户所有、权限 0700
+的父目录中的新目录，位于源码和 ImageBuilder 之外，文件系统支持 `renameat2(RENAME_NOREPLACE)`。
+
+工具先核验原件，再从私有暂存目录重新核验副本，仅当两次结果完全一致时才一起发布
+`happy.apk` 和 `happy`（均为 0600，不可直接执行）。失败时不要把残留内容视为已确认的备份。
+日后用 `--verify-local-apk`，将上面的 `--apk` 和 `--binary` 改指这两个文件。
+另行保管原源码版本、受信任工具、公钥、独立审批的摘要、版本和架构；留存目录不包含这些信任依据，
+也不包含应用状态或用户文件。此操作不安装、不启动、不回滚，不能用于判定软件源安装的 Q1。
+
 不要从设备当前记录反填这个值，也不要轮试不同摘要；同名同版本也可能是不同的包。
 无法独立确认原安装来源或缺少原始凭据时，保留旧服务运行，不用未绑定的检查代替。
 该选项不联网、不执行安装脚本，要求已装包身份与批准的旧包一致，只接受升级 Happy 一个包的计划。若旧环境缺少 `coreutils-timeout`，应先从匹配固件与架构的官方签名源准备该依赖，再重新核对计划。
@@ -141,6 +154,9 @@ sh ./check-boot-registration.sh --maintenance "$APPROVED_INSTALLED_INIT_SHA256"
 ```
 
 脚本只读检查标准 Happy 开机链接已撤下，并间隔一秒两次查询 procd 的 Happy 登记。
+启动、维护和卸载核对均检查 `/etc/rc.d/S*` 与 `K*`：除标准名称外，还拒绝其他数字优先级的 Happy
+入口和直接写作 `../init.d/happy` 或 `/etc/init.d/happy` 的异名链接（包括断链）。
+检查不执行或删除链接，也不追踪多级转接或分析自定义脚本；自行配置的其他入口须另行核对。
 查询失败、仍有登记（即使显示已停）或检查期间重新注册时，不要更换软件包。
 没有登记不等于进程已经退出；仍须核实原进程结束、数据不再写入，再做冷备份。
 升级或恢复后先手动核对，再按原记录决定是否恢复开机启动。
@@ -235,10 +251,10 @@ SHA-256 验证的对应 24.10 ImageBuilder，取其 `staging_dir/host`，准备�
 
 ```sh
 python3 packaging/native/openwrt-procd/build-signed-ipk-feed.py \
-  --binary /private/happy-amd64 --sha256 "$APPROVED_SHA256" --version 1.0.0-r0 \
-  --imagebuilder-host /private/imagebuilder/staging_dir/host \
-  --signing-key /private/operator.sec --public-key /private/operator.pub \
-  --output /private/out/happy-feed
+  --binary "$OPENWRT_AMD64_BINARY" --sha256 "$APPROVED_SHA256" --version 1.0.0-r0 \
+  --imagebuilder-host "$OPENWRT_IMAGEBUILDER_HOST" \
+  --signing-key "$OPERATOR_IPK_KEY" --public-key "$OPERATOR_IPK_PUBLIC_KEY" \
+  --output "$OPENWRT_IPK_FEED"
 ```
 
 在 Linux 上使用当前用户所有、权限为 0700 的父目录。构建器先在私有暂存目录回读文件、复验签名，
@@ -249,9 +265,9 @@ python3 packaging/native/openwrt-procd/build-signed-ipk-feed.py \
 
 ```sh
 python3 packaging/native/openwrt-procd/build-signed-ipk-feed.py --verify \
-  --feed /private/out/happy-feed \
-  --imagebuilder-host /private/imagebuilder/staging_dir/host \
-  --public-key /private/operator.pub --public-key-sha256 "$APPROVED_KEY_SHA256"
+  --feed "$OPENWRT_IPK_FEED" \
+  --imagebuilder-host "$OPENWRT_IMAGEBUILDER_HOST" \
+  --public-key "$OPERATOR_IPK_PUBLIC_KEY" --public-key-sha256 "$APPROVED_KEY_SHA256"
 ```
 
 请用构建该包的同一版本源码执行核验。工具会比对默认关闭的 UCI 配置、启动脚本、
@@ -300,9 +316,9 @@ python3 -B packaging/native/openwrt-procd/build-signed-ipk-feed.py --verify-reta
 
 ```sh
 python3 packaging/native/openwrt-procd/build-from-source.py \
-  --target linux-amd64 --output /private/happy-openwrt-amd64.tar.gz
+  --target linux-amd64 --output "$AMD64_STAGING_ARCHIVE"
 python3 packaging/native/openwrt-procd/build-from-source.py \
-  --target linux-arm64 --output /private/happy-openwrt-arm64.tar.gz
+  --target linux-arm64 --output "$ARM64_STAGING_ARCHIVE"
 ```
 
 两条命令在同一检出中顺序执行；如果并行，请各用一个独立的 Git worktree，
@@ -314,7 +330,7 @@ python3 packaging/native/openwrt-procd/build-from-source.py \
 
 ```sh
 python3 packaging/native/openwrt-procd/build-from-source.py \
-  --target linux-arm64 --output /private/happy-openwrt-arm64.tar.gz \
+  --target linux-arm64 --output "$ARM64_STAGING_ARCHIVE" \
   --native-version "$NATIVE_VERSION" --revision "$APPROVED_COMMIT" --sha256 "$APPROVED_ARM64_ELF_SHA256"
 ```
 
@@ -326,8 +342,8 @@ python3 packaging/native/openwrt-procd/build-from-source.py \
 
 ```sh
 python3 packaging/native/openwrt-procd/stage-openwrt.py \
-  --binary /private/happy-arm64 --sha256 "$APPROVED_SHA256" \
-  --target linux-arm64 --output /private/happy-openwrt-arm64.tar.gz
+  --binary "$OPENWRT_ARM64_BINARY" --sha256 "$APPROVED_SHA256" \
+  --target linux-arm64 --output "$ARM64_STAGING_ARCHIVE"
 ```
 
 暂存器核对摘要、ELF 架构、静态可执行格式，并输出只含二进制、procd 脚本、只读 UCI 核验器、默认关闭的
@@ -456,6 +472,18 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
 及实际挂载，勿重新登记。命令只检查配置、所选挂载、服务账号及登记文件权限，
 不会迁移数据或启动服务；它不判断进程是否已停，也不验证库内容、证书链或替代启动后的健康检查。
 
+已停服且明确提交 `enabled=0` 和 `management_transport=https` 时，按原布局选一条，
+在启用前核对已批准的端口、管理证书、私钥和 CA：
+
+```sh
+/etc/init.d/happy check_https overlay "$APPROVED_PORT"
+/etc/init.d/happy check_https "$APPROVED_APP_UUID" "$APPROVED_PORT"
+/etc/init.d/happy check_https "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID" "$APPROVED_PORT"
+```
+
+双盘不能省略文件盘 UUID。检查使用与启动相同的非 root TLS 预检，并复核原配置和挂载；
+不启用服务，不证明进程已退出或 HTTPS 监听可用。检查失败时保持停用，核对原布局和证书材料。
+
 ## 管理端使用 HTTPS（可选）
 
 默认在回环地址 `127.0.0.1:16666` 提供 HTTP。启动和 `health` 检查要求端口与管理协议和已保存的 UCI 配置一致；更改后请先核对并提交配置。
@@ -478,9 +506,9 @@ UCI 文件。改用同架构的只换程序归档。用此前可信清单里的�
 `APPROVED_INSTALLED_SHA256`；不把现场未知程序的摘要当成可信版本。
 
 ```sh
-python3 packaging/native/openwrt-procd/stage-openwrt.py --binary /private/happy-arm64 \
+python3 packaging/native/openwrt-procd/stage-openwrt.py --binary "$OPENWRT_ARM64_BINARY" \
   --sha256 "$APPROVED_SHA256" --target linux-arm64 --upgrade-from "$APPROVED_INSTALLED_SHA256" \
-  --output /private/happy-openwrt-arm64-upgrade.tar.gz
+  --output "$ARM64_UPGRADE_ARCHIVE"
 ```
 
 归档只含 `payload/happy` 和 `manifest.json`，没有覆盖 `/usr/sbin`、UCI、procd 或状态
@@ -491,10 +519,10 @@ python3 packaging/native/openwrt-procd/stage-openwrt.py --binary /private/happy-
 
 ```sh
 python3 packaging/native/openwrt-procd/stage-openwrt.py --verify-upgrade \
-  --archive /private/happy-openwrt-arm64-upgrade.tar.gz \
+  --archive "$ARM64_UPGRADE_ARCHIVE" \
   --archive-sha256 "$APPROVED_ARCHIVE_SHA256" --target linux-arm64 \
-  --installed-binary /private/observed-router-happy --installed-init /private/observed-router-init \
-  --installed-split-reader /private/observed-router-split-uci.uc
+  --installed-binary "$OBSERVED_HAPPY_BINARY" --installed-init "$OBSERVED_HAPPY_INIT" \
+  --installed-split-reader "$OBSERVED_SPLIT_READER"
 ```
 
 成功时会输出新旧程序、init 脚本和整个归档的核对摘要。该命令不写文件、不运行程序、不连接

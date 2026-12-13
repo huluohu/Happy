@@ -439,22 +439,107 @@ def verify_local_apk(args):
             "localFileQ1": "Q1" + base64.b64encode(bytes.fromhex(hashes)).decode("ascii")}
 
 
-def verify_local_main(argv):
-    parser = argparse.ArgumentParser(description=verify_local_apk.__doc__, allow_abbrev=False)
+def retain_local_apk(args):
+    """Keep a reviewed local-file APK and its exact native ELF together. No signing or installation."""
+    import ctypes
+
+    output = args.output
+    parent = output.parent
+    if (sys.platform != "linux" or not output.is_absolute() or output.name in ("", ".", "..")
+            or parent.resolve(strict=True) != parent or os.path.lexists(output)
+            or output.is_relative_to(args.imagebuilder_host) or output.is_relative_to(REPO)):
+        raise ValueError("expected a new private Linux retention directory")
+    info = parent.stat()
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700 or not stat.S_ISDIR(info.st_mode):
+        raise ValueError("private output parent required")
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise ValueError("atomic no-replace rename unavailable")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    pins = {}
+    for source in (args.apk, args.binary, args.public_key, args.imagebuilder_host/"bin/apk"):
+        if not source.is_absolute() or source.resolve(strict=True) != source:
+            raise ValueError("canonical retention inputs required")
+        st = source.lstat()
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("regular retention inputs required")
+        pins[source] = inode_pin(st)
+    receipt = verify_local_apk(args)
+    with tempfile.TemporaryDirectory(prefix=".happy-retain-", dir=parent) as tmp:
+        pair = Path(tmp)/"pair"
+        pair.mkdir(mode=0o700)
+        for name, source, limit, expected in (("happy.apk", args.apk, MAX_APK-1, args.apk_sha256),
+                                               ("happy", args.binary, STAGE.MAX_BINARY, args.sha256)):
+            data = STAGE.read_input(source, limit)
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError("retention bytes changed")
+            path = pair/name
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(fd)
+                st = os.fstat(fd)
+                if st.st_nlink != 1 or stat.S_IMODE(st.st_mode) != 0o600:
+                    raise ValueError("unexpected retained file")
+                pins[path] = inode_pin(st)
+            del data
+        if stat.S_IMODE(pair.lstat().st_mode) != 0o700 or set(os.listdir(pair)) != {"happy.apk", "happy"}:
+            raise ValueError("unexpected retention layout")
+        pins[pair] = inode_pin(pair.lstat())
+        copied = argparse.Namespace(**vars(args))
+        copied.apk, copied.binary = pair/"happy.apk", pair/"happy"
+        if verify_local_apk(copied) != receipt:
+            raise ValueError("retained local APK readback differs")
+        directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open(pair, directory)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        fd = os.open(parent, directory)
+        try:
+            held = os.fstat(fd)
+            if (not os.path.samestat(info, held) or held.st_uid != os.geteuid()
+                    or stat.S_IMODE(held.st_mode) != 0o700
+                    or any(p.resolve(strict=True) != p or inode_pin(p.lstat()) != pin for p, pin in pins.items())):
+                raise ValueError("retention input or staged copy changed")
+            if rename(fd, os.fsencode(pair.relative_to(parent)), fd, os.fsencode(output.name), 1):
+                raise OSError(ctypes.get_errno(), "cannot publish retained local APK")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return receipt
+
+
+def verify_local_main(argv, *, retain=False):
+    parser = argparse.ArgumentParser(description=(retain_local_apk if retain else verify_local_apk).__doc__,
+                                     allow_abbrev=False)
+    if retain:
+        parser.add_argument("--output", type=Path, required=True, action="append")
     for name in ("apk", "binary", "imagebuilder-host", "public-key"):
-        parser.add_argument("--" + name, type=Path, required=True)
+        parser.add_argument("--" + name, type=Path, required=True, action="append")
     for name in ("apk-sha256", "sha256", "public-key-sha256", "version"):
-        parser.add_argument("--" + name, required=True)
-    parser.add_argument("--target", choices=tuple(APK_ARCH), required=True)
+        parser.add_argument("--" + name, required=True, action="append")
+    parser.add_argument("--target", choices=tuple(APK_ARCH), required=True, action="append")
     args = parser.parse_args(argv)
+    for name, values in vars(args).items():
+        if len(values) != 1:
+            parser.error("supply each path and approval exactly once")
+        setattr(args, name, values[0])
     try:
-        receipt = verify_local_apk(args)
+        receipt = retain_local_apk(args) if retain else verify_local_apk(args)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if retain:
+            parser.exit(1, "Local APK retention refused or unconfirmed; inspect the destination separately.\n")
         parser.exit(1, f"Retained OpenWrt local APK refused ({type(error).__name__}).\n")
     print(json.dumps(receipt, sort_keys=True))
 
 
 def main():
+    if sys.argv[1:2] == ["--retain-local-apk"]:
+        return verify_local_main(sys.argv[2:], retain=True)
     if sys.argv[1:2] == ["--verify-local-apk"]:
         return verify_local_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)

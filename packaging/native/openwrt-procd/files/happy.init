@@ -4,9 +4,10 @@ START=95
 STOP=10
 USE_PROCD=1
 EXTRA_COMMANDS='health check_storage check_https'
-EXTRA_HELP='        health  Running instance
-        check_storage overlay | APP_UUID [FILES_UUID]  Check while disabled
-        check_https APP_UUID FILES_UUID PORT  Check while disabled'
+EXTRA_HELP='        health
+        Disabled only; LAYOUT = overlay | APP_UUID [FILES_UUID]
+        check_storage LAYOUT
+        check_https LAYOUT PORT'
 
 happy_config_custody() {
 	[ -f /etc/config/happy ] && [ ! -L /etc/config/happy ] || return 1
@@ -271,22 +272,28 @@ happy_managed_instance_running() {
 	[ "$state" = running ]
 }
 
-check_storage() (
+happy_layout() {
 	case "$#:${1-}" in
 		1:overlay) want='legacy overlay' ;;
 		1:*) happy_valid_uuid "$1" && want="legacy mounted $1" ;;
 		2:*) happy_valid_uuid "$1" && happy_valid_uuid "$2" && want="split $1 $2" ;;
 		*) false ;;
-	esac || { echo 'Happy: expected overlay or APP_UUID [FILES_UUID]' >&2; exit 1; }
-	happy_service_context plan "$want" || exit 1
+	esac || { echo 'Happy: expected overlay or APP_UUID [FILES_UUID]' >&2; return 1; }
+	happy_service_context plan "$want"
+}
+
+check_storage() (
+	happy_layout "$@" || exit 1
 	echo 'Happy: storage plan matches; no start requested.'
 )
 
 check_https() (
-	[ "$#" = 3 ] && happy_valid_uuid "$1" && happy_valid_uuid "$2" &&
-		happy_service_context plan "split $1 $2" &&
-		[ "$port:$management_transport" = "$3:https" ] &&
-		happy_https_plan check plan "split $1 $2" || exit 1
+	case $# in
+		2) expected=$2; happy_layout "$1" ;;
+		3) expected=$3; happy_layout "$1" "$2" ;;
+		*) exit 1 ;;
+	esac && [ "$port:$management_transport" = "$expected:https" ] &&
+		happy_https_plan check plan "$want" || exit 1
 	echo 'Happy: HTTPS plan matches; no start requested.'
 )
 

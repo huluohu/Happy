@@ -14,7 +14,7 @@ shape = boot.BootRegistration.shape
 class RemovedEntries(unittest.TestCase):
     def test_removed_entries_and_registrations(self):
         for case in ("gone", "empty-helper-parent", "init", "binary", "helper", "dangling",
-                     "unsafe", "linked-parent", "extra-alias", "query-failed", "registered",
+                     "unsafe", "linked-parent", "extra-alias", "renamed", "query-failed", "registered",
                      "reappeared", "relinked", "wrong-arity"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -39,6 +39,8 @@ class RemovedEntries(unittest.TestCase):
                     helper.parent.symlink_to("private")
                 if case == "extra-alias":
                     (aliases / "S94happy").symlink_to("../init.d/happy")
+                if case == "renamed":
+                    (aliases / "K100backup").symlink_to("../init.d/happy")
                 (aliases / "K10other").symlink_to("../init.d/other")
                 retained = [etc / "config/happy", root / "application/data", root / "user-files/file"]
                 for path in retained:

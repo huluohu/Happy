@@ -106,7 +106,9 @@ happy_probe() {
 checks=0
 timeout() {
     if [ "$TEST_HEALTH_MODE" = check-cli ]; then
-        [ "$#" = 15 ] && [ "$*" = "-k 1 8 start-stop-daemon -S -c happy:happy -p /tmp/.happy-https.MOCKED/not-running.pid -x /usr/sbin/happy -- management-tls-check --data=/mnt/happy-data/state --listen=127.0.0.1:16666" ] || return 125
+        checked_data=/mnt/happy-data/state
+        [ "$TEST_STORAGE" != overlay ] || checked_data=/etc/happy/state
+        [ "$#" = 15 ] && [ "$*" = "-k 1 8 start-stop-daemon -S -c happy:happy -p /tmp/.happy-https.MOCKED/not-running.pid -x /usr/sbin/happy -- management-tls-check --data=$checked_data --listen=127.0.0.1:16666" ] || return 125
         return "$TEST_TLS_PREFLIGHT"
     fi
     if [ "$*" = "-k 1 1 /bin/sh -c :" ]; then
@@ -472,6 +474,32 @@ service_started
                 got = check(plan_drift=drift)
                 self.assertEqual((got.returncode, got.stdout), (1, ""))
                 self.assertIn("plan changed during preflight", got.stderr)
+
+    def test_disabled_https_legacy_layouts_never_fall_back_from_split(self):
+        files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        for storage, role in (("overlay", "overlay"), ("mounted", UUID)):
+            def check(active="0", args=(role, "16666"), **changes):
+                opts = dict(typed_activation="0", action="check_https", storage=storage,
+                            transport="https", args=args)
+                opts.update(changes)
+                return invoke(active, "16666", **opts)
+            with self.subTest(storage=storage):
+                ok = check(health_mode="check-cli")
+                self.assertEqual((ok.returncode, ok.stdout), (0, "Happy: HTTPS plan matches; no start requested.\n"), ok.stderr)
+                self.assertIn("failed verification", check(health_mode="check-cli", tls_preflight="124").stderr)
+                for drift in ("port", "enabled", "recovery", "transport",
+                              "storage" if storage == "overlay" else "app-remounted"):
+                    changed = check(plan_drift=drift)
+                    self.assertEqual((changed.returncode, changed.stdout), (1, ""))
+                    self.assertIn("plan changed during preflight", changed.stderr)
+                for change in (dict(active="1"), dict(typed_activation="1"), dict(transport="http"),
+                               dict(storage="mounted", files_uuid=files), dict(args=(role, "16667")),
+                               dict(args=(role, "016666")), dict(args=(files, "16666")),
+                               dict(args=(UUID if storage == "overlay" else "overlay", "16666")),
+                               dict(custody="1"), dict(tls="1"), dict(args=(role,))):
+                    refused = check(tls_preflight="1", **change)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""), change)
+                    self.assertNotIn("failed verification", refused.stderr)
 
     def test_disabled_storage_check_distinguishes_legacy_and_opted_in_layouts(self):
         files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
