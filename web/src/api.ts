@@ -1131,6 +1131,7 @@ export type FolderUploadControls = {
   stop: AbortSignal;
   progress: (confirmed: number, finishing: boolean) => void;
   released: (receipt: Error) => void;
+  localReadFailed?: (reason: Error) => void;
   active?: () => boolean;
 };
 export async function ownedFoldersUpload(
@@ -1148,7 +1149,23 @@ export async function ownedFoldersUpload(
     file.size > MAX_FOLDER_UPLOAD_BYTES
   )
     throw new APIError("files_invalid");
-  const hash = await fileSHA256(new Uint8Array(await file.arrayBuffer()));
+  // No server operation exists yet. Only this exact local failure can
+  // release the picker without reconciling a possibly sent request.
+  let hash: string;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.byteLength !== file.size) throw Error("incomplete_file");
+    hash = await fileSHA256(bytes);
+  } catch {
+    const failure = Error("folder_upload_local_read");
+    if (
+      !signal.aborted &&
+      !controls?.stop.aborted &&
+      controls?.active?.() !== false
+    )
+      controls?.localReadFailed?.(failure);
+    throw failure;
+  }
   const absolute = AbortSignal.any([signal, AbortSignal.timeout(295_000)]);
   let id = "";
   let finishing = false;

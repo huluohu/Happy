@@ -365,6 +365,7 @@ export const ownedFileCopy: Record<
     | "mountReadOnly"
     | "mountUnavailable"
     | "mountUnverified"
+    | "uploadLocalReadFailed"
     | "uploadUnknown"
     | "uploadInvalid"
     | "download"
@@ -401,6 +402,8 @@ export const ownedFileCopy: Record<
       "Folder storage is unavailable. No file was sent. Check the original storage and refresh instead of enrolling again.",
     mountUnverified:
       "Destination or mount could not be confirmed. No file was sent. Refresh the folder.",
+    uploadLocalReadFailed:
+      "Could not read or verify the local file. Nothing was uploaded. Select the file again.",
     uploadUnknown:
       "Upload not confirmed. Refresh and check the folder before trying again.",
     uploadInvalid: "Choose a file with a valid name, up to 16 MiB.",
@@ -434,6 +437,7 @@ export const ownedFileCopy: Record<
     mountUnavailable:
       "文件夹存储不可用，未发送文件。请检查原存储后刷新目录，不要重新登记。",
     mountUnverified: "无法核实目标目录或独立挂载。未发送文件，请刷新目录。",
+    uploadLocalReadFailed: "无法读取或校验本地文件。未上传，请重新选择文件。",
     uploadUnknown: "无法确认上传结果。请先刷新并检查此目录。",
     uploadInvalid: "请选择名称有效且不超过 16 MiB 的文件。",
     download: "下载",
@@ -466,6 +470,7 @@ export const ownedFileCopy: Record<
     mountUnavailable:
       "資料夾儲存空間無法使用，未傳送檔案。請檢查原儲存位置後重新整理，不要重新登記。",
     mountUnverified: "無法核實目標目錄或獨立掛載。未傳送檔案，請重新整理目錄。",
+    uploadLocalReadFailed: "無法讀取或驗證本機檔案。未上傳，請重新選擇檔案。",
     uploadUnknown: "無法確認上傳結果。請先重新整理並檢查此目錄。",
     uploadInvalid: "請選擇名稱有效且不超過 16 MiB 的檔案。",
     download: "下載",
@@ -493,6 +498,7 @@ export const ownedFileCopy: Record<
     mountReadOnly: "所設掛處唯讀，未送檔。請核原卷及書入之權，復覽之。",
     mountUnavailable: "檔庫不可用，未送檔。請核原處而重覽，勿復登之。",
     mountUnverified: "未能驗所往之目或別掛，未送檔。請重覽。",
+    uploadLocalReadFailed: "本機之檔未能讀驗，未嘗送出。請重擇之。",
     uploadUnknown: "未能驗其已納。請重覽而核之。",
     uploadInvalid: "請擇名合式且不逾 16 MiB 之檔。",
     download: "取檔",
@@ -528,6 +534,8 @@ export const ownedFileCopy: Record<
       "Stockage indisponible. Aucun fichier envoyé. Vérifiez le stockage d’origine et actualisez sans réinscrire la bibliothèque.",
     mountUnverified:
       "Dossier ou montage non vérifié. Aucun fichier envoyé. Actualisez le dossier.",
+    uploadLocalReadFailed:
+      "Impossible de lire ou de vérifier le fichier local. Aucun envoi effectué. Sélectionnez à nouveau le fichier.",
     uploadUnknown:
       "Téléversement non confirmé. Actualisez et vérifiez le dossier avant de réessayer.",
     uploadInvalid:
@@ -565,6 +573,8 @@ export const ownedFileCopy: Record<
       "La dosierujo ne estas disponebla. Neniu dosiero estis sendita. Kontrolu la originan konservejon kaj refreŝigu sen nova registrado.",
     mountUnverified:
       "Ne eblis kontroli la celon aŭ muntadon. Neniu dosiero estis sendita. Aktualigu la dosierujon.",
+    uploadLocalReadFailed:
+      "Ne eblis legi aŭ kontroli la lokan dosieron. Nenio estis alŝutita. Reelektu la dosieron.",
     uploadUnknown:
       "Alŝuto ne konfirmita. Refreŝigu kaj kontrolu la dosierujon antaŭ reprovo.",
     uploadInvalid: "Elektu dosieron kun valida nomo, ĝis 16 MiB.",

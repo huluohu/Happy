@@ -382,3 +382,170 @@ test("all six locales distinguish root, no proof, read-only and unavailable stor
     assert.equal(new Set(labels).size, labels.length);
   }
 });
+
+for (const failure of [
+  "unreadable",
+  "short read",
+  "retired owner",
+  "lost start",
+] as const) {
+  test("ordinary upload before first block: " + failure, async (t) => {
+    const stamp = "4".repeat(64);
+    setExpectedSession(stamp);
+    const original = new File(["old"], "report.txt");
+    const replacement = new File(["new"], original.name);
+    const sha256 = await fileModel.fileSHA256(new TextEncoder().encode("new"));
+    const item = {
+      id: "f-" + "5".repeat(32),
+      revision: 1,
+      name: replacement.name,
+      bytes: replacement.size,
+      sha256,
+      trashed: false,
+    };
+    const entered = Promise.withResolvers<void>(),
+      read = Promise.withResolvers<ArrayBuffer>();
+    if (failure !== "lost start")
+      t.mock.method(original, "arrayBuffer", () => {
+        entered.resolve();
+        return read.promise;
+      });
+    const never = () => assert.fail("no other writes");
+    const host = harness(never, undefined, {
+      imports: {
+        "./file-browser-model.ts": fileModel,
+        "./owned-folders-model.ts": folderModel,
+        "./owned-folders-locales.ts": folderCopy,
+        "./owned-mounted-media-locales.ts": mediaCopy,
+        "./download-artifact.ts": artifact,
+      },
+    });
+    const trace: string[] = [];
+    let published = false;
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async (url: string, init: RequestInit) => {
+        assert.equal(url, "/api/files/folders/upload-resume");
+        const headers = new Headers(init.headers);
+        assert.equal(headers.get("X-Happy-Session"), stamp);
+        const request = JSON.parse(
+          Buffer.from(
+            headers.get("X-Happy-Folder-Resume")!,
+            "base64url",
+          ).toString(),
+        );
+        trace.push(request.action);
+        if (failure === "lost start")
+          throw new DOMException("unavailable", "NotReadableError");
+        if (request.action === "start") {
+          assert.equal(request.upload.parent, "root");
+          assert.equal(request.sha256, sha256);
+        } else if (request.action === "chunk") {
+          assert.equal(await (init.body as Blob).text(), "new");
+        } else if (request.action === "finish") published = true;
+        else assert.fail("unexpected action");
+        return Response.json(
+          {
+            id: "7".repeat(32),
+            offset: request.action === "start" ? 0 : item.bytes,
+            size: item.bytes,
+            ...(published ? { item } : {}),
+          },
+          { status: request.action === "chunk" ? 200 : 201 },
+        );
+      },
+    );
+    const panel = host.mount("OwnedFoldersPane.vue", {
+      scope: "owner",
+      locale: "en",
+      canCreate: true,
+      list: async (id: string) => {
+        trace.push("list " + id);
+        return folderModel.ownedFolderView(
+          {
+            version: published ? 2 : 1,
+            generation: published ? 3 : 1,
+            current: {
+              id: "root",
+              parent: "",
+              name: "root",
+              revision: published ? 2 : 1,
+            },
+            children: [],
+            items: published ? [item] : [],
+          },
+          id,
+        );
+      },
+      upload: (
+        meta: folderModel.FolderCreate,
+        file: File,
+        _scope: string,
+        signal: AbortSignal,
+        controls: FolderUploadControls,
+      ) => ownedFoldersUpload(meta, file, stamp, signal, controls),
+      create: never,
+      move: never,
+      moveFile: never,
+      renameFolder: never,
+      renameFile: never,
+      download: never,
+    });
+    t.after(() => {
+      panel.app.unmount();
+      setExpectedSession("");
+    });
+    const pick = async (file: File) => {
+      host
+        .id("owned-folder-upload-input")
+        .props.onChange({ target: { files: [file], value: "" } });
+      await flush();
+    };
+    await click(host.id("owned-folders-toggle"));
+    await pick(original);
+    const submitting = click(host.id("owned-folder-upload"));
+    if (failure !== "lost start") {
+      await entered.promise;
+      if (failure === "retired owner") {
+        panel.props.scope = "other";
+        await flush();
+        await click(host.id("owned-folders-toggle"));
+      }
+      if (failure === "short read") read.resolve(new ArrayBuffer(1));
+      else read.reject(new DOMException("unavailable", "NotReadableError"));
+    }
+    await submitting;
+    await flush();
+    const status = () =>
+      host.nodes().find((n) => n.props.role === "status")?.text;
+    const copy = folderCopy.ownedFileCopy.en;
+    if (failure === "lost start") {
+      assert.deepEqual(trace, ["list root", "start"]);
+      assert.equal(status(), copy.uploadUnknown);
+      assert.ok(host.id("owned-folder-upload-input").props.disabled);
+      return;
+    }
+    if (failure === "retired owner") {
+      assert.deepEqual(trace, ["list root", "list root"]);
+      assert.equal(status(), folderCopy.ownedFolderCopy.en.empty);
+      return;
+    }
+    assert.deepEqual(trace, ["list root"]);
+    assert.equal(host.id("owned-folder-upload-input").props.disabled, false);
+    assert.ok(host.id("owned-folder-upload").props.disabled);
+    assert.equal(status(), copy.uploadLocalReadFailed);
+    assert.ok(!host.nodes().some((n) => n.text === original.name));
+    await pick(replacement);
+    assert.deepEqual(trace, ["list root"]);
+    await click(host.id("owned-folder-upload"));
+    assert.deepEqual(trace, [
+      "list root",
+      "start",
+      "chunk",
+      "finish",
+      "list root",
+    ]);
+    assert.equal(status(), copy.uploaded);
+  });
+}

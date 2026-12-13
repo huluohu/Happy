@@ -1085,6 +1085,7 @@ async function confirmUpload() {
   let stored: FileItem | undefined;
   const stop = new AbortController();
   let released: Error | undefined;
+  let localFailure: Error | undefined;
   function cancel() {
     if (!current(run, scope) || uploadProgress.value?.cancel !== cancel) return;
     stop.abort();
@@ -1141,6 +1142,9 @@ async function confirmUpload() {
             ...(!finishing && !stop.signal.aborted ? { cancel } : {}),
           };
         },
+        localReadFailed(reason) {
+          if (current(run, scope)) localFailure = reason;
+        },
         released(receipt) {
           if (current(run, scope) && stop.signal.aborted) released = receipt;
         },
@@ -1149,6 +1153,10 @@ async function confirmUpload() {
     if (!current(run, scope)) stored = undefined;
   } catch (error) {
     if (current(run, scope)) {
+      if (localFailure && error === localFailure) {
+        status.value = "uploadLocalReadFailed";
+        return;
+      }
       if (released && error === released) {
         status.value = "uploadReleased";
         return;
