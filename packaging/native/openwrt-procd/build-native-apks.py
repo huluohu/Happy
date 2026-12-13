@@ -252,7 +252,97 @@ def nonempty(value):
     return value
 
 
+def verify(args):
+    """Verify a received four-target release; producer paths are labels, never inputs."""
+    root = args.pair
+    hosts = dict(amd64=args.amd64_host, arm64=args.arm64_host)
+    binaries = dict(amd64=args.amd64_binary, arm64=args.arm64_binary)
+    approved = dict(amd64=args.amd64_sha256, arm64=args.arm64_sha256)
+    stage = apk.STAGE
+    native.require(apk.VERSION.fullmatch(args.version) and stage.SHA256.fullmatch(args.receipt_sha256)
+                   and stage.SHA256.fullmatch(args.public_key_sha256)
+                   and args.public_key_sha256 != args.ipk_public_key_sha256
+                   and len({*hosts.values(), args.ipk_amd64_host, args.ipk_arm64_host}) == 4,
+                   "Expected distinct operator keys and four independent target hosts")
+    pins = []
+
+    def pin(path, folder=False):
+        info = path.lstat()
+        native.require(path.resolve(strict=True) == path and
+                       (stat.S_ISDIR(info.st_mode) if folder else stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
+                       "Non-canonical or aliased release member")
+        pins.append((path, stage.input_stamp(info)))
+
+    pin(root, True)
+    record = root/"openwrt-pair.json"
+    feed = root/"opkg-24.10"
+    names = {arch: f"happy-{args.version}-{apk.APK_ARCH['linux-'+arch]}.apk" for arch in hosts}
+    native.require({p.name for p in root.iterdir()} == {record.name, feed.name, *names.values()},
+                   "Expected both APKs and both feeds")
+    pin(record)
+    raw = stage.read_input(record, 32768, observed=pins)
+    native.require(hashlib.sha256(raw).hexdigest() == args.receipt_sha256, "APK receipt differs")
+    receipt = native.parse_closed_json(raw)
+    rows = receipt.get("artifacts") if type(receipt) is dict else None
+    native.require(type(rows) is list and len(rows) == 2 and all(type(r) is dict for r in rows),
+                   "Missing APK records")
+    pin(args.public_key)
+    expected = []
+    for (arch, host), row in zip(hosts.items(), rows):
+        name = names[arch]
+        pin(root/name)
+        pin(host/"bin/apk")
+        pin(binaries[arch])
+        native.require(all(type(row.get(k)) is str and "\\0" not in row[k] for k in ("path", "key", "sha256"))
+                       and stage.SHA256.fullmatch(row["sha256"]), "Invalid APK receipt fields")
+        path, key = Path(row["path"]), Path(row["key"])
+        native.require(path.is_absolute() and path.name == name and key.is_absolute()
+                       and key.suffix in (".pub", ".pem") and ".." not in path.parts + key.parts and
+                       path.parent == Path(rows[0]["path"]).parent and row["key"] == rows[0]["key"],
+                       "Inconsistent original release labels")
+        expected.append(dict(platform="openwrt", architecture=arch, path=str(path), sha256=row["sha256"],
+                             key=str(key), key_sha256=args.public_key_sha256))
+    native.require(native.json_bytes(dict(source=args.revision, tree=args.tree, artifacts=expected,
+                                          binaries=approved)) == raw, "APK release differs")
+    dual = load("openwrt_ipks", HERE / "build-native-ipks.py")
+    ipk_pin = dual.verify(pair=feed, receipt_sha256=args.ipk_receipt_sha256, revision=args.revision,
+                          tree=args.tree, version=args.version, amd64_host=args.ipk_amd64_host,
+                          arm64_host=args.ipk_arm64_host, amd64_sha256=args.amd64_sha256,
+                          arm64_sha256=args.arm64_sha256, public_key=args.ipk_public_key,
+                          public_key_sha256=args.ipk_public_key_sha256, observed=pins)
+    for row in expected:
+        arch = row["architecture"]
+        apk.verify_local_apk(argparse.Namespace(
+            apk=root/names[arch], imagebuilder_host=hosts[arch], apk_sha256=row["sha256"],
+            public_key=args.public_key, public_key_sha256=args.public_key_sha256,
+            version=args.version, target="linux-"+arch, binary=binaries[arch], sha256=approved[arch]))
+    native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == stamp
+                       for path, stamp in pins), "Release or trust inputs changed")
+    return args.receipt_sha256, ipk_pin
+
+
+def verify_main(argv):
+    parser = argparse.ArgumentParser(prog="build-native-apks.py --verify", allow_abbrev=False,
+                                     description="Verify both APKs and both feeds without signing or installing.")
+    for name in ("receipt-sha256", "ipk-receipt-sha256", "revision", "tree", "version", "amd64-sha256",
+                 "arm64-sha256", "public-key-sha256", "ipk-public-key-sha256"):
+        parser.add_argument("--"+name, action=apk.STAGE.SingleInput, required=True, type=nonempty)
+    for name in ("pair", "amd64-host", "arm64-host", "ipk-amd64-host", "ipk-arm64-host",
+                 "amd64-binary", "arm64-binary", "public-key", "ipk-public-key"):
+        parser.add_argument("--"+name, action=apk.STAGE.SingleInput, required=True,
+                            type=lambda value: Path(nonempty(value)))
+    args = parser.parse_args(argv)
+    try:
+        apk_pin, ipk_pin = verify(args)
+        print("verified_openwrt_pair_sha256", apk_pin)
+        print("verified_openwrt_ipk_pair_sha256", ipk_pin)
+    except (ValueError, OSError, EOFError, RecursionError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"OpenWrt combined verification refused ({type(exc).__name__}).\\n")
+
+
 def main():
+    if sys.argv[1:2] == ["--verify"]:
+        return verify_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
 
     def option(name, *, path=False, **kwargs):

@@ -141,7 +141,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
 
 
 def verify(*, pair, receipt_sha256, revision, tree, version, amd64_host, arm64_host,
-           amd64_sha256, arm64_sha256, public_key, public_key_sha256):
+           amd64_sha256, arm64_sha256, public_key, public_key_sha256, observed=None):
     """Read a relocated pair without access to the build checkout, records or signing key."""
     approved = {"amd64": amd64_sha256, "arm64": arm64_sha256}
     hosts = {"amd64": amd64_host, "arm64": arm64_host}
@@ -203,6 +203,8 @@ def verify(*, pair, receipt_sha256, revision, tree, version, amd64_host, arm64_h
         native.require(checked == entry, "Verified feed differs from pair receipt")
     native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == stamp
                        for path, stamp in pins), "Pair or trust inputs changed")
+    if observed is not None:
+        observed.extend(pins)
     return receipt_sha256
 
 

@@ -1,4 +1,5 @@
 """Real native evidence, ELF and receipt; no key, Go invocation or signing tool."""
+import argparse
 import importlib.util
 import io
 import sys
@@ -575,6 +576,124 @@ class NativeAPKs(unittest.TestCase):
             pair.main()
         self.assertEqual(out.getvalue().split(), ["openwrt_pair_sha256", pins[0],
                                                  "openwrt_ipk_pair_sha256", pins[1]])
+
+    def received(self):
+        _, tool = self.combined()
+        pair.build(**self.options)
+        self.output = self.output.rename(self.root/"received")
+        options = {k: v for k, v in self.options.items()
+                   if k not in ("output", "native_version", "signing_key", "ipk_signing_key")}
+        options["public_key"] = self.public.rename(self.root/"other.pem")
+        options.update(pair=self.output, tree=self.source["sourceTree"],
+                       receipt_sha256=pair.native.digest(self.output/"openwrt-pair.json"),
+                       ipk_receipt_sha256=pair.native.digest(self.output/"opkg-24.10/openwrt-ipk-pair.json"))
+        for arch, record in self.records.items():
+            options[arch+"_binary"] = Path(json.loads(record.read_bytes())["path"])
+        tool.reset_mock()
+        usign = tool.side_effect
+
+        def verify_only(cmd, **kw):
+            if "verify" in cmd:
+                self.assertIn("--no-network", cmd)
+                self.assertEqual((Path(cmd[cmd.index("--keys-dir")+1])/"operator.pem").read_bytes(),
+                                 options["public_key"].read_bytes())
+                return
+            self.assertEqual(cmd[1], "-V")
+            usign(cmd, **kw)
+
+        def dump(cmd, env, fd):
+            root = Path(env["HOME"])/"root"
+            arch = next(a for a in self.records if cmd[0] == str(options[a+"_host"]/"bin/apk"))
+            self.assertEqual(pair.native.digest(root/"usr/sbin/happy"), options[arch+"_sha256"])
+            def acl(p):
+                return dict(user="root", group="root", mode=p.stat().st_mode & 0o777)
+            paths, size = [], 0
+            for directory in [root, *(p for p in root.rglob("*") if p.is_dir())]:
+                row = dict(acl=acl(directory), files=[])
+                if directory != root:
+                    row["name"] = str(directory.relative_to(root))
+                for p in directory.iterdir():
+                    if p.is_file():
+                        size += p.stat().st_size
+                        row["files"].append(dict(name=p.name, acl=acl(p), size=p.stat().st_size,
+                                                 mtime=0, hash=pair.native.digest(p)))
+                paths.append(row)
+            info = dict(name="happy", version="1.2.3-r1", hashes="1"*40, origin="happy",
+                        arch=pair.apk.APK_ARCH["linux-"+arch], license="LicenseRef-Happy",
+                        description=pair.apk.DESCRIPTION, depends=list(pair.apk.APK_RUNTIME_DEPENDS))
+            info["installed-size"] = size
+            return json.dumps(dict(paths=paths, info=info)).encode()
+
+        tool.side_effect = verify_only
+        self.patch(pair.apk, "bounded_adbdump", side_effect=dump)
+        self.identity.side_effect = AssertionError("no producer checkout")
+        self.builder.side_effect = AssertionError("no new signing")
+        return options, tool
+
+    def test_verify_relocated_four_outputs_never_builds(self):
+        options, tool = self.received()
+        argv = [str(path), "--verify", *APKPairCLI().argv(options)[1:]]
+        before = {p:pair.native.digest(p) for p in self.output.rglob("*") if p.is_file()}
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+            pair.main()
+        self.assertEqual(out.getvalue().split(), ["verified_openwrt_pair_sha256", options["receipt_sha256"],
+                                                 "verified_openwrt_ipk_pair_sha256", options["ipk_receipt_sha256"]])
+        self.assertEqual(tool.call_count, 4)
+        self.assertEqual(before, {p:pair.native.digest(p) for p in self.output.rglob("*") if p.is_file()})
+        for extra in (["--signing-key", "/unused"], ["--pair", str(self.output)], ["--output", "/unused"]):
+            with patch.object(sys, "argv", argv+extra), patch.object(sys, "stderr", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit):
+                    pair.main()
+        self.assertEqual(tool.call_count, 4)
+
+    def test_four_require_both_trust_roots_same_release_and_exact_files(self):
+        options, _ = self.received()
+        for key in ("revision", "tree", "version", "public_key_sha256", "ipk_public_key_sha256",
+                    "amd64_sha256", "arm64_sha256", "receipt_sha256", "ipk_receipt_sha256",
+                    "arm64_binary", "ipk_arm64_host"):
+            wrong = {"version":"1.2.4-r1", "arm64_binary":options["amd64_binary"],
+                     "ipk_arm64_host":options["arm64_host"]}.get(key)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                pair.verify(argparse.Namespace(**{**options, key: wrong or "f"*len(options[key])}))
+        args = argparse.Namespace(**options)
+        for p in (next(self.output.glob("*.apk")), next(self.output.rglob("*.ipk")),
+                  self.output/"opkg-24.10/aarch64_generic/Packages.gz"):
+            data = p.read_bytes()
+            p.write_bytes(data+b"changed")
+            with self.subTest(p=p), self.assertRaises(ValueError):
+                pair.verify(args)
+            p.write_bytes(data)
+        (self.output/"extra").touch()
+        with self.assertRaises(ValueError):
+            pair.verify(args)
+
+    def test_four_missing_or_crossed_reapproved_legs(self):
+        options, _ = self.received()
+        record = self.output/"openwrt-pair.json"
+        receipt = json.loads(record.read_bytes())
+        x, y = receipt["artifacts"]
+        first = self.output/Path(x["path"]).name
+        first.rename(self.root/"absent")
+        with self.assertRaises(ValueError):
+            pair.verify(argparse.Namespace(**options))
+        (self.root/"absent").rename(first)
+        x["architecture"], y["architecture"] = y["architecture"], x["architecture"]
+        record.write_bytes(pair.native.json_bytes(receipt))
+        options["receipt_sha256"] = pair.native.digest(record)
+        with self.assertRaises(ValueError):
+            pair.verify(argparse.Namespace(**options))
+
+    def test_four_keep_first_family_pinned_across_other_verifier(self):
+        options, _ = self.received()
+        old = self.output/"opkg-24.10/x86_64/Packages.sig"
+        original = pair.apk.verify_local_apk
+        def replace(args):
+            result = original(args)
+            old.rename(self.root/args.target)
+            old.write_bytes((self.root/args.target).read_bytes())
+            return result
+        with patch.object(pair.apk, "verify_local_apk", side_effect=replace), self.assertRaises(ValueError):
+            pair.verify(argparse.Namespace(**options))
 
     def test_dual_feeds_reject_partial_or_crossed_options_before_signing(self):
         _, tool = self.combined()

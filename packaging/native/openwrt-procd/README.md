@@ -93,6 +93,26 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py \
 保存两份回执摘要，后续可用下文 `build-native-ipks.py --verify` 独立核对该子目录。
 不得将任一回执当作安装授权。旧单架构源命令保留原有目录结构。
 
+在另一台受信工作站上，用同一修订的源码、两个独立核准的 Linux 原生程序和四个对应的 ImageBuilder 核对整组。
+两份回执的 SHA-256、源码提交与树、版本、两个程序及公钥的 SHA-256 必须从独立可信渠道取得，不能从待验目录自填。
+复制完整输出（含 `opkg-24.10/`）；程序、公钥和工具分别由核验机提供，使用绝对路径，无需保留构建机路径。
+
+```sh
+python3 -B packaging/native/openwrt-procd/build-native-apks.py --verify \
+  --pair "$RECEIVED_PAIR" --receipt-sha256 "$APPROVED_APK_PAIR_SHA256" \
+  --ipk-receipt-sha256 "$APPROVED_IPK_PAIR_SHA256" \
+  --revision "$APPROVED_COMMIT" --tree "$APPROVED_TREE" --version "$PACKAGE_VERSION" \
+  --amd64-binary "$LINUX_AMD64" --amd64-sha256 "$APPROVED_AMD64_SHA256" \
+  --arm64-binary "$LINUX_ARM64" --arm64-sha256 "$APPROVED_ARM64_SHA256" \
+  --amd64-host "$APK_AMD64_IMAGEBUILDER_HOST" --arm64-host "$APK_ARM64_IMAGEBUILDER_HOST" \
+  --ipk-amd64-host "$IPK_AMD64_IMAGEBUILDER_HOST" --ipk-arm64-host "$IPK_ARM64_IMAGEBUILDER_HOST" \
+  --public-key "$OPERATOR_APK_PUBLIC_KEY" --public-key-sha256 "$APPROVED_APK_PUBLIC_SHA256" \
+  --ipk-public-key "$OPERATOR_IPK_PUBLIC_KEY" --ipk-public-key-sha256 "$APPROVED_OPKG_PUBLIC_SHA256"
+```
+
+成功后同时输出两份已核摘要。此命令只接受完整的四件组，只读核对收件与指定公钥，不签名、不安装，
+也不能证明设备已适配。原生程序与源码的对应关系依赖上游独立批准的摘要，不会重新编译。
+
 升级已有 APK 安装前，把新版包存为系统管理员拥有且其他用户不可修改的常规文件。包及其各级目录不可经由符号链接，所有上级目录须由 root 控制且组用户及其他用户均不可写。
 从可信源取得 [空间检查脚本](check-upgrade-space.sh)，复制到目标。先用独立批准的包 SHA-256 做只读空间检查，**通过后再停止服务**：
 
