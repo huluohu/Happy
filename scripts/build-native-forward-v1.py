@@ -22,6 +22,13 @@ To verify an existing candidate, repeat the same command with the independently
 approved --verify-archive-sha256 SHA256. This requires the original clean build
 inputs and Go toolchain. It reassembles a temporary bundle and compares its
 verified digest; it never publishes, replaces or runs the candidate.
+
+Add --native-handoff only to that verification command to obtain the
+helper review record for this specific forward bundle, not the sequence-1
+installer. Check upgradeFrom against the approved old release. Separately
+approve the handoff row and transfer bundleSHA256 and helperSHA256 through a
+trusted channel for scripts/receive-native-helper.py. This does not approve
+execution, compatibility, installation or rollback.
 """
 import argparse
 from contextlib import contextmanager
@@ -31,6 +38,9 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
+import tarfile
+import zlib
 import stat
 import subprocess
 import tempfile
@@ -221,6 +231,39 @@ def forward_target(path, pin):
         verify()
 
 
+def forward_handoff(args, built, output, inventory, old, source, receipt):
+    # The reviewed inventory has been reconstructed from the build records,
+    # not read out of the received tar. Only parse the matching strict rebuild.
+    helper = inventory["helper"]["sha256"]
+    product = inventory["product"]["sha256"]
+    previous, = (f["sha256"] for f in old["files"] if f["path"] == "happy")
+    relation = dict(releaseId=old["releaseId"], binarySHA256=previous,
+                    compatibilityEvidenceSHA256=args.evidence_sha256)
+    receiver = runpy.run_path(str(Path(__file__).with_name("receive-native-helper.py")))
+    with built.open("rb") as stream:
+        receiver["read_helper"](stream, args.arch, args.verify_archive_sha256, helper)
+        stream.seek(0)
+        with tarfile.open(fileobj=stream, mode="r:gz", tarinfo=receiver["Regular"]) as archive:
+            with receiver["check"]["select"](archive, "manifest.json", 256 << 10) as member:
+                raw = member.read()
+    require(hashlib.sha256(raw).hexdigest() == receipt["manifestSHA256"], "Different rebuilt manifest")
+    manifest = build.parse_closed_json(raw)
+    current, = (f["sha256"] for f in manifest["files"] if f["path"] == "happy")
+    require(current == product and manifest["sourceCommit"] == args.source
+            and manifest["sourceTree"] == source["sourceTree"]
+            and manifest["releaseId"] == receipt["releaseId"]
+            and type(manifest["releaseSequence"]) is int
+            and manifest["releaseSequence"] == args.sequence == old["releaseSequence"] + 1
+            and manifest["upgradeFrom"] == [relation], "Different forward relation")
+    require(build.source_identity() == source, "Source changed during forward handoff")
+    row = dict(arch=args.arch, bundle=output.name, bundleSHA256=args.verify_archive_sha256,
+               helperSHA256=helper)
+    return dict(handoff=dict(format="happy-native-review-v1", approved=False,
+                             sourceCommit=args.source, sourceTree=source["sourceTree"], artifacts=[row]),
+                upgradeFrom=dict(relation, releaseSequence=old["releaseSequence"],
+                                 manifestSHA256=args.manifest_sha256))
+
+
 class Once(argparse.Action):
     def __call__(self, parser, namespace, value, option_string=None):
         if getattr(namespace, self.dest, None) is not None:
@@ -244,7 +287,11 @@ def cli(argv=None):
         parser.add_argument("--" + name + "-sha256", action=Once, required=True)
     parser.add_argument("--verify-archive-sha256", action=Once,
                         help="reassemble and compare an existing pinned candidate without publishing")
+    parser.add_argument("--native-handoff", action="count", default=0,
+                        help="include the independently verified ABI1 forward helper review row")
     args = parser.parse_args(argv)
+    if args.native_handoff and (args.native_handoff != 1 or args.verify_archive_sha256 is None):
+        parser.error("supply --native-handoff once with --verify-archive-sha256")
     if (args.backup_metadata is None) != (args.receipt_sha256 is None):
         parser.error("--backup-metadata and --receipt-sha256 must be supplied together")
     verify = args.verify_archive_sha256 is not None
@@ -305,6 +352,8 @@ def cli(argv=None):
         if verify:
             require(receipt["archiveSHA256"] == args.verify_archive_sha256,
                     "Verified rebuild differs from reviewed forward archive")
+            if args.native_handoff:
+                receipt.update(forward_handoff(args, built, output, inventory, old, source, receipt))
             return dict(receipt, status="abi1-forward-reproduced", archive=output.name)
         build.publish_native_bundle(built, output)
         return dict(receipt, archive=output.name)
@@ -313,5 +362,6 @@ def cli(argv=None):
 if __name__ == "__main__":
     try:
         print(json.dumps(cli(), sort_keys=True))
-    except (ValueError, OSError, KeyError, TypeError, RecursionError, RuntimeError, subprocess.CalledProcessError):
+    except (ValueError, OSError, KeyError, TypeError, RecursionError, RuntimeError, subprocess.CalledProcessError,
+            tarfile.TarError, EOFError, zlib.error):
         raise SystemExit("Forward build refused: check reviewed inputs, source, output and native validation") from None

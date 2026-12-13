@@ -1,6 +1,9 @@
 """Only exercise the ABI1 build wiring with synthetic inputs. Never run Go or install."""
 from hashlib import sha256
 import json
+import gzip
+import io
+import tarfile
 from pathlib import Path
 import runpy
 import tempfile
@@ -117,6 +120,106 @@ class Forward(unittest.TestCase):
         with self.assertRaises((ValueError, OSError)):
             cli(self.opts)
         self.assertEqual(self.called, 0)
+
+    def handoff_fixture(self, arch, fault=None):
+        # Simulate the Go bundler only. The CLI, reviewed input checks and
+        # helper receiver below consume real private USTAR / gzip bytes.
+        self.args[1] = self.old["arch"] = self.proof["arch"] = self.proof["execution"]["arch"] = arch
+        self.retained = self.retained.with_name(arch + "-inventory.json")
+        machine = 62 if arch == "amd64" else 183
+        elf = b"\x7fELF\x02\x01\x01" + bytes(11) + machine.to_bytes(2, "little") + bytes(44)
+        payload = {"happy": elf + b"program", "happy-native": elf + b"helper"}
+        for kind, name in (("product", "happy"), ("helper", "happy-native")):
+            self.inventory[kind].update(arch=arch, sha256=digest(payload[name]),
+                                        isa="v1" if arch == "amd64" else "v8.0")
+        self.proof["new"]["binarySHA256"] = digest(payload["happy"])
+        self.seal()
+        if fault == "helper":
+            payload["happy-native"] += b"other"
+
+        def bundled(cmd, **kwargs):
+            opts = dict(zip(cmd[5::2], cmd[6::2]))
+            files = dict(payload)
+            for item in json.loads(Path(opts["--inventory"]).read_bytes())["compatibilityFiles"]:
+                files[item["path"]] = Path(item["sourcePath"]).read_bytes()
+            relation = dict(releaseId=self.old["releaseId"], binarySHA256=digest(b"happy"),
+                            compatibilityEvidenceSHA256=digest(self.evidence.read_bytes()))
+            if fault == "old":
+                relation["releaseId"] = "another"
+            if fault == "proof":
+                relation["compatibilityEvidenceSHA256"] = "e"*64
+            manifest = dict(self.old, releaseId=opts["--release-id"], releaseSequence=4,
+                            sourceCommit=self.source["sourceCommit"], sourceTree=self.source["sourceTree"],
+                            upgradeFrom=[relation], files=[])
+            if fault == "sequence":
+                manifest["releaseSequence"] = 1
+            if fault == "source":
+                manifest["sourceTree"] = "7"*40
+            if fault == "arch":
+                manifest["arch"] = "arm64"
+            for name, raw in sorted(files.items()):
+                manifest["files"].append(dict(path=name, sha256=digest(raw), size=len(raw),
+                                              mode=0o755 if name in payload else 0o644))
+            files["manifest.json"] = build.json_bytes(manifest)
+            target = io.BytesIO()
+            with tarfile.open(fileobj=target, mode="w", format=tarfile.USTAR_FORMAT) as out:
+                for name, raw in sorted(files.items()):
+                    item = tarfile.TarInfo(name)
+                    item.size, item.mode = len(raw), 0o755 if name in payload else 0o644
+                    out.addfile(item, io.BytesIO(raw))
+            body = gzip.compress(target.getvalue(), mtime=0)
+            Path(opts["--out"]).write_bytes(body)
+            record = dict(operation="bundle", status="built", code="", archiveSHA256=digest(body),
+                          manifestSHA256=digest(files["manifest.json"]))
+            return build.subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(record).encode())
+
+        with patch.object(build.subprocess, "run", bundled):
+            prior = cli(self.opts)
+            self.assertNotIn("handoff", prior)
+            if arch == "arm64":
+                self.export()
+            args = self.opts + ["--verify-archive-sha256", prior["archiveSHA256"], "--native-handoff"]
+            if fault == "replaced":
+                handoff = entry["forward_handoff"]
+
+                def replace(*values):
+                    result = handoff(*values)
+                    original = self.output / prior["archive"]
+                    other = self.root / "swapped"
+                    other.write_bytes(original.read_bytes())
+                    other.replace(original)
+                    return result
+
+                with patch.dict(cli.__globals__, forward_handoff=replace):
+                    cli(args)
+                self.fail("replaced archive accepted")
+            checked = cli(args)
+        self.assertFalse(checked["upgradeAuthorized"] or checked["runtimeVerified"])
+        self.assertEqual(checked["handoff"], dict(format="happy-native-review-v1", approved=False,
+            sourceCommit=self.source["sourceCommit"], sourceTree=self.source["sourceTree"],
+            artifacts=[dict(arch=arch, bundle=prior["archive"], bundleSHA256=prior["archiveSHA256"],
+                            helperSHA256=self.inventory["helper"]["sha256"])]))
+        self.assertEqual(checked["upgradeFrom"]["releaseId"], "previous")
+        self.assertEqual(checked["upgradeFrom"]["releaseSequence"], 3)
+        self.assertNotIn(str(self.root), json.dumps(checked))
+
+    def test_forward_handoff_both_architectures(self):
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch):
+                self.handoff_fixture(arch)
+
+    def test_forward_handoff_rejects_mismatched_rebuild(self):
+        for fault in ("helper", "old", "proof", "sequence", "source", "arch", "replaced"):
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                self.handoff_fixture("amd64", fault)
+            next(self.output.glob("*.tar.gz")).rename(self.root / fault)
+
+    def test_forward_handoff_never_builds_without_an_archive_pin(self):
+        with patch("sys.stderr", io.StringIO()):
+            for flags in (["--native-handoff"], ["--native-handoff"]*2 + ["--verify-archive-sha256", "1"*64]):
+                with self.assertRaises(SystemExit):
+                    cli(self.opts + flags)
+        self.assertFalse(self.output.exists())
 
     def test_forwards_only_reviewed_bytes(self):
         result = cli(self.opts)
