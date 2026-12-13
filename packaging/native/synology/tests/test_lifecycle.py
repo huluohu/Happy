@@ -284,6 +284,74 @@ exec /bin/sleep 40
             self.assertEqual(self.invoke("preupgrade"), 0, old)
         self.assertEqual({p.name:p.read_bytes() for p in self.app.iterdir()}, before)
 
+    def test_upgrade_waits_for_local_maintenance_without_touching_owner_state(self):
+        self.install()
+        path = self.app/"state.json.lock"
+        self.assertEqual(self.invoke("preupgrade"), 0)
+        self.assertFalse(path.exists())
+        self.enroll()
+        path.touch(mode=0o600)
+        before = {p.name:p.read_bytes() for p in self.app.iterdir()}
+        stamp = path.stat()
+        with path.open("r+b") as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(self.invoke("status"), 3)
+            for hook in ("preupgrade", "preuninst", "postuninst"):
+                result = subprocess.run([self.scripts/hook], env=dict(self.env, SYNOPKG_PKG_STATUS="UPGRADE"),
+                                        capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, 4)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr, b"Happy upgrade refused: application state is busy; "
+                                                b"finish local maintenance and retry.\n")
+        for hook in ("preupgrade", "preuninst"):
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 0)
+        self.assertTrue(os.path.samestat(path.stat(), stamp))
+        self.assertEqual({p.name:p.read_bytes() for p in self.app.iterdir()}, before)
+
+    def test_upgrade_holds_local_maintenance_lock_through_grant_withdrawal(self):
+        self.install()
+        self.enroll()
+        path = self.app/"state.json.lock"
+        path.touch(mode=0o600)
+        script = self.scripts/"postuninst"
+        original = '                os.unlink("enable", dir_fd=directory)'
+        self.assertIn(original, script.read_text())
+        probe = """                with (app/"state.json.lock").open("r+b") as observer:
+                    try:
+                        fcntl.flock(observer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        pass
+                    else:
+                        raise AssertionError("lock released before grant withdrawal")
+"""
+        script.write_text(script.read_text().replace(original, probe+original))
+        self.assertEqual(self.invoke("postuninst", "UPGRADE"), 0)
+        self.assertFalse((self.app/"enable").exists())
+        with path.open("r+b") as observer:
+            fcntl.flock(observer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_upgrade_rejects_unverified_maintenance_lock(self):
+        self.install()
+        self.enroll()
+        path = self.app/"state.json.lock"
+        grant = (self.app/"enable").read_bytes()
+        path.touch(mode=0o644)
+        path.chmod(0o644)
+        self.assertEqual(self.invoke("preupgrade"), 4)
+        path.chmod(0o600)
+        path.write_bytes(b"foreign")
+        self.assertEqual(self.invoke("preupgrade"), 4)
+        self.assertEqual(path.read_bytes(), b"foreign")
+        path.unlink()
+        path.symlink_to(self.app/"enable")
+        self.assertEqual(self.invoke("preupgrade"), 4)
+        self.assertTrue(path.is_symlink())
+        path.unlink()
+        os.mkfifo(path, 0o600)
+        self.assertEqual(self.invoke("preupgrade"), 4)
+        self.assertTrue(path.is_fifo())
+        self.assertEqual((self.app/"enable").read_bytes(), grant)
+
     def test_upgrade_never_replaces_missing_owner_root(self):
         self.install()
         self.enroll()

@@ -372,7 +372,7 @@ def version_parts(text):
     return features + [0]*(3-len(features)), build
 
 
-def removal_grant(app, lock, hook, pin):
+def removal_grant(app, lock, hook, pin, check_upgrade=None):
     # DSM calls preupgrade from the incoming package. Only the outgoing
     # package can identify which grant it is entitled to withdraw.
     directory = os.open("happy", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=lock)
@@ -395,9 +395,54 @@ def removal_grant(app, lock, hook, pin):
             current = os.stat("enable", dir_fd=directory, follow_symlinks=False)
             require(os.path.samestat(seen, current) and current.st_ctime_ns == seen.st_ctime_ns)
             if hook == "postuninst":
+                if check_upgrade is not None:
+                    check_upgrade()
                 os.unlink("enable", dir_fd=directory)
                 os.fsync(directory)
     finally:
+        os.close(directory)
+
+
+def upgrade_removal_grant(app, lock, hook, pin):
+    # A stopped monitor does not exclude a local owner-maintenance command.
+    # Match core.lockState, but do not create locks for old installations.
+    # DSM runs separate callbacks. This lease only covers the current hook;
+    # recheck it here even when the previous hook reported success.
+    directory = os.open("happy", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=lock)
+    state = None
+    try:
+        require(os.path.samestat(os.fstat(directory), app.lstat()))
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        names = os.listdir(directory)
+        require("active" not in names and not any(n.startswith("stopped-") for n in names))
+        name = "state.json.lock"
+        if name in names:
+            before = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and before.st_size == 0
+                    and stat.S_IMODE(before.st_mode) == 0o600 and before.st_uid == os.getuid())
+            state = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+            require(os.path.samestat(before, os.fstat(state)))
+            try:
+                fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("Happy upgrade refused: application state is busy; finish local maintenance and retry.",
+                      file=sys.stderr)
+                raise
+
+        def check():
+            require(os.path.samestat(os.fstat(directory), app.lstat()))
+            if state is None:
+                require(name not in os.listdir(directory))
+            else:
+                state_entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                require(os.path.samestat(before, state_entry) and before.st_ctime_ns == state_entry.st_ctime_ns)
+
+        check()
+        removal_grant(app, lock, hook, pin, check)
+        check()
+    finally:
+        if state is not None:
+            os.close(state)
         os.close(directory)
 
 
@@ -474,7 +519,9 @@ def main(hook, pin, version, args):
         # DSM pre-hooks are checks only. Never enqueue a status request
         # against a live monitor; still test the lease if no marker exists.
         require(service(app, "check-stopped") == 3)
-        if hook in ("preupgrade", "preuninst", "postuninst"):
+        if phase == "UPGRADE" and hook in ("preupgrade", "preuninst", "postuninst"):
+            upgrade_removal_grant(app, lock, hook, pin)
+        elif hook in ("preuninst", "postuninst"):
             removal_grant(app, lock, hook, pin)
         elif hook in ("postinst", "postupgrade"):
             product(target, pin).close()
