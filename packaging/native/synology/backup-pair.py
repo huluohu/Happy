@@ -287,6 +287,14 @@ def verify_cold(args, candidates=None, journal=None):
                             inspect=args.mode == "inspect-inactive-v2")
 
 
+def require_candidate_path(path):
+    # Even a private directory on a separate volume with the approved inode
+    # may belong to another DSM installation. Keep both copy modes outside it.
+    need(path.is_absolute() and path.anchor == "/" and ".." not in path.parts
+         and not any(p.startswith("@") for p in path.parts)
+         and path != Path("/var/packages") and not str(path).startswith("/var/packages/"))
+
+
 def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False):
     # Read only the original media name, never inspect or follow it.
     binding = json.loads(original)
@@ -297,10 +305,8 @@ def prepare_cold(record, pin, candidates, original, output, base, seen, device, 
     if journal is not None:
         locations.append(journal[:2])
     for path, _ in locations:
-        need(path.is_absolute() and path.anchor == "/" and ".." not in path.parts
-             and not any(p.startswith("@") for p in path.parts)
-             and path != Path("/var/packages") and not str(path).startswith("/var/packages/") and old != path
-             and old not in path.parents and path not in old.parents)
+        require_candidate_path(path)
+        need(old != path and old not in path.parents and path not in old.parents)
     profiles = {}
     for role, archive_name in (("app", "app"), ("store", "media")):
         members = {k: (v["size"], v["sha256"]) for k, v in record["members"][archive_name].items()}
@@ -625,6 +631,9 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
         need(recipients is None and candidates is None
              and not any(k.startswith("SYNOPKG_") for k in os.environ))
     need(candidates is None or (recipients is not None and set(candidates) == {"app", "store"}))
+    if candidates is not None:
+        for path, _ in candidates.values():
+            require_candidate_path(path)
     if upgrade is not None:
         prior, upcoming, seal = upgrade
         need(v2 and previous is not None and prior != upcoming

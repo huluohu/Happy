@@ -375,6 +375,29 @@ else:
         self.assertEqual(before, untouched())
         self.assertFalse((self.f.app/"enable").exists())
 
+    def test_same_source_rejects_package_owned_candidate_paths_before_either_write(self):
+        self.prepare_fixture()
+        before = {p: (p.stat().st_ino, p.stat().st_ctime_ns, p.stat().st_size)
+                  for root in (self.f.app, self.store, self.pair) for p in root.iterdir()}
+        for role, reserved in (("app", "@appdata"), ("store", "@appstore")):
+            with self.subTest(role=role):
+                # Model another volume with a private, empty package directory
+                # and a matching explicit parent pin. Neither side may be staged.
+                root = self.f.base/"volume9"/reserved/"Other"/"empty"
+                root.mkdir(parents=True, mode=0o700)
+                st = root.stat()
+                option = self.options.index("--candidate-"+role)
+                approved = self.options[:]
+                self.options[option+1] = str(root)
+                self.options[option+3] = f"{st.st_dev}:{st.st_ino}"
+                self.prepare()
+                self.options = approved
+                for path in (root, self.app_out, self.media_out):
+                    self.assertEqual(list(path.iterdir()), [])
+        self.assertEqual(before, {p: (p.stat().st_ino, p.stat().st_ctime_ns, p.stat().st_size)
+                                  for root in (self.f.app, self.store, self.pair) for p in root.iterdir()})
+        self.prepare(ok=True)
+
     def test_preparation_rejects_conflicts_before_either_write(self):
         self.prepare_fixture()
         self.prepare(confirm="private-plaintext")
