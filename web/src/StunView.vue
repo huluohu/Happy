@@ -194,12 +194,6 @@ const status = (j: Job): MessageKey =>
         : "unknown";
 const described = (n: string) =>
   field.value === n ? "stun-help stun-error" : "stun-help";
-function request<T>(path: string, body: unknown) {
-  return authenticationTransaction(
-    () => api<T>(path, body),
-    () => alive,
-  );
-}
 function report(e: unknown) {
   error.value =
     e instanceof Error
@@ -607,27 +601,52 @@ async function execute() {
   }
 }
 async function cancel() {
-  if (
-    !props.active ||
-    !owner.value ||
-    busy.value ||
-    approval.submitted ||
-    !approval.plan
-  )
-    return;
-  const identity = props.state.identityVersion,
-    l = lease();
+  const plan = approval.plan;
+  if (held.value || !plan || approval.jobId) return;
+  const { version, identityVersion, sessionStamp, ownerStamp } = props.state,
+    token = gate.begin(version, identityVersion ?? 0),
+    l = lease(),
+    key = approval.key;
+  const unsent = () =>
+    alive &&
+    approval.plan === plan &&
+    approval.key === key &&
+    !approval.submitted &&
+    !approval.jobId &&
+    !observedJobs.value.some((row) => row.planId === plan.id);
+  const current = () =>
+    unsent() &&
+    props.active &&
+    owner.value &&
+    !props.blocked &&
+    !props.state.writeBlocked &&
+    !pending.value &&
+    sessionStamp === props.state.sessionStamp &&
+    ownerStamp === props.state.ownerStamp &&
+    gate.accepts(token, props.state.version, props.state.identityVersion ?? 0);
+  if (!current()) return;
   busy.value = true;
   error.value = "";
   try {
-    await request("cancel", { planId: approval.plan.id });
-    if (alive && identity === props.state.identityVersion) clear();
+    const result = await authenticationTransaction(
+      () => api<{ status: string }>("cancel", { planId: plan.id }),
+      current,
+    );
+    if (!current()) return;
+    if (result?.status !== "cancelled") throw new Error("connection_unknown");
+    clear();
   } catch (e) {
-    if (alive && identity === props.state.identityVersion) report(e);
+    if (!current()) return;
+    // An evicted unsent preview needs no execution to leave review.
+    // This is never evidence about a submitted probe or its result.
+    if (e instanceof APIError && e.code === "plan_missing") clear();
+    else report(e);
   } finally {
     if (alive) {
+      const stale = unsent() && !current();
+      if (stale) approval.clear();
       busy.value = false;
-      await restore(l);
+      if (!stale) await restore(l);
     }
   }
 }
@@ -1077,6 +1096,7 @@ onUnmounted(() => {
     </section>
     <ConfigurationReview
       v-if="approval.plan"
+      :key="approval.plan.id"
       review-id="stun-review"
       :plan="approval.plan"
       :locale="locale"

@@ -1780,3 +1780,177 @@ test("STUN profile comparison never skips a more recent failure, changed route o
     !host.nodes().some((n) => n.props.id === "stun-compare-" + config.name),
   );
 });
+
+test("STUN cancels only the original unsent review and can leave a missing preview", async (t) => {
+  class Rejection extends Error {
+    code: string;
+    constructor(code: string) {
+      super(code);
+      this.code = code;
+    }
+  }
+  for (const change of [
+    "missing probe",
+    "missing setup",
+    "confirmed",
+    "unconfirmed",
+    "transport",
+    "untyped",
+    "owner",
+    "session",
+    "revision",
+    "leave-return",
+    "changed draft",
+    "observed",
+    "other operation",
+    "lost after submit",
+    "late owner",
+  ]) {
+    await t.test(change, async (t) => {
+      const lock = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<void>();
+      const calls: string[] = [];
+      const setup = change === "missing setup" || change === "changed draft";
+      const previewPath = setup ? "preview" : "stun/probe-preview";
+      let previews = 0;
+      const host = harness(
+        async (path, body) => {
+          calls.push(path);
+          if (path === previewPath)
+            return {
+              id: "review-" + ++previews,
+              actor: "owner",
+              version: 2,
+              identityVersion: 1,
+              digest: "a".repeat(64),
+              before: config,
+              after: setup ? body : config,
+              expires: "2099-01-01T00:00:00Z",
+              ...(setup ? {} : { operation: "stun.binding" }),
+            };
+          if (path === "stun/probe-execute") throw new Rejection("connection_unknown");
+          assert.equal(path, "cancel");
+          assert.equal(body.planId, "review-1");
+          await response.promise;
+          if (change === "confirmed" || calls.length === 3)
+            return { status: "cancelled" };
+          if (change === "unconfirmed") return {};
+          if (change === "untyped") throw Error("plan_missing");
+          throw new Rejection(
+            change === "transport" ? "connection_unknown" : "plan_missing",
+          );
+        },
+        async (action, current) => {
+          if (calls.length) await lock.promise;
+          if (current && !current()) throw Error("authentication_superseded");
+          return action();
+        },
+        {
+          components: ["./ConfigurationReview.vue"],
+          globals: { Error },
+          api: { APIError: Rejection },
+        },
+      );
+      const m = host.mount("StunView.vue", {
+        locale: "en",
+        active: true,
+        blocked: false,
+        recovery: null,
+        state: {
+          version: 2,
+          identityVersion: 1,
+          canWrite: true,
+          writeBlocked: false,
+          sessionStamp: "a".repeat(64),
+          ownerStamp: "b".repeat(64),
+          services: [structuredClone(config)],
+          jobs: [],
+        },
+      });
+      t.after(() => m.app.unmount());
+      const button = (label: string) =>
+        host.nodes().find((n) => n.type === "button" && n.text?.trim() === label)!;
+      const preview = async () => {
+        if (!setup) return click(host.id("stun-probe-" + config.name));
+        await host
+          .nodes()
+          .find((n) => n.type === "form")!
+          .props.onSubmit({ preventDefault() {} });
+        await flush();
+      };
+      if (setup) {
+        await click(button(messages.en.stunEdit));
+        await set(host.id("stun-enabled"), false);
+      }
+      await preview();
+      const cancel = button(messages.en.cancel);
+      if (change === "lost after submit") {
+        lock.resolve();
+        await click(button(messages.en.execute));
+        await click(cancel);
+        assert.ok(host.id("stun-receipt"));
+        assert.deepEqual(calls, [previewPath, "stun/probe-execute"]);
+        return;
+      }
+      await click(cancel);
+      const state = m.props.state;
+      if (change === "owner") state.ownerStamp = "c".repeat(64);
+      if (change === "session") state.sessionStamp = "c".repeat(64);
+      if (change === "revision") state.identityVersion++;
+      if (change === "changed draft") await set(host.id("stun-server"), "[::1]:16678");
+      if (change === "other operation") m.props.blocked = true;
+      if (change === "observed")
+        state.jobs = [
+          {
+            ...job,
+            service: config.name,
+            planId: "review-1",
+            status: "running",
+            stun: undefined,
+          },
+        ];
+      if (change === "leave-return") {
+        m.props.active = false;
+        await flush();
+        m.props.active = true;
+      }
+      await flush();
+      lock.resolve();
+      await flush();
+      if (change === "late owner") state.ownerStamp = "d".repeat(64);
+      response.resolve();
+      await flush();
+      const stale = [
+        "owner",
+        "session",
+        "revision",
+        "leave-return",
+        "changed draft",
+        "observed",
+        "other operation",
+      ].includes(change);
+      assert.deepEqual(calls, stale ? [previewPath] : [previewPath, "cancel"]);
+      if (change === "observed") {
+        assert.ok(button(messages.en.cancel).props.disabled);
+        return;
+      }
+      if (change === "other operation") {
+        m.props.blocked = false;
+        await flush();
+      }
+      const retry = ["unconfirmed", "transport", "untyped"].includes(change);
+      assert.equal(Boolean(button(messages.en.cancel)), retry);
+      if (retry) {
+        await click(button(messages.en.cancel));
+        assert.deepEqual(calls, [previewPath, "cancel", "cancel"]);
+        assert.ok(!button(messages.en.cancel));
+      }
+      await preview();
+      assert.ok(button(messages.en.cancel));
+      assert.equal(previews, 2);
+      const before = calls.slice();
+      await click(cancel);
+      assert.deepEqual(calls, before);
+    });
+  }
+});
