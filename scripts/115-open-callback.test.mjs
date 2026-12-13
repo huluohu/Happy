@@ -382,3 +382,107 @@ for(const mode of ["fresh","device","wrong","missing","hidden","replaced","lost"
     if(mode==="denied")assert.equal(feedback.textContent,"official115ReviewChanged");
   });
 }
+
+for(const mode of ["start","stop","lost-start","lost-stop","expired-poll","hidden-stop","cancelled","stop-after-retire","active-between","stop-pending","lost-stop-status"]){
+  test("115 scheduled read stale status: "+mode,async()=>{
+    const body=new Element("body"),root=new Element("main"),feedback=new Element("p");
+    body.append(root);body.append(feedback);
+    const page={body,hidden:false,createElement:tag=>new Element(tag),getElementById:id=>id==="workspace"?root:feedback};
+    const original={available:true,connected:true,authorized:true,folder:"0",official115ReadRevision:"c".repeat(64)};
+    const prefix="/api/cloud-storage/115-open/";
+    const starting=["start","lost-start","expired-poll","cancelled","active-between"].includes(mode);
+    const idle={state:"idle",active:false,rounds:0,copied:0,kept:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0,skipped:0};
+    const active={...idle,source:"0",destination:"library",state:"waiting",active:true};
+    const stopped={...active,state:"stopped",active:false,rounds:1,copied:1};
+    const before=starting?idle:active;
+    const calls=[],polls=[];
+    let release,status=before,hold=false,finish;
+    const fetch=async(url,init)=>{
+      if(url==="/api/state")return result({sessionStamp:"local"});
+      if(url==="/api/files/folders?parent=root")return result({current:{name:"library",id:"root",revision:5},version:6,generation:7,children:[]});
+      if(!url.startsWith(prefix))return result({available:false});
+      const op=url.slice(prefix.length);
+      calls.push(op);
+      if(op==="status")return result(original);
+      if(op==="schedule/status"){
+        if(hold){
+          hold=false;
+          return new Promise(resolve=>{release=resolve;});
+        }
+        if(mode==="lost-stop-status"&&status===stopped)throw Error("status lost");
+        return result(status);
+      }
+      if(op==="schedule/start"||op==="schedule/stop"){
+        status=starting?active:stopped;
+        if(mode==="stop-pending"&&!finish)await new Promise(done=>{finish=done;});
+        if(mode==="hidden-stop")page.hidden=true;
+        if(mode.startsWith("lost-"))throw Error("reply lost");
+        return result(starting?active:{stopped:true});
+      }
+      throw Error("unexpected");
+    };
+    await vm.runInNewContext(source,{document:page,window:{setInterval:fn=>polls.push(fn)},fetch,queueMicrotask,setTimeout,URL});
+    await tick();
+    const pane=root.all().find(node=>node.id==="provider-115-open");
+    const control=key=>pane.querySelector("[data-schedule-"+key+"]");
+    const stop=control("stop"),choose=control("choose"),receipt=control("receipt");
+    assert.equal(receipt.dataset.state,before.state);
+    if(starting)await choose.click();
+    const start=control("start");
+    if(mode==="cancelled"){
+      await pane.all().find(n=>n.textContent==="cancelFill").click();
+      await start.click();
+      assert.deepEqual(calls,["status","schedule/status"]);
+      return;
+    }
+    if(mode==="active-between"){
+      for(status of [active,stopped]){
+        for(const poll of polls)poll();
+        await tick();
+      }
+      await start.click();
+      assert.equal(calls.includes("schedule/start"),false);
+      assert.ok(!start.isConnected&&!choose.hidden);
+      await choose.click();
+      await control("start").click();
+      assert.equal(calls.filter(x=>x==="schedule/start").length,1);
+      return;
+    }
+    if(mode==="stop-after-retire"){
+      status=stopped;
+      for(const poll of polls)poll();
+      await tick();
+      assert.ok(stop.hidden);
+      await stop.click();
+      assert.equal(calls.includes("schedule/stop"),false);
+      return;
+    }
+    hold=true;
+    for(const poll of polls)poll();
+    await tick();
+    assert.ok(release);
+    const run=starting?start.click():stop.click();
+    if(mode==="stop-pending"){
+      await tick();
+      const again=stop.click();finish();await again;
+    }
+    await run;
+    if(mode==="hidden-stop"){
+      page.hidden=false;
+      for(const poll of polls)poll();
+      await tick();
+    }
+    release(result(mode==="expired-poll"?{...stopped,state:"auth-failed"}:before));
+    await tick();
+    if(mode==="lost-stop-status"){
+      assert.ok(stop.hidden);
+      await stop.click();
+      assert.equal(calls.filter(x=>x==="schedule/stop").length,1);
+      return;
+    }
+    assert.equal(receipt.dataset.state,status.state);
+    assert.equal(stop.hidden,!starting);
+    assert.equal(choose.hidden,starting);
+    assert.deepEqual(calls,["status","schedule/status","schedule/status",...(starting?["status","schedule/start"]:["schedule/stop"]),"schedule/status"]);
+  });
+}

@@ -676,7 +676,7 @@
       }
       async function showScheduledImport(refreshBinding=null) {
         if(!scheduleEnabled||scheduleStatusRead||scheduleMutation||document.hidden||(baiduPair&&pendingLocalStop))return;
-        // A Baidu schedule mutation retires the pending read. Its late response
+        // An explicit schedule change can retire a pending read. Its late response
         // must neither restore old controls nor release a newer read's slot.
         const read={}, generation=pageGeneration, pendingEdit=baiduEditReceipt;
         scheduleStatusRead=read;
@@ -882,6 +882,12 @@
           }
           const before=scheduleActive;
           scheduleActive=!!result.active||(baiduPair&&result.presetLocked===true);
+          if(open115&&scheduleActive&&!before){
+            // An intervening run retires any unsubmitted destination, even
+            // if this same directory and grant are still valid after Stop.
+            schedulePick++;
+            schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+          }
           const firstBaiduStatus=baiduPair&&!baiduScheduleKnown;
           if(baiduPair){
             baiduScheduleKnown=true;
@@ -976,7 +982,7 @@
         scheduleSelection="";
         lastUploadIssue=null;
         if(alipanPair){alipanReceipt=null;alipanCheckKey=null;scheduleStatusRead=null;}
-        if(provider==="baidu")scheduleStatusRead=null; // Let the replacement view read its receipt immediately.
+        if(provider==="baidu"||open115)scheduleStatusRead=null; // Let the replacement view read its receipt immediately.
         scheduledCheck=null;
         scheduleEnabled=(open115&&!pair&&!outbound&&state.available)||(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
         schedulePick++;
@@ -1018,6 +1024,11 @@
         if(provider==="baidu")showBaiduStop(null);
         else{
           const stop=button(schedulePanel,t(pair?"baiduPairScheduleStop":outbound?"baiduUploadScheduleStop":"baiduScheduleStop"),async()=>{
+            if(open115){
+              if(!stop.isConnected||stop.hidden||!scheduleActive||scheduleMutation||document.hidden)return;
+              stop.hidden=true;
+              scheduleStatusRead=null;
+            }
             scheduleMutation=true;
             if(alipanPair)scheduleStatusRead=null;
             try{await req(provider,route+"/stop",{});}
@@ -1282,7 +1293,7 @@
               ownsMutation=true;
               scheduleMutation=true;
             }
-            if(inboundBaidu||baiduOutbound)scheduleStatusRead=null;
+            if(inboundBaidu||baiduOutbound||open115)scheduleStatusRead=null;
             if(baiduPair){
               scheduleStatusRead=null;
               clearBaiduScheduleCheck();
