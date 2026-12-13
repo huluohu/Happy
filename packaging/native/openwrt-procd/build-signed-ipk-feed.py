@@ -390,7 +390,7 @@ def verify_main(argv, *, retained=False, restore=False):
                      "Linux feed directory. No signing, installation, key import or device access."
                      if restore else "Verify a copied Happy IPK feed without installing or accessing a network."),
         allow_abbrev=False)
-    single = {"action": "append"} if restore else {}
+    single = {"action": STAGE.SingleInput}
     if restore:
         parser.add_argument("--output", type=Path, required=True, **single,
                             help="New absolute directory under a private 0700 parent; no overwrite.")
@@ -406,11 +406,6 @@ def verify_main(argv, *, retained=False, restore=False):
     opts = parser.parse_args(argv)
     target = selected_target(parser, opts)
     del opts.target
-    if restore:
-        for name, values in vars(opts).items():
-            if len(values) != 1:
-                parser.error("each approval and path is required exactly once")
-            setattr(opts, name, values[0])
     try:
         result = verify(opts.feed, opts.imagebuilder_host, opts.public_key, opts.public_key_sha256,
                         target=target, retained=opts if retained else None, restore_to=opts.output if restore else None)
@@ -432,9 +427,9 @@ def main():
     parser.add_argument("--target", choices=sorted(IPK_ARCH), action="append",
                         help="OpenWrt package target (default linux-amd64)")
     for name in ("binary", "imagebuilder-host", "signing-key", "public-key", "output"):
-        parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--sha256", required=True)
-    parser.add_argument("--version", required=True)
+        parser.add_argument("--" + name, type=Path, required=True, action=STAGE.SingleInput)
+    parser.add_argument("--sha256", required=True, action=STAGE.SingleInput)
+    parser.add_argument("--version", required=True, action=STAGE.SingleInput)
     args = parser.parse_args()
     try:
         digest = build(args.binary, args.sha256, args.version, args.imagebuilder_host,

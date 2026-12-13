@@ -542,16 +542,17 @@ def main():
         return verify_local_main(sys.argv[2:], retain=True)
     if sys.argv[1:2] == ["--verify-local-apk"]:
         return verify_local_main(sys.argv[2:])
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("binary", "imagebuilder-host", "signing-key", "public-key", "output"):
-        parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--sha256", required=True)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--target", choices=tuple(APK_ARCH), default="linux-amd64")
+        parser.add_argument("--" + name, required=True, action=STAGE.SingleInput, type=Path)
+    parser.add_argument("--sha256", required=True, action=STAGE.SingleInput)
+    parser.add_argument("--version", required=True, action=STAGE.SingleInput)
+    parser.add_argument("--target", choices=tuple(APK_ARCH), action=STAGE.SingleInput,
+                        help="OpenWrt package target (default linux-amd64)")
     args = parser.parse_args()
     try:
         digest = build(args.binary, args.sha256, args.version, args.imagebuilder_host,
-                       args.signing_key, args.public_key, args.output, args.target)
+                       args.signing_key, args.public_key, args.output, args.target or "linux-amd64")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"OpenWrt APK build refused or unconfirmed ({type(error).__name__}); verify destination before retrying.\n")
     print(f"verified_signed_apk_sha256 {digest}")
