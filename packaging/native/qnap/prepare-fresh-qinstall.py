@@ -197,6 +197,7 @@ happy_qdk_registry() (
     happy_qdk_field Install_Path "$SYS_QPKG_DIR" &&
     happy_qdk_field Shell "$SYS_QPKG_DIR/Happy.sh" &&
     happy_qdk_field RC_Number 101 &&
+    happy_qdk_links_match &&
     { [ "$#" = 0 ] || happy_qdk_field Enable "$1"; } && exit 0
     printf '%s\n' 'Happy registration not confirmed. Check App Center and service state before retrying.' >&2
     exit 1
@@ -225,7 +226,9 @@ def guard_callback_results(vendor):
     for function, replacement in (
         (b"call_defined_routine", CHECK_ROUTINE),
         (b"start_service", START_HOOK + CHECK_START),
-        (b"set_qpkg_status", REGISTRY + CHECK_STATUS),
+        # Reuse the uninstaller's literal-link comparison. Here the code
+        # runs directly, outside that script's expanding here-document.
+        (b"set_qpkg_status", LINK_CHECKS.replace(rb"\$", b"$") + REGISTRY + CHECK_STATUS),
     ):
         header = b"\n" + function + b"(){\n"
         QDK.need(vendor.count(header) == 1, "unexpected vendor callback header")

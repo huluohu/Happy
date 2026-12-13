@@ -130,7 +130,7 @@ get_version(){
                 expected = b"older\n" if value == "5.1.9" else b""
                 self.assertEqual(result.stdout, f"compared:{value}\nstore_config\n".encode() if valid else expected)
 
-    def test_readback_surrounds_post_install_enable_and_start(self):
+    def registration_fixture(self):
         template = (b"\ncall_defined_routine(){\n\t:\n}\n"
                     b"\nstart_service(){\n\t:\n}\n\nset_qpkg_status(){\n\t:\n}\n"
                     b"\npost_install(){\n\tregister_qpkg\n\tcall_defined_routine pkg_post_install\n}\n"
@@ -175,9 +175,58 @@ read_field(){
     echo "$value"
 }
 """
-        # Override only the actual service invocation, not the dispatch or its checks.
+        return template, fixture
+
+    def test_fresh_service_links_remain_exact_after_registration(self):
+        template, fixture = self.registration_fixture()
+        template = b"\n. qpkg.cfg\n" + template.replace(
+            b"\n\tregister_qpkg\n", b"\n\tget_qpkg_status\n\tlink_start_stop_script\n\tregister_qpkg\n")
+        body = guard.guard_local_actor(guard.guard_callback_results(template))
+        # The actual vendor callbacks, product and QTS registry never run.
+        # Use each profile's generated branches with real, disposable links.
+        body = body.replace(b". qpkg.cfg\n", b"happy_actor_v1=$PROFILE\n")
+        body = body.replace(b"\npost_install\n", rb"""
+happy_qdk_profile_matches(){ return 0; }
+link_start_stop_script(){ return 0; }
+get_qpkg_status(){ SYS_QPKG_SERVICE_ENABLED=TRUE; }
+happy_qdk_start_hook(){ echo start; }
+pkg_post_install(){
+    echo post
+    if [ -n "$CHANGE" ]; then
+        mv "$base/$CHANGE" "$base/held" && mv "$base/replacement" "$base/$CHANGE" || exit 95
+    fi
+}
+post_install
+""")
+        fixture = fixture.replace(b"/fixture", b'"$base"').replace(b"SYS_EXTRACT_DIR=/", b'SYS_EXTRACT_DIR="$base"')
+        for actor in ("", "local"):
+            for change in ("", "Happy.sh", "QS101Happy", "QK899Happy"):
+                with self.subTest(actor=actor, change=change), tempfile.TemporaryDirectory() as work:
+                    root = Path(work)
+                    (root/"Happy").mkdir()
+                    target = root/"Happy/Happy.sh"
+                    target.write_bytes(b"inert")
+                    (root/"Happy.sh").symlink_to(target)
+                    for name in ("QS101Happy", "QK899Happy"):
+                        (root/name).symlink_to(root/"Happy.sh")
+                    # Different literal target, even though it resolves to the same program.
+                    (root/"replacement").symlink_to("Happy/Happy.sh" if change == "Happy.sh" else target)
+                    result = subprocess.run(["/bin/sh"], input=fixture+body, capture_output=True, timeout=5,
+                        env=dict(PATH="/bin:/usr/bin", LC_ALL="C", base=work, SYS_INIT_DIR=work,
+                                 SYS_STARTUP_DIR=work, SYS_SHUTDOWN_DIR=work, PROFILE=actor, CHANGE=change))
+                    prefix = (b"disable\n" if actor else b"") + b"registered\npost\n"
+                    expected = prefix if change else prefix + (b"" if actor else b"enable\nstart\n") + b"installed\n"
+                    self.assertEqual((result.returncode, result.stdout), (int(bool(change)), expected), result.stderr)
+                    if change:
+                        self.assertTrue((root/"held").is_symlink())
+                        self.assertTrue((root/change).is_symlink())
+                        self.assertEqual(target.read_bytes(), b"inert")
+
+    def test_readback_surrounds_post_install_enable_and_start(self):
+        template, fixture = self.registration_fixture()
+        # Link identities are exercised separately on disposable directories.
         fragment = guard.guard_callback_results(template).replace(
-            b"\npost_install\n", b"\nhappy_qdk_start_hook(){ echo start; phase=start; }\npost_install\n")
+            b"\npost_install\n", b"\nhappy_qdk_links_match(){ :; }\nhappy_qdk_start_hook(){ echo start; phase=start; }\npost_install\n")
         def check(enabled, phase, field, fault, expected, rc):
             args = f"SYS_QPKG_SERVICE_ENABLED={enabled}\nfail_phase={phase}\nfail_field={field}\nfault={fault}\n"
             got = run(args.encode() + fixture + fragment)
