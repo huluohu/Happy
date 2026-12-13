@@ -482,6 +482,7 @@ def require_tracked_native_unit_template(root, source, record):
             record.get('mode') == 0o644 and record.get('size') == size and
             record.get('sha256') == hashlib.sha256(raw).hexdigest(),
             'Native unit template differs from exact source commit')
+    return raw
 
 
 def inventory(root, version, arch, source):

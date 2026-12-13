@@ -72,7 +72,22 @@ def pinned(path, pin, limit):
     return raw
 
 
-def reviewed_predecessor(folder, receipt_pin, manifest_pin):
+def verify_forward_unit(source, old, account, directory, unit):
+    # As in Go validateManifest, the predecessor must use the same embedded
+    # template as this ABI1 builder. Read its tracked blob, not a supplied path.
+    record, = (f for f in old["files"] if f["path"] == "happy.service.in")
+    template = build.require_tracked_native_unit_template(build.ROOT, source, record)
+    # RenderUnit binds numeric service identity and the immutable release
+    # directory. A self-consistent digest does not prove those settings.
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", old["releaseId"])
+            and ".." not in old["releaseId"], "Invalid native release ID")
+    expected = (template.replace(b"{{UID}}", str(account["UID"]).encode("ascii"))
+                .replace(b"{{GID}}", str(account["GID"]).encode("ascii"))
+                .replace(b"{{RELEASE}}", directory.encode("ascii")))
+    require(unit == expected, "Installed unit differs from the reviewed ABI1 release")
+
+
+def reviewed_predecessor(folder, receipt_pin, manifest_pin, *, forward_source=None):
     """Read only the five-file offline export; no backup data or installed tree."""
     require(folder.is_absolute() and folder.resolve() == folder
             and re.fullmatch("[a-f0-9]{32}", folder.name) and build.HASH.fullmatch(receipt_pin),
@@ -137,6 +152,9 @@ def reviewed_predecessor(folder, receipt_pin, manifest_pin):
                                          binarySHA256=binary, helperSHA256=helper,
                                          directory="/opt/happy/releases/" + old["releaseId"] + "-" + binary[:16]),
             "Installation release differs")
+    # The isolated metadata exporter does not require the build checkout.
+    if forward_source is not None:
+        verify_forward_unit(forward_source, old, account, installed["release"]["directory"], raw["happy.service"])
     return old
 
 
@@ -307,7 +325,8 @@ def cli(argv=None):
     require(inventory["format"] == "happy-native-inventory-v1" and not inventory["predecessors"]
             and not inventory["compatibilityFiles"] and build.json_bytes(original) == build.json_bytes(inventory), "Native inventory differs")
     if args.backup_metadata is not None:
-        old = reviewed_predecessor(args.backup_metadata, args.receipt_sha256, args.manifest_sha256)
+        old = reviewed_predecessor(args.backup_metadata, args.receipt_sha256, args.manifest_sha256,
+                                   forward_source=source)
     else:
         old = build.parse_closed_json(pinned(args.manifest, args.manifest_sha256, 256 << 10))
     raw = pinned(args.evidence, args.evidence_sha256, 128 << 10)

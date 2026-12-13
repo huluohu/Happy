@@ -34,6 +34,10 @@ class Forward(unittest.TestCase):
                         cliProfile="happy-060bf561-v1", files=[
                             dict(path=name, sha256=digest(name.encode()), size=9, mode=0o755)
                             for name in ("happy", "happy-native")], upgradeFrom=[])
+        self.template = (Path(__file__).resolve().parents[1] / build.ADAPTER /
+                         "internal/native/assets/happy.service.in").read_bytes()
+        self.old["files"].append(dict(path="happy.service.in", size=len(self.template),
+                                      mode=0o644, sha256=digest(self.template)))
         self.inventory = dict(format="happy-native-inventory-v1",
                               product=dict(sha256="2"*64), helper=dict(sha256="3"*64),
                               compatibilityFiles=[], predecessors=[])
@@ -91,6 +95,14 @@ class Forward(unittest.TestCase):
         if "merge-base" in cmd:
             self.assertEqual(cmd[-3:], ["--is-ancestor", "a"*40, "b"*40])
             return ""
+        if cmd[-1] == self.source["sourceCommit"] + "^{tree}":
+            return (self.source["sourceTree"] + "\n").encode()
+        if cmd[-1] == self.source["sourceCommit"] + ":" + build.ADAPTER + "/internal/native/assets/happy.service.in":
+            self.assertEqual(kwargs["env"]["GIT_NO_LAZY_FETCH"], "1")
+            if cmd[-3:-1] == ["cat-file", "-s"]:
+                return str(len(self.template)).encode()
+            self.assertEqual(cmd[-2], "show")
+            return self.template
         self.assertEqual(cmd[-1], "a"*40 + "^{tree}")
         return "d"*40 + "\n"
 
@@ -373,7 +385,7 @@ class Forward(unittest.TestCase):
                 cli(self.opts)
         self.assertFalse(list(self.output.iterdir()))
 
-    def export(self, *, scope="application-only-v1", changed=None, old=None):
+    def export(self, *, scope="application-only-v1", changed=None, old=None, unit_change=None):
         identity = "d" * 32
         folder = self.root / identity
         folder.mkdir(mode=0o700)
@@ -382,13 +394,18 @@ class Forward(unittest.TestCase):
                    paths=dict(releases="/opt/happy/releases", activation="/opt/happy/activation.json",
                               data="/var/lib/happy", control="/var/lib/happy-native",
                               unit="/etc/systemd/system/happy.service"), resources=[])
-        unit = b"synthetic unit"
         manifest = self.path.read_bytes()
         if old:
             manifest = build.json_bytes(old)
         release = dict(releaseID="previous", directory="/opt/happy/releases/previous-" + digest(b"happy")[:16],
                        binarySHA256=digest(b"happy"), helperSHA256=digest(b"happy-native"),
                        manifestSHA256=digest(manifest))
+        unit = self.template.replace(b"{{UID}}", b"400").replace(b"{{GID}}", b"401").replace(
+            b"{{RELEASE}}", release["directory"].encode("ascii"))
+        if unit_change:
+            altered = unit.replace(*unit_change)
+            self.assertNotEqual(altered, unit)
+            unit = altered
         install = dict(format="happy-installation-v1", installID=own["installID"], owner=own["owner"],
                        release=release, unitSHA256=digest(unit), retainedData=False)
         if changed:
@@ -414,6 +431,28 @@ class Forward(unittest.TestCase):
         self.assertEqual(checked["status"], "abi1-forward-reproduced")
         self.assertNotIn("sample", json.dumps(checked))
         self.assertEqual(self.called, 2)
+
+    def test_offline_unit_self_consistent_wrong_uid(self):
+        self.export(unit_change=(b"User=400", b"User=402"))
+        self.reject()
+
+    def test_offline_unit_self_consistent_wrong_gid(self):
+        self.export(unit_change=(b"Group=401", b"Group=403"))
+        self.reject()
+
+    def test_offline_unit_self_consistent_other_release(self):
+        self.export(unit_change=(b"/opt/happy/releases/previous-", b"/opt/happy/releases/another-"))
+        self.reject()
+
+    def test_offline_unit_self_consistent_media_as_app_data(self):
+        self.export(unit_change=(b"-data /var/lib/happy ", b"-data /mnt/files "))
+        self.reject()
+
+    def test_offline_unit_wrong_predecessor_template(self):
+        self.old["files"][-1]["sha256"] = digest(b"other template")
+        self.seal()
+        self.export()
+        self.reject()
 
     def test_offline_predecessor_rejects_wrong_owner(self):
         self.export(changed=lambda own, inst: own.update(installID="f"*32))
