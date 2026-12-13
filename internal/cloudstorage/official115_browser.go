@@ -157,7 +157,7 @@ func (c *BrowserConnection) WithOfficial115ImportSource(ctx context.Context, own
 		if err != nil {
 			return err
 		}
-		if call.Err() != nil || f.Entry != selected {
+		if !official115ReadAllowed(call) || f.Entry != selected {
 			return ErrIncomplete
 		}
 		return save(call, f)

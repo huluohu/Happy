@@ -11,13 +11,38 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
+
+type official115CloseHook struct {
+	io.ReadCloser
+	onClose func()
+}
+
+func (b *official115CloseHook) Close() error {
+	b.onClose()
+	return b.ReadCloser.Close()
+}
 
 func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 	for _, mode := range []string{"scheduled", "import", "download", "legacy"} {
-		for _, change := range []string{"unchanged", "rename", "same-size", "after-link", "after-data"} {
+		changes := []string{"unchanged", "rename", "same-size", "after-link", "after-data"}
+		if mode != "scheduled" {
+			changes = append(changes, "expiry-scan", "expiry-link", "expiry-prebody", "expiry-body", "expiry-final", "owner-guard")
+		}
+		if mode == "import" {
+			changes = append(changes, "expiry-before-save", "expiry-in-save")
+		}
+		for _, change := range changes {
 			t.Run(mode+"/"+change, func(t *testing.T) {
 				var scans, links, reads, saved int
+				now := time.Now()
+				end := now.Add(300 * time.Second)
+				expire := func(phase string) {
+					if change == phase {
+						now = end
+					}
+				}
 				const contentURL = "https://contents.example/file?fixture=1"
 				name, body := "only.txt", "first"
 				tr := official115TestTransport(func(r *http.Request) (*http.Response, error) {
@@ -39,6 +64,16 @@ func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 						if r.Method != "GET" || r.URL.Query().Get("cid") != "21" {
 							t.Fatal("wrong folder")
 						}
+						if scans > 2 {
+							switch {
+							case reads != 0:
+								expire("expiry-final")
+							case links != 0:
+								expire("expiry-prebody")
+							default:
+								expire("expiry-scan")
+							}
+						}
 						if scans > 2 && (mode != "legacy" || scans > 4) {
 							switch change {
 							case "rename":
@@ -59,6 +94,7 @@ func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 						return reply(map[string]any{"state": true, "code": 0, "data": []any{row}, "cid": 21, "offset": 0, "limit": 1, "count": 1, "cur": 1})
 					case official115FilesOrigin + official115Download:
 						links++
+						expire("expiry-link")
 						if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer owned-token" {
 							t.Fatal("unexpected link request")
 						}
@@ -66,10 +102,17 @@ func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 						return reply(map[string]any{"state": true, "code": 0, "data": map[string]any{"32": file}})
 					case "https://contents.example/file":
 						reads++
+						expire("expiry-body")
 						if r.URL.String() != contentURL || r.Method != "GET" || r.Header.Get("Authorization") != "" {
 							t.Fatal("unexpected body request")
 						}
-						return result(body)
+						response, e := result(body)
+						if change == "expiry-before-save" {
+							// The last scan has already succeeded when download returns
+							// and closes its data response, before local admission.
+							response.Body = &official115CloseHook{response.Body, func() { expire("expiry-before-save") }}
+						}
+						return response, e
 					default:
 						t.Fatal("unexpected transport request")
 						return nil, ErrScope
@@ -80,6 +123,7 @@ func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				c.clock = func() time.Time { return now }
 				start, err := c.Begin("owner")
 				if err != nil {
 					t.Fatal(err)
@@ -105,7 +149,20 @@ func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 				if err != nil || len(rows) != 1 || scans != 2 {
 					t.Fatal(err, scans)
 				}
-				save := func(_ context.Context, d Download) error {
+				if strings.HasPrefix(change, "expiry-") {
+					// A direct request does not inherit a scheduled job's lease guard.
+					ctx = context.Background()
+				}
+				if change == "owner-guard" {
+					ctx = job.Guard(context.Background(), func() bool { return false })
+				}
+				save := func(call context.Context, d Download) error {
+					if change == "expiry-in-save" {
+						if _, ok := call.Deadline(); !ok || call.Err() != nil {
+							t.Fatal("local admission missing a live operation deadline")
+						}
+						expire("expiry-in-save")
+					}
 					if d.Entry != rows[0] || string(d.Data) != "first" {
 						t.Fatal("saved changed entry")
 					}
@@ -134,6 +191,28 @@ func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 					}
 				} else {
 					err = c.WithOfficial115ImportSource(ctx, "owner", rows[0], save)
+				}
+				if strings.HasPrefix(change, "expiry-") || change == "owner-guard" {
+					base := 2
+					if mode != "import" && change != "expiry-scan" && change != "owner-guard" {
+						base += 2 // direct downloads obtain a stable roster first
+					}
+					want := map[string][4]int{
+						"owner-guard":    {2, 0, 0, 0},
+						"expiry-scan":    {base + 1, 0, 0, 0},
+						"expiry-link":    {base + 1, 1, 0, 0},
+						"expiry-prebody": {base + 2, 1, 0, 0},
+						"expiry-body":    {base + 2, 1, 1, 0},
+						"expiry-final":   {base + 3, 1, 1, 0},
+						// The byte stream closed after the final scan.
+						"expiry-before-save": {base + 3, 1, 1, 0},
+						// An admitted save is not rolled back or retried.
+						"expiry-in-save": {base + 3, 1, 1, 1},
+					}[change]
+					if (!errors.Is(err, ErrScope) && !errors.Is(err, ErrIncomplete)) || [4]int{scans, links, reads, saved} != want {
+						t.Fatalf("wrong operation boundary: err=%v scans=%d links=%d reads=%d saves=%d want=%v", err, scans, links, reads, saved, want)
+					}
+					return
 				}
 				wantLinks, wantReads, wantSaved, wantErr := 0, 0, 0, ErrIncomplete
 				switch change {

@@ -418,6 +418,16 @@ func (c *BrowserConnection) runForBaiduGrant(ctx context.Context, owner, expecte
 	if ctx.Err() != nil {
 		return ErrScope
 	}
+	if c.provider == Official115Provider {
+		// Manual list, download and import must honor the original lease
+		// between provider calls, not just after the caller has saved a file.
+		parent, deadline := ctx, l.expires
+		bounded, cancel := context.WithTimeout(parent, deadline.Sub(c.clock()))
+		defer cancel()
+		ctx = context.WithValue(bounded, official115ReadGuardKey{}, func() bool {
+			return official115ReadAllowed(parent) && l.ctx.Err() == nil && c.clock().Before(deadline)
+		})
+	}
 	if e := use(ctx, reader); e != nil {
 		if c.provider == "baidu" && errors.Is(e, ErrBaiduGrant) {
 			c.mu.Lock()
