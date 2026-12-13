@@ -93,6 +93,44 @@ class PrivateImport(unittest.TestCase):
         self.assertEqual(list(self.volume.iterdir()), [])
         self.assertFalse((self.root / 'management-tls.json').exists())
 
+    def test_owner_digest_stream_is_bounded_create_only(self):
+        name = 'owner-input.json'
+        path = self.volume / name
+        data = b'synthetic-private'.ljust(4096, b' ')
+        pin = hashlib.sha256(data).hexdigest().encode()
+        flag = ['--sha256-stdin']
+        for frame in (b'', pin[:63], pin, b'z' * 64 + data, pin.upper() + data,
+                      pin + b'\n' + data, pin + data[:-1], pin + data[:-1] + b'x',
+                      hashlib.sha256(data + b'x').hexdigest().encode() + data + b'x'):
+            error = self.receive(name, frame, extra=flag, fail=True)
+            self.assertNotIn(pin, error)
+            self.assertFalse(path.exists())
+        for other in ('password-policy.json', 'management-tls.json', 'management-ca.pem'):
+            self.receive(other, pin + data, extra=flag, fail=True)
+        self.receive(name, pin + data, extra=flag * 2, fail=True)
+        self.receive(name, pin + data, extra=flag)
+        info = path.lstat()
+        self.assertEqual((stat.S_IMODE(info.st_mode), info.st_nlink), (0o600, 1))
+        other = b'synthetic-private replacement'
+        self.receive(name, hashlib.sha256(other).hexdigest().encode() + other, extra=flag, fail=True)
+        self.assertEqual(path.lstat().st_ino, info.st_ino)
+        self.assertTrue(path.read_bytes() == data)
+
+    def test_owner_digest_pipe_does_not_publish_a_short_body(self):
+        data = b'synthetic-private input'
+        pin = hashlib.sha256(data).hexdigest().encode()
+        name = 'owner-input.json'
+        target = self.volume / name
+        for body in (data[:-1], data):
+            result = subprocess.run(
+                ['/bin/sh', '-c', self.script, '--', name, '--sha256-stdin'],
+                cwd=self.root, input=pin + body, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode == 0, body == data)
+            self.assertNotIn(pin, result.stderr + result.stdout)
+            self.assertNotIn(b'synthetic-private', result.stderr + result.stdout)
+            self.assertEqual(target.exists(), body == data)
+        self.assertTrue(target.read_bytes() == data)
+
     def test_owner_and_policy_still_allow_atomic_replacement(self):
         for name in ('owner-input.json', 'password-policy.json'):
             target = self.volume / name

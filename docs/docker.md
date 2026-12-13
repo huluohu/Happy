@@ -96,13 +96,27 @@ HAPPY_STORAGE_DIR=/实际磁盘上的专用目录
 `https://localhost:16666`（或同一 `HAPPY_PORT`），先确保浏览器信任所选 CA。
 详细格式见[管理端 HTTPS](native-management-https.md)。
 
-首次管理员按原步骤初始化；先停服务，用相同的私有文件导入方式准备
-`owner-input.json`，再执行：
+首次管理员按原步骤初始化，登记文件库前保持服务停止。把现有所有者的
+`owner-input.json`（最多 4096 字节，权限 `0600`）放在主机私有目录。
+下例把 64 个小写十六进制摘要字符和原文件紧接着送入标准输入，不加分隔符。
+摘要只检查传输完整性，不替代账号验证。若应用卷中已存在同名输入，导入会拒绝，
+请停下核实，不要切换到覆盖模式。
 
 ```sh
-docker compose run --rm --no-deps -it happy folders-enroll \
-  --data=/var/lib/happy --media-root=/var/lib/happy-storage \
-  --owner-input=/var/lib/happy/owner-input.json
+(
+  set +x
+  receiver=$(cat docker/receive-private-file.sh) || exit 1
+  test -n "$receiver" || exit 1
+  unset expected
+  file=/your/private/owner-input.json
+  expected=$(sha256sum < "$file") || exit 1
+  { printf '%s' "${expected%% *}" && cat "$file"; } |
+    docker compose run --rm --no-deps -T --entrypoint /bin/sh happy \
+      -c "$receiver" -- owner-input.json --sha256-stdin || exit 1
+  docker compose run --rm --no-deps -it happy folders-enroll \
+    --data=/var/lib/happy --media-root=/var/lib/happy-storage \
+    --owner-input=/var/lib/happy/owner-input.json
+)
 ```
 
 输入文件的格式和一次性确认见[文件夹库](files/owned-folders.md)，完成后清理临时输入。
