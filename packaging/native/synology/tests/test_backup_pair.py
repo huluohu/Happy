@@ -91,8 +91,10 @@ else:
         self.args = ["--output", str(self.pair), "--parent-id", f"{st.st_dev}:{st.st_ino}",
                      "--binary-sha256", pin, "--registration-sha256", sha((f.app/REG).read_bytes())]
 
-    def run_tool(self, previous=None, ok=False, extra=(), env=None):
+    def run_tool(self, previous=None, ok=False, extra=(), env=None, preflight=False):
         args = ["compare", "--receipt-sha256", previous] if previous else ["create", "--confirm", "private-plaintext"]
+        if preflight:
+            args[0] = "restore-preflight"
         got = subprocess.run([sys.executable, "-IBS", str(self.command), *args, *self.args, *extra],
                              env=self.f.env if env is None else env, capture_output=True, timeout=10)
         for token in (DATA, b"private index", self.args[-1].encode(), self.args[-3].encode(),
@@ -100,8 +102,10 @@ else:
             self.assertNotIn(token, got.stdout+got.stderr)
         self.assertEqual(got.returncode == 0, ok, (got.stdout,got.stderr))
         if ok:
-            self.assertRegex(got.stdout, rb"^(created|matched) [0-9a-f]{64}\n$")
+            self.assertRegex(got.stdout, (rb"^preflight-matched [0-9a-f]{64}\n$" if preflight else
+                                          rb"^(created|matched) [0-9a-f]{64}\n$"))
             return got.stdout.split()[1].decode()
+        return got.stderr
 
     def test_create_compare_and_never_replace(self):
         pin = self.run_tool(ok=True)
@@ -164,7 +168,7 @@ else:
         self.run_tool()
         self.assertEqual(list(self.pair.iterdir()), [])
 
-    def test_installed_pair_uses_approved_tools_and_both_dsm_links_without_callback(self):
+    def installed_fixture(self):
         f = self.f
         target = f.worker.parents[1]
         registry = f.base/"packages"/"Happy"
@@ -185,6 +189,12 @@ else:
             return ["--tool-sha256", sha(self.command.read_bytes()),
                     "--lifecycle-sha256", sha(lifecycle.read_bytes())]
 
+        return install, source, registry
+
+    def test_installed_pair_uses_approved_tools_and_both_dsm_links_without_callback(self):
+        f = self.f
+        target = f.worker.parents[1]
+        install, source, registry = self.installed_fixture()
         approval = install(source)
         self.run_tool(env={})
         self.run_tool(env=f.env)
@@ -217,3 +227,70 @@ else:
         self.assertEqual(install(source), approval)
         pin = self.run_tool(extra=approval, env={}, ok=True)
         self.assertEqual(self.run_tool(pin, extra=approval, env={}, ok=True), pin)
+
+    def test_rehearsal_binds_both_recipients_and_never_writes(self):
+        f = self.f
+        install, source, _ = self.installed_fixture()
+        approval = install(source)
+        pin = self.run_tool(extra=approval, env={}, ok=True)
+
+        def identity(path):
+            st = path.stat()
+            return f"{st.st_dev}:{st.st_ino}"
+
+        roots = ["--app-id", identity(f.app), "--store-id", identity(self.store)]
+        def check(ids=roots, ok=False, receipt=pin):
+            return self.run_tool(receipt, extra=approval+ids, env={}, ok=ok, preflight=True)
+
+        check()  # a valid grant still exists
+        (f.app/"enable").unlink()
+        def snapshot():
+            return [(p, p.stat().st_ino, p.stat().st_ctime_ns, p.stat().st_size)
+                    for p in sorted(f.base.rglob("*"))]
+        before = snapshot()
+        self.assertEqual(check(ok=True), pin)
+        check(receipt="0"*64)
+        self.run_tool(pin, extra=approval+roots, env={})  # compare rejects target IDs
+        for ids in ([], roots[:2], roots[2:], roots+roots[:2],
+                    [roots[0], roots[3], roots[2], roots[1]]):
+            check(ids)
+        self.assertEqual(snapshot(), before)
+        for path in (f.app, self.store):
+            old = path.with_name("saved")
+            path.rename(old)
+            path.mkdir(mode=0o700)
+            for p in old.iterdir():
+                (path/p.name).write_bytes(p.read_bytes())
+                (path/p.name).chmod(0o600)
+            check()  # byte-identical replacement, different receiving directory
+            for p in path.iterdir():
+                p.unlink()
+            path.rmdir()
+            old.rename(path)
+        self.assertEqual(check(ok=True), pin)
+
+    def test_rehearsal_distinguishes_pinned_cold_bytes_from_changed_targets(self):
+        f = self.f
+        install, source, _ = self.installed_fixture()
+        approval = install(source)
+        pin = self.run_tool(extra=approval, env={}, ok=True)
+        (f.app/"enable").unlink()
+        for opt, directory in (("--app-id", f.app), ("--store-id", self.store)):
+            st = directory.stat()
+            approval += [opt, f"{st.st_dev}:{st.st_ino}"]
+        def check():
+            return self.run_tool(pin, extra=approval, env={}, preflight=True)
+        (f.app/"state.json").write_bytes(b'{"revision":2}')
+        self.assertIn(b"recipient differs", check())
+        for name in ("app.tar", "media.tar", "receipt.json"):
+            path = self.pair/name
+            raw = path.read_bytes()
+            path.write_bytes(raw[:-1]+b"!")
+            self.assertNotIn(b"recipient differs", check())
+            path.write_bytes(raw)
+        self.assertEqual((f.app/"state.json").read_bytes(), b'{"revision":2}')
+        (f.app/"state.json").write_bytes(b"{}")
+        (self.store/BLOB).chmod(0o640)
+        check()
+        (self.store/BLOB).chmod(0o600)
+        self.assertEqual(self.run_tool(pin, extra=approval, env={}, preflight=True, ok=True), pin)

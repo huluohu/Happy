@@ -307,6 +307,31 @@ Creation uses Linux `renameat2(RENAME_NOREPLACE)` for `app.tar`,
 keep Happy stopped and preserve the destination for inspection. A match
 does not authorize restoration, downgrade or an upgrade.
 
+### Read-only restore preflight
+
+Use only on the same stopped installation, after separately withdrawing its
+manual launch grant. In addition to the same approved pins, supply the
+independently recorded decimal device and inode (`stat -c '%d:%i'`) of the
+private `happy` directory under the package var root and the registered
+media root's `private-files-v1` directory. Never obtain new approvals by
+simply reading an unverified replacement directory.
+
+```sh
+/usr/bin/python3 -IBS "$tool" restore-preflight --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --lifecycle-sha256 "$APPROVED_LIFECYCLE_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$RECEIPT_SHA256" \
+  --app-id "$APP_ID" --store-id "$STORE_ID"
+```
+
+Exit 0 requires a byte-identical pair, unchanged registration and mount
+observation, and both approved receiving directories. A “recipient differs”
+error means both archive hashes matched the retained receipt but the live
+data did not match. Otherwise treat any error as unverified. Do not overwrite
+the live data. This command neither extracts nor restores files, cannot be
+used for a different binary, missing directories or a changed registration,
+and does not reserve the installation after exit.
+
 ### Service and upgrade behavior
 
 The service callback accepts `start`, `status` and `stop`. Status 0 requires

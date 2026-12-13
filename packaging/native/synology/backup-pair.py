@@ -12,6 +12,8 @@ on another filesystem. Parent ID is decimal stat -c '%d:%i' of that directory.
 These tar files include confidential app state and TLS material, not just settings.
 Keep the printed receipt SHA-256 separately. Use compare with the same arguments
 except --receipt-sha256 PIN instead of --confirm. No archives are extracted.
+For restore-preflight, use the installed tool with compare arguments and both
+--app-id DEV:INO and --store-id DEV:INO after withdrawing the launch grant.
 This does not migrate data, transfer authority, approve an upgrade or restore.
 """
 import argparse
@@ -200,10 +202,30 @@ def installed(tool_pin, lifecycle_pin):
     return target, var, hooks, check
 
 
-def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins, lifecycle_pins):
+class RecipientDiffers(ValueError):
+    pass
+
+
+def cold_record(pair, expected, live):
+    # The independently retained receipt authenticates the expected whole
+    # streams. Never let a receipt choose a path or an archive member.
+    raw = read(pair, "receipt.json", 1024)
+    need(sha(raw) == expected)
+    cold = json.loads(raw)
+    need(type(cold) is dict and type(cold.get("archives")) is dict
+         and set(cold["archives"]) == {"app", "media"}
+         and all(re.fullmatch(HEX, d) for d in cold["archives"].values())
+         and raw == canonical(dict(live, archives=cold["archives"])))
+    return cold
+
+
+def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins, lifecycle_pins,
+           recipients=None):
     create = previous is None
     need(re.fullmatch(HEX, binary_pin) and re.fullmatch(HEX, registration_pin)
          and (create or re.fullmatch(HEX, previous)))
+    if recipients is not None:
+        need(not create and not any(k.startswith("SYNOPKG_") for k in os.environ))
     actor = pwd.getpwnam("Happy")
     need(os.getuid() == os.geteuid() == actor.pw_uid > 0
          and os.getgid() == os.getegid() == actor.pw_gid > 0 and 0 not in os.getgroups()
@@ -289,6 +311,12 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
             hooks["check_media_mount"](app, media)
             need(all(os.path.samestat(os.fstat(fd), p.lstat()) for p, fd in held.items()))
             need(set(os.listdir(app)) in (set(APP) | {LOCK}, set(APP) | {LOCK, "enable"}))
+            if recipients is not None:
+                need("enable" not in os.listdir(app))
+                for path, expected in zip((app, store), recipients):
+                    hooks["folder"](path, owners, 0o700)
+                    current = os.fstat(held[path])
+                    need(f"{current.st_dev}:{current.st_ino}" == expected)
             if "enable" in os.listdir(app):
                 need(read(app, "enable", 65) == (binary_pin+"\n").encode())
             need(read(app, MARKER, 128) == b"happy-identity-required-v1\n")
@@ -311,12 +339,20 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
                 out.flush()
                 os.fsync(out.fileno())
             os.fsync(pair_fd)
+        elif recipients is not None:
+            # Verify both complete cold streams even when live state differs.
+            # The live digest above uses the exact bounded USTAR layout and
+            # the product-checked index and media bytes. A match therefore
+            # verifies order, headers, padding, private modes and data too.
+            record = cold_record(pair, previous, record)
         else:
             need(digest == previous)
         stable = readback(pair, record, hooks)
         need(observe() == witness and snapshot() == initial)
         stable()
         check_layout()
+        if recipients is not None and digest != previous:
+            raise RecipientDiffers
         if create:
             publish(dest, pair, output.name)
         return digest
@@ -325,9 +361,9 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("mode", choices=["create", "compare"])
+    parser.add_argument("mode", choices=["create", "compare", "restore-preflight"])
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
-                 "tool-sha256", "lifecycle-sha256"):
+                 "tool-sha256", "lifecycle-sha256", "app-id", "store-id"):
         parser.add_argument("--"+name, action="append", default=[])
     args = parser.parse_args()
     try:
@@ -335,12 +371,20 @@ def main():
         need(all(len(x) == 1 for x in (args.output, args.parent_id, args.binary_sha256, args.registration_sha256))
              and (args.confirm == ["private-plaintext"] and not args.receipt_sha256 if create else
                   not args.confirm and len(args.receipt_sha256) == 1))
+        recipients = None
+        if args.mode == "restore-preflight":
+            need(len(args.app_id) == len(args.store_id) == 1)
+            recipients = (args.app_id[0], args.store_id[0])
+        else:
+            need(not args.app_id and not args.store_id)
         digest = backup(Path(args.output[0]), args.parent_id[0], args.binary_sha256[0],
                         args.registration_sha256[0], None if create else args.receipt_sha256[0],
-                        args.tool_sha256, args.lifecycle_sha256)
+                        args.tool_sha256, args.lifecycle_sha256, recipients)
+    except RecipientDiffers:
+        parser.exit(2, "Pinned archive hashes match; recipient differs. No restore performed.\n")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):
         parser.exit(1, "DSM pair not confirmed. Keep Happy stopped and inspect the private destination.\n")
-    print("created" if create else "matched", digest)
+    print("preflight-matched" if recipients else ("created" if create else "matched"), digest)
 
 
 if __name__ == "__main__":
