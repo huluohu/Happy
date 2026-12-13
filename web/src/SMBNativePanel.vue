@@ -81,14 +81,16 @@ function expireObservation() {
   clearObservation();
   expired.value = true;
 }
-// This draft contains only ports and a template. It carries no live
-// capability and expires on any fresh read or owner/visibility change.
+// This local draft holds only ports, a template and an optional recorded hash.
+// It expires on a fresh read or owner/visibility change and cannot start SMB.
 type SetupKind = "new" | "edit";
+type PinEntry = { digest: string; confirmed: boolean };
 const setup = ref<{
   kind: SetupKind;
   port: string;
   management: string;
   output: string;
+  pin?: PinEntry;
 }>();
 const setupCopy = computed(() => smbSetup[props.locale]);
 const canPrepare = computed(() => {
@@ -129,12 +131,39 @@ function editPort(name: "port" | "management", event: Event) {
   const draft = setup.value;
   if (!draft || draft.kind !== "new") return;
   draft.output = "";
+  draft.pin = undefined;
   const value = (event.target as HTMLInputElement).value;
   draft[name] = /^[0-9]{0,5}$/.test(value) ? value : "";
 }
 function generateTransport() {
-  if (setup.value && eligible.value && !isHidden())
-    setup.value.output = template.value;
+  if (!setup.value || !eligible.value || isHidden()) return;
+  setup.value.output = template.value;
+  setup.value.pin = template.value
+    ? { digest: "", confirmed: false }
+    : undefined;
+}
+// Never hash the placeholder template. The selected file and the local
+// admission check stay on the native host. Each edit retires its old control.
+function editPin(entry: PinEntry, event: Event) {
+  const draft = setup.value;
+  if (!draft || draft.pin !== entry || !eligible.value || isHidden()) return;
+  const input = event.target as HTMLInputElement;
+  if (!/^[0-9a-f]{0,64}$/.test(input.value)) input.value = "";
+  draft.pin = { digest: input.value, confirmed: false };
+}
+function confirmPin(entry: PinEntry) {
+  const draft = setup.value;
+  if (
+    !draft ||
+    draft.pin !== entry ||
+    !draft.output ||
+    draft.output !== template.value ||
+    !eligible.value ||
+    isHidden() ||
+    !/^[0-9a-f]{64}$/.test(entry.digest)
+  )
+    return;
+  draft.pin = { digest: entry.digest, confirmed: true };
 }
 function checkObservation() {
   if (isHidden()) setup.value = undefined;
@@ -696,12 +725,48 @@ async function act(mode: "review" | "confirm" | "receipt") {
         <p>{{ setupCopy[9] }}</p>
         <code class="technical-wrap" data-testid="native-smb-setup-check"
           >happy smb-profile-check --require-dedicated-account-transports
-          --profile="$SMB_PROFILE"
-          --data="$HAPPY_APP_DATA"
+          --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA"
           --management-listen="$HAPPY_HTTPS_LISTEN"</code
         >
         <p>{{ setupCopy[10] }}</p>
-        <code class="technical-wrap">--smb-native-profile="$SMB_PROFILE"</code>
+        <template
+          v-for="pin in setup.pin ? [setup.pin] : []"
+          key="reviewed-pin"
+        >
+          <code class="technical-wrap" data-testid="native-smb-setup-sum"
+            >sha256sum -- "$SMB_PROFILE"</code
+          >
+          <label
+            >{{ setupCopy[11]
+            }}<input
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              :value="pin.digest"
+              data-testid="native-smb-setup-digest"
+              @input="editPin(pin, $event)"
+          /></label>
+          <button
+            type="button"
+            :disabled="pin.digest.length !== 64 || pin.confirmed"
+            data-testid="native-smb-setup-confirm-pin"
+            @click="confirmPin(pin)"
+          >
+            {{ setupCopy[12] }}
+          </button>
+          <template v-if="pin.confirmed">
+            <code
+              class="technical-wrap"
+              data-testid="native-smb-setup-pinned"
+              >{{
+                '--smb-native-profile="$SMB_PROFILE" --smb-native-profile-sha256=' +
+                pin.digest
+              }}</code
+            >
+            <p>{{ setupCopy[13] }}</p>
+          </template>
+        </template>
       </template>
     </fieldset>
     <p v-if="current && !current.enabled" role="status">{{ copy[4] }}</p>

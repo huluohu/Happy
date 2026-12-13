@@ -79,6 +79,11 @@ for (const mode of [
       node(id)!.props.onInput({ target: { value } });
       await flush();
     }
+    const digest = "a1".repeat(32);
+    const pin = () => node("setup-pinned");
+    const parameters =
+      '--smb-native-profile="$SMB_PROFILE" --smb-native-profile-sha256=' +
+      digest;
     assert.ok(!node("setup-new") && !node("setup-edit"));
     await click("read");
     assert.ok(!node("setup-output"));
@@ -135,12 +140,16 @@ for (const mode of [
       await input("setup-management", "9443");
       await click("setup-generate");
       if (mode === "switch" || mode === "hidden") {
+        await input("setup-digest", digest);
+        await click("setup-confirm-pin");
+        assert.equal(pin()?.text, parameters);
         if (mode === "switch") mounted.props.owner = "3".repeat(64);
         else host.setVisibility("hidden");
         await flush();
         await old();
         await flush();
         assert.ok(!node("setup-output") && !node("setup-port"));
+        assert.ok(!pin() && !node("setup-digest"));
         assert.equal(calls.length, 1);
         host.setVisibility("visible");
         await click("read");
@@ -156,11 +165,54 @@ for (const mode of [
       'happy smb-profile-check --require-dedicated-account-transports --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"',
     );
     assert.ok(!node("dedicated") && !node("retire"));
+    assert.equal(node("setup-sum")?.text, 'sha256sum -- "$SMB_PROFILE"');
+    assert.ok(
+      !host.nodes().some((n) => n.text?.includes("--smb-native-profile=")),
+    );
+    for (const bad of [
+      "",
+      digest.toUpperCase(),
+      digest.slice(1),
+      digest + "0",
+      digest + "\n",
+      digest + "  /private",
+      "sha256:" + digest,
+      " " + digest,
+    ]) {
+      await input("setup-digest", bad);
+      assert.ok(node("setup-confirm-pin")!.props.disabled);
+      await click("setup-confirm-pin");
+      assert.ok(!pin());
+    }
+    await input("setup-digest", digest);
+    const stale = node("setup-confirm-pin")!.props.onClick;
+    assert.ok(!pin());
+    await input("setup-digest", "b".repeat(64));
+    await input("setup-digest", digest);
+    await stale();
+    await flush();
+    assert.ok(!pin(), "an old confirm cannot approve a newer digest entry");
+    await click("setup-confirm-pin");
+    assert.equal(pin()?.text, parameters);
+    await input("setup-digest", "e".repeat(64));
+    assert.ok(!pin());
+    const prior = node("setup-confirm-pin")!.props.onClick;
+    if (mode === "fresh") await input("setup-port", "14447");
+    await click("setup-generate");
+    await input("setup-digest", "e".repeat(64));
+    await prior();
+    await flush();
+    assert.ok(!pin(), "approval tied to the exact template generation");
+    await click("setup-confirm-pin");
+    assert.ok(pin());
+    assert.equal(calls.length, 1);
+    assert.deepEqual(host.storage, []);
     status = mode === "forbidden" ? "forbidden" : "dedicated";
     await click("read");
     assert.ok(
       !node("setup-output") && !node("setup-new") && !node("setup-edit"),
     );
+    assert.ok(!pin() && !node("setup-digest"));
     assert.equal(!!node("dedicated"), status === "dedicated");
     assert.equal(!!node("retire"), status === "dedicated");
     assert.deepEqual(calls, Array(2).fill("GET /api/smb-local/status"));
