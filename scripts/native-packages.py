@@ -39,6 +39,7 @@ NATIVE_OFFLINE_HELP = (
     'packaging/native/openwrt-procd/check-upgrade-space.sh',
     'packaging/native/openwrt-procd/check-boot-registration.sh',
     'packaging/native/openwrt-procd/check-installed-ipk.sh',
+    'packaging/native/openwrt-procd/prepare-split-uci.py',
     'packaging/native/openwrt-procd/prepare-disabled-restore.py',
     'packaging/native/openwrt-procd/verify-mounted-procd-registration.py',
 )

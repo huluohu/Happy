@@ -580,12 +580,35 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
    ```
 
    两次确认使用不同的程序计划。资料核对完成后安全清理临时输入，保留应用状态和独立
-   文件盘。按下文为应用盘配置 `storage=mounted` 和其 UUID，并把首装检查中已核准的
-   文件盘 UUID 写入 `happy.main.user_files_uuid` 并提交 UCI。启动、健康和恢复检查不会把未提交、
+   文件盘。先按下文准备管理端 HTTPS 证书、私钥和 CA，暂不启动服务。
+
+   **在管理员工作站生成双盘首装配置**：仅适用于已完成上述登记、保持停服、禁用且
+   `/etc/config/happy` 仍是未修改出厂文件的实例。把该文件逐字节复制为 `untouched-happy`，
+   不使用 `uci export`。在私有空目录中执行以下命令。`TRUSTED_DIR` 指向已核准的同版 Linux
+   原生包离线帮助中的 `packaging/native/openwrt-procd`，其中包含[首装配置工具](prepare-split-uci.py)。
+   两个 UUID 必须沿用首装检查的独立批准值，端口也须事先核准。
+
+   ```sh
+   umask 077
+   set -C
+   python3 -IB "$TRUSTED_DIR/prepare-split-uci.py" \
+     --approved-app-uuid "$APPROVED_APP_UUID" --approved-files-uuid "$APPROVED_FILES_UUID" \
+     --approved-port "$APPROVED_PORT" < untouched-happy > proposed.uci
+   ```
+
+   仅审阅成功输出的六条 UCI 设置：`enabled=0`、`management_transport=https`、端口、
+   应用盘 UUID、文件盘 UUID 和 `storage=mounted`。不要当作 shell 脚本运行或直接管道传给设备。
+   若不是全新默认文件，勿重置或覆盖原配置。管理员另行授权后，先核对仍是同一份默认文件、
+   服务和自启均已停用、`uci changes happy` 无待提交内容，再决定是否使用 `uci batch`。
+   批处理不是原子操作；核对生效的六项和待提交变更，确认无其他改动后才单独提交。
+   保持禁用，按下文用两个 UUID 执行 `check_storage` 和带原端口的 `check_https`。
+   工具不会提交、启用或重启，也不适用于升级或恢复。
+
+   启动、健康和恢复检查不会把未提交、
    临时移除或与持久设置不符的盘绑定当成旧单盘配置。双盘服务还要求现有文件夹库登记的路径
    正好是 `/mnt/happy-user-files`；登记缺失、不安全或指向其他路径时，Happy 不会启动监听。
    只有确认从未登记过，才按上面的停服务、本机登记步骤操作。恢复或情况不明时保留原盘及应用状态，
-   由管理员核对原登记；不要删除登记、另建库或改用单盘来绕过检查。再启用管理端 HTTPS；
+   由管理员核对原登记；不要删除登记、另建库或改用单盘来绕过检查。两项检查通过且获准后再手动启用；
    提交启用设置后，`start` 只发起一次启动请求，随后最多执行两次 `health`，间隔一秒。
    每次限时 12 秒，超时再给一秒结束检查；探测本机管理端点前后都要求 procd 的
    `happy instance1` 报告正在运行。未就绪会返回非零，但不会自动停服、重启或回滚；

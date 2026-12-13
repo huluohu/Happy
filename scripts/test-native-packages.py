@@ -452,7 +452,7 @@ class NativeOfflineHelp(unittest.TestCase):
             with self.subTest(arch=arch), owned_package(arch=arch) as (root, _, _):
                 inv = build.inventory(root, NOTICE_VERSION, arch, NOTICE_SOURCE)
                 entries = {row['path']: row for row in inv['payloadFiles']}
-                for name in ('prepare-disabled-restore.py', 'check-installed-ipk.sh'):
+                for name in ('prepare-split-uci.py', 'prepare-disabled-restore.py', 'check-installed-ipk.sh'):
                     key = prefix + name
                     self.assertTrue(key in entries, key)
                     row = entries[key]
@@ -711,6 +711,10 @@ class NativeRuntimeNotices(unittest.TestCase):
             ('scripts/check-native-storage-layout.py', 'member-and-manifest', 'Native offline help member missing'),
             ('scripts/check-native-storage-layout.py', 'changed-member', 'Native offline help bytes or metadata differ'),
             ('scripts/check-native-storage-layout.py', 'stale-sidecar', 'Native inventory source/binary/payload/evidence differs'),
+            ('packaging/native/openwrt-procd/prepare-split-uci.py', 'member-and-manifest',
+             'Native offline help member missing'),
+            ('packaging/native/openwrt-procd/prepare-split-uci.py', 'changed-member',
+             'Native offline help bytes or metadata differ'),
             ('packaging/native/openwrt-procd/prepare-disabled-restore.py', 'member-and-manifest',
              'Native offline help member missing'),
             ('packaging/native/openwrt-procd/check-installed-ipk.sh', 'changed-member',
@@ -765,6 +769,28 @@ class NativeRuntimeNotices(unittest.TestCase):
                     if reason is None:
                         result = verify.verify_native(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE, {'happy': product['sha256']})
                         self.assertEqual(result, hashlib.sha256(members['manifest.json'][1]).hexdigest())
+                        # Exercise only the exact trusted helper from this owned USTAR fixture.
+                        name = 'packaging/native/openwrt-procd/prepare-split-uci.py'
+                        with real_open(archive, 'r:gz') as bundle:
+                            script = bundle.extractfile(name).read()
+                        self.assertEqual(script, (REPO / name).read_bytes())
+                        tool = root / 'prepare-split-uci.py'
+                        tool.write_bytes(script)
+                        tool.chmod(0o644)
+                        app = '80dc07a4-b8e9-4d0c-91ef-1cb709a8d956'
+                        files = '31cc1034-7667-4a23-81e6-cd8fbbd36510'
+                        config = (REPO / name).parent / 'files/happy.config'
+                        cmd = [sys.executable, '-IB', str(tool), '--approved-app-uuid', app,
+                               '--approved-files-uuid', files, '--approved-port', '17007']
+                        plan = subprocess.run(cmd, input=config.read_bytes(), capture_output=True, timeout=5, check=True)
+                        self.assertEqual(plan.stdout, (
+                            "set happy.main.enabled=0\nset happy.main.management_transport=https\n"
+                            "set happy.main.port=17007\n" + f"set happy.main.mount_uuid={app}\n"
+                            f"set happy.main.user_files_uuid={files}\nset happy.main.storage=mounted\n").encode())
+                        refused = subprocess.run(cmd, input=config.read_bytes()+b'# edited\n',
+                                                 capture_output=True, timeout=5)
+                        self.assertNotEqual(refused.returncode, 0)
+                        self.assertEqual(refused.stdout, b'')
                     else:
                         with self.assertRaisesRegex(ValueError, reason):
                             verify.verify_native(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE, {'happy': product['sha256']})
