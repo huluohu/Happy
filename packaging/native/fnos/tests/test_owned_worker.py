@@ -202,7 +202,7 @@ class ActiveReceiptTest(unittest.TestCase):
             changes = ("none", "socket", "journal", "permissions", "record", "exit")
             refused = ("missing", "bad-record", "other-marker", "peer-gone", "journal-moved")
             if verb == "stop":
-                changes += (*refused, "already-stopped", "manual")
+                changes += (*refused, "already-stopped", "manual", "different-supervisor")
             for change in changes:
                 with self.subTest(verb=verb, change=change), contextlib.ExitStack() as stack:
                     client, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -282,8 +282,10 @@ class ActiveReceiptTest(unittest.TestCase):
                                     private_socket=lambda: contextlib.nullcontext(Channel()),
                                     confirmed_stopped=lambda _: change == "already-stopped" or (received and verb == "stop")):
                         pinned = None if change in (*refused, "manual", "already-stopped") else os.getpid()
+                        if change == "different-supervisor":
+                            pinned = os.getpid() + 1
                         code = lifetime_request(directory, verb, expected_pid=pinned)
-                    if change in (*refused, "already-stopped"):
+                    if change in (*refused, "already-stopped", "different-supervisor"):
                         peer.setblocking(False)
                         with self.assertRaises(BlockingIOError):
                             peer.recv(8)
@@ -431,6 +433,45 @@ class OwnedWorkerTest(unittest.TestCase):
                 self.assertEqual(ns["confirmed_stopped"](directory), not competing)
                 if competing:
                     self.assertEqual(other.read_bytes(), b"not our endpoint")
+
+    def test_start_requires_ready_reply_before_original_deadline(self):
+        import contextlib
+        from unittest.mock import Mock, call
+
+        ns = run_lifetime.__globals__
+        # The parent asks in time. Only the completion of the readiness
+        # exchange advances the clock. Never fork, bind or signal a child.
+        for reply, reaped, cleanup in ((21.999, 0, None), (22, 0, 0), (22.001, 0, 0),
+                                       (23, 0, 1), (23, 123, None)):
+            with self.subTest(reply=reply, reaped=reaped, cleanup=cleanup):
+                clock, process = Mock(), Mock()
+                clock.monotonic.return_value = 10
+                process.fork.return_value = 123
+                process.WNOHANG = os.WNOHANG
+                process.waitpid.return_value = (reaped, 0)
+
+                def request(directory, action, *, expected_pid):
+                    if action == "ready":
+                        clock.monotonic.return_value = reply
+                        return 0
+                    self.assertEqual(action, "stop")
+                    return cleanup
+
+                exchange = Mock(side_effect=request)
+                with patch.dict(ns, time=clock, os=process, private_socket=contextlib.nullcontext,
+                                require_pidfd_custody=lambda: None, lifetime_request=exchange):
+                    result = ns["launch_and_wait"](-10, -11, [], None)
+                expected = [call(-10, "ready", expected_pid=123)]
+                if cleanup is not None:
+                    expected.append(call(-10, "stop", expected_pid=123))
+                self.assertEqual(exchange.call_args_list, expected)
+                self.assertEqual(result, 0 if reply < 22 else 1)
+                process.fork.assert_called_once_with()
+                if reply < 22:
+                    process.waitpid.assert_not_called()
+                else:
+                    process.waitpid.assert_called_once_with(123, os.WNOHANG)
+                clock.sleep.assert_not_called()
 
     def test_delayed_supervisor_must_share_original_start_deadline(self):
         import contextlib

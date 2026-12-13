@@ -403,10 +403,16 @@ def launch_and_wait(directory, executable, argv, health):
             os._exit(1)
         os._exit(0)
     while time.monotonic() < deadline:
-        if lifetime_request(directory, "ready", expected_pid=worker_pid) == 0:
+        ready = lifetime_request(directory, "ready", expected_pid=worker_pid)
+        # A timely request can finish outside the original start window.
+        # Never publish late readiness, or stop a reaped supervisor by PID.
+        expired = time.monotonic() >= deadline
+        if ready == 0 and not expired:
             return 0
         if os.waitpid(worker_pid, os.WNOHANG)[0] == worker_pid:
             return 1
+        if expired:
+            break
         time.sleep(0.1)
     # Suppress a failed readiness result without leaving this attempt running.
     # A different incumbent supervisor cannot be selected for cleanup.
