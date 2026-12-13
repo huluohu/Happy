@@ -355,13 +355,13 @@ PREFIX = 'licenses/runtime/'
 PKCS12 = 'software.sslmate.com__src__go-pkcs12@v0.7.4/LICENSE'
 PKCS12_SHA = '05c9cf1167d0584c9192f73a550a2089547e8366114da257f51279ec6a3fc568'
 @contextmanager
-def owned_package(helper_dependencies=None):
+def owned_package(helper_dependencies=None, *, arch=ARCH):
     """Reuse the exact retained repository notices, not synthetic license text."""
     with tempfile.TemporaryDirectory(prefix='native-notice-fixture-') as temporary:
         root = pathlib.Path(temporary)
         runtime = root / RETAINED
         shutil.copytree(REPO / RETAINED, runtime)
-        package = root / 'bin/packages' / ('happy-' + NOTICE_VERSION + '-linux-' + ARCH)
+        package = root / 'bin/packages' / ('happy-' + NOTICE_VERSION + '-linux-' + arch)
         for name in [*build.OPERATOR_GUIDES,
                      'README.md', 'THIRD_PARTY_NOTICES.md', 'docs/rollback.md',
                      'docs/local-identity.md', 'docs/password-policy.md',
@@ -383,7 +383,8 @@ def owned_package(helper_dependencies=None):
             inodes[path.stat().st_ino] = kind
             products[kind] = {'path': str(path), 'sha256': hashlib.sha256(data).hexdigest(),
                               'sourceCommit': NOTICE_SOURCE['sourceCommit'], 'sourceTree': NOTICE_SOURCE['sourceTree'],
-                              'goVersion': 'go1.27.4', 'os': 'linux', 'arch': ARCH, 'isa': 'v1',
+                              'goVersion': 'go1.27.4', 'os': 'linux', 'arch': arch,
+                              'isa': 'v1' if arch == 'amd64' else 'v8.0',
                               'cgoEnabled': False, 'verificationSHA256': '1' * 64}
         raw_index = (REPO / RETAINED / 'inventory.json').read_bytes()
         tracked_template = (REPO / UNIT_TEMPLATE).read_bytes()
@@ -444,6 +445,21 @@ class NativeOfflineHelp(unittest.TestCase):
             with patch.object(build, 'tracked_linux_checker', side_effect=altered):
                 with self.assertRaisesRegex(ValueError, 'storage checker differs'):
                     build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+
+    def test_native_help_includes_recovery_commands_for_both_architectures(self):
+        prefix = 'packaging/native/openwrt-procd/'
+        for arch in ('amd64', 'arm64'):
+            with self.subTest(arch=arch), owned_package(arch=arch) as (root, _, _):
+                inv = build.inventory(root, NOTICE_VERSION, arch, NOTICE_SOURCE)
+                entries = {row['path']: row for row in inv['payloadFiles']}
+                for name in ('prepare-disabled-restore.py', 'check-installed-ipk.sh'):
+                    key = prefix + name
+                    self.assertTrue(key in entries, key)
+                    row = entries[key]
+                    expected = (REPO / key).read_bytes()
+                    self.assertEqual(pathlib.Path(row['sourcePath']).read_bytes(), expected)
+                    self.assertEqual((row['sha256'], row['size'], row['mode']),
+                                     (hashlib.sha256(expected).hexdigest(), len(expected), 0o644))
 
     def test_native_help_tree_is_exact_and_all_local_links_resolve(self):
         paths = (
@@ -695,6 +711,10 @@ class NativeRuntimeNotices(unittest.TestCase):
             ('scripts/check-native-storage-layout.py', 'member-and-manifest', 'Native offline help member missing'),
             ('scripts/check-native-storage-layout.py', 'changed-member', 'Native offline help bytes or metadata differ'),
             ('scripts/check-native-storage-layout.py', 'stale-sidecar', 'Native inventory source/binary/payload/evidence differs'),
+            ('packaging/native/openwrt-procd/prepare-disabled-restore.py', 'member-and-manifest',
+             'Native offline help member missing'),
+            ('packaging/native/openwrt-procd/check-installed-ipk.sh', 'changed-member',
+             'Native offline help bytes or metadata differ'),
             (help_member, 'exact', None),
         )
         for omitted, variant, reason in scenarios:
