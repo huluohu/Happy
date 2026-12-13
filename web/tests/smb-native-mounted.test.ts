@@ -1073,11 +1073,32 @@ test("SMB explains dedicated account transport before confirmation and after los
       .join(" ");
   assert.match(content(), /No verified result/);
   assert.match(impact(), /separate TCP connection/);
+  assert.equal(row("suspension-help"), undefined);
   assert.ok(!row("confirm") && !row("review"));
   await click("receipt");
   assert.match(content(), /all sessions for this account had ended/);
   assert.match(impact(), /receipt covers only the selected account/);
-  assert.deepEqual(calls, ["review", "alice:fresh-review", "receipt"]);
+  for (const locale of ["zh-Hans", "zh-Hant", "lzh-Hant", "fr", "eo", "en"]) {
+    view.props.locale = locale;
+    await flush();
+    assert.ok(row("suspension-help"));
+    assert.match(content(), /suspendedAccounts/);
+    assert.match(content(), /suspended_account_verified=true/);
+    const command = row("suspension-command")!.text ?? "";
+    assert.match(command, /--require-dedicated-account-transports/);
+    assert.match(command, /--require-suspended-account-stdin/);
+    assert.doesNotMatch(command, /alice|fresh-review|restart|sudo/);
+  }
+  row("account")!.props.onInput({ target: { value: "bob" } });
+  await flush();
+  assert.equal(row("suspension-help"), undefined);
+  await click("recheck");
+  assert.ok(row("suspension-help"));
+  view.props.owner = "c".repeat(64);
+  await flush();
+  assert.equal(row("suspension-help"), undefined);
+  assert.doesNotMatch(content(), /alice/);
+  assert.deepEqual(calls, ["review", "alice:fresh-review", "receipt", "receipt"]);
 });
 
 test("SMB checks the age of the unsent review on click, not just on timer delivery", async (t) => {
@@ -1592,6 +1613,7 @@ test("SMB data pause uses its own review, confirm and receipts, never a hard dis
   state = "settled";
   await click("data-receipt");
   assert.match(page(), /new data operations and logins were blocked/);
+  assert.equal(node("suspension-help"), undefined);
   assert.doesNotMatch(page(), /Sessions ended|all sessions .* had ended/);
   const staleRecheck = node("data-recheck")!.props.onClick;
   await click("data-close");

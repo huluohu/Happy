@@ -1,0 +1,204 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"happy.local/happy/internal/core"
+)
+
+func TestSMBStageDedicatedSuspension(t *testing.T) {
+	root := t.TempDir()
+	data, shared, private := filepath.Join(root, "data"), filepath.Join(root, "share"), filepath.Join(root, "private")
+	for _, path := range []string{data, shared, private} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path string, v any) []byte {
+		raw, err := json.Marshal(v)
+		if err != nil || os.WriteFile(path, raw, 0600) != nil {
+			t.Fatal("write fixture")
+		}
+		return raw
+	}
+	const password = "synthetic-private-credential-0123456789"
+	paths := []string{}
+	for i, name := range []string{"main-reader", "old-reader", "new-reader"} {
+		path := filepath.Join(private, fmt.Sprintf("cred%d", i))
+		write(path, map[string]string{"username": name, "password": password})
+		paths = append(paths, path)
+	}
+	write(filepath.Join(shared, "public.bin"), "owned snapshot")
+	p := core.NativeSMBProfile{Version: 2, DedicatedAccountTransports: true, Directory: shared, CredentialFile: paths[0], ReaderCredentialFiles: paths[1:], Port: 14445, SuspendedAccounts: []string{"old-reader"}}
+	source := filepath.Join(private, "original.json")
+	raw := write(source, p)
+	digest := func(raw []byte) string { return fmt.Sprintf("%x", sha256.Sum256(raw)) }
+	initial := digest(raw)
+	read := func(path string) []byte {
+		b, e := os.ReadFile(path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return b
+	}
+	same := func(path string, want []byte) {
+		if !bytes.Equal(read(path), want) {
+			t.Fatal("changed input")
+		}
+	}
+	invoke := func(want, target string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestRcloneCLIHelperProcess$", "--"}, args...)...)
+		cmd.Env = append(os.Environ(), "HAPPY_TEST_RCLONE_CLI=1")
+		cmd.Stdin = strings.NewReader(target + "\n")
+		cmd.Dir = root
+		out, e := cmd.CombinedOutput()
+		if want == "" {
+			if e == nil || !strings.HasPrefix(string(out), "smb_") || bytes.Contains(out, []byte("candidate_staged")) {
+				t.Fatal("missing refusal")
+			}
+		} else if e != nil || string(out) != want+"\n" {
+			t.Fatalf("unexpected result: %v", e)
+		}
+		for _, secret := range []string{password, "old-reader", "new-reader", "main-reader", root, initial} {
+			if bytes.Contains(out, []byte(secret)) {
+				t.Fatal("private output")
+			}
+		}
+	}
+	args := func(in, name, pin string) []string {
+		return []string{smbStageCommand, "--profile=" + in, "--candidate=" + name, "--reviewed-profile-sha256=" + pin, "--data=" + data, "--management-listen=127.0.0.1:16666", "--confirm-offline-candidate"}
+	}
+	const dest = "next.candidate.json"
+	path := filepath.Join(private, dest)
+	regular := args(source, dest, initial)
+	for _, bad := range [][]string{args(source, "../escape.candidate.json", initial), args(source, "original.json", initial), args(source, dest, strings.Repeat("a", 64)), regular[:6], append(regular, "--confirm-offline-candidate")} {
+		invoke("", "new-reader", bad...)
+	}
+	for _, bad := range []string{"old-reader", "missing", "New-reader", "new-reader\nmain-reader"} {
+		invoke("", bad, regular...)
+	}
+	sharedOnly := p
+	sharedOnly.DedicatedAccountTransports = false
+	other := filepath.Join(private, "other.json")
+	invoke("", "new-reader", args(other, dest, digest(write(other, sharedOnly)))...)
+	if _, e := os.Lstat(path); !os.IsNotExist(e) {
+		t.Fatal("refusal published")
+	}
+	if e := os.Symlink(source, path); e != nil {
+		t.Fatal(e)
+	}
+	invoke("", "new-reader", regular...)
+	if link, e := os.Readlink(path); e != nil || link != source {
+		t.Fatal("changed symbolic destination")
+	}
+	if e := os.Remove(path); e != nil {
+		t.Fatal(e)
+	}
+	const staged = "smb_suspension_candidate_staged review_required not_applied"
+	invoke(staged, "new-reader", regular...)
+	got := read(path)
+	info, e := os.Lstat(path)
+	if e != nil || info.Mode() != 0600 || bytes.Contains(got, []byte(password)) {
+		t.Fatal("invalid candidate")
+	}
+	next, s, e := core.OpenNativeSMBStartup(path, data, "16666")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	want := p
+	want.SuspendedAccounts = []string{"old-reader", "new-reader"}
+	if !reflect.DeepEqual(next, want) || s.MatchesProfileSHA256(initial) || !s.MatchesProfileSHA256(digest(got)) {
+		t.Fatal("plan or pin mismatch")
+	}
+	invoke("", "main-reader", regular...)
+	same(path, got)
+	invoke("", "main-reader", args(path, "all.candidate.json", digest(got))...)
+	invoke("", "new-reader", args(source, "wrong.candidate.json", digest(got))...)
+	invoke("", "main-reader", args(path, "stale.candidate.json", initial)...)
+	for _, name := range []string{"all", "wrong", "stale"} {
+		if _, e := os.Lstat(filepath.Join(private, name+".candidate.json")); !os.IsNotExist(e) {
+			t.Fatal("unexpected candidate")
+		}
+	}
+	for _, account := range want.SuspendedAccounts {
+		invoke("smb_profile_snapshot_verified shares=1 accounts=1 suspended=2 dedicated_account_transports=true suspended_account_verified=true listeners_not_checked", account, smbProfileCheckCommand, "--profile="+path, "--data="+data, "--management-listen=127.0.0.1:16666", "--require-dedicated-account-transports", "--require-suspended-account-stdin")
+	}
+	v1 := p
+	v1.Version = 1
+	v1.SuspendedAccounts = nil
+	v1pin := digest(write(other, v1))
+	invoke(staged, "main-reader", args(other, "first.candidate.json", v1pin)...)
+	if entries, e := os.ReadDir(data); e != nil || len(entries) != 0 {
+		t.Fatal("app state touched")
+	}
+	same(source, raw)
+	same(path, got)
+
+	// Interrupt after the anonymous write, before visibility. A change after
+	// publication is uncertain, never permission to remove the linked object.
+	for _, scene := range []string{"cancel", "replacement", "occupied", "after"} {
+		t.Run(scene, func(t *testing.T) {
+			a, held, e := core.OpenNativeSMBStartup(source, data, "16666")
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer held.Close()
+			ready, e := prepareManagedNativeSMB(t.Context(), a)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer ready.workspace.close()
+			defer clear(ready.watch.key[:])
+			name := scene + ".candidate.json"
+			to := filepath.Join(private, name)
+			calls := 0
+			e = held.StageSuspension(a, initial, name, "new-reader", ready.admission, func() bool {
+				calls++
+				if calls == 2 {
+					switch scene {
+					case "cancel":
+						return false
+					case "replacement":
+						if e := os.Rename(source, source+".old"); e != nil {
+							t.Fatal(e)
+						}
+						write(source, p)
+					case "occupied":
+						write(to, "independent")
+					}
+				}
+				return !(scene == "after" && calls == 3) && ready.watch.current(t.Context())
+			})
+			if e == nil || calls < 2 {
+				t.Fatal("unexpected stage result")
+			}
+			switch scene {
+			case "occupied":
+				same(to, []byte("\"independent\""))
+			case "after":
+				if e.Error() != "smb_stage_unconfirmed" {
+					t.Fatal("published file not classified as uncertain")
+				}
+				same(to, got)
+			default:
+				if _, e := os.Lstat(to); !os.IsNotExist(e) {
+					t.Fatal("published partial candidate")
+				}
+			}
+			same(source, raw)
+		})
+	}
+}

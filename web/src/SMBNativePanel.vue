@@ -13,6 +13,7 @@ import {
   smbReceiptHistory,
   smbAccountFormat,
   smbLastCheck,
+  smbSuspensionHelp,
 } from "./smb-native-locales";
 import { dedicatedTemplate, smbSetup } from "./smb-native-setup";
 import { messages } from "./locales";
@@ -402,6 +403,16 @@ function lastCheck(name: string) {
     return smbDataAccessCopy[props.locale][8];
   return state ? smbLastCheck[props.locale][state] : "";
 }
+// No account in shell history or argv. This is an offline host check,
+// not a second action on the listener or a persistent suspension receipt.
+const suspensionCommand = String.raw`(
+  unset -v happy_smb_target &&
+  IFS= read -r happy_smb_target &&
+  builtin printf '%s\n' "$happy_smb_target" |
+    happy smb-profile-check --require-dedicated-account-transports \
+      --require-suspended-account-stdin --profile="$SMB_PROFILE" \
+      --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"
+)`;
 const reviewNumber = ref(0);
 const confirmReviewed = computed(() => {
   const number = reviewNumber.value;
@@ -914,6 +925,18 @@ async function act(mode: "review" | "confirm" | "receipt") {
       >
         <bdi>{{ account }}</bdi> · {{ resultCopy }}
       </p>
+      <details
+        v-if="!dataOnly && outcome === 'settled' && accountValid"
+        :key="account"
+        data-testid="native-smb-suspension-help"
+      >
+        <summary>{{ smbSuspensionHelp[locale][0] }}</summary>
+        <p>{{ smbSuspensionHelp[locale][1] }}</p>
+        <p>{{ smbSuspensionHelp[locale][2] }}</p>
+        <pre
+          class="technical-wrap"
+        ><code data-testid="native-smb-suspension-command">{{ suspensionCommand }}</code></pre>
+      </details>
       <div v-if="targets.size">
         <p v-if="!dataOnly">{{ smbReceiptHistory[locale] }}</p>
         <p v-if="checked.size">{{ smbLastCheck[locale].heading }}</p>

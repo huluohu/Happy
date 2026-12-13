@@ -423,6 +423,14 @@ func run() error {
 	if slices.Contains(os.Args[1:], frpNamedInitCommand) || slices.Contains(os.Args[1:], frpNamedChooseCommand) {
 		return errNamedRelayBinding
 	}
+	if len(os.Args) > 1 && os.Args[1] == smbStageCommand {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runSMBStageSuspension(ctx, os.Args[2:], os.Stdin, os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], smbStageCommand) {
+		return errSMBStageUsage
+	}
 	if len(os.Args) > 1 && os.Args[1] == smbProfileCheckCommand {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

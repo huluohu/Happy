@@ -147,6 +147,52 @@ happy smb-profile-check --profile="$SMB_PROFILE" \
 如需恢复，停服后从名单中移除相应账号；恢复最后一个时删除该字段并将版本改回 1。
 再次核对配置并重启。此配置不改变网页回执，也不会在运行中自动重载。
 
+**已有专属连接配置时，也可生成一份待审核副本**，不必手改原件。
+先由配置所有者停服并确认无其他人在改动配置、凭据和目录。仅限 Linux 非 root 原用户，
+请备好此前单独审核并保存的原配置摘要 `REVIEWED_SHA256`。摘要不固定外部凭据，
+须另行核对实际账号。不得在命令中临时从待核对的文件生成审批摘要。
+
+在主机 Bash 执行下列命令并输入要新增停用的 SMB 账号原名（不是密码）：
+
+```bash
+(
+  unset -v happy_smb_target &&
+  IFS= read -r happy_smb_target &&
+  builtin printf '%s\n' "$happy_smb_target" |
+    happy smb-profile-stage-suspension --profile="$SMB_PROFILE" \
+      --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" \
+      --reviewed-profile-sha256="$REVIEWED_SHA256" \
+      --candidate=next.candidate.json --confirm-offline-candidate
+)
+```
+
+命令只在原私有目录创建新的 `0600` 文件，不替换任何现有文件。需该文件系统支持
+`O_TMPFILE` 和通过本机 procfs 发布；不支持时不降级。新文件为版本 2，保留原名单，
+只增加这一个仍可登录的账号；不得停用最后一个账号。输出 `review_required not_applied`
+表示仅生成候选。若中断或显示 `smb_stage_unconfirmed`，保留并核对同名文件，
+不要当成已生效或覆盖重试。命令不会停止服务、切换配置或重启。
+单独审阅副本，将下方检查用的 `SMB_PROFILE` 指向副本，再输入同一账号核实。
+确认全部配置和外部凭据后才为副本另行固定新摘要，手动选用新路径与新摘要。原摘要不能沿用。
+
+若已设置专属连接，需确认某一账号确实在停用名单内，而不只核对人数，请在主机 Bash
+中执行下列命令，输入准确的 SMB 账号名并回车（不是密码）：
+
+```bash
+(
+  unset -v happy_smb_target &&
+  IFS= read -r happy_smb_target &&
+  builtin printf '%s\n' "$happy_smb_target" |
+    happy smb-profile-check --require-dedicated-account-transports \
+      --require-suspended-account-stdin --profile="$SMB_PROFILE" \
+      --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"
+)
+```
+
+输入必须经管道传入一个以换行结尾的账号，不接受命令行账号参数。
+仅当退出成功并显示 `suspended_account_verified=true` 时，所输账号才在本次离线核对的专属配置名单内。
+这不会更改任何账号、重新加载配置或断开当前会话。请保留原名单，单独审核整份配置、
+重新固定其摘要，再手动启动。勿将本次检查或网页临时断开回执当作重启后已生效的证明。
+
 ### 只暂停一个账号的数据访问（原生 HTTPS）
 
 用本机所有者账号登录，在「本机 SMB 共享」点「查看监听状态」。若正在监听且显示

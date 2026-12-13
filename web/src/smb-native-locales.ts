@@ -525,3 +525,37 @@ export const smbPauseReviewRequired: Record<Locale, string> = {
   fr: "Accès suspendu après la vérification. Cette demande n’a pas déconnecté le compte. Vérifiez à nouveau avant de confirmer.",
   eo: "Aliro estis paŭzigita post la kontrolo. Ĉi tiu peto ne malkonektis la konton. Kontrolu denove antaŭ konfirmo.",
 };
+
+type SuspensionHelp = readonly [title: string, edit: string, check: string];
+export const smbSuspensionHelp: Record<Locale, SuspensionHelp> = {
+  "zh-Hans": [
+    "重启后仍停用这个账号（Linux 主机）",
+    "刚才只断开了当前进程的会话，未改启动配置。由本机配置所有者先停服（会断开所有连接），在原私有配置里保留专属连接、凭据、共享和权限。将 version 设为 2，把此账号加入 suspendedAccounts 数组，不替换旧名单、不重复，至少保留一个可登录账号。",
+    "在主机 Bash 运行下方命令，输入上面显示的 SMB 账号原名并回车，不输入密码。仅核对离线配置。命令成功并显示 suspended_account_verified=true 才表示这份名单包含所输账号。还须逐项审核完整名单和文件，更新固定的配置摘要后手动重启。",
+  ],
+  "zh-Hant": [
+    "重新啟動後仍停用此帳號（Linux 主機）",
+    "剛才僅中斷目前程序的工作階段，未變更啟動設定。由主機設定擁有者先停止服務（所有連線都會中斷），在原私有設定保留專屬連線、憑證、共用及權限。將 version 設為 2，把此帳號加入 suspendedAccounts 陣列，勿取代原名單或重複，至少保留一個可登入帳號。",
+    "在主機 Bash 執行下列指令，輸入上方 SMB 帳號原名並按 Enter，勿輸入密碼。只核對離線設定。指令成功且顯示 suspended_account_verified=true 才表示名單包含所輸帳號。另須逐項審核完整名單及檔案，更新固定設定摘要後手動重新啟動。",
+  ],
+  "lzh-Hant": [
+    "再啟仍禁此戶（Linux 主機）",
+    "適才惟斷今程之會，未改啟用之制。請主機掌事者先止其役（諸連皆斷），舊私檔之專線、憑證、共用及權限悉存。置 version 為 2，增此戶於 suspendedAccounts 之列，毋覆舊名、毋重，須留一戶可入。",
+    "於主機 Bash 行下令，照錄上示 SMB 戶名，按 Enter，勿輸密語。此惟離線之校，令成且見 suspended_account_verified=true 始知名錄有此戶，仍須遍核名冊與全檔，更新所定摘要，親啟之。",
+  ],
+  en: [
+    "Keep this account suspended after restart (Linux host)",
+    "The disconnect did not change startup settings. The local profile owner must stop the service first (all connections close). Keep dedicated transports, credentials, shares and permissions. Set version to 2 and add this account to the suspendedAccounts array without replacing or duplicating existing entries. Leave at least one account active.",
+    "Run this in Bash on the host. Enter the exact SMB name above and press Enter, not a password. Only a successful exit with suspended_account_verified=true confirms the typed account is on the offline list. Review the entire list and file, update the pinned profile digest, then restart manually.",
+  ],
+  fr: [
+    "Maintenir la suspension après redémarrage (hôte Linux)",
+    "La déconnexion n’a pas modifié le profil de démarrage. Son propriétaire local doit arrêter le service (toutes les connexions se ferment). Conservez les connexions dédiées, identifiants, partages et droits. Passez version à 2 et ajoutez le compte au tableau suspendedAccounts sans remplacer ni doubler les entrées. Laissez au moins un compte actif.",
+    "Dans Bash sur l’hôte, lancez cette commande et saisissez le nom SMB exact ci-dessus puis Entrée, pas de mot de passe. Seul un succès avec suspended_account_verified=true confirme la présence du compte saisi dans la liste hors ligne. Relisez la liste et le fichier entiers, actualisez l’empreinte du profil puis redémarrez manuellement.",
+  ],
+  eo: [
+    "Konservi la suspendon post restartigo (Linukso)",
+    "La malkonekto ne ŝanĝis la startan profilon. La loka posedanto de la profilo unue haltigu la servon (ĉiuj konektoj fermiĝos). Konservu la apartajn konektojn, akreditaĵojn, kundividojn kaj rajtojn. Metu version je 2 kaj aldonu la konton al la listo suspendedAccounts sen anstataŭigi aŭ duobligi erojn. Lasu almenaŭ unu konton aktiva.",
+    "Rulu la komandon per Bash ĉe la gastiganto. Enigu la ĝustan supran SMB-nomon kaj premu Enter, ne tajpu pasvorton. Nur sukceso kun suspended_account_verified=true konfirmas la enigitan konton en la eksterreta listo. Reviziu la tutan liston kaj dosieron, ĝisdatigu la fiksitan haketan valoron kaj restartigu permane.",
+  ],
+};

@@ -100,6 +100,7 @@ func TestNativeSMBProfileCheckOfflineAdmission(t *testing.T) {
 		const flag = "--require-dedicated-account-transports"
 		const legacy = "smb_profile_snapshot_verified shares=1 accounts=2 listeners_not_checked"
 		const dedicated = "smb_profile_snapshot_verified shares=1 accounts=2 dedicated_account_transports=true listeners_not_checked"
+		var stdin []byte
 		preflight := func(want string, success bool, argv ...string) {
 			t.Helper()
 			before, err := os.ReadFile(profile)
@@ -114,6 +115,9 @@ func TestNativeSMBProfileCheckOfflineAdmission(t *testing.T) {
 				cmd = exec.CommandContext(ctx, bin, argv...)
 			}
 			cmd.Dir = root
+			if stdin != nil {
+				cmd.Stdin = bytes.NewReader(stdin)
+			}
 			out, err := cmd.CombinedOutput()
 			if success {
 				if err != nil || string(out) != want+"\n" {
@@ -122,7 +126,7 @@ func TestNativeSMBProfileCheckOfflineAdmission(t *testing.T) {
 			} else if err == nil || !bytes.HasSuffix(bytes.TrimSpace(out), []byte(want)) || bytes.Contains(out, []byte("snapshot_verified")) {
 				t.Fatal("wrong refusal", want)
 			}
-			for _, hidden := range []string{root, privateValue, "team-reviewer", "owner-reader"} {
+			for _, hidden := range []string{root, privateValue, "team-reviewer", "owner-reader", "retained-user", "not-listed"} {
 				if bytes.Contains(out, []byte(hidden)) {
 					t.Fatal("private preflight input disclosed")
 				}
@@ -152,8 +156,40 @@ func TestNativeSMBProfileCheckOfflineAdmission(t *testing.T) {
 		write(profile, body)
 		preflight("smb_profile_snapshot_verified shares=1 accounts=1 suspended=1 dedicated_account_transports=true listeners_not_checked", true, strict...)
 		preflight("smb_profile_snapshot_verified shares=1 accounts=1 suspended=1 listeners_not_checked", true, args...)
+		const verify = "--require-suspended-account-stdin"
+		check := append(append([]string{}, strict...), verify)
+		const verified = "smb_profile_snapshot_verified shares=1 accounts=1 suspended=1 dedicated_account_transports=true suspended_account_verified=true listeners_not_checked"
+		stdin = []byte("team-reviewer\n")
+		preflight(verified, true, check...)
+		preflight("smb_profile_check_usage", false, append(args, verify)...)
+		preflight("smb_profile_check_usage", false, append(check, verify)...)
+		preflight("smb_profile_check_usage", false, append(strict, verify+"=team-reviewer")...)
+		for _, input := range []string{"", "team-reviewer", "team-reviewer\r\n", "team-reviewer\n\n", "team-reviewer\nowner-reader\n", " team-reviewer\n", "root\n", "TEAM-REVIEWER\n", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"} {
+			stdin = []byte(input)
+			preflight("smb_profile_check_usage", false, check...)
+		}
+		for _, name := range []string{"owner-reader", "not-listed"} {
+			stdin = []byte(name + "\n")
+			preflight("smb_native_profile_invalid", false, check...)
+		}
+		stdin = []byte("team-reviewer\n")
+		body["suspendedAccounts"] = []string{"owner-reader"}
+		write(profile, body)
+		preflight("smb_native_profile_invalid", false, check...)
+		body["version"] = 1
+		delete(body, "suspendedAccounts")
+		write(profile, body)
+		preflight("smb_native_profile_invalid", false, check...)
+		third := filepath.Join(secrets, "third")
+		write(third, credential("retained-user"))
+		body["readerCredentialFiles"] = []string{reader, third}
+		body["version"] = 2
+		body["suspendedAccounts"] = []string{"retained-user", "team-reviewer"}
+		write(profile, body)
+		preflight("smb_profile_snapshot_verified shares=1 accounts=1 suspended=2 dedicated_account_transports=true suspended_account_verified=true listeners_not_checked", true, check...)
 		delete(body, "dedicatedAccountTransports")
 		write(profile, body)
+		preflight("smb_native_profile_invalid", false, check...)
 		preflight("smb_native_profile_invalid", false, strict...)
 	})
 }

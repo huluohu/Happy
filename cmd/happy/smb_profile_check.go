@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"happy.local/happy/internal/core"
@@ -19,10 +21,10 @@ var errSMBProfileCheckUsage = errors.New("smb_profile_check_usage")
 // runSMBProfileCheck uses the same admission as native startup, without
 // touching identity state, binding a port or enrolling any live account.
 func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error {
-	if len(args) != 3 && len(args) != 4 {
+	if len(args) < 3 || len(args) > 5 {
 		return errSMBProfileCheckUsage
 	}
-	requireDedicated := false
+	requireDedicated, requireSuspended := false, false
 	values := make(map[string]string, 3)
 	for _, arg := range args {
 		if arg == "--require-dedicated-account-transports" {
@@ -30,6 +32,13 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 				return errSMBProfileCheckUsage
 			}
 			requireDedicated = true
+			continue
+		}
+		if arg == "--require-suspended-account-stdin" {
+			if requireSuspended {
+				return errSMBProfileCheckUsage
+			}
+			requireSuspended = true
 			continue
 		}
 		name, value, ok := strings.Cut(arg, "=")
@@ -47,6 +56,19 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 	if len(values) != 3 || !filepath.IsAbs(data) || filepath.Clean(data) != data || !validManagementAddress(address) {
 		return errSMBProfileCheckUsage
 	}
+	// A local operator supplies one exact account on a private pipe, never
+	// through argv or the management API. Do not normalize or echo it.
+	var account string
+	if requireSuspended {
+		if !requireDedicated {
+			return errSMBProfileCheckUsage
+		}
+		var ok bool
+		account, ok = core.ReadNativeSMBTarget(os.Stdin)
+		if !ok {
+			return errSMBProfileCheckUsage
+		}
+	}
 	_, port, _ := net.SplitHostPort(address)
 	var profile core.NativeSMBProfile
 	var ready *preparedNativeSMB
@@ -60,12 +82,15 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 		if err != nil {
 			return err
 		}
-		if !profile.DedicatedAccountTransports {
+		if !profile.DedicatedAccountTransports || (requireSuspended && (profile.Version != 2 || !slices.Contains(profile.SuspendedAccounts, account))) {
 			startup.Close()
 			return errors.New("smb_native_profile_invalid")
 		}
 		ready, err = prepareApprovedNativeSMB(ctx, profile, startup)
 		transport = " dedicated_account_transports=true"
+		if requireSuspended {
+			transport += " suspended_account_verified=true"
+		}
 	} else {
 		profile, err = core.LoadNativeSMBProfile(values["--profile"], data, port)
 		if err != nil {
