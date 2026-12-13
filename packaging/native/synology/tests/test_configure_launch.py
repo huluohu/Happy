@@ -279,6 +279,64 @@ class ConfigureLaunch(unittest.TestCase):
         return pending, [*self.args[:-1], "finish-staged-manual-start", "--grant-id",
                          f"{before.st_dev}:{before.st_ino}"]
 
+    def test_upgrade_preserves_interrupted_grant_for_original_binary(self):
+        f = self.f
+        pending, args = self.interrupted_grant()
+        before = pending.lstat()
+        state = (f.app/"state.json").read_bytes()
+        next_bytes = f.worker.read_bytes()+b"# new package\n"
+        next_pin = test_lifecycle.spk.sha(next_bytes)
+        for hook in ("preupgrade", "preinst", "postinst", "postupgrade"):
+            script = f.scripts/hook
+            script.write_text(script.read_text().replace(f.digest, next_pin))
+        for hook in ("preupgrade", "preuninst"):
+            with self.subTest(hook=hook):
+                attempt = subprocess.run([f.scripts/hook], env=dict(f.env, SYNOPKG_PKG_STATUS="UPGRADE"),
+                                         capture_output=True, timeout=3)
+                self.assertEqual(attempt.returncode, 4)
+                self.assertEqual(attempt.stdout, b"")
+                self.assertIn(b"review the pending manual launch", attempt.stderr)
+                self.assertTrue(os.path.samestat(pending.lstat(), before))
+                self.assertEqual(pending.read_bytes(), (f.digest+"\n").encode())
+                self.assertFalse(self.grant.exists())
+        self.assertEqual(f.invoke("preuninst", "UNINSTALL"), 0)
+        self.assertNotEqual(self.call("--binary-sha256", next_pin, *args[2:]).returncode, 0)
+
+        # Only the operator, still using the old package and original review,
+        # elects to finish and then withdraw the launch grant while stopped.
+        self.assertEqual(self.call(*args).returncode, 0)
+        self.assertTrue(os.path.samestat(before, self.grant.stat()))
+        self.assertEqual(self.call(*self.args[:-1], "revoke-manual-start").returncode, 0)
+        for hook in ("preupgrade", "preuninst", "postuninst", "preinst"):
+            self.assertEqual(f.invoke(hook, "UPGRADE"), 0, hook)
+        f.worker.write_bytes(next_bytes)
+        for hook in ("postinst", "postupgrade"):
+            self.assertEqual(f.invoke(hook, "UPGRADE"), 0, hook)
+        self.assertFalse(self.grant.exists())
+        new_args = ["--binary-sha256", next_pin, *self.args[2:]]
+        self.assertEqual(self.call(*new_args).returncode, 0)
+        self.assertEqual(self.grant.read_text(), next_pin+"\n")
+        self.assertEqual((f.app/"state.json").read_bytes(), state)
+        self.assertFalse((f.app/"worker-started").exists())
+
+    def test_upgrade_rechecks_pending_slot_after_media_review(self):
+        f = self.f
+        self.assertEqual(self.call(*self.args).returncode, 0)
+        grant = self.grant.lstat()
+        (f.app/"state.json.lock").touch(mode=0o600)
+        self.assertEqual(f.invoke("preupgrade"), 0)
+        script = f.scripts/"preuninst"
+        source = script.read_text()
+        line = "                check_outgoing_media(app, target, pin, state)\n"
+        self.assertEqual(source.count(line), 1)
+        script.write_text(source.replace(line, line+
+            '                (app/".launch-incomplete").write_bytes(b"unknown")\n'))
+        self.assertEqual(f.invoke("preuninst", "UPGRADE"), 4)
+        self.assertTrue(os.path.samestat(grant, self.grant.lstat()))
+        self.assertEqual((f.app/".launch-incomplete").read_bytes(), b"unknown")
+        self.assertEqual(f.invoke("preuninst", "UNINSTALL"), 0)
+        self.assertFalse((f.app/"worker-started").exists())
+
     def test_retry_after_interruption_cannot_bypass_staged_grant(self):
         pending, args = self.interrupted_grant()
         original = pending.lstat()

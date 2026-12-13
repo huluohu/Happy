@@ -562,6 +562,14 @@ def upgrade_removal_grant(app, lock, hook, pin, target):
             else:
                 state_entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
                 require(os.path.samestat(before, state_entry) and before.st_ctime_ns == state_entry.st_ctime_ns)
+            # A staged grant belongs to the installed binary. Once replaced,
+            # it cannot be finished, and the new package cannot grant afresh.
+            # Match check_fresh_slot without treating any name as approval.
+            if hook in ("preupgrade", "preuninst") and any(
+                    n.startswith(".launch-") for n in os.listdir(directory)):
+                print("Happy upgrade refused: review the pending manual launch with the installed package "
+                      "before upgrading. Keep Happy stopped.", file=sys.stderr)
+                raise ValueError("pending manual launch")
 
         check()
         removal_grant(app, lock, hook, pin, check)
