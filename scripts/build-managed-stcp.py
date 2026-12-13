@@ -98,11 +98,17 @@ def reviewed_directory(path, private=False):
         os.close(fd)
 
 
+LEDGER_BASE = 'frp-ordinary-stcp-retirement-v1'
+LEDGER = LEDGER_BASE + '.json'
+LEDGER_LOCK = LEDGER_BASE + '.lock'
+
+
 def check_file(directory, name, pin, arch):
     # Only fixed names relative to a held directory. Never launch a binary.
-    private = name == 'approved.json'
+    private = name in ('approved.json', LEDGER, LEDGER_LOCK)
     binary = name in ('happy', HELPER, 'frpc')
-    limit = {'frpc': 32 << 20, 'happy': 128 << 20, HELPER: 96 << 20, 'FRP-LICENSE': 1 << 20,
+    limit = {LEDGER: 4096, LEDGER_LOCK: 0,
+             'frpc': 32 << 20, 'happy': 128 << 20, HELPER: 96 << 20, 'FRP-LICENSE': 1 << 20,
              'managed-stcp.json': 4096, 'approved.json': 96 << 10,
              'frpc-amd64.tar': 34 << 20, 'frpc-arm64.tar': 34 << 20,
              'build-managed-stcp.py': 256 << 10, 'cohort.json': 8192, 'docker-pair.json': 64 << 10}[name]
@@ -114,7 +120,7 @@ def check_file(directory, name, pin, arch):
         before = os.fstat(fd)
         if (not os.path.samestat(original, before) or before.st_nlink != 1 or
                 before.st_uid not in (0, os.geteuid()) or before.st_mode & 0o7022 or
-                not 0 < before.st_size <= limit or
+                not (0 if name == LEDGER_LOCK else 1) <= before.st_size <= limit or
                 private and (before.st_uid != os.geteuid() or stat.S_IMODE(before.st_mode) != 0o600) or
                 name == 'build-managed-stcp.py' and stat.S_IMODE(before.st_mode) != 0o644 or
                 binary and stat.S_IMODE(before.st_mode) != 0o755):
@@ -168,7 +174,7 @@ def checked_bundle(bundle, arch, pin):
         return files
 
 
-def reviewed_routes(approved, leaf_pins):
+def reviewed_routes(approved, leaf_pins, resume_pin=None):
     # Activation accepts the native v1 roster, including manual names and opaque
     # IDs. Only a client plan needs the stricter prepare() derivation and pins.
     def field(raw):
@@ -208,6 +214,7 @@ def reviewed_routes(approved, leaf_pins):
     roster = hashlib.sha256(b'happy:frp:ordinary-authority-roster:v1\x00')
     names = bytearray()
     clients = []
+    ordered_services = []
     services = set()
     seen = (set(), set(), services, set())
     for i, raw in enumerate(rows):
@@ -220,6 +227,7 @@ def reviewed_routes(approved, leaf_pins):
             if value in column:
                 raise ValueError
             column.add(value)
+        ordered_services.append(service)
         roster.update(route + service + leaf)
         encoded = name.encode('utf-8')
         names.extend(len(encoded).to_bytes(2, 'big'))
@@ -238,6 +246,21 @@ def reviewed_routes(approved, leaf_pins):
     if (target not in services or
             hashlib.sha256(prefix + roster.digest() + names).digest() != field(approved['Manifest'])):
         raise ValueError
+    if resume_pin is not None:
+        # Narrow projection of ordinaryProfile.binding and ordinaryRecord:
+        # one original v1 approval, exactly its requested retirement at v2.
+        # Never derive a trusted pin from a restored ledger or emit its content.
+        if retire['Version'] != 1 or leaves is not None:
+            raise ValueError
+        binding = hashlib.sha256(b'happy:frp:ordinary-stcp-retirement:v1\x00' +
+                                 field(approved['Owner']) + field(approved['Manifest']) +
+                                 field(approved['Helper']) + b''.join(ordered_services)).hexdigest()
+        retired = [field(retire['Request']).hex() if service == target else ''
+                   for service in ordered_services]
+        exact = json.dumps({'format': 1, 'binding': binding, 'version': 2, 'retired': retired},
+                           separators=(',', ':')).encode('ascii')
+        if hashlib.sha256(exact).hexdigest() != reviewed_pin(resume_pin):
+            raise ValueError
     if leaves is not None:
         return {'format': 'happy-managed-stcp-client-plan-v1', 'relayIP': '127.0.0.1', 'relayPort': port,
                 'namedTLSHost': '', 'clients': clients}
@@ -299,26 +322,35 @@ def select_bundle(args):
         return bundles[args.arch]
 
 
-def activation(profile, arch, pin, files, client_plan=None):
+def activation(profile, arch, pin, files, client_plan=None, resume_pin=None):
     reviewed_pin(pin)
     with reviewed_directory(profile, private=True) as fd:
         approved = check_file(fd, 'approved.json', pin, arch)
-    # Runtime still verifies the owner, credentials and ledger.
-    helper = approved.get('Helper')
-    if (set(approved) != {'Version', 'Owner', 'Boot', 'Installation', 'Manifest', 'Helper',
-                          'Port', 'Token', 'Cert', 'Key', 'CA', 'Routes', 'Retire'} or
-            type(approved['Version']) is not int or approved['Version'] != 1 or
-            not isinstance(helper, list) or len(helper) != 32 or
-            any(type(b) is not int for b in helper) or bytes(helper).hex() != files[HELPER]):
-        raise ValueError
-    plan = reviewed_routes(approved, client_plan)
+        # Runtime still verifies the live owner, credentials and ledger under lock.
+        helper = approved.get('Helper')
+        if (set(approved) != {'Version', 'Owner', 'Boot', 'Installation', 'Manifest', 'Helper',
+                              'Port', 'Token', 'Cert', 'Key', 'CA', 'Routes', 'Retire'} or
+                type(approved['Version']) is not int or approved['Version'] != 1 or
+                not isinstance(helper, list) or len(helper) != 32 or
+                any(type(b) is not int for b in helper) or bytes(helper).hex() != files[HELPER]):
+            raise ValueError
+        plan = reviewed_routes(approved, client_plan, resume_pin)
+        if resume_pin is not None:
+            check_file(fd, LEDGER, resume_pin, arch)
+            check_file(fd, LEDGER_LOCK, hashlib.sha256(b'').hexdigest(), arch)
+            try:
+                os.stat(LEDGER_BASE + '.pending', dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError
     return approved['Port'], plan
 
 
 def review(argv):
     parser = argparse.ArgumentParser(
         prog='build-managed-stcp.py review', allow_abbrev=False,
-        description='Check local pins; print one argument or a client plan. Never start Happy.',
+        description='Check local pins; print owner arguments or a client plan. Never start Happy.',
         epilog='Optional Docker comparison: match the commit and tree stated in both independently '
                'approved receipts, verify both native kits against pinned manifests, and check both '
                'Docker archives. This does not inspect native binary VCS metadata. The manifest '
@@ -331,6 +363,7 @@ def review(argv):
     parser.add_argument('--docker-pair-sha256', help='independent Docker pair receipt pin')
     parser.add_argument('--repository', help='expected Docker source owner/repository; use all four options together')
     parser.add_argument('--profile', type=Path, help='private directory containing the reviewed approved.json')
+    parser.add_argument('--resume-ledger-sha256', help='independent original v2 ledger pin; emit both owner arguments')
     parser.add_argument('--client-plan', metavar='A_SHA,B_SHA',
                         help='with approved SHA only: show client roles instead of a startup argument')
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -344,13 +377,15 @@ def review(argv):
         files = select_bundle(args)
         if args.certificate_pins is not None:
             pins = [files[HELPER], *(reviewed_pin(p) for p in args.certificate_pins.split(','))]
-            if args.client_plan is not None or args.profile is not None or len(pins) != 5 or len(set(pins)) != 5:
+            if (args.client_plan is not None or args.profile is not None or args.resume_ledger_sha256 is not None
+                    or len(pins) != 5 or len(set(pins)) != 5):
                 raise ValueError
             argument = '--frp-managed-stcp-prepare-pins=' + ','.join(pins)
         else:
             if args.profile is None:
                 raise ValueError
-            _, plan = activation(args.profile, args.arch, args.approved_sha256, files, args.client_plan)
+            _, plan = activation(args.profile, args.arch, args.approved_sha256, files,
+                                 args.client_plan, args.resume_ledger_sha256)
             if args.client_plan is not None:
                 print(json.dumps(plan, sort_keys=True))
                 return
@@ -358,7 +393,10 @@ def review(argv):
     except (ValueError, OSError, RuntimeError, OverflowError, KeyError, IndexError, TypeError,
             AttributeError, EOFError, tarfile.TarError, zlib.error):
         parser.error('local managed STCP review failed; no argument generated')
-    print(json.dumps({'argument': argument}, sort_keys=True))
+    if args.resume_ledger_sha256 is not None:
+        print(json.dumps({'arguments': [argument, '--frp-managed-stcp-resume-sha256=' + args.resume_ledger_sha256]}))
+    else:
+        print(json.dumps({'argument': argument}, sort_keys=True))
 
 
 # Separate from happy-native ABI1/2. The operator installs the reviewed
@@ -416,7 +454,7 @@ def service_client(arch, pin):
             raise ValueError
 
 
-def service_inputs(arch, script_pin, bundle_pin, approval_pin):
+def service_inputs(arch, script_pin, bundle_pin, approval_pin, resume_pin=None):
     checker = KIT / 'build-managed-stcp.py'
     if (Path(__file__).absolute() != checker or
             hashlib.sha256(root_file(checker, 256 << 10)).hexdigest() != script_pin):
@@ -435,7 +473,7 @@ def service_inputs(arch, script_pin, bundle_pin, approval_pin):
                 raise ValueError
         if os.path.samestat(os.fstat(fd), (STATE / 'profile').lstat()):
             raise ValueError
-    port, _ = activation(STATE / 'profile', arch, approval_pin, files)
+    port, _ = activation(STATE / 'profile', arch, approval_pin, files, resume_pin=resume_pin)
     if port == 16666:
         raise ValueError
 
@@ -459,7 +497,10 @@ def service(argv, *, check):
         arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[host.machine]
         if host.sysname != 'Linux' or not (0 < uid < 65534 and 0 < gid < 65534):
             raise ValueError
-        service_inputs(arch, script, bundle, approved)
+        if args.resume_ledger_sha256 is None:
+            service_inputs(arch, script, bundle, approved)
+        else:
+            service_inputs(arch, script, bundle, approved, reviewed_pin(args.resume_ledger_sha256))
         client_check = ''
         if args.frpc_sha256 is not None:
             service_client(arch, args.frpc_sha256)

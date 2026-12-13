@@ -164,12 +164,14 @@ class DedicatedService(unittest.TestCase):
             with self.subTest(local=bool(client)), patch.object(managed.os, 'uname') as host, \
                  patch.object(managed.os, 'geteuid', return_value=1201), \
                  patch.object(managed.os, 'getegid', return_value=1202), \
-                 patch.object(managed, 'service_inputs'), patch.object(managed, 'service_client'), \
+                 patch.object(managed, 'service_inputs') as inputs, patch.object(managed, 'service_client'), \
                  patch.object(managed, 'root_file') as installed, patch('sys.stderr', StringIO()):
                 host.return_value.sysname, host.return_value.machine = 'Linux', 'x86_64'
                 output = StringIO()
                 with redirect_stdout(output):
                     managed.service(pins + client + resume, check=False)
+                inputs.assert_called_once_with('amd64', '1'*64, '2'*64, '3'*64, '4'*64)
+                inputs.reset_mock()
                 unit = output.getvalue()
                 installed.return_value = unit.encode()
                 commands = [line.split() for line in unit.splitlines() if line.startswith('Exec')]
@@ -178,6 +180,7 @@ class DedicatedService(unittest.TestCase):
                 self.assertEqual(commands[2][-1], '--frp-managed-stcp-resume-sha256=' + '4'*64)
                 self.assertIn('--frp-managed-stcp-sha256=' + '3'*64, commands[2])
                 managed.service(commands[0][6:], check=True)
+                inputs.assert_called_once_with('amd64', '1'*64, '2'*64, '3'*64, '4'*64)
                 for change in ([], ['--resume-ledger-sha256', '6'*64]):
                     with self.assertRaises(SystemExit):
                         managed.service(pins + client + change, check=True)
@@ -466,6 +469,79 @@ class Review(unittest.TestCase):
         return ['--profile', str(self.profile), '--approved-sha256', sha(self.approval.read_bytes()),
                 '--client-plan', ','.join(self.certs[2:])]
 
+    def ledger_fixture(self, target=1):
+        # Fixed binding for client_fixture's Owner, Manifest, Helper and
+        # ordered Service IDs, in ordinaryRecord's exact Go field order.
+        binding = {'amd64': '5e808182ae4be562a8d776b016c6515a5b4a7a3897db6569d4f4197dc4ebe6d7',
+                   'arm64': '86ca1d595a96047d4d8852c1361be8304cc4c9817f895b46e79a660e9cf2112e'}[self.arch]
+        retired = ['', '']
+        if target is not None:
+            retired[target] = '07'*32
+        raw = json.dumps(dict(format=1, binding=binding, version=1 if target is None else 2,
+                              retired=retired), separators=(',', ':')).encode()
+        ledger = self.profile / 'frp-ordinary-stcp-retirement-v1.json'
+        ledger.write_bytes(raw)
+        ledger.chmod(0o600)
+        lock = ledger.with_suffix('.lock')
+        lock.write_bytes(b'')
+        lock.chmod(0o600)
+        return ledger, raw
+
+    def test_review_supplies_both_pins_only_for_exact_cold_resume(self):
+        for arch in ('amd64', 'arm64'):
+            self.build(arch)
+            for target in (0, 1):
+                body = self.client_fixture()
+                body['Retire']['Service'] = body['Routes'][target]['Service']
+                args = self.plan_args(body)[:-2]
+                ledger, raw = self.ledger_fixture(target)
+                original = self.approval.read_bytes()
+                option = ['--resume-ledger-sha256', sha(raw)]
+                active = '--frp-managed-stcp-sha256=' + args[-1]
+                self.assertEqual(self.run_review(args + option, True), {'arguments': [
+                    active, '--frp-managed-stcp-resume-sha256=' + sha(raw)]})
+                self.assertEqual(self.run_review(args, True), {'argument': active})
+                self.assertEqual(ledger.read_bytes(), raw)
+                self.assertEqual(self.approval.read_bytes(), original)
+                self.run_review(args + option * 2)
+                self.run_review(args + ['--resume-ledger-sha256', '0'*64])
+                self.run_review(args + ['--resume-ledger-sha256', 'b'*64])
+                self.run_review(self.prepare + option)
+                self.run_review(self.plan_args(body) + option)
+
+    def test_cold_resume_rejects_a_different_authority_or_unsettled_files(self):
+        body = self.client_fixture()
+        args = self.plan_args(body)[:-2]
+        ledger, raw = self.ledger_fixture()
+        option = ['--resume-ledger-sha256', sha(raw)]
+        for change in ({'Owner': [4]*32}, {'Helper': [9]*32},
+                       {'Retire': {**body['Retire'], 'Version': 2}},
+                       {'Retire': {**body['Retire'], 'Request': [8]*32}},
+                       {'Retire': {**body['Retire'], 'Service': body['Routes'][0]['Service']}}):
+            self.run_review(self.plan_args({**body, **change})[:-2] + option)
+        self.plan_args(body)
+        for changed in (raw + b'\n', self.ledger_fixture(None)[1], self.ledger_fixture(0)[1]):
+            ledger.write_bytes(changed)
+            self.run_review(args + option)
+            self.run_review(args + ['--resume-ledger-sha256', sha(changed)])
+        ledger.write_bytes(raw)
+        for path in (ledger, ledger.with_suffix('.lock')):
+            path.chmod(0o640)
+            self.run_review(args + option)
+            path.chmod(0o600)
+        pending = ledger.with_suffix('.pending')
+        pending.touch()
+        self.run_review(args + option)
+        pending.unlink()
+        lock = ledger.with_suffix('.lock')
+        lock.write_bytes(b'busy')
+        self.run_review(args + option)
+        lock.unlink()
+        self.run_review(args + option)
+        lock.touch(mode=0o600)
+        ledger.unlink()
+        self.run_review(args + option)
+
     def test_service_rechecks_actual_pair_approval_and_private_data(self):
         # Only the root ownership provision is substituted on this unprivileged fixture.
         (self.base / 'build-managed-stcp.py').write_bytes(SCRIPT.read_bytes())
@@ -497,6 +573,14 @@ class Review(unittest.TestCase):
             with self.assertRaises(ValueError):
                 managed.service_inputs(*args[:3], collision)
             self.assertEqual(self.plan_args(body)[3], approval)
+            self.assertIsNone(managed.service_inputs(*args))
+            ledger, raw = self.ledger_fixture()
+            self.assertIsNone(managed.service_inputs(*args, sha(raw)))
+            _, old = self.ledger_fixture(None)
+            for pin in (sha(old), sha(raw)):
+                with self.assertRaises(ValueError):
+                    managed.service_inputs(*args, pin)
+            self.assertEqual(ledger.read_bytes(), old)
             self.assertIsNone(managed.service_inputs(*args))
             helper.write_bytes(helper.read_bytes() + b'drift')
             with self.assertRaises(ValueError):

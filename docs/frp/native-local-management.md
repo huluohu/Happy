@@ -226,7 +226,9 @@ python3 scripts/build-managed-stcp-cohort.py verify-service \
 停妥原实例后，将原私有目录内 `frp-ordinary-stcp-retirement-v1.json` 的 SHA-256
 与原批准摘要分开保管。不要用待恢复副本生成可信摘要，也不要公开文件内容。
 在 `service` 和 `service-check` 都加上 `--resume-ledger-sha256 "$LEDGER_SHA"`，
-或在专用原生主程序原激活参数后加 `--frp-managed-stcp-resume-sha256="$LEDGER_SHA"`。
+手动运行则在第 3 步的 `review` 命令末尾加同一选项。核对返回的
+`arguments` 数组，保留原私有目录设置，按顺序将两个元素分别作为启动参数：
+`--frp-managed-stcp-sha256="$APPROVED_SHA"` 和 `--frp-managed-stcp-resume-sha256="$LEDGER_SHA"`。
 这只适用于原两项服务从第 1 版到第 2 版的一次撤销。脚本将摘要固定到服务文件；
 Happy 打开时核对原记录，禁止改为重新初始化或全新启动。仍须原所有者登录后重新预览、
 确认恢复；不自动启动，不补发旧回执。若没有独立可信的原摘要，不要用旧备份代替。
