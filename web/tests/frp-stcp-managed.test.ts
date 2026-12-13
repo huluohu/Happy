@@ -1095,3 +1095,62 @@ test("an unrelated 409 after dispatch cannot release a second review", async (t)
     ["GET", "POST", "POST", "GET"],
   );
 });
+
+for (const outcome of [
+  "stopped",
+  "wrong generation",
+  "wrong digest",
+  "wrong sibling",
+  "extra field",
+  "resume",
+] as const) {
+  test("unconfirmed retirement after helper exit: " + outcome, async (t) => {
+    const reads: Response[] = [];
+    const pending = Promise.withResolvers<Response>();
+    const { h, calls, has, remount } = setup(
+      t,
+      "bound",
+      undefined,
+      undefined,
+      {},
+      pending.promise,
+      reads,
+    );
+    await flush();
+    await click(h.id("stcp-review"));
+    const done = click(h.id("stcp-confirm"));
+    await flush();
+    const stopped = { status: "stopped", ...approved };
+    reads.push(
+      reply(
+        JSON.stringify({
+          ...stopped,
+          ...(outcome === "wrong generation" ? { version: 2 } : {}),
+          ...(outcome === "wrong digest" ? { digest: "e".repeat(64) } : {}),
+          ...(outcome === "wrong sibling" ? { otherService: "third" } : {}),
+          ...(outcome === "extra field" ? { preview: token } : {}),
+          ...(outcome === "resume" ? { status: "resume", version: 2 } : {}),
+        }),
+      ),
+    );
+    remount();
+    await flush();
+    pending.reject(Error("lost retirement response"));
+    await done;
+    const text = h.id("stcp-result").text!;
+    assert.match(text, /unconfirmed/i);
+    assert.equal(text.includes("Listener stopped."), outcome === "stopped");
+    assert.equal(has("stcp-target"), outcome === "stopped");
+    assert.equal(has("stcp-review"), false);
+    assert.equal(has("stcp-confirm"), false);
+    // No receipt was recovered. A subsequent bound read isn't a new grant.
+    await click(h.id("stcp-read"));
+    assert.equal(has("stcp-review"), false);
+    assert.equal(has("stcp-target"), false);
+    assert.doesNotMatch(h.id("stcp-result").text!, /stopped|Service retired/);
+    assert.deepEqual(
+      calls.map((r) => r.method),
+      ["GET", "POST", "POST", "GET", "GET"],
+    );
+  });
+}

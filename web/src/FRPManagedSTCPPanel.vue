@@ -308,6 +308,16 @@ function exactReceiptWire(
 async function readManagedState(response: Response) {
   const raw = await response.text();
   const result = JSON.parse(raw);
+  if (result?.status === "stopped" && unresolvedRetirement) {
+    // A reaped helper reports the original approval revision, not the
+    // incremented ledger revision. This is NOT a retirement receipt.
+    const { service, otherService, digest, version, port } = unresolvedRetirement;
+    exactReceiptWire(
+      response,
+      { status: "stopped", service, otherService, digest, version, port },
+      raw,
+    );
+  }
   if (result?.status === "resume") {
     // readOrdinary counts 1 + the number of retired entries, with exactly
     // two slots here. Only version 2 leaves the approved sibling eligible.
@@ -439,6 +449,20 @@ async function send(kind: "read" | "review" | "confirm") {
     if (!valid(c)) return;
     if (kind === "read") {
       const intent = unresolvedRetirement;
+      if (
+        intent &&
+        result.status === "stopped" &&
+        sameScope(result, intent) &&
+        result.version === intent.version
+      ) {
+        // Keep the original intent locked. Only an exact retirement receipt
+        // can resolve it; listener exit alone says nothing about the ledger.
+        retired = undefined;
+        retryRead.value = false;
+        state.value = result;
+        message.value = 12;
+        return;
+      }
       if (intent) {
         // A read can overtake a lost POST. Even "bound" must not reopen
         // retirement. Match the full receipt already checked by readManagedState.
@@ -695,7 +719,7 @@ defineExpose({ retirements });
   </section>
   <section v-else-if="state" class="surface" aria-labelledby="stcp-heading">
     <h2 id="stcp-heading">{{ t[0] }}</h2>
-    <p>{{ t[1] }}</p>
+    <p v-if="state.status !== 'stopped'">{{ t[1] }}</p>
     <p>
       <code>127.0.0.1:{{ state.port }}</code>
     </p>
@@ -717,7 +741,11 @@ defineExpose({ retirements });
       approved.json SHA-256: <code id="stcp-digest">{{ state.digest }}</code>
     </p>
     <p v-if="message !== undefined" id="stcp-result" role="status">
-      {{ t[message] }}
+      {{
+        state.status === "stopped" && message === 12
+          ? t[13] + " " + t[12]
+          : t[message]
+      }}
     </p>
     <div class="actions">
       <template v-if="review">
