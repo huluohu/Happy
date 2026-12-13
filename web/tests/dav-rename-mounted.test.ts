@@ -1,3 +1,4 @@
+import * as catalogAPI from "../src/files-dav-catalog-api.ts";
 import { createHash } from "node:crypto";
 import { setExpectedSession } from "../src/api.ts";
 import * as davAPI from "../src/files-dav-api.ts";
@@ -91,7 +92,14 @@ for (const confirmed of [true, false]) {
           imports: {
             "./files-dav-api": {
               davFolderSegment: (s: string) => s.length > 0,
-              listFilesDAV: async () => {
+              listFilesDAV: async (
+                _session: string,
+                _signal: AbortSignal,
+                _path: string[],
+                _pin: string | undefined,
+                observe: (id: string) => void,
+              ) => {
+                observe(id);
                 events.push("list");
                 return [nodeFile];
               },
@@ -108,7 +116,9 @@ for (const confirmed of [true, false]) {
                   to: string;
                   ifMatch: string;
                 },
+                onDispatch?: () => void,
               ) => {
+                onDispatch?.();
                 assert.equal(input.sourceId, id);
                 assert.equal(input.from, nodeFile.name);
                 assert.deepEqual(Array.from(input.destinationFolder), [
@@ -571,4 +581,251 @@ test("WebDAV browses a sibling tree separately, then moves only the original rev
   assert.ok(!node("move-select"));
   assert.ok(!node("rename-confirm"));
   assert.equal(moves.length, 1);
+});
+
+test("WebDAV retains dispatched moves only within the original source and owner", async (t) => {
+  for (const mode of [
+    "same",
+    "return",
+    "in flight",
+    "before dispatch",
+    "identity",
+    "owner",
+    "session",
+    "expires",
+    "wrong source",
+    "two moves",
+    "capacity",
+  ]) {
+    await t.test(mode, async (t) => {
+      const a = "dav-" + "a".repeat(32),
+        b = "dav-" + "b".repeat(32);
+      const session = "d".repeat(64),
+        owner = "c".repeat(64);
+      const file = { name: "original.txt", directory: false, etag: '"v1"' };
+      const bytes = Uint8Array.of(1, 2);
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const moves: string[] = [],
+        lists: string[] = [];
+      let active = a,
+        wrong = false,
+        now = Date.now();
+      t.mock.method(Date, "now", () => now);
+      setExpectedSession(session);
+      t.after(() => setExpectedSession(""));
+      const held = Promise.withResolvers<void>();
+      const parked = Promise.withResolvers<void>();
+      const reply = (payload: unknown) => {
+        const body = JSON.stringify(payload);
+        return new Response(body, {
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(Buffer.byteLength(body)),
+            "X-Happy-DAV-Source": wrong ? b : active,
+          },
+        });
+      };
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, opts: RequestInit) => {
+          const headers = new Headers(opts.headers);
+          const path = url.slice("/api/files/dav-source".length);
+          const body = opts.body ? JSON.parse(String(opts.body)) : null;
+          if (path === "/registry/catalog")
+            return reply({
+              editable: true,
+              active,
+              revision: 4,
+              sources: (mode === "capacity" ? [active] : [a, b]).map(
+                (id, i) => ({
+                  id,
+                  collection: "https://localhost:1947" + i + "/files/",
+                  privateLan: false,
+                  caSha256: "e".repeat(64),
+                }),
+              ),
+            });
+          if (path === "" || path === "/browse") {
+            const folder = body?.folder?.join("/") ?? "";
+            lists.push(active + "/" + folder);
+            if (lists.length > 1)
+              assert.equal(headers.get("X-Happy-DAV-Source"), active);
+            return reply([file]);
+          }
+          if (path === "/download") {
+            assert.equal(headers.get("X-Happy-DAV-Source"), active);
+            if (mode === "before dispatch") {
+              parked.resolve();
+              await held.promise;
+            }
+            return new Response(bytes, {
+              headers: {
+                "Content-Type": "application/octet-stream",
+                ETag: file.etag,
+                "Content-Length": "2",
+                "X-Happy-DAV-Source": active,
+              },
+            });
+          }
+          assert.equal(path, "/write/rename");
+          assert.equal(headers.get("X-Happy-Owner"), owner);
+          if (opts.method === "GET") return reply({ sourceId: active });
+          moves.push(body.sourceId);
+          assert.equal(body.sha256, sha256);
+          if (mode === "in flight") {
+            parked.resolve();
+            await held.promise;
+            return reply({ renamed: true, sha256 });
+          }
+          throw Error("reply lost");
+        },
+      );
+      const host = harness(
+        async () => assert.fail("unexpected transport"),
+        undefined,
+        {
+          components: ["./FileBrowserDAVPane.vue", "./DAVCatalogPanel.vue"],
+          imports: {
+            "./files-dav-api": davAPI,
+            "./files-dav-write-api": writeAPI,
+            "./files-dav-catalog-api": catalogAPI,
+          },
+        },
+      );
+      const m = host.mount("FileBrowserView.vue", {
+        active: true,
+        canManage: true,
+        initialized: false,
+        externallyBlocked: false,
+        sessionStamp: session,
+        ownerStamp: owner,
+        identityVersion: 1,
+        locale: "en",
+        transport: {},
+        recovery: null,
+        mainVersion: 1,
+      });
+      t.after(() => m.app.unmount());
+      const node = (id: string) =>
+        host.nodes().find((n) => n.props["data-testid"] === "dav-" + id);
+      const tap = async (id: string) => {
+        const n = node(id);
+        assert.ok(n, id);
+        assert.notEqual(n.props.disabled, true);
+        await n.props.onClick();
+        await flush();
+      };
+      const move = async () => {
+        await tap("rename-open");
+        node("rename-destination")!.props["onUpdate:modelValue"]("/archive");
+        await flush();
+        await tap("rename-confirm");
+      };
+      await tap("files-refresh");
+      if (mode === "identity" || mode === "expires") {
+        await tap("catalog-check");
+        await tap("files-refresh");
+      }
+      const send = move();
+      if (mode === "before dispatch" || mode === "in flight") {
+        await parked.promise;
+        await tap("catalog-check");
+        held.resolve();
+      } else {
+        await send;
+        assert.ok(node("rename-unconfirmed"));
+        if (mode === "identity") m.props.identityVersion++;
+        if (mode === "owner") m.props.ownerStamp = "e".repeat(64);
+        if (mode === "session") m.props.sessionStamp = "e".repeat(64);
+        if (mode === "expires") now += 601_000;
+        m.props.mainVersion++;
+        await flush();
+        await tap("catalog-check");
+      }
+      await send;
+      const pending = () => node("rename-unconfirmed");
+      assert.equal(
+        lists.length,
+        mode === "identity" || mode === "expires" ? 2 : 1,
+      );
+      assert.deepEqual(moves, mode === "before dispatch" ? [] : [a]);
+      if (
+        ["before dispatch", "identity", "owner", "session", "expires"].includes(
+          mode,
+        )
+      ) {
+        assert.equal(Boolean(pending()), false);
+        return;
+      }
+      assert.ok(pending(), "catalog refresh must not clear a move");
+      const destination = () =>
+        pending()!.children.find((n) => n.type === "button")!;
+      if (mode === "capacity") {
+        // Earlier catalog entries can be replaced while their writes
+        // remain uncertain. Never evict the first warning to allow a 17th.
+        for (let i = 1; i <= 16; i++) {
+          active = "dav-" + i.toString(16).padStart(32, "0");
+          await tap("catalog-check");
+          await tap("files-refresh");
+          if (i < 16) await move();
+        }
+        assert.equal(moves.length, 16);
+        assert.equal(Boolean(node("rename-open")), false);
+        const hint = node("move-limit")!.text!;
+        assert.match(hint, /refresh both folders/);
+        assert.doesNotMatch(hint, /dav-|original.txt|archive|localhost/);
+        active = a;
+        await tap("catalog-check");
+        assert.ok(pending());
+        await tap("files-refresh");
+        assert.ok(pending());
+        await destination().props.onClick();
+        await flush();
+        assert.equal(Boolean(pending()), false);
+        assert.ok(node("rename-open"));
+        assert.equal(Boolean(node("move-limit")), false);
+        assert.equal(moves.length, 16);
+        return;
+      }
+      if (mode === "return" || mode === "two moves") {
+        const stale = destination().props.onClick;
+        active = b;
+        await tap("catalog-check");
+        assert.equal(Boolean(pending()), false);
+        await tap("files-refresh");
+        assert.ok(node("rename-open"));
+        if (mode === "two moves") await move();
+        await stale();
+        assert.equal(lists.length, 2);
+        active = a;
+        await tap("catalog-check");
+        assert.ok(pending());
+        await stale();
+        assert.equal(lists.length, 2);
+      }
+      await tap("files-refresh");
+      assert.ok(pending());
+      assert.equal(Boolean(node("rename-open")), false);
+      if (mode === "wrong source") {
+        wrong = true;
+        await destination().props.onClick();
+        await flush();
+        assert.ok(pending());
+        wrong = false;
+      }
+      await destination().props.onClick();
+      await flush();
+      assert.equal(lists.at(-1), a + "/archive");
+      assert.equal(Boolean(pending()), false);
+      assert.ok(node("rename-open"));
+      assert.equal(Boolean(node("rename-done")), false);
+      if (mode === "two moves") {
+        active = b;
+        await tap("catalog-check");
+        assert.ok(pending());
+      }
+      assert.deepEqual(moves, mode === "two moves" ? [a, b] : [a]);
+    });
+  }
 });

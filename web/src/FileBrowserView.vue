@@ -797,6 +797,7 @@ defineExpose({ c, name, query, requestDiscard });
     <h2 id="file-title">{{ t("title") }}</h2>
     <p>{{ t("scope") }}</p>
     <FileBrowserDAVPane
+      :key="identityVersion"
       :active="active"
       :authorized="canManage"
       :session="sessionStamp"

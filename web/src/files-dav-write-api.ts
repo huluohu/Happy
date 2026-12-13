@@ -302,6 +302,7 @@ async function versionedRequest(
     sha256: string;
     confirm: true;
   },
+  onDispatch?: () => void,
 ) {
   const route = mutationRoute(action);
   const unknown = () =>
@@ -321,6 +322,7 @@ async function versionedRequest(
   signal.throwIfAborted();
   let response: Response;
   try {
+    if (body && action === "rename") onDispatch?.();
     response = await fetch("/api/" + route, {
       method: body ? "POST" : "GET",
       headers: {
@@ -396,6 +398,7 @@ export async function renameDAVFile(
   authority: Authority,
   signal: AbortSignal,
   input: DAVRename,
+  onDispatch?: () => void,
 ) {
   const {
     from,
@@ -431,16 +434,22 @@ export async function renameDAVFile(
     viewedSource,
     ifMatch,
   );
-  const result = await versionedRequest("rename", authority, signal, {
-    sourceId,
-    folder,
-    from,
-    to,
-    ...(cross ? { destinationFolder } : {}),
-    ifMatch,
-    sha256,
-    confirm: true,
-  });
+  const result = await versionedRequest(
+    "rename",
+    authority,
+    signal,
+    {
+      sourceId,
+      folder,
+      from,
+      to,
+      ...(cross ? { destinationFolder } : {}),
+      ifMatch,
+      sha256,
+      confirm: true,
+    },
+    onDispatch,
+  );
   if (result.renamed !== true || result.sha256 !== sha256)
     throw Error("dav_rename_unconfirmed");
 }

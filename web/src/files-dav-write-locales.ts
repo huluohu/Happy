@@ -226,6 +226,18 @@ export const davChooseChildCopy: Record<Locale, string> = {
   eo: "Elektu listigitan subdosierujon",
 };
 
+export const davMoveLimit: Record<Locale, string> = {
+  "zh-Hans":
+    "待核对的移动记录已满。请切回原来源，刷新原目录和目标目录，或等候最多 10 分钟。记录过期不代表移动成功。",
+  "zh-Hant":
+    "待核對的移動記錄已滿。請切回原來源，重新整理原目錄與目標目錄，或等候最多 10 分鐘。記錄過期不代表移動成功。",
+  "lzh-Hant":
+    "待核移檔之錄已滿。請返原源，重閱原處與所往，或候至多十分。錄逾時，非移成之證。",
+  en: "The move review list is full. Return to the original source and refresh both folders, or wait up to 10 minutes. Expiry does not confirm a move.",
+  fr: "La liste des déplacements à vérifier est pleine. Revenez à la source initiale et actualisez les deux dossiers, ou attendez au plus 10 minutes. L’expiration ne confirme pas le déplacement.",
+  eo: "La listo de kontrolendaj movoj estas plena. Reiru al la origina fonto kaj aktualigu ambaŭ dosierujojn, aŭ atendu ĝis 10 minutoj. Eksvalidiĝo ne konfirmas movon.",
+};
+
 export const davMoveCopy: Record<
   Locale,
   readonly [string, string, string, string, string, string, string]

@@ -25,6 +25,7 @@ import {
   davUploadCopy,
   davRenameCopy,
   davMoveCopy,
+  davMoveLimit,
   davChooseChildCopy,
   davBrowseMoveCopy,
   davDeleteCopy,
@@ -176,13 +177,59 @@ const renameError = ref("");
 const renameDone = ref(false);
 const renameInput = ref<HTMLInputElement | null>(null);
 type MoveReview = {
+  sourceId: string;
+  expires: number;
+  deadline: number;
   from: string[];
   to: string[];
   oldName: string;
   newName: string;
   remaining: string[][];
 };
-const renameUnconfirmed = ref<MoveReview | null>(null);
+// One bounded, non-persistent warning per source. Only the current
+// source may display its paths. No validator or write capability is kept.
+const moveLimit = 16;
+const moveWindow = 10 * 60_000;
+const moves = shallowRef(new Map<string, MoveReview>());
+const moveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const renameUnconfirmed = computed(() =>
+  moves.value.get(source.value ?? pathSource.value ?? ""),
+);
+function dropMove(id: string) {
+  clearTimeout(moveTimers.get(id));
+  moveTimers.delete(id);
+  const next = new Map(moves.value);
+  next.delete(id);
+  moves.value = next;
+}
+function expireMoves() {
+  for (const [id, review] of moves.value)
+    if (Date.now() >= review.expires || performance.now() >= review.deadline)
+      dropMove(id);
+}
+function retainMove(review: MoveReview) {
+  const { sourceId } = review;
+  if (moves.value.has(sourceId)) return;
+  const remaining = Math.min(
+    review.expires - Date.now(),
+    review.deadline - performance.now(),
+  );
+  if (remaining <= 0) return;
+  moves.value = new Map(moves.value).set(sourceId, review);
+  moveTimers.set(
+    sourceId,
+    setTimeout(() => dropMove(sourceId), remaining),
+  );
+}
+const inspectMoveDestination = computed(() => {
+  const review = renameUnconfirmed.value,
+    path = folder.value;
+  return (event: MouseEvent) => {
+    expireMoves();
+    if (review && renameUnconfirmed.value === review && folder.value === path)
+      return navigate(review.to, event);
+  };
+});
 let renameInFlight: MoveReview | null = null;
 type DestinationView = {
   path: string;
@@ -254,7 +301,7 @@ watch(
     clearDelete();
     if (deleteInFlight) deleteWarning.value = deleteInFlight;
     deleteInFlight = null;
-    if (renameInFlight) renameUnconfirmed.value = renameInFlight;
+    if (renameInFlight) retainMove(renameInFlight);
     renameInFlight = null;
     if (mkdirInFlight) mkdirUnconfirmed.value = mkdirInFlight;
     mkdirInFlight = null;
@@ -273,7 +320,7 @@ function reset() {
   clearRename();
   clearDelete();
   deleteWarning.value = deleteInFlight = null;
-  renameUnconfirmed.value = renameInFlight = null;
+  renameInFlight = null;
   mkdirUnconfirmed.value = mkdirInFlight = null;
   uploadUnconfirmed.value = uploadInFlight = null;
   pending?.abort();
@@ -292,17 +339,22 @@ function reset() {
   links.clear();
 }
 function resetAuthority() {
+  for (const timer of moveTimers.values()) clearTimeout(timer);
+  moveTimers.clear();
+  moves.value = new Map();
   recentBackups.value = [];
   recoverySource.value = undefined;
   source.value = undefined;
   reset();
 }
 function setSource(id: string | null) {
+  expireMoves();
   const next = id === "" ? undefined : id;
   if (source.value === next) {
     recoverySource.value = next ?? null;
     return;
   }
+  if (renameInFlight) retainMove(renameInFlight);
   reset();
   source.value = next;
   recoverySource.value = next ?? null;
@@ -463,14 +515,20 @@ async function refresh(to: string[] = folder.value, discoverRoot = false) {
         mkdirUnconfirmed.value = null;
       if (uploadUnconfirmed.value && sameFolder(uploadUnconfirmed.value, to))
         uploadUnconfirmed.value = null;
-      if (renameUnconfirmed.value) {
-        const review = renameUnconfirmed.value;
+      // Reading both original folders permits fresh review only; it
+      // cannot prove that the original MOVE was applied.
+      expireMoves();
+      const review = renameUnconfirmed.value;
+      if (review && observed === review.sourceId && pin === observed) {
         const remaining = review.remaining.filter(
           (path) => !sameFolder(path, to),
         );
-        renameUnconfirmed.value = remaining.length
-          ? { ...review, remaining }
-          : null;
+        if (!remaining.length) dropMove(review.sourceId);
+        else if (remaining.length !== review.remaining.length)
+          moves.value = new Map(moves.value).set(review.sourceId, {
+            ...review,
+            remaining,
+          });
       }
       if (deleteWarning.value && sameFolder(deleteWarning.value.folder, to))
         deleteWarning.value = null;
@@ -742,6 +800,8 @@ async function confirmUpload() {
 function mayRename(entry: DAVFile) {
   return (
     canUpload.value &&
+    // Never evict an unresolved operation to make room for another.
+    moves.value.size < moveLimit &&
     !renameUnconfirmed.value &&
     !entry.directory &&
     !!entry.etag &&
@@ -918,6 +978,7 @@ async function openRename(entry: DAVFile) {
     );
     if (!live(req) || !mayRename(entry) || !entry.etag) return;
     if (
+      moves.value.has(sourceId) ||
       (source.value && source.value !== sourceId) ||
       (listedSource.value && listedSource.value !== sourceId)
     ) {
@@ -954,30 +1015,45 @@ async function confirmRename() {
   const cross = !sameFolder(destination, target);
   const destinationFolder = [...destination];
   const review: MoveReview = {
+    sourceId: plan.sourceId,
+    expires: 0,
+    deadline: 0,
     from: target,
     to: destinationFolder,
     oldName: plan.entry.name,
     newName: to,
     remaining: cross ? [target, destinationFolder] : [target],
   };
-  renameInFlight = review;
   clearRename();
   let completed = false;
   try {
-    await renameDAVFile({ session, owner }, req.signal, {
-      sourceId: plan.sourceId,
-      viewedSource: listedSource.value ?? viewedSource ?? undefined,
-      folder: target,
-      from: plan.entry.name,
-      to,
-      ...(cross ? { destinationFolder } : {}),
-      ifMatch: plan.tag,
-    });
+    await renameDAVFile(
+      { session, owner },
+      req.signal,
+      {
+        sourceId: plan.sourceId,
+        viewedSource: listedSource.value ?? viewedSource ?? undefined,
+        folder: target,
+        from: plan.entry.name,
+        to,
+        ...(cross ? { destinationFolder } : {}),
+        ifMatch: plan.tag,
+      },
+      () => {
+        // A cancelled digest read alone never creates an outstanding write.
+        if (!live(req)) return;
+        review.expires = Date.now() + moveWindow;
+        review.deadline = performance.now() + moveWindow;
+        pathSource.value ??= plan.sourceId;
+        renameInFlight = review;
+      },
+    );
     completed = live(req);
   } catch (error) {
     if (live(req)) {
       const code = errorCode(error);
-      if (code === "dav_rename_unconfirmed") renameUnconfirmed.value = review;
+      if (code === "dav_rename_unconfirmed" && renameInFlight === review)
+        retainMove(review);
       else renameError.value = code;
     }
   } finally {
@@ -1550,6 +1626,13 @@ async function download(entry: DAVFile, event?: MouseEvent) {
       </div>
     </div>
     <p
+      v-if="canUpload && moves.size >= moveLimit && !renameUnconfirmed"
+      role="status"
+      data-testid="dav-move-limit"
+    >
+      {{ davMoveLimit[locale] }}
+    </p>
+    <p
       v-if="renameUnconfirmed"
       role="alert"
       data-testid="dav-rename-unconfirmed"
@@ -1570,7 +1653,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         v-if="!sameFolder(renameUnconfirmed.from, renameUnconfirmed.to)"
         type="button"
         :disabled="phase !== 'idle'"
-        @click="navigate(renameUnconfirmed.to, $event)"
+        :onClick="inspectMoveDestination"
       >
         {{ moveLabels[5] }}
       </button>
