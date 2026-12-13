@@ -3132,6 +3132,7 @@ const cloudflareOperationTransport: typeof sendCloudflareRequest = async (
   if (!current()) throw Error("authentication_superseded");
   return authenticationTransaction(async () => {
     if (!current()) throw Error("authentication_superseded");
+    const dispatchRecord: { flow?: CloudflareFlow } = {};
     try {
       return await sendCloudflareRequest(
         action,
@@ -3141,9 +3142,38 @@ const cloudflareOperationTransport: typeof sendCloudflareRequest = async (
         () => {
           if (!current()) throw Error("authentication_superseded");
           dispatch?.();
+          if (action === "execute")
+            dispatchRecord.flow =
+              cloudflareOperationRecovery.value[original.owner];
         },
       );
     } catch (e) {
+      const submitted = dispatchRecord.flow;
+      // Only the typed pre-admission refusal for this exact dispatch can
+      // retire the recovery copy. A lost reply still needs its original key.
+      if (
+        e instanceof APIError &&
+        e.code === "approval_stale" &&
+        current() &&
+        submitted?.dispatched &&
+        submitted.uncertain &&
+        !submitted.job &&
+        submitted === cloudflareOperationRecovery.value[original.owner] &&
+        submitted.context.owner === original.owner &&
+        submitted.context.session === original.session &&
+        submitted.context.identityVersion === original.identityVersion &&
+        submitted.context.configVersion === original.configVersion &&
+        snapshot &&
+        typeof snapshot === "object" &&
+        "planId" in snapshot &&
+        "key" in snapshot &&
+        snapshot.planId === submitted.review.id &&
+        snapshot.key === submitted.key
+      ) {
+        const next = { ...cloudflareOperationRecovery.value };
+        delete next[original.owner];
+        cloudflareOperationRecovery.value = next;
+      }
       if (current() && e instanceof APIError && e.code === "unauthorized")
         onError(e);
       throw e;

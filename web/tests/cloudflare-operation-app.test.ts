@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Actual compiled App, controlled typed operation transport and captured core DTO. */
 import test from "node:test";
+import { APIError, setExpectedSession } from "../src/api.ts";
+import { cloudflareRequest } from "../src/cloudflare-operation-api.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "./captured-wire.ts";
 import { harness, flush, set, click } from "./auth-static-harness.ts";
@@ -93,3 +95,160 @@ test("actual App offers provider review separate from passive config and confirm
   );
   assert.equal(m.exposed.value.testState.mutations.pending, false);
 });
+
+for (const outcome of [
+  "approval_stale",
+  "other-409",
+  "lost",
+  "wrong-status",
+  "new-key",
+  "other-session",
+]) {
+  test(
+    "App preserves the right Cloudflare recovery after navigation: " + outcome,
+    async (t) => {
+      t.mock.method(Date, "now", () => Date.parse(f.review.observedAt));
+      const state = {
+        ...f.state,
+        identityVersion: f.review.identityVersion,
+        sessionStamp: "a".repeat(64),
+        ownerStamp: "b".repeat(64),
+        canManageMCPGrants: true,
+        canManageAccounts: true,
+        canWrite: true,
+        jobs: [],
+        audit: [],
+      };
+      setExpectedSession(state.sessionStamp);
+      t.after(() => setExpectedSession(""));
+      const calls: string[] = [];
+      let observed: any;
+      let replacement: any;
+      let retained: any;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        const action = String(url).split("/").pop()!;
+        calls.push(action);
+        let status = 200,
+          raw: unknown;
+        if (action === "descriptor")
+          raw = {
+            available: true,
+            provider: "cloudflare-v1",
+            maxConcurrent: 2,
+            credentials: [
+              { ref: f.review.credentialRef, zoneId: f.review.zoneId },
+            ],
+          };
+        else if (action === "preview") raw = f.review;
+        else if (action === "execute") {
+          const saved = retained.value[state.ownerStamp];
+          const body = JSON.parse(String(init?.body));
+          observed = { saved, body };
+          if (outcome === "lost") throw Error("lost");
+          if (outcome === "new-key" || outcome === "other-session") {
+            replacement = {
+              ...saved,
+              key: outcome === "new-key" ? "other-pending-key" : saved.key,
+              context: {
+                ...saved.context,
+                session:
+                  outcome === "other-session"
+                    ? "f".repeat(64)
+                    : saved.context.session,
+              },
+            };
+            retained.value = { [state.ownerStamp]: replacement };
+          }
+          status = outcome === "wrong-status" ? 503 : 409;
+          raw = {
+            code:
+              outcome === "other-409" ? "outcome_unknown" : "approval_stale",
+          };
+        } else throw Error(action);
+        return new Response(JSON.stringify(raw), {
+          status,
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+          },
+        });
+      });
+      const h = harness(
+        async (path) => {
+          if (path === "auth/mode") return { kind: "local-account" };
+          if (path === "state") return structuredClone(state);
+          if (path === "cancel") return { cancelled: true };
+          throw Error(path);
+        },
+        undefined,
+        {
+          api: { APIError },
+          components: ["./CloudflareOperation.vue", "./ApprovalReview.vue"],
+          imports: { "./cloudflare-operation-api": { cloudflareRequest } },
+          expose: ["navigate", "prefs", "cloudflareOperationRecovery"],
+        },
+      );
+      const m = h.mount("App.vue", {});
+      t.after(() => m.app.unmount());
+      await flush();
+      const view = m.exposed.value.testState;
+      retained = view.cloudflareOperationRecovery;
+      view.prefs.locale = "en";
+      view.navigate("ddns");
+      await flush();
+      const prepare = async () => {
+        await click(h.id("cf-operation-load"));
+        await set(h.id("cf-operation-service"), f.review.service);
+        await set(h.id("cf-operation-consent"), true);
+        await h
+          .id("cf-operation-preview")
+          .parent!.props.onSubmit({ preventDefault() {} });
+        await flush();
+      };
+      await prepare();
+      await click(
+        h
+          .nodes()
+          .find(
+            (n) => n.type === "button" && n.text === "Confirm one DNS PATCH",
+          )!,
+      );
+      await flush();
+      assert.equal(observed.saved.key, observed.body.key);
+      assert.equal(observed.saved.review.id, observed.body.planId);
+      assert.equal(observed.saved.dispatched, true);
+      assert.equal(observed.saved.uncertain, true);
+      view.navigate("overview");
+      await flush();
+      view.navigate("ddns");
+      await flush();
+      const recover = h
+        .nodes()
+        .some((n) => n.props.id === "cf-operation-recover");
+      assert.deepEqual(calls, ["descriptor", "preview", "execute"]);
+      if (outcome === "approval_stale") {
+        assert.equal(recover, false);
+        assert.equal(retained.value[state.ownerStamp], undefined);
+        await prepare();
+        assert.ok(h.id("cf-operation-review"));
+        assert.deepEqual(calls, [
+          "descriptor",
+          "preview",
+          "execute",
+          "descriptor",
+          "preview",
+        ]);
+      } else {
+        assert.ok(recover);
+        assert.equal(h.id("cf-operation-preview").props.disabled, true);
+        if (replacement) {
+          assert.equal(retained.value[state.ownerStamp].key, replacement.key);
+          assert.equal(
+            retained.value[state.ownerStamp].context.session,
+            replacement.context.session,
+          );
+        }
+      }
+    },
+  );
+}
