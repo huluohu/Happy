@@ -310,9 +310,17 @@ test("a local WebDAV recovery check uses only the reviewed backup, not a restore
   await flush();
   assert.equal(result(), fileMessages.en.localCopyChecking);
   await review();
-  finish(data.buffer);
+  const finishOld = finish;
+  assert.equal(node("recovery-local")?.props.disabled, false);
+  const newer = delayed();
+  await flush();
+  finishOld(data.buffer);
   await old;
-  assert.ok(!node("recovery-local-result"));
+  assert.equal(node("recovery-local")?.props.disabled, true);
+  assert.equal(result(), fileMessages.en.localCopyChecking);
+  finish(Uint8Array.of(97, 98, 99).buffer);
+  await newer;
+  assert.equal(result(), fileMessages.en.localCopyMatch);
   assert.deepEqual([...data], [0, 0, 0]);
   const stale = delayed();
   m.props.owner = "d".repeat(64);
@@ -497,3 +505,134 @@ test("the owner can reopen a prior delete receipt without replaying a read, dele
   assert.deepEqual(h.storage, []);
   assert.ok(!calls.some((call) => call.includes("restore")));
 });
+
+for (const boundary of ["backup", "owner", "blocked", "unmount"]) {
+  test("local DAV file verification cancels at " + boundary, async (t) => {
+    const readers: LocalReader[] = [];
+    class LocalReader {
+      result: ArrayBuffer | null = null;
+      onabort?: () => void;
+      onload?: () => void;
+      onerror?: () => void;
+      aborted = false;
+      readAsArrayBuffer() {
+        readers.push(this);
+      }
+      abort() {
+        this.aborted = true;
+        this.onabort?.();
+      }
+    }
+    const a = "1".repeat(64),
+      b = "2".repeat(64);
+    let requests = 0;
+    const h = harness(
+      async () => assert.fail("unexpected request"),
+      undefined,
+      {
+        globals: { FileReader: LocalReader },
+        imports: {
+          "./files-dav-recovery-api": {
+            validDAVBackupId: (id: string) => id === a || id === b,
+            previewDAVRecovery: async (
+              _: unknown,
+              _signal: unknown,
+              id: string,
+            ) => {
+              requests++;
+              return {
+                backupId: id,
+                sourceId: "dav-" + "f".repeat(32),
+                name: "report.txt",
+                folder: ["team"],
+                etag: '"v1"',
+                bytes: 3,
+                canRestore: true,
+                sha256:
+                  "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+              };
+            },
+          },
+        },
+      },
+    );
+    const m = h.mount("DAVRecoveryPanel.vue", {
+      active: true,
+      owner: "a".repeat(64),
+      session: "b".repeat(64),
+      locale: "en",
+      receipt: a,
+      blocked: false,
+    });
+    if (boundary !== "unmount") t.after(() => m.app.unmount());
+    const node = (key: string) =>
+      h.nodes().find((n) => n.props["data-testid"] === "dav-" + key);
+    const review = async () => {
+      await node("recovery-preview")!.props.onClick();
+      await flush();
+    };
+    const choose = () => {
+      const input = node("recovery-local")!;
+      assert.equal(input.props.disabled, false);
+      Object.assign(input, { files: [new File(["abc"], "local.txt")] });
+      return input.props.onChange({ target: input });
+    };
+    await review();
+    const first = choose();
+    await flush();
+    assert.equal(readers.length, 1);
+    const old = readers[0]!;
+    const lateLoad = old.onload!;
+    const lateError = old.onerror!;
+    const lateAbort = old.onabort!;
+    if (boundary === "unmount") m.app.unmount();
+    if (boundary === "owner") m.props.owner = "d".repeat(64);
+    if (boundary === "backup") m.props.receipt = b;
+    if (boundary === "blocked") m.props.blocked = true;
+    await flush();
+    assert.equal(old.aborted, true);
+    if (boundary === "unmount") {
+      await first;
+      return;
+    }
+    m.props.blocked = false;
+    await flush();
+    node("recovery-id")!.props["onUpdate:modelValue"](b);
+    await flush();
+    await review();
+    const second = choose();
+    await flush();
+    old.result = Uint8Array.of(0, 0, 0).buffer;
+    lateLoad();
+    lateError();
+    lateAbort();
+    await first;
+    await flush();
+    assert.equal(node("recovery-local")!.props.disabled, true);
+    assert.equal(
+      node("recovery-local-result")!.text?.trim(),
+      fileMessages.en.localCopyChecking,
+    );
+    const fresh = readers[1]!;
+    const data = Uint8Array.of(97, 98, 99);
+    fresh.result = data.buffer;
+    fresh.onload!();
+    await second;
+    await flush();
+    assert.equal(
+      node("recovery-local-result")!.text?.trim(),
+      fileMessages.en.localCopyMatch,
+    );
+    assert.deepEqual([...data], [0, 0, 0]);
+    const failed = choose();
+    readers[2]!.onerror!();
+    await failed;
+    await flush();
+    assert.equal(
+      node("recovery-local-result")!.text?.trim(),
+      fileMessages.en.localCopyUnavailable,
+    );
+    assert.equal(node("restore-confirm")!.props.disabled, true);
+    assert.equal(requests, 2);
+  });
+}

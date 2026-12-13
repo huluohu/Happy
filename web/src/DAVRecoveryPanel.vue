@@ -93,13 +93,37 @@ const localResult = ref<
   | "localCopyMismatch"
   | "localCopyUnavailable"
 >("");
-watch(
-  [preview, busy],
-  () => {
-    localResult.value = "";
-  },
-  { flush: "sync" },
-);
+type LocalRead = { reader?: FileReader };
+let localRead: LocalRead | undefined;
+function cancelLocalRead() {
+  const previous = localRead;
+  localRead = undefined;
+  localReading.value = false;
+  localResult.value = "";
+  previous?.reader?.abort();
+}
+watch([preview, busy], cancelLocalRead, { flush: "sync" });
+
+async function readLocalFile(file: File, operation: LocalRead) {
+  if (typeof FileReader === "undefined") return file.arrayBuffer();
+  const reader = new FileReader();
+  operation.reader = reader;
+  try {
+    return await new Promise<ArrayBuffer>((resolve, reject) => {
+      reader.onload = () => {
+        if (!reader.result || typeof reader.result === "string")
+          reject(Error("invalid local read"));
+        else resolve(reader.result);
+      };
+      reader.onerror = reader.onabort = () =>
+        reject(Error("local read stopped"));
+      reader.readAsArrayBuffer(file);
+    });
+  } finally {
+    reader.onload = reader.onerror = reader.onabort = null;
+    delete operation.reader;
+  }
+}
 async function verifyLocal(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -121,15 +145,18 @@ async function verifyLocal(event: Event) {
     localResult.value = "localCopyMismatch";
     return;
   }
+  const operation: LocalRead = {};
+  localRead = operation;
   localReading.value = true;
   localResult.value = "localCopyChecking";
   const current = () =>
     allowed.value &&
+    localRead === operation &&
     preview.value === reviewed &&
     localResult.value === "localCopyChecking";
   let bytes: Uint8Array | undefined;
   try {
-    bytes = new Uint8Array(await file.arrayBuffer());
+    bytes = new Uint8Array(await readLocalFile(file, operation));
     if (!current()) return;
     if (bytes.byteLength !== reviewed.bytes) throw Error("short local read");
     const hash = await fileSHA256(bytes);
@@ -140,10 +167,14 @@ async function verifyLocal(event: Event) {
     if (current()) localResult.value = "localCopyUnavailable";
   } finally {
     bytes?.fill(0);
-    localReading.value = false;
+    if (localRead === operation) {
+      localRead = undefined;
+      localReading.value = false;
+    }
   }
 }
 function clear(revoke = true) {
+  cancelLocalRead();
   clearVerification();
   pending?.abort();
   pending = null;
