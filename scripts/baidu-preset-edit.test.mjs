@@ -615,6 +615,21 @@ async function scenario(kind){
       if(kind.accountAtVerification)return Object.assign(result({code:"baidu_recovery_account_unverified"},412),
         {redirected:kind.accountAtVerification==="redirected"});
       verifiedReads++;
+      // The verification result was serialized for A; the owner view can
+      // change in another tab before this response reaches the old page.
+      if(kind.lateReceipt==="grant")grant=grantB;
+      if(kind.lateReceipt==="missing")grant=null;
+      if(kind.lateReceipt==="job")pairReceipt={...pairReceipt,checkUploadReceiptRevision:"c".repeat(48)};
+      if(kind.lateReceipt==="source")pairReceipt={...pairReceipt,source:"changed"};
+      if(kind.lateReceipt==="active")pairReceipt={...pairReceipt,active:true};
+      if(kind.lateReceipt==="unreadable")failStatus=true;
+      if(kind.lateReceipt==="absent")pairReceipt={...pairReceipt,checkUploadName:undefined};
+      if(kind.lateReceipt==="locked")pairReceipt={...pairReceipt,presetLocked:true};
+      if(kind.lateReceipt==="wrong-name")pairReceipt={...pairReceipt,checkUploadName:"other.txt"};
+      if(kind.lateReceipt==="wrong-revision")return result({result:verification,receiptRevision:"a".repeat(48)});
+      if(kind.lateReceipt==="lost")throw Error("response unavailable");
+      if(kind.lateReceipt==="redirect")return {...result({result:verification}),redirected:true};
+      if(kind.lateReceipt==="accepted")return {ok:true,status:202,json:async()=>({result:verification})};
       if(kind.stopDuringVerification||kind.refreshWhileVerifying)return new Promise(resolve=>{
         releaseVerification=()=>resolve(result({result:verification}));
         heldVerification();
@@ -2387,6 +2402,17 @@ async function scenario(kind){
     picker.listeners.change();
     const run=q("baidu-verify-file-run");
     const checking=run.click();
+    if(kind.lateReceipt){
+      await checking;
+      assert.equal(verifiedReads,1);
+      assert.equal(q("baidu-verify-file-result"),null,"a late reply cannot attest the current account or job");
+      assert.equal(q("baidu-pair-verification-guidance"),null);
+      assert.ok(q("baidu-scheduled-refresh-status"));
+      await run.listeners.click();
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(kind.stopDuringVerification){
       assert.equal(await Promise.race([verificationReached.then(()=>true),checking.then(()=>false)]),true);
       const oldVerifier=q("baidu-scheduled-verifier");
@@ -3164,6 +3190,9 @@ test("Baidu cold saved pair: explicit review keeps unchanged original and does n
 test("Baidu cold saved pair: a delayed local read cannot offer start once a newer job is active",()=>scenario({reopen:"stale"}));
 
 test("Baidu cold exact receipt: unseen remote bytes stay explicitly unknown and paused after polling",()=>scenario({verify:"not-visible"}));
+for(const lateReceipt of ["grant","missing","job","source","active","unreadable","accepted","redirect","wrong-revision","lost","locked","wrong-name","absent"]){
+  test("Baidu scheduled pair with delayed read-only verdict: "+lateReceipt,()=>scenario({verify:"equal",lateReceipt}));
+}
 test("Baidu cold exact receipt: equal remote bytes still require a separate manual confirm",()=>scenario({verify:"equal"}));
 test("Baidu cold exact receipt: delayed equality cannot outlive a stopped local record",()=>scenario({verify:"equal",stopDuringVerification:true}));
 
