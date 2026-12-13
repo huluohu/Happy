@@ -1852,7 +1852,20 @@
       });
       preview.dataset.action=write?"baidu-fill-preview":"baidu-compare";
     };
-    let alipanImportReceipt;
+    // A list refresh or a second destination is not a new authorization.
+    // Keep each sent local copy separate until this connection view retires.
+    const aliImports=openAli?add(pane,"div"):null;
+    const aliCopies=[];
+    const setAliCopy=(copy,state,line)=>{
+      copy.state=state;
+      copy.panel.dataset.alipanImportReceipt=state;
+      copy.notice.textContent=line;
+    };
+    const retireAliCopies=()=>{
+      for(const copy of aliCopies){
+        if(copy.state==="pending")setAliCopy(copy,"unconfirmed",t("importCheck"));
+      }
+    };
     const alipanPending = status => status?.available===true&&status.connected===false&&status.awaiting===true&&
       typeof status.folder==="string"&&/^[A-Za-z0-9_-]{1,192}$/.test(status.folder)&&status.folder!=="root"&&
       Object.keys(status).every(key=>["available","connected","folder","awaiting"].includes(key));
@@ -1919,7 +1932,7 @@
       let submitted=false;
       const confirm = button(choices,t("importConfirm"),async()=>{
         if (generation !== importLoad || listed !== pageGeneration) return;
-        let receipt,save,save115;
+        let receipt,save,save115,copy;
         if(baiduImports){
           if(submitted||!confirm.isConnected)return;
           submitted=true;
@@ -1939,9 +1952,23 @@
         if(openAli){
           if(submitted||!confirm.isConnected)return;
           submitted=true;
-          alipanImportReceipt={turn:generation,lines:[file.name+" → "+folderPath.join(" / "),t("importCheck")]};
+          if(aliCopies.length>=16){
+            const i=aliCopies.findIndex(x=>x.state==="stored");
+            if(i<0){
+              choices.replaceChildren();
+              add(importPanel,"p",t("importUnavailable"));
+              return;
+            }
+            aliCopies.splice(i,1)[0].panel.remove();
+          }
+          const panel=add(aliImports,"section");
+          panel.setAttribute("role","status");
+          add(panel,"p",file.name+" → "+folderPath.join(" / "));
+          copy={turn:generation,panel,notice:add(panel,"p")};
+          setAliCopy(copy,"pending",t("checking"));
+          aliCopies.push(copy);
         }
-        if(save)importPanel.replaceChildren();
+        if(save||copy)importPanel.replaceChildren();
         else{
           choices.replaceChildren();
           add(importPanel,"p",t("checking"));
@@ -1984,17 +2011,29 @@
             if(generation===importLoad&&listed===pageGeneration)importPanel.replaceChildren();
             return;
           }
+          if(copy){
+            if(!copy.panel.isConnected||copy.state!=="pending")return;
+            if(Object.keys(item).length!==6||typeof item.id!=="string"||!/^f-[0-9a-f]{32}$/.test(item.id)||
+               item.revision!==1||item.trashed!==false||typeof item.sha256!=="string")throw Error();
+            setAliCopy(copy,"stored",t("importSuccess")+" "+folderPath.join(" / ")+" / "+item.name);
+            add(copy.panel,"p","ID "+item.id);
+            add(copy.panel,"p","SHA-256 "+item.sha256);
+            return;
+          }
           if (generation !== importLoad || listed !== pageGeneration) return;
           importPanel.replaceChildren();
           const success=t("importSuccess") + " " + folderPath.join(" / ") + " / " + item.name;
           add(importPanel,"p",success);
           add(importPanel,"p","SHA-256 " + item.sha256);
-          if(openAli)alipanImportReceipt={turn:generation,lines:[success,"SHA-256 "+item.sha256]};
         } catch (error) {
           if(save){
             if(!save.isConnected)return;
             receipt.textContent=t("importCheck");
             if(error?.status!==410)return;
+          }
+          if(copy){
+            if(!copy.panel.isConnected||copy.state!=="pending")return;
+            setAliCopy(copy,"unconfirmed",t("importCheck"));
           }
           if(open115&&receipt.isConnected)receipt.textContent=t("importCheck");
           if (generation !== importLoad || listed !== pageGeneration) return;
@@ -2006,16 +2045,16 @@
               report(t("baiduManualImportExpired"));
             return;
           }
-          importPanel.replaceChildren();
-          add(importPanel,"p",t("importCheck"));
+          if(!copy){
+            importPanel.replaceChildren();
+            add(importPanel,"p",t("importCheck"));
+          }
           if(openAli&&error?.alipanReadRefused){
             // A lost acknowledgement is not proof of a failed local save. Never retry.
             const now=await readAlipanGrant(remoteFolder);
             if(!now||generation!==importLoad||listed!==pageGeneration)return;
             await paint(null,now);
             if(pageGeneration===listed+1&&importLoad===generation+1){
-              add(importPanel,"p",file.name + " → " + folderPath.join(" / "));
-              add(importPanel,"p",t("importCheck"));
               report(t("alipanOpenReconnect"));
             }
           }
@@ -2274,6 +2313,7 @@
       actions.replaceChildren();
       alipanLocation?.replaceChildren();
       baiduImports?.replaceChildren();
+      if(openAli)retireAliCopies();
       rows.replaceChildren();
       exportPanel.replaceChildren();
       pageGeneration++;
@@ -2344,7 +2384,14 @@
         if((ref115&&!disconnectedStatus)||ali)pairScheduleView(s);
 		if (!s.available) return;
         if (provider === "115-open") add(context,"span"," "+t("official115Scope"));
-        if (openAli) add(context,"span"," "+t("alipanOpenScope"));
+        if (openAli) {
+          // A fresh connected status has no proof of the earlier grant.
+          if(s.connected!==false||s.awaiting){
+            aliCopies.length=0;
+            aliImports.replaceChildren();
+          }
+          add(context,"span"," "+t("alipanOpenScope"));
+        }
         if (provider === "google") {
           const detail=t("google");
           context.textContent += context.textContent.endsWith("。")&&detail.startsWith("。") ? detail.slice(1) : detail;
@@ -3366,7 +3413,7 @@
               if(turn!==importLoad)return;
               const now=await readAlipanGrant(s.folder);
               if(generation!==pageGeneration||turn!==importLoad)return;
-              if(now&&!importPanel.children.length){
+              if(now&&!importPanel.children.length&&!aliCopies.some(x=>x.turn===turn)){
                 await paint(null,now);
                 if(pageGeneration===generation+1&&importLoad===turn+1)report(t("alipanOpenReconnect"));
                 return;
@@ -3599,12 +3646,8 @@
             }
             // Retire this view synchronously. An acknowledgement alone says
             // nothing about a later grant, and a lost reply is not a retry.
-            const receipt=alipanImportReceipt?.turn===importLoad?alipanImportReceipt.lines:[];
-            alipanImportReceipt=null;
             clearCurrentView();
             const generation=pageGeneration;
-            const showReceipt=()=>{for(const line of receipt)add(importPanel,"p",line);};
-            showReceipt();
             context.textContent=t("checking");
             report(t("checking"));
             const check=async()=>{
@@ -3613,8 +3656,6 @@
               if(now){
                 await paint(null,now);
                 if(pageGeneration===generation+1){
-                  showReceipt();
-                  if(now.connected&&receipt.length)alipanImportReceipt={turn:importLoad,lines:receipt};
                   report(t(now.connected?"alipanOpenStillConnected":"alipanOpenReconnect"));
                 }
                 return;
