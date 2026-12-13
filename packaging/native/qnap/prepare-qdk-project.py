@@ -72,8 +72,11 @@ def member_limits(profile):
 
 def review(path, pin):
     need(match(HASH, pin), "invalid independent review digest")
-    raw = read_regular(path, None, 65536)
-    need(digest(raw) == pin, "review does not match independent digest")
+    return review_bytes(read_regular(path, None, 65536), pin)
+
+
+def review_bytes(raw, pin):
+    need(match(HASH, pin) and 0 < len(raw) <= 65536 and digest(raw) == pin, "review does not match independent digest")
     r = json.loads(raw, object_pairs_hook=unique)
     need(type(r) is dict and set(r) == {
         "format", "revision", "tree", "qdkArch", "version", "minimumQTS", "storage", "files"

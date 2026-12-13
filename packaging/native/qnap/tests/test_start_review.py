@@ -314,6 +314,62 @@ class StartReview(unittest.TestCase):
         self.assertEqual([p.name for p in self.out.iterdir()], ["keep"])
         self.assertEqual((self.out/"keep").read_bytes(), b"not this pair")
 
+    def test_handoff_five_sources_held_through_publication(self):
+        args = self.approved_pair()
+        real = os.fsync
+        for path in (self.obs, self.review, self.marker):
+            for late in (False, True):
+                with self.subTest(name=path.name, late=late):
+                    out = self.out.with_name("pair-"+path.name+str(late))
+                    before = path.read_bytes()
+                    changed = []
+                    def swap(fd):
+                        real(fd)
+                        if stat.S_ISDIR(os.fstat(fd).st_mode) and not changed and out.exists() == late:
+                            changed.append(True)
+                            if late:
+                                path.write_bytes(before+b" ")
+                            else:
+                                old = path.rename(path.with_name("old-"+path.name))
+                                path.write_bytes(old.read_bytes())  # Same hash, another file.
+                    try:
+                        with patch.object(os, "fsync", side_effect=swap), self.assertRaises(ValueError):
+                            self.render(args[:-1]+[str(out)])
+                    finally:
+                        path.write_bytes(before)
+                    self.assertEqual(changed, [True])
+                    self.assertEqual(out.exists(), late)
+                    if late:
+                        self.assertEqual((out/"actor.json").read_bytes(), self.actor.read_bytes())
+                        self.assertEqual((out/"owner.json").read_bytes(), self.owner.read_bytes())
+
+    def test_handoff_refuses_any_source_in_roles_before_first_open(self):
+        args = self.approved_pair()
+        for flag in ("--observation", "--source-marker", "--project-review", "--actor-review", "--owner-review"):
+            for path in self.paths:
+                wrong = args.copy()
+                wrong[wrong.index(flag)+1] = path+"/not-an-input"
+                with self.subTest(flag=flag, role=path), patch.object(os, "open", side_effect=AssertionError("opened")):
+                    with self.assertRaisesRegex(ValueError, "separate canonical"):
+                        self.render(wrong)
+        self.assertFalse(self.out.exists())
+
+    def test_handoff_replaced_input_parent_not_followed(self):
+        args = self.approved_pair()
+        root = self.owner.with_name("input-only")
+        root.mkdir(mode=0o700)
+        obs = self.obs.rename(root/"observed")
+        args[args.index("--observation")+1] = str(obs)
+        real = os.fsync
+        def swap(fd):
+            real(fd)
+            if stat.S_ISDIR(os.fstat(fd).st_mode) and not root.is_symlink():
+                old = root.rename(root.with_name("retained"))
+                root.symlink_to(old, target_is_directory=True)
+        with patch.object(os, "fsync", side_effect=swap), self.assertRaises(ValueError):
+            self.render(args)
+        self.assertFalse(self.out.exists())
+
     def test_handoff_detects_review_replacement_before_rename(self):
         args = self.approved_pair()
         real = os.fsync

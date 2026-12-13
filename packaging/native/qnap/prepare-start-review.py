@@ -100,14 +100,36 @@ def check_reboot(args, obs, candidate):
     need(wire(old) == candidate, "deployment changed; perform a new full review")
 
 
-def handoff(args, owner, actor):
+def owner_candidate(args, project, marker, observed):
+    need(project["format"] == qdk["ACTOR_FORMAT"] and project["revision"] == args.revision
+         and project["tree"] == args.tree and project["qdkArch"] == args.qdk_arch,
+         "expected the approved local-actor project, source and architecture")
+    source = dict(revision=args.revision, tree=args.tree, sha256=project["files"]["happy"])
+    need(marker == (json.dumps(source, sort_keys=True)+"\n").encode(),
+         "package source marker differs from the reviewed project")
+    obs = observation(args, observed)
+    need(all(match(qdk["HASH"], pin) for pin in (args.policy_sha256, args.state_sha256, args.marker_sha256)),
+         "expected three independently reviewed SHA-256 values")
+    # Match owned-start's v2 withOwnerFiles check. Still require the supplied
+    # independent pin; this compares the format, not a live installation.
+    need(args.marker_sha256 == qdk["digest"](b"happy-identity-required-v1\n"),
+         "expected the exact v1 identity-required marker digest")
+    owner = wire(dict(format="happy-qnap-reviewed-start-v2", identity=obs, productSHA256=project["files"]["happy"],
+                      policySHA256=args.policy_sha256, stateSHA256=args.state_sha256, markerSHA256=args.marker_sha256))
+    need(len(owner) <= 16384, "review would exceed the owned-start limit")
+    return obs, owner
+
+
+def handoff(args):
     """Copy just the two preapproved records. Never replace a previous generation."""
     output = args.output
-    need(sys.platform == "linux" and canonical(str(output)) and output != Path("/")
-         and all(not overlap(str(output), path) for path in (args.package, args.app, args.user_files)),
-         "separate canonical Linux workstation destination required")
-    need(pinned(args.actor_review, args.actor_review_sha256) == actor,
-         "approved actor does not identify this exact owner review")
+    roles = (args.package, args.app, args.user_files)
+    keys = ("project_review", "source_marker", "observation", "owner_review", "actor_review")
+    paths = [getattr(args, k) for k in keys] + [output]
+    # Reject role overlap before opening or resolving even the first path.
+    need(sys.platform == "linux" and all(canonical(r) and r != "/" for r in roles)
+         and all(canonical(str(p)) and p != Path("/") and all(not overlap(str(p), r) for r in roles)
+                 for p in paths), "separate canonical Linux workstation locations required")
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     need(rename is not None, "atomic no-replace handoff required")
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
@@ -117,28 +139,76 @@ def handoff(args, owner, actor):
         need((st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (os.geteuid(), os.getegid(), mode),
              "private workstation ownership required")
 
-    files = {"owner.json": (args.owner_review, owner), "actor.json": (args.actor_review, actor)}
-    sources = {}
-    for source, data in files.values():
-        info = source.lstat()
-        private(info, 0o600)
-        sources[source] = qdk["stamp"](info)
-        need(qdk["read_regular"](source, None, 16384) == data, "review changed")
-    base = output.parent
-    need(base.resolve(strict=True) == base and not os.path.lexists(output), "new destination required")
     with ExitStack() as stack:
-        def directory(name, parent=None):
-            fd = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+        def hold(name, flags, parent=None):
+            fd = os.open(name, flags | os.O_CLOEXEC, dir_fd=parent)
             stack.callback(os.close, fd)
-            private(os.fstat(fd), 0o700)
             return fd
 
-        parent = directory(base)
+        # No path-based reopening through a changed ancestor. Pin each
+        # directory and check its name against that descriptor on both sides.
+        dirs = {Path("/"):hold("/", os.O_PATH | os.O_DIRECTORY)}
+        def directory(path):
+            current = Path("/")
+            for part in path.parts[1:]:
+                parent = dirs[current]
+                current /= part
+                if current not in dirs:
+                    try:
+                        dirs[current] = hold(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, parent)
+                    except NotADirectoryError:
+                        raise ValueError("expected canonical workstation directory") from None
+            return dirs[current]
+
+        raw, sources = {}, {}
+        for key in keys:
+            path, pin = getattr(args, key), getattr(args, key+"_sha256")
+            parent = directory(path.parent)
+            handle = hold(path.name, os.O_PATH | os.O_NOFOLLOW, parent)
+            info = os.fstat(handle)
+            limit = 65536 if key == "project_review" else 16384
+            need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o022
+                 and 0 < info.st_size <= limit and match(qdk["HASH"], pin), "invalid workstation source")
+            if key in ("owner_review", "actor_review"):
+                private(info, 0o600)
+            fd = hold(f"/proc/self/fd/{handle}", os.O_RDONLY | os.O_NONBLOCK)
+            data = os.pread(fd, info.st_size+1, 0)
+            need(len(data) == info.st_size and qdk["digest"](data) == pin, "approval input differs")
+            sources[key] = path, fd, qdk["stamp"](info)
+            raw[key] = data
+
+        def current_sources():
+            for key, (path, fd, stamp) in sources.items():
+                need(qdk["stamp"](os.fstat(fd)) == stamp
+                     and os.pread(fd, len(raw[key])+1, 0) == raw[key]
+                     and qdk["stamp"](os.stat(path.name, dir_fd=dirs[path.parent], follow_symlinks=False))
+                     == stamp == qdk["stamp"](os.fstat(fd)), "review source changed")
+            for path, fd in dirs.items():
+                if path != Path("/"):
+                    need(os.path.samestat(os.stat(path.name, dir_fd=dirs[path.parent], follow_symlinks=False),
+                                          os.fstat(fd)), "workstation directory changed")
+
+        project = qdk["review_bytes"](raw["project_review"], args.project_review_sha256)
+        obs, owner = owner_candidate(args, project, raw["source_marker"], raw["observation"])
+        actor = actor_record(obs, args.owner_review_sha256)
+        need(raw["owner_review"] == owner and raw["actor_review"] == actor, "approved records differ")
+        files = {"owner.json":owner, "actor.json":actor}
+        parent = hold(".", os.O_RDONLY | os.O_DIRECTORY, directory(output.parent))
+        private(os.fstat(parent), 0o700)
+        current_sources()
+        try:
+            os.stat(output.name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("new destination required")
         pending = ".pending-" + secrets.token_hex(16)
+        need(all(not overlap(str(output.parent/pending), r) for r in roles), "pending directory overlaps role")
         os.mkdir(pending, 0o700, dir_fd=parent)
-        stage = directory(pending, parent)
+        stage = hold(pending, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, parent)
+        private(os.fstat(stage), 0o700)
         stamps = {}
-        for name, (_, data) in files.items():
+        for name, data in files.items():
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=stage)
             with os.fdopen(fd, "wb") as f:
                 need(f.write(data) == len(data), "incomplete handoff")
@@ -149,17 +219,16 @@ def handoff(args, owner, actor):
         os.fsync(stage)
 
         def check(label):
-            for name, (source, data) in files.items():
+            for name, data in files.items():
                 need(qdk["read_regular"](name, stage, 16384) == data and
-                     qdk["stamp"](os.stat(name, dir_fd=stage, follow_symlinks=False)) == stamps[name]
-                     and source.resolve(strict=True) == source and qdk["stamp"](source.lstat()) == sources[source],
+                     qdk["stamp"](os.stat(name, dir_fd=stage, follow_symlinks=False)) == stamps[name],
                      "review or private copy changed")
             private(os.fstat(parent), 0o700)
             private(os.fstat(stage), 0o700)
-            need(set(os.listdir(stage)) == set(files) and base.resolve(strict=True) == base
-                 and os.path.samestat(base.lstat(), os.fstat(parent))
+            need(set(os.listdir(stage)) == set(files)
                  and os.path.samestat(os.stat(label, dir_fd=parent, follow_symlinks=False), os.fstat(stage)),
                  "handoff directory changed")
+            current_sources()
 
         check(pending)
         if rename(parent, os.fsencode(pending), parent, os.fsencode(output.name), 1):
@@ -262,6 +331,8 @@ def render(argv):
                      "policy-sha256", "state-sha256", "marker-sha256"):
             sub.add_argument("--"+name, required=True, action=Once)
     args = parser.parse_args(argv)
+    if args.kind == "handoff":
+        return handoff(args)
     if args.kind == "stage-media":
         need((args.registration_sha256 is None) == (args.media_sha256 is None)
              == (args.approved_manifest_sha256 is not None),
@@ -272,22 +343,8 @@ def render(argv):
     path = args.project_review
     need(path.is_absolute() and path.resolve(strict=True) == path, "canonical project review required")
     project = qdk["review"](path, args.project_review_sha256)
-    need(project["format"] == qdk["ACTOR_FORMAT"] and project["revision"] == args.revision
-         and project["tree"] == args.tree and project["qdkArch"] == args.qdk_arch,
-         "expected the approved local-actor project, source and architecture")
-    source = dict(revision=args.revision, tree=args.tree, sha256=project["files"]["happy"])
-    need(pinned(args.source_marker, args.source_marker_sha256) == (json.dumps(source, sort_keys=True)+"\n").encode(),
-         "package source marker differs from the reviewed project")
-    obs = observation(args, pinned(args.observation, args.observation_sha256))
-    need(all(match(qdk["HASH"], pin) for pin in (args.policy_sha256, args.state_sha256, args.marker_sha256)),
-         "expected three independently reviewed SHA-256 values")
-    # Match owned-start's v2 withOwnerFiles check. Still require the supplied
-    # independent pin; this compares the format, not a live installation.
-    need(args.marker_sha256 == qdk["digest"](b"happy-identity-required-v1\n"),
-         "expected the exact v1 identity-required marker digest")
-    owner = wire(dict(format="happy-qnap-reviewed-start-v2", identity=obs, productSHA256=project["files"]["happy"],
-                      policySHA256=args.policy_sha256, stateSHA256=args.state_sha256, markerSHA256=args.marker_sha256))
-    need(len(owner) <= 16384, "review would exceed the owned-start limit")
+    obs, owner = owner_candidate(args, project, pinned(args.source_marker, args.source_marker_sha256),
+                                 pinned(args.observation, args.observation_sha256))
     if args.kind == "after-reboot":
         check_reboot(args, obs, owner)
         return owner
@@ -302,8 +359,6 @@ def render(argv):
         need(obs["roots"][1]["Dev"] != obs["roots"][2]["Dev"],
              "mounted-media-v1 requires app and user files on different devices")
         return stage_media(args, actor, project["files"]["happy"], tool, snapshot, before)
-    if args.kind == "handoff":
-        return handoff(args, owner, actor)
     return actor
 
 
