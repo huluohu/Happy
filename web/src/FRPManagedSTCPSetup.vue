@@ -6,6 +6,7 @@ import type { Locale } from "./preferences";
 const props = defineProps<{
   pins: string[];
   saved?: string;
+  verifiedWire?: string;
   owner: string;
   session: string;
   locale: Locale;
@@ -184,9 +185,14 @@ const review = ref<{
 // published receipt only for this preparation process and owner session.
 type SavedReview = { wire: string; digest: string };
 const pending = ref<SavedReview>();
-// Only an exact receipt for the review just confirmed by this session may
-// supply a transcription. A digest alone after a remount is insufficient.
-const savedReview = ref<SavedReview>();
+const emit = defineEmits<{ verified: [wire: string] }>();
+// A digest alone is not a local review. The parent only restores a mapping
+// after matching the original bytes; showing it still requires a fresh GET.
+const savedReview = ref<SavedReview | undefined>(
+  props.saved && props.verifiedWire
+    ? { digest: props.saved, wire: props.verifiedWire }
+    : undefined,
+);
 const plan = ref("");
 function clientDefaults(wire: string) {
   const result = JSON.parse(wire);
@@ -338,6 +344,16 @@ async function checkReceipt(showPlan = false) {
     const open = JSON.stringify({ status: "prepare", pins: props.pins });
     const length = r.headers.get("Content-Length");
     if (
+      showPlan &&
+      current() &&
+      source.value === expected &&
+      [401, 403, 404, 409].includes(r.status)
+    ) {
+      savedReview.value = undefined;
+      emit("verified", "");
+      return;
+    }
+    if (
       r.status !== 200 ||
       r.headers.get("Content-Type") !== "application/json" ||
       (length !== String(expected.wire.length) &&
@@ -360,6 +376,7 @@ async function checkReceipt(showPlan = false) {
     } else {
       digest.value = expected.digest;
       savedReview.value = expected;
+      emit("verified", expected.wire);
       pending.value = undefined;
     }
     notice.value = undefined;
@@ -450,6 +467,7 @@ async function submit(confirm: boolean) {
         throw Error();
       digest.value = x.digest;
       savedReview.value = { digest: old.digest, wire: old.wire };
+      emit("verified", old.wire);
       edit();
     } else {
       if (

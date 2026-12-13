@@ -161,7 +161,15 @@ type State = {
 };
 type Action = "enroll" | "start" | "retire";
 const state = ref<State>();
-const setup = ref<{ pins: string[]; saved?: string }>();
+// This mounted owner may retain the canonical non-secret saved mapping,
+// never a token or an open plan. Hiding still destroys the setup controls.
+let preparedWire = "";
+const setup = ref<{
+  pins: string[];
+  saved?: string;
+  verifiedWire?: string;
+  remember: (wire: string) => void;
+}>();
 const review = ref<{
   action: Action;
   token: string;
@@ -173,6 +181,7 @@ const busy = ref(false);
 const retryRead = ref(false);
 let observedOwner = false;
 function dropPair() {
+  preparedWire = "";
   state.value = undefined;
   setup.value = undefined;
   message.value = undefined;
@@ -356,7 +365,7 @@ async function readManagedState(response: Response) {
       raw,
     );
   }
-  return result;
+  return { result, raw };
 }
 async function send(kind: "read" | "review" | "confirm") {
   const c = scope,
@@ -462,10 +471,11 @@ async function send(kind: "read" | "review" | "confirm") {
       return;
     }
     if (!response.ok) throw Error();
+    const read = kind === "read" ? await readManagedState(response) : undefined;
     const result = retiring
       ? await retirementReceipt(response, before!)
-      : kind === "read"
-        ? await readManagedState(response)
+      : read
+        ? read.result
         : await response.json();
     if (signal.aborted) throw Error();
     if (retiring && sameOwner(c)) {
@@ -475,6 +485,8 @@ async function send(kind: "read" | "review" | "confirm") {
     if (kind === "confirm" && refreshAfterReceipt) return;
     if (!valid(c)) return;
     if (kind === "read") {
+      const previousWire = preparedWire;
+      preparedWire = "";
       const intent = unresolvedRetirement;
       if (
         intent &&
@@ -525,9 +537,25 @@ async function send(kind: "read" | "review" | "confirm") {
         )
           throw Error();
         dropPair();
+        if (
+          previousWire &&
+          result.status === "prepared" &&
+          response.status === 200 &&
+          response.headers.get("Content-Type") === "application/json" &&
+          response.headers.get("Content-Length") ===
+            String(previousWire.length) &&
+          read?.raw === previousWire
+        )
+          preparedWire = previousWire;
         setup.value = {
           pins: result.pins,
           saved: result.status === "prepared" ? result.digest : undefined,
+          verifiedWire: preparedWire || undefined,
+          remember(wire: string) {
+            if (!valid(c) || !setup.value) return;
+            preparedWire = wire;
+            if (!wire) setup.value.verifiedWire = undefined;
+          },
         };
         return;
       }
@@ -653,6 +681,7 @@ function reset() {
   }
   scope.abort();
   scope = new AbortController();
+  if (!sameOwner(scope)) preparedWire = "";
   dismiss();
   busy.value = false;
   retryRead.value = false;
@@ -695,6 +724,7 @@ onUnmounted(() => {
   document.removeEventListener("visibilitychange", visibilityChanged);
   receiving = refreshAfterReceipt = false;
   retired = undefined;
+  preparedWire = "";
   pendingEnrollment = detachedSession = "";
   scope.abort();
   dismiss();
@@ -733,6 +763,8 @@ defineExpose({ retirements });
     v-if="setup"
     :pins="setup.pins"
     :saved="setup.saved"
+    :verified-wire="setup.verifiedWire"
+    @verified="setup.remember"
     :session="session"
     :owner="owner"
     :locale="locale"

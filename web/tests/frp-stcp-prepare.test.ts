@@ -222,6 +222,117 @@ test("a changed mapping invalidates confirmation before it can be sent", async (
   assert.equal(f.exists("stcp-prepare-digest"), false);
 });
 
+for (const recovered of [false, true]) {
+  test("same panel can recheck the saved plan after backgrounding, recovered=" + recovered, async (t) => {
+    const saved = async () => receipt();
+    const f = fixture(t, false, recovered ? saved : undefined, saved);
+    await f.fill();
+    await click(f.h.id("stcp-prepare-confirm"));
+    if (recovered) await click(f.h.id("stcp-prepare-check"));
+    await click(f.h.id("stcp-plan-show"));
+    assert.ok(f.exists("stcp-plan-json"));
+    const before = f.reads.length;
+    f.h.setVisibility("hidden");
+    await flush();
+    assert.equal(f.exists("stcp-plan-json"), false);
+    f.h.setVisibility("visible");
+    await flush();
+    assert.equal(f.reads.length, before + 1);
+    assert.equal(f.exists("stcp-plan-json"), false);
+    assert.equal(f.exists("stcp-prepare-confirm"), false);
+    assert.ok(f.exists("stcp-plan-show"));
+    await click(f.h.id("stcp-plan-show"));
+    const plan = JSON.parse(f.h.id("stcp-plan-json").props.value ?? "");
+    assert.equal(plan.clients[1].serviceName, "beta");
+    assert.equal(plan.clients[1].retirementTarget, true);
+    assert.equal(f.reads.length, before + 2);
+    assert.ok(f.reads.every((r) => r.method === "GET" && !r.body));
+    assert.equal(f.calls.length, 2);
+  });
+}
+
+test("a saved plan cannot survive changed authority or a different foreground receipt", async (t) => {
+  for (const change of [
+    "owner",
+    "session",
+    "refused",
+    "open",
+    "mapping",
+    "pins",
+    "extra",
+    "length",
+  ]) {
+    let first = true;
+    const f = fixture(t, false, undefined, async () => {
+      if (!first) return receipt();
+      first = false;
+      switch (change) {
+        case "refused":
+          return new Response(null, { status: 403 });
+        case "open":
+          return preparing();
+        case "mapping":
+          return receipt({ target: "a" });
+        case "pins":
+          return receipt({ pins: [...pins].reverse() });
+        case "extra":
+          return receipt({ preview: "N".repeat(26) });
+        case "length":
+          return Response.json(await receipt().json());
+        default:
+          return receipt();
+      }
+    });
+    await f.fill();
+    await click(f.h.id("stcp-prepare-confirm"));
+    assert.ok(f.exists("stcp-plan-show"));
+    f.h.setVisibility("hidden");
+    await flush();
+    if (change === "owner" || change === "session") {
+      f.props[change] = "f".repeat(64);
+      await flush();
+      f.props[change] = change === "owner" ? owner : session;
+      await flush();
+    }
+    for (let i = 0; i < 2; i++) {
+      f.h.setVisibility("visible");
+      await flush();
+      assert.equal(f.exists("stcp-plan-show"), false, change);
+      assert.equal(f.exists("stcp-plan-json"), false, change);
+      f.h.setVisibility("hidden");
+      await flush();
+    }
+    assert.equal(f.reads.length, 3);
+    assert.equal(f.calls.length, 2);
+  }
+});
+
+test("show after return needs its own exact receipt, not just the foreground read", async (t) => {
+  let read = 0;
+  const f = fixture(t, false, undefined, async () => {
+    if (++read === 2) return receipt({ second: "replacement" });
+    if (read === 3) return new Response(null, { status: 403 });
+    return receipt();
+  });
+  await f.fill();
+  await click(f.h.id("stcp-prepare-confirm"));
+  f.h.setVisibility("hidden");
+  await flush();
+  f.h.setVisibility("visible");
+  await flush();
+  await click(f.h.id("stcp-plan-show"));
+  assert.equal(f.exists("stcp-plan-json"), false);
+  await click(f.h.id("stcp-plan-show"));
+  assert.equal(f.exists("stcp-plan-show"), false);
+  f.h.setVisibility("hidden");
+  await flush();
+  f.h.setVisibility("visible");
+  await flush();
+  assert.equal(f.exists("stcp-plan-show"), false);
+  assert.equal(read, 4);
+  assert.equal(f.calls.length, 2);
+});
+
 test("a saved digest after remount cannot recreate a client plan", async (t) => {
   const f = fixture(t, false, undefined, undefined, true);
   await flush();
