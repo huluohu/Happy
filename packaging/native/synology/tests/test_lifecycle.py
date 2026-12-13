@@ -905,6 +905,64 @@ exec /bin/sleep 40
         self.assertEqual(self.invoke("stop"), 0)
         self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
 
+    def test_boot_requires_installed_version_before_launch(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        version = self.env.pop("SYNOPKG_PKGVER")
+        for other in (None, "", "0.1.2-8", "0.1.1-6"):
+            if other is not None:
+                self.env["SYNOPKG_PKGVER"] = other
+            for phase in ("", "START"):
+                self.assertEqual(self.invoke("start", phase), 4)
+                self.assertFalse((self.app/"worker-started").exists())
+                self.assertFalse((self.app/"active").exists())
+        self.env["SYNOPKG_PKGVER"] = version
+        self.assertEqual(self.invoke("start", "START"), 0)
+        self.assertEqual(self.invoke("stop", ""), 0)
+
+    def test_boot_status_requires_current_version_but_preserves_outgoing_worker(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        root = self.base/"user disk"
+        root.mkdir(mode=0o700)
+        manifest = self.registration(root)
+        before = manifest.read_bytes()
+        store = root/"private-files-v1"
+        store.mkdir(mode=0o700)
+        index = store/"index.json"
+        index.write_bytes(b"fs-"+b"a"*32)
+        index.chmod(0o600)
+        script = self.scripts/"start-stop-status"
+        # As in the adjacent test, substitute only the fixture mount observation.
+        script.write_text(script.read_text().replace("    check_media_mount(app, root)\n",
+                                                    "    assert root.name == 'user disk'\n"))
+        self.assertEqual(self.invoke("start", ""), 0)
+        self.assertEqual(self.invoke("status", ""), 0)
+        self.assertEqual((self.app/"worker-arguments").read_text().splitlines()[-1],
+                         "--require-enrolled-media-root="+str(root))
+        version = self.env.pop("SYNOPKG_PKGVER")
+        probes = (self.app/"probe-log").read_bytes()
+        for other in (None, "", "0.1.2-8"):
+            if other is not None:
+                self.env["SYNOPKG_PKGVER"] = other
+            for phase in ("", "START"):
+                self.assertEqual(self.invoke("status", phase), 4)
+                self.assertEqual(self.invoke("start", phase), 4)
+        self.assertEqual((self.app/"probe-log").read_bytes(), probes)
+        self.env["SYNOPKG_PKGVER"] = version
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+        # During upgrade DSM supplies the incoming version to the outgoing hook.
+        self.env["SYNOPKG_PKGVER"] = "0.1.2-8"
+        self.assertEqual(self.invoke("status", "UPGRADE"), 0)
+        self.assertEqual(self.invoke("start", "UPGRADE"), 4)
+        self.assertEqual(self.invoke("stop", "UPGRADE"), 0)
+        self.assertFalse((self.app/"active").exists())
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual(index.read_bytes(), b"fs-"+b"a"*32)
+
     def test_mounted_catalog_and_exact_launch_argument(self):
         self.install()
         self.enroll()

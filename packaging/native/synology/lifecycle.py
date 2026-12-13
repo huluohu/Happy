@@ -565,6 +565,11 @@ def main(hook, pin, version, args):
         if args[0] == "start":
             # An automatic install/upgrade callback is not a new launch grant.
             require(phase in ("START", ""))
+        # Boot and ordinary requests must match this generated hook's INFO.
+        # During upgrade DSM exports the incoming version even to the old
+        # package. Never block stop on a version check.
+        if args[0] in ("start", "status") and phase in ("START", ""):
+            require(os.environ.get("SYNOPKG_PKGVER") == version)
     else:
         phases = {"preinst": ("INSTALL", "UPGRADE"), "postinst": ("INSTALL", "UPGRADE"),
                   "preuninst": ("UNINSTALL", "UPGRADE"), "postuninst": ("UNINSTALL", "UPGRADE"),
