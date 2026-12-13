@@ -15,6 +15,7 @@ import zlib
 check = runpy.run_path(str(Path(__file__).with_name("verify-platform-cohort.py")))
 need = check["need"]
 NAME = "happy-native"
+CHECKER = "scripts/check-native-storage-layout.py"
 
 
 def mount_id(fd):
@@ -60,7 +61,7 @@ class Regular(tarfile.TarInfo):
         return info
 
 
-def read_helper(stream, arch, archive_pin, helper_pin):
+def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None):
     need(arch in ("amd64", "arm64") and check["H"].fullmatch(archive_pin)
          and check["H"].fullmatch(helper_pin) and archive_pin != helper_pin, "two separate pins required")
     need(hashlib.file_digest(stream, "sha256").hexdigest() == archive_pin, "different archive")
@@ -83,6 +84,11 @@ def read_helper(stream, arch, archive_pin, helper_pin):
         product, = (item["sha256"] for item in doc["files"] if item["path"] == "happy")
         row = check["linux_programs"](outer, doc, {"architecture": arch}, product)
         need(row["helperSHA256"] == helper_pin, "different helper")
+        if checker_pin is not None:
+            with check["select"](outer, CHECKER, 64 << 10) as checker:
+                need(outer.getmember(CHECKER).mode == 0o644 and
+                     hashlib.file_digest(checker, "sha256").hexdigest() == checker_pin,
+                     "storage checker differs from approval")
         with check["select"](outer, NAME, 64 << 20) as f:
             raw = f.read()
     need(hashlib.sha256(raw).hexdigest() == helper_pin, "helper readback changed")
@@ -132,7 +138,8 @@ def hold_pair(stack, args, *, existing=False):
     for arch in pair["ARCHES"]:
         if arch != args.arch:
             with os.fdopen(os.dup(originals[archives[arch]]), "rb") as stream:
-                read_helper(stream, arch, pins[arch]["archive"], pins[arch]["helper"])
+                read_helper(stream, arch, pins[arch]["archive"], pins[arch]["helper"],
+                            args.storage_checker_sha256 if existing else None)
     unchanged()
     need(identity(target) == destination, "destination changed")
     selection = argparse.Namespace(bundle=archives[args.arch], directory=dest, arch=args.arch,
@@ -141,10 +148,48 @@ def hold_pair(stack, args, *, existing=False):
     return selection, originals[selection.bundle], target, unchanged
 
 
+def media_setup(args):
+    """Describe later owner actions, without touching either future path."""
+    fields = (args.media_root, args.owner_input, args.storage_checker_sha256)
+    if all(value is None for value in fields):
+        return {}
+    need(all(fields) and check["H"].fullmatch(args.storage_checker_sha256),
+         "require both future paths and the independently approved checker SHA-256")
+    data = "/var/lib/happy"
+    roles = [Path(data), Path("/var/lib/happy-native"), Path("/opt/happy"),
+             Path("/etc/systemd/system"), args.directory, args.helper_directory]
+    for raw in (args.media_root, args.owner_input):
+        path = Path(raw)
+        need(path.anchor == "/" and path != Path("/") and str(path) == raw and ".." not in path.parts
+             and raw.isprintable() and "\\" not in raw and len(os.fsencode(raw)) < 4096,
+             "expected a canonical absolute future path")
+        need(all(used != path and used not in path.parents and path not in used.parents for used in roles),
+             "overlapping proposed paths")
+        roles.append(path)
+    need(roles[-1].parent != Path("/"), "owner input needs a private parent")
+    # ABI1 Stage selects releaseId + the first 16 hex digits of the
+    # independently approved PRODUCT digest, not the helper or bundle.
+    product = getattr(args, args.arch+"_product_sha256")
+    release = "/opt/happy/releases/candidate-"+args.revision+"-"+product[:16]
+    layout = ["--data", data, "--media-root", args.media_root, "--media-profile", "mounted-media-v1"]
+    return dict(mountedMediaSetup=dict(
+        serviceUser=args.service_user, productSHA256=product, checkerSHA256=args.storage_checker_sha256,
+        layoutCheckArgv=["/usr/bin/python3", "-IBS", release+"/"+CHECKER, *layout],
+        ownerEnrollmentArgv=[release+"/happy", "folders-enroll", *layout, "--owner-input", args.owner_input,
+                             "--registration-receipt", "sha256"],
+        mountChecked=False, enrollmentApproved=False, enrollmentExecuted=False,
+        notice="Only after fresh install and owner initialization. Keep Happy stopped and boot disabled. "
+               "As the service user, verify installed hashes and the trusted Python interpreter, then "
+               "check the private 0700 writable mount on a separate filesystem. Paths are proposals only. "
+               "Use a private 0600 owner input in a 0700 directory and confirm the exact plan on the "
+               "controlling terminal only for a new empty library. Keep the receipt private; do not replay."))
+
+
 def review_install(args):
     """Produce argv for human review only. Never call the helper or inspect a live account."""
     need(sys.platform == "linux" and args.service_user != "root" and
          re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", args.service_user), "invalid service account name")
+    setup = media_setup(args)
     binary = args.helper_directory/NAME
     need(str(binary).isprintable() and str(args.directory).isprintable(), "ambiguous display path")
     with ExitStack() as stack:
@@ -160,7 +205,8 @@ def review_install(args):
              "unexpected staged helper")
         selected, source, current, unchanged = hold_pair(stack, args, existing=True)
         with os.fdopen(os.dup(source), "rb") as stream:
-            raw = read_helper(stream, selected.arch, selected.bundle_sha256, selected.helper_sha256)
+            raw = read_helper(stream, selected.arch, selected.bundle_sha256, selected.helper_sha256,
+                              args.storage_checker_sha256)
         with os.fdopen(os.dup(helper), "rb") as stream:
             need(info.st_size == len(raw) and hashlib.file_digest(stream, "sha256").hexdigest()
                  == selected.helper_sha256, "staged helper differs")
@@ -175,7 +221,7 @@ def review_install(args):
                     preflightArgv=[str(binary), "preflight", "--operation", "install", *tail],
                     installArgv=[str(binary), "install", *tail], signatureVerified=False,
                     installationApproved=False, accountVerified=False, hostChecked=False,
-                    preflightExecuted=False, installExecuted=False,
+                    preflightExecuted=False, installExecuted=False, **setup,
                     notice="Not shell commands or approval. Independently recheck paths, ownership and "
                            "both hashes under administrator control before each use; require successful "
                            "host preflight and separate approval before installation.")
@@ -258,6 +304,12 @@ def parse(argv):
         if review:
             parser.add_argument("--service-user", required=True, action=Once,
                                 help="proposed dedicated nonroot name; account properties are not verified")
+            parser.add_argument("--media-root", action=Once,
+                                help="future separate mounted-media-v1 filesystem; requires both options below")
+            parser.add_argument("--owner-input", action=Once,
+                                help="future private JSON path only, never the password; printed, not opened")
+            parser.add_argument("--storage-checker-sha256", action=Once,
+                                help="independent SHA-256 of the approved scripts/check-native-storage-layout.py")
         return parser.parse_args(argv[1:])
 
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,

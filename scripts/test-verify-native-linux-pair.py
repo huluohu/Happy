@@ -31,7 +31,8 @@ class Transfer(unittest.TestCase):
         self.make("amd64")
         self.make("arm64")
 
-    def make(self, arch, *, epoch=100, unit=b"unit", abi=1, sequence=1, crossed=False, changed=False):
+    def make(self, arch, *, epoch=100, unit=b"unit", abi=1, sequence=1, crossed=False, changed=False,
+             checker=None, changed_checker=False):
         isa = "GOAMD64" if arch == "amd64" else "GOARM64"
         env = native["target_environment"]("linux", arch)
         source = dict(sourceCommit=self.args["revision"], sourceTree=self.args["tree"])
@@ -63,6 +64,12 @@ class Transfer(unittest.TestCase):
         manifest["files"].append(meta)
         inventory["payloadFiles"].append(dict(meta, sourcePath="/producer-not-present/happy.service.in"))
         files["happy.service.in"] = b"edit" if changed else unit
+        if checker is not None:
+            name = "scripts/check-native-storage-layout.py"
+            row = dict(path=name, size=len(checker), mode=0o644, sha256=digest(checker))
+            manifest["files"].append(row)
+            inventory["payloadFiles"].append(dict(row, sourcePath="/producer-not-present/"+name))
+            files[name] = checker + b"\n" if changed_checker else checker
         raw = archive({"manifest.json":json.dumps(manifest).encode(), **files})
         encoded = json.dumps(inventory).encode()
         (self.evidence/(arch+"-inventory.json")).write_bytes(encoded)
@@ -317,6 +324,98 @@ for arch in (["amd64"] if "--linux-amd64" in sys.argv else ["amd64","arm64"]):
                         patch("builtins.print"):
                     self.assertEqual(main(args), 1)
                     self.assertEqual(changed, [path])
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux helper review")
+    def test_review_install_media_exact_proposed_layout_and_owner_command(self):
+        checker = (HERE/"check-native-storage-layout.py").read_bytes()
+        for arch in ("amd64", "arm64"):
+            self.make(arch, checker=checker)
+        media, owner = "/future files/library", "/future owner/input.json"
+        flags = ["--media-root", media, "--owner-input", owner,
+                 "--storage-checker-sha256", digest(checker)]
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp).resolve()
+                self.stage(dest, arch, success=True)
+                plain = self.review(dest, arch, success=True)
+                report = self.review(dest, arch, *flags, success=True)
+                setup = report.pop("mountedMediaSetup")
+                self.assertEqual(report, plain)
+                product = self.args[arch+"-product-sha256"]
+                release = "/opt/happy/releases/candidate-" + self.args["revision"] + "-" + product[:16]
+                self.assertEqual(setup["productSHA256"], product)
+                self.assertEqual(setup["checkerSHA256"], digest(checker))
+                self.assertEqual(setup["serviceUser"], "happy_svc")
+                layout = ["--data", "/var/lib/happy", "--media-root", media,
+                          "--media-profile", "mounted-media-v1"]
+                self.assertEqual(setup["layoutCheckArgv"], ["/usr/bin/python3", "-IBS",
+                    release + "/scripts/check-native-storage-layout.py", *layout])
+                self.assertEqual(setup["ownerEnrollmentArgv"], [release + "/happy", "folders-enroll",
+                    *layout, "--owner-input", owner, "--registration-receipt", "sha256"])
+                for key in ("mountChecked", "enrollmentApproved", "enrollmentExecuted"):
+                    self.assertIs(setup[key], False)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux helper review")
+    def test_review_install_media_requires_matching_checker_and_separate_paths(self):
+        checker = (HERE/"check-native-storage-layout.py").read_bytes()
+        flags = ["--media-root=/future-files", "--owner-input=/future-private/owner.json",
+                 "--storage-checker-sha256="+digest(checker)]
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp).resolve()
+            self.stage(dest, "amd64", success=True)
+            self.review(dest, "amd64", *flags)  # no checker in either original archive
+            for arch in ("amd64", "arm64"):
+                self.make(arch, checker=checker)
+            for i in range(3):
+                self.review(dest, "amd64", *flags[:i], *flags[i+1:])
+                self.review(dest, "amd64", *flags, flags[i])
+            for path in ("/", "/var/lib", "/var/lib/happy/new", "/opt/happy/releases",
+                         "/future-private", "relative", "../files", "//files", "/mnt/../new",
+                         "/mnt//new", "/mnt/", "/mnt\nnew", str(dest), str(self.root/"files")):
+                with self.subTest(path=path):
+                    self.review(dest, "amd64", "--media-root="+path, *flags[1:])
+            for owner in ("/future-files/owner.json", "/var/lib/happy/input", "private/file", ""):
+                self.review(dest, "amd64", flags[0], "--owner-input="+owner, flags[2])
+            self.review(dest, "amd64", *flags[:2], "--storage-checker-sha256=" + "f"*64)
+            # The pair's independent inventory and bundle pins change too.
+            # An unreviewed checker still cannot inherit the operator's pin.
+            self.make("amd64", checker=checker, changed_checker=True)
+            self.review(dest, "amd64", *flags)
+            self.make("amd64", checker=checker)
+            self.make("arm64", checker=checker+b"\n")
+            self.review(dest, "amd64", *flags)
+            self.make("amd64", checker=checker+b"\n")
+            self.review(dest, "amd64", *flags)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux helper review")
+    def test_review_install_media_never_probes_future_paths(self):
+        import builtins
+        import io
+        from contextlib import ExitStack
+        checker = (HERE/"check-native-storage-layout.py").read_bytes()
+        for arch in ("amd64", "arm64"):
+            self.make(arch, checker=checker)
+        receiver = runpy.run_path(str(HERE/"receive-native-helper.py"))
+        def guard(call):
+            def wrapped(*args, **kwargs):
+                path = args[0] if args else kwargs.get("path", kwargs.get("file"))
+                if isinstance(path, (str, bytes, Path)) and os.fsdecode(path).lstrip("/").startswith("future-"):
+                    self.fail("probed future owner or media path")
+                return call(*args, **kwargs)
+            return wrapped
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp).resolve()
+            self.stage(dest, "amd64", success=True)
+            argv = ["review-install", *("--"+k+"="+v for k,v in self.args.items()),
+                    "--arch", "amd64", "--helper-directory", str(dest), "--service-user", "happy_svc",
+                    "--media-root", "/future-files/vault", "--owner-input", "/future-owner/input.json",
+                    "--storage-checker-sha256", digest(checker)]
+            with ExitStack() as stack:
+                for obj, name in ((os, "open"), (os, "stat"), (os, "lstat"), (os, "readlink"),
+                                  (os, "listdir"), (io, "open"), (builtins, "open")):
+                    stack.enter_context(patch.object(obj, name, guard(getattr(obj, name))))
+                stack.enter_context(patch("builtins.print"))
+                self.assertEqual(receiver["main"](argv), 0)
 
     def test_relocated_pair_without_producer_or_engine(self):
         report = self.invoke(success=True)
