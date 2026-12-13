@@ -179,6 +179,7 @@
     // Keep dispatched local saves separate from the next folder picker.
     let pendingBaiduSingle=null;
     const baiduImports = provider==="baidu"?add(importArea,"div"):null;
+    const deviceReceipts = provider==="baidu"?add(importArea,"div"):null;
     let importLoad = 0;
     let openBaiduScheduleCheck = null;
     let refusedBaiduOutboundGrant = null;
@@ -2328,6 +2329,7 @@
       actions.replaceChildren();
       alipanLocation?.replaceChildren();
       baiduImports?.replaceChildren();
+      deviceReceipts?.replaceChildren();
       if(openAli)retireAliCopies();
       rows.replaceChildren();
       exportPanel.replaceChildren();
@@ -3167,39 +3169,50 @@
                 new Uint8Array(data).fill(0);importLoad++;importPanel.replaceChildren();
               });
               const original={name:file.name,size:file.size,sha256:digest,grant:s.baiduDirectoryGrant};
-              const showUnconfirmed=(message)=>{
-                importPanel.replaceChildren();
-                add(importPanel,"p",t(message));
-                add(importPanel,"p",original.name+" → "+s.folder);
-                add(importPanel,"p","SHA-256 "+original.sha256);
-                offerOriginalCheck(importPanel,current,original,"baiduManualRecovery");
-              };
               const confirm=button(importPanel,t("baiduUploadConfirm"),async()=>{
-                if(!current()||!confirm.isConnected||dispatched)return;
+                if(!current()||!confirm.isConnected||dispatched||!openUpload.isConnected)return;
+                const held=[...deviceReceipts.querySelectorAll("[data-baidu-device-receipt]")];
+                if(held.length>=16){
+                  const oldest=held.find(row=>row.dataset.baiduDeviceReceipt==="settled");
+                  if(!oldest){report(t("fail"));return;}
+                  oldest.remove();
+                }
                 dispatched=true;
-                // Reopening the same picker must not retire an in-flight
-                // receipt. Other features keep their own navigation.
+                // A submitted upload belongs to this connection, not the next
+                // draft in the shared picker. Never reuse its reply on repaint.
+                const receipt=add(deviceReceipts,"section");
+                receipt.dataset.baiduDeviceReceipt="pending";
+                receipt.setAttribute("role","status");
+                add(receipt,"p",original.name+" → "+s.folder);
+                add(receipt,"p","SHA-256 "+original.sha256);
+                const notice=add(receipt,"p",t("checking"));
+                const retained=()=>openUpload.isConnected&&receipt.isConnected;
+                const showUnconfirmed=message=>{
+                  receipt.dataset.baiduDeviceReceipt="unconfirmed";
+                  notice.textContent=t(message);
+                  offerOriginalCheck(receipt,retained,original,"baiduManualRecovery");
+                };
                 openUpload.hidden=true;
                 cancel.disabled=true;
                 try{
                   const reply=await fetch("/api/cloud-storage/baidu/upload/commit",{...base,method:"POST",headers:{"X-Happy-Session":stamp,"Content-Type":"application/octet-stream","X-Happy-Upload-Review":prepared.review},body:data});
                   const result=reply.status===200&&!reply.redirected?await reply.json():null;
-                  if(!current())return;
+                  if(!retained())return;
                   if(result?.status==="stored"&&typeof result.name==="string"&&result.name&&result.sha256===digest&&
                      typeof result.id==="string"&&/^[1-9][0-9]{0,19}$/.test(result.id)&&
                      (result.id.length<20||result.id<="18446744073709551615")) {
-                    importPanel.replaceChildren();
-                    add(importPanel,"p",t("baiduUploadStored")+" "+result.name);
-                    add(importPanel,"p","ID "+result.id);
-                    add(importPanel,"p","SHA-256 "+result.sha256);
+                    receipt.dataset.baiduDeviceReceipt="settled";
+                    notice.textContent=t("baiduUploadStored")+" "+result.name;
+                    add(receipt,"p","ID "+result.id);
                   } else if(result?.status==="conflict"){
-                    importPanel.replaceChildren();
-                    add(importPanel,"p",t("fill-conflict"));
+                    receipt.dataset.baiduDeviceReceipt="settled";
+                    notice.textContent=t("fill-conflict");
                   } else showUnconfirmed(result?.status==="reserved"?"baiduUploadReserved":"baiduUploadUnknown");
                 } catch {
-                  if(current())showUnconfirmed("baiduUploadUnknown");
+                  if(retained())showUnconfirmed("baiduUploadUnknown");
                 } finally {
                   new Uint8Array(data).fill(0);
+                  if(current()&&confirm.isConnected)importPanel.replaceChildren();
                   openUpload.hidden=false;
                 }
               });

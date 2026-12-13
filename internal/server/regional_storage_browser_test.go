@@ -2321,6 +2321,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		}
 
 		if baiduUpload && p.name == "baidu" {
+			// Same names and notices recur. Only this confirmation may satisfy its wait.
+			issued := 0
 			runUpload := func(filename string, want string) {
 				t.Helper()
 				before := baiduWrites.Load()
@@ -2333,8 +2335,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					t.Fatal("provider mutation before approval")
 				}
 				click("确认上传到此目录")
+				issued++
 				wait(want, func() bool {
-					return js(`document.querySelector("#provider-baidu .regional-import")?.textContent.includes(`+strconv.Quote(want)+`)`) == true
+					return js(`(()=>{const rows=document.querySelectorAll("#provider-baidu .regional-import [data-baidu-device-receipt]"),p=rows[rows.length-1];return rows.length===`+strconv.Itoa(issued)+`&&p.dataset.baiduDeviceReceipt!=="pending"&&p.firstElementChild?.textContent===`+strconv.Quote(filename+" → /approved")+`&&p.textContent.includes(`+strconv.Quote(want)+`)})()`) == true
 				})
 			}
 			runUpload("baidu.txt", "已上传并读回校验： baidu (1).txt")
@@ -2358,7 +2361,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					t.Fatal("missing exact authorization continuity marker")
 				}
 				wait("uncertain receipt retains exact name without offering a retry", func() bool {
-					return js(`(()=>{const p=document.querySelector("#provider-baidu .regional-import");return p?.querySelector("[data-baidu-manual-recovery]")&&p.textContent.includes("unknown.txt → /approved")&&!p.querySelector("[data-action=baidu-upload-confirm]")})()`) == true
+					return js(`(()=>{const p=document.querySelector("#provider-baidu .regional-import [data-baidu-device-receipt=unconfirmed]");return p?.querySelector("[data-baidu-manual-recovery]")&&p.textContent.includes("unknown.txt → /approved")&&!document.querySelector("[data-action=baidu-upload-confirm]")})()`) == true
 				})
 				before := calls.Load()
 				js(`document.querySelector("#provider-baidu [data-baidu-manual-recovery]").click()`)
@@ -2383,7 +2386,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				selectOriginal("w")
 				wait("specific original file matched actual owned provider bytes", func() bool {
-					return js(`(()=>{const p=document.querySelector("#provider-baidu .regional-import");return p.querySelector('[data-baidu-verify-file-result="equal"]')&&p.textContent.includes("不能确认上次是否上传成功")&&!p.textContent.includes("已上传并读回校验")})()`) == true
+					return js(`(()=>{const rows=document.querySelectorAll("#provider-baidu .regional-import [data-baidu-device-receipt]"),p=rows[1];return rows.length===2&&rows[0].textContent.includes("已上传并读回校验： baidu (1).txt")&&p.dataset.baiduDeviceReceipt==="unconfirmed"&&p.textContent.includes("unknown.txt → /approved")&&p.querySelector('[data-baidu-verify-file-result="equal"]')&&p.textContent.includes("不能确认上次是否上传成功")&&!p.textContent.includes("已上传并读回校验")})()`) == true
 				})
 				browserProbe = lastProbe
 				if calls.Load() <= before || baiduWrites.Load() != 8 {

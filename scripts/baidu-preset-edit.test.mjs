@@ -2657,6 +2657,73 @@ async function scenario(kind){
     }
     const dispatch=confirm.click();
     assert.equal(typeof dropManualUpload,"function");
+    if(kind.receiptLimit){
+      const rows=()=>area.querySelectorAll("[data-baidu-device-receipt]");
+      const first=rows()[0];
+      dropManualUpload();
+      await dispatch;
+      for(let i=1;i<17;i++){
+        await open.click();
+        const picker=container.children.find(n=>n.tag==="label").children[0];
+        picker.files=input.files;
+        await container.children.find(n=>n.tag==="button").click();
+        dropManualUpload=null;
+        const click=action("baidu-upload-confirm").click();
+        dropManualUpload?.();
+        await click;
+      }
+      assert.equal(rows().length,16);
+      assert.equal(first.isConnected,receiptMode==="lost");
+      assert.equal(postRoutes().filter(url=>url.endsWith("/upload/commit")).length,receiptMode==="lost"?16:17);
+      if(receiptMode==="lost")assert.equal(area.querySelectorAll("[data-baidu-manual-recovery]").length,16);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    if(kind.switchPicker){
+      const expected=["/api/cloud-storage/baidu/upload/preview","/api/cloud-storage/baidu/upload/commit"];
+      const lines=node=>[node.textContent||"",...node.children.map(lines)].join(" ");
+      if(kind.switchPicker==="disconnect"){
+        await pane.querySelector("[data-baidu-directory-disconnect]").click();
+        dropManualUpload();
+        await dispatch;
+        assert.ok(!lines(pane).includes("original.txt →")&&!lines(pane).includes("18446744073709551614"));
+        assert.deepEqual(postRoutes(),expected);
+        return;
+      }
+      const batch=kind.switchPicker==="batch";
+      if(batch)await action("baidu-device-batch-open").click();
+      else await pane.querySelector("[data-baidu-verify-file-open]").click();
+      const next=batch?action("baidu-device-batch-preview"):pane.querySelector("[data-baidu-verify-file-input]");
+      assert.ok(next?.isConnected);
+      dropManualUpload();
+      await dispatch;
+      await confirm.listeners.click();
+      assert.ok(next.isConnected,"settlement must not replace the new picker");
+      assert.deepEqual(postRoutes(),expected);
+      const text=lines(area);
+      assert.ok(text.includes("original.txt → /approved")&&text.includes(createHash("sha256").update(originalBody).digest("hex")),
+        "the originally submitted filename, folder and digest must remain identifiable");
+      if(receiptMode==="stored"){
+        assert.match(text,/original \(1\)\.txt/);
+        assert.match(text,/18446744073709551614/);
+      }else{
+        assert.ok(!text.includes(env.window.happyRegionalTranslate("baiduUploadStored")));
+        const recovery=pane.querySelector("[data-baidu-manual-recovery]");
+        assert.ok(recovery?.isConnected);
+        await recovery.click();
+        const review=area.querySelector("[data-baidu-device-receipt=unconfirmed]");
+        const verify=review.querySelector("[data-baidu-verify-file-input]");
+        verify.files=input.files;
+        grant=grantB;
+        const start=traces.length;
+        await review.querySelector("[data-baidu-verify-file-run]").click();
+        assert.deepEqual(traces.slice(start),[["/api/cloud-storage/baidu/status","GET"]]);
+        assert.ok(next.isConnected&&!review.querySelector("[data-baidu-verify-file-result]"));
+      }
+      assert.deepEqual(postRoutes(),expected);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(receiptMode){
       const routes=["/api/cloud-storage/baidu/upload/preview","/api/cloud-storage/baidu/upload/commit"];
       if(receiptMode==="cancel")await cancel.listeners.click();
@@ -2669,7 +2736,9 @@ async function scenario(kind){
       assert.equal(confirm.isConnected,false);
       await confirm.listeners.click();
       assert.deepEqual(postRoutes(),routes);
-      const text=container.children.map(n=>n.textContent).join(" ");
+      const receipt=area.querySelector("[data-baidu-device-receipt]");
+      assert.ok(receipt?.isConnected);
+      const text=receipt.children.map(n=>n.textContent).join(" ");
       if(["stored","cancel"].includes(receiptMode)){
         assert.match(text,/original \(1\)\.txt/);
         assert.match(text,/18446744073709551614/);
@@ -2735,7 +2804,7 @@ async function scenario(kind){
           await run.listeners.click();
         }
       }
-      assert.ok(container.children.some(n=>n.textContent?.includes(createHash("sha256").update(originalBody).digest("hex"))));
+      assert.ok(area.querySelector("[data-baidu-device-receipt=unconfirmed]").children.some(n=>n.textContent?.includes(createHash("sha256").update(originalBody).digest("hex"))));
       assert.deepEqual(observed(),expected);
       assert.deepEqual(unexpected,[]);
       return;
@@ -4272,6 +4341,12 @@ for(const hashing of [false,true])for(const prior of ["completed","same-name","u
 
 for(const firstView of ["offline",503,401,403])
   test("Baidu saved pair: an interrupted first owner status does not strand the view "+firstView,()=>scenario({firstView}));
+
+for(const singleReceipt of ["stored","lost"])
+  test("Baidu submitted upload retention limit: "+singleReceipt,()=>scenario({singleReceipt,receiptLimit:true}));
+
+for(const switchPicker of ["batch","verify","disconnect"])for(const singleReceipt of ["stored","lost","reserved"])
+  test("Baidu submitted upload across "+switchPicker+": "+singleReceipt,()=>scenario({singleReceipt,switchPicker}));
 
 for(const singleReceipt of ["stored","lost","reserved","conflict","cancel","draft","accepted","missing-id"])
   test("Baidu single upload keeps the original review through settlement: "+singleReceipt,()=>scenario({singleReceipt}));
