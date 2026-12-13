@@ -65,10 +65,39 @@ const configs = computed(() =>
 // A submitted probe can settle before its first dashboard row arrives.
 // Keep only the latest such receipt; never recreate a running control here.
 const earlyTerminal = ref<Job | null>(null);
-// A second reviewed probe can settle before either row reaches the
-// dashboard. Keep only receipt keys; mappings remain in the existing
-// bounded, session-local terminal store, never in a second history.
-const comparisonGap = ref<{ last: string; prior: string } | null>(null);
+// Interleaved approved probes may finish before a dashboard read. Keep
+// only the two adjacent receipt keys per profile, not another mapping cache.
+type GapKey = { key: string; at: number; cancel: () => void };
+const comparisonGaps = reactive(new Map<string, GapKey[]>());
+function dropGap(service: string) {
+  comparisonGaps.get(service)?.forEach((row) => row.cancel());
+  comparisonGaps.delete(service);
+}
+function clearGaps() {
+  for (const service of comparisonGaps.keys()) dropGap(service);
+}
+function freshGap(row: GapKey) {
+  const age = Date.now() - row.at;
+  return age >= 0 && age < 120_000;
+}
+function appendGap(service: string, key: string) {
+  const previous = comparisonGaps.get(service) ?? [];
+  const candidate = previous.at(-1);
+  const prior = candidate && freshGap(candidate) ? candidate : undefined;
+  for (const row of previous)
+    if (row !== prior) row.cancel();
+  comparisonGaps.delete(service);
+  if (comparisonGaps.size >= 16) dropGap(comparisonGaps.keys().next().value!);
+  const expiry = setTimeout(() => {
+    const rows = comparisonGaps.get(service);
+    if (!rows) return;
+    const left = rows.filter((row) => row.key !== key);
+    if (left.length) comparisonGaps.set(service, left);
+    else comparisonGaps.delete(service);
+  }, 120_000);
+  const last = { key, at: Date.now(), cancel: () => clearTimeout(expiry) };
+  comparisonGaps.set(service, prior ? [prior, last] : [last]);
+}
 watch(
   [
     () => props.state.canWrite,
@@ -76,19 +105,30 @@ watch(
     () => props.state.sessionStamp,
     () => props.state.ownerStamp,
     () => props.state.identityVersion,
-    () => {
-      const service = earlyTerminal.value?.service;
-      if (!service) return "";
-      const tail = props.state.jobs
-        .filter((j) => j.operation === "stun.binding" && j.service === service)
-        .at(-1);
-      return JSON.stringify([
-        configs.value.filter((row) => row.name === service),
-        tail && [bindingKey(tail), tail.status, tail.version, tail.digest],
-      ]);
-    },
   ],
-  () => { comparisonGap.value = null; },
+  clearGaps,
+  { flush: "sync" },
+);
+// Once this service's history advances, defer to that history (including
+// intervening failures). Other services cannot displace its observations.
+watch(
+  () => {
+    const history = new Map<string, string[]>();
+    for (const j of props.state.jobs) {
+      if (j.operation !== "stun.binding" || !j.service) continue;
+      const rows = history.get(j.service) ?? [];
+      rows.push(JSON.stringify([bindingKey(j), j.status, j.version, j.digest]));
+      history.set(j.service, rows);
+    }
+    const snapshots = new Map<string, string>();
+    for (const row of configs.value)
+      snapshots.set(row.name, JSON.stringify([row, history.get(row.name)]));
+    return snapshots;
+  },
+  (next, prior) => {
+    for (const service of comparisonGaps.keys())
+      if (!next.has(service) || next.get(service) !== prior.get(service)) dropGap(service);
+  },
   { flush: "sync" },
 );
 const observedJobs = computed(() => {
@@ -334,10 +374,14 @@ const comparison = computed(() => {
           : ("stunRecovery" as const),
       rows: [],
     };
-  const gap = comparisonGap.value, last = earlyTerminal.value;
-  if (gap?.prior && last?.service === s.name && gap.last === bindingKey(last)) {
-    const prior = verifiedTerminals.value.get(gap.prior);
+  const gap = comparisonGaps.get(s.name);
+  const end = gap?.at(-1), start = gap?.at(-2);
+  const last = end && freshGap(end) && verifiedTerminals.value.get(end.key);
+  if (last && last.service === s.name) {
+    const prior = start && freshGap(start) && verifiedTerminals.value.get(start.key);
     if (prior) return stunComparison(s, props.state.version, [prior, last]);
+    if (earlyTerminal.value?.id !== last.id)
+      return stunComparison(s, props.state.version, [...observedJobs.value, last]);
   }
   return stunComparison(s, props.state.version, observedJobs.value);
 });
@@ -437,19 +481,16 @@ function accept(j: Job) {
     bindingKey(j) &&
     !props.state.jobs.some((row) => row.id === j.id)
   ) {
-    const prior = earlyTerminal.value?.service === j.service
-      ? (comparisonGap.value?.last ?? "")
-      : "";
     rememberVerifiedTerminal(j);
     earlyTerminal.value = j;
-    comparisonGap.value =
+    if (
       owner.value && props.state.sessionStamp && props.state.ownerStamp &&
       submittedHere === plan.id &&
       j.status === "succeeded" && plan.digest === j.digest &&
       plan.version === j.version && props.state.version === j.version &&
       routeMatches(reviewed.name, reviewed)
-        ? { last: bindingKey(j), prior }
-        : null;
+    ) appendGap(reviewed.name, bindingKey(j));
+    else dropGap(reviewed.name);
   }
   result.value = j;
   const ownProbe = submittedHere === approval.plan.id && approval.submitted &&
@@ -840,7 +881,7 @@ const ackBlocked = computed(
 );
 function acknowledge(job: Job) {
   if (!approval.acknowledgeUnknown(job, ackBlocked.value)) return;
-  comparisonGap.value = null;
+  if (job.service) dropGap(job.service);
   result.value = null;
   emit("recovery", approval.recovery());
   emit("receipt", "");
@@ -942,6 +983,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   alive = false;
+  clearGaps();
   clearTimeout(timer);
   gate.invalidate();
   resultGate.invalidate();
