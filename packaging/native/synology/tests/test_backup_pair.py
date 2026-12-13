@@ -603,3 +603,102 @@ else:
         self.assertTrue((self.targets[0]/"happy-app.inactive"/(REG+".inactive")).is_file())
         self.assertEqual(list((self.targets[1]/"happy-store.inactive").iterdir()), [])
         self.assertEqual((self.targets[1]/".happy-store.incomplete"/(BLOB+".inactive")).read_bytes(), DATA)
+
+    def journal_fixture(self):
+        self.break_at = self.f.base/"interrupt"
+        def fault(source):
+            return source.replace("        publish(parent_fd, pending, final)",
+                f"        publish(parent_fd, pending, final)\n"
+                f"        flag = Path({str(self.break_at)!r})\n"
+                f"        if flag.exists() and flag.read_text() == role:\n"
+                f"            os._exit(79)")
+        self.cold_destinations(fault)
+        self.journal = self.f.base/"journal"
+        self.journal.mkdir(mode=0o700)
+        st = self.journal.stat()
+        self.journal_args = ["--journal-dir", str(self.journal), "--journal-id", f"{st.st_dev}:{st.st_ino}"]
+
+    def journal_call(self, ticket=None, code=0, options=None):
+        mode = "stage-cold-v2" if ticket is None else "finish-inactive-v2"
+        confirmation = "stage-private-plaintext" if ticket is None else "finish-inactive-only"
+        pins = [] if ticket is None else ["--journal-sha256", ticket]
+        p = subprocess.run([sys.executable, "-IBS", str(self.offline), mode,
+                            *self.cold_args, *self.target_args, *(self.journal_args if options is None else options),
+                            "--confirm", confirmation, *pins], env={}, capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, code, (p.stdout,p.stderr))
+        for item in (DATA, BLOB.encode(), self.registration["owner"].encode(), str(self.f.base).encode()):
+            self.assertNotIn(item, p.stdout+p.stderr)
+        if not code:
+            label = b"staged-inactive-v2" if ticket is None else b"prepared-inactive-cold-v2"
+            self.assertRegex(p.stdout, b"^"+label+rb" [a-f0-9]{64}\n$")
+            return p.stdout.split()[1].decode()
+        self.assertEqual(p.stdout, b"")
+
+    def test_journal_resume_after_each_publish_and_repeat_without_overwriting(self):
+        for role in ("app", "store"):
+            with self.subTest(interrupted_after=role):
+                # Separate test sandboxes; only the owned CLI child exits.
+                c = Pair()
+                c.setUp()
+                self.addCleanup(c.doCleanups)
+                c.journal_fixture()
+                ticket = c.journal_call()
+                raw = (c.journal/"inactive-v2.json").read_bytes()
+                self.assertEqual(sha(raw), ticket)
+                for token in (str(c.f.base).encode(), DATA, BLOB.encode(), c.registration["owner"].encode()):
+                    self.assertNotIn(token, raw)
+                app, store = c.targets
+                app_id = (app/".happy-app.incomplete").stat().st_ino
+                obj_id = (store/".happy-store.incomplete"/(BLOB+".inactive")).stat().st_ino
+                c.break_at.write_text(role)
+                c.journal_call(ticket, code=79)
+                self.assertTrue((app/"happy-app.inactive").is_dir())
+                self.assertEqual((store/"happy-store.inactive").exists(), role=="store")
+                c.break_at.unlink()
+                receipt = c.journal_call(ticket)
+                self.assertEqual(c.journal_call(ticket), receipt)
+                self.assertEqual((app/"happy-app.inactive").stat().st_ino, app_id)
+                obj = store/"happy-store.inactive"/(BLOB+".inactive")
+                self.assertEqual(obj.stat().st_ino, obj_id)
+                self.assertEqual(obj.read_bytes(), DATA)
+                self.assertFalse((app/"happy-app.inactive"/REG).exists())
+                self.assertEqual((c.journal/"inactive-v2.json").read_bytes(), raw)
+                c.cold(ok=True)
+
+    def test_journal_refuses_unapproved_ambiguous_or_replaced_inputs(self):
+        self.journal_fixture()
+        args = self.journal_args
+        self.journal_call(code=1, options=args[:-1]+["1:1"])
+        self.assertFalse(any(list(p.iterdir()) for p in self.targets))
+        ticket = self.journal_call()
+        self.journal_call("0"*64, code=1)
+        journal = self.journal/"inactive-v2.json"
+        raw = journal.read_bytes()
+        journal.write_bytes(raw[:-1]+b"!")
+        self.journal_call(ticket, code=1)
+        journal.write_bytes(raw)
+        app, store = self.targets
+        pending = store/".happy-store.incomplete"
+        original = self.f.base/"unaltered"
+        pending.rename(original)
+        pending.mkdir(mode=0o700)
+        for p in original.iterdir():
+            cp = pending/p.name
+            cp.write_bytes(p.read_bytes())
+            cp.chmod(0o600)
+        self.journal_call(ticket, code=1)
+        self.assertFalse((app/"happy-app.inactive").exists())
+        self.assertEqual((pending/(BLOB+".inactive")).read_bytes(), DATA)
+        pending.rename(self.f.base/"foreign-copy")
+        original.rename(pending)
+        (store/"happy-store.inactive").mkdir(mode=0o700)
+        self.journal_call(ticket, code=1)
+        self.assertEqual(list((store/"happy-store.inactive").iterdir()), [])
+        self.assertTrue((app/".happy-app.incomplete").is_dir())
+        (store/"happy-store.inactive").rmdir()
+        blob = pending/(BLOB+".inactive")
+        blob.rename(self.f.base/"preserved")
+        blob.write_bytes(DATA)
+        blob.chmod(0o600)
+        self.journal_call(ticket, code=1)
+        self.assertFalse((app/"happy-app.inactive").exists())

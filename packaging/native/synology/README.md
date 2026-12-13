@@ -380,6 +380,49 @@ There is no transaction across filesystems. A failed operation may leave
 `.happy-store.incomplete` or `happy-store.inactive`. Preserve them
 privately for inspection. No cleanup, replacement or startup is attempted.
 
+### Resume interrupted publication of inactive V2 copies
+
+For a new offline pair, use these two steps **instead of** `prepare-cold-v2`
+when publication must be resumable. Keep the same verified backup, approved
+tool, identities and empty destinations described above. Also approve a
+separate permanent empty 0700 directory owned by the package user, outside
+the backup, destination and installation trees. Record its decimal device
+and inode as `JOURNAL_ID`. It need not be on a fourth device.
+
+```sh
+offline_pair() {
+  /usr/bin/python3 -IBS "$REVIEWED_TOOL_COPY" "$@" \
+    --tool-sha256 "$APPROVED_TOOL_SHA256" --binary-sha256 "$APPROVED_ELF_SHA256" \
+    --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+    --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$V2_RECEIPT_SHA256" \
+    --candidate-app "$EMPTY_APP" --candidate-app-id "$EMPTY_APP_ID" \
+    --candidate-store "$EMPTY_STORE" --candidate-store-id "$EMPTY_STORE_ID" \
+    --journal-dir "$JOURNAL" --journal-id "$JOURNAL_ID"
+}
+offline_pair stage-cold-v2 --confirm stage-private-plaintext
+```
+
+Staging writes and verifies both private copies without publishing either.
+It then durably records the exact checkpoint in `inactive-v2.json`. Retain
+the digest printed with `staged-inactive-v2` separately as `JOURNAL_SHA256`.
+If staging did not return this digest, stop. Do not infer approval from
+the local file. Previous unjournaled copies cannot be adopted.
+
+```sh
+offline_pair finish-inactive-v2 --confirm finish-inactive-only \
+  --journal-sha256 "$JOURNAL_SHA256"
+```
+
+Finish rereads both archives, the checkpoint and both inactive copies.
+It renames the app directory first and store second, never overwriting
+a destination. After interruption repeat **only finish**, with the same
+trusted pins, paths and device identities, including when both names
+already changed. A replaced file, missing copy, changed device identity
+or ambiguous name requires private inspection; preserve all evidence.
+There is no automatic cleanup or rollback. `prepared-inactive-cold-v2`
+is a confirmed pair of offline copies, not active registration or recovery
+of a running service.
+
 ### Read-only restore preflight
 
 Use only on the same stopped installation, after separately withdrawing its

@@ -23,6 +23,9 @@ verify-cold-v2 uses compare arguments with an independently approved retained
 copy of the tool and --tool-sha256 only (no --lifecycle-sha256).
 prepare-cold-v2 adds both candidate paths and IDs to verify-cold-v2 and
 requires --confirm prepare-inactive-cold-v2. No live directory is switched.
+For resumable publication, stage-cold-v2 then finish-inactive-v2 each
+require --journal-dir DIR --journal-id DEV:INO. Finish additionally
+requires the separately retained --journal-sha256 PIN.
 This does not migrate data, transfer authority, approve an upgrade or restore.
 """
 import argparse
@@ -205,7 +208,7 @@ def verify_stream(stream, role, entries, expected, registration_pin):
     return registration
 
 
-def verify_cold(args, candidates=None):
+def verify_cold(args, candidates=None, journal=None):
     # Neither the original installation nor its registration path is opened.
     # Trust comes from the independently reviewed tool and retained pins.
     need(not any(k.startswith("SYNOPKG_") for k in os.environ)
@@ -267,16 +270,24 @@ def verify_cold(args, candidates=None):
         check()
         if candidates is None:
             return sha(raw)
-        return prepare_cold(record, sha(raw), candidates, original, output, base, seen, device, check, stack)
+        if journal is not None:
+            custody = sha(canonical(dict(tool=args.tool_sha256[0], parent=args.parent_id[0],
+                                         pairPath=sha(os.fsencode(output)), logPath=sha(os.fsencode(journal[0])),
+                                         pair=seen[output][:2], files={n:seen[output/n] for n in names})))
+            journal = (*journal, custody)
+        return prepare_cold(record, sha(raw), candidates, original, output, base, seen, device, check, stack, journal)
 
 
-def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack):
+def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal):
     # Read only the original media name, never inspect or follow it.
     binding = json.loads(original)
     need(type(binding) is dict and binding.get("largeMediaProfile") == "mounted-media-v1")
     old = Path(binding["mediaRoot"])
     need(old.is_absolute() and old != Path("/") and ".." not in old.parts and str(old) == binding["mediaRoot"])
-    for path, _ in candidates.values():
+    locations = list(candidates.values())
+    if journal is not None:
+        locations.append(journal[:2])
+    for path, _ in locations:
         need(path.is_absolute() and path.anchor == "/" and ".." not in path.parts
              and not any(p.startswith("@") for p in path.parts)
              and path != Path("/var/packages") and not str(path).startswith("/var/packages/") and old != path
@@ -315,7 +326,7 @@ def prepare_cold(record, pin, candidates, original, output, base, seen, device, 
 
     verify, result = prepare_inactive(candidates, base, (output.parent, old), profiles,
                                       {"folder": folder, "regular": regular}, hold, stack,
-                                      check, pin, cold_device=device)
+                                      check, pin, cold_device=device, journal=journal)
     verify()
     return result
 
@@ -442,11 +453,67 @@ def materialize(pair, role, source, members, fd, hooks):
     return created
 
 
-def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest, *, cold_device=None):
+def checkpoint(log_fd, expected, digest, parents, staged, source_id):
+    # Only this exact completed pair can resume. Directory ctime changes on
+    # rename; member identity and timestamps must not. The independent pin
+    # authenticates the evidence, not the mere presence of a marker.
+    root = Path(f"/proc/self/fd/{log_fd}")
+    name = "inactive-v2.json"
+
+    def identity(fd):
+        st = os.fstat(fd)
+        return [st.st_dev, st.st_ino]
+
+    def encode(log_id):
+        roles = {key: dict(parent=identity(parents[key][1]), directory=identity(fd),
+                           path=sha(os.fsencode(parents[key][0])),
+                           files=sha(canonical(files)))
+                 for key, (_, fd, files) in staged.items()}
+        return canonical(dict(format="happy-dsm-inactive-checkpoint-v1", receipt=digest,
+                              custody=source_id, journal=identity(log_fd), entry=log_id, roles=roles))
+
+    if expected is None:
+        need(not os.listdir(log_fd))
+        pending = root/".inactive-v2.pending"
+        with pending.open("xb") as out:
+            data = encode(identity(out.fileno()))
+            need(out.write(data) == len(data))
+            out.flush()
+            os.fsync(out.fileno())
+        publish(log_fd, pending, name)
+        expected = sha(data)
+    observed = (root/name).lstat()
+    raw = encode([observed.st_dev, observed.st_ino])
+    need(sha(raw) == expected)
+
+    def verify():
+        need(os.listdir(log_fd) == [name] and read(root, name, 4096) == raw
+             and stamp((root/name).lstat()) == stamp(observed))
+    verify()
+    return expected, verify
+
+
+def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest, *,
+                     cold_device=None, journal=None):
     # The two volumes have no shared transaction. Neither pending nor final
     # names are install paths; no callback consumes them. Never remove either.
     parents = {}
     owners = {os.getuid()}
+    resuming = journal is not None and journal[2] is not None
+    if journal is not None:
+        log, approved, ticket, custody = journal
+        need(cold_device is not None and log.resolve(strict=True) == log)
+        for other in (*excluded, *(item[0] for item in candidates.values())):
+            need(log != other and log not in other.parents and other not in log.parents)
+        hooks["folder"](log, owners, 0o700)
+        log_fd = hold(log)
+        info = os.fstat(log_fd)
+        need(f"{info.st_dev}:{info.st_ino}" == approved)
+        if resuming:
+            need(os.listdir(log_fd) == ["inactive-v2.json"]
+                 and sha(read(Path(f"/proc/self/fd/{log_fd}"), "inactive-v2.json", 4096)) == ticket)
+        else:
+            need(not os.listdir(log_fd) and not os.fstatvfs(log_fd).f_flag & os.ST_RDONLY)
     devices = {p.stat().st_dev for p in excluded[:3]} if cold_device is None else {cold_device}
     for role, (parent, identity) in candidates.items():
         need(parent.is_absolute() and parent.resolve(strict=True) == parent)
@@ -455,7 +522,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         hooks["folder"](parent, owners, 0o700)
         fd = hold(parent)
         st = os.fstat(fd)
-        need(identity == f"{st.st_dev}:{st.st_ino}" and not os.listdir(fd)
+        need(identity == f"{st.st_dev}:{st.st_ino}" and (resuming or not os.listdir(fd))
              and not os.fstatvfs(fd).f_flag & os.ST_RDONLY)
         devices.add(st.st_dev)
         parents[role] = parent, fd
@@ -470,21 +537,35 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
     staged = {}
     for role, (parent, parent_fd) in parents.items():
         name = ".happy-"+role+".incomplete"
-        need(not os.listdir(parent_fd))
-        os.mkdir(name, mode=0o700, dir_fd=parent_fd)
+        if resuming:
+            names = os.listdir(parent_fd)
+            need(len(names) == 1 and names[0] in (name, "happy-"+role+".inactive"))
+            name = names[0]
+            if role == "store" and name.endswith(".inactive"):
+                need(staged["app"][0] == "happy-app.inactive")
+        else:
+            need(not os.listdir(parent_fd))
+            os.mkdir(name, mode=0o700, dir_fd=parent_fd)
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent_fd)
         stack.callback(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         st = os.fstat(fd)
         need(st.st_dev == os.fstat(parent_fd).st_dev and st.st_uid == os.getuid()
-             and stat.S_IMODE(st.st_mode) == 0o700 and not os.listdir(fd))
+             and stat.S_IMODE(st.st_mode) == 0o700 and (resuming or not os.listdir(fd)))
         source, members, _ = profiles[role]
-        created = materialize(pair, role, source, members, fd, hooks)
-        os.fsync(parent_fd)
+        if resuming:
+            root = Path(f"/proc/self/fd/{fd}")
+            created = {inactive_name(n):stamp((root/inactive_name(n)).lstat()) for n in members}
+        else:
+            created = materialize(pair, role, source, members, fd, hooks)
+            os.fsync(parent_fd)
         staged[role] = name, fd, created
 
+    verify_log = None
     def verify(contents):
         check()
+        if verify_log is not None:
+            verify_log()
         for role, (name, fd, created) in staged.items():
             parent, parent_fd = parents[role]
             hooks["folder"](parent, owners, 0o700)
@@ -499,11 +580,20 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
             need(all(stamp((root/n).lstat()) == s for n, s in created.items()))
 
     verify(True)
+    if journal is not None:
+        ticket, verify_log = checkpoint(log_fd, ticket, digest, parents, staged, custody)
+        verify(False)
+        if not resuming:
+            return lambda: verify(False), ticket
     for role, (parent, parent_fd) in parents.items():
         verify(False)
         name, fd, created = staged[role]
         pending = Path(f"/proc/self/fd/{parent_fd}")/name
         final = "happy-"+role+".inactive"
+        if name == final:
+            # A crash could have happened between rename and fsync.
+            os.fsync(parent_fd)
+            continue
         publish(parent_fd, pending, final)
         staged[role] = final, fd, created
     verify(False)
@@ -671,16 +761,25 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore",
-                                         "create-v2", "verify-cold-v2", "prepare-cold-v2"])
+                                         "create-v2", "verify-cold-v2", "prepare-cold-v2",
+                                         "stage-cold-v2", "finish-inactive-v2"])
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
                  "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
-                 "candidate-app", "candidate-store", "candidate-app-id", "candidate-store-id"):
+                 "candidate-app", "candidate-store", "candidate-app-id", "candidate-store-id",
+                 "journal-dir", "journal-id", "journal-sha256"):
         parser.add_argument("--"+name, action="append", default=[])
     args = parser.parse_args()
     try:
         create = args.mode in ("create", "create-v2")
-        offline = args.mode == "prepare-cold-v2"
+        staging = args.mode == "stage-cold-v2"
+        finishing = args.mode == "finish-inactive-v2"
+        offline = args.mode == "prepare-cold-v2" or staging or finishing
         preparing = args.mode == "prepare-restore" or offline
+        need(len(args.journal_dir) == len(args.journal_id) == int(staging or finishing)
+             and len(args.journal_sha256) == int(finishing))
+        journal = None
+        if staging or finishing:
+            journal = (Path(args.journal_dir[0]), args.journal_id[0], args.journal_sha256[0] if finishing else None)
         options = (args.candidate_app, args.candidate_store, args.candidate_app_id, args.candidate_store_id)
         candidates = None
         if preparing:
@@ -690,6 +789,8 @@ def main():
         else:
             need(not any(options))
         confirmation = ["prepare-inactive-cold-v2"] if offline else ["prepare-private-plaintext"]
+        if staging or finishing:
+            confirmation = ["stage-private-plaintext" if staging else "finish-inactive-only"]
         need(all(len(x) == 1 for x in (args.output, args.parent_id, args.binary_sha256, args.registration_sha256))
              and (args.confirm == ["private-plaintext"] and not args.receipt_sha256 if create else
                   args.confirm == (confirmation if preparing else [])
@@ -701,7 +802,8 @@ def main():
         else:
             need(not args.app_id and not args.store_id)
         if offline:
-            print("prepared-inactive-cold-v2", verify_cold(args, candidates))
+            print("staged-inactive-v2" if staging else "prepared-inactive-cold-v2",
+                  verify_cold(args, candidates, journal))
             return
         if args.mode == "verify-cold-v2":
             print("cold-verified-v2", verify_cold(args))
@@ -713,6 +815,9 @@ def main():
     except RecipientDiffers:
         parser.exit(2, "Pinned archive hashes match; recipient differs. No restore performed.\n")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):
+        if staging or finishing:
+            parser.exit(1, "Both sides inactive, result unconfirmed. Preserve journal and both copies. "
+                        "Retry finish only with the originally retained checkpoint digest.\n")
         if preparing:
             parser.exit(1, "Preparation unconfirmed. Both sides inactive; retain .happy-{app,store}.incomplete "
                         "and happy-{app,store}.inactive for private inspection. Keep Happy stopped.\n")
