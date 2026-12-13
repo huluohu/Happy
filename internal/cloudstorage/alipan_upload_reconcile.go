@@ -14,6 +14,7 @@ type alipanReceiptLookup interface {
 type alipanOwnedJournal interface {
 	alipanReceiptLookup
 	current() bool
+	unreserved(drive, parent, name string) bool
 	reserve(alipanUploadIntent) error
 	bind(alipanUploadIntent, string, alipanUploadBinding) error
 }

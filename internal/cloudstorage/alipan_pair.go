@@ -302,6 +302,31 @@ func (c *BrowserConnection) alipanPair(ctx context.Context, owner, remote, nonce
 				return ErrScope
 			}
 		}
+		if bound != nil && len(plan.upload) != 0 {
+			// The complete plan is known now. A later unresolved name must
+			// stop this round before even its first local read or import.
+			// A legacy attempt carries no account proof: do not adopt it,
+			// clear it or disclose anything beyond this plan's own names.
+			if !read.ownedWrite || !providerID.MatchString(read.owner) || read.drive != w.drive || read.folderRoot != w.folder {
+				return ErrScope
+			}
+			steps := make([]baiduPairStep, 0, len(plan.upload)+len(plan.imports))
+			held := false
+			for _, f := range plan.upload {
+				step := baiduPairStep{f.name, "upload", "not-started"}
+				if !w.journal.unreserved(read.drive, read.folder, f.name) {
+					step.State, held = "unknown", true
+				}
+				steps = append(steps, step)
+			}
+			if held {
+				for _, f := range plan.imports {
+					steps = append(steps, baiduPairStep{f.Name, "import", "not-started"})
+				}
+				out.Steps, out.Stopped = steps, true
+				return ErrAlipanPairUploadUnknown
+			}
+		}
 		peer, e := newAlipanOwnedHTTP(read, w.upload, func() bool { return live(call) == nil })
 		if e != nil {
 			return e

@@ -113,6 +113,22 @@ func (j *ownedAppendJournal) read(key string, into any) error {
 	return nil
 }
 
+// Absence must be established for both names on the pinned original
+// directory. A dangling link, orphaned binding or lookup failure is not
+// evidence of absence. This check never replaces the final O_EXCL reserve.
+func (j *alipanFileJournal) unreserved(drive, parent, name string) bool {
+	key, err := j.key(drive, parent, name)
+	if err != nil {
+		return false
+	}
+	for _, suffix := range []string{".attempt", ".bound"} {
+		if _, err = j.anchor.root.Lstat(key + suffix); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return j.current()
+}
+
 func (j *alipanFileJournal) reserve(a alipanUploadIntent) error {
 	key, e := j.key(a.Drive, a.Parent, a.Name)
 	if e != nil || !a.valid() {
