@@ -154,3 +154,85 @@ test("native composition lifecycle blocks button and ordinary submit until compo
   await flush();
   assert.equal(proposals.length, 1);
 });
+
+for (const change of [
+  "address",
+  "enabled",
+  "replacement",
+  "record",
+  "authority",
+]) {
+  test(
+    "a previous discard cannot replace a later Cloudflare draft: " + change,
+    async (t) => {
+      const proposals: any[] = [];
+      const h = harness(async () => assert.fail("no requests from the form"));
+      let state = {
+        version: 1,
+        identityVersion: 2,
+        services: [structuredClone(cf)],
+        schema: 35,
+      };
+      const m = h.mount("CloudflareConfigForm.vue", {
+        active: true,
+        locale: "en",
+        blocked: false,
+        state,
+        currentState: () => state,
+        onPreview: (v: any) => proposals.push(v),
+      });
+      t.after(() => m.app.unmount());
+      const discard = () =>
+        h
+          .nodes()
+          .find((n) => n.type === "button" && n.text === "Discard draft");
+      await flush();
+      await click(h.id("cf-config-edit-cloud-home"));
+      await set(h.id("cf-config-content"), "192.0.2.6");
+      await click(
+        h.id(
+          change === "record" ? "cf-config-edit-cloud-home" : "cf-config-new",
+        ),
+      );
+      const stale = discard()!.props.onClick;
+      if (change === "address")
+        await set(h.id("cf-config-content"), "192.0.2.8");
+      if (change === "enabled") {
+        h.id("cf-config-enabled").props["onUpdate:modelValue"](!cf.enabled);
+        await flush();
+      }
+      if (change === "replacement")
+        await click(h.id("cf-config-edit-cloud-home"));
+      if (change === "record")
+        state.services[0].cloudflareDNS.content = "192.0.2.77";
+      if (change === "authority") state = { ...state, identityVersion: 3 };
+      await stale({});
+      await flush();
+      assert.equal(
+        h.id("cf-config-content").value,
+        change === "address" ? "192.0.2.8" : "192.0.2.6",
+      );
+      assert.equal(h.id("cf-config-name").value, cf.name);
+      assert.equal(
+        (h.id("cf-config-enabled") as any).checked,
+        change === "enabled" ? !cf.enabled : cf.enabled,
+      );
+      assert.equal(proposals.length, 0);
+      if (change === "replacement") {
+        assert.ok(discard());
+        await click(discard()!);
+        assert.equal(h.id("cf-config-content").value, cf.cloudflareDNS.content);
+      } else {
+        assert.ok(!discard());
+        if (change === "address" || change === "enabled") {
+          await click(h.id("cf-config-preview"));
+          assert.equal(proposals.length, 1);
+          assert.equal(
+            proposals[0].after.enabled,
+            change === "enabled" ? !cf.enabled : cf.enabled,
+          );
+        }
+      }
+    },
+  );
+}

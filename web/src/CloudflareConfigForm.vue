@@ -49,7 +49,9 @@ const draft = reactive(empty()),
   invalid = ref("");
 const composing = ref(false);
 const baseline = ref(JSON.stringify(draft)),
-  replacement = ref<{ spec: Spec | null } | null>(null);
+  replacement = shallowRef<{ discard: () => void; keep: () => void } | null>(
+    null,
+  );
 const dirty = computed(() => JSON.stringify(draft) !== baseline.value);
 const rows = computed(() =>
   props.state.services.filter((s) => Object.hasOwn(s, "cloudflareDNS")),
@@ -67,6 +69,7 @@ const blocked = computed(
 watch(
   draft,
   () => {
+    replacement.value = null;
     error.value = "";
     invalid.value = "";
     emit("change");
@@ -87,6 +90,13 @@ watch(
   },
   { flush: "sync" },
 );
+watch(
+  [composing, () => props.blocked],
+  () => {
+    replacement.value = null;
+  },
+  { flush: "sync" },
+);
 let focusEpoch = 0,
   viewEpoch = 0;
 function focusEvent(e: FocusEvent) {
@@ -94,6 +104,7 @@ function focusEvent(e: FocusEvent) {
 }
 onMounted(() => document.addEventListener("focusin", focusEvent));
 onUnmounted(() => {
+  replacement.value = null;
   viewEpoch++;
   document.removeEventListener("focusin", focusEvent);
 });
@@ -112,10 +123,9 @@ async function focusField(id: string, lease: ReturnType<typeof focusLease>) {
   )
     document.getElementById(id)?.focus();
 }
-function load(spec: Spec | null) {
+function load(spec: Spec | null, current = props.currentState()) {
   if (blocked.value) return;
   const lease = focusLease();
-  const current = props.currentState();
   if (!current) return;
   try {
     const live = spec
@@ -143,12 +153,42 @@ function load(spec: Spec | null) {
   }
 }
 function replace(spec: Spec | null) {
-  if (blocked.value) return;
-  if (dirty.value) {
-    replacement.value = { spec };
-    return;
+  if (blocked.value || composing.value) return;
+  if (!dirty.value) return load(spec);
+  // Bind both buttons to this request, not the next prompt in the same DOM.
+  replacement.value = null;
+  const { version, identityVersion } = props.state;
+  try {
+    const target = spec ? decodeCloudflareDNSSpec(toRaw(spec)) : null;
+    const request = {
+      keep() {
+        if (replacement.value === request) replacement.value = null;
+      },
+      discard() {
+        if (replacement.value !== request || blocked.value || composing.value)
+          return;
+        replacement.value = null;
+        const current = props.currentState();
+        if (
+          !current ||
+          current.version !== version ||
+          current.identityVersion !== identityVersion
+        ) {
+          error.value = "stale";
+          return;
+        }
+        try {
+          if (target) cloudflareProposal(target, target, current.services);
+          load(target, current);
+        } catch {
+          error.value = "stale";
+        }
+      },
+    };
+    replacement.value = request;
+  } catch {
+    error.value = "stale";
   }
-  load(spec);
 }
 function payload() {
   return {
@@ -253,9 +293,9 @@ async function preview(event?: Event) {
     </div>
     <div v-if="replacement" role="group" :aria-label="t.replace">
       <p>{{ t.replace }}</p>
-      <button :disabled="blocked" @click="load(replacement.spec)">
+      <button :disabled="blocked" v-on="{ click: replacement.discard }">
         {{ t.discard }}</button
-      ><button @click="replacement = null">{{ t.keep }}</button>
+      ><button v-on="{ click: replacement.keep }">{{ t.keep }}</button>
     </div>
     <form
       novalidate
