@@ -77,6 +77,8 @@ class NativeAPKs(unittest.TestCase):
     def test_exact_pair_and_non_overwrite(self):
         receipt = pair.build(**self.options)
         self.assertEqual(receipt, json.loads((self.output/"openwrt-pair.json").read_bytes()))
+        self.assertEqual({entry.name for entry in self.output.iterdir()},
+                         {"happy-1.2.3-r1-x86_64.apk", "happy-1.2.3-r1-aarch64_generic.apk", "openwrt-pair.json"})
         self.assertEqual(set(receipt), {"source", "tree", "binaries", "artifacts"})
         self.assertEqual((receipt["source"], receipt["tree"]), ("a"*40, "b"*40))
         self.assertEqual([r["architecture"] for r in receipt["artifacts"]], ["amd64", "arm64"])
@@ -91,6 +93,80 @@ class NativeAPKs(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             pair.build(**self.options)
         self.assertEqual(self.builder.call_count, 2)
+
+    def test_second_leg_and_publish_failure_leave_no_partial_pair(self):
+        def fail_second(*args):
+            digest = self.package(*args)
+            if args[-1] == "linux-arm64":
+                raise OSError("second artifact failed")
+            return digest
+
+        self.builder.side_effect = fail_second
+        with self.assertRaises(OSError):
+            pair.build(**self.options)
+        self.assertFalse(self.output.exists())
+        self.builder.side_effect = self.package
+        with patch.object(pair.os, "fsync", side_effect=OSError("cannot sync staged directory")):
+            with self.assertRaises(OSError):
+                pair.build(**self.options)
+        self.assertFalse(self.output.exists())
+        self.assertFalse(list(self.root.glob(".happy-apks-*")))
+
+    def test_changed_output_parent_never_receives_the_pair(self):
+        parent = self.root / "private"
+        parent.mkdir(mode=0o700)
+        self.options["output"] = parent / "release"
+
+        def replace_parent(*args):
+            if not (self.root / "old").exists():
+                parent.rename(self.root / "old")
+                parent.mkdir(mode=0o700)
+            return self.source
+
+        self.identity.side_effect = replace_parent
+        with self.assertRaises(ValueError):
+            pair.build(**self.options)
+        self.assertEqual(list(parent.iterdir()), [])
+        self.assertEqual(list((self.root / "old").iterdir()), [])
+
+    def test_late_empty_destination_is_not_replaced(self):
+        sync = pair.os.fsync
+
+        def race(fd):
+            sync(fd)
+            if not self.output.exists():
+                self.output.mkdir(mode=0o700)
+                self.observed = self.output.stat()
+
+        with patch.object(pair.os, "fsync", side_effect=race):
+            with self.assertRaises(OSError):
+                pair.build(**self.options)
+        self.assertTrue(pair.os.path.samestat(self.observed, self.output.stat()))
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_mutated_apk_during_final_sync_is_not_published(self):
+        sync = pair.os.fsync
+
+        def mutate(fd):
+            sync(fd)
+            apk = next(self.root.glob(".happy-apks-*/pair/*x86_64.apk"))
+            apk.write_bytes(b"replaced late")
+
+        with patch.object(pair.os, "fsync", side_effect=mutate):
+            with self.assertRaises(ValueError):
+                pair.build(**self.options)
+        self.assertFalse(self.output.exists())
+
+    def test_unexpected_pair_members_never_ship(self):
+        def extra(*args):
+            digest = self.package(*args)
+            (args[-2].parent / "unexpected").touch()
+            return digest
+
+        self.builder.side_effect = extra
+        with self.assertRaises(ValueError):
+            pair.build(**self.options)
+        self.assertFalse(self.output.exists())
 
     def test_missing_elf_approval_never_starts_a_subprocess(self):
         for absent in ("amd64_sha256", "arm64_sha256"):
