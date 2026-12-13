@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import {
+  computed,
+  inject,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  watch,
+} from "vue";
 import { api, APIError } from "./api";
 import {
   accountPosition,
@@ -183,21 +191,29 @@ function focusOutside(event: FocusEvent) {
   if (event.relatedTarget && !root.value?.contains(event.relatedTarget as Node))
     close();
 }
+const dismissDrawer = inject<() => void>(
+  "happy-dismiss-account-drawer",
+  () => {},
+);
+function leaveMenu(restore = false) {
+  close(restore);
+  dismissDrawer();
+}
 function preferences() {
-  close();
+  leaveMenu();
   emit("preferences");
 }
 function personalProfile() {
-  close();
+  leaveMenu();
   emit("profile");
 }
 function accounts() {
-  close();
+  leaveMenu();
   emit("accounts");
 }
 function signout() {
   if (props.signOutDisabled) return;
-  close(true);
+  leaveMenu(true);
   emit("signout");
 }
 const expiry = computed(() =>
@@ -483,7 +499,7 @@ onUnmounted(() => {
           v-if="profile?.capabilities.sessionsManage"
           class="account-back"
           @click="
-            close();
+            leaveMenu();
             emit('sessions');
           "
         >

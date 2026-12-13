@@ -4,6 +4,7 @@ import {
   nextTick,
   onMounted,
   onUnmounted,
+  provide,
   reactive,
   ref,
   watch,
@@ -136,6 +137,13 @@ function close(restoreFocus = true) {
       if (epoch === drawerEpoch && !open.value) trigger.value?.focus();
     });
 }
+// Account actions can be deferred by an unsaved file. Restore the main
+// surface before dispatch so its confirmation can take and return focus.
+provide("happy-dismiss-account-drawer", () => {
+  if (!open.value) return;
+  close(false);
+  trigger.value?.focus();
+});
 async function show() {
   if (open.value || !narrow.value) return;
   const epoch = ++drawerEpoch;
