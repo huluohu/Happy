@@ -12,6 +12,11 @@ DIR must contain only private-files-v1/ with the exact private index and
 blobs. Keep it quiescent. This is a readback, not an activation or a backup
 of the application. No original mount or service is needed.
 
+For staged readback only, replace --registration-sha256 and --media-sha256
+with --approved-manifest-sha256 "$INDEPENDENT_PIN" < reviewed.json (private
+0600 original manifest). Still supply --copy, --original-media-root, --reader,
+--reader-sha256 and both staged arguments. This does not enroll the folder.
+
 Instead of staged readback, add --emit-import-manifest > reviewed.json
 (umask 077; set -C) in a separate private directory. Use only after success.
 Review the manifest independently and transfer its SHA-256 separately to
@@ -199,6 +204,25 @@ def import_manifest(args, result):
     return (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
 
 
+def read_manifest(args):
+    # The caller approves the original root and executable separately. No
+    # filename, path or command comes from the received manifest.
+    pin = args.approved_manifest_sha256
+    need(pair.IDS.fullmatch(pin))
+    source = sys.stdin.buffer
+    info = os.fstat(source.fileno())
+    verify.require_private_regular(info)
+    need(stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 4096 and source.tell() == 0)
+    raw = source.read(4097)
+    need(len(raw) == info.st_size and hashlib.sha256(raw).hexdigest() == pin and
+         verify.fingerprint(os.fstat(source.fileno())) == verify.fingerprint(info))
+    record = pair.read_json(raw)
+    args.registration_sha256 = record["registrationSHA256"]
+    args.media_sha256 = record["mediaSHA256"]
+    need(import_manifest(args, record) == raw)
+    return raw
+
+
 class Options(argparse.ArgumentParser):
     def error(self, message):
         raise ValueError("invalid_arguments")
@@ -206,10 +230,10 @@ class Options(argparse.ArgumentParser):
 
 def main(argv=None):
     parser = Options(description=__doc__, allow_abbrev=False)
-    for option in ("copy", "original-media-root", "registration-sha256", "media-sha256",
-                   "reader", "reader-sha256"):
+    for option in ("copy", "original-media-root", "reader", "reader-sha256"):
         parser.add_argument("--" + option, required=True, action="append")
-    for option in ("staged-media", "staged-media-id"):
+    for option in ("staged-media", "staged-media-id", "registration-sha256", "media-sha256",
+                   "approved-manifest-sha256"):
         parser.add_argument("--" + option, action="append", default=argparse.SUPPRESS)
     parser.add_argument("--emit-import-manifest", action="count", default=0)
     emit = "--emit-import-manifest" in (sys.argv[1:] if argv is None else argv)
@@ -220,7 +244,15 @@ def main(argv=None):
         for field, values in vars(args).items():
             need(len(values) == 1)
             setattr(args, field, values[0])
+        transfer = hasattr(args, "approved_manifest_sha256")
+        need(hasattr(args, "registration_sha256") == hasattr(args, "media_sha256") == (not transfer))
+        if transfer:
+            need(not emit and hasattr(args, "staged_media") and hasattr(args, "staged_media_id"))
+            approved = read_manifest(args)
         result = check(args)
+        if transfer:
+            need(result["status"] == "staged_media_matches_copy" and import_manifest(args, result) == approved)
+            result["manifestSHA256"] = args.approved_manifest_sha256
         if emit:
             data = import_manifest(args, result)
             output = sys.stdout.buffer

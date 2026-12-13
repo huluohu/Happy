@@ -70,6 +70,65 @@ class StageCopy(unittest.TestCase):
         elif not retained:
             self.assertEqual(os.listdir(self.parent), [])
 
+    def approved_readback(self, raw, *, valid=False, omit=(), extra=(), mode=0o600, **overrides):
+        path = self.copy.box / "approved-input"
+        path.write_bytes(raw)
+        path.chmod(mode)
+        values = {k: self.args[k] for k in ("copy", "original_media_root", "reader", "reader_sha256")}
+        values.update(staged_media=str(self.directory), staged_media_id=stage["identity"](self.directory.stat()),
+                      approved_manifest_sha256=sha(raw))
+        values.update(overrides)
+        argv = [part for k, v in values.items() if k not in omit for part in ("--" + k.replace("_", "-"), v)]
+        stream = io.StringIO()
+        with path.open() as src, patch.object(sys, "stdin", src), contextlib.redirect_stdout(stream), \
+                contextlib.redirect_stderr(stream):
+            self.assertEqual(stage["copy"].main([*argv, *extra]), 0 if valid else 1)
+        expected = dict(status="not_verified")
+        if valid:
+            expected = dict(status="staged_media_matches_copy", files=1, bytes=5, manifestSHA256=sha(raw))
+        self.assertEqual(json.loads(stream.getvalue()), expected)
+
+    def test_approved_readback_reuses_the_original_manifest_without_republishing(self):
+        raw = self.emit()
+        self.receive(raw, True)
+        def inventory():
+            return {p: (p.stat().st_ino, p.stat().st_ctime_ns) for base in (self.parent, self.copy.root)
+                    for p in (base, *base.rglob("*"))}
+        before = inventory()
+        self.approved_readback(raw, valid=True)
+        self.approved_readback(raw, valid=True)
+        self.assertEqual(inventory(), before)
+        self.directory.rename(self.parent / "retained")
+        self.directory.mkdir(0o700)
+        (self.parent / "retained/private-files-v1").rename(self.directory / "private-files-v1")
+        self.approved_readback(raw, staged_media_id=stage["identity"]((self.parent / "retained").stat()))
+
+    def test_approved_readback_needs_separate_pins_and_staged_scope(self):
+        raw = self.emit()
+        self.receive(raw, True)
+        self.copy.run_reader.reset_mock()
+        for omit in (("staged_media", "staged_media_id"), ("staged_media",), ("staged_media_id",),
+                     ("reader_sha256",), ("original_media_root",), ("approved_manifest_sha256",)):
+            self.approved_readback(raw, omit=omit)
+        self.approved_readback(raw, approved_manifest_sha256="f" * 64)
+        self.approved_readback(raw, reader_sha256="f" * 64)
+        self.approved_readback(raw, original_media_root="/another")
+        self.approved_readback(raw, mode=0o644)
+        self.approved_readback(raw, extra=("--approved-manifest-sha256", sha(raw)))
+        self.approved_readback(raw, extra=("--emit-import-manifest",))
+        self.approved_readback(raw, registration_sha256=self.args["registration_sha256"])
+        self.approved_readback(raw, media_sha256=self.args["media_sha256"],
+                               registration_sha256=self.args["registration_sha256"])
+        self.copy.run_reader.assert_not_called()
+
+    def test_approved_readback_recounts_and_checks_staged_bytes(self):
+        raw = self.emit()
+        self.receive(raw, True)
+        self.approved_readback(raw.replace(b'"files":1', b'"files":0'))
+        self.approved_readback(raw.replace(b'"bytes":5', b'"bytes":4'))
+        (self.directory / "private-files-v1" / self.copy.blob).write_bytes(b"other")
+        self.approved_readback(raw)
+
     def test_manifest_writer_refuses_shared_or_prepopulated_output(self):
         args = [value for k, v in self.args.items() if not k.startswith("private_")
                 for value in ("--" + k.replace("_", "-"), v)]
