@@ -66,6 +66,75 @@ class OfflineInputs(unittest.TestCase):
             self.assertEqual({k: managed.os.environ[k] for k in inherited}, inherited)
 
 
+class DedicatedService(unittest.TestCase):
+    def test_fixed_service_and_start_check_are_distinct(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        for arch, machine in (('amd64', 'x86_64'), ('arm64', 'aarch64')):
+            with self.subTest(arch=arch), patch.object(managed.os, 'uname') as host, \
+                 patch.object(managed.os, 'geteuid', return_value=1201), \
+                 patch.object(managed.os, 'getegid', return_value=1202), \
+                 patch.object(managed, 'service_inputs') as inputs, \
+                 patch.object(managed, 'root_file') as installed:
+                host.return_value.sysname, host.return_value.machine = 'Linux', machine
+                pins = ['--script-sha256', '1'*64, '--bundle-sha256', '2'*64,
+                        '--approved-sha256', '3'*64]
+                output = StringIO()
+                with redirect_stdout(output):
+                    managed.service(pins, check=False)
+                inputs.assert_called_once_with(arch, '1'*64, '2'*64, '3'*64)
+                installed.assert_not_called()
+                unit = output.getvalue()
+                self.assertIn('User=1201\nGroup=1202\n', unit)
+                self.assertNotIn('[Install]', unit)
+                self.assertIn('Restart=no\n', unit)
+                commands = [line.split('=', 1)[1].split() for line in unit.splitlines()
+                            if line.startswith('Exec')]
+                base = '/var/lib/happy-managed-stcp'
+                owner = '/opt/happy-managed-stcp/' + arch + '/happy'
+                args = ['--listen=127.0.0.1:16666', '--data=' + base + '/data']
+                self.assertEqual(commands, [
+                    ['/usr/bin/python3', '-I', '-B', '-S',
+                     '/opt/happy-managed-stcp/build-managed-stcp.py', 'service-check', *pins],
+                    [owner, 'management-tls-check', *args],
+                    [owner, *args, '--password-policy=' + base + '/data/password-policy.json',
+                     '--management-origin=https://127.0.0.1:16666',
+                     '--management-tls-input=' + base + '/data/management-tls.json',
+                     '--management-trust-ca', '--frp-managed-stcp-dir=' + base + '/profile',
+                     '--frp-managed-stcp-sha256=' + '3'*64]])
+                installed.return_value = unit.encode()
+                with redirect_stdout(StringIO()) as guard:
+                    managed.service(commands[0][6:], check=True)
+                self.assertEqual(guard.getvalue(), '')
+                self.assertEqual(installed.call_args.args[0],
+                                 Path('/etc/systemd/system/happy-managed-stcp.service'))
+                installed.return_value = unit.replace('1201', '1203').encode()
+                with self.assertRaises(SystemExit), patch('sys.stderr', StringIO()):
+                    managed.service(pins, check=True)
+
+    def test_install_authority_requires_root_and_fixed_unaliased_paths(self):
+        import stat
+        from types import SimpleNamespace
+        path = Path('/opt/happy-managed-stcp/amd64/happy')
+        def metadata(candidate):
+            if candidate == changed:
+                return SimpleNamespace(st_uid=uid, st_mode=mode, st_nlink=links)
+            return SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755, st_nlink=2)
+        with patch.object(Path, 'lstat', metadata):
+            changed, uid, mode, links = path, 0, stat.S_IFREG | 0o755, 1
+            managed.root_path(path)
+            for changed, uid, mode, links in [
+                (path, 1201, stat.S_IFREG | 0o755, 1),
+                (path, 0, stat.S_IFREG | 0o775, 1),
+                (path, 0, stat.S_IFREG | 0o755, 2),
+                (path, 0, stat.S_IFLNK | 0o755, 1),
+                (path.parent, 1201, stat.S_IFDIR | 0o755, 2),
+                (path.parent.parent, 0, stat.S_IFDIR | 0o775, 2),
+            ]:
+                with self.assertRaises(ValueError):
+                    managed.root_path(path)
+
+
 class Review(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -285,6 +354,42 @@ class Review(unittest.TestCase):
         self.approval.chmod(0o600)
         return ['--profile', str(self.profile), '--approved-sha256', sha(self.approval.read_bytes()),
                 '--client-plan', ','.join(self.certs[2:])]
+
+    def test_service_rechecks_actual_pair_approval_and_private_data(self):
+        # Only the root ownership provision is substituted on this unprivileged fixture.
+        (self.base / 'build-managed-stcp.py').write_bytes(SCRIPT.read_bytes())
+        data = self.base / 'data'
+        data.mkdir(mode=0o700)
+        for name in ('state.json', 'password-policy.json', 'management-tls.json', 'management-ca.pem'):
+            (data / name).write_bytes(b'not interpreted by renderer')
+            (data / name).chmod(0o600)
+        body = self.client_fixture()
+        approval = self.plan_args(body)[3]
+        self.bundle.rename(self.base / self.arch)
+        helper = self.base / self.arch / self.helper.name
+        script = self.base / 'build-managed-stcp.py'
+        with patch.object(managed, 'KIT', self.base), patch.object(managed, 'STATE', self.base), \
+             patch.object(managed, '__file__', str(script)), patch.object(managed, 'root_directory'), \
+             patch.object(managed, 'root_path', lambda p: p.lstat()):
+            args = [self.arch, sha(script.read_bytes()), self.pin, approval]
+            self.assertIsNone(managed.service_inputs(*args))
+            for index in (1, 2, 3):
+                wrong = args.copy()
+                wrong[index] = '9' * 64
+                with self.assertRaises(ValueError):
+                    managed.service_inputs(*wrong)
+            (data / 'state.json').chmod(0o644)
+            with self.assertRaises(ValueError):
+                managed.service_inputs(*args)
+            (data / 'state.json').chmod(0o600)
+            collision = self.plan_args({**body, 'Port': 16666})[3]
+            with self.assertRaises(ValueError):
+                managed.service_inputs(*args[:3], collision)
+            self.assertEqual(self.plan_args(body)[3], approval)
+            self.assertIsNone(managed.service_inputs(*args))
+            helper.write_bytes(helper.read_bytes() + b'drift')
+            with self.assertRaises(ValueError):
+                managed.service_inputs(*args)
 
     def test_activation_requires_a_bound_pair_and_actual_retirement_target(self):
         body = self.client_fixture()

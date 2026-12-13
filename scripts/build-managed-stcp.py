@@ -282,6 +282,22 @@ def select_bundle(args):
         return bundles[args.arch]
 
 
+def activation(profile, arch, pin, files, client_plan=None):
+    reviewed_pin(pin)
+    with reviewed_directory(profile, private=True) as fd:
+        approved = check_file(fd, 'approved.json', pin, arch)
+    # Runtime still verifies the owner, credentials and ledger.
+    helper = approved.get('Helper')
+    if (set(approved) != {'Version', 'Owner', 'Boot', 'Installation', 'Manifest', 'Helper',
+                          'Port', 'Token', 'Cert', 'Key', 'CA', 'Routes', 'Retire'} or
+            type(approved['Version']) is not int or approved['Version'] != 1 or
+            not isinstance(helper, list) or len(helper) != 32 or
+            any(type(b) is not int for b in helper) or bytes(helper).hex() != files[HELPER]):
+        raise ValueError
+    plan = reviewed_routes(approved, client_plan)
+    return approved['Port'], plan
+
+
 def review(argv):
     parser = argparse.ArgumentParser(
         prog='build-managed-stcp.py review', allow_abbrev=False,
@@ -317,18 +333,7 @@ def review(argv):
         else:
             if args.profile is None:
                 raise ValueError
-            reviewed_pin(args.approved_sha256)
-            with reviewed_directory(args.profile, private=True) as fd:
-                approved = check_file(fd, 'approved.json', args.approved_sha256, args.arch)
-            # Runtime still verifies the owner, credentials and ledger.
-            helper = approved.get('Helper')
-            if (set(approved) != {'Version', 'Owner', 'Boot', 'Installation', 'Manifest', 'Helper',
-                                  'Port', 'Token', 'Cert', 'Key', 'CA', 'Routes', 'Retire'} or
-                    type(approved['Version']) is not int or approved['Version'] != 1 or
-                    not isinstance(helper, list) or len(helper) != 32 or
-                    any(type(b) is not int for b in helper) or bytes(helper).hex() != files[HELPER]):
-                raise ValueError
-            plan = reviewed_routes(approved, args.client_plan)
+            _, plan = activation(args.profile, args.arch, args.approved_sha256, files, args.client_plan)
             if args.client_plan is not None:
                 print(json.dumps(plan, sort_keys=True))
                 return
@@ -339,7 +344,119 @@ def review(argv):
     print(json.dumps({'argument': argument}, sort_keys=True))
 
 
+# Separate from happy-native ABI1/2. The operator installs the reviewed
+# files; neither rendering nor checking this unit installs or starts it.
+KIT = Path('/opt/happy-managed-stcp')
+STATE = Path('/var/lib/happy-managed-stcp')
+UNIT = Path('/etc/systemd/system/happy-managed-stcp.service')
+
+
+def root_directory(path):
+    for part in (*reversed(path.parents), path):
+        info = part.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o7022:
+            raise ValueError
+
+
+def root_path(path):
+    root_directory(path.parent)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o7022 or info.st_nlink != 1:
+        raise ValueError
+    return info
+
+
+def root_file(path, limit):
+    info = root_path(path)
+    if not 0 < info.st_size <= limit:
+        raise ValueError
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as f:
+        raw = f.read(limit + 1)
+        after = root_path(path)
+        if (not os.path.samestat(info, os.fstat(fd)) or not os.path.samestat(info, after) or
+                info.st_ctime_ns != after.st_ctime_ns or len(raw) != info.st_size):
+            raise ValueError
+        return raw
+
+
+def service_inputs(arch, script_pin, bundle_pin, approval_pin):
+    checker = KIT / 'build-managed-stcp.py'
+    if (Path(__file__).absolute() != checker or
+            hashlib.sha256(root_file(checker, 256 << 10)).hexdigest() != script_pin):
+        raise ValueError
+    bundle = KIT / arch
+    for name in (*FILES, 'managed-stcp.json'):
+        root_path(bundle / name)
+    files = checked_bundle(bundle, arch, bundle_pin)
+    root_directory(STATE)
+    with reviewed_directory(STATE / 'data', private=True) as fd:
+        # Metadata only. Happy checks the policy, TLS trust and owner enrollment.
+        for name in ('state.json', 'password-policy.json', 'management-tls.json', 'management-ca.pem'):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or
+                    info.st_uid != os.geteuid() or info.st_nlink != 1 or not info.st_size):
+                raise ValueError
+        if os.path.samestat(os.fstat(fd), (STATE / 'profile').lstat()):
+            raise ValueError
+    port, _ = activation(STATE / 'profile', arch, approval_pin, files)
+    if port == 16666:
+        raise ValueError
+
+
+def service(argv, *, check):
+    parser = argparse.ArgumentParser(
+        allow_abbrev=False, description='Check the installed dedicated STCP profile as its service user. '
+        'service prints a unit; service-check also requires its exact root-owned copy. Neither starts it.')
+    for name in ('script', 'bundle', 'approved'):
+        parser.add_argument('--' + name + '-sha256', required=True)
+    args = parser.parse_args(argv)
+    try:
+        if sum(word.startswith('--') for word in argv) != 3:
+            raise ValueError
+        script, bundle, approved = map(reviewed_pin, (args.script_sha256, args.bundle_sha256, args.approved_sha256))
+        uid, gid = os.geteuid(), os.getegid()
+        host = os.uname()
+        arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[host.machine]
+        if host.sysname != 'Linux' or not (0 < uid < 65534 and 0 < gid < 65534):
+            raise ValueError
+        service_inputs(arch, script, bundle, approved)
+        owner = KIT / arch / 'happy'
+        data = STATE / 'data'
+        common = f'--listen=127.0.0.1:16666 --data={data}'
+        unit = f"""[Unit]
+Description=Happy dedicated local STCP management
+After=local-fs.target
+RequiresMountsFor={KIT} {data} {STATE}/profile
+[Service]
+Type=exec
+User={uid}
+Group={gid}
+UMask=0077
+WorkingDirectory={data}
+NoNewPrivileges=yes
+ExecStartPre=/usr/bin/python3 -I -B -S {KIT}/build-managed-stcp.py service-check --script-sha256 {script} --bundle-sha256 {bundle} --approved-sha256 {approved}
+ExecStartPre={owner} management-tls-check {common}
+ExecStart={owner} {common} --password-policy={data}/password-policy.json --management-origin=https://127.0.0.1:16666 --management-tls-input={data}/management-tls.json --management-trust-ca --frp-managed-stcp-dir={STATE}/profile --frp-managed-stcp-sha256={approved}
+Restart=no
+KillMode=control-group
+KillSignal=SIGTERM
+SendSIGKILL=no
+TimeoutStopSec=30s
+LimitCORE=0
+"""
+        if check:
+            if root_file(UNIT, 8192) != unit.encode('ascii'):
+                raise ValueError
+        else:
+            print(unit, end='')
+    except (ValueError, OSError, RuntimeError, OverflowError, KeyError, IndexError, TypeError, AttributeError):
+        parser.error('dedicated managed STCP service inputs refused')
+
+
 def main():
+    if sys.argv[1:2] in (['service'], ['service-check']):
+        return service(sys.argv[2:], check=sys.argv[1] == 'service-check')
     if sys.argv[1:2] == ['review']:
         return review(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
