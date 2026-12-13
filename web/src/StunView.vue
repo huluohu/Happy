@@ -380,9 +380,26 @@ const comparison = computed(() => {
   if (last && last.service === s.name) {
     const prior = start && freshGap(start) && verifiedTerminals.value.get(start.key);
     if (prior) return stunComparison(s, props.state.version, [prior, last]);
-    if (earlyTerminal.value?.id !== last.id)
-      return stunComparison(s, props.state.version, [...observedJobs.value, last]);
   }
+  // A failed result can reach this tab before the dashboard. A later
+  // success replaces earlyTerminal, not the fact that the older dashboard
+  // observation is no longer adjacent. A fresh adjacent pair above still
+  // stands on its own. Do not infer order from timestamps or other services.
+  const missing = new Set<string>();
+  for (const [key, row] of verifiedTerminals.value)
+    if (row.service === s.name && row.version === props.state.version &&
+        row.status === "failed") missing.add(key);
+  if (missing.size) {
+    for (const row of props.state.jobs)
+      if (row.service === s.name && row.version === props.state.version)
+        missing.delete(bindingKey(row));
+    if (missing.size) {
+      const latest = last || earlyTerminal.value;
+      return stunComparison(s, props.state.version, latest ? [latest] : []);
+    }
+  }
+  if (last && last.service === s.name && earlyTerminal.value?.id !== last.id)
+    return stunComparison(s, props.state.version, [...observedJobs.value, last]);
   return stunComparison(s, props.state.version, observedJobs.value);
 });
 function formMatches(plan: Plan) {

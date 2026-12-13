@@ -2164,3 +2164,79 @@ test("interleaved STUN probes compare only verified receipts from the same profi
   assert.ok(!read().includes(third.stun.mapped));
   assert.deepEqual(calls, Array(3).fill(["stun/probe-preview", "stun/probe-execute"]).flat());
 });
+
+for (const mode of ["timeout", "cancelled", "direct", "other", "success", "late history", "expired", "version"])
+  test("STUN manual gap must not bridge an intervening failed probe: " + mode, async (t) => {
+    const a = structuredClone(config);
+    const b = { ...a, name: "second", stun: { ...a.stun, server: "127.0.0.1:16676" } };
+    let index = 1;
+    const reply = (n: number) => {
+      const service = n === 2 && mode === "other" ? b : a;
+      const failed = n === 2 && mode !== "success";
+      return {
+        ...job, service: service.name, version: 2,
+        id: String(4 + n).repeat(48), planId: String(n).repeat(48),
+        digest: (service === a ? "a" : "b").repeat(64),
+        status: failed ? "failed" : "succeeded",
+        code: failed ? (mode === "cancelled" ? "stun_cancelled" : "stun_timeout") : undefined,
+        stun: failed ? undefined : { ...job.stun, server: service.stun.server,
+          mapped: "127.0.0.1:" + (24500 + n), observedAt: "2026-11-01T00:00:0" + n + "Z" },
+      };
+    };
+    const calls: string[] = [];
+    const host = harness(async (path) => {
+      calls.push(path);
+      if (path === "stun/probe-preview") {
+        const j = reply(++index), profile = j.service === a.name ? a : b;
+        return { version: 2, identityVersion: 1, actor: "owner", operation: j.operation,
+          id: j.planId, digest: j.digest, before: profile, after: profile, expires: "2099-01-01T00:00:00Z" };
+      }
+      if (mode !== "direct" && path === "stun/probe-execute")
+        return { ...reply(index), status: "running", code: undefined, stun: undefined };
+      assert.ok(path === "stun/probe-execute" || path === "stun/probe-result");
+      return reply(index);
+    }, undefined, { components: ["./ConfigurationReview.vue"] });
+    const m = host.mount("StunView.vue", {
+      locale: "en", active: true, blocked: false, recovery: null,
+      state: { version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+        sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64), services: [a, b], jobs: [reply(1)] },
+    });
+    t.after(() => m.app.unmount());
+    const probe = async (name: string) => {
+      await click(host.id("stun-probe-" + name));
+      await click(host.nodes().find((n) => n.type === "button" && n.text?.trim() === messages.en.execute)!);
+      await flush();
+      if (mode !== "direct") await click(host.id("stun-receipt"));
+    };
+    const text = () => host.nodes().filter((n) => host.id("stun-comparison").contains(n))
+      .map((n) => n.text ?? "").join(" ");
+    await click(host.id("stun-compare-" + a.name));
+    assert.ok(text().includes("127.0.0.1:24501"));
+    await probe(mode === "other" ? b.name : a.name);
+    if (mode === "late history") m.props.state.jobs = [reply(1), reply(2)];
+    if (mode === "expired") {
+      const now = Date.now();
+      t.mock.method(Date, "now", () => now + 121000);
+    }
+    await flush();
+    await probe(a.name);
+    const comparable = mode === "other" || mode === "success";
+    assert.ok(text().includes("127.0.0.1:24503"));
+    assert.equal(text().includes("127.0.0.1:24501"), mode === "other");
+    assert.equal(text().includes("127.0.0.1:24502"), mode === "success");
+    assert.equal(text().includes(messages.en.stunCompareChanged), comparable);
+    assert.equal(text().includes(messages.en.stunCompareOne), !comparable);
+    await probe(a.name);
+    assert.ok(text().includes(messages.en.stunCompareChanged));
+    assert.ok(text().includes("127.0.0.1:24503") && text().includes("127.0.0.1:24504"));
+    m.props.state.jobs = [1, 2, 3, 4].map(reply);
+    await flush();
+    assert.ok(text().includes(messages.en.stunCompareChanged));
+    if (mode === "version") {
+      m.props.state.version++;
+      await flush();
+      await click(host.id("stun-compare-" + a.name));
+      assert.ok(!text().includes("127.0.0.1:24504"));
+    }
+    assert.equal(calls.length, mode === "direct" ? 6 : 9);
+  });
