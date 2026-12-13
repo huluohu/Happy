@@ -204,6 +204,7 @@ function scopedFileTransport(
     own: (
       r: ReadableStreamDefaultReader<Uint8Array> | ReadableStream<Uint8Array>,
     ) => void,
+    selection?: FileItem,
   ): Promise<void> {
     if (response.redirected || response.headers.has("Content-Encoding"))
       throw Error("files_invalid");
@@ -220,6 +221,21 @@ function scopedFileTransport(
       const result = (await decodeFileRecord("error", raw)) as { code: string };
       if (!validFileErrorStatus(result.code, response.status))
         throw Error("files_invalid");
+      // Only the decoded refusal of this exact directory read invalidates
+      // its listing. A rejected fetch with a similar message is not proof.
+      if (
+        selection &&
+        folderDownload &&
+        response.headers.get("Cache-Control") === "no-store" &&
+        (result.code === "files_conflict" || result.code === "files_not_found")
+      )
+        throw Object.assign(Error(result.code), {
+          code: result.code,
+          status: response.status,
+          staleDownloadParent: folderDownload,
+          fileId: selection.id,
+          revision: selection.revision,
+        });
       throw Object.assign(Error(result.code), {
         code: result.code,
         status: response.status,
@@ -295,6 +311,7 @@ function scopedFileTransport(
             {
               method: "POST",
               credentials: "same-origin",
+              ...(folderDownload ? { mode: "same-origin" as const } : {}),
               redirect: "error",
               cache: "no-store",
               referrerPolicy: "no-referrer",
@@ -313,7 +330,7 @@ function scopedFileTransport(
             return response;
           }),
         );
-        await checked(response, wait, own);
+        await checked(response, wait, own, item);
         const h = response.headers;
         requireDownloadEnvelope(h, item.bytes);
         if (h.has("Content-Range") || h.has("ETag"))
@@ -396,6 +413,7 @@ function scopedFileTransport(
             wait(
               fetch("/api/files/folders/download-range", {
                 method: "GET",
+                mode: "same-origin",
                 credentials: "same-origin",
                 redirect: "error",
                 cache: "no-store",
@@ -434,9 +452,14 @@ function scopedFileTransport(
             if (s.aborted) throw Error("cancelled");
             resume = await requestSuffix();
           }
-          // A mount can go away between the initial response and its range.
-          // Use the same bounded status/code decoder as the initial request.
-          if (resume.status === 503) await checked(resume, wait, own);
+          // Between the first response and its range the volume can go
+          // away or the selected revision can move out of this directory.
+          if (
+            resume.status === 404 ||
+            resume.status === 409 ||
+            resume.status === 503
+          )
+            await checked(resume, wait, own, item);
           // Do not append a complete 200, unknown/stale ETag or offset.
           if (
             resume.redirected ||

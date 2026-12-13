@@ -1619,6 +1619,26 @@ async function prepareDownload(item: FileItem) {
     status.value = "ready";
   } catch (error) {
     if (current(run, scope)) {
+      if (
+        latest === view.value &&
+        typeof error === "object" &&
+        error !== null &&
+        "staleDownloadParent" in error &&
+        error.staleDownloadParent === latest.current.id &&
+        "fileId" in error &&
+        error.fileId === item.id &&
+        "revision" in error &&
+        error.revision === item.revision &&
+        "status" in error &&
+        "code" in error &&
+        ((error.status === 404 && error.code === "files_not_found") ||
+          (error.status === 409 && error.code === "files_conflict"))
+      ) {
+        view.value = null;
+        needsRead.value = true;
+        status.value = "conflict";
+        return;
+      }
       // Never infer a mount refusal from a network exception's message.
       const problem =
         typeof error === "object" &&

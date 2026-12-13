@@ -343,6 +343,15 @@ for (const profile of ["ordinary", "mounted ordinary", "mounted media"]) {
 }
 
 const refusals = [
+  "files_conflict",
+  "files_not_found",
+  "wrong conflict status",
+  "conflict with extra keys",
+  "network conflict",
+  "other conflict",
+  "cacheable conflict",
+  "redirected conflict",
+  "late conflict",
   "files_storage_read_only",
   "files_storage_unavailable",
   "files_storage_uncertain",
@@ -380,6 +389,7 @@ for (const { mode, refusal } of [
       const requests: string[] = [];
       const next = { ...item, id: "f-" + "9".repeat(32) };
       let refreshed = false;
+      let release: (() => void) | undefined;
       t.mock.method(
         globalThis,
         "fetch",
@@ -398,6 +408,35 @@ for (const { mode, refusal } of [
               },
             });
           const deny = () => {
+            assert.equal(init.mode, "same-origin");
+            if (
+              refusal === "cacheable conflict" ||
+              refusal === "redirected conflict"
+            ) {
+              const response = json({ code: "files_conflict" }, 409);
+              if (refusal === "cacheable conflict")
+                response.headers.delete("Cache-Control");
+              else
+                Object.defineProperty(response, "redirected", { value: true });
+              return response;
+            }
+            if (refusal === "late conflict")
+              return json({ code: "files_conflict" }, 409);
+            if (refusal === "files_conflict")
+              return json({ code: refusal }, 409);
+            if (refusal === "files_not_found")
+              return json({ code: refusal }, 404);
+            if (refusal === "wrong conflict status")
+              return json({ code: "files_conflict" }, 404);
+            if (refusal === "conflict with extra keys")
+              return json({ code: "files_conflict", extra: true }, 409);
+            if (refusal === "other conflict")
+              return json({ code: "files_name_conflict" }, 409);
+            if (refusal === "network conflict")
+              throw Object.assign(Error("files_conflict"), {
+                status: 409,
+                code: "files_conflict",
+              });
             if (refusal === "network")
               throw Object.assign(Error("files_storage_unavailable"), {
                 code: "files_storage_unavailable",
@@ -414,11 +453,11 @@ for (const { mode, refusal } of [
           if (path === "/api/files/folders?parent=root") {
             assert.equal(init.method, "GET");
             return json({
-              version: 3,
-              generation: 3,
+              version: refreshed ? 4 : 3,
+              generation: refreshed ? 4 : 3,
               current: { id: "root", parent: "", name: "root", revision: 2 },
               children: larger ? [child] : [],
-              items: larger ? [] : [item],
+              items: larger ? [] : [refreshed ? next : item],
             });
           }
           if (larger && path === "/api/files/folders?parent=" + parent) {
@@ -501,7 +540,20 @@ for (const { mode, refusal } of [
           _scope: string,
           signal: AbortSignal,
           mountedView?: folderModel.FolderView,
-        ) => ownedFoldersDownload(parent, file, session, signal, mountedView),
+        ) =>
+          ownedFoldersDownload(
+            parent,
+            file,
+            session,
+            signal,
+            mountedView,
+          ).catch(async (error) => {
+            if (refusal === "late conflict")
+              await new Promise<void>((resolve) => {
+                release = resolve;
+              });
+            throw error;
+          }),
       });
       t.after(() => {
         mounted.app.unmount();
@@ -529,19 +581,52 @@ for (const { mode, refusal } of [
       const download = node(downloadId);
       assert.ok(download);
       assert.ok(node("owned-folder-form"));
+      if (refusal === "late conflict") {
+        const attempt = download.props.onClick();
+        for (let i = 0; i < 100 && !release; i++) await flush();
+        assert.ok(release);
+        mounted.props.scope = "other owner";
+        await flush();
+        refreshed = true;
+        await click(host.id("owned-folders-toggle"));
+        if (larger)
+          await click(
+            host
+              .nodes()
+              .find(
+                (n) =>
+                  n.type === "button" &&
+                  n.children.some((c) => c.text === child.name),
+              )!,
+          );
+        const count = requests.length;
+        release();
+        await attempt;
+        await flush();
+        assert.ok(node("owned-folder-download-" + next.id));
+        assert.ok(node("owned-folder-form"));
+        assert.ok(!node("owned-folder-save"));
+        assert.equal(requests.length, count);
+        return;
+      }
       await click(download);
       await flush();
       const copy = folderCopy.ownedFolderCopy.en;
+      const stale =
+        refusal === "files_conflict" || refusal === "files_not_found";
       const uncertain =
+        !stale &&
         refusal !== "files_storage_read_only" &&
         refusal !== "files_storage_unavailable";
       assert.equal(
         status(),
-        refusal === "files_storage_read_only"
-          ? copy.storageReadOnly
-          : refusal === "files_storage_unavailable"
-            ? copy.storageUnavailable
-            : folderCopy.ownedFileCopy.en.downloadFailed,
+        stale
+          ? copy.conflict
+          : refusal === "files_storage_read_only"
+            ? copy.storageReadOnly
+            : refusal === "files_storage_unavailable"
+              ? copy.storageUnavailable
+              : folderCopy.ownedFileCopy.en.downloadFailed,
       );
       assert.equal(!!node(downloadId), uncertain);
       assert.equal(!!node("owned-folder-form"), uncertain);
@@ -566,12 +651,10 @@ for (const { mode, refusal } of [
         const count = requests.length;
         refreshed = true;
         await click(refresh);
-        if (larger) {
-          assert.ok(!node(downloadId));
-          assert.ok(node("owned-folder-download-" + next.id));
-          await download.props.onClick();
-          await flush();
-        } else assert.ok(node(downloadId));
+        assert.ok(!node(downloadId));
+        assert.ok(node("owned-folder-download-" + next.id));
+        await download.props.onClick();
+        await flush();
         assert.ok(node("owned-folder-form"));
         assert.deepEqual(requests.slice(count), [
           "GET /api/files/folders?parent=" + parent,
@@ -581,7 +664,7 @@ for (const { mode, refusal } of [
   );
 }
 
-async function trashComparison(t: test.TestContext) {
+async function trashComparison(t: test.TestContext, mounted = false) {
   const bytes = "alpha";
   const row = (id: string, name: string, body: string) => ({
     id: "f-" + id.repeat(32),
@@ -596,7 +679,7 @@ async function trashComparison(t: test.TestContext) {
   const child = {
     id: "d-" + "3".repeat(32),
     name: "Child folder",
-    revision: 1,
+    revision: mounted ? 3 : 1,
     parent: "root",
   };
   let latest = folderModel.ownedFolderView(
@@ -632,7 +715,25 @@ async function trashComparison(t: test.TestContext) {
       return id === "root"
         ? latest
         : folderModel.ownedFolderView(
-            { version: 8, generation: 9, current: child, children: [] },
+            {
+              version: 8,
+              generation: 9,
+              current: child,
+              children: [],
+              ...(mounted
+                ? {
+                    mountedMedia: "mounted-media-v1",
+                    trash: [
+                      {
+                        ...a,
+                        id: "f-" + "c".repeat(32),
+                        name: "record.wav",
+                        bytes: folderModel.MAX_FOLDER_UPLOAD_BYTES + 1,
+                      },
+                    ],
+                  }
+                : {}),
+            },
             id,
           );
     },
@@ -826,11 +927,31 @@ test("trash offers comparison at exactly 16 MiB but not one byte above it", asyn
   const x = await trashComparison(t);
   const limit = folderModel.MAX_FOLDER_UPLOAD_BYTES;
   await x.refresh({ ...x.a, bytes: limit });
+  assert.ok(x.find("owned-folder-restore-file-" + x.a.id));
   await click(x.compare(x.a));
   assert.equal(x.picker().props.disabled, false);
   await x.refresh({ ...x.a, bytes: limit + 1 });
   assert.equal(x.find("owned-folder-compare-" + x.a.id), undefined);
   assert.equal(x.find("owned-folder-verify-copy"), undefined);
-  assert.ok(x.find("owned-folder-restore-file-" + x.a.id));
+  // An oversize row cannot become restorable from an unprofiled root.
+  assert.equal(x.find("owned-folder-restore-file-" + x.a.id), undefined);
   assert.deepEqual(x.reads, ["root", "root", "root"]);
+});
+
+test("a profiled child supports restore, not local comparison, above 16 MiB", async (t) => {
+  const x = await trashComparison(t, true);
+  const open = x.host
+    .nodes()
+    .find(
+      (n) =>
+        n.type === "button" && n.children.some((c) => c.text === x.child.name),
+    );
+  assert.ok(open);
+  await click(open);
+  const id = "f-" + "c".repeat(32);
+  const restore = x.find("owned-folder-restore-file-" + id);
+  assert.ok(restore);
+  assert.ok(!restore.props.disabled);
+  assert.equal(x.find("owned-folder-compare-" + id), undefined);
+  assert.deepEqual(x.reads, ["root", x.child.id]);
 });
