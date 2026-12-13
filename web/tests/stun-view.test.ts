@@ -1489,7 +1489,8 @@ test("STUN configuration must still match its reviewed route when an owner save 
   }
 });
 
-test("STUN setup saves independently, then the owner compares two explicit Binding observations without a third request", async (t) => {
+for (const transition of ["none", "polled", "session", "owner", "identity", "version", "rule", "authority", "failed"])
+test("STUN setup and two explicit observations before history catches up: " + transition, async (t) => {
   const paths: string[] = [];
   let profile = structuredClone(config);
   let index = 0;
@@ -1525,9 +1526,21 @@ test("STUN setup saves independently, then the owner compares two explicit Bindi
           expires: "2099-01-01T00:00:00Z",
         };
       }
-      if (path === "stun/probe-execute")
+      if (path === "stun/probe-execute" && transition === "polled")
         return {
           ...job,
+          id: String(index + 2).repeat(48),
+          planId: String(index).repeat(48),
+          digest: "d".repeat(64),
+          version: 3,
+          service: profile.name,
+          status: "running",
+          stun: undefined,
+        };
+      if (path === "stun/probe-execute" || path === "stun/probe-result")
+        return {
+          ...job,
+          status: index === 1 && transition === "failed" ? "failed" : "succeeded",
           id: String(index + 2).repeat(48),
           planId: String(index).repeat(48),
           digest: "d".repeat(64),
@@ -1594,9 +1607,52 @@ test("STUN setup saves independently, then the owner compares two explicit Bindi
     await click(host.id("stun-probe-" + profile.name));
     await approve();
     await flush();
+    if (transition === "polled") await click(host.id("stun-receipt"));
   };
   await probe();
+  assert.equal(read().includes("127.0.0.1:23456"), transition !== "failed");
+  const state = m.props.state;
+  if (transition === "owner") state.ownerStamp = "c".repeat(64);
+  if (transition === "session") state.sessionStamp = "e".repeat(64);
+  if (transition === "identity") state.identityVersion++;
+  if (transition === "authority") {
+    state.canWrite = false;
+    await flush();
+    state.canWrite = true;
+  }
+  if (transition === "rule") {
+    state.services[0].stun.timeoutMs++;
+    await flush();
+    state.services[0].stun.timeoutMs--;
+  }
+  if (transition === "version") {
+    state.version++;
+    await flush();
+    state.version--;
+  }
+  await flush();
+  if (!host.nodes().some((n) => n.props.id === "stun-comparison"))
+    await click(host.id("stun-compare-" + profile.name));
+  await probe();
+  if (transition !== "none" && transition !== "polled") {
+    assert.ok(read().includes(messages.en.stunCompareOne));
+    assert.ok(!read().includes("127.0.0.1:23456"));
+    assert.ok(read().includes("127.0.0.1:23457"));
+    assert.equal(paths.filter((p) => p === "stun/probe-execute").length, 2);
+    return;
+  }
+  assert.ok(read().includes(messages.en.stunCompareChanged));
   assert.ok(read().includes("127.0.0.1:23456"));
+  assert.ok(read().includes("127.0.0.1:23457"));
+  for (const locale of preferences.locales) {
+    m.props.locale = locale;
+    await flush();
+    assert.ok(read().includes(messages[locale].stunCompareChanged));
+    assert.ok(read().includes(messages[locale].stunCompareHelp));
+  }
+  // The first row can arrive after both exact receipts. Do not count it
+  // twice. If history shows an intervening failure, stop comparing.
+  m.props.locale = "en";
   m.props.state.jobs = [
     {
       ...job,
@@ -1609,16 +1665,19 @@ test("STUN setup saves independently, then the owner compares two explicit Bindi
     },
   ];
   await flush();
-  await probe();
   assert.ok(read().includes(messages.en.stunCompareChanged));
-  assert.ok(read().includes("127.0.0.1:23456"));
-  assert.ok(read().includes("127.0.0.1:23457"));
-  for (const locale of preferences.locales) {
-    m.props.locale = locale;
-    await flush();
-    assert.ok(read().includes(messages[locale].stunCompareChanged));
-    assert.ok(read().includes(messages[locale].stunCompareHelp));
-  }
+  assert.equal(read().split("127.0.0.1:23456").length, 2);
+  m.props.state.jobs.push({
+    ...m.props.state.jobs[0],
+    id: "f".repeat(48),
+    planId: "b".repeat(48),
+    status: "failed",
+    code: "stun_timeout",
+    stun: undefined,
+  });
+  await flush();
+  assert.ok(!read().includes(messages.en.stunCompareChanged));
+  assert.ok(!read().includes("127.0.0.1:23456"));
   await click(host.id("stun-comparison-close"));
   assert.ok(!host.nodes().some((n) => n.props.id === "stun-comparison"));
   assert.deepEqual(paths, [
@@ -1626,8 +1685,10 @@ test("STUN setup saves independently, then the owner compares two explicit Bindi
     "execute",
     "stun/probe-preview",
     "stun/probe-execute",
+    ...(transition === "polled" ? ["stun/probe-result"] : []),
     "stun/probe-preview",
     "stun/probe-execute",
+    ...(transition === "polled" ? ["stun/probe-result"] : []),
   ]);
 });
 

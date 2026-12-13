@@ -65,6 +65,32 @@ const configs = computed(() =>
 // A submitted probe can settle before its first dashboard row arrives.
 // Keep only the latest such receipt; never recreate a running control here.
 const earlyTerminal = ref<Job | null>(null);
+// A second reviewed probe can settle before either row reaches the
+// dashboard. Keep only receipt keys; mappings remain in the existing
+// bounded, session-local terminal store, never in a second history.
+const comparisonGap = ref<{ last: string; prior: string } | null>(null);
+watch(
+  [
+    () => props.state.canWrite,
+    () => props.state.version,
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
+    () => props.state.identityVersion,
+    () => {
+      const service = earlyTerminal.value?.service;
+      if (!service) return "";
+      const tail = props.state.jobs
+        .filter((j) => j.operation === "stun.binding" && j.service === service)
+        .at(-1);
+      return JSON.stringify([
+        configs.value.filter((row) => row.name === service),
+        tail && [bindingKey(tail), tail.status, tail.version, tail.digest],
+      ]);
+    },
+  ],
+  () => { comparisonGap.value = null; },
+  { flush: "sync" },
+);
 const observedJobs = computed(() => {
   const rows = props.state.jobs.map(withVerifiedTerminal);
   const early = earlyTerminal.value;
@@ -314,6 +340,11 @@ const comparison = computed(() => {
           : ("stunRecovery" as const),
       rows: [],
     };
+  const gap = comparisonGap.value, last = earlyTerminal.value;
+  if (gap?.prior && last?.service === s.name && gap.last === bindingKey(last)) {
+    const prior = verifiedTerminals.value.get(gap.prior);
+    if (prior) return stunComparison(s, props.state.version, [prior, last]);
+  }
   return stunComparison(s, props.state.version, observedJobs.value);
 });
 function formMatches(plan: Plan) {
@@ -412,8 +443,19 @@ function accept(j: Job) {
     bindingKey(j) &&
     !props.state.jobs.some((row) => row.id === j.id)
   ) {
+    const prior = earlyTerminal.value?.service === j.service
+      ? (comparisonGap.value?.last ?? "")
+      : "";
     rememberVerifiedTerminal(j);
     earlyTerminal.value = j;
+    comparisonGap.value =
+      owner.value && props.state.sessionStamp && props.state.ownerStamp &&
+      submittedHere === plan.id &&
+      j.status === "succeeded" && plan.digest === j.digest &&
+      plan.version === j.version && props.state.version === j.version &&
+      routeMatches(reviewed.name, reviewed)
+        ? { last: bindingKey(j), prior }
+        : null;
   }
   result.value = j;
   const ownProbe = submittedHere === approval.plan.id && approval.submitted &&
@@ -734,6 +776,7 @@ const ackBlocked = computed(
 );
 function acknowledge(job: Job) {
   if (!approval.acknowledgeUnknown(job, ackBlocked.value)) return;
+  comparisonGap.value = null;
   result.value = null;
   emit("recovery", approval.recovery());
   emit("receipt", "");
