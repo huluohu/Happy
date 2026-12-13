@@ -904,3 +904,126 @@ test("RuiShou keeps the owner's service-selection intent through an unavailable 
   );
   assert.equal(byId("assistant-service-status-result"), undefined);
 });
+
+for (const permission of [
+  "canWrite",
+  "canManageAccounts",
+  "writeBlocked",
+] as const)
+  test(
+    "a restored grant requires a fresh RuiShou review after " + permission,
+    async (t) => {
+      const x = setup(t, undefined, { tcp: true });
+      await flush();
+      await idleCommand(x, 123);
+      const original = idleConfirm(x);
+      const count = (path: string) =>
+        x.calls.filter((c) => c.path === path).length;
+      assert.equal(count("preview"), 1);
+      x.current[permission] = permission === "writeBlocked";
+      await x.root().refresh();
+      await flush();
+      x.current[permission] = permission !== "writeBlocked";
+      await x.root().refresh();
+      await flush();
+      await click(original);
+      assert.equal(count("execute"), 0);
+      assert.equal(count("cancel"), 0);
+      assert.equal(x.root().plan.value, null);
+      assert.equal(
+        x.h.nodes().some((n) => n.props.id === "assistant-service-review"),
+        false,
+      );
+      await idleCommand(x, 123);
+      if (x.root().serviceReplacement.value)
+        await click(x.h.id("service-draft-discard"));
+      await flush();
+      assert.equal(count("preview"), 2);
+      assert.equal(count("execute"), 0);
+      const fresh = idleConfirm(x);
+      assert.equal(x.root().plan.value.id, "f".repeat(48));
+      await click(original);
+      assert.equal(count("execute"), 0);
+      await click(fresh);
+      await flush();
+      assert.equal(count("execute"), 1);
+      assert.equal(x.current.services[0].tcpIdleSeconds, 123);
+      assert.equal(count("cancel"), 0);
+    },
+  );
+
+for (const loss of ["identity", "write", "restored"] as const)
+  test("late RuiShou preview cannot write after " + loss, async (t) => {
+    let release!: () => void;
+    const waiting = new Promise<void>((r) => {
+      release = r;
+    });
+    const x = setup(
+      t,
+      async (p) => {
+        await waiting;
+        return p;
+      },
+      { tcp: true },
+    );
+    await flush();
+    await idleCommand(x, 123);
+    assert.equal(x.calls.filter((c) => c.path === "preview").length, 1);
+    if (loss === "identity") x.current.identityVersion++;
+    else x.current.canWrite = false;
+    await x.root().refresh();
+    if (loss === "restored") {
+      x.current.canWrite = true;
+      await x.root().refresh();
+    }
+    release();
+    await flush();
+    assert.equal(
+      x.calls.some((c) => c.path === "cancel" || c.path === "execute"),
+      false,
+    );
+    assert.equal(x.root().plan.value, null);
+    assert.equal(x.root().uncertainPlan.value, "");
+  });
+
+test("revocation keeps an already sent RuiShou write available only for receipt reconciliation", async (t) => {
+  const x = setup(t, undefined, { tcp: true, lose: true });
+  await flush();
+  await idleCommand(x, 123);
+  const original = idleConfirm(x);
+  const { id, after, digest, version, actor } = x.root().plan.value;
+  await click(original);
+  assert.equal(x.root().uncertainPlan.value, id);
+  x.current.canWrite = false;
+  await x.root().refresh();
+  await flush();
+  assert.equal(x.root().uncertainPlan.value, id);
+  const before = x.calls.length;
+  x.current.jobs = [
+    {
+      id: "d".repeat(48),
+      planId: id,
+      service: after.name,
+      digest,
+      version: version + 1,
+      actor,
+      status: "succeeded",
+      at: "2026-11-18T10:00:00Z",
+    },
+  ];
+  await x.root().refresh();
+  await flush();
+  assert.equal(x.root().uncertainPlan.value, "");
+  assert.equal(x.root().lastServiceResult.value.outcome, "succeeded");
+  x.current.canWrite = true;
+  await x.root().refresh();
+  await flush();
+  await click(original);
+  assert.equal(
+    x.h.nodes().some((n) => n.props.id === "assistant-service-reverse"),
+    false,
+  );
+  assert.ok(x.calls.slice(before).every((c) => c.path === "state"));
+  assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
+  assert.equal(x.calls.filter((c) => c.path === "cancel").length, 0);
+});

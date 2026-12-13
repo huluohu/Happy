@@ -1308,7 +1308,9 @@ const plan = ref<Plan | null>(null),
   nameInput = ref<HTMLInputElement>();
 const consoleHeading = ref<HTMLHeadingElement>();
 const orbPreferenceToggle = ref<HTMLInputElement>();
+let assistantServiceGrant = Symbol();
 type AssistantServiceContext = {
+  grant: symbol;
   intent: AssistantServiceMutation;
   before: Spec;
   version: number;
@@ -6957,12 +6959,25 @@ async function confirmAssistantPreference() {
     ? "applied"
     : "unsaved";
 }
+function assistantServiceAuthorized(context: AssistantServiceContext) {
+  return (
+    context.grant === assistantServiceGrant &&
+    authenticated.value &&
+    workspace.accepts(context.ticket) &&
+    (state.value.identityVersion ?? 0) === context.identity &&
+    state.value.canWrite === true &&
+    !state.value.writeBlocked &&
+    ((context.before.kind !== "http" &&
+      context.intent.kind !== "service.set-tcp-idle") ||
+      assistantLocalProxyOwner())
+  );
+}
 async function retireReturnedAssistantPreview(
   value: unknown,
   context: AssistantServiceContext,
 ) {
   if (
-    !workspace.accepts(context.ticket) ||
+    !assistantServiceAuthorized(context) ||
     !value ||
     typeof value !== "object" ||
     Array.isArray(value)
@@ -6997,7 +7012,8 @@ function retireAssistantServiceReview() {
     return;
   // Existing root cancellation owns the exact original review. Local authority
   // is invalidated even when cancellation is blocked or its result is unknown.
-  if (plan.value?.id === context.planId) void cancel(context);
+  if (plan.value?.id === context.planId && assistantServiceAuthorized(context))
+    void cancel(context);
   if (!context.planId || plan.value?.id === context.planId) {
     rootPreviewGate.invalidate();
     if (!uncertainPlan.value && !executingReceipt.value) {
@@ -7029,6 +7045,30 @@ watch(
           tab.value !== serviceWorkspaceRoute(context.before)))
     )
       retireAssistantServiceReview();
+  },
+  { flush: "sync" },
+);
+// A new grant with the same session, identity and config revision is not
+// permission to confirm (or cancel) the previous grant's proposal.
+watch(
+  [
+    () => state.value.canWrite,
+    () => state.value.writeBlocked,
+    assistantLocalProxyOwner,
+    () => state.value.identityVersion,
+  ],
+  ([write, blocked, owner, identity], [, , oldOwner, oldIdentity]) => {
+    if (
+      write === true &&
+      !blocked &&
+      (!oldOwner || owner) &&
+      identity === oldIdentity
+    )
+      return;
+    assistantServiceGrant = Symbol();
+    if (serviceReplacement.value?.launcher === "assistant-command")
+      serviceReplacement.value = null;
+    retireAssistantServiceReview();
   },
   { flush: "sync" },
 );
@@ -7084,14 +7124,10 @@ function assistantServiceCurrent(context: AssistantServiceContext): boolean {
     context.retired ||
     assistantService.value !== context ||
     !assistantOpen.value ||
-    !authenticated.value ||
-    !workspace.accepts(context.ticket) ||
+    !assistantServiceAuthorized(context) ||
     state.value.version !== context.version ||
-    (state.value.identityVersion ?? 0) !== context.identity ||
     !serviceEditorVisible.value ||
-    stateReadStatus.value !== "current" ||
-    state.value.canWrite !== true ||
-    state.value.writeBlocked
+    stateReadStatus.value !== "current"
   )
     return false;
   const live = assistantResolveService(context.intent, context.proxyRestore);
@@ -7269,6 +7305,7 @@ function requestAssistantService(
     return false;
   }
   const handoff: AssistantServiceContext = {
+    grant: assistantServiceGrant,
     intent,
     before: resolved.before,
     version: state.value.version,
