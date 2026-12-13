@@ -136,7 +136,7 @@ async function scenario(kind){
   const inbound=typeof kind==="string"&&kind.startsWith("cold-inbound-");
   const directSchedule=typeof kind==="string"&&/^direct-(pair|outbound)-/.test(kind);
   const stoppedUpload=directSchedule&&kind.startsWith("direct-outbound-recovery-")?kind.slice("direct-outbound-recovery-".length):"";
-  let uploadReceipt;
+  let uploadReceipt, localReceiptOffline=false;
   const direction=directSchedule?kind.split("-")[1]:null;
   const directRoute=direction==="pair"?"pair-schedule/start":"upload-schedule/start";
   const directStarts=[],directReviews=[];
@@ -283,6 +283,24 @@ async function scenario(kind){
       if(stoppedUpload==="account")return result({code:"baidu_recovery_account_unverified"},412);
       if(stoppedUpload==="replaced")return result({code:"baidu_recovery_grant_unverified"},412);
       if(stoppedUpload==="after")grant=grantB;
+      if(stoppedUpload.startsWith("delayed-")){
+        // The original POST is already answered. Change only Happy's current
+        // local receipt before the browser receives the comparison.
+        uploadReceipt={active:false,state:"check-remote",source:"root",destination:"/approved",
+          checkUploadName:"local.txt",checkUploadReceiptRevision:"c".repeat(48)};
+        if(stoppedUpload==="delayed-offline")localReceiptOffline=true;
+        if(stoppedUpload==="delayed-revision")uploadReceipt.checkUploadReceiptRevision="e".repeat(48);
+        if(stoppedUpload==="delayed-name")uploadReceipt.checkUploadName="other.txt";
+        if(stoppedUpload==="delayed-state")uploadReceipt.state="check-prior";
+        if(stoppedUpload==="delayed-source")uploadReceipt.source="different";
+        if(stoppedUpload==="delayed-destination")uploadReceipt.destination="/different";
+        if(stoppedUpload==="delayed-idle")uploadReceipt={active:false,state:"idle"};
+        if(stoppedUpload==="delayed-running")uploadReceipt={active:true,state:"waiting",source:"root",destination:"/approved"};
+        if(stoppedUpload==="delayed-extra")return result({result:"equal",receiptRevision:"e".repeat(48)});
+        if(stoppedUpload==="delayed-partial")return {...result({result:"equal"}),status:206};
+        if(stoppedUpload==="delayed-redirect")return {...result({result:"equal"}),redirected:true};
+        if(stoppedUpload==="delayed-lost")throw Error("lost owned verdict");
+      }
       if(stoppedUpload==="unavailable"||stoppedUpload.startsWith("retry-"))failStatus=true;
       return result({result:stoppedUpload==="prior"?"not-visible":"equal"});
     }
@@ -578,6 +596,7 @@ async function scenario(kind){
     }
     case "schedule/status":return result(inboundReceipt??{active:inboundStarted,state:inboundStarted?"waiting":"idle"});
     case "upload-schedule/status":
+      if(localReceiptOffline)return result({},503);
       if(stoppedUpload==="retry-late-grant"&&payloadSeen&&!failStatus){
         grant=grantB;
         return result({active:false,state:"check-remote",source:"root",destination:"/approved",
@@ -801,7 +820,24 @@ async function scenario(kind){
       assert.deepEqual(posts(),expected);
       if(expected.length)assert.deepEqual(payloadSeen,{grant:grantA,name:"local.txt",size:5,receiptRevision:"c".repeat(48),
         sha256:createHash("sha256").update(value).digest("hex")});
-      if(stoppedUpload==="unavailable"||stoppedUpload.startsWith("retry-")){
+      if(stoppedUpload.startsWith("delayed-")){
+        assert.equal(action("scheduled-upload-guidance"),null);
+        assert.equal(action("verify-file-result"),null);
+        assert.equal(run.isConnected,false);
+        assert.equal(pane.querySelector("[data-baidu-outbound-recovery-notice]"),null);
+        const refresh=action("scheduled-refresh-status");
+        assert.ok(refresh?.isConnected);
+        await run.listeners.click();
+        if(["delayed-revision","delayed-lost","delayed-offline"].includes(stoppedUpload)){
+          localReceiptOffline=false;
+          const before=traces.length;
+          await refresh.click();
+          assert.deepEqual(traces.slice(before).map(([path,m])=>[path.split("/baidu/")[1],m]),
+            [["upload-schedule/status","GET"],["status","GET"]]);
+          await action("scheduled-check").click();
+          assert.equal(action("verify-file-input").files?.length??0,0);
+        }
+      }else if(stoppedUpload==="unavailable"||stoppedUpload.startsWith("retry-")){
         assert.equal(action("verify-file-result"),null);
         assert.equal(run.isConnected,false);
         assert.equal(pane.querySelector("[data-baidu-outbound-recovery-notice]"),null);
@@ -3380,7 +3416,7 @@ for(const mode of ["plain","directory"])for(const action of ["download","export"
   }
 }
 
-for(const state of ["before","after","unavailable","current","prior","no-revision","changed","account","replaced","retry-before","retry-prior","retry-source","retry-grant","retry-folder","retry-offline","retry-late-grant"]){
+for(const state of ["delayed-revision","delayed-name","delayed-state","delayed-source","delayed-destination","delayed-idle","delayed-running","delayed-extra","delayed-partial","delayed-redirect","delayed-offline","delayed-lost","before","after","unavailable","current","prior","no-revision","changed","account","replaced","retry-before","retry-prior","retry-source","retry-grant","retry-folder","retry-offline","retry-late-grant"]){
   test("Baidu stopped upload: read-only comparison and separate restart decision "+state,()=>scenario("direct-outbound-recovery-"+state));
 }
 

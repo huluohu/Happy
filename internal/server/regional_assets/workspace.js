@@ -841,7 +841,7 @@
                   check.remove();
                   const review=add(entry,"section");
                   review.dataset.baiduScheduledVerifier="";
-                  opener(review,()=>current()&&review.isConnected,name,mode,receiptRevision,()=>showScheduledImport(binding),source);
+                  opener(review,()=>current()&&review.isConnected,name,mode,receiptRevision,()=>showScheduledImport(binding),source,state);
                   if(baiduPair&&current())review.querySelector("[data-baidu-verify-file-input]")?.focus({preventScroll:true});
                 });
                 const current=()=>generation===pageGeneration&&scheduledCheck===binding&&!scheduleMutation&&!baiduEditFenced()&&openBaiduScheduleCheck===opener&&entry.isConnected;
@@ -2511,8 +2511,8 @@
             let response;
             try {
               const reply=await req(provider,isBatch?"verify-files":expected?.pairReceipt?"verify-pair-receipt":expected?.scheduled?"verify-upload-receipt":"verify-file",payload);
-              if(expected?.pairReceipt&&(reply.status!==200||reply.redirected)){
-                if(current()&&selected===selection)await onExpired();
+              if(expected?.scheduled&&(reply.status!==200||reply.redirected)){
+                if(current()&&selected===selection)await onExpired(false,true);
                 return;
               }
               if(isBatch&&(reply.status!==200||reply.redirected)){
@@ -2545,8 +2545,8 @@
                 await onExpired();
                 return;
               }
-              if(expected?.pairReceipt){
-                await onExpired();
+              if(expected?.scheduled){
+                await onExpired(false,true);
                 return;
               }
               if(error.status!==412)throw error;
@@ -2555,29 +2555,31 @@
               return;
             }
             if(!current()||selected!==selection)return;
-            if(checkDirectory&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
-            if(expected?.pairReceipt){
+            if(expected?.scheduled){
               // Another tab can retire the grant or job after the server
               // sent a verdict but before the next status poll. Recheck
               // only Happy's local records, never the remote bytes.
               if(!response||Object.keys(response).length!==1||!["equal","conflict","not-visible","unverified"].includes(response.result)){
-                await onExpired();
+                await onExpired(false,true);
                 return;
               }
               let job;
               try{
-                const reply=await req(provider,"pair-schedule/status");
+                const reply=await req(provider,expected.pairReceipt?"pair-schedule/status":"upload-schedule/status");
                 if(reply.status===200&&!reply.redirected)job=await reply.json();
               }catch{ /* A missing local receipt cannot certify a delayed result. */ }
               if(!current()||selected!==selection)return;
-              if(!expected.source||job?.active!==false||(job.presetLocked!==undefined&&job.presetLocked!==false)||job.state!=="check-remote"||
+              if(!expected.pairReceipt&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
+              if(!expected.source||job?.active!==false||(job.presetLocked!==undefined&&job.presetLocked!==false)||job.state!==expected.state||
                  job.source!==expected.source||job.destination!==scope?.folder||
                  job.checkUploadName!==expected.name||job.checkUploadReceiptRevision!==expected.receiptRevision){
-                await onExpired();
+                // A retired job is not a revoked directory. Let the owner
+                // re-read local status without carrying over the chosen file.
+                await onExpired(false,true);
                 return;
               }
-              if(!await originalDirectory(selected)||!current()||selected!==selection)return;
-            }
+              if(expected.pairReceipt&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
+            }else if(checkDirectory&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
             const results=isBatch?response.results:[response.result];
             const valid=Array.isArray(results)&&results.length===files.length;
             for(const [i,file] of files.entries()){
@@ -2613,7 +2615,7 @@
         if (provider === "baidu" && s.directory) {
           if(typeof s.baiduDirectoryGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)){
             baiduManualFillScope=Object.freeze({folder:s.folder,grant:s.baiduDirectoryGrant});
-            openBaiduScheduleCheck=(review,current,name,mode,receiptRevision,refreshStatus,source)=>{
+            openBaiduScheduleCheck=(review,current,name,mode,receiptRevision,refreshStatus,source,state)=>{
               add(review,"p",t("baiduScheduledCheckScope"));
               mountBaiduVerifier(review,current,(replaced=false,unavailable=false)=>{
                 if(mode!=="outbound"||replaced||unavailable){
@@ -2649,7 +2651,7 @@
                   target.focus();
                 });
                 if(wasFocused)go.focus({preventScroll:true});
-              },{name,grant:s.baiduDirectoryGrant,scheduled:true,pairReceipt:mode==="pair",receiptRevision,source});
+              },{name,grant:s.baiduDirectoryGrant,scheduled:true,pairReceipt:mode==="pair",receiptRevision,source,state});
             };
           }
           const verifiedDirectory=baiduManualFillScope;
