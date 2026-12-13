@@ -74,9 +74,72 @@ def insert_guard(vendor, guard):
     return vendor
 
 
+# Fresh only: a service left by another install is not ours to stop or
+# replace. Verify the actual host tool before QDK begins registration.
+SERVICE_LINKS = rb"""		$CMD_LN -sf "$SYS_QPKG_DIR/$QPKG_SERVICE_PROGRAM" "$SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM"
+		$CMD_LN -sf "$SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM" "$SYS_STARTUP_DIR/QS${QPKG_RC_NUM}${QPKG_NAME}"
+		local shutdown_rc_num="$(printf "%03d" $($CMD_EXPR 1000 - $QPKG_RC_NUM))"
+		$CMD_LN -sf "$SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM" "$SYS_SHUTDOWN_DIR/QK${shutdown_rc_num}${QPKG_NAME}"
+		$CMD_CHMOD 755 "$SYS_QPKG_DIR/$QPKG_SERVICE_PROGRAM"
+"""
+SERVICE_CHECKS = rb"""
+happy_qdk_require_link_tool() {
+    # Unknown BusyBox versions or stripped usage must not fall back to
+    # ln -s (which can follow a directory) or ln -sf (which can unlink).
+    if ! LC_ALL=C /bin/ln --help 2>&1 | LC_ALL=C /bin/awk '
+        /^[[:space:]]*-T,[[:space:]]+--no-target-directory([[:space:]]|$)/ { ok = 1 }
+        /^Usage: ln \[-[a-zA-Z]*T[a-zA-Z]*\][[:space:]]/ { ok = 1 }
+        END { exit !ok }
+    '; then
+        printf '%s\n' 'Happy QPKG refused: /bin/ln must explicitly support -T.' >&2
+        exit 1
+    fi
+}
+
+happy_qdk_require_unused_links() (
+    [ "$QPKG_NAME" = Happy ] && [ "$QPKG_RC_NUM" = 101 ] &&
+        [ "$QPKG_SERVICE_PROGRAM" = Happy.sh ] || exit 1
+    for dir in "$SYS_INIT_DIR" "$SYS_STARTUP_DIR" "$SYS_SHUTDOWN_DIR"; do
+        [ -d "$dir" ] && [ -x "$dir" ] && [ -w "$dir" ] || exit 1
+    done
+    for file in "$SYS_INIT_DIR/Happy.sh" "$SYS_STARTUP_DIR/QS101Happy" "$SYS_SHUTDOWN_DIR/QK899Happy"; do
+        [ ! -e "$file" ] && [ ! -L "$file" ] || exit 1
+    done
+)
+
+happy_qdk_register_links() (
+    case "$SYS_CPU_ARCH" in x86_64|arm_64) ;; *) exit 1 ;; esac
+    happy_qdk_require_unused_links || exit 1
+    hook="$SYS_QPKG_DIR/Happy.sh"
+    service="$SYS_INIT_DIR/Happy.sh"
+    [ -f "$hook" ] && [ ! -L "$hook" ] || exit 1
+    /bin/chmod 755 "$hook" || exit 1
+    # Never remove an entry on failure. A partial install needs review.
+    /bin/ln -sT "$hook" "$service" || exit 1
+    /bin/ln -sT "$service" "$SYS_STARTUP_DIR/QS101Happy" || exit 1
+    /bin/ln -sT "$service" "$SYS_SHUTDOWN_DIR/QK899Happy" || exit 1
+)
+"""
+
+
+def guard_registration(vendor):
+    before = b"\nmain(){\n\tset_progress_begin\n"
+    pairs = (
+        (before, SERVICE_CHECKS + b"\nmain(){\n\thappy_qdk_require_link_tool\n"
+         b"\thappy_qdk_require_unused_links || exit 1\n\tset_progress_begin\n"),
+        (PRE_INSTALL, PRE_INSTALL + b"\thappy_qdk_require_unused_links || exit 1\n"),
+        (b"\n\tstop_service\n", b"\n\thappy_qdk_require_unused_links || exit 1\n"),
+        (SERVICE_LINKS, b"\t\thappy_qdk_register_links || exit 1\n"),
+    )
+    for old, new in pairs:
+        QDK.need(vendor.count(old) == 1, "unexpected vendor service registration")
+        vendor = vendor.replace(old, new, 1)
+    return vendor
+
+
 def patch_approved(vendor, guard):
     QDK.need(QDK.digest(vendor) == INSTALLER_SHA256, "vendor installer is not the exact QDK 2.5.4 input")
-    return insert_guard(vendor, guard)
+    return guard_registration(insert_guard(vendor, guard))
 
 
 def write_output(output, raw):
