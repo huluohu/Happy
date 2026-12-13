@@ -137,6 +137,22 @@ function observationAllowed() {
   );
 }
 const observable = computed(() => !busy.value && observationAllowed());
+// A dispatched review remains visible as the original intent, not as a
+// current observation. Only its pinned target may be re-read while waiting
+// for the exact receipt. A draft or an abandoned review still blocks reads.
+const canInspect = computed(() => {
+  if (!observable.value) return false;
+  const r = review.value;
+  if (!r) return true;
+  return (
+    !reviewContext.value &&
+    selected.value === r.target &&
+    pending.value.some(
+      (e) =>
+        e.planId === r.id && e.digest === r.digest && e.target === r.target,
+    )
+  );
+});
 const writable = computed(
   () => observable.value && !pending.value.length && !status.value?.blocked,
 );
@@ -284,8 +300,7 @@ async function refresh() {
 }
 async function inspect() {
   if (
-    !observable.value ||
-    !!review.value ||
+    !canInspect.value ||
     !status.value?.descriptor?.targets.some((t) => t.Name === selected.value)
   )
     return;
@@ -321,7 +336,7 @@ async function inspect() {
 }
 async function sampleResources() {
   const before = observed.value;
-  if (!observable.value || !before?.running || !!review.value) return;
+  if (!canInspect.value || !before?.running) return;
   const a = start();
   resources.value = null;
   resourceError.value = false;
@@ -507,6 +522,9 @@ async function execute() {
       if (Date.parse(r.expires) <= Date.now()) throw Error("docker_expired");
       evidence.value = mergeDockerRecovery(evidence.value, [e]);
       sent = true;
+      // A lost response cannot prove that the engine stayed in its old state.
+      clearObservation();
+      reviewContext.value = null;
       publish();
     });
     if (!current(a)) return;
@@ -647,7 +665,7 @@ onUnmounted(() => {
         <button
           type="button"
           id="docker-resource-sample"
-          :disabled="!observable || !!review"
+          :disabled="!canInspect"
           @click="sampleResources"
         >
           {{ t("resourceRead") }}
@@ -692,11 +710,7 @@ onUnmounted(() => {
         </dl>
       </section>
       <div class="actions">
-        <button
-          id="docker-inspect"
-          :disabled="!observable || !!review"
-          @click="inspect"
-        >
+        <button id="docker-inspect" :disabled="!canInspect" @click="inspect">
           {{ t("inspect") }}</button
         ><button
           id="docker-preview"

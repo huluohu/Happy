@@ -766,3 +766,82 @@ test("independent actual Docker App exact fixed stop labels preserve config0 and
     [{ planId: wire.stopReview.id, digest: wire.stopReview.digest }],
   );
 });
+
+for (const op of ["start", "stop"] as const) {
+  test(
+    "Docker App lost " +
+      op +
+      " drops stale state and allows only pinned diagnosis before original receipt",
+    async (t) => {
+      const receipt = wire[op + "Receipt"];
+      let dispatched = false,
+        ready = false;
+      const x = setup(t, {
+        stop: op === "stop",
+        lost: true,
+        intercept(action: string) {
+          if (action === "execute") dispatched = true;
+          if (action === "inspect" && dispatched)
+            return Response.json(receipt.after);
+        },
+        receipt() {
+          if (!ready) throw Error("receipt_unavailable");
+          return receipt;
+        },
+      });
+      await prepare(x);
+      assert.ok(x.h.id("docker-observation"));
+      await apply(x);
+      const root = x.root();
+      const original = copy(root.dockerRecoveries.value[0]);
+      assert.equal(original.planId, receipt.job.planId);
+      assert.equal(root.mutations.unknown, true);
+      assert.ok(x.h.id("docker-review"));
+      assert.equal(
+        x.h.nodes().some((n) => n.props.id === "docker-observation"),
+        false,
+        "pre-dispatch state survived a lost execution",
+      );
+      const inspect = x.h.id("docker-inspect");
+      assert.equal(inspect.props.disabled, false);
+      assert.equal(x.h.id("docker-target").props.disabled, true);
+      await click(inspect);
+      await until(() =>
+        x.h.nodes().some((n) => n.props.id === "docker-observation"),
+      );
+      assert.equal(
+        x.h.id("docker-observed-time").props.datetime,
+        receipt.after.observedAt,
+      );
+      assert.deepEqual(copy(root.dockerRecoveries.value[0]), original);
+      assert.equal(root.mutations.unknown, true);
+      assert.ok(x.h.id("docker-preview").props.disabled);
+      await x.h.id("docker-preview").props.onClick();
+      assert.deepEqual(
+        x.calls.filter((c) => c.path.startsWith("docker/")).map((c) => c.path),
+        [
+          "docker/status",
+          "docker/inspect",
+          "docker/preview",
+          "docker/execute",
+          "docker/receipt",
+          "docker/inspect",
+        ],
+      );
+      ready = true;
+      const verify = x.h
+        .nodes()
+        .find(
+          (n) => n.type === "button" && text(n) === "Check original receipt",
+        );
+      assert.ok(verify);
+      await click(verify);
+      await until(() => !root.mutations.unknown);
+      assert.equal(root.dockerRecoveries.value.length, 0);
+      assert.equal(
+        x.calls.filter((c) => c.path === "docker/execute").length,
+        1,
+      );
+    },
+  );
+}
