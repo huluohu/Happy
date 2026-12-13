@@ -985,7 +985,7 @@ else:
         for path in (self.f.worker.parents[1], self.f.var, self.media):
             self.assertFalse(os.path.lexists(path))
 
-    def check_inactive_bytes(self, ok=False, *, targets=None, pins=None):
+    def check_inactive_bytes(self, ok=False, *, targets=None, pins=None, layout=None):
         def snapshot():
             return {p: (p.stat().st_ino, p.stat().st_ctime_ns, p.stat().st_size)
                     for root in (self.dest, *self.targets) for p in (root, *root.rglob("*"))}
@@ -996,9 +996,87 @@ else:
                                 env={}, capture_output=True, timeout=10)
         self.assertEqual(snapshot(), before)
         self.assertEqual(result.returncode, 0 if ok else 1, (result.stdout, result.stderr))
-        self.assertEqual(result.stdout, b"inactive-v2-bytes-only\n" if ok else b"")
+        expected = ("incomplete-v2-bytes-only "+layout+"\n").encode() if layout else b"inactive-v2-bytes-only\n"
+        self.assertEqual(result.stdout, expected if ok else b"")
         for secret in (DATA, BLOB.encode(), self.registration["owner"].encode(), str(self.f.base).encode()):
             self.assertNotIn(secret, result.stdout+result.stderr)
+
+    def interrupted_without_journal(self, role, after_read=""):
+        point = "        publish(parent_fd, pending, final)\n"
+        def fault(text):
+            self.assertEqual(text.count(point), 1)
+            self.assertEqual(text.count("    verify(True)\n"), 1)
+            return text.replace(point, f"        if role == {role!r}: os._exit(81)\n"+point).replace(
+                "    verify(True)\n", "    verify(True)\n"+after_read)
+        self.cold_destinations(transform=fault)
+        p = subprocess.run([sys.executable, "-IBS", str(self.offline), "prepare-cold-v2",
+                            *self.cold_args, *self.target_args, "--confirm", "prepare-inactive-cold-v2"],
+                           env={}, capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (81, b"", b""))
+        self.children = [next(parent.iterdir()) for parent in self.targets]
+        return ["--inspect-incomplete", "both-staged" if role == "app" else "app-renamed",
+                *(f"{p.stat().st_dev}:{p.stat().st_ino}" for p in self.children)]
+
+    def test_incomplete_bytes_both_layouts_never_resume(self):
+        for role in ("app", "store"):
+            with self.subTest(role=role):
+                case = Pair()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                flags = case.interrupted_without_journal(role)
+                case.check_inactive_bytes()
+                case.check_inactive_bytes(layout=flags[1], targets=case.target_args+flags, ok=True)
+                case.check_inactive_bytes(layout=flags[1], targets=case.target_args+flags, ok=True)
+                case.check_inactive_bytes(targets=case.target_args+flags+flags)
+                other = "app-renamed" if role == "app" else "both-staged"
+                case.check_inactive_bytes(targets=case.target_args+[flags[0], other, *flags[2:]])
+                case.check_inactive_bytes(targets=case.target_args+flags[:2]+flags[2:][::-1])
+                case.check_inactive_bytes(targets=case.target_args+flags, pins=case.cold_args[:-1]+["0"*64])
+                case.check_inactive_bytes(targets=case.target_args+flags+["--confirm", "prepare-inactive-cold-v2"])
+                case.cold_prepare(targets=case.target_args+flags)
+                case.check_inactive_bytes(layout=flags[1], targets=case.target_args+flags, ok=True)
+                self.assertFalse(case.media.exists() or case.f.var.exists())
+
+    def test_incomplete_bytes_missing_member_or_replaced_child(self):
+        flags = self.interrupted_without_journal("store")
+        inputs = self.target_args+flags
+        self.check_inactive_bytes(ok=True, layout=flags[1], targets=inputs)
+        store = self.children[1]
+        blob = store/(BLOB+".inactive")
+        saved = blob.rename(self.f.base/"saved-blob")
+        self.check_inactive_bytes(targets=inputs)
+        saved.rename(blob)
+        extra = store.parent/"happy-store.inactive"
+        extra.mkdir(mode=0o700)
+        self.check_inactive_bytes(targets=inputs)
+        extra.rmdir()
+        moved = store.rename(self.f.base/"saved-store")
+        shutil.copytree(moved, store)
+        self.check_inactive_bytes(targets=inputs)
+        self.assertEqual(blob.read_bytes(), DATA)
+
+    def test_incomplete_bytes_refuse_late_name_change(self):
+        flags = self.interrupted_without_journal("store",
+            "    if byte_ids:\n"
+            "        (parents['store'][0]/staged['store'][0]).rename(parents['store'][0]/'other')\n")
+        p = subprocess.run([sys.executable, "-IBS", str(self.offline), "verify-cold-v2",
+                            *self.cold_args, *self.target_args, *flags], env={}, capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (1, b""))
+        self.assertFalse(self.children[1].exists())
+        self.assertEqual((self.targets[1]/"other"/(BLOB+".inactive")).read_bytes(), DATA)
+
+    def test_incomplete_bytes_refuse_late_same_content_exchange(self):
+        replacement = self.f.base/"replacement"
+        replacement.write_bytes(DATA)
+        replacement.chmod(0o600)
+        flags = self.interrupted_without_journal("app",
+            "    if byte_ids:\n"
+            f"        os.replace({str(replacement)!r}, {BLOB+'.inactive'!r}, dst_dir_fd=staged['store'][1])\n")
+        p = subprocess.run([sys.executable, "-IBS", str(self.offline), "verify-cold-v2",
+                            *self.cold_args, *self.target_args, *flags], env={}, capture_output=True, timeout=10)
+        self.assertFalse(replacement.exists())
+        self.assertEqual((p.returncode, p.stdout), (1, b""))
+        self.assertEqual((self.children[1]/(BLOB+".inactive")).read_bytes(), DATA)
 
     def test_cold_bytes_only_without_journal_or_executable(self):
         def fixture(s):

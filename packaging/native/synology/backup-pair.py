@@ -128,15 +128,12 @@ def catalog(exe, registration, index):
 
 
 def inactive_name(name):
-    # Keep the authentic identity-required interlock. It refuses fresh
-    # initialization in place of a missing state. Never expose the live
-    # registration, identity, configuration or catalog under service names.
+    # Keep only the identity-required stop interlock under its live name.
     return name if name == MARKER else name+".inactive"
 
 
 def archive(pair, role, root, entries, create, *, inactive=False, inventory=None, capture=None):
-    # Encode the same deterministic USTAR stream on compare; never parse or
-    # extract an untrusted archive. Compare the whole on-disk file, padding too.
+    # Compare deterministic USTAR bytes including padding. Never extract.
     path = pair/(role+".tar")
     digest = hashlib.sha256()
     prefix = "happy/" if role == "app" else STORE+"/"
@@ -176,8 +173,7 @@ V2 = "happy-dsm-stopped-pair-v2"
 
 
 def verify_stream(stream, role, entries, expected, registration_pin):
-    # The manifest only selects strict bounded member IDs. It never supplies
-    # a filesystem path. Validate the complete canonical USTAR encoding.
+    # Only bounded member IDs, no paths. Verify canonical USTAR.
     need(type(entries) is dict)
     if role == "app":
         need(set(entries) == set(APP))
@@ -226,9 +222,7 @@ def verify_stream(stream, role, entries, expected, registration_pin):
 
 
 def v1_members(stream, role, expected):
-    # V1 authenticated whole USTAR streams rather than individual rows. Read
-    # only Happy's fixed headers, never extract or interpret a tar pathname.
-    # The inventory is temporary, local to this operation, and never a V2 pin.
+    # V1 pins whole USTAR streams; use fixed headers only, never issue V2 pins.
     digest = hashlib.sha256()
     entries = {}
     prefix = "happy/" if role == "app" else STORE+"/"
@@ -343,8 +337,7 @@ def verify_cold(args, candidates=None, journal=None, *, product=None, export_med
         check()
         if export_media is not None:
             need(args.mode == "verify-cold-v2" and candidates is None and journal is None)
-            # Keep both original locks. Pass only registration and the held
-            # media stream; no application archive or lifecycle authority.
+            # Retain locks; expose only registration and the held media stream.
             with os.fdopen(os.open(base/"media.tar", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as media:
                 need(stamp(os.fstat(media.fileno())) == seen[output/"media.tar"])
                 result = export_media(original, media, record["members"]["media"], check)
@@ -358,7 +351,8 @@ def verify_cold(args, candidates=None, journal=None, *, product=None, export_med
                                          pair=seen[output][:2], files={n:seen[output/n] for n in names})))
             journal = (*journal, custody)
         return prepare_cold(record, sha(raw), candidates, original, output, base, seen, device, check, stack, journal,
-                            product=product, bytes_only=args.mode == "verify-cold-v2",
+                            product=product,
+                            byte_ids=(args.inspect_incomplete or [()])[0] if args.mode == "verify-cold-v2" else None,
                             returning=args.mode == "return-inactive-v2",
                             inspect=args.mode == "inspect-inactive-v2", emit=args.emit_pending_review or 2*args.emit_final_review,
                             review=((args.pending_id[0], args.pending_review_sha256[0]) if args.pending_id
@@ -366,16 +360,14 @@ def verify_cold(args, candidates=None, journal=None, *, product=None, export_med
 
 
 def require_candidate_path(path):
-    # Even a private directory on a separate volume with the approved inode
-    # may belong to another DSM installation. Keep both copy modes outside it.
+    # An approved private inode may still belong to another DSM installation.
     need(path.is_absolute() and path.anchor == "/" and ".." not in path.parts
          and not any(p.startswith("@") for p in path.parts)
          and path != Path("/var/packages") and not str(path).startswith("/var/packages/"))
 
 
 def catalog_filesystem(fd):
-    # A mountpoint path alone cannot distinguish a different mount under
-    # the same name. Identify the held executable's mount in our namespace.
+    # Match the held mount ID, not just its path.
     with open(f"/proc/self/fdinfo/{fd}", "rb") as stream:
         mount, = [line.split()[1] for line in stream if re.fullmatch(rb"mnt_id:\s+[0-9]+\n", line)]
     with open("/proc/self/mountinfo", "rb") as stream:
@@ -440,8 +432,7 @@ def verify_inactive_catalog(product, excluded, binding, pin, store, members, sta
         index = read(store, inactive_name(INDEX), 2 << 20)
         need((len(index), sha(index)) == members[INDEX])
         need(check() == measured)
-        # Only the approved product's bounded stdin catalog reader. It sees
-        # neither a data path nor account files, and receives no write action.
+        # Pass only a bounded index and binding; never pass paths or credentials.
         need(catalog(exe, binding, index) == members)
         need(check() == measured)
         if hold:
@@ -449,7 +440,7 @@ def verify_inactive_catalog(product, excluded, binding, pin, store, members, sta
             hold.callback(lambda: need(check() == measured))
 
 
-def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False, emit=False, review=None, product=None, bytes_only=False, returning=False):
+def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False, emit=False, review=None, product=None, byte_ids=None, returning=False):
     # Read only the original media name, never inspect or follow it.
     binding = json.loads(original)
     need(type(binding) is dict and binding.get("largeMediaProfile") == "mounted-media-v1")
@@ -510,7 +501,7 @@ def prepare_cold(record, pin, candidates, original, output, base, seen, device, 
                                       {"folder": folder, "regular": regular}, hold, stack,
                                       check, pin, cold_device=device, journal=journal, inspect=inspect,
                                       emit=emit, review=review, legacy=record["format"] != V2,
-                                      audit=check_catalog if product is not None else None, bytes_only=bytes_only,
+                                      audit=check_catalog if product is not None else None, byte_ids=byte_ids,
                                       returning=returning)
     verify()
     return result
@@ -550,8 +541,7 @@ def publish(parent, pending, name):
 
 
 def installed(tool_pin, lifecycle_pin):
-    # Use DSM's volume-installed FHS links, never a caller-selected state
-    # path. Recheck both links even when they still point at the same names.
+    # Recheck both DSM FHS links; never take custom state paths.
     base = Path("/var/packages/Happy")
     script = Path(__file__).resolve(strict=True)
     code = script.with_name("lifecycle.py")
@@ -593,8 +583,7 @@ class RecipientDiffers(ValueError):
 
 
 def cold_record(pair, expected, live):
-    # The independently retained receipt authenticates the expected whole
-    # streams. Never let a receipt choose a path or an archive member.
+    # Receipt pins whole streams, never chooses paths or members.
     raw = read(pair, "receipt.json", 1024)
     need(sha(raw) == expected)
     cold = json.loads(raw)
@@ -606,8 +595,7 @@ def cold_record(pair, expected, live):
 
 
 def materialize(pair, role, source, members, fd, hooks):
-    # Member names, sizes and order come from the live profile or V2 inventory, never
-    # from a tar parser. No links, path interpretation or metadata replay.
+    # Use only profile or V2 inventory names and sizes. No extraction.
     archive_name = "app" if role == "app" else "media"
     prefix = "happy/" if role == "app" else STORE+"/"
     created = {}
@@ -705,7 +693,9 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id, *, emit=Fal
 
 
 def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest, *,
-                     cold_device=None, journal=None, inspect=False, emit=False, review=None, legacy=False, audit=None, bytes_only=False, returning=False):
+                     cold_device=None, journal=None, inspect=False, emit=False, review=None, legacy=False, audit=None, byte_ids=None, returning=False):
+    # None: not a byte check. Empty: final pair. Triple: interrupted layout and current IDs.
+    bytes_only = byte_ids is not None
     need(not bytes_only or (cold_device is not None and journal is None and audit is None and not legacy))
     reviewing = (audit is not None and not inspect) or bytes_only
     need(audit is None or (cold_device is not None and (inspect or journal is None)))
@@ -757,11 +747,12 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         tag = "happy-dsm-inactive-cold-v2"
     check()
 
-    staged = {}
+    staged, observed = {}, {}
     for role, (parent, parent_fd) in parents.items():
         name = ".happy-"+role+".incomplete"
         if reviewing:
-            name = "happy-"+role+".inactive"
+            if not byte_ids or (role == "app" and byte_ids[0] == "app-renamed"):
+                name = "happy-"+role+".inactive"
             need(os.listdir(parent_fd) == [name])
         elif resuming:
             names = os.listdir(parent_fd)
@@ -779,6 +770,10 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         st = os.fstat(fd)
         need(st.st_dev == os.fstat(parent_fd).st_dev and st.st_uid == os.getuid()
              and stat.S_IMODE(st.st_mode) == 0o700 and (existing or not os.listdir(fd)))
+        if byte_ids:
+            need(f"{st.st_dev}:{st.st_ino}" == byte_ids[1 if role == "app" else 2])
+            observed[fd] = stamp(st)
+            observed[parent_fd] = stamp(os.fstat(parent_fd))
         source, members, _ = profiles[role]
         if existing:
             root = Path(f"/proc/self/fd/{fd}")
@@ -805,6 +800,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
                 kind = "app" if role == "app" else "media"
                 need(archive(pair, kind, root, members, False, inactive=True) == expected)
             need(all(stamp((root/n).lstat()) == s for n, s in created.items()))
+        need(all(stamp(os.fstat(fd)) == old for fd, old in observed.items()))
 
     verify(True)
     if bytes_only:
@@ -822,8 +818,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
             os.fsync(log_fd)
             return lambda: verify(False), ticket
         if review is not None:
-            # Only recover publication of this one previously synced journal.
-            # No destination is renamed or written by this operation.
+            # Publish the synced journal only; never move either candidate.
             pending = Path(f"/proc/self/fd/{log_fd}")/".inactive-v2.pending"
             with os.fdopen(os.open(pending, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as file:
                 meta = os.fstat(file.fileno())
@@ -1116,6 +1111,9 @@ def main():
                                          "create-v2", "compare-v2", "verify-cold-v2", "prepare-cold-v2", "prepare-cold-v1",
                                          "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2",
                                          "finish-staged-checkpoint-v2", "return-inactive-v2"])
+    parser.add_argument("--inspect-incomplete", nargs=3, action="append", default=[],
+                        metavar=("LAYOUT","APP_ID","STORE_ID"),
+                        help="verify-cold-v2 bytes only: both-staged or app-renamed and both current child DEV:INO. No resume.")
     parser.add_argument("--emit-pending-review", action="count", default=0)
     parser.add_argument("--emit-final-review", action="count", default=0)
     parser.add_argument("--next-catalog-product", nargs=3, action="append", default=[],
@@ -1162,6 +1160,9 @@ def main():
         options = (args.candidate_app, args.candidate_store, args.candidate_app_id, args.candidate_store_id)
         candidates = None
         bytes_only = args.mode == "verify-cold-v2" and any(options)
+        partial = args.inspect_incomplete
+        if partial:
+            need(bytes_only and len(partial) == 1 and partial[0][0] in ("both-staged", "app-renamed"))
         if preparing or bytes_only:
             need(all(len(x) == 1 for x in options))
             candidates = {"app": (Path(args.candidate_app[0]), args.candidate_app_id[0]),
@@ -1213,7 +1214,7 @@ def main():
             return
         if bytes_only:
             verify_cold(args, candidates)
-            print("inactive-v2-bytes-only")
+            print("incomplete-v2-bytes-only "+partial[0][0] if partial else "inactive-v2-bytes-only")
             return
         if args.mode == "verify-cold-v2":
             print("cold-verified-v2", verify_cold(args))
