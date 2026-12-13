@@ -242,6 +242,56 @@ class Join(unittest.TestCase):
                     self.join(self.a)
                 self.assertFalse(self.a.output.exists())
 
+    def test_architecture_specific_records_cannot_change_the_shared_linux_unit(self):
+        path = self.a.output.parent/"happy-native-v1-linux-arm64.tar.gz"
+        with tarfile.open(path) as tar:
+            parts = {m.name:tar.extractfile(m).read() for m in tar}
+        inventory = self.evidence/"arm64-inventory.json"
+        data = json.loads(inventory.read_bytes())
+        doc = json.loads(parts["manifest.json"])
+        name = "happy.service.in"
+        parts[name] = b"earlier unit\n"
+        for records in (data["payloadFiles"], doc["files"]):
+            member = next(r for r in records if r["path"] == name)
+            member.update(sha256=digest(parts[name]), size=len(parts[name]))
+        inventory.write_text(json.dumps(data))
+        parts["manifest.json"] = json.dumps(doc).encode()
+        old = digest(path.read_bytes())
+        path.write_bytes(archive(parts))
+        sums = self.a.native_checksums
+        sums.write_text(sums.read_text().replace(old, digest(path.read_bytes())))
+        with self.assertRaisesRegex(ValueError, "Linux native pair differs"):
+            self.join(self.a)
+        self.assertFalse(self.a.output.exists())
+
+    def test_reverify_requires_one_source_epoch_across_both_native_inventories(self):
+        self.join(self.a)
+        cohort = json.loads(self.a.output.read_bytes())
+        proof = self.check["verify_candidate"](cohort, self.a.apk_root)
+        linux = [p for p in proof if p["platform"] == "linux"]
+        self.assertEqual(len(linux), 2)
+        for row in linux:
+            self.assertEqual(set(row), {"platform", "architecture", "artifactSHA256", "happySHA256",
+                                        "helperSHA256", "nativeInventorySHA256"})
+        path = self.evidence/"amd64-inventory.json"
+        inv = json.loads(path.read_bytes())
+        inv["sourceDateEpoch"] += 1
+        for kind in ("product", "helper"):
+            record = self.evidence/f"amd64-{kind}.json"
+            obj = json.loads(record.read_bytes())
+            obj["sourceDateEpoch"] = inv["sourceDateEpoch"]
+            record.write_text(json.dumps(obj))
+            inv[kind]["verificationSHA256"] = digest(record.read_bytes())
+        path.write_text(json.dumps(inv))
+        row = next(r for r in cohort["artifacts"] if r["platform"] == "linux" and r["architecture"] == "amd64")
+        row["nativeInventorySHA256"] = digest(path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "Linux native pair differs"):
+            self.check["verify_candidate"](cohort, self.a.apk_root)
+        self.a.output = self.a.output.with_name("mixed-epoch-draft")
+        with self.assertRaisesRegex(ValueError, "Linux native pair differs"):
+            self.join(self.a)
+        self.assertFalse(self.a.output.exists())
+
     def test_tagged_owner_cannot_join_ordinary_native_inventory(self):
         evidence = self.evidence/"arm64-product.json"
         inv = self.evidence/"arm64-inventory.json"

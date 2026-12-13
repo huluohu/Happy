@@ -178,6 +178,9 @@ def linux_programs(outer, doc, row, wanted):
              and settings["vcs"] == "git" and settings["vcs.modified"] == "false"
              and settings["vcs.revision"] == doc["sourceCommit"], "native "+kind+" build identity differs")
     linux_payload(outer, inventory, records)
+    # Only these already-checked, architecture-independent values travel to
+    # the pair comparison. Never resolve producer-side payload source paths.
+    result["_linuxShared"] = (epoch, records["happy.service.in"]["sha256"])
     result["nativeInventorySHA256"] = row["nativeInventorySHA256"]
     return result
 
@@ -628,8 +631,12 @@ def verify_candidate(c, apk_root, *, fnos_pin=None):
         need(singles == len(packages) == 2 and all(p.get(k) for p in packages for k in required),
              "incomplete independent native QPKG pair")
     qdk_pair(proof)
-    need(len({"nativeInventorySHA256" in r for r in rows if r["platform"] == "linux"}) == 1,
-         "incomplete Linux inventory pair")
+    inventories = {"nativeInventorySHA256" in r for r in rows if r["platform"] == "linux"}
+    need(len(inventories) == 1, "incomplete Linux inventory pair")
+    if True in inventories:
+        shared = [p.pop("_linuxShared") for p in proof if p["platform"] == "linux"]
+        need(len(shared) == 2 and shared[0] == shared[1],
+             "Linux native pair differs in source epoch or service template")
     if fnos_pin is not None:
         index, = [i for i, r in enumerate(rows) if r["platform"] == "fnos"]
         fpk = rows[index]
