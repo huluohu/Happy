@@ -134,12 +134,14 @@ def encode_receipt(record):
 
 
 def install(root, project, port, image, *, apply=False, resume_start=False, check_owner_status=False,
-            check_owner_login=False, execute=run, read_credentials=prompt_owner, execute_owner_login=run_owner_login):
+            check_owner_login=False, expect_tcp_rule=None, execute=run,
+            read_credentials=prompt_owner, execute_owner_login=run_owner_login):
     require(os.getenv("HAPPY_COMPOSE_MODE", "happy-loopback-template") in ("", "happy-loopback-template"))
     require(not (check_owner_status or check_owner_login) or
             (not apply and not resume_start and not (check_owner_status and check_owner_login)))
     require(re.fullmatch(MOUNT.PROJECT, project) and re.fullmatch(IMAGE, image) and 1 <= port <= 65535)
     require(not check_owner_login or port >= 1024)
+    require(expect_tcp_rule is None or check_owner_login)
     base = root / "docker-compose.yml"
     require(os.pathsep not in str(base) and "\n" not in str(base) and "\r" not in str(base))
     volume = project + "_happy_data"
@@ -235,24 +237,32 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
 
         checkpoint(fixed, container, frozen, override)
         if check_owner_login:
+            rule_path = Path(expect_tcp_rule) if expect_tcp_rule is not None else None
+            rule_record, rule = expected_tcp_rule(rule_path) if rule_path is not None else (None, None)
+
+            def login_checkpoint():
+                checkpoint(fixed, container, frozen, override)
+                require(check(container, nonce, ("running",), path, epoch=True) == started)
+                require(rule_path is None or PIN.snapshot(rule_path) == rule_record)
+
             started = check(container, nonce, ("running",), path, epoch=True)
             status = call(["docker", "container", "exec", container, "/usr/local/bin/happy",
                            "owner-enrollment-status", "--listen", f"127.0.0.1:{port}"], timeout=5)
             require(status == "owner_enrolled_login_not_checked\n")
-            checkpoint(fixed, container, frozen, override)
-            require(check(container, nonce, ("running",), path, epoch=True) == started)
-            payload = read_credentials()
-            require(isinstance(payload, bytes) and 0 < len(payload) <= 4096)
-            checkpoint(fixed, container, frozen, override)
-            require(check(container, nonce, ("running",), path, epoch=True) == started)
+            login_checkpoint()
+            payload = owner_login_payload(read_credentials(), rule)
+            login_checkpoint()
             result = execute_owner_login([*docker, "container", "exec", "-i", container, "/usr/local/bin/happy",
                                           "owner-login-check", "--listen", f"127.0.0.1:{port}"],
                                          env=env, timeout=20, payload=payload)
             del payload
-            checkpoint(fixed, container, frozen, override)
-            require(check(container, nonce, ("running",), path, epoch=True) == started
-                    and result == b"owner_login_verified_and_signed_out\n")
-            print("install_owner_login_verified_and_signed_out; upgrade_and_restore_not_checked", flush=True)
+            login_checkpoint()
+            expected = (b"owner_login_and_tcp_rule_verified_and_signed_out\n" if rule is not None
+                        else b"owner_login_verified_and_signed_out\n")
+            require(result == expected)
+            print(("install_owner_login_and_one_tcp_rule_verified_and_signed_out; other_configuration_not_checked"
+                   if rule is not None else
+                   "install_owner_login_verified_and_signed_out; upgrade_and_restore_not_checked"), flush=True)
             return
         if check_owner_status:
             started = check(container, nonce, ("running",), path, epoch=True)
@@ -337,10 +347,15 @@ def main():
                       help="report account enrollment mode in the receipted running container on the reviewed local Docker socket")
     mode.add_argument("--check-owner-login", action="store_true",
                       help="verify and sign out one real administrator session in the receipted running container")
+    parser.add_argument("--expect-tcp-rule", action="append",
+                        help="with --check-owner-login, verify one 0600 JSON file: kind=tcp, name, listen, target, enabled (boolean)")
     args = parser.parse_args()
+    if args.expect_tcp_rule is not None and (len(args.expect_tcp_rule) != 1 or not args.check_owner_login):
+        parser.error("supply one --expect-tcp-rule only with --check-owner-login")
     try:
         install(ROOT, args.project, args.port, args.image, apply=args.apply, resume_start=args.resume_start,
-                check_owner_status=args.check_owner_status, check_owner_login=args.check_owner_login)
+                check_owner_status=args.check_owner_status, check_owner_login=args.check_owner_login,
+                expect_tcp_rule=args.expect_tcp_rule[0] if args.expect_tcp_rule else None)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, KeyboardInterrupt, getpass.GetPassWarning, subprocess.SubprocessError):
         print("install_refused_or_unverified; inspect the named resources before retrying", file=sys.stderr)
         return 1

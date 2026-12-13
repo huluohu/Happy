@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("install_local", ROOT / "docker/install-local.py")
@@ -20,7 +21,7 @@ IMAGE, CONTAINER = "sha256:" + "a" * 64, "b" * 64
 
 
 class InstallLocal(unittest.TestCase):
-    def scenario(self, fault="", apply=False, resume_fault=None, owner_status=None, login=None):
+    def scenario(self, fault="", apply=False, resume_fault=None, owner_status=None, login=None, tcp=False):
         events = []
         epoch = "2026-11-30T05:00:00.123456789Z"
         info = {"epoch": epoch, "id": "", "status": "", "nonce": "", "mount": "/var/lib/docker/volumes/pinned/_data"}
@@ -137,8 +138,19 @@ class InstallLocal(unittest.TestCase):
 
         payload = b'{"username":"synthetic-owner","password":"private-fixture-secret"}'
 
+        rule = {"kind": "tcp", "name": "private-fixture-rule", "listen": "127.0.0.1:23101",
+                "target": "127.0.0.1:23102", "enabled": False}
+
+        def replace_rule():
+            copy = root / "replacement.json"
+            copy.write_bytes(rule_path.read_bytes())
+            copy.chmod(0o600)
+            copy.replace(rule_path)
+
         def credentials():
             events.append("owner-prompt")
+            if login == "rule-replaced-at-prompt":
+                replace_rule()
             if login == "local-volume-options-after-prompt":
                 info["options"] = {"type": "tmpfs", "device": "tmpfs"}
             if login == "restart-before":
@@ -152,12 +164,21 @@ class InstallLocal(unittest.TestCase):
             self.assertEqual(argv, ["docker", "--host", "unix:///var/run/docker.sock", "container", "exec",
                                    "-i", CONTAINER, "/usr/local/bin/happy", "owner-login-check",
                                    "--listen", f"127.0.0.1:{PORT}"])
-            self.assertEqual(payload, b'{"username":"synthetic-owner","password":"private-fixture-secret"}')
+            if tcp:
+                self.assertEqual(json.loads(payload), {"username": "synthetic-owner",
+                                 "password": "private-fixture-secret", "tcpRule": rule})
+                self.assertNotIn(rule["name"], repr((argv, env)))
+            else:
+                self.assertEqual(payload, b'{"username":"synthetic-owner","password":"private-fixture-secret"}')
             self.assertNotIn("private-fixture-secret", repr(env))
             self.assertEqual(timeout, 20)
             events.append("owner-login")
             if login == "restart-after":
                 info["epoch"] = "2026-11-30T05:01:00Z"
+            if login == "rule-replaced-after":
+                replace_rule()
+            if tcp and login != "login-only-reply":
+                return b"owner_login_and_tcp_rule_verified_and_signed_out\n"
             return b"owner_login_verified_and_signed_out\n" if login != "bad-reply" else b"invalid\n"
 
         output = io.StringIO()
@@ -195,6 +216,29 @@ class InstallLocal(unittest.TestCase):
                 before = len(events)
                 if login is not None:
                     info["status"] = "running"
+                    if tcp:
+                        rule_path = root / "expected.json"
+                        raw = json.dumps(rule)
+                        if login == "rule-duplicate":
+                            raw = '{"kind":"tcp",' + raw[1:]
+                        rule_path.write_text(raw)
+                        rule_path.chmod(0o644 if login == "rule-public" else 0o600)
+                        args = ["install-local.py", "--project", PROJECT, "--port", str(PORT), "--image", IMAGE,
+                                "--check-owner-login", "--expect-tcp-rule", str(rule_path)]
+                        install = MODULE.install
+
+                        def controlled(*positional, **kwargs):
+                            return install(*positional, **kwargs, execute=driver, read_credentials=credentials,
+                                           execute_owner_login=login_check)
+
+                        errors = io.StringIO()
+                        with patch.object(MODULE, "ROOT", root), patch.object(MODULE, "install", controlled), \
+                                patch("sys.argv", args), contextlib.redirect_stderr(errors):
+                            self.assertEqual(MODULE.main(), 0 if login == "ok" else 1)
+                        for private in (rule["name"], rule["listen"], "private-fixture-secret", str(rule_path)):
+                            self.assertNotIn(private, errors.getvalue() + output.getvalue())
+                        return events[before:], output.getvalue()
+
                     def verify():
                         MODULE.install(root, PROJECT, PORT, IMAGE, check_owner_login=True, execute=driver,
                                        read_credentials=credentials, execute_owner_login=login_check)
@@ -359,6 +403,34 @@ class InstallLocal(unittest.TestCase):
                 self.assertEqual(events.count("owner-prompt"), int(fault not in ("remote", "unenrolled")))
                 self.assertNotIn("install_owner_login_verified_and_signed_out", output)
                 self.assertFalse({"create", "new-volume", "start-exact"} & set(events))
+
+    def test_local_owner_matches_one_saved_tcp_rule_only_on_exact_receipt(self):
+        for case in ("ok", "login-only-reply", "rule-replaced-at-prompt", "rule-replaced-after",
+                     "rule-duplicate", "rule-public", "restart-before", "restart-after", "remote"):
+            with self.subTest(case=case):
+                events, output = self.scenario(resume_fault="running", login=case, tcp=True)
+                self.assertEqual(events.count("owner-prompt"), int(case not in ("rule-duplicate", "rule-public", "remote")))
+                self.assertEqual(events.count("owner-login"), int(case in (
+                    "ok", "login-only-reply", "rule-replaced-after", "restart-after")))
+                self.assertEqual("install_owner_login_and_one_tcp_rule_verified_and_signed_out" in output, case == "ok")
+                self.assertNotIn("install_owner_login_verified_and_signed_out", output)
+                self.assertFalse({"new-volume", "start-exact", "create"} & set(events))
+
+    def test_expect_tcp_rule_requires_exclusive_login_before_engine_access(self):
+        for opts in ({}, {"check_owner_status": True}, {"resume_start": True}, {"apply": True},
+                     {"check_owner_login": True, "apply": True}):
+            with self.subTest(opts=opts), self.assertRaises(ValueError):
+                MODULE.install(ROOT, PROJECT, PORT, IMAGE, expect_tcp_rule="unused",
+                               execute=lambda *_a, **_kw: self.fail("unexpected engine call"), **opts)
+
+    def test_rule_cli_rejects_duplicate_or_missing_login_before_install(self):
+        base = ["install-local.py", "--project", PROJECT, "--image", IMAGE, "--expect-tcp-rule", "first"]
+        for opts in ([], ["--check-owner-status"], ["--check-owner-login", "--expect-tcp-rule", "second"]):
+            with self.subTest(opts=opts), patch("sys.argv", base + opts), patch.object(MODULE, "install") as install, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
+                MODULE.main()
+            self.assertEqual(stopped.exception.code, 2)
+            install.assert_not_called()
 
     def test_ready_is_refused_when_health_is_lost_during_final_checkpoint(self):
         for kwargs in ({"fault": "lost-health-at-checkpoint", "apply": True},
