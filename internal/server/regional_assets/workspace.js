@@ -2163,8 +2163,31 @@
           }
         }
         if (!s.connected) {
-          button(actions, t(ref115?"reference115Consent":provider==="alipan-reference"?"alipanReferenceConsent":"authorize"), async () => {
-            const consent = await (await req(provider, "begin", {})).json();
+          const authorize=button(actions, t(ref115?"reference115Consent":provider==="alipan-reference"?"alipanReferenceConsent":"authorize"), async () => {
+            const current=()=>authorize.isConnected&&!document.hidden;
+            if(openAli){
+              if(!current())return;
+              if(s.available!==true||s.connected!==false||typeof s.folder!=="string"||
+                 !/^[A-Za-z0-9_-]{1,192}$/.test(s.folder)||s.folder==="root"||
+                 Object.keys(s).some(key=>!["available","connected","folder"].includes(key)))throw Error();
+              // Begin replaces this owner's lease. Another tab may already
+              // have connected while this page was showing an old prompt.
+              const now=await readAlipanGrant(s.folder,true);
+              if(!current())return;
+              if(!now)throw Error();
+              if(now.connected){
+                await paint(null,now);
+                report("");
+                return;
+              }
+            }
+            const response=await req(provider, "begin", {});
+            const consent=await response.json();
+            if(openAli){
+              if(!current())return;
+              if(response.status!==200||response.redirected||consent?.folder!==s.folder||
+                 typeof consent.url!=="string"||Object.keys(consent).length!==2)throw Error();
+            }
             const url = new URL(consent.url);
             if (url.protocol !== "https:" || url.username || url.password) throw Error();
             if (provider==="alipan-reference"||ref115) {

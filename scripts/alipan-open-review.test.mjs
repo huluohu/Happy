@@ -268,12 +268,12 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
    history:{replaceState:(_a,_b,url)=>nav.push(url)},window:{},document:{getElementById:()=>notice}});
   if(["refused","bad-state","duplicate","wrong-folder"].includes(mode)){
    assert.equal(notice.textContent,"consentfail");
-   assert.deepEqual(calls,mode==="wrong-folder"?["status","begin","complete"]:["status","begin"]);
+   assert.deepEqual(calls,mode==="wrong-folder"?["status","status","begin","complete"]:["status","status","begin"]);
    assert.equal(nav.at(-1),cb);return;
   }
   assert.equal(nav.at(-1),"/cloud-storage");
   await mount();
-  assert.deepEqual(calls,["status","begin","complete","status"]);
+  assert.deepEqual(calls,["status","status","begin","complete","status"]);
   await button("browse").click();
   const old=button("download");
   if(mode==="detached"||mode==="prior-receipt"){
@@ -295,7 +295,7 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
   assert.ok(pane().all().some(n=>n.textContent?.startsWith(mode==="conflict"?"importCheck":"importSuccess")));
   await button("disconnect").click();
   await old.click();
-  assert.deepEqual(calls,["status","begin","complete","status","list","download","import","disconnect","status"]);
+  assert.deepEqual(calls,["status","status","begin","complete","status","list","download","import","disconnect","status"]);
   assert.ok(button("authorize"));
  });
 }
@@ -411,3 +411,59 @@ test("Alipan connection checks are localized",()=>{
   assert.equal(labels.size,6);
  }
 });
+
+// Tab B may already have authorized this same local owner while A was idle.
+// Replacing an existing grant would also cancel B's active requests.
+for(const mode of ["authorized-elsewhere","current","unreadable","pending","other-folder","displaced","hidden",
+  "redirect","retired","renamed","no-folder","retired-after-begin","forbidden","extra","missing-authorized"]){
+ test("Alipan official reconnect: "+mode,async()=>{
+  const root=new Element("main"),body=new Element("body"),notice=new Element("p");
+  body.append(root);body.append(notice);
+  const pane=()=>root.all().find(n=>n.id==="provider-alipan-open");
+  const button=name=>pane().all().find(n=>n.tag==="button"&&n.textContent===name);
+  const prefix="/api/cloud-storage/alipan-open/",calls=[],nav=[];
+  const off={available:true,connected:false,folder:"approved"};
+  const reply=(data,status=200,redirected=false)=>({ok:status===200,status,redirected,json:async()=>data});
+  const url="https://openapi.alipan.com/oauth/authorize?state="+"a".repeat(43);
+  const doc={body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)};
+  const fetch=async(path,init)=>{
+   if(path==="/api/state")return reply({sessionStamp:"owned"});
+   if(!path.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
+   const op=path.slice(prefix.length);
+   calls.push(op);
+   if(op==="status"){
+    if(calls.length===1)return reply(off);
+    if(mode==="authorized-elsewhere")return reply({...off,connected:true,authorized:true});
+    if(mode==="missing-authorized")return reply({...off,connected:true});
+    if(mode==="pending")return reply({...off,awaiting:true});
+    if(mode==="other-folder")return reply({...off,folder:"other"});
+    if(mode==="unreadable")throw Error();
+    if(mode==="forbidden")return reply({},403);
+    if(mode==="displaced")button("authorize").remove();
+    if(mode==="hidden")doc.hidden=true;
+    return reply(off,200,mode==="redirect");
+   }
+   if(op==="begin"){
+    if(mode==="retired-after-begin")button("authorize").remove();
+    if(mode==="no-folder")return reply({url});
+    if(mode==="extra")return reply({folder:off.folder,url,handle:"ignored"});
+    return reply({folder:mode==="renamed"?"other":off.folder,url});
+   }
+   throw Error(op);
+  };
+  await vm.runInNewContext(source,{fetch,URL,location:{assign:v=>nav.push(v)},structuredClone,
+   window:{setInterval(){}},document:doc});
+  const original=button("authorize");
+  if(mode==="retired")original.remove();
+  await original.click();
+  if(mode==="authorized-elsewhere"){
+   assert.ok(button("browse"));assert.ok(button("disconnect"));assert.equal(button("authorize"),undefined);
+   await original.click();
+  }
+  const expected=["status"];
+  if(mode!=="retired")expected.push("status");
+  if(["current","renamed","no-folder","retired-after-begin","extra"].includes(mode))expected.push("begin");
+  assert.deepEqual(calls,expected);
+  assert.deepEqual(nav,mode==="current"?[url]:[]);
+ });
+}
