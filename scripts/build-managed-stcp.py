@@ -101,8 +101,8 @@ def reviewed_directory(path, private=False):
 def check_file(directory, name, pin, arch):
     # Only fixed names relative to a held directory. Never launch a binary.
     private = name == 'approved.json'
-    binary = name in ('happy', HELPER)
-    limit = {'happy': 128 << 20, HELPER: 96 << 20, 'FRP-LICENSE': 1 << 20,
+    binary = name in ('happy', HELPER, 'frpc')
+    limit = {'frpc': 32 << 20, 'happy': 128 << 20, HELPER: 96 << 20, 'FRP-LICENSE': 1 << 20,
              'managed-stcp.json': 4096, 'approved.json': 96 << 10,
              'frpc-amd64.tar': 34 << 20, 'frpc-arm64.tar': 34 << 20,
              'build-managed-stcp.py': 256 << 10, 'cohort.json': 8192, 'docker-pair.json': 64 << 10}[name]
@@ -368,6 +368,15 @@ STATE = Path('/var/lib/happy-managed-stcp')
 UNIT = Path('/etc/systemd/system/happy-managed-stcp.service')
 
 
+# Installed checker runs standalone, without the source scripts directory.
+# These are frpc binary pins (not archive or frps pins) from the native supplement.
+CLIENT = Path('/usr/local/libexec/happy/frpc')
+CLIENT_PINS = {
+    'amd64': '522352244a4872beaa0ad6fa136c8cc8d2e993e72bcf49f9c8a1d9683770d80e',
+    'arm64': 'b92f35651f25c45a414542d72150474688b6320af03192febcb418e0b4cf2644',
+}
+
+
 def root_directory(path):
     for part in (*reversed(path.parents), path):
         info = part.lstat()
@@ -395,6 +404,16 @@ def root_file(path, limit):
                 info.st_ctime_ns != after.st_ctime_ns or len(raw) != info.st_size):
             raise ValueError
         return raw
+
+
+def service_client(arch, pin):
+    if reviewed_pin(pin) != CLIENT_PINS[arch]:
+        raise ValueError
+    root_path(CLIENT)
+    with reviewed_directory(CLIENT.parent) as fd:
+        check_file(fd, CLIENT.name, pin, arch)
+        if root_file(CLIENT.with_suffix('.sha256'), 80) != (pin + '\n').encode('ascii'):
+            raise ValueError
 
 
 def service_inputs(arch, script_pin, bundle_pin, approval_pin):
@@ -427,9 +446,10 @@ def service(argv, *, check):
         'service prints a unit; service-check also requires its exact root-owned copy. Neither starts it.')
     for name in ('script', 'bundle', 'approved'):
         parser.add_argument('--' + name + '-sha256', required=True)
+    parser.add_argument('--frpc-sha256', help='also require the reviewed native client at every service start')
     args = parser.parse_args(argv)
     try:
-        if sum(word.startswith('--') for word in argv) != 3:
+        if sum(word.startswith('--') for word in argv) != 3 + (args.frpc_sha256 is not None):
             raise ValueError
         script, bundle, approved = map(reviewed_pin, (args.script_sha256, args.bundle_sha256, args.approved_sha256))
         uid, gid = os.geteuid(), os.getegid()
@@ -438,6 +458,10 @@ def service(argv, *, check):
         if host.sysname != 'Linux' or not (0 < uid < 65534 and 0 < gid < 65534):
             raise ValueError
         service_inputs(arch, script, bundle, approved)
+        client_check = ''
+        if args.frpc_sha256 is not None:
+            service_client(arch, args.frpc_sha256)
+            client_check = ' --frpc-sha256 ' + args.frpc_sha256
         owner = KIT / arch / 'happy'
         data = STATE / 'data'
         common = f'--listen=127.0.0.1:16666 --data={data}'
@@ -452,7 +476,7 @@ Group={gid}
 UMask=0077
 WorkingDirectory={data}
 NoNewPrivileges=yes
-ExecStartPre=/usr/bin/python3 -I -B -S {KIT}/build-managed-stcp.py service-check --script-sha256 {script} --bundle-sha256 {bundle} --approved-sha256 {approved}
+ExecStartPre=/usr/bin/python3 -I -B -S {KIT}/build-managed-stcp.py service-check --script-sha256 {script} --bundle-sha256 {bundle} --approved-sha256 {approved}{client_check}
 ExecStartPre={owner} management-tls-check {common}
 ExecStart={owner} {common} --password-policy={data}/password-policy.json --management-origin=https://127.0.0.1:16666 --management-tls-input={data}/management-tls.json --management-trust-ca --frp-managed-stcp-dir={STATE}/profile --frp-managed-stcp-sha256={approved}
 Restart=no

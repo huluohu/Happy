@@ -216,6 +216,12 @@ python3 scripts/build-managed-stcp-cohort.py verify-service \
   --script-sha256 "$SCRIPT_SHA" --bundle-sha256 "$BUNDLE_SHA" --approved-sha256 "$APPROVED_SHA"
 ```
 
+若要求本机同时提供两组连接器和访客，在 `service` 和 `service-check` 命令末尾
+都加上 `--frpc-sha256 "$FRPC_SHA"`。使用同一架构经独立核对的
+`clientSupplements` 中的 `frpcSHA256`（不是归档摘要）。生成服务文件和每次启动前
+均检查 `/usr/local/libexec/happy/frpc`、相邻的 `frpc.sha256` 及安装路径。
+这不会安装或启动客户端，也不证明已建立连接。省略此选项时，不要求安装客户端。
+
 请管理员独立核对全部输出、服务账号、路径和摘要，不要直接将账号可写的文件作为
 系统服务。核对无误后原样安装到 `/etc/systemd/system/happy-managed-stcp.service`。
 将命令中的 `service` 改为 `service-check` 可只读复查已安装文件。这个检查不代替

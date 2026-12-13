@@ -112,6 +112,49 @@ class DedicatedService(unittest.TestCase):
                 with self.assertRaises(SystemExit), patch('sys.stderr', StringIO()):
                     managed.service(pins, check=True)
 
+    def test_local_client_pin_is_explicit_arch_bound_and_rechecked(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        release = runpy.run_path(str(SCRIPT.with_name('frp-native-supplement.py')))
+        self.assertEqual(managed.VERSION, 'v' + release['VERSION'])
+        for arch, machine in (('amd64', 'x86_64'), ('arm64', 'aarch64')):
+            pin = release['PINS'][arch][2]
+            base = ['--script-sha256', '1'*64, '--bundle-sha256', '2'*64,
+                    '--approved-sha256', '3'*64]
+            pins = base + ['--frpc-sha256', pin]
+            client = Path('/') / release['HELPERS'] / 'frpc'
+            installed = {client.with_suffix('.sha256'): (pin + '\n').encode()}
+            with self.subTest(arch=arch), patch.object(managed.os, 'uname') as host, \
+                 patch.object(managed.os, 'geteuid', return_value=1201), \
+                 patch.object(managed.os, 'getegid', return_value=1202), \
+                 patch.object(managed, 'service_inputs'), patch.object(managed, 'root_path') as checked, \
+                 patch.object(managed, 'root_file', side_effect=lambda path, limit: installed[path]), \
+                 patch.object(managed, 'reviewed_directory') as directory, \
+                 patch.object(managed, 'check_file') as binary, patch('sys.stderr', StringIO()):
+                host.return_value.sysname, host.return_value.machine = 'Linux', machine
+                output = StringIO()
+                with redirect_stdout(output):
+                    managed.service(pins, check=False)
+                checked.assert_called_once_with(client)
+                directory.assert_called_once_with(client.parent)
+                binary.assert_called_once_with(directory.return_value.__enter__.return_value, 'frpc', pin, arch)
+                unit = output.getvalue()
+                self.assertEqual(unit.count('--frpc-sha256'), 1)
+                command = next(line.split() for line in unit.splitlines() if ' service-check ' in line)
+                self.assertEqual(command[6:], pins)
+                installed[managed.UNIT] = unit.encode()
+                managed.service(command[6:], check=True)
+                self.assertEqual(binary.call_count, 2)
+                with self.assertRaises(SystemExit):
+                    managed.service(base, check=True)
+                for wrong in (pins + pins[-2:], base + ['--frpc-sha256', '4'*64],
+                              base + ['--frpc-sha256', release['PINS'][arch][3]]):
+                    with self.assertRaises(SystemExit):
+                        managed.service(wrong, check=False)
+                installed[client.with_suffix('.sha256')] = b'0'*64 + b'\n'
+                with self.assertRaises(SystemExit):
+                    managed.service(pins, check=True)
+
     def test_install_authority_requires_root_and_fixed_unaliased_paths(self):
         import stat
         from types import SimpleNamespace
@@ -186,6 +229,30 @@ class Review(unittest.TestCase):
             return
         self.assertEqual((p.returncode, p.stderr), (0, ''))
         return json.loads(p.stdout)
+
+    def test_local_client_requires_real_install_bytes_and_right_machine(self):
+        client = self.base / 'frpc'
+        sidecar = self.base / 'frpc.sha256'
+        raw = self.helper.read_bytes()
+        pin = sha(raw)
+        sidecar.write_text(pin + '\n')
+        sidecar.chmod(0o644)
+        with patch.object(managed, 'CLIENT', client), patch.object(managed, 'root_path', lambda p: p.lstat()), \
+             patch.dict(managed.CLIENT_PINS, {'amd64': pin, 'arm64': pin}):
+            with self.assertRaises(FileNotFoundError):
+                managed.service_client('amd64', pin)
+            client.write_bytes(raw)
+            client.chmod(0o755)
+            managed.service_client('amd64', pin)
+            with self.assertRaises(ValueError):
+                managed.service_client('arm64', pin)
+            client.chmod(0o644)
+            with self.assertRaises(ValueError):
+                managed.service_client('amd64', pin)
+            client.chmod(0o755)
+            client.write_bytes(raw + b'changed')
+            with self.assertRaises(ValueError):
+                managed.service_client('amd64', pin)
 
     def test_prepare_from_independently_reviewed_bundle_and_four_pins(self):
         for arch in ('amd64', 'arm64'):
