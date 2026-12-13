@@ -832,11 +832,12 @@
             };
             // A failed read may have been transient. Only the owner's explicit
             // refresh can replace a spent verifier for the same exact receipt.
-            if(entry&&baiduPair&&refreshBinding&&scheduledCheck===refreshBinding&&name){
+            if(entry&&refreshBinding&&scheduledCheck===refreshBinding&&name){
               if(statusReply.status!==200||statusReply.redirected||result.active!==false)return;
               // A different revision can only offer a separate, blank check.
               // The same revision cannot change its scope in place.
               if(refreshBinding.receiptRevision===receiptRevision&&changed){
+                if(baiduOutbound)return;
                 retirePairReview();
                 offerPairReload();
                 return;
@@ -874,7 +875,7 @@
             return;
           }
           const mayHaveLostBaiduGrant=provider==="baidu"&&(outbound||pair)&&result.state==="check-remote";
-          if((result.state==="auth-failed"||mayHaveLostBaiduGrant)&&scheduleConnected) {
+          if((result.state==="auth-failed"||mayHaveLostBaiduGrant||restoreCheck)&&scheduleConnected) {
             const view=paintRequest;
             const authorityReply=await req(provider,"status");
             const authority=await authorityReply.json();
@@ -885,7 +886,7 @@
                  authority.authorized===true&&authority.connected===true&&authority.directory===true&&
                  authority.folder===scheduleFolder&&authority.baiduDirectoryGrant===scheduleGrant){
                 restoreCheck();
-              }else{
+              }else if(baiduPair){
                 retirePairReview();
                 offerPairReload();
               }
@@ -2292,17 +2293,21 @@
           const originalDirectory=async selected=>{
             const live=()=>current()&&selected===selection&&picker.isConnected;
             if(!live())return false;
+            let unavailable=false;
             try{
               const reply=await req(provider,"status");
               const state=reply.status===200&&!reply.redirected&&await reply.json();
               if(scope&&(!expected||expected.grant===scope.grant)&&scope===baiduManualFillScope&&state?.available===true&&state.authorized===true&&
                  state.connected===true&&state.directory===true&&state.folder===scope.folder&&
                  state.baiduDirectoryGrant===scope.grant)return live();
-            }catch{ /* A local status failure cannot establish the original directory. */ }
+            }catch(error){
+              // A transient local read failure does not prove loss of consent.
+              unavailable=!error.status||error.status===503;
+            }
             if(live()){
               if(expected){
                 ++selection;
-                await onExpired();
+                await onExpired(false,unavailable);
                 return false;
               }
               closeSelection();
@@ -2411,8 +2416,8 @@
             baiduManualFillScope=Object.freeze({folder:s.folder,grant:s.baiduDirectoryGrant});
             openBaiduScheduleCheck=(review,current,name,mode,receiptRevision,refreshStatus)=>{
               add(review,"p",t("baiduScheduledCheckScope"));
-              mountBaiduVerifier(review,current,(replaced=false)=>{
-                if(mode!=="outbound"||replaced){
+              mountBaiduVerifier(review,current,(replaced=false,unavailable=false)=>{
+                if(mode!=="outbound"||replaced||unavailable){
                   review.replaceChildren();
                   add(review,"p",t("baiduScheduledTaskNotVerified")).setAttribute("role","status");
                   const refresh=button(review,t("baiduScheduledRefreshStatus"),async()=>{
