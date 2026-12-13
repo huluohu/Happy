@@ -485,3 +485,106 @@ for (const mismatch of ["ref", "zone"]) {
     assert.deepEqual(actions, ["descriptor", "descriptor"]);
   });
 }
+
+for (const first of ["answered", "lost"]) {
+  test(
+    "one explicit Cloudflare GET cannot replace a review or survive " + first,
+    async (t) => {
+      t.mock.method(Date, "now", () => Date.parse(fixture.review.observedAt));
+      const context = {
+        session: "a".repeat(64),
+        owner: "b".repeat(64),
+        identityVersion: fixture.review.identityVersion,
+        configVersion: fixture.review.version,
+      };
+      const calls: string[] = [];
+      const h = harness(async () => {});
+      const m = h.mount("CloudflareOperation.vue", {
+        active: true,
+        locale: "en",
+        services: fixture.state.services,
+        context,
+        current: () => context,
+        liveActive: () => true,
+        blocked: false,
+        request: async (
+          action: string,
+          body:
+            | { confirm?: string; readConsent?: boolean; name?: string }
+            | undefined,
+          _c: unknown,
+          _signal: unknown,
+          dispatch?: () => void,
+        ) => {
+          if (action === "descriptor")
+            return {
+              available: true,
+              provider: "cloudflare-v1",
+              maxConcurrent: 2,
+              credentials: [
+                {
+                  ref: fixture.review.credentialRef,
+                  zoneId: fixture.review.zoneId,
+                },
+              ],
+            };
+          if (action === "preview") {
+            calls.push(
+              body?.readConsent && body.name === fixture.review.service
+                ? "read"
+                : "bad",
+            );
+            if (first === "lost" && calls.length === 1) throw Error("no reply");
+            return fixture.review;
+          }
+          if (action === "execute") {
+            dispatch?.();
+            calls.push(body?.confirm === fixture.review.id ? "patch" : "bad");
+            return { job: fixture.receipt };
+          }
+          throw Error(action);
+        },
+        cancelReview: async () => {
+          calls.push("cancel");
+        },
+      });
+      t.after(() => m.app.unmount());
+      await flush();
+      await click(h.id("cf-operation-load"));
+      await set(h.id("cf-operation-service"), fixture.review.service);
+      const consent = h.id("cf-operation-consent");
+      const preview = h.id("cf-operation-preview");
+      const submit = () =>
+        preview.parent!.props.onSubmit({ preventDefault() {} });
+      await set(consent, true);
+      await submit();
+      await flush();
+      await submit();
+      await flush();
+      assert.deepEqual(calls, ["read"]);
+      assert.equal(preview.props.disabled, true);
+      assert.equal((consent as { checked?: boolean }).checked, false);
+      if (first === "lost") {
+        assert.equal(consent.props.disabled, false);
+        await set(consent, true);
+        await submit();
+        await flush();
+      }
+      const expected = first === "lost" ? ["read", "read"] : ["read"];
+      assert.deepEqual(calls, expected);
+      assert.ok(h.id("cf-operation-review"));
+      assert.equal(consent.props.disabled, true);
+      const confirm = h
+        .nodes()
+        .find(
+          (n) => n.type === "button" && n.text === "Confirm one DNS PATCH",
+        )!;
+      await click(confirm);
+      assert.deepEqual(calls, [...expected, "patch"]);
+      await click(h.id("cf-operation-finish"));
+      await submit();
+      assert.deepEqual(calls, [...expected, "patch"]);
+      assert.equal(preview.props.disabled, true);
+    },
+  );
+}

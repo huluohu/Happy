@@ -23,12 +23,15 @@ const spec = f.state.services.find(
   (s: { name: string }) => s.name === f.review.service,
 );
 test("explicit read consent precedes bound review and only one execute can dispatch", async () => {
-  let executes = 0;
+  let executes = 0, reads = 0;
   const controller = new CloudflareController(
     () => c,
     () => true,
     async (action, body, _c, _signal, dispatch) => {
-      if (action === "preview") return f.review;
+      if (action === "preview") {
+        reads++;
+        return f.review;
+      }
       if (action === "execute") {
         executes++;
         dispatch?.();
@@ -43,6 +46,9 @@ test("explicit read consent precedes bound review and only one execute can dispa
   await controller.prepare(spec, false);
   assert.equal(controller.review, null);
   await controller.prepare(spec, true);
+  assert.deepEqual(controller.review, f.review);
+  await controller.prepare(spec, true);
+  assert.equal(reads, 1);
   assert.deepEqual(controller.review, f.review);
   await Promise.all([controller.execute(), controller.execute()]);
   assert.equal(executes, 1);

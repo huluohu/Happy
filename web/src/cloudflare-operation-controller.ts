@@ -116,7 +116,14 @@ export class CloudflareController {
   }
   async prepare(spec: unknown, consent: boolean) {
     const c = this.current();
-    if (!c || !this.active() || this.pending || this.flow || consent !== true)
+    if (
+      !c ||
+      !this.active() ||
+      this.pending ||
+      this.review ||
+      this.flow ||
+      consent !== true
+    )
       return;
     const target = decodeCloudflareDNSSpec(spec);
     if (!target.enabled) return;

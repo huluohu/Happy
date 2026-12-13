@@ -222,11 +222,17 @@ async function prepare(event?: Event) {
     loading.value ||
     historyBusy.value ||
     (event as Event & { isComposing?: boolean })?.isComposing ||
+    controller.review ||
+    controller.flow ||
+    controller.pending ||
+    props.blocked ||
     !available.value ||
     !selected.value ||
     !consent.value
   )
     return;
+  // Spend this one read before dispatch, even if the response is lost.
+  consent.value = false;
   await controller.prepare(toRaw(selected.value), true);
 }
 let focusEpoch = 0;
@@ -383,7 +389,9 @@ onBeforeUnmount(() => {
           id="cf-operation-consent"
           v-model="consent"
           type="checkbox"
-          :disabled="loading || model.pending || !!model.flow || blocked"
+          :disabled="
+            loading || model.pending || !!model.review || !!model.flow || blocked
+          "
         />{{ text.consent }}</label
       >
       <button
@@ -392,6 +400,7 @@ onBeforeUnmount(() => {
           retentionFull ||
           !available ||
           !consent ||
+          !!model.review ||
           historyBusy ||
           model.pending ||
           !!model.flow ||
