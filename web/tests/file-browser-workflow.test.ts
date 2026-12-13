@@ -2346,3 +2346,154 @@ for (const mode of ["review", "late", "unchanged", "sent", "lost"]) {
     );
   });
 }
+
+for (const operation of ["trash", "restore"] as const) {
+  test(
+    "committed catalog barrier after " +
+      operation +
+      " preserves review without stale actions",
+    async (t) => {
+      const { click, set } = await import("./auth-static-harness.ts");
+      const { filePlanDigest } = await import("../src/file-browser-model.ts");
+      const before = { ...renameSource(), trashed: operation === "restore" };
+      const after = { ...before, revision: 2, trashed: !before.trashed };
+      const plan = { ...(await renameFixture()), operation, before, after };
+      plan.digest = await filePlanDigest(plan, 2);
+      const receipt = { ...renameReceipt(plan), operation };
+      const old = { ...renameCatalog(), items: [before] };
+      const fresh = {
+        ...renameCatalog(),
+        version: 4,
+        items: [after],
+        receipts: [receipt],
+      };
+      let current: any = old,
+        downloads = 0;
+      const h = setup((path) => {
+        if (path === "/api/files") {
+          if (!current) throw Error("offline");
+          return current;
+        }
+        if (path.endsWith("/preview")) return plan;
+        if (path.endsWith("/execute")) {
+          current = null;
+          if (operation === "restore") throw Error("lost");
+          return receipt;
+        }
+        if (path.endsWith("/receipt")) return receipt;
+        throw Error("unexpected " + path);
+      });
+      t.after(h.unmount);
+      h.props.transport.download = async () => {
+        downloads++;
+        throw Error("unexpected");
+      };
+      await until(() => !!h.vm.c.snapshot && !h.vm.c.pending);
+      if (before.trashed) await set(h.id("file-filter"), "trash");
+      const action = "file-action-" + before.id;
+      const stale = h.id(action).props.onClick;
+      await click(h.id(action));
+      await until(() => !!h.vm.c.plan && !h.vm.c.pending);
+      await click(await reviewButton(h, "execute"));
+      await until(() => !h.vm.c.pending);
+      if (operation === "restore") {
+        assert.equal(h.vm.c.unknown, true);
+        await click(h.id("file-check"));
+      }
+      await until(() => !h.vm.c.pending && h.vm.c.notice === "committed");
+      const checkLocked = async () => {
+        assert.equal(h.vm.c.unknown, false);
+        assert.equal(h.vm.c.recovery, null);
+        assert.equal(h.vm.c.notice, "committed");
+        assert.equal(h.vm.c.snapshot.version, 3);
+        assert.equal(
+          h.id(action).props.disabled,
+          true,
+          "old file cannot be approved twice",
+        );
+        if (!before.trashed) {
+          assert.ok(h.id("file-download-" + before.id).props.disabled);
+          assert.ok(h.id(renamedAction()).props.disabled);
+          assert.ok(
+            !h
+              .nodes()
+              .some((n: any) => n.props.id === "file-verify-copy-" + before.id),
+          );
+        }
+        assert.ok(h.id("file-catalog-pending"));
+        assert.ok(!h.id("file-refresh").props.disabled);
+        const count = h.calls.length;
+        await stale();
+        await h.vm.c.download(before);
+        assert.equal(downloads, 0);
+        assert.equal(h.calls.length, count);
+      };
+      await checkLocked();
+      for (const bad of [
+        old,
+        { ...old, version: 4 },
+        { ...fresh, storeId: "fs-" + "b".repeat(32), receipts: [] },
+      ]) {
+        current = bad;
+        await click(h.id("file-refresh"));
+        await until(() => !h.vm.c.pending);
+        await checkLocked();
+      }
+      h.props.canManage = false;
+      await flush();
+      assert.equal(h.vm.c.snapshot, null);
+      assert.ok(
+        !h.nodes().some((n: any) => n.props.id === "file-catalog-pending"),
+      );
+      current = old;
+      h.props.canManage = true;
+      await flush();
+      await until(() => !h.vm.c.pending);
+      assert.equal(h.vm.c.snapshot, null);
+      assert.equal(h.vm.c.locked, true);
+      assert.equal(h.vm.c.notice, "committed");
+      current = fresh;
+      await click(h.id("file-refresh"));
+      await until(() => !h.vm.c.pending);
+      await set(h.id("file-filter"), after.trashed ? "trash" : "active");
+      assert.equal(h.vm.c.snapshot.version, 4);
+      assert.ok(!h.id(action).props.disabled);
+      current = old;
+      await click(h.id("file-refresh"));
+      await until(() => !h.vm.c.pending);
+      assert.equal(h.vm.c.snapshot.version, 4);
+      assert.ok(h.id(action).props.disabled);
+      current = { ...fresh, version: 6 };
+      await click(h.id("file-refresh"));
+      await until(() => !h.vm.c.pending);
+      assert.equal(h.vm.c.snapshot.version, 6);
+      assert.ok(!h.id(action).props.disabled);
+      current = fresh;
+      await click(h.id("file-refresh"));
+      await until(() => !h.vm.c.pending);
+      assert.equal(h.vm.c.snapshot.version, 6);
+      assert.ok(h.id(action).props.disabled);
+      if (operation === "restore") h.props.identityVersion = 8;
+      else h.props.sessionStamp = "fresh session";
+      await flush();
+      assert.equal(h.vm.c.snapshot, null);
+      assert.equal(h.vm.c.notice, "");
+      assert.ok(
+        !h.nodes().some((n: any) => n.props.id === "file-catalog-pending"),
+      );
+      current = { ...old, storeId: "fs-" + "c".repeat(32) };
+      await click(h.id("file-refresh"));
+      await until(() => !h.vm.c.pending);
+      assert.equal(h.vm.c.snapshot.storeId, current.storeId);
+      assert.equal(h.vm.c.locked, false);
+      assert.equal(
+        h.calls.filter((x) => x.path.endsWith("/execute")).length,
+        1,
+      );
+      assert.equal(
+        h.calls.filter((x) => x.path.endsWith("/preview")).length,
+        1,
+      );
+    },
+  );
+}

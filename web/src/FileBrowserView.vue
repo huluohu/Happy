@@ -812,6 +812,18 @@ defineExpose({ c, name, query, requestDiscard });
     <p v-if="c.snapshot?.observation === 'last_verified'" role="status">
       {{ t("lastVerified") }}
     </p>
+    <p
+      v-if="
+        canManage &&
+        c.awaitingCommittedCatalog &&
+        !c.pending &&
+        !c.snapshot?.blocked
+      "
+      id="file-catalog-pending"
+      role="status"
+    >
+      {{ t("catalogAwaitRefresh") }}
+    </p>
     <div v-if="c.unknown || c.recovery" role="status" aria-live="polite">
       <p>{{ t("unknown") }}</p>
       <button

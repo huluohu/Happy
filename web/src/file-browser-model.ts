@@ -806,6 +806,18 @@ export class FileBrowserController {
   snapshot: FileSnapshot | null = null;
   private withdrawnStore: Pick<FileSnapshot, "storeId" | "blocked"> | null =
     null;
+  // A committed receipt settles the operation, not the freshness of the
+  // listing. Keep only a session-local lower bound, never a replacement row.
+  private committedCatalog: {
+    storeId: string;
+    version: number;
+    fileId: string;
+    revision: number;
+    waiting: boolean;
+  } | null = null;
+  get awaitingCommittedCatalog() {
+    return this.committedCatalog?.waiting === true;
+  }
   get needsCatalogReload() {
     return this.withdrawnStore !== null;
   }
@@ -925,6 +937,7 @@ export class FileBrowserController {
       this.externallyBlocked ||
       !!this.snapshot?.blocked ||
       !!this.withdrawnStore?.blocked ||
+      this.awaitingCommittedCatalog ||
       this.pending ||
       this.unknown ||
       this.awaiting
@@ -1147,8 +1160,28 @@ export class FileBrowserController {
       );
       if (!this.live(op)) return;
       const expected = this.snapshot ?? this.withdrawnStore;
-      if (expected && expected.storeId !== s.storeId)
+      const floor = this.committedCatalog;
+      const row = floor
+        ? s.items.find((item) => item.id === floor.fileId)
+        : undefined;
+      if (
+        (expected && expected.storeId !== s.storeId) ||
+        (floor &&
+          (s.storeId !== floor.storeId ||
+            s.version < floor.version ||
+            (row && row.revision < floor.revision)))
+      ) {
+        if (floor) this.committedCatalog = { ...floor, waiting: true };
         throw Error("files_conflict");
+      }
+      if (floor && s.observation === "current") {
+        this.committedCatalog = {
+          ...floor,
+          version: s.version,
+          revision: row?.revision ?? floor.revision,
+          waiting: false,
+        };
+      }
       this.snapshot = s;
       this.withdrawnStore = null;
       this.phase = "idle";
@@ -1379,6 +1412,21 @@ export class FileBrowserController {
       throw Error("files_invalid");
     this.receiptIdentity = { id: r.id, at: r.recordedAt };
     this.unknown = r.status === "unknown";
+    if (r.status === "committed" && r.resultVersion !== null) {
+      this.committedCatalog = {
+        storeId: r.storeId,
+        version: Math.max(
+          r.resultVersion,
+          this.snapshot?.storeId === r.storeId ? this.snapshot.version : 0,
+          this.committedCatalog?.storeId === r.storeId
+            ? this.committedCatalog.version
+            : 0,
+        ),
+        fileId: r.fileId,
+        revision: r.after.revision,
+        waiting: true,
+      };
+    }
     this.notice = r.status;
     this.phase = r.status;
     if (!this.unknown) {
@@ -1399,6 +1447,7 @@ export class FileBrowserController {
       !this.canManage ||
       this.externallyBlocked ||
       this.snapshot?.blocked ||
+      this.awaitingCommittedCatalog ||
       !p ||
       !this.awaiting ||
       p.identityVersion !== this.identityVersion
@@ -1973,6 +2022,7 @@ export class FileBrowserController {
       this.name = "";
       this.snapshot = null;
       this.withdrawnStore = null;
+      this.committedCatalog = null;
       this.error = this.notice = "";
     }
     this.publish();

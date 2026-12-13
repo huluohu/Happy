@@ -153,6 +153,8 @@ const en = {
   historyFile: "File ID in this snapshot",
   historyAll: "All retained receipts",
   historyAbsent: "No matching catalog entry in this snapshot",
+  catalogAwaitRefresh:
+    "Catalog version unconfirmed. The list is read-only until you refresh it and get a current version.",
 };
 type Copy = { [K in keyof typeof en]: string };
 function translated(values: string[]): Copy {
@@ -280,6 +282,7 @@ const zhHans = translated([
   "本次快照中的文件 ID",
   "全部保留回执",
   "本次快照中没有对应的文件记录",
+  "目录版本尚未核实，暂时只读，请刷新以核对最新版本。",
 ]);
 const zhHant = translated([
   "私有檔案",
@@ -401,6 +404,7 @@ const zhHant = translated([
   "本次快照中的檔案 ID",
   "全部保留回執",
   "本次快照中沒有對應的檔案紀錄",
+  "目錄版本尚未核實，暫時唯讀，請重新整理以核對最新版本。",
 ]);
 const lzhHant = translated([
   "私藏檔案",
@@ -522,6 +526,7 @@ const lzhHant = translated([
   "此錄之檔識",
   "所存回執皆列",
   "此錄無對應之檔",
+  "錄本未核，今惟可覽。請重讀以核新版。",
 ]);
 const fr = translated([
   "Fichiers privés",
@@ -643,6 +648,7 @@ const fr = translated([
   "Identifiant du fichier dans cet instantané",
   "Tous les reçus conservés",
   "Aucune entrée correspondante dans cet instantané",
+  "Version non confirmée. Le catalogue est en lecture seule. Actualisez-le pour vérifier la version actuelle.",
 ]);
 const eo = translated([
   "Privataj dosieroj",
@@ -764,6 +770,7 @@ const eo = translated([
   "Dosiera ID en ĉi tiu momentfoto",
   "Ĉiuj konservitaj kvitancoj",
   "Neniu kongrua ero en ĉi tiu momentfoto",
+  "Versio nekonfirmita. La katalogo estas nurlegebla. Refreŝigu ĝin por kontroli la nunan version.",
 ]);
 export const fileMessages: Record<Locale, Copy> = {
   "zh-Hans": zhHans,
