@@ -338,13 +338,19 @@ fi
 [ "$(check_block "$app_device" "$1")" = "$app_block" ] &&
 	[ "$(check_block "$files_device" "$2")" = "$files_block" ] ||
 	refuse 'filesystem UUID or block-device identity changed during inspection'
-[ "$(mount_record /proc/self/mountinfo "$app")" = "$ar" ] && [ "$(mount_record /proc/self/mountinfo "$files")" = "$ur" ] || refuse 'mount identities changed during inspection'
+mounts_ok() {
+	[ "$(mount_record /proc/self/mountinfo "$app")" = "$ar" ] &&
+		[ "$(mount_record /proc/self/mountinfo "$files")" = "$ur" ] ||
+		refuse 'mount identities changed during inspection'
+}
+mounts_ok
 if [ -n "$elf" ]; then
 	[ "$(elf_stamp "$elf")" = "$elf_before" ] || refuse 'installed Happy ELF changed during preflight'
 fi
 if [ "$check_mode" = split-recovery ]; then
 	[ "$(restored_files "$state" "$files" "$uid" "$gid")" = "$folder_stamp" ] ||
 		refuse 'restored file library changed during inspection'
+	mounts_ok
 	if [ -n "$pin" ]; then
 		printf 'Approved disabled HTTPS settings and ELF match.\n'
 	fi
@@ -353,6 +359,7 @@ else
 	first_enrollment_clear "$state"
 	[ "$(happy_split_uci disabled)" = disabled ] ||
 		refuse 'committed or effective activation changed during inspection'
+	mounts_ok
 	if [ -n "$elf" ]; then
 		printf 'Installed Happy matches the independently approved ELF.\n'
 	fi

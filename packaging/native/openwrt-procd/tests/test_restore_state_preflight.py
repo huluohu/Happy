@@ -88,6 +88,14 @@ class RestoreStatePreflightTests(unittest.TestCase):
             if remount == "files":
                 rows[1] = rows[1].replace("72 ", "82 ", 1)
             later_mounts.write_text("".join(rows))
+            after_elf = root / "mount-after-elf"
+            if fault == "app-ro-on-hash":
+                rows[0] = rows[0].replace(" rw -", " ro -")
+            if fault == "files-ro-on-hash":
+                rows[1] = rows[1].replace("/dev/testb rw", "/dev/testb ro")
+            if fault == "files-remount-on-hash":
+                rows[1] = rows[1].replace("72 ", "82 ", 1)
+            after_elf.write_text("".join(rows))
             source = SCRIPT.read_text().replace("mount_record() {", "fixture_parse_mount_record() {", 1)
             source = source.replace("start-stop-daemon", "qa_start_stop_daemon")
             for p in ("/usr/sbin/happy", "/sbin/block", "/etc/config", "/mnt"):
@@ -118,6 +126,7 @@ mount_record() {
     [ ! -f "$QA_MOUNT_CALLS" ] || read -r n <"$QA_MOUNT_CALLS"
     printf '%s\n' "$((n + 1))" >"$QA_MOUNT_CALLS"
     if [ "$n" -lt 2 ]; then input=$QA_MOUNT_BEFORE; else input=$QA_MOUNT_AFTER; fi
+    if [ -f "$QA_MOUNT_CALLS.hash" ]; then input=$QA_MOUNT_FINAL; fi
     fixture_parse_mount_record "$input" "$2"
 }
 check_block() {
@@ -151,7 +160,10 @@ happy_split_uci() {
 uci() { [ "$*" = "-q get happy.main.enabled" ] && echo 0; }
 timeout() {
     case "$*" in
-        "-k 1 1 /bin/sh -c :"|"-k 1 8 sha256sum /proc/self/fd/3") shift 3; "$@" ;;
+        "-k 1 1 /bin/sh -c :") shift 3; "$@" ;;
+        "-k 1 8 sha256sum /proc/self/fd/3")
+            if [ -f "$QA_MOUNT_CALLS" ]; then : > "$QA_MOUNT_CALLS.hash"; fi
+            shift 3; "$@" ;;
         *) return 91 ;;
     esac
 }
@@ -190,6 +202,7 @@ stat() {
                                        "QA_ELF_LATE": "yes" if fault == "elf-late" else "",
                                        "QA_MOUNT_BEFORE": str(initial_mounts),
                                        "QA_MOUNT_AFTER": str(later_mounts),
+                                       "QA_MOUNT_FINAL": str(after_elf),
                                        "QA_MOUNT_CALLS": str(root / "mount-calls"),
                                        "QA_PENDING_PATH": str(state / "state.json.identity-pending"),
                                        "QA_INDEX_PATH": str(index),
@@ -205,6 +218,20 @@ stat() {
                 self.assertEqual(registration.read_bytes(), b"opaque fixture registration")
                 self.assertEqual(config.read_bytes(), prepared.stdout + (b"\n" if fault == "other-copy" else b""))
             return result
+
+    def test_final_elf_read_cannot_mask_a_changed_or_read_only_mount(self):
+        self.assertLessEqual(SCRIPT.stat().st_size, 16384)
+        for arch in ("x86_64", "aarch64"):
+            for restore in (False, True):
+                for fault in (None, "app-ro-on-hash", "files-ro-on-hash", "files-remount-on-hash"):
+                    with self.subTest(arch=arch, restore=restore, fault=fault):
+                        got = self.invoke(fault, recover=restore, strict=restore, elf="exact", arch=arch)
+                        if fault is None:
+                            self.assertEqual(got.returncode, 0, got.stderr)
+                            self.assertIn("split-recovery" if restore else "first-install", got.stdout)
+                        else:
+                            self.assertEqual((got.returncode, got.stdout), (1, ""), got.stderr)
+                            self.assertIn("mount identities changed", got.stderr)
 
     def test_disabled_restore_keeps_both_roots_and_requires_approved_endpoint_and_program(self):
         for arch in ("x86_64", "aarch64"):
