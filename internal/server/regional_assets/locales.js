@@ -303,6 +303,13 @@ translations["lzh-Hant"].push("未啟：原盤掛載之獨識未可驗。請核�
 translations.en.push("Not started: the original mount could not be identified. Check the volume and system support for unique mount IDs.","Stopped: the original mount could not be verified. Check the volume and both folders. Completed writes have not been undone.");
 translations.fr.push("Non démarré : impossible de vérifier le montage initial. Vérifiez le volume et la prise en charge des identifiants de montage uniques.","Arrêt : impossible de vérifier le montage initial. Vérifiez le volume et les deux dossiers. Les écritures terminées sont conservées.");
 translations.eo.push("Ne komencita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj la sisteman subtenon por unikaj muntaj identigiloj.","Haltigita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj ambaŭ dosierujojn. Finitaj skriboj restas.");
+keys.push("official115CallbackPending","official115CallbackRecheck");
+translations["zh-Hans"].push("正在等待 115 授权。请在原页面完成授权；若已关闭，请在五分钟后检查状态，再手动授权。","检查 115 授权状态");
+translations["zh-Hant"].push("正在等待 115 授權。請在原頁面完成授權；若已關閉，請在五分鐘後檢查狀態，再手動授權。","檢查 115 授權狀態");
+translations["lzh-Hant"].push("待 115 授權，請返原頁。頁若已閉，五分後驗之，再親授之。","驗 115 授權");
+translations.en.push("Finish 115 approval in the original tab. If you closed it, check the status after five minutes and authorize again.","Check 115 approval");
+translations.fr.push("Terminez l’autorisation 115 dans l’onglet initial. Si vous l’avez fermé, vérifiez le statut après cinq minutes puis autorisez à nouveau.","Vérifier l’autorisation 115");
+translations.eo.push("Finu la rajtigon de 115 en la origina langeto. Se vi fermis ĝin, kontrolu la staton post kvin minutoj kaj rajtigu denove.","Kontroli rajtigon de 115");
 keys.push("baiduScheduleAccountReview","baiduScheduleAccountReady","baiduScheduleAccountRetry");
 translations["zh-Hans"].push("核对网盘账号与目录","账号和目录已核对，任务尚未启动。请在两分钟内手动确认启动。","未启动任务。请确认网盘账号，重新选择目录并核对后再启动。");
 translations["zh-Hant"].push("核對網盤帳號與目錄","已核對帳號和目錄，任務尚未啟動。請在兩分鐘內手動確認啟動。","未啟動任務。請確認網盤帳號，重新選擇目錄並核對後再啟動。");

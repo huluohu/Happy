@@ -172,9 +172,9 @@ func (c *BrowserConnection) Begin(owner string) (BrowserStart, error) {
 	defer c.mu.Unlock()
 	now := c.clock()
 	c.prune(now)
-	// Official Alipan has no refresh-by-Begin. While a challenge, its
+	// Official Alipan and 115 callbacks have no refresh-by-Begin. While a challenge, its
 	// exchange or a reader is live even the same owner must not replace it.
-	if c.lease != nil && (c.provider == OfficialAlipanProvider || !c.lease.owned(owner)) {
+	if c.lease != nil && (c.provider == OfficialAlipanProvider || c.provider == Official115Provider || !c.lease.owned(owner)) {
 		return BrowserStart{}, ErrScope
 	}
 	if c.openDirectory != nil {
@@ -241,7 +241,7 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 			slices.Sort(s.GoogleImportIDs)
 		}
 		s.Awaiting = l.directoryPending != nil || ((c.alipanQR != nil || c.official115Device != nil) && l.reader == nil)
-		if c.provider == OfficialAlipanProvider {
+		if c.provider == OfficialAlipanProvider || (c.provider == Official115Provider && c.official115Device == nil) {
 			s.Awaiting = l.pending != nil && l.reader == nil
 		}
 		s.Ready = l.directoryPending != nil && !l.directoryBusy && len(l.directoryPending.codes) == 1

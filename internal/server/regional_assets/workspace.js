@@ -1264,6 +1264,21 @@
     const pairScheduleView=setupSchedule("pair");
     let alipanQR = null;
     let official115Device=null;
+    const callback115Status=(s,folder)=>{
+      if(s?.available!==true||typeof folder!=="string"||!/^(0|[1-9][0-9]{0,19})$/.test(folder)||s.folder!==folder)return false;
+      const allowed=["available","connected","folder"];
+      if(s.connected===true&&s.authorized===true)allowed.push("authorized");
+      else if(s.connected!==false)return false;
+      else if(s.awaiting===true)allowed.push("awaiting");
+      return Object.keys(s).every(k=>allowed.includes(k));
+    };
+    const read115CallbackStatus=async folder=>{
+      const r=await req(provider,"status");
+      if(r.status!==200||r.redirected)throw Error();
+      const s=await r.json();
+      if(!callback115Status(s,folder))throw Error();
+      return s;
+    };
     let alipanQRGeneration = 0;
     let alipanExpiryTimer;
     let paintRequest = 0;
@@ -2241,6 +2256,18 @@
             return;
           }
         }
+        if(open115&&!s.official115Device&&s.awaiting){
+          if(!callback115Status(s,s.folder))throw Error();
+          add(context,"span",t("official115CallbackPending"));
+          const check=button(actions,t("official115CallbackRecheck"),async()=>{
+            if(!check.isConnected||document.hidden)return;
+            const now=await read115CallbackStatus(s.folder);
+            if(!check.isConnected||document.hidden)return;
+            await paint(null,now);
+            report("");
+          });
+          return;
+        }
         if(openAli&&s.awaiting){
           if(!alipanPending(s))throw Error();
           add(context,"span",t("alipanOpenPending"));
@@ -2257,6 +2284,17 @@
         if (!s.connected) {
           const authorize=button(actions, t(ref115?"reference115Consent":provider==="alipan-reference"?"alipanReferenceConsent":"authorize"), async () => {
             const current=()=>authorize.isConnected&&!document.hidden;
+            if(open115){
+              if(!current())return;
+              if(!callback115Status(s,s.folder)||s.connected!==false||s.awaiting)throw Error();
+              const now=await read115CallbackStatus(s.folder);
+              if(!current())return;
+              if(now.connected||now.awaiting){
+                await paint(null,now);
+                report("");
+                return;
+              }
+            }
             if(openAli){
               if(!current())return;
               if(s.available!==true||s.connected!==false||typeof s.folder!=="string"||
@@ -2275,7 +2313,7 @@
             }
             const response=await req(provider, "begin", {});
             const consent=await response.json();
-            if(openAli){
+            if(openAli||open115){
               if(!current())return;
               if(response.status!==200||response.redirected||consent?.folder!==s.folder||
                  typeof consent.url!=="string"||Object.keys(consent).length!==2)throw Error();

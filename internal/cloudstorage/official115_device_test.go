@@ -60,6 +60,9 @@ func TestOfficial115DeviceOnlyOwnerAndOnlyOneExchange(t *testing.T) {
 	if s := c.Status("other"); s.Awaiting || s.Connected {
 		t.Fatal("another session can see active consent")
 	}
+	if _, e = c.BeginOfficial115Device(ctx, "owner"); !errors.Is(e, ErrScope) || !c.Status("owner").Awaiting || calls.Load() != 1 {
+		t.Fatal("owner replaced a live device challenge")
+	}
 	if _, e = c.BeginOfficial115Device(ctx, "other"); !errors.Is(e, ErrScope) {
 		t.Fatal("another session replaced consent")
 	}

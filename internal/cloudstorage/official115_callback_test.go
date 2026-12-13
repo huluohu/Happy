@@ -13,6 +13,35 @@ import (
 	"time"
 )
 
+func TestOfficial115CallbackPendingTimeout(t *testing.T) {
+	c, err := NewOfficial115Browser("owned", "owned-private", "0", "https://happy.example/api/cloud-storage/115-open/oauth/callback", "https://contents.example", official115TestTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("local authorization state contacted the provider")
+		return nil, ErrScope
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	c.clock = func() time.Time { return now }
+	first, e := c.Begin("owner")
+	if e != nil || !c.Status("owner").Awaiting {
+		t.Fatal("missing pending authorization")
+	}
+	defer c.Disconnect("owner")
+	now = now.Add(5*time.Minute - time.Nanosecond)
+	if _, e := c.Begin("owner"); !errors.Is(e, ErrScope) {
+		t.Fatal("approval window overwritten")
+	}
+	now = now.Add(time.Nanosecond)
+	if st := c.Status("owner"); st.Awaiting || st.Connected || st.Authorized {
+		t.Fatal("expired local status still looked connected or pending")
+	}
+	next, e := c.Begin("owner")
+	if e != nil || next.URL == "" || next.URL == first.URL || !c.Status("owner").Awaiting {
+		t.Fatal("manual retry after expiry did not get a new challenge")
+	}
+}
+
 func TestOfficial115CallbackChecksFixedDirectory(t *testing.T) {
 	const callback = "https://happy.example/api/cloud-storage/115-open/oauth/callback"
 	const folder = "9007199254740993"
@@ -101,6 +130,14 @@ func TestOfficial115CallbackChecksFixedDirectory(t *testing.T) {
 			state := begin()
 			complete := func(s string) error { return c.Complete(ctx, "owner", s, "owned-code") }
 			defer c.Disconnect("owner")
+			if tc.mode == "readable" {
+				if _, e := c.Begin("owner"); !errors.Is(e, ErrScope) {
+					t.Fatal("same owner replaced the pending callback")
+				}
+				if !c.Status("owner").Awaiting || c.Status("other").Awaiting || exchanges.Load() != 0 {
+					t.Fatal("pending challenge not scoped to its original owner")
+				}
+			}
 			if tc.mode == "replaced" || tc.mode == "disconnect" {
 				done := make(chan error, 1)
 				go func() { done <- complete(state) }()
@@ -111,13 +148,16 @@ func TestOfficial115CallbackChecksFixedDirectory(t *testing.T) {
 				case <-time.After(time.Second):
 					t.Fatal("directory check never started")
 				}
+				if _, e := c.Begin("owner"); !errors.Is(e, ErrScope) || !c.Status("owner").Awaiting || exchanges.Load() != 1 {
+					close(release)
+					t.Fatal("overlapping Begin interrupted an in-flight directory probe")
+				}
+				c.Disconnect("owner")
 				if tc.mode == "replaced" {
 					if e := complete(begin()); e != nil || !c.Status("owner").Connected || renewed.Load() != 2 {
 						close(release)
 						t.Fatal("new owner grant unavailable", e)
 					}
-				} else {
-					c.Disconnect("owner")
 				}
 				close(release)
 				select {
@@ -133,7 +173,32 @@ func TestOfficial115CallbackChecksFixedDirectory(t *testing.T) {
 			if !errors.Is(err, tc.want) || int(reads.Load()) != tc.scans || st.Connected != connected || st.Authorized != connected {
 				t.Fatalf("err=%v scans=%d connected=%t authorized=%t", err, reads.Load(), st.Connected, st.Authorized)
 			}
-			if !connected {
+			if connected {
+				reader, e := c.BindOfficial115ScheduledRead("owner", folder)
+				if e != nil || !reader.Active() || st.Awaiting {
+					t.Fatal("current folder is not available for the approved import")
+				}
+				before := exchanges.Load()
+				for _, owner := range []string{"owner", "other"} {
+					if _, e := c.Begin(owner); !errors.Is(e, ErrScope) || reader.Context().Err() != nil || !reader.Active() {
+						t.Fatal("old authorization page replaced an active scheduled read")
+					}
+				}
+				if _, e := c.BindOfficial115ScheduledRead("owner", "9007199254740992"); !errors.Is(e, ErrScope) {
+					t.Fatal("another directory inherited the approved scope")
+				}
+				if exchanges.Load() != before || int(reads.Load()) != tc.scans {
+					t.Fatal("duplicate authorization made an upstream request")
+				}
+				now = now.Add(55 * time.Second)
+				if reader.Active() || reader.Context().Err() == nil {
+					t.Fatal("expired reader was not retired")
+				}
+				if _, e := c.Begin("another-owner"); e != nil {
+					t.Fatal("reader expiry prevented explicit approval", e)
+				}
+				c.Disconnect("another-owner")
+			} else {
 				if _, err := c.Begin("another-owner"); err != nil {
 					t.Fatal("failed attempt still holds slot", err)
 				}
