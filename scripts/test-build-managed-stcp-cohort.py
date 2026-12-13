@@ -31,6 +31,35 @@ FIXTURE_DEPS = [('example.invalid/lib', 'v1.0.0', 'h1:original')]
 FIXTURE_PIN = sha256(json.dumps(FIXTURE_DEPS, separators=(',', ':')).encode()).hexdigest()
 
 
+class ProducerSelection(unittest.TestCase):
+    def test_one_explicit_selection_reaches_assembly_unchanged(self):
+        commit = 'a'*40
+        with patch.object(cohort, 'assemble') as assemble:
+            cohort.build_cli(['--source-commit=' + commit, '--output', 'new output',
+                              '--frp-zip=local source.zip'])
+            assemble.assert_called_once_with(Path('local source.zip'), commit, Path('new output'),
+                                             clients=None, systemd_checker=False)
+            assemble.reset_mock()
+            cohort.build_cli(['--frpc-archives', 'first x', 'second y', '--frp-zip', 'a.zip',
+                              '--output=package with spaces', '--source-commit', commit, '--systemd-checker'])
+            assemble.assert_called_once_with(Path('a.zip'), commit, Path('package with spaces'),
+                                             clients=[Path('first x'), Path('second y')], systemd_checker=True)
+
+    def test_later_options_cannot_redirect_an_approved_build(self):
+        from io import StringIO
+        granted = ['--source-commit', 'a'*40, '--output=original directory', '--frp-zip', 'pinned.zip']
+        for extra in (['--source-commit=' + 'b'*40], ['--output', 'other directory'],
+                      ['--frp-zip=other.zip'],
+                      ['--frpc-archives', 'a', 'b', '--frpc-archives', 'c', 'd']):
+            for argv in (granted + extra, extra + granted):
+                with self.subTest(argv=argv), patch.object(cohort, 'assemble') as assemble, \
+                     patch('sys.stderr', StringIO()):
+                    with self.assertRaises(SystemExit) as refused:
+                        cohort.build_cli(argv)
+                    self.assertEqual(refused.exception.code, 2)
+                    assemble.assert_not_called()
+
+
 class Cohort(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

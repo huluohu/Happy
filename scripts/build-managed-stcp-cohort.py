@@ -328,23 +328,29 @@ def assemble(archive, commit, dest, *, clients=None, systemd_checker=False):
         publish(stage, dest)
 
 
-if __name__ == '__main__':
-    if sys.argv[1:2] == ['verify-service']:
-        sys.exit(verify_cli(sys.argv[2:]))
+def build_cli(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--frp-zip', type=Path, required=True)
-    parser.add_argument('--source-commit', required=True)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--frp-zip', type=Path, action='append', required=True)
+    parser.add_argument('--source-commit', action='append', required=True)
+    parser.add_argument('--output', type=Path, action='append', required=True)
     parser.add_argument('--systemd-checker', action='store_true',
                         help='include the same-source dedicated service checker outside both program kits')
     parser.add_argument('--frpc-archives', nargs=2, type=Path, action='append', metavar=('AMD64','ARM64'),
                         help='stage client-only supplements from both pinned Linux release archives')
-    args = parser.parse_args()
-    if args.frpc_archives and len(args.frpc_archives) != 1:
-        parser.error('--frpc-archives may only be supplied once')
+    args = parser.parse_args(argv)
+    for name in ('frp_zip', 'source_commit', 'output', 'frpc_archives'):
+        values = getattr(args, name)
+        if values is not None and len(values) != 1:
+            parser.error('--' + name.replace('_', '-') + ' may only be supplied once')
     try:
-        assemble(args.frp_zip, args.source_commit, args.output,
+        assemble(args.frp_zip[0], args.source_commit[0], args.output[0],
                  clients=args.frpc_archives[0] if args.frpc_archives else None,
                  systemd_checker=args.systemd_checker)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.CalledProcessError) as e:
         parser.error(str(e))
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['verify-service']:
+        sys.exit(verify_cli(sys.argv[2:]))
+    build_cli(sys.argv[1:])
