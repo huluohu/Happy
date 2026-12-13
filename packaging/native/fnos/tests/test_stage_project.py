@@ -20,6 +20,13 @@ elf_fixture = runpy.run_path(str(ROOT / "tests/test_installer_preflight_contract
 sha = lambda data: hashlib.sha256(data).hexdigest()
 
 
+DISTRIBUTION = {"THIRD_PARTY_NOTICES.md": b"fixture notices\r\n",
+                "core.cdx.json": b'{"components": []}\n',
+                "web.cdx.json": b'{"components":[]}\n',
+                "licenses/Vue-MIT.txt": b"vue notice\n",
+                "licenses/ip2region-MIT.md": b"ip2region notice\n"}
+
+
 def png(n):
     def chunk(name, data):
         return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
@@ -41,23 +48,50 @@ class Project(unittest.TestCase):
         self.package()
         self.stage = runpy.run_path(str(ROOT / "stage-project.py"))["stage"]
 
-    def package(self, name="module/LICENSE", raw=b"license", arch="amd64"):
+    def package(self, name="module/LICENSE", raw=b"license", arch="amd64", *, omit=None, corrupt=None, executable=None, resize=None):
         inventory = {"modules": {"module": {"files": {name: sha(b"license")}}}}
         rows = {"happy": self.elf, "happy-native": self.elf+b"helper", "licenses/runtime/" + name: raw,
                 "licenses/runtime/inventory.json": json.dumps(inventory).encode(),
-                "docs/fixture.md": b"not projected"}
+                "docs/fixture.md": b"not projected", "licenses/private.txt": b"not projected",
+                **DISTRIBUTION}
+        if omit:
+            del rows[omit]
         manifest = {"format": "happy-native-linux-v1", "sourceCommit": "1" * 40, "sourceTree": "2" * 40,
                     "arch": arch, "os": "linux", "cgoEnabled": False,
                     "files": [{"path": p, "size": len(v), "sha256": sha(v),
                                "mode": 0o755 if p in ("happy", "happy-native") else 0o644} for p, v in rows.items()]}
+        for record in manifest["files"]:
+            if record["path"] == executable:
+                record["mode"] = 0o755
+            if record["path"] == resize:
+                record["size"] += 1
+        if corrupt:
+            rows[corrupt] = b"!" + rows[corrupt][1:]
         rows["manifest.json"] = json.dumps(manifest).encode()
         with tarfile.open(self.args[0], "w:gz") as tar:
             for path, data in rows.items():
                 item = tarfile.TarInfo(path)
-                item.mode = 0o755 if path in ("happy", "happy-native") else 0o644
+                item.mode = 0o755 if path in ("happy", "happy-native", executable) else 0o644
                 item.size = len(data)
                 tar.addfile(item, io.BytesIO(data))
         self.args[1] = sha(self.args[0].read_bytes())
+
+    def test_distribution_copies_only_pinned_native_inputs(self):
+        self.stage(*self.args)
+        top = self.out / "Happy/app/share/happy"
+        for name, raw in DISTRIBUTION.items():
+            self.assertEqual((top / name).read_bytes(), raw)
+            self.assertEqual(stat.S_IMODE((top / name).stat().st_mode), 0o644)
+        self.assertFalse((top / "licenses/private.txt").exists())
+
+    def test_incomplete_or_changed_native_distribution_stops_before_staging(self):
+        for change in ("omit", "corrupt", "executable", "resize"):
+            for name in DISTRIBUTION:
+                with self.subTest(name=name, change=change):
+                    self.package(**{change: name})
+                    with self.assertRaises(ValueError):
+                        self.stage(*self.args)
+                    self.assertFalse(self.out.exists())
 
     def test_closed_project_and_installed_private_lifecycle(self):
         self.stage(*self.args)

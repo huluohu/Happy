@@ -99,6 +99,12 @@ class BuildFPK(unittest.TestCase):
         self.assertEqual(Path(row["path"]), self.output/"Happy-1.2.3-x86-unsigned.fpk")
         self.assertEqual({p.name for p in self.output.iterdir()},
                          {"Happy.lock.json", "fnos.json", Path(row["path"]).name})
+        with tarfile.open(row["path"], "r:gz") as outer:
+            with outer.extractfile("app.tgz") as payload, tarfile.open(fileobj=payload, mode="r:gz") as app:
+                for name, expected in fixture["DISTRIBUTION"].items():
+                    item = app.getmember("share/happy/" + name)
+                    self.assertEqual(item.mode, 0o644)
+                    self.assertEqual(app.extractfile(item).read(), expected)
         raw = (self.output/"fnos.json").read_bytes()
         self.assertEqual(json.loads(raw),receipt)
         linux = dict(platform="linux", architecture="amd64", path=str(self.bundle), sha256=self.args[2])

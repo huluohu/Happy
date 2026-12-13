@@ -20,6 +20,11 @@ custody = runpy.run_path(str(HERE / "installer-input-preflight.py"))
 metadata = runpy.run_path(str(HERE / "render-project-metadata.py"))["metadata"]
 need, unique = custody["need"], custody["unique"]
 NOTICES = "licenses/runtime/"
+# These files accompany the native Happy program. Never copy arbitrary
+# license-directory entries, host tools, user documents or package scripts.
+DISTRIBUTION = {"THIRD_PARTY_NOTICES.md": 1 << 20, "core.cdx.json": 16 << 20,
+                "web.cdx.json": 16 << 20, "licenses/Vue-MIT.txt": 1 << 20,
+                "licenses/ip2region-MIT.md": 1 << 20}
 HOOKS = ("install_init", "install_callback", "upgrade_init", "upgrade_callback",
          "uninstall_init", "uninstall_callback", "config_init", "config_callback")
 
@@ -38,8 +43,8 @@ def reviewed(path, expected, limit):
 
 
 def project_native(archive, commit):
-    # Never extract the archive. Only the native Happy ELF and the reviewed
-    # runtime-notice inventory may cross the boundary into the FPK.
+    # Never extract the archive. Project the native ELF, its distribution
+    # records and the reviewed runtime notices from this one pinned archive.
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         members = {}
         epoch = None
@@ -74,7 +79,8 @@ def project_native(archive, commit):
         def verified(name, limit, mode):
             data = read(name, limit)
             pin = pins[name]
-            need(pin["mode"] == members[name].mode == mode and pin["size"] == len(data)
+            need(type(pin["mode"]) is int and type(pin["size"]) is int
+                 and pin["mode"] == members[name].mode == mode and pin["size"] == len(data)
                  and pin["sha256"] == digest(data), "native member differs from manifest")
             return data
 
@@ -91,6 +97,8 @@ def project_native(archive, commit):
         need({name for name in members if name.startswith(NOTICES)} == {NOTICES + n for n in licenses},
              "notice roster differs")
         result = {"app/bin/happy": (elf, 0o755)}
+        for name, cap in DISTRIBUTION.items():
+            result["app/share/happy/" + name] = verified(name, cap, 0o644), 0o644
         for name, expected in licenses.items():
             custody["components"]("/" + name)
             need("\\" not in name, "invalid notice name")
