@@ -1,5 +1,5 @@
 import test from "node:test";
-import { APIError } from "../src/api.ts";
+import { APIError, ownedFoldersList, setExpectedSession } from "../src/api.ts";
 import { ownedFolderView } from "../src/owned-folders-model.ts";
 import assert from "node:assert/strict";
 import { harness, click, flush } from "./auth-static-harness.ts";
@@ -110,6 +110,12 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
     "reuse",
     "replaced",
     "retry",
+    "missingMount",
+    "readOnly",
+    "changedEntry",
+    "badStatus",
+    "denied",
+    "unmarked",
     "owner",
     "hold",
   ]) {
@@ -138,8 +144,45 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
         sha256: (mode === "digest" ? "d" : "e").repeat(64),
         revision: mode === "revision" ? 2 : 1,
       };
+      const outage = [
+        "missingMount",
+        "readOnly",
+        "changedEntry",
+        "badStatus",
+        "denied",
+        "unmarked",
+      ].includes(mode);
+      const retry = outage || mode === "retry";
+      const stamp = "a".repeat(64);
+      const fetch = t.mock.method(
+        globalThis,
+        "fetch",
+        async (path: string, init: RequestInit) => {
+          assert.equal(path, "/api/files/folders?parent=" + folder.id);
+          assert.equal(init.method, "GET");
+          assert.equal(new Headers(init.headers).get("X-Happy-Session"), stamp);
+          const code =
+            mode === "readOnly"
+              ? "files_storage_read_only"
+              : mode === "denied"
+                ? "files_forbidden"
+                : "files_storage_unavailable";
+          return Response.json(
+            { code },
+            { status: mode === "badStatus" || mode === "denied" ? 403 : 503 },
+          );
+        },
+      );
+      if (outage) {
+        setExpectedSession(stamp);
+        t.after(() => setExpectedSession(""));
+      }
       let reads = 0;
-      const list = async (target: string, scope: string) => {
+      const list = async (
+        target: string,
+        scope: string,
+        signal: AbortSignal,
+      ) => {
         calls.push("list:" + target + ":" + scope);
         if (target === "root")
           return ownedFolderView(
@@ -153,7 +196,20 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
           );
         reads++;
         if (reads === 2 && mode === "retry") throw new APIError("files_busy");
+        if (reads === 2 && outage)
+          return ownedFoldersList(target, stamp, signal);
         const changed = reads > 1;
+        if (changed && mode === "unmarked")
+          return ownedFolderView(
+            {
+              current: { ...folder, revision: 3 },
+              children: [],
+              version: 5,
+              generation: 8,
+              items: [],
+            },
+            target,
+          );
         return ownedFolderView(
           {
             current: changed
@@ -172,7 +228,12 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
                 ? [added]
                 : mode === "replaced"
                   ? [{ ...original, id: "f-" + "4".repeat(32) }, added]
-                  : [original, added]
+                  : [
+                      mode === "changedEntry"
+                        ? { ...original, revision: 2, sha256: "4".repeat(64) }
+                        : original,
+                      added,
+                    ]
               : [original],
           },
           target,
@@ -258,13 +319,25 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
         return;
       }
       await refresh();
-      if (mode === "retry") {
+      if (retry) {
+        assert.equal(fetch.mock.callCount(), outage ? 1 : 0);
+        assert.equal(calls.filter((c) => c === "write").length, 1);
+        assert.ok(
+          !h.nodes().some((n) => n.props.id === "owned-folder-new-library"),
+        );
         assert.ok(!observed());
         await refresh();
       }
-      if (mode === "hold") assert.ok(!observed());
+      if (["hold", "denied", "badStatus"].includes(mode))
+        assert.ok(!observed());
       else {
-        const matched = ["match", "retry", "stop"].includes(mode);
+        const matched = [
+          "match",
+          "retry",
+          "stop",
+          "missingMount",
+          "readOnly",
+        ].includes(mode);
         assert.equal(
           observed()?.props["data-result"],
           matched ? "matches" : "different",
@@ -277,9 +350,10 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
           /original upload is still unconfirmed/,
         );
       }
+      assert.equal(fetch.mock.callCount(), outage ? 1 : 0);
       assert.deepEqual(
         calls.slice(4),
-        Array(mode === "retry" ? 2 : 1).fill("list:" + folder.id + ":owner-a"),
+        Array(retry ? 2 : 1).fill("list:" + folder.id + ":owner-a"),
       );
     });
   }

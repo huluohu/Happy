@@ -845,7 +845,20 @@ async function load(
         // after the library or its access became unavailable.
         clearMove();
       }
-      if (problem !== "files_busy") pendingMedia = null;
+      // The list transport validates storage error codes against HTTP 503.
+      // A missing/read-only volume says nothing about an earlier dispatch.
+      // Retain only comparison metadata for another explicit same-folder read.
+      const retryableMount =
+        pendingMedia?.uncertain &&
+        pendingMedia.folder.id === id &&
+        props.canCreate &&
+        props.trashReadback !== "held" &&
+        error !== null &&
+        typeof error === "object" &&
+        "code" in error &&
+        (error.code === "files_storage_unavailable" ||
+          error.code === "files_storage_read_only");
+      if (problem !== "files_busy" && !retryableMount) pendingMedia = null;
       status.value =
         problem === "files_storage_read_only"
           ? "storageReadOnly"
@@ -1155,7 +1168,7 @@ let pendingMedia: {
   folder: Folder;
   version: number;
   generation: number;
-  known: Set<string>;
+  known: Map<string, FileItem>;
   name: string;
   bytes: number;
   sha256: string;
@@ -1201,8 +1214,11 @@ function writeReviewedMedia(
     folder: { ...before.current },
     version: before.version,
     generation: before.generation,
-    known: new Set(
-      [...before.items, ...(before.trash ?? [])].map((row) => row.id),
+    known: new Map(
+      [...before.items, ...(before.trash ?? [])].map((row) => [
+        row.id,
+        { ...row },
+      ]),
     ),
     name: upload.name,
     bytes,
@@ -1233,7 +1249,18 @@ function observeMedia(next: FolderView) {
     !row.trashed &&
     !prior.known.has(row.id) &&
     all.length === prior.known.size + 1 &&
-    all.every((item) => item === row || prior.known.has(item.id)) &&
+    all.every((item) => {
+      if (item === row) return true;
+      const existing = prior.known.get(item.id);
+      return (
+        existing !== undefined &&
+        existing.revision === item.revision &&
+        existing.name === item.name &&
+        existing.trashed === item.trashed &&
+        existing.bytes === item.bytes &&
+        existing.sha256 === item.sha256
+      );
+    }) &&
     row.revision === 1 &&
     row.bytes === prior.bytes &&
     row.sha256 === prior.sha256;
