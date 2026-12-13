@@ -734,6 +734,77 @@ class Review(unittest.TestCase):
             with self.assertRaises(ValueError):
                 managed.service_inputs(*args)
 
+    def test_installed_resume_client_plan_is_only_the_remaining_slot(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        script = self.base / 'build-managed-stcp.py'
+        script.write_bytes(SCRIPT.read_bytes())
+        data = self.base / 'data'
+        data.mkdir(mode=0o700)
+        for name in ('state.json', 'password-policy.json', 'management-tls.json', 'management-ca.pem',
+                     'state.json.identity-required'):
+            (data / name).write_bytes(managed.IDENTITY_MARKER if name == managed.IDENTITY_FILE else b'fixture')
+            (data / name).chmod(0o600)
+        self.bundle.rename(self.base / self.arch)
+        client = self.base / 'frpc'
+        client.write_bytes((self.base / self.arch / 'happy').read_bytes() + b'-client')
+        client.chmod(0o755)
+        client_pin = sha(client.read_bytes())
+        client.with_suffix('.sha256').write_text(client_pin + '\n')
+        unit = self.base / 'happy-managed-stcp.service'
+
+        def call(command, args, ok=True):
+            output = StringIO()
+            with patch.object(sys, 'argv', [str(script), command, *args]), \
+                 redirect_stdout(output), patch('sys.stderr', StringIO()) as err:
+                if ok:
+                    managed.main()
+                else:
+                    with self.assertRaises(SystemExit):
+                        managed.main()
+                    self.assertEqual(output.getvalue(), '')
+                self.assertNotIn('PRIVATE_FIXTURE', err.getvalue() + output.getvalue())
+            return output.getvalue()
+
+        with patch.object(managed, 'KIT', self.base), patch.object(managed, 'STATE', self.base), \
+             patch.object(managed, '__file__', str(script)), patch.object(managed, 'root_directory'), \
+             patch.object(managed, 'root_path', lambda p: p.lstat()), patch.object(managed, 'UNIT', unit), \
+             patch.object(managed, 'CLIENT', client), patch.object(managed, 'CLIENT_PINS', {self.arch: client_pin}), \
+             patch.object(managed, 'service_account', return_value=(self.arch, 1234, 1234)):
+            for target in (0, 1):
+                body = self.client_fixture()
+                body['Retire']['Service'] = body['Routes'][target]['Service']
+                args = self.plan_args(body)
+                ledger, raw = self.ledger_fixture(target)
+                pins = ['--script-sha256', sha(script.read_bytes()), '--bundle-sha256', self.pin,
+                        *args[2:4], '--frpc-sha256', client_pin, '--resume-ledger-sha256', sha(raw)]
+                unit.write_text(call('service', pins))
+                export = 'service-client-plan'
+                full = pins + args[-2:]
+                plan = json.loads(call(export, full))
+                suffix = '' if target else '-secondary'
+                self.assertEqual(plan, dict(format='happy-managed-stcp-client-plan-v2',
+                    namedTLSHost='', relayIP='127.0.0.1', relayPort=18443,
+                    clients=[dict(slot='ba'[target], retirementTarget=False,
+                        certificateSHA256=self.certs[3-target], serviceName=('media', 'files')[target],
+                        roles=['connector'+suffix, 'visitor'+suffix])]))
+                self.assertEqual(call('service-check', pins), '')
+                self.assertEqual(ledger.read_bytes(), raw)
+                for wrong in (pins, full + args[-2:], full[:6] + full[8:], full[:8] + full[10:],
+                              full[:-1] + [','.join(reversed(self.certs[2:]))],
+                              full[:9] + ['1'*64] + full[10:], full[:5] + ['1'*64] + full[6:]):
+                    call(export, wrong, False)
+                call('service-check', full, False)
+                unit.write_text(call('service', pins[:-2]))
+                call(export, full, False)
+                unit.write_text(call('service', pins))
+                ledger.write_bytes(raw + b' ')
+                call(export, full, False)
+                ledger.write_bytes(raw)
+                client.write_bytes(client.read_bytes() + b'!')
+                call(export, full, False)
+                client.write_bytes(client.read_bytes()[:-1])
+
     def test_activation_requires_a_bound_pair_and_actual_retirement_target(self):
         body = self.client_fixture()
         for changed in [

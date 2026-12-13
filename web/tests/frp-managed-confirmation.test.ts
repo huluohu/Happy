@@ -2069,3 +2069,41 @@ test("the imported relay never silently changes a conflicting local port or foll
     assert.equal(ui.get("service")?.value, "");
   } finally { ui.app.unmount(); }
 });
+
+test("cold resume imports only the surviving connector and visitor, never the retired slot", async (t) => {
+  installModelRoots(t);
+  for (const slot of ["a", "b"]) {
+    const source = clientPlan();
+    const survivor = source.clients.find((c) => c.slot === slot)!;
+    const plan = { ...source, clients: [{ ...survivor, retirementTarget: false }],
+      format: "happy-managed-stcp-client-plan-v2" };
+    const json = JSON.stringify(plan);
+    for (const role of ["connector", "visitor", "connector-secondary", "visitor-secondary"] as const) {
+      const calls: string[] = [];
+      const ui = mount(role, async (_, init) => {
+        calls.push(init!.method!);
+        return Response.json({ state: "unconfigured", revision: rev1 });
+      }, "ce".repeat(32));
+      try {
+        await flush();
+        const field = ui.get("plan");
+        for (const invalid of [json.replace("false", "true"), json.replace("127.0.0.1", "127.0.0.2"),
+          json.replace("plan-v2", "plan-v1"), json.replace('"slot"', '"token":"invalid","slot"'),
+          json.replace('"slot":"' + slot + '"', '"slot":"' + (slot === "a" ? "b" : "a") + '"'),
+          JSON.stringify({ ...plan, clients: source.clients })]) {
+          pastePlan(field, invalid);
+          await flush();
+          assert.ok(ui.get("plan-invalid"));
+          assert.equal(ui.get("relay")?.value, "");
+        }
+        pastePlan(field, json.replace(/[:,]/g, "$& ") + "\n");
+        await flush();
+        const allowed = survivor.roles.includes(role);
+        assert.equal(ui.get("service")?.value, allowed ? survivor.serviceName : "");
+        assert.equal(ui.get("relay")?.value, allowed ? "127.0.0.1" : "");
+        assert.equal(ui.get("save")?.props.disabled, true);
+        assert.deepEqual(calls, ["GET"]);
+      } finally { ui.app.unmount(); }
+    }
+  }
+});

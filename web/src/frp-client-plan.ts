@@ -34,10 +34,21 @@ export function selectClientPlan(source: string, role: string) {
   } catch { return; }
   if (!fields(plan, "clients format namedTLSHost relayIP relayPort")) return;
   const { clients, format, namedTLSHost, relayIP, relayPort } = plan;
-  if (format !== "happy-managed-stcp-client-plan-v1" || namedTLSHost !== "" ||
+  if (namedTLSHost !== "" ||
       relayIP !== "127.0.0.1" || typeof relayPort !== "number" ||
       !Number.isInteger(relayPort) || relayPort < 1024 || relayPort > 65535 ||
-      !Array.isArray(clients) || clients.length !== 2) return;
+      !Array.isArray(clients)) return;
+  if (format === "happy-managed-stcp-client-plan-v2") {
+    // Only the original non-retired slot. Never infer it from the position
+    // of the single remaining entry, and never silently fall back to v1.
+    if (clients.length !== 1) return;
+    const client = entry(clients[0], clients[0]?.slot === "b");
+    if (!client || client.retirementTarget || !client.roles.includes(role)) return;
+    return {
+      relayIP, relayPort, serviceName: client.serviceName, certificateSHA256: client.certificateSHA256,
+    };
+  }
+  if (format !== "happy-managed-stcp-client-plan-v1" || clients.length !== 2) return;
   const a = entry(clients[0], false);
   const b = entry(clients[1], true);
   if (!a || !b || a.serviceName === b.serviceName ||

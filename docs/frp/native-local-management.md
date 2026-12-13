@@ -294,6 +294,21 @@ unit，经管理员重新核对和替换、重载 systemd 配置后再手动启�
 Happy 打开时核对原记录，禁止改为重新初始化或全新启动。仍须原所有者登录后重新预览、
 确认恢复；不自动启动，不补发旧回执。若没有独立可信的原摘要，不要用旧备份代替。
 
+**恢复后只配置保留项**：若已安装的专用 unit 同时固定本机客户端和原撤销记录，
+可由专用账号按原 A、B 顺序提供独立核过的证书摘要，生成仅剩余一组的导入方案：
+
+```sh
+/usr/bin/python3 -I -B -S /opt/happy-managed-stcp/build-managed-stcp.py service-client-plan \
+  --script-sha256 "$SCRIPT_SHA" --bundle-sha256 "$BUNDLE_SHA" --approved-sha256 "$APPROVED_SHA" \
+  --frpc-sha256 "$FRPC_SHA" --resume-ledger-sha256 "$LEDGER_SHA" --client-plan "$A_SHA,$B_SHA"
+```
+
+此命令只核对磁盘上的原 unit 和资料，不启动、不恢复、不校验运行状态。
+核对输出的服务名、端口和客户端证书摘要。若撤销 A，保留 B 的第二组位置，不挪到
+第一组；若撤销 B，则保留 A 的第一组。在 Happy 对应的两个未配置槽内分别粘贴
+完整 JSON，按第 4 步另行填写凭据并人工审核。已有配置不覆盖，仍须原所有者
+明确批准恢复。不要用首次双组方案代替本次核对。
+
 请管理员独立核对全部输出、服务账号、路径和摘要，不要直接将账号可写的文件作为
 系统服务。核对无误后原样安装到 `/etc/systemd/system/happy-managed-stcp.service`。
 将命令中的 `service` 改为 `service-check` 可只读复查已安装文件。这个检查不代替

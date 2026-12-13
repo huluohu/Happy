@@ -253,7 +253,7 @@ def reviewed_routes(approved, leaf_pins, resume_pin=None):
         # Narrow projection of ordinaryProfile.binding and ordinaryRecord:
         # one original v1 approval, exactly its requested retirement at v2.
         # Never derive a trusted pin from a restored ledger or emit its content.
-        if retire['Version'] != 1 or leaves is not None:
+        if retire['Version'] != 1:
             raise ValueError
         binding = hashlib.sha256(b'happy:frp:ordinary-stcp-retirement:v1\x00' +
                                  field(approved['Owner']) + field(approved['Manifest']) +
@@ -264,6 +264,13 @@ def reviewed_routes(approved, leaf_pins, resume_pin=None):
                            separators=(',', ':')).encode('ascii')
         if hashlib.sha256(exact).hexdigest() != reviewed_pin(resume_pin):
             raise ValueError
+    if leaves is not None and resume_pin is not None:
+        # Keep the original slot. Never remap the survivor into the retired role.
+        remaining = [client for client in clients if not client['retirementTarget']]
+        if len(remaining) != 1:
+            raise ValueError
+        return {'format': 'happy-managed-stcp-client-plan-v2', 'relayIP': '127.0.0.1', 'relayPort': port,
+                'namedTLSHost': '', 'clients': remaining}
     if leaves is not None:
         return {'format': 'happy-managed-stcp-client-plan-v1', 'relayIP': '127.0.0.1', 'relayPort': port,
                 'namedTLSHost': '', 'clients': clients}
@@ -390,7 +397,7 @@ def review(argv):
                 raise ValueError
             argument = preparation_argument(files, args.certificate_pins)
         else:
-            if args.profile is None:
+            if args.profile is None or (args.client_plan is not None and args.resume_ledger_sha256 is not None):
                 raise ValueError
             _, plan = activation(args.profile, args.arch, args.approved_sha256, files,
                                  args.client_plan, args.resume_ledger_sha256)
@@ -522,11 +529,12 @@ def preparation_profile():
                 raise ValueError
 
 
-def service_inputs(arch, script_pin, bundle_pin, approval_pin, resume_pin=None):
+def service_inputs(arch, script_pin, bundle_pin, approval_pin, resume_pin=None, *, client_plan=None):
     files = service_installation(arch, script_pin, bundle_pin)
-    port, _ = activation(STATE / 'profile', arch, approval_pin, files, resume_pin=resume_pin)
+    port, plan = activation(STATE / 'profile', arch, approval_pin, files, client_plan, resume_pin)
     if port == 16666:
         raise ValueError
+    return plan
 
 
 def service_account():
@@ -557,7 +565,7 @@ def owner_init_command(argv):
                               '--data=' + str(data), '--password-policy=' + str(data / 'password-policy.json')]}))
 
 
-def service(argv, *, check):
+def service(argv, *, check, export_client=False):
     parser = argparse.ArgumentParser(
         allow_abbrev=False, description='Check the installed dedicated STCP profile as its service user. '
         'service prints a unit; service-check also requires its exact root-owned copy. Neither starts it.')
@@ -568,9 +576,16 @@ def service(argv, *, check):
     mode.add_argument('--certificate-pins', help='first preparation only: four reviewed DER hashes CA,server,A,B')
     parser.add_argument('--frpc-sha256', help='also require the reviewed native client at every service start')
     parser.add_argument('--resume-ledger-sha256', help='require original post-retirement ledger at owner startup and resume')
+    if export_client:
+        parser.description = 'Check the exact installed cold-resume unit and print only its surviving local client roles.'
+        parser.add_argument('--client-plan', metavar='A_SHA,B_SHA', required=True,
+                            help='independently approved DER certificate SHA-256 pins in original slot order')
     args = parser.parse_args(argv)
     try:
-        count = 3 + (args.frpc_sha256 is not None) + (args.resume_ledger_sha256 is not None)
+        if export_client and (not check or not args.approved_sha256 or
+                              not args.frpc_sha256 or not args.resume_ledger_sha256):
+            raise ValueError
+        count = 3 + int(export_client) + (args.frpc_sha256 is not None) + (args.resume_ledger_sha256 is not None)
         if sum(word.startswith('--') for word in argv) != count:
             raise ValueError
         script, bundle = map(reviewed_pin, (args.script_sha256, args.bundle_sha256))
@@ -584,7 +599,12 @@ def service(argv, *, check):
             check_mode = '--certificate-pins ' + args.certificate_pins
         else:
             approved = reviewed_pin(args.approved_sha256)
-            if args.resume_ledger_sha256 is None:
+            if export_client:
+                plan = service_inputs(arch, script, bundle, approved, reviewed_pin(args.resume_ledger_sha256),
+                                      client_plan=args.client_plan)
+                if not plan or plan['format'] != 'happy-managed-stcp-client-plan-v2':
+                    raise ValueError
+            elif args.resume_ledger_sha256 is None:
                 service_inputs(arch, script, bundle, approved)
             else:
                 service_inputs(arch, script, bundle, approved, reviewed_pin(args.resume_ledger_sha256))
@@ -628,6 +648,8 @@ LimitCORE=0
         if check:
             if root_file(UNIT, 8192) != unit.encode('ascii'):
                 raise ValueError
+            if export_client:
+                print(json.dumps(plan, sort_keys=True))
         else:
             print(unit, end='')
     except (ValueError, OSError, RuntimeError, OverflowError, KeyError, IndexError, TypeError, AttributeError):
@@ -635,6 +657,8 @@ LimitCORE=0
 
 
 def main():
+    if sys.argv[1:2] == ['service-client-plan']:
+        return service(sys.argv[2:], check=True, export_client=True)
     if sys.argv[1:2] == ['owner-init-command']:
         return owner_init_command(sys.argv[2:])
     if sys.argv[1:2] in (['service'], ['service-check']):
