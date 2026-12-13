@@ -141,11 +141,18 @@ def join(args):
     else:
         rows = linux_rows(args.native_checksums, args.version)
         cohort = {}
+    openwrt = check["openwrt_trust"](args)
     fnos_pin = getattr(args, "fnos_receipt_sha256", None)
     if fnos_pin is not None:
         need(out.parent != args.fnos.parent, "write the draft outside the received fnOS trio")
     for platform in ("docker", "openwrt", "fnos"):
         path = getattr(args, platform)
+        if platform == "openwrt" and openwrt is not None:
+            need(not out.parent.samefile(path.parent), "write outside the received APK pair")
+            local, _, apk_initial = check["received_openwrt"](path, openwrt, cohort)
+            rows.extend(local)
+            cohort["openwrtHandoffSHA256"] = openwrt[0]
+            continue
         if platform == "fnos" and fnos_pin is not None:
             rows.append(check["received_fnos"](path, fnos_pin, cohort, rows))
             cohort["fnosHandoffSHA256"] = fnos_pin
@@ -191,6 +198,8 @@ def join(args):
         cohort["qnapHandoffSHA256"] = qnap_pin
     cohort["artifacts"] = sorted(rows, key=lambda r:(r["platform"],r["architecture"]))
     pins = {}
+    if openwrt is not None:
+        pins["openwrt"] = openwrt
     if dsm_pin is not None:
         pins["dsm_pin"] = dsm_pin
     if qnap_pin is not None:
@@ -214,6 +223,9 @@ def join(args):
         if dsm_pin is not None:
             need(check["received_dsm"](args.dsm_pair, dsm_pin, cohort)[2] == dsm_initial,
                  "DSM handoff changed before draft publication")
+        if openwrt is not None:
+            need(check["received_openwrt"](args.openwrt, openwrt, cohort)[2] == apk_initial,
+                 "OpenWrt handoff changed before draft publication")
         os.link(candidate, out, follow_symlinks=False)
 
 
@@ -222,6 +234,7 @@ def main(argv=None):
         epilog="Use canonical absolute paths and independently trusted APK tools. Review the draft and "
                "OpenWrt key separately before using verify-platform-cohort.py with an independent SHA-256.")
     parser.add_argument("--version", required=True, help="native Linux archive version")
+    check["openwrt_options"](parser)
     origin = parser.add_mutually_exclusive_group(required=True)
     origin.add_argument("--native-checksums", type=Path, help="offline SHA256SUMS or SHA256SUMS.linux")
     origin.add_argument("--from-linux-build", action="append", metavar="APPROVED_COMMIT",

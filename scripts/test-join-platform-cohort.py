@@ -158,6 +158,8 @@ class Join(unittest.TestCase):
                             installerSHA256="1"*64, routinesSHA256="2"*64, serviceSHA256="3"*64,
                             noticesSHA256="4"*64)
             if row["platform"] == "openwrt":
+                if getattr(self, "use_received_apks", False):
+                    return verify(row, *args)
                 return dict(row, apkVersion="1.0.0-r1")
             return row
         override = patch.dict(self.check["verify_candidate"].__globals__,
@@ -165,6 +167,125 @@ class Join(unittest.TestCase):
                                   p, digest(self.a.fnos.read_bytes())))
         override.start()
         self.addCleanup(override.stop)
+
+    def received_apks(self):
+        self.use_received_apks = True
+        base = self.a.output.parent
+        directory = base/"received-apks"
+        directory.mkdir(mode=0o700)
+        trust = base/"apk-trust"
+        trust.mkdir(mode=0o700)
+        key = trust/"local.pem"
+        key.write_bytes(b"approved public fixture")
+        self.a.openwrt_key = [key]
+        self.a.openwrt_key_sha256 = digest(key.read_bytes())
+        doc = json.loads(self.a.openwrt.read_bytes())
+        self.a.openwrt = directory/"openwrt-pair.json"
+        self.dumps = {}
+        for row, cpu in zip(doc["artifacts"], ("x86_64", "aarch64_generic")):
+            name = f"happy-1.2.3-r1-{cpu}.apk"
+            body = ("fixture "+cpu).encode()
+            self.dumps[name] = ("info:\n  name: happy\n  version: 1.2.3-r1\n  arch: "+cpu+"\npaths:\n"
+                            "  - name: usr/sbin\n    files:\n      - name: happy\n        hash: "
+                            +doc["binaries"][row["architecture"]]+"\n")
+            (directory/name).write_bytes(body)
+            (directory/name).chmod(0o600)
+            row.update(path="/absent-producer/build/"+name, sha256=digest(body),
+                       key="/absent-producer/keys/original.pub", key_sha256=self.a.openwrt_key_sha256)
+        self.a.openwrt.write_bytes((json.dumps(doc, separators=(",",":"))+"\n").encode())
+        self.a.openwrt.chmod(0o600)
+        self.a.openwrt_pair_sha256 = digest(self.a.openwrt.read_bytes())
+        def inspect(path, row, wanted, root):
+            self.assertEqual((path.parent, row["key"]), (directory, str(key)))
+            return self.check["verify_apk_dump"](self.dumps[path.name], row["architecture"], wanted)
+        ctx = patch.dict(self.check["artifact"].__globals__, apk=inspect)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        return directory, (self.a.openwrt_pair_sha256, key, self.a.openwrt_key_sha256)
+
+    def test_relocated_apks_join_and_detached_require_the_same_independent_pins(self):
+        directory, trust = self.received_apks()
+        self.received_pair()
+        original = Path.resolve
+        def local_only(path, *args, **kwargs):
+            self.assertNotIn("absent-producer", path.parts)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "resolve", local_only):
+            self.join(self.a)
+        raw = self.a.output.read_bytes()
+        self.assertNotIn(b"absent-producer", raw)
+        cohort = json.loads(raw)
+        self.assertEqual(cohort["openwrtHandoffSHA256"], trust[0])
+        rows = [r for r in cohort["artifacts"] if r["platform"] == "openwrt"]
+        self.assertEqual({Path(r["path"]) for r in rows}, set(directory.glob("*.apk")))
+        verify = self.check["verify_candidate"]
+        for wrong in (None, ("c"*64, *trust[1:]), (*trust[:2], "c"*64)):
+            with self.assertRaises(ValueError):
+                verify(cohort, None, openwrt=wrong, qnap_pin=self.a.qnap_pair_sha256)
+        self.assertEqual(len(verify(cohort, None, openwrt=trust, qnap_pin=self.a.qnap_pair_sha256)), 11)
+        rows[1]["key"] = rows[0]["path"]
+        with self.assertRaises(ValueError):
+            verify(cohort, None, openwrt=trust, qnap_pin=self.a.qnap_pair_sha256)
+
+    def test_received_apk_cli_uses_both_local_key_and_receipt_pins(self):
+        _, (pin, key, public) = self.received_apks()
+        options = ["--openwrt-pair-sha256", pin, "--openwrt-key", str(key), "--openwrt-key-sha256", public]
+        inputs = [*options]
+        for label in ("version", "docker", "native_checksums", "openwrt", "fnos", "apk_root", "output",
+                      "qnap_amd64", "qnap_arm64", "dsm_amd64", "dsm_arm64"):
+            v = getattr(self.a, label)
+            inputs.extend(["--"+label.replace("_", "-"), *map(str, v if type(v) is list else [v])])
+        with patch("sys.stdout", new_callable=io.StringIO):
+            self.join.__globals__["main"](inputs)
+        verify = ["verify", "--receipt", str(self.a.output), "--receipt-sha256", digest(self.a.output.read_bytes()),
+                  "--apk-root", str(self.a.apk_root), *options]
+        with patch("sys.argv", verify), patch("sys.stdout", new_callable=io.StringIO) as status:
+            self.check["main"]()
+        self.assertFalse(json.loads(status.getvalue())["release"])
+        for extra in (["--openwrt-key",str(key)], ["--openwrt-pair-sha256",pin], ["--openwrt-key-sha256", public]):
+            with patch("sys.argv", verify+extra), patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+                self.check["main"]()
+
+    def test_relocated_apks_refuse_mixed_versions_and_changed_inputs(self):
+        directory, trust = self.received_apks()
+        for name in self.dumps:
+            self.dumps[name] = self.dumps[name].replace("1.2.3-r1", "1.2.3-r2")
+        with self.assertRaises(ValueError):
+            self.join(self.a)
+        for name in self.dumps:
+            self.dumps[name] = self.dumps[name].replace("1.2.3-r2", "1.2.3-r1")
+        extra = directory/"extra"
+        extra.touch()
+        with self.assertRaises(ValueError):
+            self.join(self.a)
+        extra.unlink()
+        for path in (self.a.openwrt, trust[1], *directory.glob("*.apk")):
+            before = path.read_bytes()
+            path.write_bytes(before+b"changed")
+            with self.subTest(filename=path.name), self.assertRaises(ValueError):
+                self.join(self.a)
+            path.write_bytes(before)
+        self.assertFalse(self.a.output.exists())
+
+    def test_relocated_apks_require_all_independent_inputs_and_preserve_snapshot(self):
+        directory, trust = self.received_apks()
+        for name in ("openwrt_pair_sha256", "openwrt_key", "openwrt_key_sha256"):
+            before = getattr(self.a, name)
+            setattr(self.a, name, None)
+            with self.assertRaises(ValueError):
+                self.join(self.a)
+            setattr(self.a, name, before)
+        verify = self.check["verify_candidate"]
+        def change(*args, **kw):
+            proof = verify(*args, **kw)
+            path = next(directory.glob("*.apk"))
+            saved = path.rename(self.a.output.parent/"old")
+            path.write_bytes(saved.read_bytes())
+            path.chmod(0o600)
+            return proof
+        with patch.dict(self.check, verify_candidate=change), self.assertRaisesRegex(ValueError, "changed before draft"):
+            self.join(self.a)
+        self.assertFalse(self.a.output.exists())
 
     def test_join_and_no_replace(self):
         self.join(self.a)

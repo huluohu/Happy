@@ -547,6 +547,77 @@ class HandoffPin(argparse.Action):
         setattr(namespace, self.dest, value)
 
 
+def openwrt_options(parser):
+    parser.add_argument("--openwrt-pair-sha256", action=HandoffPin,
+                        help="digest of the received openwrt-pair.json; requires both OpenWrt key options")
+    parser.add_argument("--openwrt-key", type=Path, action="append", help="one local independently reviewed APK key")
+    parser.add_argument("--openwrt-key-sha256", action=HandoffPin, help="independent SHA-256 of that public key")
+
+
+def openwrt_trust(args):
+    pin, keys, digest = (getattr(args, name, None) for name in
+                         ("openwrt_pair_sha256", "openwrt_key", "openwrt_key_sha256"))
+    if pin is keys is digest is None:
+        return None
+    need(pin and keys and len(keys) == 1 and digest, "provide all three OpenWrt handoff inputs once")
+    return pin, keys[0], digest
+
+
+def received_openwrt(sidecar, trust, cohort):
+    """Use producer paths only as labels, not as local artifact or key locations."""
+    import os
+    import stat
+
+    pin, key, key_pin = trust
+    root = sidecar.parent
+    need(H.fullmatch(pin) and H.fullmatch(key_pin) and sidecar.name == "openwrt-pair.json"
+         and root.is_absolute() and root.resolve(strict=True) == root and key.is_absolute()
+         and key.parent != root and key.suffix in (".pub", ".pem"), "invalid OpenWrt handoff")
+    stamps = {}
+    def observe(path, directory=False):
+        info = path.lstat()
+        need(path.resolve(strict=True) == path and
+             (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
+             "noncanonical OpenWrt input")
+        if path not in (key, key.parent):
+            need(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == (0o700 if directory else 0o600),
+                 "private OpenWrt handoff required")
+        stamps[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return info.st_size
+
+    observe(root, True)
+    observe(key.parent, True)
+    need(0 < observe(key) <= 65536 and sha(key) == key_pin and
+         [f for f in key.parent.iterdir() if f.suffix in (".pub", ".pem")] == [key], "APK key differs")
+    need(0 < observe(sidecar) <= 32768, "unexpected OpenWrt receipt size")
+    with sidecar.open("rb") as stream:
+        raw = stream.read(32769)
+    need(len(raw) <= 32768 and sha256(raw).hexdigest() == pin, "OpenWrt pair digest differs")
+    doc = obj(raw)
+    need(set(doc) == {"source", "tree", "binaries", "artifacts"} and
+         all(doc[k] == cohort[k] for k in ("source", "tree", "binaries")) and
+         type(doc["artifacts"]) is list and len(doc["artifacts"]) == 2, "mixed OpenWrt source or binaries")
+    labels = (("amd64", "x86_64"), ("arm64", "aarch64_generic"))
+    rows, origins, versions = [], set(), set()
+    for row, (arch, cpu) in zip(doc["artifacts"], labels):
+        path, original_key = Path(row["path"]), Path(row["key"])
+        match = re.fullmatch(r"happy-([0-9]+\.[0-9]+\.[0-9]+-r[0-9]+)-"+cpu+r"\.apk", path.name)
+        need(set(row) == {"platform","architecture","path","sha256","key","key_sha256"} and
+             row["platform"] == "openwrt" and row["architecture"] == arch and H.fullmatch(row["sha256"])
+             and row["key_sha256"] == key_pin and path.is_absolute() and original_key.is_absolute()
+             and original_key.suffix in (".pub", ".pem") and ".." not in path.parts + original_key.parts
+             and str(path) == row["path"] and str(original_key) == row["key"] and match,
+             "unexpected OpenWrt release labels")
+        origins.add((path.parent, original_key))
+        versions.add(match[1])
+        rows.append(dict(row, path=str(root/path.name), key=str(key)))
+    need(len(origins) == len(versions) == 1 and
+         set(root.iterdir()) == {sidecar, *(Path(row["path"]) for row in rows)}, "unexpected APK pair layout")
+    for row in rows:
+        need(0 < observe(Path(row["path"])) <= 384 << 20, "unexpected APK size")
+    return rows, versions.pop(), stamps
+
+
 def received_dsm(sidecar, pin, cohort, *, verify=False):
     """Resolve the original pair only by basename, inside one held private directory."""
     import os
@@ -720,8 +791,11 @@ def verify_fnos_receipt(cohort, pin):
     need(builder["verify"](package, lock) == fpk["sha256"], "fnOS package differs from build receipt")
 
 
-def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None):
+def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None, openwrt=None):
     fields = {"source","tree","binaries","artifacts"}
+    if openwrt is not None:
+        need(c.get("openwrtHandoffSHA256") == openwrt[0], "received OpenWrt pin differs")
+        fields.add("openwrtHandoffSHA256")
     if dsm_pin is not None:
         need(H.fullmatch(dsm_pin) and c.get("dsmHandoffSHA256") == dsm_pin, "received DSM receipt pin differs")
         fields.add("dsmHandoffSHA256")
@@ -741,6 +815,12 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None)
     roles = {(r["platform"],r["architecture"]) for r in rows}
     need(len(rows) == len(roles) and roles in (ROLES, ROLES | {("dsm","arm64")}),
          "incomplete, duplicate, or unsupported platform cohort")
+    if openwrt is not None:
+        packages = [r for r in rows if r["platform"] == "openwrt"]
+        apk_receipt = Path(packages[0]["path"]).with_name("openwrt-pair.json")
+        local, apk_version, apk_snapshot = received_openwrt(apk_receipt, openwrt, c)
+        need({r["architecture"]:r for r in packages} == {r["architecture"]:r for r in local},
+             "OpenWrt candidate differs from received pair")
     proof = [artifact(r, c["source"], c["tree"], c["binaries"][r["architecture"]], apk_root)
              for r in rows if (fnos_pin is None or r["platform"] != "fnos")
              and (qnap_pin is None or r["platform"] != "qnap")
@@ -762,6 +842,8 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None)
     # Compare verified package metadata, never a filename or caller-supplied version.
     versions = [item.pop("apkVersion", None) for item in proof if item["platform"] == "openwrt"]
     need(len(versions) == 2 and all(versions) and versions[0] == versions[1], "OpenWrt package versions differ")
+    if openwrt is not None:
+        need(versions[0] == apk_version, "signed APK version differs from received names")
     dsm_versions = {item.pop("dsmVersion") for item in proof if item["platform"] == "dsm"}
     need(len(dsm_versions) == 1, "DSM package versions differ")
     # Individual producer receipts cannot inherit a pair's build-time
@@ -792,6 +874,8 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None)
                                  happySHA256=c["binaries"]["amd64"]))
     elif "fnosReceiptSHA256" in c:
         verify_fnos_receipt(c, c["fnosReceiptSHA256"])
+    if openwrt is not None:
+        need(received_openwrt(apk_receipt, openwrt, c)[2] == apk_snapshot, "OpenWrt handoff changed")
     return proof
 
 
@@ -819,6 +903,7 @@ def main():
                    help="require the same independently reviewed dsm-pair.json digest for a relocated pair")
     p.add_argument("--qnap-pair-sha256", action=HandoffPin,
                    help="require the same independently reviewed qnap-pair.json digest for a received pair")
+    openwrt_options(p)
     a=p.parse_args()
     try:
         need(a.receipt.is_absolute() and a.receipt == a.receipt.resolve(strict=True)
@@ -829,7 +914,7 @@ def main():
              "detached trusted receipt differs")
         c=obj(raw)
         proof=verify_candidate(c, a.apk_root, fnos_pin=a.fnos_receipt_sha256, qnap_pin=a.qnap_pair_sha256,
-                               dsm_pin=a.dsm_pair_sha256)
+                               dsm_pin=a.dsm_pair_sha256, openwrt=openwrt_trust(a))
         print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
                           "release":False,"runtimeVerified":False},sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, EOFError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as e:

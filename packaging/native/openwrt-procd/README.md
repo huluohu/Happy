@@ -113,6 +113,27 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py --verify \
 成功后同时输出两份已核摘要。此命令只接受完整的四件组，只读核对收件与指定公钥，不签名、不安装，
 也不能证明设备已适配。原生程序与源码的对应关系依赖上游独立批准的摘要，不会重新编译。
 
+### 在另一台发布机将双 APK 加入六平台候选
+
+仅复制原 `openwrt-pair.json` 和两个对应版本的 APK 到专用目录（0700，三个文件均为 0600，
+由核验账号拥有）。保持原文件名和回执字节，勿重写构建机路径。若同时构建了 24.10 源，
+保留原整组另行核验，不能把 `opkg-24.10/` 放进这份三件副本。
+
+在另一专用目录准备独立核准的 APK 公钥。核对来源并从可信渠道单独取得回执和公钥的 SHA-256，
+不要从收到的文件自行生成期望值。用 `scripts/join-platform-cohort.py` 的
+`--openwrt "$RECEIVED_DIR/openwrt-pair.json"` 指向本机副本。在该命令和后续
+`scripts/verify-platform-cohort.py` 两次核验中都追加：
+
+```sh
+  --openwrt-pair-sha256 "$APPROVED_APK_PAIR_SHA256" \
+  --openwrt-key "$LOCAL_APK_PUBLIC_KEY" \
+  --openwrt-key-sha256 "$APPROVED_APK_PUBLIC_SHA256"
+```
+
+均使用绝对路径，保留原有 `--apk-root` 和其他平台要求，草稿另存于独立目录。
+两次核验均按本机 APK、公钥和固定工具核对身份，不访问回执中的旧路径。
+草稿本身仍需另行独立审阅；通过不表示批准发布或设备安装。
+
 升级已有 APK 安装前，把新版包存为系统管理员拥有且其他用户不可修改的常规文件。包及其各级目录不可经由符号链接，所有上级目录须由 root 控制且组用户及其他用户均不可写。
 从可信源取得 [空间检查脚本](check-upgrade-space.sh)，复制到目标。先用独立批准的包 SHA-256 做只读空间检查，**通过后再停止服务**：
 
