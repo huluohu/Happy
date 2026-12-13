@@ -508,6 +508,19 @@ def main(action):
             )
             return result.returncode == 0 and (not capture or enrolled(result.stdout, preflight))
 
+        def writable_storage():
+            # Both the supervisor's journal and the owner's state need writes.
+            # Reopen the reviewed root as a same-inode bind can leave all
+            # previously held child descriptors pointing at the old mount.
+            current = preflight.held_path(held, preflight.components(app), uid, edges)
+            return (os.path.samestat(os.fstat(current), os.fstat(app_fd))
+                    and preflight.fd_mount_id(current) == preflight.fd_mount_id(app_fd)
+                    and all(not os.fstatvfs(fd).f_flag & os.ST_RDONLY
+                            and os.access(".", os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True)
+                            for fd in (state_dir, data_fd)))
+
+        if not writable_storage():
+            return refused("application-storage")
         # Never use the serve command to discover whether a fresh account or
         # recovery is needed: those states are not approved for package start.
         inspect = [binary, "--data=" + state, "--recovery-inspect=" + state + "/state.json",
@@ -537,6 +550,8 @@ def main(action):
             preflight.need(os.path.samestat(os.fstat(original), os.fstat(current))
                            and preflight.fd_mount_id(current) == mount_id,
                            "registered file store mount changed")
+        if not writable_storage():
+            return refused("application-storage")
         preflight.unchanged(edges)
         if action == "check-config":
             return 0

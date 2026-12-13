@@ -413,6 +413,66 @@ class Project(unittest.TestCase):
                     probe.reset_mock()
                     launch.assert_not_called()
 
+            # Read-only probes can succeed even if the worker cannot journal
+            # a start or Happy cannot persist state. Never test via a write.
+            from types import SimpleNamespace
+            worker = roles["app"] / "happy-lifecycle"
+            stopped = worker / "worker.stopped"
+            marker_stamp = preflight.stamp(stopped.stat())
+            current_files = {p.name: preflight.stamp(p.stat()) for p in state.iterdir()}
+            real_vfs, real_access = os.fstatvfs, os.access
+
+            def storage_flags(fd):
+                if (os.path.samestat(os.fstat(fd), directory.stat())
+                        and event == "readonly" and probe.call_count >= after):
+                    return SimpleNamespace(f_flag=os.ST_RDONLY)
+                return real_vfs(fd)
+
+            def access(path, mode, **kwargs):
+                fd = kwargs.get("dir_fd")
+                if (event == "denied" and fd is not None and mode == os.W_OK | os.X_OK
+                        and kwargs.get("effective_ids") and os.path.samestat(os.fstat(fd), directory.stat())):
+                    return False
+                return real_access(path, mode, **kwargs)
+
+            # Registration also holds an app descriptor. A rebind cannot
+            # change the mount of *any* previously opened descriptor.
+            open_path = preflight.held_path
+
+            def reopened(stack, parts, uid, edges, **kwargs):
+                fd = open_path(stack, parts, uid, edges, **kwargs)
+                if event == "rebind" and probe.call_count == 3 and os.path.samestat(os.fstat(fd), roles["app"].stat()):
+                    rebound.add(fd)
+                return fd
+
+            def storage_mount(fd):
+                return b"other-mount" if fd in rebound else mount_id(fd)
+
+            for directory, event, after in ((state, "readonly", 0), (worker, "readonly", 0),
+                                            (state, "readonly", 3), (worker, "readonly", 3),
+                                            (state, "denied", 0), (worker, "denied", 0),
+                                            (roles["app"], "rebind", 3)):
+                for action in ("check-config", "start"):
+                    rebound = set()
+                    probe.reset_mock()
+                    with self.subTest(role=directory.name, fault=event, action=action, after=after), \
+                            patch("os.fstatvfs", storage_flags), patch("os.access", access), \
+                            patch.object(preflight, "held_path", reopened), \
+                            patch.object(preflight, "fd_mount_id", storage_mount), \
+                            patch("sys.stderr", new_callable=io.StringIO) as stream:
+                        self.assertEqual(main(action), 1)
+                        self.assertEqual(stream.getvalue(), "Happy " + action + " refused: application-storage.\n")
+                        self.assertEqual(probe.call_count, after)
+                        launch.assert_not_called()
+                        self.assertEqual(list(worker.iterdir()), [stopped])
+                        self.assertEqual(preflight.stamp(stopped.stat()), marker_stamp)
+                        self.assertEqual({p.name: preflight.stamp(p.stat()) for p in state.iterdir()}, current_files)
+            probe.reset_mock()
+            with patch("os.fstatvfs", side_effect=AssertionError("stop must not require launch readiness")):
+                self.assertEqual(main("stop"), 0)
+            launch.assert_not_called()
+            probe.assert_not_called()
+
             grant = cfg / "launch-approval.json"
             original_grant = grant.read_bytes()
 
@@ -518,7 +578,6 @@ class Project(unittest.TestCase):
                 # Supply a second filesystem observation for this one owned
                 # directory only. Keep the real files, descriptors, private
                 # grants, original mount parser and stopped transition lock.
-                from types import SimpleNamespace
                 actual = roles["files"].stat()
                 device = os.makedev(7, 619)
                 review["roots"]["files"]["dev"] = device
