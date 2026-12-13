@@ -21,7 +21,11 @@ import {
 } from "./ddns-model";
 import ConfigurationReview from "./ConfigurationReview.vue";
 import DDNSReadCheck from "./DDNSReadCheck.vue";
-import { cloudflareDNSReadOnly } from "./cloudflare-dns-locales";
+import { decodeCloudflareDNSSpec } from "./cloudflare-dns-model";
+import {
+  cloudflareDNSReadOnly,
+  checkFinderCopy,
+} from "./cloudflare-dns-locales";
 const props = defineProps<{
   state: State;
   locale: Locale;
@@ -68,6 +72,135 @@ function otherCheck(name: string) {
   return [...occupiedChecks].find((service) => service !== name);
 }
 const cloudflareText = computed(() => cloudflareDNSReadOnly[props.locale]);
+const finderCopy = computed(() => checkFinderCopy[props.locale]);
+const checkRows = ref<InstanceType<typeof DDNSReadCheck>[]>([]);
+const checking = ref(false),
+  offset = ref(0),
+  found = ref(""),
+  incomplete = ref(false),
+  exhausted = ref(false),
+  finderEpoch = ref(0);
+let scan: AbortController | null = null;
+function cancelFinder() {
+  scan?.abort();
+  scan = null;
+  checking.value = false;
+  offset.value = 0;
+  incomplete.value = false;
+  found.value = "";
+  exhausted.value = false;
+  finderEpoch.value++;
+}
+// The one-shot queue lives on the gateway. Capture only the displayed
+// catalog and operator binding; each explicit click reads at most eight
+// local statuses, and no cancellation key or address leaves the child.
+function checkCatalog(s: State | null) {
+  if (
+    !s ||
+    s.canManageAccounts !== true ||
+    s.writeBlocked !== false ||
+    ![35, 36].includes(s.schema) ||
+    !Number.isSafeInteger(s.identityVersion) ||
+    !/^[a-f0-9]{64}$/.test(s.sessionStamp ?? "") ||
+    !/^[a-f0-9]{64}$/.test(s.ownerStamp ?? "") ||
+    s.services.length > 128
+  )
+    return null;
+  const rows = s.services.filter(
+    (x) => x.enabled && x.kind === "ddns" && x.cloudflareDNS,
+  );
+  if (rows.length < 2) return null;
+  try {
+    const snapshot = JSON.stringify(rows);
+    const names = JSON.parse(snapshot).map(
+      (row: unknown) => decodeCloudflareDNSSpec(row).name,
+    ) as string[];
+    if (
+      new Set(names).size !== names.length ||
+      new Set(s.services.map((row) => row.name)).size !== s.services.length
+    )
+      return null;
+    return {
+      names,
+      key: JSON.stringify([
+        s.ownerStamp,
+        s.sessionStamp,
+        s.identityVersion,
+        s.version,
+        s.appliedVersion,
+        snapshot,
+      ]),
+    };
+  } catch {
+    return null;
+  }
+}
+const lookupCatalog = computed(() => {
+  if (props.blocked || occupiedChecks.size || !props.currentState) return null;
+  const shown = checkCatalog(props.state);
+  return shown && shown.key === checkCatalog(props.currentState())?.key
+    ? shown
+    : null;
+});
+watch(() => lookupCatalog.value?.key, cancelFinder, { flush: "sync" });
+const findChecks = computed(() => {
+  const epoch = finderEpoch.value;
+  return async () => {
+    const catalog = lookupCatalog.value;
+    if (!alive || !catalog || scan || epoch !== finderEpoch.value) return;
+    const request = new AbortController();
+    const current = () =>
+      alive &&
+      scan === request &&
+      epoch === finderEpoch.value &&
+      lookupCatalog.value?.key === catalog.key &&
+      checkCatalog(props.currentState?.() ?? null)?.key === catalog.key;
+    scan = request;
+    checking.value = true;
+    exhausted.value = false;
+    found.value = "";
+    if (!offset.value) incomplete.value = false;
+    const start = offset.value,
+      stop = Math.min(start + 8, catalog.names.length);
+    try {
+      for (let i = start; i < stop; i++) {
+        if (!current()) return;
+        const name = catalog.names[i]!;
+        const row = checkRows.value.find((item) => item.checkName() === name);
+        try {
+          if (!row) throw Error("missing row");
+          const active = await row.locate(request.signal);
+          if (!current()) return;
+          if (active) {
+            found.value = name;
+            offset.value = 0;
+            return;
+          }
+        } catch (e) {
+          if (!current()) return;
+          incomplete.value = true;
+          if (e instanceof APIError && e.code === "unauthorized") {
+            cancelFinder();
+            emit("unauthorized");
+            return;
+          }
+        }
+      }
+      if (current()) {
+        offset.value = stop === catalog.names.length ? 0 : stop;
+        exhausted.value = !offset.value;
+      }
+    } finally {
+      if (scan === request) {
+        if (!current()) cancelFinder();
+        else {
+          scan = null;
+          checking.value = false;
+        }
+      }
+    }
+  };
+});
 const historyService = ref(""),
   historyPage = ref(1);
 const history = computed(() =>
@@ -342,6 +475,7 @@ async function verify(job: Job) {
 }
 onUnmounted(() => {
   alive = false;
+  cancelFinder();
   gate.invalidate();
 });
 </script>
@@ -385,6 +519,29 @@ onUnmounted(() => {
     >
       <h2 id="cloudflare-dns-readonly">{{ cloudflareText.title }}</h2>
       <p>{{ cloudflareText.boundary }}</p>
+      <div v-if="lookupCatalog" :key="finderEpoch">
+        <button
+          type="button"
+          id="ddns-find-check"
+          :disabled="checking"
+          :onClick="findChecks"
+        >
+          {{
+            checking ? t("pending") : offset ? finderCopy.next : finderCopy.find
+          }}
+        </button>
+        <p v-if="found" role="status">
+          {{ finderCopy.found }} <code id="ddns-check-found">{{ found }}</code>
+        </p>
+        <p
+          v-else-if="incomplete && !checking"
+          id="ddns-check-incomplete"
+          role="status"
+        >
+          {{ finderCopy.partial }}
+        </p>
+        <p v-else-if="exhausted" role="status">{{ finderCopy.none }}</p>
+      </div>
       <div v-for="s in cloudflareConfigs" :key="s.name" class="service-row">
         <div>
           <strong>{{ s.name }}</strong>
@@ -399,6 +556,8 @@ onUnmounted(() => {
             v-if="s.cloudflareDNS"
             :name="s.name"
             :other-check="otherCheck"
+            ref="checkRows"
+            @interacting="cancelFinder"
             @check-state="checkState"
             :record-name="s.cloudflareDNS.recordName"
             :record-type="s.cloudflareDNS.recordType"

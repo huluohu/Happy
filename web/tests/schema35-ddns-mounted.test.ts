@@ -422,3 +422,197 @@ test("a new IPv6-only fixture can be reviewed disabled without changing a saved 
   assert.equal(calls[1].body.enabled, true);
   assert.equal(calls.length, 2);
 });
+
+async function finder(
+  t: test.TestContext,
+  count: number,
+  read: (name: string, signal: AbortSignal) => unknown,
+) {
+  const rows = Array.from({ length: count }, (_, i) => ({
+    ...cf,
+    name: "cf-" + i,
+    cloudflareDNS: {
+      ...cf.cloudflareDNS,
+      recordId: (i + 1).toString(16).padStart(32, "0"),
+    },
+  }));
+  const calls: { path: string; body: any }[] = [];
+  const h = harness(
+    async (path, body, signal) => {
+      calls.push({ path, body: { ...body } });
+      if (path === "ddns/read-check/status") return read(body.name, signal!);
+      if (path === "ddns/read-check/cancel")
+        return {
+          ...idleStatus(body.name),
+          state: "cancelled_before_read",
+          dueUTC: body.dueUTC,
+        };
+      assert.fail(path);
+    },
+    undefined,
+    { components: ["./DDNSReadCheck.vue"] },
+  );
+  const m = h.mount("DDNSView.vue", {
+    locale: "en",
+    blocked: false,
+    currentState: () => null,
+    state: {
+      schema: 36,
+      version: 4,
+      appliedVersion: 4,
+      identityVersion: 2,
+      sessionStamp: "a".repeat(64),
+      ownerStamp: "b".repeat(64),
+      canManageAccounts: true,
+      canWrite: true,
+      writeBlocked: false,
+      jobs: [],
+      services: [
+        {
+          ...cf,
+          name: "disabled",
+          enabled: false,
+          cloudflareDNS: { ...cf.cloudflareDNS, recordId: "f".repeat(32) },
+        },
+        ...rows,
+      ],
+    },
+  });
+  t.after(() => m.app.unmount());
+  await flush();
+  m.props.currentState = () => m.props.state;
+  await flush();
+  const lookup = () => h.id("ddns-find-check");
+  const result = () =>
+    h.nodes().find((n) => n.props.id === "ddns-check-found")?.text;
+  const action = (text: string, i = 0) =>
+    h.nodes().filter((n) => n.type === "button" && n.text === text)[i];
+  return { h, m, lookup, result, action, calls };
+}
+function idleStatus(service: string) {
+  return {
+    service,
+    state: "idle",
+    dueUTC: "",
+    scheduleId: "",
+    address: "",
+    recordContent: "",
+    completedUTC: "",
+  };
+}
+const due = "2026-12-11T05:10:00.000000000Z";
+function queued(name: string, id = "e".repeat(48)) {
+  return {
+    ...idleStatus(name),
+    state: "scheduled_read_only",
+    dueUTC: due,
+    scheduleId: id,
+  };
+}
+test("after reopening, locate a queued DDNS check without adopting any schedule ID", async (t) => {
+  let id = "e".repeat(48);
+  const x = await finder(t, 3, (name) =>
+    name === "cf-1" ? queued(name, id) : idleStatus(name),
+  );
+  assert.deepEqual(x.calls, []);
+  await click(x.lookup());
+  assert.deepEqual(
+    x.calls.map((c) => c.body.name),
+    ["cf-0", "cf-1"],
+  );
+  assert.ok(
+    x.calls.every(
+      (c) =>
+        c.path === "ddns/read-check/status" && Object.keys(c.body).length === 1,
+    ),
+  );
+  assert.equal(x.result(), "cf-1");
+  assert.equal(x.action("Cancel scheduled check"), undefined);
+  assert.ok(!x.h.nodes().some((n) => n.text?.includes(id)));
+  id = "d".repeat(48);
+  await click(x.action("Check status", 1)!);
+  assert.equal(x.result(), undefined);
+  assert.equal(x.calls.length, 3);
+  await click(x.action("Cancel scheduled check")!);
+  assert.deepEqual(x.calls.at(-1), {
+    path: "ddns/read-check/cancel",
+    body: { name: "cf-1", scheduleId: id, dueUTC: due },
+  });
+});
+test("lookup requests one explicit bounded page and reports incomplete evidence instead of an empty slot", async (t) => {
+  const x = await finder(t, 10, (name) =>
+    name === "cf-9" ? queued("wrong") : idleStatus(name),
+  );
+  const original = x.lookup();
+  await click(original);
+  assert.equal(x.calls.length, 8);
+  assert.equal(x.lookup().text, "Check next services");
+  await click(x.lookup());
+  assert.equal(x.calls.length, 10);
+  assert.equal(x.result(), undefined);
+  assert.ok(x.h.id("ddns-check-incomplete"));
+});
+for (const change of [
+  "sessionStamp",
+  "ownerStamp",
+  "services",
+  "canManageAccounts",
+]) {
+  test(
+    "DDNS lookup stops and drops late evidence after " + change + " changes",
+    async (t) => {
+      const delayed = Promise.withResolvers<unknown>();
+      let signal!: AbortSignal;
+      const x = await finder(t, 3, (_name, s) => {
+        signal = s;
+        return delayed.promise;
+      });
+      const old = x.lookup();
+      const work = click(old);
+      await flush();
+      await click(old);
+      assert.equal(x.calls.length, 1);
+      const state = x.m.props.state;
+      x.m.props.state = {
+        ...state,
+        [change]:
+          change === "services"
+            ? state.services.slice(1, 3)
+            : change === "canManageAccounts"
+              ? false
+              : "f".repeat(64),
+      };
+      await flush();
+      assert.equal(signal.aborted, true);
+      delayed.resolve(queued("cf-0"));
+      await work;
+      assert.equal(x.result(), undefined);
+      await click(old);
+      assert.equal(x.calls.length, 1);
+    },
+  );
+}
+test("a running check has no cancellation ID; an idle pass is not a running result", async (t) => {
+  let running = true;
+  const x = await finder(t, 2, (name) =>
+    running
+      ? { ...queued(name, ""), state: "reading_read_only" }
+      : idleStatus(name),
+  );
+  await click(x.lookup());
+  assert.equal(x.result(), "cf-0");
+  assert.equal(x.calls.length, 1);
+  assert.equal(x.action("Cancel scheduled check"), undefined);
+  running = false;
+  await click(x.lookup());
+  assert.equal(x.result(), undefined);
+  assert.ok(
+    x.h
+      .nodes()
+      .some((n) => n.text?.includes("No active check found for this account")),
+  );
+  assert.deepEqual(
+    x.calls.map((c) => c.body.name),
+    ["cf-0", "cf-0", "cf-1"],
+  );
+});

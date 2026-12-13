@@ -16,6 +16,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   "check-state": [service: string, occupied: boolean];
+  interacting: [];
 }>();
 const otherService = computed(() => props.otherCheck?.(props.name));
 const sharedSlotCopy: Record<Locale, string> = {
@@ -357,6 +358,38 @@ function exactStatus(v: CheckStatus): boolean {
         (v.completedUTC ?? "") === "")
   );
 }
+// Discovery is a separate local status read. Never assign result, show
+// addresses, or transfer cancellation rights into the per-service workflow.
+async function locate(signal: AbortSignal) {
+  if (signal.aborted || disabled.value || !props.state.canManageAccounts)
+    throw Error("check unavailable");
+  const next = await api<CheckStatus>(
+    "ddns/read-check/status",
+    { name: props.name },
+    signal,
+  );
+  if (
+    signal.aborted ||
+    !exactStatus(next) ||
+    Object.keys(next).length !== 7 ||
+    ![
+      "service",
+      "state",
+      "dueUTC",
+      "completedUTC",
+      "address",
+      "recordContent",
+      "scheduleId",
+    ].every(
+      (key) =>
+        Object.hasOwn(next, key) &&
+        typeof next[key as keyof CheckStatus] === "string",
+    )
+  )
+    throw Error("invalid check status");
+  return indicatesActiveCheck(next.state);
+}
+defineExpose({ checkName: () => props.name, locate });
 function acknowledgeStatus() {
   if (disabled.value || !unconfirmedEnable.value || !observedAfterEnable.value)
     return;
@@ -408,6 +441,7 @@ async function call(
     if (!held || !exactReview(held)) return;
     if (!remaining || remaining() <= 0) return expireReview();
   }
+  emit("interacting");
   // A plain status request does not occupy the shared slot. A refresh of a
   // known timer keeps its reservation until the new status arrives.
   reserving.value = action !== "status" || activeCheck.value;

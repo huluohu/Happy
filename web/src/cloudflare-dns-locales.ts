@@ -31,3 +31,51 @@ export const cloudflareDNSReadOnly: Record<
       "Jen la konservita agordo, ne aktuala DNS-rezulto. Ŝanĝoj bezonas apartan revizion.",
   },
 };
+
+export const checkFinderCopy: Record<
+  Locale,
+  { find: string; next: string; found: string; partial: string; none: string }
+> = {
+  "zh-Hans": {
+    find: "查找已排队或执行中的检查",
+    next: "继续查看其他服务",
+    found: "发现检查，请到对应服务查看状态：",
+    partial: "部分状态未能核实。",
+    none: "本轮未发现当前账号的进行中检查。",
+  },
+  "zh-Hant": {
+    find: "尋找已排程或執行中的檢查",
+    next: "繼續查看其他服務",
+    found: "找到檢查，請至對應服務查看狀態：",
+    partial: "部分狀態未能核實。",
+    none: "本輪未找到目前帳號的進行中檢查。",
+  },
+  "lzh-Hant": {
+    find: "尋待驗、正驗之事",
+    next: "續察餘項",
+    found: "得其驗，請就此項察之：",
+    partial: "有未能察者。",
+    none: "此番未見本戶待驗、正驗之事。",
+  },
+  en: {
+    find: "Find queued or running checks",
+    next: "Check next services",
+    found: "Check found. Review the status for:",
+    partial: "Some statuses could not be verified.",
+    none: "No active check found for this account in this pass.",
+  },
+  fr: {
+    find: "Chercher les contrôles en attente ou en cours",
+    next: "Vérifier les services suivants",
+    found: "Contrôle trouvé. Consultez l’état de :",
+    partial: "Certains états restent inconnus.",
+    none: "Aucun contrôle actif trouvé pour ce compte lors de cette recherche.",
+  },
+  eo: {
+    find: "Serĉi atendajn aŭ kurantajn kontrolojn",
+    next: "Kontroli sekvajn servojn",
+    found: "Kontrolo trovita. Rigardu la staton de:",
+    partial: "Kelkaj statoj restas nekonfirmitaj.",
+    none: "Ĉi-foje neniu aktiva kontrolo troviĝis por ĉi tiu konto.",
+  },
+};
