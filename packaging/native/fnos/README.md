@@ -371,9 +371,15 @@ mounts**. Separate directories on one mount do not qualify. This checks
 mount IDs, read-only flags and actor access without writing probe files;
 it does not establish distinct physical drives or test actual writes.
 The result must show `stopped: true`, `enabled: false` and
-`separateWritableMounts: true`. Only then review and approve the new
-configuration separately. This check is not for a first installation or
-an intentional move to a different data directory.
+`separateWritableMounts: true`. To keep these same checks through manual
+approval, repeat that command with `setup approve-upgrade` in place of
+`setup check-upgrade`. Both original digests are mandatory for this action.
+Review the new release and storage before typing `APPROVE UPGRADE Happy …`
+on the controlling terminal. It creates a new approval without starting
+Happy. Verify it separately before starting. If interrupted after writing
+only the matching review, repeat the full approval with the original pins
+and grant. Never substitute a fresh approval for a failed retention check.
+This path is not for first installation or moving data to another directory.
 
 ## Private inputs, never inside the FPK
 

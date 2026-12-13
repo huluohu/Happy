@@ -17,7 +17,8 @@ worker = lifecycle["load"]("owned-worker")
 REVIEW = "launch-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories")
-ACTIONS = ("preview", "approve", "verify", "check-ready", "revoke", "finish-revoke", "check-upgrade", *DIRECTORY_ACTIONS)
+ACTIONS = ("preview", "approve", "verify", "check-ready", "revoke", "finish-revoke", "check-upgrade",
+           "approve-upgrade", *DIRECTORY_ACTIONS)
 
 
 def encode(value):
@@ -140,6 +141,9 @@ def confirm(draft):
     code = verb + " Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
     question = ("Disable future starts and archive this approval and review?" if revoke else
                 "Enable this exact configuration for future starts? Happy will not start now.")
+    if draft.get("action") == "approve-upgrade":
+        code = "APPROVE UPGRADE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Enable this reviewed release with the retained storage? Happy will not start now."
     if draft.get("action") == "prepare-directories":
         code = "PREPARE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Create only these two empty private directories? No launch approval will be written."
@@ -416,17 +420,17 @@ def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin,
 
 def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None):
     p.need(action in ACTIONS, "unknown setup command")
-    if action == "finish-revoke" or (action == "check-upgrade" and approval_pin is not None):
+    if action in ("finish-revoke", "approve-upgrade") or (action == "check-upgrade" and approval_pin is not None):
         p.need(isinstance(approval_pin, str) and re.fullmatch("[a-f0-9]{64}", approval_pin),
                "original --prior-approval-sha256 required")
     else:
-        p.need(approval_pin is None, "approval digest is only for finish-revoke or check-upgrade")
-    if action in ("check-upgrade", "finish-revoke"):
+        p.need(approval_pin is None, "approval digest is only for finish-revoke, check-upgrade or approve-upgrade")
+    if action in ("check-upgrade", "finish-revoke", "approve-upgrade"):
         p.need(isinstance(archive, str) and re.fullmatch("revoked-[a-f0-9]{32}", archive)
                and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
                "use --archive and --prior-review-sha256 from the independent review")
     else:
-        p.need(archive is None and prior_pin is None, "archive options are only for check-upgrade or finish-revoke")
+        p.need(archive is None and prior_pin is None, "archive options are only for check-upgrade, approve-upgrade or finish-revoke")
     with ExitStack() as stack:
         edges = []
         draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS,
@@ -449,7 +453,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action in ("approve", "revoke", "finish-revoke", "check-upgrade", *DIRECTORY_ACTIONS):
+        if action in ("approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", *DIRECTORY_ACTIONS):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
@@ -461,6 +465,24 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             if action == "finish-revoke":
                 return finish_revoke(stack, edges, state, fd, draft, approved, archive, prior_pin,
                                      approval_pin, (files, lock, pin))
+            upgrade = action == "approve-upgrade"
+            if upgrade:
+                # Confirm the actual archive and retained mounts, not merely
+                # whatever paths a fresh installation could approve today.
+                p.need(APPROVAL not in os.listdir(fd), "existing approval will not be replaced")
+                original = retained_storage(stack, edges, review, archive, prior_pin, uid, gid,
+                                            draft.get("mediaRegistrationSHA256"), approval_pin)
+                if REVIEW in os.listdir(fd):
+                    p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
+                p.unchanged(edges)
+                request = dict(draft, action=action, archive=archive, priorReviewSHA256=prior_pin,
+                               priorApprovalSHA256=approval_pin, separateWritableMounts=True)
+                p.need(confirm(request), "upgrade approval cancelled")
+                p.need(proposal(files, lock, pin) == draft, "installed inputs changed")
+                p.need(worker.confirmed_stopped(state), "package status changed")
+                p.need(retained_mounts(stack, edges, review["roots"], uid) == original,
+                       "retained storage mounts changed")
+                p.unchanged(edges)
             if action == "check-upgrade":
                 p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(fd)),
                        "current launch approval or review present")
@@ -493,14 +515,31 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.need(worker.confirmed_stopped(state), "package status changed")
                 return dict(draft, archive=archive_pair(fd, uid, gid, pins))
             existing = os.listdir(fd)
+            creating_review = REVIEW not in existing
             p.need(APPROVAL not in existing, "existing approval will not be replaced")
-            if REVIEW not in existing:
+            if creating_review:
                 write_new(fd, REVIEW, encode(review))
             # An interrupted first write is resumable only if the private
             # review still matches every approved byte and live directory.
             p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
             p.need(worker.confirmed_stopped(state), "package status changed")
             p.need(proposal(files, lock, pin) == draft, "folder registration or release changed")
+            if upgrade:
+                # Creating REVIEW changes only the configuration directory's
+                # own timestamps/size. Reopen that directory through its path
+                # with the new review held; keep every other original edge.
+                seen = []
+                current_cfg = p.held_path(stack, p.components(cfg["path"]), uid, seen)
+                lifecycle["private_dir"](current_cfg, uid, gid)
+                p.need(os.path.samestat(os.fstat(fd), os.fstat(current_cfg)), "configuration root changed")
+                p.read_review(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], uid, gid, stack, seen)
+                p.need(retained_mounts(stack, seen, review["roots"], uid) == original,
+                       "retained storage mounts changed")
+                p.need(worker.confirmed_stopped(state), "package status changed")
+                if creating_review:
+                    edges = [edge for edge in edges if not os.path.samestat(st, os.fstat(edge[2]))]
+                p.unchanged(edges)
+                p.unchanged(seen)
             write_new(fd, APPROVAL, encode(approved))
         if action in ("verify", "check-ready"):
             # Verification may run while the supervisor owns the lifecycle
@@ -558,7 +597,7 @@ def cli(argv):
     parser.add_argument("--prior-review-sha256", action=p.StoreOnce,
                         help="prior reviewSHA256 from the retained revocation receipt")
     parser.add_argument("--prior-approval-sha256", action=p.StoreOnce,
-                        help="independently retained approval SHA-256 for finish-revoke or registered media upgrade")
+                        help="independently retained approval SHA-256 for finish-revoke, approve-upgrade or registered media check-upgrade")
     args = parser.parse_args(argv)
     try:
         result = setup(args.action, args.files, args.lock, args.lock_sha256,

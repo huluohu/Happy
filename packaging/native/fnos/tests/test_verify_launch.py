@@ -270,3 +270,112 @@ class VerifyLaunch(unittest.TestCase):
                     self.assertFalse(cfg_record.exists())
             self.assertEqual(list(files.iterdir()), [])
             process.assert_not_called()
+
+    def test_upgrade_approval_keeps_original_archive_and_mounts_through_confirmation(self):
+        project = fixture["Project"]()
+        project.setUp()
+        self.addCleanup(project.doCleanups)
+        project.stage(*project.args)
+        target = project.out / "Happy/app"
+        lock = project.out / "Happy.lock.json"
+        app, cfg, files = (project.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        args = (str(files), str(lock), fixture["sha"](lock.read_bytes()))
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            cfg_record = cfg / "launch-approval.json"
+            context = setup.__globals__
+            media = {"digest": None}
+            cli = context["cli"]
+            options = ["--files", args[0], "--lock", args[1], "--lock-sha256", args[2]]
+
+            def run(action, *extra):
+                result = io.StringIO()
+                with contextlib.redirect_stdout(result):
+                    cli([action, *options, *extra])
+                return json.loads(result.getvalue())
+
+            sha = fixture["sha"]
+            mounts = [(4, 7)]
+            review = cfg / "launch-review.json"
+            with patch.dict(context, confirm=lambda _: True, retained_mounts=lambda *_: mounts[0]), \
+                    patch.dict(context["lifecycle"], media_registration=lambda *_: media["digest"]):
+                media["digest"] = "a" * 64
+                first = run("approve")
+                old = run("revoke")
+                archive = cfg / old["archive"]
+                retained = {item.name: item.read_bytes() for item in archive.iterdir()}
+                self.assertEqual(main("upgrade_init"), 0)
+                binary = target / "bin/happy"
+                content = binary.read_bytes() + b"fixture-2"
+                binary.unlink()
+                binary.write_bytes(content)
+                binary.chmod(0o755)
+                manifest = json.loads(lock.read_text())
+                manifest["version"] = "1.2.4"
+                manifest["members"]["app/bin/happy"].update(bytes=len(content), sha256=sha(content))
+                lock.write_text(json.dumps(manifest))
+                options[-1] = sha(lock.read_bytes())
+                self.assertEqual(main("upgrade_callback"), 0)
+                query = ["--archive", old["archive"], "--prior-review-sha256", old["reviewSHA256"]]
+                pin = ["--prior-approval-sha256", first["approvalSHA256"]]
+                self.assertFalse(run("check-upgrade", *query, *pin)["enabled"])
+
+                def denied(*extra):
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                        run("approve-upgrade", *query, *extra)
+                    self.assertEqual(error.exception.code, 1)
+                    self.assertFalse(cfg_record.exists())
+
+                denied()
+                denied(pin[0], "0" * 64)
+                with patch.dict(context, confirm=lambda _: False):
+                    denied(*pin)
+
+                def swap(request):
+                    self.assertEqual(request["action"], "approve-upgrade")
+                    self.assertEqual(request["priorApprovalSHA256"], first["approvalSHA256"])
+                    self.assertEqual(request["payloadSHA256"], sha(content))
+                    mounts[0] = (4, 8)
+                    return True
+
+                with patch.dict(context, confirm=swap):
+                    denied(*pin)
+                self.assertFalse(review.exists())
+                mounts[0] = (4, 7)
+                media["digest"] = "b" * 64
+                denied(*pin)
+                media["digest"] = "a" * 64
+
+                # Lost storage after the review was written: launch remains
+                # disabled. A fresh explicit confirmation can resume the pair.
+                write = context["write_new"]
+
+                def change_after_review(*params):
+                    write(*params)
+                    mounts[0] = (4, 8)
+
+                with patch.dict(context, write_new=change_after_review):
+                    denied(*pin)
+                self.assertTrue(review.is_file())
+                mounts[0] = (4, 7)
+                answer = run("approve-upgrade", *query, *pin)
+                self.assertEqual(answer, run("verify"))
+                self.assertEqual(answer["payloadSHA256"], sha(content))
+                self.assertEqual(answer["mediaRegistrationSHA256"], media["digest"])
+                self.assertTrue(answer["enabled"])
+                self.assertEqual(main("status"), 3)
+                self.assertEqual(retained, {item.name: item.read_bytes() for item in archive.iterdir()})
+                self.assertEqual(list(files.iterdir()), [])
+            process.assert_not_called()
