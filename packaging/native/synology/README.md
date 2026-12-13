@@ -607,7 +607,27 @@ privately for inspection. No cleanup, replacement or startup is attempted.
 ### Recheck the contents of both inactive copies
 
 Keep Happy stopped. Use the original independent pins and a separately
-approved offline tool, under the package account as above. Supply the exact
+approved offline tool, under the package account as above.
+
+For a **V2 byte comparison**, use the same two parent directories and
+independently recorded IDs as in `prepare-cold-v2`, not their `.inactive`
+children. Keep the original backup pair. Neither the original NAS nor the
+Happy executable is needed.
+
+```sh
+/usr/bin/python3 -IBS "$REVIEWED_TOOL_COPY" verify-cold-v2 \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$V2_RECEIPT_SHA256" \
+  --candidate-app "$EMPTY_APP" --candidate-app-id "$EMPTY_APP_ID" \
+  --candidate-store "$EMPTY_STORE" --candidate-store-id "$EMPTY_STORE_ID"
+```
+
+`inactive-v2-bytes-only` means both final copies match the pinned archives.
+This read-only check does not verify the catalog, start Happy, transfer
+ownership or authorize an upgrade.
+
+For the separate **catalog check**, supply the exact
 original Happy executable from your independently reviewed release, not a
 file extracted from the backup. It must run natively on this machine. Use
 a separate read-only, execution-permitted release medium. The private 0700
