@@ -625,6 +625,13 @@ translations["lzh-Hant"].push("已止。先勘未明之傳；毋自復傳，已�
 translations.en.push("Paused. Check the uncertain upload first. It will not be retried automatically, and verified files will not be rolled back.");
 translations.fr.push("En pause. Vérifiez d’abord le téléversement incertain. Aucun renvoi automatique ni annulation des fichiers vérifiés.");
 translations.eo.push("Paŭzigita. Unue kontrolu la necertan alŝuton. Neniu aŭtomata reprovo aŭ malfaro de kontrolitaj dosieroj.");
+keys.push("alipanOpenReconnect");
+translations["zh-Hans"].push("阿里云盘连接已结束。请重新授权后再浏览。");
+translations["zh-Hant"].push("阿里雲盤連線已結束。請重新授權後再瀏覽。");
+translations["lzh-Hant"].push("阿里雲盤已斷。請復授權而後覽。");
+translations.en.push("Alipan is disconnected. Authorize it again to browse.");
+translations.fr.push("Alipan est déconnecté. Autorisez à nouveau l’accès pour parcourir vos fichiers.");
+translations.eo.push("Alipan estas malkonektita. Rajtigu ĝin denove por foliumi.");
 let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";

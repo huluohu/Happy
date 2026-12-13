@@ -32,6 +32,12 @@
     const r = await fetch("/api/cloud-storage/" + provider + "/" + action, init);
     if (!r.ok) {
       const failure=Object.assign(Error("refused"),{status:r.status});
+      if(provider==="alipan-open"&&(action==="list"||action==="download")&&r.status===409&&!r.redirected){
+        try {
+          const problem=await r.json();
+          failure.alipanReadRefused=problem?.code==="cloud_storage_operation_refused"&&Object.keys(problem).length===1;
+        } catch { /* A conflict alone is not proof that the local lease ended. */ }
+      }
       if(provider==="baidu"&&(action==="pair-schedule/start"||action==="upload-schedule/start"||action==="schedule/start")&&r.status===503&&!r.redirected){
         try {
           const code=(await r.json())?.code;
@@ -2630,8 +2636,25 @@
             folderLoad++;
             for (const el of actions.querySelectorAll("[data-alipan-open],[data-alipan-check],[data-action=alipan-pair-open]")) el.hidden=true;
           }
-          const refError=async(e)=>{
+          const refError=async(e,turn=importLoad)=>{
             if(generation!==pageGeneration)return;
+            if(openAli&&e?.alipanReadRefused){
+              // Read Happy's status once. Never replay the transfer or start OAuth here.
+              if(turn!==importLoad)return;
+              let now;
+              try {
+                const response=await req(provider,"status");
+                if(response.status===200&&!response.redirected)now=await response.json();
+              } catch { /* Keep the ordinary refusal when the status is unknown. */ }
+              if(generation!==pageGeneration||turn!==importLoad)return;
+              if(now?.available===true&&now.connected===false&&typeof s.folder==="string"&&s.folder&&
+                 now.folder===s.folder&&Object.keys(now).every(key=>["available","connected","folder"].includes(key))&&
+                 !importPanel.children.length){
+                await paint(null,now);
+                if(pageGeneration===generation+1&&importLoad===turn+1)report(t("alipanOpenReconnect"));
+                return;
+              }
+            }
             if(quark||openAli){rows.replaceChildren();report(t(openAli?"alipanOpenReadRefused":"quarkOwnedReadRefused"));return;}
             if(provider==="baidu" && e?.status===410){
               await paint();
@@ -2756,6 +2779,7 @@
                 button(row,t("importChoose"),()=>renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action=provider+"-import-choose";
               if ((!quark || file.id) && (!openAli || Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)) button(row, t("download"), async () => {
                 if (generation !== pageGeneration) return;
+                const turn=importLoad;
                 try {
                   if(openAli){
                     const reviewed={id:file.id,name:file.name,kind:file.kind,version:file.version,bytes:size};
@@ -2794,7 +2818,7 @@
                   if (checkAttachment&&e?.status===410)return retireAttachments(true);
                   if (provider === "baidu" && e?.status === 409 && generation === pageGeneration)
                     report(t("baiduDownloadRebrowse"));
-                  else await refError(e);
+                  else await refError(e,turn);
                 }
               }).dataset.action=provider+"-download";
             } else {
