@@ -121,6 +121,64 @@ class FreshGuard(unittest.TestCase):
             self.assertEqual((app/"state").read_bytes(),b"state")
             self.assertEqual((user/"file").read_bytes(),b"file")
 
+    def test_fresh_directory_claim_is_exclusive_before_package_hooks(self):
+        spec = importlib.util.spec_from_file_location("guard_gen", QNAP/"prepare-fresh-qinstall.py")
+        gen = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gen)
+        source = (QNAP/"fresh-install-guard.sh").read_bytes()
+        anchor = b"\n\t$CMD_MKDIR -p $SYS_QPKG_DIR\n"
+        template = RemovalGuard.TEMPLATE.replace(anchor, b"\n\tstore_fixture\n" + anchor + b"\techo pre-hook\n")
+        program = gen.insert_guard(template, source).split(b"\ncat <<-EOF", 1)[0]
+        # Simulate the intervening QDK build-field write, not a second
+        # pre-install admission. Never run vendor callbacks or extraction.
+        program += rb"""
+CMD_MKDIR=/bin/mkdir
+store_fixture(){
+    printf '[Happy]\nBuild = fixture\n' >> "$SYS_QPKG_CONFIG_FILE" || exit 2
+    case "$mode" in
+        occupied) mkdir "$SYS_QPKG_DIR" && echo retained > "$SYS_QPKG_DIR/keep" || exit 2 ;;
+        linked) ln -s "$other" "$SYS_QPKG_DIR" || exit 2 ;;
+        parent) mv "$SYS_QPKG_INSTALL_PATH" "$old" && ln -s "$other" "$SYS_QPKG_INSTALL_PATH" || exit 2 ;;
+    esac
+}
+pre_install
+echo extract
+"""
+        for mode in ("clean", "occupied", "linked", "parent", "full"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                base, other, registry = root/"base", root/"elsewhere", root/"registry"
+                base.mkdir()
+                other.mkdir()
+                registry.write_bytes(b"[Other]\n")
+                script = program
+                if mode == "full":
+                    script = (b'full(){ echo ENOSPC >&2; return 1; }\n'
+                              + program.replace(b"/bin/mkdir", b"full"))
+                env = dict(PATH="/bin:/usr/bin", mode=mode, other=str(other), old=str(root/"old"),
+                           SYS_QPKG_INSTALL_PATH=str(base), SYS_QPKG_DIR=str(base/"Happy"),
+                           SYS_QPKG_CONFIG_FILE=str(registry), QPKG_NAME="Happy")
+                result = subprocess.run(["/bin/sh"], input=script, env=env, capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, 0 if mode == "clean" else 1, result.stderr)
+                self.assertEqual(result.stdout, b"pre-hook\nextract\n" if mode == "clean" else b"")
+                self.assertEqual(registry.read_bytes(), b"[Other]\n[Happy]\nBuild = fixture\n")
+                self.assertEqual(list(other.iterdir()), [])
+                if mode == "clean":
+                    self.assertEqual(list((base/"Happy").iterdir()), [])
+                elif mode == "occupied":
+                    self.assertEqual((base/"Happy"/"keep").read_bytes(), b"retained\n")
+                elif mode == "linked":
+                    self.assertEqual(os.readlink(base/"Happy"), str(other))
+                elif mode == "parent":
+                    self.assertEqual(os.readlink(base), str(other))
+                    self.assertEqual(list((root/"old").iterdir()), [])
+                else:
+                    self.assertIn(b"ENOSPC", result.stderr)
+                    self.assertFalse((base/"Happy").exists())
+        for wrong in (template.replace(anchor, b"\n"), template + anchor):
+            with self.assertRaisesRegex(ValueError, "unexpected vendor"):
+                gen.insert_guard(wrong, source)
+
     def test_generator_inserts_guard_ahead_of_vendor_mutation_without_invoking_vendor(self):
         file = QNAP/"prepare-fresh-qinstall.py"
         self.assertTrue(file.is_file(),"missing guarded QDK installer source preparation")
@@ -128,7 +186,7 @@ class FreshGuard(unittest.TestCase):
         gen = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gen)
         mock = (b"#!/bin/sh\ninit(){\n\t# vendor setup\n\tassign_arch\n\n\tif [ -f $SYS_QPKG_DIR/.list ]; then\n"
-                b"\t\ttouch BAD\n\tfi\n}\npre_install(){\n\ttouch BAD\n}\n")
+                b"\t\ttouch BAD\n\tfi\n}\npre_install(){\n\t$CMD_MKDIR -p $SYS_QPKG_DIR\n\ttouch BAD\n}\n")
         source=(QNAP/"fresh-install-guard.sh").read_bytes()
         mock += b"cat <<-EOF\n" + gen.REMOVE_CALLBACKS + b"$PKG_PRE_REMOVE\nEOF\n"
         actual=gen.insert_guard(mock,source)
@@ -156,7 +214,7 @@ init(){
 	fi
 }
 pre_install(){
-	:
+	$CMD_MKDIR -p $SYS_QPKG_DIR
 }
 cat <<-EOF
 #!/bin/sh

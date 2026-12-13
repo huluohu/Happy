@@ -80,7 +80,8 @@ class Callbacks(unittest.TestCase):
 
     def test_missing_fresh_custody_before_config_even_if_links_are_unused(self):
         template = (b"\ninit(){\n\tassign_arch\n\n\tif [ -f $SYS_QPKG_DIR/.list ]; then\n"
-                    b"\t\t:\n\tfi\n}\npre_install(){\n\tstore_config\n\tstop_service\n}\n"
+                    b"\t\t:\n\tfi\n}\npre_install(){\n\tstore_config\n\tstop_service\n"
+                    b"\n\t$CMD_MKDIR -p $SYS_QPKG_DIR\n}\n"
                     + guard.SERVICE_LINKS + b"\nmain(){\n\tset_progress_begin\n}\n"
                     + b"cat <<-EOF\n" + guard.REMOVE_CALLBACKS + b"$PKG_PRE_REMOVE\nEOF\n")
         protected = guard.guard_registration(guard.insert_guard(template,

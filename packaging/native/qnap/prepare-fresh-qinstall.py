@@ -59,9 +59,25 @@ esac
 """
 
 
+# Build fields may now occupy our own registry section. Do not repeat
+# registry admission here. Claim just the fresh leaf; never accept an
+# intervening directory or let a failed mkdir run a hook or extraction.
+FRESH_DIRECTORY = rb"""
+    (
+        base=$SYS_QPKG_INSTALL_PATH
+        case "$base" in /*) ;; *) exit 1 ;; esac
+        canonical=$(CDPATH= cd -P -- "$base" && pwd -P) || exit 1
+        [ "$canonical" = "$base" ] && [ "$base" != / ] &&
+            [ "$QPKG_NAME" = Happy ] && [ "$SYS_QPKG_DIR" = "$base/Happy" ] || exit 1
+        /bin/mkdir "$SYS_QPKG_DIR"
+    ) || exit 1
+"""
+
+
 def insert_guard(vendor, guard):
     pairs = (
         (REMOVE_CALLBACKS, CHECKED_CALLBACKS),
+        (b"\n\t$CMD_MKDIR -p $SYS_QPKG_DIR\n", FRESH_DIRECTORY),
         (PRE_REMOVE, CHECKED_PRE_REMOVE),
         (INIT, b"\n" + guard.rstrip() + b"\n" + INIT
          + b"\tassign_base\n\thappy_qdk_require_fresh_target\n"),
