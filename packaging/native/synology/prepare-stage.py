@@ -88,9 +88,9 @@ def prepare(args):
     review["files"] = {name: SPK.pinned(raw) for name, (_, raw) in content.items()}
     args.output.mkdir(mode=0o700)
     stage = args.output/"stage"
-    stage.mkdir()
+    stage.mkdir(mode=0o700)
     for folder in ("scripts", "conf"):
-        (stage/folder).mkdir()
+        (stage/folder).mkdir(mode=0o700)
     for name, (mode, raw) in content.items():
         with (stage/name).open("xb") as stream:
             stream.write(raw)

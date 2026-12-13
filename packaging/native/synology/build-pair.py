@@ -38,7 +38,10 @@ def assemble_stage(path, review, output):
                 binary.write_bytes(stream.read(member.size))
         binary.chmod(0o755)
         for name in spk.ICONS:
-            (root/name).write_bytes(content[name][1])
+            # Replay only our own private copies, regardless of host umask.
+            fd = os.open(root/name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content[name][1])
         generated = builder.stage.prepare(argparse.Namespace(
             binary=binary, binary_sha256=review["binarySHA256"], icons=root,
             version=review["version"], minimum_dsm=review["minimumDSM"], dsm_arch=review["dsmArch"],

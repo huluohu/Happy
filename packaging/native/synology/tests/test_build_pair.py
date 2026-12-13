@@ -4,6 +4,7 @@ import contextlib
 import io
 import importlib.util
 import json
+import os
 from pathlib import Path
 import runpy
 import unittest
@@ -317,6 +318,53 @@ class Pair(unittest.TestCase):
         for arch in ("amd64", "arm64"):
             cli.extend(["--"+arch, str(args.output/arch/"review.json"), getattr(self.args, arch)[1]])
         return args.output, cli
+
+    def test_group_umask_private_stage_and_offline_pair_replay(self):
+        reference = self.f.base/"reference"
+        pair.build(argparse.Namespace(**{**vars(self.args), "output":reference}))
+        original = os.umask(0o002)
+        try:
+            root, cli = self.stages()
+            for arch in ("amd64", "arm64"):
+                stage = root/arch/"stage"
+                for directory in (stage, stage/"scripts", stage/"conf"):
+                    self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(self.native.digest(root/arch/"review.json"), getattr(self.args, arch)[1])
+            with contextlib.redirect_stdout(io.StringIO()):
+                pair.main(cli)
+        finally:
+            after = os.umask(original)
+        self.assertEqual(after, 0o002)
+        rows = json.loads((self.args.output/"dsm-pair.json").read_bytes())["artifacts"]
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(row["sha256"], self.native.digest(reference/Path(row["path"]).name))
+
+    def test_group_umask_offline_replay_keeps_caller_checks(self):
+        root, cli = self.stages()
+        stage = root/"amd64"/"stage"
+        parent = self.f.base/"shared"
+        parent.mkdir()
+        parent.chmod(0o775)
+        original = os.umask(0o002)
+        try:
+            def refused(command):
+                with self.assertRaises(SystemExit) as failure, contextlib.redirect_stderr(io.StringIO()):
+                    pair.main(command)
+                self.assertEqual(failure.exception.code, 1)
+                self.assertFalse(Path(command[3]).exists())
+            refused(cli[:3]+[str(parent/"pair")]+cli[4:])
+            for path in (stage/"scripts", stage/"PACKAGE_ICON.PNG"):
+                mode = path.stat().st_mode & 0o777
+                path.chmod(mode | 0o020)
+                refused(cli)
+                self.assertEqual(path.stat().st_mode & 0o777, mode | 0o020)
+                path.chmod(mode)
+            with contextlib.redirect_stdout(io.StringIO()):
+                pair.main(cli)
+        finally:
+            os.umask(original)
+        self.assertTrue((self.args.output/"dsm-pair.json").is_file())
 
     def test_offline_assembly_matches_pair_and_joins_without_native_build_inputs(self):
         root, cli = self.stages()
