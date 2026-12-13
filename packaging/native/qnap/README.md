@@ -408,8 +408,27 @@ before sending another. Use `start`, `status`, `stop`, `status`, then
 `quit` for a complete clean session. The launcher controls the worker slot
 and provides a private descriptor 3 to each serial invocation of its fixed
 `Happy-local-actor.sh`; no peer can discover the socket by name. Running
-status is 0, confirmed stopped is 3, and refusal/unknown is 1. EOF, a broken
-receipt pipe or a refused callback is not a clean quit: the launcher attempts
+status is 0, confirmed stopped is 3, and refusal/unknown is 1.
+
+This foreground launcher also accepts two local commands without adding
+any vendor or wire actions. Send one line at a time and wait for its reply:
+
+- `quiesce` checks status, requests stop once only if running and requires
+  a final stopped status. It does not release the slot.
+- `check-owner` requires the worker already stopped. It checks the existing
+  approved actor, roots and offline owner state between two stopped status
+  replies. It never requests stop, starts Happy or authenticates a login.
+
+For either command, 0 means confirmed and 1 means refused or unconfirmed.
+A refusal leaves the foreground session available for a manual status
+check. Do not retry an uncertain stop, assume a backup exists, or treat
+these replies as an exclusive hold or an upgrade approval. End the session
+with `quit` only after confirmed stop and require a successful launcher exit.
+Older launchers do not recognize these two commands; check the approved
+helper version before use. Do not probe support on a running session.
+
+EOF, a broken receipt pipe or a failed ordinary lifecycle callback is not
+a clean quit: the launcher attempts
 bounded stop of only its retained child and keeps the slot for review.
 Uncatchable process termination is not guaranteed to stop the child.
 These receipts do not prove application HTTPS readiness.

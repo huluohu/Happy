@@ -147,6 +147,27 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 	if err := emit("ready\n"); err != nil {
 		return err
 	}
+	call := func(action string) int {
+		if err := checkQDKLocalEntrypoints(pkg); err != nil {
+			return 1
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 23*time.Second)
+		cmd := exec.CommandContext(ctx, filepath.Join(pkg, qdkLocalHook), action)
+		cmd.Dir = "/"
+		cmd.Env = []string{"PATH=/bin:/usr/bin", "LANG=C", "HOME=/nonexistent", "HAPPY_QDK_ACTOR_FILE=" + args[0],
+			"HAPPY_QDK_ACTOR_SHA256=" + args[1], "HAPPY_QDK_OWNER_REVIEW=" + args[2], "HAPPY_QDK_OWNER_REVIEW_SHA256=" + args[3]}
+		cmd.ExtraFiles = []*os.File{clientFile}
+		err := cmd.Run()
+		cancel()
+		if err == nil {
+			return 0
+		}
+		var exited *exec.ExitError
+		if action == "status" && errors.As(err, &exited) && exited.ExitCode() == 3 {
+			return 3
+		}
+		return 1
+	}
 	sc := bufio.NewScanner(input)
 	sc.Buffer(make([]byte, 32), 32)
 	sc.Split(func(b []byte, eof bool) (int, []byte, error) {
@@ -171,28 +192,23 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 			}
 			return nil
 		}
+		if action == "check-owner" || action == "quiesce" {
+			code := qdkLauncherMaintenance(action, call, func(out io.Writer) error {
+				return checkWithApprovedPackageActor(args[0], args[1], args[2], args[3], out, checkStart)
+			})
+			// A refused read-only check must not disconnect a running worker.
+			if err := emit(fmt.Sprintf("%d\n", code)); err != nil {
+				return err
+			}
+			continue
+		}
 		if !qdkAction(action) {
 			return errors.New("unknown QDK launcher action")
 		}
-		if err := checkQDKLocalEntrypoints(pkg); err != nil {
-			return err
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 23*time.Second)
-		cmd := exec.CommandContext(ctx, filepath.Join(pkg, qdkLocalHook), action)
-		cmd.Dir = "/"
-		cmd.Env = []string{"PATH=/bin:/usr/bin", "LANG=C", "HOME=/nonexistent", "HAPPY_QDK_ACTOR_FILE=" + args[0],
-			"HAPPY_QDK_ACTOR_SHA256=" + args[1], "HAPPY_QDK_OWNER_REVIEW=" + args[2], "HAPPY_QDK_OWNER_REVIEW_SHA256=" + args[3]}
-		cmd.ExtraFiles = []*os.File{clientFile}
-		err := cmd.Run()
-		cancel()
-		code := 0
-		if err != nil {
-			var exited *exec.ExitError
-			if action != "status" || !errors.As(err, &exited) || exited.ExitCode() != 3 {
-				_ = emit("1\n")
-				return errors.New("QDK actor callback not confirmed")
-			}
-			code = 3
+		code := call(action)
+		if code == 1 {
+			_ = emit("1\n")
+			return errors.New("QDK actor callback not confirmed")
 		}
 		if err := emit(fmt.Sprintf("%d\n", code)); err != nil {
 			return err
@@ -202,4 +218,35 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 		return err
 	}
 	return errors.New("QDK actor launcher disconnected without confirmed quit")
+}
+
+// Compound operations belong only to the serial foreground session.
+// The wire still carries ordinary authenticated status and stop requests.
+func qdkLauncherMaintenance(action string, call func(string) int, inspect func(io.Writer) error) int {
+	switch action {
+	case "check-owner":
+		if call("status") != 3 {
+			return 1
+		}
+		var receipt boundBuffer
+		if inspect(&receipt) != nil || receipt.String() != ownerPreconditionReceipt {
+			return 1
+		}
+	case "quiesce":
+		switch call("status") {
+		case 0:
+			if call("stop") != 0 {
+				return 1
+			}
+		case 3:
+		default:
+			return 1
+		}
+	default:
+		return 1
+	}
+	if call("status") != 3 {
+		return 1
+	}
+	return 0
 }

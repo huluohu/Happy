@@ -4,9 +4,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -20,6 +23,8 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 		clean         bool
 	}{
 		{"normal", "start\nstatus\nstop\nstatus\nquit\n", "ready\n0\n0\n0\n3\n", true},
+		{"maintenance", "start\ncheck-owner\nstatus\nquiesce\nstatus\nquiesce\nquit\n", "ready\n0\n1\n0\n0\n3\n0\n", true},
+		{"refused inspection", "start\nquiesce\ncheck-owner\nstatus\nquit\n", "ready\n0\n0\n1\n3\n", true},
 		{"disconnect", "start\nstatus\n", "ready\n0\n0\n", false},
 		{"running quit", "start\nquit\n", "ready\n0\n", false},
 		{"partial", "sta", "ready\n", false},
@@ -80,6 +85,59 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 			}
 			if tc.name == "partial" && child != nil {
 				t.Fatal("truncated operation started child")
+			}
+		})
+	}
+}
+
+func TestQDKLauncherMaintenance(t *testing.T) {
+	if qdkAction("quiesce") || qdkAction("check-owner") {
+		t.Fatal("compound actions must not be accepted on the control wire")
+	}
+	for _, tc := range []struct {
+		action, receipt, trace string
+		results                []int
+		failed                 bool
+		want                   int
+	}{
+		{"check-owner", ownerPreconditionReceipt, "status inspect status", []int{3, 3}, false, 0},
+		{"check-owner", ownerPreconditionReceipt, "status", []int{0}, false, 1},
+		{"check-owner", ownerPreconditionReceipt, "status", []int{1}, false, 1},
+		{"check-owner", ownerPreconditionReceipt, "status inspect status", []int{3, 0}, false, 1},
+		{"check-owner", ownerPreconditionReceipt, "status inspect status", []int{3, 1}, false, 1},
+		{"check-owner", ownerPreconditionReceipt, "status inspect", []int{3}, true, 1},
+		{"check-owner", ownerPreconditionReceipt + "\n", "status inspect", []int{3}, false, 1},
+		{"check-owner", "", "status inspect", []int{3}, false, 1},
+		{"quiesce", "", "status stop status", []int{0, 0, 3}, false, 0},
+		{"quiesce", "", "status status", []int{3, 3}, false, 0},
+		{"quiesce", "", "status", []int{1}, false, 1},
+		{"quiesce", "", "status stop", []int{0, 1}, false, 1},
+		{"quiesce", "", "status stop status", []int{0, 0, 0}, false, 1},
+		{"quiesce", "", "status stop status", []int{0, 0, 1}, false, 1},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			var calls []string
+			next := 0
+			call := func(action string) int {
+				calls = append(calls, action)
+				if next >= len(tc.results) {
+					t.Fatal("unexpected retry")
+				}
+				next++
+				return tc.results[next-1]
+			}
+			inspect := func(out io.Writer) error {
+				calls = append(calls, "inspect")
+				_, err := io.WriteString(out, tc.receipt)
+				if tc.failed {
+					return errors.New("refused")
+				}
+				return err
+			}
+			got := qdkLauncherMaintenance(tc.action, call, inspect)
+			trace := strings.Join(calls, " ")
+			if got != tc.want || trace != tc.trace || next != len(tc.results) {
+				t.Fatalf("result=%d trace=%q want %d %q", got, trace, tc.want, tc.trace)
 			}
 		})
 	}
