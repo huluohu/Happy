@@ -110,7 +110,7 @@ def encoded(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
 
 
-def verify_layout(layout, index_bytes, inventory):
+def verify_layout(layout, index_bytes, inventory, bindings, products):
     # Inventory and index are the expected bytes/sizes from the pinned pair,
     # not reconstructed from potentially incomplete files in the new layout.
     require((layout / 'oci-layout').read_bytes() == encoded({'imageLayoutVersion': '1.0.0'})
@@ -130,13 +130,23 @@ def verify_layout(layout, index_bytes, inventory):
             seen.add(digest)
         return path
 
-    for desc in COHORT['obj'](index_bytes)['manifests']:
+    descriptors = COHORT['obj'](index_bytes)['manifests']
+    require(tuple(d['platform']['architecture'] for d in descriptors) == PLANNER['ARCHES'],
+            'OCI platform roster differs')
+    for desc in descriptors:
+        arch = desc['platform']['architecture']
         manifest = COHORT['obj'](checked(desc).read_bytes())
+        require((manifest['config'], manifest['layers']) == bindings[arch],
+                'OCI config or ordered layers differ from Docker archive')
         config = COHORT['obj'](checked(manifest['config']).read_bytes())
         require(desc['platform'] == dict(architecture=config['architecture'], os=config['os'])
                 and len(manifest['layers']) == len(config['rootfs']['diff_ids']), 'OCI platform or layers differ')
         for layer in manifest['layers']:
-            checked(layer)
+            top = checked(layer)
+        # Read the selected image's actual executable, not just its platform label.
+        with top.open('rb') as raw, tarfile.open(fileobj=raw) as tar:
+            COHORT['binary'](tar, 'usr/local/bin/happy', arch, products[arch]['sha256'],
+                             docker_executable=True)
     require(seen == set(inventory), 'unreferenced OCI blob')
 
 
@@ -165,6 +175,7 @@ def write_layout(output, rows, source, products, repository):
         return dict(mediaType=OCI + kind, size=size, digest='sha256:' + name)
 
     manifests = []
+    bindings = {}
     require(tuple(row['architecture'] for row in rows) == PLANNER['ARCHES'], 'incomplete native pair')
     for row in rows:
         arch = row['architecture']
@@ -183,19 +194,23 @@ def write_layout(output, rows, source, products, repository):
                         layers.append(blob(layer, 'layer.v1.tar'))
             stream.seek(0)
             require(hashlib.file_digest(stream, 'sha256').hexdigest() == row['sha256'], 'Docker input changed')
+        # Snapshot the descriptor sequence from the verified Docker-save input
+        # before assembling either the platform manifest or the index.
+        bindings[arch] = (config_desc.copy(), [item.copy() for item in layers])
         manifest = dict(schemaVersion=2, mediaType=OCI + 'manifest.v1+json', config=config_desc, layers=layers)
         desc = blob(io.BytesIO(encoded(manifest)), 'manifest.v1+json')
         manifests.append(dict(desc, platform=dict(os='linux', architecture=arch)))
     index = encoded(dict(schemaVersion=2, mediaType=OCI + 'index.v1+json', manifests=manifests))
     (layout / 'oci-layout').write_bytes(encoded({'imageLayoutVersion': '1.0.0'}))
     (layout / 'index.json').write_bytes(index)
-    verify_layout(layout, index, inventory)
     result = dict(source=source['sourceCommit'], tree=source['sourceTree'], repository=repository,
                   binaries={a: p['sha256'] for a, p in products.items()},
                   archives={r['architecture']: r['sha256'] for r in rows},
                   indexDigest='sha256:' + hashlib.sha256(index).hexdigest(), indexSize=len(index),
                   manifests=manifests)
-    (output / 'oci-receipt.json').write_bytes(encoded(result) + b'\n')
+    receipt = encoded(result) + b'\n'
+    (output / 'oci-receipt.json').write_bytes(receipt)
+    return index, inventory, bindings, receipt
 
 
 def exclusive_publisher():
@@ -260,7 +275,7 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
     for row in rows:
         verify_pair_member(row, plan['source'])
     if publish is not None:
-        write_layout(output, rows, source, products, plan['source'])
+        index, inventory, bindings, oci_receipt = write_layout(output, rows, source, products, plan['source'])
         require(NATIVE['source_identity'](ROOT) == source, 'source changed during OCI export')
         for row in rows:
             verify_pair_member(row, plan['source'])
@@ -269,6 +284,15 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
                   binaries={arch: p['sha256'] for arch, p in products.items()})
     with (output / 'docker-pair.json').open('x') as receipt:
         json.dump(result, receipt, sort_keys=True)
+    if publish is not None:
+        # Last readback in the private stage, before the no-replace rename.
+        verify_layout(output / 'oci', index, inventory, bindings, products)
+        for name, expected in (('oci-receipt.json', oci_receipt),
+                               ('docker-pair.json', json.dumps(result, sort_keys=True).encode())):
+            path = output / name
+            info = path.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == len(expected)
+                    and path.read_bytes() == expected, 'OCI handoff receipt changed')
     return result
 
 

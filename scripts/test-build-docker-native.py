@@ -115,10 +115,35 @@ class NativeDistribution(unittest.TestCase):
                 self.assertFalse({'--load', '--push'} & set(argv))
 
     def export(self, source='https://github.com/example/happy', *, replace_amd64=False, oci=False,
-               damage=None, wrong_arch=False, scratch_on_output=False, omit_on_arm=False, frp_dir=None, bundled=None):
+               damage=None, wrong_arch=False, scratch_on_output=False, omit_on_arm=False, frp_dir=None, bundled=None,
+               cross_layers=False, late_damage=None):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
         build.__globals__['ROOT'] = self.root
+        if cross_layers:
+            # Simulate a converter assigning the other platform's already
+            # verified top layer *before* hashing the generated manifests.
+            encode = tool['encoded']
+            swapped = {}
+
+            def crossed(value):
+                if value.get('mediaType') == tool['OCI'] + 'manifest.v1+json':
+                    layer = value['layers'][-1]
+                    value = dict(value, layers=[*value['layers'][:-1], swapped[layer['digest']]])
+                return encode(value)
+
+            build.__globals__['encoded'] = crossed
+
+        if late_damage:
+            original_write = tool['write_layout']
+
+            def damaged(output, *args):
+                result = original_write(output, *args)
+                (output / late_damage).write_bytes(b'corrupt after conversion')
+                return result
+
+            build.__globals__['write_layout'] = damaged
+
         if damage:
             original = build.__globals__['verify_layout']
 
@@ -137,6 +162,16 @@ class NativeDistribution(unittest.TestCase):
                     entry = tarfile.TarInfo(name)
                     entry.size, entry.mode = len(data), 0o755
                     archive.addfile(entry, io.BytesIO(data))
+
+        if cross_layers:
+            top_layers = []
+            for row in self.products.values():
+                buf = io.BytesIO()
+                tar(buf, {'usr/local/bin/happy': Path(row['path']).read_bytes()})
+                top_layers.append(dict(mediaType=tool['OCI'] + 'layer.v1.tar', size=buf.tell(),
+                                       digest='sha256:' + hashlib.sha256(buf.getvalue()).hexdigest()))
+            a, b = top_layers
+            swapped.update({a['digest']: b, b['digest']: a})
 
         def builder(argv, **kwargs):
             if argv[:3] != ['docker', 'buildx', 'build']:
@@ -505,6 +540,20 @@ class NativeDistribution(unittest.TestCase):
                                              ('layer.v1.tar+gzip', 'layer.v1.tar')):
                     self.assertEqual(read(layer, kind), archive.extractfile(name).read())
         self.assertEqual(len(shared), 1)
+
+    @linux_oci
+    def test_oci_rejects_crossed_valid_blobs_and_late_damage_before_publish(self):
+        out = self.root / 'bin/packages/happy-docker-v1'
+        def changed_pair(layout):
+            (layout.parent / 'docker-pair.json').write_bytes(b'incomplete')
+
+        for options in (dict(cross_layers=True), dict(damage=changed_pair), dict(late_damage='oci/index.json'),
+                        dict(late_damage='oci-receipt.json')):
+            with self.subTest(options=options):
+                with self.assertRaisesRegex(ValueError, 'OCI'):
+                    self.export(oci=True, **options)
+                self.assertFalse(out.exists())
+                self.assertFalse(list(out.parent.glob('.happy-oci-*')))
 
     @linux_oci
     def test_oci_failure_does_not_publish_either_platform(self):
