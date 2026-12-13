@@ -115,6 +115,51 @@ class VerifyLaunch(unittest.TestCase):
             self.assertEqual(main("status"), 3)
             self.assertEqual(list(files.iterdir()), [])
 
+    def test_verify_rejects_registration_changed_after_review_read(self):
+        for transition in ("added", "removed", "changed"):
+            with self.subTest(transition=transition), self.installed() as (setup, main, args, app, cfg, files):
+                state = app / "state"
+                state.mkdir(mode=0o700)
+                registration = state / "file-folders-enrolled-v1.json"
+
+                def publish(epoch):
+                    body = {"store": "fs-" + "a" * 32, "owner": "b" * 64,
+                            "epoch": epoch * 64, "mediaRoot": str(files)}
+                    registration.write_text(json.dumps(body, separators=(",", ":")), encoding="ascii")
+                    registration.chmod(0o600)
+
+                if transition != "added":
+                    publish("c")
+                context = setup.__globals__
+                preflight = context["p"]
+                read_pair = preflight.run
+                probe = context["lifecycle"]["media_registration"]
+
+                def change(*params):
+                    result = read_pair(*params)
+                    if transition == "removed":
+                        registration.unlink()
+                    else:
+                        publish("d")
+                    return result
+
+                # Model only the external mount; read the actual canonical
+                # registration and the staged private approval pair.
+                with patch.dict(probe.__globals__, registered_media=lambda *_: None), \
+                        patch.dict(context, confirm=lambda _: True):
+                    original = setup("approve", *args)
+                    before = {item.name: item.read_bytes() for item in cfg.iterdir()}
+                    for _ in range(2):
+                        self.assertEqual(setup("verify", *args), original)
+                    self.assertEqual({item.name: item.read_bytes() for item in cfg.iterdir()}, before)
+                    with patch.object(preflight, "run", change), self.assertRaisesRegex(
+                            ValueError, "registration changed during verification"):
+                        setup("verify", *args)
+                    self.assertEqual({item.name: item.read_bytes() for item in cfg.iterdir()}, before)
+                    with self.assertRaisesRegex(ValueError, "approval readback mismatch"):
+                        setup("verify", *args)
+                    self.assertEqual(main("status"), 3)
+
     def test_concurrent_revocation_retires_inflight_verification(self):
         project = fixture["Project"]()
         project.setUp()

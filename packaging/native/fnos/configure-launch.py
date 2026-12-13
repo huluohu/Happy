@@ -930,6 +930,15 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         current, digest = lifecycle["approval"](fd, p, uid, gid, with_digest=True)
         p.need(current == approved, "approval readback mismatch")
         p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
+        if action == "verify":
+            # The proposal's short-lived media handles were closed before
+            # reading the approval pair. Check the registration again while
+            # holding the exact package and approval records. A missing pin
+            # may only match a configuration with no external registration.
+            p.need(p.actor() == (uid, gid), "actor changed")
+            current_media = lifecycle["media_registration"](stack, edges, p, review, uid, gid)
+            p.need(current_media == approved.get("mediaRegistrationSHA256"),
+                   "registration changed during verification")
         if action in ("verify", "check-ready", "check-owner-status"):
             p.unchanged(edges)
         if action in ("check-ready", "check-owner-status"):
