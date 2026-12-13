@@ -187,13 +187,22 @@ snapshot() (
     inspect usr/libexec/happy/openwrt-split-uci.uc 644 8192 "$3" || exit 1
     inspect usr/share/doc/happy/manifest.json 644 4096 "$4" || exit 1
     if [ -n "$plan" ]; then disabled_view "$3" || exit 1; fi
+    idle
+)
+
+clear_registration() (
+    idle || exit 1
     reply=$(timeout -k 1 3 ubus call service list '{"name":"happy"}') || exit 1
     [ "$(printf '%s' "$reply" | tr -d ' \t\r\n')" = '{}' ] && idle
 )
 
-first=$(snapshot "$@") || refuse 'check firmware, installed opkg state, maintenance and approved files'
+first=$(snapshot "$@") && clear_registration || refuse 'check firmware, installed opkg state, maintenance and approved files'
 sleep 1 || refuse 'observation interrupted'
-last=$(snapshot "$@") && [ "$first" = "$last" ] || refuse 'installation changed or unavailable'
+last=$(snapshot "$@") && [ "$first" = "$last" ] && clear_registration ||
+    refuse 'installation changed or unavailable'
+# The last procd query may have waited while the package or disabled
+# configuration changed. Do not report its pre-query state as current.
+final=$(snapshot "$@") && [ "$first" = "$final" ] || refuse 'installation changed during final observation'
 if [ -n "$plan" ]; then
     printf '%s\n' 'Approved disabled HTTPS copy and UCI layout match; no disk, TLS or state compatibility check.'
 fi

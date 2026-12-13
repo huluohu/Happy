@@ -137,6 +137,7 @@ exit {1 if fault == "pending" else 0}
                 directory.chmod(0o755)
         # No runtime override in the shipped script. Simulate only the device
         # root, file ownership, kernel and procd responses.
+        trace = put("observations", b"")
         script = (ROOT / "check-installed-ipk.sh").read_text()
         self.assertIn("\nbase=/\n", script)
         script = script.replace("\nbase=/\n", r'''
@@ -146,6 +147,14 @@ uname() { echo "$MACHINE"; }
 stat() { command stat "$@" | sed 's/^[0-9]*:[0-9]*:/0:0:/'; }
 timeout() {
     [ "$*" = '-k 1 3 ubus call service list {"name":"happy"}' ] || return 89
+    printf q >> "$FIXTURE/observations"
+    if [ "$(cat "$FIXTURE/observations")" = qq ]; then
+        case "$FAULT" in
+            final-elf) printf changed >"$FIXTURE/usr/sbin/happy";;
+            final-manager) printf changed >"$FIXTURE/usr/lib/opkg/status";;
+            final-config) printf changed >"$FIXTURE/etc/config/happy";;
+        esac
+    fi
     case "$FAULT" in unknown) return 1;; registered) echo '{"happy":{}}';; *) echo '{}';; esac
 }
 sleep() {
@@ -161,6 +170,8 @@ sleep() {
         got = subprocess.run(["/bin/sh", "-c", script, "fixture", *argv], capture_output=True,
                              env={"FIXTURE": str(root), "MACHINE": machine, "FAULT": fault}, timeout=8)
         self.assertNotIn(b"private-value", got.stdout + got.stderr)
+        if not fault or fault.startswith("final-"):
+            self.assertEqual(trace.read_bytes(), b"qq")
         if fault:
             self.assertEqual(got.returncode, 1, got)
             self.assertEqual(got.stdout, b"")
@@ -174,6 +185,12 @@ sleep() {
         for profile in PROFILES:
             with self.subTest(profile=profile):
                 self.check(profile)
+
+    def test_last_manager_observation_cannot_validate_an_old_install_or_restore(self):
+        for profile in PROFILES:
+            for fault, layout in (("final-elf", ""), ("final-manager", ""), ("final-config", "split")):
+                with self.subTest(profile=profile, fault=fault):
+                    self.check(profile, fault, layout)
 
     def test_no_ambiguous_record_fallback_or_unapproved_file(self):
         for fault in ("missing", "duplicate", "other", "version", "mixed", "duplicate-version", "partial",
