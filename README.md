@@ -27,7 +27,7 @@
 
 - **Linux 原生**：按[原生版手册](docs/native-operator-guide.md)选择便携版或 systemd 版，不需要 Docker。
 - **Docker 分发**：用下方 Compose 快速启动。其他启动方式见 [Docker 指南](docs/docker.md)。
-- **OpenWrt 原生**：查[构建与兼容说明](packaging/native/openwrt-procd/README.md)。25.12 用 APK，24.10 用 IPK/opkg；按候选状态核对你使用的固件和架构。
+- **OpenWrt 原生**：查[构建与兼容说明](packaging/native/openwrt-procd/README.md)。25.12 APK 是新部署的主线；24.10 IPK/opkg 仅供旧固件兼容，[上游已停止安全维护](https://lists.openwrt.org/pipermail/openwrt-announce/2026-December/000091.html)，不建议新部署。请按候选状态核对固件和架构。
 
 ### Docker 快速启动
 
