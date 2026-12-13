@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Stage only a verified Linux mounted-media-v1 offline copy. Never install or activate.
+
+Use the same six independent inputs as verify-native-folder-copy.py, plus
+--private-parent /absolute/offline/directory and --private-parent-id DEV:INO
+(decimal stat -c '%d:%i' from independent review). The parent must be empty,
+0700, owned by the nonroot operator and reserved exclusively for this task.
+Keep it, its mounts and all inputs quiescent and separate from live data.
+No application state is restored. The original media root is text only.
+
+On success use the new staged-media child and stagedMediaId with the
+read-only verifier. On any error retain unexpected files for inspection;
+never activate leftovers or treat a directory alone as proof of success.
+"""
+from contextlib import ExitStack
+import ctypes
+import importlib.util
+import json
+import os
+from pathlib import Path
+import secrets
+import stat
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("native_copy", Path(__file__).with_name("verify-native-folder-copy.py"))
+copy = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(copy)
+need = copy.need
+verify = copy.verify
+FINAL = "staged-media"
+STORE = "private-files-v1"
+DIR = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NOATIME | os.O_RDONLY
+
+
+def identity(st):
+    return f"{st.st_dev}:{st.st_ino}"
+
+
+def publish(parent, name):
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(parent, os.fsencode(name), parent, os.fsencode(FINAL), 1):  # RENAME_NOREPLACE
+        raise OSError("offline publish refused")
+
+
+def same(directory, name, fd):
+    try:
+        return os.path.samestat(os.stat(name, dir_fd=directory, follow_symlinks=False), os.fstat(fd))
+    except OSError:
+        return False
+
+
+def stage(args):
+    path = Path(args.private_parent)
+    need(sys.platform == "linux" and os.geteuid() != 0 and path.anchor == "/" and path.name
+         and str(path) == args.private_parent and ".." not in path.parts and str(path).isprintable())
+    for other in (args.copy, args.original_media_root, args.reader):
+        need(Path(other).anchor == "/" and ".." not in Path(other).parts and str(Path(other)) == other)
+        other = Path(other)
+        need(path != other and path not in other.parents and other not in path.parents)
+    with verify.open_parent("/", path.parts[1:]) as anchor, ExitStack() as held:
+        def hold(fd):
+            held.callback(os.close, fd)
+            return fd
+
+        parent = hold(os.open(".", DIR, dir_fd=anchor))
+        original = os.fstat(parent)
+        mount = copy.mount_id(parent)
+        need(original.st_uid == os.geteuid() and stat.S_IMODE(original.st_mode) == 0o700
+             and identity(original) == args.private_parent_id)
+
+        def recheck(names):
+            with verify.open_parent("/", path.parts[1:]) as current:
+                info = os.fstat(current)
+                need(os.path.samestat(original, info) and copy.mount_id(current) == mount
+                     and original.st_uid == info.st_uid and original.st_mode == info.st_mode)
+            copy.exact_names(parent, names)
+
+        recheck(set())
+        report = copy.check(args)
+        need(report["status"] == "copy_matches_catalog")
+        recheck(set())
+        name = ".stage-" + secrets.token_hex(16)
+        owned = []
+        committed = False
+
+        def directory(base, entry):
+            os.mkdir(entry, 0o700, dir_fd=base)
+            fd = hold(os.open(entry, DIR, dir_fd=base))
+            st = os.fstat(fd)
+            need(st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o700
+                 and copy.mount_id(fd) == mount and same(base, entry, fd))
+            owned.append((base, entry, fd, True))
+            return fd
+
+        try:
+            child = directory(parent, name)
+            store = directory(child, STORE)
+            records = {}
+
+            def write(reader, item, parts):
+                if parts == [STORE]:
+                    need(item.type == b"5")
+                    return
+                need(len(parts) == 2 and parts[0] == STORE and item.type == b"0")
+                leaf = parts[1]
+                need(leaf == "index.json" or copy.pair.MOUNTED_BLOB.fullmatch(leaf))
+                need(item.size <= (2 << 20 if leaf == "index.json" else copy.pair.MOUNTED_BLOB_LIMIT))
+                fd = hold(os.open(leaf, os.O_WRONLY | os.O_NOFOLLOW | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=store))
+                owned.append((store, leaf, fd, False))
+                remaining = item.size
+                with os.fdopen(os.dup(fd), "wb") as out:
+                    while remaining:
+                        block = reader.read(min(remaining, verify.CHUNK_BYTES))
+                        need(block)
+                        out.write(block)
+                        remaining -= len(block)
+                os.fsync(fd)
+                records[leaf] = verify.fingerprint(os.fstat(fd))
+
+            digest, layout = verify.archive_checksum(
+                str(Path(args.copy) / "media.tgz"), args.media_sha256, write,
+                require_folder_index=True, max_layout_bytes=144 << 20, max_layout_entries=copy.pair.MOUNTED_FILES + 2)
+            need(layout and digest == args.media_sha256 and len(records) == report["files"] + 1)
+            os.fsync(store)
+            os.fsync(child)
+            args.staged_media = str(path / name)
+            args.staged_media_id = identity(os.fstat(child))
+            directories = {fd: verify.fingerprint(os.fstat(fd)) for fd in (store, child)}
+            actual = copy.check(args)
+            need(actual == dict(report, status="staged_media_matches_copy"))
+            recheck({name})
+            copy.exact_names(child, {STORE})
+            copy.exact_names(store, records)
+            for base, entry, fd, is_dir in owned:
+                need(same(base, entry, fd) and copy.mount_id(fd) == mount)
+                expected = directories[fd] if is_dir else records[entry]
+                need(verify.fingerprint(os.fstat(fd)) == expected)
+            publish(parent, name)
+            committed = True
+            os.fsync(parent)
+            recheck({FINAL})
+            need(same(parent, FINAL, child))
+            return dict(report, status="offline_media_staged", directory=FINAL, stagedMediaId=args.staged_media_id)
+        finally:
+            if not committed:
+                # Never recurse through an unknown name or a substituted child.
+                for base, entry, fd, is_dir in reversed(owned):
+                    if same(base, entry, fd):
+                        try:
+                            (os.rmdir if is_dir else os.unlink)(entry, dir_fd=base)
+                        except OSError:
+                            pass
+
+
+def main(argv=None):
+    parser = copy.Options(description=__doc__, allow_abbrev=False)
+    for option in ("copy", "original-media-root", "registration-sha256", "media-sha256",
+                   "reader", "reader-sha256", "private-parent", "private-parent-id"):
+        parser.add_argument("--" + option, required=True, action="append")
+    try:
+        args = parser.parse_args(argv)
+        for field, values in vars(args).items():
+            need(len(values) == 1)
+            setattr(args, field, values[0])
+        result = stage(args)
+    except (ValueError, OSError, IndexError, KeyError, TypeError, RecursionError,
+            AttributeError, subprocess.SubprocessError):
+        print(json.dumps({"status": "stage_unconfirmed"}))
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
