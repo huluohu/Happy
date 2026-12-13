@@ -347,6 +347,13 @@ def activation(profile, arch, pin, files, client_plan=None, resume_pin=None):
     return approved['Port'], plan
 
 
+def preparation_argument(files, certificates):
+    pins = [reviewed_pin(files[HELPER]), *(reviewed_pin(p) for p in certificates.split(','))]
+    if len(pins) != 5 or len(set(pins)) != 5:
+        raise ValueError
+    return '--frp-managed-stcp-prepare-pins=' + ','.join(pins)
+
+
 def review(argv):
     parser = argparse.ArgumentParser(
         prog='build-managed-stcp.py review', allow_abbrev=False,
@@ -376,11 +383,9 @@ def review(argv):
     try:
         files = select_bundle(args)
         if args.certificate_pins is not None:
-            pins = [files[HELPER], *(reviewed_pin(p) for p in args.certificate_pins.split(','))]
-            if (args.client_plan is not None or args.profile is not None or args.resume_ledger_sha256 is not None
-                    or len(pins) != 5 or len(set(pins)) != 5):
+            if args.client_plan is not None or args.profile is not None or args.resume_ledger_sha256 is not None:
                 raise ValueError
-            argument = '--frp-managed-stcp-prepare-pins=' + ','.join(pins)
+            argument = preparation_argument(files, args.certificate_pins)
         else:
             if args.profile is None:
                 raise ValueError
@@ -454,7 +459,7 @@ def service_client(arch, pin):
             raise ValueError
 
 
-def service_inputs(arch, script_pin, bundle_pin, approval_pin, resume_pin=None):
+def service_installation(arch, script_pin, bundle_pin):
     checker = KIT / 'build-managed-stcp.py'
     if (Path(__file__).absolute() != checker or
             hashlib.sha256(root_file(checker, 256 << 10)).hexdigest() != script_pin):
@@ -473,6 +478,28 @@ def service_inputs(arch, script_pin, bundle_pin, approval_pin, resume_pin=None):
                 raise ValueError
         if os.path.samestat(os.fstat(fd), (STATE / 'profile').lstat()):
             raise ValueError
+    return files
+
+
+def preparation_profile():
+    # No credential read here. Happy checks the actual material at both
+    # owner review and confirmation. A saved profile is never re-prepared.
+    with reviewed_directory(STATE / 'profile', private=True) as fd:
+        for name in ('approved.json', LEDGER, LEDGER_LOCK, LEDGER_BASE + '.pending'):
+            try:
+                os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise ValueError
+        for name in ('ca.crt', 'server.crt', 'a.crt', 'b.crt', 'server.key', 'token'):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or
+                    info.st_uid != os.geteuid() or info.st_nlink != 1 or not 1 <= info.st_size <= 16384):
+                raise ValueError
+
+
+def service_inputs(arch, script_pin, bundle_pin, approval_pin, resume_pin=None):
+    files = service_installation(arch, script_pin, bundle_pin)
     port, _ = activation(STATE / 'profile', arch, approval_pin, files, resume_pin=resume_pin)
     if port == 16666:
         raise ValueError
@@ -482,8 +509,11 @@ def service(argv, *, check):
     parser = argparse.ArgumentParser(
         allow_abbrev=False, description='Check the installed dedicated STCP profile as its service user. '
         'service prints a unit; service-check also requires its exact root-owned copy. Neither starts it.')
-    for name in ('script', 'bundle', 'approved'):
+    for name in ('script', 'bundle'):
         parser.add_argument('--' + name + '-sha256', required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--approved-sha256', help='reviewed SHA-256 of approved.json')
+    mode.add_argument('--certificate-pins', help='first preparation only: four reviewed DER hashes CA,server,A,B')
     parser.add_argument('--frpc-sha256', help='also require the reviewed native client at every service start')
     parser.add_argument('--resume-ledger-sha256', help='require original post-retirement ledger at owner startup and resume')
     args = parser.parse_args(argv)
@@ -491,16 +521,27 @@ def service(argv, *, check):
         count = 3 + (args.frpc_sha256 is not None) + (args.resume_ledger_sha256 is not None)
         if sum(word.startswith('--') for word in argv) != count:
             raise ValueError
-        script, bundle, approved = map(reviewed_pin, (args.script_sha256, args.bundle_sha256, args.approved_sha256))
+        script, bundle = map(reviewed_pin, (args.script_sha256, args.bundle_sha256))
         uid, gid = os.geteuid(), os.getegid()
         host = os.uname()
         arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[host.machine]
         if host.sysname != 'Linux' or not (0 < uid < 65534 and 0 < gid < 65534):
             raise ValueError
-        if args.resume_ledger_sha256 is None:
-            service_inputs(arch, script, bundle, approved)
+        if args.certificate_pins is not None:
+            if args.frpc_sha256 is not None or args.resume_ledger_sha256 is not None:
+                raise ValueError
+            files = service_installation(arch, script, bundle)
+            owner_mode = preparation_argument(files, args.certificate_pins)
+            preparation_profile()
+            check_mode = '--certificate-pins ' + args.certificate_pins
         else:
-            service_inputs(arch, script, bundle, approved, reviewed_pin(args.resume_ledger_sha256))
+            approved = reviewed_pin(args.approved_sha256)
+            if args.resume_ledger_sha256 is None:
+                service_inputs(arch, script, bundle, approved)
+            else:
+                service_inputs(arch, script, bundle, approved, reviewed_pin(args.resume_ledger_sha256))
+            check_mode = '--approved-sha256 ' + approved
+            owner_mode = '--frp-managed-stcp-sha256=' + approved
         client_check = ''
         if args.frpc_sha256 is not None:
             service_client(arch, args.frpc_sha256)
@@ -526,9 +567,9 @@ Group={gid}
 UMask=0077
 WorkingDirectory={data}
 NoNewPrivileges=yes
-ExecStartPre=/usr/bin/python3 -I -B -S {KIT}/build-managed-stcp.py service-check --script-sha256 {script} --bundle-sha256 {bundle} --approved-sha256 {approved}{client_check}
+ExecStartPre=/usr/bin/python3 -I -B -S {KIT}/build-managed-stcp.py service-check --script-sha256 {script} --bundle-sha256 {bundle} {check_mode}{client_check}
 ExecStartPre={owner} management-tls-check {common}
-ExecStart={owner} {common} --password-policy={data}/password-policy.json --management-origin=https://127.0.0.1:16666 --management-tls-input={data}/management-tls.json --management-trust-ca --frp-managed-stcp-dir={STATE}/profile --frp-managed-stcp-sha256={approved}{resume}
+ExecStart={owner} {common} --password-policy={data}/password-policy.json --management-origin=https://127.0.0.1:16666 --management-tls-input={data}/management-tls.json --management-trust-ca --frp-managed-stcp-dir={STATE}/profile {owner_mode}{resume}
 Restart=no
 KillMode=control-group
 KillSignal=SIGTERM

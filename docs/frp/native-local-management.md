@@ -207,7 +207,23 @@ python3 scripts/build-managed-stcp-cohort.py verify-service \
   是专用账号各自持有的两个独立 0700 目录。`data/` 已有本机账号、密码策略和
   受信任的管理 HTTPS，对应文件 `state.json`、`password-policy.json`、
   `management-tls.json`、`management-ca.pem` 均为 0600。`profile/` 是原先审核的
-  私有目录，包含 0600 的 `approved.json`，不要放在 `data/` 内。
+  私有目录，不要放在 `data/` 内。已有批准配置时保留 0600 的 `approved.json`。
+
+**首次准备，未生成批准配置时**：如需直接在这个专用服务里完成第 2 步，在
+`profile/` 放好第 2 步的六份文件。不能有原批准配置、撤销记录或锁文件。以专用账号
+生成准备模式的 unit，不能同时指定已批准的配置、恢复记录或客户端选项：
+
+```sh
+/usr/bin/python3 -I -B -S /opt/happy-managed-stcp/build-managed-stcp.py service \
+  --script-sha256 "$SCRIPT_SHA" --bundle-sha256 "$BUNDLE_SHA" \
+  --certificate-pins "$CA_SHA,$SERVER_SHA,$A_SHA,$B_SHA"
+```
+
+按下文由管理员核对、安装并手动启动。脚本只核对资料文件的元数据；登录本机
+管理页后，Happy 在预览和确认时核验证书与密钥。为 STCP 选用不同于管理端口
+16666 的高位端口。记下生成的 `APPROVED_SHA`，停止准备实例，按第 3 步核对。
+保存后准备模式不能再启动，不要删除原配置。使用下方命令重新生成已批准配置的
+unit，经管理员重新核对和替换、重载 systemd 配置后再手动启动；不会自动切换模式。
 
 由专用账号使用独立审核的脚本、包清单和配置三项 SHA-256 生成 unit 文本：
 

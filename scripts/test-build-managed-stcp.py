@@ -189,6 +189,48 @@ class DedicatedService(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         managed.service(pins + client + wrong, check=False)
 
+    def test_prepare_unit_is_not_activation_and_cannot_be_repurposed(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        common = ['--script-sha256', '1'*64, '--bundle-sha256', '2'*64]
+        leaf = ','.join(ch*64 for ch in '3456')
+        option = ['--certificate-pins', leaf]
+        for arch, machine in (('amd64', 'x86_64'), ('arm64', 'aarch64')):
+            with self.subTest(arch=arch), patch.object(managed.os, 'uname') as host, \
+                 patch.object(managed.os, 'geteuid', return_value=1201), \
+                 patch.object(managed.os, 'getegid', return_value=1202), \
+                 patch.object(managed, 'service_installation', return_value={managed.HELPER: '7'*64}) as kit, \
+                 patch.object(managed, 'preparation_profile') as profile, \
+                 patch.object(managed, 'activation', side_effect=AssertionError('no activation')), \
+                 patch.object(managed, 'root_file') as installed, patch('sys.stderr', StringIO()):
+                host.return_value.sysname, host.return_value.machine = 'Linux', machine
+                with redirect_stdout(StringIO()) as out:
+                    managed.service(common + option, check=False)
+                unit = out.getvalue()
+                kit.assert_called_once_with(arch, '1'*64, '2'*64)
+                profile.assert_called_once_with()
+                self.assertNotIn('--approved-sha256', unit)
+                self.assertNotIn('--frp-managed-stcp-sha256', unit)
+                self.assertNotIn('--frp-managed-stcp-resume-sha256', unit)
+                self.assertNotIn('[Install]', unit)
+                self.assertIn('Restart=no\n', unit)
+                commands = [line.split() for line in unit.splitlines() if line.startswith('Exec')]
+                self.assertEqual(commands[0][6:], common + option)
+                self.assertEqual(commands[2][-1], '--frp-managed-stcp-prepare-pins=' + '7'*64 + ',' + leaf)
+                installed.return_value = unit.encode()
+                managed.service(commands[0][6:], check=True)
+                self.assertEqual(profile.call_count, 2)
+                with self.assertRaises(SystemExit):
+                    managed.service(common + ['--certificate-pins', leaf.replace('6', '8')], check=True)
+                for wrong in ([], option*2, option+['--approved-sha256', '9'*64],
+                              option+['--resume-ledger-sha256', '9'*64],
+                              option+['--frpc-sha256', managed.CLIENT_PINS[arch]],
+                              ['--certificate-pins', leaf.replace('6', '7')],
+                              ['--certificate-pins', leaf.replace('6', '5')],
+                              ['--certificate-pins', '4'*64]):
+                    with self.assertRaises(SystemExit):
+                        managed.service(common + wrong, check=False)
+
     def test_install_authority_requires_root_and_fixed_unaliased_paths(self):
         import stat
         from types import SimpleNamespace
@@ -541,6 +583,29 @@ class Review(unittest.TestCase):
         lock.touch(mode=0o600)
         ledger.unlink()
         self.run_review(args + option)
+
+    def test_prepare_profile_only_before_first_save_and_without_opening_secrets(self):
+        for name in ('ca.crt', 'server.crt', 'a.crt', 'b.crt', 'server.key', 'token'):
+            value = self.profile / name
+            value.write_bytes(b'PRIVATE_FIXTURE')
+            value.chmod(0o600)
+        original = managed.os.open
+        with patch.object(managed, 'STATE', self.base), patch.object(managed.os, 'open', wraps=original) as opened:
+            managed.preparation_profile()
+            self.assertEqual([call.args[0] for call in opened.call_args_list], [self.profile])
+            for name in ('approved.json', managed.LEDGER, managed.LEDGER_LOCK, managed.LEDGER_BASE + '.pending'):
+                stale = self.profile / name
+                stale.touch(mode=0o600)
+                with self.assertRaises(ValueError):
+                    managed.preparation_profile()
+                stale.unlink()
+            key = self.profile / 'server.key'
+            key.chmod(0o644)
+            with self.assertRaises(ValueError):
+                managed.preparation_profile()
+            key.unlink()
+            with self.assertRaises(FileNotFoundError):
+                managed.preparation_profile()
 
     def test_service_rechecks_actual_pair_approval_and_private_data(self):
         # Only the root ownership provision is substituted on this unprivileged fixture.
