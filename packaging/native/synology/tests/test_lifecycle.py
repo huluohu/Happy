@@ -831,6 +831,80 @@ exec /bin/sleep 40
         outgoing(0)  # An existing single-volume registration needs neither check.
         self.assertEqual(index.read_bytes(), b"legacy")
 
+    def check_launch_change(self, change, *, after_fork=False, mounted=False):
+        script = self.scripts/"start-stop-status"
+        source = script.read_text()
+        if mounted:
+            source = source.replace("    check_media_mount(app, root)\n",
+                                    "    assert root.name == 'user disk'\n")
+        fork = "                if os.fork() == 0:\n"
+        gate = "                    require(private_inputs(app, pin) == inputs)\n"
+        self.assertEqual((source.count(fork), source.count(gate)), (1, 1))
+        touched = self.base/"attempted"
+        script.write_text(source.replace(gate, gate+("" if after_fork else "                    "+change+"\n"))
+                          .replace(fork, "                Path("+repr(str(touched))+").touch()\n"+
+                                   fork+("                    "+change+"\n" if after_fork else "")))
+        try:
+            self.assertEqual(self.invoke("start"), 4)
+        finally:
+            script.write_text(source)
+        self.assertEqual(touched.exists(), after_fork)
+        self.assertFalse(os.path.lexists(self.app/"active"))
+        self.assertFalse((self.app/"worker-started").exists())
+        self.assertEqual(self.invoke("status"), 3)
+
+    def test_start_binds_initial_registration_presence_and_inode(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        manifest = self.registration()
+        name = "Path("+repr(str(manifest))+")"
+        spare = self.base/"approved-copy"
+        spare.write_bytes(manifest.read_bytes())
+        spare.chmod(0o600)
+        swap = "Path("+repr(str(spare))+")"
+        replacement = spare.stat()
+        self.check_launch_change(swap+".replace("+name+")")
+        self.assertTrue(os.path.samestat(replacement, manifest.stat()))
+        self.check_launch_change(name+".rename("+swap+")")
+        self.assertFalse(manifest.exists())
+        self.check_launch_change(swap+".rename("+name+")")
+        self.assertTrue(os.path.samestat(replacement, manifest.stat()))
+        self.check_launch_change(name+".rename("+swap+")", after_fork=True)
+        self.assertTrue(os.path.samestat(replacement, spare.stat()))
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+
+    def test_start_binds_checked_external_store_before_launch(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        root = self.base/"user disk"
+        root.mkdir(mode=0o700)
+        manifest = self.registration(root)
+        original = manifest.read_bytes()
+        store = root/"private-files-v1"
+        spare = self.base/"spare"
+        saved = self.base/"saved"
+        data = b"fs-"+b"a"*32
+        for path in (store, spare):
+            path.mkdir(mode=0o700)
+            (path/"index.json").write_bytes(data)
+            (path/"index.json").chmod(0o600)
+        self.check_launch_change(f"os.rename({str(store)!r}, {str(saved)!r}); "
+                                 f"os.rename({str(spare)!r}, {str(store)!r})", mounted=True)
+        self.assertEqual(manifest.read_bytes(), original)
+        for path in (saved, store):
+            self.assertEqual((path/"index.json").read_bytes(), data)
+        store.rename(spare)
+        saved.rename(store)
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+
     def test_mounted_catalog_and_exact_launch_argument(self):
         self.install()
         self.enroll()

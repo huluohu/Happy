@@ -112,14 +112,43 @@ def decode_enrollment(raw):
     return registration, binding, encoded
 
 
-def enrolled_media(app, target, exe, *, expected=None):
+def launch_identity(info):
+    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
+
+
+def launch_registration(app):
+    path = app/"file-folders-enrolled-v1.json"
+    try:
+        initial = path.lstat()
+    except FileNotFoundError:
+        return None
+    with regular(path, {os.getuid()}, 0o600, 4096) as stream:
+        digest = hashlib.sha256(stream.read(4097)).digest()
+        require(launch_identity(initial) == launch_identity(os.fstat(stream.fileno()))
+                == launch_identity(path.lstat()))
+        return launch_identity(initial), digest
+
+
+def launch_store(app, root, *, observe=True):
+    require(root.resolve(strict=True) == root)
+    check_media_mount(app, root)
+    store = root/"private-files-v1"
+    folder(store, {os.getuid()}, 0o700)
+    if observe:
+        return tuple(launch_identity(p.lstat()) for p in (root, store, store/"index.json"))
+
+
+def enrolled_media(app, target, exe, *, expected=None, observed=None):
     manifest = app/"file-folders-enrolled-v1.json"
     try:
         manifest.lstat()
     except FileNotFoundError:
+        require(observed is None or observed["registration"] is None)
         return []
     with regular(manifest, {os.getuid()}, 0o600, 4096) as stream:
         raw = stream.read(4097)
+        if observed is not None:
+            require(observed["registration"] == (launch_identity(os.fstat(stream.fileno())), hashlib.sha256(raw).digest()))
     require(expected is None or raw == expected)
     registration, binding, encoded = decode_enrollment(raw)
     if "mediaRoot" not in registration:
@@ -136,10 +165,13 @@ def enrolled_media(app, target, exe, *, expected=None):
     require(str(root.resolve(strict=True)) == path)
     for private in (app.parent, target):
         require(root != private and root not in private.parents and private not in root.parents)
-    check_media_mount(app, root)
+    snapshot = launch_store(app, root, observe=observed is not None)
+    if observed is not None:
+        observed["store"] = root, snapshot
     store = root/"private-files-v1"
-    folder(store, {os.getuid()}, 0o700)
     with regular(store/"index.json", {os.getuid()}, 0o600, 2 << 20) as index:
+        if observed is not None:
+            require(launch_identity(os.fstat(index.fileno())) == snapshot[-1])
         if "largeMediaProfile" in binding:
             data = len(encoded).to_bytes(4, "big")+encoded+index.read((2 << 20)+1)
             fd = exe.fileno()
@@ -150,7 +182,7 @@ def enrolled_media(app, target, exe, *, expected=None):
     return ["--require-enrolled-media-root="+path]
 
 
-def supervise(app, exe, notify, lock, media, lease):
+def supervise(app, exe, notify, lock, media, lease, recheck):
     # The monitor alone retains the direct child. No callback signals a
     # recorded PID. Losing the monitor leaves the active marker indeterminate.
     os.setsid()
@@ -165,6 +197,7 @@ def supervise(app, exe, notify, lock, media, lease):
     folder(app, {os.getuid()}, 0o700)
     require(os.path.samestat(os.fstat(lock), app.parent.lstat())
             and os.path.samestat(os.fstat(lease), app.lstat()))
+    recheck()
     os.mkdir("active", mode=0o700, dir_fd=lease)
     os.close(lock)
     fd = exe.fileno()
@@ -214,18 +247,19 @@ def supervise(app, exe, notify, lock, media, lease):
             worker.wait(timeout=12)
 
 
-def launch(app, exe, lock, media, expected):
+def launch(app, exe, lock, media, expected, recheck):
     lease = os.open("happy", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=lock)
     try:
         require(os.path.samestat(expected, os.fstat(lease)))
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        recheck()
         reader, writer = os.pipe()
         try:
             try:
                 if os.fork() == 0:
                     try:
                         os.close(reader)
-                        supervise(app, exe, writer, lock, media, lease)
+                        supervise(app, exe, writer, lock, media, lease, recheck)
                     except BaseException:
                         os._exit(4)
                     os._exit(0)
@@ -563,10 +597,21 @@ def main(hook, pin, version, args):
                 if starting:
                     expected = app.lstat()
                     inputs = private_inputs(app, pin)
+                    registration = launch_registration(app)
+                    observed = {"registration": registration}
                     check_start_inputs(app, exe)
-                    media = enrolled_media(app, target, exe)
+                    media = enrolled_media(app, target, exe, observed=observed)
                     require(private_inputs(app, pin) == inputs)
-                    launch(app, exe, lock, media, expected)
+
+                    # The registration is optional, but a change in either
+                    # direction invalidates the already selected worker argv.
+                    def recheck():
+                        require(launch_registration(app) == registration)
+                        if "store" in observed:
+                            root, snapshot = observed["store"]
+                            require(launch_store(app, root) == snapshot)
+
+                    launch(app, exe, lock, media, expected, recheck)
                 try:
                     ready(app, exe, starting)
                 except Exception:
