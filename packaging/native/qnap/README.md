@@ -149,6 +149,26 @@ accessed. This option does not accept two separate single-package receipts.
 The pair is unsigned and fresh-only. A reviewed optional local actor is
 not a QTS service integration. Nothing is installed or started.
 
+### Check a transferred unsigned pair without other platforms
+
+On a receiving workstation with the Happy source tools, keep the three files
+above in their own private directory (0700). Use independently approved
+values for the receipt, source, both Linux Happy executables, QPKG version
+and minimum QTS. No QDK distribution, Go toolchain, signed copy or six-platform
+cohort is required.
+
+```sh
+python3 -IBS packaging/native/qnap/build-pair.py --verify \
+  --pair "$RECEIVED/qnap-pair.json" --receipt-sha256 "$APPROVED_QNAP_PAIR_SHA256" \
+  --revision "$SOURCE_COMMIT" --tree "$SOURCE_TREE" \
+  --amd64-sha256 "$AMD64_SHA256" --arm64-sha256 "$ARM64_SHA256" \
+  --version "$QPKG_VERSION" --minimum-qts "$MINIMUM_QTS"
+```
+
+Only a zero exit with `unsigned-pair-content-only` confirms the local bytes
+and shared configuration. It does not approve installer behavior, signing,
+release, startup or an upgrade.
+
 ## Compare externally signed offline packages to the fresh pair
 
 Use this optional Linux command **only** for the [QDK 2.5.4 offline

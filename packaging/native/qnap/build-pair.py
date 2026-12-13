@@ -2,10 +2,12 @@
 """Build two independently reviewed unsigned fresh-only native QPKGs on Linux amd64."""
 import argparse
 import ctypes
+import json
 import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -100,8 +102,33 @@ class StoreOnce(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
+def verify_received(args):
+    binaries = {"amd64":args.amd64_sha256, "arm64":args.arm64_sha256}
+    need(all(check["REV"].fullmatch(v) for v in (args.revision, args.tree))
+         and all(check["H"].fullmatch(v) for v in binaries.values())
+         and binaries["amd64"] != binaries["arm64"], "invalid independent source or native pins")
+    source = dict(source=args.revision, tree=args.tree, binaries=binaries)
+    rows, proof, _ = check["received_qnap"](args.pair, args.receipt_sha256, source, verify=True)
+    check["qdk_pair"](proof)
+    need(len(proof) == 2 and all(r["qpkgVersion"] == args.version and r["minimumQTS"] == args.minimum_qts
+                                 for r in proof), "unexpected version or minimum firmware")
+    return dict(status="unsigned-pair-content-only", **source, receiptSHA256=args.receipt_sha256,
+                qpkgVersion=args.version, minimumQTS=args.minimum_qts,
+                packagesSHA256={r["architecture"]:r["sha256"] for r in rows},
+                signatureVerified=False, installed=False, runtimeVerified=False, releaseApproved=False)
+
+
 def parse(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "--verify":
+        parser = argparse.ArgumentParser(prog=sys.argv[0]+" --verify", allow_abbrev=False,
+                                         description="Read back a transferred unsigned pair. No build or signing.")
+        parser.add_argument("--pair", type=Path, required=True, action=StoreOnce)
+        for name in ("receipt-sha256", "revision", "tree", "amd64-sha256", "arm64-sha256", "version", "minimum-qts"):
+            parser.add_argument("--"+name, required=True, action=StoreOnce)
+        return parser.parse_args(argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     epilog="For offline receipt verification use --verify --help.")
     parser.add_argument("--native-version", required=True, action=StoreOnce)
     for target in prepare["TARGETS"]:
         parser.add_argument("--"+target+"-review-sha256", dest=target, required=True, action=StoreOnce)
@@ -114,6 +141,14 @@ def parse(argv=None):
 
 if __name__ == "__main__":
     args = parse()
+    if hasattr(args, "pair"):
+        try:
+            report = verify_received(args)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, EOFError, RecursionError,
+                tarfile.TarError) as error:
+            raise SystemExit(f"QNAP pair verification refused ({type(error).__name__}).") from None
+        print(json.dumps(report, sort_keys=True))
+        raise SystemExit(0)
     try:
         build(args)
         print("qnap_pair_sha256", check["sha"](args.output/"qnap-pair.json"))
