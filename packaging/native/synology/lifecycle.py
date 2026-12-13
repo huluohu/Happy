@@ -327,7 +327,7 @@ def verify_reaped(app, receipt, command):
 
 
 def retain_reaped(app, probe, callback_lock, name):
-    # Only a retry of stop, while holding both the callback and worker locks.
+    # A stop or its explicit retry, holding both callback and worker locks.
     # Never infer a successful wait from a legacy empty request or a directory.
     import ctypes
     require(os.path.samestat(os.fstat(callback_lock), app.parent.lstat()))
@@ -349,7 +349,7 @@ def retain_reaped(app, probe, callback_lock, name):
     require(os.path.samestat(original, os.stat(target, dir_fd=probe, follow_symlinks=False)))
 
 
-def stopped(app, expected, retry_lock=None):
+def stopped(app, expected, retry_lock=None, *, reply=None):
     probe = os.open(app, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         require(os.path.samestat(expected, os.fstat(probe)))
@@ -360,6 +360,8 @@ def stopped(app, expected, retry_lock=None):
             idle = False
         entries = os.listdir(probe)
         pending = [name for name in entries if name.startswith("stopped-")]
+        if reply is not None:
+            require(pending == [reply])
         if pending:
             require(retry_lock is not None and idle and "active" not in entries and len(pending) == 1)
             retain_reaped(app, probe, retry_lock, pending[0])
@@ -390,13 +392,10 @@ def service(app, action, callback_lock=None, *, retry_stop=False):
     while time.monotonic() < deadline:
         if os.path.lexists(result):
             if stop:
-                verify_reaped(app, result, command)
-                (result/"reaped-v1").unlink()
-                (result/command).unlink()
-                result.rmdir()
-                # The monitor reaped its own child, but a descendant may
-                # still hold the inherited lease. Never report a false stop.
-                require(stopped(app, stamp))
+                # Wait proof alone cannot release a descendant's lease. Keep
+                # both files together until the exact reply can retire under
+                # both locks. A lost reply never leaves a half-deleted proof.
+                require(stopped(app, stamp, callback_lock, reply=result.name))
             else:
                 result.unlink()
             return 0
@@ -633,7 +632,7 @@ def main(hook, pin, version, args):
                     # Failed first start: retire only the worker just launched.
                     # Failed status or repeated start must not disrupt a live worker.
                     if starting:
-                        service(app, "stop")
+                        service(app, "stop", lock)
                     raise
             return 0
         # DSM pre-hooks are checks only. Never enqueue a status request

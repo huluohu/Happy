@@ -489,6 +489,44 @@ exec /bin/sleep 40
         self.assertEqual(self.invoke("stop"), 4)
         self.assertTrue(os.path.samestat(before, path.lstat()))
 
+    def test_stop_interrupted_after_retirement_keeps_complete_proof(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        self.assertEqual(self.invoke("start"), 0)
+        script = self.scripts/"start-stop-status"
+        raw = script.read_text()
+        # Interrupt the caller immediately after the first disposition of
+        # the monitor proof (old unlink, or the one no-replace rename).
+        old = '                (result/"reaped-v1").unlink()\n'
+        sync = '    os.fsync(probe)\n'
+        if old in raw:
+            fault = raw.replace(old, old+'                os._exit(46)\n', 1)
+        else:
+            self.assertEqual(raw.count(sync), 1)
+            fault = raw.replace(sync, '    os._exit(46)\n'+sync, 1)
+        script.write_text(fault)
+        try:
+            self.assertEqual(self.invoke("stop"), 46)
+        finally:
+            script.write_text(raw)
+        self.assertFalse((self.app/"active").exists())
+        self.assertEqual(list(self.app.glob("stopped-*")), [])
+        retired, = self.app.glob(".retained-stopped-*")
+        command = "stop-"+retired.name[-32:]
+        ids = " ".join(f"{p.stat().st_dev}:{p.stat().st_ino}"
+                       for p in (self.app, retired, retired/command, retired/"reaped-v1"))
+        expected = f"reaped-v1 {command} {ids}\n"
+        self.assertEqual((retired/"reaped-v1").read_text(), expected)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertEqual(self.invoke("preupgrade"), 0)
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual(len(list(self.app.glob(".retained-stopped-*"))), 2)
+        self.assertEqual((retired/"reaped-v1").read_text(), expected)
+        self.assertEqual((self.app/"enable").read_text(), self.digest+"\n")
+
     def test_stop_waits_for_proof_of_lease_release(self):
         self.install()
         self.enroll()
@@ -503,10 +541,19 @@ exec /bin/sleep 40
         self.assertEqual(self.invoke("preuninst"), 4)
         self.assertEqual(stopped, 4)
         self.assertEqual((self.app/"enable").read_text(), self.digest+"\n")
+        result, = self.app.glob("stopped-*")
+        original = result.stat()
+        proof = (result/"reaped-v1").read_bytes()
+        self.assertEqual(self.invoke("stop"), 4)
+        self.assertTrue(os.path.samestat(original, result.stat()))
+        self.assertEqual(list(self.app.glob(".retained-stopped-*")), [])
         hold.unlink()
         deadline = time.monotonic()+3
-        while self.invoke("status") == 4 and time.monotonic() < deadline:
+        while self.invoke("stop") == 4 and time.monotonic() < deadline:
             time.sleep(0.05)
+        retired = self.app/(".retained-"+result.name)
+        self.assertTrue(os.path.samestat(original, retired.stat()))
+        self.assertEqual((retired/"reaped-v1").read_bytes(), proof)
         self.assertEqual(self.invoke("status"), 3)
         self.assertEqual(self.invoke("stop"), 0)
         self.assertEqual(self.invoke("preuninst"), 0)
