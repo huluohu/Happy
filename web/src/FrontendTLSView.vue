@@ -140,8 +140,18 @@ const gate = new ReadEpoch();
 let alive = true,
   focusEpoch = 0;
 const secure = () => typeof window !== "undefined" && window.isSecureContext;
+// A previous snapshot is not authority to change a listener. Keep the
+// custody controls mounted for their own unresolved writes, but show no
+// prior listener observation until an exact read succeeds.
+const statusAuthority = ref<string>();
+const observed = computed(
+  () =>
+    statusAuthority.value === operatorAuthority.value &&
+    status.value?.version === props.state.version,
+);
 const held = computed(
   () =>
+    !observed.value ||
     !props.active ||
     props.blocked ||
     busy.value ||
@@ -286,12 +296,8 @@ const pairReview = ref<{
   handoff?: { label: string; service: string; renewals?: 2; revoked: boolean };
 }>();
 const pairUncertain = ref(false);
-const pairStatusAuthority = ref<string>();
 const pair = computed(() =>
-  pairStatusAuthority.value === operatorAuthority.value &&
-  status.value?.version === props.state.version
-    ? status.value.pairRenewal
-    : undefined,
+  observed.value ? status.value?.pairRenewal : undefined,
 );
 const pairGrantElapsed = ref(false);
 watch(
@@ -538,7 +544,8 @@ async function read() {
   error.value = "";
   reading.value = true;
   // A failed refresh must not make a cached leaf actionable again.
-  pairStatusAuthority.value = undefined;
+  statusAuthority.value = undefined;
+  if (approval.plan && !approval.unknown) clearApproval();
   try {
     const value = await request<FrontendTLSState>("");
     if (
@@ -579,7 +586,7 @@ async function read() {
       sni.value = true;
       fillSNI();
     }
-    pairStatusAuthority.value = authority;
+    statusAuthority.value = authority;
   } catch (e) {
     if (alive && gate.accepts(epoch)) report(e);
   } finally {
@@ -933,6 +940,7 @@ async function check() {
     !alive ||
     !props.active ||
     busy.value ||
+    reading.value ||
     !approval.unknown ||
     !approval.plan
   )
@@ -1287,6 +1295,7 @@ onUnmounted(() => {
       </div>
     </section>
     <FrontendFileSource
+      :hidden="!observed"
       v-if="bound && (bound.manualEligible || bound.fileSlots?.length) && status"
       :item="bound"
       :version="status.version"
@@ -1297,6 +1306,7 @@ onUnmounted(() => {
       @unauthorized="emit('unauthorized')"
     />
     <FrontendManualCustody
+      :hidden="!observed"
       v-if="bound?.manualEligible && status"
       :item="bound"
       :version="status.version"
@@ -1306,11 +1316,11 @@ onUnmounted(() => {
       @changed="emit('refresh')"
       @unauthorized="emit('unauthorized')"
     />
-    <p v-if="bound" class="technical-wrap">
+    <p v-if="observed && bound" class="technical-wrap">
       {{ t("frontendTLSHTTPHosts") }}:
       {{ bound.httpHosts?.join(", ") || t("frontendTLSHTTPNone") }}
     </p>
-    <p v-if="bound" class="technical-wrap">
+    <p v-if="observed && bound" class="technical-wrap">
       {{ t("frontendTLSRedirectHosts") }}:
       {{ bound.redirectHosts?.join(", ") || t("none") }}
     </p>
@@ -1370,13 +1380,13 @@ onUnmounted(() => {
             </select></label
           >
         </div>
-        <p v-if="bound" class="technical-wrap">
+        <p v-if="observed && bound" class="technical-wrap">
           {{ t(stateLabel(bound.status))
           }}<template v-if="(bound.certificates?.length ?? 0) <= 1">
             · {{ bound.certificate }} · {{ bound.fingerprint }}</template
           >
         </p>
-        <details v-if="(bound?.certificates?.length ?? 0) > 1">
+        <details v-if="observed && (bound?.certificates?.length ?? 0) > 1">
           <summary>
             {{ t("frontendTLSSNI") }} · {{ bound!.certificates!.length }}
           </summary>
@@ -1566,7 +1576,7 @@ onUnmounted(() => {
             {{ t("preview") }}
           </button>
         </div>
-        <template v-if="bound"
+        <template v-if="observed && bound"
           ><label
             ><input v-model="lock" type="checkbox" />{{
               t("frontendTLSLock")
@@ -1742,7 +1752,7 @@ onUnmounted(() => {
         <button
           v-if="approval.unknown"
           id="frontend-tls-check"
-          :disabled="busy || !active"
+          :disabled="busy || reading || !active"
           @click="check"
         >
           {{ t("frontendTLSCheck") }}

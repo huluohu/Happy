@@ -15,6 +15,9 @@ for (const scenario of [
   "expired changed fingerprint",
   "expiry while confirming",
   "existing only",
+  "failed refresh",
+  "failed refresh with review",
+  "failed refresh after send",
   "expired response",
   "expiry while previewing",
   "expired clock back",
@@ -26,6 +29,8 @@ for (const scenario of [
     let stages = 0;
     const previews: { materialId?: string; enabled: boolean }[] = [];
     let sent = 0;
+    let failRead = false;
+    let releaseRead: (() => void) | undefined;
     const listen = "127.0.0.1:18080";
     const fingerprint = "b".repeat(64);
     const rows = [
@@ -49,6 +54,10 @@ for (const scenario of [
     };
     const h = harness(
       async (route, body) => {
+        if (route === "http/tls" && failRead) {
+          await new Promise<void>((done) => (releaseRead = done));
+          throw Error("read failed");
+        }
         if (route === "http/tls")
           return {
             mode: "short-term-sealed-memory",
@@ -171,6 +180,59 @@ for (const scenario of [
         .props.onSubmit({ preventDefault() {} });
       await flush();
     };
+    if (
+      scenario === "failed refresh" ||
+      scenario === "failed refresh with review" ||
+      scenario === "failed refresh after send"
+    ) {
+      const displayedLeaf = () => h.nodes().some((n) =>
+        n.type === "p" && n.props.class === "technical-wrap" &&
+        h.nodes().some((parent) => parent.type === "form" && parent.contains(n)) &&
+        n.children.some((child) => child.text?.includes(fingerprint)),
+      );
+      const sentAlready = scenario === "failed refresh after send";
+      const reviewed = scenario !== "failed refresh";
+      const approve = () =>
+        h.id("frontend-tls-review").children.find((n) => n.props.class === "actions")!
+          .children[1]!;
+      if (reviewed) await preview();
+      if (sentAlready) await click(approve());
+      assert.ok(exists("frontend-tls-stop"));
+      assert.ok(displayedLeaf());
+      failRead = true;
+      const pendingRead = click(h.id("frontend-tls-refresh"));
+      await flush();
+      assert.ok(releaseRead);
+      const checkHeld = sentAlready && h.id("frontend-tls-check").props.disabled;
+      releaseRead();
+      await pendingRead;
+      await flush();
+      assert.ok(exists("frontend-tls-error"));
+      if (!reviewed) await preview();
+      if (reviewed && !sentAlready && exists("frontend-tls-review"))
+        await click(approve());
+      assert.equal(sent, sentAlready ? 1 : 0);
+      assert.equal(previews.length, reviewed ? 1 : 0);
+      assert.equal(exists("frontend-tls-review"), sentAlready);
+      assert.equal(exists("frontend-tls-check"), sentAlready);
+      assert.ok(!exists("frontend-tls-stop"));
+      assert.ok(!displayedLeaf());
+      if (sentAlready) {
+        assert.equal(checkHeld, true);
+        assert.equal(h.id("frontend-tls-check").props.disabled, false);
+      }
+      failRead = false;
+      await click(h.id("frontend-tls-refresh"));
+      assert.ok(displayedLeaf());
+      assert.ok(exists("frontend-tls-stop"));
+      assert.equal(exists("frontend-tls-check"), sentAlready);
+      if (!sentAlready) {
+        await preview();
+        assert.ok(exists("frontend-tls-review"));
+      }
+      assert.equal(sent, sentAlready ? 1 : 0);
+      return;
+    }
     if (scenario === "existing only") {
       await preview();
       assert.equal(previews.length, 1);
