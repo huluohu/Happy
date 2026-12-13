@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Grant or revoke manual start for a reviewed Happy binary. Never start or stop a service."""
+"""Grant or revoke manual start for a reviewed Happy binary. Never start or stop a service.
+
+If authorization was interrupted before enable exists, leave Happy stopped.
+Only after independently approving the current installed Happy binary,
+its deployment and the sole complete private .launch-xxxxxxxx file, use
+--confirm finish-staged-manual-start --grant-id DEV:INO with that file's
+reviewed decimal device and inode. This grants fresh permission, not proof
+of previous consent. If enable already exists use finish-manual-start only
+to verify that existing grant. Never delete an ambiguous or partial file.
+"""
 import argparse
 from contextlib import ExitStack
 import ctypes
@@ -57,9 +66,10 @@ def withdraw(app, directory, pin, check_identity):
     require("enable" not in os.listdir(directory))
 
 
-def configure(pin, *, revoke=False, grant_id=None):
-    finish = grant_id is not None
-    require(not finish or not revoke and re.fullmatch(r"(?:0|[1-9][0-9]*):[1-9][0-9]*", grant_id))
+def configure(pin, *, revoke=False, grant_id=None, resume=False):
+    finish = grant_id is not None and not resume
+    require(not resume or grant_id is not None)
+    require(grant_id is None or not revoke and re.fullmatch(r"(?:0|[1-9][0-9]*):[1-9][0-9]*", grant_id))
     require(re.fullmatch("[a-f0-9]{64}", pin))
     actor = pwd.getpwnam("Happy")
     require(os.getuid() == os.geteuid() == actor.pw_uid > 0
@@ -115,7 +125,7 @@ def configure(pin, *, revoke=False, grant_id=None):
                 # Never synthesize a missing legacy lock or silently accept a
                 # change from registered to unregistered during the checks.
                 state = entry("state.json.lock")
-                require(not finish or state is not None)
+                require(grant_id is None or state is not None)
                 if state is not None:
                     meta = os.stat("state.json.lock", dir_fd=directory, follow_symlinks=False)
                     require(stamp(meta) == state and stat.S_ISREG(meta.st_mode) and meta.st_size == 0
@@ -137,7 +147,20 @@ def configure(pin, *, revoke=False, grant_id=None):
                 unchanged()
                 exe = scope.enter_context(hooks["product"](target, pin))
                 binary = stamp(os.fstat(exe.fileno()))
-                if finish:
+                if resume:
+                    # No credential on disk is itself approval. Accept only
+                    # a fresh authorization for this exact unpublished file.
+                    candidates = [n for n in os.listdir(directory) if n.startswith(".launch-")]
+                    require(len(candidates) == 1 and re.fullmatch(r"\.launch-[a-z0-9_]{8}", candidates[0]))
+                    pending = Path(f"/proc/self/fd/{directory}")/candidates[0]
+                    grant = scope.enter_context(hooks["regular"](pending, {actor.pw_uid}, 0o600, 65))
+                    grant_fd = grant.fileno()
+                    staged = stamp(os.fstat(grant_fd))
+                    require(grant_id == f"{staged[0]}:{staged[1]}")
+                    require(grant.read(66) == (pin+"\n").encode("ascii"))
+                    os.fsync(grant_fd)
+                    inputs = PendingInputs(app, pending)
+                elif finish:
                     grant = scope.enter_context(hooks["regular"](app/"enable", {actor.pw_uid}, 0o600, 65))
                     existing = stamp(os.fstat(grant.fileno()))
                     require(grant_id == f"{existing[0]}:{existing[1]}")
@@ -168,13 +191,21 @@ def configure(pin, *, revoke=False, grant_id=None):
                     inputs = PendingInputs(app, pending)
                 snapshot = hooks["private_inputs"](inputs, pin)
                 hooks["check_start_inputs"](app, exe)
-                hooks["enrolled_media"](app, target, exe)
+                observed = {"registration": hooks["launch_registration"](app)} if resume else None
+                hooks["enrolled_media"](app, target, exe, observed=observed)
 
                 def reviewed():
                     unchanged()
                     with hooks["product"](target, pin) as current:
                         require(stamp(os.fstat(current.fileno())) == binary)
                     require(hooks["private_inputs"](inputs, pin) == snapshot)
+                    if resume:
+                        require(entry("enable") is None and entry(pending.name) == staged
+                                and [n for n in os.listdir(directory) if n.startswith(".launch-")] == candidates)
+                        require(hooks["launch_registration"](app) == observed["registration"])
+                        if "store" in observed:
+                            root, prior = observed["store"]
+                            require(hooks["launch_store"](app, root) == prior)
                     if finish:
                         require(entry("enable") == existing)
                     unchanged()
@@ -199,17 +230,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--binary-sha256", action="append", required=True, help="approved installed Happy ELF digest")
     parser.add_argument("--confirm", action="append", choices=["allow-manual-start", "revoke-manual-start",
-                                                             "finish-manual-start"], required=True)
-    parser.add_argument("--grant-id", action="append", help="reviewed enable DEV:INO; only for finish-manual-start")
+                                                             "finish-manual-start", "finish-staged-manual-start"], required=True)
+    parser.add_argument("--grant-id", action="append", help="reviewed enable or sole staged .launch-* DEV:INO; finish actions only")
     args = parser.parse_args(argv)
     if len(args.binary_sha256) != 1 or len(args.confirm) != 1:
         parser.error("supply each grant argument exactly once")
     revoke = args.confirm[0] == "revoke-manual-start"
     finish = args.confirm[0] == "finish-manual-start"
-    if len(args.grant_id or []) != int(finish):
-        parser.error("finish-manual-start alone requires one --grant-id DEV:INO")
+    resume = args.confirm[0] == "finish-staged-manual-start"
+    if len(args.grant_id or []) != int(finish or resume):
+        parser.error("only finish actions require one --grant-id DEV:INO")
     try:
-        configure(args.binary_sha256[0], revoke=revoke, grant_id=args.grant_id[0] if finish else None)
+        configure(args.binary_sha256[0], revoke=revoke, grant_id=args.grant_id[0] if finish or resume else None, resume=resume)
     except (OSError, KeyError, ValueError, TypeError, RecursionError, subprocess.SubprocessError):
         parser.exit(1, "Manual authorization change not confirmed. Check package identity, stopped state, deployment and existing enable file before retrying.\n")
     if finish:

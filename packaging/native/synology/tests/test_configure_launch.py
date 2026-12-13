@@ -171,6 +171,91 @@ class ConfigureLaunch(unittest.TestCase):
         pending, = self.f.app.glob(".launch-*")
         self.assertEqual(pending.read_bytes(), b"unrelated")
 
+    def interrupted_grant(self):
+        (self.f.app/"state.json.lock").touch(mode=0o600)
+        source = self.command.read_text()
+        marker = "                publish(pending, directory)\n"
+        self.assertEqual(source.count(marker), 1)
+        self.command.write_text(source.replace(marker, "                os._exit(78)\n"+marker))
+        result = self.call(*self.args)
+        self.command.write_text(source)
+        self.assertEqual(result.returncode, 78, result.stderr)
+        self.assertFalse(self.grant.exists())
+        pending, = self.f.app.glob(".launch-*")
+        before = pending.lstat()
+        self.assertEqual(pending.read_bytes(), (self.f.digest+"\n").encode())
+        return pending, [*self.args[:-1], "finish-staged-manual-start", "--grant-id",
+                         f"{before.st_dev}:{before.st_ino}"]
+
+    def test_finish_staged_grant_after_abrupt_exit_before_publish(self):
+        f = self.f
+        pending, args = self.interrupted_grant()
+        before = pending.lstat()
+        original = {p.name: (p.stat().st_ino, p.read_bytes()) for p in f.app.iterdir() if p != pending}
+        result = self.call(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"not started", result.stdout)
+        self.assertTrue(os.path.samestat(before, self.grant.lstat()))
+        self.assertEqual(self.grant.read_bytes(), (f.digest+"\n").encode())
+        self.assertEqual(self.call(*args).returncode, 1)
+        self.assertEqual({p.name: (p.stat().st_ino, p.read_bytes()) for p in f.app.iterdir()
+                          if p != self.grant}, original)
+        self.assertEqual(f.invoke("status"), 3)
+
+    def test_finish_staged_grant_requires_explicit_current_private_approval(self):
+        f = self.f
+        pending, args = self.interrupted_grant()
+        original = pending.lstat()
+        def refused(argv=args):
+            before = pending.read_bytes()
+            self.assertEqual(self.call(*argv).returncode, 1)
+            self.assertTrue(os.path.samestat(original, pending.lstat()))
+            self.assertEqual(pending.read_bytes(), before)
+            self.assertFalse(os.path.lexists(self.grant))
+        self.assertEqual(self.call(*args[:-2]).returncode, 2)
+        self.assertEqual(self.call(*args, *args[-2:]).returncode, 2)
+        refused([*args[:-1], "1:1"])
+        refused([*self.args[:-1], "finish-manual-start", *args[-2:]])
+        with (f.app/"state.json.lock").open("rb") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            refused()
+        stale = f.app/".launch-another1"
+        stale.touch(mode=0o600)
+        refused()
+        stale.unlink()
+        pending.chmod(0o644)
+        refused()
+        pending.chmod(0o600)
+        pending.write_bytes(b"truncated")
+        refused()
+        pending.write_text(f.digest+"\n")
+        (f.app/"management-ca.pem").write_text("changed")
+        refused()
+        (f.app/"management-ca.pem").write_text("fixture")
+        (f.app/"state.json.lock").unlink()
+        refused()
+
+    def test_finish_staged_grant_preserves_competitor_and_replaced_input(self):
+        f = self.f
+        pending, args = self.interrupted_grant()
+        source = self.command.read_text()
+        marker = '                hooks["check_start_inputs"](app, exe)\n'
+        self.assertEqual(source.count(marker), 1)
+        self.command.write_text(source.replace(marker, marker +
+            '                (app/"enable").write_bytes(b"foreign")\n'))
+        self.assertEqual(self.call(*args).returncode, 1)
+        self.assertEqual(self.grant.read_bytes(), b"foreign")
+        self.assertEqual(pending.read_text(), f.digest+"\n")
+        self.grant.unlink()
+        prior = pending.lstat()
+        self.command.write_text(source.replace(marker, marker +
+            '                pending.unlink()\n'
+            '                pending.write_text(pin+"\\n")\n'))
+        self.assertEqual(self.call(*args).returncode, 1)
+        self.assertFalse(os.path.lexists(self.grant))
+        self.assertFalse(os.path.samestat(prior, pending.lstat()))
+        self.assertEqual(pending.read_text(), f.digest+"\n")
+
     def test_finish_existing_grant_after_late_sync_failure(self):
         f = self.f
         finish = [*self.args[:-1], "finish-manual-start"]
