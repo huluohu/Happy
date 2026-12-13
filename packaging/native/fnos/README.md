@@ -132,6 +132,33 @@ source. It does not execute external stage scripts or include local edits.
 The new lock must match the approved bytes before fnpack runs. Output is
 the same unsigned FPK, lock and receipt; the reviewed stage is not modified.
 
+## Build from a transferred Linux amd64 release
+
+The receiving build host needs the same clean source revision, the pinned
+Go toolchain already available offline for metadata inspection, and the
+approved fnpack above. No producer checkout or recompilation is required.
+Copy these files without changing their names or contents into a separate
+private cache outside the checkout:
+
+- `happy-native-$NATIVE_VERSION-linux-amd64.tar.gz`
+- `native-evidence/happy-$NATIVE_VERSION/amd64-{inventory,product,helper}.json`
+
+Obtain the inventory and product ELF SHA-256 digests independently.
+Use the approved stage above (including its archive pin), or supply all
+six explicit release inputs. Reserve a new output under a separate owned
+0700 parent outside the checkout and cache. Keep the files quiescent.
+
+```sh
+python3 -IB packaging/native/fnos/build-fpk.py \
+  --native-version "$NATIVE_VERSION" --fnpack "$FNPACK" \
+  --reviewed-stage "$BUILD" --lock-sha256 "$APPROVED_LOCK_SHA256" \
+  --native-archives "$CACHE" --native-inventory-sha256 "$INVENTORY_SHA256" \
+  --native-product-sha256 "$HAPPY_ELF_SHA256" --output "$NEW_OUTPUT"
+```
+
+The archive, inventory, both program records, source tree and source epoch
+must agree. Neither archived program runs. The output is still unsigned.
+
 ## Installed commands
 
 The package runs as the dedicated non-root `happy_fnos` user and group.

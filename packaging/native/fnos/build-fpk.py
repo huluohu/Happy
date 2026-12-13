@@ -177,18 +177,85 @@ def private_parent(output, icons, fnpack, approved_lock):
         return info.st_dev, info.st_ino, custody["fd_mount_id"](fd)
 
 
+def received_product(native, cohort, source, bundle, sha256, version, pins, work):
+    # Never resolve path/sourcePath from a producer's inventory. Only the
+    # four fixed local files and the independently approved checkout matter.
+    root, inventory_pin, product_pin = pins
+    evidence = root/"native-evidence"/("happy-"+version)
+    directories = (root, evidence.parent, evidence)
+    files = (bundle, *(evidence/("amd64-"+role+".json") for role in ("inventory", "product", "helper")))
+    need(all(re.fullmatch("[a-f0-9]{64}", pin) for pin in (sha256, inventory_pin, product_pin)),
+         "expected approved archive, inventory and Happy digests")
+
+    def snapshot():
+        observed = {}
+        for path in (*directories, *files):
+            info = path.lstat()
+            valid = (stat.S_ISDIR(info.st_mode) if path in directories else
+                     stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                     0 < info.st_size <= (LIMIT if path == bundle else 16 << 20))
+            need(valid and not info.st_mode & 0o022 and path.resolve(strict=True) == path,
+                 "unsafe native cache member")
+            observed[path] = project["custody"]["stamp"](info)
+        return observed
+
+    initial = snapshot()
+
+    def stable():
+        need(snapshot() == initial, "native cache changed; publication refused")
+
+    row = dict(platform="linux", architecture="amd64", path=str(bundle), sha256=sha256,
+               nativeInventorySHA256=inventory_pin)
+    proof = cohort["artifact"](row, source["sourceCommit"], source["sourceTree"], product_pin, None)
+    need(proof["_linuxShared"][0] == source["sourceDateEpoch"], "native epoch differs from checkout")
+    stable()
+    offline = dict(GOPROXY="off", GONOPROXY="none", GOENV="off", GOFLAGS="", GOWORK="off", GOTELEMETRY="off")
+    saved = {k: os.environ.get(k) for k in offline}
+    try:
+        os.environ.update(offline)
+        with tarfile.open(bundle, "r:gz") as archive:
+            for kind, name, expected in (("product", "happy", product_pin),
+                                         ("helper", "happy-native", proof["helperSHA256"])):
+                # Make non-executable copies only for pinned Go version -m.
+                path = work/name
+                with cohort["select"](archive, name, 64 << 20) as member, path.open("xb") as output:
+                    os.fchmod(output.fileno(), 0o600)
+                    data = member.read((64 << 20)+1)
+                    need(project["digest"](data) == expected and output.write(data) == len(data),
+                         "native program differs")
+                    del data
+                compiler, settings = native["build_metadata"](path, "linux", "amd64", source, kind)
+                record = native["closed_json"](evidence/("amd64-"+kind+".json"))
+                need(compiler == record["goVersion"] and settings == record["buildSettings"]
+                     and native["digest"](path) == expected, "compiled native role differs")
+                path.unlink()
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    stable()
+    return {"sha256": product_pin}, stable
+
+
 def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack, *,
-          approved_lock=None, output=None):
+          approved_lock=None, output=None, received=None):
     native = runpy.run_path(str(ROOT / "scripts/native-packages.py"))
     cohort = runpy.run_path(str(ROOT / "scripts/verify-platform-cohort.py"))
     project["metadata"](version)
     source = native["source_identity"](ROOT)
     need(source["sourceCommit"] == revision, "checkout must match requested full revision")
-    packages = ROOT / "bin/packages"
+    packages = ROOT / "bin/packages" if received is None else received[0]
     bundle = packages / native["archive_names"](native_version)[1][0]
     need(packages.resolve(strict=True) == packages and not packages.stat().st_mode & 0o022,
          "expected private canonical native output directory")
-    product = native["verified_program"](ROOT, native_version, "amd64", "product", source)
+    if received is None:
+        product = native["verified_program"](ROOT, native_version, "amd64", "product", source)
+    else:
+        need(output is not None and packages.is_absolute() and not packages.is_relative_to(ROOT)
+             and not ROOT.is_relative_to(packages) and not output.is_relative_to(packages)
+             and not fnpack.resolve().is_relative_to(packages), "use separate cache, checkout, fnpack and output")
     destination = None
     if output is None:
         output = packages / f"happy-fnos-{native_version}-{version}"
@@ -197,6 +264,9 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
     if os.path.lexists(output):
         raise FileExistsError("fnOS output already exists")
     with tempfile.TemporaryDirectory(prefix=".fnpack-", dir=output.parent) as temp:
+        if received is not None:
+            product, stable = received_product(native, cohort, source, bundle, sha256, native_version,
+                                               received, Path(temp))
         stage = Path(temp) / "stage"
         lock = prepare(source, product, bundle, sha256, revision, version, icons,
                        icon_sha256, large_icon_sha256, stage)
@@ -205,6 +275,8 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
             need(lock_bytes == approved_lock and lock == json.loads(approved_lock, object_pairs_hook=project["unique"]),
                  "regenerated project differs from reviewed lock")
         need(native["source_identity"](ROOT) == source, "source changed before fnpack")
+        if received is not None:
+            stable()
         built = pack(fnpack, stage / "Happy")
         digest = verify(built, lock)
         need((stage / "Happy.lock.json").read_bytes() == lock_bytes, "project lock changed")
@@ -230,6 +302,8 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
         if destination is not None:
             need(private_parent(output, icons, fnpack, approved_lock) == destination,
                  "private output parent changed before publication")
+        if received is not None:
+            stable()
         publish(pending, output)
     return result
 
@@ -266,6 +340,9 @@ def main(argv=None):
                              "and inputs; defaults to the versioned bin/packages directory")
     parser.add_argument("--reviewed-stage", action=once, type=Path, help="private stage-project.py output directory")
     parser.add_argument("--lock-sha256", action=once, help="independently approved Happy.lock.json digest")
+    parser.add_argument("--native-archives", action=once, type=Path, help="transferred Linux amd64 archive and evidence")
+    parser.add_argument("--native-inventory-sha256", action=once)
+    parser.add_argument("--native-product-sha256", action=once)
     args = parser.parse_args(argv)
     values = {k.replace("-", "_"): getattr(args, k.replace("-", "_")) for k in manual}
     try:
@@ -275,6 +352,11 @@ def main(argv=None):
             values = reviewed_inputs(args.reviewed_stage, args.lock_sha256, args.fnpack)
         elif any(v is None for v in values.values()):
             parser.error("supply --revision --sha256 --version --icons --icon-sha256 --large-icon-sha256")
+        received = (args.native_archives, args.native_inventory_sha256, args.native_product_sha256)
+        if any(item is not None for item in received):
+            if args.output is None or any(item is None for item in received):
+                parser.error("use --native-archives, --native-inventory-sha256 and --native-product-sha256 with --output")
+            values["received"] = received
         print(json.dumps(build(native_version=args.native_version, fnpack=args.fnpack, output=args.output, **values), sort_keys=True))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError, EOFError,
             RecursionError, subprocess.SubprocessError) as error:

@@ -210,6 +210,147 @@ class BuildFPK(unittest.TestCase):
         return ["--native-version", "v1", "--fnpack", str(self.args[-1]),
                 "--reviewed-stage", str(self.review), "--lock-sha256", fixture["sha"](self.lock.read_bytes())]
 
+    def transfer_request(self, *, arch="amd64", reviewed=True):
+        # Retain a helper and the unit together with the projected distribution.
+        sha = fixture["sha"]
+        base = self.project.args[0]
+        with tarfile.open(base, "r:gz") as bundle:
+            rows = {m.name: bundle.extractfile(m).read() for m in bundle}
+        doc = json.loads(rows.pop("manifest.json"))
+        doc.update(goVersion="go1.27.4", arch=arch)
+        rows["happy.service.in"] = b"fixture unit\n"
+        doc["files"].append(dict(path="happy.service.in", size=len(rows["happy.service.in"]),
+                                 mode=0o644, sha256=sha(rows["happy.service.in"])))
+        rows["manifest.json"] = json.dumps(doc).encode()
+        with tarfile.open(base, "w:gz", format=tarfile.USTAR_FORMAT) as bundle:
+            for name, data in rows.items():
+                member = tarfile.TarInfo(name)
+                member.mode = 0o755 if name in ("happy", "happy-native") else 0o644
+                member.size = len(data)
+                bundle.addfile(member, io.BytesIO(data))
+        self.project.args[1] = sha(base.read_bytes())
+        args = self.stage_request() if reviewed else None
+        if args is None:
+            self.release()
+            args = ["--native-version", "v1", "--fnpack", str(self.args[-1])]
+            for flag, arg in zip(("revision", "sha256", "version", "icons", "icon-sha256", "large-icon-sha256"),
+                                 self.args[1:-1], strict=True):
+                args.extend(["--"+flag, str(arg)])
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        cache = Path(work.name)/"cache"
+        self.output = Path(work.name)/"received"
+        cache.mkdir(mode=0o700)
+        self.bundle = self.bundle.rename(cache/self.bundle.name)
+        evidence = cache/"native-evidence/happy-v1"
+        evidence.mkdir(parents=True)
+        payload = [dict(item, sourcePath="/original/build/"+item["path"]) for item in doc["files"]
+                   if item["path"] not in ("happy", "happy-native")]
+        inventory = dict(format="happy-native-inventory-v1", sourceDateEpoch=0,
+                         payloadFiles=payload, compatibilityFiles=[])
+        native = runpy.run_path(str(HERE.parents[2]/"scripts/native-packages.py"))
+        env = native["target_environment"]("linux", "amd64")
+        settings = dict(env, vcs="git", **{"vcs.modified":"false", "vcs.revision":self.source["sourceCommit"]})
+        for role, name in (("product", "happy"), ("helper", "happy-native")):
+            path = "/original/build/"+name
+            common = dict(path=path, sourceCommit=doc["sourceCommit"], sourceTree=doc["sourceTree"],
+                          sha256=sha(rows[name]), goVersion=doc["goVersion"])
+            command = ["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true", "-ldflags",
+                       "-s -w", "-o", path, "./"+native["PROGRAM_PATHS"][role].split("/", 2)[2]]
+            record = dict(common, format="happy-native-build-verification-v1", kind=role,
+                          scope="compile-and-metadata-only", exit=0, sourceDateEpoch=0, environment=env,
+                          size=len(rows[name]), command=command, buildSettings=settings)
+            raw = json.dumps(record).encode()
+            (evidence/("amd64-"+role+".json")).write_bytes(raw)
+            inventory[role] = dict(common, verificationSHA256=sha(raw), os="linux", arch="amd64",
+                                   isa="v1", cgoEnabled=False)
+        raw = json.dumps(inventory).encode()
+        (evidence/"amd64-inventory.json").write_bytes(raw)
+        self.inspected = []
+
+        def inspect(path, system, target, source, role):
+            self.assertEqual((system, target, source), ("linux", "amd64", self.source))
+            self.assertEqual(os.environ["GOPROXY"], "off")
+            self.assertEqual(path.read_bytes(), rows["happy" if role == "product" else "happy-native"])
+            self.assertFalse(path.is_relative_to(cache))
+            self.inspected.append(role)
+            return doc["goVersion"], settings
+
+        self.enterContext(patch.dict(native, build_metadata=inspect,
+                                     verified_program=lambda *_: self.fail("read local build slot")))
+        return [*args, "--output", str(self.output), "--native-archives", str(cache),
+                "--native-inventory-sha256", sha(raw), "--native-product-sha256", self.record["sha256"]]
+
+    def test_received_cache_rebuilds_approved_stage_without_original_host(self):
+        args = self.transfer_request()
+        with patch.dict(self.build.__globals__, pack=self.pack_fixture), patch("sys.stdout", new=io.StringIO()) as stdout:
+            self.cmd["main"](args)
+        self.assertEqual(self.inspected, ["product", "helper"])
+        receipt = json.loads(stdout.getvalue())
+        self.assertIs(receipt["signed"], False)
+        self.assertEqual(receipt["lockSHA256"], fixture["sha"](self.lock.read_bytes()))
+        self.check_output(receipt)
+
+    def test_received_cache_with_explicit_release_inputs(self):
+        args = self.transfer_request(reviewed=False)
+        with patch.dict(self.build.__globals__, pack=self.pack_fixture), patch("sys.stdout", new=io.StringIO()) as out:
+            self.cmd["main"](args)
+        self.check_output(json.loads(out.getvalue()))
+
+    def test_received_cache_refuses_changed_helper_metadata(self):
+        args = self.transfer_request()
+        native = runpy.run_path(str(HERE.parents[2]/"scripts/native-packages.py"))
+        original = native["build_metadata"]
+        def inspect(*items):
+            compiler, settings = original(*items)
+            if items[-1] == "helper":
+                return compiler, dict(settings, GOARCH="arm64")
+            return compiler, settings
+        with patch.dict(native, build_metadata=inspect), patch("sys.stderr", new=io.StringIO()), \
+                patch.dict(self.build.__globals__, pack=lambda *_: self.fail("unexpected pack")), \
+                self.assertRaises(SystemExit):
+            self.cmd["main"](args)
+        self.assertEqual(self.inspected, ["product", "helper"])
+        self.assertFalse(self.output.exists())
+
+    def test_received_cache_requires_whole_approval_and_both_roles(self):
+        args = self.transfer_request()
+        helper = self.bundle.parent/"native-evidence/happy-v1/amd64-helper.json"
+        with patch("sys.stderr", new=io.StringIO()), patch("subprocess.run") as run:
+            for changed in (args[:-2], args[:-1]+["a"*64], args[:-3]+["f"*64]+args[-2:],
+                            args[:-8]+args[-6:], args+args[-2:]):
+                with self.assertRaises(SystemExit):
+                    self.cmd["main"](changed)
+            self.source["sourceDateEpoch"] = 1
+            with self.assertRaises(SystemExit):
+                self.cmd["main"](args)
+            self.source["sourceDateEpoch"] = 0
+            helper.unlink()
+            with self.assertRaises(SystemExit):
+                self.cmd["main"](args)
+            run.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_received_cache_refuses_other_native_architecture(self):
+        args = self.transfer_request(arch="arm64", reviewed=False)
+        with patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit):
+            self.cmd["main"](args)
+        self.assertFalse(self.inspected)
+        self.assertFalse(self.output.exists())
+
+    def test_received_cache_replacement_while_packing_never_published(self):
+        args = self.transfer_request()
+        def replace(tool, project):
+            built = self.pack_fixture(tool, project)
+            old = self.bundle.rename(self.bundle.with_suffix(".prior"))
+            self.bundle.write_bytes(old.read_bytes())
+            return built
+        with patch.dict(self.build.__globals__, pack=replace), patch("sys.stderr", new=io.StringIO()), \
+                self.assertRaises(SystemExit):
+            self.cmd["main"](args)
+        self.assertEqual(self.inspected, ["product", "helper"])
+        self.assertFalse(self.output.exists())
+
     def restamp_native(self, *, mixed=False):
         self.source["sourceDateEpoch"] = 1797124966
         path = self.project.args[0]
