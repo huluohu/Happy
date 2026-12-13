@@ -2183,7 +2183,12 @@ test("FTPS reload retires even an unsubmitted selected key on relock", async (t)
   assert.ok(x.calls.every((c) => c.path === "ftp/status"));
 });
 
-async function subjectFixture(t: import("node:test").TestContext, sibling = false) {
+async function subjectFixture(
+  t: import("node:test").TestContext,
+  sibling = false,
+  lifetime = 120000,
+  suspension?: Promise<void>,
+) {
   const record = await savedFixture();
   const target = {
     name: record.name,
@@ -2207,6 +2212,7 @@ async function subjectFixture(t: import("node:test").TestContext, sibling = fals
     },
     request: async (path: string, body: any) => {
       if (path === "ftp/account-state") {
+        if (body.username === "bob") return { ...body, runId, state: "available" };
         if (sibling && body.name === "second")
           return { ...body, runId: "3".repeat(48), state: "available" };
         const snapshot = { ...status };
@@ -2220,12 +2226,13 @@ async function subjectFixture(t: import("node:test").TestContext, sibling = fals
           runId,
           reviewId,
           state: "review",
-          expires: Date.now() + 120000,
+          expires: Date.now() + lifetime,
         };
       if (path === "ftp/account-cancel")
         return { ...target, runId, state: "available" };
       if (path === "ftp/account-suspend") {
         status = { ...target, runId, reviewId, state: "draining" };
+        if (suspension) await suspension;
         if (lost) throw Error("unknown");
         return { ...status };
       }
@@ -2480,6 +2487,86 @@ for (const change of [
       assert.deepEqual(
         x.calls.map((c) => c.path),
         ["ftp/status", "ftp/status", "ftp/status"],
+      );
+    },
+  );
+}
+
+for (const mode of ["idle", "queue", "sent", "lost"]) {
+  test(
+    "FTPS account review expiry releases only unsent choices: " + mode,
+    async (t) => {
+      let now = Date.now();
+      t.mock.method(Date, "now", () => now);
+      const reply = Promise.withResolvers<void>();
+      const { x, target, step, calls, present, queue, lose, update, reviewId } =
+        await subjectFixture(t, false, 40, reply.promise);
+      const controls = () => [
+        x.host.id("ftp-subject-scope"),
+        x.host.id("ftp-refresh"),
+        x.host.id("ftp-stop-" + target.name),
+      ];
+      const old = x.host.id("ftp-account-suspend-" + target.name).props.onClick;
+      assert.ok(controls().every((n) => n.props.disabled));
+      if (mode === "sent" || mode === "lost") {
+        if (mode === "lost") lose();
+        const pending = step("suspend");
+        await flush();
+        assert.equal(calls().length, 3);
+        now += 41;
+        await new Promise((r) => setTimeout(r, 65));
+        assert.ok(controls().every((n) => n.props.disabled));
+        reply.resolve();
+        await pending;
+        assert.ok(present(mode === "lost" ? "unknown" : "draining"));
+        update({ state: "suspended", reviewId: "9".repeat(48) });
+        await step("state");
+        assert.ok(present("unknown") && !present("suspended"));
+        update({ reviewId });
+        await step("state");
+        assert.ok(present("suspended"));
+        await old();
+        assert.equal(
+          calls().filter((c) => c.path === "ftp/account-suspend").length,
+          1,
+        );
+        return;
+      }
+      if (mode === "queue") {
+        queue(() => {
+          now += 41;
+        });
+        await step("suspend");
+      } else {
+        now += 41;
+        await new Promise((r) => setTimeout(r, 65));
+      }
+      await flush();
+      assert.ok(controls().every((n) => !n.props.disabled));
+      assert.ok(
+        !present("unknown") && !present("suspend") && !present("preview"),
+      );
+      await old();
+      assert.equal(calls().length, 2);
+      await set(x.host.id("ftp-subject-scope"), "bob");
+      await step("state");
+      assert.equal(calls().at(-1)?.body.username, "bob");
+      assert.ok(present("preview"));
+      await set(x.host.id("ftp-subject-scope"), "alice");
+      await step("state");
+      assert.ok(present("preview") && !present("suspend"));
+      await step("preview");
+      await old();
+      assert.ok(present("suspend"));
+      assert.deepEqual(
+        calls().map((c) => c.path),
+        [
+          "ftp/account-state",
+          "ftp/account-preview",
+          "ftp/account-state",
+          "ftp/account-state",
+          "ftp/account-preview",
+        ],
       );
     },
   );

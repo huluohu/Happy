@@ -276,8 +276,40 @@ type Binding = (typeof bindings.value)[number];
 // Only explicit state reads can use this correlation; never restore a review.
 const accountReads = new Map<Binding, FTPAccountResult>();
 let accountController: AbortController | null = null;
+let dispatchedAccount: AbortController | null = null;
+// A review locks every account and service action. Release only an unused
+// local review; its deadline says nothing about a submitted suspension.
+function expireAccountReview(review: FTPAccountResult) {
+  if (
+    account.value !== review ||
+    !reviewing.value ||
+    !review.expires ||
+    Date.now() < review.expires ||
+    (accountController && dispatchedAccount === accountController)
+  )
+    return false;
+  accountController?.abort();
+  accountController = null;
+  accountBusy.value = false;
+  account.value = null;
+  notice.value = "expired";
+  return true;
+}
+watch([account, reviewing], ([review, active], _, cleanup) => {
+  if (!active || !review?.expires) return;
+  const deadline = review.expires;
+  let timer: ReturnType<typeof setTimeout>;
+  const tick = () => {
+    const left = deadline - Date.now();
+    if (left > 0) timer = setTimeout(tick, Math.min(left, 125_000));
+    else expireAccountReview(review);
+  };
+  tick();
+  cleanup(() => clearTimeout(timer));
+});
 function clearAccount() {
   accountReads.clear();
+  dispatchedAccount = null;
   accountController?.abort();
   accountController = null;
   accountBusy.value = false;
@@ -336,6 +368,7 @@ async function accountCall(
   try {
     const raw = await authenticationTransaction(() => {
       if (!canSend()) throw Error("ftp_invalid");
+      dispatchedAccount = controller;
       return props.request("ftp/account-" + action, body, controller.signal);
     }, canSend);
     if (!valid()) return;
@@ -352,6 +385,7 @@ async function accountCall(
     accountUnknown.value = "";
   } catch (e) {
     if (!valid()) return;
+    if (prior?.state === "review" && expireAccountReview(prior)) return;
     // Preserve original receipt identity, never the ability to repeat an uncertain action.
     if (prior?.state === "review") {
       accountReads.set(row, {
@@ -365,6 +399,7 @@ async function accountCall(
     accountUnknown.value = row.subject;
     if (e instanceof APIError) report(e, origin);
   } finally {
+    if (dispatchedAccount === controller) dispatchedAccount = null;
     if (accountController === controller) {
       accountController = null;
       accountBusy.value = false;
