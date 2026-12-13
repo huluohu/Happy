@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setExpectedSession } from "../src/api.ts";
+import { flush, harness } from "./auth-static-harness.ts";
+
+for (const mode of [
+  "fresh",
+  "existing",
+  "unknown",
+  "switch",
+  "hidden",
+  "forbidden",
+]) {
+  test("Native SMB transport setup: " + mode, async (t) => {
+    const session = "1".repeat(64),
+      owner = "2".repeat(64);
+    const original = globalThis.fetch;
+    const calls: string[] = [];
+    let status =
+      mode === "existing"
+        ? "existing"
+        : mode === "unknown"
+          ? "unknown"
+          : "disabled";
+    const host = harness(async () => {
+      throw Error("no writes");
+    });
+    const mounted = host.mount("SMBNativePanel.vue", {
+      active: true,
+      session,
+      owner,
+      locale: "en",
+    });
+    setExpectedSession(session);
+    t.after(() => {
+      mounted.app.unmount();
+      globalThis.fetch = original;
+      setExpectedSession("");
+    });
+    globalThis.fetch = async (url, init) => {
+      calls.push(init?.method + " " + url);
+      if (status === "forbidden") return new Response(null, { status: 403 });
+      const value =
+        status === "disabled"
+          ? {
+              enabled: false,
+              listening: false,
+              readOnly: false,
+              signingRequired: false,
+            }
+          : {
+              enabled: true,
+              listening: true,
+              readOnly: true,
+              signingRequired: true,
+              address: "127.0.0.1:14445",
+              share: "happy",
+              ...(status !== "unknown" ? { revokeDataAccess: true } : {}),
+              ...(status === "dedicated"
+                ? { dedicatedAccountTransports: true }
+                : {}),
+            };
+      const body = JSON.stringify(value);
+      return new Response(body, {
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+      });
+    };
+    const node = (id: string) =>
+      host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+    async function click(id: string) {
+      assert.ok(node(id), id);
+      await node(id)!.props.onClick();
+      await flush();
+    }
+    async function input(id: string, value: string) {
+      node(id)!.props.onInput({ target: { value } });
+      await flush();
+    }
+    assert.ok(!node("setup-new") && !node("setup-edit"));
+    await click("read");
+    assert.ok(!node("setup-output"));
+    if (mode === "unknown") {
+      assert.ok(
+        !node("setup-new") && !node("setup-edit") && !node("dedicated"),
+      );
+      return;
+    }
+    if (mode === "existing") {
+      assert.ok(!node("setup-new"));
+      await click("setup-edit");
+      assert.ok(
+        !node("setup-port") && !node("setup-output") && !node("data-open"),
+      );
+      await click("setup-generate");
+      assert.equal(
+        node("setup-output")!.text,
+        '"dedicatedAccountTransports": true',
+      );
+    } else {
+      const old = node("setup-new")?.props.onClick;
+      await click("setup-new");
+      await input("setup-management", "8443");
+      for (const port of [
+        "8443",
+        "0",
+        "1023",
+        "65536",
+        "01445",
+        "1445/",
+        "1445\n",
+      ]) {
+        await input("setup-port", port);
+        await click("setup-generate");
+        assert.ok(!node("setup-output"));
+      }
+      await input("setup-port", "14445");
+      await click("setup-generate");
+      const output = node("setup-output")!.text!;
+      assert.deepEqual(JSON.parse(output), {
+        version: 1,
+        directory: "<SMB_SHARE_DIR>",
+        credentialFile: "<SMB_CREDENTIAL_INPUT>",
+        port: 14445,
+        dedicatedAccountTransports: true,
+      });
+      assert.ok(!output.includes(session) && !output.includes(owner));
+      assert.equal(calls.length, 1);
+      await input("setup-management", "14445");
+      assert.ok(!node("setup-output"));
+      await click("setup-generate");
+      assert.ok(!node("setup-output"));
+      await input("setup-management", "9443");
+      await click("setup-generate");
+      if (mode === "switch" || mode === "hidden") {
+        if (mode === "switch") mounted.props.owner = "3".repeat(64);
+        else host.setVisibility("hidden");
+        await flush();
+        await old();
+        await flush();
+        assert.ok(!node("setup-output") && !node("setup-port"));
+        assert.equal(calls.length, 1);
+        host.setVisibility("visible");
+        await click("read");
+        await old();
+        await flush();
+        assert.ok(node("setup-new") && !node("setup-port"));
+        return;
+      }
+    }
+    assert.equal(calls.length, 1);
+    assert.equal(
+      node("setup-check")!.text?.replace(/\s+/g, " "),
+      'happy smb-profile-check --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"',
+    );
+    assert.ok(!node("dedicated") && !node("retire"));
+    status = mode === "forbidden" ? "forbidden" : "dedicated";
+    await click("read");
+    assert.ok(
+      !node("setup-output") && !node("setup-new") && !node("setup-edit"),
+    );
+    assert.equal(!!node("dedicated"), status === "dedicated");
+    assert.equal(!!node("retire"), status === "dedicated");
+    assert.deepEqual(calls, Array(2).fill("GET /api/smb-local/status"));
+    assert.deepEqual(host.storage, []);
+  });
+}

@@ -12,6 +12,7 @@ import {
   smbAccountFormat,
   smbLastCheck,
 } from "./smb-native-locales";
+import { dedicatedTemplate, smbSetup } from "./smb-native-setup";
 import { messages } from "./locales";
 import {
   readNativeSMBStatus,
@@ -78,7 +79,63 @@ function expireObservation() {
   clearObservation();
   expired.value = true;
 }
+// This draft contains only ports and a template. It carries no live
+// capability and expires on any fresh read or owner/visibility change.
+type SetupKind = "new" | "edit";
+const setup = ref<{
+  kind: SetupKind;
+  port: string;
+  management: string;
+  output: string;
+}>();
+const setupCopy = computed(() => smbSetup[props.locale]);
+const canPrepare = computed(() => {
+  const s = current.value;
+  return (
+    !!s &&
+    !dialog.value &&
+    !pending.value &&
+    (!s.enabled ||
+      (s.listening && s.revokeDataAccess && !s.dedicatedAccountTransports))
+  );
+});
+const beginSetup = computed(() => {
+  const source = current.value;
+  const open = (kind: SetupKind) => {
+    if (
+      !eligible.value ||
+      isHidden() ||
+      !source ||
+      source !== current.value ||
+      !canPrepare.value ||
+      !observedAt ||
+      elapsed(observedAt) >= OBSERVATION_MS ||
+      (kind === "new" && source.enabled)
+    )
+      return;
+    clearObservation();
+    setup.value = { kind, port: "", management: "", output: "" };
+  };
+  return { fresh: () => open("new"), edit: () => open("edit") };
+});
+const template = computed(() =>
+  setup.value?.kind === "edit"
+    ? '"dedicatedAccountTransports": true'
+    : dedicatedTemplate(setup.value?.port ?? "", setup.value?.management ?? ""),
+);
+function editPort(name: "port" | "management", event: Event) {
+  const draft = setup.value;
+  if (!draft || draft.kind !== "new") return;
+  draft.output = "";
+  const value = (event.target as HTMLInputElement).value;
+  draft[name] = /^[0-9]{0,5}$/.test(value) ? value : "";
+}
+function generateTransport() {
+  if (setup.value && eligible.value && !isHidden())
+    setup.value.output = template.value;
+}
 function checkObservation() {
+  if (isHidden()) setup.value = undefined;
   if (isHidden()) dismiss();
   if (isHidden() && inFlight) {
     const old = inFlight;
@@ -91,6 +148,7 @@ function checkObservation() {
     expireObservation();
 }
 function reset() {
+  setup.value = undefined;
   dismiss();
   inFlight?.abort();
   inFlight = null;
@@ -116,6 +174,7 @@ onUnmounted(() => {
 
 async function read() {
   if (!eligible.value || inFlight || isHidden() || action) return;
+  setup.value = undefined;
   checked.clear();
   const receipt = !!outcome.value || targets.value.has(account.value);
   // The first account draft can outlive a listener observation, never its
@@ -231,7 +290,9 @@ function listenerScope(status: NativeSMBStatus) {
   ]);
 }
 function sameListener(status: NativeSMBStatus) {
-  return permits(status, dataOnly.value) && listenerScope(status) === dialogScope;
+  return (
+    permits(status, dataOnly.value) && listenerScope(status) === dialogScope
+  );
 }
 function openDialog(data: boolean) {
   const status = current.value;
@@ -535,6 +596,79 @@ async function act(mode: "review" | "confirm" | "receipt") {
     <p v-if="lastObservationTime" data-testid="native-smb-last-observation">
       {{ recovery.lastObservation.replace("{time}", lastObservationTime) }}
     </p>
+    <div v-if="canPrepare" class="actions">
+      <button
+        v-if="!current?.enabled"
+        type="button"
+        data-testid="native-smb-setup-new"
+        v-on="{ click: beginSetup.fresh }"
+      >
+        {{ setupCopy[0] }}
+      </button>
+      <button
+        type="button"
+        data-testid="native-smb-setup-edit"
+        v-on="{ click: beginSetup.edit }"
+      >
+        {{ setupCopy[1] }}
+      </button>
+    </div>
+    <fieldset v-if="setup">
+      <legend>{{ setupCopy[setup.kind === "new" ? 0 : 1] }}</legend>
+      <p>{{ setupCopy[2] }}</p>
+      <template v-if="setup.kind === 'new'">
+        <label
+          >{{ setupCopy[3]
+          }}<input
+            inputmode="numeric"
+            autocomplete="off"
+            data-testid="native-smb-setup-port"
+            :value="setup.port"
+            @input="editPort('port', $event)"
+        /></label>
+        <label
+          >{{ setupCopy[4]
+          }}<input
+            inputmode="numeric"
+            autocomplete="off"
+            data-testid="native-smb-setup-management"
+            :value="setup.management"
+            @input="editPort('management', $event)"
+        /></label>
+        <p v-if="!template" role="status">{{ setupCopy[5] }}</p>
+      </template>
+      <div class="actions">
+        <button
+          type="button"
+          data-testid="native-smb-setup-generate"
+          :disabled="!template"
+          @click="generateTransport"
+        >
+          {{ setupCopy[6] }}
+        </button>
+        <button
+          type="button"
+          data-testid="native-smb-setup-close"
+          @click="setup = undefined"
+        >
+          {{ retirementCopy[5] }}
+        </button>
+      </div>
+      <template v-if="setup.output">
+        <p>{{ setupCopy[setup.kind === "new" ? 7 : 8] }}</p>
+        <pre
+          class="technical-wrap"
+        ><code data-testid="native-smb-setup-output">{{ setup.output }}</code></pre>
+        <p>{{ setupCopy[9] }}</p>
+        <code class="technical-wrap" data-testid="native-smb-setup-check"
+          >happy smb-profile-check --profile="$SMB_PROFILE"
+          --data="$HAPPY_APP_DATA"
+          --management-listen="$HAPPY_HTTPS_LISTEN"</code
+        >
+        <p>{{ setupCopy[10] }}</p>
+        <code class="technical-wrap">--smb-native-profile="$SMB_PROFILE"</code>
+      </template>
+    </fieldset>
     <p v-if="current && !current.enabled" role="status">{{ copy[4] }}</p>
     <template v-if="current?.enabled">
       <p role="status">{{ current.listening ? copy[2] : copy[3] }}</p>
