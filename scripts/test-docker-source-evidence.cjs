@@ -215,6 +215,54 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
     assert.throws(()=>inputs("linux/amd64"));
     git("add","cmd/happy/main.go");
     assert.throws(current);
+    // Own one archive and its reviewed fixture revision. No registry,
+    // package installation or execution; hash the compressed bytes.
+    const material = structuredClone(lock);
+    const key = "node_modules/@esbuild/linux-x64", pkg = material.packages[key];
+    const tgz = require("node:zlib").gzipSync(Buffer.alloc(1024)); // empty tar
+    pkg.integrity = "sha512-"+require("node:crypto").createHash("sha512").update(tgz).digest("base64");
+    put("web/package-lock.json",JSON.stringify(material));
+    git("add","web/package-lock.json");
+    git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","owned material");
+    const approved = git("rev-parse","HEAD");
+    const amd = inputs("linux/amd64",approved), arm = inputs("linux/arm64",approved);
+    const total = plan => digest(JSON.stringify(plan)+"\n");
+    const archive = path.join(fs.realpathSync(tmp),"linux-x64-"+pkg.version+".tgz");
+    fs.writeFileSync(archive,tgz,{mode:0o600});
+    const checkArchive = (name=archive,platform="linux/amd64",hash=total(amd),entry=key) => {
+      const args = [path.join(__dirname,"docker-source-pair.cjs"),"check-npm-archive",approved,platform,hash,entry,name];
+      return JSON.parse(require("node:child_process").execFileSync(process.execPath,args,
+        {cwd:src,timeout:30000,stdio:["ignore","pipe","pipe"]}));
+    };
+    const matched = checkArchive();
+    assert.deepEqual(matched,{status:"one-npm-archive-digest-matched",commit:approved,
+      selectionSHA256:amd.selectionSHA256,buildPlatform:"linux/amd64",inputsSHA256:total(amd),
+      lockSHA256:amd.frontend.lockSHA256,candidate:amd.frontend.candidates.find(x=>x.path===key),
+      archiveBytes:tgz.length,cacheVerified:false,imageVerified:false});
+    assert.throws(()=>checkArchive(archive,"linux/arm64",total(arm)));
+    assert.throws(()=>checkArchive(archive,"linux/amd64",amd.frontend.lockSHA256));
+    assert.throws(()=>checkArchive(archive,"linux/amd64",""));
+    assert.throws(()=>checkArchive(archive,"linux/amd64",total(amd),"node_modules/vue"));
+    const other = path.join(tmp,"different.tgz");
+    fs.copyFileSync(archive,other);
+    assert.throws(()=>checkArchive(fs.realpathSync(other)));
+    fs.unlinkSync(other);
+    fs.linkSync(archive,other);
+    assert.throws(()=>checkArchive());
+    fs.unlinkSync(other);
+    fs.renameSync(archive,other);
+    fs.symlinkSync(other,archive);
+    assert.throws(()=>checkArchive());
+    fs.unlinkSync(archive);
+    fs.renameSync(other,archive);
+    const changed = Buffer.from(tgz);
+    changed[changed.length-1] ^= 1;
+    fs.writeFileSync(archive,changed);
+    assert.throws(()=>checkArchive());
+    assert.deepEqual(fs.readFileSync(archive),changed);
+    fs.writeFileSync(archive,tgz);
+    assert.deepEqual(checkArchive(),matched);
+
     const damaged = structuredClone(lock);
     delete damaged.packages["node_modules/vue"].integrity;
     const missing = sum.split("\n").filter(l=>!l.startsWith("golang.org/x/crypto ")).join("\n");

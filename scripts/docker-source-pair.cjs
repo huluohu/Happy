@@ -5,6 +5,9 @@
 // node scripts/docker-source-pair.cjs manifest REV > "$OUT/happy-source-selection.json"
 // Optional, separate lock inventory for the builder, not the target:
 // node scripts/docker-source-pair.cjs dependency-inputs REV linux/amd64  # or linux/arm64
+// One operator-supplied canonical .tgz only. INPUTS_SHA256 is the independent
+// pin of the full dependency-inputs stdout (with newline) for this builder.
+// node scripts/docker-source-pair.cjs check-npm-archive REV linux/amd64 INPUTS_SHA256 node_modules/vue /private/vue-VERSION.tgz
 // pin=$(sha256sum "$OUT/happy-source-selection.json" | cut -d' ' -f1)
 // git --no-replace-objects -c tar.umask=0022 archive --format=tar --add-file="$OUT/happy-source-selection.json" REV |
 //   docker buildx build --target source-evidence --platform linux/amd64,linux/arm64 \
@@ -144,6 +147,47 @@ function dependencyInputs(cwd, commit, buildPlatform) {
     frpInstallerSHA256:expected.installer,targets,cacheVerified:false,imageVerified:false};
 }
 
+// Compare compressed bytes only. Never extract, execute or seed a cache.
+function checkNpmArchive(cwd,commit,buildPlatform,inputsSHA256,entry,archive) {
+  check(sha(inputsSHA256) && path.isAbsolute(archive));
+  const plan = dependencyInputs(cwd,commit,buildPlatform);
+  check(digest(JSON.stringify(plan)+"\n") === inputsSHA256);
+  const candidate = plan.frontend.candidates.find(row=>row.path === entry);
+  // dependencyInputs checked the exact registry tarball URL for this path.
+  check(candidate && path.basename(archive) === entry.split("/").at(-1)+"-"+candidate.version+".tgz");
+  const stat = () => {
+    const s = fs.lstatSync(archive,{bigint:true});
+    check(s.isFile() && s.nlink === 1n && s.size > 0n && s.size <= 134217728n
+      && fs.realpathSync(archive) === archive);
+    return s;
+  };
+  const before = stat();
+  const same = s => check(["dev","ino","ctimeNs","mtimeNs","size","mode","nlink"]
+    .every(k=>s[k] === before[k]));
+  const {O_RDONLY,O_NOFOLLOW,O_NONBLOCK} = fs.constants;
+  check(O_NOFOLLOW && O_NONBLOCK);
+  const fd = fs.openSync(archive,O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    same(fs.fstatSync(fd,{bigint:true}));
+    const hash = require("node:crypto").createHash("sha512");
+    const block = Buffer.alloc(65536), archiveBytes = Number(before.size);
+    for (let count=0; count<archiveBytes;) {
+      const n = fs.readSync(fd,block,0,Math.min(block.length,archiveBytes-count),null);
+      check(n>0);
+      hash.update(block.subarray(0,n));
+      count+=n;
+    }
+    check(fs.readSync(fd,block,0,1,null) === 0
+      && "sha512-"+hash.digest("base64") === candidate.integrity);
+    check(digest(selection(cwd,commit).bytes) === plan.selectionSHA256);
+    same(fs.fstatSync(fd,{bigint:true}));
+    same(stat());
+    return {status:"one-npm-archive-digest-matched",commit,selectionSHA256:plan.selectionSHA256,
+      buildPlatform,inputsSHA256,lockSHA256:plan.frontend.lockSHA256,candidate,archiveBytes,
+      cacheVerified:false,imageVerified:false};
+  } finally { fs.closeSync(fd); }
+}
+
 function verifyReport(raw, arch, commit, selectionSHA256, expected) {
   const data = JSON.parse(raw);
   const {happySHA256,frontend,go} = data;
@@ -224,6 +268,8 @@ if (require.main === module) {
     if (cmd === "manifest" && args.length === 1) process.stdout.write(selection(process.cwd(),args[0]).bytes);
     else if (cmd === "dependency-inputs" && args.length === 2)
       console.log(JSON.stringify(dependencyInputs(process.cwd(),...args)));
+    else if (cmd === "check-npm-archive" && args.length === 5)
+      console.log(JSON.stringify(checkNpmArchive(process.cwd(),...args)));
     else if (cmd === "verify" && args.length === 4) console.log(JSON.stringify(verify(process.cwd(),...args)));
     else throw new Error();
   } catch { console.error("refused source reports: check reviewed revision, archive selection and independent report pins"); process.exitCode = 1; }
