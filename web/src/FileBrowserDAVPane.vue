@@ -94,6 +94,10 @@ const mkdirID = ref("");
 const mkdirName = ref("");
 const mkdirError = ref("");
 const mkdirCreated = ref(false);
+// A folder read can release a fresh review, never prove an earlier POST.
+type MkdirLocation = { sourceId: string; folder: string[] };
+const mkdirUnconfirmed = shallowRef<MkdirLocation | null>(null);
+let mkdirInFlight: MkdirLocation | null = null;
 const mkdirInput = ref<HTMLInputElement | null>(null);
 const mkdirOpen = ref<HTMLButtonElement | null>(null);
 function clearMkdir() {
@@ -109,6 +113,7 @@ const canMkdir = computed(
     enabled.value &&
     !!props.owner &&
     !props.blocked &&
+    !mkdirUnconfirmed.value &&
     folder.value.length < 8 &&
     source.value !== null,
 );
@@ -233,6 +238,8 @@ watch(
     deleteInFlight = null;
     if (renameInFlight) renameUnconfirmed.value = renameInFlight;
     renameInFlight = null;
+    if (mkdirInFlight) mkdirUnconfirmed.value = mkdirInFlight;
+    mkdirInFlight = null;
     if (uploadInFlight) uploadUnconfirmed.value = uploadInFlight;
     uploadInFlight = null;
   },
@@ -248,6 +255,7 @@ function reset() {
   deleteWarning.value = deleteInFlight = null;
   recentBackups.value = [];
   renameUnconfirmed.value = renameInFlight = null;
+  mkdirUnconfirmed.value = mkdirInFlight = null;
   uploadUnconfirmed.value = uploadInFlight = null;
   pending?.abort();
   pending = null;
@@ -378,6 +386,12 @@ async function refresh(to: string[] = folder.value) {
     if (live(request)) {
       listedSource.value = observed;
       entries.value = items;
+      if (
+        mkdirUnconfirmed.value &&
+        observed === mkdirUnconfirmed.value.sourceId &&
+        sameFolder(mkdirUnconfirmed.value.folder, to)
+      )
+        mkdirUnconfirmed.value = null;
       if (uploadUnconfirmed.value && sameFolder(uploadUnconfirmed.value, to))
         uploadUnconfirmed.value = null;
       if (renameUnconfirmed.value) {
@@ -494,6 +508,8 @@ async function confirmMkdir() {
   const session = props.session;
   const name = mkdirName.value;
   clearMkdir();
+  const location = { sourceId: id, folder: target };
+  mkdirInFlight = location;
   let created = false;
   try {
     await createDAVDirectory({ session, owner }, req.signal, id, target, name);
@@ -501,18 +517,21 @@ async function confirmMkdir() {
   } catch (e) {
     if (live(req)) {
       const code = errorCode(e);
-      mkdirError.value = [
-        "dav_mkdir_disabled",
-        "dav_mkdir_rejected",
-        "dav_mkdir_changed",
-        "files_forbidden",
-        "files_busy",
-        "files_invalid",
-      ].includes(code)
-        ? code
-        : "dav_mkdir_unconfirmed";
+      if (
+        [
+          "dav_mkdir_disabled",
+          "dav_mkdir_rejected",
+          "dav_mkdir_changed",
+          "files_forbidden",
+          "files_busy",
+          "files_invalid",
+        ].includes(code)
+      )
+        mkdirError.value = code;
+      else mkdirUnconfirmed.value = location;
     }
   } finally {
+    if (mkdirInFlight === location) mkdirInFlight = null;
     finish(req);
   }
   if (created) {
@@ -1302,7 +1321,15 @@ async function download(entry: DAVFile, event?: MouseEvent) {
     <p v-if="uploadCreated" role="status" data-testid="dav-upload-created">
       {{ uploadLabels[3] }}
     </p>
-    <p v-if="mkdirError" role="alert">{{ mkdirMessage(mkdirError) }}</p>
+    <p v-if="mkdirUnconfirmed" role="alert" data-testid="dav-mkdir-unconfirmed">
+      {{ mkdirLabels[7] }}
+      <bdi class="technical-wrap">{{
+        mkdirUnconfirmed.folder.length
+          ? mkdirUnconfirmed.folder.join(" / ")
+          : "/"
+      }}</bdi>
+    </p>
+    <p v-else-if="mkdirError" role="alert">{{ mkdirMessage(mkdirError) }}</p>
     <p v-if="mkdirCreated" role="status" data-testid="dav-mkdir-created">
       {{ mkdirLabels[4] }}
     </p>
