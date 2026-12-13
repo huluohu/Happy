@@ -2704,7 +2704,7 @@ test("history reviews and restores the current recycled ID, never the reused his
 });
 
 for (const mode of [
-  "ack", "stop", "lost", "queued", "owner", "sync",
+  "ack", "stop", "lost", "lost closed", "queued", "owner", "sync",
   "queued stop", "sync reject", "queued role", "queued target",
 ]) {
   test(
@@ -2893,13 +2893,21 @@ for (const mode of [
         await click(h.id("owned-media-stop"));
         assert.equal(signal.aborted, true);
       }
-      if (mode === "lost") reply.reject(new Error("reply lost"));
+      if (mode.startsWith("lost")) reply.reject(new Error("reply lost"));
       else reply.resolve(json(item(), 201));
       await done;
       if (mode !== "ack") {
         assert.equal(reads, 1);
         assert.ok(!h.button("刷新目录").props.disabled);
-        await click(h.button("刷新目录"));
+        if (mode === "lost closed") {
+          const count = h.calls.length;
+          await click(h.id("owned-folders-toggle"));
+          assert.equal(h.calls.length, count);
+          await click(h.id("owned-folders-toggle"));
+          assert.equal(h.calls.length, count + 1);
+          assert.equal(h.calls.at(-1)?.path, "/api/files/folders?parent=" + folder.id);
+          assert.deepEqual(released, []);
+        } else await click(h.button("刷新目录"));
         assert.equal(
           h.id("owned-media-readback").props["data-result"],
           "matches",

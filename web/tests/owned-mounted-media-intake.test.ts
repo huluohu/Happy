@@ -103,6 +103,11 @@ test("a placement hold cannot revive a mounted media upload approval", async (t)
 test("manual refresh compares only a lost mounted upload's original catalog transition", async (t) => {
   for (const mode of [
     "match",
+    "closed",
+    "closedOwner",
+    "closedHold",
+    "closedReadOnly",
+    "closedDigest",
     "stop",
     "digest",
     "revision",
@@ -142,11 +147,12 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
         ...original,
         id: mode === "reuse" ? original.id : "f-" + "3".repeat(32),
         name: file.name,
-        sha256: (mode === "digest" ? "d" : "e").repeat(64),
+        sha256: (mode === "digest" || mode === "closedDigest" ? "d" : "e").repeat(64),
         revision: mode === "revision" ? 2 : 1,
       };
       const outage = [
         "missingMount",
+        "closedReadOnly",
         "readOnly",
         "changedEntry",
         "badStatus",
@@ -163,7 +169,7 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
           assert.equal(init.method, "GET");
           assert.equal(new Headers(init.headers).get("X-Happy-Session"), stamp);
           const code =
-            mode === "readOnly"
+            mode === "readOnly" || mode === "closedReadOnly"
               ? "files_storage_read_only"
               : mode === "denied"
                 ? "files_forbidden"
@@ -321,7 +327,28 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
         );
         return;
       }
-      await refresh();
+      const reopen = async () => {
+        const count = calls.length;
+        await click(h.id("owned-folders-toggle"));
+        assert.equal(calls.length, count);
+        assert.ok(!observed());
+        if (mode === "closedOwner") view.props.scope = "owner-b";
+        if (mode === "closedHold") view.props.trashReadback = "held";
+        await flush();
+        view.props.trashReadback = "available";
+        await flush();
+        await click(h.id("owned-folders-toggle"));
+        assert.equal(calls.length, count + 1);
+      };
+      if (mode.startsWith("closed") && !retry) await reopen();
+      else await refresh();
+      if (mode === "closedOwner" || mode === "closedHold") {
+        assert.deepEqual(calls.slice(4), [
+          "list:root:" + (mode === "closedOwner" ? "owner-b" : "owner-a"),
+        ]);
+        assert.ok(!observed());
+        return;
+      }
       if (retry) {
         assert.equal(fetch.mock.callCount(), outage ? 1 : 0);
         assert.equal(calls.filter((c) => c === "write").length, 1);
@@ -329,13 +356,16 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
           !h.nodes().some((n) => n.props.id === "owned-folder-new-library"),
         );
         assert.ok(!observed());
-        await refresh();
+        if (mode === "closedReadOnly") await reopen();
+        else await refresh();
       }
       if (["hold", "denied", "badStatus"].includes(mode))
         assert.ok(!observed());
       else {
         const matched = [
           "match",
+          "closed",
+          "closedReadOnly",
           "retry",
           "stop",
           "missingMount",

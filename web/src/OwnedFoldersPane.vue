@@ -923,18 +923,34 @@ async function toggle() {
         (working.value === "write" && trashItem.value))
         ? { ...pendingTrashRead, awaitingRead: true }
         : null;
+    // Once a dispatched media upload loses its reply, keep only the
+    // original catalog comparison. Never retain the File or write review.
+    const media =
+      !interrupted &&
+      pendingMedia?.uncertain &&
+      pendingMedia.folder.id === target.value &&
+      props.canCreate &&
+      props.trashReadback !== "held"
+        ? pendingMedia
+        : null;
     opened.value = false;
     reset();
     collapsedTrash.value = interrupted;
+    collapsedMedia.value = media;
     await nextTick();
     toggleButton.value?.focus({ preventScroll: true });
     return;
   }
   opened.value = true;
-  const original = collapsedTrash.value;
+  pendingTrashRead = collapsedTrash.value;
+  pendingMedia =
+    props.canCreate && props.trashReadback !== "held"
+      ? collapsedMedia.value
+      : null;
   collapsedTrash.value = null;
+  collapsedMedia.value = null;
+  const original = pendingTrashRead ?? pendingMedia;
   if (original) {
-    pendingTrashRead = original;
     target.value = original.folder.id;
     returnParent.value = original.folder.parent;
   }
@@ -1231,7 +1247,7 @@ async function confirmUpload() {
 }
 // Keep only catalog evidence until the owner refreshes this folder. Neither
 // a lost reply nor an interrupted upload proves whether a file was published.
-let pendingMedia: {
+type MediaObservation = {
   folder: Folder;
   version: number;
   generation: number;
@@ -1240,10 +1256,13 @@ let pendingMedia: {
   bytes: number;
   sha256: string;
   uncertain: boolean;
-} | null = null;
+};
+let pendingMedia: MediaObservation | null = null;
+const collapsedMedia = shallowRef<MediaObservation | null>(null);
 const mediaObservation = ref<{ name: string; matches: boolean } | null>(null);
 function clearMediaObservation() {
   pendingMedia = null;
+  collapsedMedia.value = null;
   mediaObservation.value = null;
 }
 function writeReviewedMedia(
@@ -1774,6 +1793,7 @@ async function prepareDownload(item: FileItem) {
       {{ opened ? copy.close : copy.open }}
     </button>
     <p v-if="!opened && collapsedTrash" role="status">{{ copy.trashUnknown }}</p>
+    <p v-if="!opened && collapsedMedia" role="status">{{ copy.uploadUnknown }}</p>
     <div v-if="opened" id="owned-folders-content" class="owned-folder-content">
       <p v-if="status" role="status" aria-live="polite">{{ copy[status] }}</p>
       <p
