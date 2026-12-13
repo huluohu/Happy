@@ -49,6 +49,9 @@
           }
         }catch{ /* Never infer a revocation from a generic conflict. */ }
       }
+      if(provider==="115-reference" && action==="write/preview" && r.status===410 && !r.redirected){
+        try { failure.referenceExpired=(await r.json())?.code==="cloud_storage_grant_expired"; } catch { /* Not a confirmed expiry. */ }
+      }
       if(provider==="baidu"&&action==="verify-pair-receipt"&&r.status===412&&!r.redirected){
         try { failure.pairAccountUnverified=(await r.json())?.code==="baidu_recovery_account_unverified"; } catch { /* Keep the normal stale-receipt path. */ }
       }
@@ -1780,7 +1783,8 @@
         }
         if(quark){scheduleView(s);uploadScheduleView(s);pairScheduleView(s);}
         if(open115)scheduleView(s);
-        if(ref115||ali)pairScheduleView(s);
+        // Recovery after an expired 115 preview may only refresh local status.
+        if((ref115&&!disconnectedStatus)||ali)pairScheduleView(s);
 		if (!s.available) return;
         if (provider === "115-open") add(context,"span"," "+t("official115Scope"));
         if (openAli) add(context,"span"," "+t("alipanOpenScope"));
@@ -2542,11 +2546,13 @@
               if(!current())return;
               const file=input.files?.[0];
               if(!file || file.size<1 || file.size>16*1024*1024)throw Error();
+              const reviewing=()=>current()&&(!ref115||(input.isConnected&&input.files?.[0]===file));
               const data=await file.arrayBuffer();
               try {
                 const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),v=>v.toString(16).padStart(2,"0")).join("");
+                if(ref115&&!reviewing())return;
                 const result=await(await req(provider,"write/preview",{name:file.name,sha256:hash,size:file.size,...(selection?{selection}:{})})).json();
-                if(!current())return;
+                if(!reviewing())return;
                 if (!/^[A-Za-z0-9_-]{43}$/.test(result.review) || result.folder!==expected)throw Error();
                 importPanel.replaceChildren();
                 add(importPanel,"p",file.name+" → "+result.folder);
@@ -2559,7 +2565,32 @@
                   } catch {if(current())receipt(importPanel,{state:"unknown",name:file.name});}
                 });
                 mark(confirm,"confirm");
-              } catch {if(current())receipt(importPanel,{state:"not-started",name:file.name});}
+              } catch(error) {
+                if(!reviewing())return;
+                if(!ref115||!error?.referenceExpired){
+                  receipt(importPanel,{state:"not-started",name:file.name});
+                  return;
+                }
+                clearCurrentView();
+                pairScheduleView({});
+                const page=pageGeneration;
+                context.textContent=t("reference115Expired");
+                let now;
+                try {
+                  const reply=await req(provider,"status");
+                  if(reply.status===200&&!reply.redirected)now=await reply.json();
+                }catch{ /* Do not assume the current grant on a failed read. */ }
+                if(page!==pageGeneration)return;
+                if(now?.available===true&&now.connected===false&&!now.authorized&&
+                   now.folder===s.folder&&now.referenceOrigin===s.referenceOrigin){
+                  await paint(null,now);
+                  if(pageGeneration===page+1)report(t("reference115Expired"));
+                }else{
+                  const retry=button(actions,t("baiduSetupReload"),()=>{
+                    if(page===pageGeneration&&retry.isConnected)return paint();
+                  });
+                }
+              }
               finally {new Uint8Array(data).fill(0);}
             }),"preview");
           }),selection?"child-open":"open");
