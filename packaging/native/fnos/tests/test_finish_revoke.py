@@ -47,7 +47,8 @@ class FinishRevocation(unittest.TestCase):
     def test_first_archive_sync_failure_preserves_single_link_recovery(self):
         self.exercise_interruption(after_sync=False)
 
-    def exercise_interruption(self, after_sync):
+    @contextlib.contextmanager
+    def installed(self):
         project = fixture["Project"]()
         project.setUp()
         self.addCleanup(project.doCleanups)
@@ -71,6 +72,12 @@ class FinishRevocation(unittest.TestCase):
             user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
             user.return_value.pw_gid = os.getgid()
             self.assertEqual(main("install_callback"), 0)
+            yield setup, main, args, cfg, files
+            process.assert_not_called()
+
+    def exercise_interruption(self, after_sync):
+        with self.installed() as (setup, main, args, cfg, files):
+            app = cfg.parent / "app"
             receipt = setup("approve", *args)
             approval = cfg / "launch-approval.json"
             review = cfg / "launch-review.json"
@@ -157,7 +164,81 @@ class FinishRevocation(unittest.TestCase):
             self.assertEqual(main("uninstall_init"), 0)
             self.assertEqual(main("start"), 1)
             self.assertEqual(list(files.iterdir()), [])
-            process.assert_not_called()
+
+    def test_withdraw_only_interrupted_initial_review_without_enabling(self):
+        with self.installed() as (setup, main, args, cfg, files):
+            ns = setup.__globals__
+            preview = setup("preview", *args)
+            review = cfg / "launch-review.json"
+            grant = cfg / "launch-approval.json"
+            saved = cfg / "withdrawn-review.json"
+            write = ns["write_new"]
+
+            def interrupted(fd, name, data):
+                if name == grant.name:
+                    raise InterruptedError
+                write(fd, name, data)
+
+            with patch.dict(ns, write_new=interrupted), self.assertRaises(InterruptedError):
+                setup("approve", *args)
+            before = review.stat()
+            content = review.read_bytes()
+            self.assertEqual(fixture["sha"](content), preview["reviewSHA256"])
+            self.assertEqual(main("uninstall_init"), 1)
+            self.assertEqual(main("upgrade_init"), 1)
+            argv = ["withdraw-review", "--files", args[0], "--lock", args[1], "--lock-sha256", args[2],
+                    "--prior-review-sha256", preview["reviewSHA256"]]
+
+            def refused(values):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                    ns["cli"](values)
+                self.assertEqual(result.exception.code, 1)
+                self.assertTrue(os.path.samestat(before, review.stat()))
+                self.assertEqual(content, review.read_bytes())
+
+            refused(argv[:-2])
+            refused(argv[:-1] + ["0" * 64])
+            refused(argv[:6] + ["0" * 64] + argv[7:])
+            with patch.dict(ns, confirm=lambda _: False):
+                refused(argv)
+            for extra in (grant, cfg / ("revoked-" + "a" * 32), saved):
+                extra.write_bytes(b"existing evidence")
+                refused(argv)
+                self.assertEqual(extra.read_bytes(), b"existing evidence")
+                extra.unlink()
+            pending = cfg.parent / "app/happy-lifecycle/launch.pending"
+            pending.write_bytes(b"unconfirmed")
+            refused(argv)
+            pending.unlink()
+            lease = os.open(cfg.parent / "app/happy-lifecycle", os.O_DIRECTORY)
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                refused(argv)
+            finally:
+                os.close(lease)
+
+            def racing(*_args, **kw):
+                saved.write_bytes(b"winner")
+                move(*_args, **kw)
+
+            move = ns["move_record"]
+            with patch.dict(ns, move_record=racing):
+                refused(argv)
+            self.assertEqual(saved.read_bytes(), b"winner")
+            saved.unlink()
+            output = io.StringIO()
+            with patch.dict(ns, write_new=lambda *_: self.fail("unexpected write")), contextlib.redirect_stdout(output):
+                ns["cli"](argv)
+            result = json.loads(output.getvalue())
+            self.assertFalse(result["enabled"])
+            self.assertEqual(result["withdrawnReview"], saved.name)
+            self.assertEqual(list(cfg.iterdir()), [saved])
+            self.assertTrue(os.path.samestat(before, saved.stat()))
+            self.assertEqual(content, saved.read_bytes())
+            self.assertEqual(main("start"), 1)
+            self.assertEqual(main("uninstall_init"), 0)
+            self.assertEqual(main("upgrade_init"), 0)
+            self.assertEqual(list(files.iterdir()), [])
 
 
 if __name__ == "__main__":

@@ -16,10 +16,11 @@ lifecycle = runpy.run_path(str(Path(__file__).with_name("happy-fnos-lifecycle.py
 p = lifecycle["load"]("installer-input-preflight")
 worker = lifecycle["load"]("owned-worker")
 REVIEW = "launch-review.json"
+WITHDRAWN = "withdrawn-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories")
 ACTIONS = ("preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
-           "approve-upgrade", *DIRECTORY_ACTIONS)
+           "approve-upgrade", "withdraw-review", *DIRECTORY_ACTIONS)
 
 
 def encode(value):
@@ -148,6 +149,9 @@ def confirm(draft):
     if draft.get("action") == "prepare-directories":
         code = "PREPARE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Create only these two empty private directories? No launch approval will be written."
+    if draft.get("action") == "withdraw-review":
+        code = "WITHDRAW REVIEW Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Retain this incomplete initial review under a disabled name? No approval will be created."
     if draft.get("action") == "finish-revoke":
         code = "FINISH REVOKE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Move only the remaining review into this archive? Launch will stay disabled."
@@ -365,14 +369,61 @@ def create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state)
     p.unchanged(children + [edge for edge in edges if edge[2] == state])
 
 
-def move_record(directory, archive, member):
+def move_record(directory, archive, member, *, withdraw=False):
     import ctypes
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     p.need(rename is not None, "atomic no-replace rename unavailable")
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
     rename.restype = ctypes.c_int
-    if rename(directory, member.encode(), archive, member.encode(), 1) != 0:
+    if withdraw:
+        p.need(member == REVIEW and directory == archive, "invalid withdrawal")
+    destination = WITHDRAWN if withdraw else member
+    if rename(directory, member.encode(), archive, destination.encode(), 1) != 0:
         raise OSError(ctypes.get_errno(), "configuration record not moved")
+
+
+def withdraw_review(stack, edges, state, cfg, draft, prior_pin, inputs):
+    # Never substitute this for revocation. Only the isolated review from
+    # first setup is eligible, never an approval or an interrupted archive.
+    review = draft["review"]
+    uid, gid = review["uid"], review["gid"]
+    base = review["roots"]["etc"]["path"]
+    p.need(prior_pin == draft["reviewSHA256"], "original preview changed")
+
+    def check(name):
+        p.need(set(os.listdir(cfg)) in ({name}, {name, "happy"}), "ambiguous launch records")
+        p.need(worker.confirmed_stopped(state), "package status changed")
+        return p.stamp(os.stat(name, dir_fd=cfg, follow_symlinks=False))
+
+    original = check(REVIEW)
+    p.need(p.read_review(base + "/" + REVIEW, prior_pin, uid, gid, stack, edges) == encode(review),
+           "review differs from original preview")
+    p.components(base + "/" + WITHDRAWN)
+    p.unchanged(edges)
+    p.need(confirm(dict(draft, action="withdraw-review", withdrawnReview=WITHDRAWN)),
+           "withdrawal cancelled")
+    p.need(proposal(*inputs) == draft, "installed inputs changed")
+    p.need(check(REVIEW) == original, "review changed")
+    p.unchanged(edges)
+    move_record(cfg, cfg, REVIEW, withdraw=True)
+    try:
+        os.fsync(cfg)
+        moved = check(WITHDRAWN)
+        seen = []
+        p.need(p.read_review(base + "/" + WITHDRAWN, prior_pin, uid, gid, stack, seen) == encode(review)
+               and moved[:-1] == original[:-1], "withdrawn review changed")
+        current = p.stamp(os.fstat(cfg))
+        for parent, name, fd, before in edges:
+            if before[:2] == current[:2]:
+                p.need(before[:6] == current[:6], "configuration directory changed")
+                before = current
+            elif before == original:
+                name, before = WITHDRAWN, moved
+            seen.append((parent, name, fd, before))
+        p.unchanged(seen)
+    except (OSError, ValueError) as exc:
+        raise ValueError("withdrawal unconfirmed; keep stopped and inspect both names") from exc
+    return dict(draft, withdrawnReview=WITHDRAWN)
 
 
 def move_review(directory, archive):
@@ -493,7 +544,10 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                "original --prior-approval-sha256 required")
     else:
         p.need(approval_pin is None, "approval digest is only for finish-revoke, check-upgrade or approve-upgrade")
-    if action in ("check-upgrade", "finish-revoke", "approve-upgrade"):
+    if action == "withdraw-review":
+        p.need(archive is None and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
+               "supply only --prior-review-sha256 from the original preview")
+    elif action in ("check-upgrade", "finish-revoke", "approve-upgrade"):
         p.need(isinstance(archive, str) and re.fullmatch("revoked-[a-f0-9]{32}", archive)
                and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
                "use --archive and --prior-review-sha256 from the independent review")
@@ -504,7 +558,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         launch = {}
         draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS,
                          verification=(stack, edges, launch) if action in
-                         ("verify", "check-ready", "check-owner-status", "finish-revoke") else None)
+                         ("verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review") else None)
         if action == "preview":
             return draft
         if action == "approve":
@@ -523,7 +577,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action in ("approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", *DIRECTORY_ACTIONS):
+        if action in ("approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", *DIRECTORY_ACTIONS):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
@@ -532,6 +586,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             p.unchanged(edges)
             if action in DIRECTORY_ACTIONS:
                 return prepare_directories(stack, edges, state, fd, draft, files, lock, pin, action)
+            if action == "withdraw-review":
+                return withdraw_review(stack, edges, state, fd, draft, prior_pin, (files, lock, pin))
             if action == "finish-revoke":
                 return finish_revoke(stack, edges, state, fd, draft, approved, archive, prior_pin,
                                      approval_pin, (files, lock, pin))
@@ -671,7 +727,7 @@ def cli(argv):
         parser.add_argument("--" + option, required=True, action=p.StoreOnce, help=help_text)
     parser.add_argument("--archive", action=p.StoreOnce, help="retained revocation directory name")
     parser.add_argument("--prior-review-sha256", action=p.StoreOnce,
-                        help="prior reviewSHA256 from the retained revocation receipt")
+                        help="independently retained reviewSHA256 from the original preview or revocation")
     parser.add_argument("--prior-approval-sha256", action=p.StoreOnce,
                         help="independently retained approval SHA-256 for finish-revoke, approve-upgrade or registered media check-upgrade")
     args = parser.parse_args(argv)

@@ -213,6 +213,23 @@ repeat the interactive review. If an existing approval or changed review
 blocks setup, reconcile those records separately; never grant access by
 simply selecting a newly detected mount.
 
+To abandon an interrupted **first** approval instead of enabling it, keep
+Happy stopped. Only if you retained the original preview’s `reviewSHA256`
+independently and the sole launch record is the matching review, run:
+
+```sh
+/usr/bin/python3 -IB "$TRIM_APPDEST/libexec/installer-input-preflight.py" \
+  setup withdraw-review --files "$AUTHORIZED_FILES" \
+  --lock "$REVIEWED_LOCK" --lock-sha256 "$TRUSTED_LOCK_SHA256" \
+  --prior-review-sha256 "$ORIGINAL_PREVIEW_SHA256"
+```
+
+Check the same release, actor and grant before typing `WITHDRAW REVIEW Happy …`
+at the terminal. This retains the original file as `withdrawn-review.json`,
+without creating an approval or starting Happy. It rejects an approval,
+any previous archive or other unexpected entries. Do not derive a missing
+pin from the remaining file or use this for an interrupted revocation.
+
 ## First owner and separate folder library
 
 Use a controlling terminal **as the existing package actor**, with Happy
