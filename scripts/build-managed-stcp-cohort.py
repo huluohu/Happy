@@ -61,6 +61,31 @@ def web_digest(dist):
     return sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
+# For both Linux targets, Go 1.27.4 links the same dependency set.
+# Pin the sorted [Path,Version,Sum] rows from go version -m -json, checked
+# against the pinned upstream go.sum. The local FRP replacement has no Sum:
+# stage() verifies its exact archive, patch and projected bytes separately.
+HELPER_DEPS_SHA256 = '979e6b6eed2d3321b159a57ac7ed85668a76cb43d94050361e85dbff7cd65c6e'
+
+
+def inspect_helper_modules(info):
+    module, version = pair['MODULE'], pair['VERSION']
+    local = {'Path': module, 'Version': version,
+             'Replace': {'Path': f'../{module}@{version}', 'Version': '(devel)'}}
+    deps = info.get('Deps')
+    need(info.get('Main') == {'Path': 'happy.local/happy', 'Version': '(devel)'} and
+         isinstance(deps, list) and deps.count(local) == 1, 'wrong managed FRP source')
+    rows = []
+    for dep in deps:
+        if dep == local:
+            continue
+        need(isinstance(dep, dict) and set(dep) == {'Path', 'Version', 'Sum'} and
+             all(isinstance(v, str) for v in dep.values()), 'unexpected helper module')
+        rows.append((dep['Path'], dep['Version'], dep['Sum']))
+    raw = json.dumps(sorted(rows), separators=(',', ':')).encode()
+    need(sha256(raw).hexdigest() == HELPER_DEPS_SHA256, 'wrong managed helper dependencies')
+
+
 def inspect(program, arch, commit):
     env = dict(os.environ, GOENV='off', GOFLAGS='', GOWORK='off', GOTOOLCHAIN='local',
                GOTELEMETRY='off', GOPROXY='off')
@@ -76,6 +101,8 @@ def inspect(program, arch, commit):
     expected.update({'GOAMD64': 'v1'} if arch == 'amd64' else {'GOARM64': 'v8.0'})
     if owner:
         expected.update({'vcs': 'git', 'vcs.revision': commit, 'vcs.modified': 'false'})
+    else:
+        inspect_helper_modules(info)
     need(len(settings) == len(rows) and expected.items() <= settings.items(),
          'unverified build settings or source revision')
 

@@ -26,6 +26,10 @@ def fixture_program(path, arch):
     path.chmod(0o755)
 
 
+FIXTURE_DEPS = [('example.invalid/lib', 'v1.0.0', 'h1:original')]
+FIXTURE_PIN = sha256(json.dumps(FIXTURE_DEPS, separators=(',', ':')).encode()).hexdigest()
+
+
 class Cohort(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -88,6 +92,28 @@ class Cohort(unittest.TestCase):
                 settings['GOARM64'] = 'v8.2'
         info = {'Path':'happy.local/happy/cmd/'+path.name, 'GoVersion':'go1.27.4',
                 'Settings':[{'Key': k, 'Value': v} for k,v in settings.items()]}
+        if not owner:
+            mod, version = cohort.pair['MODULE'], cohort.pair['VERSION']
+            frp = {'Path': mod, 'Version': version,
+                   'Replace': {'Path': f'../{mod}@{version}', 'Version': '(devel)'}}
+            dep = dict(zip(('Path', 'Version', 'Sum'), FIXTURE_DEPS[0]))
+            info['Main'] = {'Path': 'happy.local/happy', 'Version': '(devel)'}
+            info['Deps'] = [frp, dep] if arch == 'amd64' else [dep, frp]
+            if arch == 'arm64':
+                if self.bad == 'frp-version':
+                    frp['Version'] = 'v0.71.0'
+                if self.bad == 'unpatched':
+                    del frp['Replace']
+                if self.bad == 'different-tree':
+                    frp['Replace']['Path'] = '../stock'
+                if self.bad == 'dep-drift':
+                    dep['Sum'] = 'h1:changed'
+                if self.bad == 'extra-replace':
+                    dep['Replace'] = {'Path': '../other'}
+                if self.bad == 'duplicate-frp':
+                    info['Deps'].append(frp)
+                if self.bad == 'missing-deps':
+                    del info['Deps']
         if self.bad == 'during-inspect' and not owner:
             # Both hashes now match, but not the owner image already inspected.
             manifest = path.parent / 'managed-stcp.json'
@@ -134,7 +160,8 @@ class Cohort(unittest.TestCase):
             (dest.parent/'amd64'/'happy').write_text('changed')
 
     def invoke(self, clients=None):
-        with patch.object(cohort,'ROOT',self.checkout), patch.object(cohort,'build_pair',self.build), \
+        with patch.object(cohort, 'HELPER_DEPS_SHA256', FIXTURE_PIN, create=True), \
+             patch.object(cohort,'ROOT',self.checkout), patch.object(cohort,'build_pair',self.build), \
              patch.object(cohort.subprocess, 'check_output', self.git), patch.object(cohort.subprocess, 'run', self.npm):
             cohort.assemble(self.root/'pinned.zip', self.commit, self.dest, clients=clients)
 
@@ -340,7 +367,9 @@ class Cohort(unittest.TestCase):
         self.assertFalse(self.calls)
 
 
-for case in ('dirty','revision','tag','isa','web','pair','wrong-source','during-inspect'):
+for case in ('dirty','revision','tag','isa','web','pair','wrong-source','during-inspect',
+             'frp-version', 'unpatched', 'different-tree', 'dep-drift', 'extra-replace',
+             'duplicate-frp', 'missing-deps'):
     def check(self, case=case):
         self.bad = case
         with self.assertRaises(ValueError):
