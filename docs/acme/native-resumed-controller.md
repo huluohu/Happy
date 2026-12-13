@@ -151,13 +151,17 @@ happy acme-resumed-certificate --policy /absolute/private/stage.json --stage-man
 `happy tls-confirm --origin=<原地址> --input=<原输入> --expect-leaf-sha256=<新指纹>`
 核对在线证书。这是单次操作，失败或中断不重新访问原订单。遇到
 `acme_resumed_stage_durability_unknown` 时文件可能已被替换，先核对磁盘和在线状态，
-不要盲目重复执行。此流程不是自动下单或长期自动续签，未覆盖公网 CA、反向代理、
+不要盲目重复执行。在线核对通过后，重启沿用原管理地址和已更新的 TLS 输入，
+无需再次取回证书或添加 ACME 续签参数。此流程不是自动下单或长期自动续签，未覆盖公网 CA、反向代理、
 Docker Compose、NAS 或软路由上的发布。
 
 ### 连续两个续签窗口（原生 Linux、自有回环 CA）
 
-原生启动仍需同时提供续签清单和 `--management-acme-renew-http01`。把原有 v2 清单
-作为完整的 `first` 对象，外层使用下面的紧凑规范 JSON 结构，增加独立的第二轮批准编号：
+仅当要自动执行到期续签时，才同时提供 `--management-acme-recover` 和
+`--management-acme-renew-http01`。若重启时只恢复已签结果，按
+[启动恢复](native-renewal-recovery.md) 仅传前者，不添加 `--management-acme-watch`。
+
+把原有 v2 清单作为完整的 `first` 对象，外层使用下面的紧凑规范 JSON 结构，增加独立的第二轮批准编号：
 
 ```json
 {"version":3,"first":{"version":2},"secondId":"approved-second-renewal"}
