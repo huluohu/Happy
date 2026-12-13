@@ -154,6 +154,12 @@ def upgrade_kind(prior, init_digest, helper_digest):
 
 def verify_upgrade(archive, approved_archive, target, installed_binary, installed_init, installed_split_reader):
     """Check copied, explicitly supplied artifacts. Never extract or write them."""
+    receipt, _, _ = _checked_upgrade(archive, approved_archive, target, installed_binary,
+                                     installed_init, installed_split_reader)
+    return receipt
+
+
+def _checked_upgrade(archive, approved_archive, target, installed_binary, installed_init, installed_split_reader):
     if not SHA256.fullmatch(approved_archive):
         raise ValueError("invalid approved archive SHA-256")
     observed = []
@@ -223,8 +229,83 @@ def verify_upgrade(archive, approved_archive, target, installed_binary, installe
     # nonetheless have been replaced while the other inputs were checked.
     if any(input_stamp(os.lstat(path)) != pin for path, pin in observed):
         raise ValueError("upgrade input changed before verification completed")
-    return {"archiveSha256": approved_archive, "target": target, "installedBinarySha256": old,
-            "installedInitSha256": init, "installedSplitReaderSha256": helper, "replacementBinarySha256": new, "deviceQualification": "not-run"}
+    receipt = {"archiveSha256": approved_archive, "target": target, "installedBinarySha256": old,
+               "installedInitSha256": init, "installedSplitReaderSha256": helper,
+               "replacementBinarySha256": new, "deviceQualification": "not-run"}
+    return receipt, payload, observed
+
+
+def prepare_upgrade(archive, approved_archive, target, installed_binary, installed_init,
+                    installed_split_reader, replacement, output):
+    """Publish only the already-checked in-memory ELF, never tar-supplied paths."""
+    import ctypes
+    import sys
+    if (sys.platform != "linux" or os.geteuid() == 0 or not SHA256.fullmatch(replacement)
+            or not output.is_absolute() or output.name in ("", ".", "..")
+            or output.parent.resolve(strict=True) != output.parent or os.path.lexists(output)):
+        raise ValueError("use a non-root Linux account, an approved ELF digest and a new canonical directory")
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise ValueError("atomic no-replace rename unavailable")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    args = archive, approved_archive, target, installed_binary, installed_init, installed_split_reader
+    for path in (archive, installed_binary, installed_init, installed_split_reader):
+        if not path.is_absolute() or path.resolve(strict=True) != path or path.lstat().st_nlink != 1:
+            raise ValueError("expected canonical single-link copies")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(output.parent, flags)
+    try:
+        info = os.fstat(parent)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("expected private 0700 output parent")
+        receipt, payload, observed = _checked_upgrade(*args)
+        if receipt["replacementBinarySha256"] != replacement:
+            raise ValueError("replacement ELF differs from independent approval")
+        with tempfile.TemporaryDirectory(prefix=".happy-upgrade-", dir=output.parent) as tmp:
+            ready = Path(tmp) / "ready"
+            folder = ready / "payload"
+            ready.mkdir(mode=0o700)
+            folder.mkdir(mode=0o700)
+            candidate = folder / "happy"
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                if os.write(fd, payload) != len(payload):
+                    raise ValueError("incomplete staged ELF")
+                os.fsync(fd)
+                held = os.fstat(fd)
+                if held.st_nlink != 1 or stat.S_IMODE(held.st_mode) != 0o600 or held.st_size != len(payload):
+                    raise ValueError("unsafe or incomplete staged ELF")
+                observed.append((candidate, input_stamp(held)))
+                os.lseek(fd, 0, os.SEEK_SET)
+                for offset in range(0, len(payload), 65536):
+                    if os.read(fd, 65536) != payload[offset:offset + 65536]:
+                        raise ValueError("staged ELF readback differs")
+            finally:
+                os.close(fd)
+            for directory, member in ((folder, candidate), (ready, folder)):
+                fd = os.open(directory, flags)
+                try:
+                    held = os.fstat(fd)
+                    if (stat.S_IMODE(held.st_mode) != 0o700 or held.st_uid != os.geteuid()
+                            or os.listdir(fd) != [member.name]):
+                        raise ValueError("unexpected staged layout")
+                    observed.append((directory, input_stamp(held)))
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            now = output.parent.lstat()
+            if (not os.path.samestat(info, now) or info.st_uid != now.st_uid or info.st_mode != now.st_mode
+                    or any(path.resolve(strict=True) != path or input_stamp(path.lstat()) != pin
+                           for path, pin in observed)):
+                raise ValueError("handoff input or destination changed")
+            if rename(parent, os.fsencode(ready.relative_to(output.parent)), parent, os.fsencode(output.name), 1):
+                raise OSError(ctypes.get_errno(), "cannot publish new replacement directory")
+            os.fsync(parent)
+        return receipt
+    finally:
+        os.close(parent)
 
 
 def fresh_install_rows(payload):
@@ -280,9 +361,14 @@ class SingleInput(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def verify_main(argv):
-    parser = argparse.ArgumentParser(description="Verify an OpenWrt upgrade and copied installed files without extracting.",
-                                     prog="stage-openwrt.py --verify-upgrade", allow_abbrev=False)
+def verify_main(argv, *, prepare=False):
+    option = "--prepare-upgrade" if prepare else "--verify-upgrade"
+    description = ("Stage only the verified replacement in a new private directory; never install it."
+                   if prepare else "Verify an OpenWrt upgrade and copied installed files without extracting.")
+    parser = argparse.ArgumentParser(description=description, prog="stage-openwrt.py " + option, allow_abbrev=False)
+    if prepare:
+        parser.add_argument("--replacement-sha256", action=SingleInput, required=True)
+        parser.add_argument("--output", action=SingleInput, required=True, type=Path)
     parser.add_argument("--archive", action=SingleInput, required=True, type=Path)
     parser.add_argument("--archive-sha256", action=SingleInput, required=True)
     parser.add_argument("--target", action=SingleInput, required=True, choices=sorted(MACHINES))
@@ -291,7 +377,10 @@ def verify_main(argv):
     parser.add_argument("--installed-split-reader", action=SingleInput, required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        result = verify_upgrade(args.archive, args.archive_sha256, args.target, args.installed_binary, args.installed_init, args.installed_split_reader)
+        inputs = (args.archive, args.archive_sha256, args.target, args.installed_binary,
+                  args.installed_init, args.installed_split_reader)
+        result = (prepare_upgrade(*inputs, args.replacement_sha256, args.output)
+                  if prepare else verify_upgrade(*inputs))
     except (OSError, ValueError) as error:
         parser.exit(1, f"OpenWrt upgrade verification rejected: {error}\n")
     print(json.dumps(result, sort_keys=True))
@@ -299,8 +388,8 @@ def verify_main(argv):
 
 def main():
     import sys
-    if sys.argv[1:2] == ["--verify-upgrade"]:
-        verify_main(sys.argv[2:])
+    if sys.argv[1:2] in (["--verify-upgrade"], ["--prepare-upgrade"]):
+        verify_main(sys.argv[2:], prepare=sys.argv[1] == "--prepare-upgrade")
         return
 
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)

@@ -187,6 +187,117 @@ class UpgradeVerification(unittest.TestCase):
                     stage.verify_main(extra + flags)
                 self.assertEqual(refusal.exception.code, 2)
 
+    def prepare(self, *, target="linux-amd64", approved=None, replacement=None, output=None, extra=()):
+        import contextlib
+        import io
+        import sys
+        argv = ["stage-openwrt.py", "--prepare-upgrade", "--target", target,
+                "--archive", str(self.archive), "--archive-sha256", approved or self.approved,
+                "--installed-binary", str(self.installed), "--installed-init", str(self.init),
+                "--installed-split-reader", str(self.reader),
+                "--replacement-sha256", replacement or digest(self.candidate.read_bytes()),
+                "--output", str(output or self.root/"ready"), *extra]
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()) as result:
+            stage.main()
+        return result.getvalue()
+
+    def test_prepare_exact_non_executable_payload_once_for_each_architecture(self):
+        for target, machine in stage.MACHINES.items():
+            with self.subTest(target=target):
+                self.installed.write_bytes(executable(machine))
+                contents = executable(machine) + b"new"
+                self.candidate.write_bytes(contents)
+                self.archive = self.root / (target + ".tar.gz")
+                stage.build(self.candidate, digest(contents), target, self.archive,
+                            upgrade_from=digest(self.installed.read_bytes()))
+                before = self.archive.read_bytes()
+                out = self.root / target
+                with mock.patch.object(stage, "read_input", wraps=stage.read_input) as reads:
+                    receipt = self.prepare(target=target, approved=digest(before), output=out)
+                self.assertEqual(sum(c.args[0] == self.archive for c in reads.call_args_list), 1)
+                self.assertIn(digest(contents), receipt)
+                self.assertEqual({p.relative_to(out).as_posix() for p in out.rglob("*")},
+                                 {"payload", "payload/happy"})
+                payload = out / "payload/happy"
+                self.assertEqual(payload.read_bytes(), contents)
+                self.assertEqual([p.stat().st_mode & 0o7777 for p in (out, out/"payload", payload)],
+                                 [0o700, 0o700, 0o600])
+                self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_prepare_refuses_wrong_pins_target_duplicate_and_unapproved_layout(self):
+        for options in (dict(approved="a"*64), dict(replacement="b"*64), dict(target="linux-arm64"),
+                        dict(extra=["--replacement-sha256", "a"*64]), dict(extra=["--out", "alias"])):
+            with self.subTest(options=options), self.assertRaises(SystemExit):
+                self.prepare(**options)
+            self.assertFalse((self.root/"ready").exists())
+        packed = self.archive.read_bytes()
+        body = gzip.decompress(packed)
+        poisoned = stage.archive_member("../unsafe.bin", 0o755, self.candidate.stat().st_size).tobuf()
+        for altered in (packed + b"\0", packed + gzip.compress(b""),
+                        gzip.compress(poisoned + body[512:])):
+            self.archive.write_bytes(altered)
+            with self.assertRaises(SystemExit):
+                self.prepare(approved=digest(altered))
+            self.assertFalse((self.root/"ready").exists())
+            self.assertFalse((self.root/"unsafe.bin").exists())
+
+    def test_prepare_refuses_linked_or_public_parent_and_racing_empty_output(self):
+        out = self.root / "ready"
+        out.symlink_to(self.root/"absent")
+        with self.assertRaises(SystemExit):
+            self.prepare()
+        self.assertTrue(out.is_symlink())
+        out.unlink()
+        alias = self.root / "link"
+        alias.symlink_to(self.root)
+        with self.assertRaises(SystemExit):
+            self.prepare(output=alias/"ready")
+        public = self.root / "public"
+        public.mkdir()
+        public.chmod(0o755)
+        with self.assertRaises(SystemExit):
+            self.prepare(output=public/"ready")
+        sync = os.fsync
+
+        def race(fd):
+            sync(fd)
+            if not out.exists():
+                out.mkdir(mode=0o700)
+                self.racing = out.stat()
+
+        with mock.patch.object(stage.os, "fsync", side_effect=race), self.assertRaises(SystemExit):
+            self.prepare()
+        self.assertTrue(os.path.samestat(self.racing, out.stat()))
+        self.assertEqual(list(out.iterdir()), [])
+
+    def test_prepare_short_write_and_changed_inputs_or_file_never_publish(self):
+        write = os.write
+        sync = os.fsync
+        for failure in ("short", "archive", "installed", "init", "reader", "staged", "mode"):
+            with self.subTest(failure=failure):
+                def short(fd, raw):
+                    return write(fd, raw[:-1] if failure == "short" else raw)
+
+                def change(fd):
+                    sync(fd)
+                    if failure != "short" and os.path.isfile(f"/proc/self/fd/{fd}"):
+                        if failure == "staged":
+                            Path(f"/proc/self/fd/{fd}").write_bytes(b"x" * self.candidate.stat().st_size)
+                        elif failure == "mode":
+                            os.fchmod(fd, 0o700)
+                        else:
+                            old = getattr(self, failure)
+                            replacement = self.root / "copy"
+                            replacement.write_bytes(old.read_bytes())
+                            replacement.replace(old)
+
+                with mock.patch.object(stage.os, "write", side_effect=short) as writes, \
+                        mock.patch.object(stage.os, "fsync", side_effect=change), self.assertRaises(SystemExit):
+                    self.prepare()
+                writes.assert_called_once()
+                self.assertFalse((self.root/"ready").exists())
+
     def test_manual_upgrade_rejects_ambiguous_staging_flags_before_build(self):
         import contextlib
         import io

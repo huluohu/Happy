@@ -640,7 +640,21 @@ python3 packaging/native/openwrt-procd/stage-openwrt.py --verify-upgrade \
 成功时会输出新旧程序、init 脚本和整个归档的核对摘要。该命令不写文件、不运行程序、不连接
 路由器；它只说明传入的副本相互匹配，不证明目标自取样后未变、没有未保存的配置或可安全回滚。
 
-只在私有暂存目录解包。更新前，仍需在目标只读核对 `sha256sum /usr/sbin/happy /etc/init.d/happy /usr/libexec/happy/openwrt-split-uci.uc`，
+如需在管理工作站取出候选程序，不要另行解开 tar。使用非 root Linux 账号，把上面的
+`--verify-upgrade` 改为 `--prepare-upgrade`，保留其余参数并追加：
+
+```sh
+  --replacement-sha256 "$APPROVED_NEW_ELF_SHA256" --output "$NEW_PRIVATE_DIRECTORY"
+```
+
+新程序的 SHA-256 必须来自独立核准的构建记录，不能从待验归档自行取值。
+归档及三份现场副本须为无链接的绝对路径；目标须为本人所有、权限 0700 的目录中的
+新绝对路径，文件系统支持 `renameat2(RENAME_NOREPLACE)`。工具从同一次核验的内存数据
+只写入固定的 `payload/happy`，回读字节后整目录发布。文件权限为 0600，不可直接执行；
+不会安装、停服、启动或变更原件。仅使用成功返回的候选，失败时先核对现有目录，不要覆盖重试。
+原 `--verify-upgrade` 仍只读。
+
+更新前，仍需在目标只读核对 `sha256sum /usr/sbin/happy /etc/init.d/happy /usr/libexec/happy/openwrt-split-uci.uc`，
 分别对照清单的 `expectedInstalledBinarySha256`、`requiredInitSha256` 和 `requiredSplitReaderSha256`，另核对暂存
 `payload/happy` 的摘要及设备架构。任一不符时不要替换；缺少核验器、新 init 脚本或 UCI 迁移应另行评审完整签名软件包。
 确认有停机窗口和完整冷备份后，才由目标管理员换程序；保留 UCI、init 和原状态，不重新登记。
