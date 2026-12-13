@@ -164,7 +164,10 @@ class FinishRevocation(unittest.TestCase):
             self.assertEqual(main("upgrade_init"), 1)
             self.assertEqual(main("status"), 3)
 
-    def exercise_retained_upgrade(self, withdraw):
+    def test_withdraw_second_interrupted_upgrade_review(self):
+        self.exercise_retained_upgrade(True, second=True)
+
+    def exercise_retained_upgrade(self, withdraw, *, second=False):
         parent = os.environ.get("HAPPY_FNOS_TEST_FILES_PARENT")
         if not parent:
             self.skipTest("set HAPPY_FNOS_TEST_FILES_PARENT to a second owned test mount")
@@ -197,10 +200,25 @@ class FinishRevocation(unittest.TestCase):
             args = (*args[:2], fixture["sha"](lock.read_bytes()))
             self.assertEqual(main("upgrade_callback"), 0)
             pins = (first, previous["reviewSHA256"], previous["approvalSHA256"])
-            if withdraw:
+            if withdraw and not second:
                 return self.withdraw_interrupted(setup, main, args, cfg, pins, registration, sentinel)
             active = setup("approve-upgrade", *args, *pins)
             self.assertNotEqual(active["approvalSHA256"], previous["approvalSHA256"])
+            if second:
+                second_archive = setup("revoke", *args)["archive"]
+                self.assertEqual(main("upgrade_init"), 0)
+                data += b"third-fixture"
+                exe.unlink()
+                exe.write_bytes(data)
+                exe.chmod(0o755)
+                package["version"] = "1.2.5"
+                package["members"]["app/bin/happy"].update(bytes=len(data), sha256=fixture["sha"](data))
+                lock.write_text(json.dumps(package))
+                args = (*args[:2], fixture["sha"](lock.read_bytes()))
+                self.assertEqual(main("upgrade_callback"), 0)
+                current = (second_archive, active["reviewSHA256"], active["approvalSHA256"])
+                return self.withdraw_interrupted(setup, main, args, cfg, current, registration, sentinel,
+                                                 earlier=pins)
             ns = setup.__globals__
             with patch.dict(ns, move_record=self.interrupt_review(ns["move_record"])), self.assertRaises(InterruptedError):
                 setup("revoke", *args)
@@ -229,11 +247,13 @@ class FinishRevocation(unittest.TestCase):
             self.assertEqual(main("upgrade_init"), 0)
             self.assertEqual(main("status"), 3)
 
-    def withdraw_interrupted(self, setup, main, args, cfg, pins, registration, sentinel):
+    def withdraw_interrupted(self, setup, main, args, cfg, pins, registration, sentinel, *, earlier=None):
         ns = setup.__globals__
         checked = setup("check-upgrade", *args, *pins)
         archive, prior, approved = pins
         files = [*list((cfg / archive).iterdir()), registration, sentinel]
+        if earlier:
+            files.extend((cfg / earlier[0]).iterdir())
         before = [(f.stat().st_ino, f.read_bytes()) for f in files]
         review, grant, destination = [cfg / ns[k] for k in ("REVIEW", "APPROVAL", "WITHDRAWN")]
         publish = ns["write_new"]
@@ -259,6 +279,26 @@ class FinishRevocation(unittest.TestCase):
             self.assertTrue(os.path.samestat(review.stat(), original[0]))
             self.assertFalse(grant.exists())
 
+        if earlier:
+            pair = ["--retained-pair", ":".join(earlier)]
+            with patch.dict(ns, confirm=lambda _: self.fail("must reject ambiguous history before confirmation")):
+                refuse(argv)
+                refuse(argv + pair * 2)
+                refuse(argv + ["--retained-pair", ":".join(pins)])
+                for bad in ((earlier[0], "0"*64, earlier[2]), (*earlier[:2], "0"*64)):
+                    refuse(argv + ["--retained-pair", ":".join(bad)])
+                # A different byte pin must not turn a second copy of B into A.
+                old = cfg / earlier[0] / grant.name
+                saved = old.read_bytes()
+                equivalent = json.dumps(json.loads((cfg / archive / grant.name).read_bytes()), indent=2).encode()
+                old.write_bytes(equivalent)
+                duplicate = (earlier[0], prior, fixture["sha"](equivalent))
+                self.assertNotEqual(duplicate[2], approved)
+                self.assertEqual(prior, earlier[1])
+                refuse(argv + ["--retained-pair", ":".join(duplicate)])
+                old.write_bytes(saved)
+            argv.extend(pair)
+
         for flag in ("--lock-sha256", "--prior-review-sha256", "--prior-approval-sha256", "--new-review-sha256"):
             changed = list(argv)
             changed[changed.index(flag) + 1] = "0"*64
@@ -280,6 +320,8 @@ class FinishRevocation(unittest.TestCase):
             ns["cli"](argv)
         self.assertEqual(shown[0]["action"], argv[0])
         self.assertEqual(shown[0]["priorApprovalSHA256"], approved)
+        if earlier:
+            self.assertEqual(shown[0]["retainedPairs"], [pair[1]])
         self.assertFalse(json.loads(out.getvalue())["enabled"])
         self.assertTrue(os.path.samestat(original[0], destination.stat()))
         self.assertEqual(original[1], destination.read_bytes())

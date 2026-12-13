@@ -280,7 +280,7 @@ def archive_pair(directory, uid, gid, pins):
 
 
 def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registration, approval_pin,
-                     *, distinct_from=None):
+                     *, distinct_from=None, seen_approvals=None):
     # Only a reviewed release target may have changed. The application,
     # configuration and user-files directories must still be the same objects.
     roots = review["roots"]
@@ -302,6 +302,9 @@ def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registr
         p.need(approval_pin == digest, "different archived approval")
     # The pinned approval may have been encoded by a different JSON writer.
     p.need(previous != distinct_from, "ambiguous prior approval")
+    if seen_approvals is not None:
+        p.need(previous not in seen_approvals, "ambiguous retained approval")
+        seen_approvals.append(previous)
     p.need(previous["reviewSHA256"] == prior_pin, "different archived review")
     p.need(previous.get("mediaRegistrationSHA256") == registration, "retained folder registration changed")
     raw = p.read_review(path + "/" + REVIEW, prior_pin, uid, gid, stack, edges)
@@ -539,7 +542,21 @@ def move_record(directory, archive, member, *, withdraw=False):
     rename_new(directory, member, archive, WITHDRAWN if withdraw else member)
 
 
-def withdraw_review(stack, edges, state, cfg, draft, prior_pin, inputs, *, upgrade=None):
+def retained_history(retained_pairs, archive, approval_pin):
+    # An earlier completed revocation is never a source of authority.
+    # Require a closed inventory, with each pair independently pinned.
+    history = {}
+    for item in retained_pairs:
+        p.need(isinstance(item, str) and re.fullmatch(r"revoked-[a-f0-9]{32}:[a-f0-9]{64}:[a-f0-9]{64}", item),
+               "expected retained archive:reviewSHA256:approvalSHA256")
+        name, old_review, old_approval = item.split(":")
+        p.need(name != archive and name not in history and old_approval != approval_pin and
+               (old_review, old_approval) not in history.values(), "ambiguous retained archive")
+        history[name] = old_review, old_approval
+    return history
+
+
+def withdraw_review(stack, edges, state, cfg, draft, prior_pin, inputs, *, upgrade=None, retained_pairs=()):
     # Never move an approval or adopt a partially revoked archive.
     review = draft["review"]
     uid, gid = review["uid"], review["gid"]
@@ -550,7 +567,11 @@ def withdraw_review(stack, edges, state, cfg, draft, prior_pin, inputs, *, upgra
     allowed = set()
     if upgrade:
         archive, previous_review, previous_approval, current = upgrade
+        earlier = retained_history(retained_pairs, archive, previous_approval)
         allowed.add(archive)
+        allowed.update(earlier)
+        if earlier:
+            request["retainedPairs"] = list(retained_pairs)
         request.update(action="withdraw-upgrade-review", archive=archive,
                        priorReviewSHA256=previous_review, priorApprovalSHA256=previous_approval)
 
@@ -563,14 +584,20 @@ def withdraw_review(stack, edges, state, cfg, draft, prior_pin, inputs, *, upgra
     original = check(REVIEW)
     if upgrade:
         def history():
-            first = len(edges)
-            mounts = retained_storage(stack, edges, review, archive, previous_review, uid, gid,
-                                      draft.get("mediaRegistrationSHA256"), previous_approval,
-                                      distinct_from=current)
-            for _, role, held, _ in edges[first:]:
-                if role in (archive, APPROVAL, REVIEW):
-                    p.need(p.fd_mount_id(held) == p.fd_mount_id(cfg), "unexpected archive mount")
-            return mounts
+            observed_mounts = None
+            seen = []
+            for name, (prior, approved) in {archive: (previous_review, previous_approval), **earlier}.items():
+                first = len(edges)
+                mounts = retained_storage(stack, edges, review, name, prior, uid, gid,
+                                          draft.get("mediaRegistrationSHA256"), approved,
+                                          distinct_from=current, seen_approvals=seen)
+                if observed_mounts is None:
+                    observed_mounts = mounts
+                p.need(observed_mounts == mounts, "retained storage mounts changed")
+                for _, role, held, _ in edges[first:]:
+                    if role in (name, APPROVAL, REVIEW):
+                        p.need(p.fd_mount_id(held) == p.fd_mount_id(cfg), "unexpected archive mount")
+            return observed_mounts
 
         observed = history()
     p.need(p.read_review(base + "/" + REVIEW, prior_pin, uid, gid, stack, edges) == encode(review),
@@ -622,16 +649,7 @@ def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin,
            hashlib.sha256(encode(approved)).hexdigest() == approval_pin,
            "original approval or review does not match current inputs")
 
-    # An earlier completed revocation is never a source of authority.
-    # Require a closed inventory, with each pair independently pinned.
-    history = {}
-    for item in retained_pairs:
-        p.need(isinstance(item, str) and re.fullmatch(r"revoked-[a-f0-9]{32}:[a-f0-9]{64}:[a-f0-9]{64}", item),
-               "expected retained archive:reviewSHA256:approvalSHA256")
-        name, old_review, old_approval = item.split(":")
-        p.need(name != archive and name not in history and old_approval != approval_pin and
-               (old_review, old_approval) not in history.values(), "ambiguous retained archive")
-        history[name] = old_review, old_approval
+    history = retained_history(retained_pairs, archive, approval_pin)
 
     def retained():
         snapshots = {}
@@ -749,8 +767,8 @@ def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid
 def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None, state_id=None, proof=None,
           retained_pairs=(), new_review=None):
     p.need(action in ACTIONS, "unknown setup command")
-    p.need(not retained_pairs or (action == "finish-revoke" and len(retained_pairs) <= 8),
-           "up to eight --retained-pair records only for finish-revoke")
+    p.need(not retained_pairs or (action in ("finish-revoke", "withdraw-upgrade-review") and len(retained_pairs) <= 8),
+           "up to eight --retained-pair records only for finish-revoke or withdraw-upgrade-review")
     withdrawing_upgrade = action == "withdraw-upgrade-review"
     if withdrawing_upgrade:
         p.need(isinstance(new_review, str) and re.fullmatch("[a-f0-9]{64}", new_review),
@@ -817,7 +835,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.need(hashlib.sha256(encode(approved)).hexdigest() != approval_pin,
                        "previous approval matches current release; ambiguous upgrade")
                 return withdraw_review(stack, edges, state, fd, draft, new_review, (files, lock, pin),
-                                       upgrade=(archive, prior_pin, approval_pin, approved))
+                                       upgrade=(archive, prior_pin, approval_pin, approved), retained_pairs=retained_pairs)
             if action == "withdraw-review":
                 return withdraw_review(stack, edges, state, fd, draft, prior_pin, (files, lock, pin))
             if action == "finish-revoke":
@@ -968,7 +986,8 @@ def cli(argv):
     parser.add_argument("--new-review-sha256", dest="new_review", action=p.StoreOnce,
                         help="withdraw-upgrade-review only: retained check-upgrade reviewSHA256")
     parser.add_argument("--retained-pair", action="append", default=[],
-                        help="finish-revoke only: earlier complete archive:reviewSHA256:approvalSHA256 (repeat per archive)")
+                        help="finish-revoke or withdraw-upgrade-review: earlier complete "
+                             "archive:reviewSHA256:approvalSHA256 (repeat per archive)")
     parser.add_argument("--state-id", action=p.StoreOnce, help="original interrupted setup DEV:INO")
     parser.add_argument("--preparation-sha256", action=p.StoreOnce, help="original interrupted setup digest")
     args = parser.parse_args(argv)

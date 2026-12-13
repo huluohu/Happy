@@ -473,9 +473,13 @@ repeat the exact `check-upgrade` command above, replacing `check-upgrade` with
 archive name. Do not infer a missing pin from a file left on the machine.
 
 Review the proposed identities and type `WITHDRAW UPGRADE REVIEW Happy …`
-on the controlling terminal. This requires exactly one complete earlier
-archive, a distinct prior approval, and the unchanged grant and mounts.
-It moves only the current review to `withdrawn-review.json` without
+on the controlling terminal. Supply the immediately preceding archive with
+`--archive` and both prior pins. If other complete revocations remain, add
+`--retained-pair "$EARLIER_ARCHIVE:$EARLIER_REVIEW_SHA256:$EARLIER_APPROVAL_SHA256"`
+for each additional archive (up to eight). All approvals must be distinct,
+with the same actor, storage, registration and unchanged grant and mounts.
+If any original pin is missing or a record is ambiguous, leave Happy stopped.
+This moves only the current review to `withdrawn-review.json` without
 replacement; no account, data, authorization or package version is restored.
 If the result is uncertain, leave stopped and reconcile the records.
 
