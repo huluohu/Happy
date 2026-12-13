@@ -1894,11 +1894,12 @@
     };
     // A folder can move without changing its ID. Never combine the old
     // breadcrumb with a new namespace version accepted by the import CAS.
-    const baiduImportChild=(dir,child)=>provider==="baidu"?{
+    const pinSingleImport=provider==="baidu"||open115;
+    const importChildPin=(dir,child)=>pinSingleImport?{
       parent:dir.current.id,name:child.name,revision:child.revision,
       version:dir.version,generation:dir.generation,profile:dir.mountedMedia
     }:null;
-    const baiduImportTarget=(response,dir,id,from)=>{
+    const validImportTarget=(response,dir,id,from)=>{
       const row=dir?.current;
       if(response.status!==200||response.redirected||row?.id!==id||!Array.isArray(dir.children)||
          typeof row.name!=="string"||!row.name||typeof row.parent!=="string"||
@@ -1923,7 +1924,7 @@
       if (!rsp.ok) { add(importPanel,"p",t("importUnavailable")); return; }
       const dir = await rsp.json();
       if (generation !== importLoad || listed !== pageGeneration) return;
-      if(provider==="baidu"&&!baiduImportTarget(rsp,dir,folder,from)){
+      if(pinSingleImport&&!validImportTarget(rsp,dir,folder,from)){
         add(importPanel,"p",t("importUnavailable"));
         return;
       }
@@ -1935,10 +1936,10 @@
       add(importPanel,"p",t("importNoOverwrite"));
       const choices = add(importPanel,"div");
       choices.className="actions";
-      const currentChoice=()=>provider!=="baidu"||(generation===importLoad&&listed===pageGeneration&&choices.isConnected);
+      const currentChoice=()=>!pinSingleImport||(generation===importLoad&&listed===pageGeneration&&choices.isConnected);
       if (folder !== "root") button(choices,t("rootCompare"),()=>currentChoice()&&renderSingleImport("root",[],file,listed,remoteFolder));
       for (const child of dir.children) button(choices,child.name,()=>currentChoice()&&
-        renderSingleImport(child.id,folderPath,file,listed,remoteFolder,baiduImportChild(dir,child)));
+        renderSingleImport(child.id,folderPath,file,listed,remoteFolder,importChildPin(dir,child)));
       button(choices,t("cancelFill"),()=>{if(!currentChoice())return;importLoad++;importPanel.replaceChildren()});
       let submitted=false;
       const confirm = button(choices,t("importConfirm"),async()=>{
@@ -2095,7 +2096,7 @@
       if (!res.ok) { add(importPanel,"p",t("importUnavailable")); return; }
       const dir=await res.json();
       if (!current()) return;
-      if(provider==="baidu"&&!baiduImportTarget(res,dir,folder,from)){
+      if(provider==="baidu"&&!validImportTarget(res,dir,folder,from)){
         add(importPanel,"p",t("importUnavailable"));
         return;
       }
@@ -2108,7 +2109,7 @@
       const choices=add(importPanel,"div");
       choices.className="actions";
       if(folder!=="root")button(choices,t("rootCompare"),()=>reviewing(choices)&&renderCloudBatch("root",[],selected,listed));
-      for(const child of dir.children) button(choices,child.name,()=>reviewing(choices)&&renderCloudBatch(child.id,folderPath,selected,listed,baiduImportChild(dir,child)));
+      for(const child of dir.children) button(choices,child.name,()=>reviewing(choices)&&renderCloudBatch(child.id,folderPath,selected,listed,importChildPin(dir,child)));
       // Validate the entire reply before painting even one stored row.
       // A check-destination or not-run ends the writable suffix; existing
       // names are skipped independently, including after a partial failure.

@@ -92,6 +92,8 @@ for (const mode of ["fresh","waiting","waiting-done","waiting-timeout","late-wai
 }
 
 for (const mode of ["fresh","changed","expired","device-expired","wrong-folder","unrelated","timeout","name","version","sha1","sha256","length","late-list","late-status","old-target","import-lost","import-refused","import-done","list-expired","import-ambiguous","import-late","import-201-redirect",
+  "import-path-ok","import-path-classic","import-path-move","import-path-rename","import-path-revision",
+  "import-path-version","import-path-generation","import-path-profile","import-path-redirect","import-path-stale",
   "import-wrong-url","import-no-id","import-revised","import-trashed","import-bad-sha","import-extra",
   "import-parallel","import-parallel-lost","import-new-grant","import-new-folder","import-new-device","import-new-missing"]) {
   test("115 reviewed selection: "+mode,async()=>{
@@ -117,6 +119,10 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
         sha256:other?createHash("sha256").update("two").digest("hex"):sha("sha256"),...edit},201),
       url:origin+prefix+"import",
     });
+    const pathCase=mode.startsWith("import-path-");
+    const parent={id:"d-"+"1".repeat(32),name:"parent",revision:3,parent:"root"};
+    const child={id:"d-"+"2".repeat(32),name:"target",revision:4,parent:parent.id};
+    const mounted=mode==="import-path-classic"?{}:{mountedMedia:"mounted-media-v1"};
     const parallel=mode.startsWith("import-parallel")||mode.startsWith("import-new-");
     const denied=()=>result({code:"cloud_storage_operation_refused"},409);
     let status=connected, release, ready, first=true, review;
@@ -126,7 +132,26 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       if(url==="/api/state")return result({sessionStamp:"local"});
       if(url==="/api/files/folders?parent=root"){
         actions.push("folders");
-        return result({current:{id:"root",name:"library",revision:1},version:2,generation:4,children:[]});
+        return result({current:{id:"root",name:"library",parent:"",revision:1},version:2,generation:4,children:pathCase?[parent]:[]});
+      }
+      if(pathCase&&url==="/api/files/folders?parent="+parent.id){
+        actions.push("parent");
+        return result({current:parent,children:[child],version:2,generation:4,...mounted});
+      }
+      if(pathCase&&url==="/api/files/folders?parent="+child.id){
+        actions.push("target");
+        const dir={current:{...child},children:[],version:2,generation:4,...mounted};
+        switch(mode){
+          case "import-path-move":
+            dir.current.parent="root";dir.current.revision++;dir.version++;dir.generation++;break;
+          case "import-path-rename":dir.current.name="elsewhere";break;
+          case "import-path-revision":dir.current.revision++;break;
+          case "import-path-version":dir.version++;break;
+          case "import-path-generation":dir.generation++;break;
+          case "import-path-profile":delete dir.mountedMedia;break;
+          case "import-path-redirect":return {...result(dir),redirected:true};
+        }
+        return result(dir);
       }
       if(!url.startsWith(prefix))return result({available:false});
       const action=url.slice(prefix.length);
@@ -138,6 +163,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       if(action==="list"&&parallel)return result({coverage:"authorized-subset",entries:[file,another]});
       if(action==="list")return result({coverage:"authorized-subset",entries:[{...file,name:first?"one.txt":"new.txt"}]});
       if(action==="import"){
+        if(pathCase)review=JSON.parse(init.body);
         if(parallel)return JSON.parse(init.body).selected.id===file.id?hold():created(true);
         if(mode==="import-wrong-url")return {...created(),url:origin+"/api/cloud-storage/baidu/import"};
         if(mode==="import-no-id")return created(false,{id:""});
@@ -185,6 +211,37 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
     if(mode==="old-target"||mode.startsWith("import-"))await choose.click();
     const confirm=control("import-confirm");
     actions.length=0;
+    if(pathCase){
+      const folderButton=name=>pane.all().find(n=>n.tag==="button"&&n.textContent===name);
+      await folderButton("parent").click();
+      const oldTarget=folderButton("target");
+      if(mode==="import-path-stale"){
+        await choose.click();
+        await oldTarget.click();
+        assert.deepEqual(actions,["parent","folders"]);
+        assert.ok(control("import-confirm")&&folderButton("parent"));
+        return;
+      }
+      await oldTarget.click();
+      await confirm.click();
+      assert.deepEqual(actions,["parent","target"]);
+      const accepted=control("import-confirm");
+      if(!["import-path-ok","import-path-classic"].includes(mode)){
+        if(accepted)await accepted.click();
+        assert.deepEqual(actions,["parent","target"]);
+        assert.ok(!accepted&&show("importUnavailable"));
+        await choose.click();
+        assert.ok(control("import-confirm")&&folderButton("parent"));
+        assert.deepEqual(actions,["parent","target","folders"]);
+        return;
+      }
+      assert.ok(show("one.txt → library / parent / target"));
+      await accepted.click();
+      assert.deepEqual(review,{selected:file,destination:{parent:child.id,name:file.name,parentRevision:4,version:2,generation:4},confirm:true});
+      assert.ok(show("importSuccess")&&show("SHA-256 "+sha("sha256")));
+      assert.deepEqual(actions,["parent","target","import"]);
+      return;
+    }
     if(mode.endsWith("expired")||mode==="import-refused")status=disconnected;
     if(mode==="wrong-folder")status={...disconnected,folder:"12"};
     if(mode==="late-status")status=null;
