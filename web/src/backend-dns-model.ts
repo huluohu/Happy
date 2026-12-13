@@ -62,12 +62,20 @@ export function backendDNSValidationTarget(
   const placeholder = (host.includes(":") ? `[${host}]` : host) + ":" + port;
   // A private DNS name may resolve to a different host on this very port.
   // Validate the *shape* against the next address of a multi-address IPv4
-  // prefix if its base is the listener. Keep /32 and literal checks intact;
-  // networkValidation still checks the canonical prefix and membership.
-  if (network.enabled && !v6 && placeholder === draft.listen) {
-    const next =
-      host.replace(/\d+$/, (last) => String(Number(last) + 1)) + ":" + port;
-    if (backendTargetInCIDR(next, range)) return next;
+  // prefix if its base is the listener. With dual DNS, even a sole IPv4
+  // collision need not rule out an AAAA-only answer. The server still checks
+  // every resolved address against the listener and the configured ranges.
+  if (!v6 && placeholder === draft.listen) {
+    if (network.enabled) {
+      const next =
+        host.replace(/\d+$/, (last) => String(Number(last) + 1)) + ":" + port;
+      if (backendTargetInCIDR(next, range)) return next;
+    }
+    if (family === "dual") {
+      if (!network.enabled) return `[::1]:${port}`;
+      if (ipv6Prefix(network.target6))
+        return `[${network.target6.split("/")[0]}]:${port}`;
+    }
   }
   return placeholder;
 }

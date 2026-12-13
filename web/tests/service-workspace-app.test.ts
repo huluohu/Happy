@@ -959,3 +959,127 @@ test("private DNS proxy cannot select the listener alone or use it as a literal 
     x.v.app.unmount();
   }
 });
+
+for (const privateRule of [false, true]) {
+  test(`same-port dual DNS can stop and restart an IPv6-only upstream without submitting a placeholder (private=${privateRule})`, async (t) => {
+    const network = privateRule
+      ? {
+          mode: "private-v1",
+          sourceCIDRs: ["10.0.1.0/24"],
+          targetCIDR: "10.0.0.4/32",
+          targetIPv6CIDR: "fd12::/64",
+        }
+      : undefined;
+    const backendDNS = {
+      resolver: "127.0.0.1:53",
+      family: "dual",
+      preferIPv6: false,
+      addresses: [privateRule ? "fd12::9" : "::1"],
+    };
+    const proxy = service("one", {
+      kind: "http",
+      listen: privateRule ? "10.0.0.4:18080" : "127.0.0.1:18080",
+      target: "origin.test:18080",
+      network,
+      backendDNS,
+    });
+    const x = setup([proxy], true, undefined, async (plan) => {
+      plan.after.backendDNS = structuredClone(backendDNS);
+      return plan;
+    });
+    t.after(() => x.v.app.unmount());
+    await flush();
+    for (const enabled of [false, true]) {
+      x.calls.length = 0;
+      await click(x.h.id("service-toggle-one"));
+      await x.submit();
+      const writes = () =>
+        x.calls.filter((c) => ["preview", "execute"].includes(c.path));
+      assert.deepEqual(
+        writes().map((c) => c.path),
+        ["preview"],
+      );
+      const draft = JSON.parse(JSON.stringify(writes()[0]!.body));
+      assert.equal(draft.enabled, enabled);
+      assert.equal(draft.target, proxy.target);
+      assert.deepEqual(draft.network, network);
+      assert.deepEqual(draft.backendDNS, { ...backendDNS, addresses: [] });
+      await click(x.button(m.execute));
+      assert.deepEqual(
+        writes().map((c) => c.path),
+        ["preview", "execute"],
+      );
+      assert.equal(x.current.services[0].enabled, enabled);
+      assert.deepEqual(x.current.services[0].backendDNS, backendDNS);
+    }
+  });
+}
+
+test("dual DNS cannot substitute an invalid private IPv6 range for a colliding listener", async (t) => {
+  const x = setup([
+    service("one", {
+      kind: "http",
+      listen: "10.0.0.4:18080",
+      target: "origin.test:18080",
+      backendDNS: {
+        resolver: "127.0.0.1:53",
+        family: "dual",
+        addresses: ["fd12::9"],
+      },
+      network: {
+        mode: "private-v1",
+        sourceCIDRs: ["10.0.1.0/24"],
+        targetCIDR: "10.0.0.4/32",
+        targetIPv6CIDR: "fd12::/64",
+      },
+    }),
+  ]);
+  t.after(() => x.v.app.unmount());
+  await flush();
+  await click(x.h.id("service-edit-one"));
+  await set(x.h.id("network-target6"), "2001:db8::/64");
+  await x.submit();
+  assert.ok(!x.calls.some((c) => ["preview", "execute"].includes(c.path)));
+});
+
+test("same-port dual DNS cannot bypass a denied server review or reuse the fallback in IPv4 mode", async (t) => {
+  const x = setup(
+    [
+      service("one", {
+        kind: "http",
+        target: "origin.test:18080",
+        backendDNS: {
+          resolver: "127.0.0.1:53",
+          family: "dual",
+          addresses: ["::1"],
+        },
+      }),
+    ],
+    true,
+    undefined,
+    async () => {
+      throw new Error("backend_dns_address_denied");
+    },
+  );
+  t.after(() => x.v.app.unmount());
+  await flush();
+  await click(x.h.id("service-edit-one"));
+  await x.submit();
+  const writes = () =>
+    x.calls.filter((c) => ["preview", "execute"].includes(c.path));
+  assert.deepEqual(
+    writes().map((c) => c.path),
+    ["preview"],
+  );
+  assert.ok(
+    !x.h
+      .nodes()
+      .some((n) => n.type === "button" && n.text?.trim() === m.execute),
+  );
+  await set(x.h.id("backend-dns-family"), "ipv4");
+  await x.submit();
+  assert.deepEqual(
+    writes().map((c) => c.path),
+    ["preview"],
+  );
+});
