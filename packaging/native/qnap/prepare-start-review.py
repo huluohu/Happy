@@ -281,6 +281,10 @@ def render(argv):
     obs = observation(args, pinned(args.observation, args.observation_sha256))
     need(all(match(qdk["HASH"], pin) for pin in (args.policy_sha256, args.state_sha256, args.marker_sha256)),
          "expected three independently reviewed SHA-256 values")
+    # Match owned-start's v2 withOwnerFiles check. Still require the supplied
+    # independent pin; this compares the format, not a live installation.
+    need(args.marker_sha256 == qdk["digest"](b"happy-identity-required-v1\n"),
+         "expected the exact v1 identity-required marker digest")
     owner = wire(dict(format="happy-qnap-reviewed-start-v2", identity=obs, productSHA256=project["files"]["happy"],
                       policySHA256=args.policy_sha256, stateSHA256=args.state_sha256, markerSHA256=args.marker_sha256))
     need(len(owner) <= 16384, "review would exceed the owned-start limit")

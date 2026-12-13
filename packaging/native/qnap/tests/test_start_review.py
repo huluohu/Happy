@@ -14,6 +14,7 @@ import test_prepare_qdk_project as fixture
 
 
 TOOL = fixture.TOOL.with_name("prepare-start-review.py")
+V1_MARKER_SHA = "89829cdd0b4fc8daa2bfc060cfc9db209001d81c00ad53ceaf8dce4a95ef5849"
 
 
 class StartReview(unittest.TestCase):
@@ -44,7 +45,7 @@ class StartReview(unittest.TestCase):
                        "--revision", fixture.REV, "--tree", fixture.TREE, "--qdk-arch", "x86_64",
                        "--uid", "123", "--gid", "456", "--package", self.paths[0],
                        "--app", self.paths[1], "--user-files", self.paths[2],
-                       "--policy-sha256", "1"*64, "--state-sha256", "2"*64, "--marker-sha256", "3"*64]
+                       "--policy-sha256", "1"*64, "--state-sha256", "2"*64, "--marker-sha256", V1_MARKER_SHA]
 
     def observed(self):
         return (json.dumps(self.identity, ensure_ascii=False, separators=(",", ":")).replace("&", r"\u0026")+"\n").encode()
@@ -52,7 +53,7 @@ class StartReview(unittest.TestCase):
     def test_owner_then_separate_actor_exact_wire(self):
         expected = (b'{"format":"happy-qnap-reviewed-start-v2","identity":'+self.obs.read_bytes()[:-1]+
                     b',"productSHA256":"'+b"c"*64+b'","policySHA256":"'+b"1"*64+
-                    b'","stateSHA256":"'+b"2"*64+b'","markerSHA256":"'+b"3"*64+b'"}\n')
+                    b'","stateSHA256":"'+b"2"*64+b'","markerSHA256":"'+V1_MARKER_SHA.encode()+b'"}\n')
         self.assertEqual(self.render(["owner", *self.common]), expected)
         self.assertFalse(self.owner.exists())
         self.owner.write_bytes(expected)
@@ -226,6 +227,43 @@ class StartReview(unittest.TestCase):
                 self.assertEqual(source.tell(), 0)
         data.copy.run_reader.assert_not_called()
         self.assertFalse(data.directory.exists())
+
+    def test_exact_v1_marker_before_either_review_or_handoff(self):
+        args = self.approved_pair()
+        owner, actor = self.owner.read_bytes(), self.actor.read_bytes()
+        approved = fixture.digest(owner)
+        def run(argv):
+            return subprocess.run([sys.executable, "-IB", str(TOOL), *argv], capture_output=True, timeout=5)
+        good = run(["owner", *self.common])
+        self.assertEqual((good.returncode, good.stdout), (0, owner), good.stderr)
+        for label, raw in (("missing-lf", b"happy-identity-required-v1"),
+                           ("crlf", b"happy-identity-required-v1\r\n"),
+                           ("source-marker", self.marker.read_bytes())):
+            # Keep both approval digests internally consistent, just as two
+            # reviewers could do after selecting the wrong marker file.
+            pin = fixture.digest(raw)
+            wrong_owner = owner.replace(V1_MARKER_SHA.encode(), pin.encode())
+            wrong_actor = actor.replace(approved.encode(), fixture.digest(wrong_owner).encode())
+            self.owner.write_bytes(wrong_owner)
+            self.actor.write_bytes(wrong_actor)
+            changed = args.copy()
+            changed[changed.index("--marker-sha256")+1] = pin
+            changed[changed.index("--owner-review-sha256")+1] = fixture.digest(wrong_owner)
+            changed[changed.index("--actor-review-sha256")+1] = fixture.digest(wrong_actor)
+            dest = self.out.with_name("wrong-"+label)
+            changed[-1] = str(dest)
+            for command, end in (("owner","--owner-review"), ("actor","--actor-review"), ("handoff",None)):
+                with self.subTest(marker=label, command=command):
+                    argv = [command, *changed[1:changed.index(end)]] if end else changed
+                    bad = run(argv)
+                    self.assertEqual((bad.returncode, bad.stdout), (1, b""), bad.stderr)
+                    self.assertFalse(dest.exists())
+        self.owner.write_bytes(owner)
+        self.actor.write_bytes(actor)
+        good = run(args)
+        self.assertEqual((good.returncode, good.stdout), (0, b""), good.stderr)
+        self.assertEqual((self.out/"owner.json").read_bytes(), owner)
+        self.assertEqual((self.out/"actor.json").read_bytes(), actor)
 
     def test_handoff_stages_unchanged_approved_launcher_inputs_together(self):
         args = self.approved_pair()
