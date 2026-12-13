@@ -182,6 +182,11 @@ def run_lifetime(directory_fd, executable_fd, argv, ready=None):
             raise ValueError("missing known stopped state")
         # Refuse before invalidating a known stopped installation.
         require_pidfd_custody()
+        # A permitted socket() can still be refused at bind(). Reserve the
+        # private name under the existing transition lock before disturbing
+        # the stopped record. Never remove a competing or ambiguous name.
+        # Only the durable transition below permits listen and child launch.
+        server.bind(base + "/worker.sock")
         journal = os.open("launch.pending", os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                           os.O_CLOEXEC | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
         with os.fdopen(journal, "wb") as committed:
@@ -191,7 +196,6 @@ def run_lifetime(directory_fd, executable_fd, argv, ready=None):
         os.fsync(directory_fd)
         os.unlink("worker.stopped", dir_fd=directory_fd)
         os.fsync(directory_fd)
-        server.bind(base + "/worker.sock")
         os.chmod("worker.sock", 0o600, dir_fd=directory_fd)
         server.listen(4)
         server.settimeout(0.1)

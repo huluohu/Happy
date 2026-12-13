@@ -261,6 +261,87 @@ class OwnedWorkerTest(unittest.TestCase):
                 os.close(executable)
                 os.close(directory)
 
+    def test_bind_refusal_preserves_stop_and_never_removes_a_competing_name(self):
+        import contextlib
+        import fcntl
+        import tempfile
+        from unittest.mock import Mock
+
+        ns = run_lifetime.__globals__
+        for competing in (False, True):
+            with self.subTest(competing=competing), tempfile.TemporaryDirectory() as temp, \
+                    contextlib.ExitStack() as held:
+                directory = os.open(temp, os.O_DIRECTORY | os.O_RDONLY)
+                held.callback(os.close, directory)
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                ns["record_stopped"](directory)
+                stop = Path(temp) / "worker.stopped"
+                original = stop.stat()
+                other = Path(temp) / "worker.sock"
+
+                def refuse(path):
+                    self.assertEqual(path, f"/proc/self/fd/{directory}/worker.sock")
+                    if competing:
+                        other.write_bytes(b"not our endpoint")
+                        raise OSError(errno.EADDRINUSE, "occupied")
+                    raise PermissionError(errno.EPERM, "bind unavailable")
+
+                server = Mock()
+                server.bind.side_effect = refuse
+                with patch.dict(ns, private_socket=lambda: contextlib.nullcontext(server)), \
+                        patch.object(OwnedWorker, "spawn", side_effect=AssertionError("unexpected start")):
+                    with self.assertRaises(OSError) as caught:
+                        run_lifetime(directory, -1, [])
+                self.assertEqual(caught.exception.errno, errno.EADDRINUSE if competing else errno.EPERM)
+                server.listen.assert_not_called()
+                self.assertFalse((Path(temp) / "launch.pending").exists())
+                self.assertTrue(os.path.samestat(stop.stat(), original))
+                self.assertEqual(stop.read_bytes(), ns["STOPPED"])
+                self.assertEqual(ns["confirmed_stopped"](directory), not competing)
+                if competing:
+                    self.assertEqual(other.read_bytes(), b"not our endpoint")
+
+    def test_bind_before_reservation_and_listen_after_durable_transition(self):
+        import contextlib
+        from unittest.mock import Mock, mock_open
+
+        ns = run_lifetime.__globals__
+        events = []
+        server = Mock()
+        server.bind.side_effect = lambda name: events.append(("bind", name))
+        server.listen.side_effect = lambda _: events.append("listen")
+        journal = mock_open()
+        journal.return_value.fileno.return_value = 11
+        journal.return_value.write.side_effect = lambda _: events.append("write")
+
+        def reserve(name, flags, mode, *, dir_fd):
+            events.append(("reserve", name, dir_fd))
+            return 11
+
+        def spawn(*_):
+            events.append("spawn")
+            raise OSError(errno.EIO, "fixture ends at dispatch")
+
+        with patch.dict(ns, private_socket=lambda: contextlib.nullcontext(server),
+                        confirmed_stopped=lambda _: True,
+                        require_pidfd_custody=lambda: events.append("pidfd")), \
+                patch.object(os, "fstat") as info, \
+                patch.object(os, "open", side_effect=reserve), \
+                patch.object(os, "fdopen", journal), \
+                patch.object(os, "fsync", side_effect=lambda fd: events.append(("sync", fd))), \
+                patch.object(os, "unlink", side_effect=lambda name, **kw: events.append(("remove", name))), \
+                patch.object(os, "chmod"), patch.object(OwnedWorker, "spawn", side_effect=spawn):
+            info.return_value.st_mode = 0o40700
+            info.return_value.st_uid = os.geteuid()
+            info.return_value.st_gid = os.getegid()
+            with self.assertRaisesRegex(OSError, "fixture ends"):
+                run_lifetime(10, -1, [])
+        self.assertEqual(events, [
+            "pidfd", ("bind", "/proc/self/fd/10/worker.sock"), ("reserve", "launch.pending", 10),
+            "write", ("sync", 11), ("sync", 10), ("remove", "worker.stopped"), ("sync", 10),
+            "listen", "spawn",
+        ])
+
     def test_missing_pidfd_never_reserves_a_launch(self):
         import contextlib
         ns = run_lifetime.__globals__
