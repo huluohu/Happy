@@ -247,8 +247,8 @@ def qdk_native(path, arch, rev, tree, wanted, *, paired=False):
                 raise ValueError("invalid native QDK control compression") from error
             minimum = re.search(rb'^QTS_MINI_VERSION="([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})"$',
                                 controls["qpkg.cfg"], re.M)
-            need(minimum is not None and controls["qpkg.cfg"] == project["config_bytes"](
-                dict(version=version, minimumQTS=minimum[1].decode("ascii"))), "unexpected QDK configuration")
+            need(minimum is not None, "unexpected QDK configuration")
+            expected_cfg = project["config_bytes"](dict(version=version, minimumQTS=minimum[1].decode("ascii")))
             evidence.update(minimumQTS=minimum[1].decode("ascii"),
                             routinesSHA256=sha256(controls["package_routines"]).hexdigest(),
                             installerSHA256=sha256(controls["qinstall.sh"]).hexdigest())
@@ -285,6 +285,14 @@ def qdk_native(path, arch, rev, tree, wanted, *, paired=False):
             need(evidence["actorHelperSHA256"] != wanted, "local actor helper must be distinct from Happy")
             with select(tar, "./Happy-local-actor.sh", project["LIMITS"]["Happy.sh"]) as stream:
                 evidence["actorHookSHA256"] = file_digest(stream, "sha256").hexdigest()
+            if paired:
+                with select(tar, "./share/source.json", 1 << 20) as stream:
+                    marker = file_digest(stream, "sha256").hexdigest()
+                expected_cfg += project["actor_config"](
+                    {"amd64":"x86_64", "arm64":"arm_64"}[arch], wanted, marker,
+                    evidence["serviceSHA256"], evidence["actorHookSHA256"], evidence["actorHelperSHA256"])
+        if paired:
+            need(controls["qpkg.cfg"] == expected_cfg, "unexpected QDK configuration")
     return evidence
 
 

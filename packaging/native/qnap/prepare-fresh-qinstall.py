@@ -287,9 +287,77 @@ def guard_unregistration(vendor):
     return vendor
 
 
+# QDK copies qpkg.cfg into the control archive. Clear inherited state
+# before sourcing that reviewed file. A missing marker cannot convert a
+# staged local actor into an ordinary auto-start installation.
+LOCAL_CONTROL = rb"""
+happy_actor_v1=
+. qpkg.cfg
+readonly happy_actor_v1
+
+happy_qdk_profile_matches() (
+    root=$SYS_QPKG_DIR
+    if [ -z "$happy_actor_v1" ]; then
+        for item in "$root/Happy-local-actor.sh" "$root/bin/happy-qnap-owned-start"; do
+            [ ! -e "$item" ] && [ ! -L "$item" ] || exit 1
+        done
+        exit 0
+    fi
+    [ "$SYS_QPKG_SERVICE_ENABLED" = FALSE ] &&
+        [ "$root" = "$SYS_QPKG_INSTALL_PATH/Happy" ] || exit 1
+    for dir in "$root" "$root/bin" "$root/share"; do
+        [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(cd -P "$dir" && pwd -P)" = "$dir" ] || exit 1
+        case "$(/bin/stat -c '%u:%a' "$dir")" in 0:755|0:750|0:700) ;; *) exit 1 ;; esac
+    done
+    observed=$SYS_CPU_ARCH
+    for name in bin/happy share/source.json Happy.sh Happy-local-actor.sh bin/happy-qnap-owned-start; do
+        file=$root/$name
+        mode=755
+        [ "$name" != share/source.json ] || mode=644
+        [ -f "$file" ] && [ ! -L "$file" ] &&
+            [ "$(/bin/stat -c '%u:%a:%h' "$file")" = "0:$mode:1" ] || exit 1
+        digest=$(PATH=/bin:/usr/bin sha256sum < "$file") || exit 1
+        observed=$observed:${digest%% *}
+    done
+    [ "$observed" = "$happy_actor_v1" ]
+)
+"""
+LOCAL_LINKS = rb"""
+    happy_qdk_profile_matches || exit 1
+    if [ -n "$happy_actor_v1" ]; then
+        disable_qpkg && happy_qdk_field Enable FALSE || exit 1
+    fi
+    link_start_stop_script
+"""
+LOCAL_STATUS = rb"""
+set_qpkg_status(){
+    happy_qdk_profile_matches || return 1
+    if [ -n "$happy_actor_v1" ]; then
+        happy_qdk_registry FALSE
+        return $?
+    fi
+"""
+
+
+def guard_local_actor(vendor):
+    for old, new in (
+        (b"\n. qpkg.cfg\n", LOCAL_CONTROL),
+        (b"\n\tget_qpkg_status\n",
+         b'\n\tif [ -n "$happy_actor_v1" ]; then SYS_QPKG_SERVICE_ENABLED=FALSE; else get_qpkg_status; fi\n'),
+        (b"\n\tlink_start_stop_script\n", LOCAL_LINKS),
+        (b"\n\thappy_qdk_registry || exit 1\n",
+         b'\n\tif [ -n "$happy_actor_v1" ]; then happy_qdk_registry FALSE; else happy_qdk_registry; fi || exit 1\n'),
+        (b"\nset_qpkg_status(){\n", LOCAL_STATUS),
+    ):
+        QDK.need(vendor.count(old) == 1, "unexpected QDK activation structure")
+        vendor = vendor.replace(old, new, 1)
+    return vendor
+
+
 def patch_approved(vendor, guard):
     QDK.need(QDK.digest(vendor) == INSTALLER_SHA256, "vendor installer is not the exact QDK 2.5.4 input")
-    return guard_unregistration(guard_callback_results(guard_registration(insert_guard(vendor, guard))))
+    cooked = guard_unregistration(guard_callback_results(guard_registration(insert_guard(vendor, guard))))
+    return guard_local_actor(cooked)
 
 
 def write_output(output, raw):

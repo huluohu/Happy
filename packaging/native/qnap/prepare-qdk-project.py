@@ -160,10 +160,25 @@ def output_path(path):
     need(not path.parent.stat().st_mode & 0o022, "unsafe output parent")
 
 
+def source_marker(r):
+    return (json.dumps({"revision":r["revision"],"tree":r["tree"],"sha256":r["files"]["happy"]},sort_keys=True)+"\n").encode()
+
+
+def actor_config(selector, product, marker, service, hook, helper):
+    need(selector in MACHINES and all(match(HASH, x) for x in (product, marker, service, hook, helper)),
+         "invalid package actor marker")
+    return f'happy_actor_v1="{selector}:{product}:{marker}:{service}:{hook}:{helper}"\n'.encode()
+
+
 def config_bytes(r):
-    return ('QPKG_NAME="Happy"\nQPKG_DISPLAY_NAME="Happy"\n'
+    base = ('QPKG_NAME="Happy"\nQPKG_DISPLAY_NAME="Happy"\n'
             f'QPKG_VER="{r["version"]}"\nQPKG_AUTHOR="Happy"\nQPKG_RC_NUM="101"\n'
             f'QTS_MINI_VERSION="{r["minimumQTS"]}"\nQPKG_SERVICE_PROGRAM="Happy.sh"\n').encode()
+    if r.get("format") == ACTOR_FORMAT:
+        files = r["files"]
+        base += actor_config(r["qdkArch"], files["happy"], digest(source_marker(r)),
+                             files["Happy.sh"], files[ACTOR_HOOK], files[ACTOR_HELPER])
+    return base
 
 
 def write_project(project, qbuild_output, stage, files, r):
@@ -174,7 +189,7 @@ def write_project(project, qbuild_output, stage, files, r):
          "input, QDK project and future builds must be disjoint")
     selector = r["qdkArch"]
     config = config_bytes(r)
-    marker = (json.dumps({"revision":r["revision"],"tree":r["tree"],"sha256":r["files"]["happy"]},sort_keys=True)+"\n").encode()
+    marker = source_marker(r)
     roster = {"qpkg.cfg":(0o644,config),"package_routines":(0o644,files["package_routines"]),
               "shared/Happy.sh":(0o755,files["Happy.sh"]),
               "shared/share/happy/THIRD_PARTY_NOTICES.md":(0o644,files["THIRD_PARTY_NOTICES.md"]),

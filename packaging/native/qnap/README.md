@@ -175,13 +175,29 @@ the reviewed project. It does not execute package hooks or install the
 QPKG. This is an **unsigned fresh-install candidate**, not evidence of QTS
 acceptance, registration, process supervision or working upgrades.
 
-During a fresh install, the guarded installer reads back Happy's name,
+For an ordinary fresh install, the guarded installer reads back Happy's name,
 version, install path, service path and priority before the post-install
 hook and again before setting the enabled flag. Startup also requires a
 matching enabled record. If the final readback fails, the service may
 already be running. Review App Center and the service state before any
 retry; do not reinstall over a partial registration. These field checks
 do not lock App Center or confirm HTTPS readiness.
+
+An explicitly selected `--with-local-actor` project instead leaves the vendor
+service **disabled**. Its generated `qpkg.cfg` binds the architecture, product,
+source marker, vendor service, local hook and retained helper. Before linking
+the service, the guarded installer compares the installed files, writes
+`Enable=FALSE` and requires matching readback. The setting must still match
+after registration and after the reviewed post-install hook. Keep both vendor
+hooks and package routines free of independent start or enable actions.
+If checks fail, treat the installation as incomplete; do not switch to the
+ordinary profile or enable a second manager as a workaround. Regenerate old
+local actor projects from approved inputs rather than editing their controls.
+
+The disabled flag does not prove a process has exited. Before using the
+explicit launcher below, verify sole custody, obtain both independent start
+approvals and check the package account and both persistent roots. The
+installer does not enroll a user, grant access or start the local actor.
 
 ## Persistent roots and removal
 
