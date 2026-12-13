@@ -68,7 +68,9 @@ const plan = ref<DAVSyncPreview | null>(null);
 const receipt = ref<DAVSyncReceipt | null>(null);
 const error = ref("");
 const unconfirmed = ref(false);
+let catalogRevision: number | undefined;
 const last = ref<{
+  revision: number;
   observation: DAVSyncObservation;
   from: string;
   to: string;
@@ -104,11 +106,17 @@ const valid = computed(
           .size === conflictNames().length)),
 );
 function reset() {
+  retireDraft();
+  forgetResult();
+}
+function retireDraft() {
   pending?.abort();
   pending = null;
   busy.value = false;
   choices.value = null;
-  forgetResult();
+  catalogRevision = undefined;
+  findings.value = null;
+  inspectFailed.value = false;
   clearSelection();
 }
 function clearSelection() {
@@ -149,7 +157,12 @@ watch(() => [props.active, props.session, props.owner], reset, {
 watch(
   () => props.blocked,
   (blocked) => {
-    if (blocked) reset();
+    if (!blocked) return;
+    // A concurrent native operation blocks this panel, not the original
+    // owner's right to manually check a dispatched copy after it ends.
+    if (!last.value || receipt.value?.state === "completed") return reset();
+    if (!receipt.value) unconfirmed.value = true;
+    retireDraft();
   },
   { flush: "sync" },
 );
@@ -200,9 +213,12 @@ async function run(
         ].includes(code)
       )
         unconfirmed.value = true;
-      else if (code === "dav_sync_disabled") error.value = "disabled";
-      else if (code === "dav_source_revision_changed") error.value = "changed";
-      else error.value = "denied";
+      else {
+        if (apply) last.value = null;
+        if (code === "dav_sync_disabled") error.value = "disabled";
+        else if (code === "dav_source_revision_changed") error.value = "changed";
+        else error.value = "denied";
+      }
     }
   } finally {
     if (pending === controller) {
@@ -226,6 +242,8 @@ function open() {
     if (!current()) return;
     const list = await loadDAVCatalog(actor, signal);
     if (!current()) return;
+    if (last.value && list.revision !== last.value.revision) last.value = null;
+    catalogRevision = list.revision;
     choices.value = list.sources;
     if (reload) return;
     from.value = list.active;
@@ -283,17 +301,23 @@ function apply(approved: DAVSyncPreview) {
   plan.value = null;
   return run(async (signal, current) => {
     forgetResult();
-    if (approved.observation?.entries.some((entry) => !entry.directory)) {
+    const returned = await applyDAVSync(approved, getActor(), signal, () => {
+      if (
+        !current() ||
+        catalogRevision === undefined ||
+        !approved.observation?.entries.some((entry) => !entry.directory)
+      )
+        return;
       const { selection } = approved.observation;
       const endpoint = (id: string) =>
         choices.value?.find((item) => item.id === id)?.collection ?? id;
       last.value = {
+        revision: catalogRevision,
         observation: approved.observation,
         from: endpoint(selection.from),
         to: endpoint(selection.to),
       };
-    }
-    const returned = await applyDAVSync(approved, getActor(), signal);
+    });
     if (current()) receipt.value = returned;
   }, true);
 }

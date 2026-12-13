@@ -98,6 +98,7 @@ async function request(
     | DAVSyncSelection
     | { planId: string; confirm: true }
     | { observation: string },
+  onApplyDispatch?: () => void,
 ): Promise<unknown> {
   const headers = managementHeaders(base + suffix);
   if (
@@ -108,7 +109,7 @@ async function request(
     throw Error("files_forbidden");
   const lifetime = AbortSignal.any([signal, AbortSignal.timeout(100_000)]);
   lifetime.throwIfAborted();
-  const res = await fetch("/api/" + base + suffix, {
+  const pending = fetch("/api/" + base + suffix, {
     method: body ? "POST" : "GET",
     headers: {
       ...headers,
@@ -121,6 +122,8 @@ async function request(
     credentials: "same-origin",
     signal: lifetime,
   });
+  if (suffix === "/apply") onApplyDispatch?.();
+  const res = await pending;
   lifetime.throwIfAborted();
   if (res.status === 403 || res.status === 401) throw Error("files_forbidden");
   if (res.status === 404) throw Error("dav_sync_disabled");
@@ -477,6 +480,7 @@ export async function applyDAVSync(
   plan: DAVSyncPreview,
   authority: DAVCatalogAuthority,
   signal: AbortSignal,
+  onDispatch?: () => void,
 ): Promise<DAVSyncReceipt> {
   if (!id.test(plan.id)) invalid();
   const expected = [...plan.missing, ...(plan.reverseMissing ?? [])];
@@ -485,10 +489,13 @@ export async function applyDAVSync(
   const allDirs = [...plannedDirectories, ...plannedReverse];
   const checkName = plan.createDirectories ? treeName : name;
   const r = record(
-    await request("/apply", authority, signal, {
-      planId: plan.id,
-      confirm: true,
-    }),
+    await request(
+      "/apply",
+      authority,
+      signal,
+      { planId: plan.id, confirm: true },
+      onDispatch,
+    ),
   );
   const receiptDirs = (
     raw: unknown,

@@ -2993,3 +2993,187 @@ for (const mode of [
     assert.equal(writes, mode === "queued" ? 0 : 1);
   });
 }
+
+for (const mode of [
+  "original",
+  "changed",
+  "owner",
+  "unsubmitted",
+  "sync throw",
+  "outstanding",
+  "catalog",
+]) {
+  test("DAV inspection after a native folder operation: " + mode, async (t) => {
+    const sources = ["a", "b"].map((c) => ({
+      id: "dav-" + c.repeat(32),
+      collection: "https://" + c + ".example/",
+      caSha256: c.repeat(64),
+      privateLan: false,
+    }));
+    const ref = "1".repeat(64);
+    const requests: string[] = [];
+    const native = deferred(),
+      late = deferred();
+    let revision = 1;
+    const json = (data: unknown, status = 200) => {
+      const body = JSON.stringify(data);
+      return new Response(body, {
+        status,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+      });
+    };
+    let issued = 0;
+    const h = setup(
+      t,
+      (path, body) => {
+        if (path === "/api/files/folders?parent=root")
+          return {
+            version: 2,
+            generation: 2,
+            current: { id: "root", name: "root", parent: "", revision: 2 },
+            children: [],
+          };
+        if (path === "/api/files/folders/create") return native.promise;
+        if (!path.startsWith("/api/files/dav-source/")) return;
+        const route = path.slice("/api/files/dav-source/".length);
+        requests.push(route);
+        if (route === "sync") return json({ ready: true });
+        if (route === "registry/catalog")
+          return json({
+            active: sources[0]!.id,
+            editable: true,
+            revision,
+            sources,
+          });
+        if (route === "sync/preview")
+          return json({
+            id: String(++issued).repeat(48),
+            observation: ref,
+            plan: {
+              digest: "c".repeat(64),
+              subdirectories: 0,
+              occupied: [],
+              missing: [
+                { name: "invoice.txt", directory: false, etag: '"q4"' },
+              ],
+            },
+          });
+        if (route === "sync/apply")
+          return mode === "outstanding"
+            ? late.promise
+            : Promise.reject(Error("lost original"));
+        assert.equal(route, "sync/inspect");
+        assert.deepEqual(body, { observation: ref });
+        if (mode === "changed") return json({}, 412);
+        return json({
+          observation: ref,
+          checks: [
+            {
+              name: "invoice.txt",
+              toSource: false,
+              bytes: 3,
+              sha256: "c".repeat(64),
+              state: "bytesMatch",
+            },
+          ],
+        });
+      },
+      [
+        "./FileBrowserDAVPane.vue",
+        "./DAVSyncPanel.vue",
+        "./OwnedFoldersPane.vue",
+      ],
+    );
+    const node = (id: string) =>
+      h.nodes().find((n) => n.props["data-testid"] === "dav-sync-" + id);
+    const rendered = () =>
+      h
+        .nodes()
+        .map((n) => n.text ?? "")
+        .join(" ");
+    await flush();
+    await click(h.id("nav-files"));
+    await click(h.id("owned-folders-toggle"));
+    await click(node("open")!);
+    node("source-folder")!.props["onUpdate:modelValue"]("archive/Q4");
+    await flush();
+    await click(node("preview")!);
+    let old = node("apply")!.props.onClick;
+    let sent: Promise<unknown> | undefined;
+    if (mode === "sync throw") {
+      const current = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        if (String(url).endsWith("/sync/apply")) throw Error("before send");
+        return current(url, init);
+      };
+      await click(node("apply")!);
+      globalThis.fetch = current;
+    } else if (mode === "outstanding") {
+      sent = click(node("apply")!);
+      await flush();
+      assert.equal(requests.at(-1), "sync/apply");
+    } else if (mode !== "unsubmitted") {
+      await click(node("apply")!);
+      assert.ok(node("inspect"));
+      node("source-folder")!.props["onUpdate:modelValue"]("next");
+      await flush();
+      await click(node("preview")!);
+      old = node("apply")!.props.onClick;
+    }
+    const before = requests.slice();
+    await set(h.id("owned-folder-name"), "Invoices");
+    const waiting = h
+      .id("owned-folder-form")
+      .props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.equal(h.componentView("DAVSyncPanel.vue").props.blocked, true);
+    assert.equal(node("inspect"), undefined);
+    assert.doesNotMatch(rendered(), /archive\/Q4/);
+    native.resolve(
+      json(
+        {
+          id: "d-" + "2".repeat(32),
+          parent: "root",
+          name: "Invoices",
+          revision: 1,
+        },
+        201,
+      ),
+    );
+    await waiting;
+    await flush();
+    if (mode === "owner") {
+      h.current.ownerStamp = "d".repeat(64);
+      await h.refresh();
+    }
+    if (sent) {
+      late.reject(Error("retired wait"));
+      await sent;
+      await flush();
+    }
+    await old();
+    await flush();
+    assert.deepEqual(requests, before);
+    assert.equal(node("apply"), undefined);
+    if (mode === "owner" || mode === "unsubmitted" || mode === "sync throw") {
+      assert.equal(node("inspect"), undefined);
+      return;
+    }
+    assert.ok(node("inspect"), "original readback remains available");
+    assert.match(rendered(), /archive\/Q4/);
+    if (mode === "catalog") {
+      revision++;
+      await click(node("open")!);
+      assert.equal(node("inspect"), undefined);
+      assert.deepEqual(requests, [...before, "sync", "registry/catalog"]);
+      return;
+    }
+    await click(node("inspect")!);
+    assert.deepEqual(requests, [...before, "sync/inspect"]);
+    assert.equal(/与原复制内容一致/.test(rendered()), mode !== "changed");
+    assert.match(rendered(), /结果未完全确认/);
+  });
+}
