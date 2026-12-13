@@ -272,7 +272,7 @@ def launch(app, exe, lock, media, expected, recheck):
         os.close(lease)
 
 
-def retire_status_receipt(marker, callback_lock):
+def retire_status_receipt(marker, callback_lock, *, review=None, approved=None):
     # Every callback holds the same package lock until it consumes its reply.
     # The monitor never modifies a running-* receipt after publishing it.
     require(os.path.samestat(os.fstat(callback_lock), marker.parent.parent.lstat()))
@@ -291,7 +291,17 @@ def retire_status_receipt(marker, callback_lock):
                     and os.path.samestat(observed, os.fstat(held)))
             current = os.stat(name, dir_fd=directory, follow_symlinks=False)
             require(os.path.samestat(observed, current) and observed.st_ctime_ns == current.st_ctime_ns)
+            if review is not None:
+                digest = review(os.fstat(directory), name, current)
+                if approved is None:
+                    return digest
+                require(approved == digest and os.path.samestat(os.fstat(directory), marker.lstat())
+                        and os.listdir(directory) == [name])
+                final = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                require(os.path.samestat(current, final) and current.st_ctime_ns == final.st_ctime_ns)
             os.unlink(name, dir_fd=directory)
+            if review is not None:
+                os.fsync(directory)
         finally:
             os.close(held)
     finally:

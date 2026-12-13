@@ -827,6 +827,33 @@ archive can invalidate the check even with identical bytes. Keep both
 disks and the original backup if it fails. Neither command grants launch,
 performs migration, proves version compatibility or authorizes rollback.
 
+### Recover an interrupted status check without stopping the worker
+
+Use this only when the status caller has exited after the monitor published
+one private `active/running-<nonce>` reply and the worker lease is still busy.
+Use a separately authorized Happy package-user session **outside** all DSM
+callbacks, with the reviewed installed binary and the package environment
+described above. Do not delete files by hand. No launch grant is changed.
+
+```sh
+tool=/var/packages/Happy/target/share/happy/maintenance/configure-launch.py
+/usr/bin/python3 -IBS "$tool" --binary-sha256 "$APPROVED_ELF_SHA256" --confirm inspect-status-reply
+```
+
+Inspect does not consume the reply. Independently review this installation
+and the interrupted request before approving the printed digest. For that
+specific reply only, use:
+
+```sh
+/usr/bin/python3 -IBS "$tool" --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --confirm retire-status-reply --status-sha256 "$APPROVED_STATUS_SHA256"
+```
+
+This retires just the reviewed reply, not a pending request or a stop
+record. A changed reply or package, busy callback or missing worker lease
+requires a fresh investigation. Neither command sends a service command or
+proves health. Request **status** separately in Package Center afterward.
+
 ### Service and upgrade behavior
 
 The service callback accepts `start`, `status` and `stop`. Status 0 requires

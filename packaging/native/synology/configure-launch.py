@@ -13,6 +13,7 @@ import argparse
 from contextlib import ExitStack
 import ctypes
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import pwd
@@ -66,7 +67,38 @@ def withdraw(app, directory, pin, check_identity):
     require("enable" not in os.listdir(directory))
 
 
-def configure(pin, *, revoke=False, grant_id=None, resume=False):
+def status_reply(target, app, lock, directory, pin, check_identity, approved):
+    # The worker already holds the application lease. The caller holds the
+    # separate callback lock, excluding any ordinary status/stop/start caller.
+    marker = app/"active"
+    binary = target/"bin"/"happy"
+    original = binary.lstat()
+
+    def identity(st):
+        return st.st_dev, st.st_ino, st.st_ctime_ns
+
+    with hooks["product"](target, pin) as exe, \
+            hooks["regular"](app/"enable", {os.getuid()}, 0o600, 65) as grant:
+        require(grant.read(66) == (pin+"\n").encode("ascii"))
+        authorization = identity(os.fstat(grant.fileno()))
+        hooks["folder"](marker, {os.getuid()}, 0o700)
+
+        def review(active, name, reply):
+            check_identity()
+            require(identity(original) == identity(os.fstat(exe.fileno())) == identity(binary.lstat())
+                    and authorization == identity(os.fstat(grant.fileno())) == identity((app/"enable").lstat())
+                    and identity(active) == identity(marker.lstat())
+                    and not hooks["stopped"](app, os.fstat(directory)))
+            fields = ("happy-dsm-status-reply-v1", pin, identity(original), authorization,
+                      identity(os.fstat(lock)), identity(os.fstat(directory)), identity(active), name, identity(reply))
+            return hashlib.sha256(repr(fields).encode("ascii")).hexdigest()
+
+        return hooks["retire_status_receipt"](marker, lock, review=review, approved=approved)
+
+
+def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, approved=None):
+    require(not reply or not (revoke or grant_id or resume))
+    require(approved is None or reply and re.fullmatch("[a-f0-9]{64}", approved))
     finish = grant_id is not None and not resume
     require(not resume or grant_id is not None)
     require(grant_id is None or not revoke and re.fullmatch(r"(?:0|[1-9][0-9]*):[1-9][0-9]*", grant_id))
@@ -91,6 +123,10 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False):
                 hooks["folder"](app, {actor.pw_uid}, 0o700)
                 require(os.path.samestat(os.fstat(lock), var.lstat())
                         and os.path.samestat(os.fstat(directory), app.lstat()))
+
+            if reply:
+                check_identity()
+                return status_reply(target, app, lock, directory, pin, check_identity, approved)
 
             def stopped():
                 check_identity()
@@ -232,7 +268,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--binary-sha256", action="append", required=True, help="approved installed Happy ELF digest")
     parser.add_argument("--confirm", action="append", choices=["allow-manual-start", "revoke-manual-start",
-                                                             "finish-manual-start", "finish-staged-manual-start"], required=True)
+                                                             "finish-manual-start", "finish-staged-manual-start",
+                                                             "inspect-status-reply", "retire-status-reply"], required=True)
+    parser.add_argument("--status-sha256", action="append", help="reviewed interrupted status reply; retire only")
     parser.add_argument("--grant-id", action="append", help="reviewed enable or sole staged .launch-* DEV:INO; finish actions only")
     args = parser.parse_args(argv)
     if len(args.binary_sha256) != 1 or len(args.confirm) != 1:
@@ -242,6 +280,16 @@ def main(argv=None):
     resume = args.confirm[0] == "finish-staged-manual-start"
     if len(args.grant_id or []) != int(finish or resume):
         parser.error("only finish actions require one --grant-id DEV:INO")
+    retire = args.confirm[0] == "retire-status-reply"
+    if len(args.status_sha256 or []) != int(retire):
+        parser.error("only retire-status-reply requires one --status-sha256")
+    if retire or args.confirm[0] == "inspect-status-reply":
+        try:
+            digest = configure(args.binary_sha256[0], reply=True, approved=args.status_sha256[0] if retire else None)
+        except (OSError, KeyError, ValueError, TypeError):
+            parser.exit(1, "Status reply not confirmed. Check the current callback and package state.\n")
+        print("Reply retired. Check package status separately." if retire else "status-reply "+digest)
+        return
     try:
         configure(args.binary_sha256[0], revoke=revoke, grant_id=args.grant_id[0] if finish or resume else None, resume=resume)
     except (OSError, KeyError, ValueError, TypeError, RecursionError, subprocess.SubprocessError):

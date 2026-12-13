@@ -37,6 +37,98 @@ class ConfigureLaunch(unittest.TestCase):
         return subprocess.run([sys.executable, "-IBS", str(tool or self.command), *args],
                               env=dict(self.f.env, **env), capture_output=True, timeout=10)
 
+    def interrupted_status(self):
+        f = self.f
+        self.assertEqual(self.call(*self.args).returncode, 0)
+        self.addCleanup(f.invoke, "stop")
+        self.assertEqual(f.invoke("start"), 0)
+        script = f.scripts/"start-stop-status"
+        source = script.read_text()
+        try:
+            # Lose only this status caller after the real owned monitor answered.
+            script.write_text(source.replace("                result.unlink()", "                os._exit(45)"))
+            self.assertEqual(f.invoke("status"), 45)
+        finally:
+            script.write_text(source)
+        receipt, = (f.app/"active").iterdir()
+        self.assertRegex(receipt.name, r"^running-[0-9a-f]{32}$")
+        self.inspect = [*self.args[:-1], "inspect-status-reply"]
+        checked = self.call(*self.inspect)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertRegex(checked.stdout, rb"^status-reply [0-9a-f]{64}\n$")
+        self.retire = [*self.args[:-1], "retire-status-reply", "--status-sha256", checked.stdout.split()[1].decode()]
+        return receipt
+
+    def test_status_reply_recovery_keeps_same_worker_and_authorization(self):
+        receipt = self.interrupted_status()
+        f = self.f
+        before = {p:p.read_bytes() for p in f.app.iterdir() if p.is_file()}
+        active = receipt.parent.stat()
+        self.assertEqual(f.invoke("status"), 4)
+        self.assertEqual(self.call(*self.inspect).stdout.split()[1].decode(), self.retire[-1])
+        self.assertTrue(receipt.exists())
+        self.assertEqual(self.call(*self.retire).returncode, 0)
+        self.assertEqual(list(receipt.parent.iterdir()), [])
+        self.assertTrue(os.path.samestat(active, receipt.parent.lstat()))
+        self.assertEqual({p:p.read_bytes() for p in f.app.iterdir() if p.is_file()}, before)
+        self.assertNotEqual(self.call(*self.retire).returncode, 0)
+        self.assertEqual(f.invoke("status"), 0)
+        self.assertEqual((f.app/"worker-started").read_bytes(), b"worker\n")
+
+    def test_status_reply_refuses_callback_pending_stop_and_replaced_receipt(self):
+        receipt = self.interrupted_status()
+        f = self.f
+        def refuse(*args, **env):
+            original = receipt.lstat()
+            self.assertNotEqual(self.call(*args, **env).returncode, 0)
+            self.assertTrue(os.path.samestat(original, receipt.lstat()))
+        refuse(*self.retire[:-2])
+        refuse(*self.retire, *self.retire[-2:])
+        refuse(*self.retire[:-1], "0"*64)
+        refuse(*self.retire, SYNOPKG_PKG_STATUS="STOP")
+        refuse("--binary-sha256", "0"*64, *self.retire[2:])
+        fd = os.open(f.var, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            refuse(*self.inspect)
+            refuse(*self.retire)
+        finally:
+            os.close(fd)
+        pending = f.app/("stopped-"+"f"*32)
+        pending.mkdir(0o700)
+        try:
+            refuse(*self.retire)
+        finally:
+            pending.rmdir()
+        replacement = f.base/"replacement-reply"
+        replacement.touch(mode=0o600)
+        replacement.replace(receipt)
+        refuse(*self.retire)
+        self.assertEqual(f.invoke("stop"), 0)
+        self.assertEqual((f.app/"worker-started").read_bytes(), b"worker\n")
+
+    def test_status_reply_prior_review_never_crosses_installations(self):
+        receipt = self.interrupted_status()
+        other = ConfigureLaunch()
+        self.addCleanup(other.doCleanups)
+        other.setUp()
+        different = other.interrupted_status()
+        # Same program and even the same reply name are insufficient.
+        other_reply = different.rename(different.with_name(receipt.name))
+        self.assertNotEqual(other.call(*self.retire).returncode, 0)
+        self.assertTrue(other_reply.exists() and receipt.exists())
+        self.assertEqual(self.call(*self.retire).returncode, 0)
+        self.assertEqual(self.f.invoke("status"), 0)
+
+    def test_status_reply_inactive_marker_is_not_authority(self):
+        receipt = self.interrupted_status()
+        self.assertEqual(self.f.invoke("stop"), 0)
+        receipt.parent.mkdir(0o700)
+        receipt.touch(mode=0o600)
+        self.assertNotEqual(self.call(*self.inspect).returncode, 0)
+        self.assertNotEqual(self.call(*self.retire).returncode, 0)
+        self.assertTrue(receipt.exists())
+
     def test_only_an_explicit_grant_after_install_or_upgrade_and_no_start(self):
         f = self.f
         state = (f.app/"state.json").read_bytes()
