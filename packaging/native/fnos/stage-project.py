@@ -40,7 +40,14 @@ def project_native(archive, commit):
     # runtime-notice inventory may cross the boundary into the FPK.
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         members = {}
+        epoch = None
         for member in tar:
+            # The pinned native builder writes one USTAR source epoch for
+            # every entry, including members not shipped in the FPK.
+            if epoch is None:
+                epoch = member.mtime
+            need(type(member.mtime) is int and 0 <= member.mtime < (1 << 33)
+                 and member.mtime == epoch, "invalid or mixed native source epoch")
             need(len(members) < 1024 and member.name not in members and member.isreg()
                  and not member.issparse() and member.offset_data + member.size <= 256 << 20,
                  "unexpected native archive layout")
@@ -88,12 +95,20 @@ def project_native(archive, commit):
             data = verified(NOTICES + name, 1 << 20, 0o644)
             need(digest(data) == expected, "runtime notice differs from inventory")
             result["app/share/happy/notices/" + name] = data, 0o644
-        return manifest["sourceTree"], result
+        return manifest["sourceTree"], result, epoch
 
 
-def stage(bundle, sha256, source, version, icons, icon_sha256, large_icon_sha256, output):
+def set_epoch(fd, epoch):
+    timestamp = epoch * 1_000_000_000
+    os.utime(fd, ns=(timestamp, timestamp))
+    need(os.fstat(fd).st_mtime_ns == timestamp, "cannot represent native source epoch")
+
+
+def stage(bundle, sha256, source, version, icons, icon_sha256, large_icon_sha256, output, *, expected_epoch=None):
     config = metadata(version)
-    tree, members = project_native(reviewed(bundle, sha256, 128 << 20), source)
+    tree, members, epoch = project_native(reviewed(bundle, sha256, 128 << 20), source)
+    if expected_epoch is not None:
+        need(type(expected_epoch) is int and epoch == expected_epoch, "native source epoch differs from checkout")
     members.update({name: (value.encode(), 0o644) for name, value in config.items()})
     for name, size, pin in (("ICON.PNG", 80, icon_sha256), ("ICON_256.PNG", 256, large_icon_sha256)):
         data = reviewed(icons / name, pin, 2 << 20)
@@ -120,16 +135,27 @@ def stage(bundle, sha256, source, version, icons, icon_sha256, large_icon_sha256
         dest.parent.mkdir(parents=True, exist_ok=True)
         with dest.open("xb") as f:
             f.write(data)
+            f.flush()
             os.fchmod(f.fileno(), mode)
-    for dest in project.rglob("*"):
+            set_epoch(f.fileno(), epoch)
+    # Stamp directories only after creating their last child, including
+    # the empty wizard directory. Never follow a substituted symlink.
+    for dest in (project, *project.rglob("*")):
         name = str(dest.relative_to(project))
         info = dest.lstat()
         if stat.S_ISDIR(info.st_mode):
-            need(name == "wizard" or any(k.startswith(name + "/") for k in members), "extra directory")
-            dest.chmod(0o755)
+            need(name in (".", "wizard") or any(k.startswith(name + "/") for k in members), "extra directory")
+            fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                need(os.path.samestat(os.fstat(fd), info), "project directory changed")
+                os.fchmod(fd, 0o755)
+                set_epoch(fd, epoch)
+            finally:
+                os.close(fd)
             continue
         need(name in members and stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "extra project member")
         data, mode = members[name]
+        need(info.st_mtime_ns == epoch * 1_000_000_000, "project member epoch mismatch")
         need(stat.S_IMODE(info.st_mode) == mode, "project mode mismatch")
         pin = digest(data)
         reviewed(dest, pin, len(data))

@@ -30,7 +30,9 @@ def match(lock, source, product):
 
 
 def prepare(source, product, bundle, sha256, revision, version, icons, small, large, output):
-    project["stage"](bundle, sha256, revision, version, icons, small, large, output)
+    need(type(source["sourceDateEpoch"]) is int, "missing source epoch")
+    project["stage"](bundle, sha256, revision, version, icons, small, large, output,
+                     expected_epoch=source["sourceDateEpoch"])
     lock = json.loads((output / "Happy.lock.json").read_bytes(), object_pairs_hook=project["unique"])
     match(lock, source, product)
     return lock

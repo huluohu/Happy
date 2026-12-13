@@ -55,7 +55,7 @@ class BuildFPK(unittest.TestCase):
         self.project.setUp()
         self.addCleanup(self.project.doCleanups)
         self.record = {"sha256": fixture["sha"](self.project.elf)}
-        self.source = {"sourceCommit": "1" * 40, "sourceTree": "2" * 40}
+        self.source = {"sourceCommit": "1" * 40, "sourceTree": "2" * 40, "sourceDateEpoch": 0}
 
     def release(self):
         # Only Git/Go provenance is synthetic. Use production staging,
@@ -113,6 +113,53 @@ class BuildFPK(unittest.TestCase):
         self.release()
         return ["--native-version", "v1", "--fnpack", str(self.args[-1]),
                 "--reviewed-stage", str(self.review), "--lock-sha256", fixture["sha"](self.lock.read_bytes())]
+
+    def restamp_native(self, *, mixed=False):
+        self.source["sourceDateEpoch"] = 1797124966
+        path = self.project.args[0]
+        with tarfile.open(path, "r:gz") as archive:
+            rows = [(entry, archive.extractfile(entry).read()) for entry in archive]
+        with tarfile.open(path, "w:gz", format=tarfile.USTAR_FORMAT) as archive:
+            for entry, raw in rows:
+                entry.mtime = self.source["sourceDateEpoch"] + int(mixed and entry.name == "happy-native")
+                archive.addfile(entry, io.BytesIO(raw))
+        self.project.args[1] = fixture["sha"](path.read_bytes())
+
+    def test_reviewed_and_private_stages_keep_native_epoch(self):
+        self.restamp_native()
+        argv = self.stage_request()
+
+        def profile(root):
+            return {str(path.relative_to(root)): path.stat().st_mtime_ns
+                    for path in (root, *root.rglob("*"))}
+
+        reviewed = profile(self.review/"Happy")
+        self.assertTrue({".", "cmd/main", "wizard", "app/bin/happy", "app/libexec/owned-worker.py"} <= reviewed.keys())
+        self.assertEqual(set(reviewed.values()), {self.source["sourceDateEpoch"] * 10**9})
+
+        def inspect(tool, directory):
+            self.assertEqual(profile(directory), reviewed)
+            return self.pack_fixture(tool, directory)
+
+        with patch.dict(self.build.__globals__, pack=inspect), patch("sys.stdout", new=io.StringIO()) as stdout:
+            self.cmd["main"](argv)
+        self.check_output(json.loads(stdout.getvalue()))
+        self.assertEqual(self.lock.read_bytes(), (self.output/"Happy.lock.json").read_bytes())
+
+    def test_mixed_native_member_epochs_do_not_produce_review(self):
+        self.restamp_native(mixed=True)
+        with self.assertRaisesRegex(ValueError, "epoch"):
+            self.project.stage(*self.project.args)
+        self.assertFalse(self.project.out.exists())
+
+    def test_native_epoch_must_match_checkout_before_pack(self):
+        self.restamp_native()
+        self.release()
+        self.source["sourceDateEpoch"] += 1
+        with patch.dict(self.build.__globals__, pack=lambda *_: self.fail("unexpected pack")):
+            with self.assertRaisesRegex(ValueError, "epoch"):
+                self.build(*self.args)
+        self.assertFalse(self.output.exists())
 
     def test_reviewed_stage_rebuilds_in_private_and_publishes_exact_lock(self):
         argv = self.stage_request()
