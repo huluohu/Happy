@@ -1194,6 +1194,8 @@ test("same FTPS resource refresh preserves typed and staged credentials and an e
     ["ftp/status"],
   );
   const reviewed = x.calls.find((call) => call.path === "ftp/preview")!.body;
+  assert.equal(reviewed.version, 2);
+  assert.equal(reviewed.config.MaxSessions, 12);
   const after = x.calls.length;
   x.setModule(savedStatus({ ...r2, revision: 3 }));
   await refresh();
@@ -2013,4 +2015,67 @@ test("FTPS lost Stop masks its old listener and occupancy until the original rec
     x.calls.slice(after).map((c) => c.path),
     ["ftp/status", "ftp/execute", "ftp/receipt", "ftp/status", "ftp/status"],
   );
+});
+
+test("FTPS refresh distinguishes local policy edits from staged material", async (t) => {
+  for (const edited of [false, true]) {
+    await t.test(edited ? "concurrent edits" : "only staged", async (t) => {
+      const saved = await savedFixture();
+      const x = setup();
+      t.after(() => x.view.app.unmount());
+      await flush();
+      x.setModule(savedStatus(saved));
+      const refresh = () => click(x.host.id("ftp-refresh"));
+      const load = () => click(x.host.id("ftp-load-owned-ftps"));
+      await refresh();
+      await load();
+      if (edited) await set(x.host.id("ftp-maxSessions"), "14");
+      await fill(x, false);
+      assert.equal(x.host.id("ftp-prepare").props.disabled, false);
+      const before = x.calls.length;
+      x.setModule(
+        savedStatus({
+          ...saved,
+          revision: 2,
+          config: { ...saved.config, MaxSessions: 12 },
+        }),
+      );
+      await refresh();
+      await refresh();
+      assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+      assert.equal(x.host.id("ftp-maxSessions").value, edited ? "14" : "12");
+      await x.host
+        .nodes()
+        .find((node) => node.type === "form")!
+        .props.onSubmit({ preventDefault() {} });
+      await flush();
+      if (edited) {
+        assert.ok(x.host.id("ftp-reselect-saved"));
+        await load();
+        await click(x.host.id("ftp-keep"));
+        assert.ok(x.host.id("ftp-reselect-saved"));
+        await load();
+        const discard = x.host
+          .nodes()
+          .find(
+            (n) =>
+              n.type === "button" && n.text?.trim() === ftpMessages.en.replace,
+          );
+        assert.ok(discard);
+        await click(discard);
+      }
+      assert.equal(x.host.id("ftp-maxSessions").value, "12");
+      assert.deepEqual(
+        x.calls.slice(before).map((c) => c.path),
+        ["ftp/status", "ftp/status"],
+      );
+      await fill(x);
+      const preview = x.calls.at(-1)!;
+      assert.equal(preview.path, "ftp/preview");
+      assert.equal(preview.body.version, 2);
+      assert.equal(preview.body.config.MaxSessions, 12);
+      assert.ok(x.host.id("ftp-review"));
+      assert.ok(!x.calls.some((c) => c.path === "ftp/execute"));
+    });
+  }
 });

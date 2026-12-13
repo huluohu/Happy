@@ -491,8 +491,17 @@ async function read() {
     );
     const completed = completedStart;
     completedStart = null;
+    // A credential edit is not a policy edit. Never carry the old saved
+    // restrictions into a preview against a newer module revision.
+    const changedPolicy =
+      previous &&
+      saved &&
+      !completed &&
+      JSON.stringify(ftpForm(previous)) !== JSON.stringify(ftpForm(saved));
+    const policyEdited = JSON.stringify(draft) !== baseline;
     if (
       (previous && (!saved || !sameSavedBinding(previous, saved))) ||
+      (changedPolicy && policyEdited) ||
       (completed && (!saved || !savedStartMatches(completed, saved)))
     ) {
       // The former selection is still the user's draft, not authority over
@@ -510,7 +519,12 @@ async function read() {
         !previous ||
         JSON.stringify(previous.subjects) !== JSON.stringify(saved.subjects);
       loaded.value = saved;
-      if (previous && !dirty.value && !plan.value) {
+      if (changedPolicy) {
+        clearStages();
+        if (notice.value === "staged") notice.value = null;
+        if (plan.value?.name === saved.name) clearPlan();
+      }
+      if (previous && (changedPolicy || (!dirty.value && !plan.value))) {
         // The saved form is not a user edit. Keep the accepted read running.
         const policy = ftpForm(saved);
         applyingSavedPolicy = true;
