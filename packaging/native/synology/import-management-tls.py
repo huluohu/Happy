@@ -5,7 +5,11 @@ Run with -IBS under the stopped Happy package account before enabling or
 configuring any service. Use separately approved SHA-256 pins. The private
 input directory must contain only management-ca.pem and management-tls.json.
 Use complete-initial-tls only after interruption between the two publications,
-with the original approved inputs. This does not issue certificates or start Happy.
+with the original approved inputs. Before either publication, finish-staged-tls
+requires the same approved inputs and --staged-tls-id DEV:INO for the reviewed
+.initial-management-tls.pending file. If .initial-management-ca.pending also
+exists, supply its reviewed --staged-ca-id DEV:INO too. Never approve by name
+alone. Incomplete files are not repaired. No issuance or service start.
 """
 import argparse
 from contextlib import ExitStack
@@ -53,7 +57,7 @@ def enrolled(exe, app):
     require(raw == (json.dumps(report, separators=(",", ":"))+"\n").encode("ascii"))
 
 
-def install(binary_pin, source, ca_pin, tls_pin, resume):
+def install(binary_pin, source, ca_pin, tls_pin, resume, staged=None):
     require(all(re.fullmatch("[0-9a-f]{64}", p) for p in (binary_pin, ca_pin, tls_pin)))
     actor = pwd.getpwnam("Happy")
     require(os.getuid() == os.geteuid() == actor.pw_uid > 0
@@ -101,6 +105,9 @@ def install(binary_pin, source, ca_pin, tls_pin, resume):
                 return data, before
 
         initial = {CA, TLS_PENDING} if resume else set()
+        if staged is not None:
+            require(not resume and set(staged) in ({TLS_PENDING}, {TLS_PENDING, CA_PENDING}))
+            initial = set(staged)
         baseline = custody(initial)
         with hooks["regular"](app/"password-policy.json", owners, 0o600, 2 << 20):
             pass
@@ -111,6 +118,33 @@ def install(binary_pin, source, ca_pin, tls_pin, resume):
         require(set(os.listdir(source)) == {CA, TLS})
         pins = {CA:(ca_pin, 64 << 10), TLS:(tls_pin, 96 << 10)}
         inputs = {name:material(source/name, *pins[name]) for name in pins}
+        held = {}
+        if staged is not None:
+            # Refuse an unreviewed slot, even when its bytes happen to match.
+            # Keep the old descriptors until publication to pin both inodes.
+            for name, expected in staged.items():
+                dest = TLS if name == TLS_PENDING else CA
+                stream = stack.enter_context(hooks["regular"](app/name, owners, 0o600, pins[dest][1]))
+                before = stamp(os.fstat(stream.fileno()))
+                require(expected == f"{before[0]}:{before[1]}"
+                        and stream.read(pins[dest][1]+1) == inputs[dest][0])
+                os.fsync(stream.fileno())
+                require(before == stamp(os.fstat(stream.fileno())) == stamp((app/name).lstat()))
+                held[name] = before
+
+        def review_stage():
+            if staged is None:
+                return
+            require(custody(set(held)) == baseline)
+            hooks["folder"](source, owners, 0o700)
+            require(set(os.listdir(source)) == {CA, TLS})
+            require(all(material(source/name, *pins[name]) == inputs[name] for name in pins))
+            for name, expected in held.items():
+                dest = TLS if name == TLS_PENDING else CA
+                require(material(app/name, *pins[dest]) == (inputs[dest][0], expected))
+            with hooks["product"](target, binary_pin) as current:
+                require(os.path.samestat(os.fstat(current.fileno()), os.fstat(exe.fileno())))
+
         require(not checked(exe, "management-tls-check", "--data="+str(source), "--listen=127.0.0.1:16666"))
         require(all(material(source/name, *pins[name]) == inputs[name] for name in pins))
         require(custody(initial) == baseline)
@@ -120,30 +154,47 @@ def install(binary_pin, source, ca_pin, tls_pin, resume):
         rename.restype = ctypes.c_int
 
         def publish(name, dest):
-            material(app/name, *pins[dest])
+            data, identity = material(app/name, *pins[dest])
+            require(data == inputs[dest][0])
+            if staged is not None:
+                require(identity == held[name])
             require(rename(directory, os.fsencode(name), directory, os.fsencode(dest), 1) == 0)
             os.fsync(directory)
 
         if not resume:
+            review_stage()
             for name, dest in ((TLS_PENDING, TLS), (CA_PENDING, CA)):
+                if name in held:
+                    continue
                 fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
                 with os.fdopen(fd, "wb") as out:
                     out.write(inputs[dest][0])
                     out.flush()
                     os.fsync(fd)
+                    if staged is not None:
+                        held[name] = stamp(os.fstat(fd))
             require(custody({CA_PENDING, TLS_PENDING}) == baseline)
             material(app/TLS_PENDING, *pins[TLS])
+            review_stage()
             publish(CA_PENDING, CA)
         # A partial install is not an active TLS profile. Only this exact
         # intermediate shape can be completed with independent approval.
         require(custody({CA, TLS_PENDING}) == baseline)
-        material(app/CA, *pins[CA])
+        _, ca_identity = material(app/CA, *pins[CA])
+        if staged is not None:
+            require(ca_identity[:2] == held[CA_PENDING][:2])
         with hooks["product"](target, binary_pin) as current:
             require(os.path.samestat(os.fstat(current.fileno()), os.fstat(exe.fileno())))
+            if staged is not None:
+                require(custody({CA, TLS_PENDING}) == baseline
+                        and stamp((app/CA).lstat()) == ca_identity
+                        and all(material(source/name, *pins[name]) == inputs[name] for name in pins))
             publish(TLS_PENDING, TLS)
         require(custody({CA, TLS}) == baseline)
-        for name in pins:
-            material(app/name, *pins[name])
+        for name, pending in ((CA, CA_PENDING), (TLS, TLS_PENDING)):
+            _, identity = material(app/name, *pins[name])
+            if staged is not None:
+                require(identity[:2] == held[pending][:2])
 
 
 def main():
@@ -151,13 +202,20 @@ def main():
     for name in ("binary-sha256", "input", "ca-sha256", "tls-sha256"):
         parser.add_argument("--"+name, action="append", required=True)
     parser.add_argument("--confirm", action="append", required=True,
-                        choices=["import-initial-tls", "complete-initial-tls"])
+                        choices=["import-initial-tls", "complete-initial-tls", "finish-staged-tls"])
+    for name in ("staged-tls-id", "staged-ca-id"):
+        parser.add_argument("--"+name, action="append", default=argparse.SUPPRESS, metavar="DEV:INO")
     args = parser.parse_args()
     if any(len(values) != 1 for values in vars(args).values()):
         parser.error("supply each argument exactly once")
+    staged = {name:values[0] for name, values in ((TLS_PENDING, getattr(args, "staged_tls_id", None)),
+                                                (CA_PENDING, getattr(args, "staged_ca_id", None))) if values}
+    if (args.confirm[0] == "finish-staged-tls" and TLS_PENDING not in staged
+            or args.confirm[0] != "finish-staged-tls" and staged):
+        parser.error("provide the reviewed pending file IDs only for finish-staged-tls")
     try:
         install(args.binary_sha256[0], Path(args.input[0]), args.ca_sha256[0],
-                args.tls_sha256[0], args.confirm[0] == "complete-initial-tls")
+                args.tls_sha256[0], args.confirm[0] == "complete-initial-tls", staged or None)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         parser.exit(1, "TLS installation not confirmed. Keep Happy stopped and review any partial files.\n")
     print("Initial local management TLS files installed. Launch remains unauthorized.")

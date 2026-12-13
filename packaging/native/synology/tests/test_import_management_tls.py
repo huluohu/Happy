@@ -166,3 +166,111 @@ dir=${{2#--data=}}
         (self.source/TLS).symlink_to(backup)
         self.assertNotEqual(self.call(), 0)
         self.assertEqual(self.snapshot(), self.state)
+
+    def staged(self, *, both):
+        ca_pending = ".initial-management-ca.pending"
+        normal = self.command.read_text()
+        mark = "                    os.fsync(fd)\n"
+        self.assertEqual(normal.count(mark), 1)
+        halt = "                    if name == " + ("CA_PENDING" if both else "TLS_PENDING") + ": os._exit(46)\n"
+        self.command.write_text(normal.replace(mark, mark + halt))
+        self.assertEqual(self.call(), 46)
+        self.command.write_text(normal)
+        held = {PENDING:self.payload[TLS]}
+        if both:
+            held[ca_pending] = self.payload[CA]
+        self.assertEqual(self.snapshot(), {**self.state, **held})
+        self.assertNotEqual(self.call(), 0)
+        self.assertNotEqual(self.call(*self.args[:-1], "complete-initial-tls"), 0)
+        ids = []
+        for name, flag in ((PENDING, "--staged-tls-id"), (ca_pending, "--staged-ca-id")):
+            if name in held:
+                st = (self.app/name).stat()
+                ids.extend([flag, f"{st.st_dev}:{st.st_ino}"])
+        return [*self.args[:-1], "finish-staged-tls", *ids]
+
+    def test_finish_after_first_file_sync(self):
+        argv = self.staged(both=False)
+        first = (self.app/PENDING).stat()
+        self.assertNotEqual(self.call(*argv, "--staged-ca-id", "1:2"), 0)
+        self.assertNotEqual(self.call(*argv[:-2]), 0)
+        self.assertNotEqual(self.call(*argv, *argv[-2:]), 0)
+        self.assertEqual(self.call(*argv), 0)
+        self.assertTrue(os.path.samestat((self.app/TLS).stat(), first))
+        self.assertEqual(self.snapshot(), {**self.state, **self.payload})
+        self.assertNotEqual(self.call(*argv), 0)
+
+    def test_finish_after_both_file_syncs(self):
+        argv = self.staged(both=True)
+        ca = self.app/".initial-management-ca.pending"
+        first, second = (self.app/PENDING).stat(), ca.stat()
+        self.assertNotEqual(self.call(*argv[:-2]), 0)
+        self.assertNotEqual(self.call(*argv[:-1], "1:2"), 0)
+        self.assertNotEqual(self.call(*self.args, *argv[-4:]), 0)
+        with (self.app/"state.json.lock").open("rb") as locked:
+            fcntl.flock(locked.fileno(), fcntl.LOCK_EX)
+            self.assertNotEqual(self.call(*argv), 0)
+        self.assertEqual(self.call(*argv), 0)
+        self.assertTrue(os.path.samestat((self.app/TLS).stat(), first))
+        self.assertTrue(os.path.samestat((self.app/CA).stat(), second))
+        self.assertEqual(self.snapshot(), {**self.state, **self.payload})
+
+    def test_incomplete_or_substituted_stage_never_published(self):
+        argv = self.staged(both=False)
+        pending = self.app/PENDING
+        for fragment in (b"", b"truncated"):
+            pending.write_bytes(fragment)
+            before = self.snapshot()
+            self.assertNotEqual(self.call(*argv), 0)
+            self.assertEqual(self.snapshot(), before)
+        pending.write_bytes(self.payload[TLS])
+        other = self.var/"same-bytes"
+        other.write_bytes(self.payload[TLS])
+        other.chmod(0o600)
+        other.replace(pending)
+        before = self.snapshot()
+        self.assertNotEqual(self.call(*argv), 0)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_approval_and_staged_identity_rechecked_after_external_checker(self):
+        argv = self.staged(both=True)
+        original = self.snapshot()
+        for index in (1, 5, 7):
+            self.assertNotEqual(self.call(*argv[:index], "0"*64, *argv[index+1:]), 0)
+            self.assertEqual(self.snapshot(), original)
+        source = self.command.read_text()
+        mark = '        require(custody(initial) == baseline)\n'
+        self.assertEqual(source.count(mark), 1)
+        self.command.write_text(source.replace(mark, mark +
+            '        (app/"peer").write_bytes((app/CA_PENDING).read_bytes())\n'
+            '        (app/"peer").chmod(0o600)\n'
+            '        (app/"peer").replace(app/CA_PENDING)\n'))
+        self.assertNotEqual(self.call(*argv), 0)
+        self.assertEqual(self.snapshot(), original)
+
+    def test_staged_does_not_follow_links_or_cross_into_completion(self):
+        argv = self.staged(both=True)
+        ca = self.app/".initial-management-ca.pending"
+        kept = self.var/"saved"
+        ca.rename(kept)
+        ca.symlink_to(kept)
+        self.assertNotEqual(self.call(*argv), 0)
+        self.assertTrue(ca.is_symlink())
+        ca.unlink()
+        kept.rename(self.app/CA)
+        self.assertNotEqual(self.call(*argv), 0)
+        self.assertNotEqual(self.call(*argv[:-2]), 0)
+        self.assertEqual(self.call(*self.args[:-1], "complete-initial-tls"), 0)
+        self.assertEqual(self.snapshot(), {**self.state, **self.payload})
+
+    def test_no_new_ca_if_source_or_checker_has_changed(self):
+        argv = self.staged(both=False)
+        before = self.snapshot()
+        (self.source/CA).write_bytes(b"other")
+        self.assertNotEqual(self.call(*argv), 0)
+        self.assertEqual(self.snapshot(), before)
+        (self.source/CA).write_bytes(self.payload[CA])
+        self.checker("exit 66")
+        argv[1] = self.args[1]
+        self.assertNotEqual(self.call(*argv), 0)
+        self.assertEqual(self.snapshot(), before)

@@ -222,6 +222,25 @@ On a fresh install, use `import-password-policy.py --help` before first
 owner enrollment and `import-management-tls.py --help` immediately after
 enrollment, before configuring services. Invoke each with `/usr/bin/python3
 -IBS`, using independently approved input hashes. Neither grants launch.
+
+If the first `import-management-tls.py` was interrupted, keep Happy stopped
+and **do not grant launch**. Use the same package user, original private
+input directory and independently approved binary, CA and TLS SHA-256 values.
+Repeat the original arguments **except** `--confirm`, choosing one case:
+
+- Before `management-ca.pem` appears, if only the complete
+  `.initial-management-tls.pending` exists, use
+  `--confirm finish-staged-tls --staged-tls-id "$APPROVED_TLS_DEV_INO"`.
+  If `.initial-management-ca.pending` is also present and complete, add
+  `--staged-ca-id "$APPROVED_CA_DEV_INO"`. Each ID is the reviewed file's
+  decimal device and inode (`DEV:INO`).
+- After `management-ca.pem` appears, with only the TLS file still pending,
+  use `--confirm complete-initial-tls` without staged IDs.
+
+Neither command repairs truncated files or replaces published files. If
+both final files exist or the layout differs, do not retry either step.
+Keep the package stopped until the installation has been reviewed.
+
 Supply the independently approved **installed binary** digest, not the SPK
 digest. The host must support Linux `renameat2(RENAME_NOREPLACE)`.
 
