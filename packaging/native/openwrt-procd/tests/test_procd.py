@@ -14,6 +14,13 @@ def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mo
 . "$1"
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
 happy_split_uci() {
+    if [ "$1" = disabled ]; then
+        [ "$#" = 1 ] && [ "$TEST_ACTION" = restart ] &&
+            [ "$TEST_TYPED_ACTIVATION" = 0 ] && [ "$TEST_ENABLED" = 0 ] &&
+            [ "$TEST_SPLIT_PROJECTION" != REFUSE ] || return 1
+        echo disabled
+        return 0
+    fi
     if [ "$TEST_ACTION" = check_storage ] || [ "$TEST_ACTION" = check_https ]; then
         [ "$1" = plan ] && [ "$TEST_TYPED_ACTIVATION" = 0 ] || return 1
     else
@@ -171,6 +178,7 @@ stock_rc_start_shape() {
 }
 start() {
     [ "$TEST_HEALTH_MODE" != registration-drift ] || TEST_FILES_MOUNT_ID=35
+    [ "$TEST_HEALTH_MODE" != registration-enable ] || TEST_TYPED_ACTIVATION=1
     stock_rc_start_shape "$@"
 }
 stop() {
@@ -181,7 +189,8 @@ stop() {
         stop-lost-timeout) TEST_HEALTH_MODE=no-timeout;;
         stop-tls) TEST_TLS_PREFLIGHT=1;;
         stop-disabled) TEST_ENABLED=0;;
-        stop-enabled) TEST_ENABLED=1;;
+        stop-enabled) TEST_ENABLED=1; TEST_TYPED_ACTIVATION=1;;
+        stop-commit-enabled) TEST_TYPED_ACTIVATION=1;;
         stop-port) TEST_PORT=18008;;
         stop-transport) TEST_TRANSPORT=http;;
         stop-files) TEST_FILES_UUID=aceeae14-5755-42ed-8874-abf44d347250;;
@@ -326,6 +335,29 @@ fi
                     self.assertEqual(good.stdout.splitlines().count("stop"), 1)
                     self.assertEqual(good.stdout.splitlines().count("close"), 1)
 
+    def test_restart_only_stops_for_a_disabled_snapshot_when_both_layers_agree(self):
+        # config_get supplies 0 for a missing effective option too. Model the
+        # existing typed reader's independent on-disk and live checks.
+        def disabled(committed, mode="", **options):
+            return invoke("0", "16666", action="restart", typed_activation=committed,
+                          health_mode=mode, **options)
+
+        for committed in ("1", "", "ambiguous"):
+            with self.subTest(committed=committed):
+                denied = disabled(committed)
+                self.assertEqual((denied.returncode, denied.stdout), (1, ""), denied.stderr)
+        denied = disabled("0", split_projection="REFUSE")
+        self.assertEqual((denied.returncode, denied.stdout), (1, ""), denied.stderr)
+        for mode in ("stop-commit-enabled", "registration-enable"):
+            with self.subTest(drift=mode):
+                changed = disabled("0", mode)
+                self.assertEqual((changed.returncode, changed.stdout), (1, "stop\n"), changed.stderr)
+        # Deliberate disable can stop even when disk custody is unavailable.
+        stopped = disabled("0", storage="mounted", mounted="1", custody="1")
+        self.assertEqual((stopped.returncode, stopped.stdout), (0, "stop\n"), stopped.stderr)
+        noop = invoke("0", "16666", action="stock_rc_start_shape", typed_activation="1")
+        self.assertEqual((noop.returncode, noop.stdout), (0, ""), noop.stderr)
+
     def test_restart_keeps_the_pre_stop_plan_or_refuses_without_replacement(self):
         self.assertLessEqual(SCRIPT.stat().st_size, 16384)
         def restart(mode="", **overrides):
@@ -343,13 +375,14 @@ fi
                      "stop-app", "stop-app-remount", "stop-files-remount", "stop-legacy",
                      "stop-overlay", "stop-pending", "stop-enabled"):
             with self.subTest(during=mode):
-                rejected = restart(mode, enabled="0" if mode == "stop-enabled" else "1")
+                initial = dict(enabled="0", typed_activation="0") if mode == "stop-enabled" else {}
+                rejected = restart(mode, **initial)
                 self.assertEqual((rejected.returncode, rejected.stdout), (1, "stop\n"), rejected.stderr)
                 if mode != "stop-failed":
                     self.assertIn("stop", rejected.stderr)
         drift = restart("registration-drift")
         self.assertEqual((drift.returncode, drift.stdout), (1, "stop\n"))
-        disabled = restart(enabled="0")
+        disabled = restart(enabled="0", typed_activation="0")
         self.assertEqual((disabled.returncode, disabled.stdout), (0, "stop\n"))
         for options in ({}, dict(files_uuid=""), dict(storage="overlay", files_uuid="", transport="http")):
             with self.subTest(stable=options):

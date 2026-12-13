@@ -246,7 +246,7 @@ happy_timeout() {
 }
 
 restart() {
-	local happy_restart
+	local happy_restart=
 	happy_timeout || return 1
 	happy_restart=$(happy_service_context &&
 		{ [ "$enabled:$management_transport" != 1:https ] || happy_https_plan restart; } &&
@@ -306,13 +306,15 @@ check_https() (
 
 happy_service_context() {
 	happy_plan=
-	case "${1-}" in ''|plan) ;; *) return 1 ;; esac
 	happy_config_custody || { echo 'Happy: invalid UCI configuration ownership' >&2; return 1; }
 	config_load happy || return 1
 	config_get enabled main enabled 0
-	case "$enabled" in
-		0) [ "${1-}" = plan ] || return 0 ;;
-		1) [ "${1-}" != plan ] || { echo 'Happy: disable first' >&2; return 1; } ;;
+	case "$enabled:${1-}" in
+		0:)
+			[ -z "${happy_restart+x}" ] || happy_split_uci disabled >/dev/null
+			return $? ;;
+		1:plan) echo 'Happy: disable first' >&2; return 1 ;;
+		1:|0:plan) ;;
 		*) echo 'Happy: enabled must be 0 or 1' >&2; return 1 ;;
 	esac
 	config_get port main port 16666
