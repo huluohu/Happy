@@ -1140,6 +1140,74 @@ else:
             return p.stdout.split()[1].decode()
         self.assertEqual(p.stdout, b"")
 
+    def interrupted_final(self, after_sync=False):
+        def fault(source):
+            start, point, rest = source.partition("def publish(parent, pending, name):")
+            self.assertTrue(point)
+            sync = "    os.fsync(parent)\n"
+            stop = "    if name == 'inactive-v2.json': os._exit(74)\n"
+            return start+point+rest.replace(sync, sync+stop if after_sync else stop+sync, 1)
+        self.journal_fixture(fault)
+        cmd = [sys.executable, "-IBS", str(self.offline), "stage-cold-v2",
+               *self.cold_args, *self.target_args, *self.journal_args, "--confirm",
+               "stage-private-plaintext", "--emit-final-review"]
+        p = subprocess.run(cmd, env={}, capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 74, p.stderr)
+        self.assertEqual(p.stdout, b"")
+        self.assertRegex(p.stderr, rb"^pending-review-v1 [0-9]+:[0-9]+ [a-f0-9]{64}\nfinal-review-v1 [a-f0-9]{64}\n$")
+        _, identity, old, _, token = p.stderr.decode().split()
+        final = self.journal/"inactive-v2.json"
+        self.assertEqual(list(self.journal.iterdir()), [final])
+        self.assertNotIn(token, (old, sha(final.read_bytes())))
+        args = ["--confirm", "publish-checkpoint-only", "--final-review-sha256", token]
+        self.checkpoint_call([*args[:2], "--pending-id", identity, "--pending-review-sha256", old])
+        self.checkpoint_call([*args[:-1], old])
+        self.checkpoint_call([*args[:-1], sha(final.read_bytes())])
+        self.checkpoint_call([*args, *args[2:]])
+        self.checkpoint_call([*args, "--pending-id", identity, "--pending-review-sha256", old])
+        return final, args
+
+    def test_lost_final_checkpoint_sync_recovers_only_original_staged_pair(self):
+        final, args = self.interrupted_final()
+        before = final.lstat()
+        ticket = self.checkpoint_call(args, ok=True)
+        self.assertEqual(ticket, sha(final.read_bytes()))
+        self.assertTrue(os.path.samestat(before, final.lstat()))
+        self.assertEqual(before.st_ctime_ns, final.lstat().st_ctime_ns)
+        self.inspect_journal(ticket, "both-staged")
+        self.journal_call(ticket)
+        self.checkpoint_call(args)
+        self.return_inactive(ticket)
+        self.inspect_journal(ticket, "both-staged")
+        self.checkpoint_call(args)
+
+    def test_lost_final_checkpoint_reply_rejects_replacement(self):
+        final, args = self.interrupted_final(after_sync=True)
+        raw = final.read_bytes()
+        self.assertEqual(self.checkpoint_call(args, ok=True), sha(raw))
+        original = final.rename(self.f.base/"saved-checkpoint")
+        final.write_bytes(raw)
+        final.chmod(0o600)
+        self.checkpoint_call(args)
+        self.assertEqual(original.read_bytes(), raw)
+        self.assertEqual(final.read_bytes(), raw)
+
+    def test_lost_final_checkpoint_rechecks_source(self):
+        final, args = self.interrupted_final()
+        with (self.pair/"app.tar").open("ab") as stream:
+            stream.write(b"x")
+        self.checkpoint_call(args)
+        self.assertTrue(final.is_file())
+
+    def test_lost_final_checkpoint_rechecks_candidate(self):
+        final, args = self.interrupted_final()
+        blob = self.targets[1]/".happy-store.incomplete"/(BLOB+".inactive")
+        saved = blob.rename(self.f.base/"saved-blob")
+        blob.write_bytes(saved.read_bytes())
+        blob.chmod(0o600)
+        self.checkpoint_call(args)
+        self.assertTrue(final.is_file())
+
     def pending_journal(self):
         self.journal_fixture()
         self.break_at.write_text("checkpoint")

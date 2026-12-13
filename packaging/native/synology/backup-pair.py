@@ -40,12 +40,12 @@ V2 evidence, authorize a replacement, restore or activate.
 For resumable publication, stage-cold-v2 then finish-inactive-v2 each
 require --journal-dir DIR --journal-id DEV:INO. Finish additionally
 requires the separately retained --journal-sha256 PIN.
-Only stage-cold-v2 --emit-pending-review prints a separate review token
-to stderr before checkpoint publication. If interrupted with only the
-pending journal, finish-staged-checkpoint-v2 takes stage arguments without
---emit-pending-review, --confirm publish-checkpoint-only, --pending-id
-DEV:INO and --pending-review-sha256 PIN from that independently retained
-token. It publishes only the checkpoint. Never infer approval from a file.
+stage-cold-v2 --emit-pending-review prints a pending token to stderr.
+--emit-final-review instead prints both tokens before publication. Retain
+separately. For finish-staged-checkpoint-v2 omit emit flags and confirm
+--confirm publish-checkpoint-only. For pending only use --pending-id DEV:INO
+--pending-review-sha256 PIN. For a lost reply after publication use only
+--final-review-sha256 PIN from final-review-v1. Neither moves candidates.
 inspect-inactive-v2 uses the finish arguments except --confirm. It only
 reports which inactive names exist, not durability or activation.
 To return only these offline copies to staged names, use return-inactive-v2
@@ -376,8 +376,9 @@ def verify_cold(args, candidates=None, journal=None, *, product=None, export_med
         return prepare_cold(record, sha(raw), candidates, original, output, base, seen, device, check, stack, journal,
                             product=product, bytes_only=args.mode == "verify-cold-v2",
                             returning=args.mode == "return-inactive-v2",
-                            inspect=args.mode == "inspect-inactive-v2", emit=bool(args.emit_pending_review),
-                            review=(args.pending_id[0], args.pending_review_sha256[0]) if args.pending_id else None)
+                            inspect=args.mode == "inspect-inactive-v2", emit=args.emit_pending_review or 2*args.emit_final_review,
+                            review=((args.pending_id[0], args.pending_review_sha256[0]) if args.pending_id
+                                    else args.final_review_sha256[0] if args.final_review_sha256 else None))
 
 
 def require_candidate_path(path):
@@ -668,8 +669,15 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id, *, emit=Fal
                                    entry=stamp(st), checkpoint=sha(data))))
         return f"{st.st_dev}:{st.st_ino}", token
 
+    def final_key(data):
+        return sha(canonical(["final-review-v1", sha(data),
+                              [stamp(os.fstat(fd)) for k in ("app", "store")
+                               for fd in (parents[k][1], staged[k][1])]]))
+
+    final = isinstance(review, str)
     if review is not None:
-        name = pending.name
+        if not final:
+            name = pending.name
     elif expected is None:
         need(not os.listdir(log_fd))
         with pending.open("xb") as out:
@@ -683,16 +691,19 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id, *, emit=Fal
                 need(stamp(before) == stamp(pending.lstat())
                      and read(root, pending.name, 4096) == data)
                 print("pending-review-v1", *review_key(before, data), file=sys.stderr, flush=True)
+                if emit == 2:
+                    print("final-review-v1", final_key(data), file=sys.stderr, flush=True)
         publish(log_fd, pending, name)
         expected = sha(data)
     observed = (root/name).lstat()
     raw = encode([observed.st_dev, observed.st_ino])
     if review is not None:
-        need(review_key(observed, raw) == review)
+        need(final or review_key(observed, raw) == review)
         expected = sha(raw)
     need(sha(raw) == expected)
 
     def verify():
+        need(not final or final_key(raw) == review)
         need(os.listdir(log_fd) == [name] and read(root, name, 4096) == raw
              and stamp((root/name).lstat()) == stamp(observed))
     verify()
@@ -725,7 +736,8 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         info = os.fstat(log_fd)
         need(f"{info.st_dev}:{info.st_ino}" == approved)
         if review is not None:
-            need(os.listdir(log_fd) == [".inactive-v2.pending"]
+            name = "inactive-v2.json" if isinstance(review, str) else ".inactive-v2.pending"
+            need(os.listdir(log_fd) == [name]
                  and not os.fstatvfs(log_fd).f_flag & os.ST_RDONLY)
         elif resuming:
             need(os.listdir(log_fd) == ["inactive-v2.json"]
@@ -811,6 +823,9 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         ticket, verify_log = checkpoint(log_fd, ticket, digest, parents, staged, custody,
                                         emit=emit, review=review)
         verify(False)
+        if isinstance(review, str):
+            os.fsync(log_fd)
+            return lambda: verify(False), ticket
         if review is not None:
             # Only recover publication of this one previously synced journal.
             # No destination is renamed or written by this operation.
@@ -1108,11 +1123,12 @@ def main():
                                          "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2",
                                          "finish-staged-checkpoint-v2", "return-inactive-v2"])
     parser.add_argument("--emit-pending-review", action="count", default=0)
+    parser.add_argument("--emit-final-review", action="count", default=0)
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
                  "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
                  "candidate-app", "candidate-store", "candidate-app-id", "candidate-store-id",
                  "catalog-product", "catalog-product-id", "prior-binary-sha256", "next-binary-sha256", "upgrade-sha256",
-                 "journal-dir", "journal-id", "journal-sha256", "pending-id", "pending-review-sha256"):
+                 "journal-dir", "journal-id", "journal-sha256", "pending-id", "pending-review-sha256", "final-review-sha256"):
         parser.add_argument("--"+name, action="append", default=[])
     args = parser.parse_args()
     try:
@@ -1135,8 +1151,8 @@ def main():
         if transition:
             upgrade = (args.prior_binary_sha256[0], args.next_binary_sha256[0],
                        args.upgrade_sha256[0] if args.upgrade_sha256 else None)
-        need(args.emit_pending_review <= int(staging)
-             and len(args.pending_id) == len(args.pending_review_sha256) == int(recovery))
+        need(args.emit_pending_review + args.emit_final_review <= int(staging)
+             and len(args.pending_id) == len(args.pending_review_sha256) == int(recovery)-len(args.final_review_sha256))
         need(len(args.journal_dir) == len(args.journal_id) == int(staging or resume or recovery)
              and len(args.journal_sha256) == int(resume))
         journal = None
