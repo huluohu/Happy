@@ -18,19 +18,36 @@ var errOwnerEnrollmentStatusUnavailable = errors.New("owner_enrollment_status_un
 // Observe only the public authentication mode from the specified local
 // management listener. Do not store or forward the discarded login-intent cookie.
 func runOwnerEnrollmentStatus(args []string, output io.Writer) error {
-	if len(args) != 2 || args[0] != "--listen" || !validManagementAddress(args[1]) {
+	if (len(args) != 2 && len(args) != 6) || args[0] != "--listen" || !validManagementAddress(args[1]) {
 		return errOwnerEnrollmentStatusUsage
 	}
-	transport := &http.Transport{
-		DialContext:            (&net.Dialer{Timeout: time.Second}).DialContext,
-		DisableKeepAlives:      true,
-		DisableCompression:     true,
-		ResponseHeaderTimeout:  time.Second,
-		MaxResponseHeaderBytes: 4096,
+	origin := "http://" + args[1]
+	var transport *http.Transport
+	if len(args) == 6 {
+		// No system-root or plaintext fallback for an explicitly selected
+		// HTTPS installation, including the split-storage container.
+		if args[2] != "--management-origin" || args[4] != "--management-ca" || args[5] == "" {
+			return errOwnerEnrollmentStatusUsage
+		}
+		origin = args[3]
+		var err error
+		transport, err = localManagementProbeTransport(args[1], origin, args[5])
+		if err != nil {
+			return errOwnerEnrollmentStatusUnavailable
+		}
+		transport.DisableCompression = true
+	} else {
+		transport = &http.Transport{
+			DialContext:            (&net.Dialer{Timeout: time.Second}).DialContext,
+			DisableKeepAlives:      true,
+			DisableCompression:     true,
+			ResponseHeaderTimeout:  time.Second,
+			MaxResponseHeaderBytes: 4096,
+		}
 	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := client.Get("http://" + args[1] + "/api/auth/mode")
+	res, err := client.Get(origin + "/api/auth/mode")
 	if err != nil {
 		return errOwnerEnrollmentStatusUnavailable
 	}
