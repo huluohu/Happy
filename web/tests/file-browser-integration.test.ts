@@ -2871,6 +2871,18 @@ for (const mode of [
   "owner",
   "queued",
   "finished",
+  "lost",
+  "lost trash",
+  "lost then unavailable",
+  "lost then read only",
+  "lost then held",
+  "lost then departed",
+  "lost then denied",
+  "lost then auth changed",
+  "lost then unchanged",
+  "lost then mismatch",
+  "lost then refreshed",
+  "conflict",
 ]) {
   test("collapsing a folder during a trash operation: " + mode, async (t) => {
     const folder = {
@@ -2879,7 +2891,8 @@ for (const mode of [
       parent: "root",
       revision: 2,
     };
-    const restore = mode !== "trash";
+    const lost = mode.startsWith("lost");
+    const restore = mode !== "trash" && mode !== "lost trash";
     const item = {
       id: "f-" + "2".repeat(32),
       name: "file.bin",
@@ -2910,15 +2923,27 @@ for (const mode of [
         }
         if (path === "/api/files/folders?parent=" + folder.id) {
           reads.push(folder.id);
-          const row = !writes
+          if (writes && reads.length === 3 && [
+            "lost then unavailable", "lost then read only", "lost then denied",
+          ].includes(mode)) {
+            const code = mode === "lost then unavailable"
+              ? "files_storage_unavailable"
+              : mode === "lost then read only" ? "files_storage_read_only" : "files_forbidden";
+            return new Response(JSON.stringify({ code }), {
+              status: code === "files_forbidden" ? 403 : 503,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          const row = !writes || mode === "lost then unchanged"
             ? item
-            : mode === "different"
+            : mode === "different" || mode === "lost then mismatch"
               ? { ...changed, sha256: "c".repeat(64) }
               : changed;
+          const delta = mode === "lost then unchanged" ? 0 : writes;
           return {
-            version: 3 + writes,
-            generation: 4 + writes,
-            current: { ...folder, revision: 2 + writes },
+            version: 3 + delta,
+            generation: 4 + delta,
+            current: { ...folder, revision: 2 + delta },
             children: [],
             ...(row.trashed ? { trash: [row] } : { items: [row] }),
           };
@@ -2956,6 +2981,22 @@ for (const mode of [
       await pending;
       await flush();
     }
+    if (lost || mode === "conflict") {
+      if (lost) reply.reject(Error("lost response after dispatch"));
+      else reply.resolve(new Response('{"code":"files_conflict"}', {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      }));
+      await pending;
+      await flush();
+      assert.deepEqual(reads, ["root", folder.id]);
+      assert.equal(shown(unknown), lost);
+      if (["lost then unavailable", "lost then read only", "lost then denied"].includes(mode)) {
+        await click(h.button("刷新目录"));
+        await flush();
+        assert.deepEqual(reads, ["root", folder.id, folder.id]);
+      }
+    }
     const before = reads.slice();
     await toggle();
     assert.deepEqual(reads, before);
@@ -2967,16 +3008,34 @@ for (const mode of [
     await pending;
     await flush();
     assert.deepEqual(reads, before);
-    const interrupted = mode !== "queued" && mode !== "finished";
+    const interrupted = !["queued", "finished", "conflict", "lost then denied"].includes(mode);
     assert.equal(shown(unknown), interrupted);
-    if (mode === "owner") {
+    const departed = ["owner", "lost then held", "lost then departed", "lost then auth changed"].includes(mode);
+    if (mode === "lost then held") {
+      h.current.canWrite = false;
+      await h.refresh();
+      assert.equal(shown(unknown), false);
+      h.current.canWrite = true;
+      await h.refresh();
+    } else if (mode === "lost then departed") {
+      await click(h.id("nav-overview"));
+      await click(h.id("nav-files"));
+    } else if (mode === "lost then auth changed") {
+      h.current.identityVersion++;
+      await h.refresh();
+      assert.equal(shown(unknown), false);
+    } else if (mode === "lost then refreshed") {
+      await h.refresh();
+      assert.equal(shown(unknown), true);
+    } else if (mode === "owner") {
       h.current.ownerStamp = "d".repeat(64);
       await h.refresh();
       assert.equal(shown(unknown), false);
     }
     await toggle();
     await flush();
-    const observe = interrupted && mode !== "owner";
+    const observe = interrupted && !departed;
+    const mismatch = ["different", "lost then mismatch", "lost then unchanged"].includes(mode);
     assert.deepEqual(reads, [...before, observe ? folder.id : "root"]);
     assert.equal(
       shown(
@@ -2984,11 +3043,11 @@ for (const mode of [
           ? "已核对目录记录：原文件现位于此目录。"
           : "已核对目录记录：原文件现位于回收站。",
       ),
-      observe && mode !== "different",
+      observe && !mismatch,
     );
     assert.equal(
       shown("当前目录记录与预期不符，无法确认原操作。未重复提交。"),
-      mode === "different",
+      mismatch,
     );
     assert.equal(writes, mode === "queued" ? 0 : 1);
   });

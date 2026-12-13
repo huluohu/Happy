@@ -224,6 +224,7 @@ const trashConfirm = ref<HTMLButtonElement>();
 // can check the transition but cannot establish who performed it.
 type TrashObservation = {
   sent: boolean;
+  awaitingRead?: boolean;
   folder: Folder;
   version: number;
   generation: number;
@@ -888,6 +889,15 @@ async function load(
         (error.code === "files_storage_unavailable" ||
           error.code === "files_storage_read_only");
       if (problem !== "files_busy" && !retryableMount) pendingMedia = null;
+      if (
+        pendingTrashRead?.awaitingRead &&
+        problem !== "files_busy" &&
+        problem !== "connection_unknown" &&
+        problem !== "files_storage_unavailable" &&
+        problem !== "files_storage_read_only" &&
+        problem !== "files_storage_uncertain"
+      )
+        pendingTrashRead = null;
       status.value =
         problem === "files_storage_read_only"
           ? "storageReadOnly"
@@ -907,8 +917,11 @@ async function toggle() {
   if (opened.value) {
     // Closing stops the local wait, not a POST already sent to Happy.
     const interrupted =
-      working.value === "write" && trashItem.value && pendingTrashRead?.sent
-        ? pendingTrashRead
+      pendingTrashRead?.sent &&
+      pendingTrashRead.folder.id === target.value &&
+      (pendingTrashRead.awaitingRead ||
+        (working.value === "write" && trashItem.value))
+        ? { ...pendingTrashRead, awaitingRead: true }
         : null;
     opened.value = false;
     reset();
@@ -1581,6 +1594,14 @@ async function confirmTrash() {
               : "mountUnavailable";
         return;
       }
+      // A lost reply stays eligible for the same explicit directory read.
+      // A queued attempt, completed write or definitive refusal does not.
+      if (
+        pendingTrashRead?.sent &&
+        (code(error) === "connection_unknown" ||
+          code(error) === "files_storage_uncertain")
+      )
+        pendingTrashRead.awaitingRead = true;
       if (code(error) === "files_conflict") pendingTrashRead = null;
       status.value =
         code(error) === "files_conflict" ? "conflict" : "trashUnknown";
