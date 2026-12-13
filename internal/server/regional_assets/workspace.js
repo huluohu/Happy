@@ -173,8 +173,11 @@
       });
       return b;
     };
-    const importPanel = add(pane, "div");
-    importPanel.className = "regional-import";
+    const importArea = add(pane, "div");
+    importArea.className = "regional-import";
+    const importPanel = provider==="baidu"?add(importArea,"div"):importArea;
+    // Keep dispatched local saves separate from the next folder picker.
+    const baiduImports = provider==="baidu"?add(importArea,"div"):null;
     let importLoad = 0;
     let openBaiduScheduleCheck = null;
     let refusedBaiduOutboundGrant = null;
@@ -1833,7 +1836,15 @@
       let submitted=false;
       const confirm = button(choices,t("importConfirm"),async()=>{
         if (generation !== importLoad || listed !== pageGeneration) return;
-        let receipt;
+        let receipt,save;
+        if(baiduImports){
+          if(submitted||!confirm.isConnected)return;
+          submitted=true;
+          save=add(baiduImports,"section");
+          save.setAttribute("role","status");
+          add(save,"p",file.name+" → "+folderPath.join(" / "));
+          receipt=add(save,"p",t("checking"));
+        }
         if(open115){
           if(submitted||!confirm.isConnected)return;
           submitted=true;
@@ -1846,20 +1857,34 @@
           submitted=true;
           alipanImportReceipt={turn:generation,lines:[file.name+" → "+folderPath.join(" / "),t("importCheck")]};
         }
-        choices.replaceChildren();
-        add(importPanel,"p",t("checking"));
+        if(save)importPanel.replaceChildren();
+        else{
+          choices.replaceChildren();
+          add(importPanel,"p",t("checking"));
+        }
         try {
           const response = await req(provider,"import",{
             selected:file,
             destination:{parent:folder,name:file.name,parentRevision:dir.current.revision,version:dir.version,generation:dir.generation},
             confirm:true,
           });
+          if(save&&(response.status!==201||response.redirected!==false||
+             response.url!==window.location.origin+"/api/cloud-storage/baidu/import"))throw Error();
           if(open115&&(response.status!==201||response.redirected))throw Error();
           // A successful fetch is not necessarily this import's creation receipt.
           if(openAli&&(response.status!==201||response.redirected!==false||
              response.url!==window.location.origin+"/api/cloud-storage/alipan-open/import"))throw Error();
           const item=await response.json();
           if (item.name!==file.name || item.bytes!==file.bytes || !/^[a-f0-9]{64}$/.test(item.sha256)) throw Error();
+          if(save){
+            if(!save.isConnected)return;
+            if(typeof item.id!=="string"||!/^f-[0-9a-f]{32}$/.test(item.id)||item.revision!==1||
+               item.trashed!==false||typeof item.sha256!=="string")throw Error();
+            receipt.textContent=t("importSuccess");
+            add(save,"p","ID "+item.id);
+            add(save,"p","SHA-256 "+item.sha256);
+            return;
+          }
           if(open115){
             if(receipt.isConnected){
               receipt.textContent=t("importSuccess");
@@ -1875,6 +1900,11 @@
           add(importPanel,"p","SHA-256 " + item.sha256);
           if(openAli)alipanImportReceipt={turn:generation,lines:[success,"SHA-256 "+item.sha256]};
         } catch (error) {
+          if(save){
+            if(!save.isConnected)return;
+            receipt.textContent=t("importCheck");
+            if(error?.status!==410)return;
+          }
           if(open115&&receipt.isConnected)receipt.textContent=t("importCheck");
           if (generation !== importLoad || listed !== pageGeneration) return;
           if(open115)return retire115(listed,remoteFolder,error,"importCheck");
@@ -2088,6 +2118,7 @@
     const clearCurrentView=()=>{
       actions.replaceChildren();
       alipanLocation?.replaceChildren();
+      baiduImports?.replaceChildren();
       rows.replaceChildren();
       exportPanel.replaceChildren();
       pageGeneration++;

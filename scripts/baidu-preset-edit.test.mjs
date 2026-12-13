@@ -79,7 +79,9 @@ async function scenario(kind){
   const savedNames=[];
   const compare=typeof kind==="string"&&kind.startsWith("compare-source-")?kind.slice("compare-source-".length):"";
   const plainBaidu=compare==="reference"||kind==="disconnect-readonly"||handoff.startsWith("plain-");
-  const batch=typeof kind==="string"&&kind.startsWith("baidu-batch-");
+  const save=kind?.save;
+  let finishSave;
+  const batch=!!save||typeof kind==="string"&&kind.startsWith("baidu-batch-");
   const entries=[{id:"71",name:"keep.txt",bytes:4,kind:"binary"},{id:"72",name:"remove.txt",bytes:6,kind:"binary"}];
   let finishBatch;
   const commits=[];
@@ -188,6 +190,8 @@ async function scenario(kind){
     if(init?.headers?.["X-Happy-Session"]!=="local-fixture")return reject("unexpected session");
     if(method==="GET"&&(url==="/api/files/folders?parent=root"||url==="/api/files/folders?parent="+d)){
       folderReads++;
+      if(save)return result({current:url.endsWith("root")?rootFolder:child,children:url.endsWith("root")?[child]:[],
+        mountedMedia:"mounted-media-v1",version:3,generation:1,items:[],trash:[]});
       if(pickerMode&&(url.endsWith(d)||pickerReply==="root-profile")){
         const current=url.endsWith(d)?child:rootFolder;
         if(pickerReply==="read-only")return result({code:"files_storage_read_only"},503);
@@ -332,6 +336,7 @@ async function scenario(kind){
       savedRestart&&["pair-preset/forget","pair-schedule/start"].includes(route)||
       orphan&&["device-batch/preview","device-batch/commit","verify-file"].includes(route)||
       handoff&&["download","export"].includes(route)||
+      save&&route==="import"||
       batch&&["batch/preview","batch/commit"].includes(route)||
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
       fillLost&&route==="verify-file"||
@@ -430,6 +435,24 @@ async function scenario(kind){
         if(handoff.endsWith("-after-failure"))failStatus=true;
         return data.buffer;
       }};
+    }
+    case "import":{
+      assert.deepEqual(JSON.parse(init.body),{selected:entries[0],confirm:true,
+        destination:{name:"keep.txt",parent:d,parentRevision:2,version:3,generation:1}});
+      return new Promise((resolve,reject)=>{finishSave=()=>{
+        if(save.endsWith("lost"))return reject(Error("missing owned local reply"));
+        const item={id:"f-"+"3".repeat(32),name:"keep.txt",bytes:4,sha256:createHash("sha256").update("keep").digest("hex"),revision:1,trashed:false};
+        if(save==="missing-id")delete item.id;
+        if(save==="wrong-id")item.id=d;
+        if(save==="trashed")item.trashed=true;
+        if(save==="no-trash")delete item.trashed;
+        if(save==="revision")item.revision=2;
+        if(save==="name")item.name="other.txt";
+        if(save==="length")item.bytes++;
+        if(save==="hash")item.sha256="invalid";
+        const url="https://happy.test/api/cloud-storage/baidu/"+(save==="other"?"list":"import");
+        resolve({...result(item),ok:true,status:save==="accepted"?202:save==="generic"?200:201,redirected:save==="redirect",url});
+      };});
     }
     case "batch/preview":
     case "batch/commit":{
@@ -779,7 +802,7 @@ async function scenario(kind){
       addEventListener:(event,fn)=>{if(event==="visibilitychange")visibilityListeners.add(fn);},
       removeEventListener:(event,fn)=>{if(event==="visibilitychange")visibilityListeners.delete(fn);},
       documentElement:{lang:""}, querySelector:()=>null, querySelectorAll:()=>[]},
-    window:{setInterval:fn=>intervals.push(fn),clearTimeout,setTimeout:coldConsent||disconnecting?fn=>consentPolls.push(fn):setTimeout},
+    window:{location:{origin:"https://happy.test"},setInterval:fn=>intervals.push(fn),clearTimeout,setTimeout:coldConsent||disconnecting?fn=>consentPolls.push(fn):setTimeout},
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
@@ -1826,6 +1849,38 @@ async function scenario(kind){
     const all=node=>[node,...node.children.flatMap(all)];
     const control=key=>all(pane).find(x=>x.tag==="button"&&x.textContent.startsWith(env.window.happyRegionalTranslate(key)));
     await pane.querySelector("[data-action=baidu-browse]").click();
+    if(save){
+      const choose=pane.querySelectorAll("[data-action=baidu-import-choose]");
+      await choose[0].click();
+      await all(pane).find(x=>x.tag==="button"&&x.textContent===child.name).click();
+      const confirm=pane.querySelector("[data-action=baidu-import-confirm]");
+      const trace=traces.length;
+      const pending=confirm.click();
+      assert.equal(typeof finishSave,"function");
+      const moved=save.startsWith("next-");
+      if(moved)await choose[1].click();
+      if(save==="detach")await pane.querySelector("[data-baidu-directory-disconnect]").click();
+      const later=all(pane).find(x=>x.textContent?.includes("remove.txt → root"));
+      finishSave();
+      await pending;
+      const valid=save==="stored"||save==="next-stored";
+      const lines=all(pane).map(x=>x.textContent||"").join(" ");
+      if(save==="detach"){
+        assert.ok(!lines.includes("keep.txt →"));
+        assert.ok(!lines.includes(env.window.happyRegionalTranslate("importSuccess")));
+      }else{
+        assert.equal(lines.includes(env.window.happyRegionalTranslate("importSuccess")),valid);
+        assert.equal(lines.includes(env.window.happyRegionalTranslate("importCheck")),!valid);
+        assert.ok(lines.includes("keep.txt → root / new folder"));
+        if(moved)assert.ok(later?.isConnected&&pane.querySelector("[data-action=baidu-import-confirm]"));
+        if(valid)assert.ok(lines.includes("f-"+"3".repeat(32))&&lines.includes(createHash("sha256").update("keep").digest("hex")));
+      }
+      await confirm.listeners.click();
+      const activity=traces.slice(trace).filter(([url])=>save!=="detach"||url.endsWith("/import")||url.startsWith("/api/files/"));
+      assert.deepEqual(activity,[["/api/cloud-storage/baidu/import","POST"],...(moved?[["/api/files/folders?parent=root","GET"]]:[])]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     const checks=all(pane).filter(x=>x.type==="checkbox");
     assert.equal(checks.length,2);
     const select=(n,value)=>{checks[n].checked=value;checks[n].listeners.change();};
@@ -2115,7 +2170,8 @@ async function scenario(kind){
     const open=section.children.find(n=>n.textContent===env.window.happyRegionalTranslate("baiduUploadOpen"));
     assert.ok(open);
     await open.click();
-    const container=pane.children.find(n=>n.children.some(x=>x.tag==="label"&&x.children.some(y=>y.tag==="input")));
+    const area=pane.children.find(n=>n.className==="regional-import");
+    const container=[area,...area.children].find(n=>n.children.some(x=>x.tag==="label"&&x.children.some(y=>y.tag==="input")));
     assert.ok(container);
     const input=container.children.find(x=>x.tag==="label").children[0];
     if(manualReselect){
@@ -3678,3 +3734,7 @@ for(const singleReceipt of ["stored","lost","reserved","conflict","cancel","draf
 
 for(const settling of ["stored","lost","cancel","partial","accepted","redirected","draft","checking"])
   test("Baidu device upload keeps the dispatched batch until settlement: "+settling,()=>scenario({settling}));
+
+for(const save of ["stored","next-stored","next-lost","lost","generic","accepted","redirect","other",
+  "wrong-id","missing-id","no-trash","trashed","revision","hash","name","length","detach"])
+  test("Baidu manual import keeps the exact local creation receipt: "+save,()=>scenario({save}));
