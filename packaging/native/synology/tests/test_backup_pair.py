@@ -876,6 +876,11 @@ else:
                 "    if 'inspect-inactive-v2' in sys.argv:\n"
                 "        def refuse_sync(*args): raise AssertionError('inspection attempted sync')\n"
                 "        os.fsync = refuse_sync\n", 1)
+            marker = "        publish(log_fd, pending, name)\n"
+            self.assertEqual(source.count(marker), 1)
+            source = source.replace(marker,
+                f"        breaker = Path({str(self.break_at)!r})\n"
+                f"        if breaker.exists() and breaker.read_text() == 'checkpoint': os._exit(78)\n" + marker)
             return source.replace("        publish(parent_fd, pending, final)",
                 f"        publish(parent_fd, pending, final)\n"
                 f"        flag = Path({str(self.break_at)!r})\n"
@@ -902,6 +907,118 @@ else:
             self.assertRegex(p.stdout, b"^"+label+rb" [a-f0-9]{64}\n$")
             return p.stdout.split()[1].decode()
         self.assertEqual(p.stdout, b"")
+
+    def pending_journal(self):
+        self.journal_fixture()
+        self.break_at.write_text("checkpoint")
+        cmd = [sys.executable, "-IBS", str(self.offline), "stage-cold-v2",
+               *self.cold_args, *self.target_args, *self.journal_args, "--confirm",
+               "stage-private-plaintext", "--emit-pending-review"]
+        p = subprocess.run(cmd, env={}, capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 78, p.stderr)
+        self.assertEqual(p.stdout, b"")
+        self.assertRegex(p.stderr, rb"^pending-review-v1 [0-9]+:[0-9]+ [a-f0-9]{64}\n$")
+        _, identity, review = p.stderr.decode().split()
+        pending = self.journal/".inactive-v2.pending"
+        st = pending.lstat()
+        self.assertEqual(identity, f"{st.st_dev}:{st.st_ino}")
+        self.assertNotEqual(review, sha(pending.read_bytes()))
+        self.assertEqual(list(self.journal.iterdir()), [pending])
+        return pending, ["--confirm", "publish-checkpoint-only", "--pending-id", identity,
+                         "--pending-review-sha256", review]
+
+    def checkpoint_call(self, options, ok=False):
+        def snapshot():
+            return {p: (p.lstat().st_ino, p.lstat().st_ctime_ns, p.lstat().st_size)
+                    for root in (*self.targets, self.pair) for p in (root, *root.rglob("*"))}
+        before = snapshot()
+        p = subprocess.run([sys.executable, "-IBS", str(self.offline), "finish-staged-checkpoint-v2",
+                            *self.cold_args, *self.target_args, *self.journal_args, *options],
+                           env={}, capture_output=True, timeout=10)
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(p.returncode, 0 if ok else 1, p.stderr)
+        for item in (DATA, BLOB.encode(), self.registration["owner"].encode(), str(self.f.base).encode()):
+            self.assertNotIn(item, p.stdout+p.stderr)
+        if ok:
+            self.assertRegex(p.stdout, rb"^staged-inactive-v2 [a-f0-9]{64}\n$")
+            return p.stdout.split()[1].decode()
+        self.assertEqual(p.stdout, b"")
+
+    def test_pending_checkpoint_only_then_independent_finish(self):
+        pending, args = self.pending_journal()
+        before = pending.lstat()
+        raw = pending.read_bytes()
+        self.journal_call(args[-1], code=1)
+        self.checkpoint_call(args[:-2])
+        self.checkpoint_call([*args[:-1], sha(raw)])
+        self.checkpoint_call([*args, "--emit-pending-review"])
+        self.checkpoint_call([*args[:3], "1:1", *args[4:]])
+        self.checkpoint_call(["--confirm", "finish-inactive-only", *args[2:]])
+        self.checkpoint_call([*args, "--pending-id", args[3]])
+        self.assertEqual(pending.read_bytes(), raw)
+        ticket = self.checkpoint_call(args, ok=True)
+        final = self.journal/"inactive-v2.json"
+        self.assertEqual(list(self.journal.iterdir()), [final])
+        self.assertTrue(os.path.samestat(before, final.lstat()))
+        self.assertEqual(ticket, sha(raw))
+        self.checkpoint_call(args)
+        self.inspect_journal(ticket, "both-staged")
+        self.journal_call(ticket)
+        self.inspect_journal(ticket, "both-renamed")
+
+    def test_pending_checkpoint_rejects_existing_name_truncation_and_replacement(self):
+        pending, args = self.pending_journal()
+        raw = pending.read_bytes()
+        st = pending.lstat()
+        final = self.journal/"inactive-v2.json"
+        final.write_bytes(b"other")
+        self.checkpoint_call(args)
+        self.assertEqual(final.read_bytes(), b"other")
+        final.unlink()
+        self.assertEqual(pending.read_bytes(), raw)
+        saved = pending.rename(self.f.base/"original-journal")
+        pending.write_bytes(raw)
+        pending.chmod(0o600)
+        self.checkpoint_call(args)
+        self.assertFalse(os.path.samestat(st, pending.lstat()))
+        self.assertEqual(pending.read_bytes(), raw)
+        self.assertEqual(saved.read_bytes(), raw)
+        pending.unlink()
+        saved.rename(pending)
+        pending.write_bytes(raw[:-1])
+        self.checkpoint_call(args)
+        self.assertEqual(pending.read_bytes(), raw[:-1])
+        self.assertFalse(final.exists())
+
+    def test_pending_checkpoint_rejects_moved_roots_and_changed_members(self):
+        pending, args = self.pending_journal()
+        raw = pending.read_bytes()
+        for root in (*self.targets, self.journal, self.dest):
+            with self.subTest(root=root.name):
+                saved = root.rename(self.f.base/"preserved")
+                shutil.copytree(saved, root)
+                self.checkpoint_call(args)
+                root.rename(self.f.base/("copied-"+root.name))
+                saved.rename(root)
+        store = self.targets[1]/".happy-store.incomplete"
+        blob = store/(BLOB+".inactive")
+        blob.rename(self.f.base/"retained-original")
+        blob.write_bytes(DATA)
+        blob.chmod(0o600)
+        self.checkpoint_call(args)
+        self.assertEqual(pending.read_bytes(), raw)
+        self.assertFalse((self.journal/"inactive-v2.json").exists())
+
+    def test_pending_checkpoint_without_original_review_is_not_approval(self):
+        self.journal_fixture()
+        self.break_at.write_text("checkpoint")
+        self.journal_call(code=78)
+        pending = self.journal/".inactive-v2.pending"
+        before = pending.read_bytes()
+        self.journal_call(sha(before), code=1)
+        self.checkpoint_call(["--confirm", "publish-checkpoint-only"])
+        self.assertEqual(pending.read_bytes(), before)
+        self.assertFalse((self.journal/"inactive-v2.json").exists())
 
     def inspect_journal(self, ticket, layout=None, extra=()):
         roots = (*self.targets, self.journal, self.pair)

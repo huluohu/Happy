@@ -516,8 +516,31 @@ offline_pair stage-cold-v2 --confirm stage-private-plaintext
 Staging writes and verifies both private copies without publishing either.
 It then durably records the exact checkpoint in `inactive-v2.json`. Retain
 the digest printed with `staged-inactive-v2` separately as `JOURNAL_SHA256`.
-If staging did not return this digest, stop. Do not infer approval from
-the local file. Previous unjournaled copies cannot be adopted.
+Do not infer approval from a local file. Previous unjournaled copies cannot
+be adopted. If staging did not return this digest, stop unless you retained
+the separate review record described below.
+
+For a new pair, optionally add `--emit-pending-review` to the stage command
+above. After syncing both copies and the pending checkpoint, but **before**
+publishing the checkpoint, stderr prints `pending-review-v1 DEV:INO SHA256`.
+Retain those two values independently. They are not a success receipt or a
+substitute for `JOURNAL_SHA256`.
+
+If interrupted with **only** `.inactive-v2.pending` in the journal directory
+and both copies still under their original `.incomplete` names, review the
+retained values and use the same tool, backup, paths and approved identities:
+
+```sh
+offline_pair finish-staged-checkpoint-v2 --confirm publish-checkpoint-only \
+  --pending-id "$REVIEWED_PENDING_DEV_INO" \
+  --pending-review-sha256 "$REVIEWED_PENDING_SHA256"
+```
+
+This publishes only the verified checkpoint. Keep the resulting
+`staged-inactive-v2` digest separately as `JOURNAL_SHA256`. Neither copy
+has been renamed. A missing original review record, changed contents,
+different device or inode, or an already published checkpoint cannot be
+handled by this command. Preserve all files on uncertainty.
 
 Before deciding whether to finish, use the **same pinned tool that staged
 the pair**, with the original checkpoint digest. Checkpoints created by a

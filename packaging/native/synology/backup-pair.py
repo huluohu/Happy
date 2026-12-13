@@ -32,6 +32,12 @@ requires --confirm prepare-inactive-cold-v2. No live directory is switched.
 For resumable publication, stage-cold-v2 then finish-inactive-v2 each
 require --journal-dir DIR --journal-id DEV:INO. Finish additionally
 requires the separately retained --journal-sha256 PIN.
+Only stage-cold-v2 --emit-pending-review prints a separate review token
+to stderr before checkpoint publication. If interrupted with only the
+pending journal, finish-staged-checkpoint-v2 takes stage arguments without
+--emit-pending-review, --confirm publish-checkpoint-only, --pending-id
+DEV:INO and --pending-review-sha256 PIN from that independently retained
+token. It publishes only the checkpoint. Never infer approval from a file.
 inspect-inactive-v2 uses the finish arguments except --confirm. It only
 reports which inactive names exist, not durability or activation.
 This does not migrate data, transfer authority, approve an upgrade or restore.
@@ -49,6 +55,7 @@ import re
 import runpy
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -284,7 +291,8 @@ def verify_cold(args, candidates=None, journal=None):
                                          pair=seen[output][:2], files={n:seen[output/n] for n in names})))
             journal = (*journal, custody)
         return prepare_cold(record, sha(raw), candidates, original, output, base, seen, device, check, stack, journal,
-                            inspect=args.mode == "inspect-inactive-v2")
+                            inspect=args.mode == "inspect-inactive-v2", emit=bool(args.emit_pending_review),
+                            review=(args.pending_id[0], args.pending_review_sha256[0]) if args.pending_id else None)
 
 
 def require_candidate_path(path):
@@ -295,7 +303,7 @@ def require_candidate_path(path):
          and path != Path("/var/packages") and not str(path).startswith("/var/packages/"))
 
 
-def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False):
+def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False, emit=False, review=None):
     # Read only the original media name, never inspect or follow it.
     binding = json.loads(original)
     need(type(binding) is dict and binding.get("largeMediaProfile") == "mounted-media-v1")
@@ -341,7 +349,8 @@ def prepare_cold(record, pin, candidates, original, output, base, seen, device, 
 
     verify, result = prepare_inactive(candidates, base, (output.parent, old), profiles,
                                       {"folder": folder, "regular": regular}, hold, stack,
-                                      check, pin, cold_device=device, journal=journal, inspect=inspect)
+                                      check, pin, cold_device=device, journal=journal, inspect=inspect,
+                                      emit=emit, review=review)
     verify()
     return result
 
@@ -468,7 +477,7 @@ def materialize(pair, role, source, members, fd, hooks):
     return created
 
 
-def checkpoint(log_fd, expected, digest, parents, staged, source_id):
+def checkpoint(log_fd, expected, digest, parents, staged, source_id, *, emit=False, review=None):
     # Only this exact completed pair can resume. Directory ctime changes on
     # rename; member identity and timestamps must not. The independent pin
     # authenticates the evidence, not the mere presence of a marker.
@@ -487,18 +496,36 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id):
         return canonical(dict(format="happy-dsm-inactive-checkpoint-v1", receipt=digest,
                               custody=source_id, journal=identity(log_fd), entry=log_id, roles=roles))
 
-    if expected is None:
+    pending = root/".inactive-v2.pending"
+
+    def review_key(st, data):
+        # A review token is NOT the digest accepted for renaming either copy.
+        token = sha(canonical(dict(format="happy-dsm-pending-review-v1",
+                                   entry=stamp(st), checkpoint=sha(data))))
+        return f"{st.st_dev}:{st.st_ino}", token
+
+    if review is not None:
+        name = pending.name
+    elif expected is None:
         need(not os.listdir(log_fd))
-        pending = root/".inactive-v2.pending"
         with pending.open("xb") as out:
             data = encode(identity(out.fileno()))
             need(out.write(data) == len(data))
             out.flush()
             os.fsync(out.fileno())
+            if emit:
+                before = os.fstat(out.fileno())
+                os.fsync(log_fd)
+                need(stamp(before) == stamp(pending.lstat())
+                     and read(root, pending.name, 4096) == data)
+                print("pending-review-v1", *review_key(before, data), file=sys.stderr, flush=True)
         publish(log_fd, pending, name)
         expected = sha(data)
     observed = (root/name).lstat()
     raw = encode([observed.st_dev, observed.st_ino])
+    if review is not None:
+        need(review_key(observed, raw) == review)
+        expected = sha(raw)
     need(sha(raw) == expected)
 
     def verify():
@@ -509,12 +536,14 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id):
 
 
 def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest, *,
-                     cold_device=None, journal=None, inspect=False):
+                     cold_device=None, journal=None, inspect=False, emit=False, review=None):
     # The two volumes have no shared transaction. Neither pending nor final
     # names are install paths; no callback consumes them. Never remove either.
     parents = {}
     owners = {os.getuid()}
-    resuming = journal is not None and journal[2] is not None
+    resuming = journal is not None and (journal[2] is not None or review is not None)
+    need(not emit or journal is not None and not resuming)
+    need(review is None or resuming and journal[2] is None and not inspect)
     need(not inspect or (resuming and cold_device is not None))
     if journal is not None:
         log, approved, ticket, custody = journal
@@ -525,7 +554,10 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         log_fd = hold(log)
         info = os.fstat(log_fd)
         need(f"{info.st_dev}:{info.st_ino}" == approved)
-        if resuming:
+        if review is not None:
+            need(os.listdir(log_fd) == [".inactive-v2.pending"]
+                 and not os.fstatvfs(log_fd).f_flag & os.ST_RDONLY)
+        elif resuming:
             need(os.listdir(log_fd) == ["inactive-v2.json"]
                  and sha(read(Path(f"/proc/self/fd/{log_fd}"), "inactive-v2.json", 4096)) == ticket)
         else:
@@ -556,6 +588,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         if resuming:
             names = os.listdir(parent_fd)
             need(len(names) == 1 and names[0] in (name, "happy-"+role+".inactive"))
+            need(review is None or names[0] == name)
             name = names[0]
             if role == "store" and name.endswith(".inactive"):
                 need(staged["app"][0] == "happy-app.inactive")
@@ -597,8 +630,24 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
 
     verify(True)
     if journal is not None:
-        ticket, verify_log = checkpoint(log_fd, ticket, digest, parents, staged, custody)
+        ticket, verify_log = checkpoint(log_fd, ticket, digest, parents, staged, custody,
+                                        emit=emit, review=review)
         verify(False)
+        if review is not None:
+            # Only recover publication of this one previously synced journal.
+            # No destination is renamed or written by this operation.
+            pending = Path(f"/proc/self/fd/{log_fd}")/".inactive-v2.pending"
+            with os.fdopen(os.open(pending, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as file:
+                meta = os.fstat(file.fileno())
+                need(stat.S_ISREG(meta.st_mode) and stamp(meta) == stamp(pending.lstat())
+                     and f"{meta.st_dev}:{meta.st_ino}" == review[0])
+                verify(False)
+                os.fsync(file.fileno())
+                verify(False)
+                publish(log_fd, pending, "inactive-v2.json")
+                ticket, verify_log = checkpoint(log_fd, ticket, digest, parents, staged, custody)
+                verify(False)
+            return lambda: verify(False), ticket
         if inspect:
             # The full byte readback and pinned checkpoint above must match.
             # Do not enter either the fsync retry or the rename loop.
@@ -834,12 +883,14 @@ def main():
     parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore",
                                          "seal-upgrade-v2", "compare-upgrade-v2",
                                          "create-v2", "compare-v2", "verify-cold-v2", "prepare-cold-v2",
-                                         "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2"])
+                                         "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2",
+                                         "finish-staged-checkpoint-v2"])
+    parser.add_argument("--emit-pending-review", action="count", default=0)
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
                  "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
                  "candidate-app", "candidate-store", "candidate-app-id", "candidate-store-id",
                  "prior-binary-sha256", "next-binary-sha256", "upgrade-sha256",
-                 "journal-dir", "journal-id", "journal-sha256"):
+                 "journal-dir", "journal-id", "journal-sha256", "pending-id", "pending-review-sha256"):
         parser.add_argument("--"+name, action="append", default=[])
     args = parser.parse_args()
     try:
@@ -847,8 +898,9 @@ def main():
         staging = args.mode == "stage-cold-v2"
         finishing = args.mode == "finish-inactive-v2"
         inspecting = args.mode == "inspect-inactive-v2"
+        recovery = args.mode == "finish-staged-checkpoint-v2"
         resume = finishing or inspecting
-        offline = args.mode == "prepare-cold-v2" or staging or resume
+        offline = args.mode == "prepare-cold-v2" or staging or resume or recovery
         preparing = args.mode == "prepare-restore" or offline
         transition = args.mode in ("seal-upgrade-v2", "compare-upgrade-v2")
         need(len(args.prior_binary_sha256) == len(args.next_binary_sha256) == int(transition)
@@ -857,10 +909,12 @@ def main():
         if transition:
             upgrade = (args.prior_binary_sha256[0], args.next_binary_sha256[0],
                        args.upgrade_sha256[0] if args.upgrade_sha256 else None)
-        need(len(args.journal_dir) == len(args.journal_id) == int(staging or resume)
+        need(args.emit_pending_review <= int(staging)
+             and len(args.pending_id) == len(args.pending_review_sha256) == int(recovery))
+        need(len(args.journal_dir) == len(args.journal_id) == int(staging or resume or recovery)
              and len(args.journal_sha256) == int(resume))
         journal = None
-        if staging or resume:
+        if staging or resume or recovery:
             journal = (Path(args.journal_dir[0]), args.journal_id[0], args.journal_sha256[0] if resume else None)
         options = (args.candidate_app, args.candidate_store, args.candidate_app_id, args.candidate_store_id)
         candidates = None
@@ -873,6 +927,8 @@ def main():
         confirmation = ["prepare-inactive-cold-v2"] if offline else ["prepare-private-plaintext"]
         if inspecting:
             confirmation = []
+        elif recovery:
+            confirmation = ["publish-checkpoint-only"]
         elif staging or finishing:
             confirmation = ["stage-private-plaintext" if staging else "finish-inactive-only"]
         need(all(len(x) == 1 for x in (args.output, args.parent_id, args.binary_sha256, args.registration_sha256))
@@ -889,7 +945,7 @@ def main():
             print("inactive-v2", verify_cold(args, candidates, journal))
             return
         if offline:
-            print("staged-inactive-v2" if staging else "prepared-inactive-cold-v2",
+            print("staged-inactive-v2" if staging or recovery else "prepared-inactive-cold-v2",
                   verify_cold(args, candidates, journal))
             return
         if args.mode == "verify-cold-v2":
@@ -904,6 +960,8 @@ def main():
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):
         if inspecting:
             parser.exit(1, "Inactive layout not verified. Preserve the checkpoint and both copies.\n")
+        if recovery:
+            parser.exit(1, "Checkpoint publication not confirmed. Preserve both inactive copies and journal.\n")
         if staging or finishing:
             parser.exit(1, "Both sides inactive, result unconfirmed. Preserve journal and both copies. "
                         "Retry finish only with the originally retained checkpoint digest.\n")
