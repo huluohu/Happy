@@ -354,9 +354,10 @@ class Pair(unittest.TestCase):
         self.assertNotEqual(icon.read_bytes(), alternate)
 
         def rotate(request):
-            stage(request)
+            result = stage(request)
             if request.output.name == "amd64":
                 icon.write_bytes(alternate)
+            return result
 
         with patch.object(prepare.builder.stage, "prepare", side_effect=rotate):
             with self.assertRaisesRegex(ValueError, "icon"):
@@ -369,9 +370,10 @@ class Pair(unittest.TestCase):
         for name in ("stage/scripts/preinst", "review.json"):
             args.output = self.f.base/("for-review-"+Path(name).name)
             def damage(request):
-                stage(request)
+                result = stage(request)
                 if request.output.name == "arm64":
                     (request.output.parent/"amd64"/name).write_bytes(b"changed")
+                return result
 
             with self.subTest(name=name), patch.object(prepare.builder.stage, "prepare", side_effect=damage):
                 with self.assertRaises(ValueError):
@@ -384,16 +386,38 @@ class Pair(unittest.TestCase):
         existing = []
 
         def compete(request):
-            stage(request)
+            result = stage(request)
             if request.output.name == "arm64":
                 args.output.mkdir()
                 existing.append(args.output.stat().st_ino)
+            return result
 
         with patch.object(prepare.builder.stage, "prepare", side_effect=compete):
             with self.assertRaises(FileExistsError):
                 prepare.prepare(args)
         self.assertEqual(existing, [args.output.stat().st_ino])
         self.assertEqual(list(args.output.iterdir()), [])
+
+    def test_preparation_refuses_stale_release_before_first_proposal_read(self):
+        prepare, args = self.prepare_inputs()
+        stage = prepare.builder.stage.prepare
+        for arch, field in (("amd64", "version"), ("arm64", "version"),
+                            ("amd64", "tree"), ("arm64", "tree")):
+            args.output = self.f.base/("stale-"+arch+field)
+
+            def replace(request):
+                original = stage(request)
+                if request.output.name == arch:
+                    stale = dict(original)
+                    stale[field] = "1.2-6" if field == "version" else (
+                        "0" if original[field][0] != "0" else "1") + original[field][1:]
+                    (request.output/"review.json").write_bytes(prepare.builder.stage.encode(stale))
+                return original
+
+            with self.subTest(arch=arch, field=field), patch.object(prepare.builder.stage, "prepare", side_effect=replace):
+                with self.assertRaisesRegex(ValueError, "proposal changed"):
+                    prepare.prepare(args)
+                self.assertFalse(args.output.exists())
 
     def test_publication_failure_leaves_no_one_architecture_directory(self):
         prepare, args = self.prepare_inputs()

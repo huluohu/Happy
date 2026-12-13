@@ -270,8 +270,9 @@ def prepare(args):
         proposals = {}
         for arch, request in inputs.items():
             request.output = ready/arch
-            builder.stage.prepare(request)
-            proposals[arch] = spk.regular_at(request.output/"review.json", None, spk.META.MAX_INPUT)
+            # Compare with the original generator's result, not the first
+            # observation of a potentially replaced proposal on disk.
+            proposals[arch] = builder.stage.encode(builder.stage.prepare(request))
         # The subsequent build accepts just one --icons directory. Both
         # proposals must be reproducible from that same set of files.
         icons = {name: spk.pinned(spk.regular_at(args.icons/name, None, spk.CHUNK))
