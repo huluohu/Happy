@@ -629,7 +629,47 @@ class Project(unittest.TestCase):
                 def roster(original, rows):
                     return coordinates(original + b"929201 1 7:619 / / rw - tmpfs tmpfs rw\n", rows)
 
-                with patch.object(preflight, "fd_mount_id", mounted), \
+                original_open = open
+
+                def mountinfo(name, *args, **kwargs):
+                    if name != "/proc/self/mountinfo":
+                        return original_open(name, *args, **kwargs)
+
+                    def encode_path(path):
+                        return os.fsencode(path).replace(b"\\", rb"\134").replace(b" ", rb"\040")
+
+                    files = encode_path(roles["files"])
+                    private = encode_path(state)
+                    # Use a private namespace table rather than inheriting the
+                    # test runner's real stacked /tmp covering the fixture.
+                    fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        active = mount_id(fd)
+                    finally:
+                        os.close(fd)
+                    base = b"929205" if active != b"929205" else b"929206"
+                    table = base + b" 1 7:618 / / rw - tmpfs tmpfs rw\n"
+                    table += active + b" " + base + b" 7:618 / " + encode_path(state.parent) + b" rw - tmpfs tmpfs rw\n"
+                    table += b"929201 " + base + b" 7:619 / " + files + b" rw - ext4 /dev/fixture rw\n"
+                    if event == "shadowed-root-stack" and probe.call_count == phase:
+                        table += b"929207 1 7:618 / / rw - tmpfs tmpfs rw\n"
+                    extra = {
+                        "state-child": private + rb"/old\040state",
+                        "files-child": files + rb"/album\134040",
+                        "stacked": encode_path(state.parent),
+                        "sibling": files + rb"\040copy/album",
+                        "unrelated": private + rb"-other/tmp\011one\012two",
+                    }.get(event)
+                    if extra is not None and probe.call_count == phase:
+                        row = b"929203 1 7:620 / " + extra + b" rw - ext4 /dev/fixture rw\n"
+                        table += row
+                        if event == "stacked":
+                            table += row.replace(b"929203", b"929204", 1)
+                    return io.BytesIO(table)
+
+                phase = 0
+                with patch.dict(main.__globals__, open=mountinfo), \
+                        patch.object(preflight, "fd_mount_id", mounted), \
                         patch.object(preflight, "backing_coordinates", roster), \
                         patch("os.stat", lambda *a, **k: media_id(stat_path(*a, **k))), \
                         patch("os.fstat", lambda fd: media_id(stat_fd(fd))), patch("os.fstatvfs", flags):
@@ -646,6 +686,21 @@ class Project(unittest.TestCase):
                                     self.assertEqual(main(action), 0)
                                     self.assertEqual(launch.call_count, int(action == "start"))
                                 self.assertEqual(probe.call_count, 3)
+                    for phase in (0, 3):
+                        for event in ("state-child", "files-child", "stacked", "sibling", "unrelated", "shadowed-root-stack"):
+                            for action in ("check-config", "start"):
+                                launch.reset_mock()
+                                probe.reset_mock()
+                                with self.subTest(media=event, action=action, phase=phase):
+                                    if event in ("sibling", "unrelated", "shadowed-root-stack"):
+                                        self.assertEqual(main(action), 0)
+                                        self.assertEqual(launch.call_count, int(action == "start"))
+                                        self.assertEqual(probe.call_count, 3)
+                                    else:
+                                        with self.assertRaisesRegex(ValueError, "registered file store"):
+                                            main(action)
+                                        launch.assert_not_called()
+                                        self.assertEqual(probe.call_count, phase)
                 self.assertEqual(list(roles["files"].iterdir()), [])
                 return
             launch.reset_mock()

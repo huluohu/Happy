@@ -96,6 +96,39 @@ def lifecycle_mount(preflight, app, state, *, stopped=False):
         return False
 
 
+def check_library_mounts(preflight, state_path, state_fd, files_path, files_fd):
+    # As in observeOwnedFolderMount, even a child mount outside the
+    # catalog can alias the two roles without changing either root's stat.
+    roots = (os.fsencode(state_path), os.fsencode(files_path))
+    error = "ambiguous registered file store mounts"
+    with open("/proc/self/mountinfo", "rb") as info:
+        raw = info.read((2 << 20) + 1)
+    preflight.need(0 < len(raw) <= 2 << 20 and raw.endswith(b"\n")
+                   and raw.count(b"\n") <= 8192, error)
+    seen = {}
+    escapes = {b"040": b" ", b"011": b"\t", b"012": b"\n", b"134": b"\\"}
+    for row in raw[:-1].split(b"\n"):
+        fields = row.split(b" ")
+        preflight.need(len(fields) >= 10 and all(fields), error)
+        # Unrelated mountpoints may contain bytes excluded from role names.
+        # Decode only once, preserving literal backslashes and non-ASCII spaces.
+        encoded = fields[4]
+        preflight.need(not re.search(rb"\\(?!(?:040|011|012|134))", encoded), error)
+        at = re.sub(rb"\\(040|011|012|134)", lambda m: escapes[m[1]], encoded)
+        preflight.need(at.startswith(b"/") and not at.startswith(b"//")
+                       and os.path.normpath(at) == at, error)
+        preflight.need(not any(at.startswith(root + b"/") for root in roots), error)
+        if any(at == b"/" or at == root or root.startswith(at + b"/") for root in roots):
+            preflight.need(re.fullmatch(rb"[1-9][0-9]{0,19}", fields[0])
+                           and re.fullmatch(rb"[0-9]+:[0-9]+", fields[2])
+                           and fields[-4] == b"-" and b"-" not in fields[6:-4], error)
+            seen.setdefault(at, []).append(fields[0])
+    for root, fd in zip(roots, (state_fd, files_fd)):
+        nearest = max((at for at in seen if at == b"/" or at == root or root.startswith(at + b"/")),
+                      key=len, default=None)
+        preflight.need(nearest is not None and seen[nearest] == [preflight.fd_mount_id(fd)], error)
+
+
 def media_registration(held, edges, preflight, review, uid, gid, *, inputs=None, mounts=None):
     """Bind external folders to the precise reviewed grant, not an observed mount."""
     app, files = (review["roots"][role] for role in ("app", "files"))
@@ -494,6 +527,7 @@ def main(action):
         preflight.need(registration == pin.get("mediaRegistrationSHA256"),
                        "folder registration changed; review the original grant")
         if registration:
+            check_library_mounts(preflight, state, data_fd, review["roots"]["files"]["path"], mounts[0][0])
             start.append("--require-enrolled-media-root=" + review["roots"]["files"]["path"])
         tls = [binary, "management-tls-check", "--data=" + state, "--listen=" + LISTEN]
         health = [binary, "--healthcheck", "--listen=" + LISTEN,
@@ -550,6 +584,7 @@ def main(action):
             preflight.need(os.path.samestat(os.fstat(original), os.fstat(current))
                            and preflight.fd_mount_id(current) == mount_id,
                            "registered file store mount changed")
+            check_library_mounts(preflight, state, data_fd, review["roots"]["files"]["path"], current)
         if not writable_storage():
             return refused("application-storage")
         preflight.unchanged(edges)
