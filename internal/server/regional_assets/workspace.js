@@ -592,6 +592,13 @@
           }
           const info=schedulePanel.querySelector("[data-schedule-receipt]");
           if(info) {
+            // Another tab's upload can finish before the next poll. A newly
+            // observed local failure also retires a review still being hashed.
+            if(baiduOutbound&&((result.active===true&&!scheduleActive)||
+                (result.state==="check-local"&&info.dataset.state!==result.state))){
+              schedulePick++;
+              schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+            }
             // A different tab can start and stop a pair between two inactive
             // polls. Retire even a pending digest on new media-stop evidence.
             // An unchanged receipt must leave a fresh explicit review usable;

@@ -128,6 +128,7 @@ async function scenario(kind){
   const inbound=typeof kind==="string"&&kind.startsWith("cold-inbound-");
   const directSchedule=typeof kind==="string"&&/^direct-(pair|outbound)-/.test(kind);
   const stoppedUpload=directSchedule&&kind.startsWith("direct-outbound-recovery-")?kind.slice("direct-outbound-recovery-".length):"";
+  let uploadReceipt;
   const direction=directSchedule?kind.split("-")[1]:null;
   const directRoute=direction==="pair"?"pair-schedule/start":"upload-schedule/start";
   const directStarts=[];
@@ -513,9 +514,9 @@ async function scenario(kind){
       return result({active:true,state:"waiting"});
     }
     case "schedule/status":return result(inboundReceipt??{active:inboundStarted,state:inboundStarted?"waiting":"idle"});
-    case "upload-schedule/status":return result(stoppedUpload?
+    case "upload-schedule/status":return result(uploadReceipt??(stoppedUpload?
       {active:false,state:stoppedUpload==="prior"?"check-prior":"check-remote",source:"root",destination:"/approved",
-       ...(grant===grantA?{checkUploadName:"local.txt"}:{})}:{active:false,state:"idle"});
+       ...(grant===grantA?{checkUploadName:"local.txt"}:{})}:{active:false,state:"idle"}));
     case "pair-schedule/stop":
       assert.ok(journalReceipt.stopWhileReading);
       assert.deepEqual(JSON.parse(init.body),{});
@@ -679,6 +680,45 @@ async function scenario(kind){
     const domain=direction==="pair"?"happy:baidu:scheduled-pair:v1\x00":"happy:baidu:scheduled-upload:v1\x00";
     const review=createHash("sha256").update(domain).update(createHash("sha256").update(grantA).digest()).digest("hex");
     assert.deepEqual(directStarts,[]);
+    if(kind.startsWith("direct-outbound-retire-")){
+      const poll=async state=>{
+        uploadReceipt={active:state==="waiting",state,source:"root",destination:"/approved",rounds:1,copied:0,kept:0};
+        for(const refresh of intervals)await refresh();
+        await tick();
+        assert.equal(section.querySelector("[data-schedule-receipt]").dataset.state,state);
+      };
+      let pending;
+      if(kind.endsWith("-hashing")){
+        pauseDigest=1;
+        const gate=new Promise(resolve=>{digestReached=resolve;});
+        pending=start.click();
+        await Promise.race([gate,pending]);
+        assert.equal(typeof digestGate,"function");
+      }
+      // A different tab can run this same schedule while a review is open.
+      const running=kind.endsWith("-running");
+      if(running)await poll("waiting");
+      const terminal=running?"stopped":"check-local";
+      await poll(terminal);
+      if(pending){digestGate();await pending;}
+      await start.listeners.click();
+      assert.deepEqual(directStarts,[],"old folder review survived a newer upload or media stop");
+      assert.equal(start.isConnected,false);
+      assert.equal(section.querySelector("[data-schedule-start]"),null);
+      const reads=folderReads;
+      await section.querySelector("[data-schedule-choose]").click();
+      assert.equal(folderReads,reads+1);
+      const fresh=section.querySelector("[data-schedule-start]");
+      assert.ok(fresh?.isConnected);
+      await poll(terminal);
+      assert.equal(section.querySelector("[data-schedule-start]"),fresh,"unchanged receipt retired a fresh review");
+      assert.deepEqual(directStarts,[]);
+      await fresh.click();
+      await fresh.listeners.click();
+      assert.deepEqual(directStarts,[{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:review}]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(kind.endsWith("-replaced"))grant=grantB;
     if(kind.endsWith("-missing")){
       await start.click();
@@ -2923,4 +2963,8 @@ for(const mode of ["plain","directory"])for(const action of ["download","export"
 
 for(const state of ["before","after","unavailable","current","prior"]){
   test("Baidu stopped upload: read-only comparison and separate restart decision "+state,()=>scenario("direct-outbound-recovery-"+state));
+}
+
+for(const phase of ["idle","hashing","running"]){
+  test("Baidu upload retires a prior local review after another job or media stop: "+phase,()=>scenario("direct-outbound-retire-"+phase));
 }
