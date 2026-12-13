@@ -578,6 +578,26 @@ terminal confirmation; it does not import existing files.
 Complete the owner and actor reviews against the resulting state before
 starting. The supervisor itself never enrolls, moves files or mounts disks.
 
+### Check loopback HTTPS before the first local start
+
+The reviewed local launcher requires `https://127.0.0.1:16666`. With Happy
+stopped, have the owner supply two regular 0600 files owned by the package
+account in the private 0700 application root, not the user-files mount:
+
+- `management-tls.json`: use the [native HTTPS input format](../../../docs/native-management-https.md)
+  with a server certificate whose IP SAN includes `127.0.0.1` and its matching key.
+- `management-ca.pem`: the trusted public CA certificates for that chain, in PEM format.
+
+As the package account, use the approved installed binary and absolute paths:
+
+```sh
+"$PACKAGE_ROOT/bin/happy" management-tls-check --data="$APP_ROOT" --listen=127.0.0.1:16666
+```
+
+Require exit 0. This offline check does not issue or install certificates,
+initialize an owner, approve or enable the package, or start a listener.
+`--check-start-as` does not check TLS.
+
 ### Local retained supervisor
 
 Use the same independently approved actor and owner/start review, from an
