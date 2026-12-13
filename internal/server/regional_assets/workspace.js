@@ -285,15 +285,18 @@
           let matched=false;
           try{
             const response=await fetch("/api/files/folders?parent="+p.local.id,{...base,headers:{"X-Happy-Session":stamp}});
-            if(!current()||!response.ok)return;
+            if(!current()||response.status!==200||response.redirected)return;
             const folder=await response.json();
             const entry=folder?.current;
             // The saved revision can predate legitimate file additions. Compare
             // identity and location, never reuse this snapshot to start a job.
             if(!current()||entry?.id!==p.local.id||entry.name!==p.local.name||entry.parent!==p.local.parent||
+              !supportedBaiduListing(folder,entry.id)||!Array.isArray(folder.children)||
               ![entry.revision,folder.version,folder.generation].every(n=>Number.isSafeInteger(n)&&n>0))return;
-            const saved=await(await req(provider,"pair-preset")).json();
-            matched=sameBaiduPreset(saved?.preset,p);
+            const readback=await req(provider,"pair-preset");
+            if(!current()||readback.status!==200||readback.redirected)return;
+            const saved=await readback.json();
+            matched=!!saved&&Object.keys(saved).length===1&&sameBaiduPreset(saved.preset,p);
           }catch{
             // A missing volume, changed pairing or failed read proves no match.
           }finally{

@@ -206,7 +206,13 @@ async function scenario(kind){
         if(localProbe==="moved")current.parent="d-"+"2".repeat(32);
         if(localProbe==="replaced")current.id="d-"+"3".repeat(32);
         if(localProbe==="preset-changed")record={...updated,id:c};
-        const listing=result({current,children:[],version:4,generation:1});
+        const shape={current,children:[],version:4,generation:1};
+        if(localProbe==="mounted"||folderReads>1)shape.mountedMedia="mounted-media-v1";
+        if(localProbe==="folder-unknown-profile"&&folderReads===1)shape.mountedMedia="future-media";
+        if(localProbe==="folder-no-children"&&folderReads===1)delete shape.children;
+        const listing=result(shape);
+        if(localProbe==="folder-partial"&&folderReads===1)listing.status=206;
+        if(localProbe==="folder-redirect"&&folderReads===1)listing.redirected=true;
         if(localProbe==="retired")return new Promise(resolve=>{finishRead=()=>resolve(listing)});
         return listing;
       }
@@ -665,6 +671,11 @@ async function scenario(kind){
       return result(pairReceipt);
     }
     case "pair-preset":
+      if(localProbe&&folderReads===1){
+        if(localProbe==="saved-partial")return {...result({preset:record}),status:206};
+        if(localProbe==="saved-redirect")return {...result({preset:record}),redirected:true};
+        if(localProbe==="saved-extra")return result({preset:record,code:"files_storage_uncertain"});
+      }
       if(presetReadIssue==="busy")return result({},409);
       if(presetReadIssue==="unavailable")return result({},503);
       if(presetReadIssue==="incomplete")return result({});{
@@ -2030,7 +2041,7 @@ async function scenario(kind){
       assert.deepEqual(traces.filter(([,m])=>m==="POST"),[["/api/cloud-storage/baidu/begin","POST"]]);
     }else{
       await pending;
-      const pass=["available","readonly"].includes(localProbe);
+      const pass=["available","readonly","mounted"].includes(localProbe);
       assert.equal(status().dataset.baiduPresetLocalResult,pass?"matched":"unverified");
       assert.match(status().textContent,pass?/本机.*未核对百度/:/未能核对/);
       assert.ok(traces.slice(before).every(([url,m])=>m==="GET"&&
@@ -2039,6 +2050,15 @@ async function scenario(kind){
       if(readOnly)for(const id of ["edit","forget","choose"])assert.equal(button(id),null);
     }
     assert.equal(folderReads,1);
+    if(/^(folder|saved)-/.test(localProbe)){
+      assert.equal(traces.length-before,localProbe.startsWith("folder-")?1:2);
+      const retry=traces.length;
+      await read().click();
+      assert.deepEqual(traces.slice(retry),[["/api/files/folders?parent="+d,"GET"],["/api/cloud-storage/baidu/pair-preset","GET"]]);
+      assert.equal(status().dataset.baiduPresetLocalResult,"matched");
+      assert.match(status().textContent,/本机.*未核对百度/);
+      assert.equal(folderReads,2);
+    }
     for(const id of ["use","start"])assert.equal(button(id),null);
     assert.deepEqual(unexpected,[]);
     return;
@@ -3291,7 +3311,7 @@ test("Baidu batch import consumes the confirmation once and keeps its in-flight 
 test("Baidu lost batch acknowledgement retains each original for explicit read-only reconciliation",()=>scenario("orphan-lost"));
 test("Baidu mismatched batch receipt cannot claim partial success or replay an upload",()=>scenario("orphan-mismatch"));
 
-for(const localProbe of ["available","readonly","missing","remounted","readonly-mount","moved","renamed","replaced","preset-changed","retired"])
+for(const localProbe of ["available","readonly","mounted","folder-unknown-profile","folder-no-children","folder-partial","folder-redirect","saved-extra","saved-partial","saved-redirect","missing","remounted","readonly-mount","moved","renamed","replaced","preset-changed","retired"])
   test("Baidu cold local folder check before consent: "+localProbe,()=>scenario({localProbe}));
 
 for(const change of ["sync","manual","loss","flap","retry"])
