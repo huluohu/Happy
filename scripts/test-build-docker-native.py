@@ -569,6 +569,93 @@ class NativeDistribution(unittest.TestCase):
                 for selected in ("arm64", "amd64"):
                     inspect(selected, pin=hashlib.sha256(receipt.read_bytes()).hexdigest())
 
+    def test_read_only_service_pin_from_approved_archive(self):
+        self.export()
+        directory = self.root / "bin/packages/happy-docker-v1"
+        receipt = directory / "docker-pair.json"
+        base = [sys.executable, "-IB", str(ROOT/"scripts/pin-docker-native.py"),
+                "--pair", str(receipt), "--pair-sha256", hashlib.sha256(receipt.read_bytes()).hexdigest(),
+                "--revision", self.rev, "--repository", "example/happy"]
+        pin = self.root/"existing.yml"
+        fresh = self.root/"new.yml"
+
+        def invoke(args, *, accept=False):
+            observed = {p: (p.lstat(), p.read_bytes()) for p in self.root.glob("*.yml")}
+            r = subprocess.run(base + args, capture_output=True, timeout=8)
+            self.assertEqual(r.returncode == 0, accept, r.stderr)
+            self.assertEqual(r.stdout, b"")
+            self.assertNotIn(b"Traceback", r.stderr)
+            self.assertEqual(set(self.root.glob("*.yml")), set(observed))
+            for p, (info, raw) in observed.items():
+                self.assertEqual(p.read_bytes(), raw)
+                self.assertEqual(p.lstat().st_ctime_ns, info.st_ctime_ns)
+                self.assertTrue(os.path.samestat(p.lstat(), info))
+
+        approved = {}
+        for arch in ("amd64","arm64"):
+            selected = subprocess.run(base + ["--arch", arch, "--inspect-before-load"],
+                                      check=True, capture_output=True, timeout=8)
+            row = json.loads(selected.stdout)
+            flags = ["--arch", arch, "--image", row["imageID"]]
+            approved[arch] = flags + ["--archive-sha256", row["archiveSHA256"]]
+            subprocess.run(base + flags + ["--output", str(pin)], check=True, capture_output=True, timeout=8)
+            check = approved[arch] + ["--check-output", str(pin)]
+            invoke(check, accept=True)
+            invoke(flags + ["--check-output", str(pin)])
+            invoke(approved[arch] + ["--output", str(fresh)])
+            invoke(check + ["--output", str(fresh)])
+            invoke(check + ["--check-output", str(pin)])
+            invoke(check + ["--archive-sha256", row["archiveSHA256"]])
+            invoke(check[:5] + ["0"*64] + check[6:])
+            invoke(check[:2] + ["--inspect-before-load"] + check[4:])
+            if arch == "amd64":
+                pin.unlink()
+        invoke(approved["amd64"] + ["--check-output", str(pin)])
+        invoke(check[:3] + [approved["amd64"][3]] + check[4:])
+        invoke(approved["arm64"] + ["--check-output", str(fresh)])
+        original = pin.read_bytes()
+        pin.chmod(0o644)
+        invoke(check)
+        pin.chmod(0o600)
+        pin.write_bytes(original + b"volumes:\n  happy_data:\n    external: true\n")
+        invoke(check)
+        pin.write_bytes(original)
+        fresh.symlink_to(pin)
+        invoke(approved["arm64"] + ["--check-output", str(fresh)])
+        fresh.unlink()
+        # A same-byte replacement during archive verification must not count.
+        module = runpy.run_path(str(ROOT/"scripts/pin-docker-native.py"))
+        real = module["verified_pair"]
+        def exchange(*args, **kwargs):
+            result = real(*args, **kwargs)
+            fresh.write_bytes(original)
+            fresh.chmod(0o600)
+            fresh.replace(pin)
+            return result
+        with patch.dict(module["main"].__globals__, verified_pair=exchange), \
+             patch.object(sys, "argv", base[2:] + check), self.assertRaises(SystemExit) as error:
+            module["main"]()
+        self.assertEqual(error.exception.code, 1)
+        (directory/"happy-linux-amd64.tar").write_bytes(b"changed other architecture")
+        invoke(check)
+
+    def test_image_pin_one_selection_only_before_any_write(self):
+        self.export()
+        directory = self.root/"bin/packages/happy-docker-v1"
+        receipt = directory/"docker-pair.json"
+        selected = ["--pair", str(receipt), "--revision", self.rev, "--repository", "example/happy",
+                    "--pair-sha256", hashlib.sha256(receipt.read_bytes()).hexdigest(), "--arch", "arm64"]
+        base = [sys.executable, "-IB", str(ROOT/"scripts/pin-docker-native.py")]
+        image = json.loads(subprocess.check_output(base+selected+["--inspect-before-load"]))["imageID"]
+        for index, flag in enumerate(["--pair", "--pair-sha256", "--revision", "--repository",
+                                      "--arch", "--image", "--output"]):
+            with self.subTest(flag=flag):
+                target = self.root/f"pin{index}.yml"
+                flags = selected + ["--image", image, "--output", str(target)]
+                r = subprocess.run(base+[flag+"="+flags[flags.index(flag)+1]]+flags, capture_output=True)
+                self.assertFalse(target.exists())
+                self.assertEqual(r.returncode, 2)
+
     def test_loaded_image_override_preserves_project_and_mounts(self):
         pair, _ = self.export()
         directory = self.root / 'bin/packages/happy-docker-v1'

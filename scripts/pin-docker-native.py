@@ -87,26 +87,61 @@ def render(args):
     return pin["service"](image, args.arch)
 
 
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(option_string + " supplied twice")
+        setattr(namespace, self.dest, value)
+
+
+def check_service_pin(args):
+    # This is the service-only override, never install-local's volume declaration.
+    # Pin the original file on both sides of the potentially slow archive checks.
+    path = args.check_output
+    def snapshot():
+        need(path.is_absolute() and path.parent.resolve(strict=True) == path.parent
+             and not path.parent.stat().st_mode & 0o022, "unsafe pin directory")
+        return pin["snapshot"](path)
+
+    saved = snapshot()
+    need(saved is not None and check["H"].fullmatch(args.archive_sha256), "missing pin or digest")
+    selected = verified_pair(args, before_load=True)
+    need(selected["archiveSHA256"] == args.archive_sha256 and selected["imageID"] == args.image
+         and saved[1] == pin["service"](selected["imageID"], args.arch)
+         and snapshot() == saved, "service override differs")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--pair", type=Path, required=True, help="absolute path to docker-pair.json")
-    parser.add_argument("--pair-sha256", required=True, help="independently reviewed receipt SHA-256")
-    parser.add_argument("--revision", required=True, help="full release Git SHA")
-    parser.add_argument("--repository", required=True, help="GitHub owner/repository")
-    parser.add_argument("--arch", choices=ARCHES, required=True)
+    parser.add_argument("--pair", action=Once, type=Path, required=True, help="absolute path to docker-pair.json")
+    parser.add_argument("--pair-sha256", action=Once, required=True, help="independently reviewed receipt SHA-256")
+    parser.add_argument("--revision", action=Once, required=True, help="full release Git SHA")
+    parser.add_argument("--repository", action=Once, required=True, help="GitHub owner/repository")
+    parser.add_argument("--arch", action=Once, choices=ARCHES, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--inspect-before-load", action="store_true",
                       help="verify both untagged archives and print the selected archive and expected ID only")
-    mode.add_argument("--image", help="full sha256:… config ID from local image inspect")
-    parser.add_argument("--output", type=Path, help="new absolute override YAML path")
+    mode.add_argument("--image", action=Once, help="full sha256:… config ID from local image inspect")
+    dest = parser.add_mutually_exclusive_group()
+    dest.add_argument("--output", action=Once, type=Path, help="new absolute override YAML path")
+    dest.add_argument("--check-output", action=Once, type=Path,
+                      help="only verify an existing private service override against both untagged archives "
+                           "and --image; no Docker call, no writes, exit 0 on exact match")
+    parser.add_argument("--archive-sha256", action=Once,
+                        help="independently approved SHA-256 of the selected tar; required only with --check-output")
     args = parser.parse_args()
-    if args.inspect_before_load == (args.output is not None):
-        parser.error("--output is required with --image and forbidden with --inspect-before-load")
+    if (args.check_output is not None) != (args.archive_sha256 is not None):
+        parser.error("supply --check-output and --archive-sha256 together")
+    if args.inspect_before_load == (args.output is not None or args.check_output is not None):
+        parser.error("choose --output or --check-output only with --image")
     try:
         if args.inspect_before_load:
             selected = verified_pair(args, before_load=True)
             print(json.dumps(dict(status="archive-verified-not-loaded", architecture=args.arch,
                                   revision=args.revision, **selected), sort_keys=True))
+            return
+        if args.check_output is not None:
+            check_service_pin(args)
             return
         target = args.output
         need(target.is_absolute() and target.parent.resolve(strict=True) == target.parent
@@ -123,6 +158,8 @@ def main():
             tarfile.TarError, zlib.error):
         if args.inspect_before_load:
             parser.exit(1, "Refused: verify the approved pair, untagged archives, repository and revision.\n")
+        if args.check_output is not None:
+            parser.exit(1, "Refused: verify the approved pair, archive digest, image ID and private service override.\n")
         parser.exit(1, "Refused: verify the approved pair, repository, revision, local image ID and new output.\n")
 
 
