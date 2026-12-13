@@ -92,3 +92,26 @@ Docker 内写入或 NAS；不要把这个试用入口当作生产写入方案。
 重启不会恢复旧授权；返回管理台后必须重新授权。
 
 如需在同一 Docker 主机逐个上传缺失文件，见[独立的手动上传配置](baidu-compose-upload.md)。它不改变上述只读配置。
+
+### 启动前核对百度管理网段
+
+使用独立文件盘时，`happy` 可能继承 `happy_storage_management`，而不是百度覆盖文件定义的
+`default`。若 `HAPPY_REGIONAL_MANAGEMENT_CIDR` 与所接网络的子网不一致，容器内的回环健康检查
+可能通过，主机浏览器却打不开管理台。请在切换配置前用原项目的 Compose 客户端渲染并检查。
+在仓库根目录用 Bash 运行，保留原项目的环境和项目名；下例只读，手动上传或定时补齐时
+只把覆盖文件换成 `docker-compose.baidu-manual-upload.yml` 或 `docker-compose.baidu-sync.yml`。
+
+```bash
+(
+  set -o pipefail
+  docker compose -f docker-compose.yml -f docker-compose.baidu-local-relay.yml config --format json |
+    python3 -IB docker/check-baidu-network.py
+)
+```
+
+检查器只从标准输入读取渲染结果（最多 1 MiB），不读取配置目录或连接 Docker。不要把渲染结果
+放进日志或发给别人。只有整条命令成功并输出 `baidu_management_subnet_matches`，才表示
+管理网段一致，不代表服务、挂载或网盘授权已经可用。输出 `baidu_management_subnet_mismatch`
+时先停下，沿用原存储管理子网（`HAPPY_STORAGE_SUBNET`，默认 `172.30.92.0/24`）设置
+`HAPPY_REGIONAL_MANAGEMENT_CIDR` 后重新核对，不要扩大网段或另接网络。
+`baidu_management_config_invalid` 表示不能识别上述配置，请核对基础文件、覆盖文件和输入格式。
