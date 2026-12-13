@@ -41,7 +41,8 @@ def payload(product, review, code, backup):
                    SPK.regular_at(Path(__file__).with_name(name), None, SPK.META.MAX_INPUT))
                   for name in ("import-password-policy.py", "import-management-tls.py", "configure-launch.py"))
     output = io.BytesIO()
-    with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as gz:
+    # Reviewed payloads must replay across the Python 3.15 default change (9 to 6).
+    with gzip.GzipFile(fileobj=output, mode="wb", compresslevel=9, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
             for name, mode, data in (("bin/happy", 0o755, product),
                                      ("share/source.json", 0o644, source),

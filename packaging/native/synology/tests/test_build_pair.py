@@ -543,6 +543,39 @@ class Pair(unittest.TestCase):
             cli.extend(["--"+arch, str(args.output/arch/"review.json"), getattr(self.args, arch)[1]])
         return args.output, cli
 
+    def test_gzip_default_change_keeps_reviewed_pair_and_retained_inputs(self):
+        # GzipFile defaults to 9 before Python 3.15, then 6. Keep real
+        # compression and change only the default between workstations.
+        gzip = pair.builder.stage.gzip
+
+        def workstation(level):
+            class LocalGzipFile(gzip.GzipFile):
+                def __init__(self, filename=None, mode=None, compresslevel=level, fileobj=None, mtime=None):
+                    super().__init__(filename, mode, compresslevel, fileobj, mtime)
+            return patch.object(gzip, "GzipFile", LocalGzipFile)
+
+        prepare, args = self.prepare_inputs()
+        args.amd64[1] = "7.0-40314"
+        with workstation(9):
+            prepare.prepare(args)
+        cli = ["--reviewed-stages", str(args.output), "--output", str(self.args.output)]
+        for arch in ("amd64", "arm64"):
+            review = args.output/arch/"review.json"
+            cli.extend(["--"+arch, str(review), self.native.digest(review)])
+        with workstation(6), contextlib.redirect_stdout(io.StringIO()):
+            pair.main(cli)
+
+        receipt = self.args.output/"dsm-pair.json"
+        args.next_after = [str(receipt), self.native.digest(receipt)]
+        args.output = self.f.base/"next"
+        self.assertEqual(prepare.previous_release(args), args.version)
+        for row in json.loads(receipt.read_bytes())["artifacts"]:
+            spk = pair.builder.spk
+            content = spk.read_pinned_archive(Path(row["path"]), row["sha256"], generated=True)
+            info = spk.META.decode_info(content["INFO"][1])
+            self.assertEqual(info["os_min_ver"], getattr(args, row["architecture"])[1])
+            self.assertEqual(content["package.tgz"][1][8], 2)  # gzip maximum compression
+
     def test_group_umask_private_stage_and_offline_pair_replay(self):
         reference = self.f.base/"reference"
         pair.build(argparse.Namespace(**{**vars(self.args), "output":reference}))
