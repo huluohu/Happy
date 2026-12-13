@@ -24,6 +24,7 @@ export type DAVSyncConflictNames = {
 type DAVSyncConflictBatchReview = DAVSyncConflictNames & DAVSyncConflictReview;
 type DAVSyncConflictReview = { sourceSHA256: string; targetSHA256: string };
 export type DAVSyncPreview = {
+  observation?: DAVSyncObservation;
   conflict?: DAVSyncConflictReview;
   conflicts?: DAVSyncConflictBatchReview[];
   id: string;
@@ -33,6 +34,25 @@ export type DAVSyncPreview = {
   reverseDirectories?: string[];
   occupied: string[];
   subdirectories: number;
+};
+export type DAVSyncObservation = {
+  ref: string;
+  selection: DAVSyncSelection;
+  entries: DAVSyncEntry[];
+};
+type DAVSyncEntry = {
+  name: string;
+  reverse: boolean;
+  directory: boolean;
+  hash?: string;
+};
+export type DAVSyncFinding = {
+  name: string;
+  reverse: boolean;
+  directory: boolean;
+  state: "bytesMatch" | "bytesDifferent" | "unresolved";
+  bytes?: number;
+  sha256?: string;
 };
 export type DAVSyncReceipt = {
   state: "completed" | "stopped" | "unconfirmed";
@@ -71,10 +91,13 @@ export function parseDAVSyncFolder(value: string): string[] | null {
   return folder.length <= 8 && folder.every(davFolderSegment) ? folder : null;
 }
 async function request(
-  suffix: "" | "/preview" | "/apply",
+  suffix: "" | "/preview" | "/apply" | "/inspect",
   authority: DAVCatalogAuthority,
   signal: AbortSignal,
-  body?: DAVSyncSelection | { planId: string; confirm: true },
+  body?:
+    | DAVSyncSelection
+    | { planId: string; confirm: true }
+    | { observation: string },
 ): Promise<unknown> {
   const headers = managementHeaders(base + suffix);
   if (
@@ -208,7 +231,26 @@ export async function previewDAVSync(
     invalid();
   const r = record(await request("/preview", authority, signal, scope));
   if (typeof r.id !== "string" || !id.test(r.id)) invalid();
-  const p = record(r.plan);
+  const { view, entries } = decodeListing(scope, r.plan);
+  if (
+    r.observation !== undefined &&
+    (typeof r.observation !== "string" || !stamp.test(r.observation))
+  )
+    invalid();
+  return {
+    id: r.id,
+    ...view,
+    ...(typeof r.observation === "string"
+      ? { observation: { ref: r.observation, selection: scope, entries } }
+      : {}),
+  };
+}
+
+// A listing is not an executable plan. Only preview can attach an approval ID.
+function decodeListing(scope: DAVSyncSelection, raw: unknown) {
+  const batch = scope.conflictBatch;
+  const conflictMode = scope.preserveConflict === true;
+  const p = record(raw);
   const checkName = scope.recursive ? treeName : name;
   if (
     typeof p.digest !== "string" ||
@@ -350,17 +392,86 @@ export async function previewDAVSync(
   } else if (p.conflict !== undefined) {
     invalid();
   }
+  const entries: DAVSyncEntry[] = [];
+  for (const reverse of [false, true]) {
+    for (const name of reverse ? reverseDirectories : directories)
+      entries.push({ name, reverse, directory: true });
+    for (const name of reverse ? reverseMissing : missing) {
+      const pair =
+        conflict ??
+        conflicts?.find(
+          (row) => (reverse ? row.intoSource : row.intoTarget) === name,
+        );
+      entries.push({
+        name,
+        reverse,
+        directory: false,
+        ...(pair
+          ? { hash: reverse ? pair.targetSHA256 : pair.sourceSHA256 }
+          : {}),
+      });
+    }
+  }
   return {
-    id: r.id,
-    ...(conflict ? { conflict } : {}),
-    ...(conflicts ? { conflicts } : {}),
-    missing,
-    ...(scope.bidirectional ? { reverseMissing } : {}),
-    ...(scope.recursive ? { createDirectories: directories } : {}),
-    ...(scope.recursive && scope.bidirectional ? { reverseDirectories } : {}),
-    occupied: p.occupied as string[],
-    subdirectories: p.subdirectories,
+    entries,
+    view: {
+      ...(conflict ? { conflict } : {}),
+      ...(conflicts ? { conflicts } : {}),
+      missing,
+      ...(scope.bidirectional ? { reverseMissing } : {}),
+      ...(scope.recursive ? { createDirectories: directories } : {}),
+      ...(scope.recursive && scope.bidirectional ? { reverseDirectories } : {}),
+      occupied: p.occupied as string[],
+      subdirectories: p.subdirectories,
+    },
   };
+}
+
+export async function inspectDAVSync(
+  original: DAVSyncObservation,
+  authority: DAVCatalogAuthority,
+  signal: AbortSignal,
+): Promise<DAVSyncFinding[]> {
+  if (!stamp.test(original.ref)) invalid();
+  const r = record(
+    await request("/inspect", authority, signal, { observation: original.ref }),
+  );
+  if (r.observation !== original.ref || Object.keys(r).length !== 2) invalid();
+  const expected = original.entries.filter((entry) => !entry.directory);
+  const checks = r.checks;
+  if (!Array.isArray(checks) || checks.length > expected.length) invalid();
+  let total = 0;
+  return expected.map(({ name, reverse, hash }, i) => {
+    if (i >= checks.length)
+      return { name, reverse, directory: false, state: "unresolved" };
+    const row = record(checks[i]);
+    if (
+      Object.keys(row).length !== 5 ||
+      row.name !== name ||
+      row.toSource !== reverse ||
+      typeof row.bytes !== "number" ||
+      !Number.isSafeInteger(row.bytes) ||
+      row.bytes < 0 ||
+      row.bytes > 8 * 1024 * 1024 ||
+      typeof row.sha256 !== "string" ||
+      !stamp.test(row.sha256) ||
+      (hash !== undefined && row.sha256 !== hash) ||
+      (row.state !== "bytesMatch" &&
+        row.state !== "bytesDifferent" &&
+        row.state !== "unresolved")
+    )
+      invalid();
+    total += row.bytes;
+    if (total > 32 * 1024 * 1024) invalid();
+    return {
+      name,
+      reverse,
+      directory: false,
+      bytes: row.bytes,
+      sha256: row.sha256,
+      state: row.state,
+    };
+  });
 }
 export async function applyDAVSync(
   plan: DAVSyncPreview,

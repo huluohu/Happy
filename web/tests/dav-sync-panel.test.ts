@@ -1264,3 +1264,283 @@ test("recheck a new WebDAV destination without remounting or replaying a copy", 
     mounted.app.unmount();
   }
 });
+
+test("lost WebDAV copy: read only its original scope, preserve uncertainty and leave fresh approvals alone", async () => {
+  const actor = { owner: "e".repeat(64), session: "d".repeat(64) };
+  const sources = ["a", "b"].map((letter) => ({
+    id: "dav-" + letter.repeat(32),
+    collection: "https://" + letter + ".example/",
+    caSha256: letter.repeat(64),
+    privateLan: false,
+  }));
+  const observation = "1".repeat(64);
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  let previews = 0,
+    reads = 0;
+  let finish!: () => void;
+  const host = harness(async () => {
+    throw Error("unexpected transport");
+  });
+  const mounted = host.mount("DAVSyncPanel.vue", {
+    locale: "zh-Hans",
+    active: true,
+    ...actor,
+  });
+  const node = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "dav-sync-" + id);
+  const text = () =>
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  async function click(id: string) {
+    const button = node(id);
+    assert.ok(button, id);
+    assert.notEqual(button.props.disabled, true);
+    await button.props.onClick();
+    await flush();
+  }
+  const entry = (name: string, etag = '"v1"') => ({
+    name,
+    directory: false,
+    etag,
+  });
+  const plan = {
+    bidirectional: true,
+    digest: "c".repeat(64),
+    subdirectories: 0,
+    occupied: [],
+    missing: [entry("same.txt"), entry("old.txt")],
+    reverseMissing: [entry("back.txt")],
+  };
+  setExpectedSession(actor.session);
+  globalThis.fetch = async (url, init) => {
+    const route = String(url).slice("/api/files/dav-source/".length);
+    calls.push(route);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("X-Happy-Session"), actor.session);
+    assert.equal(headers.get("X-Happy-Owner"), actor.owner);
+    const json = (data: unknown, status = 200) => {
+      const body = JSON.stringify(data);
+      return new Response(body, {
+        status,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+      });
+    };
+    if (route === "sync") return json({ ready: true });
+    if (route === "registry/catalog")
+      return json({
+        active: sources[0]!.id,
+        editable: true,
+        revision: 1,
+        sources,
+      });
+    const body = JSON.parse(String(init?.body));
+    if (route === "sync/preview") {
+      previews++;
+      return json({
+        id: String(previews).repeat(48),
+        observation: String(previews).repeat(64),
+        plan,
+      });
+    }
+    if (route === "sync/apply") {
+      assert.deepEqual(body, { planId: "1".repeat(48), confirm: true });
+      throw Error("lost reply");
+    }
+    assert.equal(route, "sync/inspect");
+    assert.deepEqual(body, { observation });
+    reads++;
+    if (reads === 2) return json({}, 412);
+    if (reads === 3)
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    return json({
+      observation,
+      checks: [
+        {
+          name: "same.txt",
+          toSource: false,
+          bytes: 3,
+          sha256: "c".repeat(64),
+          state: "bytesMatch",
+        },
+        {
+          name: "old.txt",
+          toSource: false,
+          bytes: 3,
+          sha256: "a".repeat(64),
+          state: "bytesDifferent",
+        },
+        {
+          name: "back.txt",
+          toSource: true,
+          bytes: 5,
+          sha256: "e".repeat(64),
+          state: "unresolved",
+        },
+      ],
+    });
+  };
+  try {
+    await click("open");
+    node("both")!.props["onUpdate:modelValue"](true);
+    node("source-folder")!.props["onUpdate:modelValue"]("Q4");
+    await flush();
+    await click("preview");
+    assert.equal(node("inspect"), undefined);
+    const staleApply = node("apply")!.props.onClick;
+    await click("apply");
+    await click("reload");
+    assert.equal(reads, 0);
+    assert.match(text(), /结果未完全确认/);
+    assert.match(text(), /Q4/);
+    await click("inspect");
+    assert.equal(node("apply"), undefined);
+    assert.match(text(), /与原复制内容一致/);
+    assert.match(text(), /内容不同/);
+    assert.match(text(), /未核实/);
+    assert.match(text(), /写回来源目录/);
+    assert.doesNotMatch(text(), /unrelated|已验证复制完成/);
+    await click("inspect");
+    assert.doesNotMatch(text(), /未核实/);
+    assert.match(text(), /结果未完全确认/);
+    node("from")!.props["onUpdate:modelValue"](sources[0]!.id);
+    node("to")!.props["onUpdate:modelValue"](sources[1]!.id);
+    node("both")!.props["onUpdate:modelValue"](true);
+    await flush();
+    await click("preview");
+    assert.match(text(), /结果未完全确认/);
+    assert.ok(node("apply"));
+    await staleApply();
+    await flush();
+    assert.ok(node("apply"));
+    const late = click("inspect");
+    await flush();
+    mounted.props.session = "f".repeat(64);
+    await flush();
+    finish();
+    await late;
+    assert.equal(node("inspect"), undefined);
+    assert.doesNotMatch(text(), /结果未完全确认|Q4|未核实/);
+    assert.equal(calls.filter((x) => x === "sync/apply").length, 1);
+    assert.equal(previews, 2);
+    assert.equal(reads, 3);
+  } finally {
+    globalThis.fetch = original;
+    setExpectedSession("");
+    mounted.app.unmount();
+  }
+});
+
+test("a conflict observation pins the reviewed byte hashes and never accepts a second executable plan", async () => {
+  const { inspectDAVSync } = await import("../src/files-dav-sync-api.ts");
+  const actor = { owner: "1".repeat(64), session: "2".repeat(64) };
+  const ref = "3".repeat(64);
+  const original = globalThis.fetch;
+  const scope = {
+    from: "dav-" + "a".repeat(32),
+    to: "dav-" + "b".repeat(32),
+    sourceFolder: [],
+    targetFolder: [],
+    bidirectional: true as const,
+    preserveConflict: true as const,
+    conflictName: "shared",
+    conflictIntoTarget: "left",
+    conflictIntoSource: "right",
+  };
+  const entry = (name: string) => ({ name, directory: false, etag: '"v1"' });
+  const conflict = {
+    sourceSHA256: "a".repeat(64),
+    targetSHA256: "b".repeat(64),
+  };
+  const plan = {
+    digest: "c".repeat(64),
+    bidirectional: true,
+    occupied: ["shared"],
+    subdirectories: 0,
+    missing: [],
+    conflict,
+  };
+  const forward = {
+    name: "left",
+    toSource: false,
+    bytes: 4,
+    sha256: conflict.sourceSHA256,
+    state: "bytesMatch",
+  };
+  const reverse = {
+    name: "right",
+    toSource: true,
+    bytes: 6,
+    sha256: conflict.targetSHA256,
+    state: "bytesMatch",
+  };
+  const response = { observation: ref, checks: [forward, reverse] };
+  let result: unknown = response;
+  setExpectedSession(actor.session);
+  globalThis.fetch = async (url, init) => {
+    const preview = String(url).endsWith("/preview");
+    if (!preview) {
+      assert.equal(String(url), "/api/files/dav-source/sync/inspect");
+      assert.deepEqual(JSON.parse(String(init?.body)), { observation: ref });
+    }
+    const raw = JSON.stringify(
+      preview
+        ? {
+            ...response,
+            id: "d".repeat(48),
+            plan: {
+              ...plan,
+              missing: [entry("left")],
+              reverseMissing: [entry("right")],
+            },
+          }
+        : result,
+    );
+    return new Response(raw, {
+      headers: {
+        "Content-Length": String(raw.length),
+        "Content-Type": "application/json",
+      },
+    });
+  };
+  try {
+    const signal = new AbortController().signal;
+    const approved = await previewDAVSync(scope, actor, signal);
+    const evidence = approved.observation!;
+    assert.ok(evidence);
+    assert.equal("id" in evidence, false);
+    const inspect = () => inspectDAVSync(evidence, actor, signal);
+    assert.deepEqual(
+      (await inspect()).map((x) => x.state),
+      ["bytesMatch", "bytesMatch"],
+    );
+    result = { ...response, checks: [forward] };
+    assert.deepEqual(
+      (await inspect()).map((x) => x.state),
+      ["bytesMatch", "unresolved"],
+    );
+    for (result of [
+      { ...response, id: approved.id },
+      { ...response, observation: "f".repeat(64) },
+      { ...response, checks: [forward, forward] },
+      { ...response, checks: [reverse, forward] },
+      { ...response, checks: [{ ...forward, toSource: true }] },
+      { ...response, checks: [{ ...forward, sha256: "f".repeat(64) }] },
+      { ...response, checks: [{ ...forward, bytes: 8 * 1024 * 1024 + 1 }] },
+      { ...response, checks: [{ ...forward, name: "other" }] },
+      { ...response, checks: [{ ...forward, state: "completed" }] },
+      { ...response, checks: [{ ...forward, id: approved.id }] },
+    ])
+      await assert.rejects(inspect(), /dav_sync_unverified/);
+  } finally {
+    globalThis.fetch = original;
+    setExpectedSession("");
+  }
+});

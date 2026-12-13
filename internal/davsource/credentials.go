@@ -52,6 +52,17 @@ func (Credentials) MarshalJSON() ([]byte, error) {
 	return []byte(`"[private WebDAV credentials]"`), nil
 }
 
+// AccountBinding compares account names within one separately pinned catalog
+// revision. It is not a credential and cannot be used to authorize a request.
+type AccountBinding struct{ user [32]byte }
+
+func (c *Credentials) AccountBinding() AccountBinding {
+	if c == nil {
+		return AccountBinding{}
+	}
+	return AccountBinding{sha256.Sum256([]byte(c.username))}
+}
+
 // Matches reports whether two opaque credentials permit the same request.
 // It does not export either the Basic authority or the private binding.
 func (c *Credentials) Matches(other *Credentials) bool {

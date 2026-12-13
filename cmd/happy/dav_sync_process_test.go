@@ -499,7 +499,7 @@ func TestNativeDAVSyncCopiesOnlyMissingReviewedFiles(t *testing.T) {
 				return
 			}
 			if mode == "unconfirmed" && name == secondName {
-				raw = []byte("other bytes")
+				raw = bytes.Repeat([]byte("X"), len(raw))
 			}
 			rows[name] = item{string(raw), `"destination"`, false}
 			if mode == "kill" && name == secondName {
@@ -681,6 +681,7 @@ func TestNativeDAVSyncCopiesOnlyMissingReviewedFiles(t *testing.T) {
 	const syncPath = "/api/files/dav-source/sync"
 	scope := core.NativeDAVSyncSelection{From: from, To: to, SourceFolder: []string{"Q4"}, TargetFolder: []string{"backups"}}
 	call(syncPath+"/preview", scope, 403)
+	call(syncPath+"/inspect", map[string]string{"observation": strings.Repeat("a", 64)}, 403)
 	call("/api/login", map[string]string{"username": "dav-owner", "password": password}, 200)
 	var stamps struct{ SessionStamp, OwnerStamp string }
 	if json.Unmarshal(call("/api/state", nil, 200), &stamps) != nil || stamps.OwnerStamp == "" {
@@ -688,16 +689,38 @@ func TestNativeDAVSyncCopiesOnlyMissingReviewedFiles(t *testing.T) {
 	}
 	session, ownerStamp = stamps.SessionStamp, stamps.OwnerStamp
 	call(syncPath, nil, 200)
+	var observation string
 	reviewed := func() string {
 		var out struct {
-			ID   string
-			Plan davsource.SyncPlan
+			ID, Observation string
+			Plan            davsource.SyncPlan
 		}
 		if json.Unmarshal(call(syncPath+"/preview", scope, 200), &out) != nil || out.ID == "" || len(out.Plan.Missing) != 2 ||
 			out.Plan.Missing[0].Name != newName || out.Plan.Missing[1].Name != secondName || len(out.Plan.Occupied) != 1 || out.Plan.Occupied[0] != existing || out.Plan.Subdirectories != 1 {
 			t.Fatalf("unexpected review %+v", out)
 		}
+		if out.Observation != fmt.Sprintf("%x", sha256.Sum256([]byte(out.ID))) {
+			t.Fatal("unbound read reference")
+		}
+		observation = out.Observation
 		return out.ID
+	}
+	inspect := func(ref string, status int) []core.NativeDAVSyncCheck {
+		t.Helper()
+		raw := call(syncPath+"/inspect", map[string]string{"observation": ref}, status)
+		if status != 200 {
+			return nil
+		}
+		var out struct {
+			Observation string
+			Checks      []core.NativeDAVSyncCheck
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&out) != nil || out.Observation != ref || out.Checks == nil {
+			t.Fatal("invalid observation, or received executable ID")
+		}
+		return out.Checks
 	}
 	apply := func(id string, want int) davsource.SyncReceipt {
 		var receipt davsource.SyncReceipt
@@ -711,6 +734,7 @@ func TestNativeDAVSyncCopiesOnlyMissingReviewedFiles(t *testing.T) {
 		return receipt
 	}
 	initial := reviewed()
+	inspect(observation, 412)
 	sourceRevision.Add(1)
 	apply(initial, 412)
 	mu.Lock()
@@ -718,8 +742,32 @@ func TestNativeDAVSyncCopiesOnlyMissingReviewedFiles(t *testing.T) {
 		t.Fatal("stale review wrote")
 	}
 	mu.Unlock()
+	previous := observation
 	approve := reviewed()
+	inspect(observation, 412)
+	call(syncPath+"/inspect", map[string]any{"observation": previous, "confirm": true}, 400)
+	if len(inspect(previous, 200)) != 0 {
+		t.Fatal("inspected unsent files")
+	}
+	// Neither successful nor refused observation may replace this approval.
 	result := apply(approve, 200)
+	inspect(previous, 412)
+	expectChecks := func(second string) {
+		t.Helper()
+		got := inspect(observation, 200)
+		if len(got) != 2 {
+			t.Fatalf("checks: %+v", got)
+		}
+		for i, data := range []string{sourceBytes, secondBytes} {
+			if got[i].Name != []string{newName, secondName}[i] || got[i].ToSource || got[i].Bytes != len(data) || got[i].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(data))) || got[i].State != []string{"bytesMatch", second}[i] {
+				t.Fatalf("readback %d: %+v", i, got)
+			}
+		}
+	}
+	putSlot(writer, "different-account", writeSel)
+	inspect(observation, 412)
+	putSlot(writer, "createonly", writeSel)
+	expectChecks("bytesMatch")
 	if result.State != "completed" || len(result.Copied) != 2 || result.Copied[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(sourceBytes))) || result.Copied[1].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(secondBytes))) {
 		t.Fatal("incorrect confirmation", result)
 	}
@@ -736,6 +784,9 @@ func TestNativeDAVSyncCopiesOnlyMissingReviewedFiles(t *testing.T) {
 	if result.State != "stopped" || len(result.Copied) != 0 || result.Failed != newName {
 		t.Fatal("race result", result)
 	}
+	if len(inspect(observation, 200)) != 0 {
+		t.Fatal("checked a competing create")
+	}
 	mu.Lock()
 	if rows[newName].content != "racing winner" {
 		t.Fatal("race overwritten")
@@ -747,6 +798,15 @@ func TestNativeDAVSyncCopiesOnlyMissingReviewedFiles(t *testing.T) {
 	if result.State != "unconfirmed" || len(result.Copied) != 1 || result.Copied[0].Name != newName || result.Failed != secondName {
 		t.Fatal("unverified bytes claimed", result)
 	}
+	mu.Lock()
+	beforeInspection := puts
+	mu.Unlock()
+	expectChecks("bytesDifferent")
+	mu.Lock()
+	if puts != beforeInspection || rows[secondName].content != strings.Repeat("X", len(secondBytes)) {
+		t.Fatal("inspection modified the destination")
+	}
+	mu.Unlock()
 
 	// Exercise the standalone operator entry point using the same two real TLS
 	// origins. No mutation is admitted until the separate job is armed.

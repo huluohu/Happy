@@ -4,6 +4,9 @@ import type { Locale } from "./preferences";
 import { loadDAVCatalog, type DAVCatalogSource } from "./files-dav-catalog-api";
 import {
   applyDAVSync,
+  inspectDAVSync,
+  type DAVSyncObservation,
+  type DAVSyncFinding,
   parseDAVSyncFolder,
   previewDAVSync,
   probeDAVSync,
@@ -65,6 +68,20 @@ const plan = ref<DAVSyncPreview | null>(null);
 const receipt = ref<DAVSyncReceipt | null>(null);
 const error = ref("");
 const unconfirmed = ref(false);
+const last = ref<{
+  observation: DAVSyncObservation;
+  from: string;
+  to: string;
+} | null>(null);
+const findings = ref<DAVSyncFinding[] | null>(null);
+const inspectFailed = ref(false);
+function forgetResult() {
+  last.value = null;
+  findings.value = null;
+  inspectFailed.value = false;
+  receipt.value = null;
+  unconfirmed.value = false;
+}
 const busy = ref(false);
 let pending: AbortController | null = null;
 let selectionVersion = 0;
@@ -91,9 +108,8 @@ function reset() {
   pending = null;
   busy.value = false;
   choices.value = null;
-  unconfirmed.value = false;
+  forgetResult();
   clearSelection();
-  receipt.value = null;
 }
 function clearSelection() {
   both.value = recursive.value = conflict.value = false;
@@ -200,6 +216,8 @@ function open() {
   return run(async (signal, current) => {
     const reload = choices.value !== null;
     if (reload) {
+      findings.value = null;
+      inspectFailed.value = false;
       choices.value = [];
       clearSelection();
     }
@@ -222,8 +240,7 @@ function preview() {
     !targetSegments.value
   )
     return;
-  unconfirmed.value = false;
-  receipt.value = null;
+  if (receipt.value?.state === "completed") forgetResult();
   plan.value = null;
   const selection = {
     from: from.value,
@@ -251,10 +268,9 @@ function preview() {
     if (current() && version === selectionVersion) plan.value = result;
   });
 }
-function apply() {
-  const approved = plan.value;
+function apply(approved: DAVSyncPreview) {
   if (
-    !approved ||
+    plan.value !== approved ||
     !(
       approved.missing.length ||
       approved.reverseMissing?.length ||
@@ -266,9 +282,39 @@ function apply() {
     return;
   plan.value = null;
   return run(async (signal, current) => {
+    forgetResult();
+    if (approved.observation?.entries.some((entry) => !entry.directory)) {
+      const { selection } = approved.observation;
+      const endpoint = (id: string) =>
+        choices.value?.find((item) => item.id === id)?.collection ?? id;
+      last.value = {
+        observation: approved.observation,
+        from: endpoint(selection.from),
+        to: endpoint(selection.to),
+      };
+    }
     const returned = await applyDAVSync(approved, getActor(), signal);
     if (current()) receipt.value = returned;
   }, true);
+}
+function inspect(observation: DAVSyncObservation) {
+  if (
+    last.value?.observation !== observation ||
+    (!unconfirmed.value && !receipt.value)
+  )
+    return;
+  return run(async (signal, current) => {
+    findings.value = null;
+    inspectFailed.value = false;
+    try {
+      const result = await inspectDAVSync(observation, getActor(), signal);
+      if (current() && last.value?.observation === observation)
+        findings.value = result;
+    } catch {
+      if (current() && last.value?.observation === observation)
+        inspectFailed.value = true;
+    }
+  });
 }
 </script>
 
@@ -463,9 +509,9 @@ function apply() {
       </div>
     </template>
     <p v-if="busy" role="status">{{ labels.busy }}</p>
-    <section v-if="plan">
-      <ul v-if="plan.conflicts" data-testid="dav-sync-batch-review">
-        <li v-for="pair in plan.conflicts" :key="pair.original">
+    <section v-for="reviewed in plan ? [plan] : []" :key="reviewed.id">
+      <ul v-if="reviewed.conflicts" data-testid="dav-sync-batch-review">
+        <li v-for="pair in reviewed.conflicts" :key="pair.original">
           <strong
             ><bdi>{{ pair.original }}</bdi></strong
           >
@@ -485,104 +531,161 @@ function apply() {
           </dl>
         </li>
       </ul>
-      <dl v-if="plan.conflict">
+      <dl v-if="reviewed.conflict">
         <dt>{{ labels.from }} · SHA-256</dt>
         <dd>
-          <code class="technical-wrap">{{ plan.conflict.sourceSHA256 }}</code>
+          <code class="technical-wrap">{{
+            reviewed.conflict.sourceSHA256
+          }}</code>
         </dd>
         <dt>{{ labels.to }} · SHA-256</dt>
         <dd>
-          <code class="technical-wrap">{{ plan.conflict.targetSHA256 }}</code>
+          <code class="technical-wrap">{{
+            reviewed.conflict.targetSHA256
+          }}</code>
         </dd>
       </dl>
       <p>
         {{ labels.missing }}:
-        {{ plan.missing.length + (plan.reverseMissing?.length ?? 0) }} ·
-        {{ labels.occupied }}: {{ plan.occupied.length }} ·
-        <template v-if="plan.createDirectories"
+        {{ reviewed.missing.length + (reviewed.reverseMissing?.length ?? 0) }} ·
+        {{ labels.occupied }}: {{ reviewed.occupied.length }} ·
+        <template v-if="reviewed.createDirectories"
           >{{ labels.directories }}:
           {{
-            plan.createDirectories.length +
-            (plan.reverseDirectories?.length ?? 0)
+            reviewed.createDirectories.length +
+            (reviewed.reverseDirectories?.length ?? 0)
           }}</template
         >
         <template v-else
-          >{{ labels.subdirectories }}: {{ plan.subdirectories }}</template
+          >{{ labels.subdirectories }}: {{ reviewed.subdirectories }}</template
         >
       </p>
-      <ul v-if="plan.createDirectories?.length">
-        <li v-for="dir in plan.createDirectories" :key="dir">
+      <ul v-if="reviewed.createDirectories?.length">
+        <li v-for="dir in reviewed.createDirectories" :key="dir">
           <bdi>{{ dir }}/</bdi>
-          <span v-if="plan.reverseDirectories">{{ labels.intoTarget }}</span>
+          <span v-if="reviewed.reverseDirectories">{{
+            labels.intoTarget
+          }}</span>
         </li>
       </ul>
-      <ul v-if="plan.reverseDirectories?.length">
-        <li v-for="dir in plan.reverseDirectories" :key="dir">
+      <ul v-if="reviewed.reverseDirectories?.length">
+        <li v-for="dir in reviewed.reverseDirectories" :key="dir">
           <bdi>{{ dir }}/</bdi><span>{{ labels.intoSource }}</span>
         </li>
       </ul>
-      <ul v-if="plan.missing.length">
-        <li v-for="item in plan.missing" :key="item">
+      <ul v-if="reviewed.missing.length">
+        <li v-for="item in reviewed.missing" :key="item">
           <bdi>{{ item }}</bdi>
-          <span v-if="plan.reverseMissing">{{ labels.intoTarget }}</span>
+          <span v-if="reviewed.reverseMissing">{{ labels.intoTarget }}</span>
         </li>
       </ul>
-      <ul v-if="plan.reverseMissing?.length">
-        <li v-for="item in plan.reverseMissing" :key="item">
+      <ul v-if="reviewed.reverseMissing?.length">
+        <li v-for="item in reviewed.reverseMissing" :key="item">
           <bdi>{{ item }}</bdi> <span>{{ labels.intoSource }}</span>
         </li>
       </ul>
       <p
         v-if="
-          !plan.missing.length &&
-          !plan.reverseMissing?.length &&
-          !plan.createDirectories?.length &&
-          !plan.reverseDirectories?.length
+          !reviewed.missing.length &&
+          !reviewed.reverseMissing?.length &&
+          !reviewed.createDirectories?.length &&
+          !reviewed.reverseDirectories?.length
         "
         role="status"
       >
         {{
-          plan.conflicts
+          reviewed.conflicts
             ? batchLabels.nothing
-            : plan.conflict
+            : reviewed.conflict
               ? conflictLabels.nothing
               : labels.nothing
         }}
       </p>
-      <details v-if="plan.occupied.length">
+      <details v-if="reviewed.occupied.length">
         <summary>{{ labels.occupied }}</summary>
         <ul>
-          <li v-for="item in plan.occupied" :key="item">
+          <li v-for="item in reviewed.occupied" :key="item">
             <bdi>{{ item }}</bdi>
           </li>
         </ul>
       </details>
       <button
         v-if="
-          plan.missing.length ||
-          plan.reverseMissing?.length ||
-          plan.createDirectories?.length ||
-          plan.reverseDirectories?.length
+          reviewed.missing.length ||
+          reviewed.reverseMissing?.length ||
+          reviewed.createDirectories?.length ||
+          reviewed.reverseDirectories?.length
         "
         type="button"
+        :disabled="busy"
         data-testid="dav-sync-apply"
-        @click="apply"
+        @click="apply(reviewed)"
       >
         {{
-          plan.conflicts
+          reviewed.conflicts
             ? batchLabels.apply
-            : plan.conflict
+            : reviewed.conflict
               ? conflictLabels.apply
-              : plan.createDirectories
+              : reviewed.createDirectories
                 ? labels.treeApply
                 : labels.apply
         }}
       </button>
-      <button type="button" @click="plan = null">{{ labels.cancel }}</button>
+      <button type="button" @click="plan === reviewed && (plan = null)">
+        {{ labels.cancel }}
+      </button>
+    </section>
+    <section
+      v-for="item in last &&
+      (unconfirmed || (receipt && receipt.state !== 'completed'))
+        ? [last]
+        : []"
+      :key="item.observation.ref"
+    >
+      <h4>{{ labels.previous }}</h4>
+      <p>
+        {{ labels.from }}: <bdi>{{ item.from }}</bdi> ·
+        <bdi>/{{ item.observation.selection.sourceFolder.join("/") }}</bdi>
+      </p>
+      <p>
+        {{ labels.to }}: <bdi>{{ item.to }}</bdi> ·
+        <bdi>/{{ item.observation.selection.targetFolder.join("/") }}</bdi>
+      </p>
+      <button
+        type="button"
+        data-testid="dav-sync-inspect"
+        :disabled="busy"
+        @click="inspect(item.observation)"
+      >
+        {{ labels.inspect }}
+      </button>
+      <p v-if="inspectFailed" role="alert">{{ labels.inspectFailed }}</p>
+      <ul v-if="!findings">
+        <li v-for="entry in item.observation.entries" :key="entry.name">
+          <bdi>{{ entry.name }}{{ entry.directory ? "/" : "" }}</bdi>
+          <span>{{
+            entry.reverse ? labels.intoSource : labels.intoTarget
+          }}</span>
+        </li>
+      </ul>
+      <ul v-else role="status">
+        <li v-for="row in findings" :key="row.name">
+          <bdi>{{ row.name }}{{ row.directory ? "/" : "" }}</bdi>
+          <span>{{ row.reverse ? labels.intoSource : labels.intoTarget }}</span>
+          ·
+          <span>{{ labels[row.state] }}</span>
+          <code v-if="row.sha256" class="technical-wrap"
+            >{{ labels.originalBytes }}: {{ row.bytes }} B · SHA-256:
+            {{ row.sha256 }}</code
+          >
+        </li>
+      </ul>
     </section>
     <p v-if="unconfirmed" role="alert">{{ labels.unconfirmed }}</p>
     <section v-if="receipt" role="status">
-      <h4>{{ labels.previous }}</h4>
+      <h4 v-if="!last || receipt.state === 'completed'">
+        {{ labels.previous }}
+      </h4>
       <p>
         {{
           receipt.state === "stopped" && receipt.createdDirectories

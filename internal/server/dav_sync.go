@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,17 +25,56 @@ type davSyncHandler struct {
 	slot    chan struct{}
 	mu      sync.Mutex
 	pending *davSyncIntent
+	last    *davSyncObservation
+	clear   *time.Timer
 }
 type davSyncIntent struct {
-	id      string
-	actor   davRegistryIdentity
-	scope   core.NativeDAVSyncSelection
-	digest  string
-	expires time.Time
+	id       string
+	actor    davRegistryIdentity
+	scope    core.NativeDAVSyncSelection
+	digest   string
+	expires  time.Time
+	revision [32]byte
+	origin   <-chan struct{}
+	evidence *core.NativeDAVSyncEvidence
+}
+
+// An observation cannot be submitted as an approval. Keep only the most
+// recently consumed scope, never the executable ID, credentials or contents.
+type davSyncObservation struct {
+	ref      string
+	actor    davRegistryIdentity
+	scope    core.NativeDAVSyncSelection
+	revision [32]byte
+	expires  time.Time
+	origin   <-chan struct{}
+	evidence *core.NativeDAVSyncEvidence
+}
+
+func davSyncReference(id string) string {
+	hash := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(hash[:])
+}
+
+// Called under h.mu. Expiry is checked independently on each request.
+func (h *davSyncHandler) remember(intent *davSyncIntent) {
+	if h.clear != nil {
+		h.clear.Stop()
+	}
+	const lifetime = 10 * time.Minute
+	last := &davSyncObservation{davSyncReference(intent.id), intent.actor, intent.scope, intent.revision, time.Now().Add(lifetime), intent.origin, intent.evidence}
+	h.last = last
+	h.clear = time.AfterFunc(lifetime, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.last == last {
+			h.last, h.clear = nil, nil
+		}
+	})
 }
 
 func davSyncRoute(path string) bool {
-	return path == davSyncPath || path == davSyncPath+"/preview" || path == davSyncPath+"/apply"
+	return path == davSyncPath || path == davSyncPath+"/preview" || path == davSyncPath+"/apply" || path == davSyncPath+"/inspect"
 }
 
 // ConfigureDAVSync does not loosen the normal Files or catalog permissions.
@@ -90,7 +130,19 @@ func (s *Server) serveDAVSync(w http.ResponseWriter, r *http.Request) {
 		Confirm bool   `json:"confirm"`
 	}
 	preview := r.URL.Path == davSyncPath+"/preview"
-	if preview {
+	inspect := r.URL.Path == davSyncPath+"/inspect"
+	var query struct {
+		Observation string `json:"observation"`
+	}
+	if inspect {
+		if !decodeDAVObject(w, r, &query, 512, map[string]bool{"observation": true}) {
+			return
+		}
+		if len(query.Observation) != 64 {
+			davFilesProblem(w, davsource.ErrInput)
+			return
+		}
+	} else if preview {
 		var selection struct {
 			core.NativeDAVSyncSelection
 			Batch json.RawMessage `json:"conflictBatch"`
@@ -157,13 +209,59 @@ func (s *Server) serveDAVSync(w http.ResponseWriter, r *http.Request) {
 		syncProblem(w, davsource.ErrUnavailable)
 		return
 	}
+	if inspect {
+		syncer.mu.Lock()
+		last := syncer.last
+		syncer.mu.Unlock()
+		if last == nil || last.actor != actor || last.ref != query.Observation || last.origin != initial.ctx.Done() {
+			syncProblem(w, davsource.ErrRevisionChanged)
+			return
+		}
+		current := func() error {
+			if err := check(); err != nil {
+				return err
+			}
+			_, revision, err := s.davRegistry.Catalog()
+			if err != nil || revision != last.revision || !time.Now().Before(last.expires) {
+				return davsource.ErrRevisionChanged
+			}
+			return nil
+		}
+		readCtx, stopRead := context.WithDeadline(ctx, last.expires)
+		defer stopRead()
+		stopOrigin := context.AfterFunc(initial.ctx, stopRead)
+		defer stopOrigin()
+		checks, err := syncer.engine.Inspect(readCtx, last.scope, current, last.evidence)
+		if err == nil {
+			err = current()
+		}
+		if err != nil {
+			syncProblem(w, err)
+			return
+		}
+		fileServerJSON(w, 200, struct {
+			Observation string                    `json:"observation"`
+			Checks      []core.NativeDAVSyncCheck `json:"checks"`
+		}{last.ref, checks})
+		return
+	}
 	if preview {
 		syncer.mu.Lock()
 		syncer.pending = nil
 		syncer.mu.Unlock()
-		plan, _, err := syncer.engine.Run(ctx, in, "", check)
+		_, revision, err := s.davRegistry.Catalog()
 		if err != nil {
 			syncProblem(w, err)
+			return
+		}
+		evidence := new(core.NativeDAVSyncEvidence)
+		plan, _, err := syncer.engine.RunReviewed(ctx, in, "", check, evidence)
+		if err != nil {
+			syncProblem(w, err)
+			return
+		}
+		if _, now, e := s.davRegistry.Catalog(); e != nil || now != revision {
+			syncProblem(w, davsource.ErrRevisionChanged)
 			return
 		}
 		if err = check(); err != nil {
@@ -177,26 +275,28 @@ func (s *Server) serveDAVSync(w http.ResponseWriter, r *http.Request) {
 		}
 		id := hex.EncodeToString(token[:])
 		syncer.mu.Lock()
-		syncer.pending = &davSyncIntent{id, actor, in, plan.Digest, time.Now().Add(90 * time.Second)}
+		syncer.pending = &davSyncIntent{id, actor, in, plan.Digest, time.Now().Add(90 * time.Second), revision, initial.ctx.Done(), evidence}
 		syncer.mu.Unlock()
 		fileServerJSON(w, 200, struct {
-			ID   string             `json:"id"`
-			Plan davsource.SyncPlan `json:"plan"`
-		}{id, plan})
+			ID          string             `json:"id"`
+			Observation string             `json:"observation"`
+			Plan        davsource.SyncPlan `json:"plan"`
+		}{id, davSyncReference(id), plan})
 		return
 	}
 	syncer.mu.Lock()
 	intent := syncer.pending
-	valid := intent != nil && intent.id == apply.PlanID && intent.actor == actor && time.Now().Before(intent.expires)
+	valid := intent != nil && intent.id == apply.PlanID && intent.actor == actor && intent.origin == initial.ctx.Done() && time.Now().Before(intent.expires)
 	if valid {
 		syncer.pending = nil
+		syncer.remember(intent)
 	}
 	syncer.mu.Unlock()
 	if !valid {
 		syncProblem(w, davsource.ErrRevisionChanged)
 		return
 	}
-	_, receipt, err := syncer.engine.Run(ctx, intent.scope, intent.digest, check)
+	_, receipt, err := syncer.engine.RunReviewed(ctx, intent.scope, intent.digest, check, intent.evidence)
 	// After a started create we return reconciliation details only to the
 	// same still-authorized session, including on successful completion.
 	if access.Check() != nil {

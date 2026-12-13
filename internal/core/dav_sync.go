@@ -66,7 +66,60 @@ func OpenNativeDAVSync(reg *NativeDAVRegistry, data, readPath, writePath string)
 	}
 	return &NativeDAVSync{registry: reg, reader: reader, writer: writer}, nil
 }
+
+// NativeDAVSyncEvidence is held only for one reviewed operation. Never keep
+// credentials, file bodies or executable IDs in a readback.
+type NativeDAVSyncEvidence struct {
+	scope    [32]byte
+	accounts [4]davsource.AccountBinding
+	files    []davDispatchedFile
+	consumed bool
+}
+type davDispatchedFile struct {
+	relative []string
+	name     string
+	reverse  bool
+	size     int
+	digest   [32]byte
+}
+
+// Bytes and SHA256 describe the staged input, not any unrelated current file.
+type NativeDAVSyncCheck struct {
+	Name     string `json:"name"`
+	ToSource bool   `json:"toSource"`
+	Bytes    int    `json:"bytes"`
+	SHA256   string `json:"sha256"`
+	State    string `json:"state"`
+}
+
+type davCount int
+
+func (n *davCount) Write(b []byte) (int, error) { *n += davCount(len(b)); return len(b), nil }
+
 func (s *NativeDAVSync) Run(ctx context.Context, in NativeDAVSyncSelection, digest string, authority func() error) (davsource.SyncPlan, davsource.SyncReceipt, error) {
+	return s.run(ctx, in, digest, authority, nil, nil)
+}
+
+func (s *NativeDAVSync) RunReviewed(ctx context.Context, in NativeDAVSyncSelection, digest string, authority func() error, evidence *NativeDAVSyncEvidence) (davsource.SyncPlan, davsource.SyncReceipt, error) {
+	if evidence == nil {
+		return davsource.SyncPlan{}, davsource.SyncReceipt{}, davsource.ErrInput
+	}
+	return s.run(ctx, in, digest, authority, evidence, nil)
+}
+
+func (s *NativeDAVSync) Inspect(ctx context.Context, in NativeDAVSyncSelection, authority func() error, evidence *NativeDAVSyncEvidence) ([]NativeDAVSyncCheck, error) {
+	if evidence == nil || !evidence.consumed {
+		return nil, davsource.ErrRevisionChanged
+	}
+	checks := []NativeDAVSyncCheck{}
+	_, _, err := s.run(ctx, in, "", authority, evidence, &checks)
+	if err != nil {
+		return nil, err
+	}
+	return checks, nil
+}
+
+func (s *NativeDAVSync) run(ctx context.Context, in NativeDAVSyncSelection, digest string, authority func() error, evidence *NativeDAVSyncEvidence, inspect *[]NativeDAVSyncCheck) (davsource.SyncPlan, davsource.SyncReceipt, error) {
 	var plan davsource.SyncPlan
 	var receipt davsource.SyncReceipt
 	if ctx == nil || authority == nil || in.From == in.To || in.SourceFolder == nil || in.TargetFolder == nil {
@@ -169,6 +222,67 @@ func (s *NativeDAVSync) Run(ctx context.Context, in NativeDAVSyncSelection, dige
 		}
 		return authority()
 	}
+	if evidence != nil {
+		scope := sha256.Sum256(binding)
+		accounts := [4]davsource.AccountBinding{fromCred.AccountBinding(), toCred.AccountBinding(), fromWriter.AccountBinding(), toReader.AccountBinding()}
+		if inspect == nil && digest == "" {
+			*evidence = NativeDAVSyncEvidence{scope: scope, accounts: accounts}
+		} else if evidence.scope != scope || evidence.accounts != accounts || evidence.consumed != (inspect != nil) {
+			return plan, receipt, davsource.ErrRevisionChanged
+		} else if inspect == nil {
+			evidence.consumed = true
+		}
+	}
+	destination := func(reverse bool, relative []string) (NativeDAVSelection, []string, *x509.Certificate, *davsource.Credentials) {
+		if reverse {
+			return source, append(slices.Clone(in.SourceFolder), relative...), fromCA, fromWriter
+		}
+		return target, append(slices.Clone(in.TargetFolder), relative...), toCA, toCred
+	}
+	// Read only the exact files attempted by this apply. No listing, fallback
+	// by name, plan allocation or write is possible on this branch.
+	if inspect != nil {
+		if evidence == nil || len(evidence.files) > 32 {
+			return plan, receipt, davsource.ErrInput
+		}
+		remaining := 32 << 20
+		for _, file := range evidence.files {
+			if err = check(); err != nil {
+				return plan, receipt, err
+			}
+			if file.size > remaining || file.reverse && !in.Bidirectional {
+				return plan, receipt, davsource.ErrInput
+			}
+			remaining -= file.size
+			sel, folder, ca, cred := destination(file.reverse, file.relative)
+			var count davCount
+			readErr := davsource.FetchNativeFolderWithLimit(ctx, sel.Collection, folder, file.name, ca, cred, file.digest, "", max(1, int64(file.size)), &count, sel.PrivateLAN, sel.PrivateIP)
+			if err = check(); err != nil {
+				return plan, receipt, err
+			}
+			state := "unresolved"
+			switch {
+			case readErr == nil && int(count) == file.size:
+				state = "bytesMatch"
+			case readErr == davsource.ErrChecksum:
+				state = "bytesDifferent"
+			case readErr == davsource.ErrAccessDenied:
+				return plan, receipt, readErr
+			}
+			name := strings.Join(append(slices.Clone(file.relative), file.name), "/")
+			*inspect = append(*inspect, NativeDAVSyncCheck{name, file.reverse, file.size, hex.EncodeToString(file.digest[:]), state})
+		}
+		return plan, receipt, check()
+	}
+	create := func(ctx context.Context, reverse bool, relative []string, name string, raw []byte) error {
+		sel, folder, ca, cred := destination(reverse, relative)
+		expected := sha256.Sum256(raw)
+		err := davsource.CreateNativeFileChecked(ctx, sel.Collection, folder, name, ca, cred, raw, expected, check, sel.PrivateLAN, sel.PrivateIP)
+		if evidence != nil && evidence.consumed && (err == nil || err == davsource.ErrWriteUnconfirmed) {
+			evidence.files = append(evidence.files, davDispatchedFile{slices.Clone(relative), name, reverse, len(raw), expected})
+		}
+		return err
+	}
 	bothViews := func(sel NativeDAVSelection, folder []string, ca *x509.Certificate, r, w *davsource.Credentials) func(context.Context) ([]davsource.Entry, error) {
 		return func(ctx context.Context) ([]davsource.Entry, error) {
 			read, err := davsource.ListNativeFolderWithETags(ctx, sel.Collection, folder, ca, r, sel.PrivateLAN, sel.PrivateIP)
@@ -208,7 +322,7 @@ func (s *NativeDAVSync) Run(ctx context.Context, in NativeDAVSyncSelection, dige
 				return davsource.MakeNativeCollectionChecked(ctx, target.Collection, folder(in.TargetFolder, p), name, toCA, toCred, check, target.PrivateLAN, target.PrivateIP)
 			},
 			Create: func(ctx context.Context, p []string, name string, raw []byte) error {
-				return davsource.CreateNativeFileChecked(ctx, target.Collection, folder(in.TargetFolder, p), name, toCA, toCred, raw, sha256.Sum256(raw), check, target.PrivateLAN, target.PrivateIP)
+				return create(ctx, false, p, name, raw)
 			},
 		}
 		if in.Bidirectional {
@@ -226,7 +340,7 @@ func (s *NativeDAVSync) Run(ctx context.Context, in NativeDAVSyncSelection, dige
 					return davsource.MakeNativeCollectionChecked(ctx, source.Collection, folder(in.SourceFolder, p), name, fromCA, fromWriter, check, source.PrivateLAN, source.PrivateIP)
 				},
 				Create: func(ctx context.Context, p []string, name string, raw []byte) error {
-					return davsource.CreateNativeFileChecked(ctx, source.Collection, folder(in.SourceFolder, p), name, fromCA, fromWriter, raw, sha256.Sum256(raw), check, source.PrivateLAN, source.PrivateIP)
+					return create(ctx, true, p, name, raw)
 				},
 			}
 		}
@@ -244,7 +358,7 @@ func (s *NativeDAVSync) Run(ctx context.Context, in NativeDAVSyncSelection, dige
 			return davsource.StageNativeFolderChildVersion(ctx, source.Collection, in.SourceFolder, e.Name, fromCA, fromCred, e.ETag, limit, w, source.PrivateLAN, source.PrivateIP)
 		},
 		Create: func(ctx context.Context, name string, raw []byte) error {
-			return davsource.CreateNativeFileChecked(ctx, target.Collection, in.TargetFolder, name, toCA, toCred, raw, sha256.Sum256(raw), check, target.PrivateLAN, target.PrivateIP)
+			return create(ctx, false, nil, name, raw)
 		},
 	}
 	if in.Bidirectional {
@@ -256,7 +370,7 @@ func (s *NativeDAVSync) Run(ctx context.Context, in NativeDAVSyncSelection, dige
 				return davsource.StageNativeFolderChildVersion(ctx, target.Collection, in.TargetFolder, e.Name, toCA, toReader, e.ETag, limit, w, target.PrivateLAN, target.PrivateIP)
 			},
 			Create: func(ctx context.Context, name string, raw []byte) error {
-				return davsource.CreateNativeFileChecked(ctx, source.Collection, in.SourceFolder, name, fromCA, fromWriter, raw, sha256.Sum256(raw), check, source.PrivateLAN, source.PrivateIP)
+				return create(ctx, true, nil, name, raw)
 			},
 		}
 	}

@@ -2,6 +2,12 @@ import type { Locale } from "./preferences.ts";
 export const davSyncCopy: Record<
   Locale,
   Record<
+    | "inspect"
+    | "inspectFailed"
+    | "bytesDifferent"
+    | "originalBytes"
+    | "bytesMatch"
+    | "unresolved"
     | "title"
     | "hint"
     | "both"
@@ -40,6 +46,12 @@ export const davSyncCopy: Record<
   >
 > = {
   "zh-Hans": {
+    inspect: "只读核对上次复制（10 分钟内）",
+    inspectFailed: "无法核对原范围，结果仍未确认。",
+    originalBytes: "原复制内容",
+    bytesMatch: "现有副本与原复制内容一致，不代表本次写入成功",
+    bytesDifferent: "现有副本与原复制的内容不同",
+    unresolved: "未核实",
     recursiveBothHint:
       "两边按原路径补齐子目录、空目录和缺失文件。保留两边同名文件，不覆盖、不删除。",
     recursive: "包含子目录",
@@ -78,6 +90,12 @@ export const davSyncCopy: Record<
     denied: "无法核对目录或凭据。没有有效的预览。",
   },
   "zh-Hant": {
+    inspect: "唯讀核對上次複製（10 分鐘內）",
+    inspectFailed: "無法核對原範圍，結果仍未確認。",
+    originalBytes: "原複製內容",
+    bytesMatch: "現有副本與原複製內容一致，不代表此次寫入成功",
+    bytesDifferent: "現有副本與原複製內容不同",
+    unresolved: "未核實",
     recursiveBothHint:
       "兩邊按原路徑補齊子資料夾、空資料夾及缺少的檔案。保留同名檔案，不覆蓋、不刪除。",
     recursive: "包含子資料夾",
@@ -117,6 +135,12 @@ export const davSyncCopy: Record<
     denied: "無法核對資料夾或憑證，未產生有效預覽。",
   },
   "lzh-Hant": {
+    inspect: "覆勘前次所複（十分鐘內，惟讀）",
+    inspectFailed: "舊域未可勘，成否未詳。",
+    originalBytes: "所複之文",
+    bytesMatch: "副本與所複者同，未可斷此次已寫",
+    bytesDifferent: "副本與所複者異",
+    unresolved: "未核",
     recursiveBothHint:
       "循原徑交補二源之下目、空目與所缺之檔。同名者並存，不覆不刪。",
     recursive: "兼及下目",
@@ -154,6 +178,13 @@ export const davSyncCopy: Record<
     denied: "目或憑驗未可核，覽未成。",
   },
   en: {
+    inspect: "Recheck last copy without writing (within 10 minutes)",
+    inspectFailed:
+      "Could not recheck the original scope. The result is still uncertain.",
+    originalBytes: "Original copy",
+    bytesMatch: "Matches the original copy bytes, not proof of this write",
+    bytesDifferent: "Different content",
+    unresolved: "Not verified",
     recursiveBothHint:
       "Fill missing nested files and empty folders on both sides. Existing same-name files are kept and nothing is overwritten or deleted.",
     recursive: "Include subfolders",
@@ -195,6 +226,13 @@ export const davSyncCopy: Record<
       "Could not verify the directories or credentials. No usable preview.",
   },
   fr: {
+    inspect: "Revérifier la dernière copie en lecture seule (sous 10 min)",
+    inspectFailed:
+      "Vérification initiale impossible. Le résultat reste incertain.",
+    originalBytes: "Copie initiale",
+    bytesMatch: "Contenu identique, sans preuve de cette écriture",
+    bytesDifferent: "Contenu différent",
+    unresolved: "Non vérifié",
     recursiveBothHint:
       "Complète les fichiers et dossiers vides des deux côtés. Les fichiers de même nom sont conservés, sans remplacement ni suppression.",
     recursive: "Inclure les sous-dossiers",
@@ -236,6 +274,13 @@ export const davSyncCopy: Record<
     denied: "Dossiers ou identifiants non vérifiés. Aucun aperçu utilisable.",
   },
   eo: {
+    inspect: "Rekontroli la lastan kopion sen skribo (ene de 10 minutoj)",
+    inspectFailed:
+      "Ne eblas rekontroli la originan amplekson. La rezulto restas necerta.",
+    originalBytes: "Origina kopio",
+    bytesMatch: "Sama enhavo, ne pruvo de ĉi tiu skribo",
+    bytesDifferent: "Malsama enhavo",
+    unresolved: "Nekontrolita",
     recursiveBothHint:
       "Kompletigas mankantajn dosierojn kaj malplenajn subdosierujojn ambaŭflanke. Samnomaj dosieroj restas; nenio estas anstataŭigita aŭ forigita.",
     recursive: "Inkluzivi subdosierujojn",
