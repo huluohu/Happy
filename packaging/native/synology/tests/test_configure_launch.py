@@ -510,6 +510,44 @@ class ConfigureLaunch(unittest.TestCase):
         self.assertFalse((f.app/"worker-started").exists())
         self.assertEqual(f.invoke("status"), 3)
 
+    def assert_competing_finish_refused(self, finish, before):
+        f = self.f
+        pending = f.app/".launch-abc12345"
+        result = self.call(*finish)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stdout, b"")
+        self.assertTrue(os.path.samestat(before, self.grant.stat()))
+        self.assertEqual(self.grant.read_text(), f.digest+"\n")
+        self.assertEqual(pending.read_bytes(), b"other")
+        self.assertEqual(f.invoke("status"), 3)
+        self.assertFalse((f.app/"worker-started").exists())
+
+    def test_finish_existing_keeps_unconfirmed_competing_publication(self):
+        (self.f.app/"state.json.lock").touch(mode=0o600)
+        self.after_grant('(app/".launch-abc12345").write_bytes(b"other")')
+        before = self.grant.stat()
+        finish = [*self.args[:-1], "finish-manual-start", "--grant-id", f"{before.st_dev}:{before.st_ino}"]
+        self.assert_competing_finish_refused(finish, before)
+        # Explicitly revoking the exact live grant remains possible; the
+        # second file is neither an authorization nor ours to dispose of.
+        self.assertEqual(self.call(*self.args[:-1], "revoke-manual-start").returncode, 0)
+        self.assertFalse(self.grant.exists())
+        self.assertEqual((self.f.app/".launch-abc12345").read_bytes(), b"other")
+
+    def test_finish_existing_rechecks_pending_slot_after_sync(self):
+        (self.f.app/"state.json.lock").touch(mode=0o600)
+        self.assertEqual(self.call(*self.args).returncode, 0)
+        before = self.grant.stat()
+        finish = [*self.args[:-1], "finish-manual-start", "--grant-id", f"{before.st_dev}:{before.st_ino}"]
+        self.assertEqual(self.call(*finish).returncode, 0)
+        source = self.command.read_text()
+        marker = "                    os.fsync(directory)\n                    reviewed()\n"
+        self.assertEqual(source.count(marker), 1)
+        self.command.write_text(source.replace(marker, "                    os.fsync(directory)\n"
+            '                    (app/".launch-abc12345").write_bytes(b"other")\n'
+            "                    reviewed()\n"))
+        self.assert_competing_finish_refused(finish, before)
+
     def test_finish_will_not_create_repair_or_replace_any_grant(self):
         f = self.f
         finish = [*self.args[:-1], "finish-manual-start"]

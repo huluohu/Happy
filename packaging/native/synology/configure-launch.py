@@ -187,6 +187,8 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                 def unchanged():
                     check_identity()
                     names = os.listdir(directory)
+                    if finish and any(n.startswith(".launch-") for n in names):
+                        raise PendingGrant()
                     require("active" not in names and not any(n.startswith("stopped-") for n in names)
                             and entry("state.json.lock") == state
                             and entry("file-folders-enrolled-v1.json") == registration)
@@ -321,6 +323,9 @@ def main(argv=None):
     try:
         configure(args.binary_sha256[0], revoke=revoke, grant_id=args.grant_id[0] if finish or resume else None, resume=resume)
     except PendingGrant:
+        if finish:
+            parser.exit(1, "Existing grant not confirmed. Keep Happy stopped and preserve enable "
+                           "and all pending files for independent review.\n")
         parser.exit(1, "Pending grant found. Keep Happy stopped and preserve the files. "
                        "Only after independent review of a single complete staged grant, "
                        "use finish-staged-manual-start with its approved --grant-id.\n")
