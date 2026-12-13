@@ -95,9 +95,167 @@ class Parallel(unittest.TestCase):
         if role == self.mixed:
             doc["source"] = "b"*40
         dest.parent.mkdir(mode=0o700)
+        # Real files for the final handoff stamp/hash checks. The Join
+        # fixture still substitutes QDK and fnpack payload parsing.
+        if role == "fnos":
+            body = b"unsigned test-only payload"
+            dest.with_name("example.fpk").write_bytes(body)
+            doc["artifacts"][0]["sha256"] = sha256(body).hexdigest()
+            lock = (self.parents/"fnos-stage/Happy.lock.json").read_bytes()
+            doc["lockSHA256"] = sha256(lock).hexdigest()
+            dest.with_name("Happy.lock.json").write_bytes(lock)
+        elif role == "qnap":
+            for row in doc["artifacts"]:
+                body = row["architecture"].encode()
+                Path(row["path"]).write_bytes(body)
+                row["sha256"] = sha256(body).hexdigest()
         dest.write_text(json.dumps(doc))
         if role == "fnos":
             self.a.fnos = dest
+
+    def interrupt(self):
+        # Keep two real Docker saves and DSM archives. The other two
+        # subprocesses report failure; only these may be retried.
+        self.args[self.args.index("example/happy")] = "example/Happy"
+        self.products = {arch:(self.packages/f"happy-v1-linux-{arch}/happy").read_bytes()
+                         for arch in ("amd64","arm64")}
+        base = runpy.run_path(str(HERE/"test-join-platform-cohort.py"))["Join"]
+        src = base.docker_delivery(self)
+        def first(command):
+            role = Path(command[3]).parts[-2]
+            self.calls[role] = command
+            self.barrier.wait()
+            if role == "scripts":
+                target = self.packages/"happy-docker-v1"
+                src.rename(target)
+                self.a.docker = target/"docker-pair.json"
+                pair = json.loads(self.a.docker.read_bytes())
+                for row in pair["artifacts"]:
+                    row["path"] = str(target/Path(row["path"]).name)
+                self.a.docker.write_text(json.dumps(pair))
+            elif role == "synology":
+                d = self.out/"dsm"
+                d.mkdir(mode=0o700)
+                doc = dict(self.cohort,artifacts=[])
+                for arch in ("amd64","arm64"):
+                    path = d/(arch+".spk")
+                    path.write_bytes(getattr(self.a,"dsm_"+arch)[0].read_bytes())
+                    doc["artifacts"].append(dict(platform="dsm",architecture=arch,path=str(path),
+                                                 sha256=sha256(path.read_bytes()).hexdigest()))
+                (d/"dsm-pair.json").write_text(json.dumps(doc))
+            else:
+                raise subprocess.CalledProcessError(8,command)
+        with patch.dict(self.main.__globals__,invoke=first), self.assertRaises(SystemExit):
+            self.main(self.args+["--record-on-failure"])
+        self.assertEqual(len(self.calls),4)
+        self.assertFalse((self.out/"candidate.json").exists())
+        self.calls.clear()
+        self.barrier = threading.Barrier(2,timeout=5)
+        self.record = self.out/"partial.json"
+        self.args.extend(["--resume-sha256",sha256(self.record.read_bytes()).hexdigest()])
+
+    def test_retry_only_failed_then_join_with_intact_approved_products(self):
+        self.interrupt()
+        self.main(self.args)
+        doc = json.loads((self.out/"candidate.json").read_bytes())
+        self.assertEqual(set(self.calls),{"qnap","fnos"})
+        self.assertEqual(len(doc["artifacts"]),11)
+        self.assertEqual(doc["binaries"],self.cohort["binaries"])
+
+    def test_changed_archive_or_existing_missing_branch_prevents_retry(self):
+        self.interrupt()
+        for path in (self.out/"dsm/arm64.spk",self.a.docker.with_name("happy-linux-amd64.tar"),
+                     self.a.docker,self.record):
+            raw = path.read_bytes()
+            with self.subTest(path=path), self.assertRaises(SystemExit):
+                path.write_bytes(raw[:-1]+bytes([raw[-1]^1]))
+                self.main(self.args)
+            path.write_bytes(raw)
+        (self.out/"qnap").mkdir()
+        with self.assertRaises(SystemExit):
+            self.main(self.args)
+        self.assertEqual(self.calls,{})
+        self.assertFalse((self.out/"candidate.json").exists())
+
+    def test_retry_requires_original_reviews_account_and_source(self):
+        self.interrupt()
+        for flag,value in (("--repository","another/Happy"),("--version","v2"),
+                           ("--resume-sha256","d"*64),("--revision","b"*40)):
+            args = self.args.copy()
+            args[args.index(flag)+1] = value
+            with self.subTest(flag=flag), self.assertRaises(SystemExit):
+                self.main(args)
+        # A different review may independently match the same native program.
+        path = self.parents/"dsm-stages/arm64/review.json"
+        path.write_bytes(path.read_bytes()+b"\n")
+        self.args[self.args.index("--dsm-arm64-sha256")+1] = sha256(path.read_bytes()).hexdigest()
+        with self.assertRaises(SystemExit):
+            self.main(self.args)
+        self.assertEqual(self.calls,{})
+        self.assertFalse((self.out/"candidate.json").exists())
+
+    def test_replaced_root_and_same_bytes_are_not_the_original_target(self):
+        self.interrupt()
+        old = self.parents/"displaced"
+        self.out.rename(old)
+        self.out.mkdir(mode=0o700)
+        (old/"dsm").rename(self.out/"dsm")
+        (old/"partial.json").rename(self.record)
+        with self.assertRaises(SystemExit):
+            self.main(self.args)
+        self.assertEqual(self.calls,{})
+
+    def test_retained_file_changed_during_rebuild_is_not_published(self):
+        self.interrupt()
+        path = self.out/"dsm/arm64.spk"
+        def change(command):
+            self.produce(command)
+            if Path(command[3]).name == "build-fpk.py":
+                path.write_bytes(b"replaced")
+        with patch.dict(self.main.__globals__,invoke=change), self.assertRaises(SystemExit):
+            self.main(self.args)
+        self.assertEqual(set(self.calls),{"qnap","fnos"})
+        self.assertFalse((self.out/"candidate.json").exists())
+
+    def after_join(self, mutate):
+        self.interrupt()
+        original = self.linux.tool["main"]
+        called = []
+        def joined(args):
+            original(args)
+            self.assertTrue(Path(args[args.index("--output")+1]).is_file())
+            mutate()
+            called.append(True)
+        with patch.dict(self.linux.tool, main=joined), self.assertRaises(SystemExit):
+            self.main(self.args)
+        self.assertEqual(called,[True])
+        self.assertEqual(set(self.calls),{"qnap","fnos"})
+        self.assertFalse((self.out/"candidate.json").exists())
+
+    def test_new_qpkg_changed_after_join_is_not_published(self):
+        def change():
+            (self.out/"qnap/arm64.qpkg").write_bytes(b"other")
+        self.after_join(change)
+
+    def test_new_fpk_directory_replaced_after_join_is_not_published(self):
+        def change():
+            parent = self.a.fnos.parent
+            old = self.parents/"old-fnos"
+            parent.rename(old)
+            parent.mkdir(mode=0o700)
+            for member in old.iterdir():
+                member.rename(parent/member.name)
+        self.after_join(change)
+
+    def test_new_failure_never_replaces_approved_record_or_creates_draft(self):
+        self.interrupt()
+        before = self.record.read_bytes()
+        self.failure = "fnos"
+        with self.assertRaises(SystemExit):
+            self.main(self.args)
+        self.assertEqual(set(self.calls),{"qnap","fnos"})
+        self.assertEqual(before,self.record.read_bytes())
+        self.assertFalse((self.out/"candidate.json").exists())
 
     def test_concurrent_then_real_join(self):
         self.main(self.args)

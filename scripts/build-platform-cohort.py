@@ -5,6 +5,10 @@ pair preparation, fnOS staging and OpenWrt signing. Use one exclusive clean
 checkout with installed tools. No signing, registry push, load or deployment.
 """
 import argparse
+from contextlib import redirect_stdout
+import io
+import json
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import os
@@ -40,7 +44,7 @@ def commands(a):
     out = a.output
     need(sys.platform == "linux" and out.is_absolute() and not out.is_relative_to(ROOT)
          and out.parent.resolve(strict=True) == out.parent and not out.parent.stat().st_mode & 0o022
-         and not os.path.lexists(out), "choose a new directory outside checkout under a private parent")
+         and (a.resume_sha256 or not os.path.lexists(out)), "choose a new directory outside checkout under a private parent")
     rows, cohort, source = JOIN["linux_build"](a.version, a.revision, out)
     hashes = cohort["binaries"]
     trust = check["openwrt_trust"](a)
@@ -75,7 +79,8 @@ def commands(a):
     packages = ROOT/"bin/packages"
     docker = packages/("happy-docker-"+a.version)
     fnos = packages/f"happy-fnos-{a.version}-{fv}"
-    need(not os.path.lexists(docker) and not os.path.lexists(fnos), "existing Docker or fnOS output; use manual join")
+    if not a.resume_sha256:
+        need(not os.path.lexists(docker) and not os.path.lexists(fnos), "existing Docker or fnOS output; use manual join")
     need(not any(out.is_relative_to(parent) for parent in (a.fnos_stage,a.dsm_stages,a.qnap_reviews)),
          "output must be separate from reviewed inputs")
     need(JOIN["native"]["source_identity"](ROOT) == source, "source changed during input checks")
@@ -93,7 +98,187 @@ def commands(a):
             "--dsm-pair",out/"dsm/dsm-pair.json","--qnap-pair",out/"qnap/qnap-pair.json",
             "--openwrt",a.openwrt,"--apk-root",a.apk_root,"--openwrt-pair-sha256",trust[0],
             "--openwrt-key",trust[1],"--openwrt-key-sha256",trust[2],"--output",out/"candidate.json"]
-    return jobs, list(map(str,args))
+    paths = dict(docker=docker/"docker-pair.json", fnos=fnos/"fnos.json",
+                 dsm=out/"dsm/dsm-pair.json", qnap=out/"qnap/qnap-pair.json")
+    if a.record_on_failure or a.resume_sha256:
+        if a.resume_sha256:
+            directory_id(out)
+            need(stat.S_IMODE(out.stat().st_mode) == 0o700 and not os.path.lexists(out/"candidate.json"),
+                 "require an unchanged private interruption directory without a draft")
+        for row in rows:
+            check["artifact"](row,a.revision,cohort["tree"],hashes[row["architecture"]],None)
+    return jobs, list(map(str,args)), paths, (source, rows, cohort)
+
+
+def directory_id(path):
+    meta = path.lstat()
+    JOIN["need"](stat.S_ISDIR(meta.st_mode) and path.resolve(strict=True) == path
+                 and meta.st_uid == os.geteuid() and not meta.st_mode & 0o022, "untrusted local root")
+    return [meta.st_dev,meta.st_ino]
+
+
+def binding(a, source, rows, cohort):
+    # Hash only the public build selection and approval inputs. No environment,
+    # key material or script output is used to choose a branch.
+    options = {k:v for k,v in vars(a).items() if k not in ("record_on_failure","resume_sha256")}
+    roots = [directory_id(p) for p in (ROOT/"bin/packages",a.output)]
+    data = json.dumps([options,source,rows,cohort,roots,os.geteuid(),os.getegid()],
+                      default=str,sort_keys=True).encode()
+    return sha256(data).hexdigest()
+
+
+def retained(a, paths, proof, roles):
+    source, linux, cohort = proof
+    check = JOIN["check"]
+    need = check["need"]
+    records = {}
+    for name in sorted(roles):
+        path = paths[name]
+        root = path.parent
+        identity = directory_id(root)
+        need(stat.S_ISREG(path.lstat().st_mode), "missing local receipt")
+        raw = JOIN["read"](path)
+        receipt = check["obj"](raw)
+        pin = sha256(raw).hexdigest()
+        archs = ("amd64",) if name == "fnos" else ("amd64","arm64")
+        items = receipt["artifacts"]
+        need(receipt["source"] == cohort["source"] and receipt["tree"] == cohort["tree"]
+             and receipt["binaries"] == {k:cohort["binaries"][k] for k in archs}
+             and sorted(row["architecture"] for row in items) == list(archs),
+             "saved branch differs from native cohort")
+        expected = {path}
+        if name == "fnos":
+            expected.add(root/"Happy.lock.json")
+            need(receipt["lockSHA256"] == a.fnos_lock_sha256, "different fnOS approval")
+        for row in items:
+            member = Path(row["path"])
+            need(row["platform"] == name and member.parent == root and member not in expected
+                 and str(member) == row["path"], "wrong local artifact role")
+            expected.add(member)
+        need(set(root.iterdir()) == expected, "unexpected retained files")
+        for member in expected:
+            info = member.lstat()
+            need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
+                 and not info.st_mode & 0o022, "invalid retained file")
+        results = [check["artifact"](row, a.revision, cohort["tree"],
+                                     cohort["binaries"][row["architecture"]], None) for row in items]
+        if name == "docker":
+            verify = runpy.run_path(str(Path(__file__).with_name("build-docker-native.py")))["verify_pair_member"]
+            for row in items:
+                verify(row,"https://github.com/"+a.repository,source["sourceDateEpoch"])
+        elif name == "qnap":
+            need(all(row["qdkFormat"] == "native-fresh-pair-v1" for row in items), "wrong QDK format")
+            check["qdk_pair"](results)
+        elif name == "dsm":
+            need(len({r["dsmVersion"] for r in results}) == 1, "mixed DSM versions")
+        else:
+            check["verify_fnos_receipt"](dict(cohort, artifacts=linux+items),pin)
+        need(identity == directory_id(root) and JOIN["read"](path) == raw, "branch changed")
+        records[name] = dict(root=identity, receiptSHA256=pin,
+                             artifacts={row["architecture"]:row["sha256"] for row in items})
+    return records
+
+
+def progress(a, paths, proof, roles):
+    return {"format":"happy-local-interruption-v1","revision":a.revision,"version":a.version,
+            "repository":a.repository, "source":proof[0], "binaries":proof[2]["binaries"],
+            "approvals":{k:v for k,v in vars(a).items() if k.endswith("_sha256") and k != "resume_sha256"},
+            "binding":binding(a,*proof), "completed":retained(a,paths,proof,roles)}
+
+
+def save(a, doc):
+    with tempfile.TemporaryDirectory(dir=a.output) as temp:
+        path = Path(temp)/"partial"
+        path.write_text(json.dumps(doc,indent=2,sort_keys=True)+"\n",encoding="ascii")
+        path.chmod(0o600)
+        os.link(path,a.output/"partial.json",follow_symlinks=False)
+
+
+def resume(a, paths, proof):
+    need = JOIN["need"]
+    doc = review(a.output/"partial.json", a.resume_sha256)
+    done = doc["completed"]
+    need(type(done) is dict and set() < set(done) < set(paths)
+         and doc["binding"] == binding(a,*proof), "different build, root or approvals")
+    for name,path in paths.items():
+        need(os.path.lexists(path.parent) == (name in done), "retained or missing output conflict")
+    need(set(os.listdir(a.output)) == {"partial.json"} | (set(done) & {"qnap","dsm"}),
+         "unexpected interrupted assembly contents")
+    need(doc == progress(a,paths,proof,done), "interrupted output changed")
+    return doc
+
+
+def branch_stamps(paths):
+    # Observe all four producer directories before the private join, including
+    # the branches just rebuilt. Content checks are separate from these stamps.
+    result = {}
+    for receipt in paths.values():
+        root = receipt.parent
+        directory_id(root)
+        members = list(root.iterdir())
+        JOIN["need"](len(members) == 3 and receipt in members, "unexpected local producer layout")
+        for path in (root,*members):
+            s = path.lstat()
+            JOIN["need"](path == root or (stat.S_ISREG(s.st_mode) and s.st_nlink == 1
+                         and s.st_uid == os.geteuid()), "unexpected local producer member")
+            result[path] = (s.st_dev,s.st_ino,s.st_mode,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+    return result
+
+
+def check_draft(a, paths, initial, draft, proof):
+    check = JOIN["check"]
+    need = check["need"]
+    _, linux, cohort = proof
+    need(all(draft[k] == cohort[k] for k in ("source","tree","binaries"))
+         and [r for r in draft["artifacts"] if r["platform"] == "linux"] == linux,
+         "draft differs from the original Linux build")
+    need(branch_stamps(paths) == initial, "producer changed during join")
+    for role, receipt in paths.items():
+        doc = check["obj"](JOIN["read"](receipt))
+        rows = [r for r in draft["artifacts"] if r["platform"] == role]
+        need(len(rows) == (1 if role == "fnos" else 2)
+             and sorted(doc["artifacts"],key=lambda r:r["architecture"]) == rows
+             and doc["source"] == cohort["source"] and doc["tree"] == cohort["tree"]
+             and doc["binaries"] == {r["architecture"]:cohort["binaries"][r["architecture"]] for r in rows},
+             "local receipt differs from draft")
+        files = {receipt}
+        if role == "fnos":
+            lock = receipt.with_name("Happy.lock.json")
+            need(check["sha"](lock) == doc["lockSHA256"] == a.fnos_lock_sha256, "changed fnOS lock")
+            files.add(lock)
+        for row in rows:
+            member = Path(row["path"])
+            need(member.parent == receipt.parent and member not in files and member in initial
+                 and check["sha"](member) == row["sha256"], "local artifact differs from draft")
+            files.add(member)
+        need(set(receipt.parent.iterdir()) == files, "unexpected local artifacts")
+    check["verify_candidate"](draft,a.apk_root,openwrt=check["openwrt_trust"](a))
+    need(branch_stamps(paths) == initial, "producer changed during final verification")
+
+
+def checked_join(a, args, paths, doc):
+    # Original paths, not relocated handoff aliases. The normal join validates
+    # all products first; do not expose a draft before the final recheck.
+    with tempfile.TemporaryDirectory(dir=a.output) as temp:
+        candidate = Path(temp)/"draft"
+        initial = branch_stamps(paths)
+        redirected = args.copy()
+        redirected[args.index("--output")+1] = str(candidate)
+        with redirect_stdout(io.StringIO()):
+            JOIN["main"](redirected)
+        _, _, current, proof = commands(a)
+        JOIN["need"](paths == current and review(a.output/"partial.json",a.resume_sha256) == doc
+                     and progress(a,paths,proof,doc["completed"]) == doc, "saved evidence changed during assembly")
+        raw = JOIN["read"](candidate)
+        draft = JOIN["check"]["obj"](raw)
+        for role, record in doc["completed"].items():
+            JOIN["need"]({r["architecture"]:r["sha256"] for r in draft["artifacts"]
+                          if r["platform"] == role} == record["artifacts"], "draft differs from retained evidence")
+        check_draft(a,paths,initial,draft,proof)
+        JOIN["need"](JOIN["read"](candidate) == raw and binding(a,*proof) == doc["binding"]
+                     and review(a.output/"partial.json",a.resume_sha256) == doc, "draft or binding changed")
+        os.link(candidate,a.output/"candidate.json",follow_symlinks=False)
+    print("Candidate written for independent review only. No release or runtime approval.")
 
 
 def invoke(cmd):
@@ -101,8 +286,14 @@ def invoke(cmd):
 
 
 def assemble(a):
-    jobs, args = commands(a)
-    a.output.mkdir(mode=0o700)
+    jobs, args, paths, proof = commands(a)
+    if a.resume_sha256:
+        doc = resume(a,paths,proof)
+        jobs = {k:v for k,v in jobs.items() if k not in doc["completed"]}
+    else:
+        a.output.mkdir(mode=0o700)
+    if a.record_on_failure:
+        initial = binding(a,*proof)
     failed = []
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         work = {name:pool.submit(invoke,[sys.executable,"-I","-B",str(ROOT/path),*map(str,flags)])
@@ -116,8 +307,16 @@ def assemble(a):
             else:
                 print(name+": local builder returned; pending cohort verification", file=sys.stderr)
     if failed:
+        if a.record_on_failure and len(failed) < len(jobs):
+            doc = progress(a,paths,proof,set(jobs)-set(failed))
+            JOIN["need"](doc["binding"] == initial, "assembly roots changed")
+            save(a,doc)
+            raise ValueError("inspect partial.json independently before --resume-sha256; no candidate written")
         raise ValueError("failed: "+", ".join(failed)+"; retain other outputs for manual join after review")
-    JOIN["main"](args)
+    if a.resume_sha256:
+        checked_join(a,args,paths,doc)
+    else:
+        JOIN["main"](args)
 
 
 class Once(argparse.Action):
@@ -138,6 +337,12 @@ def main(argv=None):
         p.add_argument("--"+name,action=Once,required=True)
     for name in ("dsm-stages","qnap-reviews","fnos-stage","fnpack","qdk-deb","openwrt","apk-root","output"):
         p.add_argument("--"+name,action=Once,type=Path,required=True)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--record-on-failure",action="store_true",
+                      help="after a partial failure record only completed and checked outputs in partial.json")
+    mode.add_argument("--resume-sha256",action=JOIN["check"]["HandoffPin"],
+                      help="one retry with separately approved partial.json SHA-256, same owner, paths, "
+                           "checkout and approvals; run missing branches only. A further interruption requires manual join.")
     JOIN["check"]["openwrt_options"](p)
     try:
         assemble(p.parse_args(argv))
