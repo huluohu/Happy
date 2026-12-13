@@ -2025,3 +2025,138 @@ test("SMB dedicated account transport follows the owner status without changing 
   await flush();
   assert.ok(!node("account"));
 });
+
+for (const change of [
+  "same",
+  "address",
+  "workspace",
+  "share",
+  "transport",
+  "slow mismatch",
+  "offline same",
+  "offline replacement",
+]) {
+  test(
+    "SMB receipt references stay with the observed listener: " + change,
+    async (t) => {
+      const data =
+        change === "transport" ||
+        change === "offline same" ||
+        change === "workspace";
+      const prefix = data ? "data-" : "";
+      let clock = 1;
+      let offline = false;
+      let replaced = false;
+      const reads: string[] = [];
+      const host = harness(
+        async () => assert.fail("unexpected request"),
+        undefined,
+        {
+          globals: { performance: { now: () => clock } },
+          imports: {
+            "./smb-native-api": {
+              readNativeSMBStatus: async () => {
+                if (offline) throw Error("smb_native_unavailable");
+                const moved = replaced && !change.endsWith("same");
+                if (moved && change === "slow mismatch") clock += 3001;
+                return {
+                  enabled: true,
+                  listening: true,
+                  readOnly: true,
+                  signingRequired: true,
+                  share: "happy",
+                  revokeDataAccess: true,
+                  ...(moved && change === "transport"
+                    ? {}
+                    : { dedicatedAccountTransports: true }),
+                  address:
+                    moved &&
+                    [
+                      "address",
+                      "offline replacement",
+                      "slow mismatch",
+                    ].includes(change)
+                      ? "127.0.0.1:14446"
+                      : "127.0.0.1:14445",
+                  additionalShares:
+                    moved && change === "share"
+                      ? ["photos", "docs"]
+                      : replaced
+                        ? ["team", "docs"]
+                        : ["docs", "team"],
+                  writableWorkspace:
+                    moved && change === "workspace" ? "other" : "work",
+                };
+              },
+              readNativeSMBRetirement: async (_: unknown, name: string) => {
+                reads.push("hard:" + name);
+                return "pending";
+              },
+              readNativeSMBDataAccess: async (_: unknown, name: string) => {
+                reads.push("data:" + name);
+                return "pending";
+              },
+            },
+          },
+        },
+      );
+      const mounted = host.mount("SMBNativePanel.vue", {
+        active: true,
+        owner: "a".repeat(64),
+        session: "b".repeat(64),
+        locale: "en",
+      });
+      t.after(() => mounted.app.unmount());
+      const row = (key: string) =>
+        host
+          .nodes()
+          .find((n) => n.props["data-testid"] === "native-smb-" + key);
+      const click = async (key: string) => {
+        const n = row(key);
+        assert.ok(n, key);
+        assert.notEqual(n.props.disabled, true);
+        await n.props.onClick();
+        await flush();
+      };
+      await click("read");
+      await click(data ? "data-open" : "retire");
+      for (const value of ["alice", "bob"]) {
+        row(prefix + "account")!.props.onInput({ target: { value } });
+        await flush();
+        await click(prefix + "receipt");
+      }
+      const original = [...reads];
+      const stale = row(prefix + "recheck")!.props.onClick;
+      if (change.startsWith("offline")) {
+        offline = true;
+        await click("read");
+        assert.ok(!row(prefix + "account"));
+        await stale();
+        offline = false;
+      }
+      replaced = true;
+      await click("read");
+      if (change === "slow mismatch") {
+        replaced = false;
+        await click("read");
+      }
+      if (!change.endsWith("same")) {
+        assert.ok(!row(prefix + "recheck"));
+        assert.ok(!row(prefix + "account"));
+        await click(data ? "data-open" : "retire");
+        assert.equal(row(prefix + "account")?.props.value, "");
+      }
+      await stale();
+      await flush();
+      assert.deepEqual(reads, original);
+      if (change.endsWith("same")) {
+        assert.ok(!row(prefix + "review") && !row(prefix + "confirm"));
+        await click(prefix + "recheck");
+        assert.deepEqual(reads, [
+          ...original,
+          (data ? "data" : "hard") + ":alice",
+        ]);
+      }
+    },
+  );
+}

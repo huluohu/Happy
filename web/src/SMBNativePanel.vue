@@ -120,6 +120,7 @@ async function read() {
   const receipt = !!outcome.value || targets.value.has(account.value);
   const preserve = dialog.value && (receipt || targets.value.size > 0);
   if (preserve) {
+    dialogGeneration.value++;
     // A failed first preview never sent a disconnect. Keep it retryable,
     // but a previously submitted target still needs its own receipt.
     const previewOnly =
@@ -145,7 +146,7 @@ async function read() {
       const remaining = OBSERVATION_MS - elapsed(started);
       if (remaining <= 0 || isHidden()) {
         if (dialog.value) {
-          if (isHidden() || !permits(status, dataOnly.value)) dismiss();
+          if (isHidden() || !sameListener(status)) dismiss();
           else suspendReceipts();
         }
         expireObservation();
@@ -153,7 +154,7 @@ async function read() {
       }
       observedAt = started;
       current.value = status;
-      if (dialog.value && !permits(status, dataOnly.value)) dismiss();
+      if (dialog.value && !sameListener(status)) dismiss();
       else if (receiptRecovery.value === "offline")
         receiptRecovery.value = "receipts";
       lastObservedAt.value = started.wall;
@@ -210,6 +211,25 @@ function permits(status: NativeSMBStatus, data: boolean) {
       : status.dedicatedAccountTransports === true)
   );
 }
+// This snapshot identifies the visible scope, not a running process. Even
+// when it matches, only a fresh per-account receipt can establish an outcome.
+let dialogScope = "";
+function listenerScope(status: NativeSMBStatus) {
+  return JSON.stringify([
+    status.address,
+    status.share,
+    [...(status.additionalShares ?? [])].sort(),
+    status.writableWorkspace,
+    status.readOnly,
+    status.signingRequired,
+    status.encryptionRequired,
+    status.dedicatedAccountTransports,
+    status.revokeDataAccess,
+  ]);
+}
+function sameListener(status: NativeSMBStatus) {
+  return permits(status, dataOnly.value) && listenerScope(status) === dialogScope;
+}
 function openDialog(data: boolean) {
   const status = current.value;
   if (
@@ -224,6 +244,7 @@ function openDialog(data: boolean) {
     elapsed(observedAt) >= OBSERVATION_MS
   )
     return;
+  dialogScope = listenerScope(status);
   dataOnly.value = data;
   dialog.value = true;
 }
@@ -343,6 +364,7 @@ function clearReview() {
   running.value = false;
 }
 function dismiss() {
+  dialogScope = "";
   dialogGeneration.value++;
   dataOnly.value = false;
   receiptRecovery.value = "";
@@ -585,7 +607,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
       {{ smbDataAccessCopy[locale][0] }}
     </button>
     <fieldset
-      v-if="dialog && receiptRecovery !== 'offline'"
+      v-if="dialog && !pending && receiptRecovery !== 'offline'"
       :key="dialogGeneration"
     >
       <legend>{{ retirementCopy[0] }}</legend>
