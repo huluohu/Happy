@@ -6,7 +6,7 @@
 
 <p align="center"><strong>为家庭实验室和小型自托管环境打造的网络与服务管理台。</strong></p>
 <p align="center">转发流量、管理文件和设备，在一个浏览器里完成。</p>
-<p align="center"><a href="#快速试用">快速试用</a> · <a href="docs/docker.md">Docker 指南</a> · <a href="docs/native-operator-guide.md">原生版手册</a></p>
+<p align="center"><a href="#快速试用">快速试用</a> · <a href="docs/native-operator-guide.md">原生版手册</a> · <a href="docs/docker.md">Docker 指南</a></p>
 
 ![大喜实际界面：左侧按用途组织功能，当前打开文件管理](docs/images/readme/file-manager.png)
 
@@ -24,6 +24,12 @@
 ![使用示意：通过浏览器进入自托管的大喜，集中管理网络、文件及设备](docs/images/readme/product-map.svg)
 
 ## 快速试用
+
+- **Linux 原生**：按[原生版手册](docs/native-operator-guide.md)选择便携版或 systemd 版，不需要 Docker。
+- **Docker 分发**：用下方 Compose 快速启动。其他启动方式见 [Docker 指南](docs/docker.md)。
+- **OpenWrt 原生**：查[构建与兼容说明](packaging/native/openwrt-procd/README.md)。25.12 用 APK，24.10 用 IPK/opkg；按候选状态核对你使用的固件和架构。
+
+### Docker 快速启动
 
 在 Linux 上使用 Docker Engine 28.0 或更新版本及 Compose v2，从完整源码目录启动：
 
