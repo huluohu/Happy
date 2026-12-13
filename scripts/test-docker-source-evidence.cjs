@@ -88,3 +88,87 @@ test("opt-in scratch stage only, default final image still uses core", () => {
   assert.ok(read(".dockerignore").includes("!docker/source-evidence.cjs\n"));
   assert.ok(!recipe.slice(recipe.lastIndexOf("\nFROM ")).includes("source-report"));
 });
+
+test("v2: local Git selection, two approved reports only, no Docker or publisher", () => {
+  const {selection,verify} = require("./docker-source-pair.cjs");
+  const {digest,bindSource,manifest} = require("../docker/source-evidence.cjs");
+  const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(),"happy-selection-"));
+  const src = path.join(tmp,"src"), reports = path.join(tmp,"reports");
+  const git = (...args) => require("node:child_process").execFileSync("git", args, {cwd:src,
+    env:{PATH:process.env.PATH, GIT_CONFIG_NOSYSTEM:"1", GIT_CONFIG_GLOBAL:"/dev/null"}}).toString().trim();
+  function put(name, data) {
+    const p = path.join(src,name);
+    fs.mkdirSync(path.dirname(p),{recursive:true});
+    fs.writeFileSync(p,data,{mode:0o644});
+    fs.chmodSync(p,0o644);
+  }
+  try {
+    for (const f of ["Dockerfile",".dockerignore","web/package-lock.json","go.mod","go.sum",
+      "docker/install-pinned-frp.sh","docker/source-evidence.cjs"]) put(f,read(f));
+    for (const f of ["web/package.json","web/embed.go","cmd/happy/main.go","internal/core/service_bulk_stop.go"])
+      put(f,"owned fixture");
+    for (const dir of ["smb","ftpserverlib"])
+      for (const f of ["go.mod","UPSTREAM.patch","owned.go"]) put("third_party/"+dir+"/"+f,f);
+    git("init","-q");
+    git("add","-f",".");
+    git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture");
+    const rev = git("rev-parse","HEAD");
+    const {bytes} = selection(src,rev), pin = digest(bytes);
+    put("happy-source-selection.json",bytes);
+    const pins = [], files = [], results = [];
+    for (const arch of ["amd64","arm64"]) {
+      const data = fixture(arch).collect();
+      data.frontend.node = "v24.24.0";
+      data.frontend.builderArch = "x64";
+      data.frontend.lockSHA256 = digest(read("web/package-lock.json"));
+      data.go.modSHA256 = digest(mod);
+      data.go.sumSHA256 = digest(sum);
+      data.frp.installerSHA256 = digest(read("docker/install-pinned-frp.sh"));
+      data.happySHA256 = digest(arch);
+      for (const dep of data.go.linked)
+        if (dep.localTreeSHA256) dep.localTreeSHA256 = tree(path.join(src,"third_party",dep.name.split("/").at(-1)));
+      const result = bindSource(data,src,pin);
+      const raw = JSON.stringify(result)+"\n";
+      const dir = path.join(reports,"linux_"+arch);
+      fs.mkdirSync(dir,{recursive:true});
+      const file = path.join(dir,"linux-"+arch+".json");
+      fs.writeFileSync(file,raw);
+      files.push(file); pins.push(digest(raw)); results.push(result);
+    }
+    const current = () => verify(src,rev,reports,...pins);
+    assert.equal(current().imageVerified,false);
+    assert.throws(()=>verify(src,rev,reports,pins[0],pins[0]));
+    for (const change of [x=>x.target="linux/amd64",x=>x.source.commit="a".repeat(40),
+      x=>x.source.selectionSHA256="a".repeat(64),x=>x.frontend.installed[0].version="0.0.0",
+      x=>x.frp.frpcSHA256="b".repeat(64),x=>x.go.linked.find(d=>d.digest).digest="different",
+      x=>x.schema="happy-docker-source-evidence/v1",x=>x.extra="no",x=>x.happySHA256=results[0].happySHA256]) {
+      const changed = structuredClone(results[1]);
+      change(changed);
+      const raw = JSON.stringify(changed)+"\n";
+      fs.writeFileSync(files[1],raw);
+      assert.throws(()=>verify(src,rev,reports,pins[0],digest(raw)));
+    }
+    fs.writeFileSync(files[1],JSON.stringify(results[1])+"\n");
+    const extra = path.join(reports,"extra");
+    fs.writeFileSync(extra,"unselected");
+    assert.throws(current);
+    fs.unlinkSync(extra);
+    assert.equal(current().selectionSHA256,pin);
+    const wrong = path.join(reports,"arm64");
+    fs.renameSync(path.dirname(files[1]),wrong);
+    assert.throws(current);
+    fs.symlinkSync(wrong,path.dirname(files[1]),"dir");
+    assert.throws(current);
+    fs.unlinkSync(path.dirname(files[1]));
+    fs.renameSync(wrong,path.dirname(files[1]));
+    const entries = JSON.parse(bytes).files;
+    assert.throws(()=>manifest(rev,[...entries,["web/.npmrc","100644","0".repeat(40)]]));
+    put("internal/extra.go","unselected");
+    assert.throws(()=>bindSource({},src,pin));
+    fs.unlinkSync(path.join(src,"internal/extra.go"));
+    put("cmd/happy/main.go","different");
+    assert.throws(()=>bindSource({},src,pin));
+    git("add","cmd/happy/main.go");
+    assert.throws(current);
+  } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+});

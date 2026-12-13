@@ -75,10 +75,12 @@ RUN --network=none test "$HAPPY_PRODUCT_STAGE:$TARGETOS" = source-product:linux 
 
 FROM frontend AS source-report
 ARG TARGETARCH
+ARG HAPPY_EVIDENCE_SELECTION_SHA256
 COPY docker/source-evidence.cjs /source-evidence.cjs
 RUN --network=none --mount=type=bind,from=source-inspect,source=/build,target=/inputs \
     --mount=type=bind,from=source-inspect,source=/out,target=/products \
-    node /source-evidence.cjs "$TARGETARCH" > /report.json
+    --mount=type=bind,source=.,target=/context \
+    node /source-evidence.cjs "$TARGETARCH" "$HAPPY_EVIDENCE_SELECTION_SHA256" > /report.json
 
 FROM scratch AS source-evidence
 ARG TARGETARCH

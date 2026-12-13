@@ -120,8 +120,73 @@ function tree(path) {
   check(files.includes("go.mod") && files.includes("UPSTREAM.patch") && files.some(name => name.endsWith(".go")));
   return digest(JSON.stringify(files.map(name => [name, file(path + "/" + name).sha])));
 }
-if (require.main === module) {
-  try { console.log(JSON.stringify(report(process.argv[2], file, tree))); }
-  catch { console.error("invalid Docker source evidence"); process.exitCode = 1; }
+// The builder may exclude the recipe files from a context bind. Bind their
+// Git identities separately; never say these two were read from the mount.
+const recipe = ["Dockerfile", ".dockerignore"];
+const fixed = ["go.mod", "go.sum", "docker/source-evidence.cjs", "docker/install-pinned-frp.sh"];
+const roots = ["cmd", "internal", "third_party", "web"];
+function selected(name) {
+  if (recipe.includes(name) || fixed.includes(name)) return true;
+  if (!roots.includes(name.split("/")[0])) return false;
+  check(!/[\0-\x1f\\]/.test(name));
+  const parts = name.split("/");
+  if (/^web\/(node_modules|dist)(\/|$)/.test(name)
+      || parts.some(p => /^(\.env(\..*)?|access-token|state\.json.*|.*\.(pem|key|pfx|p12))$/.test(p))) return false;
+  check(parts.every(p => p && ![".", "..", ".git", ".npmrc", ".netrc", "node_modules"].includes(p)));
+  return true;
 }
-module.exports = {report, file, tree};
+function manifest(commit, entries) {
+  check(typeof commit === "string" && /^[a-f0-9]{40}$/.test(commit));
+  const files = entries.filter(([p]) => selected(p)).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0);
+  check(files.every(([p,m,id],i) => (i === 0 || files[i-1][0] !== p)
+    && ["100644","100755"].includes(m) && /^[a-f0-9]{40}$/.test(id)));
+  const names = new Set(files.map(([p]) => p));
+  for (const name of [...recipe, ...fixed, "web/package-lock.json", "web/package.json", "web/embed.go",
+    "cmd/happy/main.go", "internal/core/service_bulk_stop.go", ...Array.from(forks.values(),d => d+"/go.mod")])
+    check(names.has(name));
+  return JSON.stringify({schema:"happy-source-selection/v1", commit, files}) + "\n";
+}
+function bindSource(base, root, pin) {
+  const path = root + "/happy-source-selection.json";
+  regular(path);
+  check(/^[a-f0-9]{64}$/.test(pin) && fs.statSync(path).size <= 4 << 20);
+  const bytes = fs.readFileSync(path);
+  check(digest(bytes) === pin);
+  const {commit, files} = JSON.parse(bytes);
+  check(manifest(commit, files) === bytes.toString());
+  const approved = new Map(files.map(row => [row[0],row]));
+  function inspect(name) {
+    const abs = root+"/"+name;
+    regular(abs);
+    const mode = fs.lstatSync(abs).mode & 0o7777;
+    const row = approved.get(name);
+    check(row && mode === (row[1] === "100755" ? 0o755 : 0o644));
+    const data = fs.readFileSync(abs);
+    check(createHash("sha1").update("blob "+data.length+"\0").update(data).digest("hex") === row[2]);
+    approved.delete(name);
+  }
+  function walk(dir) {
+    regular(root+"/"+dir, true);
+    for (const item of fs.readdirSync(root+"/"+dir, {withFileTypes:true})) {
+      const name = dir+"/"+item.name;
+      check(selected(name));
+      if (item.isDirectory()) {
+        check(files.some(([p]) => p.startsWith(name+"/")));
+        walk(name);
+      } else { check(item.isFile()); inspect(name); }
+    }
+  }
+  for (const name of recipe) approved.delete(name);
+  for (const name of fixed) inspect(name);
+  for (const dir of roots) walk(dir);
+  check(approved.size === 0);
+  return {...base, schema:"happy-docker-source-evidence/v2", source:{commit, selectionSHA256:pin}};
+}
+if (require.main === module) {
+  try {
+    const pin = process.argv[3];
+    const bound = pin ? bindSource({},"/context",pin) : {};
+    console.log(JSON.stringify({...report(process.argv[2], file, tree), ...bound}));
+  } catch { console.error("invalid Docker source evidence"); process.exitCode = 1; }
+}
+module.exports = {report, file, tree, manifest, bindSource, pins, forks, digest, check};
