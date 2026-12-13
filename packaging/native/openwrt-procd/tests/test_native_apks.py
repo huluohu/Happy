@@ -2,6 +2,8 @@
 import argparse
 import importlib.util
 import io
+import hashlib
+import shutil
 import sys
 import json
 from pathlib import Path
@@ -144,7 +146,26 @@ class NativeAPKs(unittest.TestCase):
             p.write_text(json.dumps(record))
             self.records[arch] = p
             self.options[arch + "_sha256"] = record["sha256"]
-        self.patch(pair.native.subprocess, "check_output", side_effect=lambda argv, **kw: metadata[argv[-1]])
+        source = pair.apk.REPO
+        self.docs = ("THIRD_PARTY_NOTICES.md", "docs/terminal/xterm-LICENSE.txt")
+        self.licenses = "docs/reference/licenses"
+        names = list(self.docs) + [p.relative_to(source).as_posix()
+                                   for p in (source/self.licenses).rglob("*")
+                                   if p.is_file() and p.name != ".DS_Store"]
+        def entry(name):
+            data = (source/name).read_bytes()
+            blob = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+            return f"100644 blob {blob}\t{name}\0".encode()
+        self.listing = b"".join(map(entry, sorted(names)))
+
+        def output(argv, **kwargs):
+            if argv[0] == "git":
+                self.assertEqual(argv, ["git", "--no-optional-locks", "--no-replace-objects", "ls-tree",
+                                        "-rz", self.source["sourceCommit"], "--", *self.docs, self.licenses])
+                self.assertEqual(kwargs["env"]["GIT_NO_LAZY_FETCH"], "1")
+                return self.listing
+            return metadata[argv[-1]]
+        self.patch(pair.native.subprocess, "check_output", side_effect=output)
         self.real_build = pair.apk.build
         self.builder = self.patch(pair.apk, "build", side_effect=self.package)
 
@@ -590,6 +611,72 @@ class NativeAPKs(unittest.TestCase):
         self.options["ipk_public_key_sha256"] = pair.native.digest(self.options["ipk_public_key"])
         self.options.update(public_key=self.public, signing_key=private)
         return script, tool
+
+    def notice_copy(self, script):
+        source = pair.apk.REPO
+        for name in self.docs:
+            (self.root/name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source/name, self.root/name)
+        shutil.copytree(source/self.licenses, self.root/self.licenses,
+                        ignore=shutil.ignore_patterns(".DS_Store"))
+        for module in (pair.apk, script.ipk.APK):
+            self.patch(module, "REPO", new=self.root)
+        return self.root/self.licenses
+
+    def test_four_outputs_only_use_tracked_notices(self):
+        script, tool = self.combined()
+        folder = self.notice_copy(script)
+        def docs(module):
+            return {key: data for key, _, data in module.package_rows(
+                executable(62), "linux-amd64", "fixture") if key.startswith("usr/share/doc/happy/")}
+        clean = docs(pair.apk)
+        observed = []
+        def pack(*args):
+            observed.append(docs(pair.apk))
+            return self.package(*args)
+        self.builder.side_effect = pack
+        pair.build(**self.options)
+        def hashes():
+            return [pair.native.digest(p) for p in sorted(self.output.rglob("*.ipk"))]
+        clean_ipks = hashes()
+        self.assertEqual(len(clean_ipks), 2)
+        self.output = self.root/"second"
+        (folder/"runtime"/".DS_Store").write_bytes(b"ignored workstation metadata")
+        pair.build(**dict(self.options, output=self.output))
+        self.assertEqual(hashes(), clean_ipks)
+        self.assertEqual(observed, [clean]*4)
+        # Non-source-bound standalone readback has no Git dependency.
+        self.assertNotEqual(docs(pair.apk), clean)
+
+    def test_ipk_pair_refuses_untracked_replacement_before_signing(self):
+        script, tool = self.opkg_pair()
+        folder = self.notice_copy(script)
+        notice = folder/"IETF-STUN.md"
+        original = notice.read_bytes()
+        notice.write_bytes(b"different notice")
+        with self.assertRaises(ValueError):
+            script.build(**self.options)
+        notice.unlink()
+        with self.assertRaises(OSError):
+            script.build(**self.options)
+        other = self.root/"same"
+        other.write_bytes(original)
+        notice.symlink_to(other)
+        with self.assertRaises((ValueError, OSError)):
+            script.build(**self.options)
+        self.assertFalse(self.output.exists())
+        tool.assert_not_called()
+
+    def test_apk_pair_refuses_wrong_source_mode_or_nonportable_name(self):
+        original = self.listing
+        for listing in (original.replace(b"100644 blob", b"120000 blob", 1),
+                        original.replace(b"IETF-STUN.md", b"../IETF-STUN.md"),
+                        original.replace(b"IETF-STUN.md", b"other\\IETF-STUN.md")):
+            self.listing = listing
+            with self.assertRaises(ValueError):
+                pair.build(**self.options)
+        self.builder.assert_not_called()
+        self.assertFalse(self.output.exists())
 
     def test_cli_one_revision_both_architectures_and_package_families(self):
         script, tool = self.combined()

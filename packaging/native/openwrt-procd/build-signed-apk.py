@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build and verify one offline Happy APK for OpenWrt 25.12 x86-64 or ARM64 generic."""
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
 import base64
 import sys
 import hashlib
@@ -32,25 +34,76 @@ SPEC.loader.exec_module(STAGE)
 APK_RUNTIME_DEPENDS = STAGE.RUNTIME_DEPENDS
 
 
+# Pair production has a reviewed source commit. Standalone and relocated
+# readers deliberately have no checkout prerequisite.
+_NOTICE_ROOT = "docs/reference/licenses"
+_NOTICE_FILES = ("THIRD_PARTY_NOTICES.md", "docs/terminal/xterm-LICENSE.txt")
+_NOTICES = ContextVar("openwrt_notices", default=None)
+
+
+@contextmanager
+def source_notices(revision):
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Invalid OpenWrt notice revision")
+    listing = subprocess.check_output(
+        ["git", "--no-optional-locks", "--no-replace-objects", "ls-tree", "-rz",
+         revision, "--", *_NOTICE_FILES, _NOTICE_ROOT], cwd=REPO,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, stderr=subprocess.DEVNULL)
+    if not listing.endswith(b"\0"):
+        raise ValueError("Missing tracked notices")
+    notices = {}
+    for entry in listing[:-1].split(b"\0"):
+        metadata, name = entry.decode("ascii").split("\t")
+        if (not re.fullmatch(r"100644 blob [0-9a-f]{40}", metadata)
+                or name in notices or not (name in _NOTICE_FILES or name.startswith(_NOTICE_ROOT + "/"))
+                or any(part in (".", "..") or not re.fullmatch(r"[A-Za-z0-9@._+-]+", part)
+                       for part in name.split("/"))):
+            raise ValueError("Invalid tracked notice")
+        path = REPO/name
+        info = path.lstat()
+        if (path.resolve(strict=True) != path or not stat.S_ISREG(info.st_mode)
+                or info.st_mode & 0o111 or info.st_nlink != 1):
+            raise ValueError("Invalid notice source")
+        data = STAGE.read_input(path, 1 << 20)
+        if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != metadata[-40:]:
+            raise ValueError("Notice differs from approved commit")
+        notices[name] = data
+    if not all(name in notices for name in (*_NOTICE_FILES, _NOTICE_ROOT + "/runtime/inventory.json")):
+        raise ValueError("Incomplete tracked notices")
+    # Use the validated bytes for both signing and the producer's own
+    # readback. Never enumerate ignored working files on this path.
+    token = _NOTICES.set(notices)
+    try:
+        yield
+    finally:
+        _NOTICES.reset(token)
+
+
 def package_rows(payload, target, manifest_format):
     rows = STAGE.fresh_install_rows(payload)
     doc = "usr/share/doc/happy/"
     manifest = STAGE.manifest_bytes({"format": manifest_format}, target, rows)
-    rows.extend([
-        (doc + "manifest.json", 0o644, manifest),
-        (doc + "THIRD_PARTY_NOTICES.md", 0o644, STAGE.read_input(REPO / "THIRD_PARTY_NOTICES.md", 1 << 20)),
-        (doc + "xterm-LICENSE.txt", 0o644, STAGE.read_input(REPO / "docs/terminal/xterm-LICENSE.txt", 1 << 20)),
-    ])
-    license_root = REPO / "docs/reference/licenses"
-    licenses = {}
-    if license_root.is_symlink() or not license_root.is_dir():
-        raise ValueError("retained license tree is missing or unsafe")
-    for license_file in sorted(license_root.rglob("*")):
-        if license_file.is_symlink():
-            raise ValueError("license source symlinks are not supported")
-        if license_file.is_file():
-            rel = license_file.relative_to(license_root).as_posix()
-            licenses[rel] = STAGE.read_input(license_file, 1 << 20)
+    rows.append((doc + "manifest.json", 0o644, manifest))
+    notices = _NOTICES.get()
+    if notices is not None:
+        rows.extend((doc + Path(name).name, 0o644, notices[name]) for name in _NOTICE_FILES)
+        licenses = {name[len(_NOTICE_ROOT)+1:]: notices[name] for name in sorted(notices, key=Path)
+                    if name.startswith(_NOTICE_ROOT + "/")}
+    else:
+        rows.extend([
+            (doc + "THIRD_PARTY_NOTICES.md", 0o644, STAGE.read_input(REPO / "THIRD_PARTY_NOTICES.md", 1 << 20)),
+            (doc + "xterm-LICENSE.txt", 0o644, STAGE.read_input(REPO / "docs/terminal/xterm-LICENSE.txt", 1 << 20)),
+        ])
+        license_root = REPO / "docs/reference/licenses"
+        licenses = {}
+        if license_root.is_symlink() or not license_root.is_dir():
+            raise ValueError("retained license tree is missing or unsafe")
+        for license_file in sorted(license_root.rglob("*")):
+            if license_file.is_symlink():
+                raise ValueError("license source symlinks are not supported")
+            if license_file.is_file():
+                rel = license_file.relative_to(license_root).as_posix()
+                licenses[rel] = STAGE.read_input(license_file, 1 << 20)
     # Validate the exact bytes about to be staged, not a separate disk read.
     # This retained-source check is independent of binary/SBOM qualification.
     try:

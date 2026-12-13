@@ -78,7 +78,8 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
         return all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == stamp
                    for path, stamp in pins)
 
-    with tempfile.TemporaryDirectory(prefix=".happy-ipks-", dir=output.parent) as tmp:
+    with ipk.APK.source_notices(revision), tempfile.TemporaryDirectory(
+            prefix=".happy-ipks-", dir=output.parent) as tmp:
         work = Path(tmp)
         pinned = work/"operator.pub"
         pinned.write_bytes(public)

@@ -2,6 +2,7 @@
 """Build both OpenWrt 25.12 APKs and optionally the 24.10 x86-64 and/or ARM64 feeds from one verified Linux pair."""
 import argparse
 import ctypes
+from contextlib import ExitStack
 import hashlib
 import importlib.util
 import os
@@ -169,7 +170,14 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
                        "IPK operator public key digest differs")
     public = trusted_public(public_key, public_key_sha256)
     native.require(os.path.samestat(info, output.parent.stat()), "Output parent changed")
-    with tempfile.TemporaryDirectory(prefix=".happy-apks-", dir=output.parent) as tmp:
+    with ExitStack() as scope:
+        scope.enter_context(apk.source_notices(revision))
+        # The optional feed loads its own copy of the packaging module.
+        # Keep its local verification in the same approved source scope.
+        if dual or ipk:
+            feed_module = dual.ipk if dual else ipk
+            scope.enter_context(feed_module.APK.source_notices(revision))
+        tmp = scope.enter_context(tempfile.TemporaryDirectory(prefix=".happy-apks-", dir=output.parent))
         work = Path(tmp)
         ready = work / "pair"
         ready.mkdir(mode=0o700)
