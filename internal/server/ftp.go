@@ -70,7 +70,8 @@ func (s *Server) ftpManagement(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Path
 	switch path {
-	case "/api/ftp/status", "/api/ftp/stage-credentials", "/api/ftp/stage-tls", "/api/ftp/preview", "/api/ftp/stop-preview", "/api/ftp/execute", "/api/ftp/cancel", "/api/ftp/receipt":
+	case "/api/ftp/status", "/api/ftp/stage-credentials", "/api/ftp/stage-tls", "/api/ftp/preview", "/api/ftp/stop-preview", "/api/ftp/execute", "/api/ftp/cancel", "/api/ftp/receipt",
+		"/api/ftp/account-state", "/api/ftp/account-preview", "/api/ftp/account-cancel", "/api/ftp/account-suspend":
 	default:
 		dlnaProblem(w, 404, "not_found")
 		return
@@ -118,6 +119,23 @@ func (s *Server) ftpManagement(w http.ResponseWriter, r *http.Request) {
 	defer clear(raw)
 	var value any
 	switch path {
+	case "/api/ftp/account-state", "/api/ftp/account-preview", "/api/ftp/account-cancel", "/api/ftp/account-suspend":
+		var cmd core.FTPAccountCommand
+		keys := []string{"name", "revision", "recordDigest", "resourceId", "username", "subjectId"}
+		if path != "/api/ftp/account-state" {
+			keys = append(keys, "runId")
+		}
+		if path == "/api/ftp/account-cancel" || path == "/api/ftp/account-suspend" {
+			keys = append(keys, "reviewId")
+		}
+		if path == "/api/ftp/account-suspend" {
+			keys = append(keys, "confirm")
+		}
+		if dlnaCommand(raw, keys, keys, &cmd) != nil || (path == "/api/ftp/account-suspend" && !cmd.Confirm) {
+			dlnaProblem(w, 400, "invalid_input")
+			return
+		}
+		value, e = s.gateway.FTPAccountControl(p, path[len("/api/ftp/"):], cmd)
 	case "/api/ftp/stage-credentials":
 		var v struct {
 			Name  string

@@ -747,3 +747,59 @@ export function ftpDecodeKey(bytes: Uint8Array): string {
 /** Unary adapter for shared complete public-state proof, never original-receipt settlement. */
 export const decodeFTPPublicJob = (value: unknown): Job | null =>
   decodeFTPJob(value, true);
+
+export type FTPAccountTarget = FTPSubject &
+  Pick<FTPRecord, "name" | "revision" | "resourceId"> & {
+    recordDigest: string;
+  };
+export type FTPAccountAction = "state" | "preview" | "suspend" | "cancel";
+export type FTPAccountResult = FTPAccountTarget & {
+  runId: string;
+  reviewId?: string;
+  expires?: number;
+  state: "available" | "pending" | "review" | "draining" | "suspended";
+};
+
+export function decodeFTPAccount(
+  v: unknown,
+  target: FTPAccountTarget,
+  action: FTPAccountAction,
+  prior: FTPAccountResult | null,
+): FTPAccountResult | null {
+  const states = {
+    state: ["available", "pending", "draining", "suspended"],
+    preview: ["review"],
+    cancel: ["available"],
+    suspend: ["draining", "suspended"],
+  };
+  if (
+    !obj(v) ||
+    typeof v.state !== "string" ||
+    !states[action].includes(v.state)
+  )
+    return null;
+  const keys = [...Object.keys(target), "runId", "state"];
+  if (v.state === "review") {
+    keys.push("expires");
+    if (!uint(v.expires, Date.now() + 1)) return null;
+  }
+  if (["review", "draining", "suspended"].includes(v.state)) {
+    keys.push("reviewId");
+    if (
+      !hex(v.reviewId, 48) ||
+      (prior?.reviewId && prior.reviewId !== v.reviewId)
+    )
+      return null;
+  }
+  if (
+    !exact(v, keys) ||
+    Object.entries(target).some(([key, value]) => v[key] !== value) ||
+    !hex(v.runId, 48) ||
+    (prior && prior.runId !== v.runId) ||
+    (prior?.state === "suspended" && v.state !== "suspended") ||
+    (prior?.state === "draining" &&
+      !["draining", "suspended"].includes(v.state))
+  )
+    return null;
+  return ftpCopy(v) as unknown as FTPAccountResult;
+}

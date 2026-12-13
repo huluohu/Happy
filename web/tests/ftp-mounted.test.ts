@@ -2182,3 +2182,171 @@ test("FTPS reload retires even an unsubmitted selected key on relock", async (t)
   assert.equal(reads, 0);
   assert.ok(x.calls.every((c) => c.path === "ftp/status"));
 });
+
+async function subjectFixture(t: import("node:test").TestContext) {
+  const record = await savedFixture();
+  const target = {
+    name: record.name,
+    revision: record.revision,
+    resourceId: record.resourceId,
+    recordDigest: record.digest,
+    ...record.subjects[0],
+  };
+  const runId = "1".repeat(48),
+    reviewId = "2".repeat(48);
+  let status: any = { ...target, runId, state: "available" };
+  let lost = false,
+    before: (() => void) | undefined;
+  const x = setup({
+    transaction: async (action: any, current: any) => {
+      const once = before;
+      before = undefined;
+      once?.();
+      if (current && !current()) throw Error("stale");
+      return action();
+    },
+    request: async (path: string) => {
+      if (path === "ftp/account-state") {
+        const snapshot = { ...status };
+        if (snapshot.state === "pending") delete snapshot.reviewId;
+        return snapshot;
+      }
+      if (path === "ftp/account-preview")
+        return {
+          ...target,
+          runId,
+          reviewId,
+          state: "review",
+          expires: Date.now() + 120000,
+        };
+      if (path === "ftp/account-cancel")
+        return { ...target, runId, state: "available" };
+      if (path === "ftp/account-suspend") {
+        status = { ...target, runId, reviewId, state: "draining" };
+        if (lost) throw Error("unknown");
+        return { ...status };
+      }
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  x.setModule(
+    savedStatus({
+      ...record,
+      enabled: true,
+      runtime: "listening",
+      address: record.config.ControlListen,
+      subjects: [
+        ...record.subjects,
+        { username: "bob", subjectId: "ftpsub-" + "7".repeat(32) },
+      ],
+    }),
+  );
+  await click(x.host.id("ftp-refresh"));
+  await set(x.host.id("ftp-subject-scope"), "alice");
+  const step = (action: string) =>
+    click(x.host.id("ftp-account-" + action + "-" + record.name));
+  const present = (action: string) =>
+    x.host
+      .nodes()
+      .some((n) => n.props.id === "ftp-account-" + action + "-" + record.name);
+  const calls = () => x.calls.filter((c) => c.path.startsWith("ftp/account-"));
+  assert.equal(calls().length, 0);
+  await step("state");
+  await step("preview");
+  return {
+    x,
+    target,
+    runId,
+    reviewId,
+    step,
+    calls,
+    present,
+    lose: () => {
+      lost = true;
+    },
+    update: (patch: any) => Object.assign(status, patch),
+    queue: (f: () => void) => {
+      before = f;
+    },
+  };
+}
+
+test("FTPS account approval binds one exact listener, drains, then confirms closure without replay", async (t) => {
+  const { x, target, runId, reviewId, step, calls, present, update } =
+    await subjectFixture(t);
+  const old = x.host.id("ftp-account-suspend-" + target.name).props.onClick;
+  assert.equal(x.host.id("ftp-subject-scope").props.disabled, true);
+  await step("suspend");
+  await old();
+  await flush();
+  assert.deepEqual(calls(), [
+    { path: "ftp/account-state", body: target },
+    { path: "ftp/account-preview", body: { ...target, runId } },
+    {
+      path: "ftp/account-suspend",
+      body: { ...target, runId, reviewId, confirm: true },
+    },
+  ]);
+  assert.ok(present("draining") && !present("suspended"));
+  update({ state: "suspended" });
+  await step("state");
+  assert.ok(present("suspended") && !present("preview"));
+  await set(x.host.id("ftp-subject-scope"), "bob");
+  assert.ok(!present("suspended"));
+  assert.equal(calls().length, 4);
+});
+test("FTPS account approval lost response needs explicit same-run, same-review read", async (t) => {
+  const { runId, reviewId, step, calls, present, lose, update } =
+    await subjectFixture(t);
+  lose();
+  await step("suspend");
+  assert.ok(present("unknown") && !present("suspend"));
+  update({ state: "pending", reviewId: null });
+  await step("state");
+  assert.ok(present("pending") && !present("suspend"));
+  for (const patch of [
+    { runId: "4".repeat(48) },
+    { runId, reviewId: "8".repeat(48) },
+    { reviewId, username: "bob" },
+  ]) {
+    update({ ...patch, state: "suspended" });
+    await step("state");
+    assert.ok(present("unknown") && !present("suspended"));
+  }
+  update({ username: "alice" });
+  await step("state");
+  assert.ok(present("suspended"));
+  assert.equal(calls().filter((c) => c.path !== "ftp/account-state").length, 2);
+});
+test("FTPS account approval cancelled or superseded in owner queue cannot suspend", async (t) => {
+  const { x, target, runId, reviewId, step, calls, present, queue } =
+    await subjectFixture(t);
+  const old = x.host.id("ftp-account-suspend-" + target.name).props.onClick;
+  await step("cancel");
+  assert.deepEqual(calls().at(-1), {
+    path: "ftp/account-cancel",
+    body: { ...target, runId, reviewId },
+  });
+  await step("preview");
+  await old();
+  await flush();
+  assert.equal(calls().length, 4);
+  queue(() => {
+    x.context.owner = "9".repeat(64);
+  });
+  await step("suspend");
+  assert.equal(calls().length, 4);
+  assert.ok(!present("suspend"));
+});
+test("FTPS account approval expiration is checked at dispatch", async (t) => {
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => clock);
+  const { step, queue, calls, present } = await subjectFixture(t);
+  queue(() => {
+    clock += 120001;
+  });
+  await step("suspend");
+  assert.equal(calls().length, 2);
+  assert.ok(!present("suspend"));
+});

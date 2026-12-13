@@ -25,6 +25,9 @@ import {
   ftpCopy,
   ftpPayload,
   decodeFTPStatus,
+  decodeFTPAccount,
+  type FTPAccountAction,
+  type FTPAccountResult,
   decodeFTPStage,
   decodeFTPReview,
   ftpReceipt,
@@ -159,7 +162,13 @@ const dirty = computed(
     !!credentialStage.value ||
     !!tlsStage.value,
 );
-const held = computed(
+const account = ref<FTPAccountResult | null>(null);
+const accountBusy = ref(false);
+const accountUnknown = ref("");
+const reviewing = computed(
+  () => !accountUnknown.value && account.value?.state === "review",
+);
+const baseHeld = computed(
   () =>
     !allowed.value ||
     !props.active ||
@@ -173,6 +182,7 @@ const held = computed(
     evidence.value.length > 0 ||
     recoveryInvalid.value,
 );
+const held = computed(() => baseHeld.value || accountBusy.value || reviewing.value);
 const live = computed(
   () =>
     !!loaded.value &&
@@ -229,7 +239,7 @@ const scopeUsers = computed(() => [
   ),
 ]);
 const bindings = computed(() =>
-  !scopeName.value || held.value
+  !scopeName.value || baseHeld.value
     ? []
     : (data.value?.services.flatMap((s) => {
         const target = s.subjects.find((u) => u.username === scopeName.value);
@@ -240,6 +250,15 @@ const bindings = computed(() =>
             runtime: s.runtime,
             resource: s.resourceId,
             subject: target.subjectId,
+            live: s.enabled && s.phase === "ready" && s.runtime === "listening" && !stopNotice(s),
+            target: {
+              name: s.name,
+              revision: s.revision,
+              resourceId: s.resourceId,
+              recordDigest: s.digest,
+              username: target.username,
+              subjectId: target.subjectId,
+            },
             others: s.subjects
               .filter((u) => u !== target)
               .map((u) => JSON.stringify(u.username)),
@@ -247,8 +266,89 @@ const bindings = computed(() =>
         ];
       }) ?? []),
 );
+type Binding = (typeof bindings.value)[number];
+let accountController: AbortController | null = null;
+function clearAccount() {
+  accountController?.abort();
+  accountController = null;
+  accountBusy.value = false;
+  account.value = null;
+  accountUnknown.value = "";
+}
+watch([scopeName, baseHeld, plan], clearAccount, { flush: "sync" });
+onUnmounted(clearAccount);
+async function accountCall(
+  row: Binding,
+  action: FTPAccountAction,
+  expected?: FTPAccountResult,
+) {
+  const origin = { ...props.currentContext() };
+  const prior = account.value?.subjectId === row.subject ? account.value : null;
+  if (
+    !row.live ||
+    !bindings.value.includes(row) ||
+    !current(origin) ||
+    accountBusy.value ||
+    baseHeld.value ||
+    plan.value ||
+    (action === "state"
+      ? reviewing.value
+      : !prior ||
+        accountUnknown.value ||
+        expected !== prior ||
+        prior.state !== (action === "preview" ? "available" : "review"))
+  )
+    return;
+  const controller = new AbortController();
+  accountController = controller;
+  accountBusy.value = true;
+  const valid = () =>
+    accountController === controller &&
+    current(origin) &&
+    bindings.value.includes(row) &&
+    !baseHeld.value &&
+    !plan.value;
+  const canSend = () =>
+    valid() &&
+    (!prior?.expires || action === "state" || Date.now() < prior.expires);
+  const body = {
+    ...row.target,
+    ...(action !== "state" && { runId: prior!.runId }),
+    ...((action === "suspend" || action === "cancel") && {
+      reviewId: prior!.reviewId,
+    }),
+    ...(action === "suspend" && { confirm: true }),
+  };
+  try {
+    const raw = await authenticationTransaction(() => {
+      if (!canSend()) throw Error("ftp_invalid");
+      return props.request("ftp/account-" + action, body, controller.signal);
+    }, canSend);
+    if (!valid()) return;
+    const result = decodeFTPAccount(raw, row.target, action, prior);
+    if (!result) throw Error("ftp_invalid");
+    // A pending read is not a receipt. Keep the expected review ID for
+    // the next check, without retaining a dispatchable confirmation.
+    account.value =
+      result.state === "pending" && prior?.reviewId
+        ? { ...result, reviewId: prior.reviewId }
+        : result;
+    accountUnknown.value = "";
+  } catch (e) {
+    if (!valid()) return;
+    // Preserve original receipt identity, never the ability to repeat an uncertain action.
+    account.value = prior;
+    accountUnknown.value = row.subject;
+    if (e instanceof APIError) report(e, origin);
+  } finally {
+    if (accountController === controller) {
+      accountController = null;
+      accountBusy.value = false;
+    }
+  }
+}
 watch(
-  held,
+  baseHeld,
   (blocked) => {
     if (blocked) scopeName.value = "";
   },
@@ -282,13 +382,13 @@ function publish() {
   }
   emit(
     "mutation-state",
-    busy.value || evidence.value.some((r) => r.state === "pending"),
+    busy.value || accountBusy.value || evidence.value.some((r) => r.state === "pending"),
     recoveryInvalid.value || evidence.value.some((r) => r.state === "unknown"),
-    !!plan.value,
+    !!plan.value || reviewing.value,
   );
   emit("dirty", dirty.value);
 }
-watch([evidence, busy, plan, dirty], publish, { deep: true, immediate: true });
+watch([evidence, busy, plan, dirty, accountBusy, reviewing], publish, { deep: true, immediate: true });
 function clearFile() {
   selectedFile = null;
   keySelected.value = false;
@@ -455,6 +555,7 @@ function report(e: unknown, origin: FTPContext) {
 }
 async function read() {
   if (
+    accountBusy.value || reviewing.value ||
     !sameOwner() ||
     !props.active ||
     !allowed.value ||
@@ -1333,7 +1434,7 @@ onUnmounted(() => {
     <div class="actions">
       <button
         id="ftp-refresh"
-        :disabled="!allowed || !active || reading || busy || checking"
+        :disabled="!allowed || !active || reading || busy || checking || accountBusy || reviewing"
         @click="read"
       >
         {{ t("refresh") }}</button
@@ -1644,9 +1745,9 @@ onUnmounted(() => {
     <p v-if="recoveryInvalid" class="danger" role="alert">{{ t("unknown") }}</p>
     <section>
       <h3>{{ t("saved") }}</h3>
-      <div v-if="!held && scopeUsers.length">
+      <div v-if="!baseHeld && scopeUsers.length">
         <label for="ftp-subject-scope">{{ t("scope") }}</label>
-        <select id="ftp-subject-scope" v-model="scopeName">
+        <select id="ftp-subject-scope" v-model="scopeName" :disabled="accountBusy || reviewing || !!plan">
           <option value="">{{ t("chooseSubject") }}</option>
           <option v-for="name in scopeUsers" :key="name" :value="name">
             {{ JSON.stringify(name) }}
@@ -1667,6 +1768,33 @@ onUnmounted(() => {
               <span v-if="row.others.length"
                 >{{ t("alsoStops") }}: {{ row.others.join(", ") }}</span
               >
+              <div v-if="row.live && !plan">
+                <button
+                  :id="'ftp-account-state-' + row.name"
+                  :disabled="accountBusy || reviewing"
+                  @click="accountCall(row, 'state')"
+                >{{ t("accountRead") }}</button>
+                <p v-if="accountUnknown === row.subject"
+                  :id="'ftp-account-unknown-' + row.name" role="alert">{{ t("accountUnknown") }}</p>
+                <template
+                  v-for="item in !accountUnknown && account?.subjectId === row.subject ? [account] : []"
+                  :key="item.reviewId ?? item.runId"
+                >
+                  <button v-if="item.state === 'available'"
+                    :id="'ftp-account-preview-' + row.name" :disabled="accountBusy"
+                    @click="accountCall(row, 'preview', item)">{{ t("accountPreview") }}</button>
+                  <div v-else-if="item.state === 'review'">
+                    <p><strong>{{ JSON.stringify(item.username) }} · {{ item.name }}</strong> {{ t("accountImpact") }}</p>
+                    <button :id="'ftp-account-cancel-' + row.name" :disabled="accountBusy"
+                      @click="accountCall(row, 'cancel', item)">{{ t("accountCancel") }}</button>
+                    <button :id="'ftp-account-suspend-' + row.name" :disabled="accountBusy"
+                      @click="accountCall(row, 'suspend', item)">{{ t("accountConfirm") }}</button>
+                  </div>
+                  <p v-else :id="'ftp-account-' + item.state + '-' + row.name">
+                    {{ t(item.state === "pending" ? "accountPending" : item.state === "draining" ? "accountDraining" : "accountSuspended") }}
+                  </p>
+                </template>
+              </div>
             </li>
           </ul>
         </template>

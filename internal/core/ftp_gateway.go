@@ -17,6 +17,8 @@ type ftpPlan struct {
 	tls         ftpTLSStage
 }
 type ftpRun struct {
+	runID     string
+	subjects  map[string]*ftpSubjectLease
 	ready     bool
 	principal Principal
 	record    FTPRecord
@@ -383,6 +385,7 @@ func (g *Gateway) ExecuteFTP(p Principal, id, digest, key string) (Job, error) {
 	}
 	ctx, cancel := context.WithCancel(g.ftp.ctx)
 	run := &ftpRun{principal: p, record: record, binding: plan.tls.stage.binding, ctx: ctx, cancel: cancel, users: map[string]identity.Verifier{}, rates: map[string]businessAuthRate{}, done: make(chan struct{})}
+	run.initSubjects(job.ID)
 	for _, u := range plan.credentials.users {
 		run.users[u.username] = u.verifier
 		run.fallback = u.verifier

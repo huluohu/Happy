@@ -272,3 +272,207 @@ func TestFTPHTTPStrictOwnerOriginAndClosedCommands(t *testing.T) {
 		t.Fatal("scoped owner bypassed object gate", r.status)
 	}
 }
+
+// This fixture uses only its own loopback listener, private VFS and synthetic
+// passwords. A stopped run never supplies proof for a replacement listener.
+func TestFTPSuspendOneLiveSubject(t *testing.T) {
+	f, cert, key := ftpHTTPFixture(t)
+	defer clear(key)
+	const name = "owned-pair"
+	const first = "synthetic business password for the first subject"
+	const second = "synthetic business password for the second subject"
+	post := func(path string, payload any, want int, result any) {
+		t.Helper()
+		response := f.json(t, "/api/ftp/"+path, payload)
+		if response.status != want {
+			t.Fatalf("%s: HTTP %d, want %d", path, response.status, want)
+		}
+		if result != nil && json.Unmarshal(response.body, result) != nil {
+			t.Fatalf("%s: response", path)
+		}
+	}
+	stateReply := f.call(t, "GET", "/api/state", nil, "")
+	var state struct{ Version uint64 }
+	if stateReply.status != 200 || json.Unmarshal(stateReply.body, &state) != nil {
+		t.Fatal("owner unavailable")
+	}
+	control := ftpHTTPPort(t)
+	data := int(netip.MustParseAddrPort(ftpHTTPPort(t)).Port())
+	for i := 0; i < 4 && int(netip.MustParseAddrPort(control).Port()) == data; i++ {
+		data = int(netip.MustParseAddrPort(ftpHTTPPort(t)).Port())
+	}
+	if int(netip.MustParseAddrPort(control).Port()) == data {
+		t.Fatal("fixture requires distinct control and data ports")
+	}
+	start := func(version uint64) core.FTPServiceState {
+		var auth, material struct{ ID string }
+		post("stage-credentials", map[string]any{"name": name, "users": []map[string]string{{"username": "alice", "password": first}, {"username": "bob", "password": second}}}, 200, &auth)
+		post("stage-tls", map[string]any{"name": name, "certificate": "ftp-cert", "version": state.Version, "keyPEM": string(key)}, 200, &material)
+		var plan core.FTPReview
+		post("preview", core.FTPDraft{Name: name, Version: version, Config: ftpservice.Config{ControlListen: control, PassiveFirst: data, PassiveLast: data, AllowedClients: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}}, AuthStageID: auth.ID, MaterialID: material.ID, Certificate: "ftp-cert"}, 200, &plan)
+		post("execute", map[string]any{"planId": plan.ID, "digest": plan.Digest, "key": core.NewID(), "confirm": true}, 200, nil)
+		return ftpHTTPWait(t, f, "listening").Services[0]
+	}
+	service := start(0)
+	target := func(row core.FTPServiceState, user string) core.FTPAccountTarget {
+		for _, u := range row.Subjects {
+			if u.Username == user {
+				return core.FTPAccountTarget{Name: name, Revision: row.Revision, ResourceID: row.ResourceID, RecordDigest: row.Digest, Username: user, SubjectID: u.SubjectID}
+			}
+		}
+		t.Fatal("missing subject")
+		return core.FTPAccountTarget{}
+	}
+	a, b := target(service, "alice"), target(service, "bob")
+	inspect := func(user core.FTPAccountTarget) core.FTPAccountResult {
+		var state core.FTPAccountResult
+		post("account-state", user, 200, &state)
+		if state.FTPAccountTarget != user || state.RunID == "" {
+			t.Fatal("unbound response")
+		}
+		return state
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(cert)
+	connect := func(user, secret string, admitted bool) *client.ServerConn {
+		t.Helper()
+		c, e := client.Dial(control, client.DialWithTimeout(3*time.Second), client.DialWithExplicitTLS(&tls.Config{RootCAs: roots, ServerName: "business.test", MinVersion: tls.VersionTLS12, ClientSessionCache: tls.NewLRUClientSessionCache(8)}))
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { _ = c.Quit() })
+		if (c.Login(user, secret) == nil) != admitted {
+			t.Fatal("unexpected sign-in decision", user)
+		}
+		return c
+	}
+	alice := connect("alice", first, true)
+	alice2 := connect("alice", first, true)
+	bob := connect("bob", second, true)
+	payload := []byte("B retains private files")
+	if e := bob.Stor("/b.bin", bytes.NewReader(payload)); e != nil {
+		t.Fatal(e)
+	}
+	ready := inspect(a)
+	if ready.State != "available" {
+		t.Fatal(ready.State)
+	}
+	type bound struct {
+		core.FTPAccountTarget
+		RunID string `json:"runId"`
+	}
+	binding := bound{a, ready.RunID}
+	var review core.FTPAccountResult
+	post("account-preview", binding, 200, &review)
+	if review.State != "review" || review.ReviewID == "" || inspect(a).State != "pending" || alice.NoOp() != nil {
+		t.Fatal("preview affected active account")
+	}
+	post("account-preview", binding, 409, nil)
+	type discard struct {
+		bound
+		ReviewID string `json:"reviewId"`
+	}
+	post("account-cancel", discard{binding, review.ReviewID}, 200, nil)
+	old := core.FTPAccountCommand{FTPAccountTarget: a, RunID: ready.RunID, ReviewID: review.ReviewID, Confirm: true}
+	post("account-suspend", old, 409, nil)
+	post("account-preview", binding, 200, &review)
+	cmd := core.FTPAccountCommand{FTPAccountTarget: a, RunID: ready.RunID, ReviewID: review.ReviewID}
+	post("account-suspend", cmd, 400, nil)
+	cmd.Confirm = true
+	changed := cmd
+	changed.FTPAccountTarget = b
+	post("account-suspend", changed, 409, nil)
+	changed = cmd
+	changed.RunID = strings.Repeat("0", 48)
+	post("account-suspend", changed, 409, nil)
+	if alice2.NoOp() != nil || bob.NoOp() != nil {
+		t.Fatal("rejection affected other controls")
+	}
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	finished := make(chan error, 1)
+	go func() { finished <- alice.Stor("/interrupted.bin", reader); _ = reader.Close() }()
+	entered := make(chan error, 1)
+	go func() { _, err := writer.Write(bytes.Repeat([]byte("partial"), 256)); entered <- err }()
+	select {
+	case e := <-entered:
+		if e != nil {
+			t.Fatal(e)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("transfer not opened")
+	}
+	// Discard the execution response. Only inspect the same listener afterward.
+	post("account-suspend", cmd, 200, nil)
+	post("account-suspend", cmd, 409, nil)
+	writer.Close()
+	select {
+	case e := <-finished:
+		if e == nil {
+			t.Fatal("cancelled transfer succeeded")
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("transfer remained active")
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		observed := inspect(a)
+		if observed.RunID != ready.RunID || observed.ReviewID != review.ReviewID {
+			t.Fatal("different receipt")
+		}
+		if observed.State == "suspended" {
+			break
+		}
+		if observed.State != "draining" || time.Now().After(deadline) {
+			t.Fatal("did not finish", observed.State)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if alice2.NoOp() == nil || inspect(b).State != "available" || bob.NoOp() != nil {
+		t.Fatal("wrong control closed")
+	}
+	connect("alice", first, false)
+	response, e := bob.Retr("/b.bin")
+	if e != nil {
+		t.Fatal(e)
+	}
+	got, e := io.ReadAll(response)
+	if err := response.Close(); e != nil || err != nil || !bytes.Equal(got, payload) {
+		t.Fatal("B lost original private data")
+	}
+	if e = bob.Stor("/still-live.bin", bytes.NewReader(payload)); e != nil {
+		t.Fatal(e)
+	}
+	var stop core.FTPReview
+	post("stop-preview", map[string]any{"name": name, "version": service.Revision}, 200, &stop)
+	post("execute", map[string]any{"planId": stop.ID, "digest": stop.Digest, "key": core.NewID(), "confirm": true}, 200, nil)
+	stopped := ftpHTTPWait(t, f, "stopped")
+	post("account-state", a, 409, nil)
+	next := start(stopped.Version)
+	renewed := target(next, "alice")
+	if renewed.SubjectID != a.SubjectID || inspect(renewed).RunID == ready.RunID || inspect(renewed).State != "available" {
+		t.Fatal("wrong restart scope")
+	}
+	post("account-suspend", cmd, 409, nil)
+	fresh := connect("alice", first, true)
+	if _, e = fresh.FileSize("/interrupted.bin"); e == nil {
+		t.Fatal("interrupted upload was published")
+	}
+}
+
+func TestFTPSubjectControlNeedsUnscopedOwner(t *testing.T) {
+	f := fileManagementServer(t, nil)
+	cmd := core.FTPAccountCommand{
+		FTPAccountTarget: core.FTPAccountTarget{Name: "owned", Revision: 1, ResourceID: "ftp-" + strings.Repeat("1", 32), RecordDigest: strings.Repeat("2", 64), Username: "alice", SubjectID: "ftpsub-" + strings.Repeat("3", 32)},
+		RunID:            core.NewID(), ReviewID: core.NewID(), Confirm: true,
+	}
+	for _, actor := range []string{"scoped-owner", "scoped-viewer"} {
+		f.login(t, actor)
+		if r := f.json(t, "/api/ftp/account-suspend", cmd); r.status != 403 {
+			t.Fatalf("%s suspend: HTTP %d", actor, r.status)
+		}
+		if r := f.json(t, "/api/ftp/account-state", cmd.FTPAccountTarget); r.status != 403 {
+			t.Fatalf("%s state: HTTP %d", actor, r.status)
+		}
+	}
+}

@@ -147,26 +147,42 @@ func (a ftpBusinessAuthority) Authenticate(ctx context.Context, peer netip.Addr,
 	}
 	for _, subject := range r.record.Subjects {
 		if subject.Username == user {
-			return &ftpBusinessAccess{authority: a, subject: subject.SubjectID}, nil
+			// Check after the password work, under the same lock as retirement.
+			lease := r.subjects[subject.SubjectID]
+			if lease == nil || lease.ctx.Err() != nil {
+				return nil, fail("ftp_forbidden")
+			}
+			lease.open++
+			return &ftpBusinessAccess{authority: a, subject: subject.SubjectID, lease: lease}, nil
 		}
 	}
 	return nil, fail("ftp_forbidden")
 }
 
 type ftpBusinessAccess struct {
+	lease     *ftpSubjectLease
+	closed    bool
 	authority ftpBusinessAuthority
 	subject   string
 }
 
 func (a *ftpBusinessAccess) ServiceID() string        { return a.authority.run.record.ResourceID }
 func (a *ftpBusinessAccess) SubjectID() string        { return a.subject }
-func (a *ftpBusinessAccess) Context() context.Context { return a.authority.run.ctx }
-func (a *ftpBusinessAccess) Close()                   {}
+func (a *ftpBusinessAccess) Context() context.Context { return a.lease.ctx }
+func (a *ftpBusinessAccess) Close() {
+	g := a.authority.gateway
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !a.closed {
+		a.closed = true
+		a.lease.open--
+	}
+}
 func (a *ftpBusinessAccess) Check() error {
 	g := a.authority.gateway
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.ftpGrantLiveLocked(a.authority.run) {
+	if a.closed || a.lease.ctx.Err() != nil || !g.ftpGrantLiveLocked(a.authority.run) {
 		return fail("ftp_forbidden")
 	}
 	return nil
@@ -175,7 +191,7 @@ func (a *ftpBusinessAccess) AdmitMutation(commit func() error) error {
 	g := a.authority.gateway
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if commit == nil || !g.ftpGrantLiveLocked(a.authority.run) {
+	if commit == nil || a.closed || a.lease.ctx.Err() != nil || !g.ftpGrantLiveLocked(a.authority.run) {
 		return fail("ftp_forbidden")
 	}
 	return commit()

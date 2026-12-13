@@ -2012,6 +2012,10 @@ export function ftpManagementRequest(
     "ftp/execute",
     "ftp/cancel",
     "ftp/receipt",
+    "ftp/account-state",
+    "ftp/account-preview",
+    "ftp/account-cancel",
+    "ftp/account-suspend",
   ].includes(path);
   if (
     (!read && !post) ||

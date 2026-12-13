@@ -113,3 +113,31 @@ test("FTP raw errors strictly bind actual HTTP/code and reject malformed UTF8, M
     setExpectedSession("");
   }
 });
+
+test("FTPS account approval uses only four named session-bound POSTs", async (t) => {
+  const session = "a".repeat(64);
+  setExpectedSession(session);
+  t.after(() => setExpectedSession(""));
+  const seen: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, opts: RequestInit) => {
+    assert.equal(opts.method, "POST");
+    assert.equal(
+      (opts.headers as Record<string, string>)["X-Happy-Session"],
+      session,
+    );
+    seen.push(url);
+    return new Response("{}", {
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  const names = ["state", "preview", "cancel", "suspend"].map(
+    (verb) => "ftp/account-" + verb,
+  );
+  for (const name of names) await ftpManagementRequest(name, {});
+  await assert.rejects(ftpManagementRequest("ftp/account-restart", {}));
+  await assert.rejects(ftpManagementRequest(names[0]));
+  assert.deepEqual(
+    seen,
+    names.map((n) => "/api/" + n),
+  );
+});
