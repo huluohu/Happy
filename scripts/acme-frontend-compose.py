@@ -21,18 +21,28 @@ def normalized(value):
     return Path(value)
 
 
+class Once(argparse.Action):
+    """Do not collapse multiple reviewed inputs into the last value."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"{option_string} may only be supplied once")
+        setattr(namespace, self.dest, values)
+
+
 def args(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=("check", "up", "ps", "down", "outcome"))
-    p.add_argument("--project", default="happy-acme-frontend")
-    p.add_argument("--image", required=True, help="pinned local Happy sha256 image ID")
-    p.add_argument("--namespace", help="existing network-none container name or ID")
-    p.add_argument("--root", required=True, type=normalized, help="dedicated private custody directory")
-    p.add_argument("--data", type=normalized)
-    p.add_argument("--profile", type=normalized)
-    p.add_argument("--listen")
-    p.add_argument("--policy", type=normalized)
+    p.add_argument("--project", action=Once)
+    p.add_argument("--image", action=Once, required=True, help="pinned local Happy sha256 image ID")
+    p.add_argument("--namespace", action=Once, help="existing network-none container name or ID")
+    p.add_argument("--root", action=Once, required=True, type=normalized, help="dedicated private custody directory")
+    p.add_argument("--data", action=Once, type=normalized)
+    p.add_argument("--profile", action=Once, type=normalized)
+    p.add_argument("--listen", action=Once)
+    p.add_argument("--policy", action=Once, type=normalized)
     a = p.parse_args(argv)
+    if a.project is None:
+        a.project = "happy-acme-frontend"
     if not re.fullmatch(r"happy-acme(?:-[a-z0-9][a-z0-9-]{0,38})?", a.project):
         raise ValueError("project must use the independent happy-acme prefix")
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", a.image):

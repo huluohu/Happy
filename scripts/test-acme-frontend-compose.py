@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import os
 import stat
@@ -50,6 +52,40 @@ class ACMEOperator(unittest.TestCase):
     def test_wildcard_listen_denied(self):
         with self.assertRaises(ValueError):
             acme.args(self.opts("up")[:-1]+["0.0.0.0:16666"])
+
+    def test_repeated_outcome_inputs_never_reach_docker_or_custody(self):
+        base = ["outcome", "--image", "sha256:" + "a"*64,
+                "--root", "/srv/acme", "--policy", "/srv/acme/original.json"]
+        for extra in (
+            ["--policy=/srv/acme/other.json"],
+            ["--policy", "/srv/acme/original.json"],
+            ["--root=/srv/other", "--policy", "/srv/other/renew.json"],
+            ["--root=/srv/acme"],
+            ["--image=sha256:" + "b"*64],
+            ["--project", "happy-acme-1", "--project=happy-acme-1"],
+        ):
+            with self.subTest(option=extra), patch.object(acme, "run") as run, \
+                    patch.object(acme, "verify_custody") as custody, \
+                    redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                run.side_effect = ["29.0.0", "", ""]
+                with self.assertRaises(SystemExit) as rejected:
+                    acme.main(base + extra)
+                self.assertEqual(rejected.exception.code, 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertNotIn("/srv/", err.getvalue())
+                custody.assert_not_called()
+                run.assert_not_called()
+
+    def test_full_outcome_does_not_replace_reviewed_frontend_arguments(self):
+        full = self.opts("outcome") + ["--policy=/srv/acme/renew.json"]
+        for key in ("--namespace", "--data", "--profile", "--listen"):
+            with self.subTest(option=key), redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit):
+                    acme.args(full + [key + "=" + full[full.index(key) + 1]])
+        cold = acme.args(["outcome", "--image=sha256:" + "a"*64,
+                          "--root=/srv/acme", "--policy=/srv/acme/renew.json"])
+        self.assertEqual(cold.project, "happy-acme-frontend")
+        self.assertEqual(acme.payload(cold, None), acme.payload(acme.args(full), "unused"))
 
     def test_outcome_only_calls_offline_reader(self):
         a=acme.args(self.opts("outcome")+["--policy","/srv/acme/renew.json"])
