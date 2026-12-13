@@ -1506,3 +1506,74 @@ test("WoL rejected unrelated preview leaves the acknowledged MAC available for e
   assert.deepEqual({ ...calls.at(-1)?.body }, { name: "synthetic", acknowledgmentId: "e".repeat(48) });
   assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 0);
 });
+
+for (const stage of [
+  "review",
+  "acknowledged",
+  "delayed click",
+  "delayed review",
+] as const) {
+  test(
+    "WoL unknown expiry retains the original receipt and requires a fresh check: " +
+      stage,
+    async (t) => {
+      let expires = "";
+      let reads = 0;
+      const { h, v, calls } = setup((path) => {
+        if (path === "wol/send-result") {
+          reads++;
+          expires = new Date(
+            Date.now() +
+              (reads > 1 || stage.startsWith("delayed") ? 60000 : 400),
+          ).toISOString();
+          return {
+            job: job("unknown", "interrupted"),
+            deviceState: "unverified",
+            unknownReview: { id: "c".repeat(48), expires },
+          };
+        }
+        if (path === "wol/unknown-acknowledge")
+          return { id: "e".repeat(48), expires };
+      });
+      v.props.state.jobs = [job("unknown", "interrupted")];
+      await flush();
+      await h.id("wol-read-" + jobId).props.onClick();
+      await flush();
+      if (stage === "acknowledged" || stage === "delayed click") {
+        await h.id("wol-acknowledge").props.onClick();
+        await flush();
+        assert.equal(h.id("wol-send-synthetic").props.disabled, false);
+      }
+      const before = calls.map((c) => c.path);
+      if (stage.startsWith("delayed")) {
+        const clock = t.mock.method(Date, "now", () => Date.parse(expires));
+        try {
+          await h
+            .id(
+              stage === "delayed click"
+                ? "wol-send-synthetic"
+                : "wol-acknowledge",
+            )
+            .props.onClick();
+        } finally {
+          clock.mock.restore();
+        }
+      } else await new Promise((resolve) => setTimeout(resolve, 500));
+      await flush();
+      assert.deepEqual(
+        calls.map((c) => c.path),
+        before,
+      );
+      assert.ok(h.id("wol-original-device"));
+      assert.equal(h.id("wol-send-synthetic").props.disabled, true);
+      assert.ok(!h.nodes().some((n) => n.props.id === "wol-acknowledge"));
+      assert.ok(!h.nodes().some((n) => n.text === messages.en.wolAcknowledged));
+      assert.ok(h.nodes().some((n) => n.text === messages.en.wol_ack_expired));
+      await h.id("wol-check-original").props.onClick();
+      await flush();
+      assert.ok(h.id("wol-acknowledge"));
+      assert.equal(calls.at(-1)?.body.jobId, jobId);
+      assert.equal(v.props.state.jobs[0].status, "unknown");
+    },
+  );
+}

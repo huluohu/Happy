@@ -217,6 +217,36 @@ watch([busy, reading, configuration, result, plan, ack], publish, {
   deep: true,
   immediate: true,
 });
+// The unknown receipt survives both temporary stages. A suspended tab may
+// dispatch a click before it runs the timer, so check at the action too.
+function expireUnknownStage() {
+  const stage = review.value ?? ack.value;
+  if (!stage || wolStage(stage)) return false;
+  review.value = null;
+  ack.value = null;
+  if (approval.submitted) error.value = "wol_ack_expired";
+  return true;
+}
+watch(
+  () => review.value ?? ack.value,
+  (stage, _, onCleanup) => {
+    if (!stage) return;
+    let timeout: ReturnType<typeof setTimeout>;
+    const check = () => {
+      if (!alive || stage !== (review.value ?? ack.value)) return;
+      if (expireUnknownStage()) return;
+      timeout = setTimeout(
+        check,
+        Math.min(
+          2147483647,
+          Math.max(1, Date.parse(stage.expires) - Date.now()),
+        ),
+      );
+    };
+    check();
+    onCleanup(() => clearTimeout(timeout));
+  },
+);
 function invalidate() {
   generation++;
   if (!approval.submitted) approval.clear();
@@ -359,6 +389,7 @@ function chooseInterface(index: number) {
   });
 }
 async function prepare(s?: Spec, send = false) {
+  if (expireUnknownStage()) return;
   if (
     held.value ||
     plan.value ||
@@ -741,7 +772,7 @@ async function acknowledge() {
     busy.value ||
     reading.value ||
     !review.value ||
-    !wolStage(review.value)
+    expireUnknownStage()
   )
     return;
   busy.value = true;
