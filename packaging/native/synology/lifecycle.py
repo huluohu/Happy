@@ -403,7 +403,36 @@ def removal_grant(app, lock, hook, pin, check_upgrade=None):
         os.close(directory)
 
 
-def upgrade_removal_grant(app, lock, hook, pin):
+def check_outgoing_media(app, target, pin, state):
+    # Only the outgoing preuninst has both the old approved binary and a
+    # non-mutating point to refuse removal. Never run it from postuninst.
+    path = app/"file-folders-enrolled-v1.json"
+    try:
+        initial = path.lstat()
+    except FileNotFoundError:
+        return
+    with regular(path, {os.getuid()}, 0o600, 4096) as source:
+        require(os.path.samestat(initial, os.fstat(source.fileno())))
+        raw = source.read(4097)
+        registration = json.loads(raw)
+        require(type(registration) is dict)
+        if "largeMediaProfile" in registration:
+            require(registration["largeMediaProfile"] == "mounted-media-v1" and state is not None)
+            with product(target, pin) as exe:
+                require(enrolled_media(app, target, exe))
+                fd = exe.fileno()
+                result = subprocess.run(
+                    [f"/proc/self/fd/{fd}", "folders-upgrade-media-check", "--data", str(app),
+                     "--registration-sha256", hashlib.sha256(raw).hexdigest()],
+                    stdin=subprocess.DEVNULL, capture_output=True, check=True, pass_fds=(fd,),
+                    cwd="/", timeout=20, env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+                require(not result.stderr and re.fullmatch(
+                    rb'\{"status":"verified","receipt":"[a-f0-9]{64}"\}\n', result.stdout))
+        final = path.lstat()
+        require(os.path.samestat(initial, final) and initial.st_ctime_ns == final.st_ctime_ns)
+
+
+def upgrade_removal_grant(app, lock, hook, pin, target):
     # A stopped monitor does not exclude a local owner-maintenance command.
     # Match core.lockState, but do not create locks for old installations.
     # DSM runs separate callbacks. This lease only covers the current hook;
@@ -439,6 +468,13 @@ def upgrade_removal_grant(app, lock, hook, pin):
 
         check()
         removal_grant(app, lock, hook, pin, check)
+        if hook == "preuninst":
+            try:
+                check_outgoing_media(app, target, pin, state)
+            except Exception:
+                print("Happy upgrade refused: verify the registered media mount and catalog before retrying.",
+                      file=sys.stderr)
+                raise
         check()
     finally:
         if state is not None:
@@ -520,7 +556,7 @@ def main(hook, pin, version, args):
         # against a live monitor; still test the lease if no marker exists.
         require(service(app, "check-stopped") == 3)
         if phase == "UPGRADE" and hook in ("preupgrade", "preuninst", "postuninst"):
-            upgrade_removal_grant(app, lock, hook, pin)
+            upgrade_removal_grant(app, lock, hook, pin, target)
         elif hook in ("preuninst", "postuninst"):
             removal_grant(app, lock, hook, pin)
         elif hook in ("postinst", "postupgrade"):

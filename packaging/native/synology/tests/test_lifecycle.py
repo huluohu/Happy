@@ -94,6 +94,28 @@ if [ "$1" = "-healthcheck" ]; then
     [ "$(cat "$7")" = fixture ] && [ ! -e "$app/unhealthy" ] || exit 45
     exit 0
 fi
+if [ "$1" = "folders-upgrade-media-check" ]; then
+    [ "$#" = 5 ] && [ "$2" = "--data" ] && [ "$4" = "--registration-sha256" ] || exit 54
+    exec /usr/bin/python3 -IBS -c '
+from pathlib import Path
+import fcntl, hashlib, sys
+app = Path(sys.argv[1])
+assert hashlib.sha256((app/"file-folders-enrolled-v1.json").read_bytes()).hexdigest() == sys.argv[2]
+for path in (app.parent, app, app/"state.json.lock"):
+    import os
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass
+    else:
+        sys.exit(56)
+    finally:
+        os.close(fd)
+reply = app.parent.parent/"upgrade-check"
+if reply.exists():
+    sys.stdout.buffer.write(reply.read_bytes())' "$3" "$5"
+fi
 if [ "$1" = "folders-cold-catalog-check" ]; then
     exec /usr/bin/python3 -IBS -c '
 import json,sys
@@ -610,6 +632,61 @@ exec /bin/sleep 40
         self.assertFalse(list(root.iterdir()))
         manifest.write_text('{"mediaRoot":"ambiguous","mediaRoot":""}')
         self.assertEqual(self.invoke("start"), 4)
+
+    def test_outgoing_upgrade_only_requires_verified_mounted_media(self):
+        self.install()
+        self.enroll()
+        grant = self.app/"enable"
+        root = self.base/"user disk"
+        manifest = self.registration(root)
+        lock = self.app/"state.json.lock"
+        before = {p: p.read_bytes() for p in self.app.iterdir()}
+
+        def outgoing(expected):
+            self.assertEqual(self.invoke("preuninst", "UPGRADE"), expected)
+            self.assertEqual({p: p.read_bytes() for p in self.app.iterdir()}, before)
+            self.assertFalse((self.app/"worker-started").exists())
+
+        self.assertEqual(self.invoke("preupgrade"), 0)  # Incoming cannot run the outgoing binary.
+        self.assertEqual(self.invoke("preuninst", "UNINSTALL"), 0)
+        lock.touch(mode=0o600)
+        before[lock] = b""
+        outgoing(4)
+        self.assertFalse(root.exists())
+        root.mkdir(mode=0o700)
+        store = root/"private-files-v1"
+        store.mkdir(mode=0o700)
+        index = store/"index.json"
+        data = b"fs-"+b"a"*32
+        index.write_bytes(data)
+        index.chmod(0o600)
+        outgoing(4)  # Even this complete local directory is not a separate mounted volume.
+        script = self.scripts/"preuninst"
+        old = script.read_text()
+        point = "    check_media_mount(app, root)\n"
+        self.assertEqual(old.count(point), 1)
+        script.write_text(old.replace(point, "    assert root.name == 'user disk'\n"))
+        outgoing(4)  # exit 0, but no verified receipt
+        reply = self.base/"upgrade-check"
+        reply.write_bytes(b'{"status":"media_unverified"}\n')
+        outgoing(4)
+        reply.write_bytes(b'{"status":"verified","receipt":"short"}\n')
+        outgoing(4)
+        reply.write_bytes(b'{"status":"verified","receipt":"' + b"1"*64 + b'"}\n')
+        outgoing(0)
+        with lock.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            outgoing(4)
+        lock.unlink()
+        del before[lock]
+        outgoing(4)  # No implicit state lock creation.
+        reply.write_bytes(b'{"status":"media_unverified"}\n')
+        self.assertEqual(self.invoke("preuninst", "UNINSTALL"), 0)
+        self.assertEqual(index.read_bytes(), data)
+        self.assertEqual(grant.read_text(), self.digest+"\n")
+        self.assertEqual(manifest.read_bytes(), before[manifest])
+        self.registration()  # Legacy single-volume install.
+        self.assertEqual(self.invoke("preuninst", "UPGRADE"), 0)
 
     def test_mounted_catalog_and_exact_launch_argument(self):
         self.install()
