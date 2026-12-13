@@ -5685,14 +5685,18 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if changedPair == savedBefore || !strings.HasSuffix(changedPair, ":百度定时双向失败样本:/approved") || calls.Load() != editBefore+2 || baiduFillWrites.Load() != editWrites {
 					t.Fatal("saved local folder edit changed remote scope or dispatched transfers", changedPair)
 				}
+				// Supply a valid current lease review so only the retired preset
+				// and its previous local selection can cause the refusal.
+				lease := sha256.Sum256([]byte(grantBefore))
+				reviewed := fmt.Sprintf("%x", sha256.Sum256(append([]byte("happy:baidu:saved-pair-start:v1\x00"), lease[:]...)))
 				oldStart := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json(),headers={"X-Happy-Session":session.stamp,"Content-Type":"application/json"};
 					const url="/api/cloud-storage/baidu/pair-schedule", f=await(await fetch("/api/files/folders?parent="+` + strconv.Quote(baiduPairTarget) + `,{headers})).json();
 					const localSource={parent:f.current.id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
-					const r=await fetch(url+"/start",{headers,method:"POST",body:JSON.stringify({presetId:` + strconv.Quote(strings.SplitN(savedBefore, ":", 2)[0]) + `,confirm:true,remoteFolder:"/approved",localSource})});
-					const job=await(await fetch(url+"/status",{headers})).json();return r.status+":"+job.state;
+					const r=await fetch(url+"/start",{headers,method:"POST",body:JSON.stringify({presetId:` + strconv.Quote(strings.SplitN(savedBefore, ":", 2)[0]) + `,reviewedGrant:` + strconv.Quote(reviewed) + `,confirm:true,remoteFolder:"/approved",localSource})});
+					const job=await(await fetch(url+"/status",{headers})).json(), failure=await r.json();return r.status+":"+job.state+":"+failure.code;
 				})()`)
-				if oldStart != "409:idle" || calls.Load() != editBefore+3 || baiduFillWrites.Load() != editWrites {
-					t.Fatal("the earlier preset could still arm a job after the local folder had changed", oldStart)
+				if oldStart != "409:idle:baidu_preset_unavailable" || calls.Load() != editBefore+2 || baiduFillWrites.Load() != editWrites {
+					t.Fatal("retired preset was not rejected locally", oldStart, calls.Load()-editBefore)
 				}
 				call("Page.reload", map[string]any{})
 				wait("saved alternate local folder survives page reload without arming", func() bool {
@@ -5712,7 +5716,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				wait("new local folder deliberately saved but not running", func() bool {
 					return js(`document.querySelector("[data-baidu-preset-paused]")?.textContent.includes("百度新同步目录 ↔ /approved")`) == true
 				})
-				if grantSnapshot() != grantBefore || calls.Load() != editBefore+4 || baiduFillWrites.Load() != editWrites {
+				if grantSnapshot() != grantBefore || calls.Load() != editBefore+3 || baiduFillWrites.Load() != editWrites {
 					t.Fatal("editing the paused preset changed the grant or started transfers")
 				}
 				t.Log("Baidu saved-pair edit: actual browser saved a distinct new local folder; a wrong same-path account was refused and editing ran no transfers")
@@ -5731,18 +5735,34 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				})
 				presetWrong.Store(true)
 				click("启动定时双向补齐")
-				wait("wrong Baidu account refused", func() bool {
-					return js(`[...document.querySelectorAll("#feedback, #provider-baidu [data-baidu-preset-denied]")].some(node=>node.textContent.includes("核对网盘账号和原目录"))`) == true
+				wait("wrong Baidu account retires the old start confirmation", func() bool {
+					return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`);
+						return p?.querySelector("[data-baidu-saved-start-notice]")?.textContent.includes("这次启动未获准。请刷新页面，重新核对账号和原目录后手动确认。")&&
+							p.querySelector("[data-schedule-receipt]")?.dataset.state==="idle"&&p.querySelector("[data-schedule-stop]")?.hidden===true&&
+							!p.querySelector("[data-schedule-start]")})()`) == true
 				})
 				if calls.Load() != before+1 || baiduFillWrites.Load() != 4 {
 					t.Fatal("same path on wrong account dispatched mutation or listing")
 				}
 				presetWrong.Store(false)
+				call("Page.reload", map[string]any{})
+				wait("fresh saved pair review after denied start", func() bool {
+					return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`);
+						return !!p?.querySelector("[data-baidu-preset-use]")&&!p.querySelector("[data-schedule-start], [data-baidu-saved-start-notice]")&&
+							p.querySelector("[data-schedule-receipt]")?.dataset.state==="idle"})()`) == true
+				})
+				click("使用已保存配对")
+				wait("review the exact edited folder again before retry", func() bool {
+					return js(`(()=>{const pick=document.querySelector(`+strconv.Quote(zone+" [data-schedule-target]")+`);return pick?.firstElementChild?.textContent==="百度新同步目录 ↔ /approved"&&!!pick.querySelector("[data-schedule-start]:enabled")})()`) == true
+				})
+				if grantSnapshot() != grantBefore || calls.Load() != before+1 || baiduFillWrites.Load() != 4 {
+					t.Fatal("refresh or review after a refused start changed grant or contacted provider")
+				}
 				click("启动定时双向补齐")
 				wait("exactly one fresh upload and one fresh import", func() bool {
 					return js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`);return r?.dataset.state==="complete"&&+r.dataset.imported===1&&+r.dataset.uploaded===1})()`) == true
 				})
-				if js(`[...document.querySelectorAll("#feedback, #provider-baidu [data-baidu-preset-denied]")].some(node=>node.textContent.includes("核对网盘账号和原目录"))`) != false {
+				if js(`!!document.querySelector("#provider-baidu [data-baidu-saved-start-notice]")||[...document.querySelectorAll("#feedback, #provider-baidu [data-baidu-preset-denied]")].some(node=>node.textContent.includes("核对网盘账号和原目录"))`) != false {
 					t.Fatal("a successful, exact saved-pair retry still shows the previous account denial")
 				}
 				wait("next cold pair round does not repeat mutations", func() bool {
