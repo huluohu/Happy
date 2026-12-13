@@ -38,7 +38,46 @@ def review(path, pin):
     return check["obj"](raw)
 
 
-def archived_qnap(a, cohort):
+def qnap_reviews(a, cohort):
+    # Both flat inputs and archived projects use the pair builder's closed
+    # approval format. Check this before spending the other build slots.
+    need = JOIN["need"]
+    qdk = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/qnap/prepare-qdk-project.py"))
+    common, reviews = None, {}
+    for arch, target in (("amd64","x86_64"),("arm64","arm_64")):
+        path = a.qnap_reviews/target/"review.json"
+        need(path.is_absolute() and path.resolve(strict=True) == path, "invalid QNAP review path")
+        record = qdk["review"](path, getattr(a,"qnap_"+arch+"_sha256"))
+        need((record["revision"],record["tree"],record["qdkArch"],record["files"]["happy"]) ==
+             (a.revision,cohort["tree"],target,cohort["binaries"][arch]), "wrong QNAP project source")
+        shared = {k:v for k,v in record["files"].items() if k not in ("happy",qdk["ACTOR_HELPER"])}
+        profile = (record["version"],record["minimumQTS"],record["format"],shared)
+        need(common is None or common == profile, "mixed QNAP release")
+        common = profile
+        reviews[arch] = record
+    return reviews
+
+
+def reviewed_qnap(a, cohort, evidence):
+    need = JOIN["need"]
+    results = [item for item in evidence if item["platform"] == "qnap"]
+    need(sorted(item["architecture"] for item in results) == ["amd64","arm64"], "missing QNAP pair")
+    # Two internally consistent files can be from another approved
+    # profile of the same commit. Compare with the original approvals.
+    reviews = qnap_reviews(a, cohort)
+    for item in results:
+        record = reviews[item["architecture"]]
+        files = record["files"]
+        need(item["qpkgVersion"] == record["version"] and item["minimumQTS"] == record["minimumQTS"]
+             and item["routinesSHA256"] == files["package_routines"]
+             and item["serviceSHA256"] == files["Happy.sh"]
+             and item["noticesSHA256"] == files["THIRD_PARTY_NOTICES.md"]
+             and item.get("actorHookSHA256") == files.get("Happy-local-actor.sh")
+             and item.get("actorHelperSHA256") == files.get("happy-qnap-owned-start"),
+             "retained QNAP output differs from reviewed configuration")
+
+
+def archived_qnap(a, reviews):
     # Validate both retained original projects before dispatching any build.
     # The pair builder repeats the checks against its own actual work copies.
     need = JOIN["need"]
@@ -46,18 +85,10 @@ def archived_qnap(a, cohort):
     need(folder.is_absolute() and folder.resolve(strict=True) == folder
          and not a.output.is_relative_to(folder), "separate canonical archived QNAP projects required")
     pair = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/qnap/build-pair.py"))
-    qdk = pair["qdk"]
     flags = ["--prepared-projects",folder]
-    common = None
     for target, arch in pair["prepare"]["TARGETS"].items():
         pin = getattr(a, "qnap_"+arch+"_project_sha256")
-        review = qdk.review(a.qnap_reviews/target/"review.json",getattr(a, "qnap_"+arch+"_sha256"))
-        need((review["revision"],review["tree"],review["qdkArch"],review["files"]["happy"]) ==
-             (a.revision,cohort["tree"],target,cohort["binaries"][arch]), "wrong QNAP project source")
-        shared = {k:v for k,v in review["files"].items() if k not in ("happy",qdk.ACTOR_HELPER)}
-        profile = (review["version"],review["minimumQTS"],review["format"],shared)
-        need(common is None or common == profile, "mixed archived QNAP release")
-        common = profile
+        review = reviews[arch]
         with tempfile.TemporaryDirectory(dir=a.output.parent, prefix=".qnap-check-") as tmp:
             pair["builder"].stage_project(None,folder/target,review,Path(tmp),project_pin=pin)
         flags.extend(["--"+target+"-project-sha256", pin])
@@ -89,6 +120,7 @@ def commands(a):
         check["verify_indexes"](a.openwrt, trust, cohort, version, stamps)
     elif len(trust) == 4:
         check["verify_ipks"](a.openwrt, trust, cohort, version, stamps)
+    reviews = qnap_reviews(a, cohort)
     dsm = ["--reviewed-stages",a.dsm_stages,"--output",out/"dsm"]
     qnap = ["--native-version",a.version,"--review-dir",a.qnap_reviews,
             "--qdk-deb",a.qdk_deb,"--output",out/"qnap"]
@@ -97,16 +129,14 @@ def commands(a):
         qp = getattr(a, "qnap_"+arch+"_sha256")
         path = a.dsm_stages/arch/"review.json"
         syn = review(path,dp)
-        nas = review(a.qnap_reviews/target/"review.json",qp)
-        need(all(r["revision"] == a.revision and r["tree"] == cohort["tree"] for r in (syn,nas))
-             and syn["elfArch"] == arch and nas["qdkArch"] == target
-             and syn["binarySHA256"] == hashes[arch] == nas["files"]["happy"],
-             "NAS reviews do not match both Linux products")
+        need(syn["revision"] == a.revision and syn["tree"] == cohort["tree"]
+             and syn["elfArch"] == arch and syn["binarySHA256"] == hashes[arch],
+             "DSM reviews do not match both Linux products")
         dsm += ["--"+arch,path,dp]
         qnap += ["--"+target+"-review-sha256",qp]
 
     if hasattr(a, "qnap_prepared_projects"):
-        qnap += archived_qnap(a, cohort)
+        qnap += archived_qnap(a, reviews)
 
     lock = review(a.fnos_stage/"Happy.lock.json",a.fnos_lock_sha256)
     fv = lock["version"]
@@ -221,6 +251,7 @@ def retained(a, paths, proof, roles):
         elif name == "qnap":
             need(all(row["qdkFormat"] == "native-fresh-pair-v1" for row in items), "wrong QDK format")
             check["qdk_pair"](results)
+            reviewed_qnap(a, cohort, results)
         elif name == "dsm":
             need(len({r["dsmVersion"] for r in results}) == 1, "mixed DSM versions")
         else:
@@ -304,8 +335,9 @@ def check_draft(a, paths, initial, draft, proof):
                  and check["sha"](member) == row["sha256"], "local artifact differs from draft")
             files.add(member)
         need(set(receipt.parent.iterdir()) == files, "unexpected local artifacts")
-    check["verify_candidate"](draft,a.apk_root,openwrt=check["openwrt_trust"](a),
-                              source_trust=check["docker_source_trust"](a))
+    evidence = check["verify_candidate"](draft,a.apk_root,openwrt=check["openwrt_trust"](a),
+                                         source_trust=check["docker_source_trust"](a))
+    reviewed_qnap(a, cohort, evidence)
     need(branch_stamps(paths) == initial, "producer changed during final verification")
 
 
@@ -387,7 +419,12 @@ def assemble(a):
     if a.resume_sha256:
         checked_join(a,args,paths,doc)
     else:
-        JOIN["main"](args)
+        pair = {"qnap":paths["qnap"]}
+        initial = branch_stamps(pair)
+        def check_pair(evidence):
+            reviewed_qnap(a, proof[2], evidence)
+            JOIN["need"](branch_stamps(pair) == initial, "QNAP pair changed during assembly")
+        JOIN["main"](args, before_publish=check_pair)
 
 
 class Once(argparse.Action):

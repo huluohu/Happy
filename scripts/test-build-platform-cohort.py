@@ -24,9 +24,15 @@ class Parallel(unittest.TestCase):
         self.check = linux.tool["check"]
         fixtures["Join"].received_apks(self)
         verify = self.check["verify_candidate"].__globals__
+        self.qnap_builder = fixtures["single_qpkg"]
+        self.qnap_change = None
         original = verify["artifact"]
         def inspect(row, *args):
-            if row["platform"] == "openwrt":
+            if row["platform"] == "qnap" and hasattr(self, "archived_proof"):
+                # Archived-project selection tests substitute qbuild's readback
+                # only. Ordinary cases parse both complete control/data archives.
+                return dict(row, **self.archived_proof[row["architecture"]])
+            if row["platform"] in ("openwrt", "qnap"):
                 return self.check["artifact"](row,*args)
             return original(row,*args)
         self.enterContext(patch.dict(verify,artifact=inspect))
@@ -48,7 +54,13 @@ class Parallel(unittest.TestCase):
             self.review("dsm-"+arch, "dsm-stages/"+arch+"/review.json",
                         dict(revision="a"*40, tree="b"*40, elfArch=arch, binarySHA256=pin))
             self.review("qnap-"+arch, "qnap-reviews/"+target+"/review.json",
-                        dict(revision="a"*40, tree="b"*40, qdkArch=target, files={"happy":pin}))
+                        dict(revision="a"*40, tree="b"*40, qdkArch=target, version="1.0", minimumQTS="5.1.0",
+                             format="happy-qdk-project-input-v1",
+                             storage="application-state-and-user-files-outside-package-root",
+                             files={"happy":pin, "Happy.sh":sha256(b"service").hexdigest(),
+                                    "package_routines":sha256(b"routines").hexdigest(),
+                                    "THIRD_PARTY_NOTICES.md":sha256(b"notices").hexdigest()}))
+            (self.parents/"qnap-reviews"/target/"review.json").chmod(0o600)
         self.review("fnos-lock", "fnos-stage/Happy.lock.json", dict(sourceCommit="a"*40,
                     sourceTree="b"*40, version="1.2.3", archiveSHA256=sha256(
                         (self.packages/"happy-native-v1-linux-amd64.tar.gz").read_bytes()).hexdigest(),
@@ -97,7 +109,7 @@ class Parallel(unittest.TestCase):
             doc["source"] = "b"*40
         dest.parent.mkdir(mode=0o700)
         # Real files for the final handoff stamp/hash checks. The Join
-        # fixture still substitutes QDK and fnpack payload parsing.
+        # fixture still substitutes fnpack payload parsing.
         if role == "fnos":
             body = b"unsigned test-only payload"
             dest.with_name("example.fpk").write_bytes(body)
@@ -107,10 +119,15 @@ class Parallel(unittest.TestCase):
             dest.with_name("Happy.lock.json").write_bytes(lock)
         elif role == "qnap":
             for row in doc["artifacts"]:
-                body = row["architecture"].encode()
+                arch = row["architecture"]
+                product = (self.packages/f"happy-v1-linux-{arch}/happy").read_bytes()
+                body = self.qnap_builder(arch, product, changed=self.qnap_change)
                 Path(row["path"]).write_bytes(body)
+                Path(row["path"]).chmod(0o600)
                 row["sha256"] = sha256(body).hexdigest()
         dest.write_text(json.dumps(doc))
+        if role == "qnap":
+            dest.chmod(0o600)
         if role == "fnos":
             self.a.fnos = dest
 
@@ -425,6 +442,100 @@ class Parallel(unittest.TestCase):
         self.main(self.args)
         self.assertEqual(set(self.calls), {"qnap","fnos"})
 
+    def test_mixed_qnap_approvals_prevent_any_dispatch(self):
+        path = self.parents/"qnap-reviews/arm_64/review.json"
+        original = path.read_bytes()
+        for field, value in (("version", "1.1"), ("minimumQTS", "5.2.0"), ("Happy.sh", "9"*64),
+                             ("storage", "inside-package"), ("format", "happy-qdk-project-local-actor-input-v1")):
+            data = json.loads(original)
+            if field == "Happy.sh":
+                data["files"][field] = value
+            else:
+                data[field] = value
+            if field == "format":
+                data["files"].update({"Happy-local-actor.sh":"8"*64, "happy-qnap-owned-start":"7"*64})
+            path.write_text(json.dumps(data))
+            args = self.args.copy()
+            args[args.index("--qnap-arm64-sha256")+1] = sha256(path.read_bytes()).hexdigest()
+            out = self.parents/("mixed-"+field)
+            args[args.index("--output")+1] = str(out)
+            started = []
+            with self.subTest(field=field), patch.dict(self.main.__globals__, invoke=started.append):
+                with self.assertRaises(SystemExit):
+                    self.main(args)
+                self.assertEqual(started, [])
+                self.assertFalse(out.exists())
+
+    def test_only_matching_qnap_output_can_enter_interruption_record(self):
+        # Leave two real synthetic QPKGs but no other successful jobs.
+        self.barrier = threading.Barrier(1, timeout=5)
+        def producer(command):
+            if Path(command[3]).parts[-2] != "qnap":
+                raise subprocess.CalledProcessError(8, command)
+            self.produce(command)
+        for i, change in enumerate((None, "minimum", "./Happy.sh", "package_routines")):
+            self.qnap_change = change
+            out = self.parents/f"partial-{i}"
+            args = self.args.copy()
+            args[args.index("--output")+1] = str(out)
+            with self.subTest(change=change), patch.dict(self.main.__globals__, invoke=producer):
+                with self.assertRaises(SystemExit):
+                    self.main(args+["--record-on-failure"])
+                self.assertTrue((out/"qnap/qnap-pair.json").is_file())
+                self.assertFalse((out/"candidate.json").exists())
+                if change is None:
+                    self.assertEqual(set(json.loads((out/"partial.json").read_bytes())["completed"]), {"qnap"})
+                else:
+                    self.assertFalse((out/"partial.json").exists())
+
+    def test_consistent_but_different_qts_pair_cannot_enter_final_draft(self):
+        self.qnap_change = "minimum"
+        with self.assertRaises(SystemExit):
+            self.main(self.args)
+        self.assertEqual(len(self.calls), 4)
+        self.assertFalse((self.out/"candidate.json").exists())
+
+    def test_qnap_output_replaced_after_readback_no_draft(self):
+        original = self.check["verify_candidate"]
+        observed = []
+        def swap(*args, **kwargs):
+            proof = original(*args, **kwargs)
+            path = self.out/"qnap/arm64.qpkg"
+            other = self.parents/"other.qpkg"
+            other.write_bytes(path.read_bytes())
+            other.chmod(0o600)
+            other.replace(path)
+            observed.append(True)
+            return proof
+        with patch.dict(self.check, verify_candidate=swap), self.assertRaises(SystemExit):
+            self.main(self.args)
+        self.assertEqual(observed, [True])
+        self.assertFalse((self.out/"candidate.json").exists())
+
+    def test_resumed_new_pair_must_match_original_service(self):
+        self.interrupt()
+        saved = self.record.read_bytes()
+        self.qnap_change = "./Happy.sh"
+        with self.assertRaises(SystemExit):
+            self.main(self.args)
+        self.assertEqual(set(self.calls), {"qnap", "fnos"})
+        self.assertEqual(saved, self.record.read_bytes())
+        self.assertFalse((self.out/"candidate.json").exists())
+
+    def test_same_two_reviewed_qpkg_versions_must_match_actual_output(self):
+        # Linux v1 and QPKG 1.1 are separate valid release names. The
+        # QPKGs returned by both builder substitutes are still 1.0.
+        for arch, target in (("amd64","x86_64"),("arm64","arm_64")):
+            path = self.parents/"qnap-reviews"/target/"review.json"
+            approval = json.loads(path.read_bytes())
+            approval["version"] = "1.1"
+            path.write_text(json.dumps(approval))
+            self.args[self.args.index("--qnap-"+arch+"-sha256")+1] = sha256(path.read_bytes()).hexdigest()
+        with self.assertRaises(SystemExit):
+            self.main(self.args)
+        self.assertEqual(len(self.calls), 4)
+        self.assertFalse((self.out/"candidate.json").exists())
+
     def test_qdk_output_rejected_before_any_dispatch(self):
         project = runpy.run_path(str(HERE.parent/"packaging/native/qnap/prepare-qdk-project.py"))
         for name in ("Happy builds", "待审"):
@@ -472,6 +583,7 @@ class ArchivedQNAP(unittest.TestCase):
         self.job = job = Parallel()
         self.addCleanup(job.doCleanups)
         job.native_products = {}
+        job.archived_proof = {}
         self.projects = {}
         for target, arch, machine in (("x86_64","amd64",62),("arm_64","arm64",183)):
             f = fixture()
@@ -491,6 +603,11 @@ class ArchivedQNAP(unittest.TestCase):
         job = self.job
         target, f = self.projects[arch]
         pin = f.pin(target,**changes)
+        record = json.loads(f.review.read_bytes())
+        files = record["files"]
+        job.archived_proof[arch] = dict(qpkgVersion=record["version"], minimumQTS=record["minimumQTS"],
+                                        routinesSHA256=files["package_routines"], serviceSHA256=files["Happy.sh"],
+                                        noticesSHA256=files["THIRD_PARTY_NOTICES.md"], installerSHA256="1"*64)
         job.args[job.args.index("--qnap-"+arch+"-sha256")+1] = pin
         (job.parents/"qnap-reviews"/target/"review.json").write_bytes(f.review.read_bytes())
         result = f.call(pin,project=self.folder/target)

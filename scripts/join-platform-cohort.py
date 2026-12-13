@@ -131,12 +131,12 @@ def linux_build(version, commit, output):
     return rows, cohort, source
 
 
-def join(args):
+def join(args, *, before_publish=None):
     with ExitStack() as held:
-        _join(args, held)
+        _join(args, held, before_publish=before_publish)
 
 
-def _join(args, held):
+def _join(args, held, *, before_publish=None):
     out = args.output
     need(out.is_absolute() and out.parent.resolve(strict=True) == out.parent
          and not out.parent.stat().st_mode & 0o022, "private absolute destination required")
@@ -235,7 +235,7 @@ def _join(args, held):
         pins["qnap_pin"] = qnap_pin
     if fnos_pin is not None:
         pins["fnos_pin"] = fnos_pin
-    check["verify_candidate"](cohort, args.apk_root, **pins)
+    evidence = check["verify_candidate"](cohort, args.apk_root, **pins)
     if fnos_pin is not None:
         need(not out.parent.samefile(args.fnos.parent), "draft location aliases received directory")
     data = (json.dumps(cohort, sort_keys=True, indent=2)+"\n").encode()
@@ -263,10 +263,12 @@ def _join(args, held):
                  "Docker source reports changed before publication")
         if fnos_pin is not None:
             fnos_check()
+        if before_publish is not None:
+            before_publish(evidence)
         os.link(candidate, out, follow_symlinks=False)
 
 
-def main(argv=None):
+def main(argv=None, *, before_publish=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
         epilog="Use canonical absolute paths and independently trusted APK tools. Review the draft and "
                "OpenWrt key separately before using verify-platform-cohort.py with an independent SHA-256.")
@@ -296,7 +298,7 @@ def main(argv=None):
         parser.add_argument("--"+name, type=Path, nargs=2,
             metavar=("PACKAGE","STDOUT_JSON"), help="capture build-reviewed.py or build-qpkg.py stdout")
     try:
-        join(parser.parse_args(argv))
+        join(parser.parse_args(argv), before_publish=before_publish)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError,
             EOFError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as error:
         parser.exit(1, "REFUSED: "+str(error)+"\n")
