@@ -125,7 +125,8 @@ async function scenario(kind){
   let ready=kind==="setup-cold-loss"||initialLoss||staleIdle||liveLoss||kind==="setup-loss", failStatus=false;
   const manualReselect=kind==="manual-upload-reselect";
   const prior=typeof kind==="string"&&kind.startsWith("manual-prior-")?kind.slice("manual-prior-".length):"";
-  const manualUpload=!!prior||kind==="manual-upload-uncertain"||manualReselect;
+  const receiptMode=kind?.singleReceipt;
+  const manualUpload=!!receiptMode||!!prior||kind==="manual-upload-uncertain"||manualReselect;
   let dropManualUpload;
   const retiredCancel=kind==="cold-app-retired-cancel";
   const forgetting=typeof kind==="string"&&kind.startsWith("cold-forget-");
@@ -529,6 +530,14 @@ async function scenario(kind){
       assert.ok(manualUpload);
       assert.equal(init.headers["X-Happy-Upload-Review"],"r".repeat(43));
       assert.deepEqual(new Uint8Array(init.body),originalBody);
+      if(receiptMode&&receiptMode!=="lost")return new Promise(resolve=>{dropManualUpload=()=>{
+        const saved={status:"stored",id:"18446744073709551614",name:"original (1).txt",
+          sha256:createHash("sha256").update(originalBody).digest("hex")};
+        if(receiptMode==="missing-id")delete saved.id;
+        if(receiptMode==="reserved")return resolve(result({status:"reserved"}));
+        if(receiptMode==="conflict")return resolve(result({status:"conflict"}));
+        resolve({...result(saved),status:receiptMode==="accepted"?202:200});
+      };});
       return new Promise((_,reject)=>{dropManualUpload=()=>reject(Error("owned fixture lost the commit reply"));});
     case "verify-files":
     case "verify-file":
@@ -2083,8 +2092,53 @@ async function scenario(kind){
     await container.children.find(n=>n.tag==="button").click();
     const confirm=action("baidu-upload-confirm");
     assert.ok(confirm?.isConnected);
+    const cancel=container.children.find(n=>n.tag==="button"&&n!==confirm);
+    if(receiptMode==="draft"){
+      await open.click();
+      assert.equal(confirm.isConnected,false);
+      await confirm.listeners.click();
+      await cancel.listeners.click();
+      assert.ok(container.children.some(n=>n.tag==="label"),"a retired Cancel cannot clear a new draft");
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/upload/preview"]);
+      return;
+    }
     const dispatch=confirm.click();
     assert.equal(typeof dropManualUpload,"function");
+    if(receiptMode){
+      const routes=["/api/cloud-storage/baidu/upload/preview","/api/cloud-storage/baidu/upload/commit"];
+      if(receiptMode==="cancel")await cancel.listeners.click();
+      else if(!["accepted","missing-id"].includes(receiptMode))await open.listeners.click();
+      assert.equal(confirm.isConnected,true,"do not discard the outstanding receipt");
+      if(!["accepted","missing-id"].includes(receiptMode))assert.ok(open.disabled||open.hidden);
+      dropManualUpload();
+      await dispatch;
+      assert.ok(!open.disabled&&!open.hidden);
+      assert.equal(confirm.isConnected,false);
+      await confirm.listeners.click();
+      assert.deepEqual(postRoutes(),routes);
+      const text=container.children.map(n=>n.textContent).join(" ");
+      if(["stored","cancel"].includes(receiptMode)){
+        assert.match(text,/original \(1\)\.txt/);
+        assert.match(text,/18446744073709551614/);
+        assert.ok(text.includes(createHash("sha256").update(originalBody).digest("hex")));
+      }else if(receiptMode==="conflict"){
+        assert.ok(text.includes(env.window.happyRegionalTranslate("fill-conflict")));
+      }else{
+        assert.ok(!text.includes(env.window.happyRegionalTranslate("baiduUploadStored")));
+        assert.ok(text.includes("original.txt → /approved"));
+        assert.ok(text.includes(createHash("sha256").update(originalBody).digest("hex")));
+        const check=pane.querySelector("[data-baidu-manual-recovery]");
+        assert.ok(check?.isConnected);
+        await check.click();
+        assert.ok(pane.querySelector("[data-baidu-verify-file-run]"));
+      }
+      await open.click();
+      assert.ok(container.children.some(n=>n.tag==="label"));
+      assert.equal(action("baidu-upload-confirm"),null);
+      assert.deepEqual(postRoutes(),routes);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     const retryWhilePending=confirm.listeners.click();
     assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/upload/preview","/api/cloud-storage/baidu/upload/commit"],
       "queued confirmation must not resend an in-flight approved write");
@@ -3564,3 +3618,6 @@ for(const hashing of [false,true])for(const prior of ["completed","same-name","u
 
 for(const firstView of ["offline",503,401,403])
   test("Baidu saved pair: an interrupted first owner status does not strand the view "+firstView,()=>scenario({firstView}));
+
+for(const singleReceipt of ["stored","lost","reserved","conflict","cancel","draft","accepted","missing-id"])
+  test("Baidu single upload keeps the original review through settlement: "+singleReceipt,()=>scenario({singleReceipt}));
