@@ -29,6 +29,8 @@ const baiduOwnedPairOutName = "local-出站.txt"
 const baiduOwnedPairOut = "local retained exact bytes 本地\n"
 
 type baiduOwnedPairProvider struct {
+	unsavedPair                                                       bool
+	changeUK                                                          atomic.Bool
 	loseCreateReply                                                   bool
 	folder, inboundName, inbound                                      string
 	mu                                                                sync.Mutex
@@ -57,7 +59,7 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 			return nil, false
 		}
 		p.uinfo.Add(1)
-		if gen == 2 {
+		if gen == 2 || p.changeUK.Load() {
 			response = `{"errno":0,"uk":72}`
 		} else {
 			response = `{"errno":0,"uk":71}`
@@ -444,6 +446,16 @@ func testBaiduColdPairFinish(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 	}
 	start["localSource"] = baiduHTTPPairTarget(again)
 	start["reviewedGrant"] = baiduHTTPPairReview("happy:baidu:saved-pair-start:v1\x00", restoredGrant)
+	if p.unsavedPair {
+		// Reuse the same local library and approved scope without leaving
+		// a saved account binding for the recovery handler to consult.
+		if r := c.call(t, base+"pair-preset/forget", map[string]string{"id": record.Preset.ID}); r.status != http.StatusOK {
+			t.Fatal("could not remove the saved binding", r.status)
+		}
+		delete(start, "presetId")
+		start["reviewedGrant"] = baiduHTTPPairReview("happy:baidu:scheduled-pair:v1\x00", restoredGrant)
+		identityOnly("explicitly choosing the unsaved pair", 3, 2)
+	}
 	if r := c.call(t, base+"pair-schedule/start", start); r.status != 200 {
 		t.Fatal("original pair Start refused", r.status, string(r.body))
 	}
@@ -572,7 +584,27 @@ func checkBaiduLostCreate(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairP
 	}
 	review(grant, other, proof, http.StatusPreconditionFailed)
 	review(grant, st.CheckUploadReceiptRevision, strings.Repeat("0", 64), http.StatusUnprocessableEntity)
+	if p.unsavedPair {
+		// Keep grant, path, roster, revision and stored bytes identical.
+		// Only the provider's account has changed since the upload.
+		before, identities := p.operations.Load(), p.uinfo.Load()
+		p.changeUK.Store(true)
+		reply := c.call(t, base+"verify-pair-receipt", map[string]any{
+			"name": baiduOwnedPairOutName, "size": len(baiduOwnedPairOut), "sha256": proof,
+			"grant": grant, "receiptRevision": st.CheckUploadReceiptRevision})
+		p.changeUK.Store(false)
+		var failure map[string]any
+		if reply.status != http.StatusPreconditionFailed || json.Unmarshal(reply.body, &failure) != nil ||
+			len(failure) != 1 || failure["code"] != "baidu_recovery_account_unverified" ||
+			p.operations.Load() != before+1 || p.uinfo.Load() != identities+1 {
+			t.Fatal("wrong account reached a roster, file or stale comparison", reply.status, p.operations.Load()-before)
+		}
+	}
+	identities := p.uinfo.Load()
 	review(grant, st.CheckUploadReceiptRevision, proof, http.StatusOK)
+	if p.unsavedPair && p.uinfo.Load() != identities+2 {
+		t.Fatal("fresh explicit comparison did not pin the account before and after reading")
+	}
 	after := status()
 	if after.Active || after.State != st.State || after.CheckUploadReceiptRevision != st.CheckUploadReceiptRevision ||
 		after.TotalUploaded != 0 || after.TotalImported != 0 || p.writes() != ([3]int32{1, 1, 1}) || p.inboundBodies.Load() != 0 {

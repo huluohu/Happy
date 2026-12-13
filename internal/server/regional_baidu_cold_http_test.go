@@ -47,7 +47,12 @@ func TestBaiduOwnedColdHTTPAppLibraryLostCreate(t *testing.T) {
 	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, loseCreateReply: true})
 }
 
+func TestBaiduOwnedColdHTTPUnsavedPairReceiptAccount(t *testing.T) {
+	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, loseCreateReply: true, unsavedPair: true})
+}
+
 type baiduColdLibrary struct {
+	unsavedPair     bool
 	appLocal        bool
 	mount           string
 	loseCreateReply bool
@@ -77,6 +82,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		}
 		pairProvider = newBaiduOwnedPairProvider(folder, "明细.txt", payload)
 		pairProvider.loseCreateReply = library.loseCreateReply
+		pairProvider.unsavedPair = library.unsavedPair
 	}
 	var renamed, renameAfterBody atomic.Bool
 	var callbacks atomic.Value

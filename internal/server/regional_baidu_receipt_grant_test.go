@@ -33,8 +33,9 @@ func (f *baiduReceiptGrantFixture) Status(string) cloudstorage.BrowserStatus {
 	return f.scope
 }
 
-func (f *baiduReceiptGrantFixture) VerifyBaiduFiles(_ context.Context, _, grant string, files []cloudstorage.BaiduFileDigest, live func() bool, _ func(string, string) bool) ([]string, error) {
-	if !live() || grant != f.scope.BaiduGrantID || len(files) != 1 {
+func (f *baiduReceiptGrantFixture) VerifyBaiduFiles(_ context.Context, _, grant string, files []cloudstorage.BaiduFileDigest, live func() bool, pinned func(string, string) bool) ([]string, error) {
+	if !live() || grant != f.scope.BaiduGrantID || len(files) != 1 || pinned == nil ||
+		!pinned(f.scope.Folder, strings.Repeat("1", 64)) || pinned(f.scope.Folder, strings.Repeat("2", 64)) {
 		return nil, cloudstorage.ErrBaiduRecoveryGrant
 	}
 	f.compared++
@@ -102,8 +103,13 @@ func TestBaiduPairReceiptRejectsGrantRetiredAfterVerification(t *testing.T) {
 			s.regionalStorage = map[string]regionalStorageProvider{"baidu": f}
 			done := make(chan struct{})
 			close(done)
+			account, err := cloudstorage.NewBaiduPairReceiptAccount(rev, strings.Repeat("1", 64))
+			if err != nil {
+				t.Fatal(err)
+			}
 			s.storageSchedule = &storageScheduleJob{provider: baiduPairSchedule, owner: principal, done: done,
 				baiduGrantFingerprint: sha256.Sum256([]byte(original)), baiduPairReceiptRevision: rev,
+				baiduPairReceiptAccount: account,
 				status: storageScheduleStatus{
 					State: "check-remote", Target: folder, baiduPairProof: proof,
 					PairRows: []storageSchedulePairRow{{Name: proof.Name, Direction: "upload", State: "unknown"}},

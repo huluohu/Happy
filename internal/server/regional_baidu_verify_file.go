@@ -120,6 +120,14 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 	if binding.Pinned() {
 		pinned = binding.Matches
 	}
+	if pairJob != nil && pairJob.baiduPairPresetID == "" {
+		// A manual namesake does not inherit this terminal job's proof.
+		pinned, err = pairJob.baiduPairReceiptAccount.Verifier(pairJob.baiduPairReceiptRevision, state.Folder, pinned)
+		if err != nil {
+			refuseBinding("baidu_recovery_account_unverified")
+			return
+		}
+	}
 	if !jobCurrent() {
 		refuseBinding("baidu_recovery_grant_unverified")
 		return

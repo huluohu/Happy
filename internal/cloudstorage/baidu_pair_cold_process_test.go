@@ -95,6 +95,9 @@ func TestBaiduPairColdProcessRejectsChangedNamesake(t *testing.T) {
 		if err != nil || os.SameFile(a, b) || len(original) != len(replacement) || original == replacement {
 			t.Fatal("not an independent same-length copy perturbation", err)
 		}
+		if second := run("exact"); first == second || string(read(target)) != original {
+			t.Fatal("independent exact reopen changed the cold copy")
+		}
 		write(target, []byte(replacement))
 		if second := run("reopen"); first == second {
 			t.Fatal("the two owned phases did not use independent processes")
@@ -138,7 +141,7 @@ func TestBaiduPairColdProcessRejectsChangedNamesake(t *testing.T) {
 		}
 		return
 	}
-	if phase != "reopen" {
+	if phase != "reopen" && phase != "exact" {
 		t.Fatal("unknown child phase")
 	}
 	if clone, err := openBaiduUploadFence(filepath.Join(root, "cloned-journal"), identity, pin); !errors.Is(err, ErrBaiduUploadReserved) || clone != nil {
@@ -148,14 +151,15 @@ func TestBaiduPairColdProcessRejectsChangedNamesake(t *testing.T) {
 		t.Fatal("exact original durable reservation missing after new process")
 	}
 	var lists int
-	transport := verifyGrantFixtureTransport(func(r *http.Request) (*http.Response, error) {
+	uk := 761
+	transport := deviceBaiduBatchTransport(func(r *http.Request) (*http.Response, error) {
 		q := r.URL.Query()
 		if r.Method != http.MethodGet || r.URL.Host != "baidu-owned.invalid" {
 			t.Fatalf("unowned or mutating request at %q", r.URL.Path)
 		}
 		switch {
 		case r.URL.Path == "/rest/2.0/xpan/nas" && q.Get("method") == "uinfo":
-			return deviceBatchResponse(`{"errno":0,"uk":761}`)
+			return deviceBatchResponse(fmt.Sprintf(`{"errno":0,"uk":%d}`, uk))
 		case r.URL.Path == "/rest/2.0/xpan/file" && q.Get("method") == "list" && q.Get("dir") == folder:
 			lists++
 			return deviceBatchResponse(`{"errno":0,"list":[{"fs_id":76,"path":"/approved/pending.txt","server_filename":"pending.txt","isdir":0,"size":7}]}`)
@@ -191,7 +195,11 @@ func TestBaiduPairColdProcessRejectsChangedNamesake(t *testing.T) {
 	localPath := filepath.Join(root, "cold-data", name)
 	local := read(localPath)
 	initial, err := os.Stat(localPath)
-	if err != nil || string(local) != replacement {
+	expected := replacement
+	if phase == "exact" {
+		expected = original
+	}
+	if err != nil || string(local) != expected {
 		t.Fatal("wrong cold namesake precondition", err)
 	}
 	checkLocal := func(context.Context) error {
@@ -204,6 +212,9 @@ func TestBaiduPairColdProcessRejectsChangedNamesake(t *testing.T) {
 	result, err := source.RunPair(ctx, BaiduPairWork{Local: "cold-data", Binding: "independent-owned-copy", Roster: []BaiduPairLocal{{Name: name, SHA256: hash(local), Bytes: len(local)}},
 		Active: func() bool { return true }, Check: checkLocal, ValidateImport: func(n string) bool { return n == pending },
 		Read: func(context.Context, BaiduPairLocal) ([]byte, error) {
+			if phase == "exact" {
+				return read(localPath), nil
+			}
 			t.Fatal("started reading a changed namesake for upload")
 			return nil, ErrScope
 		},
@@ -212,6 +223,36 @@ func TestBaiduPairColdProcessRejectsChangedNamesake(t *testing.T) {
 			return "", ErrScope
 		}})
 	want := []baiduPairStep{{name, "upload", "not-started"}, {pending, "import", "not-started"}}
+	if phase == "exact" {
+		want[0].State = "unknown"
+		proof := BaiduFileDigest{Name: name, SHA256: hash(local), Size: len(local)}
+		if !errors.Is(err, ErrBaiduScheduledWrite) || !result.Stopped || result.CheckUpload != proof ||
+			result.Uploaded != 0 || result.Imported != 0 || !slices.Equal(result.Steps, want) {
+			t.Fatalf("unsettled recovery: %+v %v", result, err)
+		}
+		revision := strings.Repeat("a", 48)
+		pin, err := NewBaiduPairReceiptAccount(revision, account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify, err := pin.Verifier(revision, folder, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compare := func() ([]string, error) {
+			return c.VerifyBaiduFiles(ctx, "owned", strings.Repeat("b", 43), []BaiduFileDigest{proof}, source.Active, verify)
+		}
+		before := lists
+		uk = 762
+		if got, err := compare(); !errors.Is(err, ErrBaiduRecoveryAccount) || got != nil || lists != before {
+			t.Fatalf("wrong account reached catalog: %v %v lists=%d", got, err, lists)
+		}
+		uk = 761
+		if got, err := compare(); err != nil || !slices.Equal(got, []string{"not-visible"}) || lists <= before {
+			t.Fatalf("original account read: %v %v lists=%d", got, err, lists)
+		}
+		return
+	}
 	if !errors.Is(err, ErrBaiduPairLocalRecordUnverified) || !result.Stopped || result.CheckUpload != (BaiduFileDigest{}) ||
 		result.Uploaded != 0 || result.Imported != 0 || !slices.Equal(result.Steps, want) || lists == 0 {
 		t.Fatalf("wrong cold stop: result=%+v lists=%d err=%v", result, lists, err)

@@ -131,8 +131,9 @@ type storageScheduleJob struct {
 
 	// Kept after source is cleared; it does not authorize provider access.
 	baiduGrantFingerprint    [32]byte
-	baiduPairPresetID        string // immutable original preset; empty for an unsaved pair
-	baiduPairReceiptRevision string // opaque identity of this job, not an authorization
+	baiduPairPresetID        string                               // immutable original preset; empty for an unsaved pair
+	baiduPairReceiptRevision string                               // opaque identity of this job, not an authorization
+	baiduPairReceiptAccount  cloudstorage.BaiduPairReceiptAccount // unsaved pair only; no lease or provider credentials
 }
 
 func (s *Server) storageScheduleAuthority(p core.Principal) bool {
@@ -336,6 +337,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			return
 		}
 		var receiptRevision string
+		var receiptAccount cloudstorage.BaiduPairReceiptAccount
 		if provider == baiduPairSchedule {
 			// An unavailable selector must not start a job. Read it before
 			// acquiring schedule locks, contacting the provider or making a timer.
@@ -414,11 +416,11 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 						problem(w, 409, "baidu_schedule_review_changed")
 						return
 					}
-				} else {
-					if !matchesReviewedBaiduGrant(grantFingerprint, in.ReviewedGrant) {
-						problem(w, 409, "baidu_preset_unavailable")
-						return
-					}
+				} else if !matchesReviewedBaiduGrant(grantFingerprint, in.ReviewedGrant) {
+					problem(w, 409, "baidu_preset_unavailable")
+					return
+				}
+				if provider == baiduPairSchedule {
 					// Refuse an unavailable or changed local target before
 					// looking up provider identity. The normal checks below
 					// still verify the preset and recheck the live target.
@@ -432,6 +434,8 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 						pairAdmissionProblem(w, localErr)
 						return
 					}
+				}
+				if in.Preset != "" {
 					// Reject a live but different local selection before
 					// requesting provider account metadata. This read is
 					// not the final account or media authorization.
@@ -442,7 +446,20 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 						return
 					}
 				}
-				source, e = bound.WithWriteAccount(r.Context())
+				if provider == baiduPairSchedule && in.Preset == "" {
+					// Derive once, before publishing. Keep the exact write
+					// binding on the worker and only its job-scoped proof on drain.
+					var key string
+					key, e = bound.PresetAccount(r.Context())
+					if e == nil {
+						receiptAccount, e = cloudstorage.NewBaiduPairReceiptAccount(receiptRevision, key)
+					}
+					if e == nil {
+						source, e = bound.WithVerifiedPairAccount(key)
+					}
+				} else {
+					source, e = bound.WithWriteAccount(r.Context())
+				}
 			}
 		} else if provider == cloudstorage.Official115Provider {
 			c, ok := s.regionalStorage[provider].(*cloudstorage.BrowserConnection)
@@ -574,6 +591,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			j.baiduPairMedia = media
 			j.baiduPairPresetID = in.Preset
 			j.baiduPairReceiptRevision = receiptRevision
+			j.baiduPairReceiptAccount = receiptAccount
 		}
 		if provider == alipanPairSchedule || provider == baiduPairSchedule {
 			// Operator-facing upper bound for this explicit, non-renewing
