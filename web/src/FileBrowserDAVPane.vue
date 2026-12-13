@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { Locale } from "./preferences";
 import {
   davCopy,
@@ -25,6 +25,7 @@ import {
   davRenameCopy,
   davMoveCopy,
   davChooseChildCopy,
+  davBrowseMoveCopy,
   davDeleteCopy,
 } from "./files-dav-write-locales";
 import DAVRegistrationPanel from "./DAVRegistrationPanel.vue";
@@ -160,7 +161,15 @@ type MoveReview = {
 };
 const renameUnconfirmed = ref<MoveReview | null>(null);
 let renameInFlight: MoveReview | null = null;
+type DestinationView = {
+  path: string;
+  select: () => void;
+  up: (() => Promise<void>) | null;
+  children: { name: string; open: () => Promise<void> }[];
+};
+const destinationView = shallowRef<DestinationView | null>(null);
 function clearRename() {
+  destinationView.value = null;
   renamePlan.value = null;
   renameName.value = renameError.value = "";
   renameDone.value = false;
@@ -653,6 +662,80 @@ function parseDestination(path: string) {
 const renameDestination = computed(() =>
   parseDestination(renameDestinationPath.value),
 );
+// Browse inside the same registered collection without changing the Files
+// pane's folder, original entry, strong validator, or pending destination.
+const browseDestination = computed(() => {
+  const plan = renamePlan.value;
+  if (!plan || listedSource.value !== plan.sourceId || !mayRename(plan.entry))
+    return null;
+  const { sourceId } = plan;
+  const current = () =>
+    renamePlan.value === plan &&
+    listedSource.value === plan.sourceId &&
+    entries.value?.includes(plan.entry) &&
+    plan.entry.etag === plan.tag &&
+    mayRename(plan.entry);
+  async function read(path: string[], previous: DestinationView | null) {
+    const displayed = "/" + path.join("/");
+    if (
+      !current() ||
+      destinationView.value !== previous ||
+      !parseDestination(displayed)
+    )
+      return;
+    const request = begin("rename");
+    if (!request) return;
+    renameError.value = "";
+    try {
+      const rows = await listFilesDAV(
+        props.session,
+        request.signal,
+        path,
+        sourceId,
+      );
+      if (!live(request) || !current() || destinationView.value !== previous)
+        return;
+      const view: DestinationView = {
+        path: displayed,
+        select() {
+          if (
+            destinationView.value !== view ||
+            phase.value !== "idle" ||
+            !current()
+          )
+            return;
+          renameDestinationPath.value = displayed;
+          destinationView.value = null;
+        },
+        up: path.length ? () => read(path.slice(0, -1), view) : null,
+        children: rows
+          .filter(
+            (row) =>
+              row.directory &&
+              parseDestination(pathWithFile(path, row.name)) !== null,
+          )
+          .map(({ name }) => ({
+            name,
+            open: () => read([...path, name], view),
+          })),
+      };
+      destinationView.value = view;
+    } catch (error) {
+      if (!live(request) || !current() || destinationView.value !== previous)
+        return;
+      const code = errorCode(error);
+      if (code === "dav_source_changed" || code === "dav_source_not_configured")
+        setSource(null);
+      else {
+        withdrawDeniedView(code);
+        renameError.value = code;
+      }
+    } finally {
+      finish(request);
+    }
+  }
+  return () => read([], null);
+});
 const childDestinations = computed(() => {
   const plan = renamePlan.value;
   if (!plan || listedSource.value !== plan.sourceId || !mayRename(plan.entry))
@@ -667,6 +750,7 @@ const childDestinations = computed(() => {
     choose(event: Event) {
       const path = (event.target as HTMLSelectElement).value;
       if (
+        !destinationView.value &&
         renamePlan.value === plan &&
         listedSource.value === plan.sourceId &&
         phase.value === "idle" &&
@@ -690,6 +774,7 @@ const renameValid = computed(() => {
   const next = renameName.value;
   return (
     !!plan &&
+    !destinationView.value &&
     mayRename(plan.entry) &&
     renameDestination.value !== null &&
     davFolderSegment(next) &&
@@ -1226,7 +1311,58 @@ async function download(entry: DAVFile, event?: MouseEvent) {
           data-testid="dav-rename-name"
         />
       </label>
-      <label v-if="childDestinations">
+      <button
+        v-if="browseDestination && !destinationView"
+        type="button"
+        data-testid="dav-move-browse"
+        :disabled="phase !== 'idle'"
+        :onClick="browseDestination"
+      >
+        {{ davBrowseMoveCopy[locale][0] }}
+      </button>
+      <fieldset v-if="destinationView" :disabled="phase !== 'idle'">
+        <legend>{{ davBrowseMoveCopy[locale][0] }}</legend>
+        <p>
+          <bdi class="technical-wrap">{{ destinationView.path }}</bdi>
+        </p>
+        <button
+          v-if="destinationView.up"
+          type="button"
+          data-testid="dav-move-up"
+          :onClick="destinationView.up"
+        >
+          {{ labels[9] }}
+        </button>
+        <ul v-if="destinationView.children.length">
+          <li v-for="child in destinationView.children" :key="child.name">
+            <button
+              type="button"
+              data-testid="dav-move-enter"
+              :onClick="child.open"
+            >
+              {{ labels[8] }} ·
+              <bdi class="technical-wrap">{{ child.name }}</bdi>
+            </button>
+          </li>
+        </ul>
+        <div class="actions">
+          <button
+            type="button"
+            data-testid="dav-move-select"
+            :onClick="destinationView.select"
+          >
+            {{ davBrowseMoveCopy[locale][1] }}
+          </button>
+          <button
+            type="button"
+            data-testid="dav-move-dismiss"
+            @click="destinationView = null"
+          >
+            {{ mkdirLabels[3] }}
+          </button>
+        </div>
+      </fieldset>
+      <label v-if="childDestinations && !destinationView">
         {{ davChooseChildCopy[locale] }}
         <select
           aria-describedby="dav-rename-destination-help"
@@ -1253,6 +1389,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         {{ moveLabels[1] }}
         <input
           v-model="renameDestinationPath"
+          :disabled="!!destinationView || phase !== 'idle'"
           type="text"
           maxlength="2048"
           autocomplete="off"

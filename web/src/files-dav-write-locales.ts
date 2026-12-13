@@ -208,6 +208,15 @@ export const davRenameCopy: Record<
   ],
 };
 
+export const davBrowseMoveCopy: Record<Locale, readonly [string, string]> = {
+  "zh-Hans": ["浏览目标目录", "选择此目录"],
+  "zh-Hant": ["瀏覽目標資料夾", "選擇此資料夾"],
+  "lzh-Hant": ["覽所遷之目", "取此目"],
+  en: ["Browse destination folders", "Choose this folder"],
+  fr: ["Parcourir les dossiers de destination", "Choisir ce dossier"],
+  eo: ["Foliumi celajn dosierujojn", "Elekti ĉi tiun dosierujon"],
+};
+
 export const davChooseChildCopy: Record<Locale, string> = {
   "zh-Hans": "选取已列出的子目录",
   "zh-Hant": "選取已列出的子目錄",

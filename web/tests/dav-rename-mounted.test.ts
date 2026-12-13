@@ -354,3 +354,208 @@ test("WebDAV offers exact listed child folders without leaving the file or dispa
   assert.ok(!node("rename-child"));
   assert.equal(mutations.length, 1);
 });
+
+test("WebDAV browses a sibling tree separately, then moves only the original reviewed file version", async (t) => {
+  const sourceId = "dav-" + "b".repeat(32),
+    session = "c".repeat(64),
+    owner = "d".repeat(64);
+  const file = { name: "原文.txt", directory: false, etag: '"rev3"' };
+  const raw = Uint8Array.of(5, 6, 7);
+  const sha256 = createHash("sha256").update(raw).digest("hex");
+  const moves: unknown[] = [];
+  const browsed: string[][] = [];
+  let mode: "normal" | "changed" | "wait" | "denied" | "deep" = "normal";
+  let release!: () => void;
+  function reply(payload: unknown, stamp = sourceId) {
+    const body = JSON.stringify(payload);
+    return new Response(body, {
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": String(Buffer.byteLength(body)),
+        "X-Happy-DAV-Source": stamp,
+      },
+    });
+  }
+  const dir = (name: string) => ({ name, directory: true });
+  t.mock.method(globalThis, "fetch", async (url: string, opts: RequestInit) => {
+    const headers = new Headers(opts.headers);
+    assert.equal(headers.get("X-Happy-Session"), session);
+    const route = url.slice("/api/files/dav-source".length);
+    const body = opts.body ? JSON.parse(String(opts.body)) : null;
+    if (route === "" || route === "/browse") {
+      const path: string[] = body?.folder ?? [];
+      if (headers.has("X-Happy-DAV-Source")) {
+        assert.equal(headers.get("X-Happy-DAV-Source"), sourceId);
+        browsed.push(path);
+        assert.equal(opts.method, path.length ? "POST" : "GET");
+        if (mode === "deep")
+          return reply([dir("层"), dir("在%20下"), dir("尾空格 ")]);
+        if (mode === "wait")
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        if (mode === "denied") return new Response(null, { status: 424 });
+        if (mode === "changed")
+          return reply([dir("其他来源")], "dav-" + "e".repeat(32));
+        if (!path.length) return reply([dir("年度"), dir("不可选."), file]);
+        if (path.join("/") === "年度") return reply([dir("二季度")]);
+        assert.equal(path.join("/"), "年度/二季度");
+        return reply([]);
+      }
+      if (!path.length) return reply([dir("草稿")]);
+      assert.deepEqual(path, ["草稿"]);
+      return reply([file]);
+    }
+    if (route === "/download") {
+      assert.equal(headers.get("X-Happy-DAV-Source"), sourceId);
+      assert.deepEqual(body, {
+        folder: ["草稿"],
+        name: file.name,
+        ifMatch: file.etag,
+      });
+      return new Response(raw, {
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": "3",
+          ETag: file.etag,
+          "X-Happy-DAV-Source": sourceId,
+        },
+      });
+    }
+    assert.equal(route, "/write/rename");
+    assert.equal(headers.get("X-Happy-Owner"), owner);
+    if (opts.method === "GET") return reply({ sourceId });
+    moves.push(body);
+    return reply({ renamed: true, sha256 });
+  });
+  setExpectedSession(session);
+  t.after(() => setExpectedSession(""));
+  const host = harness(
+    async () => {
+      throw Error("unexpected transport");
+    },
+    undefined,
+    {
+      imports: { "./files-dav-api": davAPI, "./files-dav-write-api": writeAPI },
+    },
+  );
+  const mounted = host.mount("FileBrowserDAVPane.vue", {
+    active: true,
+    authorized: true,
+    owner,
+    session,
+    locale: "zh-Hans",
+  });
+  t.after(() => mounted.app.unmount());
+  const nodes = (id: string) =>
+    host.nodes().filter((n) => n.props["data-testid"] === "dav-" + id);
+  const node = (id: string) => nodes(id)[0];
+  async function click(id: string) {
+    const button = node(id);
+    assert.ok(button, id);
+    assert.notEqual(button.props.disabled, true);
+    await button.props.onClick();
+    await flush();
+  }
+  async function open() {
+    await click("files-refresh");
+    await click("folder-open");
+    await click("rename-open");
+  }
+  await open();
+  node("rename-name")!.props["onUpdate:modelValue"]("终稿.txt");
+  node("rename-destination")!.props["onUpdate:modelValue"]("/手写");
+  await flush();
+  assert.deepEqual(browsed, []);
+  await click("move-browse");
+  assert.equal(nodes("move-enter").length, 1);
+  assert.equal(node("rename-confirm")!.props.disabled, true);
+  await node("rename-confirm")!.props.onClick();
+  assert.equal(moves.length, 0);
+  await click("move-enter");
+  const stale = node("move-select")!.props.onClick;
+  await click("move-up");
+  await stale();
+  await flush();
+  assert.equal(node("rename-destination")!.value, "/手写");
+  await click("move-dismiss");
+  assert.equal(node("rename-destination")!.value, "/手写");
+  await click("move-browse");
+  await click("move-enter");
+  await click("move-enter");
+  await click("move-select");
+  assert.deepEqual(browsed, [
+    [],
+    ["年度"],
+    [],
+    [],
+    ["年度"],
+    ["年度", "二季度"],
+  ]);
+  assert.equal(
+    node("rename-preview")!.children.find((n) => n.type === "bdi")?.text,
+    "/年度/二季度/终稿.txt",
+  );
+  assert.equal(moves.length, 0);
+  await click("rename-confirm");
+  assert.deepEqual(moves, [
+    {
+      sourceId,
+      folder: ["草稿"],
+      from: file.name,
+      to: "终稿.txt",
+      destinationFolder: ["年度", "二季度"],
+      ifMatch: file.etag,
+      sha256,
+      confirm: true,
+    },
+  ]);
+  assert.ok(node("rename-done"));
+  await click("rename-open");
+  mode = "deep";
+  await click("move-browse");
+  for (let i = 0; i < 8; i++) {
+    assert.equal(nodes("move-enter").length, 1);
+    await click("move-enter");
+  }
+  assert.equal(nodes("move-enter").length, 0);
+  await click("move-select");
+  assert.equal(node("rename-destination")!.value, "/层".repeat(8));
+  assert.equal(moves.length, 1);
+  mode = "denied";
+  await click("move-browse");
+  assert.ok(!node("rename-confirm"));
+  assert.ok(!node("move-select"));
+  mode = "normal";
+  await click("files-refresh");
+  await click("rename-open");
+  mode = "wait";
+  const late = click("move-browse");
+  await flush();
+  mounted.props.blocked = true;
+  await flush();
+  release();
+  await late;
+  assert.ok(!node("move-select"));
+  assert.ok(!node("rename-confirm"));
+  mounted.props.blocked = false;
+  await flush();
+  await click("rename-open");
+  mode = "normal";
+  await click("move-browse");
+  const oldEnter = node("move-enter")!.props.onClick;
+  const previousReads = browsed.length;
+  mounted.props.owner = "f".repeat(64);
+  await flush();
+  await oldEnter();
+  assert.equal(browsed.length, previousReads);
+  assert.ok(!node("move-select"));
+  mounted.props.owner = owner;
+  await flush();
+  await open();
+  mode = "changed";
+  await click("move-browse");
+  assert.ok(!node("move-select"));
+  assert.ok(!node("rename-confirm"));
+  assert.equal(moves.length, 1);
+});
