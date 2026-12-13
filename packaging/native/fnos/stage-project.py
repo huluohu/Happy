@@ -66,6 +66,17 @@ def check_product(elf):
     custody["check_loadable_entry"](elf, elf[:64], len(elf))
 
 
+def runtime_notices(inventory):
+    modules = json.loads(inventory, object_pairs_hook=unique)["modules"]
+    licenses = unique([(k, v) for mod in modules.values() for k, v in mod["files"].items()])
+    need(licenses and "inventory.json" not in licenses, "empty or ambiguous notice roster")
+    licenses["inventory.json"] = digest(inventory)
+    for name in licenses:
+        custody["components"]("/" + name)
+        need("\\" not in name, "invalid notice name")
+    return licenses
+
+
 def project_native(archive, commit):
     # Never extract the archive. Project the native ELF, its distribution
     # records and the reviewed runtime notices from this one pinned archive.
@@ -117,18 +128,13 @@ def project_native(archive, commit):
         elf = verified("happy", custody["ELF_MAX_BYTES"], 0o755)
         check_product(elf)
         inventory = verified(NOTICES + "inventory.json", 1 << 20, 0o644)
-        modules = json.loads(inventory, object_pairs_hook=unique)["modules"]
-        licenses = unique([(k, v) for mod in modules.values() for k, v in mod["files"].items()])
-        need(licenses and "inventory.json" not in licenses, "empty or ambiguous notice roster")
-        licenses["inventory.json"] = digest(inventory)
+        licenses = runtime_notices(inventory)
         need({name for name in members if name.startswith(NOTICES)} == {NOTICES + n for n in licenses},
              "notice roster differs")
         result = {"app/bin/happy": (elf, 0o755)}
         for name, cap in DISTRIBUTION.items():
             result["app/share/happy/" + name] = verified(name, cap, 0o644), 0o644
         for name, expected in licenses.items():
-            custody["components"]("/" + name)
-            need("\\" not in name, "invalid notice name")
             data = verified(NOTICES + name, 1 << 20, 0o644)
             need(digest(data) == expected, "runtime notice differs from inventory")
             result["app/share/happy/notices/" + name] = data, 0o644

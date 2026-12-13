@@ -98,7 +98,13 @@ class Receive(unittest.TestCase):
                                ("config/privilege", "bytes"), ("config/resource", "omit"),
                                ("cmd/extra", "add"), ("app/libexec/extra.py", "add"),
                                ("app/bin/happy", "mode"), ("app/bin/extra", "add"),
-                               ("app/bin/happy", "no-entry")):
+                               ("app/bin/happy", "no-entry"),
+                               ("app/share/happy/web.cdx.json", "omit"),
+                               ("app/share/happy/notices/inventory.json", "omit"),
+                               ("app/share/happy/notices/module/LICENSE", "omit"),
+                               ("app/share/happy/notices/module/LICENSE", "bytes"),
+                               ("app/share/happy/notices/module/unindexed", "add"),
+                               ("app/share/happy/extra", "add")):
             with self.subTest(target=target, change=change), contextlib.ExitStack() as stack:
                 fixture = tests["BuildFPK"]()
                 fixture.setUp()
@@ -111,6 +117,8 @@ class Receive(unittest.TestCase):
                 if change == "omit":
                     (project / target).unlink()
                     del members[target]
+                    if target == "app/share/happy/notices/module/LICENSE":
+                        (project / target).parent.rmdir()
                 elif change == "mode":
                     (project / target).chmod(0o644)
                     members[target]["mode"] = 0o644
@@ -151,6 +159,7 @@ class Receive(unittest.TestCase):
                             else:
                                 error = ("executable load segment" if change == "no-entry"
                                          else "fnOS executable" if target.startswith("app/bin/")
+                                         else "distribution" if target.startswith("app/share/")
                                          else "package-owned")
                                 with self.assertRaisesRegex(ValueError, error):
                                     fn(*args)

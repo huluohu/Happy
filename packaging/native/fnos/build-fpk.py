@@ -71,6 +71,25 @@ def manifest(raw, version, checksum):
     need(project["unique"](fields) == expected, "generated manifest or app checksum differs")
 
 
+def check_distribution(pins, inventory):
+    # The received lock binds bytes but does not define which records
+    # accompany the product. Use the same inventory as native staging.
+    message = "incomplete or inconsistent fnOS distribution"
+    need(inventory is not None, message)
+    notices = project["runtime_notices"](inventory)
+    need(all(isinstance(value, str) for value in notices.values()), message)
+    expected = {"share/happy/" + name: (limit, None)
+                for name, limit in project["DISTRIBUTION"].items()}
+    expected.update({"share/happy/notices/" + name: (1 << 20, digest)
+                     for name, digest in notices.items()})
+    need({key for key in pins if key == "share" or key.startswith("share/")} == set(expected), message)
+    for name, (limit, digest) in expected.items():
+        pin = pins[name]
+        need(type(pin["mode"]) is int and pin["mode"] == 0o644
+             and type(pin["bytes"]) is int and 0 < pin["bytes"] <= limit
+             and (digest is None or pin["sha256"] == digest), message)
+
+
 def check_members(archive, pins, special, extra_dirs=(), *, application=False):
     if application:
         need({name for name in pins if name == "bin" or name.startswith("bin/")} == {"bin/happy"},
@@ -80,6 +99,7 @@ def check_members(archive, pins, special, extra_dirs=(), *, application=False):
         dirs.update(str(parent) for parent in PurePosixPath(path).parents if str(parent) != ".")
     known = set(pins) | set(special) | dirs
     seen, result = set(), {}
+    inventory = None
     for item in archive:
         name = item.name
         need(name in known and name not in seen and not item.pax_headers and
@@ -107,10 +127,16 @@ def check_members(archive, pins, special, extra_dirs=(), *, application=False):
                     need(len(raw) == item.size and project["digest"](raw) == pin["sha256"], message)
                     project["check_product"](raw)
                     del raw
+                elif application and name == "share/happy/notices/inventory.json":
+                    need(item.size <= 1 << 20, "oversized fnOS distribution inventory")
+                    inventory = member.read(item.size + 1)
+                    need(len(inventory) == item.size and project["digest"](inventory) == pin["sha256"], message)
                 else:
                     need(hashlib.file_digest(member, "sha256").hexdigest() == pin["sha256"], message)
     need(seen == known, "incomplete FPK member roster")
     project["check_tar_end"](archive, LIMIT)
+    if application:
+        check_distribution(pins, inventory)
     return result
 
 
