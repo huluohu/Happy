@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build both OpenWrt 25.12 APKs and optionally the 24.10 x86-64 or ARM64 feed from one verified Linux pair."""
+"""Build both OpenWrt 25.12 APKs and optionally the 24.10 x86-64 and/or ARM64 feeds from one verified Linux pair."""
 import argparse
 import ctypes
 import hashlib
@@ -36,6 +36,14 @@ def trusted_public(path, digest):
     return data
 
 
+class BuiltPair(dict):
+    """Keep the original receipt mapping; pins describe only our verified bytes."""
+    def __init__(self, receipt, apk_pin, ipk_pin):
+        super().__init__(receipt)
+        self.apk_pin = apk_pin
+        self.ipk_pin = ipk_pin
+
+
 def publish(ready, output, parent, members, pins, rename):
     """The caller has verified both packages. Expose no intermediate directory."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -47,7 +55,7 @@ def publish(ready, output, parent, members, pins, rename):
                        "Output parent changed")
         for folder, names in members.items():
             info = folder.lstat()
-            pins[folder] = apk.STAGE.input_stamp(info)
+            pins.setdefault(folder, apk.STAGE.input_stamp(info))
             native.require(folder.resolve(strict=True) == folder and stat.S_ISDIR(info.st_mode)
                            and stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.geteuid()
                            and {p.name for p in folder.iterdir()} == names, "Unexpected pair directory")
@@ -65,16 +73,33 @@ def publish(ready, output, parent, members, pins, rename):
         native.require(os.path.samestat(parent, output.parent.stat()) and
                        all(apk.STAGE.input_stamp(path.lstat()) == stamp for path, stamp in pins.items()),
                        "Output parent or staged pair changed")
-        if rename(fd, os.fsencode(ready.relative_to(output.parent)), fd, os.fsencode(output.name), 1):
-            raise OSError(ctypes.get_errno(), "Cannot publish APK pair")
-        os.fsync(fd)
+        directory = os.open(ready, flags)
+        try:
+            native.require(apk.STAGE.input_stamp(os.fstat(directory)) == pins[ready], "Pair root changed")
+            if rename(fd, os.fsencode(ready.relative_to(output.parent)), fd, os.fsencode(output.name), 1):
+                raise OSError(ctypes.get_errno(), "Cannot publish APK pair")
+            os.fsync(fd)
+            # rename updates the root ctime. Keep that directory open and
+            # require every descendant (including both receipts) unchanged.
+            for path, stamp in pins.items():
+                if path != ready:
+                    current = (os.stat(path.relative_to(ready), dir_fd=directory, follow_symlinks=False)
+                               if ready in path.parents else path.lstat())
+                    native.require(apk.STAGE.input_stamp(current) == stamp, "Published pair member changed")
+            root = os.fstat(directory)
+            native.require(apk.STAGE.input_stamp(root)[:-1] == pins[ready][:-1] and
+                           os.path.samestat(root, output.lstat()) and output.parent.resolve(strict=True) == output.parent
+                           and os.path.samestat(parent, output.parent.stat()), "Published pair changed")
+        finally:
+            os.close(directory)
     finally:
         os.close(fd)
 
 
 def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sha256, arm64_sha256,
           signing_key, public_key, public_key_sha256, output, ipk_host=None,
-          ipk_signing_key=None, ipk_public_key=None, ipk_public_key_sha256=None, ipk_target=None):
+          ipk_signing_key=None, ipk_public_key=None, ipk_public_key_sha256=None, ipk_target=None,
+          ipk_amd64_host=None, ipk_arm64_host=None):
     if os.path.lexists(output):
         raise FileExistsError("Output already exists")
     info = output.parent.stat()
@@ -103,10 +128,35 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     for arch, host in hosts.items():
         apk.packaging_tools(host)
         apk.approved_payload(Path(products[arch]["path"]), approved[arch], "linux-" + arch)
-    public = trusted_public(public_key, public_key_sha256)
     feed_inputs = (ipk_host, ipk_signing_key, ipk_public_key, ipk_public_key_sha256)
-    ipk = None
-    if ipk_target is not None or any(value is not None for value in feed_inputs):
+    rows, pins = [], {}
+    ipk = dual = None
+    if ipk_amd64_host is not None or ipk_arm64_host is not None:
+        native.require(ipk_host is None and ipk_target is None and ipk_amd64_host and ipk_arm64_host
+                       and all(feed_inputs[1:]), "Choose one IPK host or two explicit hosts with all trust inputs")
+        native.require(len({amd64_host, arm64_host, ipk_amd64_host, ipk_arm64_host}) == 4
+                       and len({signing_key, ipk_signing_key, public_key, ipk_public_key}) == 4
+                       and public_key_sha256 != ipk_public_key_sha256,
+                       "Separate the APK and IPK hosts and signing identities")
+        dual = load("openwrt_ipks", HERE / "build-native-ipks.py")
+        # Keep both signer paths private and stable. The existing single-leg
+        # builders alone read the private material and verify each signature.
+        for key in (signing_key, ipk_signing_key):
+            entry = key.lstat()
+            native.require(key == key.resolve(strict=True) and stat.S_ISREG(entry.st_mode)
+                           and entry.st_nlink == 1 and entry.st_uid == os.geteuid()
+                           and stat.S_IMODE(entry.st_mode) == 0o600 and 0 < entry.st_size <= 65536,
+                           "Expected two private signing files")
+            pins[key] = apk.STAGE.input_stamp(entry)
+        for host in (ipk_amd64_host, ipk_arm64_host):
+            tool = dual.ipk.host_usign(host)
+            pins[tool] = apk.STAGE.input_stamp(tool.lstat())
+        for key in (public_key, ipk_public_key):
+            pins[key] = apk.STAGE.input_stamp(key.lstat())
+        feed_args = dict(version=version, revision=revision, amd64_host=ipk_amd64_host, arm64_host=ipk_arm64_host,
+                         amd64_sha256=amd64_sha256, arm64_sha256=arm64_sha256, public_key=ipk_public_key,
+                         public_key_sha256=ipk_public_key_sha256)
+    elif ipk_target is not None or any(value is not None for value in feed_inputs):
         native.require(all(feed_inputs), "Provide all four IPK feed options together")
         ipk = load("openwrt_opkg", HERE / "build-signed-ipk-feed.py")
         if ipk_target is None:
@@ -117,12 +167,27 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
         feed_public = ipk.STAGE.read_input(ipk_public_key, 4096)
         native.require(hashlib.sha256(feed_public).hexdigest() == ipk_public_key_sha256,
                        "IPK operator public key digest differs")
-    rows, pins = [], {}
+    public = trusted_public(public_key, public_key_sha256)
     native.require(os.path.samestat(info, output.parent.stat()), "Output parent changed")
     with tempfile.TemporaryDirectory(prefix=".happy-apks-", dir=output.parent) as tmp:
         work = Path(tmp)
         ready = work / "pair"
         ready.mkdir(mode=0o700)
+        members = {}
+        if dual:
+            feed = ready / "opkg-24.10"
+            # The standalone pair builder publishes only into our private
+            # scratch. Its own receipt stays relative and independently verifiable.
+            feed_pin = dual.build(**feed_args, native_version=native_version,
+                                  signing_key=ipk_signing_key, output=feed)
+            members[feed] = {"openwrt-ipk-pair.json", "x86_64", "aarch64_generic"}
+            for label in ("x86_64", "aarch64_generic"):
+                members[feed/label] = {f"happy_{version}_{label}.ipk", "Packages.gz", "Packages.sig", "manifest.json"}
+            for folder, names in members.items():
+                pins[folder] = apk.STAGE.input_stamp(folder.lstat())
+                for name in names:
+                    entry = folder / name
+                    pins[entry] = apk.STAGE.input_stamp(entry.lstat())
         pinned = work / "operator.pem"
         pinned.write_bytes(public)
         for arch, host in hosts.items():
@@ -169,13 +234,16 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             pins[record] = apk.STAGE.input_stamp(os.fstat(stream.fileno()))
         native.require(record.read_bytes() == data, "Staged pair receipt differs")
         names = {Path(row["path"]).name for row in rows} | {record.name}
-        members = {}
-        if ipk:
+        if dual:
+            native.require(dual.verify(**feed_args, pair=feed, tree=source["sourceTree"],
+                                       receipt_sha256=feed_pin) == feed_pin, "IPK pair differs from APK release")
+            names.add(feed.name)
+        elif ipk:
             names.add(feed.name)
             members[feed] = {filename, "Packages.gz", "Packages.sig", "manifest.json"}
         members[ready] = names
         publish(ready, output, info, members, pins, rename)
-    return receipt
+    return BuiltPair(receipt, hashlib.sha256(data).hexdigest(), feed_pin if dual else None)
 
 
 def nonempty(value):
@@ -197,15 +265,17 @@ def main():
         option(arch + "-sha256", required=True, help="independently approved Linux Happy ELF SHA-256")
     for name in ("amd64-host", "arm64-host", "signing-key", "public-key", "output"):
         option(name, required=True, path=True)
-    for name in ("ipk-host", "ipk-signing-key", "ipk-public-key"):
+    for name in ("ipk-host", "ipk-signing-key", "ipk-public-key", "ipk-amd64-host", "ipk-arm64-host"):
         option(name, path=True)
     option("ipk-public-key-sha256")
     option("ipk-target", choices=("linux-amd64", "linux-arm64"),
            help="Select one optional 24.10 feed (default linux-amd64); requires all IPK options")
     args = parser.parse_args()
     try:
-        build(**vars(args))
-        print("openwrt_pair_sha256", native.digest(args.output / "openwrt-pair.json"))
+        result = build(**vars(args))
+        print("openwrt_pair_sha256", result.apk_pin)
+        if args.ipk_amd64_host:
+            print("openwrt_ipk_pair_sha256", result.ipk_pin)
     except (OSError, EOFError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"OpenWrt pair rejected ({type(error).__name__}); inspect output before retrying.\n")
 

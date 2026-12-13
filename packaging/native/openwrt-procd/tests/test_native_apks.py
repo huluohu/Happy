@@ -35,7 +35,7 @@ class APKPairCLI(unittest.TestCase):
                     patch.object(pair, "build") as build, patch.object(pair.native, "digest"), \
                     patch.object(sys, "stdout", new_callable=io.StringIO):
                 pair.main()
-                expected = dict.fromkeys([*self.feed, "ipk_target"])
+                expected = dict.fromkeys([*self.feed, "ipk_target", "ipk_amd64_host", "ipk_arm64_host"])
                 expected.update(options)
                 build.assert_called_once_with(**expected)
 
@@ -474,20 +474,158 @@ class NativeAPKs(unittest.TestCase):
             (host/"bin/usign").touch(mode=0o700)
             (host/"bin/apk").unlink()
 
+        hosts = self.options.copy()
+        expected_public = self.public
         def fake_usign(args, **kwargs):
             index = Path(args[args.index("-m")+1]).read_bytes()
             host = "arm64_host" if b"Architecture: aarch64_generic\n" in index else "amd64_host"
-            self.assertEqual(args[0], str(self.options[host]/"bin/usign"))
+            self.assertEqual(args[0], str(hosts[host]/"bin/usign"))
             sig = Path(args[args.index("-x")+1])
             if args[1] == "-S":
                 sig.write_bytes(b"fixture:" + index)
             else:
                 self.assertEqual(args[1], "-V")
                 self.assertEqual(sig.read_bytes(), b"fixture:" + index)
-                self.assertEqual(Path(args[args.index("-p")+1]).read_bytes(), self.public.read_bytes())
+                self.assertEqual(Path(args[args.index("-p")+1]).read_bytes(), expected_public.read_bytes())
 
         tool = self.patch(script.ipk.subprocess, "run", side_effect=fake_usign)
         return script, tool
+
+    def combined(self):
+        script, tool = self.opkg_pair()
+        self.patch(pair, "load", return_value=script)
+        for name in ("amd64_host", "arm64_host", "signing_key", "public_key", "public_key_sha256"):
+            self.options["ipk_"+name] = self.options[name]
+        for arch in ("amd64", "arm64"):
+            host = self.root/("apk-"+arch)
+            self.options[arch+"_host"] = host
+            for name in ("bin/apk", "bin/fakeroot", "bin/faked", "lib/libfakeroot.so"):
+                (host/name).parent.mkdir(parents=True, exist_ok=True)
+                (host/name).touch(mode=0o700)
+        private = self.root/"apk-private"
+        private.write_bytes(b"apk signer fixture")
+        private.chmod(0o600)
+        self.public = self.root/"apk-trust"/"operator.pem"
+        self.public.parent.mkdir()
+        self.public.write_bytes(b"not a real key")
+        self.options["ipk_public_key"].write_bytes(b"separate ipk operator")
+        self.options["ipk_public_key_sha256"] = pair.native.digest(self.options["ipk_public_key"])
+        self.options.update(public_key=self.public, signing_key=private)
+        return script, tool
+
+    def test_cli_one_revision_both_architectures_and_package_families(self):
+        script, tool = self.combined()
+        argv = APKPairCLI().argv(self.options)
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+            pair.main()
+        feeds = self.output/"opkg-24.10"
+        apk = self.output/"openwrt-pair.json"
+        ipk = feeds/"openwrt-ipk-pair.json"
+        self.assertEqual(out.getvalue().split(), ["openwrt_pair_sha256", pair.native.digest(apk),
+                                                 "openwrt_ipk_pair_sha256", pair.native.digest(ipk)])
+        a, b = json.loads(apk.read_bytes()), json.loads(ipk.read_bytes())
+        self.assertEqual((a["source"], a["tree"]), (b["source"], b["tree"]))
+        self.assertEqual(a["binaries"], {arch: row["binarySha256"] for arch,row in b["feeds"].items()})
+        self.assertEqual({row["platform"] for row in a["artifacts"]}, {"openwrt"})
+        self.assertEqual(len(a["artifacts"]), 2)
+        self.assertEqual(self.builder.call_count, 2)
+        self.assertEqual([c.args[0][1] for c in tool.call_args_list].count("-S"), 2)
+        for arch, label in (("amd64", "x86_64"), ("arm64", "aarch64_generic")):
+            self.assertTrue((self.output/f"happy-1.2.3-r1-{label}.apk").is_file())
+            self.assertTrue((feeds/label/f"happy_1.2.3-r1_{label}.ipk").is_file())
+            self.assertEqual(b["feeds"][arch]["operatorPublicKeySha256"], self.options["ipk_public_key_sha256"])
+
+    def test_published_receipt_swap_at_parent_sync_fails_without_advertising_pins(self):
+        self.combined()
+        sync = pair.os.fsync
+        record = self.output/"opkg-24.10/openwrt-ipk-pair.json"
+
+        def swap(fd):
+            sync(fd)
+            if record.exists() and not record.with_suffix(".original").exists():
+                record.rename(record.with_suffix(".original"))
+                record.write_bytes(b"later writer")
+
+        with patch.object(pair.os, "fsync", side_effect=swap), \
+                patch.object(sys, "argv", APKPairCLI().argv(self.options)), \
+                patch.object(sys, "stdout", new_callable=io.StringIO) as out, \
+                patch.object(sys, "stderr", new_callable=io.StringIO):
+            with self.assertRaises(SystemExit) as failure:
+                pair.main()
+        self.assertEqual(failure.exception.code, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(record.read_bytes(), b"later writer")
+
+    def test_cli_reports_only_original_two_pins_after_return(self):
+        self.combined()
+        original = pair.build
+        pins = []
+
+        def late_writer(**options):
+            result = original(**options)
+            for filename in ("openwrt-pair.json", "opkg-24.10/openwrt-ipk-pair.json"):
+                record = self.output/filename
+                pins.append(pair.native.digest(record))
+                record.write_bytes(b"new bytes after build returned")
+            return result
+
+        with patch.object(pair, "build", side_effect=late_writer), \
+                patch.object(sys, "argv", APKPairCLI().argv(self.options)), \
+                patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+            pair.main()
+        self.assertEqual(out.getvalue().split(), ["openwrt_pair_sha256", pins[0],
+                                                 "openwrt_ipk_pair_sha256", pins[1]])
+
+    def test_dual_feeds_reject_partial_or_crossed_options_before_signing(self):
+        _, tool = self.combined()
+        for key, value in (("ipk_host", self.root), ("ipk_target", "linux-arm64"), ("ipk_arm64_host", None),
+                           ("ipk_signing_key", self.options["signing_key"]), ("ipk_public_key_sha256", "a"*64),
+                           ("ipk_public_key", self.options["signing_key"]), ("ipk_amd64_host", self.options["arm64_host"]), ("ipk_arm64_host", self.root/"missing")):
+            with self.subTest(key=key), self.assertRaises((ValueError, OSError)):
+                pair.build(**{**self.options, key:value})
+        tool.assert_not_called()
+        self.builder.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_dual_feeds_and_both_apks_are_one_publication(self):
+        script, _ = self.combined()
+        original = script.ipk.build
+        for fault in ("ipk", "apk", "revision", "tree", "version", "arm64_sha256", "replacement", "extra", "race"):
+            def leg(*args):
+                if fault == "ipk" and args[-1] == "linux-arm64":
+                    raise ValueError("second IPK failed")
+                return original(*args)
+            def publish(*args):
+                result = self.package(*args)
+                if args[-1] == "linux-arm64":
+                    if fault == "apk":
+                        raise ValueError("second APK failed")
+                    if fault == "race":
+                        self.output.mkdir()
+                        self.existing = self.output.stat()
+                return result
+            verify = script.verify
+            def last_check(**kwargs):
+                if fault in ("revision", "tree", "version", "arm64_sha256"):
+                    kwargs[fault] = "9.8.7-r5" if fault == "version" else "f"*len(kwargs[fault])
+                result = verify(**kwargs)
+                if fault == "extra":
+                    (kwargs["pair"]/"extra").touch()
+                if fault == "replacement":
+                    index = kwargs["pair"]/"x86_64"/"Packages.gz"
+                    copy = self.root/"copy"
+                    copy.write_bytes(index.read_bytes())
+                    copy.replace(index)
+                return result
+            self.builder.side_effect = publish
+            with self.subTest(fault=fault), patch.object(script.ipk, "build", side_effect=leg), \
+                    patch.object(script, "verify", side_effect=last_check), self.assertRaises((ValueError, OSError)):
+                pair.build(**self.options)
+            if fault == "race":
+                self.assertEqual(self.output.stat().st_ino, self.existing.st_ino)
+                self.assertEqual(list(self.output.iterdir()), [])
+            else:
+                self.assertFalse(self.output.exists())
 
     def test_opkg_pair_cli_without_apk_or_separate_signing_requests_for_apk(self):
         script, tool = self.opkg_pair()

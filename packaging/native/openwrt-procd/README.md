@@ -76,6 +76,23 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py \
 `opkg-24.10/manifest.json`，不增加第三条 APK 记录。若命令失败或缺少最终回执，
 不要使用残留文件。设备安装仍按下文 24.10 离线签名源步骤执行。
 
+若要**一次交付两种架构的 APK 和两套 IPK 源**，在上面的双 APK 命令后追加以下五项，
+**不要**同时传 `--ipk-host` 或 `--ipk-target`：
+
+```sh
+  --ipk-amd64-host "$IPK_AMD64_IMAGEBUILDER_HOST" \
+  --ipk-arm64-host "$IPK_ARM64_IMAGEBUILDER_HOST" \
+  --ipk-signing-key "$OPERATOR_IPK_KEY" \
+  --ipk-public-key "$OPERATOR_IPK_PUBLIC_KEY" \
+  --ipk-public-key-sha256 "$APPROVED_OPKG_PUBLIC_SHA256"
+```
+
+四个目标各用独立核验的对应固件工具目录。APK 和 IPK 使用独立密钥。
+在同一私有目录中完成构建和核验后整组发布。顶层 APK 和 `openwrt-pair.json` 的格式不变；
+`opkg-24.10/` 下含 `x86_64/`、`aarch64_generic/` 和独立的 `openwrt-ipk-pair.json`。
+保存两份回执摘要，后续可用下文 `build-native-ipks.py --verify` 独立核对该子目录。
+不得将任一回执当作安装授权。旧单架构源命令保留原有目录结构。
+
 升级已有 APK 安装前，把新版包存为系统管理员拥有且其他用户不可修改的常规文件。包及其各级目录不可经由符号链接，所有上级目录须由 root 控制且组用户及其他用户均不可写。
 从可信源取得 [空间检查脚本](check-upgrade-space.sh)，复制到目标。先用独立批准的包 SHA-256 做只读空间检查，**通过后再停止服务**：
 
