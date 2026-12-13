@@ -331,7 +331,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			problem(w, 400, "invalid_input")
 			return
 		}
-		if in.ReviewedGrant != "" && provider != "baidu" && (provider != baiduPairSchedule || in.Preset == "") {
+		if in.ReviewedGrant != "" && provider != "baidu" && provider != baiduPairSchedule && provider != baiduUploadSchedule {
 			problem(w, 400, "invalid_input")
 			return
 		}
@@ -398,8 +398,23 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			var bound *cloudstorage.BaiduScheduledSource
 			bound, e = b.BindBaiduScheduledUpload(p.Session, in.SourceFolder)
 			if e == nil {
+				if bound == nil {
+					problem(w, 409, "cloud_storage_disconnected")
+					return
+				}
 				grantFingerprint = bound.DirectoryGrantFingerprint()
-				if provider == baiduPairSchedule && in.Preset != "" {
+				if in.Preset == "" {
+					// A manually chosen target must not inherit consent for
+					// a same-path replacement or a different job direction.
+					domain := "happy:baidu:scheduled-pair:v1\x00"
+					if provider == baiduUploadSchedule {
+						domain = "happy:baidu:scheduled-upload:v1\x00"
+					}
+					if !matchesBaiduGrantReview(domain, grantFingerprint, in.ReviewedGrant) {
+						problem(w, 409, "baidu_schedule_review_changed")
+						return
+					}
+				} else {
 					if !matchesReviewedBaiduGrant(grantFingerprint, in.ReviewedGrant) {
 						problem(w, 409, "baidu_preset_unavailable")
 						return
@@ -744,7 +759,10 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 			set("check-prior", false, nil, &result)
 			return
 		}
-		if errors.Is(e, cloudstorage.ErrQuarkOutboundUncertain) || errors.Is(e, cloudstorage.ErrBaiduScheduledWrite) {
+		// A first lost create reply carries the same exact proof as a later
+		// unresolved reservation. Do not require another Start to check it.
+		if errors.Is(e, cloudstorage.ErrQuarkOutboundUncertain) || errors.Is(e, cloudstorage.ErrBaiduScheduledWrite) ||
+			(j.provider == baiduPairSchedule && errors.Is(e, cloudstorage.ErrBaiduUploadUncertain)) {
 			set("check-remote", false, nil, &result)
 			return
 		}

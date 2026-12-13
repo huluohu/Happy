@@ -84,7 +84,7 @@ async function scenario(kind){
   const originals=orphan||direct?["first","other"].map((data,i)=>({name:"part"+i+".txt",size:data.length,
     sha256:createHash("sha256").update(data).digest("hex")})):[];
   const coldRead=typeof kind==="string"&&kind.startsWith("preset-read-");
-  let presetReadIssue=kind==="preset-read-busy"?"busy":coldRead?"unavailable":"";
+  let presetReadIssue=kind==="preset-read-busy"?"busy":coldRead||kind?.receiptWithoutPreset==="unavailable"?"unavailable":"";
   const pickerMode=kind?.picker;
   let pickerReply=kind?.reply;
   const firstSave=pickerMode==="first"||kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
@@ -125,11 +125,16 @@ async function scenario(kind){
   const savedRestart=!!terminal||kind==="cold-app-saved-restart"||forgetting||mediaStop;
   const localProbe=kind?.localProbe;
   const inbound=typeof kind==="string"&&kind.startsWith("cold-inbound-");
+  const directSchedule=typeof kind==="string"&&/^direct-(pair|outbound)-/.test(kind);
+  const direction=directSchedule?kind.split("-")[1]:null;
+  const directRoute=direction==="pair"?"pair-schedule/start":"upload-schedule/start";
+  const directStarts=[];
   const inboundRequests=[];
   let inboundStarted=false,inboundReceipt;
   const coldConsent=inbound||!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
   let reviewID="c".repeat(43), begins=0;
   let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
+  const priorStatus=prior==="late"?Promise.withResolvers():null;
   const reopening=typeof kind==="object"?kind.reopen:null;
   const mountReview=kind?.mountReview;
   const verification=typeof kind==="object"?kind.verify:null;
@@ -151,7 +156,7 @@ async function scenario(kind){
     for(const listener of visibilityListeners)listener({type:"visibilitychange"});
   };
   const originalBody = new TextEncoder().encode("owned original bytes for read-only Baidu test");
-  let record=firstSave||restored?null:(reopening||localProbe||pickerMode==="saved")?updated:original, lost, readbackBlocked=false;
+  let record=firstSave||restored||directSchedule||kind?.receiptWithoutPreset==="empty"?null:(reopening||localProbe||pickerMode==="saved")?updated:original, lost, readbackBlocked=false;
   let readOnly=localProbe==="readonly"||kind==="preset-read-readonly", grant=terminal?grantA:coldConsent||coldSetup?null:grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
@@ -229,6 +234,13 @@ async function scenario(kind){
       return reject("unexpected provider action");
     }
     const route=url.slice(prefix.length);
+    if(directSchedule&&route===directRoute&&method==="POST"){
+      directStarts.push(JSON.parse(init.body));
+      if(kind.endsWith("-media"))return result({code:direction==="pair"?"baidu_pair_media_unavailable":"files_storage_unavailable"},503);
+      if(kind.endsWith("-lost"))throw Error("no reply");
+      if(kind.endsWith("-replaced"))return result({code:"baidu_schedule_review_changed"},409);
+      return result({active:true,state:"waiting"});
+    }
     if(method!==((disconnecting&&route==="disconnect"||route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
       inbound&&route==="schedule/start"||
       localJob&&route==="pair-schedule/local-stop"||
@@ -281,7 +293,7 @@ async function scenario(kind){
       if(plainBaidu)return result({available:true,connected:!!grant,authorized:!!grant,folder:setupFolder,baiduDisconnectRevision:connectionRevision});
       const response=result({...((disconnecting||handoff)&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
         ...(disconnecting&&awaiting?{awaiting:true,ready:false,baiduDirectoryReview:reviewID}:{}),
-        available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
+        available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:directSchedule&&kind.endsWith("-missing")?undefined:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
       if(terminal){
@@ -297,7 +309,10 @@ async function scenario(kind){
       }
       if(holdFinishStatus){
         holdFinishStatus=false;
-        return new Promise(resolve=>{releaseFinishStatus=()=>resolve(response);});
+        return new Promise(resolve=>{
+          releaseFinishStatus=()=>resolve(response);
+          priorStatus?.resolve();
+        });
       }
       return response;
     }
@@ -615,6 +630,44 @@ async function scenario(kind){
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(directSchedule){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const section=pane.querySelector("[data-schedule-direction="+direction+"]");
+    await section.querySelector("[data-schedule-choose]").click();
+    const start=section.querySelector("[data-schedule-start]");
+    assert.ok(start?.isConnected);
+    const domain=direction==="pair"?"happy:baidu:scheduled-pair:v1\x00":"happy:baidu:scheduled-upload:v1\x00";
+    const review=createHash("sha256").update(domain).update(createHash("sha256").update(grantA).digest()).digest("hex");
+    assert.deepEqual(directStarts,[]);
+    if(kind.endsWith("-replaced"))grant=grantB;
+    if(kind.endsWith("-missing")){
+      await start.click();
+      assert.deepEqual(directStarts,[]);
+    }else if(kind.endsWith("-hidden")||kind.endsWith("-reselect")){
+      pauseDigest=1;
+      const gate=new Promise(resolve=>{digestReached=resolve;});
+      const attempt=start.click();
+      await Promise.race([gate,attempt]);
+      assert.equal(typeof digestGate,"function");
+      if(kind.endsWith("-hidden")){setHidden(true);setHidden(false);}
+      else await section.querySelector("[data-schedule-choose]").click();
+      digestGate();
+      await attempt;
+      assert.deepEqual(directStarts,[]);
+    }else{
+      const attempt=start.click();
+      await start.listeners.click();
+      await attempt;
+      await start.listeners.click();
+      assert.deepEqual(directStarts,[{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:review}]);
+      assert.equal(start.isConnected,false);
+      if(kind.endsWith("-media"))assert.equal(feedback.textContent,direction==="pair"?"baiduPairMediaUnavailable":"baiduPresetLocalUnverified");
+      if(kind.endsWith("-lost"))assert.equal(feedback.textContent,"baiduPresetStartOutcomeUnknown");
+      if(kind.endsWith("-replaced"))assert.equal(feedback.textContent,"baiduPresetStartRefused");
+    }
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(pickerMode){
     const picker=panel.querySelector("[data-schedule-target]");
     const note=()=>picker.querySelector("[data-baidu-pair-location]");
@@ -1541,7 +1594,9 @@ async function scenario(kind){
       const from=traces.length;
       const done=run.click();
       if(prior==="late"){
-        for(let i=0;i<20&&!releaseFinishStatus;i++)await tick();
+        // WebCrypto completes on a worker, not after a fixed number of event-loop turns.
+        assert.equal(await Promise.race([priorStatus.promise.then(()=>true),done.then(()=>false)]),true,
+          "verification must reach the second authority read before its result can be retired");
         assert.equal(typeof releaseFinishStatus,"function");
         compare.listeners.change();
         releaseFinishStatus();
@@ -1988,6 +2043,37 @@ async function scenario(kind){
       assert.equal(await Promise.race([verificationReached.then(()=>true),checking.then(()=>false)]),true);
       const verifier=q("baidu-scheduled-verifier");
       const before=traces.filter(([url,method])=>method==="GET"&&url.endsWith("/pair-schedule/status")).length;
+      if(kind.receiptWithoutPreset){
+        if(kind.receiptWithoutPreset==="unavailable")assert.ok(q("baidu-preset-recheck"));
+        // A's status was serialized before the new consent. Its reply is
+        // in flight, but the subsequent authority read already observes B.
+        holdPairRefresh=true;
+        const polling=Promise.all(intervals.map(refresh=>refresh()));
+        assert.equal(typeof releasePairRefresh,"function");
+        grant=grantB;
+        pairReceipt={...pairReceipt,checkUploadName:undefined,checkUploadReceiptRevision:undefined};
+        releasePairRefresh();
+        await polling;
+        assert.equal(verifier.isConnected,false,"same folder and receipt cannot revive a comparison for the old grant");
+        releaseVerification();
+        await checking;
+        await run.listeners.click();
+        assert.equal(verifier.querySelector("[data-baidu-verify-file-result]"),null);
+        assert.equal(q("baidu-verify-file-result"),null);
+        assert.equal(q("baidu-pair-verification-guidance"),null);
+        assert.equal(q("schedule-receipt").dataset.state,"check-remote");
+        assert.equal(q("schedule-choose").hidden,true);
+        await q("baidu-preset-reload").click();
+        await tick();
+        assert.equal(q("schedule-receipt").dataset.state,"check-remote");
+        assert.equal(q("baidu-scheduled-check"),null,"B cannot inherit A's verification action");
+        assert.equal(q("schedule-choose").hidden,false,"a new explicit folder review remains possible");
+        assert.equal(q("baidu-verify-file-input"),null);
+        assert.equal(verifiedReads,1);
+        assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"]);
+        assert.deepEqual(unexpected,[]);
+        return;
+      }
       for(const refresh of intervals)await refresh();
       assert.equal(traces.filter(([url,method])=>method==="GET"&&url.endsWith("/pair-schedule/status")).length,before+1);
       assert.equal(q("baidu-scheduled-verifier"),verifier,"an identical receipt preserves the owner's open verifier");
@@ -2673,6 +2759,9 @@ test("Baidu first Save 503 shows the visible paused pair without claiming durabl
 test("Baidu first Save with an unrelated 200 receipt does not borrow visible paused state as success",()=>scenario("first-save-unrelated-receipt"));
 
 test("Baidu cold exact receipt: an unchanged refresh keeps one in-flight original comparison",()=>scenario({verify:"equal",refreshWhileVerifying:true}));
+for(const receiptWithoutPreset of ["empty","unavailable"])
+  test("Baidu check-remote retires the old result after a same-path grant change with preset "+receiptWithoutPreset,
+    ()=>scenario({verify:"equal",refreshWhileVerifying:true,receiptWithoutPreset}));
 
 test("Baidu cold consent refuses a detached Finish while checking status",()=>scenario("cold-app-detached-finish"));
 
@@ -2780,6 +2869,10 @@ for (const mode of ["lost","source","destination","hash","truncated","wrong-orde
 
 for(const mode of ["unavailable","empty","active","retry","grant","late","absent"])
   test("Baidu mount recovery re-reads an idle saved pair and current authority before restoring actions: "+mode,()=>scenario("setup-restore-"+mode));
+
+for(const direction of ["pair","outbound"])
+  for(const mode of ["fresh","replaced","lost","hidden","missing","media","reselect"])
+    test("Baidu direct "+direction+" start binds its own reviewed grant: "+mode,()=>scenario("direct-"+direction+"-"+mode));
 
 for(const mode of ["plain","directory"])for(const action of ["download","export"]){
   for(const state of ["ok","before","after","expired","late","before-failure","after-failure",

@@ -29,6 +29,7 @@ const baiduOwnedPairOutName = "local-出站.txt"
 const baiduOwnedPairOut = "local retained exact bytes 本地\n"
 
 type baiduOwnedPairProvider struct {
+	loseCreateReply                                                   bool
 	folder, inboundName, inbound                                      string
 	mu                                                                sync.Mutex
 	precreated, sent, stored                                          bool
@@ -385,6 +386,21 @@ func testBaiduColdPairFinish(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 	if r := c.call(t, base+"pair-schedule/start", start); r.status != 200 {
 		t.Fatal("original pair Start refused", r.status, string(r.body))
 	}
+	wantUploaded := 1
+	if p.loseCreateReply {
+		checkBaiduLostCreate(t, c, p, restoredGrant, wrongGrant)
+		// An explicit fresh review may now fill the missing import. It
+		// must neither replay the upload nor count the lost write as new.
+		fresh := listBaiduOwnedPairFolder(t, c, again.Current.ID, root)
+		if baiduHTTPPairTarget(fresh) != baiduHTTPPairTarget(again) || len(fresh.Items) != 1 {
+			t.Fatal("unconfirmed upload or comparison changed the local folder")
+		}
+		start["localSource"] = baiduHTTPPairTarget(fresh)
+		if r := c.call(t, base+"pair-schedule/start", start); r.status != 200 {
+			t.Fatal("fresh explicitly reviewed start refused", r.status)
+		}
+		wantUploaded = 0
+	}
 	var st storageScheduleStatus
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -408,7 +424,7 @@ poll:
 			}
 		}
 	}
-	if st.State != "complete" || st.TotalUploaded != 1 || st.TotalImported != 1 || st.Uploaded != 0 || st.Imported != 0 ||
+	if st.State != "complete" || st.TotalUploaded != wantUploaded || st.TotalImported != 1 || st.Uploaded != 0 || st.Imported != 0 ||
 		exchanges() != 3 || p.inboundBodies.Load() != 1 || p.writes() != ([3]int32{1, 1, 1}) || p.staleToken.Load() != 0 || denied() != 0 {
 		t.Fatalf("unexpected pair transfer, replay or credential use: %+v", st)
 	}
@@ -434,5 +450,71 @@ poll:
 	}
 	if r := c.call(t, base+"disconnect", map[string]string{"revision": restoredRevision}); r.status != 200 {
 		t.Fatal("disconnect final owned grant", r.status)
+	}
+}
+
+func checkBaiduLostCreate(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider, grant, retired string) {
+	t.Helper()
+	const base = "/api/cloud-storage/baidu/"
+	status := func() storageScheduleStatus {
+		t.Helper()
+		r := c.call(t, base+"pair-schedule/status", nil)
+		var st storageScheduleStatus
+		if r.status != 200 || json.Unmarshal(r.body, &st) != nil {
+			t.Fatal("cannot read stopped pair", r.status)
+		}
+		return st
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	st := status()
+	for st.Active || st.PresetLocked {
+		select {
+		case <-ctx.Done():
+			t.Fatal("lost create did not drain")
+		case <-time.After(20 * time.Millisecond):
+			st = status()
+		}
+	}
+	if st.State != "check-remote" || st.Next != nil || st.Rounds != 1 || st.TotalUploaded != 0 || st.TotalImported != 0 ||
+		st.CheckUploadName != baiduOwnedPairOutName || len(st.CheckUploadReceiptRevision) != 48 ||
+		len(st.PairRows) != 2 || st.PairRows[0] != (storageSchedulePairRow{baiduOwnedPairOutName, "upload", "unknown"}) ||
+		st.PairRows[1] != (storageSchedulePairRow{p.inboundName, "import", "not-started"}) {
+		t.Fatalf("lost create was not available for scoped read-only reconciliation: %+v", st)
+	}
+	proof := fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut)))
+	review := func(g, revision, sum string, want int) {
+		t.Helper()
+		before := p.operations.Load()
+		reply := c.call(t, base+"verify-pair-receipt", map[string]any{"name": baiduOwnedPairOutName,
+			"size": len(baiduOwnedPairOut), "sha256": sum, "grant": g, "receiptRevision": revision})
+		if reply.status != want {
+			t.Fatal("incorrect receipt admission", reply.status, want)
+		}
+		if want != http.StatusOK {
+			if p.operations.Load() != before {
+				t.Fatal("rejected proof reached the provider")
+			}
+			return
+		}
+		var result struct {
+			Result string `json:"result"`
+		}
+		if json.Unmarshal(reply.body, &result) != nil || result.Result != "equal" || p.operations.Load() == before {
+			t.Fatal("missing exact readback")
+		}
+	}
+	review(retired, st.CheckUploadReceiptRevision, proof, http.StatusPreconditionFailed)
+	other := strings.Repeat("a", 48)
+	if st.CheckUploadReceiptRevision == other {
+		other = strings.Repeat("b", 48)
+	}
+	review(grant, other, proof, http.StatusPreconditionFailed)
+	review(grant, st.CheckUploadReceiptRevision, strings.Repeat("0", 64), http.StatusUnprocessableEntity)
+	review(grant, st.CheckUploadReceiptRevision, proof, http.StatusOK)
+	after := status()
+	if after.Active || after.State != st.State || after.CheckUploadReceiptRevision != st.CheckUploadReceiptRevision ||
+		after.TotalUploaded != 0 || after.TotalImported != 0 || p.writes() != ([3]int32{1, 1, 1}) || p.inboundBodies.Load() != 0 {
+		t.Fatal("read-only comparison retried or acknowledged the missing result")
 	}
 }

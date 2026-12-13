@@ -32,7 +32,7 @@
     const r = await fetch("/api/cloud-storage/" + provider + "/" + action, init);
     if (!r.ok) {
       const failure=Object.assign(Error("refused"),{status:r.status});
-      if(provider==="baidu"&&(action==="pair-schedule/start"||action==="schedule/start")&&r.status===503&&!r.redirected){
+      if(provider==="baidu"&&(action==="pair-schedule/start"||action==="upload-schedule/start"||action==="schedule/start")&&r.status===503&&!r.redirected){
         try {
           const code=(await r.json())?.code;
           failure.localFolderUnavailable=code==="files_storage_unavailable"||code==="files_storage_uncertain";
@@ -511,13 +511,7 @@
         const same=state?.available===true&&state.directory===true&&state.folder===folder&&state.baiduScheduleUpload===true;
         if(same&&state.connected===true&&state.authorized===true&&state.baiduUpload===true&&
            typeof grant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(grant)&&state.baiduDirectoryGrant===grant)return;
-        scheduleConnected=false;
-        baiduEditing=false;
-        schedulePick++;
-        presetGeneration++;
-        schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
-        const choose=schedulePanel.querySelector("[data-schedule-choose]");
-        if(choose)choose.hidden=true;
+        retirePairReview();
         if(same&&state.connected===false&&!state.authorized&&!state.awaiting&&!state.baiduDirectoryGrant&&!state.baiduDirectoryReview){
           // Use this exact disconnected owner read. Do not race a new
           // explicit authorization by starting a second status request.
@@ -525,6 +519,19 @@
           await paint(null,state);
           return;
         }
+        offerPairReload();
+      }
+      function retirePairReview(){
+        clearBaiduScheduleCheck();
+        scheduleConnected=false;
+        baiduEditing=false;
+        schedulePick++;
+        presetGeneration++;
+        schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+        const choose=schedulePanel.querySelector("[data-schedule-choose]");
+        if(choose)choose.hidden=true;
+      }
+      function offerPairReload(){
         // Keep the original counters and pairing visible. Only an explicit
         // reload may replace this view after an ambiguous or changed grant.
         const box=schedulePanel.querySelector("[data-baidu-preset]");
@@ -703,10 +710,25 @@
           }
           const mayHaveLostBaiduGrant=provider==="baidu"&&(outbound||pair)&&result.state==="check-remote";
           if((result.state==="auth-failed"||mayHaveLostBaiduGrant)&&scheduleConnected) {
-            const authority=await(await req(provider,"status")).json();
+            const view=paintRequest;
+            const authorityReply=await req(provider,"status");
+            const authority=await authorityReply.json();
+            // A manual pair can have a durable receipt but no saved preset.
+            // A matching name and receipt cannot carry the old comparison
+            // across a known directory-lease change at the same path.
+            if(baiduPair&&mayHaveLostBaiduGrant&&!preset&&authority?.connected&&
+               (authorityReply.redirected||authorityReply.status!==200||
+                authority.folder!==scheduleFolder||authority.baiduDirectoryGrant!==scheduleGrant)){
+              if(currentRead()&&view===paintRequest&&!baiduDisconnect&&!scheduleMutation&&!baiduEditFenced()){
+                retirePairReview();
+                offerPairReload();
+              }
+              return;
+            }
             const reviewedLeaseChanged=baiduPair&&!!preset&&authority.connected&&
               (typeof authority.baiduDirectoryGrant==="string"?authority.baiduDirectoryGrant:null)!==scheduleGrant;
             if(currentRead()&&(!authority.connected||reviewedLeaseChanged)){
+              if(baiduPair)clearBaiduScheduleCheck();
               scheduleConnected=false;
               await paint();
             }
@@ -899,9 +921,11 @@
         const selectedPage=pageGeneration;
         const current=()=>generation===schedulePick&&selectedPage===pageGeneration&&scheduleConnected&&pick.isConnected&&
           (!reviewingSavedBaidu||savedReviewCurrent());
-        const needsGrantReview=reviewingSavedBaidu||inboundBaidu;
-        const grantCurrent=()=>inboundBaidu?
-          current()&&!scheduleActive&&editGrant===scheduleGrant&&typeof editGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(editGrant):
+        const directBaidu=baiduOutbound||(baiduPair&&!prior);
+        const freshBaidu=inboundBaidu||directBaidu;
+        const needsGrantReview=reviewingSavedBaidu||freshBaidu;
+        const grantCurrent=()=>freshBaidu?
+          current()&&editPage===pageGeneration&&!scheduleActive&&editGrant===scheduleGrant&&typeof editGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(editGrant):
           savedReviewCurrent();
         let checkingGrant=false;
         if(denial){
@@ -911,7 +935,7 @@
         button(pick,t(pair?"baiduPairScheduleStart":outbound?"baiduUploadScheduleStart":"baiduScheduleStart"),async()=>{
           if(checkingGrant||generation!==schedulePick||!scheduleConnected||
              (baiduPair&&(scheduleMutation||baiduEditFenced()))||(denial&&!current()))return;
-          if(inboundBaidu&&(scheduleMutation||!grantCurrent()))return;
+          if(freshBaidu&&(scheduleMutation||!grantCurrent()))return;
           if(denial)denial.textContent="";
           if(reviewingSavedBaidu){savedStartNotice=null;showSavedStartNotice();}
           if(baiduOutbound){
@@ -932,7 +956,9 @@
             if(needsGrantReview){
               const utf8=new TextEncoder();
               const bytes=utf8.encode(editGrant);
-              const domain=utf8.encode(inboundBaidu?"happy:baidu:scheduled-import:v1\x00":"happy:baidu:saved-pair-start:v1\x00");
+              const domain=utf8.encode(inboundBaidu?"happy:baidu:scheduled-import:v1\x00":
+                baiduOutbound?"happy:baidu:scheduled-upload:v1\x00":
+                reviewingSavedBaidu?"happy:baidu:saved-pair-start:v1\x00":"happy:baidu:scheduled-pair:v1\x00");
               const input=new Uint8Array(domain.length+32);
               try{
                 const lease=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
@@ -947,7 +973,7 @@
               ownsMutation=true;
               scheduleMutation=true;
             }
-            if(inboundBaidu)scheduleStatusRead=null;
+            if(inboundBaidu||baiduOutbound)scheduleStatusRead=null;
             if(baiduPair){
               scheduleStatusRead=null;
               clearBaiduScheduleCheck();
@@ -955,23 +981,15 @@
             submitted=true;
             await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:scheduleSelection||scheduleFolder,localSource:local,...(prior?{presetId:prior.id}:{}),...(reviewedGrant?{reviewedGrant}:{})}:
               {confirm:true,sourceFolder:scheduleFolder,destination:local,...(inboundBaidu?{reviewedGrant}:{})});
-            if((denial||inboundBaidu)&&!current())return;
+            if((denial||freshBaidu)&&!current())return;
             pick.replaceChildren();schedulePick++;
           }catch(e){
-            if(inboundBaidu&&submitted){
+            if(freshBaidu&&submitted){
               if(current()){
                 schedulePick++;
                 pick.replaceChildren();
-                report(t(e?.localFolderReadOnly?"baiduPresetLocalReadOnly":e?.localFolderUnavailable?"baiduPresetLocalUnverified":
+                report(t(e?.pairMediaUnavailable?"baiduPairMediaUnavailable":e?.localFolderReadOnly?"baiduPresetLocalReadOnly":e?.localFolderUnavailable?"baiduPresetLocalUnverified":
                   e?.status===409?"baiduPresetStartRefused":"baiduPresetStartOutcomeUnknown"));
-              }
-              return;
-            }
-            if(baiduPair&&!prior&&submitted&&e?.pairMediaUnavailable){
-              if(current()){
-                schedulePick++;
-                pick.replaceChildren();
-                report(t("baiduPairMediaUnavailable"));
               }
               return;
             }

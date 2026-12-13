@@ -38,6 +38,18 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// These owned fixture calls bypass the UI to exercise the server's final
+// gate. Bind them to the same reviewed grant and operation as the UI.
+const baiduDirectReviewJS = `async (grant,operation)=>{
+	if(!/^[A-Za-z0-9_-]{43}$/.test(grant))throw Error("missing fixture directory grant");
+	const encode=new TextEncoder();
+	const lease=new Uint8Array(await crypto.subtle.digest("SHA-256",encode.encode(grant)));
+	const domain=encode.encode("happy:baidu:scheduled-"+operation+":v1\x00");
+	const bytes=new Uint8Array(domain.length+lease.length);
+	bytes.set(domain);bytes.set(lease,domain.length);
+	return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+}`
+
 type regionalTestTransport struct {
 	dst *url.URL
 	rt  http.RoundTripper
@@ -2563,7 +2575,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				t.Fatal("negative fixture", failure)
 			}
 			start(failFolder)
-			check("pair-stopped", 1, 0, 0)
+			check("check-remote", 1, 0, 0)
 			uncertain := js(`(()=>{const r=document.querySelector("#provider-baidu [data-schedule-direction=pair] [data-schedule-receipt]");return r.dataset.totalUploaded==="0"&&r.dataset.totalImported==="0"&&r.textContent.includes("本次任务累计上传 0，导入 0")&&!r.textContent.includes("到期不会自动续跑")})()`)
 			if uncertain != true {
 				t.Fatal("a new job inherited previous totals or counted an uncertain upload")
@@ -6004,7 +6016,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					const parent=` + strconv.Quote(changedID) + `;
 					const f=await(await fetch("/api/files/folders?parent="+parent,{headers})).json();
 					const localSource={parent,parentRevision:f.current.revision,version:f.version,generation:f.generation};
-					const r=await fetch("/api/cloud-storage/baidu/pair-schedule/start",{headers,method:"POST",body:JSON.stringify({confirm:true,remoteFolder:"/approved",localSource})});
+					const status=await(await fetch("/api/cloud-storage/baidu/status",{headers})).json();
+					const reviewedGrant=await (` + baiduDirectReviewJS + `)(status.baiduDirectoryGrant,"pair");
+					const r=await fetch("/api/cloud-storage/baidu/pair-schedule/start",{headers,method:"POST",body:JSON.stringify({confirm:true,remoteFolder:"/approved",localSource,reviewedGrant})});
 					return r.status;
 				})()`)
 				if dispatched != float64(200) {
@@ -6074,7 +6088,22 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				return js(`location.origin===`+strconv.Quote(replacement.URL)+` && !!document.querySelector("#provider-baidu")`) == true
 			})
 			if baiduTimedUpload {
-				out := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const h={"X-Happy-Session":session.stamp,"Content-Type":"application/json"};const send=(a,b)=>fetch("/api/cloud-storage/baidu/"+a,{method:"POST",headers:h,body:JSON.stringify(b)});const a=await send("directory/finish",{});if(!a.ok)return "finish"+a.status;const f=await(await fetch("/api/files/folders?parent="+` + id + `,{headers:h})).json();const localSource={parent:f.current.id,parentRevision:f.current.revision,version:f.version,generation:f.generation};const refusal=await send("upload-schedule/start",{confirm:false,remoteFolder:"/approved",localSource});if(refusal.status!==400)return "confirm"+refusal.status;return (await send("upload-schedule/start",{confirm:true,remoteFolder:"/approved",localSource})).status})()`)
+				out := js(`(async()=>{
+					const {session}=await(await fetch("/api/account/me")).json();
+					const h={"X-Happy-Session":session.stamp,"Content-Type":"application/json"};
+					const send=(a,b)=>fetch("/api/cloud-storage/baidu/"+a,{method:"POST",headers:h,body:JSON.stringify(b)});
+					const pending=await(await fetch("/api/cloud-storage/baidu/status",{headers:h})).json();
+					if(!pending.ready||!pending.baiduDirectoryReview)return "missing fresh review";
+					const a=await send("directory/finish",{review:pending.baiduDirectoryReview});
+					if(!a.ok)return "finish"+a.status;
+					const reviewedGrant=await (` + baiduDirectReviewJS + `)((await a.json()).baiduDirectoryGrant,"upload");
+					const f=await(await fetch("/api/files/folders?parent="+` + id + `,{headers:h})).json();
+					const localSource={parent:f.current.id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
+					const request={confirm:false,remoteFolder:"/approved",localSource,reviewedGrant};
+					const refusal=await send("upload-schedule/start",request);
+					if(refusal.status!==400)return "confirm"+refusal.status;
+					return (await send("upload-schedule/start",{...request,confirm:true})).status;
+				})()`)
 				if out != float64(200) {
 					t.Fatal("fresh approved scheduled write could not verify fence", out)
 				}

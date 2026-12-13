@@ -43,9 +43,14 @@ func TestBaiduOwnedColdHTTPAppLibraryPair(t *testing.T) {
 	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true})
 }
 
+func TestBaiduOwnedColdHTTPAppLibraryLostCreate(t *testing.T) {
+	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, loseCreateReply: true})
+}
+
 type baiduColdLibrary struct {
-	appLocal bool
-	mount    string
+	appLocal        bool
+	mount           string
+	loseCreateReply bool
 }
 
 func TestBaiduOwnedColdHTTPMountedPair(t *testing.T) {
@@ -71,6 +76,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 			t.Fatal("choose exactly one library fixture")
 		}
 		pairProvider = newBaiduOwnedPairProvider(folder, "明细.txt", payload)
+		pairProvider.loseCreateReply = library.loseCreateReply
 	}
 	var renamed, renameAfterBody atomic.Bool
 	var callbacks atomic.Value
@@ -89,6 +95,11 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 				return refuse()
 			}
 			if response, handled := pairProvider.handle(r, exchanges.Load()); handled {
+				if pairProvider.loseCreateReply && q.Get("method") == "create" {
+					// The provider has stored the original bytes. Only its reply is lost.
+					_ = response.Body.Close()
+					return nil, io.ErrUnexpectedEOF
+				}
 				return response, nil
 			}
 			return refuse()
@@ -522,7 +533,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 	countsBeforeStart := [4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}
 	// A cold login may approve the same folder under a different grant. An
 	// old one-way review must not silently arm a job on that replacement.
-	reviewImport := func(domain, grant string) string {
+	reviewSchedule := func(domain, grant string) string {
 		lease := sha256.Sum256([]byte(grant))
 		return fmt.Sprintf("%x", sha256.Sum256(append([]byte(domain), lease[:]...)))
 	}
@@ -530,8 +541,8 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 	freshGrant := grantOf(cold)
 	inbound := map[string]any{"sourceFolder": folder, "destination": cloudBatchTarget{
 		Parent: "root", Revision: 1, Version: 1, Generation: 1}, "confirm": true}
-	for _, reviewed := range []string{"", reviewImport(importDomain, originalGrant),
-		reviewImport("happy:baidu:saved-pair-start:v1\x00", freshGrant)} {
+	for _, reviewed := range []string{"", reviewSchedule(importDomain, originalGrant),
+		reviewSchedule("happy:baidu:saved-pair-start:v1\x00", freshGrant)} {
 		if reviewed != "" {
 			inbound["reviewedGrant"] = reviewed
 		}
@@ -540,7 +551,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 			t.Fatal("missing, stale or cross-purpose inbound review reached local media", response.status)
 		}
 	}
-	inbound["reviewedGrant"] = reviewImport(importDomain, freshGrant)
+	inbound["reviewedGrant"] = reviewSchedule(importDomain, freshGrant)
 	if response := cold.call(t, base+"schedule/start", inbound); response.status != http.StatusServiceUnavailable ||
 		!strings.Contains(string(response.body), "files_storage_unavailable") {
 		t.Fatal("fresh inbound review did not enforce current local storage", response.status)
@@ -552,17 +563,36 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		t.Fatal("refused inbound review started a job or contacted the provider", response.status)
 	}
 
-	payloadStart := map[string]any{"remoteFolder": folder, "localSource": cloudBatchTarget{
-		Parent: "root", Revision: 1, Version: 1, Generation: 1}, "confirm": true}
-	if response := cold.call(t, base+"pair-schedule/start", payloadStart); response.status != 503 ||
-		!strings.Contains(string(response.body), "files_storage_unavailable") {
-		t.Fatal("schedule did not report the separate storage prerequisite", response.status, string(response.body))
-	}
-	var schedule storageScheduleStatus
-	if response := cold.call(t, base+"pair-schedule/status", nil); response.status != 200 ||
-		json.Unmarshal(response.body, &schedule) != nil || schedule.State != "idle" || schedule.Active ||
-		countsBeforeStart != ([4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}) {
-		t.Fatal("invalid admission started a job or touched the owned provider", response.status)
+	const pairDomain = "happy:baidu:scheduled-pair:v1\x00"
+	const uploadDomain = "happy:baidu:scheduled-upload:v1\x00"
+	for _, tc := range []struct{ route, domain, other string }{
+		{"pair-schedule", pairDomain, uploadDomain},
+		{"upload-schedule", uploadDomain, pairDomain},
+	} {
+		payloadStart := map[string]any{"remoteFolder": folder, "localSource": cloudBatchTarget{
+			Parent: "root", Revision: 1, Version: 1, Generation: 1}, "confirm": true}
+		for _, reviewed := range []string{"", reviewSchedule(tc.domain, originalGrant),
+			reviewSchedule(tc.other, freshGrant), reviewSchedule(importDomain, freshGrant),
+			reviewSchedule("happy:baidu:saved-pair-start:v1\x00", freshGrant)} {
+			if reviewed != "" {
+				payloadStart["reviewedGrant"] = reviewed
+			}
+			if response := cold.call(t, base+tc.route+"/start", payloadStart); response.status != http.StatusConflict ||
+				!strings.Contains(string(response.body), "baidu_schedule_review_changed") {
+				t.Fatal(tc.route, "missing, stale or cross-purpose direct review reached local media", response.status)
+			}
+		}
+		payloadStart["reviewedGrant"] = reviewSchedule(tc.domain, freshGrant)
+		if response := cold.call(t, base+tc.route+"/start", payloadStart); response.status != http.StatusServiceUnavailable ||
+			!strings.Contains(string(response.body), "files_storage_unavailable") {
+			t.Fatal(tc.route, "fresh direct review did not enforce current local storage", response.status)
+		}
+		var schedule storageScheduleStatus
+		if response := cold.call(t, base+tc.route+"/status", nil); response.status != http.StatusOK ||
+			json.Unmarshal(response.body, &schedule) != nil || schedule.State != "idle" || schedule.Active ||
+			countsBeforeStart != ([4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}) {
+			t.Fatal(tc.route, "invalid admission started a job or touched the owned provider", response.status)
+		}
 	}
 	checkBaiduSavedPairLocalPreflight(t, cold, base, folder, func() [4]int32 {
 		return [4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}
