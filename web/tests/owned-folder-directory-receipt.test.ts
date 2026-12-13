@@ -167,6 +167,8 @@ for (const mode of [
   "scope",
   "retry",
   "blocked",
+  "files_storage_read_only",
+  "files_storage_unavailable",
 ]) {
   test(
     "failed child navigation returns by an explicit parent read: " + mode,
@@ -194,6 +196,15 @@ for (const mode of [
         list: async (id: string, scope: string) => {
           calls.push(scope + ":" + id);
           if (id === missing.id) {
+            if (failed && mode.startsWith("files_storage_"))
+              return folder.ownedFolderView(
+                { version: 5, generation: 6, current: missing, children: [] },
+                id,
+              );
+            if (mode.startsWith("files_storage_")) {
+              failed = true;
+              throw new APIError(mode);
+            }
             failed = true;
             throw new APIError(
               mode === "blocked"
@@ -261,8 +272,24 @@ for (const mode of [
       await enter(missing.name);
       const trace = ["first:root", "first:" + parent.id, "first:" + missing.id];
       assert.deepEqual(calls, trace);
+      if (mode.startsWith("files_storage_")) {
+        assert.ok(!get("return-parent"));
+        const exposed = host.nodes().some((n) => n.text === source.name);
+        await click(
+          host.nodes().find((n) => n.text === ownedFolderCopy.en.refresh)!,
+        );
+        assert.deepEqual(calls, [...trace, "first:" + missing.id]);
+        assert.ok(!get("review"), "mount recovery revived an old move");
+        assert.equal(
+          exposed,
+          false,
+          "unavailable storage retained the source name",
+        );
+        return;
+      }
       if (mode === "blocked") {
         assert.ok(!get("return-parent"));
+        assert.ok(!get("review"), "forbidden folder retained the old move");
         return;
       }
       const back = get("return-parent");

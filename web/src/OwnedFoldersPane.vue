@@ -715,8 +715,13 @@ async function load(
   } catch (error) {
     if (current(run, scope)) {
       const problem = code(error);
-      if (problem === "files_not_found" || problem === "files_busy")
+      if (problem === "files_not_found" || problem === "files_busy") {
         returnParent.value = parent;
+      } else {
+        // A later destination read cannot revalidate the original source
+        // after the library or its access became unavailable.
+        clearMove();
+      }
       if (problem !== "files_busy") pendingMedia = null;
       status.value =
         problem === "files_storage_read_only"
