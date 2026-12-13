@@ -742,3 +742,107 @@ for (const first of ["answered", "lost"]) {
     },
   );
 }
+
+for (const stage of [
+  "confirmation",
+  "queued dispatch",
+  "lost after send",
+  "on time",
+]) {
+  test("manual DNS review deadline at " + stage, async (t) => {
+    let now = Date.parse(fixture.review.observedAt);
+    const late = Date.parse(fixture.review.expires) + 1;
+    t.mock.method(Date, "now", () => now);
+    const context = {
+      session: "a".repeat(64),
+      owner: "b".repeat(64),
+      identityVersion: fixture.review.identityVersion,
+      configVersion: fixture.review.version,
+    };
+    const h = harness(async () => {});
+    let reads = 0,
+      sends = 0,
+      cancels = 0;
+    const m = h.mount("CloudflareOperation.vue", {
+      active: true,
+      locale: "en",
+      services: fixture.state.services,
+      context,
+      current: () => context,
+      liveActive: () => true,
+      blocked: false,
+      request: async (
+        action: string,
+        _body: unknown,
+        _context: unknown,
+        _signal: unknown,
+        dispatch?: () => void,
+      ) => {
+        if (action === "descriptor")
+          return {
+            available: true,
+            provider: "cloudflare-v1",
+            maxConcurrent: 2,
+            credentials: [
+              {
+                ref: fixture.review.credentialRef,
+                zoneId: fixture.review.zoneId,
+              },
+            ],
+          };
+        if (action === "preview") {
+          reads++;
+          return fixture.review;
+        }
+        if (action === "execute") {
+          if (stage === "queued dispatch") now = late;
+          dispatch!();
+          sends++;
+          if (stage === "on time") return { job: fixture.receipt };
+          now = late;
+          throw Error("lost");
+        }
+        throw Error(action);
+      },
+      cancelReview: async () => {
+        cancels++;
+      },
+    });
+    t.after(() => m.app.unmount());
+    await flush();
+    await click(h.id("cf-operation-load"));
+    await set(h.id("cf-operation-service"), fixture.review.service);
+    await set(h.id("cf-operation-consent"), true);
+    await h
+      .id("cf-operation-preview")
+      .parent!.props.onSubmit({ preventDefault() {} });
+    await flush();
+    const confirm = h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === "Confirm one DNS PATCH")!;
+    if (stage === "confirmation") now = late;
+    if (stage === "on time") now = late - 2;
+    await click(confirm);
+    if (stage === "on time") {
+      assert.equal(sends, 1);
+      assert.ok(h.id("cf-operation-finish"));
+      assert.equal(cancels, 0);
+      return;
+    }
+    assert.equal(sends, stage === "lost after send" ? 1 : 0);
+    assert.equal(reads, 1);
+    assert.equal(cancels, 0);
+    assert.ok(!h.nodes().some((n) => n.props.id === "cf-operation-review"));
+    assert.ok(h.nodes().some((n) => n.props.role === "alert"));
+    assert.equal(h.id("cf-operation-preview").props.disabled, true);
+    if (stage === "lost after send") {
+      assert.ok(h.id("cf-operation-recover"));
+      assert.equal(h.id("cf-operation-consent").props.disabled, true);
+    } else {
+      assert.ok(!h.nodes().some((n) => n.props.id === "cf-operation-recover"));
+      await set(h.id("cf-operation-consent"), true);
+      assert.equal(h.id("cf-operation-preview").props.disabled, false);
+      assert.equal(reads, 1);
+    }
+  });
+}

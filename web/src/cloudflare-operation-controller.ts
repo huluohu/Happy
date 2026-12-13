@@ -237,10 +237,22 @@ export class CloudflareController {
       this.flow ||
       !this.active() ||
       !this.same(c, this.reviewContext) ||
-      r.noOp ||
-      cloudflareInstant(r.expires)! <= BigInt(this.now()) * 1000000n
+      r.noOp
     )
       return;
+    const expires = cloudflareInstant(r.expires)!;
+    const expired = () => expires <= BigInt(this.now()) * 1000000n;
+    if (expired()) {
+      // This approval was never sent. Drop only its local review, not a
+      // cancellation request or a recovery record for an earlier dispatch.
+      this.review = null;
+      this.reviewContext = null;
+      this.expectedConfigDigest = "";
+      this.selected = null;
+      this.error = "request_failed";
+      this.notify();
+      return;
+    }
     const f: CloudflareFlow = {
       configDigest: this.expectedConfigDigest,
       context: { ...c },
@@ -262,7 +274,8 @@ export class CloudflareController {
         c,
         undefined,
         () => {
-          if (!this.valid(c, e)) throw Error("retired");
+          // Authentication can queue this action past the reviewed deadline.
+          if (!this.valid(c, e) || expired()) throw Error("retired");
           f.dispatched = true;
           f.uncertain = true;
           this.notify();
