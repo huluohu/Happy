@@ -1290,3 +1290,57 @@ for (const status of ["bound", "new"]) {
     });
   }
 }
+
+test("first transport loss permits only a manual reread before fresh sibling approval", async (t) => {
+  const { h, calls, has } = setup(
+    t, "resume", undefined, undefined,
+    { GET: { version: 2 }, preview: { version: 2 }, receipt: { status: "bound", version: 2 } },
+    undefined, [Error("offline"), Error("offline")],
+  );
+  await flush();
+  for (const count of [1, 2]) {
+    assert.equal(calls.length, count);
+    assert.equal(has("stcp-target"), false);
+    assert.equal(has("stcp-review"), false);
+    assert.equal(has("stcp-confirm"), false);
+    assert.equal(has("stcp-read"), true);
+    await click(h.id("stcp-read"));
+  }
+  assert.deepEqual(calls.map((c) => c.method), ["GET", "GET", "GET"]);
+  assert.equal(has("stcp-confirm"), false);
+  await click(h.id("stcp-review"));
+  assert.equal(h.id("stcp-resume-retired").text, approved.service);
+  assert.equal(h.id("stcp-resume-eligible").text, approved.otherService);
+  assert.deepEqual(JSON.parse(String(calls[3]?.body)), { action: "start" });
+  await click(h.id("stcp-confirm"));
+  assert.deepEqual(JSON.parse(String(calls[4]?.body)), { action: "start", confirm: true, preview: token });
+  assert.equal(calls.length, 5);
+  assert.equal(has("stcp-review"), false);
+});
+
+for (const code of [401, 403, 404, 409, 500, 200]) {
+  test("first transport retry stops after a denial or invalid response: " + code, async (t) => {
+    const { h, has, calls } = setup(t, "resume", undefined, undefined, {}, undefined,
+      [Error("offline"), refusedRead(code, "other")]);
+    await flush();
+    await click(h.id("stcp-read"));
+    assert.equal(has("stcp-read"), false);
+    assert.equal(has("stcp-target"), false);
+    assert.equal(has("stcp-review"), false);
+    assert.deepEqual(calls.map((c) => c.method), ["GET", "GET"]);
+  });
+}
+
+test("late initial transport failure cannot follow the owner into a new session", async (t) => {
+  const pending = Promise.withResolvers<Response>();
+  const { props, calls, has } = setup(t, "resume", undefined, undefined, {}, undefined,
+    [pending.promise]);
+  await flush();
+  props.session = "e".repeat(64);
+  await flush();
+  pending.reject(Error("offline"));
+  await flush();
+  assert.equal(has("stcp-read"), false);
+  assert.equal(has("stcp-review"), false);
+  assert.equal(calls.length, 1);
+});

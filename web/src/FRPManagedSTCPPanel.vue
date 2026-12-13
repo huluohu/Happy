@@ -409,7 +409,7 @@ async function send(kind: "read" | "review" | "confirm") {
         version,
       };
     }
-    const response = await fetch("/api/" + route, {
+    const request = fetch("/api/" + route, {
       method: body ? "POST" : "GET",
       body,
       credentials: "same-origin",
@@ -422,6 +422,17 @@ async function send(kind: "read" | "review" | "confirm") {
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
     });
+    // A fresh login may lose the very first transport before any pair was
+    // observed. Offer only a GET, never a presumed resume or an old review.
+    const initialRead = kind === "read" && !observedOwner && !unresolvedRetirement;
+    let response: Response;
+    try {
+      response = await request;
+    } catch (error) {
+      if (initialRead && valid(c)) retryRead.value = true;
+      throw error;
+    }
+    if (initialRead && valid(c)) retryRead.value = false;
     if ([401, 403, 404, 409].includes(response.status)) {
       if (c !== scope) return;
       if (!retiring) refreshAfterReceipt = false;
