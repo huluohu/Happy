@@ -49,11 +49,17 @@ def build(args):
         need(product["sha256"] == review["files"]["happy"], "review differs from native product")
         # Check both complete rosters before qbuild. The single-package builder
         # repeats each approved snapshot check immediately before use.
-        if projects is None:
+        actor = review["format"] == qdk.ACTOR_FORMAT
+        if projects is None and not actor:
             qdk.approved_inputs(request.input, review)
         else:
             with tempfile.TemporaryDirectory(prefix=".qnap-project-", dir=output.parent) as tmp:
-                builder.stage_project(request.input, request.prepared_project, review, Path(tmp))
+                project, _, _ = builder.stage_project(request.input, request.prepared_project, review, Path(tmp))
+                if actor:
+                    # A reviewed ELF can still be a stale or fixture launcher.
+                    # Inspect the private reviewed copy, never invoke it.
+                    prepare["verify_helper"](project/target/"bin"/qdk.ACTOR_HELPER, arch, source,
+                                             native.read_go_metadata, review["files"][qdk.ACTOR_HELPER])
         inputs[arch] = request
         hashes[arch] = product["sha256"]
     need(native.source_identity() == source, "source changed before QDK build")

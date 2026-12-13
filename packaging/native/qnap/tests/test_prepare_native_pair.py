@@ -185,6 +185,61 @@ class NativePair(unittest.TestCase):
         }))
         return tool, args
 
+    def test_reviewed_actor_must_match_source_before_either_qbuild(self):
+        tool, args = self.fixture_pair()
+        projects = self.f.root/"projects"
+        projects.mkdir(mode=0o700)
+        for target in pair.TARGETS:
+            base = args.review_dir/target
+            review = pair.qdk.review(base/"review.json", getattr(args, target))
+            files = pair.qdk.approved_inputs(base/"input", review)
+            pair.qdk.write_project(projects/target, self.f.root/("future-"+target), base/"input", files, review)
+
+        original = pair.native.metadata_output.side_effect
+        vendor = self.enterContext(patch.object(tool["builder"], "build", side_effect=AssertionError("qbuild reached")))
+        for mode in (None, projects):
+            args.prepared_projects = mode
+            for fault in ("commit", "fixture", "role", "isa", "replace", "valid"):
+                seen = []
+
+                def metadata(argv, **kwargs):
+                    data = original(argv, **kwargs)
+                    path = Path(argv[-1])
+                    if path.name != pair.qdk.ACTOR_HELPER:
+                        return data
+                    seen.append(path.read_bytes()[18])
+                    if seen[-1] == 62:
+                        return data
+                    if fault == "commit":
+                        return data.replace(fixture.REV, "e"*40)
+                    if fault == "fixture":
+                        return data+"\tbuild\t-tags=qnap_owned_fixture\n"
+                    if fault == "role":
+                        return data.replace(self.helper_role,"happy.local/happy/cmd/happy")
+                    if fault == "isa":
+                        return data.replace("GOARM64=v8.0","GOARM64=v8.2")
+                    if fault == "replace":
+                        self.assertFalse(path.is_relative_to(args.review_dir))
+                        self.assertFalse(path.is_relative_to(projects))
+                        other = path.with_name("other")
+                        other.write_bytes(path.read_bytes())
+                        other.chmod(0o755)
+                        other.replace(path)
+                    return data
+
+                vendor.reset_mock()
+                with self.subTest(mode=mode,fault=fault), patch.object(pair.native, "metadata_output", side_effect=metadata):
+                    if fault == "valid":
+                        with self.assertRaisesRegex(AssertionError, "qbuild reached"):
+                            tool["build"](args)
+                        vendor.assert_called_once()
+                    else:
+                        with self.assertRaises(ValueError):
+                            tool["build"](args)
+                        vendor.assert_not_called()
+                    self.assertEqual(seen, [62,183])
+                    self.assertFalse(args.output.exists())
+
     def test_rebuild_archived_pair_checks_both_before_vendor_and_never_falls_back(self):
         tool, args = self.fixture_pair()
         projects = self.f.root/"projects"

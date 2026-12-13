@@ -35,10 +35,20 @@ def helper(path, arch, source):
     subprocess.check_call(["sh", "scripts/go.sh", "-C", MODULE, "build", "-mod=readonly",
                            "-trimpath", "-buildvcs=true", "-ldflags", "-s -w", "-o", str(path), "."],
                           cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    _, settings, paths = native.read_go_metadata(path, "linux", arch)
+    verify_helper(path, arch, source, native.read_go_metadata)
+
+
+def verify_helper(path, arch, source, metadata, approved=None):
+    before = qdk.stamp(path.lstat())
+    if approved is not None:
+        raw = qdk.read_regular(path, None, qdk.member_limits(qdk.ACTOR_FORMAT)[qdk.ACTOR_HELPER])
+        need(qdk.digest(raw) == approved, "staged helper differs from independent review")
+        del raw
+    _, settings, paths = metadata(path, "linux", arch)
     need(paths == ["happy.local/happy/"+MODULE] and settings.get("vcs") == "git"
          and settings.get("vcs.revision") == source["sourceCommit"]
-         and settings.get("vcs.modified") == "false" and not settings.get("-tags"),
+         and settings.get("vcs.modified") == "false" and "-tags" not in settings
+         and qdk.stamp(path.lstat()) == before,
          "helper must be the clean production package actor from this exact source")
 
 

@@ -120,6 +120,15 @@ outside the archive. Both projects are reconstructed and checked before
 the first vendor build; a missing or altered project never falls back to
 a flat input.
 
+For a local-actor pair, both input forms require the pinned Go toolchain
+to read each reviewed helper's embedded build information from a private
+staged copy. Neither helper is executed. Before the first vendor build,
+the pair builder requires the exact owned-start main package, clean Git
+revision matching both native products, matching compiler, target and ISA,
+CGO disabled and no custom build tags. An independently approved digest
+does not replace this source check. This does not verify a running manager
+or extend the single-package builder's guarantees.
+
 Pass `--qnap-pair "$QNAP_OUTPUT/qnap-pair.json"` to
 `scripts/join-platform-cohort.py` instead of both single-package options.
 Both rows use `native-fresh-pair-v1`: join and detached verification
