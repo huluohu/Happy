@@ -192,8 +192,12 @@ a partial stage or a complete script in place. Keep the package stopped and
 review the installation before any retry. Do not use the stage as a
 removal command. This does not enable upgrades.
 
+The guarded installer requires a successful System Version read before QDK's
+minimum firmware check. QDK compares the first three numeric components;
+additional dotted numeric components do not change that comparison.
+
 For an ordinary fresh install, the guarded installer reads back Happy's name,
-version, install path, service path and priority before the post-install
+version, minimum firmware, install path, service path and priority before the post-install
 hook and again before setting the enabled flag. Startup also requires a
 matching enabled record. If the final readback fails, the service may
 already be running. Review App Center and the service state before any

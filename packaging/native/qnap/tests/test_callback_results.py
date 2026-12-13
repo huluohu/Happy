@@ -93,6 +93,43 @@ class Callbacks(unittest.TestCase):
         self.assertEqual(result.returncode, 17)
         self.assertEqual(result.stdout, b"")
 
+    def test_current_firmware_must_be_observed_before_comparison(self):
+        template = rb"""
+check_qts_version(){
+	local now_version=`/sbin/getcfg System Version -f "$SYS_DEFAULT_ULINUX_CONF"`
+	if [ -n "$QTS_MINI_VERSION" ] && is_less "$now_version" "$QTS_MINI_VERSION"; then
+        echo older
+        exit 1
+    fi
+    echo "compared:$now_version"
+}
+check_qts_version
+echo store_config
+"""
+        source = guard.guard_firmware_read(template).replace(b"/sbin/getcfg", b"get_version")
+        stub = rb"""
+SYS_DEFAULT_ULINUX_CONF=/fixture/firmware
+QTS_MINI_VERSION=5.2.0
+is_less(){ [ "$1:$2" = "5.1.9:5.2.0" ]; }
+get_version(){
+    [ "$#:$1:$2:$3:$4" = "4:System:Version:-f:/fixture/firmware" ] || return 1
+    echo read >&2
+    printf '%s\n' "$current"
+    return "$rc"
+}
+"""
+        for value, rc in (("5.2.0", 0), ("5.2.10", 0), ("5.2.10.3577", 0), ("5.1.9", 0),
+                          ("5.2.0", 7), ("", 0),
+                          ("5.2", 0), ("5..2", 0), ("5.2.", 0), (".5.2", 0),
+                          ("5.2.0\n5.1.0", 0), ("unknown", 0)):
+            with self.subTest(value=value, rc=rc):
+                result = run(f"current='{value}'\nrc={rc}\n".encode() + stub + source)
+                valid = value in ("5.2.0", "5.2.10", "5.2.10.3577") and rc == 0
+                self.assertEqual(result.stderr.splitlines().count(b"read"), 1)
+                self.assertEqual(result.returncode, 0 if valid else 1)
+                expected = b"older\n" if value == "5.1.9" else b""
+                self.assertEqual(result.stdout, f"compared:{value}\nstore_config\n".encode() if valid else expected)
+
     def test_readback_surrounds_post_install_enable_and_start(self):
         template = (b"\ncall_defined_routine(){\n\t:\n}\n"
                     b"\nstart_service(){\n\t:\n}\n\nset_qpkg_status(){\n\t:\n}\n"
@@ -101,6 +138,7 @@ class Callbacks(unittest.TestCase):
         fixture = rb"""
 QPKG_NAME=Happy
 QPKG_VER=1.2.3
+QTS_MINI_VERSION=5.2.0
 QPKG_RC_NUM=101
 QPKG_SERVICE_PROGRAM=Happy.sh
 SYS_EXTRACT_DIR=/
@@ -118,6 +156,7 @@ read_field(){
     [ "$#" = 4 ] && [ "$1" = Happy ] && [ "$3" = -f ] && [ "$4" = /fixture/qpkg.conf ] || return 1
     case "$2" in
         Version) value=1.2.3 ;;
+        FW_Ver_Min) value=5.2.0 ;;
         Name) value=Happy ;;
         Install_Path) value=/fixture/Happy ;;
         Shell) value=/fixture/Happy/Happy.sh ;;
@@ -147,13 +186,14 @@ read_field(){
             check(enabled, "-", "-", "-", "registered post " + ok + " installed", 0)
             for phase, expected in (("registered", "registered"), ("post", "registered post"),
                                     (action, "registered post " + action)):
-                fields = ["Name", "Version", "Install_Path", "Shell", "RC_Number"]
+                fields = ["Name", "Version", "FW_Ver_Min", "Install_Path", "Shell", "RC_Number"]
                 if phase == action:
                     fields.append("Enable")
                 for field in fields:
                     with self.subTest(phase=phase, field=field, enabled=enabled):
                         check(enabled, phase, field, "wrong", expected, 1)
             for fault in ("missing", "error"):
+                check(enabled, "registered", "FW_Ver_Min", fault, "registered", 1)
                 check(enabled, action, "Enable", fault, "registered post " + action, 1)
         check("TRUE", "start", "Shell", "wrong", "registered post enable start", 1)
 

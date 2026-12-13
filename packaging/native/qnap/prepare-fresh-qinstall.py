@@ -193,6 +193,7 @@ happy_qdk_registry() (
     [ "$QPKG_RC_NUM" = 101 ] && [ "$SYS_QPKG_DIR" = "$SYS_QPKG_INSTALL_PATH/Happy" ] &&
     happy_qdk_field Name Happy &&
     happy_qdk_field Version "$QPKG_VER" &&
+    happy_qdk_field FW_Ver_Min "$QTS_MINI_VERSION" &&
     happy_qdk_field Install_Path "$SYS_QPKG_DIR" &&
     happy_qdk_field Shell "$SYS_QPKG_DIR/Happy.sh" &&
     happy_qdk_field RC_Number 101 &&
@@ -413,8 +414,28 @@ def guard_removal_writer(vendor):
             + REMOVAL_PUBLISH + vendor[finish+len(end):invoke] + REMOVAL_CALL + vendor[invoke+len(call):])
 
 
+def guard_firmware_read(vendor):
+    # A local declaration hides getcfg failure. The stock is_less treats
+    # an empty version like a supported one. Keep QDK's own comparison of
+    # MAJOR.MINOR.BUILD, including its handling of extra numeric components.
+    old = b'\ncheck_qts_version(){\n\tlocal now_version=`/sbin/getcfg System Version -f "$SYS_DEFAULT_ULINUX_CONF"`\n'
+    new = rb"""
+check_qts_version(){
+    local now_version
+    now_version=$(/sbin/getcfg System Version -f "$SYS_DEFAULT_ULINUX_CONF") || exit 1
+    case "$now_version" in
+        .*|*.|*..*|*[!0123456789.]*) exit 1 ;;
+        *.*.*) ;;
+        *) exit 1 ;;
+    esac
+"""
+    QDK.need(vendor.count(old) == 1, "unexpected QDK firmware read")
+    return vendor.replace(old, new, 1)
+
+
 def patch_approved(vendor, guard):
     QDK.need(QDK.digest(vendor) == INSTALLER_SHA256, "vendor installer is not the exact QDK 2.5.4 input")
+    vendor = guard_firmware_read(vendor)
     cooked = guard_unregistration(guard_callback_results(guard_registration(insert_guard(vendor, guard))))
     return guard_removal_writer(guard_local_actor(cooked))
 
