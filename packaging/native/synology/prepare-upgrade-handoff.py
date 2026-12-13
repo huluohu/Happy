@@ -10,7 +10,8 @@ Use the numeric DSM version, e.g. 7.2-72806, 7.2.2-72806 or
 Optional --retain-prior DIR: save prior.spk and review.json in a new directory
 under a separate private 0700 parent before releasing the new SPK. Keep both
 original review and SPK approvals separately. A later failure can leave the
-retained directory in place. Preserve it and check both original hashes;
+retained directory or a .happy-prior-* staging directory in place. Preserve
+both and check both original hashes;
 never treat it as a data backup, downgrade approval or completed install.
 These statements are not device attestations. Never provide application or
 media archives. Does not install, sign, contact DSM or establish compatibility.
@@ -23,6 +24,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import secrets
 import stat
 import tarfile
 import tempfile
@@ -126,46 +128,51 @@ def vault_parent(args, retained):
     return parent
 
 
+def check_slot(parent, directory, path, names):
+    for fd in (parent, directory):
+        info = os.fstat(fd)
+        need(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+             "private owned directory required")
+    need(os.path.samestat(os.fstat(parent), path.parent.lstat())
+         and path.parent.resolve(strict=True) == path.parent
+         and os.path.samestat(os.fstat(directory), path.lstat())
+         and set(os.listdir(directory)) == set(names), "retention directory changed")
+
+
 @contextmanager
-def retain(args, staged, parent):
+def retain(args, staged, parent, directory, prior_stamp):
     retained = args.retain_prior
     review, review_pin, _, archive_pin = args.prior
     raw = spk.regular_at(Path(review), None, spk.META.MAX_INPUT)
     need(spk.pinned(raw) == review_pin, "old review changed")
-    directory = spk.META.open_directory(staged)
-    try:
-        with (staged/"review.json").open("xb") as record:
-            os.fchmod(record.fileno(), 0o600)
-            need(record.write(raw) == len(raw), "incomplete old review")
-            record.flush()
-            os.fsync(record.fileno())
-        os.fsync(directory)
-        files = {"review.json": (spk.META.MAX_INPUT, review_pin),
-                 "prior.spk": (spk.MAX_TGZ + (4 << 20), archive_pin)}
-        stamps = {name: spk.META.stamp((staged/name).lstat()) for name in files}
+    check_slot(parent, directory, staged, {"prior.spk"})
+    need(spk.META.stamp(os.stat("prior.spk", dir_fd=directory, follow_symlinks=False))
+         == prior_stamp, "retained archive changed")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    with os.fdopen(os.open("review.json", flags, 0o600, dir_fd=directory), "wb") as record:
+        os.fchmod(record.fileno(), 0o600)
+        need(record.write(raw) == len(raw), "incomplete old review")
+        record.flush()
+        os.fsync(record.fileno())
+        review_stamp = spk.META.stamp(os.fstat(record.fileno()))
+    os.fsync(directory)
+    files = {"review.json": (spk.META.MAX_INPUT, review_pin, review_stamp),
+             "prior.spk": (spk.MAX_TGZ + (4 << 20), archive_pin, prior_stamp)}
 
-        def check(path):
-            for fd in (parent, directory):
-                info = os.fstat(fd)
-                need(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
-                     "private owned directory required")
-            need(os.path.samestat(os.fstat(parent), retained.parent.lstat())
-                 and retained.parent.resolve(strict=True) == retained.parent
-                 and os.path.samestat(os.fstat(directory), path.lstat())
-                 and set(os.listdir(directory)) == set(files), "retention directory changed")
-            for name, (limit, digest) in files.items():
-                data, stamp = spk.META.read_bounded(directory, name, maximum=limit, mode=0o600)
-                need(stamp == stamps[name] and spk.pinned(data) == digest, "retained file changed")
-                del data
+    def check(path):
+        check_slot(parent, directory, path, files)
+        for name, (limit, digest, expected) in files.items():
+            data, stamp = spk.META.read_bounded(directory, name, maximum=limit, mode=0o600)
+            need(stamp == expected and spk.pinned(data) == digest, "retained file changed")
+            del data
+        check_slot(parent, directory, path, files)
 
-        check(staged)
-        stage.publish(staged, retained)
-        os.fsync(parent)
-        check(retained)
-        yield
-        check(retained)
-    finally:
-        os.close(directory)
+    check(staged)
+    stage.publish(staged, retained)
+    os.fsync(parent)
+    check(retained)
+    yield
+    check(retained)
 
 
 def handoff(args):
@@ -184,14 +191,23 @@ def handoff(args):
         if retained is not None:
             fd = spk.META.open_directory(parent)
             stack.callback(os.close, fd)
-        staged = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=parent)))
-        if retained is not None:
-            staged = staged/"original"
-            staged.mkdir(mode=0o700)
+            # Never register recursive cleanup by name for the prior release:
+            # an interrupted or exchanged slot must survive for inspection.
+            staged = parent/(".happy-prior-"+secrets.token_hex(16))
+            os.mkdir(staged.name, 0o700, dir_fd=fd)
+            directory = spk.META.open_directory(staged.name, fd)
+            stack.callback(os.close, directory)
+            check_slot(fd, directory, staged, set())
+            os.fsync(fd)
+        else:
+            staged = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=parent)))
         spk.assemble(staged/"prior.spk", content, expected=args.prior[3])
         del content
         if retained is None:
             stack.close()
+        else:
+            check_slot(fd, directory, staged, {"prior.spk"})
+            prior_stamp = spk.META.stamp(os.stat("prior.spk", dir_fd=directory, follow_symlinks=False))
         new, content = package(args.next, args)
         old_features, old_number = parts(old["version"])
         new_features, new_number = parts(new["version"])
@@ -202,7 +218,7 @@ def handoff(args):
             # Confirm the next envelope before committing the old pair.
             with tempfile.TemporaryDirectory(dir=out.parent) as check:
                 spk.assemble(Path(check)/"next.spk", content, expected=args.next[3])
-            stack.enter_context(retain(args, staged, fd))
+            stack.enter_context(retain(args, staged, fd, directory, prior_stamp))
         digest = spk.assemble(out, content, expected=args.next[3])
     return dict(status="unsigned-handoff-copied", archiveSHA256=digest,
                 comparisonSource="operator-supplied", liveStateVerified=False,

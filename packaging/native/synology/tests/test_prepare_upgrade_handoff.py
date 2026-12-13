@@ -194,6 +194,71 @@ class Handoff(unittest.TestCase):
         self.assertFalse((saved/"review.json").samefile(self.base/"held-review"))
         self.assertEqual(list(self.out.iterdir()), [])
 
+    def test_retention_failed_move_keeps_old_slot_and_replacement(self):
+        saved, args = self.retention()
+        vault = saved.parent
+        held = self.base/"interrupted"
+        replacement = []
+        def fail(source, target):
+            # The immediate vault child was exchanged before the error
+            # reached the caller. Never recursively remove either name.
+            slot = vault/source.relative_to(vault).parts[0]
+            slot.rename(held)
+            slot.mkdir(mode=0o700)
+            (slot/"mine").write_bytes(b"mine")
+            replacement.append(slot)
+            raise OSError("lost publication")
+        with patch.object(job["stage"], "publish", side_effect=fail):
+            self.run_cli(args)
+        self.assertFalse(saved.exists())
+        self.assertEqual(len(replacement), 1)
+        self.assertEqual((replacement[0]/"mine").read_bytes(), b"mine")
+        for name, index in (("prior.spk", 2), ("review.json", 0)):
+            self.assertEqual((held/name).read_bytes(), Path(self.old[index]).read_bytes())
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_retention_rejects_swapped_staging_before_old_review(self):
+        saved, args = self.retention()
+        spk = job["spk"]
+        assemble = spk.assemble
+        held = self.base/"original"
+        def swapped(output, *values, **kwargs):
+            digest = assemble(output, *values, **kwargs)
+            if output.name == "prior.spk":
+                output.parent.rename(held)
+                output.parent.mkdir(mode=0o700)
+                output.write_bytes((held/"prior.spk").read_bytes())
+                output.chmod(0o600)
+            return digest
+        with patch.object(spk, "assemble", side_effect=swapped):
+            self.run_cli(args)
+        self.assertFalse(saved.exists())
+        self.assertEqual((held/"prior.spk").read_bytes(), Path(self.old[2]).read_bytes())
+        slot, = saved.parent.iterdir()
+        self.assertEqual({p.name for p in slot.iterdir()}, {"prior.spk"})
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_retention_ack_lost_can_reconstruct_without_original(self):
+        saved, args = self.retention()
+        publish = job["stage"].publish
+        def lost(source, target):
+            publish(source, target)
+            raise OSError("ack missing")
+        with patch.object(job["stage"], "publish", side_effect=lost):
+            self.run_cli(args)
+        original = Path(self.old[2]).read_bytes()
+        Path(self.old[0]).rename(self.base/"old-approved-review")
+        Path(self.old[2]).rename(self.base/"old-approved-package")
+        self.assertEqual(list(self.out.iterdir()), [])
+        recovered = self.out/"recreated.spk"
+        command = ["build-spk.py", "--retained-spk", str(saved/"prior.spk"),
+                   "--retained-sha256", self.old[3], "--retained-dsm-arch", "geminilake",
+                   "--review", str(saved/"review.json"), "--review-sha256", self.old[1],
+                   "--output", str(recovered)]
+        with patch("sys.argv", command), contextlib.redirect_stdout(io.StringIO()):
+            job["spk"].main()
+        self.assertEqual(recovered.read_bytes(), original)
+
     def test_retention_survives_forward_publication_failure(self):
         saved, args = self.retention()
         publish = job["spk"].publish_spk
