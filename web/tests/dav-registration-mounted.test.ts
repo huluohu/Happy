@@ -309,3 +309,141 @@ test("WebDAV registry reload retires old approval, recovers unsent fields, and o
     ["POST/preview", "POST/preview", "POST/commit"],
   );
 });
+
+test("WebDAV first registration compares only the original public tuple after a lost reply, not a second write", async (t) => {
+  const session = "1".repeat(64);
+  const old = globalThis.fetch;
+  const seen: string[] = [];
+  const saved = {
+    configured: true,
+    privateLan: true,
+    privateIP: "192.168.12.11",
+    collection: "https://dav.private.test:443/private/",
+    caSha256: "b".repeat(64),
+  };
+  const blank = { configured: false, privateLan: false };
+  const host = harness(async () => {
+    throw Error("unexpected ambient call");
+  });
+  const mounted = host.mount("DAVRegistrationPanel.vue", {
+    active: true,
+    session,
+    locale: "en",
+    owner: "2".repeat(64),
+  });
+  setExpectedSession(session);
+  t.after(() => {
+    mounted.app.unmount();
+    globalThis.fetch = old;
+    setExpectedSession("");
+  });
+  let current: unknown = blank;
+  let status = 200;
+  let release: (() => void) | undefined;
+  globalThis.fetch = async (url, init) => {
+    const path = "/api/files/dav-source/registry";
+    seen.push(init?.method + String(url).slice(path.length));
+    assert.equal(new Headers(init?.headers).get("X-Happy-Session"), session);
+    function json(value: unknown) {
+      const body = JSON.stringify(value);
+      return new Response(body, {
+        status,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+      });
+    }
+    if (url === path) {
+      if (seen.length > 3 && current === null)
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      return json(current ?? saved);
+    }
+    if (url === path + "/preview")
+      return json({
+        ...saved,
+        configured: false,
+        id: "d".repeat(48),
+        expires: new Date(Date.now() + 120000).toISOString(),
+      });
+    assert.equal(url, path + "/commit");
+    throw Error("lost fixture response");
+  };
+  const node = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "dav-registry-" + id);
+  async function read(value: unknown, code = 200) {
+    current = value;
+    status = code;
+    await (node("reload") ?? node("open"))!.props.onClick();
+    await flush();
+  }
+  async function register() {
+    node("collection")!.props["onUpdate:modelValue"](saved.collection);
+    node("ca")!.props["onUpdate:modelValue"]("fixture CA only");
+    node("lan")!.props["onUpdate:modelValue"](true);
+    await flush();
+    node("pinned-ip")!.props["onUpdate:modelValue"](saved.privateIP);
+    await node("form")!.props.onSubmit({ preventDefault() {} });
+    await flush();
+    await host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.includes("Confirm registration"),
+      )!
+      .props.onClick();
+    await flush();
+    assert.ok(!node("form"));
+  }
+  await read(blank);
+  await register();
+  assert.deepEqual(seen, ["GET", "POST/preview", "POST/commit"]);
+  const result = () => node("readback")?.props["data-result"];
+  const body = () =>
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  await read(saved, 503);
+  assert.equal(result(), undefined);
+  assert.ok(!node("form"));
+  for (const delta of [
+    { caSha256: "a".repeat(64) },
+    { collection: saved.collection + "other/" },
+    { privateIP: "192.168.12.12" },
+    { privateIP: undefined },
+  ]) {
+    await read({ ...saved, ...delta });
+    assert.equal(result(), "different");
+    assert.match(body(), /original request is still unconfirmed/);
+    assert.ok(!body().includes("fixture CA only"));
+    assert.ok(!node("form"));
+  }
+  await read(saved);
+  assert.equal(result(), "matches");
+  assert.match(body(), /original request is still unconfirmed/);
+  await read(saved, 503);
+  assert.match(body(), /Registration is unconfirmed/);
+  assert.equal(result(), undefined);
+  await read(blank);
+  assert.equal(result(), "empty");
+  assert.ok(node("form"));
+  assert.deepEqual(seen.slice(3), Array(8).fill("GET"));
+  await register();
+  assert.deepEqual(seen.slice(-2), ["POST/preview", "POST/commit"]);
+  await read(saved, 403);
+  await read(saved);
+  assert.equal(result(), undefined);
+  await read(blank);
+  await register();
+  const late = read(null);
+  mounted.props.owner = "3".repeat(64);
+  await flush();
+  release!();
+  await late;
+  assert.equal(result(), undefined);
+  assert.ok(!body().includes(saved.collection));
+  assert.ok(node("open"));
+  assert.equal(seen.filter((x) => x === "POST/commit").length, 3);
+});

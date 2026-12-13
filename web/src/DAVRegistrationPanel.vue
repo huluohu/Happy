@@ -16,6 +16,7 @@ const props = defineProps<{
   active: boolean;
   locale: Locale;
   session: string;
+  owner?: string;
 }>();
 const copy = computed(() => davRegistryCopy[props.locale]);
 const files = computed(() => fileMessages[props.locale]);
@@ -26,6 +27,28 @@ const review = ref<DAVRegistryReview | null>(null);
 const busy = ref(false);
 const knownError = ref("");
 const uncertain = ref(false);
+// Status is the current selection, not a receipt for a specific commit.
+// Retain only public fields within the original mounted authority.
+type PublicSource = Pick<
+  DAVRegistryState,
+  "collection" | "caSha256" | "privateLan" | "privateIP"
+>;
+const original = ref<Readonly<PublicSource> | null>(null);
+function sameSource(current: DAVRegistryState, expected: PublicSource) {
+  return (
+    current.configured &&
+    current.collection === expected.collection &&
+    current.caSha256 === expected.caSha256 &&
+    current.privateLan === expected.privateLan &&
+    current.privateIP === expected.privateIP
+  );
+}
+const observation = computed(() => {
+  if (!original.value || !state.value || busy.value || !enabled.value)
+    return null;
+  if (!state.value.configured) return "empty";
+  return sameSource(state.value, original.value) ? "matches" : "different";
+});
 const collection = ref("");
 const caPEM = ref("");
 const privateLan = ref(false);
@@ -44,12 +67,15 @@ function clearDraft() {
 function reset() {
   pending?.abort();
   pending = null;
+  original.value = null;
   opened.value = busy.value = uncertain.value = false;
   knownError.value = "";
   state.value = review.value = null;
   clearDraft();
 }
-watch(() => [props.active, props.session], reset, { flush: "sync" });
+watch(() => [props.active, props.session, props.owner], reset, {
+  flush: "sync",
+});
 onUnmounted(reset);
 watch(
   [collection, caPEM, privateLan, privateIP],
@@ -100,6 +126,7 @@ function failed(reason: string) {
   knownError.value = reason;
   if (reason === "files_forbidden" || reason === "dav_registry_not_enabled") {
     state.value = review.value = null;
+    original.value = null;
     clearDraft();
   } else if (reason === "dav_registry_conflict") {
     state.value = review.value = null;
@@ -109,6 +136,7 @@ async function check() {
   const req = start();
   if (!req) return;
   opened.value = true;
+  if (original.value) uncertain.value = true;
   // A new read supersedes the old approval even if no reply arrives.
   // Keep any unknown commit unresolved until a current status is read.
   state.value = review.value = null;
@@ -166,6 +194,7 @@ async function preview() {
       privateLan.value === draft.privateLan &&
       (privateLan.value ? privateIP.value : "") === (draft.privateIP ?? "")
     ) {
+      original.value = null;
       review.value = approved;
       void nextTick(() => {
         if (
@@ -199,14 +228,7 @@ async function register() {
     const session = props.session;
     const stored = await commitDAVRegistry(approved.id, session, req.signal);
     if (!live(req)) return;
-    if (
-      !stored.configured ||
-      stored.collection !== approved.collection ||
-      stored.caSha256 !== approved.caSha256 ||
-      stored.privateLan !== approved.privateLan ||
-      stored.privateIP !== approved.privateIP
-    )
-      throw Error("dav_registry_unconfirmed");
+    if (!sameSource(stored, approved)) throw Error("dav_registry_unconfirmed");
     const held = document
       .getElementById("dav-registry-review")
       ?.contains(document.activeElement);
@@ -235,6 +257,16 @@ async function register() {
         failed(value);
       } else {
         if (value === "dav_registry_not_enabled") failed(value);
+        else {
+          const { collection, caSha256, privateLan, privateIP } = approved;
+          original.value = Object.freeze({
+            collection,
+            caSha256,
+            privateLan,
+            privateIP,
+          });
+          clearDraft();
+        }
         uncertain.value = true;
       }
     }
@@ -270,6 +302,14 @@ async function register() {
         {{ label(knownError) }}
       </p>
       <p v-if="uncertain" role="alert">{{ copy.unknown }}</p>
+      <p
+        v-if="observation"
+        data-testid="dav-registry-readback"
+        :data-result="observation"
+        role="status"
+      >
+        {{ copy[observation] }}
+      </p>
       <div v-if="state?.configured">
         <p ref="savedStatus" tabindex="-1" role="status">
           {{ copy.configured }}

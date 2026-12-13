@@ -1164,6 +1164,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
     <summary>{{ labels[0] }}</summary>
     <p>{{ labels[1] }}</p>
     <DAVRegistrationPanel
+      :owner="owner"
       :locale="locale"
       :active="enabled"
       :session="session"

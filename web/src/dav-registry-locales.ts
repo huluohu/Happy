@@ -1,6 +1,11 @@
 import type { Locale } from "./preferences.ts";
 
 const en = {
+  matches: "Saved settings match. The original request is still unconfirmed.",
+  different:
+    "Saved settings differ. The original request is still unconfirmed.",
+  empty:
+    "No source is saved. Review again before registering. The original request is still unconfirmed.",
   open: "Source settings",
   reload: "Read saved source",
   intro:
@@ -28,6 +33,9 @@ type Copy = typeof en;
 export const davRegistryCopy: Record<Locale, Copy> = {
   en,
   "zh-Hans": {
+    matches: "当前保存的来源与核对内容一致。原登记请求的结果仍未确认。",
+    different: "当前保存的来源与核对内容不同。原登记请求的结果仍未确认。",
+    empty: "当前未保存来源，重新登记前须再次核对。原登记请求的结果仍未确认。",
     open: "来源设置",
     reload: "读取已保存来源",
     intro: "登记一个只读来源。登记时不访问上游。",
@@ -49,6 +57,9 @@ export const davRegistryCopy: Record<Locale, Copy> = {
     unknown: "登记结果未确认。请先读取已保存来源，不要直接重试。",
   },
   "zh-Hant": {
+    matches: "目前儲存的來源與核對內容一致。原登記請求的結果仍未確認。",
+    different: "目前儲存的來源與核對內容不同。原登記請求的結果仍未確認。",
+    empty: "目前未儲存來源，重新登記前須再次核對。原登記請求的結果仍未確認。",
     open: "來源設定",
     reload: "讀取已儲存來源",
     intro: "登記一個唯讀來源。登記時不存取上游。",
@@ -70,6 +81,9 @@ export const davRegistryCopy: Record<Locale, Copy> = {
     unknown: "登記結果尚未確認。請先讀取已儲存來源，再決定是否重試。",
   },
   "lzh-Hant": {
+    matches: "今所存與所核相合。前請之果尚未明。",
+    different: "今所存與所核相異。前請之果尚未明。",
+    empty: "今未存源，復登須再核。前請之果尚未明。",
     open: "置源",
     reload: "讀已存之源",
     intro: "登一源，惟可讀；登時不往其源。",
@@ -91,6 +105,12 @@ export const davRegistryCopy: Record<Locale, Copy> = {
     unknown: "登源之果未明，先讀已存之源，勿徑復行。",
   },
   fr: {
+    matches:
+      "Les réglages enregistrés concordent. La réponse à la demande initiale reste incertaine.",
+    different:
+      "Les réglages enregistrés diffèrent. La réponse à la demande initiale reste incertaine.",
+    empty:
+      "Aucune source enregistrée. Vérifiez à nouveau avant tout enregistrement. La réponse à la demande initiale reste incertaine.",
     open: "Paramètres de la source",
     reload: "Lire la source enregistrée",
     intro:
@@ -117,6 +137,12 @@ export const davRegistryCopy: Record<Locale, Copy> = {
       "Enregistrement non confirmé. Consultez la source enregistrée avant de réessayer.",
   },
   eo: {
+    matches:
+      "La konservitaj agordoj kongruas. La origina peto ankoraŭ ne estas konfirmita.",
+    different:
+      "La konservitaj agordoj malsamas. La origina peto ankoraŭ ne estas konfirmita.",
+    empty:
+      "Neniu fonto estas konservita. Kontrolu denove antaŭ registrado. La origina peto ankoraŭ ne estas konfirmita.",
     open: "Agordoj de la fonto",
     reload: "Legi la konservitan fonton",
     intro: "Registru unu nurlegan fonton. Registrado ne kontaktas la fonton.",
