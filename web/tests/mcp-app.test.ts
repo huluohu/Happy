@@ -538,3 +538,75 @@ test("service review cancellation keeps its authorized read without dispatch", a
   assert.equal(x.h.id("mcp-revoke-" + row.id).props.disabled, false);
   assert.equal(x.root().mcpRecovery.value, null);
 });
+
+test("a superseded direct owner inventory cannot reopen its stale grant after a same-account App refresh", async (t) => {
+  const original = accessRow(19, ["alpha"]);
+  const opts = { items: [original], waitList: false, holdState: false };
+  const x = setup(t, opts);
+  await flush();
+  x.root().navigate("mcp");
+  await flush();
+  const old = x.h.id("mcp-revoke-" + original.id);
+  assert.equal(old.props.disabled, false);
+
+  opts.waitList = true;
+  const reread = click(x.h.id("mcp-refresh"));
+  await flush();
+  opts.holdState = true;
+  const refresh = x.root().refresh();
+  await flush();
+  assert.equal(x.root().stateReadStatus.value, "reading");
+  opts.items = [{ ...original, status: "revoked" }, accessRow(20, ["alpha"])];
+  opts.waitList = false;
+  x.release();
+  await reread;
+  await flush();
+  opts.holdState = false;
+  x.releaseState();
+  await refresh;
+  await flush();
+  assert.equal(x.root().stateReadStatus.value, "current");
+  const revived = x.h
+    .nodes()
+    .find((n) => n.props.id === "mcp-revoke-" + original.id);
+  if (revived && !revived.props.disabled) await click(revived);
+  assert.ok(
+    !x.h.nodes().some((n) => n.props.id === "mcp-review"),
+    "the prior list enabled a stale revoke review after an interrupted refresh",
+  );
+  assert.deepEqual(inventoryIds(x), []);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "list"],
+  );
+  await click(x.h.id("mcp-refresh"));
+  await flush();
+  assert.equal(x.h.id("mcp-revoke-" + original.id).props.disabled, true);
+  await click(old);
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "mcp-review"));
+  await click(x.h.id("mcp-revoke-" + opts.items[1]!.id));
+  x.h.id("mcp-review");
+  assert.equal(x.root().mcpRecovery.value, null);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "list", "list"],
+  );
+});
+
+test("a detached direct-list click must not re-open an old grant after a newer server observation", async (t) => {
+  const original = accessRow(22, ["alpha"]);
+  const opts = { items: [original] };
+  const x = setup(t, opts);
+  await flush();
+  x.root().navigate("mcp");
+  await flush();
+  const old = x.h.id("mcp-revoke-" + original.id);
+  opts.items = [accessRow(23, ["alpha"])];
+  await click(x.h.id("mcp-refresh"));
+  await click(old);
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "mcp-review"));
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "list"],
+  );
+});

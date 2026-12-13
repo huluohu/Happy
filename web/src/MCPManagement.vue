@@ -420,7 +420,9 @@ function deliveredCredentialRetired(value: MCPList): boolean {
 async function read() {
   if (!current() || reading.value || busy.value) return;
   const s = capture();
-  if (serviceFilter.value) list.value = null;
+  // A manual refresh supersedes the prior observation even when a
+  // concurrent owner state read makes its replacement unusable.
+  list.value = null;
   approval.invalidate();
   reduction.invalidate();
   reading.value = true;
@@ -433,7 +435,10 @@ async function read() {
     if (valid(s)) list.value = null;
     report(e, s, "inventory");
   } finally {
-    if (owns(s)) reading.value = false;
+    if (owns(s)) {
+      reading.value = false;
+      if (!list.value) inventoryError.value = true;
+    }
   }
 }
 async function finishReceiptView(
@@ -522,7 +527,7 @@ function canRevoke(item: MCPGrant) {
   return (
     current() &&
     item.status === "active" &&
-    (!serviceFilter.value || inventory.value.includes(item)) &&
+    inventory.value.includes(item) &&
     list.value?.available === true &&
     list.value.configVersion === props.context.configVersion &&
     !busy.value &&
