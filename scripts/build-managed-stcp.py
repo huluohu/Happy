@@ -50,7 +50,7 @@ def stage(archive, work):
     # Build the helper against FRP's locked graph. Happy itself only sees
     # its own go.mod and does not import the modified upstream server.
     src = work / 'helper'
-    for rel in ('internal/frpingress', 'cmd/happy-frp-managed-helper'):
+    for rel in HELPER_DIRS:
         (src / rel).mkdir(parents=True)
         for path in (ROOT / rel).glob('*.go'):
             shutil.copyfile(path, src / rel / path.name)
@@ -512,7 +512,50 @@ def native_publisher(*, require_exclusive=False):
     return publish
 
 
-def build_pair(archive, arch, output, *, check_inputs=False, stamp_owner=False):
+HELPER_DIRS = ('internal/frpingress', 'cmd/happy-frp-managed-helper')
+
+
+def tracked_helper(commit):
+    if not re.fullmatch('[0-9a-f]{40}', commit):
+        raise ValueError('invalid helper source commit')
+    tree = subprocess.check_output(['git', '--no-optional-locks', '--no-replace-objects',
+                                    'ls-tree', '-rz', commit, '--', *HELPER_DIRS], cwd=ROOT)
+    expected = {}
+    for row in tree.split(b'\0'):
+        if not row:
+            continue
+        fields, name = row.split(b'\t', 1)
+        path = Path(os.fsdecode(name))
+        if str(path.parent) not in HELPER_DIRS or not path.name.endswith('.go'):
+            continue
+        mode, kind, oid = fields.split()
+        if mode not in (b'100644', b'100755') or kind != b'blob' or path in expected:
+            raise ValueError('invalid tracked helper source')
+        expected[path] = oid.decode('ascii')
+    if {str(path.parent) for path in expected} != set(HELPER_DIRS):
+        raise ValueError('missing tracked helper source')
+    return expected
+
+
+def verify_helper_source(root, expected):
+    # git status alone does not report ignored .go files. The helper is
+    # built from a separate, non-VCS projection, so check both file sets.
+    actual = {}
+    for folder in HELPER_DIRS:
+        directory = root / folder
+        if directory.resolve() != directory or not directory.is_dir():
+            raise ValueError('invalid helper source directory')
+        for path in directory.glob('*.go'):
+            rel = path.relative_to(root)
+            if rel not in expected or path.is_symlink() or not path.is_file():
+                raise ValueError('unexpected helper source file')
+            raw = path.read_bytes()
+            actual[rel] = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
+    if actual != expected:
+        raise ValueError('helper source differs from reviewed commit')
+
+
+def build_pair(archive, arch, output, *, check_inputs=False, stamp_owner=False, source_commit=None):
     if not check_inputs:
         publish = native_publisher()
     env = dict(os.environ, GOENV='off', GOWORK='off', GOFLAGS='', GOTOOLCHAIN='local',
@@ -532,7 +575,13 @@ def build_pair(archive, arch, output, *, check_inputs=False, stamp_owner=False):
     if dest and (dest.exists() or dest.is_symlink() or not dest.parent.is_dir()):
         raise ValueError('output must be a fresh directory under an existing directory')
     with tempfile.TemporaryDirectory(dir=dest.parent if dest else None) as tmp:
+        if source_commit is not None:
+            expected = tracked_helper(source_commit)
+            verify_helper_source(ROOT, expected)
         src, vendor = stage(archive, Path(tmp))
+        if source_commit is not None:
+            verify_helper_source(src, expected)
+            verify_helper_source(ROOT, expected)
         helper = './cmd/happy-frp-managed-helper'
         tag = '-tags=happy_managed_stcp_helper'
         subprocess.run(['go', 'list', '-buildvcs=false', '-mod=readonly', '-deps', tag, helper],

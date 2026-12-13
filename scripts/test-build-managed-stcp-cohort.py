@@ -167,9 +167,76 @@ class Cohort(unittest.TestCase):
         if arch == 'arm64' and self.bad == 'checker':
             (dest.parent/'build-managed-stcp.py').write_bytes(b'changed')
 
+    def test_exact_tracked_helper_projection_for_both_targets(self):
+        import hashlib
+        folders = ('internal/frpingress', 'cmd/happy-frp-managed-helper')
+        for name in folders:
+            (self.checkout / name).mkdir(parents=True)
+            (self.checkout / name / 'main.go').write_bytes(b'package example\n')
+        data = b'package example\n'
+        object_id = hashlib.sha1(b'blob 16\0' + data).hexdigest()
+        def inputs(argv, **kw):
+            if argv[0] == 'go':
+                self.assertEqual(argv, ['go', 'env', 'GOVERSION'])
+                return b'go1.27.4'
+            self.assertEqual(argv, ['git', '--no-optional-locks', '--no-replace-objects',
+                                    'ls-tree', '-rz', self.commit, '--', *folders])
+            self.assertEqual(kw['cwd'], self.checkout)
+            return b''.join(f'100644 blob {object_id}\t{name}/main.go\0'.encode()
+                            for name in folders)
+
+        def stage(archive, work):
+            calls.append('copy')
+            target = work / 'helper'
+            for name in folders:
+                shutil.copytree(self.checkout / name, target / name)
+            copied = target / folders[0] / 'main.go'
+            if drift == 'changed-copy':
+                copied.write_bytes(b'package different\n')
+            if drift == 'extra-copy':
+                (copied.parent / 'extra.go').write_bytes(data)
+            if drift == 'changed-checkout':
+                source.write_bytes(b'package other\n')
+            return target, work
+
+        source = self.checkout / folders[0] / 'main.go'
+        local = source.parent / 'local.go'
+        with patch.dict(cohort.build_pair.__globals__, {'ROOT':self.checkout, 'stage':stage}), \
+             patch.object(cohort.subprocess, 'check_output', inputs), \
+             patch.object(cohort.subprocess, 'run') as listing, patch('builtins.print'):
+            for arch in ('amd64', 'arm64'):
+                for drift in ('', 'extra', 'changed', 'missing', 'changed-copy',
+                              'extra-copy', 'changed-checkout'):
+                    with self.subTest(arch=arch, drift=drift):
+                        source.write_bytes(data)
+                        local.unlink(missing_ok=True)
+                        if drift == 'extra':
+                            local.write_bytes(data)
+                        if drift == 'changed':
+                            source.write_bytes(b'package another\n')
+                        if drift == 'missing':
+                            source.unlink()
+                        calls = []
+                        listing.reset_mock()
+                        def invoke():
+                            cohort.build_pair(self.root/'fixture.zip', arch, None, check_inputs=True,
+                                              stamp_owner=True, source_commit=self.commit)
+                        if not drift:
+                            invoke()
+                            self.assertEqual(listing.call_count, 1)
+                            self.assertEqual(listing.call_args.args[0][:2], ['go', 'list'])
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'helper source'):
+                                invoke()
+                            listing.assert_not_called()
+                        self.assertEqual(calls, [] if drift in ('extra', 'changed', 'missing') else ['copy'])
+
     def invoke(self, clients=None, checker=False):
+        def checked(*args, **kwargs):
+            self.assertEqual(kwargs.get('source_commit'), self.commit)
+            self.build(*args, **kwargs)
         with patch.object(cohort, 'HELPER_DEPS_SHA256', FIXTURE_PIN, create=True), \
-             patch.object(cohort,'ROOT',self.checkout), patch.object(cohort,'build_pair',self.build), \
+             patch.object(cohort,'ROOT',self.checkout), patch.object(cohort,'build_pair',checked), \
              patch.object(cohort.subprocess, 'check_output', self.git), patch.object(cohort.subprocess, 'run', self.npm):
             cohort.assemble(self.root/'pinned.zip', self.commit, self.dest, clients=clients, systemd_checker=checker)
 

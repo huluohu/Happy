@@ -300,7 +300,7 @@ def assemble(archive, commit, dest, *, clients=None, systemd_checker=False):
         for arch in ARCHES:
             need(source(commit) == tree and web_digest(dist) == web, 'build inputs changed')
             bundle = stage / arch
-            build_pair(archive, arch, bundle, stamp_owner=True)
+            build_pair(archive, arch, bundle, stamp_owner=True, source_commit=commit)
             pins[arch] = bundle_pin(bundle, arch)
             for name in ('happy', 'happy-frp-managed-helper'):
                 inspect(bundle / name, arch, commit)
