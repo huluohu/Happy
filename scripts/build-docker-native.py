@@ -268,6 +268,10 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None)
     plan = PLANNER['plan'](ROOT, revision, repository)
     require(type(source['sourceDateEpoch']) is int and source['sourceDateEpoch'] == plan['source_date_epoch'],
             'native source epoch differs from the selected Docker commit')
+    # Native Git metadata may reflect a local replacement commit with the
+    # same revision and time. Compare the tree used by Git archive itself.
+    tree = PLANNER['git'](ROOT, 'rev-parse', '--verify', revision + '^{tree}').strip().decode('ascii')
+    require(source['sourceTree'] == tree, 'native source tree differs from the selected Docker commit')
     # Validate BOTH build records, ELF machines, Go targets and VCS stamps before invoking Buildx.
     products = {arch: NATIVE['verified_program'](ROOT, version, arch, 'product', source)
                 for arch in PLANNER['ARCHES']}

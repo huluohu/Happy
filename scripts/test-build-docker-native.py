@@ -553,6 +553,28 @@ class NativeDistribution(unittest.TestCase):
         arm.write_bytes(arm.read_bytes() + b'changed')
         cli('amd64', ids['amd64'])
 
+    def test_native_export_refuses_other_tree_at_the_same_revision_and_epoch(self):
+        tool = runpy.run_path(str(TOOL))
+        build = tool['build']
+        build.__globals__['ROOT'] = self.root
+        original = tool['NATIVE']['source_identity'](self.root)
+        # Two actual trees in the disposable repo. The native checkout sees
+        # the locally replaced commit; Docker archives the original revision.
+        (self.root / 'Dockerfile').write_text('FROM scratch\n# alternate tree\n')
+        self.git('add', 'Dockerfile')
+        other_tree = self.git('write-tree')
+        self.assertNotEqual(original['sourceTree'], other_tree)
+        with patch.dict(os.environ, GIT_COMMITTER_DATE='@' + str(original['sourceDateEpoch']) + ' +0000'):
+            other = self.git('commit-tree', other_tree, '-m', 'local source view')
+        self.git('replace', self.rev, other)
+        self.assertEqual(tool['NATIVE']['source_identity'](self.root), dict(original, sourceTree=other_tree))
+        self.assertEqual(self.git('--no-replace-objects', 'rev-parse', 'HEAD^{tree}'), original['sourceTree'])
+        with patch.dict(tool['NATIVE'], verified_program=lambda *_: self.fail('attempted product intake')):
+            for layout in (False, True):
+                with self.subTest(oci_layout=layout), self.assertRaisesRegex(ValueError, 'source tree differs'):
+                    build('v1', self.rev, 'example/happy', oci_layout=layout)
+        self.assertFalse((self.root / 'bin/packages/happy-docker-v1').exists())
+
     def test_native_export_refuses_record_timestamp_drift_before_products_or_buildx(self):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
