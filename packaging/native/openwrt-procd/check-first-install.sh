@@ -108,16 +108,20 @@ parse_openwrt_release() {
 		}'
 }
 
+stock_header() {
+	[ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || exit 1
+	shape='%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
+	before=$(stat -c "$shape" "$file") || exit 1
+	case "$before" in 'regular file:0:0:644:1:'*|'regular file:0:0:444:1:'*|'regular file:0:0:600:1:'*|'regular file:0:0:400:1:'*) ;; *) exit 1 ;; esac
+}
+
 read_stock_release() (
 	file=/etc/openwrt_release
 	for dir in / /etc; do
 		[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
 		case "$(stat -c '%u:%g:%a' "$dir")" in 0:0:755|0:0:750|0:0:711|0:0:700) ;; *) exit 1 ;; esac
 	done
-	[ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || exit 1
-	shape='%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
-	before=$(stat -c "$shape" "$file") || exit 1
-	case "$before" in 'regular file:0:0:644:1:'*|'regular file:0:0:444:1:'*|'regular file:0:0:600:1:'*|'regular file:0:0:400:1:'*) ;; *) exit 1 ;; esac
+	stock_header || exit 1
 	bytes=${before##*:}
 	case "$bytes" in ''|*[!0-9]*) exit 1 ;; esac
 	[ "$bytes" -gt 0 ] && [ "$bytes" -le 4096 ] || exit 1
@@ -135,10 +139,7 @@ verify_stock_package_arch() (
 		[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
 		case "$(stat -c '%u:%g:%a' "$dir")" in 0:0:755|0:0:750|0:0:711|0:0:700) ;; *) exit 1 ;; esac
 	done
-	[ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || exit 1
-	shape='%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
-	before=$(stat -c "$shape" "$file") || exit 1
-	case "$before" in 'regular file:0:0:644:1:'*|'regular file:0:0:444:1:'*|'regular file:0:0:600:1:'*|'regular file:0:0:400:1:'*) ;; *) exit 1 ;; esac
+	stock_header || exit 1
 	[ "${before##*:}" = "$(( ${#1} + 1 ))" ] || exit 1
 	exec 3< "$file"
 	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] || exit 1
@@ -180,8 +181,24 @@ happy_split_uci() (
 
 recovery_config() (
 	local view
-	view="$(happy_split_uci)" || return 1
+	if [ -n "${pin:-}" ]; then
+		view="$(happy_split_uci plan "$port:https")" || return 1
+	else
+		view="$(happy_split_uci)" || return 1
+	fi
 	[ "$view" = "split $(lower_uuid "$1") $(lower_uuid "$2")" ]
+)
+
+receipt() (
+	file=/etc/config/happy
+	stock_header || exit 1
+	exec 3<"$file"
+	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] &&
+	recovery_config "$1" "$2" && sum=$(sha256sum <&3) &&
+	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] &&
+	[ "$(stat -c "$shape" "$file")" = "$before" ] || exit 1
+	sum=${sum%% *}
+	[ "${pin:-$sum}" = "$sum" ] && echo "$sum"
 )
 
 first_enrollment_clear() {
@@ -240,12 +257,20 @@ elf_stamp() (
 	printf '%s\n' "$s"
 )
 
-elf=
+elf= pin=
 if [ "${1:-}" = --verify-split-recovery ]; then
 	check_mode=split-recovery
 	shift
+elif [ "${1:-}" = --verify-disabled-restore ]; then
+	[ "$#" = 6 ] || refuse 'expected APP_UUID FILES_UUID PORT UCI_SHA256 ELF_SHA256'
+	check_mode=split-recovery
+	port=$4 pin=$5 elf=$6
+	case "$port" in ''|0*|*[!0-9]*) refuse 'invalid port';; esac
+	[ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] &&
+		[ "${#pin}" = 64 ] || refuse 'invalid restore approvals'
+	set -- "$2" "$3" "$elf"
 fi
-if [ "$check_mode" = first-install ] && [ "$#" = 3 ]; then
+if [ "$#" = 3 ] && { [ "$check_mode" = first-install ] || [ -n "$pin" ]; }; then
 	elf=$3
 	case "$elf" in *[!0-9a-f]*) refuse 'invalid approved ELF digest';; esac
 	[ "${#elf}" = 64 ] || refuse 'invalid approved ELF digest'
@@ -273,20 +298,7 @@ timeout -k 1 1 /bin/sh -c : >/dev/null 2>&1 || refuse 'working coreutils-timeout
 [ "$(stat -c '%u:%g:%a' /usr/sbin/happy)" = 0:0:755 ] || refuse 'invalid installed Happy binary ownership'
 [ -z "$elf" ] || elf_before=$(elf_stamp "$elf") || refuse 'installed Happy differs from approved ELF'
 if [ "$check_mode" = split-recovery ]; then
-	[ -d /etc/config ] && [ ! -L /etc/config ] &&
-		[ "$(readlink -f /etc/config)" = /etc/config ] || refuse 'restored UCI directory is missing or aliased'
-	case "$(stat -c '%u:%g:%a' /etc/config)" in
-		0:0:700|0:0:711|0:0:750|0:0:755) ;;
-		*) refuse 'restored UCI directory has unsafe ownership or mode' ;;
-	esac
-	[ -f /etc/config/happy ] && [ ! -L /etc/config/happy ] &&
-		[ "$(readlink -f /etc/config/happy)" = /etc/config/happy ] || refuse 'restored Happy UCI file is missing or aliased'
-	case "$(stat -c '%u:%g:%a' /etc/config/happy)" in
-		0:0:600|0:0:644) ;;
-		*) refuse 'restored Happy UCI file has unsafe ownership or mode' ;;
-	esac
-	restored_config=$(sha256sum /etc/config/happy) || refuse 'cannot read restored Happy UCI checksum'
-	recovery_config "$1" "$2" || refuse 'restored Happy UCI does not match both approved UUIDs'
+	restored_config=$(receipt "$1" "$2") || refuse 'restored UCI does not match approval'
 else
 	[ "$(happy_split_uci disabled)" = disabled ] ||
 		refuse 'keep Happy disabled in both committed and effective UCI during first enrollment'
@@ -320,24 +332,28 @@ else
 fi
 verify_stock_package_arch "$abi" || refuse 'stock APK package architecture changed during inspection'
 if [ "$check_mode" = split-recovery ]; then
-	recovery_config "$1" "$2" && [ ! -L /etc/config/happy ] &&
-		[ "$(sha256sum /etc/config/happy)" = "$restored_config" ] || refuse 'restored Happy UCI changed during inspection'
+	again=$(receipt "$1" "$2") && [ "$again" = "$restored_config" ] || refuse 'restored Happy UCI changed during inspection'
 	restored_enrollment_custody "$state" "$uid" "$gid" || refuse 'restored enrollment changed during inspection'
 fi
 [ "$(check_block "$app_device" "$1")" = "$app_block" ] &&
 	[ "$(check_block "$files_device" "$2")" = "$files_block" ] ||
 	refuse 'filesystem UUID or block-device identity changed during inspection'
 [ "$(mount_record /proc/self/mountinfo "$app")" = "$ar" ] && [ "$(mount_record /proc/self/mountinfo "$files")" = "$ur" ] || refuse 'mount identities changed during inspection'
+if [ -n "$elf" ]; then
+	[ "$(elf_stamp "$elf")" = "$elf_before" ] || refuse 'installed Happy ELF changed during preflight'
+fi
 if [ "$check_mode" = split-recovery ]; then
 	[ "$(restored_files "$state" "$files" "$uid" "$gid")" = "$folder_stamp" ] ||
 		refuse 'restored file library changed during inspection'
+	if [ -n "$pin" ]; then
+		printf 'Approved disabled HTTPS settings and ELF match.\n'
+	fi
 	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"
 else
 	first_enrollment_clear "$state"
 	[ "$(happy_split_uci disabled)" = disabled ] ||
 		refuse 'committed or effective activation changed during inspection'
 	if [ -n "$elf" ]; then
-		[ "$(elf_stamp "$elf")" = "$elf_before" ] || refuse 'installed Happy ELF changed during preflight'
 		printf 'Installed Happy matches the independently approved ELF.\n'
 	fi
 	printf 'Happy first-install preflight passed for %s; no files modified and no service started.\n' "$abi"

@@ -12,7 +12,7 @@ MAIN = 'if [ "${1:-}" = --verify-split-recovery ]; then'
 
 
 class RestoreStatePreflightTests(unittest.TestCase):
-    def invoke(self, fault=None, recover=True, remount=None, late_block=None, elf=None, arch="aarch64"):
+    def invoke(self, fault=None, recover=True, remount=None, late_block=None, elf=None, arch="aarch64", strict=False):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             state = root / "mnt/happy-data/state"
@@ -21,6 +21,14 @@ class RestoreStatePreflightTests(unittest.TestCase):
             config = root / "etc/config/happy"
             config.parent.mkdir(parents=True)
             config.write_text("synthetic split")
+            if strict:
+                from test_disabled_restore import run
+                prepared = run()
+                self.assertEqual(prepared.returncode, 0, prepared.stderr)
+                config.write_bytes(prepared.stdout)
+                if fault == "other-copy":
+                    config.write_bytes(prepared.stdout + b"\n")
+            config.chmod(0o600)
             executable = root / "usr/sbin/happy"
             executable.parent.mkdir(parents=True)
             elf_payload = fixture_elf(62 if arch == "x86_64" else 183)
@@ -127,6 +135,13 @@ check_block() {
     printf '9:1:8:%s\n' "$stamp"
 }
 happy_split_uci() {
+    if [ "${QA_STRICT:-}" = yes ]; then
+        [ "$*" = "plan 17007:https" ] || return 1
+        case "$QA_ACTIVATION" in
+            saved-active|effective-active|wrong-port|plaintext) return 1;;
+            late-active) [ ! -f "$QA_MOUNT_CALLS" ] || return 1;;
+        esac
+    fi
     if [ "${1:-}" = disabled ]; then
         [ "$QA_ACTIVATION" != saved-active ] || return 1
         if [ "$QA_ACTIVATION" = late-active ] && [ -f "$QA_MOUNT_CALLS" ]; then return 1; fi
@@ -134,13 +149,22 @@ happy_split_uci() {
     else printf 'split %s %s\n' "$QA_APP" "$QA_FILES"; fi
 }
 uci() { [ "$*" = "-q get happy.main.enabled" ] && echo 0; }
-timeout() { [ "$*" = "-k 1 8 sha256sum /proc/self/fd/3" ] || return 91; shift 3; "$@"; }
+timeout() {
+    case "$*" in
+        "-k 1 1 /bin/sh -c :"|"-k 1 8 sha256sum /proc/self/fd/3") shift 3; "$@" ;;
+        *) return 91 ;;
+    esac
+}
 qa_start_stop_daemon() { return 92; }
 stat() {
  fmt=$2; f=$3
  case "$fmt" in
  '%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s')
    shape=$(command stat "$1" '%F:%a:%h:%d:%i:%Y:%Z:%s' "$f") || return 1
+   if [ "$(readlink -f "$f")" = "$QA_UCI" ]; then
+       printf '%s:0:0:%s\n' "${shape%%:*}" "${shape#*:}"
+       return
+   fi
    printf '%s:111:111:%s\n' "${shape%%:*}" "${shape#*:}" ;;
  '%u:%g:%a'|'%u:%g:%a:%h'|'%u:%g:%a:%h:%d:%i:%y:%z:%s')
    shape=$(command stat "$1" "${fmt#%u:%g:}" "$f") || return 1
@@ -154,12 +178,15 @@ stat() {
             source = source.replace(MAIN, stubs + "\n" + MAIN)
             args = ["--verify-split-recovery"] if recover else []
             args += [APP, FILES]
+            if strict:
+                args = ["--verify-disabled-restore", APP, FILES, "17007",
+                        hashlib.sha256(prepared.stdout).hexdigest()]
             if elf is not None:
                 args.append(hashlib.sha256(elf_payload).hexdigest() if elf == "exact" else elf)
-            return subprocess.run(["/bin/sh", "-s", "--", *args],
-                                  env={**os.environ, "QA_APP": APP, "QA_FILES": FILES,
+            result = subprocess.run(["/bin/sh", "-s", "--", *args],
+                                  env={**os.environ, "QA_STRICT": "yes" if strict else "", "QA_APP": APP, "QA_FILES": FILES,
                                        "QA_ARCH": "x86_64" if arch == "x86_64" else "aarch64_generic",
-                                       "QA_MACHINE": arch, "QA_BINARY": str(executable),
+                                       "QA_UCI": str(config), "QA_MACHINE": arch, "QA_BINARY": str(executable),
                                        "QA_ELF_LATE": "yes" if fault == "elf-late" else "",
                                        "QA_MOUNT_BEFORE": str(initial_mounts),
                                        "QA_MOUNT_AFTER": str(later_mounts),
@@ -172,6 +199,26 @@ stat() {
                                        "QA_LATE_BLOCK": late_block or "",
                                        "QA_ACTIVATION": fault or ""},
                                   input=source, text=True, capture_output=True)
+
+            if strict:
+                self.assertEqual(index.read_bytes(), b"opaque fixture index")
+                self.assertEqual(registration.read_bytes(), b"opaque fixture registration")
+                self.assertEqual(config.read_bytes(), prepared.stdout + (b"\n" if fault == "other-copy" else b""))
+            return result
+
+    def test_disabled_restore_keeps_both_roots_and_requires_approved_endpoint_and_program(self):
+        for arch in ("x86_64", "aarch64"):
+            good = self.invoke(strict=True, elf="exact", arch=arch)
+            self.assertEqual(good.returncode, 0, good.stderr)
+            self.assertIn("disabled", good.stdout)
+            for kwargs in ({"elf": None}, {"elf": "a" * 64}, {"remount": "files"},
+                           {"late_block": "app-replaced"},
+                           *({"fault": f} for f in ("other-copy", "saved-active", "effective-active",
+                                                    "late-active", "wrong-port", "plaintext",
+                                                    "elf-late", "folder-index-late"))):
+                with self.subTest(arch=arch, kwargs=kwargs):
+                    result = self.invoke(strict=True, arch=arch, **{"elf": "exact", **kwargs})
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
 
     def test_complete_synthetic_recovery_and_first_install_remain_distinct(self):
         for mode, message in ((True, "split-recovery"), (False, "first-install")):

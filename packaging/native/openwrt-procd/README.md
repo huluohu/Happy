@@ -198,6 +198,33 @@ sh "$TRUSTED_FIRST_INSTALL_CHECK" --verify-split-recovery "$APPROVED_APP_UUID" "
 Happy 的文件界面读回一份事先记录校验值的文件，不能仅凭启动成功确认恢复。
 
 
+### 升级或回滚后，核对原双盘 HTTPS 配置的禁用副本
+
+仅适用于 25.12.6、原来已登记双盘且采用六项标准 HTTPS 配置的安装。先在离线工作站核准
+原始 `/etc/config/happy` 字节备份的 SHA-256、两个 UUID 和原端口。在私有空目录执行：
+
+```sh
+umask 077
+set -C
+python3 "$TRUSTED_DIR/prepare-disabled-restore.py" --backup-sha256 "$APPROVED_BACKUP_SHA256" \
+  --approved-app-uuid "$APPROVED_APP_UUID" --approved-files-uuid "$APPROVED_FILES_UUID" \
+  --approved-port "$PORT" < saved-happy > disabled-happy && sha256sum disabled-happy
+```
+
+只接受命令成功且核对过的输出。把末行的摘要独立保存为 `DISABLED_SHA256`，它核对的是
+**禁用副本**，不是原启用文件，也不能在恢复后从设备反填。核对目标版本与原状态格式兼容，
+从独立核验的目标签名 APK 取得对应架构程序的 `ELF_SHA256`。保持服务与自启停止，
+由管理员另行还原该副本和原有两卷后，使用受信脚本：
+
+```sh
+sh ./check-first-install.sh --verify-disabled-restore "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID" \
+  "$PORT" "$DISABLED_SHA256" "$ELF_SHA256"
+```
+
+在原双卷检查之外，核对程序和配置摘要，以及已提交和生效的 UCI 都处于禁用状态、
+端口和 HTTPS 模式与批准值一致。失败时不要启动或重新初始化。检查不还原、不写盘，
+不代表 TLS 可用或用户文件内容完整；仍需按前述步骤检查存储并在获准启动后核对文件。
+
 ## OpenWrt 24.10 x86-64：离线 IPK 源
 
 OpenWrt 24.10.8 x86-64 已在官方固件虚拟机验证签名离线安装；未验证实体路由器。
