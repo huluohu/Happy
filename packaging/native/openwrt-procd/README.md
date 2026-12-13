@@ -309,6 +309,23 @@ python3 packaging/native/openwrt-procd/build-native-ipks.py \
 `OPENWRT_IPK_FEED` 指向对应架构的子目录，并按目标选择工具和参数。不要把父目录作为源。
 工具不核实 ImageBuilder 的官方身份，不授予设备安装或升级权限。
 
+需要在另一台 Linux 工作站复核留存的双架构源时，保留整个目录结构，使用同版本核验工具，
+另行取得经批准的回执摘要、Git 提交和树、版本、两个 ELF 摘要及公钥摘要。不要从待核副本
+自行计算替代批准值。使用独立可信的 ImageBuilder 和公钥，不需要签名私钥或原生构建目录：
+
+```sh
+python3 packaging/native/openwrt-procd/build-native-ipks.py --verify \
+  --pair "$OPENWRT_IPK_PAIR" --receipt-sha256 "$APPROVED_IPK_PAIR_SHA256" \
+  --revision "$APPROVED_COMMIT" --tree "$APPROVED_TREE" --version 1.0.0-r0 \
+  --amd64-host "$IPK_AMD64_HOST" --arm64-host "$IPK_ARM64_HOST" \
+  --amd64-sha256 "$APPROVED_AMD64_ELF_SHA256" --arm64-sha256 "$APPROVED_ARM64_ELF_SHA256" \
+  --public-key "$OPERATOR_IPK_PUBLIC_KEY" --public-key-sha256 "$APPROVED_KEY_SHA256"
+```
+
+两边都验签、核对包内容和清单，且留存文件未变化，才输出 `verified_openwrt_ipk_pair_sha256`
+及回执摘要。工具使用独立临时目录核验，不写留存目录，不重建、签名或安装。源码提交和树
+由独立批准的构建回执绑定，并非从 IPK 反推出的源码证明。
+
 在 Linux 上使用当前用户所有、权限为 0700 的父目录。构建器先在私有暂存目录回读文件、复验签名，
 再用 `renameat2(RENAME_NOREPLACE)` 整体发布；不支持该操作时不覆盖或逐个写入目标目录。
 在一个新的目录中输出 IPK、`Packages.gz`、`Packages.sig` 和校验清单，不输出私钥。

@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -139,7 +140,89 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     return hashlib.sha256(receipt).hexdigest()
 
 
+def verify(*, pair, receipt_sha256, revision, tree, version, amd64_host, arm64_host,
+           amd64_sha256, arm64_sha256, public_key, public_key_sha256):
+    """Read a relocated pair without access to the build checkout, records or signing key."""
+    approved = {"amd64": amd64_sha256, "arm64": arm64_sha256}
+    hosts = {"amd64": amd64_host, "arm64": arm64_host}
+    native.require(all(re.fullmatch("[a-f0-9]{40}", v) for v in (revision, tree)) and
+                   all(stage.SHA256.fullmatch(v) for v in (receipt_sha256, public_key_sha256, *approved.values()))
+                   and amd64_sha256 != arm64_sha256 and ipk.APK.VERSION.fullmatch(version),
+                   "Missing or ambiguous independent approvals")
+    pins = []
+
+    def pin(path, directory=False):
+        info = path.lstat()
+        native.require(path.resolve(strict=True) == path and
+                       (stat.S_ISDIR(info.st_mode) if directory else
+                        stat.S_ISREG(info.st_mode) and info.st_nlink == 1), "Unexpected path or alias")
+        pins.append((path, stage.input_stamp(info)))
+
+    pin(pair, True)
+    record = pair/"openwrt-ipk-pair.json"
+    native.require({p.name for p in pair.iterdir()} == {record.name, "x86_64", "aarch64_generic"},
+                   "Unexpected IPK pair layout")
+    pin(record)
+    raw = stage.read_input(record, 8192, observed=pins)
+    native.require(hashlib.sha256(raw).hexdigest() == receipt_sha256, "Receipt digest differs")
+    row = native.parse_closed_json(raw)
+    native.require(type(row) is dict and type(row.get("feeds")) is dict, "Invalid pair receipt")
+    pin(public_key)
+    public = stage.read_input(public_key, 4096, observed=pins)
+    native.require(hashlib.sha256(public).hexdigest() == public_key_sha256, "Public key differs")
+
+    # Use no path or command from the receipt. Pin both complete feeds
+    # before running either verifier, including the compressed index bytes.
+    feeds = {}
+    for arch, host in hosts.items():
+        label = ipk.opkg_arch("linux-" + arch)
+        folder = pair/label
+        pin(folder, True)
+        tool = ipk.host_usign(host)
+        native.require(host not in pair.parents and pair not in tool.parents, "Separate the tools and feeds")
+        pin(tool)
+        filename = f"happy_{version}_{label}.ipk"
+        item = row["feeds"].get(arch)
+        native.require(type(item) is dict and type(item.get("packageSha256")) is str and
+                       stage.SHA256.fullmatch(item["packageSha256"]), "Expected package SHA-256")
+        names = {filename, "Packages.gz", "Packages.sig", "manifest.json"}
+        native.require({p.name for p in folder.iterdir()} == names, "Unexpected retained feed layout")
+        for name in names:
+            pin(folder/name)
+        manifest = stage.read_input(folder/"manifest.json", 4096, observed=pins)
+        feeds[arch] = dict(architecture=label, manifestSha256=hashlib.sha256(manifest).hexdigest(),
+                           package=filename, packageSha256=item["packageSha256"],
+                           operatorPublicKeySha256=public_key_sha256, binarySha256=approved[arch])
+    expected = dict(format="happy-openwrt-24.10-ipk-pair-v1", version=version, source=revision,
+                    tree=tree, feeds=feeds, deviceQualification="not-run")
+    native.require(native.json_bytes(expected) == raw, "Pair differs from approved release")
+    for arch, host in hosts.items():
+        entry = feeds[arch]
+        checked = checked_feed(pair/entry["architecture"], host, public_key, public_key_sha256,
+                               "linux-" + arch, version, approved[arch], entry["packageSha256"], pins)
+        native.require(checked == entry, "Verified feed differs from pair receipt")
+    native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == stamp
+                       for path, stamp in pins), "Pair or trust inputs changed")
+    return receipt_sha256
+
+
+def verify_main(argv):
+    parser = argparse.ArgumentParser(prog="build-native-ipks.py --verify", allow_abbrev=False,
+                                     description="Verify two retained 24.10 feeds without building or signing.")
+    for name in ("receipt-sha256", "revision", "tree", "version", "amd64-sha256", "arm64-sha256", "public-key-sha256"):
+        parser.add_argument("--" + name, action=stage.SingleInput, required=True)
+    for name in ("pair", "amd64-host", "arm64-host", "public-key"):
+        parser.add_argument("--" + name, action=stage.SingleInput, required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        print("verified_openwrt_ipk_pair_sha256", verify(**vars(args)))
+    except (ValueError, OSError, EOFError, RecursionError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"OpenWrt IPK pair verification refused ({type(exc).__name__}).\n")
+
+
 def main():
+    if sys.argv[1:2] == ["--verify"]:
+        return verify_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("native-version", "version", "revision", "amd64-sha256", "arm64-sha256", "public-key-sha256"):
         parser.add_argument("--" + name, action="append", required=True)

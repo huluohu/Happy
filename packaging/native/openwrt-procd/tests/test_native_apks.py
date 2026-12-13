@@ -445,3 +445,95 @@ class NativeAPKs(unittest.TestCase):
                     self.assertEqual(list(self.output.iterdir()), [self.output/"keep"])
                 else:
                     self.assertFalse(self.output.exists())
+
+    def retained_pair(self):
+        script, tool = self.opkg_pair()
+        receipt = script.build(**self.options)
+        self.options["signing_key"].unlink()
+        self.patch(script, "build", side_effect=AssertionError("no rebuild"))
+        self.patch(script.ipk.APK, "read_signing_key", side_effect=AssertionError("no key"))
+        self.patch(script.native, "source_identity", side_effect=AssertionError("no checkout needed"))
+        self.patch(script.native, "verified_program", side_effect=AssertionError("no build records needed"))
+        tool.reset_mock()
+        args = {k:v for k,v in self.options.items() if k not in ("output","native_version","signing_key")}
+        args.update(pair=self.output, tree=self.source["sourceTree"], receipt_sha256=receipt)
+        return script, tool, args
+
+    def test_retained_ipks_verify_only_two_architectures_without_signing(self):
+        script, tool, args = self.retained_pair()
+        argv = [script.__file__, "--verify"]
+        for key, value in args.items():
+            argv.extend(["--"+key.replace("_","-"), str(value)])
+        for extra in (["--receipt-sha256", "f"*64], ["--signing-key", "never"], ["--out", "never"]):
+            with patch.object(sys,"argv",argv+extra), patch.object(sys,"stderr",new_callable=io.StringIO), \
+                    self.assertRaises(SystemExit):
+                script.main()
+        tool.assert_not_called()
+        def snapshot():
+            return {p:script.stage.input_stamp(p.lstat()) for p in self.output.rglob("*")}
+        before = snapshot()
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+            script.main()
+        self.assertEqual(out.getvalue().split(), ["verified_openwrt_ipk_pair_sha256", args["receipt_sha256"]])
+        self.assertEqual([c.args[0][1] for c in tool.call_args_list], ["-V", "-V"])
+        self.assertEqual(snapshot(), before)
+        tool.side_effect = [None, script.subprocess.CalledProcessError(1, "fixture")]
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdout", new_callable=io.StringIO) as out, \
+                patch.object(sys, "stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as denied:
+            script.main()
+        self.assertEqual(denied.exception.code, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(snapshot(), before)
+
+    def test_retained_ipks_require_independent_source_trust_and_exact_layout(self):
+        script, tool, args = self.retained_pair()
+        for key in ("receipt_sha256", "public_key_sha256", "tree", "revision",
+                    "amd64_sha256","arm64_sha256","version"):
+            wrong = "9.8.7-r5" if key == "version" else "f"*len(args[key])
+            with self.subTest(key=key), self.assertRaises((ValueError, OSError)):
+                script.verify(**{**args,key:wrong})
+        tool.assert_not_called()
+        for folder in (self.output, self.output/"aarch64_generic"):
+            extra = folder/"extra"
+            extra.touch()
+            with self.assertRaises(ValueError):
+                script.verify(**args)
+            extra.unlink()
+        tool.assert_not_called()
+        alias = self.root/"link"
+        alias.symlink_to(self.output)
+        with self.assertRaises(ValueError):
+            script.verify(**{**args,"pair":alias})
+        old = self.output/"openwrt-ipk-pair.json"
+        raw = old.read_bytes()
+        row = json.loads(raw)
+        feeds = row["feeds"]
+        feeds["amd64"],feeds["arm64"] = feeds["arm64"],feeds["amd64"]
+        for bad in (raw+b"\n", script.native.json_bytes(row), raw.replace(b'{"format"', b'{"extra":1,"format"')):
+            old.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                script.verify(**{**args,"receipt_sha256":script.native.digest(old)})
+        old.write_bytes(raw)
+        for path in (self.output/"x86_64").iterdir():
+            data = path.read_bytes()
+            path.write_bytes(data+b"!")
+            with self.subTest(path=path.name), self.assertRaises((ValueError,OSError)):
+                script.verify(**args)
+            path.write_bytes(data)
+
+    def test_retained_ipks_pin_both_legs_and_receipt_across_verification(self):
+        script, tool, args = self.retained_pair()
+        original = script.ipk.verify
+        for path in (self.output/"x86_64/Packages.gz", self.output/"aarch64_generic/Packages.sig",
+                     self.output/"openwrt-ipk-pair.json", self.public):
+            def replace(*pos, **kw):
+                result = original(*pos, **kw)
+                if kw["target"] == "linux-amd64":
+                    copy = self.root/"substitute"
+                    copy.write_bytes(path.read_bytes())
+                    copy.chmod(path.stat().st_mode)
+                    copy.replace(path)
+                return result
+            with self.subTest(path=path), patch.object(script.ipk, "verify", side_effect=replace), \
+                    self.assertRaises(ValueError):
+                script.verify(**args)
