@@ -2702,7 +2702,39 @@
             }),"preview");
           }),selection?"child-open":"open");
           const checkLabel=t(quarkWrite?"quarkOwnedWriteCheck":ref115?"reference115Check":"alipanCheck");
-          const checkAt=(container,selection="")=>mark(button(container,checkLabel,()=>{
+          const recoveryCheckAt=(container,selection="")=>{
+            const live=()=>open.isConnected&&!open.hidden&&paintID===paintRequest&&
+              !document.hidden&&s.connected&&s.authorized;
+            const open=button(container,checkLabel,()=>{
+              if(!live())return;
+              const generation=pageGeneration, turn=++importLoad;
+              importPanel.replaceChildren();
+              add(importPanel,"p",t("alipanCheckScope"));
+              const input=add(importPanel,"input");
+              input.type="text";input.maxLength=255;mark(input,"check-name");
+              input.setAttribute("aria-label",checkLabel);
+              let checking=false;
+              mark(button(importPanel,t("checking"),async()=>{
+                const name=input.value;
+                const reviewed=()=>generation===pageGeneration&&turn===importLoad&&
+                  live()&&input.isConnected&&input.value===name;
+                if(checking||!name.trim()||!reviewed())return;
+                checking=true;
+                try{
+                  const response=await req(provider,"write/check",{name,...(selection?{selection}:{})});
+                  const reply=await response.json();
+                  if(!reviewed())return;
+                  // A single read proves only this original file. Never show a
+                  // provider identifier, digest or permission to resume a job.
+                  const verified=response.status===200&&!response.redirected&&reply?.name===name&&
+                    reply.state==="verified"&&typeof reply.sha256==="string"&&/^[a-f0-9]{64}$/.test(reply.sha256);
+                  receipt(importPanel,{name,state:verified?"verified":"unknown"},true);
+                }finally{checking=false}
+              }),"check-submit");
+            });
+            mark(open,selection?"child-check":"check");
+          };
+          const checkAt=ali&&s.alipanRecovery&&!s.alipanWrite?recoveryCheckAt:(container,selection="")=>mark(button(container,checkLabel,()=>{
             const generation=pageGeneration, turn=++importLoad;
             importPanel.replaceChildren();
             if(quarkWrite || ali)add(importPanel,"p",t(quarkWrite?"quarkOwnedWriteCheckScope":"alipanCheckScope"));

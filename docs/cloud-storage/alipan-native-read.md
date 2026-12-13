@@ -28,3 +28,9 @@ go test ./cmd/happy -run TestAlipanNativeProfilesActualProcess -count=1
 ```
 
 授权到期会取消尚未结束的阿里云盘请求，即使没有页面刷新。已接收但未完整核对的下载不会返回内容；重新扫码获得的是新授权，不会复用旧请求。
+
+## 重启后只读核对一份文件
+
+如果隔离写入失去完成回执，停止写入进程，另存一份只读配置。保留原账号、资源盘、目录和自建 HTTPS 地址，将 `mode` 改为 `owned-recovery-reference`，填入[原写入配置](alipan-native-write.md)中已审核的 `journalDirectory`、`journalIdentity` 和 `journalFingerprint`，不要带入 `uploadOrigin`。用同一个 `--alipan-read-profile` 入口启动，不要改用写入参数。
+
+在 Happy 重新扫码授权原账号，再到原目录输入原文件名并点“核对”。只有原日志已绑定对应文件 ID、且读回字节的 SHA-256 相符时，才显示已核对；找不到原记录、日志换盘或读取失败时保留结果不明。不要用备份副本的指纹替换原值。这个模式不提供上传、补传或定时启动，也不会恢复原任务。

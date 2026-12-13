@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"net"
 	"net/http"
@@ -87,6 +88,17 @@ func loadAlipanOwnedProfile(profile, data, origin string, write bool) (*cloudsto
 	}
 	fields := map[string]bool{"version": true, "mode": true, "clientId": true, "accountId": true, "driveId": true, "folderId": true, "apiOrigin": true, "qrOrigin": true, "mediaOrigin": true, "caFile": true, "caSha256": true}
 	mode := "owned-reference"
+	// A plain read profile cannot acquire journal access by adding a path.
+	// Select the explicit read-only grammar, then validate the entire object
+	// (including duplicate/unknown keys) below before opening the journal.
+	var kind struct {
+		Mode string `json:"mode"`
+	}
+	recoverFile := !write && json.Unmarshal(raw, &kind) == nil && kind.Mode == "owned-recovery-reference"
+	if recoverFile {
+		mode = "owned-recovery-reference"
+		fields["journalDirectory"], fields["journalIdentity"], fields["journalFingerprint"] = true, true, true
+	}
 	if write {
 		mode = "owned-write-reference"
 		for _, key := range []string{"uploadOrigin", "journalDirectory", "journalIdentity", "journalFingerprint"} {
@@ -112,14 +124,14 @@ func loadAlipanOwnedProfile(profile, data, origin string, write bool) (*cloudsto
 		return bad()
 	}
 	origins := []string{p.API, p.QR, p.Media}
-	if write {
+	if write || recoverFile {
 		inside := func(path, base string) bool {
 			r, e := filepath.Rel(base, path)
 			return e != nil || !(r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)))
 		}
 		if !external(p.Journal) || inside(data, p.Journal) || inside(profile, p.Journal) || inside(p.CA, p.Journal) ||
 			!cloudstorage.ValidBaiduUploadJournalIdentity(p.Identity) || !cloudstorage.ValidBaiduUploadJournalIdentity(p.JournalFingerprint) ||
-			p.Upload == p.API || p.Upload == p.QR || p.Upload == p.Media {
+			(write && (p.Upload == p.API || p.Upload == p.QR || p.Upload == p.Media)) {
 			return bad()
 		}
 		j, e := openLocalPrivateInputRoot(p.Journal)
@@ -129,7 +141,9 @@ func loadAlipanOwnedProfile(profile, data, origin string, write bool) (*cloudsto
 		if e = j.Close(); e != nil {
 			return bad()
 		}
-		origins = append(origins, p.Upload)
+		if write {
+			origins = append(origins, p.Upload)
+		}
 	}
 	for _, endpoint := range origins {
 		u, ok := fixedHost(endpoint, false)
@@ -182,6 +196,8 @@ func loadAlipanOwnedProfile(profile, data, origin string, write bool) (*cloudsto
 	var c *cloudstorage.BrowserConnection
 	if write {
 		c, e = cloudstorage.NewAlipanOwnedNativeWriteProfile(p.API, p.Media, origin, p.QR, p.Upload, p.Client, p.Account, p.Drive, p.Folder, p.Journal, p.Identity, p.JournalFingerprint, guarded)
+	} else if recoverFile {
+		c, e = cloudstorage.NewAlipanOwnedNativeRecoveryProfile(p.API, p.Media, origin, p.QR, p.Client, p.Account, p.Drive, p.Folder, p.Journal, p.Identity, p.JournalFingerprint, guarded)
 	} else {
 		c, e = cloudstorage.NewAlipanOwnedReadProfile(p.API, p.Media, origin, p.QR, p.Client, p.Account, p.Drive, p.Folder, guarded)
 	}

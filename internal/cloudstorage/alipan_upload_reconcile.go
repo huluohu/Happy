@@ -52,6 +52,22 @@ func NewAlipanOwnedQRRecoveryReference(api, media, callback, qr, client, drive, 
 	return c, nil
 }
 
+// NewAlipanOwnedNativeRecoveryProfile opens only the original retained
+// journal. The native read profile pins its account before QR approval and
+// cannot issue an upload grant. An independent copy is not the original.
+func NewAlipanOwnedNativeRecoveryProfile(api, media, origin, qr, client, account, drive, folder, dir, identity, fingerprint string, tr http.RoundTripper) (*BrowserConnection, error) {
+	c, err := NewAlipanOwnedReadProfile(api, media, origin, qr, client, account, drive, folder, tr)
+	if err != nil {
+		return nil, err
+	}
+	journal, err := openAlipanOwnedJournal(dir, identity, client, fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	c.alipanRecovery = &alipanRecoveryConfig{drive: drive, journal: journal}
+	return c, nil
+}
+
 // CheckAlipanUpload never issues a create, put, completion, or listing. An
 // unknown receipt without a bound provider file ID cannot be guessed by name.
 func (c *BrowserConnection) CheckAlipanUpload(ctx context.Context, owner, name string) (out AlipanUploadReceipt, err error) {
@@ -90,6 +106,14 @@ func (c *BrowserConnection) CheckAlipanSelectedUpload(ctx context.Context, owner
 			got.Entry.ID != rec.Bound.File || got.Entry.Bytes != int64(rec.Intent.Size) || len(got.Data) != rec.Intent.Size ||
 			got.SHA256 != rec.Intent.Digest || fmt.Sprintf("%x", sha256.Sum256(got.Data)) != rec.Intent.Digest {
 			return nil
+		}
+		if c.alipanRecovery != nil {
+			// A move or replacement during the read invalidates this
+			// observation. Do not clear a reservation or change job state.
+			after, err := journal.find(p.drive, p.folder, p.owner, name)
+			if err != nil || after != rec || call.Err() != nil {
+				return nil
+			}
 		}
 		out.Name, out.State, out.SHA256 = rec.Intent.Name, "verified", rec.Intent.Digest
 		return nil
