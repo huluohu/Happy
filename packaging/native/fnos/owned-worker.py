@@ -55,6 +55,13 @@ def require_pidfd_custody():
         signal.pidfd_send_signal(own.fileno(), 0)
 
 
+def require_start_window(deadline):
+    # Only the parent creates the deadline, once, before scheduling the
+    # supervisor. It covers admission, not the lifetime of a started child.
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("expired worker start attempt")
+
+
 class OwnedWorker:
     """Only a directly spawned child; never attach to or signal a stored PID."""
 
@@ -63,11 +70,12 @@ class OwnedWorker:
         self.pidfd = pidfd
 
     @classmethod
-    def spawn(cls, executable_fd, argv):
+    def spawn(cls, executable_fd, argv, *, deadline=None):
         require_pidfd_custody()
         # The caller must hold and independently qualify the exact package ELF
         # and fixed Happy argv. Never execute a command provided by IPC.
         executable = f"/proc/self/fd/{executable_fd}"
+        require_start_window(deadline)
         process = subprocess.Popen(
             argv, executable=executable, pass_fds=(executable_fd,),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -165,7 +173,7 @@ def confirmed_stopped(directory):
                 os.listdir(directory) == ["worker.stopped"])
 
 
-def run_lifetime(directory_fd, executable_fd, argv, ready=None):
+def run_lifetime(directory_fd, executable_fd, argv, ready=None, *, deadline=None):
     """Serve a previously authorized start from a fixed already-held directory.
 
     The adapter must have independently verified fnOS manager/storage authority.
@@ -186,7 +194,11 @@ def run_lifetime(directory_fd, executable_fd, argv, ready=None):
         # private name under the existing transition lock before disturbing
         # the stopped record. Never remove a competing or ambiguous name.
         # Only the durable transition below permits listen and child launch.
+        require_start_window(deadline)
         server.bind(base + "/worker.sock")
+        # Never undo an ambiguous reservation on expiry. The existing
+        # quarantine/reconciliation rules apply until a confirmed stop.
+        require_start_window(deadline)
         journal = os.open("launch.pending", os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                           os.O_CLOEXEC | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
         with os.fdopen(journal, "wb") as committed:
@@ -194,12 +206,14 @@ def run_lifetime(directory_fd, executable_fd, argv, ready=None):
             committed.flush()
             os.fsync(committed.fileno())
         os.fsync(directory_fd)
+        require_start_window(deadline)
         os.unlink("worker.stopped", dir_fd=directory_fd)
         os.fsync(directory_fd)
+        require_start_window(deadline)
         os.chmod("worker.sock", 0o600, dir_fd=directory_fd)
         server.listen(4)
         server.settimeout(0.1)
-        worker = OwnedWorker.spawn(executable_fd, argv)
+        worker = OwnedWorker.spawn(executable_fd, argv, deadline=deadline)
         try:
             while worker.status() == 0:
                 try:
@@ -373,6 +387,7 @@ def launch_and_wait(directory, executable, argv, health):
     with private_socket():
         pass
     require_pidfd_custody()
+    deadline = time.monotonic() + 12
     worker_pid = os.fork()
     if worker_pid == 0:
         try:
@@ -381,13 +396,12 @@ def launch_and_wait(directory, executable, argv, health):
             with open("/dev/null", "r+b", buffering=0) as devnull:
                 for fd in (0, 1, 2):
                     os.dup2(devnull.fileno(), fd)
-            run_lifetime(directory, executable, argv,
+            run_lifetime(directory, executable, argv, deadline=deadline,
                          ready=lambda worker: owns_management_listener(worker) and health()
                          and owns_management_listener(worker))
         except BaseException:
             os._exit(1)
         os._exit(0)
-    deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
         if lifetime_request(directory, "ready", expected_pid=worker_pid) == 0:
             return 0

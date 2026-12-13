@@ -432,6 +432,74 @@ class OwnedWorkerTest(unittest.TestCase):
                 if competing:
                     self.assertEqual(other.read_bytes(), b"not our endpoint")
 
+    def test_delayed_supervisor_must_share_original_start_deadline(self):
+        import contextlib
+        import fcntl
+        import tempfile
+        from unittest.mock import Mock, mock_open
+
+        class ChildExit(BaseException):
+            pass
+
+        ns = run_lifetime.__globals__
+        for stage in ("boundary", "late", "journal", "spawn"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as temp, \
+                    contextlib.ExitStack() as held:
+                directory = os.open(temp, os.O_DIRECTORY | os.O_RDONLY)
+                held.callback(os.close, directory)
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                ns["record_stopped"](directory)
+                marker = Path(temp) / "worker.stopped"
+                before = marker.stat()
+                pending = Path(temp) / "launch.pending"
+                server, clock = Mock(), Mock()
+                sync = os.fsync
+
+                def checkpoint(fd):
+                    sync(fd)
+                    if stage == "journal" and fd == directory:
+                        clock.monotonic.return_value = 23
+
+                def custody():
+                    if stage == "spawn" and server.listen.called:
+                        clock.monotonic.return_value = 23
+
+                def attempt(start, wake):
+                    clock.monotonic.return_value = start
+                    fork.side_effect = lambda: setattr(clock.monotonic, "return_value", wake) or 0
+                    with self.assertRaises(ChildExit):
+                        ns["launch_and_wait"](directory, -1, [], None)
+
+                # Keep the real marker, lock and journal. Model only the
+                # supervisor boundary; never fork, bind, signal or start Happy.
+                with patch.dict(ns, private_socket=lambda: contextlib.nullcontext(server),
+                                require_pidfd_custody=custody, time=clock, open=mock_open()), \
+                        patch.object(os, "fork", return_value=0) as fork, \
+                        patch.object(os, "setsid"), patch.object(signal, "signal"), \
+                        patch.object(os, "dup2"), patch.object(os, "_exit", side_effect=ChildExit), \
+                        patch.object(os, "fsync", side_effect=checkpoint), patch.object(os, "chmod"), \
+                        patch.object(ns["subprocess"], "Popen", side_effect=OSError("fixture dispatch")) as dispatch:
+                    attempt(10, {"boundary": 22, "late": 23}.get(stage, 11))
+                    dispatch.assert_not_called()
+                    if stage in ("boundary", "late"):
+                        server.bind.assert_not_called()
+                        server.listen.assert_not_called()
+                        self.assertTrue(ns["confirmed_stopped"](directory))
+                        self.assertTrue(os.path.samestat(before, marker.stat()))
+                        self.assertEqual(before.st_ctime_ns, marker.stat().st_ctime_ns)
+                        # Only a new explicit invocation gets a new deadline.
+                        attempt(50, 51)
+                        server.bind.assert_called_once()
+                        server.listen.assert_called_once()
+                        dispatch.assert_called_once()
+                    elif stage == "journal":
+                        server.listen.assert_not_called()
+                        self.assertTrue(os.path.samestat(before, marker.stat()))
+                    else:
+                        server.listen.assert_called_once()
+                    self.assertEqual(pending.read_bytes(), b"happy-fnos-owned-worker-v1\n")
+                    self.assertFalse(ns["confirmed_stopped"](directory))
+
     def test_bind_before_reservation_and_listen_after_durable_transition(self):
         import contextlib
         from unittest.mock import Mock, mock_open
@@ -449,7 +517,7 @@ class OwnedWorkerTest(unittest.TestCase):
             events.append(("reserve", name, dir_fd))
             return 11
 
-        def spawn(*_):
+        def spawn(*_, **_options):
             events.append("spawn")
             raise OSError(errno.EIO, "fixture ends at dispatch")
 
