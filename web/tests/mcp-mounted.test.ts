@@ -1286,3 +1286,86 @@ test("revoke confirmation names the exact grant when its visible scope matches a
     [second.id],
   );
 });
+
+test("a sibling revoke preflight retires only a superseded uncollected connector, even without a later refresh", async (t) => {
+  for (const evidence of [
+    "revoked",
+    "process-replaced",
+    "read-only-restart",
+    "config-changed",
+    "both-ended",
+    "active",
+    "unreadable",
+  ]) {
+    await t.test(evidence, async (t) => {
+      const opts = {
+        revokeError: "connection_unknown",
+        available: true,
+        inventoryVersion: 4,
+        listFailure: false,
+      };
+      const x = setup(opts);
+      t.after(() => x.mounted.app.unmount());
+      await review(x);
+      await execute(x);
+      const a = {
+        id: grant,
+        planId: id,
+        names: ["alpha"],
+        expires: expiry,
+        configVersion: 4,
+        status: "active",
+      };
+      const b = {
+        ...a,
+        id: "7".repeat(48),
+        planId: "6".repeat(48),
+        names: ["beta"],
+      };
+      x.setItems([a, b]);
+      await click(x.host.id("mcp-refresh"));
+      const copy = x.host.id("mcp-copy");
+      await click(x.host.id("mcp-revoke-" + b.id));
+      const before = x.calls.length;
+      if (evidence === "process-replaced" || evidence === "read-only-restart") {
+        opts.available = evidence !== "read-only-restart";
+        x.setPID("8".repeat(48));
+        x.setItems([]);
+      } else if (evidence === "config-changed") {
+        opts.inventoryVersion++;
+        x.setItems([]);
+      } else if (evidence === "unreadable") {
+        opts.listFailure = true;
+      } else if (evidence !== "active") {
+        x.setItems([
+          { ...a, status: "revoked" },
+          evidence === "both-ended" ? { ...b, status: "revoked" } : b,
+        ]);
+      }
+      await execute(x);
+      const dispatched = evidence === "revoked" || evidence === "active";
+      assert.deepEqual(
+        x.calls.slice(before).map((c) => c.action),
+        dispatched ? ["list", "revoke"] : ["list"],
+      );
+      if (dispatched) {
+        assert.equal(x.calls.at(-1)?.body.grantId, b.id);
+        assert.equal(x.recoveries.at(-1)?.pending?.grant.id, b.id);
+        assert.ok(x.host.id("mcp-check"));
+      } else assert.equal(x.recoveries.at(-1), null);
+      const keep = evidence === "active" || evidence === "unreadable";
+      assert.equal(text(x).includes(x.credential.token), keep);
+      assert.equal(text(x).includes(mcpMessages.en.credentialRetired), !keep);
+      await click(copy);
+      assert.deepEqual(x.copied, keep ? [JSON.stringify(x.credential)] : []);
+      if (dispatched) {
+        await click(x.host.id("mcp-refresh"));
+        assert.equal(x.recoveries.at(-1)?.pending?.grant.id, b.id);
+        assert.equal(x.calls.at(-1)?.action, "list");
+      }
+      assert.equal(x.calls.length - before, dispatched ? 3 : 1);
+      assert.ok(!JSON.stringify(x.calls).includes(x.credential.token));
+      assert.ok(!JSON.stringify(x.recoveries).includes(x.credential.token));
+    });
+  }
+});

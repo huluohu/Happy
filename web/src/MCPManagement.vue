@@ -332,7 +332,15 @@ async function invoke(
   if (!valid(s)) throw Error("authentication_superseded");
   return props.request(action, body, s.c, dispatch);
 }
-function applyList(value: ReturnType<typeof decodeMCPList>) {
+function applyList(value: MCPList, s: ReturnType<typeof capture>) {
+  // A sibling revoke preflight may be the last valid observation even
+  // when that mutation is refused or its outcome remains unknown.
+  if (deliveredCredentialRetired(value)) {
+    const l = lease("mcp-secret");
+    clearSecret();
+    notice.value = "credentialRetired";
+    void restore(l, "mcp-heading", s);
+  } else if (notice.value === "notCurrent") notice.value = "";
   list.value = value;
   page.value = Math.min(
     page.value,
@@ -341,9 +349,10 @@ function applyList(value: ReturnType<typeof decodeMCPList>) {
 }
 function deliveredCredentialRetired(value: MCPList): boolean {
   const delivered = secret.value;
-  if (!delivered || !value.available) return false;
+  if (!delivered) return false;
   if (
     value.processId !== delivered.processId ||
+    value.configVersion !== delivered.configVersion ||
     mcpNanoseconds(value.observedAt) >= mcpNanoseconds(delivered.expires)
   )
     return true;
@@ -367,15 +376,7 @@ async function read() {
   inventoryError.value = false;
   try {
     const v = decodeMCPList(await invoke("list", undefined, s));
-    if (valid(s)) {
-      applyList(v);
-      if (deliveredCredentialRetired(v)) {
-        const l = lease("mcp-secret");
-        clearSecret();
-        notice.value = "credentialRetired";
-        void restore(l, "mcp-heading", s);
-      } else if (notice.value === "notCurrent") notice.value = "";
-    }
+    if (valid(s)) applyList(v, s);
   } catch (e) {
     if (valid(s)) list.value = null;
     report(e, s, "inventory");
@@ -616,7 +617,7 @@ async function execute() {
       }
       if (!valid(s) || target.review !== plan || target.revokeGrant !== grant)
         return;
-      applyList(fresh);
+      applyList(fresh, s);
       const reviewed = grant
         ? fresh.items.find((item) => item.id === grant.id)
         : null;
