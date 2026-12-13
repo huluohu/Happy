@@ -11508,6 +11508,7 @@ onUnmounted(() => {
           ref="localAIConversation"
           :active="assistantOpen && prefs.orb"
           :context="localAIContext"
+          :read-status="stateReadStatus"
           :navigation-key="tab"
           :locale="prefs.locale"
           :services="localAIServices"

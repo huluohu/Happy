@@ -30,7 +30,9 @@ import {
   type LocalAICapability,
 } from "./local-ai-model";
 import type { localAIRequest } from "./local-ai-api";
+import type { StateReadStatus } from "./forwarding-diagnostics";
 const props = defineProps<{
+  readStatus?: StateReadStatus;
   active: boolean;
   context: LocalAIContext | null;
   navigationKey: string;
@@ -47,6 +49,9 @@ const emit = defineEmits<{
   ready: [boolean];
   unauthorized: [];
 }>();
+const currentState = computed(
+  () => props.readStatus === undefined || props.readStatus === "current",
+);
 const t = computed(() => localAIText[props.locale]);
 const suggestionText = computed(() => localAISuggestionText[props.locale]);
 const capability = shallowRef<LocalAICapability | null>(null),
@@ -104,6 +109,7 @@ const suggestion = computed(() => {
     f.status?.status === "succeeded" &&
     !f.retired &&
     !f.suggestionUsed &&
+    currentState.value &&
     valid(f.context, epoch) &&
     Date.parse(f.status.expires) > Date.now()
     ? localAIStopSuggestion(output.value, f.suggestionTarget)
@@ -131,6 +137,7 @@ const ready = computed(
   () =>
     props.active &&
     !!props.context &&
+    currentState.value &&
     capability.value?.available === true &&
     !pending.value &&
     !flow.value,
@@ -335,7 +342,13 @@ function choose(name: string, event: Event) {
   invalidateDraft();
 }
 async function result(f: Flow, automatic = false) {
-  if (!owned(f) || f.retired || !valid(f.context, epoch) || pending.value)
+  if (
+    !currentState.value ||
+    !owned(f) ||
+    f.retired ||
+    !valid(f.context, epoch) ||
+    pending.value
+  )
     return;
   if (automatic && f.readAttempted) return;
   f.readAttempted = true;
@@ -368,12 +381,14 @@ function schedule(f: Flow) {
     return;
   timer = setTimeout(() => {
     polls++;
-    void check();
+    if (props.readStatus === "reading") schedule(f);
+    else void check();
   }, 1000);
 }
 async function check() {
   const f = flow.value;
-  if (!f?.jobId || pending.value || !authority(f.context)) return;
+  if (!currentState.value || !f?.jobId || pending.value || !authority(f.context))
+    return;
   const e = epoch;
   try {
     const s = decodeLocalAIStatus(
@@ -430,7 +445,7 @@ async function execute(recover = false) {
   let f = flow.value;
   const c = props.context,
     e = epoch;
-  if (!c || !valid(c, e)) return;
+  if (!currentState.value || !c || !valid(c, e)) return;
   if (recover) {
     if (!f || !same(f.context, c) || !f.unknown) return;
   } else {
@@ -474,7 +489,7 @@ async function execute(recover = false) {
         { planId: original.planId, key: original.key, confirm: true },
         original.context,
         () => {
-          if (!valid(original.context, e) || !owned(original))
+          if (!currentState.value || !valid(original.context, e) || !owned(original))
             throw Error("stale");
           original.dispatched = true;
           publish(original);
@@ -526,28 +541,43 @@ function retire() {
   capability.value = null;
   notice.value = "";
   const f = flow.value;
-  if (f) {
+  if (f && !f.retired) {
     f.retired = true;
     publish(f);
     if (f.jobId) void cancel(f);
   }
 }
+// A dashboard read replaces the context object, but does not by itself
+// withdraw a confirmed local job. Compare the authority fields individually.
 watch(
-  () => [
-    props.active,
-    props.navigationKey,
-    props.context?.session,
-    props.context?.owner,
-    props.context?.identityVersion,
-    props.context?.configVersion,
+  [
+    () => props.active,
+    () => props.navigationKey,
+    () => props.context?.session,
+    () => props.context?.owner,
+    () => props.context?.identityVersion,
+    () => props.context?.configVersion,
   ],
   () => {
     retire();
     if (flow.value && !same(flow.value.context, props.context, false))
       flow.value = null;
-    if (props.active) void availability();
+    if (props.active && currentState.value) void availability();
   },
   { immediate: true },
+);
+watch(
+  () => props.readStatus,
+  (state) => {
+    if (state === "failed" || state === "idle") {
+      retire();
+    } else if (state === "reading") {
+      // Never carry an unused approval across a non-current dashboard.
+      invalidateDraft();
+    } else if (props.active && !flow.value && !capability.value) {
+      void availability();
+    }
+  },
 );
 onBeforeUnmount(() => {
   document.removeEventListener("focusin", focusEvent);
@@ -560,6 +590,7 @@ defineExpose({ prepare, invalidateDraft });
 </script>
 <template>
   <section
+    v-if="currentState"
     v-show="active"
     class="local-ai-conversation"
     aria-labelledby="local-ai-heading"

@@ -38,10 +38,35 @@ function setup(
     audit: [],
     runtime: { alpha: "stopped" },
   };
+  let pendingExecute: Promise<void> | undefined;
+  let admit!: () => void;
+  function delayAdmission() {
+    pendingExecute = new Promise<void>((resolve) => {
+      admit = resolve;
+    });
+    return admit;
+  }
+  let nextState: Promise<void> | undefined;
+  function pauseRefresh() {
+    let resume!: () => void;
+    let fail!: (error: Error) => void;
+    nextState = new Promise<void>((resolve, reject) => {
+      resume = resolve;
+      fail = reject;
+    });
+    return { resume, fail };
+  }
   const h = harness(
     async (path, body: any) => {
       if (path === "auth/mode") return { kind: "local-account" };
-      if (path === "state") return structuredClone(state);
+      if (path === "state") {
+        if (nextState) {
+          const current = nextState;
+          nextState = undefined;
+          await current;
+        }
+        return structuredClone(state);
+      }
       if (options.suggest && path === "preview") {
         calls.push({ action: "service-preview", body });
         return {
@@ -133,6 +158,7 @@ function setup(
                 expires: "2099-01-01T00:00:00Z",
               };
             }
+            if (action === "execute" && pendingExecute) await pendingExecute;
             if (action === "execute")
               return {
                 jobId: "d".repeat(48),
@@ -176,6 +202,7 @@ function setup(
         "localAIReady",
         "state",
         "stateReadStatus",
+        "refresh",
         "plan",
         "form",
         "serviceReplacement",
@@ -195,7 +222,7 @@ function setup(
   }
   const v = h.mount("App.vue");
   t.after(() => v.app.unmount());
-  return { h, v, calls, root: () => v.exposed.value.testState };
+  return { h, v, calls, state, pauseRefresh, delayAdmission, root: () => v.exposed.value.testState };
 }
 async function prepareSuggestion(t: test.TestContext) {
   const x = setup(t, { suggest: true });
@@ -533,4 +560,116 @@ for (const change of ["identityVersion", "version"] as const)
       x.calls.some((c) => c.action === "execute"),
       false,
     );
+  });
+
+for (const change of [
+  "same",
+  "new-version",
+  "unsubmitted",
+  "late",
+  "failed",
+  "close",
+  "identity",
+] as const)
+  test(`dashboard refresh during confirmed local inference: ${change}`, async (t) => {
+    const x = setup(t);
+    await flush();
+    const app = x.root();
+    app.prefs.locale = "en";
+    app.assistantOpen.value = true;
+    await flush();
+    app.query.value = "Explain the server";
+    await app.ask();
+    await flush();
+    const review = x.h.id("local-ai-review");
+    const approve = x.h
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          n.props.class === "primary" &&
+          review.contains(n),
+      );
+    assert.ok(approve);
+    const actions = () => x.calls.map((c) => c.action);
+    if (change === "unsubmitted") {
+      const pause = x.pauseRefresh();
+      const loading = app.refresh();
+      await flush();
+      assert.ok(!x.h.nodes().some((n) => n.props.id === "local-ai-review"));
+      pause.resume();
+      await loading;
+      await flush();
+      assert.ok(!x.h.nodes().some((n) => n.props.id === "local-ai-review"));
+      assert.deepEqual(actions(), ["descriptor", "preview", "review-cancel"]);
+      return;
+    }
+    const admit = change === "late" ? x.delayAdmission() : undefined;
+    const clicking = click(approve);
+    await flush();
+    assert.deepEqual(actions(), ["descriptor", "preview", "execute"]);
+    const before = app.state.value;
+    if (change === "new-version") x.state.version = x.state.appliedVersion = 4;
+    if (change === "identity") x.state.identityVersion++;
+    const pause = x.pauseRefresh();
+    const loading = app.refresh();
+    await flush();
+    assert.equal(app.stateReadStatus.value, "reading");
+    admit?.();
+    await clicking;
+    await flush();
+    assert.equal(app.localAIReady.value, false);
+    assert.ok(
+      !x.h.nodes().some((n) => n.props.id === "local-ai-original-input"),
+    );
+    assert.deepEqual(actions(), ["descriptor", "preview", "execute"]);
+    if (change === "close") app.closePanel();
+    if (change === "failed") pause.fail(Error("read failed"));
+    else pause.resume();
+    await loading;
+    await flush();
+    if (change === "failed") {
+      assert.equal(app.stateReadStatus.value, "failed");
+      assert.deepEqual(actions(), [
+        "descriptor",
+        "preview",
+        "execute",
+        "cancel",
+      ]);
+      return;
+    }
+    assert.notEqual(app.state.value, before);
+    assert.equal(app.stateReadStatus.value, "current");
+    const answer = () =>
+      x.h.nodes().some((n) => n.text?.includes("Model says Enable"));
+    if (change === "identity") {
+      assert.equal(actions().includes("cancel"), false);
+      assert.equal(answer(), false);
+      return;
+    }
+    if (change !== "same" && change !== "late") {
+      assert.equal(actions().filter((a) => a === "cancel").length, 1);
+      assert.equal(actions().includes("result"), false);
+      assert.equal(answer(), false);
+      return;
+    }
+    assert.deepEqual(actions(), ["descriptor", "preview", "execute"]);
+    await click(x.h.id("local-ai-check"));
+    await flush();
+    assert.ok(answer());
+    const next = x.pauseRefresh();
+    const again = app.refresh();
+    await flush();
+    assert.equal(answer(), false);
+    next.resume();
+    await again;
+    await flush();
+    assert.ok(answer());
+    assert.deepEqual(actions(), [
+      "descriptor",
+      "preview",
+      "execute",
+      "status",
+      "result",
+    ]);
   });
