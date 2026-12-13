@@ -48,7 +48,7 @@ class Project(unittest.TestCase):
         self.package()
         self.stage = runpy.run_path(str(ROOT / "stage-project.py"))["stage"]
 
-    def package(self, name="module/LICENSE", raw=b"license", arch="amd64", *, omit=None, corrupt=None, executable=None, resize=None):
+    def package(self, name="module/LICENSE", raw=b"license", arch="amd64", *, omit=None, corrupt=None, executable=None, resize=None, profile=None):
         inventory = {"modules": {"module": {"files": {name: sha(b"license")}}}}
         rows = {"happy": self.elf, "happy-native": self.elf+b"helper", "licenses/runtime/" + name: raw,
                 "licenses/runtime/inventory.json": json.dumps(inventory).encode(),
@@ -58,8 +58,11 @@ class Project(unittest.TestCase):
             del rows[omit]
         manifest = {"format": "happy-native-linux-v1", "sourceCommit": "1" * 40, "sourceTree": "2" * 40,
                     "arch": arch, "os": "linux", "cgoEnabled": False,
+                    "adapterABI": 1, "cliProfile": "happy-060bf561-v1", "isa": "v1",
                     "files": [{"path": p, "size": len(v), "sha256": sha(v),
                                "mode": 0o755 if p in ("happy", "happy-native") else 0o644} for p, v in rows.items()]}
+        if profile is not None:
+            manifest.update(profile)
         for record in manifest["files"]:
             if record["path"] == executable:
                 record["mode"] = 0o755
@@ -75,6 +78,20 @@ class Project(unittest.TestCase):
                 item.size = len(data)
                 tar.addfile(item, io.BytesIO(data))
         self.args[1] = sha(self.args[0].read_bytes())
+
+    def test_native_profile_must_match_linux_abi1_before_staging(self):
+        changes = (dict(adapterABI=2), dict(adapterABI=True),
+                   dict(cliProfile="happy-native-restart-v2"), dict(isa="v8.0"))
+        for index, change in enumerate(changes):
+            with self.subTest(change=change):
+                self.package(profile=change)
+                output = self.root / f"rejected-{index}"
+                with self.assertRaisesRegex(ValueError, "ABI1"):
+                    self.stage(*self.args[:-1], output)
+                self.assertFalse(output.exists())
+        self.package()
+        self.stage(*self.args)
+        self.assertEqual((self.out / "Happy/app/bin/happy").read_bytes(), self.elf)
 
     def test_distribution_copies_only_pinned_native_inputs(self):
         self.stage(*self.args)

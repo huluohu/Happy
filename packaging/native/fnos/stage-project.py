@@ -91,6 +91,11 @@ def project_native(archive, commit):
              and manifest["arch"] == "amd64" and manifest["cgoEnabled"] is False
              and re.fullmatch("[a-f0-9]{40}", commit) and manifest["sourceCommit"] == commit
              and re.fullmatch("[a-f0-9]{40}", manifest["sourceTree"]), "wrong native source or platform")
+        # The Linux ABI1 contract in manifest.go and build-native-forward-v1.py
+        # is stricter than a format label or an amd64 ELF header alone.
+        need(type(manifest.get("adapterABI")) is int and manifest["adapterABI"] == 1
+             and manifest.get("cliProfile") == "happy-060bf561-v1" and manifest.get("isa") == "v1",
+             "expected the Linux amd64 v1 ABI1 launch profile")
         pins = unique([(row["path"], row) for row in manifest["files"]])
         need(set(pins) == members.keys() - {"manifest.json"}, "native file roster differs")
 
