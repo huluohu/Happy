@@ -689,6 +689,19 @@ class Project(unittest.TestCase):
     def test_completion_refuses_exchanged_parent(self):
         self.exercise_completion("parent")
 
+    def test_prepare_rejects_late_directory_or_stopped_changes(self):
+        for case in ("state", "populated", "stopped", "mount"):
+            with self.subTest(case=case):
+                scenario = Project()
+                scenario.setUp()
+                try:
+                    scenario.exercise_completion(case)
+                finally:
+                    scenario.doCleanups()
+
+    def test_completion_rejects_late_replacement_of_just_created_config(self):
+        self.exercise_completion("late-config")
+
     def exercise_completion(self, case):
         self.stage(*self.args)
         target = self.out / "Happy/app"
@@ -714,6 +727,47 @@ class Project(unittest.TestCase):
             import re
             ns = setup.__globals__
             preview = setup("preview", *args[1:])["reviewSHA256"]
+            scratch = self.root / "scratch"
+            scratch.mkdir(mode=0o700)
+            proposal = ns["proposal"]
+
+            def altered(*values, **kwargs):
+                result = proposal(*values, **kwargs)
+                if state.exists() and config.exists():
+                    changed.append(True)
+                    if case == "stopped":
+                        (app / "happy-lifecycle/worker.stopped").rename(scratch / "former")
+                    elif case == "populated":
+                        (config / "existing").write_bytes(b"keep")
+                    elif case != "mount":
+                        leaf = state if case == "state" else config
+                        leaf.rename(scratch / "former")
+                        leaf.mkdir(mode=0o700)
+                return result
+
+            changed = []
+            if case in ("state", "populated", "stopped", "mount"):
+                get_mount = ns["p"].fd_mount_id
+
+                def rebound(fd):
+                    if case == "mount" and changed and os.path.samestat(os.fstat(fd), config.stat()):
+                        return b"99999999"
+                    return get_mount(fd)
+
+                with patch.dict(ns, confirm=lambda _: True, proposal=altered), \
+                        patch.object(ns["p"], "fd_mount_id", side_effect=rebound), \
+                        self.assertRaisesRegex(ValueError, "final checks incomplete"):
+                    setup(*args)
+                self.assertEqual(changed, [True])
+                self.assertTrue(state.is_dir() and config.is_dir())
+                if case == "populated":
+                    self.assertEqual((config / "existing").read_bytes(), b"keep")
+                elif case != "mount":
+                    self.assertTrue((scratch / "former").exists())
+                self.assertEqual(list(cfg.iterdir()), [config])
+                self.assertEqual(list(files.iterdir()), [])
+                process.assert_not_called()
+                return
             mkdir = os.mkdir
 
             def fail_second(name, *values, **kwargs):
@@ -762,6 +816,18 @@ class Project(unittest.TestCase):
                                   b"999999" if os.path.samestat(os.fstat(fd), original) else mount(fd)):
                     refused(command)
 
+                if case == "late-config":
+                    with patch.dict(ns, proposal=altered), contextlib.redirect_stderr(io.StringIO()), \
+                            self.assertRaises(SystemExit) as result:
+                        ns["cli"](command)
+                    self.assertEqual(result.exception.code, 1)
+                    self.assertEqual(changed, [True])
+                    self.assertTrue((scratch / "former").is_dir() and config.is_dir())
+                    self.assertTrue(os.path.samestat(original, state.stat()))
+                    self.assertEqual(list(cfg.iterdir()), [config])
+                    self.assertEqual(list(files.iterdir()), [])
+                    process.assert_not_called()
+                    return
                 if case == "cleared":
                     mark = state / "existing"
                     mark.write_text("private")

@@ -351,6 +351,25 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
                    "private root changed")
         p.unchanged(edges)
 
+    def final_pair(children):
+        # The release reread can be slow. Reopen both names while keeping
+        # the original directory descriptors and stopped lease; a different
+        # empty private directory is not the one we just prepared.
+        seen = []
+        for parent, name, child, _ in children:
+            path = paths["state" if name == "state" else "config"]
+            current = p.held_path(stack, p.components(path), uid, seen)
+            current_parent = seen[-1][0]
+            for original, reopened in ((parent, current_parent), (child, current)):
+                lifecycle["private_dir"](reopened, uid, gid)
+                p.need(os.path.samestat(os.fstat(original), os.fstat(reopened)) and
+                       p.fd_mount_id(original) == p.fd_mount_id(reopened), "private path changed")
+            p.need(p.fd_mount_id(current) == p.fd_mount_id(current_parent) and not os.listdir(current),
+                   "private directory changed")
+        p.need(set(os.listdir(app)) == {"happy-lifecycle", "state"} and os.listdir(cfg) == ["happy"]
+               and stopped_in_app(edges, state), "installation changed during preparation")
+        p.unchanged(children + seen + [edge for edge in edges if edge[2] == state])
+
     if action == "inspect-directories":
         check_roots()
         p.need(set(os.listdir(app)) <= {"happy-lifecycle", "state"} and set(os.listdir(cfg)) <= {"happy"},
@@ -391,7 +410,8 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
         p.need(prior_pin == draft["reviewSHA256"] and
                directory_status(stack, edges, app, "state", uid, gid) == "empty-private",
                "original review or state differs")
-        child = edges[-1][2]
+        original_state = edges[-1]
+        child = original_state[2]
         p.need(snapshot(child) == (state_id, proof), "original preparation receipt required")
         request = dict(draft, action=action, directories=paths, stateId=state_id, preparationSHA256=proof)
         p.need(confirm(request), "completion cancelled")
@@ -399,11 +419,11 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
         check_roots()
         p.need(snapshot(child) == (state_id, proof), "partial installation changed")
         try:
-            create_empty_pair(stack, edges, parents[1:], [], uid, gid, app, cfg, state)
+            created = create_empty_pair(stack, edges, parents[1:], [], uid, gid, app, cfg, state)
             p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
             snapshot(child, completed=True)
             p.unchanged([edge for edge in edges if edge[2] != cfg])
-            p.need(not os.listdir(child) and stopped_in_app(edges, state), "partial installation changed")
+            final_pair([original_state, *created])
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             raise ValueError("completion unconfirmed; keep stopped and preserve both paths") from None
         return dict(request, stopped=True)
@@ -433,8 +453,9 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
             receipt.clear()
 
     try:
-        create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state, observe)
+        children = create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state, observe)
         p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
+        final_pair(children)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         step = ("no directory confirmed", "state created; directory pair incomplete",
                 "state and config created; final checks incomplete")[len(created)]
@@ -472,6 +493,7 @@ def create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state,
     p.need(set(os.listdir(app)) == {"happy-lifecycle", "state"} and os.listdir(cfg) == ["happy"]
            and stopped_in_app(edges, state), "installation changed during preparation")
     p.unchanged(children + [edge for edge in edges if edge[2] == state])
+    return children
 
 
 def rename_new(directory, member, archive, destination):
