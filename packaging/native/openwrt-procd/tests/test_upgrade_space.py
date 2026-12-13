@@ -28,7 +28,11 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.installed_db = self.root / "installed"
         self.installed_db.write_text("C:Q167dpK29gm1eWn1TR2/37lRJZRqc=\nP:happy\nV:1.0.0-r0\nA:x86_64\n\n")
         self.config = self.root / "installed-happy"
-        self.config.write_text("owned installed UCI fixture")
+        self.config.write_text("config happy 'main'      \n")
+        self.delta = self.root/"saved"/"happy"
+        self.override = self.root/"override"/"happy"
+        for file in (self.delta, self.override):
+            file.parent.mkdir()
         self.sidecars = [self.root / name / "happy.apk-new" for name in ("config", "init.d")]
         for path in self.sidecars:
             path.parent.mkdir()
@@ -85,6 +89,7 @@ esac
 case "$1" in
   -c)
     case "$2" in
+      '%u:%h:%s') /usr/bin/stat -c '0:%h:%s' "$3" ;;
       '%u:%g:%a') printf '0:0:755\n' ;;
       '%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s') /usr/bin/stat "$1" '%F:0:0:%a:%h:%d:%i:%Y:%Z:%s' "$3" ;;
       '%u:%g:%a:%h:%d:%i:%s:%Y:%Z')
@@ -127,6 +132,24 @@ case "$1" in
     fi
     if [ -f "$QA_LATE_CAPACITY" ]; then cat "$QA_LATE_CAPACITY"; else echo "$QA_SPACE 1024"; fi ;;
   *) exit 88 ;;
+esac
+""")
+        self.tool("uci", """
+case "$*" in
+  '-q get happy.main')
+    case "${QA_UCI:-}" in
+      missing) exit 1 ;;
+      wrong) echo other; exit 0 ;;
+      partial) echo happy; exit 1 ;;
+    esac
+    echo happy ;;
+  '-q changes happy')
+    case "${QA_UCI:-}" in
+      error) echo private-detail >&2; exit 1 ;;
+      dirty) echo happy.main.port=private-detail ;;
+      late) if [ -e "$QA_AFTER_CAPACITY" ]; then echo happy.main.storage=private-detail; fi ;;
+    esac ;;
+  *) exit 95 ;;
 esac
 """)
         self.tool("apk", """
@@ -232,6 +255,8 @@ esac
                                 f"config_path='{self.config}'")
         for path in self.sidecars:
             source = source.replace(f"/etc/{path.parent.name}/happy.apk-new", str(path))
+        source = source.replace("/tmp/.uci/happy", str(self.delta))
+        source = source.replace("/var/run/uci/happy", str(self.override))
         source = source.replace("/etc/apk/world", str(self.world))
         source = source.replace("/etc/apk/arch", str(self.arch_config))
         source = source.replace("/etc/openwrt_release", str(self.release_file))
@@ -243,6 +268,44 @@ esac
             flags = ["--resolve-offline-bound", prior]
         return subprocess.run(["/bin/sh", str(script), *flags, str(env.pop("candidate", self.apk)), env.pop("digest", self.digest)],
                               env={**self.env, **env}, capture_output=True, text=True)
+
+    def test_pending_or_unreadable_uci_blocks_before_upgrade_space_or_solver(self):
+        for bad in ("missing", "wrong", "partial", "error", "dirty"):
+            with self.subTest(bad=bad):
+                self.log.write_text("")
+                result = self.invoke(resolve_offline=True, QA_SPACE="100000", QA_UCI=bad)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("installed Happy UCI", result.stderr)
+                self.assertNotIn("private-detail", result.stderr)
+                self.assertNotIn("capacity", self.log.read_text().splitlines())
+                self.assertNotIn("add", self.log.read_text().splitlines())
+
+    def test_overlay_and_pending_uci_file_are_not_the_committed_configuration(self):
+        for path in (self.delta, self.override):
+            with self.subTest(path=path.name, folder=path.parent):
+                path.write_text("private-detail")
+                result = self.invoke(QA_SPACE="100000")
+                path.unlink()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertNotIn("private-detail", result.stderr)
+                self.assertEqual(result.stdout, "")
+        self.delta.touch(mode=0o600)
+        self.assertEqual(self.invoke(QA_SPACE="100000").returncode, 0)
+        self.config.write_bytes(b"")
+        self.assertEqual(self.invoke(QA_SPACE="100000").returncode, 1)
+
+    def test_late_pending_uci_withdraws_all_receipts(self):
+        for flags in ({}, {"resolve_offline":True}, {"prior_checksum":"Q167dpK29gm1eWn1TR2/37lRJZRqc="}):
+            with self.subTest(flags=flags):
+                self.after_capacity.unlink(missing_ok=True)
+                self.log.write_text("")
+                result = self.invoke(**flags, QA_SPACE="100000", QA_UCI="late")
+                self.assertEqual(self.log.read_text().splitlines().count("add"), int(bool(flags)))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("installed Happy UCI", result.stderr)
+                self.assertNotIn("private-detail", result.stderr)
 
     def test_unsafe_installed_uci_refused_before_capacity(self):
         for shape in ("0:0:666", "42:0:644", "0:42:600"):

@@ -287,9 +287,36 @@ ordering="$(apk_local version --test "$installed_version" "$candidate_version")"
 	refuse 'cannot compare installed and candidate Happy APK versions'
 [ "$ordering" = '<' ] || refuse 'normal upgrade requires a strictly newer Happy APK'
 
+# Stock libuci checks /var/run/uci before /etc/config, and an unreadable
+# or malformed delta can disappear from "changes". Do not accept either.
+# A successful commit may leave an empty saved delta file.
+check_uci_layers() (
+	local override=/var/run/uci/happy delta=/tmp/.uci/happy file dir
+	for file in "$override" "$delta"; do
+		dir=${file%/*}
+		[ ! -L "$dir" ] && [ ! -L "$file" ] || exit 1
+		if [ -e "$dir" ]; then
+			[ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || exit 1
+		fi
+	done
+	[ ! -e "$override" ] || exit 1
+	if [ -e "$delta" ]; then
+		[ -f "$delta" ] && [ "$(stat -c '%u:%h:%s' "$delta")" = 0:1:0 ] || exit 1
+	fi
+)
+check_committed_uci() (
+	check_uci_layers || exit 1
+	local section
+	section="$(uci -q get happy.main 3<&- 4<&- 2>/dev/null)" && [ "$section" = happy ] || exit 1
+	{ uci -q changes happy 3<&- 4<&- 2>/dev/null || printf 'failed\n'; } |
+		awk 'END {exit (NR != 0)}' || exit 1
+	check_uci_layers
+)
+
 snapshot_installed_happy_config() (
 	# APK may preserve administrator UCI, but a changed setting cannot share
-	# the earlier space/solver receipt. Read only through the exact held file.
+	# the earlier space/solver receipt. Hash the held file and bracket libuci's
+	# normal path lookup with identity checks.
 	local config="$1" shape='%u:%g:%a:%h:%d:%i:%s:%Y:%Z' before size digest
 	[ -f "$config" ] && [ ! -L "$config" ] &&
 		[ "$(readlink -f "$config")" = "$config" ] || exit 1
@@ -298,9 +325,10 @@ snapshot_installed_happy_config() (
 	size="${before%:*:*}"
 	size="${size##*:}"
 	case "$size" in ''|*[!0-9]*) exit 1 ;; esac
-	[ "${#size}" -le 7 ] && [ "$size" -le 1048576 ] || exit 1
+	[ "${#size}" -le 7 ] && [ "$size" -gt 0 ] && [ "$size" -le 1048576 ] || exit 1
 	exec 4<"$config" || exit 1
 	[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$before" ] || exit 1
+	check_committed_uci || exit 1
 	digest="$(sha256sum /proc/self/fd/4)" || exit 1
 	[ ! -L "$config" ] && [ "$(readlink -f "$config")" = "$config" ] &&
 		[ "$(stat -c "$shape" "$config")" = "$before" ] &&
@@ -309,7 +337,7 @@ snapshot_installed_happy_config() (
 )
 config_path=/etc/config/happy
 config_snapshot="$(snapshot_installed_happy_config "$config_path")" ||
-	refuse 'installed Happy UCI is not safe for a managed upgrade'
+	refuse 'installed Happy UCI unavailable, invalid, overridden or pending; review before stopping Happy'
 recheck_installed_config() {
 	[ "$(snapshot_installed_happy_config "$config_path")" = "$config_snapshot" ] ||
 		refuse 'installed Happy UCI changed during inspection; keep Happy running'
@@ -505,22 +533,23 @@ if [ "$resolve_offline" -eq 1 ]; then
 	# or consumed space. Do not return the old checks as a current pass.
 	check_package_destinations
 	report="$(read_package_capacity)" || exit 1
-	recheck_installed_config
 	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
 	recheck_stock_release
 	if [ -n "$prior_checksum" ]; then
 		final="$(snapshot_package_state)" && [ "$before" = "$final" ] ||
 			refuse 'installed APK state changed before the offline plan receipt; keep Happy running'
 		check_pending_merges
+		recheck_installed_config
 		printf 'Happy APK offline plan verified and bound to the independently approved prior package: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
 	else
 		check_pending_merges
+		recheck_installed_config
 		printf 'Happy APK offline plan verified: %s -> %s; prior package not independently bound; no package operation applied\n' "$installed_version" "$candidate_version"
 	fi
 else
-	recheck_installed_config
 	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
 	recheck_stock_release
 	check_pending_merges
+	recheck_installed_config
 fi
 printf 'Happy APK space-only check passed: %s\n' "$report"

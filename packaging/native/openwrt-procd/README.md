@@ -149,6 +149,10 @@ sh "$TRUSTED_SPACE_CHECK" "$APPROVED_APK_PATH" "$APPROVED_APK_SHA256"
 空间检查只接纳上述 OpenWrt 25.12.6 的 x86-64 和 ARM64 固件标识与一致的内核、软件包架构。
 固件标识本身不是固件签名证明，仍应由管理员核对固件来源。
 若提示 `/etc/config/happy.apk-new` 或 `/etc/init.d/happy.apk-new`，保持原服务运行，先保全并对照上次批准的软件包核对遗留冲突；不要直接覆盖或删除。
+在计算空间前、给出结果前，脚本都要求现有配置非空且能读取类型为 `happy` 的命名节 `happy.main`。
+若 `uci changes happy` 仍有改动、存在非空暂存文件或 `/var/run/uci/happy` 覆盖配置，保留原服务运行，
+先核对并妥善处理差异，不要直接删除文件或自动提交。旧版没有双盘读取器时也做上述检查；
+这不证明存储布局、挂载、端口或 TLS 满足新版启动要求。
 检查通过不会停止服务、安装或修改配置，也不是升级保证。
 
 使用 apk-tools 3.0.5 的持久化 OpenWrt 安装，且已准备好受信的本地 APK 索引时，
