@@ -148,6 +148,21 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py --verify-apks \
 `x86_64/` 和 `aarch64_generic/` 各有一个原名 APK 及对应的 `packages.adb`。
 保留终端输出的两个索引摘要。该操作不上传、不安装，不会把索引公钥导入设备，也不包含依赖包。
 
+### 异机离线核对两套 25.12 软件源
+
+在另一台受信工作站保留上述双 APK 的三文件目录，再单独复制整个软件源输出目录。
+将双 APK 核对命令的 `--verify-apks` 换为 `--verify-apk-indexes`，保留全部原参数，末尾追加：
+
+```sh
+  --repositories "$RECEIVED_REPOSITORIES" \
+  --amd64-index-sha256 "$APPROVED_X86_64_ADB_SHA256" \
+  --arm64-index-sha256 "$APPROVED_AARCH64_GENERIC_ADB_SHA256" \
+  --index-public-key "$INDEX_PUBLIC_KEY" --index-public-key-sha256 "$APPROVED_INDEX_KEY_SHA256"
+```
+
+两个索引摘要和独立的索引公钥摘要须来自可信渠道，不得从收到的目录自填。工具会核对包与
+签名索引、单条目和文件名格式，两套都符合原交付才输出结果。无需私钥，不上传或安装。
+
 ### 在另一台发布机将双 APK 加入六平台候选
 
 仅复制原 `openwrt-pair.json` 和两个对应版本的 APK 到专用目录（0700，三个文件均为 0600，

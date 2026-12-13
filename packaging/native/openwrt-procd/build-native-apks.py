@@ -384,7 +384,7 @@ def build_indexes(args, *, apks_only=False):
         native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == stamp
                            for path, stamp in pins.items()), "Repository material changed")
 
-    spec = "${name}-${version}-${arch}.apk"
+    spec = INDEX_SPEC
     hashes = {}
     with tempfile.TemporaryDirectory(prefix=".happy-indexes-", dir=output.parent) as temp:
         scratch = Path(temp)
@@ -442,14 +442,75 @@ def build_indexes(args, *, apks_only=False):
     return hashes
 
 
+INDEX_SPEC = "${name}-${version}-${arch}.apk"
+
+
+def verify_indexes(args):
+    """Read only the two single-package repositories produced for this exact APK pair."""
+    digests = {"amd64": args.amd64_index_sha256, "arm64": args.arm64_index_sha256}
+    root = args.repositories
+    stage = apk.STAGE
+    native.require(all(stage.SHA256.fullmatch(v) for v in (*digests.values(), args.index_public_key_sha256))
+                   and len(set(digests.values())) == 2 and args.index_public_key_sha256 != args.public_key_sha256
+                   and root != args.pair and root not in args.pair.parents and args.pair not in root.parents,
+                   "Independent index approvals and separate package and repository directories required")
+    pins, rows = {}, []
+    receipt, _ = verify(args, observed=(pins, rows), apks_only=True)
+
+    def hold(path, *, directory=False):
+        info = path.lstat()
+        native.require(path.resolve(strict=True) == path and path not in pins
+                       and (stat.S_ISDIR(info.st_mode) if directory else
+                            stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
+                       "Unexpected repository path or duplicate input")
+        pins[path] = stage.input_stamp(info)
+
+    def stable():
+        native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == stamp
+                           for path, stamp in pins.items()), "Pair or retained repository changed")
+
+    hold(args.index_public_key)
+    hold(root, directory=True)
+    native.require({p.name for p in root.iterdir()} == {apk.APK_ARCH["linux-"+arch] for arch in digests},
+                   "Expected exactly two architecture repositories")
+    checks = {}
+    for row in rows:
+        arch = row["architecture"]
+        target = "linux-" + arch
+        label = apk.APK_ARCH[target]
+        folder = root/label
+        hold(folder, directory=True)
+        name = Path(row["path"]).name
+        native.require({p.name for p in folder.iterdir()} == {name, "packages.adb"},
+                       "Expected one retained package and index")
+        hold(folder/name)
+        hold(folder/"packages.adb")
+        checks[label] = argparse.Namespace(
+            imagebuilder_host=getattr(args, arch+"_host"), version=args.version, target=target,
+            apk=folder/name, apk_sha256=row["sha256"], binary=getattr(args, arch+"_binary"),
+            sha256=getattr(args, arch+"_sha256"), public_key=args.public_key,
+            public_key_sha256=args.public_key_sha256, index=folder/"packages.adb", index_sha256=digests[arch],
+            index_public_key=args.index_public_key, index_public_key_sha256=args.index_public_key_sha256)
+    # Keep the first architecture, the original receipt and both sets of trust
+    # inputs pinned through the second read. Never publish partial confirmations.
+    stable()
+    for check in checks.values():
+        apk.verify_repository_apk(check, exact_spec=INDEX_SPEC)
+        stable()
+    return receipt, {label: check.index_sha256 for label, check in checks.items()}
+
+
 class IndexParser(argparse.ArgumentParser):
     def error(self, message):
         self.exit(2, f"Invalid repository arguments; see {self.prog} --help.\n")
 
 
-def verify_main(argv, *, indexes=False, apks_only=False):
+def verify_main(argv, *, indexes=False, apks_only=False, repositories=False):
     scope = "both APKs only" if apks_only else "both APKs and both feeds"
-    if indexes:
+    if repositories:
+        parser = IndexParser(prog="build-native-apks.py --verify-apk-indexes", allow_abbrev=False,
+                             description="Verify both 25.12 repositories against the approved APK pair offline.")
+    elif indexes:
         option = "--build-apk-indexes" if apks_only else "--build-indexes"
         parser = IndexParser(prog="build-native-apks.py " + option, allow_abbrev=False,
                              description=f"Verify {scope}, then sign two local 25.12 indexes.")
@@ -463,6 +524,9 @@ def verify_main(argv, *, indexes=False, apks_only=False):
                                          description=f"Verify {scope} without signing or installing.")
     values = ["receipt-sha256", "revision", "tree", "version", "amd64-sha256", "arm64-sha256", "public-key-sha256"]
     paths = ["pair", "amd64-host", "arm64-host", "amd64-binary", "arm64-binary", "public-key"]
+    if repositories:
+        values.extend(("amd64-index-sha256", "arm64-index-sha256", "index-public-key-sha256"))
+        paths.extend(("repositories", "index-public-key"))
     if apks_only:
         parser.set_defaults(ipk_public_key=None, ipk_public_key_sha256=None, ipk_amd64_host=None, ipk_arm64_host=None)
     else:
@@ -475,6 +539,12 @@ def verify_main(argv, *, indexes=False, apks_only=False):
                             type=lambda value: Path(nonempty(value)))
     args = parser.parse_args(argv)
     try:
+        if repositories:
+            receipt, hashes = verify_indexes(args)
+            print("verified_openwrt_pair_sha256", receipt)
+            for label, digest in hashes.items():
+                print("verified_openwrt_index_sha256", label, digest)
+            return
         if indexes:
             for label, digest in build_indexes(args, apks_only=apks_only).items():
                 print("openwrt_index_sha256", label, digest)
@@ -489,6 +559,8 @@ def verify_main(argv, *, indexes=False, apks_only=False):
 
 def main():
     first = sys.argv[1:2]
+    if first == ["--verify-apk-indexes"]:
+        return verify_main(sys.argv[2:], repositories=True, apks_only=True)
     if first in (["--build-indexes"], ["--build-apk-indexes"]):
         return verify_main(sys.argv[2:], indexes=True, apks_only=first == ["--build-apk-indexes"])
     if any(arg.split("=", 1)[0] == "--index-signing-key" for arg in sys.argv[1:]):

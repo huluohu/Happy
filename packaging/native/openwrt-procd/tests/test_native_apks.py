@@ -811,6 +811,10 @@ class NativeAPKs(unittest.TestCase):
         verify, dump = tool.side_effect, pair.apk.bounded_adbdump.side_effect
         self.signs, self.index_checks = [], []
 
+        def signed(cmd):
+            arch = next(a for a in self.records if cmd[0] == str(options[a+"_host"]/"bin/apk"))
+            return b"signed placeholder " + arch.encode("ascii")
+
         def run(cmd, **kw):
             if "mkndx" in cmd:
                 self.assertIn("--no-network", cmd)
@@ -822,10 +826,10 @@ class NativeAPKs(unittest.TestCase):
                     self.assertEqual(cmd[cmd.index("--pkgname-spec")+1], "${name}-${version}-${arch}.apk")
                     self.assertEqual(Path(cmd[-1]).read_bytes(), (self.output/Path(cmd[-1]).name).read_bytes())
                     self.signs.append(dst)
-                    dst.write_bytes(b"signed placeholder")
+                    dst.write_bytes(signed(cmd))
                 else:
                     dst.write_bytes(b"comparison")
-            elif "verify" in cmd and Path(cmd[-1]).read_bytes() == b"signed placeholder":
+            elif "verify" in cmd and Path(cmd[-1]).read_bytes() == signed(cmd):
                 self.assertEqual((Path(cmd[cmd.index("--keys-dir")+1])/"operator.pem").read_bytes(),
                                  public.read_bytes())
                 self.index_checks.append(cmd[0])
@@ -842,7 +846,7 @@ class NativeAPKs(unittest.TestCase):
             row = dict(name="happy", version=options["version"], arch=label, hashes=("a" if arch=="amd64" else "b")*64)
             row["file-size"] = next(self.output.glob("*-"+label+".apk")).stat().st_size
             result = {"packages":[row]}
-            if Path(cmd[-1]).read_bytes() == b"signed placeholder":
+            if Path(cmd[-1]).read_bytes() == signed(cmd):
                 result["pkgname-spec"] = "${name}-${version}-${arch}.apk"
                 if arch == "arm64":
                     self.alter(result)
@@ -867,6 +871,82 @@ class NativeAPKs(unittest.TestCase):
                 pair.main()
             self.assertNotIn("explicit-placeholder", err.getvalue()+out.getvalue())
             return out.getvalue()
+
+    def retained_indexes(self):
+        options = self.indexes(apks_only=True)
+        result = self.index_cli(options, mode="--build-apk-indexes")
+        pins = {line.split()[1]:line.split()[2] for line in result.splitlines()}
+        options["repositories"] = options.pop("output").rename(self.root/"moved")
+        options.pop("index_signing_key").unlink()
+        options.update(amd64_index_sha256=pins["x86_64"], arm64_index_sha256=pins["aarch64_generic"])
+        self.assertNotEqual(options["amd64_index_sha256"], options["arm64_index_sha256"])
+        self.signs.clear()
+        self.index_checks.clear()
+        return options
+
+    def test_verify_apk_indexes_from_relocated_signed_pair_no_signing(self):
+        opts = self.retained_indexes()
+        root = opts["repositories"]
+        def files():
+            return {p:pair.native.digest(p) for p in root.rglob("*") if p.is_file()}
+        before = files()
+        out = self.index_cli(opts, mode="--verify-apk-indexes")
+        self.assertEqual(out.splitlines(), [
+            "verified_openwrt_pair_sha256 "+opts["receipt_sha256"],
+            "verified_openwrt_index_sha256 x86_64 "+opts["amd64_index_sha256"],
+            "verified_openwrt_index_sha256 aarch64_generic "+opts["arm64_index_sha256"]])
+        self.assertEqual(len(set(self.index_checks)), 2)
+        self.assertFalse(self.signs)
+        self.assertEqual(files(), before)
+
+    def test_verify_apk_indexes_requires_both_exact_approvals_and_layout(self):
+        opts = self.retained_indexes()
+        def reject(options, *tail):
+            self.index_cli(options, *tail, mode="--verify-apk-indexes", reject=True)
+            self.assertFalse(self.signs)
+        for key in ("index_public_key_sha256", "amd64_index_sha256", "arm64_index_sha256", "receipt_sha256"):
+            reject({k:v for k,v in opts.items() if k != key})
+            reject(dict(opts, **{key:"f"*64}))
+        reject(dict(opts, amd64_index_sha256=opts["arm64_index_sha256"], arm64_index_sha256=opts["amd64_index_sha256"]))
+        reject(dict(opts, index_public_key=opts["public_key"], index_public_key_sha256=opts["public_key_sha256"]))
+        reject(opts, "--index-public-key", str(opts["index_public_key"]))
+        reject(opts, "--index-signing-key", "unused")
+        reject(opts, "--output", "unused")
+        root = opts["repositories"]
+        leg = root/"aarch64_generic"
+        for extra in (root/"extra", leg/"extra"):
+            extra.touch()
+            reject(opts)
+            extra.unlink()
+        moved = (leg/"packages.adb").rename(self.root/"moved-index")
+        (leg/"packages.adb").symlink_to(moved)
+        reject(opts)
+        (leg/"packages.adb").unlink()
+        moved.rename(leg/"packages.adb")
+        apk = next(leg.glob("*.apk"))
+        original = apk.read_bytes()
+        apk.write_bytes(next((root/"x86_64").glob("*.apk")).read_bytes())
+        reject(opts)
+        apk.write_bytes(original)
+        for change in (lambda d: d.update({"pkgname-spec":"wrong.apk"}),
+                       lambda d: d["packages"].append({"name":"other"})):
+            self.alter = change
+            reject(opts)
+
+    def test_verify_apk_indexes_refuses_late_changes_in_either_tree(self):
+        opts = self.retained_indexes()
+        for victim in (opts["repositories"]/"x86_64/packages.adb", opts["pair"]/"openwrt-pair.json",
+                       opts["index_public_key"]):
+            def change(_):
+                # Same bytes, new inode after the first leg has already been read.
+                temp = self.root/"replacement"
+                temp.write_bytes(victim.read_bytes())
+                temp.replace(victim)
+            self.alter = change
+            self.index_checks.clear()
+            self.index_cli(opts, mode="--verify-apk-indexes", reject=True)
+            self.assertEqual(len(set(self.index_checks)), 2)
+            self.assertFalse(self.signs)
 
     def test_default_apks_verify_without_any_compatibility_feed(self):
         opts, tool = self.received(apks_only=True)
