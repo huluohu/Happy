@@ -145,6 +145,15 @@ function generateTransport() {
 }
 // Never hash the placeholder template. The selected file and the local
 // admission check stay on the native host. Each edit retires its old control.
+function pastePin(entry: PinEntry, event: ClipboardEvent) {
+  // Single-line inputs remove line breaks before editPin can inspect them.
+  const pasted = event.clipboardData?.getData("text/plain");
+  if (pasted !== undefined && !/[\r\n]/.test(pasted)) return;
+  event.preventDefault();
+  const draft = setup.value;
+  if (!draft || draft.pin !== entry || !eligible.value || isHidden()) return;
+  draft.pin = { digest: "", confirmed: false };
+}
 function editPin(entry: PinEntry, event: Event) {
   const draft = setup.value;
   if (!draft || draft.pin !== entry || !eligible.value || isHidden()) return;
@@ -756,6 +765,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
               autocapitalize="off"
               :value="pin.digest"
               data-testid="native-smb-setup-digest"
+              @paste="pastePin(pin, $event)"
               @input="editPin(pin, $event)"
           /></label>
           <button

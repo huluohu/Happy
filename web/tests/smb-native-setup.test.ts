@@ -194,6 +194,37 @@ for (const mode of [
     assert.ok(!pin(), "an old confirm cannot approve a newer digest entry");
     await click("setup-confirm-pin");
     assert.equal(pin()?.text, parameters);
+    // A single-line input removes CR/LF before dispatching input. A paste
+    // must not splice separate lines into a confirmable profile digest.
+    const pasteDigest = async (value: string) => {
+      const field = node("setup-digest")!;
+      let prevented = false;
+      field.props.onPaste?.({
+        clipboardData: { getData: () => value },
+        preventDefault() {
+          prevented = true;
+        },
+      });
+      if (!prevented)
+        field.props.onInput({ target: { value: value.replace(/[\r\n]/g, "") } });
+      await flush();
+      return prevented;
+    };
+    for (const separator of ["\r\n", "\n", "\r"]) {
+      const oldConfirm = node("setup-confirm-pin")!.props.onClick;
+      const split = digest.slice(0, 32) + separator + digest.slice(32);
+      const blocked = await pasteDigest(split);
+      await click("setup-confirm-pin");
+      assert.ok(!pin(), "two clipboard lines cannot create startup arguments");
+      assert.ok(blocked && node("setup-confirm-pin")!.props.disabled);
+      assert.equal(node("setup-digest")!.props.value, "");
+      assert.equal(await pasteDigest(digest), false);
+      await oldConfirm();
+      await flush();
+      assert.ok(!pin(), "a replacement digest always requires fresh approval");
+      await click("setup-confirm-pin");
+      assert.equal(pin()?.text, parameters);
+    }
     await input("setup-digest", "e".repeat(64));
     assert.ok(!pin());
     const prior = node("setup-confirm-pin")!.props.onClick;
