@@ -14,6 +14,79 @@ fixture = runpy.run_path(str(Path(__file__).with_name("test_stage_project.py")))
 
 
 class CheckReady(unittest.TestCase):
+    def test_registered_mount_must_stay_writable_and_same_across_observation(self):
+        installed = runpy.run_path(str(Path(__file__).with_name("test_verify_launch.py")))["VerifyLaunch"]
+        case = installed()
+        self.addCleanup(case.doCleanups)
+        with case.installed() as (setup, _, args, app, cfg, files):
+            ctx = setup.__globals__
+            p, cli = ctx["p"], ctx["cli"]
+            state = app / "happy-lifecycle"
+            data = app / "state"
+            data.mkdir(mode=0o700)
+            ca = data / "management-ca.pem"
+            ca.write_bytes(b"fixture public CA")
+            ca.chmod(0o600)
+            # Only model registration and the mount-specific OS observations.
+            # Real directories, private approvals and callback CLI remain in use.
+            original = ctx["retained_mounts"]
+            statvfs = os.fstatvfs
+            changed = None
+
+            def role(fd):
+                return "app" if os.path.samestat(os.fstat(fd), app.stat()) else "files"
+
+            def mount(fd):
+                return b"99" if changed == role(fd) else (b"21" if role(fd) == "app" else b"22")
+
+            def flags(fd):
+                if changed == role(fd) + "-ro":
+                    return type("ReadOnly", (), {"f_flag": os.ST_RDONLY})
+                return statvfs(fd)
+
+            def observe(*values):
+                with patch.object(p, "fd_mount_id", mount), patch("os.fstatvfs", flags):
+                    return original(*values)
+
+            with patch.dict(ctx, confirm=lambda _: True, retained_mounts=observe), \
+                    patch.dict(ctx["lifecycle"], media_registration=lambda *_: "a" * 64):
+                setup("approve", *args)
+                (state / "worker.stopped").unlink()
+                (state / "worker.sock").touch(mode=0o600)
+                marker = state / "launch.pending"
+                marker.write_bytes(b"happy-fnos-owned-worker-v1\n")
+                marker.chmod(0o600)
+                before = {f.name: f.read_bytes() for f in cfg.iterdir()}
+
+                def answer(*_):
+                    nonlocal changed
+                    changed = drift
+                    return 0
+
+                for action in ("check-ready", "check-owner-status"):
+                    cmd = [action, "--files", args[0], "--lock", args[1], "--lock-sha256", args[2]]
+                    reply = subprocess.CompletedProcess([], 0, b"owner_enrolled_login_not_checked\n")
+                    for drift in (None, "app", "files", "app-ro", "files-ro"):
+                        changed = None
+                        output = io.StringIO()
+                        with self.subTest(action=action, drift=drift), contextlib.redirect_stdout(output), \
+                                contextlib.redirect_stderr(io.StringIO()), patch("subprocess.run", return_value=reply), \
+                                patch.object(ctx["worker"], "lifetime_request", side_effect=answer) as ipc:
+                            if drift:
+                                with self.assertRaises(SystemExit) as refusal:
+                                    cli(cmd)
+                                self.assertEqual(refusal.exception.code, 1)
+                                self.assertEqual(output.getvalue(), "")
+                            else:
+                                cli(cmd)
+                                result = json.loads(output.getvalue())
+                                if action == "check-ready":
+                                    self.assertIs(result["workerReportedReady"], True)
+                                else:
+                                    self.assertEqual(result, {"ownerStatus": "owner_enrolled_login_not_checked"})
+                            self.assertEqual(ipc.call_count, 1 if action == "check-ready" else 2)
+                            self.assertEqual(before, {f.name: f.read_bytes() for f in cfg.iterdir()})
+
     def test_ready_is_explicit_and_retired_on_change(self):
         project = fixture["Project"]()
         project.setUp()

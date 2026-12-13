@@ -953,20 +953,25 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             p.need(p.read_review(root + "/launch.pending", hashlib.sha256(marker).hexdigest(),
                                  uid, gid, stack, edges) == marker, "invalid launch record")
             p.unchanged(edges)
+            # A bind can retain a root's path, device and inode. Hold both
+            # registered roles across this observation, not across restarts.
+            mounts = (retained_mounts(stack, edges, review["roots"], uid)
+                      if "mediaRegistrationSHA256" in draft else None)
             if action == "check-owner-status":
                 mode = owner_status(stack, edges, app_fd, state, launch["binary"], app["path"],
                                     review["roots"]["target"]["path"], uid, gid)
-                p.need(proposal(files, lock, pin) == draft, "approved inputs changed")
-                p.unchanged(edges)
-                p.need(lifecycle["lifecycle_mount"](p, app_fd, state), "unconfirmed lifecycle mount")
-                return {"ownerStatus": mode}
-            # Same bounded, same-actor request used by launch_and_wait.
-            # A positive reply is a point-in-time report, not a login.
-            p.need(worker.lifetime_request(state, "ready") == 0, "worker readiness unconfirmed")
+                result = {"ownerStatus": mode}
+            else:
+                # A positive reply is a point-in-time report, not a login.
+                p.need(worker.lifetime_request(state, "ready") == 0, "worker readiness unconfirmed")
+                result = dict(draft, enabled=True, workerReportedReady=True)
             p.need(proposal(files, lock, pin) == draft, "approved inputs changed")
+            if mounts is not None:
+                p.need(retained_mounts(stack, edges, review["roots"], uid) == mounts,
+                       "registered storage mounts changed during observation")
             p.unchanged(edges)
             p.need(lifecycle["lifecycle_mount"](p, app_fd, state), "unconfirmed lifecycle mount")
-            return dict(draft, enabled=True, workerReportedReady=True)
+            return result
     return dict(draft, enabled=True, approvalSHA256=digest)
 
 
