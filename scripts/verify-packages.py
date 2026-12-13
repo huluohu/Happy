@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import stat
 import sys
 import tarfile
@@ -167,7 +168,7 @@ def verify_native_unit_readback(archive, members, records, expected_inventory):
             'Native unit template bytes or metadata differ')
 
 
-def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum=None):
+def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum=None, *, handoff=False):
     packages = root / 'bin/packages'
     path = packages / ('happy-native-' + version + '-linux-' + arch + '.tar.gz')
     inventory_path = build.evidence_dir(root, version) / (arch + '-inventory.json')
@@ -188,7 +189,10 @@ def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum
     # Inspect that private rebuilt copy, never reopen the candidate as a tar.
     with tempfile.TemporaryDirectory(prefix='native-reverify-') as temporary:
         rebuilt = pathlib.Path(temporary) / 'bundle.tar.gz'
-        build.build_bundle(inventory_path, source, rebuilt)
+        if handoff:
+            build.build_bundle(inventory_path, source, rebuilt, quiet_stdout=True)
+        else:
+            build.build_bundle(inventory_path, source, rebuilt)
         candidate_digest = native_archive_digest(path)
         require(candidate_checksum is None or candidate_digest == candidate_checksum,
                 'Native archive checksum changed during verification')
@@ -241,11 +245,27 @@ def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum
             require(records['happy']['sha256'] == legacy_hashes['happy'] == actual_inventory['product']['sha256'], 'Native product differs from exact legacy binary')
             for name, checksum in legacy_hashes.items():
                 require(name in records and records[name]['sha256'] == checksum, 'Native payload differs from legacy payload: ' + name)
+        if handoff:
+            # Use the independently checked build record, not the helper hash
+            # declared by the archive. Apply the receiving tool's own limits
+            # to the exact strictly rebuilt bytes without publishing a file.
+            pin = expected_inventory['helper']['sha256']
+            receiver = runpy.run_path(str(pathlib.Path(__file__).with_name('receive-native-helper.py')))
+            with rebuilt.open('rb') as stream:
+                receiver['read_helper'](stream, arch, candidate_digest, pin)
+            return dict(arch=arch, bundle=path.name, bundleSHA256=candidate_digest, helperSHA256=pin)
     return hashlib.sha256(raw).hexdigest()
 
 
 def main():
-    version, mode = build.package_selection(sys.argv[1:])
+    args = sys.argv[1:]
+    handoff = args[:1] == ['--native-handoff']
+    if handoff:
+        require(len(args) == 3 and args[1] in ('--linux-only', '--linux-amd64'),
+                'Expected --native-handoff (--linux-only | --linux-amd64) VERSION')
+        args = args[1:]
+    version, mode = build.package_selection(args)
+    rows = []
     root = pathlib.Path.cwd()
     legacy, native = build.archive_names(version, **mode)
     packages = root / 'bin/packages'
@@ -261,8 +281,19 @@ def main():
         if name.endswith('-linux-amd64.tar.gz') or name.endswith('-linux-arm64.tar.gz'):
             arch = 'amd64' if name.endswith('-amd64.tar.gz') else 'arm64'
             native_name = 'happy-native-' + version + '-linux-' + arch + '.tar.gz'
-            verify_native(root, version, arch, source, hashes, checksums[native_name])
+            if handoff:
+                rows.append(verify_native(root, version, arch, source, hashes, checksums[native_name], handoff=True))
+            else:
+                verify_native(root, version, arch, source, hashes, checksums[native_name])
+    if handoff:
+        require([row['bundle'] for row in rows] == native and
+                all(native_archive_digest(packages / row['bundle']) == row['bundleSHA256'] for row in rows),
+                'Native archives changed before handoff')
     require(build.source_identity(root) == source, 'Source changed during package verification')
+    if handoff:
+        print(json.dumps(dict(format='happy-native-review-v1', approved=False, sourceCommit=source['sourceCommit'],
+                              sourceTree=source['sourceTree'], artifacts=rows), sort_keys=True))
+        return
     scope = 'One Linux amd64 legacy layout plus one native bundle' if single else (
         ('Two Linux legacy layouts' if mode['linux_only'] else 'Four unchanged legacy layouts') + ' plus two native bundles')
     print(f'{scope}: exact current checksums, inventory/build evidence, shared product bytes and deterministic strict bundles verified. Native lifecycle NOT RUN.')

@@ -140,7 +140,7 @@ def archive_names(version, *, linux_only=False, amd64_only=False):
     return legacy, native
 
 
-# Only the standalone restart commands publish machine-readable receipts.
+# The standalone restart commands suppress private tool diagnostics.
 # Never forward private checkout/temporary paths from their tool diagnostics.
 PRIVATE_METADATA = False
 
@@ -516,7 +516,7 @@ def inventory(root, version, arch, source):
             'compatibilityFiles': [], 'sourceDateEpoch': source['sourceDateEpoch'], 'predecessors': []}
 
 
-def build_bundle(inventory_path, source, output, *, restart_v2=False):
+def build_bundle(inventory_path, source, output, *, restart_v2=False, quiet_stdout=False):
     # This is the build-only entrypoint. Foreign Linux input binaries are read,
     # never run. The command independently strict-verifies its completed bytes.
     command = ['sh', 'scripts/go.sh', 'run', './' + ADAPTER + '/cmd/happy-native', 'bundle', '--inventory', str(inventory_path),
@@ -524,6 +524,8 @@ def build_bundle(inventory_path, source, output, *, restart_v2=False):
     # A successful Go bundle emits its own JSON, before the final archive
     # is published or checked. It is not the caller's verified receipt.
     streams = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if restart_v2 else {}
+    if quiet_stdout:
+        streams["stdout"] = subprocess.DEVNULL
     subprocess.run(command, cwd=ROOT, check=True, **streams)
 
 

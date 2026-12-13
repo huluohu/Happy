@@ -8,6 +8,41 @@ The helper's build-only command is `happy-native bundle --inventory FILE --relea
 
 Build inventory and verification JSON sidecars accompany the archives under `native-evidence/happy-VERSION/`. `verificationSHA256` binds an actual compile-and-metadata record. It does not prove test execution, provenance, binary compatibility, vulnerability-scan approval or native lifecycle qualification. Checksums establish consistency, not authenticity. Source commit time supplies tar mtime; gzip mtime is zero. Fixed identical input bytes produce identical native bundles.
 
+## Hand off the verified installer helper
+
+On the build machine, after `sh scripts/package.sh --linux-only "$VERSION"`,
+run this in the same clean checkout with the original build records:
+
+```sh
+python3 -B scripts/verify-packages.py --native-handoff --linux-only "$VERSION"
+```
+
+For the single amd64 build, use `--linux-amd64` instead of `--linux-only`
+on both commands. This reassembles the native archives from the existing
+binaries and prints one JSON review record only after every target passes.
+Review the exact commit, tree, architecture, archive name and both digests.
+The record is **not** approval. Deliver the independently approved
+`bundleSHA256` and `helperSHA256` by a trusted channel separate from
+the archive, never by reading a receipt supplied alongside it.
+
+On the receiving Linux machine, use a trusted checkout of the matching
+source, Python 3.11+, procfs and a filesystem supporting O_TMPFILE.
+Select the approved `amd64` or `arm64` row for that machine. Provide an
+absolute path to the matching archive and an existing empty, exclusive
+0700 directory owned by the current user. No Go toolchain is needed here.
+
+```sh
+python3 -IB scripts/receive-native-helper.py --arch "$ARCH" \
+  --bundle "$BUNDLE" --bundle-sha256 "$BUNDLE_SHA256" \
+  --helper-sha256 "$HELPER_SHA256" --directory "$PRIVATE_DIR"
+```
+
+Only `$PRIVATE_DIR/happy-native` (0500) is staged. No service, installer
+or additional archive member is run. Use that exact helper for any
+separately authorized preflight below. A failure may follow publication;
+inspect the directory before retrying. This does not verify a signature
+or replace the controller's full bundle and host checks.
+
 ## Later authorized Linux installation
 
 The intended scope is systemd >=255 on native Linux amd64/arm64, local persistent ext4/btrfs/xfs, unified cgroup v2 and a pre-existing dedicated nonroot account with no supplementary groups. The adapter never creates accounts or repairs unknown directories. Fixed paths are `/opt/happy/releases`, `/opt/happy/activation.json`, `/var/lib/happy`, `/var/lib/happy-native` and `/etc/systemd/system/happy.service`; management is `127.0.0.1:16666`.
