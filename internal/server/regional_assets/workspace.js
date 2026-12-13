@@ -88,8 +88,9 @@
       document.removeEventListener("visibilitychange",observeVisibility);
     }
   }
-  const saveVerified = async (response, name, mime, stillCurrent, beforeSave=null, reviewed115=null) => {
+  const saveVerified = async (response, name, mime, stillCurrent, beforeSave=null, reviewed115=null, expectedBytes=null) => {
     const bytes = await response.arrayBuffer();
+    if (expectedBytes!==null && bytes.byteLength!==expectedBytes) throw Error();
     const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
       (n) => n.toString(16).padStart(2, "0")).join("");
     if (sum !== response.headers.get("X-Happy-SHA256")) throw Error();
@@ -2776,9 +2777,9 @@
                 !/^[0-9a-f]{40}:-?[0-9]+$/.test(file.version) || !Number.isSafeInteger(size) ||
                 size<0 || size>16*1024*1024)) continue;
               if((provider==="alipan-reference"||openAli||open115||ref115||quark) && file.id && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)
-                button(row,t("importChoose"),()=>renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action=provider+"-import-choose";
+                button(row,t("importChoose"),()=> (!openAli||row.isConnected)&&renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action=provider+"-import-choose";
               if ((!quark || file.id) && (!openAli || Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)) button(row, t("download"), async () => {
-                if (generation !== pageGeneration) return;
+                if (generation !== pageGeneration || (openAli&&!row.isConnected)) return;
                 const turn=importLoad;
                 try {
                   if(openAli){
@@ -2789,7 +2790,8 @@
                       response.headers.get("X-Happy-Alipan-Version")!==reviewed.version ||
                       decodeURIComponent(response.headers.get("X-Happy-Alipan-Name")||"")!==reviewed.name ||
                       response.headers.get("Content-Length")!==String(reviewed.bytes)) throw Error();
-                    await saveVerified(response,reviewed.name,"application/octet-stream",attachmentCurrent);
+                    await saveVerified(response,reviewed.name,"application/octet-stream",
+                      ()=>attachmentCurrent()&&row.isConnected,null,null,reviewed.bytes);
                     return;
                   }
                   if(open115){
@@ -2818,7 +2820,7 @@
                   if (checkAttachment&&e?.status===410)return retireAttachments(true);
                   if (provider === "baidu" && e?.status === 409 && generation === pageGeneration)
                     report(t("baiduDownloadRebrowse"));
-                  else await refError(e,turn);
+                  else if(!openAli||row.isConnected)await refError(e,turn);
                 }
               }).dataset.action=provider+"-download";
             } else {

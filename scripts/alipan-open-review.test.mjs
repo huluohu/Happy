@@ -162,3 +162,103 @@ test("Alipan reconnect instructions are localized",()=>{
   }
   assert.equal(labels.size,6);
 });
+
+// Exercise the two shipped pages as one operator flow against in-memory Happy responses.
+const callback=fs.readFileSync(new URL("../internal/server/regional_assets/callback.js",import.meta.url),"utf8");
+for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","conflict","late-stale","wrong-count","detached","prior-receipt"]){
+ test("owned Alipan flow: "+mode,async()=>{
+  const calls=[],saved=[],nav=[],folder="approved",prefix="/api/cloud-storage/alipan-open/";
+  const cb="/api/cloud-storage/alipan-open/oauth/callback",state="s".repeat(43);
+  let connected=false,root,notice;
+  const make=id=>({id,name:id+".txt",bytes:5,kind:"binary",version:"ali-v1."+"a".repeat(64)});
+  const row=make("file"), extra=make("other");
+  const reply=(v,status=200)=>({ok:status===200,status,redirected:false,json:async()=>structuredClone(v)});
+  const pane=()=>root.all().find(n=>n.id==="provider-alipan-open");
+  const button=(label,index=0)=>pane().all().filter(n=>n.textContent===label&&n.tag==="button")[index];
+  const fetch=async(url,init)=>{
+   if(url==="/api/state")return reply({sessionStamp:"owned"});
+   if(url==="/api/files/folders?parent=root"&&mode==="detached")calls.push("stale-chooser");
+   if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",revision:3},version:2,generation:1,children:[]});
+   if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
+   const op=url.slice(prefix.length);
+   const data=init.body&&JSON.parse(init.body);
+   calls.push(op);
+   assert.equal(init.headers["X-Happy-Session"],"owned");
+   if(op==="status")return reply({available:true,connected,folder,...connected&&{authorized:true}});
+   if(op==="begin")return reply({folder,url:"https://openapi.alipan.com/oauth/authorize?state="+state});
+   if(op==="complete"){
+    if(mode==="wrong-folder")return reply({code:"cloud_storage_operation_refused"},409);
+    assert.deepEqual(data,{state,code:"owned"});
+    connected=true; return reply({available:true,connected,folder,authorized:true});
+   }
+   if(!connected)throw Error("not connected");
+   if(op==="list")return reply({coverage:"authorized-subset",entries:[row,extra]});
+   if(op==="download"){
+    if(data.id==="other")return reply({code:"cloud_storage_operation_refused"},409);
+    assert.deepEqual(data,row);
+    const bytes=new TextEncoder().encode(mode==="wrong-count"?"different!":"first");
+    const headers={"X-Happy-Alipan-ID":data.id,"X-Happy-Alipan-Version":data.version,
+     "X-Happy-Alipan-Name":data.name,"Content-Length":"5","X-Happy-SHA256":createHash("sha256").update(bytes).digest("hex")};
+    return {ok:true,status:200,redirected:false,headers:{get:k=>headers[k]},arrayBuffer:async()=>{
+     if(mode==="late-stale")await button("download",1).click();
+     return bytes.buffer;
+    }};
+   }
+   if(op==="import"){
+    assert.deepEqual(data,{selected:row,destination:{parent:"root",name:row.name,parentRevision:3,version:2,generation:1},confirm:true});
+    if(mode==="conflict")return reply({code:"files_conflict"},409);
+    return reply({name:row.name,bytes:5,sha256:createHash("sha256").update("first").digest("hex")});
+   }
+   if(op==="disconnect"){ connected=false;return reply({}); }
+   throw Error(op);
+  };
+  const mount=async()=>{
+   root=new Element("main");notice=new Element("p");
+   const body=new Element("body");body.append(root);body.append(notice);
+   await vm.runInNewContext(source,{fetch,location:{assign:x=>nav.push(x)},crypto:webcrypto,queueMicrotask,URL,Blob,structuredClone,setTimeout:fn=>queueMicrotask(fn),
+      window:{setInterval(){}},document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>{
+        const node=new Element(tag);
+        if(tag==="a")node.click=()=>saved.push(node.download);
+        return node;
+      }}});
+  };
+  await mount();
+  assert.deepEqual(calls,["status"]);
+  await button("authorize").click();
+  assert.deepEqual(nav,["https://openapi.alipan.com/oauth/authorize?state="+state]);
+  const params=mode==="refused"?"error=access_denied":mode==="bad-state"?"code=owned&state=short":mode==="duplicate"?"state="+state+"&code=owned&code=twice":"state="+state+"&code=owned";
+  await vm.runInNewContext(callback,{fetch,URL,location:{href:"https://happy.example"+cb+"?"+params,pathname:cb,replace:x=>nav.push(x)},
+   history:{replaceState:(_a,_b,url)=>nav.push(url)},window:{},document:{getElementById:()=>notice}});
+  if(["refused","bad-state","duplicate","wrong-folder"].includes(mode)){
+   assert.equal(notice.textContent,"consentfail");
+   assert.deepEqual(calls,mode==="wrong-folder"?["status","begin","complete"]:["status","begin"]);
+   assert.equal(nav.at(-1),cb);return;
+  }
+  assert.equal(nav.at(-1),"/cloud-storage");
+  await mount();
+  assert.deepEqual(calls,["status","begin","complete","status"]);
+  await button("browse").click();
+  const old=button("download");
+  if(mode==="detached"||mode==="prior-receipt"){
+   const choose=button("importChoose");
+   if(mode==="prior-receipt"){await choose.click(); await button("importConfirm").click();}
+   await button("download",1).click();
+   assert.equal(button("download"),undefined);
+   const observed=calls.slice();
+   await old.click();await choose.click();
+   assert.deepEqual(calls,observed);
+   if(mode==="prior-receipt")assert.ok(pane().all().some(n=>n.textContent?.startsWith("importSuccess")));
+   return;
+  }
+  await old.click();
+  if(mode==="late-stale"||mode==="wrong-count"){assert.deepEqual(saved,[]);return;}
+  assert.deepEqual(saved,["file.txt"]);
+  await button("importChoose").click();
+  await button("importConfirm").click();
+  assert.ok(pane().all().some(n=>n.textContent?.startsWith(mode==="conflict"?"importCheck":"importSuccess")));
+  await button("disconnect").click();
+  await old.click();
+  assert.deepEqual(calls,["status","begin","complete","status","list","download","import","disconnect","status"]);
+  assert.ok(button("authorize"));
+ });
+}
