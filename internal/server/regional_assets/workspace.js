@@ -2054,8 +2054,18 @@
         if (ticket === setupRequest) setup.textContent = t("baiduSetupUnavailable");
       }
     };
+    let retryFirstStatus=false, refreshingFirstStatus=false;
     if (setupArea)
-      button(setupArea,t("baiduSetupRefresh"),()=>paintBaiduSetup(true)).dataset.baiduSetupRefresh="";
+      button(setupArea,t("baiduSetupRefresh"),async()=>{
+        if(pendingLocalStop||refreshingFirstStatus)return;
+        if(!retryFirstStatus||pageGeneration!==0)return paintBaiduSetup(true);
+        // There is no prior page to replace. Recover the missing local
+        // snapshot, not a consent, transfer or schedule request.
+        refreshingFirstStatus=true;
+        retryFirstStatus=false;
+        try{await paint();}
+        finally{refreshingFirstStatus=false;}
+      }).dataset.baiduSetupRefresh="";
     const clearCurrentView=()=>{
       actions.replaceChildren();
       alipanLocation?.replaceChildren();
@@ -3431,7 +3441,7 @@
           if(s.directory)disconnect.dataset.baiduDirectoryDisconnect="";
           else disconnect.dataset.baiduReadDisconnect="";
         }
-      } catch {
+      } catch(error) {
         if(paintID!==paintRequest)return;
         if(cold){
           if(cold.ticket===setupRequest&&cold.previous===displayedColdPair)report(t("baiduSetupUnavailable"));
@@ -3447,6 +3457,9 @@
             await paint();
           });
           retry.dataset.baiduDisconnectRecheck="";
+        }else if(provider==="baidu"&&pageGeneration===0&&(!error?.status||error.status===503)){
+          retryFirstStatus=true;
+          context.textContent=t("baiduSetupUnavailable");
         }else context.textContent = t("owner");
       }
     };

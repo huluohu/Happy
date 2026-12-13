@@ -135,6 +135,8 @@ async function scenario(kind){
   let serverTime="Sun, 13 Dec 2026 09:58:00 GMT", redirectRead=false;
   const savedRestart=!!terminal||kind==="cold-app-saved-restart"||forgetting||mediaStop;
   const localProbe=kind?.localProbe;
+  const firstView=kind?.firstView;
+  let interrupted=firstView;
   const inbound=typeof kind==="string"&&kind.startsWith("cold-inbound-");
   const directSchedule=typeof kind==="string"&&/^direct-(pair|outbound)-/.test(kind);
   const stoppedUpload=directSchedule&&kind.startsWith("direct-outbound-recovery-")?kind.slice("direct-outbound-recovery-".length):"";
@@ -372,6 +374,10 @@ async function scenario(kind){
     case "setup/status":return result(custody?{mode:manualOnly?"managed-manual-upload":"managed-sync",
       directory:true,consent:coldSetup?(awaiting?"pending":"required"):"connected",settingsEditable:false,writeCustody:unknownCustody?"unknown":ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
     case "status":{
+      if(interrupted){
+        if(interrupted==="offline")throw TypeError("temporary local outage");
+        return result({code:"unavailable"},interrupted);
+      }
       if(failStatus)return result({code:"unavailable"},503);
       if(invalidGrant==="owner")return result({code:"cloud_storage_owner_required"},403);
       if(invalidGrant)return result({available:true,connected:true,authorized:true,directory:true,folder:"/approved"});
@@ -756,11 +762,50 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(guarded||compare||stoppedUpload||handoff||journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
+  if(firstView||guarded||compare||stoppedUpload||handoff||journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(firstView){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const retry=()=>pane.querySelector("[data-baidu-setup-refresh]");
+    const reads=()=>traces.filter(([p])=>p.endsWith("/baidu/status")).length;
+    assert.equal(reads(),1);
+    assert.equal(button("paused"),null);
+    if([401,403].includes(firstView)){
+      await retry().click();
+      assert.equal(reads(),1);
+      assert.equal(button("paused"),null);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    const first=retry();
+    assert.ok(first?.isConnected,"the owner can retry the lost initial status without refreshing the entire app");
+    await first.click();
+    await tick();
+    assert.equal(reads(),2);
+    assert.equal(retry(),first);
+    assert.equal(button("paused"),null);
+    interrupted=null;
+    if(firstView==="offline")pairReceipt=currentStop;
+    const fresh=retry();
+    const pending=fresh.click();
+    await fresh.listeners.click();
+    await pending;
+    await tick();
+    assert.equal(reads(),3);
+    await retry().click();
+    assert.equal(reads(),3,"usual setup refresh is not a replacement view");
+    assert.equal(!!button("paused")?.isConnected,firstView!=="offline");
+    assert.equal(panel.querySelector("[data-schedule-receipt]").dataset.state,firstView==="offline"?"scanning":"idle");
+    const stop=panel.querySelector("[data-schedule-stop]");
+    assert.equal(stop.hidden,firstView!=="offline");
+    assert.equal(button("choose").hidden,firstView==="offline");
+    assert.ok(traces.every(([path,method])=>method==="GET"&&!path.endsWith("/list")&&!path.startsWith("/api/files/")));
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(guarded){
     const zone=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction="+mode+"]");
     const stop=()=>zone.querySelector("[data-schedule-stop]");
@@ -3467,3 +3512,6 @@ for(const hashing of [false,true])for(const prior of ["completed","same-name","u
     after:{...(prior==="unverified"?stoppedLocal:{...exactCold,checkUploadReceiptRevision:"2".repeat(48)}),
       totalUploaded:2,totalImported:1},
   }));
+
+for(const firstView of ["offline",503,401,403])
+  test("Baidu saved pair: an interrupted first owner status does not strand the view "+firstView,()=>scenario({firstView}));
