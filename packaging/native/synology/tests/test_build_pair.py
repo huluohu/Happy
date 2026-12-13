@@ -823,6 +823,36 @@ class Pair(unittest.TestCase):
                 reapprove([left, right | changed])
                 with self.assertRaisesRegex(ValueError, "lifecycle"):
                     prepare.previous_release(args)
+        def maintenance(content, change):
+            body = io.BytesIO()
+            prefix = "share/happy/maintenance/"
+            with tarfile.open(fileobj=io.BytesIO(content["package.tgz"][1]), mode="r:gz") as source, \
+                    tarfile.open(fileobj=body, mode="w:gz", format=tarfile.USTAR_FORMAT) as output:
+                for member in source:
+                    if member.name.startswith(prefix) and change == "before-tools":
+                        continue
+                    data = source.extractfile(member).read()
+                    if member.name == prefix+"lifecycle.py":
+                        if change == "missing":
+                            continue
+                        if change == "edition":
+                            data += b"\n# different installed edition\n"
+                            member.size = len(data)
+                        if change == "mode":
+                            member.mode = 0o755
+                    output.addfile(member, io.BytesIO(data))
+            return content | {"package.tgz": (0o644, body.getvalue())}
+
+        for index in (0, 1):
+            for change in ("edition", "missing", "mode"):
+                with self.subTest(index=index, change=change):
+                    changed = list(originals)
+                    changed[index] = maintenance(originals[index], change)
+                    reapprove(changed)
+                    with self.assertRaisesRegex(ValueError, "lifecycle"):
+                        prepare.previous_release(args)
+        reapprove([maintenance(legacy(item), "before-tools") for item in originals])
+        self.assertEqual(prepare.previous_release(args), "1.2-7")
         # An older generated wrapper omitted the release argument on every
         # hook. The inspected bodies are opaque data, never run here.
         reapprove([legacy(left), legacy(right)])
@@ -896,8 +926,8 @@ class Pair(unittest.TestCase):
             prepare.prepare(args)
         args.relocated_predecessor[1] = self.native.digest(receipt)
         validate = prepare.builder.spk.validate_payload
-        def change(*values):
-            validate(*values)
+        def change(*values, **kwargs):
+            validate(*values, **kwargs)
             if local.exists() and not (self.f.base/"saved").exists():
                 local.rename(self.f.base/"saved")
                 local.write_bytes(prior.read_bytes())

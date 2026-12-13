@@ -190,9 +190,11 @@ def payload_member(path):
     return name
 
 
-def validate_payload(raw, r):
+def validate_payload(raw, r, *, generated_lifecycle=None):
     seen = {}
     required = {"bin/happy", "share/source.json"}
+    maintenance = "share/happy/maintenance/"
+    sibling = maintenance + "lifecycle.py"
     with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gzip_stream:
         bounded = Expanded(gzip_stream)
         with tarfile.open(fileobj=bounded, mode="r|", bufsize=CHUNK) as archive:
@@ -203,6 +205,12 @@ def validate_payload(raw, r):
                      and member.mode in (0o644, 0o755) and (not member.isdir() or member.mode == 0o755),
                      "unsafe payload member: " + name)
                 seen[name] = member.isdir()
+                if generated_lifecycle is not None and name == sibling:
+                    need(member.isreg() and member.mode == 0o644 and 0 < member.size <= META.MAX_INPUT,
+                         "invalid installed lifecycle file")
+                    with archive.extractfile(member) as stream:
+                        need(pinned(stream.read()) == generated_lifecycle,
+                             "installed lifecycle differs from package callbacks")
                 if name not in required:
                     continue
                 need(member.isreg() and 0 < member.size <= (64 << 20 if name == "bin/happy" else 4096),
@@ -225,6 +233,11 @@ def validate_payload(raw, r):
                              "payload source marker differs from approved review")
         while bounded.read(CHUNK):
             pass  # Check gzip CRC and enforce total expansion through the final byte.
+    # Older generated SPKs had no maintenance tools. Any of these shipped
+    # tools loads the sibling lifecycle, never the checkout's current copy.
+    if generated_lifecycle is not None and any(maintenance + tool in seen for tool in (
+            "backup-pair.py", "import-password-policy.py", "import-management-tls.py", "configure-launch.py")):
+        need(sibling in seen, "missing installed lifecycle dependency")
     need(required <= seen.keys(), "missing Happy payload or source marker")
     need(all(seen.get(str(parent), True) for name in seen for parent in PurePosixPath(name).parents),
          "payload path descends through a file")

@@ -146,8 +146,9 @@ def read_previous(args, receipt, pin, fd=None, stamps=None):
                      revision=pair_doc["source"], tree=pair_doc["tree"], elfArch=arch,
                      binarySHA256=pair_doc["binaries"][arch])
         spk.validate_stage(content, prior)
-        spk.validate_payload(content["package.tgz"][1], prior)
-        lifecycles.add(predecessor_lifecycle(content, prior))
+        identity = predecessor_lifecycle(content, prior)
+        spk.validate_payload(content["package.tgz"][1], prior, generated_lifecycle=identity[1])
+        lifecycles.add(identity)
         versions.add(info["version"])
         del content
     spk.need(len(versions) == 1, "predecessor DSM versions differ")
