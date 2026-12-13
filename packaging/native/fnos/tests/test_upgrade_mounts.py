@@ -1,0 +1,96 @@
+"""Stopped upgrade readback: model mount changes, never mount a filesystem."""
+import os
+from pathlib import Path
+import runpy
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+fixture = runpy.run_path(str(Path(__file__).with_name("test_stage_project.py")))
+
+
+class UpgradeMounts(unittest.TestCase):
+    def test_final_readback_cannot_reuse_stale_writable_mounts(self):
+        project = fixture["Project"]()
+        project.setUp()
+        self.addCleanup(project.doCleanups)
+        project.stage(*project.args)
+        target = project.out / "Happy/app"
+        lock = project.out / "Happy.lock.json"
+        app, cfg, files = (project.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        sample = files / "retained"
+        sample.write_bytes(b"owned test bytes")
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        ns = setup.__globals__
+        p, proposal = ns["p"], ns["proposal"]
+        args = (str(files), str(lock), fixture["sha"](lock.read_bytes()))
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            with patch.dict(ns, confirm=lambda _: True):
+                setup("approve", *args)
+                old = setup("revoke", *args)
+            check = ("check-upgrade", *args, old["archive"], old["reviewSHA256"])
+            saved = cfg / old["archive"]
+            snapshot = {q.name: q.read_bytes() for q in saved.iterdir()}
+            marker = app / "happy-lifecycle" / "worker.stopped"
+            original = marker.stat()
+            mount, vfs, access = p.fd_mount_id, os.fstatvfs, os.access
+
+            def fresh(*a, **kw):
+                nonlocal calls
+                # Exercise real release and backing checks. Model mount
+                # responses only in the separate writable-role readback.
+                with patch.object(p, "fd_mount_id", mount):
+                    draft = proposal(*a, **kw)
+                calls += 1
+                return draft
+
+            def matches(fd, change):
+                return calls == 2 and case == change and os.path.samestat(os.fstat(fd), affected.stat())
+
+            def identity(fd):
+                if matches(fd, "rebind"):
+                    return b"new"
+                return b"app" if os.path.samestat(os.fstat(fd), app.stat()) else b"files"
+
+            def flags(fd):
+                if matches(fd, "readonly"):
+                    return SimpleNamespace(f_flag=os.ST_RDONLY)
+                return vfs(fd)
+
+            def allowed(path, mode, **kw):
+                if "dir_fd" in kw and matches(kw["dir_fd"], "denied"):
+                    return False
+                return access(path, mode, **kw)
+
+            for affected in (app, files):
+                for case in ("stable", "rebind", "readonly", "denied"):
+                    calls = 0
+                    with self.subTest(role=affected.name, case=case), patch.dict(ns, proposal=fresh), \
+                            patch.object(p, "fd_mount_id", identity), patch("os.fstatvfs", flags), \
+                            patch("os.access", allowed):
+                        if case == "stable":
+                            receipt = setup(*check)
+                            self.assertTrue(receipt["stopped"] and receipt["separateWritableMounts"])
+                            self.assertFalse(receipt["enabled"])
+                        else:
+                            reason = "mounts changed" if case == "rebind" else "require writable mounts"
+                            with self.assertRaisesRegex(ValueError, reason):
+                                setup(*check)
+                        self.assertEqual(calls, 2)
+                    self.assertTrue(os.path.samestat(original, marker.stat()))
+                    self.assertEqual(list(cfg.iterdir()), [saved])
+                    self.assertEqual({q.name: q.read_bytes() for q in saved.iterdir()}, snapshot)
+                    self.assertEqual(sample.read_bytes(), b"owned test bytes")
+            process.assert_not_called()

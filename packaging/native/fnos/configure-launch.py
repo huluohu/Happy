@@ -224,7 +224,11 @@ def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registr
     p.need(raw == encode(dict(review, roots=dict(roots, target=old_target))),
            "retained storage or package identity changed")
 
-    mounts = set()
+    return retained_mounts(stack, edges, roots, uid)
+
+
+def retained_mounts(stack, edges, roots, uid):
+    mounts = []
     for role in ("app", "files"):
         location = roots[role]
         fd = p.held_path(stack, p.components(location["path"]), uid, edges)
@@ -234,8 +238,9 @@ def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registr
         p.need(not os.fstatvfs(fd).f_flag & os.ST_RDONLY and
                os.access(".", os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True),
                "application and user files require writable mounts")
-        mounts.add(p.fd_mount_id(fd))
-    p.need(len(mounts) == 2, "application and user files require distinct writable mounts")
+        mounts.append(p.fd_mount_id(fd))
+    p.need(len(set(mounts)) == 2, "application and user files require distinct writable mounts")
+    return tuple(mounts)
 
 
 def directory_status(stack, edges, parent, name, uid, gid):
@@ -448,10 +453,15 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             if action == "check-upgrade":
                 p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(fd)),
                        "current launch approval or review present")
-                retained_storage(stack, edges, review, archive, prior_pin, uid, gid,
-                                 draft.get("mediaRegistrationSHA256"))
+                original = retained_storage(stack, edges, review, archive, prior_pin, uid, gid,
+                                            draft.get("mediaRegistrationSHA256"))
                 p.need(proposal(files, lock, pin) == draft, "installed inputs changed")
                 p.need(worker.confirmed_stopped(state), "package status changed")
+                # The release readback above can be slow. A same-inode bind
+                # or read-only remount need not change stat. Retain the first
+                # handles while reopening both names in their original roles.
+                p.need(retained_mounts(stack, edges, review["roots"], uid) == original,
+                       "retained storage mounts changed")
                 p.unchanged(edges)
                 return dict(draft, stopped=True, separateWritableMounts=True, archive=archive,
                             priorReviewSHA256=prior_pin)
