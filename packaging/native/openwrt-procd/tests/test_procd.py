@@ -638,6 +638,42 @@ service_started
                     self.assertEqual(got.returncode, expected, got.stderr)
                     self.assertEqual(got.stdout, "")
 
+    def test_split_account_keeps_first_install_shell_after_restore(self):
+        # Execute the real service account path with only owned fixture files.
+        source = SCRIPT.read_text().replace("/usr/sbin/happy", '"$fixture/program"')
+        source = source.replace("/etc/passwd /etc/group", '"$fixture/users" "$fixture/groups"')
+        self.assertNotIn("/etc/passwd", source)
+        self.assertNotIn("/etc/group", source)
+        shell = r"""
+fixture=$1
+files_uuid=$2
+id() { [ "$*" = "-gn happy" ] && echo happy; }
+happy_ids() { uid=230; gid=231; }
+happy_mode() {
+    case "$1" in
+        "$fixture/program"|"$fixture") echo 0:0:755 ;;
+        "$fixture/state") echo 230:231:700 ;;
+        *) return 1 ;;
+    esac
+}
+happy_private_regular() { return 0; }
+happy_service_custody "$fixture/state"
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/"program").touch(mode=0o755)
+            (root/"state").mkdir()
+            (root/"state/state.json.identity-required").write_text("happy-identity-required-v1\n")
+            (root/"groups").write_text("happy:x:231:\n")
+            for files, login, status in ((UUID, "/bin/false", 0), (UUID, "/bin/ash", 1),
+                                         (UUID, "", 1), ("", "/sbin/nologin", 0)):
+                with self.subTest(files=files, login=login):
+                    (root/"users").write_text(f"happy:x:230:231::/nonexistent:{login}\n")
+                    got = subprocess.run(["sh", "-c", source + shell, "owned-account", directory, files],
+                                         capture_output=True, text=True, timeout=5)
+                    self.assertEqual(got.returncode, status, got.stderr)
+                    self.assertEqual(got.stdout, "")
+
     def test_sysupgrade_group_restore_cannot_add_supplementary_happy_group(self):
         users = "root:x:0:0:root:/root:/bin/ash\nhappy:x:230:231::/nonexistent:/bin/false\n"
         groups = "root:x:0:\nhappy:x:231:happy\n"

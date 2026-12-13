@@ -170,13 +170,13 @@ happy_account_ids_are_dedicated() {
 		case "$number" in ''|0|0*|*[!0-9]*) return 1 ;; esac
 		[ "${#number}" -le 10 ] && [ "$number" -le 4294967294 ] || return 1
 	done
-	awk -F: -v uid="$uid" -v gid="$gid" '
+	awk -F: -v uid="$uid" -v gid="$gid" -v files="${5-}" '
 		$3 ~ /^[0-9]+$/ && $3+0 == uid+0 { uids++ }
 		$4 ~ /^[0-9]+$/ && $4+0 == gid+0 { gids++ }
 		$1 == "happy" {
 			names++
 			if (NF==7 && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ &&
-			    $3+0 == uid+0 && $4+0 == gid+0) good++
+			    $3+0 == uid+0 && $4+0 == gid+0 && (files=="" || $7=="/bin/false")) good++
 		}
 		END {exit !(names==1 && good==1 && uids==1 && gids==1)}
 	' "$3" || return 1
@@ -195,17 +195,14 @@ happy_service_custody() {
 	local data="$1" uid gid group file mark
 
 	[ -f /usr/sbin/happy ] && [ ! -L /usr/sbin/happy ] && [ -x /usr/sbin/happy ] || return 1
-	case "$(happy_mode /usr/sbin/happy)" in
-		0:0:755) ;;
-		*) return 1 ;;
-	esac
+	[ "$(happy_mode /usr/sbin/happy)" = 0:0:755 ] || return 1
 	happy_ids || return 1
 	group="$(id -gn happy 2>/dev/null)" || return 1
 	case "$uid:$gid" in
 		0:*|*:0|:*|*:) return 1 ;;
 	esac
 	[ "$group" = happy ] || return 1
-	happy_account_ids_are_dedicated "$uid" "$gid" /etc/passwd /etc/group || return 1
+	happy_account_ids_are_dedicated "$uid" "$gid" /etc/passwd /etc/group "$files_uuid" || return 1
 	happy_root_directory "${data%/state}" || return 1
 	[ -d "$data" ] && [ ! -L "$data" ] || return 1
 	[ "$(happy_mode "$data")" = "$uid:$gid:700" ] || return 1
@@ -225,7 +222,6 @@ happy_https_custody() {
 		happy_private_regular "$1/management-ca.pem" "$uid" "$gid"
 }
 
-# Isolate PID check.
 happy_https_preflight() (
 	local scratch
 	command -v timeout >/dev/null 2>&1 && command -v start-stop-daemon >/dev/null 2>&1 || exit 1
