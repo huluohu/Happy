@@ -864,3 +864,118 @@ test("staging cancellation never steals a newly chosen focus destination", async
   assert.equal(x.calls.filter((c) => c.path === "http/auth/preview").length, 0);
   x.v.app.unmount();
 });
+
+for (const change of [
+  "directory",
+  "identity",
+  "unchanged",
+  "refresh-first",
+  "unrelated",
+] as const)
+  test(
+    "static site after confirmed stop: new approval follows the current snapshot · " +
+      change,
+    async () => {
+      const first: any = {
+        ...service(),
+        enabled: true,
+        siteDigest: "2".repeat(64),
+      };
+      delete first.httpAuth;
+      let live = first,
+        number = 0;
+      const x = setup(
+        async (body, current) => {
+          assert.equal(body.planId, "stop");
+          live = { ...first, enabled: false };
+          current.services = [live];
+          current.version = current.appliedVersion = 4;
+          current.runtime.docs = "stopped";
+          const job = {
+            id: "stop-job",
+            planId: "stop",
+            service: "docs",
+            digest: "a".repeat(64),
+            version: 4,
+            status: "succeeded",
+            at: "2026-11-07T12:00:00Z",
+          };
+          current.jobs = [job];
+          return job;
+        },
+        (path, body) => {
+          if (path !== "preview") return;
+          const stop = ++number === 1;
+          return Promise.resolve({
+            id: stop ? "stop" : "start-" + number,
+            actor: "owner",
+            version: x.current.version,
+            identityVersion: x.current.identityVersion,
+            before: structuredClone(live),
+            after: {
+              ...body,
+              siteDigest: stop ? first.siteDigest : "3".repeat(64),
+            },
+            digest: (stop ? "a" : "c").repeat(64),
+            expires: "2099-01-01T00:00:00Z",
+            cancelled: false,
+          });
+        },
+      );
+      x.current.services = [first];
+      await flush();
+      await click(x.button(m.refresh));
+      await click(x.button(m.edit));
+      await set(x.h.id("service-enabled"), false);
+      await x.submit();
+      await click(x.button(m.execute));
+      assert.equal(number, 1);
+      await set(x.h.id("service-enabled"), true);
+      if (change === "directory" || change === "refresh-first") {
+        live = { ...live, site: "manual", httpPathPrefix: "/manual" };
+        x.current.services = [live];
+        x.current.version = x.current.appliedVersion = 5;
+      } else if (change === "identity") x.current.identityVersion++;
+      if (change === "unrelated")
+        x.current.version = x.current.appliedVersion = 5;
+      const refreshFirst = change === "refresh-first";
+      if (refreshFirst || change === "unrelated")
+        await click(x.button(m.refresh));
+      const before = x.calls.length;
+      await x.submit();
+      assert.deepEqual(
+        x.calls.slice(before).map((c) => c.path),
+        refreshFirst ? [] : ["preview"],
+      );
+      if (!refreshFirst) {
+        const request = x.calls.at(-1)!.body;
+        assert.equal(request.site, "docs");
+        assert.equal(request.siteDigest, undefined);
+        assert.equal(request.enabled, true);
+      }
+      if (change !== "unchanged" && change !== "unrelated") {
+        assert.ok(
+          !x.h.nodes().some((n) => n.props.id === "review"),
+          "stale snapshot must not open Execute",
+        );
+        assert.ok(x.h.nodes().some((n) => n.text?.includes(m.config_conflict)));
+        await click(x.button(m.refresh));
+        await x.submit();
+        assert.equal(
+          number,
+          refreshFirst ? 1 : 2,
+          "do not silently rebase the unreviewed draft",
+        );
+        await click(x.button(m.edit));
+        await click(x.h.id("service-draft-discard"));
+        await set(x.h.id("service-enabled"), true);
+        await x.submit();
+        assert.equal(number, refreshFirst ? 2 : 3);
+        assert.equal(x.calls.at(-1)!.body.site, live.site);
+        assert.equal(x.calls.at(-1)!.body.httpPathPrefix, live.httpPathPrefix);
+      }
+      x.button(m.execute);
+      assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
+      x.v.app.unmount();
+    },
+  );

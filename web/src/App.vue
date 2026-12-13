@@ -1154,6 +1154,7 @@ function resetCleanServiceDraft(route: ServiceWorkspaceRoute) {
   replaceTransferDraft(transfer);
   replaceTextDraft(text);
   editingName.value = "";
+  staticDraftConflict = false;
   serviceEditorRoute.value = route;
   serviceDraftSnapshot.value = null;
   cleanServiceDraft.value = serviceDraftFingerprint();
@@ -1518,6 +1519,9 @@ const mutationHeld = computed(
   () => mutationBlocked.value || !!serviceReplacement.value,
 );
 const editingName = ref("");
+// A state refresh does not rebase an open site editor. The operator must
+// explicitly load the saved service again after a conflicting preview.
+let staticDraftConflict = false;
 const tried = ref(false),
   uncertainPlan = ref("");
 const accessRecovery = ref<AccessRecovery | null>(null);
@@ -2013,6 +2017,7 @@ function resetSessionViews(context: ReceiptContext) {
     : "forwarding";
   form.kind = workspaceDefaultKind(serviceEditorRoute.value);
   editingName.value = "";
+  staticDraftConflict = false;
   lastServiceResult.value = null;
   serviceDraftSnapshot.value = null;
   serviceSelection.web = serviceSelection.forwarding = "";
@@ -2120,6 +2125,22 @@ function publishState(loaded: State) {
   sessionStamp.value = workspace.stamp;
   sessionViewKey.value = workspace.stamp + "." + workspace.owner;
   setExpectedSession(workspace.stamp);
+  if (form.kind === "static" && editingName.value) {
+    const name = editingName.value;
+    const result = lastServiceResult.value;
+    const ownCommit =
+      result?.outcome === "succeeded" &&
+      result.receipt.service === name &&
+      result.receipt.version === loaded.version;
+    if (
+      loaded.identityVersion !== state.value.identityVersion ||
+      (!ownCommit &&
+        loaded.version !== state.value.version &&
+        JSON.stringify(loaded.services.find((s) => s.name === name)) !==
+          JSON.stringify(serviceIntentSource(name)))
+    )
+      staticDraftConflict = true;
+  }
   state.value = loaded;
   stateReadStatus.value = "current";
   tab.value = accountRoute(tab.value, loaded);
@@ -5695,6 +5716,7 @@ function acceptServiceReceipt(jobs: Job[]) {
     }
     localPlaintext.value = undefined;
     editingName.value = receipt.service;
+    if (receipt.version === state.value.version) staticDraftConflict = false;
     serviceDraftSnapshot.value = null;
     cleanServiceDraft.value = serviceDraftFingerprint();
   }
@@ -5942,6 +5964,10 @@ async function preview(event?: Event) {
     nameInput.value?.focus();
     return;
   }
+  if (staticDraftConflict && editingName.value && form.kind === "static") {
+    errorCode.value = "config_conflict";
+    return;
+  }
   if (serviceNameTaken.value) {
     errorCode.value = "servicesNameExists";
     await nextTick();
@@ -6174,7 +6200,7 @@ async function preview(event?: Event) {
       return;
     }
     // The server may already have moved past our editor without a local refresh.
-    if (!conversation && isHTTPProxy(payload)) {
+    if (!conversation && (isHTTPProxy(payload) || payload.kind === "static")) {
       const privateReview =
         payload.network?.mode === "private-v1" ||
         loaded.before?.network?.mode === "private-v1";
@@ -6187,6 +6213,8 @@ async function preview(event?: Event) {
             context.identityVersion < 1 ||
             !Object.hasOwn(loaded, "identityVersion")))
       ) {
+        if (payload.kind === "static" && editingName.value)
+          staticDraftConflict = true;
         errorCode.value = "config_conflict";
         return;
       }
@@ -6678,6 +6706,7 @@ function applyServiceEditor(intent: ServiceEditorIntent) {
     source?.httpText,
     !!source && isHTTPTextAction(source),
   );
+  staticDraftConflict = false;
   editingName.value =
     intent.mode === "edit" ||
     intent.mode === "enabled" ||
