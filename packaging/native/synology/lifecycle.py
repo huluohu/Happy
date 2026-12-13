@@ -150,7 +150,7 @@ def enrolled_media(app, target, exe, *, expected=None):
     return ["--require-enrolled-media-root="+path]
 
 
-def supervise(app, exe, notify, lock, media):
+def supervise(app, exe, notify, lock, media, lease):
     # The monitor alone retains the direct child. No callback signals a
     # recorded PID. Losing the monitor leaves the active marker indeterminate.
     os.setsid()
@@ -158,10 +158,15 @@ def supervise(app, exe, notify, lock, media):
     with open("/dev/null", "r+b") as null:
         for fd in (0, 1, 2):
             os.dup2(null.fileno(), fd)
-    os.close(lock)
+    # Inherit both locks. Publish only after fork succeeded, without
+    # relinquishing the callback lease or replacing an existing marker.
     marker = app/"active"
-    lease = os.open(app, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
-    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    folder(app.parent, {os.getuid()})
+    folder(app, {os.getuid()}, 0o700)
+    require(os.path.samestat(os.fstat(lock), app.parent.lstat())
+            and os.path.samestat(os.fstat(lease), app.lstat()))
+    os.mkdir("active", mode=0o700, dir_fd=lease)
+    os.close(lock)
     fd = exe.fileno()
     for name in os.listdir("/proc/self/fd"):
         other = int(name)
@@ -209,21 +214,28 @@ def supervise(app, exe, notify, lock, media):
             worker.wait(timeout=12)
 
 
-def launch(app, exe, lock, media):
-    (app/"active").mkdir(mode=0o700)
-    reader, writer = os.pipe()
-    if os.fork() == 0:
-        os.close(reader)
-        try:
-            supervise(app, exe, writer, lock, media)
-        except BaseException:
-            os._exit(4)
-        os._exit(0)
-    os.close(writer)
+def launch(app, exe, lock, media, expected):
+    lease = os.open("happy", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=lock)
     try:
-        require(select.select([reader], [], [], 5)[0] and os.read(reader, 16) == b"running")
+        require(os.path.samestat(expected, os.fstat(lease)))
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        reader, writer = os.pipe()
+        try:
+            try:
+                if os.fork() == 0:
+                    try:
+                        os.close(reader)
+                        supervise(app, exe, writer, lock, media, lease)
+                    except BaseException:
+                        os._exit(4)
+                    os._exit(0)
+            finally:
+                os.close(writer)
+            require(select.select([reader], [], [], 5)[0] and os.read(reader, 16) == b"running")
+        finally:
+            os.close(reader)
     finally:
-        os.close(reader)
+        os.close(lease)
 
 
 def retire_status_receipt(marker, callback_lock):
@@ -549,11 +561,12 @@ def main(hook, pin, version, args):
             starting = status == 3
             with product(target, pin) as exe:
                 if starting:
+                    expected = app.lstat()
                     inputs = private_inputs(app, pin)
                     check_start_inputs(app, exe)
                     media = enrolled_media(app, target, exe)
                     require(private_inputs(app, pin) == inputs)
-                    launch(app, exe, lock, media)
+                    launch(app, exe, lock, media, expected)
                 try:
                     ready(app, exe, starting)
                 except Exception:

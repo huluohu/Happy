@@ -564,6 +564,73 @@ exec /bin/sleep 40
         self.assertEqual(self.invoke("stop"), 0)
         self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
 
+    def check_preworker_failure(self, call, number):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        script = self.scripts/"start-stop-status"
+        source = script.read_text()
+        before = {p: p.read_bytes() for p in self.app.iterdir()}
+        self.assertEqual(source.count(call), 1)
+        denied = ('def deny_resource():\n    raise OSError('+str(number)+', "fixture")\n\n'
+                  'def launch(')
+        script.write_text(source.replace("def launch(", denied).replace(call, "deny_resource()"))
+        self.assertEqual(self.invoke("start"), 4)
+        script.write_text(source)
+        self.assertFalse(os.path.lexists(self.app/"active"))
+        self.assertEqual({p: p.read_bytes() for p in self.app.iterdir()}, before)
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual((self.app/"worker-started").read_bytes(), b"worker\n")
+
+    def test_preworker_pipe_failure_is_retryable(self):
+        self.check_preworker_failure("os.pipe()", 24)
+
+    def test_preworker_fork_failure_is_retryable(self):
+        self.check_preworker_failure("os.fork()", 11)
+
+    def test_preworker_callback_remains_exclusive_until_marker(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        script = self.scripts/"start-stop-status"
+        source = script.read_text()
+        marker = '    os.mkdir("active", mode=0o700, dir_fd=lease)\n'
+        self.assertEqual(source.count(marker), 1)
+        gate = self.base/"gate"
+        waiting = self.base/"waiting"
+        hold = self.enterContext(gate.open("wb"))
+        fcntl.flock(hold, fcntl.LOCK_EX)
+        script.write_text(source.replace(marker,
+            '    Path('+repr(str(waiting))+').touch()\n'
+            '    fcntl.flock(os.open('+repr(str(gate))+', os.O_RDONLY), fcntl.LOCK_EX)\n'+marker))
+        with subprocess.Popen([script, "start"], env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as caller:
+            try:
+                deadline = time.monotonic()+3
+                while not waiting.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(waiting.exists())
+                script.write_text(source)
+                self.assertEqual(self.invoke("start"), 4)
+                self.assertFalse(os.path.lexists(self.app/"active"))
+                self.assertFalse((self.app/"worker-started").exists())
+                for root in (self.var, self.app):
+                    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    finally:
+                        os.close(fd)
+            finally:
+                fcntl.flock(hold, fcntl.LOCK_UN)
+                caller.communicate(timeout=8)
+        self.assertEqual(caller.returncode, 0)
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual((self.app/"worker-started").read_bytes(), b"worker\n")
+
     def test_early_worker_exit_never_accepted(self):
         self.install()
         self.enroll()
