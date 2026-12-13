@@ -69,6 +69,12 @@ test("external MCP has no ambient requests, binds review to exact session and do
     await flush();
     assert.deepEqual(seen, ["status", "preview revoke"]);
     assert.ok(review());
+    // A live owner can be republished as a new object with the same scope.
+    currentContext = { ...context };
+    mounted.props.context = currentContext;
+    await flush();
+    assert.ok(review());
+    assert.deepEqual(seen, ["status", "preview revoke"]);
     assert.ok(host.nodes().some((n) => n.text?.includes(revocationEndpoint)));
     const approval = host
       .nodes()
@@ -1396,6 +1402,19 @@ test("local status is not a receipt for an unconfirmed external tool execution",
     assert.deepEqual(seen, ["read", "preview call", "execute"]);
     assert.equal(button("acknowledge-unconfirmed"), undefined);
 
+    // A local dashboard refresh temporarily has no current authority.
+    // No review or tool result survives. The unresolved outcome still does.
+    mounted.props.current = () => null;
+    await flush();
+    assert.equal(button("check"), undefined);
+    current = { ...context };
+    mounted.props.context = current;
+    mounted.props.current = () => current;
+    await flush();
+    assert.deepEqual(seen, ["read", "preview call", "execute"]);
+    assert.equal(mounted.exposed.value.prepareAssistantRead(), false);
+    assert.equal(button("call"), undefined);
+
     failStatus = true;
     await click("check");
     assert.equal(button("acknowledge-unconfirmed"), undefined);
@@ -2079,4 +2098,130 @@ test("a second owner tab revokes access: a refused preview retires the old list 
     "preview resources",
     "confirm resources",
   ]);
+});
+
+test("external MCP refresh cannot replay a confirmation or lose an in-flight unknown", async (t) => {
+  const endpoint = "https://owned.example.invalid/mcp";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  for (const change of [
+    "interrupted-review",
+    "interrupted-execute",
+    "inactive",
+    "live-version-change",
+    "live-mismatch",
+    "owner",
+    "session",
+    "identityVersion",
+    "configVersion",
+  ]) {
+    await t.test(change, async (t) => {
+      const seen: string[] = [];
+      let finish = () => {};
+      const delayed = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const host = harness(
+        async () => assert.fail("no ambient network"),
+        undefined,
+        {
+          imports: {
+            "./mcp-external-api": {
+              readExternalMCP: async () => {
+                seen.push("status");
+                return { state: "connected", endpoint, tool: "version_info" };
+              },
+              previewExternalMCP: async () => {
+                seen.push("preview");
+                return {
+                  id: "c".repeat(48),
+                  action: "call",
+                  target: endpoint,
+                  tool: "version_info",
+                  expires: "2030-01-01T00:00:00Z",
+                };
+              },
+              executeExternalMCP: async () => {
+                seen.push("execute");
+                await delayed;
+                return { state: "called", text: "OLD PAYLOAD" };
+              },
+            },
+          },
+        },
+      );
+      const panel = host.mount("ExternalMCPPanel.vue", {
+        active: true,
+        blocked: false,
+        locale: "en",
+        context,
+        current: () => context,
+      });
+      t.after(() => panel.app.unmount());
+      const button = (id: string) =>
+        host
+          .nodes()
+          .find((n) => n.props["data-testid"] === "external-mcp-" + id);
+      await button("check")!.props.onClick();
+      await flush();
+      await button("call")!.props.onClick();
+      await flush();
+      const confirm = host
+        .nodes()
+        .find((n) => n.type === "button" && n.props.class === "danger")!.props
+        .onClick;
+      const dispatched =
+        !change.startsWith("live-") && change !== "interrupted-review";
+      const done = dispatched ? confirm() : undefined;
+      await flush();
+      const next = { ...context };
+      if (change === "live-version-change") {
+        next.configVersion++;
+        panel.props.current = () => next;
+        panel.props.context = next;
+      } else if (change === "live-mismatch") {
+        panel.props.current = () => ({ ...context, session: "e".repeat(64) });
+      } else {
+        panel.props.current = () => null;
+      }
+      await flush();
+      if (change === "inactive") panel.props.active = false;
+      if (change === "owner" || change === "session")
+        next[change] = "d".repeat(64);
+      if (change === "identityVersion" || change === "configVersion")
+        next[change]++;
+      panel.props.context = next;
+      await flush();
+      panel.props.active = true;
+      panel.props.current = () => next;
+      await flush();
+      finish();
+      await done;
+      await flush();
+      assert.ok(!host.nodes().some((n) => n.text?.includes("OLD PAYLOAD")));
+      assert.ok(
+        !host.nodes().some((n) => n.props.id === "mcp-external-review"),
+      );
+      await confirm();
+      assert.deepEqual(
+        seen,
+        dispatched ? ["status", "preview", "execute"] : ["status", "preview"],
+      );
+      await button("check")!.props.onClick();
+      await flush();
+      const unknown = change === "interrupted-execute";
+      assert.equal(button("call")?.props.disabled, unknown);
+      assert.equal(!!button("acknowledge-unconfirmed"), unknown);
+      assert.deepEqual(
+        seen,
+        dispatched
+          ? ["status", "preview", "execute", "status"]
+          : ["status", "preview", "status"],
+      );
+    });
+  }
 });

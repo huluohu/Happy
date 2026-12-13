@@ -46,9 +46,13 @@ const resourcesCopy = computed(() => mcpResourceCopy[props.locale]);
 const resourceReadCopy = computed(() => mcpResourceReadCopy[props.locale]);
 const privateIPv4Label = computed(() => davRegistryCopy[props.locale].private);
 const common = computed(() => messages[props.locale]);
-const active = computed(
-  () => props.active && sameMCPContext(props.context, props.current()),
-);
+const authority = computed(() => {
+  if (!props.active) return "inactive";
+  const current = props.current();
+  if (!current) return "unavailable";
+  return sameMCPContext(props.context, current) ? "live" : "inactive";
+});
+const active = computed(() => authority.value === "live");
 const state = ref<ExternalState | null>(null);
 const review = ref<ExternalReview | null>(null);
 const result = ref<ExternalResult | null>(null);
@@ -59,6 +63,7 @@ const lastReadUnconfirmed = ref(false);
 const notice = ref("");
 const statusButton = ref<HTMLButtonElement | null>(null);
 let pending: AbortController | null = null;
+let confirming: ExternalAction | null = null;
 let reviewFence = 0;
 let statusVisit = 0;
 // Only provider payloads belong to this view. Clearing them must not dismiss
@@ -87,23 +92,39 @@ watch(
   { flush: "sync" },
 );
 
-function reset() {
+function reset(keepWarning = false) {
   pending?.abort();
   pending = null;
   state.value = review.value = result.value = null;
-  busy.value = uncertain.value = lastReadUnconfirmed.value = false;
+  busy.value = false;
+  uncertain.value = keepWarning && (uncertain.value || confirming !== null);
+  lastReadUnconfirmed.value =
+    keepWarning &&
+    (lastReadUnconfirmed.value ||
+      confirming === "call" ||
+      confirming === "resource-read");
+  confirming = null;
   checkedAfterUncertainty.value = false;
   notice.value = "";
 }
+// A fresh context object is not an authority change. Losing current state,
+// even briefly, still destroys all approvals and any displayed provider data.
+// Keep only unresolved warnings across a same-scope dashboard refresh.
 watch(
-  () => [
-    active.value,
-    props.context.owner,
-    props.context.session,
-    props.context.identityVersion,
-    props.context.configVersion,
+  [
+    authority,
+    () => props.context.owner,
+    () => props.context.session,
+    () => props.context.identityVersion,
+    () => props.context.configVersion,
   ],
-  reset,
+  ([now, ...scope], [before, ...prior]) => {
+    reset(
+      now !== "inactive" &&
+        before !== "inactive" &&
+        scope.every((value, i) => value === prior[i]),
+    );
+  },
   { flush: "sync" },
 );
 onUnmounted(reset);
@@ -424,8 +445,10 @@ async function execute() {
   const currentStatus = statusObservation(op);
   result.value = null;
   try {
+    confirming = approved.action;
     const r = await executeExternalMCP(approved, props.context, op.signal);
     if (live(op)) {
+      confirming = null;
       // Even when the orb closed, a consumed authorization is not reusable.
       if (r.state === "authorized") state.value = null;
       if (originMode && props.assistantMode !== originMode) {
@@ -503,6 +526,7 @@ async function execute() {
       }
     }
   } finally {
+    if (pending === op) confirming = null;
     if (live(op) && approved.id === review.value?.id) review.value = null;
     finish(op);
   }
