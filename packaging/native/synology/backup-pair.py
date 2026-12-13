@@ -29,6 +29,9 @@ verify-cold-v2 uses compare arguments with an independently approved retained
 copy of the tool and --tool-sha256 only (no --lifecycle-sha256).
 prepare-cold-v2 adds both candidate paths and IDs to verify-cold-v2 and
 requires --confirm prepare-inactive-cold-v2. No live directory is switched.
+For original V1 pairs only, prepare-cold-v1 uses the same independent pins and
+destinations with --confirm prepare-inactive-cold-v1. It cannot resume, issue
+V2 evidence, authorize a replacement, restore or activate.
 For resumable publication, stage-cold-v2 then finish-inactive-v2 each
 require --journal-dir DIR --journal-id DEV:INO. Finish additionally
 requires the separately retained --journal-sha256 PIN.
@@ -223,7 +226,54 @@ def verify_stream(stream, role, entries, expected, registration_pin):
     return registration
 
 
+def v1_members(stream, role, expected):
+    # V1 authenticated whole USTAR streams rather than individual rows. Read
+    # only Happy's fixed headers, never extract or interpret a tar pathname.
+    # The inventory is temporary, local to this operation, and never a V2 pin.
+    digest = hashlib.sha256()
+    entries = {}
+    prefix = "happy/" if role == "app" else STORE+"/"
+    previous = ""
+    while True:
+        header = stream.read(512)
+        digest.update(header)
+        if header == bytes(512):
+            need(stream.read(513) == bytes(512))
+            digest.update(bytes(512))
+            break
+        need(len(header) == 512 and len(entries) < (len(APP) if role == "app" else 65))
+        label = header[:100].split(b"\x00", 1)[0].decode("ascii")
+        name = label.removeprefix(prefix)
+        need(label.startswith(prefix) and name > previous
+             and (name in APP if role == "app" else name == INDEX or re.fullmatch(r"b-[0-9a-f]{32}", name)))
+        previous = name
+        need(re.fullmatch(rb"[0-7]{11}", header[124:135]))
+        size = int(header[124:135], 8)
+        limit = APP[name] if role == "app" else (2 << 20 if name == INDEX else 32 << 20)
+        need(size <= limit and (size or (role == "media" and name != INDEX)))
+        info = tarfile.TarInfo(prefix+name)
+        info.size, info.mode = size, 0o600
+        need(header == info.tobuf(format=tarfile.USTAR_FORMAT))
+        member = hashlib.sha256()
+        remaining = size
+        while remaining:
+            block = stream.read(min(remaining, 1 << 20))
+            need(block)
+            digest.update(block)
+            member.update(block)
+            remaining -= len(block)
+        padding = stream.read(-size % 512)
+        need(padding == bytes(-size % 512))
+        digest.update(padding)
+        entries[name] = dict(mode=0o600, size=size, sha256=member.hexdigest())
+    need(digest.hexdigest() == expected)
+    stream.seek(0)
+    return entries
+
+
 def verify_cold(args, candidates=None, journal=None):
+    legacy = args.mode == "prepare-cold-v1"
+    need(not legacy or (candidates is not None and journal is None))
     # Neither the original installation nor its registration path is opened.
     # Trust comes from the independently reviewed tool and retained pins.
     need(not any(k.startswith("SYNOPKG_") for k in os.environ)
@@ -265,9 +315,15 @@ def verify_cold(args, candidates=None, journal=None):
         need(sha(raw) == args.receipt_sha256[0])
         record = json.loads(raw)
         roles = {"app", "media"}
+        if legacy:
+            need(type(record) is dict)
+            record = cold_record(base, args.receipt_sha256[0], dict(format="happy-dsm-stopped-pair-v1",
+                                 binary=args.binary_sha256[0], registration=args.registration_sha256[0],
+                                 observation=record["observation"]))
+            record["members"] = {"app": {}, "media": {}}
         need(type(record) is dict and set(record) == {"format", "binary", "registration", "observation",
                                                        "archives", "members"}
-             and canonical(record) == raw and record["format"] == V2
+             and (legacy or (canonical(record) == raw and record["format"] == V2))
              and record["binary"] == args.binary_sha256[0] and record["registration"] == args.registration_sha256[0]
              and all(re.fullmatch(HEX, record[k]) for k in ("binary", "registration", "observation"))
              and all(type(record[k]) is dict and set(record[k]) == roles for k in ("archives", "members")))
@@ -275,6 +331,8 @@ def verify_cold(args, candidates=None, journal=None):
             name = role+".tar"
             with os.fdopen(os.open(base/name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as cold:
                 need(stamp(os.fstat(cold.fileno())) == seen[output/name])
+                if legacy:
+                    record["members"][role] = v1_members(cold, role, record["archives"][role])
                 reg = verify_stream(cold, role, record["members"][role], record["archives"][role], record["registration"])
                 if role == "app":
                     original = reg
@@ -350,7 +408,7 @@ def prepare_cold(record, pin, candidates, original, output, base, seen, device, 
     verify, result = prepare_inactive(candidates, base, (output.parent, old), profiles,
                                       {"folder": folder, "regular": regular}, hold, stack,
                                       check, pin, cold_device=device, journal=journal, inspect=inspect,
-                                      emit=emit, review=review)
+                                      emit=emit, review=review, legacy=record["format"] != V2)
     verify()
     return result
 
@@ -536,7 +594,8 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id, *, emit=Fal
 
 
 def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest, *,
-                     cold_device=None, journal=None, inspect=False, emit=False, review=None):
+                     cold_device=None, journal=None, inspect=False, emit=False, review=None, legacy=False):
+    need(not legacy or (cold_device is not None and journal is None))
     # The two volumes have no shared transaction. Neither pending nor final
     # names are install paths; no callback consumes them. Never remove either.
     parents = {}
@@ -670,6 +729,8 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         publish(parent_fd, pending, final)
         staged[role] = final, fd, created
     verify(False)
+    if legacy:
+        return lambda: verify(False), None
     return lambda: verify(False), sha(canonical(dict(format=tag, receipt=digest,
                               parents={key: value[1] for key, value in candidates.items()})))
 
@@ -882,7 +943,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore",
                                          "seal-upgrade-v2", "compare-upgrade-v2",
-                                         "create-v2", "compare-v2", "verify-cold-v2", "prepare-cold-v2",
+                                         "create-v2", "compare-v2", "verify-cold-v2", "prepare-cold-v2", "prepare-cold-v1",
                                          "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2",
                                          "finish-staged-checkpoint-v2"])
     parser.add_argument("--emit-pending-review", action="count", default=0)
@@ -900,7 +961,8 @@ def main():
         inspecting = args.mode == "inspect-inactive-v2"
         recovery = args.mode == "finish-staged-checkpoint-v2"
         resume = finishing or inspecting
-        offline = args.mode == "prepare-cold-v2" or staging or resume or recovery
+        legacy = args.mode == "prepare-cold-v1"
+        offline = legacy or args.mode == "prepare-cold-v2" or staging or resume or recovery
         preparing = args.mode == "prepare-restore" or offline
         transition = args.mode in ("seal-upgrade-v2", "compare-upgrade-v2")
         need(len(args.prior_binary_sha256) == len(args.next_binary_sha256) == int(transition)
@@ -925,7 +987,9 @@ def main():
         else:
             need(not any(options))
         confirmation = ["prepare-inactive-cold-v2"] if offline else ["prepare-private-plaintext"]
-        if inspecting:
+        if legacy:
+            confirmation = ["prepare-inactive-cold-v1"]
+        elif inspecting:
             confirmation = []
         elif recovery:
             confirmation = ["publish-checkpoint-only"]
@@ -943,6 +1007,10 @@ def main():
             need(not args.app_id and not args.store_id)
         if inspecting:
             print("inactive-v2", verify_cold(args, candidates, journal))
+            return
+        if legacy:
+            verify_cold(args, candidates)
+            print("prepared-inactive-cold-v1")
             return
         if offline:
             print("staged-inactive-v2" if staging or recovery else "prepared-inactive-cold-v2",

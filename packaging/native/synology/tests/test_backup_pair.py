@@ -677,14 +677,14 @@ else:
         self.continuity(seal)
         self.assertEqual(grant.read_text(), new+"\n")
 
-    def cold_fixture(self, transform=lambda s: s, *, keep_installed=False):
+    def cold_fixture(self, transform=lambda s: s, *, keep_installed=False, legacy=False):
         install, source, _ = self.installed_fixture(transform(self.fixture))
         approval = install(source)
-        result = subprocess.run([sys.executable, "-IBS", str(self.command), "create-v2",
+        result = subprocess.run([sys.executable, "-IBS", str(self.command), "create" if legacy else "create-v2",
                                  "--confirm", "private-plaintext", *self.args, *approval],
                                 env={}, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout, rb"^created-v2 [a-f0-9]{64}\n$")
+        self.assertRegex(result.stdout, rb"^created [a-f0-9]{64}\n$" if legacy else rb"^created-v2 [a-f0-9]{64}\n$")
         self.pin = result.stdout.split()[1].decode()
         if keep_installed:
             self.compare_args = [*self.args, *approval, "--receipt-sha256", self.pin]
@@ -770,12 +770,12 @@ else:
         media.write_bytes(raw)
         self.cold(ok=True)
 
-    def cold_destinations(self, transform=lambda s: s, simulated=True):
+    def cold_destinations(self, transform=lambda s: s, simulated=True, *, legacy=False):
         def fixture(text):
             if simulated:
                 text = text.replace("need(len(devices) == 3)", "need(True)")
             return transform(text)
-        self.cold_fixture(fixture)
+        self.cold_fixture(fixture, legacy=legacy)
         self.targets = [self.f.base/"offline-app", self.f.base/"offline-store"]
         self.target_args = []
         for role, root in zip(("app", "store"), self.targets):
@@ -783,6 +783,113 @@ else:
             st = root.stat()
             self.target_args += ["--candidate-"+role, str(root), "--candidate-"+role+"-id",
                                  f"{st.st_dev}:{st.st_ino}"]
+
+    def cold_v1(self, ok=False, *, args=None, env=None, confirm="prepare-inactive-cold-v1"):
+        result = subprocess.run([sys.executable, "-IBS", str(self.offline), "prepare-cold-v1",
+                                 *(self.cold_args if args is None else args), *self.target_args,
+                                 "--confirm", confirm], env={} if env is None else env,
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
+        self.assertEqual(result.stdout, b"prepared-inactive-cold-v1\n" if ok else b"")
+        for item in (DATA, BLOB.encode(), self.registration["owner"].encode(), str(self.f.base).encode()):
+            self.assertNotIn(item, result.stdout+result.stderr)
+
+    def test_cold_v1_retrieves_original_pinned_pair_without_live_sources(self):
+        self.cold_destinations(legacy=True)
+        def original():
+            return {p:(p.stat().st_ino, p.stat().st_ctime_ns, sha(p.read_bytes()))
+                    for p in self.pair.iterdir()}
+        before = original()
+        self.cold()  # The original V1 receipt is never a V2 receipt.
+        self.cold_v1(ok=True)
+        app = self.targets[0]/"happy-app.inactive"
+        store = self.targets[1]/"happy-store.inactive"
+        self.assertEqual((store/(BLOB+".inactive")).read_bytes(), DATA)
+        self.assertEqual((store/"index.json.inactive").read_bytes(), b"private index")
+        self.assertEqual((app/"state.json.inactive").read_bytes(), b"{}")
+        self.assertEqual((app/"state.json.identity-required").read_bytes(), b"happy-identity-required-v1\n")
+        self.assertEqual(json.loads((app/(REG+".inactive")).read_bytes()), self.registration)
+        for root in (app, store):
+            for p in root.iterdir():
+                self.assertTrue(p.name.endswith(".inactive") or p.name == "state.json.identity-required")
+                self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+        self.cold_v1()
+        self.assertEqual(before, original())
+        for path in (self.f.worker.parents[1], self.f.var, self.media):
+            self.assertFalse(os.path.lexists(path))
+
+    def test_cold_v1_refuses_bad_approvals_and_occupied_output_before_either_write(self):
+        self.cold_destinations(legacy=True)
+        for flag in ("--binary-sha256", "--registration-sha256", "--receipt-sha256",
+                     "--tool-sha256", "--parent-id"):
+            bad = self.cold_args.copy()
+            bad[bad.index(flag)+1] = "0"*64
+            self.cold_v1(args=bad)
+        self.cold_v1(confirm="prepare-inactive-cold-v2")
+        self.cold_v1(env={"SYNOPKG_PKGNAME":"Happy"})
+        self.cold_v1(args=self.cold_args+["--journal-dir",str(self.dest)])
+        occupied = self.targets[1]/"mine"
+        occupied.write_bytes(b"untouched")
+        self.cold_v1()
+        self.assertEqual(occupied.read_bytes(), b"untouched")
+        self.assertFalse(list(self.targets[0].iterdir()))
+        self.assertEqual(list(self.targets[1].iterdir()), [occupied])
+
+    def test_cold_v1_constrains_even_repinned_noncanonical_archives(self):
+        self.cold_destinations(legacy=True)
+        receipt = self.pair/"receipt.json"
+        old = receipt.read_bytes()
+        for role in ("app", "media"):
+            path = self.pair/(role+".tar")
+            raw = path.read_bytes()
+            path.write_bytes(raw[:-1]+b"x")
+            self.cold_v1()
+            for data in (raw+b"\0", raw[:-512], raw[:156]+b"2"+raw[157:], b"../"+raw[3:],
+                         raw[:124]+b"77777777777"+raw[135:], raw[:1024]+raw):
+                path.write_bytes(data)
+                doc = json.loads(old)
+                doc["archives"][role] = sha(data)
+                altered = json.dumps(doc, separators=(",", ":"), sort_keys=True).encode()+b"\n"
+                receipt.write_bytes(altered)
+                self.cold_v1(args=self.cold_args[:-1]+[sha(altered)])
+            receipt.write_bytes(old)
+            path.write_bytes(raw)
+        self.assertFalse(any(list(p.iterdir()) for p in self.targets))
+
+    def test_cold_v1_rejects_v2(self):
+        self.cold_destinations()
+        self.cold_v1()
+        self.assertFalse(any(list(p.iterdir()) for p in self.targets))
+
+    def test_cold_v1_requires_separate_devices(self):
+        self.cold_destinations(legacy=True, simulated=False)
+        self.cold_v1()
+        self.assertFalse(any(list(p.iterdir()) for p in self.targets))
+
+    def test_cold_v1_replacement_before_copy_leaves_both_destinations_empty(self):
+        def inject(text):
+            point = '        if candidates is None:\n            return sha(raw)'
+            self.assertEqual(text.count(point), 1)
+            return text.replace(point,
+                '        other = output.parent/"replacement"\n'
+                '        other.write_bytes((output/"media.tar").read_bytes())\n'
+                '        other.replace(output/"media.tar")\n'+point)
+        self.cold_destinations(inject, legacy=True)
+        self.cold_v1()
+        self.assertFalse(any(list(p.iterdir()) for p in self.targets))
+
+    def test_cold_v1_late_failure_keeps_both_inactive_and_never_overwrites(self):
+        def inject(text):
+            point = '        publish(parent_fd, pending, final)'
+            self.assertEqual(text.count(point), 1)
+            return text.replace(point,
+                '        if role == "store":\n            (parent/final).mkdir()\n'+point)
+        self.cold_destinations(inject, legacy=True)
+        self.cold_v1()
+        self.assertTrue((self.targets[0]/"happy-app.inactive"/(REG+".inactive")).is_file())
+        self.assertFalse((self.targets[0]/"happy-app.inactive"/REG).exists())
+        self.assertFalse(list((self.targets[1]/"happy-store.inactive").iterdir()))
+        self.assertEqual((self.targets[1]/".happy-store.incomplete"/(BLOB+".inactive")).read_bytes(), DATA)
 
     def cold_prepare(self, ok=False, confirm="prepare-inactive-cold-v2", targets=None):
         got = subprocess.run([sys.executable, "-IBS", str(self.offline), "prepare-cold-v2",

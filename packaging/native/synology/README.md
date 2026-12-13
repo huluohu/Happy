@@ -477,6 +477,33 @@ names, sizes, modes and SHA-256 values. It does not prove a different
 machine can use the contents, extract files, contact old mounts, restore
 a service, change registration or approve an upgrade.
 
+### Retrieve inactive copies from an original V1 backup without the live disks
+
+Use only an intact V1 pair made with `create`. Keep Happy stopped. Use a
+separately approved offline copy of the tool supporting `prepare-cold-v1`,
+as the authorized Happy package user without callback variables. Use the
+same encrypted, unused and separately mounted destinations and private
+backup directory required below. Supply the original independently retained
+V1 receipt, ELF and registration pins. Do not calculate approvals from the
+received backup, rename files or convert the receipt.
+
+```sh
+/usr/bin/python3 -IBS "$REVIEWED_TOOL_COPY" prepare-cold-v1 \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$RECEIPT_SHA256" \
+  --candidate-app "$EMPTY_APP" --candidate-app-id "$EMPTY_APP_ID" \
+  --candidate-store "$EMPTY_STORE" --candidate-store-id "$EMPTY_STORE_ID" \
+  --confirm prepare-inactive-cold-v1
+```
+
+`prepared-inactive-cold-v1` means both original streams were checked and
+their private copies read back. These contain plaintext secrets. Neither
+copy is an active library or a launch grant. Do not point Happy at either
+directory. V1 has no resumable journal. On interruption, retain both
+directories and use fresh empty destinations for a new attempt. No V2
+receipt is created.
+
 ### Prepare inactive copies from a V2 backup with the live disks absent
 
 Use the same trusted backup, independent pins and reviewed offline tool as
