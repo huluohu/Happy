@@ -354,10 +354,69 @@ def guard_local_actor(vendor):
     return vendor
 
 
+# Fresh targets have no earlier removal script. Do not truncate a file
+# left by a hook, or let chmod/sync hide a failed here-document write.
+# Keep the reviewed QDK removal body intact; only change its writer.
+REMOVAL_WRITER = rb"""
+create_uninstall_script() (
+    uninstall_script="$SYS_QPKG_DIR/.uninstall.sh"
+    . ./package_routines || exit 1
+    [ "$SYS_QPKG_DIR" = "$SYS_QPKG_INSTALL_PATH/Happy" ] &&
+        [ "$uninstall_script" = "$SYS_QPKG_DIR/.uninstall.sh" ] || exit 1
+    [ -d "$SYS_QPKG_DIR" ] && [ ! -L "$SYS_QPKG_DIR" ] &&
+        [ "$(cd -P "$SYS_QPKG_DIR" && pwd -P)" = "$SYS_QPKG_DIR" ] || exit 1
+    [ ! -e "$uninstall_script" ] && [ ! -L "$uninstall_script" ] || exit 1
+    umask 077
+    work="$SYS_QPKG_DIR/.happy-remove-stage"
+    /bin/mkdir "$work" || exit 1
+    draft="$work/script"
+    "$CMD_CAT" > "$draft" <<-EOF || exit 1
+"""
+REMOVAL_PUBLISH = rb"""
+# Happy removal script complete
+EOF
+    [ -f "$draft" ] && [ ! -L "$draft" ] &&
+        /bin/awk 'NR==1 && $0=="#!/bin/sh" { ok=1 }
+            END { exit !(ok && $0=="# Happy removal script complete") }' "$draft" &&
+        /bin/sh -n "$draft" || exit 1
+    "$CMD_CHMOD" 755 "$draft" || exit 1
+    [ "$(/bin/stat -c '%a:%h' "$draft")" = 755:1 ] || exit 1
+    digest=$(PATH=/bin:/usr/bin sha256sum < "$draft") || exit 1
+    /bin/ln -T "$draft" "$uninstall_script" || exit 1
+    /bin/rm "$draft" && /bin/rmdir "$work" || exit 1
+    "$CMD_SYNC" || exit 1
+    [ -f "$uninstall_script" ] && [ ! -L "$uninstall_script" ] &&
+        [ "$(/bin/stat -c '%a:%h' "$uninstall_script")" = 755:1 ] || exit 1
+    actual=$(PATH=/bin:/usr/bin sha256sum < "$uninstall_script") || exit 1
+    [ "$actual" = "$digest" ]
+)
+"""
+REMOVAL_CALL = rb"""
+    [ ! -e "$SYS_QPKG_DIR/.uninstall.sh" ] && [ ! -L "$SYS_QPKG_DIR/.uninstall.sh" ] || exit 1
+    create_uninstall_script || exit 1
+    [ -f "$SYS_QPKG_DIR/.uninstall.sh" ] && [ ! -L "$SYS_QPKG_DIR/.uninstall.sh" ] &&
+        [ -x "$SYS_QPKG_DIR/.uninstall.sh" ] || exit 1
+"""
+
+
+def guard_removal_writer(vendor):
+    header = b"\ncreate_uninstall_script(){\n"
+    opening = b"\n\t$CMD_CAT <<-EOF\n"
+    closing = b"\n$PKG_POST_REMOVE\n"
+    end = b'\n\t$CMD_CHMOD 755 "$uninstall_script"\n}\n'
+    call = b"\n\tcreate_uninstall_script\n\n\t$CMD_SYNC\n"
+    for token in (header, opening, closing, end, call):
+        QDK.need(vendor.count(token) == 1, "unexpected vendor removal writer")
+    start, body, last, finish, invoke = (vendor.index(key) for key in (header, opening, closing, end, call))
+    QDK.need(start < body < last < finish < invoke, "unexpected vendor removal order")
+    return (vendor[:start] + REMOVAL_WRITER + vendor[body+len(opening):last+len(closing)-1]
+            + REMOVAL_PUBLISH + vendor[finish+len(end):invoke] + REMOVAL_CALL + vendor[invoke+len(call):])
+
+
 def patch_approved(vendor, guard):
     QDK.need(QDK.digest(vendor) == INSTALLER_SHA256, "vendor installer is not the exact QDK 2.5.4 input")
     cooked = guard_unregistration(guard_callback_results(guard_registration(insert_guard(vendor, guard))))
-    return guard_local_actor(cooked)
+    return guard_removal_writer(guard_local_actor(cooked))
 
 
 def write_output(output, raw):

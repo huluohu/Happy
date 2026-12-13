@@ -184,6 +184,14 @@ the reviewed project. It does not execute package hooks or install the
 QPKG. This is an **unsigned fresh-install candidate**, not evidence of QTS
 acceptance, registration, process supervision or working upgrades.
 
+Before activation, the guarded installer stages the removal script in a new
+private directory inside the package root, checks its complete write and
+shell syntax, and publishes it without replacing an existing file. The
+package filesystem must support hard links. A failure can leave registration,
+a partial stage or a complete script in place. Keep the package stopped and
+review the installation before any retry. Do not use the stage as a
+removal command. This does not enable upgrades.
+
 For an ordinary fresh install, the guarded installer reads back Happy's name,
 version, install path, service path and priority before the post-install
 hook and again before setting the enabled flag. Startup also requires a

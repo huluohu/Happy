@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parents[1]
@@ -155,3 +156,82 @@ read_field(){
             for fault in ("missing", "error"):
                 check(enabled, action, "Enable", fault, "registered post " + action, 1)
         check("TRUE", "start", "Shell", "wrong", "registered post enable start", 1)
+
+
+class RemovalWriter(unittest.TestCase):
+    # Render only a harmless inert body. Never execute an uninstall script.
+    template = rb"""
+create_uninstall_script(){
+	local uninstall_script="$SYS_QPKG_DIR/.uninstall.sh"
+	source package_routines
+	exec 5>&1
+	exec > "$uninstall_script"
+	$CMD_CAT <<-EOF
+#!/bin/sh
+$PKG_POST_REMOVE
+EOF
+	exec 1>&5 5>&-
+	$CMD_CHMOD 755 "$uninstall_script"
+}
+"""
+    call = b"\n\tcreate_uninstall_script\n\n\t$CMD_SYNC\n"
+
+    def test_uninstaller_must_be_complete_before_activation(self):
+        shell = guard.guard_removal_writer(self.template + self.call)
+        with self.assertRaises(ValueError):
+            guard.guard_removal_writer(self.template + self.call * 2)
+        for case in ("ok", "existing", "alias", "writer", "truncated", "syntax", "routines", "chmod", "race", "sync", "changed"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                target = root/"Happy"
+                target.mkdir()
+                out = target/".uninstall.sh"
+                saved = root/"untouched"
+                saved.write_bytes(b"preserve")
+                if case == "existing":
+                    out.write_bytes(b"existing")
+                elif case == "alias":
+                    out.symlink_to(saved)
+                (root/"package_routines").write_text({
+                    "syntax": "PKG_POST_REMOVE='if'\n", "routines": "return 17\n",
+                }.get(case, "PKG_POST_REMOVE='echo inert'\n"))
+                fixture = b"""
+source(){ . "./$1"; }
+emit(){
+    case "$CASE" in
+        writer) echo '#!/bin/sh'; return 19 ;;
+        truncated) echo '#!/bin/sh'; return 0 ;;
+        race) echo retained > "$SYS_QPKG_DIR/.uninstall.sh" ;;
+    esac
+    /bin/cat
+}
+finish(){
+    [ "$CASE" != changed ] || echo changed > "$SYS_QPKG_DIR/.uninstall.sh"
+    [ "$CASE" != sync ]
+}
+CMD_SYNC=finish
+CMD_CAT=emit
+CMD_CHMOD=/bin/chmod
+[ "$CASE" != chmod ] || CMD_CHMOD=false
+"""
+                result = subprocess.run(["/bin/sh"], input=fixture+shell+b"echo activated\n", cwd=root,
+                                        env=dict(PATH="/bin:/usr/bin", SYS_QPKG_DIR=str(target),
+                                                 SYS_QPKG_INSTALL_PATH=str(root), CASE=case),
+                                        capture_output=True, timeout=3)
+                self.assertEqual(saved.read_bytes(), b"preserve")
+                if case == "ok":
+                    self.assertEqual((result.returncode, result.stdout), (0, b"activated\n"), result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, b"")
+                if case in ("ok", "sync"):
+                    self.assertTrue(out.read_bytes().startswith(b"#!/bin/sh\necho inert\n"))
+                    self.assertEqual((out.stat().st_mode & 0o777, out.stat().st_nlink), (0o755, 1))
+                elif case == "changed":
+                    self.assertEqual(out.read_bytes(), b"changed\n")
+                elif case == "alias":
+                    self.assertTrue(out.is_symlink())
+                elif case in ("existing", "race"):
+                    self.assertEqual(out.read_bytes(), b"existing" if case == "existing" else b"retained\n")
+                else:
+                    self.assertFalse(out.exists())
