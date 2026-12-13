@@ -31,6 +31,34 @@ class Layout(unittest.TestCase):
             self.assertEqual([(m.number, m.device) for m in selected],
                              [(8, (8, 7)), (2, (8, 2))])
 
+    def test_effective_app_mount_must_be_writable_and_durable(self):
+        parent = "8 1 8:7 /sub /opt rw - ext4 /dev/c rw"
+        direct = "9 8 8:8 / /opt/happy rw - xfs /dev/d rw"
+        for profile in (ordinary, large):
+            for item, reason in (
+                (parent.replace("ext4", "tmpfs"), "app_not_durable"),
+                (parent.replace("ext4", "ramfs"), "app_not_durable"),
+                (parent.replace("rw -", "ro -"), "app_not_writable"),
+                (parent[:-2] + "ro", "app_not_writable"),
+                (parent.replace("rw -", "ro,rw -"), "app_not_writable"),
+            ):
+                with self.subTest(profile=profile, item=item):
+                    with self.assertRaisesRegex(layout.Refused, reason):
+                        layout.select(app, media, profile, [root, mounted, item])
+                    # Only the effective mount counts, in either mountinfo order.
+                    for roots in ([item, direct], [direct, item]):
+                        selected, _ = layout.select(app, media, profile, [root, mounted, *roots])
+                        self.assertEqual(selected.number, 9)
+
+    def test_remote_mount_source_does_not_override_role_flags(self):
+        remote = "8 1 0:29 / /opt rw - nfs4 host:/volume rw,vers=4"
+        for profile in (ordinary, large):
+            self.assertEqual(layout.select(app, media, profile, [root, mounted, remote])[0].number, 8)
+            with self.assertRaisesRegex(layout.Refused, "app_not_writable"):
+                layout.select(app, media, profile, [root, mounted, remote.replace("rw,vers", "ro,vers")])
+            with self.assertRaisesRegex(layout.Refused, "media_not_writable"):
+                layout.select(app, media, profile, [root, mounted[:-2] + "ro", remote])
+
     def test_ordinary_bind_must_not_map_to_application_subtree(self):
         bind = mounted.replace("8:2 / ", "8:1 /home/lib ")
         self.assertEqual(layout.select(app, media, ordinary, [root, bind])[1].number, 2)

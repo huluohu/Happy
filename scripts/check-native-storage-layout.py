@@ -54,10 +54,17 @@ def mount_path(value):
     return decoded
 
 
+def check_storage(fields, role):
+    for options in (fields[5], fields[-1]):
+        require(set(options.split(",")) & {"ro", "rw"} == {"rw"}, role + "_not_writable")
+    require(fields[-3] not in {"tmpfs", "ramfs", "devtmpfs", "proc", "sysfs"},
+            role + "_not_durable")
+
+
 def select(data, media, profile, records):
     """Resolve both roles from one mountinfo snapshot, not st_dev alone."""
     points = set()
-    app = files = None
+    app = files = app_fields = None
     for line in records:
         fields = line.rstrip("\n").split(" ")
         require(len(line) < 256 * 1024 and len(fields) >= 10 and all(fields))
@@ -75,14 +82,14 @@ def select(data, media, profile, records):
                     mount_path(fields[3]), point)
         require(row.number < 2**64 and max(row.device) < 2**32)
         if contains(point, data) and (not app or len(point) > len(app.point)):
-            app = row
+            app, app_fields = row, fields
         if point == media:
-            for options in (fields[5], fields[-1]):
-                require(set(options.split(",")) & {"ro", "rw"} == {"rw"}, "media_not_writable")
-            require(fields[-3] not in {"tmpfs", "ramfs", "devtmpfs", "proc", "sysfs"},
-                    "media_not_durable")
+            check_storage(fields, "media")
             files = row
     require(app and files and app.number != files.number, "separate_media_mount_required")
+    # A persistent child can cover a volatile or read-only ancestor.
+    # Validate only the effective app mount after resolving the full snapshot.
+    check_storage(app_fields, "app")
     if app.device == files.device:
         physical = os.path.normpath(os.path.join(app.root, os.path.relpath(data, app.point)))
         separate(physical, files.root)
