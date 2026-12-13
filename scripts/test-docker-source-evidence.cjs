@@ -263,6 +263,83 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
     fs.writeFileSync(archive,tgz);
     assert.deepEqual(checkArchive(),matched);
 
+    // Owned files; the real go.sum pin for this module's .mod stays
+    // unchanged. Re-pin only the fixture's three-file ZIP in a new revision.
+    const moduleName="github.com/google/uuid", version="v1.6.0", prefix=moduleName+"@"+version+"/";
+    const goMod="module github.com/google/uuid\n", goSource="package uuid\n";
+    const h1="h1:IyWiY45NlBxxU7b3TgcHTw7+3JWfxBMCy8Fc3ICeHO0=";
+    const original=amd.go.modules.find(x=>x.name===moduleName && x.version===version);
+    put("go.sum",sum.replace(original.h1,h1));
+    git("add","go.sum");
+    git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","owned module");
+    const moduleRev=git("rev-parse","HEAD"), moduleInputs=inputs("linux/amd64",moduleRev);
+    const modulePin=total(moduleInputs);
+    const folder=path.join(fs.realpathSync(tmp),"@v"), base=path.join(folder,version);
+    fs.mkdirSync(folder);
+    fs.writeFileSync(base+".mod",goMod);
+    const probe=(hash=modulePin,name=moduleName,platform="linux/amd64")=>{
+      const args=[path.join(__dirname,"docker-source-pair.cjs"),"check-go-module",moduleRev,platform,hash,name,folder];
+      return JSON.parse(require("node:child_process").execFileSync(process.execPath,args,
+        {cwd:src,timeout:30000,stdio:["ignore","pipe","pipe"]}));
+    };
+    // Small ZIP32 with a Go-style descriptor, an empty file, and reverse
+    // lexical order. STORE and DEFLATE must give the same content hash.
+    const zip=(rows,stored=false)=>{
+      const {deflateRawSync,crc32}=require("node:zlib");
+      const word=n=>{const b=Buffer.alloc(2);b.writeUInt16LE(n);return b;};
+      const long=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b;};
+      const bodies=[],directory=[];
+      let offset=0;
+      for (const [entry,value,mode=0] of rows) {
+        const n=Buffer.from(entry), raw=Buffer.from(value), body=stored?raw:deflateRawSync(raw);
+        const head=[word(20),word(stored?0:8),word(stored?0:8),long(0)];
+        const info=Buffer.concat([long(crc32(raw)),long(body.length),long(raw.length)]);
+        const lengths=[word(n.length),word(0)];
+        directory.push(Buffer.concat([long(0x02014b50),word(0x314),...head,info,...lengths,
+          Buffer.alloc(6),long(mode*65536),long(offset),n]));
+        const local=Buffer.concat([long(0x04034b50),...head,stored?info:Buffer.alloc(12),
+          ...lengths,n,body,...(stored?[]:[long(0x08074b50),info])]);
+        bodies.push(local);
+        offset+=local.length;
+      }
+      const table=Buffer.concat(directory);
+      return Buffer.concat([...bodies,table,long(0x06054b50),long(0),word(rows.length),word(rows.length),
+        long(table.length),long(offset),word(0)]);
+    };
+    const entriesGo=[[prefix+"uuid.go",goSource],[prefix+"go.mod",goMod],[prefix+"empty",""]];
+    const zipFile=base+".zip", originalZip=zip(entriesGo);
+    fs.writeFileSync(zipFile,originalZip);
+    const result=probe();
+    assert.deepEqual(result,{status:"one-go-module-digests-matched",commit:moduleRev,buildPlatform:"linux/amd64",
+      inputsSHA256:modulePin,module:{...original,h1},cacheVerified:false,imageVerified:false});
+    assert.throws(()=>probe(moduleInputs.go.sumSHA256));
+    assert.throws(()=>probe(modulePin,moduleName,"linux/arm64"));
+    assert.throws(()=>probe(modulePin,"github.com/go-filesystems/smb"));
+    assert.throws(()=>probe(modulePin,"github.com/google/go-tpm"));
+    fs.writeFileSync(base+".mod",goMod+" ");
+    assert.throws(()=>probe());
+    fs.writeFileSync(base+".mod",goMod);
+    const oversized=Buffer.from(originalZip), central=oversized.readUInt32LE(oversized.length-6);
+    oversized.writeUInt32LE(16*1024*1024+1,central+24);
+    const descriptorMismatch=Buffer.from(originalZip);
+    descriptorMismatch[descriptorMismatch.readUInt32LE(central+20)+30+entriesGo[0][0].length+4]^=1;
+    for (const bad of [oversized,descriptorMismatch,zip([...entriesGo,entriesGo[0]]),zip([[prefix+"uuid.go",goSource,0o120777],...entriesGo.slice(1)]),
+      zip([[prefix+"uuid.go","package other\n"],...entriesGo.slice(1)]),
+      zip([["example.invalid/other@v1.6.0/uuid.go",goSource],...entriesGo.slice(1)]),
+      originalZip.subarray(0,-1)]) {
+      fs.writeFileSync(zipFile,bad);
+      assert.throws(()=>probe());
+      assert.deepEqual(fs.readFileSync(zipFile),bad);
+    }
+    fs.writeFileSync(zipFile,zip(entriesGo,true));
+    assert.deepEqual(probe(),result);
+    fs.renameSync(zipFile,other);
+    fs.symlinkSync(other,zipFile);
+    assert.throws(()=>probe());
+    fs.unlinkSync(zipFile);
+    fs.renameSync(other,zipFile);
+    assert.deepEqual(probe(),result);
+
     const damaged = structuredClone(lock);
     delete damaged.packages["node_modules/vue"].integrity;
     const missing = sum.split("\n").filter(l=>!l.startsWith("golang.org/x/crypto ")).join("\n");
