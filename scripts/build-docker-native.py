@@ -214,14 +214,14 @@ def write_layout(output, rows, source, products, repository):
 
 
 def exclusive_publisher():
-    # Optional Linux path only. An existence check followed by rename(2)
+    # Both Linux distribution paths. An existence check followed by rename(2)
     # can replace even a concurrent writer's empty destination.
-    require(sys.platform == 'linux', 'OCI export requires Linux renameat2(RENAME_NOREPLACE)')
+    require(sys.platform == 'linux', 'Docker archive export requires Linux renameat2(RENAME_NOREPLACE)')
     try:
         import ctypes
         rename = ctypes.CDLL(None, use_errno=True).renameat2
     except (ImportError, AttributeError, OSError):
-        raise ValueError('OCI export requires libc renameat2; no unsafe fallback') from None
+        raise ValueError('Docker archive export requires libc renameat2; no unsafe fallback') from None
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
 
@@ -229,7 +229,7 @@ def exclusive_publisher():
         at_fdcwd, no_replace = -100, 1
         if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(output), no_replace) != 0:
             error = ctypes.get_errno()
-            raise OSError(error, 'OCI renameat2(RENAME_NOREPLACE) failed: ' + os.strerror(error))
+            raise OSError(error, 'Docker archive renameat2(RENAME_NOREPLACE) failed: ' + os.strerror(error))
 
     return publish
 
@@ -243,18 +243,22 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None)
                 for arch in PLANNER['ARCHES']}
     archives = reviewed_frp(frp_archives) if frp_archives is not None else None
     output = ROOT / 'bin/packages' / ('happy-docker-' + version)
-    if oci_layout:
+    if oci_layout or sys.platform == 'linux':
         require(not output.exists() and not output.is_symlink(), 'output already exists')
         publish = exclusive_publisher()
-        with tempfile.TemporaryDirectory(dir=output.parent, prefix='.happy-oci-') as private:
+        # The default Linux pair also stays private until both builds and
+        # the receipt are complete. A failed second build can be retried.
+        prefix = '.happy-oci-' if oci_layout else '.happy-pair-'
+        with tempfile.TemporaryDirectory(dir=output.parent, prefix=prefix) as private:
             stage = Path(private) / 'pair'
-            result = export_pair(stage, revision, source, products, plan, publish=output, archives=archives)
+            result = export_pair(stage, revision, source, products, plan, publish=output,
+                                 archives=archives, oci_layout=oci_layout)
             publish(stage, output)
             return result
     return export_pair(output, revision, source, products, plan, archives=archives)
 
 
-def export_pair(output, revision, source, products, plan, *, publish=None, archives=None):
+def export_pair(output, revision, source, products, plan, *, publish=None, archives=None, oci_layout=False):
     output.mkdir(mode=0o700)
     rows = []
     for arch, product in products.items():
@@ -274,11 +278,13 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
     require(NATIVE['source_identity'](ROOT) == source, 'source changed during distribution build')
     for row in rows:
         verify_pair_member(row, plan['source'])
-    if publish is not None:
+    if oci_layout:
         index, inventory, bindings, oci_receipt = write_layout(output, rows, source, products, plan['source'])
         require(NATIVE['source_identity'](ROOT) == source, 'source changed during OCI export')
         for row in rows:
             verify_pair_member(row, plan['source'])
+    if publish is not None:
+        for row in rows:
             row['path'] = str(publish / Path(row['path']).name)
     result = dict(source=revision, tree=source['sourceTree'], artifacts=rows,
                   binaries={arch: p['sha256'] for arch, p in products.items()})
@@ -286,13 +292,15 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
         json.dump(result, receipt, sort_keys=True)
     if publish is not None:
         # Last readback in the private stage, before the no-replace rename.
-        verify_layout(output / 'oci', index, inventory, bindings, products)
-        for name, expected in (('oci-receipt.json', oci_receipt),
-                               ('docker-pair.json', json.dumps(result, sort_keys=True).encode())):
+        receipts = {'docker-pair.json': json.dumps(result, sort_keys=True).encode()}
+        if oci_layout:
+            verify_layout(output / 'oci', index, inventory, bindings, products)
+            receipts['oci-receipt.json'] = oci_receipt
+        for name, expected in receipts.items():
             path = output / name
             info = path.lstat()
             require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == len(expected)
-                    and path.read_bytes() == expected, 'OCI handoff receipt changed')
+                    and path.read_bytes() == expected, 'OCI handoff receipt changed' if oci_layout else 'Docker handoff receipt changed')
     return result
 
 

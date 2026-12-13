@@ -116,7 +116,7 @@ class NativeDistribution(unittest.TestCase):
 
     def export(self, source='https://github.com/example/happy', *, replace_amd64=False, oci=False,
                damage=None, wrong_arch=False, scratch_on_output=False, omit_on_arm=False, frp_dir=None, bundled=None,
-               cross_layers=False, late_damage=None):
+               cross_layers=False, late_damage=None, on_arm=None):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
         build.__globals__['ROOT'] = self.root
@@ -181,8 +181,12 @@ class NativeDistribution(unittest.TestCase):
             stamps = [argv[i + 1] for i, flag in enumerate(argv)
                       if flag == '--build-arg' and argv[i + 1].split('=', 1)[0] == 'SOURCE_DATE_EPOCH']
             self.assertEqual(stamps, ['SOURCE_DATE_EPOCH=' + epoch])
-            if replace_amd64 and arch == 'arm64':
-                (self.root/'bin/packages/happy-docker-v1/happy-linux-amd64.tar').write_bytes(b'changed')
+            if arch == 'arm64':
+                first = Path(kwargs['stdout'].name).with_name('happy-linux-amd64.tar')
+                if replace_amd64:
+                    first.write_bytes(b'changed')
+                if on_arm:
+                    on_arm(first)
             self.assertIn('org.opencontainers.image.source=https://github.com/example/happy', argv)
             with tarfile.open(fileobj=kwargs['stdin']) as context:
                 frp = [p for p in context.getnames() if p.endswith('/frp.tar.gz')]
@@ -239,10 +243,12 @@ class NativeDistribution(unittest.TestCase):
             if scratch_on_output:
                 folder = kwargs.get('dir')
                 packages = self.root / 'bin/packages'
+                staged = oci or sys.platform == 'linux'
+                prefix = '.happy-oci-' if oci else '.happy-pair-'
                 if (not isinstance(folder, Path)
-                        or (not oci and folder != packages / 'happy-docker-v1')
-                        or (oci and (folder.name != 'pair' or folder.parent.parent != packages
-                                    or not folder.parent.name.startswith('.happy-oci-')))):
+                        or (not staged and folder != packages / 'happy-docker-v1')
+                        or (staged and (folder.name != 'pair' or folder.parent.parent != packages
+                                        or not folder.parent.name.startswith(prefix)))):
                     raise OSError('system temporary volume is full; only package volume has space')
                 self.assertEqual(folder.stat().st_mode & 0o077, 0)
             return anonymous_file(*args, **kwargs)
@@ -504,6 +510,51 @@ class NativeDistribution(unittest.TestCase):
         self.assertEqual(result['binaries'], {a: row['sha256'] for a, row in self.products.items()})
         self.assertEqual(json.loads((self.root / 'bin/packages/happy-docker-v1/docker-pair.json').read_text()), result)
         self.assertFalse((self.root / 'bin/packages/happy-docker-v1/oci').exists())
+
+    @unittest.skipUnless(sys.platform == 'linux', 'atomic pair requires Linux renameat2')
+    def test_classic_second_export_failure_can_retry_same_version(self):
+        out = self.root / 'bin/packages/happy-docker-v1'
+
+        def interrupt(first):
+            self.assertTrue(tarfile.is_tarfile(first))
+            raise subprocess.CalledProcessError(1, ['controlled-arm-export'])
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.export(on_arm=interrupt)
+        self.assertFalse(out.exists())
+        self.assertFalse(list(out.parent.glob('.happy-pair-*')))
+        pair, calls = self.export()
+        self.assertEqual(calls, ['amd64', 'arm64'])
+        self.assertEqual(json.loads((out / 'docker-pair.json').read_bytes()), pair)
+        for row in pair['artifacts']:
+            path = out / ('happy-linux-' + row['architecture'] + '.tar')
+            self.assertEqual(row['path'], str(path))
+            self.assertEqual(row['sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertFalse(list(out.parent.glob('.happy-pair-*')))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'atomic pair requires Linux renameat2')
+    def test_classic_pair_never_takes_a_concurrent_empty_destination(self):
+        out = self.root / 'bin/packages/happy-docker-v1'
+        competitor = []
+
+        def race(first):
+            self.assertFalse(out.exists())
+            self.assertNotEqual(first.parent, out)
+            out.mkdir()
+            competitor.append(out.stat())
+
+        with self.assertRaises(FileExistsError):
+            self.export(on_arm=race)
+        self.assertTrue(os.path.samestat(out.stat(), competitor[0]))
+        self.assertFalse(list(out.iterdir()))
+        self.assertFalse(list(out.parent.glob('.happy-pair-*')))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'atomic pair requires Linux renameat2')
+    def test_classic_pair_requires_safe_rename_before_export(self):
+        out = self.root / 'bin/packages/happy-docker-v1'
+        with patch('ctypes.CDLL', return_value=object()), self.assertRaisesRegex(ValueError, 'renameat2'):
+            self.export()
+        self.assertFalse(out.exists())
 
     @linux_oci
     def test_dual_platform_layout_preserves_config_and_layer_bytes(self):
