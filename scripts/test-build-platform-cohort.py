@@ -18,6 +18,7 @@ class Parallel(unittest.TestCase):
         fixtures = runpy.run_path(str(HERE/"test-join-platform-cohort.py"))
         self.linux = linux = fixtures["FromLinuxBuild"]()
         self.addCleanup(linux.doCleanups)
+        linux.native_products = getattr(self, "native_products", None)
         linux.setUp()
         self.a = a = linux.a
         self.check = linux.tool["check"]
@@ -424,6 +425,110 @@ class Parallel(unittest.TestCase):
                 self.main(args)
             self.assertEqual(self.calls,{})
             self.assertFalse(self.out.exists())
+
+
+class ArchivedQNAP(unittest.TestCase):
+    """Generate real reviewed projects with inert ELF headers. No vendor commands."""
+    def setUp(self):
+        self.qnap = HERE.parent/"packaging/native/qnap"
+        fixture = runpy.run_path(str(self.qnap/"tests/test_prepare_qdk_project.py"))["ProjectFixture"]
+        self.job = job = Parallel()
+        self.addCleanup(job.doCleanups)
+        job.native_products = {}
+        self.projects = {}
+        for target, arch, machine in (("x86_64","amd64",62),("arm_64","arm64",183)):
+            f = fixture()
+            self.addCleanup(f.doCleanups)
+            f.setUp()
+            f.elf(machine)
+            self.projects[arch] = (target,f)
+            job.native_products[arch] = (f.stage/"happy").read_bytes()
+        job.setUp()
+        self.folder = job.parents/"prepared"
+        self.folder.mkdir(mode=0o700)
+        self.flags = ["--qnap-prepared-projects",str(self.folder)]
+        for arch in self.projects:
+            self.prepare(arch)
+
+    def prepare(self, arch, **changes):
+        job = self.job
+        target, f = self.projects[arch]
+        pin = f.pin(target,**changes)
+        job.args[job.args.index("--qnap-"+arch+"-sha256")+1] = pin
+        (job.parents/"qnap-reviews"/target/"review.json").write_bytes(f.review.read_bytes())
+        result = f.call(pin,project=self.folder/target)
+        self.assertEqual(result.returncode,0,result.stderr)
+        report = json.loads(result.stdout)
+        # Original preparation output, not a hash obtained by walking received files.
+        digest = sha256(json.dumps(report["files"],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        self.assertEqual(report["projectSHA256"],digest)
+        flag = "--qnap-"+arch+"-project-sha256"
+        if flag in self.flags:
+            self.flags[self.flags.index(flag)+1] = digest
+        else:
+            self.flags.extend([flag,digest])
+
+    def reject(self, flags):
+        job = self.job
+        started = []
+        with patch.dict(job.main.__globals__,invoke=started.append), self.assertRaises(SystemExit):
+            job.main(job.args+flags)
+        self.assertEqual(started,[])
+        self.assertFalse((job.out/"candidate.json").exists())
+
+    def test_archived_only_routes_to_qnap_and_parses(self):
+        job = self.job
+        job.main(job.args+self.flags)
+        for role,cmd in job.calls.items():
+            if role != "qnap":
+                self.assertNotIn(str(self.folder),cmd)
+                continue
+            parse = runpy.run_path(str(self.qnap/"build-pair.py"))["parse"]
+            args = parse(cmd[4:])
+            self.assertEqual(args.prepared_projects,self.folder)
+            self.assertEqual(args.x86_64_project_sha256,self.flags[3])
+            self.assertEqual(args.arm_64_project_sha256,self.flags[5])
+            with self.assertRaises(SystemExit):
+                parse(cmd[4:-2])
+        self.assertEqual(set(job.calls),{"qnap","fnos","dsm","docker"})
+        self.assertTrue((job.out/"candidate.json").is_file())
+
+    def test_partial_or_crossed_selection_refuses_before_any_dispatch(self):
+        f = self.flags
+        for bad in (f[:2],f[2:],f[:-2],f+f[-2:],f[:3]+[f[5],f[4],f[3]]):
+            self.reject(bad)
+        self.assertFalse(self.job.out.exists())
+
+    def test_no_flat_fallback_and_no_mixed_release(self):
+        arm = self.folder/"arm_64"
+        arm.rename(self.folder/"old")
+        self.reject(self.flags)
+        self.prepare("arm64",version="0.1.3")
+        self.reject(self.flags)
+        self.assertFalse(self.job.out.exists())
+
+    def test_resume_pins_exact_old_projects_and_only_retries_missing(self):
+        job = self.job
+        job.args.extend(self.flags)
+        job.interrupt()
+        saved = job.record.read_bytes()
+        job.args[-8:-2] = []
+        self.reject([])
+        cfg = self.folder/"arm_64/qpkg.cfg"
+        current = cfg.read_bytes()
+        # Earlier ordinary cfg is legitimate for standalone replay but not
+        # interchangeable with the exact project this operator approved.
+        cfg.write_bytes(current.split(b"happy_vendor_v1=")[0])
+        self.reject(self.flags)
+        cfg.write_bytes(current)
+        self.assertEqual(job.record.read_bytes(),saved)
+        job.main(job.args+self.flags)
+        self.assertEqual(set(job.calls),{"qnap","fnos"})
+        self.assertTrue((job.out/"candidate.json").is_file())
+
+    def test_live_interruption_cannot_switch_to_prepared(self):
+        self.job.interrupt()
+        self.reject(self.flags)
 
 
 if __name__ == "__main__":

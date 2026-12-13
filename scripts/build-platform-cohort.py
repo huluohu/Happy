@@ -38,6 +38,32 @@ def review(path, pin):
     return check["obj"](raw)
 
 
+def archived_qnap(a, cohort):
+    # Validate both retained original projects before dispatching any build.
+    # The pair builder repeats the checks against its own actual work copies.
+    need = JOIN["need"]
+    folder = a.qnap_prepared_projects
+    need(folder.is_absolute() and folder.resolve(strict=True) == folder
+         and not a.output.is_relative_to(folder), "separate canonical archived QNAP projects required")
+    pair = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/qnap/build-pair.py"))
+    qdk = pair["qdk"]
+    flags = ["--prepared-projects",folder]
+    common = None
+    for target, arch in pair["prepare"]["TARGETS"].items():
+        pin = getattr(a, "qnap_"+arch+"_project_sha256")
+        review = qdk.review(a.qnap_reviews/target/"review.json",getattr(a, "qnap_"+arch+"_sha256"))
+        need((review["revision"],review["tree"],review["qdkArch"],review["files"]["happy"]) ==
+             (a.revision,cohort["tree"],target,cohort["binaries"][arch]), "wrong QNAP project source")
+        shared = {k:v for k,v in review["files"].items() if k not in ("happy",qdk.ACTOR_HELPER)}
+        profile = (review["version"],review["minimumQTS"],review["format"],shared)
+        need(common is None or common == profile, "mixed archived QNAP release")
+        common = profile
+        with tempfile.TemporaryDirectory(dir=a.output.parent, prefix=".qnap-check-") as tmp:
+            pair["builder"].stage_project(None,folder/target,review,Path(tmp),project_pin=pin)
+        flags.extend(["--"+target+"-project-sha256", pin])
+    return flags
+
+
 def commands(a):
     check = JOIN["check"]
     need = check["need"]
@@ -69,6 +95,9 @@ def commands(a):
              "NAS reviews do not match both Linux products")
         dsm += ["--"+arch,path,dp]
         qnap += ["--"+target+"-review-sha256",qp]
+
+    if hasattr(a, "qnap_prepared_projects"):
+        qnap += archived_qnap(a, cohort)
 
     lock = review(a.fnos_stage/"Happy.lock.json",a.fnos_lock_sha256)
     fv = lock["version"]
@@ -360,6 +389,11 @@ def main(argv=None):
     p.add_argument("--frp-archives",type=Path,action=Once,default=argparse.SUPPRESS,metavar="DIR",
                    help="Docker only: absolute directory of both pinned read-only FRP archives. "
                         "Disables network for RUN, not base resolution. Repeat the same selection on resume.")
+    p.add_argument("--qnap-prepared-projects",type=Path,action=Once,default=argparse.SUPPRESS,
+                   help="archived x86_64 and arm_64 QDK projects instead of flat inputs; retain both review.json files")
+    for arch in ("amd64","arm64"):
+        p.add_argument("--qnap-"+arch+"-project-sha256",action=Once,default=argparse.SUPPRESS,
+                       help="independent original projectSHA256 from prepare-qdk-project.py, not the received tree")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--record-on-failure",action="store_true",
                       help="after a partial failure record only completed and checked outputs in partial.json")
@@ -368,7 +402,13 @@ def main(argv=None):
                            "checkout and approvals; run missing branches only. A further interruption requires manual join.")
     JOIN["check"]["openwrt_options"](p)
     try:
-        assemble(p.parse_args(argv))
+        args = p.parse_args(argv)
+        pins = [getattr(args,"qnap_"+arch+"_project_sha256",None) for arch in ("amd64","arm64")]
+        if hasattr(args,"qnap_prepared_projects") or any(pin is not None for pin in pins):
+            if not hasattr(args,"qnap_prepared_projects") or not all(
+                    isinstance(pin,str) and JOIN["check"]["H"].fullmatch(pin) for pin in pins):
+                p.error("select --qnap-prepared-projects and both approved QNAP project digests together")
+        assemble(args)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, EOFError,
             RecursionError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as exc:
         p.exit(1, f"Parallel assembly refused: {exc}\n")

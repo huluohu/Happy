@@ -160,6 +160,12 @@ def output_path(path):
     need(not path.parent.stat().st_mode & 0o022, "unsafe output parent")
 
 
+def project_digest(files):
+    # The same portable pin can be reviewed from a retained preparation
+    # report's files object. Never substitute a digest from the receiving host.
+    return digest(json.dumps(files, sort_keys=True, separators=(",", ":")).encode("ascii"))
+
+
 def source_marker(r):
     return (json.dumps({"revision":r["revision"],"tree":r["tree"],"sha256":r["files"]["happy"]},sort_keys=True)+"\n").encode()
 
@@ -271,7 +277,7 @@ def main():
                       "expectedVendorAmd64DebSHA256":QDK_ASSET_SHA256,
                       "qbuildArgv":["qbuild","--root",str(args.output),"--build-arch",r["qdkArch"],
                                     "--build-dir",str(args.qbuild_output)],
-                      "files":output,"freshGuardRequired":True,"qbuildExecuted":False,"packageBuilt":False,
+                      "projectSHA256":project_digest(output),"files":output,"freshGuardRequired":True,"qbuildExecuted":False,"packageBuilt":False,
                       "signed":False,"installationVerified":False,"runtimeVerified":False,
                       **({"localActorLauncherStaged":True,"appCenterVerified":False}
                          if r["format"] == ACTOR_FORMAT else {}),

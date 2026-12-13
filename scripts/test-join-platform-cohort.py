@@ -974,8 +974,9 @@ class FromLinuxBuild(unittest.TestCase):
 
     def setUp(self):
         fixture = Join()
-        fixture.native_products = {a: b"\x7fELF\x02\x01"+bytes(12)+m.to_bytes(2, "little")+bytes(44)
-                                   for a,m in (("amd64",62),("arm64",183))}
+        fixture.native_products = getattr(self, "native_products", None) or {
+            a: b"\x7fELF\x02\x01"+bytes(12)+m.to_bytes(2, "little")+bytes(44)
+            for a,m in (("amd64",62),("arm64",183))}
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.a = fixture.a

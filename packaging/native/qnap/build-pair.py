@@ -38,6 +38,7 @@ def build(args):
         base = reviews/target
         request = argparse.Namespace(input=base/"input" if projects is None else None,
                                      prepared_project=None if projects is None else projects/target,
+                                     project_pin=getattr(args, target+"_project_sha256", None),
                                      review=base/"review.json",
                                      review_sha256=getattr(args, target), qdk_arch=target, qdk_deb=args.qdk_deb)
         review = qdk.review(request.review, request.review_sha256)
@@ -56,7 +57,8 @@ def build(args):
             qdk.approved_inputs(request.input, review)
         else:
             with tempfile.TemporaryDirectory(prefix=".qnap-project-", dir=output.parent) as tmp:
-                project, _, _ = builder.stage_project(request.input, request.prepared_project, review, Path(tmp))
+                project, _, _ = builder.stage_project(request.input, request.prepared_project, review, Path(tmp),
+                                                      project_pin=request.project_pin)
                 if actor:
                     # A reviewed ELF can still be a stale or fixture launcher.
                     # Inspect the private reviewed copy, never invoke it.
@@ -136,7 +138,15 @@ def parse(argv=None):
         parser.add_argument("--"+name, type=Path, required=True, action=StoreOnce)
     parser.add_argument("--prepared-projects", type=Path, action=StoreOnce,
                         help="read archived x86_64/ and arm_64/ projects instead of flat review inputs")
-    return parser.parse_args(argv)
+    for target in prepare["TARGETS"]:
+        parser.add_argument("--"+target+"-project-sha256", action=StoreOnce,
+                            help="both original preparation report projectSHA256 pins, only with --prepared-projects")
+    args = parser.parse_args(argv)
+    pins = [getattr(args, target+"_project_sha256", None) for target in prepare["TARGETS"]]
+    if any(pin is not None for pin in pins) and (
+            args.prepared_projects is None or not all(qdk.match(qdk.HASH, pin) for pin in pins)):
+        parser.error("supply both archived project digests with --prepared-projects")
+    return args
 
 
 if __name__ == "__main__":

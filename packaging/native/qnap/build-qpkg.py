@@ -140,10 +140,14 @@ def recover_inputs(project, review, stage):
     return pins
 
 
-def stage_project(flat, prepared, review, work):
+def stage_project(flat, prepared, review, work, *, project_pin=None):
     """Rebuild and check one reviewed project without invoking vendor tools."""
     stage = flat if prepared is None else work/"input"
     expected = None if prepared is None else recover_inputs(prepared, review, stage)
+    if project_pin is not None:
+        # Pin the original roster before any approved legacy cfg regeneration.
+        need(expected is not None and qdk.project_digest(expected) == project_pin,
+             "reviewed archived QDK project differs")
     files = qdk.approved_inputs(stage, review)
     project, out = work/"project", work/"build"
     roster = qdk.write_project(project, out, stage, files, review)
@@ -207,7 +211,8 @@ def build(args):
              "use an ordinary clean checkout without Git path overrides")
     with tempfile.TemporaryDirectory(prefix=".happy-qdk-", dir=args.output.parent) as tmp:
         work = Path(tmp)
-        project, out, roster = stage_project(args.input, prepared, review, work)
+        project, out, roster = stage_project(args.input, prepared, review, work,
+                                             project_pin=getattr(args, "project_pin", None))
         if tools is not None:
             initial = native_snapshot(tools, version, project, review)
         guarded = vendor(args.qdk_deb, work)
