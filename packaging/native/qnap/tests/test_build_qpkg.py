@@ -171,6 +171,50 @@ class Build(unittest.TestCase):
         self.assertTrue((saved/"package_routines").is_file())
         self.assertFalse(self.args.output.exists())
 
+    def test_single_cli_pins_original_project_before_regeneration(self):
+        import json
+        import subprocess
+        import sys
+
+        f = self.f
+        for arch, machine in (("x86_64", 62), ("arm_64", 183)):
+            f.elf(machine)
+            project = f.root/arch
+            pin = f.pin(arch)
+            result = f.call(pin, project=project)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            current = report["projectSHA256"]
+            legacy = builder.qdk.config_bytes(dict(version="0.1.2", minimumQTS="5.2.0"))
+            prior = builder.qdk.project_digest(report["files"] | {"qpkg.cfg":fixture.digest(legacy)})
+            self.assertNotEqual(current, prior)
+            cmd = [sys.executable, "-IBS", str(HERE/"build-qpkg.py"), "--review", str(f.review),
+                   "--review-sha256", pin, "--qdk-arch", arch, "--output", str(self.args.output),
+                   "--qdk-deb", str(self.args.qdk_deb)]
+            archived = ["--prepared-project", str(project)]
+            def refused(options, code, reason):
+                proc = subprocess.run(cmd+options, capture_output=True, timeout=15)
+                self.assertEqual(proc.returncode, code, proc.stderr)
+                self.assertIn(reason, proc.stderr)
+                self.assertEqual(proc.stdout, b"")
+                self.assertFalse(self.args.output.exists())
+                self.assertFalse(list(f.root.glob(".happy-qdk-*")))
+
+            # The inert, unapproved vendor fixture must be the first remaining refusal.
+            gate = b"not the pinned QDK"
+            swapped = b"reviewed archived QDK project differs"
+            flag = "--project-sha256"
+            refused(archived, 1, gate)
+            refused(archived+[flag, current], 1, gate)
+            refused(archived+[flag, prior], 1, swapped)
+            refused(archived+[flag, current, flag+"="+current], 2, b"must not be repeated")
+            refused(archived+[flag, "bad"], 2, b"--prepared-project")
+            refused(["--input", str(f.stage), flag, current], 2, b"--prepared-project")
+            (project/"qpkg.cfg").write_bytes(legacy)
+            refused(archived+[flag, current], 1, swapped)
+            refused(archived+[flag, prior], 1, gate)
+            self.assertEqual((project/"qpkg.cfg").read_bytes(), legacy)
+
     def test_prepared_project_rebuilds_from_pinned_members_only(self):
         f = self.f
         self.assertEqual(f.call(self.args.review_sha256).returncode, 0)

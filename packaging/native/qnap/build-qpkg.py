@@ -389,10 +389,15 @@ if __name__ == "__main__":
     for option in ("review", "qdk-deb", "output"):
         parser.add_argument("--"+option, type=Path, required=True, action=StoreOnce)
     parser.add_argument("--review-sha256", required=True, action=StoreOnce)
+    parser.add_argument("--project-sha256", dest="project_pin", action=StoreOnce,
+                        help="original approved preparation report projectSHA256, only with --prepared-project")
     parser.add_argument("--qdk-arch", required=True, choices=sorted(qdk.MACHINES), action=StoreOnce)
     parser.add_argument("--native-version", action=StoreOnce,
                         help="also check this clean checkout for the matching Linux product and any local actor")
     args = parser.parse_args()
+    if args.project_pin is not None and (
+            args.prepared_project is None or not qdk.match(qdk.HASH, args.project_pin)):
+        parser.error("supply a valid original project digest with --prepared-project")
     try:
         digest = build(args)
     except (OSError, ValueError, EOFError, tarfile.TarError, RecursionError, subprocess.SubprocessError,
