@@ -8,12 +8,20 @@ Use the same six independent inputs as verify-native-folder-copy.py, plus
 Keep it, its mounts and all inputs quiescent and separate from live data.
 No application state is restored. The original media root is text only.
 
+For a reviewed transfer replace --registration-sha256 and --media-sha256
+with --approved-manifest-sha256 "$INDEPENDENT_PIN" < reviewed.json
+from verify-native-folder-copy.py --emit-import-manifest. Keep the private
+0600 file separate. Still supply the approved original root, reader path
+and independent reader SHA-256, copy and destination arguments as above.
+
 On success use the new staged-media child and stagedMediaId with the
 read-only verifier. On any error retain unexpected files for inspection;
 never activate leftovers or treat a directory alone as proof of success.
 """
+import argparse
 from contextlib import ExitStack
 import ctypes
+import hashlib
 import importlib.util
 import json
 import os
@@ -53,7 +61,26 @@ def same(directory, name, fd):
         return False
 
 
-def stage(args, *, before_publish=None):
+def read_manifest(args):
+    # The caller approves the original root and executable separately. No
+    # filename, path or command comes from the received manifest.
+    pin = args.approved_manifest_sha256
+    need(copy.pair.IDS.fullmatch(pin))
+    source = sys.stdin.buffer
+    info = os.fstat(source.fileno())
+    verify.require_private_regular(info)
+    need(stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 4096 and source.tell() == 0)
+    raw = source.read(4097)
+    need(len(raw) == info.st_size and hashlib.sha256(raw).hexdigest() == pin and
+         verify.fingerprint(os.fstat(source.fileno())) == verify.fingerprint(info))
+    record = copy.pair.read_json(raw)
+    args.registration_sha256 = record["registrationSHA256"]
+    args.media_sha256 = record["mediaSHA256"]
+    need(copy.import_manifest(args, record) == raw)
+    return raw
+
+
+def stage(args, *, before_publish=None, manifest=None):
     path = Path(args.private_parent)
     need(sys.platform == "linux" and os.geteuid() != 0 and path.anchor == "/" and path.name
          and str(path) == args.private_parent and ".." not in path.parts and str(path).isprintable())
@@ -82,6 +109,8 @@ def stage(args, *, before_publish=None):
         recheck(set())
         report = copy.check(args)
         need(report["status"] == "copy_matches_catalog")
+        if manifest is not None:
+            need(copy.import_manifest(args, report) == manifest)
         recheck(set())
         name = ".stage-" + secrets.token_hex(16)
         owned = []
@@ -146,6 +175,12 @@ def stage(args, *, before_publish=None):
             os.fsync(parent)
             recheck({FINAL})
             need(same(parent, FINAL, child))
+            if manifest is not None:
+                args.staged_media = str(path / FINAL)
+                need(copy.check(args) == actual)
+                recheck({FINAL})
+                need(same(parent, FINAL, child))
+                report["manifestSHA256"] = hashlib.sha256(manifest).hexdigest()
             return dict(report, status="offline_media_staged", directory=FINAL, stagedMediaId=args.staged_media_id)
         finally:
             if not committed:
@@ -160,15 +195,19 @@ def stage(args, *, before_publish=None):
 
 def main(argv=None):
     parser = copy.Options(description=__doc__, allow_abbrev=False)
-    for option in ("copy", "original-media-root", "registration-sha256", "media-sha256",
+    for option in ("copy", "original-media-root",
                    "reader", "reader-sha256", "private-parent", "private-parent-id"):
         parser.add_argument("--" + option, required=True, action="append")
+    for option in ("registration-sha256", "media-sha256", "approved-manifest-sha256"):
+        parser.add_argument("--" + option, action="append", default=argparse.SUPPRESS)
     try:
         args = parser.parse_args(argv)
         for field, values in vars(args).items():
             need(len(values) == 1)
             setattr(args, field, values[0])
-        result = stage(args)
+        transfer = hasattr(args, "approved_manifest_sha256")
+        need(hasattr(args, "registration_sha256") == hasattr(args, "media_sha256") == (not transfer))
+        result = stage(args, manifest=read_manifest(args) if transfer else None)
     except (ValueError, OSError, IndexError, KeyError, TypeError, RecursionError,
             AttributeError, subprocess.SubprocessError):
         print(json.dumps({"status": "stage_unconfirmed"}))

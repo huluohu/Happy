@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import unittest
+import sys
 from unittest.mock import patch
 
 
@@ -40,6 +41,85 @@ class StageCopy(unittest.TestCase):
         self.assertNotIn(str(self.parent), stream.getvalue())
         self.assertNotIn(self.copy.original, stream.getvalue())
         return result
+
+    def emit(self):
+        args = [value for k, v in self.args.items() if not k.startswith("private_")
+                for value in ("--" + k.replace("_", "-"), v)]
+        output = self.copy.box / "manifest"
+        with output.open("x") as stream, contextlib.redirect_stdout(stream):
+            output.chmod(0o600)
+            self.assertEqual(stage["copy"].main([*args, "--emit-import-manifest"]), 0)
+        return output.read_bytes()
+
+    def receive(self, raw, ok=False, mode=0o600, retained=False, **overrides):
+        path = self.copy.box / "transfer"
+        path.write_bytes(raw)
+        path.chmod(mode)
+        values = {k: v for k, v in self.args.items() if k not in ("registration_sha256", "media_sha256")}
+        values["approved_manifest_sha256"] = sha(raw)
+        values.update(overrides)
+        argv = [part for k, v in values.items() for part in ("--" + k.replace("_", "-"), v)]
+        stream = io.StringIO()
+        with path.open() as source, patch.object(sys, "stdin", source), contextlib.redirect_stdout(stream):
+            self.assertEqual(stage["main"](argv), 0 if ok else 1)
+        result = json.loads(stream.getvalue())
+        self.assertEqual(result["status"], "offline_media_staged" if ok else "stage_unconfirmed")
+        if ok:
+            self.assertEqual(result["manifestSHA256"], sha(raw))
+            self.assertEqual((self.directory / "private-files-v1" / self.copy.blob).read_bytes(), self.copy.content)
+        elif not retained:
+            self.assertEqual(os.listdir(self.parent), [])
+
+    def test_manifest_writer_refuses_shared_or_prepopulated_output(self):
+        args = [value for k, v in self.args.items() if not k.startswith("private_")
+                for value in ("--" + k.replace("_", "-"), v)]
+        for mode, original in ((0o644, b""), (0o600, b"retain")):
+            output = self.copy.box / "prior"
+            output.write_bytes(original)
+            output.chmod(mode)
+            with output.open("a") as stream, contextlib.redirect_stdout(stream), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(stage["copy"].main([*args, "--emit-import-manifest"]), 1)
+            self.assertEqual(output.read_bytes(), original)
+
+    def test_manifest_handoff_is_portable_not_a_path_permission(self):
+        raw = self.emit()
+        self.assertNotIn(b"/", raw)
+        self.assertNotIn(self.copy.binding["owner"].encode(), raw)
+        self.assertEqual(json.loads(raw)["originalRootSHA256"], sha(self.copy.original.encode()))
+        moved = self.copy.box / "moved"
+        self.copy.root.rename(moved)
+        self.receive(raw, True, copy=str(moved))
+
+    def test_manifest_strict_bytes_and_independent_approvals(self):
+        raw = self.emit()
+        self.copy.run_reader.reset_mock()
+        self.receive(raw, original_media_root="/not-mounted/stale")
+        self.receive(raw, approved_manifest_sha256="a" * 64)
+        self.receive(raw, reader_sha256="c" * 64)
+        self.receive(raw, media_sha256=self.args["media_sha256"])
+        self.receive(raw, mode=0o644)
+        self.receive(raw, private_parent_id="0:0")
+        self.receive(raw, private_parent=str(self.copy.root),
+                     private_parent_id=stage["identity"](self.copy.root.stat()))
+        for bad in (raw + b" ", raw[:-2], raw * 2, raw.replace(b"{", b'{"files":1,', 1),
+                    raw.replace(b'"files":1', b'"files":true'), b"x" * 4097):
+            self.receive(bad)
+        self.copy.run_reader.assert_not_called()
+        self.receive(raw.replace(b'"bytes":5', b'"bytes":4'))
+        self.copy.pack(content=b"other")
+        self.receive(raw)
+
+    def test_manifest_does_not_accept_changed_published_media(self):
+        raw = self.emit()
+        original = stage["publish"]
+
+        def swapped(*args):
+            original(*args)
+            (self.directory / "private-files-v1" / self.copy.blob).write_bytes(b"other")
+
+        with patch.dict(stage["main"].__globals__, publish=swapped):
+            self.receive(raw, retained=True)
+        self.assertEqual((self.directory / "private-files-v1" / self.copy.blob).read_bytes(), b"other")
 
     def test_complete_readback_and_no_overwrite(self):
         originals = {p: p.read_bytes() for p in self.copy.root.iterdir()}

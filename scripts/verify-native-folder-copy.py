@@ -11,6 +11,11 @@ Optionally supply both --staged-media DIR and --staged-media-id DEV:INO
 DIR must contain only private-files-v1/ with the exact private index and
 blobs. Keep it quiescent. This is a readback, not an activation or a backup
 of the application. No original mount or service is needed.
+
+Instead of staged readback, add --emit-import-manifest > reviewed.json
+(umask 077; set -C) in a separate private directory. Use only after success.
+Review the manifest independently and transfer its SHA-256 separately to
+stage-native-folder-copy.py. It grants no live path, install or startup access.
 """
 import argparse
 from contextlib import contextmanager, ExitStack
@@ -184,6 +189,16 @@ def check(args):
                 bytes=sum(size for size, _ in inventory.values()))
 
 
+def import_manifest(args, result):
+    need(type(result["files"]) is int and 0 <= result["files"] <= pair.MOUNTED_FILES
+         and type(result["bytes"]) is int and 0 <= result["bytes"] <= 144 << 20)
+    record = dict(format="happy-offline-mounted-media-v1",
+                  originalRootSHA256=hashlib.sha256(args.original_media_root.encode()).hexdigest(),
+                  registrationSHA256=args.registration_sha256, mediaSHA256=args.media_sha256,
+                  readerSHA256=args.reader_sha256, files=result["files"], bytes=result["bytes"])
+    return (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+
+
 class Options(argparse.ArgumentParser):
     def error(self, message):
         raise ValueError("invalid_arguments")
@@ -196,15 +211,32 @@ def main(argv=None):
         parser.add_argument("--" + option, required=True, action="append")
     for option in ("staged-media", "staged-media-id"):
         parser.add_argument("--" + option, action="append", default=argparse.SUPPRESS)
+    parser.add_argument("--emit-import-manifest", action="count", default=0)
+    emit = "--emit-import-manifest" in (sys.argv[1:] if argv is None else argv)
     try:
         args = parser.parse_args(argv)
+        emit = vars(args).pop("emit_import_manifest")
+        need(not emit or (emit == 1 and not hasattr(args, "staged_media")))
         for field, values in vars(args).items():
             need(len(values) == 1)
             setattr(args, field, values[0])
         result = check(args)
+        if emit:
+            data = import_manifest(args, result)
+            output = sys.stdout.buffer
+            info = os.fstat(output.fileno())
+            need(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                 and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600)
+            need(info.st_size == 0 and output.tell() == 0 and output.write(data) == len(data))
+            output.flush()
+            os.fsync(output.fileno())
+            final = os.fstat(output.fileno())
+            verify.require_private_regular(final)
+            need(final.st_size == len(data) and stat.S_IMODE(final.st_mode) == 0o600)
+            return 0
     except (ValueError, OSError, IndexError, KeyError, TypeError, RecursionError,
             AttributeError, subprocess.SubprocessError):
-        print(json.dumps({"status": "not_verified"}))
+        print(json.dumps({"status": "not_verified"}), file=sys.stderr if emit else sys.stdout)
         return 1
     print(json.dumps(result))
     return 0
