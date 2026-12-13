@@ -549,3 +549,161 @@ for (const failure of [
     assert.equal(status(), copy.uploaded);
   });
 }
+
+for (const outcome of [
+  "cleared",
+  "wrong id",
+  "wrong size",
+  "advanced",
+  "missing",
+  "extra keys",
+  "wrong status",
+  "retired owner",
+  "conflict",
+  "foreign observation",
+] as const) {
+  test(
+    "automatic cleanup after a twice unreceived block: " + outcome,
+    async (t) => {
+      const session = "8".repeat(64),
+        id = "e".repeat(32),
+        block = 512 * 1024;
+      const file = new File([new Uint8Array(block + 1)], "ordinary.bin");
+      setExpectedSession(session);
+      const never = () => assert.fail("no unrelated write or read");
+      const host = harness(never, undefined, {
+        imports: {
+          "./file-browser-model.ts": fileModel,
+          "./owned-folders-model.ts": folderModel,
+          "./owned-folders-locales.ts": folderCopy,
+          "./owned-mounted-media-locales.ts": mediaCopy,
+          "./download-artifact.ts": artifact,
+        },
+      });
+      const trace: string[] = [];
+      const panel = host.mount("OwnedFoldersPane.vue", {
+        locale: "en",
+        scope: "owner",
+        canCreate: true,
+        list: async (parent: string) => {
+          trace.push("list " + parent);
+          return folderModel.ownedFolderView(
+            {
+              version: 1,
+              generation: 1,
+              current: { id: "root", name: "root", revision: 1, parent: "" },
+              children: [],
+            },
+            parent,
+          );
+        },
+        upload: (
+          input: folderModel.FolderCreate,
+          local: File,
+          _scope: string,
+          signal: AbortSignal,
+          controls: FolderUploadControls,
+        ) => ownedFoldersUpload(input, local, session, signal, controls),
+        create: never,
+        move: never,
+        moveFile: never,
+        renameFolder: never,
+        renameFile: never,
+        download: never,
+      });
+      t.after(() => {
+        panel.app.unmount();
+        setExpectedSession("");
+      });
+      let attempts = 0;
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init: RequestInit) => {
+          assert.equal(url, "/api/files/folders/upload-resume");
+          const headers = new Headers(init.headers);
+          assert.equal(headers.get("X-Happy-Session"), session);
+          const req = JSON.parse(
+            Buffer.from(
+              headers.get("X-Happy-Folder-Resume")!,
+              "base64url",
+            ).toString(),
+          );
+          trace.push(req.action);
+          assert.equal(req.id, req.action === "start" ? "" : id);
+          const ok = { id, size: file.size, offset: block };
+          if (req.action === "start")
+            return Response.json({ ...ok, offset: 0 }, { status: 201 });
+          if (req.action === "chunk") {
+            if (req.offset === 0) return Response.json(ok);
+            assert.equal(req.offset, block);
+            assert.equal((init.body as Blob).size, 1);
+            attempts++;
+            if (attempts === 2 && outcome === "conflict")
+              return Response.json({ code: "files_conflict" }, { status: 409 });
+            throw new TypeError("lost");
+          }
+          if (req.action === "status")
+            return Response.json(
+              outcome === "foreign observation" && attempts === 2
+                ? { ...ok, offset: 1 }
+                : ok,
+            );
+          assert.equal(req.action, "cancel");
+          if (outcome === "retired owner") {
+            panel.props.scope = "other";
+            await flush();
+          }
+          if (outcome === "missing") throw new TypeError("lost");
+          return Response.json(
+            {
+              ...ok,
+              ...(outcome === "wrong id" ? { id: "b".repeat(32) } : {}),
+              ...(outcome === "wrong size" ? { size: block + 2 } : {}),
+              ...(outcome === "advanced" ? { offset: file.size } : {}),
+              ...(outcome === "extra keys" ? { cleared: true } : {}),
+            },
+            { status: outcome === "wrong status" ? 201 : 200 },
+          );
+        },
+      );
+      await click(host.id("owned-folders-toggle"));
+      host
+        .id("owned-folder-upload-input")
+        .props.onChange({ target: { files: [file], value: "" } });
+      await flush();
+      await click(host.id("owned-folder-upload"));
+      await flush();
+      assert.deepEqual(trace, [
+        "list root",
+        "start",
+        "chunk",
+        "chunk",
+        "status",
+        "chunk",
+        "status",
+        "cancel",
+      ]);
+      assert.equal(attempts, 2);
+      const text = folderCopy.ownedFileCopy.en;
+      const shown = (label: string) =>
+        host.nodes().some((n) => n.text === label);
+      assert.ok(!shown(text.uploaded));
+      if (outcome === "retired owner") {
+        assert.ok(!shown(text.uploadReleased));
+        assert.ok(
+          !host.nodes().some((n) => n.props.id === "owned-folder-upload-input"),
+        );
+        return;
+      }
+      assert.ok(
+        shown(outcome === "cleared" ? text.uploadReleased : text.uploadUnknown),
+      );
+      assert.equal(
+        host.id("owned-folder-upload-input").props.disabled,
+        outcome !== "cleared",
+      );
+      assert.ok(host.id("owned-folder-upload").props.disabled);
+    },
+  );
+}

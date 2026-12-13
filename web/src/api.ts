@@ -1132,6 +1132,7 @@ export type FolderUploadControls = {
   progress: (confirmed: number, finishing: boolean) => void;
   released: (receipt: Error) => void;
   localReadFailed?: (reason: Error) => void;
+  stalledUploadCleared?: (reason: Error) => void;
   active?: () => boolean;
 };
 export async function ownedFoldersUpload(
@@ -1170,6 +1171,7 @@ export async function ownedFoldersUpload(
   let id = "";
   let finishing = false;
   const stopRequested = new Error("folder_upload_stop");
+  let stalled: APIError | undefined;
   let offset = 0;
   function checkpoint() {
     if (controls?.stop.aborted) throw stopRequested;
@@ -1263,7 +1265,12 @@ export async function ownedFoldersUpload(
           if (observed.offset === next) break;
           if (observed.offset !== offset) throw error;
           checkpoint();
-          if (recovered) throw error;
+          if (recovered) {
+            // Both status reads confirmed the same unadvanced offset. Only
+            // a matching cancellation below settles this interrupted stage.
+            if (error.code === "connection_unknown") stalled = error;
+            throw error;
+          }
           // This replay is safe only because the exact current offset is a CAS:
           // either the previous identical chunk or this one can advance it once.
           recovered = true;
@@ -1307,7 +1314,15 @@ export async function ownedFoldersUpload(
       !(error instanceof APIError && error.code === "unauthorized")
     ) {
       try {
-        await send("cancel");
+        const cleared = await send("cancel");
+        requireActive();
+        if (
+          stalled &&
+          error === stalled &&
+          cleared.offset === offset &&
+          !controls?.stop.aborted
+        )
+          controls?.stalledUploadCleared?.(stalled);
       } catch {
         /* Server expires its bounded buffer. */
       }

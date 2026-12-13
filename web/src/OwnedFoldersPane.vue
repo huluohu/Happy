@@ -1145,6 +1145,9 @@ async function confirmUpload() {
         localReadFailed(reason) {
           if (current(run, scope)) localFailure = reason;
         },
+        stalledUploadCleared(reason) {
+          if (current(run, scope) && !stop.signal.aborted) released = reason;
+        },
         released(receipt) {
           if (current(run, scope) && stop.signal.aborted) released = receipt;
         },
