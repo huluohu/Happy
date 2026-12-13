@@ -600,3 +600,50 @@ test("a stale DDNS action cannot confirm, discard or cancel the next check with 
     });
   }
 });
+
+test("a new DDNS enable retires an earlier idle or matched status even if its reply is lost", async (t) => {
+  for (const previous of [
+    { ...scheduled, state: "idle", scheduleId: "", dueUTC: "" },
+    history,
+  ]) {
+    await t.test(previous.state, async (t) => {
+      const calls: string[] = [];
+      let reject!: (error: Error) => void;
+      const h = harness(async (path) => {
+        calls.push(path.split("/").at(-1)!);
+        if (path.endsWith("/status")) return calls.length === 1 ? previous : scheduled;
+        if (path.endsWith("/prepare")) return review;
+        if (path.endsWith("/enable"))
+          return new Promise((_, fail) => { reject = fail; });
+        assert.fail("unexpected request: " + path);
+      });
+      const m = h.mount("DDNSReadCheck.vue", {
+        ...review, name: review.service, enabled: true, blocked: false, locale: "en",
+        state: { version: 1, identityVersion: 1, canManageAccounts: true },
+      });
+      t.after(() => m.app.unmount());
+      const button = (label: string) =>
+        h.nodes().find((n) => n.type === "button" && n.text === label)!;
+      const has = (text: string) => h.nodes().some((n) => n.text?.includes(text));
+      const stale = () => has("No check scheduled") || has("Address and record matched") || has(history.address);
+      await flush();
+      await click(button(status));
+      assert.equal(stale(), true);
+      await click(button(prepare));
+      assert.equal(stale(), true, "preparing alone does not schedule a check");
+      void button(confirm).props.onClick();
+      await flush();
+      const during = stale();
+      reject(new Error("lost enable response"));
+      await flush();
+      assert.deepEqual([during, stale()], [false, false]);
+      assert.equal(has("No result received"), true);
+      assert.equal(button(prepare).props.disabled, true);
+      await click(button(status));
+      assert.equal(has("No result received"), false);
+      assert.equal(has("Read-only check scheduled"), true);
+      assert.equal(button("Cancel scheduled check").props.disabled, false);
+      assert.deepEqual(calls, ["status", "prepare", "enable", "status"]);
+    });
+  }
+});

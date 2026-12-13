@@ -478,7 +478,11 @@ async function call(
     observedAfterEnable.value = false;
   }
   if (action === "enable" || action === "discard-review") clearReview();
-  if (action === "enable" && held) unconfirmedEnable.value = held;
+  if (action === "enable" && held) {
+    // A prior idle or completed observation says nothing about this new check.
+    result.value = null;
+    unconfirmedEnable.value = held;
+  }
   const controller = new AbortController();
   request = controller;
   busy.value = true;
