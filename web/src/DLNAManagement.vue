@@ -979,6 +979,9 @@ function acceptFor(bound: DLNAReceipt, value: unknown) {
     if (focusLease) focusLease.ready = true;
     emit("settled", key, dlnaCopy(matched));
     publish();
+    // A status read begun before this receipt can still report the old
+    // listener. Let refresh abort and supersede that read, not skip it.
+    reading.value = false;
     void refresh();
     void restoreFocus();
   } else {
@@ -1600,6 +1603,18 @@ function applyReplacement(source: DLNAService | "new") {
     document
       .getElementById(source === "new" ? "dlna-name" : "dlna-prepare")
       ?.focus(),
+  );
+}
+function stopUnconfirmed(service: DLNAService) {
+  return evidence.value.some(
+    (bound) => bound.operation === "dlna.stop" && bound.name === service.name,
+  );
+}
+function showRestartHelp(service: DLNAService) {
+  return (
+    readCurrent.value &&
+    !stopUnconfirmed(service) &&
+    service.runtime === "restart_locked"
   );
 }
 function runtime(value: string) {
@@ -2384,26 +2399,34 @@ onUnmounted(() => {
           <tbody>
             <tr v-for="service in data.services" :key="service.name">
               <th scope="row" class="technical-wrap">{{ service.name }}</th>
-              <td>{{ service.enabled }}</td>
-              <td>
-                {{ runtime(service.runtime) }}
-                <p>
-                  {{
-                    service.config.GroupByMediaType
-                      ? t("groupMedia")
-                      : t("flatMedia")
-                  }}
-                </p>
-                <p v-if="service.address" class="technical-wrap">
-                  {{ service.address }}
-                </p>
+              <td v-if="stopUnconfirmed(service)" colspan="2">
+                <span role="status">{{ t("stopUnconfirmed") }}</span>
               </td>
+              <td v-else-if="!readCurrent" colspan="2">
+                {{ t(reading ? "reading" : "blocked") }}
+              </td>
+              <template v-else>
+                <td>{{ service.enabled }}</td>
+                <td>
+                  {{ runtime(service.runtime) }}
+                  <p>
+                    {{
+                      service.config.GroupByMediaType
+                        ? t("groupMedia")
+                        : t("flatMedia")
+                    }}
+                  </p>
+                  <p v-if="service.address" class="technical-wrap">
+                    {{ service.address }}
+                  </p>
+                </td>
+              </template>
               <td>
                 <div class="actions">
                   <button
                     :id="'dlna-load-' + service.name"
                     :aria-describedby="
-                      service.runtime === 'restart_locked'
+                      showRestartHelp(service)
                         ? 'dlna-restart-help-' + service.name
                         : undefined
                     "
@@ -2426,7 +2449,7 @@ onUnmounted(() => {
                   </button>
                 </div>
                 <p
-                  v-if="service.runtime === 'restart_locked'"
+                  v-if="showRestartHelp(service)"
                   :id="'dlna-restart-help-' + service.name"
                   class="caption"
                 >

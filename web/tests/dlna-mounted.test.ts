@@ -51,7 +51,9 @@ function setup(options: any = {}) {
       if (path === "dlna/status") {
         if (options.statusUnavailable?.())
           throw Error("owned status unavailable");
-        return structuredClone(module);
+        const snapshot = structuredClone(module);
+        if (options.beforeStatusReply) await options.beforeStatusReply();
+        return snapshot;
       }
       if (path === "dlna/folder" && options.folder)
         return options.folder(body.id);
@@ -3359,4 +3361,78 @@ test("a stopped whole-folder DLNA share can explicitly keep its original files i
   assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 3);
   assert.ok(x.host.id("dlna-stop-album"));
   assert.ok(!offer());
+});
+
+test("DLNA lost stop hides the old address until its receipt and a newer status agree", async (t) => {
+  const options: any = {};
+  const x = setup(options);
+  t.after(() => x.view.app.unmount());
+  const visible = (text: string) =>
+    x.host.nodes().some((n) => n.text?.includes(text));
+  const approve = async () => {
+    const button = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(button);
+    await click(button);
+    await flush();
+  };
+  await fill(x);
+  await approve();
+  const url = "http://" + x.review().config.HTTPListen;
+  await click(x.host.id("dlna-stop-media"));
+  assert.ok(visible(url));
+  assert.ok(visible(dlnaMessages.en.runtime_listening));
+  options.lost = true;
+  await approve();
+  assert.ok(visible(dlnaMessages.en.unknown));
+  assert.ok(visible(dlnaMessages.en.stopUnconfirmed));
+  assert.ok(!visible(url));
+  assert.ok(!visible(dlnaMessages.en.runtime_listening));
+  assert.ok(!visible(dlnaMessages.en.runtime_stopped));
+  const review = x.review();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let parked = false;
+  options.beforeStatusReply = () => {
+    if (parked) return;
+    parked = true;
+    return gate;
+  };
+  const refresh = x.host.id("dlna-refresh").props.onClick();
+  await flush();
+  assert.ok(parked);
+  x.setModule({
+    version: 2,
+    services: [
+      {
+        name: review.name,
+        revision: 2,
+        enabled: false,
+        runtime: "stopped",
+        digest: "4".repeat(64),
+        selections: review.selections,
+        config: review.config,
+      },
+    ],
+  });
+  await click(x.host.id("dlna-check"));
+  await flush();
+  release();
+  await refresh;
+  await flush();
+  assert.ok(!visible(url));
+  assert.ok(!visible(dlnaMessages.en.runtime_listening));
+  assert.ok(visible(dlnaMessages.en.runtime_stopped));
+  assert.ok(!visible(dlnaMessages.en.unknown));
+  assert.ok(!visible(dlnaMessages.en.stopUnconfirmed));
+  assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 2);
+  assert.deepEqual(
+    x.calls.filter((c) => c.path === "dlna/receipt").map((c) => c.body),
+    [{ planId: review.id, digest: review.digest }],
+  );
 });
