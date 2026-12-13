@@ -97,8 +97,7 @@ function reset() {
 }
 function clearSelection() {
   both.value = recursive.value = conflict.value = false;
-  conflictName.value = conflictIntoTarget.value = conflictIntoSource.value = "";
-  extraPairs.value = [];
+  clearConflictDraft();
   from.value =
     to.value =
     sourceFolder.value =
@@ -107,6 +106,27 @@ function clearSelection() {
       "";
   plan.value = null;
 }
+function clearConflictDraft() {
+  conflictName.value = conflictIntoTarget.value = conflictIntoSource.value = "";
+  extraPairs.value = [];
+}
+// A conflict draft names versions from one ordered pair of directories.
+// Keep the mode when moving folders, but never carry names to the new pair.
+watch(
+  [from, to, () => sourceFolder.value || "/", () => targetFolder.value || "/"],
+  clearConflictDraft,
+  { flush: "sync" },
+);
+watch(
+  conflictMode,
+  (enabled) => {
+    if (!enabled) {
+      conflict.value = false;
+      clearConflictDraft();
+    }
+  },
+  { flush: "sync" },
+);
 watch(() => [props.active, props.session, props.owner], reset, {
   flush: "sync",
 });

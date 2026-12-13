@@ -849,6 +849,159 @@ test("the Files panel reviews a single conflict and a batch without silently wri
   }
 });
 
+for (const changed of [
+  "from",
+  "to",
+  "source-folder",
+  "target-folder",
+  "both",
+  "recursive",
+  "conflict",
+]) {
+  test(
+    "conflict copies belong only to the chosen pair: " + changed,
+    async () => {
+      const ids = ["a", "b", "c"].map((c) => "dav-" + c.repeat(32));
+      const previews: unknown[] = [];
+      let applied = 0;
+      const host = harness(
+        async () => {
+          throw Error("unexpected request");
+        },
+        undefined,
+        {
+          imports: {
+            "./files-dav-catalog-api": {
+              loadDAVCatalog: async () => ({
+                active: ids[0],
+                sources: ids.map((id, i) => ({
+                  id,
+                  collection: "https://dav.example/" + i + "/",
+                })),
+              }),
+            },
+            "./files-dav-sync-api": {
+              parseDAVSyncFolder,
+              probeDAVSync: async () => {},
+              previewDAVSync: async (input: unknown) => {
+                const request = JSON.parse(JSON.stringify(input));
+                previews.push(request);
+                const { conflictBatch, conflictName } = request;
+                const hashes = {
+                  sourceSHA256: "1".repeat(64),
+                  targetSHA256: "2".repeat(64),
+                };
+                return {
+                  id: (conflictBatch ? "d" : "e").repeat(48),
+                  missing: conflictBatch ? ["L", "L2"] : ["L"],
+                  reverseMissing: conflictBatch ? ["R", "R2"] : ["R"],
+                  occupied: conflictBatch ? ["old", "other"] : [conflictName],
+                  ...(conflictBatch
+                    ? {
+                        conflicts: conflictBatch.map((row: object) => ({
+                          ...row,
+                          ...hashes,
+                        })),
+                      }
+                    : { conflict: hashes }),
+                  subdirectories: 0,
+                };
+              },
+              applyDAVSync: async () => {
+                applied++;
+              },
+            },
+          },
+        },
+      );
+      const mounted = host.mount("DAVSyncPanel.vue", {
+        locale: "en",
+        owner: "owner",
+        session: "one",
+        active: true,
+      });
+      const node = (key: string) =>
+        host.nodes().find((n) => n.props["data-testid"] === "dav-sync-" + key);
+      const edit = (key: string, value: string | boolean) => {
+        const input = node(key);
+        assert.ok(input, key);
+        input.props["onUpdate:modelValue"](value);
+      };
+      const fill = (original: string) => {
+        edit("conflict-name", original);
+        edit("conflict-into-target", "L");
+        edit("conflict-into-source", "R");
+      };
+      try {
+        await node("open")!.props.onClick();
+        await flush();
+        edit("both", true);
+        await flush();
+        edit("conflict", true);
+        await flush();
+        fill("old");
+        await node("batch-add")!.props.onClick();
+        await flush();
+        edit("batch-original-0", "other");
+        edit("batch-target-0", "L2");
+        edit("batch-source-0", "R2");
+        edit("source-folder", "/");
+        await flush();
+        assert.equal(node("preview")!.props.disabled, false);
+        await node("preview")!.props.onClick();
+        await flush();
+        assert.ok(node("batch-review"));
+        const oldApply = node("apply")!.props.onClick;
+        if (
+          changed === "both" ||
+          changed === "recursive" ||
+          changed === "conflict"
+        ) {
+          edit(changed, changed === "recursive");
+          await flush();
+          assert.ok(!node("conflict-name"));
+          if (changed !== "conflict") {
+            edit(changed, changed === "both");
+            await flush();
+            assert.ok(!node("conflict-name"));
+          }
+          edit("conflict", true);
+        } else {
+          edit(changed, changed.endsWith("folder") ? "second" : ids[2]!);
+        }
+        await flush();
+        assert.ok(!node("apply"));
+        assert.ok(!node("batch-original-0"));
+        assert.equal(node("preview")!.props.disabled, true);
+        await oldApply();
+        await node("preview")!.props.onClick();
+        assert.equal(previews.length, 1);
+        assert.equal(applied, 0);
+        edit("conflict-name", "fresh");
+        await flush();
+        assert.equal(node("preview")!.props.disabled, true);
+        fill("fresh");
+        await flush();
+        await node("preview")!.props.onClick();
+        assert.deepEqual(previews[1], {
+          from: changed === "from" ? ids[2] : ids[0],
+          to: changed === "to" ? ids[2] : ids[1],
+          sourceFolder: changed === "source-folder" ? ["second"] : [],
+          targetFolder: changed === "target-folder" ? ["second"] : [],
+          bidirectional: true,
+          preserveConflict: true,
+          conflictName: "fresh",
+          conflictIntoTarget: "L",
+          conflictIntoSource: "R",
+        });
+        assert.equal(applied, 0);
+      } finally {
+        mounted.app.unmount();
+      }
+    },
+  );
+}
+
 test("batch conflict preview binds each receipt to that file's approved opposite version", async () => {
   const actor = { session: "a".repeat(64), owner: "0".repeat(64) };
   const batch = [
