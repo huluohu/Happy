@@ -251,6 +251,53 @@ class ConfigureLaunch(unittest.TestCase):
         self.assertEqual({p.name: (p.stat().st_ino, p.read_bytes()) for p in f.app.iterdir()}, original)
         self.assertEqual(f.invoke("status"), 3)
 
+    def after_grant(self, line, *, resume=False):
+        if resume:
+            pending, args = self.interrupted_grant()
+            before = pending.lstat()
+        else:
+            args = self.args
+        source = self.command.read_text()
+        anchor = "                publish(pending, directory)\n"
+        self.assertEqual(source.count(anchor), 1)
+        self.command.write_text(source.replace(anchor, anchor+"                "+line+"\n"))
+        try:
+            result = self.call(*args)
+        finally:
+            self.command.write_text(source)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stdout, b"")
+        self.assertFalse((self.f.app/"worker-started").exists())
+        if resume:
+            self.assertTrue(os.path.samestat(before, self.grant.lstat()))
+
+    def test_fresh_grant_cannot_confirm_a_truncated_published_inode(self):
+        self.after_grant('(app/"enable").write_bytes(b"partial")')
+        self.assertEqual(self.grant.read_bytes(), b"partial")
+        self.assertEqual(self.f.invoke("start"), 4)
+        self.assertFalse((self.f.app/"worker-started").exists())
+
+    def test_finished_grant_cannot_confirm_changed_mode_after_publication(self):
+        self.after_grant('(app/"enable").chmod(0o644)', resume=True)
+        self.assertEqual(self.grant.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(self.grant.read_text(), self.f.digest+"\n")
+
+    def test_unconfirmed_post_publish_registration_keeps_the_original_grant(self):
+        f = self.f
+        reg = f.registration()
+        replacement = f.base/"replacement"
+        replacement.write_bytes(reg.read_bytes())
+        replacement.chmod(0o600)
+        self.after_grant('Path('+repr(str(replacement))+').replace(app/"file-folders-enrolled-v1.json")',
+                         resume=True)
+        self.assertEqual(self.grant.read_text(), f.digest+"\n")
+        self.assertEqual(self.call(*self.args).returncode, 1)
+        before = self.grant.stat()
+        args = [*self.args[:-1], "finish-manual-start", "--grant-id", f"{before.st_dev}:{before.st_ino}"]
+        self.assertEqual(self.call(*args).returncode, 0)
+        self.assertTrue(os.path.samestat(before, self.grant.stat()))
+        self.assertEqual(f.invoke("status"), 3)
+
     def test_grant_replaced_during_checks_is_not_published_or_removed(self):
         source = self.command.read_text()
         marker = '                hooks["check_start_inputs"](app, exe)\n'

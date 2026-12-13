@@ -194,6 +194,7 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                 unchanged()
                 exe = scope.enter_context(hooks["product"](target, pin))
                 binary = stamp(os.fstat(exe.fileno()))
+                dispatched = False
                 if resume:
                     # No credential on disk is itself approval. Accept only
                     # a fresh authorization for this exact unpublished file.
@@ -223,6 +224,8 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                     pending = Path(name)
 
                     def discard_own_pending():
+                        if dispatched:
+                            return
                         try:
                             current = pending.lstat()
                         except FileNotFoundError:
@@ -242,12 +245,18 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                 observed = {"registration": hooks["launch_registration"](app)}
                 hooks["enrolled_media"](app, target, exe, observed=observed)
 
-                def reviewed():
+                def reviewed(*, published=None):
                     unchanged()
                     with hooks["product"](target, pin) as current:
                         require(stamp(os.fstat(current.fileno())) == binary)
-                    require(hooks["private_inputs"](inputs, pin) == snapshot)
-                    if resume:
+                    if published is None:
+                        require(hooks["private_inputs"](inputs, pin) == snapshot)
+                    else:
+                        # Only the grant's ctime may change on rename. Reopen
+                        # enable and check the pinned bytes and original fd.
+                        require(published[:2] == staged[:2] and published[3] == staged[3])
+                        require(hooks["private_inputs"](app, pin) == [published, *snapshot[1:]])
+                    if resume and published is None:
                         require(entry("enable") is None and entry(pending.name) == staged
                                 and [n for n in os.listdir(directory) if n.startswith(".launch-")] == candidates)
                     # Every authorization depends on the same registered disk
@@ -258,6 +267,9 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                         require(hooks["launch_store"](app, root) == prior)
                     if finish:
                         require(entry("enable") == existing)
+                    if published is not None:
+                        require(entry("enable") == published == stamp(os.fstat(grant_fd))
+                                and not any(n.startswith(".launch-") for n in os.listdir(directory)))
                     unchanged()
 
                 reviewed()
@@ -270,8 +282,10 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                     check_fresh_slot(directory, pending.name)
                 require(stamp(pending.lstat()) == staged)
                 publish(pending, directory)
+                dispatched = True
+                published = stamp(os.fstat(grant_fd))
                 os.fsync(directory)
-                require(os.path.samestat((app/"enable").lstat(), os.fstat(grant_fd)))
+                reviewed(published=published)
         finally:
             os.close(directory)
     finally:
@@ -311,7 +325,8 @@ def main(argv=None):
                        "Only after independent review of a single complete staged grant, "
                        "use finish-staged-manual-start with its approved --grant-id.\n")
     except (OSError, KeyError, ValueError, TypeError, RecursionError, subprocess.SubprocessError):
-        parser.exit(1, "Manual authorization change not confirmed. Check package identity, stopped state, deployment and existing enable file before retrying.\n")
+        parser.exit(1, "Manual authorization change not confirmed. Keep Happy stopped. "
+                       "The grant may already be present; inspect the current package and enable before retrying.\n")
     if finish:
         print("Confirmed existing manual start grant. Happy was not started.")
         return
