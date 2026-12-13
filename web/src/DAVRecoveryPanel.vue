@@ -14,6 +14,10 @@ import {
   type DAVRecoveryPreview,
 } from "./files-dav-recovery-api";
 
+type BackupLabel = Pick<
+  DAVRecoveryPreview,
+  "backupId" | "sourceId" | "folder" | "name"
+>;
 const props = defineProps<{
   active: boolean;
   session: string;
@@ -21,6 +25,7 @@ const props = defineProps<{
   locale: Locale;
   blocked?: boolean;
   receipt?: string;
+  recent?: readonly BackupLabel[];
 }>();
 const labels = computed(() => davRecoveryCopy[props.locale]);
 const common = computed(() => fileMessages[props.locale]);
@@ -53,6 +58,18 @@ function reopenRestore(record: UnconfirmedRestore) {
   )
     return;
   key.value = id;
+}
+// A row is only a shortcut to a backup ID. Selecting another receipt
+// also retires the previous preview and approval through the key watcher.
+function chooseBackup(item: BackupLabel) {
+  if (
+    !allowed.value ||
+    pending ||
+    !props.recent?.includes(item) ||
+    !validDAVBackupId(item.backupId)
+  )
+    return;
+  key.value = item.backupId;
 }
 const uncertain = computed(() => unresolved.value.get(key.value));
 const verifyAck = ref(false);
@@ -242,7 +259,17 @@ async function act(download: boolean) {
       handedOff.value = true;
     } else {
       const result = await previewDAVRecovery(authority, request.signal, id);
-      if (live()) preview.value = result;
+      if (!live()) return;
+      const expected = props.recent?.find((item) => item.backupId === id);
+      if (
+        expected &&
+        (expected.sourceId !== result.sourceId ||
+          expected.name !== result.name ||
+          expected.folder.length !== result.folder.length ||
+          expected.folder.some((part, index) => part !== result.folder[index]))
+      )
+        throw Error("dav_recovery_invalid");
+      preview.value = result;
     }
   } catch (error) {
     if (live()) {
@@ -361,6 +388,32 @@ async function verifyTarget() {
   >
     <summary>{{ labels.title }}</summary>
     <p>{{ labels.hint }}</p>
+    <details
+      class="pending-targets"
+      v-if="
+        recent?.length && (recent.length > 1 || recent[0]?.backupId !== key)
+      "
+    >
+      <summary>{{ labels.recent }}</summary>
+      <ul>
+        <li v-for="(item, index) in recent" :key="item.backupId">
+          <button
+            type="button"
+            :data-testid="'dav-recovery-recent-' + index"
+            :disabled="busy || item.backupId === key"
+            @click="chooseBackup(item)"
+          >
+            <bdi class="technical-wrap">{{ item.sourceId }}</bdi> /
+            <bdi class="technical-wrap">{{
+              [...item.folder, item.name].join(" / ")
+            }}</bdi
+            ><br />
+            {{ labels.id }}:
+            <code class="technical-wrap">{{ item.backupId }}</code>
+          </button>
+        </li>
+      </ul>
+    </details>
     <fieldset
       class="pending-targets"
       v-if="!busy && unresolved.size && (!uncertain || unresolved.size > 1)"

@@ -330,3 +330,170 @@ test("a local WebDAV recovery check uses only the reviewed backup, not a restore
   assert.ok(!node("recovery-local"));
   assert.equal(calls.length, 3);
 });
+
+test("the owner can reopen a prior delete receipt without replaying a read, deletion, or restore", async (t) => {
+  const owner = "1".repeat(64),
+    session = "2".repeat(64),
+    sourceId = "dav-" + "a".repeat(32);
+  const id = (n: number) => n.toString(16).padStart(64, "0");
+  const name = (n: number) => "版本" + n + ".txt";
+  const sha256 =
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  let deleted = 0,
+    mismatch = false,
+    writer = sourceId;
+  const reads: string[] = [];
+  const calls: string[] = [];
+  const json = (data: unknown, status = 200) => {
+    const body = JSON.stringify(data);
+    return new Response(body, {
+      status,
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": String(Buffer.byteLength(body)),
+        "X-Happy-DAV-Source": sourceId,
+      },
+    });
+  };
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("X-Happy-Session"), session);
+    const route = url.slice("/api/files/dav-source".length);
+    const payload = init.body ? JSON.parse(String(init.body)) : null;
+    calls.push(init.method + " " + route);
+    if (route === "") return json([{ name: "项目", directory: true }]);
+    if (route === "/browse") {
+      assert.deepEqual(payload, { folder: ["项目"] });
+      return json([
+        { name: name(deleted + 1), directory: false, etag: '"version"' },
+      ]);
+    }
+    if (route === "/download") {
+      assert.equal(headers.get("X-Happy-DAV-Source"), sourceId);
+      assert.deepEqual(payload, {
+        folder: ["项目"],
+        name: name(deleted + 1),
+        ifMatch: '"version"',
+      });
+      return new Response("abc", {
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": "3",
+          ETag: '"version"',
+          "X-Happy-DAV-Source": sourceId,
+        },
+      });
+    }
+    assert.equal(headers.get("X-Happy-Owner"), owner);
+    if (route === "/write/delete") {
+      if (init.method === "GET") return json({ sourceId: writer });
+      assert.deepEqual(payload, {
+        sourceId,
+        folder: ["项目"],
+        name: name(deleted + 1),
+        ifMatch: '"version"',
+        sha256,
+        confirm: true,
+      });
+      deleted++;
+      if (deleted === 2)
+        return json(
+          { backupId: id(deleted), code: "dav_source_write_unconfirmed" },
+          503,
+        );
+      return json({ deleted: true, backupId: id(deleted), sha256 });
+    }
+    assert.equal(route, "/write/recovery");
+    assert.equal(payload.download, false);
+    reads.push(payload.backupId);
+    return json({
+      backupId: payload.backupId,
+      sourceId,
+      folder: [mismatch ? "别处" : "项目"],
+      name: name(parseInt(payload.backupId, 16)),
+      etag: '"version"',
+      sha256,
+      bytes: 3,
+      canRestore: true,
+    });
+  });
+  setExpectedSession(session);
+  t.after(() => setExpectedSession(""));
+  const h = harness(
+    async () => {
+      throw Error("unexpected transport");
+    },
+    undefined,
+    { components: ["./DAVRecoveryPanel.vue"] },
+  );
+  const view = h.mount("FileBrowserDAVPane.vue", {
+    active: true,
+    authorized: true,
+    session,
+    owner,
+    locale: "zh-Hans",
+  });
+  t.after(() => view.app.unmount());
+  const node = (id: string) =>
+    h.nodes().find((n) => n.props["data-testid"] === "dav-" + id);
+  async function click(id: string) {
+    const control = node(id);
+    assert.ok(control, id);
+    assert.notEqual(control.props.disabled, true);
+    await control.props.onClick();
+    await flush();
+  }
+  async function remove() {
+    await click("delete-open");
+    node("delete-ack")!.props["onUpdate:modelValue"](true);
+    await flush();
+    await click("delete-confirm");
+  }
+  await click("files-refresh");
+  await click("folder-open");
+  await remove();
+  await remove();
+  assert.ok(node("delete-unconfirmed"));
+  assert.equal(node("recovery-id")!.value, id(2));
+  const before = calls.length;
+  await click("recovery-recent-1");
+  assert.equal(node("recovery-id")!.value, id(1));
+  assert.equal(calls.length, before);
+  assert.equal(node("restore-confirm"), undefined);
+  await click("recovery-preview");
+  node("restore-ack")!.props["onUpdate:modelValue"](true);
+  await flush();
+  assert.equal(node("restore-confirm")!.props.disabled, false);
+  const stale = node("recovery-recent-0")!.props.onClick;
+  await click("recovery-recent-0");
+  assert.equal(node("recovery-reviewed"), undefined);
+  assert.equal(node("restore-confirm"), undefined);
+  assert.deepEqual(reads, [id(1)]);
+  mismatch = true;
+  await click("recovery-preview");
+  assert.equal(node("recovery-reviewed"), undefined);
+  mismatch = false;
+  await click("recovery-preview");
+  assert.equal(node("restore-confirm")!.props.disabled, true);
+  await click("files-refresh");
+  for (let i = 3; i <= 14; i++) await remove();
+  assert.equal(deleted, 14);
+  assert.ok(node("recovery-recent-11"));
+  assert.equal(node("recovery-recent-12"), undefined);
+  await stale();
+  await flush();
+  assert.equal(node("recovery-id")!.value, id(14));
+  writer = "dav-" + "f".repeat(32);
+  await click("delete-open");
+  assert.equal(node("delete-confirm"), undefined);
+  const old = node("recovery-recent-1")!.props.onClick;
+  view.props.owner = "3".repeat(64);
+  await flush();
+  await old();
+  await flush();
+  assert.equal(node("recovery-recent-1"), undefined);
+  assert.equal(node("recovery-id")!.value, "");
+  assert.deepEqual(reads, [id(1), id(2), id(2)]);
+  assert.deepEqual(h.storage, []);
+  assert.ok(!calls.some((call) => call.includes("restore")));
+});

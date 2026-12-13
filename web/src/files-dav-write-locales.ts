@@ -383,6 +383,7 @@ export const davRecoveryCopy: Record<
     restoreDone: string;
     restoreRejected: string;
     restoreUnknown: string;
+    recent: string;
     pendingTargets: string;
     verifyAck: string;
     verify: string;
@@ -412,6 +413,7 @@ export const davRecoveryCopy: Record<
     restoreAck: "我确认将此副本恢复到预览的原位置",
     restoreDone: "已恢复并重新读取核对。备份仍保留。",
     restoreRejected: "恢复被拒绝。目标可能已有同名文件，或来源配置已变更。",
+    recent: "本页最近 12 个备份（仅填入编号）",
     pendingTargets: "选择本页尚未确认的恢复目标（仅切换记录）",
     verifyAck: "我同意只读获取上述远端文件，核对长度和 SHA-256，不重新写入。",
     verify: "核对远端内容",
@@ -437,6 +439,7 @@ export const davRecoveryCopy: Record<
     restoreAck: "我確認將此副本復原至預覽的原位置",
     restoreDone: "已復原並重新讀取核對。副本仍保留。",
     restoreRejected: "復原已拒絕。目標可能已有同名檔案，或來源設定已變更。",
+    recent: "本頁最近 12 個備份（僅填入編號）",
     pendingTargets: "選取本頁尚未確認的復原目標（只切換紀錄）",
     verifyAck: "我同意唯讀取得上述遠端檔案，核對長度及 SHA-256，不重新寫入。",
     verify: "核對遠端內容",
@@ -461,6 +464,7 @@ export const davRecoveryCopy: Record<
     restoreAck: "吾確認復此副本於所閱原所",
     restoreDone: "已復原並取讀驗之，副本尚存。",
     restoreRejected: "復原未許，或目標有同名檔，或來源已易。",
+    recent: "本頁近十二備本（惟填其號）",
     pendingTargets: "擇此頁復原未明之項，惟易所覽",
     verifyAck: "允唯讀取前述遠檔，驗長度與 SHA-256，不復書。",
     verify: "核遠檔",
@@ -490,6 +494,7 @@ export const davRecoveryCopy: Record<
       "Restored and verified by reading back the file. The backup was kept.",
     restoreRejected:
       "Restoration was refused. A file may already exist there or the source may have changed.",
+    recent: "Last 12 backups on this page (fill ID only)",
     pendingTargets:
       "Select an unconfirmed restore on this page (no request sent)",
     verifyAck:
@@ -524,6 +529,8 @@ export const davRecoveryCopy: Record<
       "Fichier restauré et vérifié par relecture. La copie est conservée.",
     restoreRejected:
       "Restauration refusée. Le chemin est peut-être occupé ou la source a changé.",
+    recent:
+      "12 dernières sauvegardes de cette page (renseigner l’identifiant uniquement)",
     pendingTargets:
       "Choisir une restauration non confirmée sur cette page, sans envoyer de requête",
     verifyAck:
@@ -557,6 +564,8 @@ export const davRecoveryCopy: Record<
     restoreDone: "Restarigita kaj rekontrolita per legado. La kopio restas.",
     restoreRejected:
       "Restarigo rifuzita. La loko eble jam estas okupita aŭ la fonto ŝanĝiĝis.",
+    recent:
+      "Lastaj 12 sekurkopioj sur ĉi tiu paĝo (nur plenigi la identigilon)",
     pendingTargets:
       "Elektu nekonfirmitan restarigon en ĉi tiu paĝo sen sendi peton",
     verifyAck:

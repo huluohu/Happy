@@ -185,11 +185,21 @@ const deletePlan = ref<{
 const deleteAck = ref(false);
 const deleteCheckbox = ref<HTMLInputElement | null>(null);
 const deleteError = ref("");
-const deleteReceipt = ref<{
+type DeleteReceipt = {
   backupId: string;
   deleted: boolean;
+  sourceId: string;
+  folder: string[];
   name: string;
-} | null>(null);
+};
+const recentBackups = ref<DeleteReceipt[]>([]);
+const deleteReceipt = computed(() => recentBackups.value[0]);
+function rememberBackup(record: DeleteReceipt) {
+  recentBackups.value = [
+    record,
+    ...recentBackups.value.filter((item) => item.backupId !== record.backupId),
+  ].slice(0, 12);
+}
 const deleteWarning = ref<{ folder: string[]; name: string } | null>(null);
 let deleteInFlight: { folder: string[]; name: string } | null = null;
 function clearDelete() {
@@ -235,7 +245,8 @@ function reset() {
   clearUpload();
   clearRename();
   clearDelete();
-  deleteWarning.value = deleteInFlight = deleteReceipt.value = null;
+  deleteWarning.value = deleteInFlight = null;
+  recentBackups.value = [];
   renameUnconfirmed.value = renameInFlight = null;
   uploadUnconfirmed.value = uploadInFlight = null;
   pending?.abort();
@@ -937,7 +948,10 @@ async function openDelete(entry: DAVFile) {
       req.signal,
     );
     if (!live(req) || !mayDelete(entry) || !entry.etag) return;
-    if (source.value && source.value !== sourceId) {
+    if (
+      (source.value && source.value !== sourceId) ||
+      (listedSource.value && listedSource.value !== sourceId)
+    ) {
       deleteError.value = "dav_source_changed";
       return;
     }
@@ -971,7 +985,7 @@ async function confirmDelete() {
   try {
     const backup = await deleteDAVFile({ session, owner }, req.signal, {
       sourceId: plan.sourceId,
-      viewedSource: viewedSource ?? undefined,
+      viewedSource: listedSource.value ?? viewedSource ?? undefined,
       folder: target.folder,
       name: target.name,
       ifMatch: plan.tag,
@@ -983,11 +997,12 @@ async function confirmDelete() {
       if (code === "dav_delete_unconfirmed") {
         deleteWarning.value = target;
         if (error instanceof DAVDeleteUnconfirmed && error.backupId)
-          deleteReceipt.value = {
+          rememberBackup({
+            ...target,
+            sourceId: plan.sourceId,
             backupId: error.backupId,
             deleted: false,
-            name: target.name,
-          };
+          });
       } else deleteError.value = code;
     }
   } finally {
@@ -995,11 +1010,12 @@ async function confirmDelete() {
     finish(req);
   }
   if (receipt) {
-    deleteReceipt.value = {
+    rememberBackup({
+      ...target,
+      sourceId: plan.sourceId,
       backupId: receipt,
       deleted: true,
-      name: target.name,
-    };
+    });
     await refresh(target.folder);
     if (
       canUpload.value &&
@@ -1515,6 +1531,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
       :locale="locale"
       :blocked="blocked"
       :receipt="deleteReceipt?.backupId"
+      :recent="recentBackups"
     />
     <p v-if="phase !== 'idle'" role="status">{{ copy.pending }}</p>
     <p v-if="listError" role="alert">{{ message(listError) }}</p>
