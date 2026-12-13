@@ -42,6 +42,19 @@ def exited(pidfd, timeout_ms=0):
     return True
 
 
+def require_pidfd_custody():
+    # Probe both kernel operations on this process only. Signal zero checks
+    # permission without delivering anything; never use a stored PID.
+    if os.geteuid() == 0 or os.getegid() == 0:
+        raise PermissionError("refuse root worker")
+    if not callable(getattr(os, "pidfd_open", None)) or not callable(
+        getattr(signal, "pidfd_send_signal", None)
+    ):
+        raise OSError("pidfd custody unavailable")
+    with os.fdopen(os.pidfd_open(os.getpid()), "rb") as own:
+        signal.pidfd_send_signal(own.fileno(), 0)
+
+
 class OwnedWorker:
     """Only a directly spawned child; never attach to or signal a stored PID."""
 
@@ -51,14 +64,7 @@ class OwnedWorker:
 
     @classmethod
     def spawn(cls, executable_fd, argv):
-        if os.geteuid() == 0 or os.getegid() == 0:
-            raise PermissionError("refuse root worker")
-        if not callable(getattr(os, "pidfd_open", None)) or not callable(
-            getattr(signal, "pidfd_send_signal", None)
-        ):
-            raise OSError("pidfd custody unavailable")
-        with os.fdopen(os.pidfd_open(os.getpid()), "rb"):
-            pass
+        require_pidfd_custody()
         # The caller must hold and independently qualify the exact package ELF
         # and fixed Happy argv. Never execute a command provided by IPC.
         executable = f"/proc/self/fd/{executable_fd}"
@@ -174,6 +180,8 @@ def run_lifetime(directory_fd, executable_fd, argv, ready=None):
     with private_socket() as server:
         if not confirmed_stopped(directory_fd):
             raise ValueError("missing known stopped state")
+        # Refuse before invalidating a known stopped installation.
+        require_pidfd_custody()
         journal = os.open("launch.pending", os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                           os.O_CLOEXEC | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
         with os.fdopen(journal, "wb") as committed:
@@ -336,6 +344,7 @@ def launch_and_wait(directory, executable, argv, health):
     # Refuse unsupported or sandbox-blocked IPC before fork or a durable mark.
     with private_socket():
         pass
+    require_pidfd_custody()
     worker_pid = os.fork()
     if worker_pid == 0:
         try:

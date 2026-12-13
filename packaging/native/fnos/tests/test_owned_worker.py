@@ -261,6 +261,45 @@ class OwnedWorkerTest(unittest.TestCase):
                 os.close(executable)
                 os.close(directory)
 
+    def test_missing_pidfd_never_reserves_a_launch(self):
+        import contextlib
+        ns = run_lifetime.__globals__
+        for failure in ("missing-open", "missing-send", "kernel-open", "kernel-send"):
+            for entry, args in ((run_lifetime, (10, 11, [])),
+                                (ns["launch_and_wait"], (10, 11, [], None))):
+                def denied(*_):
+                    raise OSError(errno.ENOSYS, "pidfd unavailable")
+
+                pidfd_open = {"missing-open": None, "kernel-open": denied}.get(failure, os.pidfd_open)
+                send = {"missing-send": None, "kernel-send": denied}.get(failure, signal.pidfd_send_signal)
+                with self.subTest(failure=failure, entry=entry.__name__), \
+                        patch.dict(ns, private_socket=contextlib.nullcontext, confirmed_stopped=lambda _: True), \
+                        patch.object(os, "pidfd_open", pidfd_open), \
+                        patch.object(signal, "pidfd_send_signal", send), \
+                        patch.object(os, "fstat") as fstat, \
+                        patch.object(os, "open", side_effect=AssertionError("journal reserved")) as opened, \
+                        patch.object(os, "fork", side_effect=AssertionError("unexpected fork")) as forked, \
+                        patch.object(OwnedWorker, "spawn", side_effect=AssertionError("unexpected start")):
+                    fstat.return_value.st_mode = 0o40700
+                    fstat.return_value.st_uid = os.geteuid()
+                    fstat.return_value.st_gid = os.getegid()
+                    with self.assertRaises(OSError):
+                        entry(*args)
+                    opened.assert_not_called()
+                    forked.assert_not_called()
+
+    def test_pidfd_probe_uses_only_signal_zero_on_self_and_closes(self):
+        ns = run_lifetime.__globals__
+        with patch.object(os, "pidfd_open", wraps=os.pidfd_open) as opened, \
+                patch.object(signal, "pidfd_send_signal", wraps=signal.pidfd_send_signal) as send:
+            ns["require_pidfd_custody"]()
+            opened.assert_called_once_with(os.getpid())
+            fd = send.call_args.args[0]
+            send.assert_called_once_with(fd, 0)
+            with self.assertRaises(OSError) as closed:
+                os.fstat(fd)
+            self.assertEqual(closed.exception.errno, errno.EBADF)
+
     def test_unsupported_socket_refuses_before_any_launch_side_effect(self):
         ns = run_lifetime.__globals__
         with patch.object(ns["os"], "fstat") as fstat, \
