@@ -98,6 +98,9 @@ def reviewed_directory(path, private=False):
         os.close(fd)
 
 
+IDENTITY_FILE = 'state.json.identity-required'
+IDENTITY_MARKER = b'happy-identity-required-v1\n'
+
 LEDGER_BASE = 'frp-ordinary-stcp-retirement-v1'
 LEDGER = LEDGER_BASE + '.json'
 LEDGER_LOCK = LEDGER_BASE + '.lock'
@@ -105,9 +108,9 @@ LEDGER_LOCK = LEDGER_BASE + '.lock'
 
 def check_file(directory, name, pin, arch):
     # Only fixed names relative to a held directory. Never launch a binary.
-    private = name in ('approved.json', LEDGER, LEDGER_LOCK)
+    private = name in ('approved.json', IDENTITY_FILE, LEDGER, LEDGER_LOCK)
     binary = name in ('happy', HELPER, 'frpc')
-    limit = {LEDGER: 4096, LEDGER_LOCK: 0,
+    limit = {LEDGER: 4096, LEDGER_LOCK: 0, IDENTITY_FILE: len(IDENTITY_MARKER),
              'frpc': 32 << 20, 'happy': 128 << 20, HELPER: 96 << 20, 'FRP-LICENSE': 1 << 20,
              'managed-stcp.json': 4096, 'approved.json': 96 << 10,
              'frpc-amd64.tar': 34 << 20, 'frpc-arm64.tar': 34 << 20,
@@ -459,7 +462,7 @@ def service_client(arch, pin):
             raise ValueError
 
 
-def service_installation(arch, script_pin, bundle_pin):
+def service_installation(arch, script_pin, bundle_pin, *, first_owner=False):
     checker = KIT / 'build-managed-stcp.py'
     if (Path(__file__).absolute() != checker or
             hashlib.sha256(root_file(checker, 256 << 10)).hexdigest() != script_pin):
@@ -470,8 +473,29 @@ def service_installation(arch, script_pin, bundle_pin):
     files = checked_bundle(bundle, arch, bundle_pin)
     root_directory(STATE)
     with reviewed_directory(STATE / 'data', private=True) as fd:
-        # Metadata only. Happy checks the policy, TLS trust and owner enrollment.
-        for name in ('state.json', 'password-policy.json', 'management-tls.json', 'management-ca.pem'):
+        # Do not parse accounts, policy, or TLS here. Only Happy can approve
+        # a new identity or validate an existing one against its marker.
+        required = ('password-policy.json', 'management-tls.json', 'management-ca.pem')
+        if first_owner:
+            # A partial recovery, existing unit or old profile is not a
+            # new installation, even when the identity marker is missing.
+            if set(os.listdir(fd)) != set(required):
+                raise ValueError
+            with reviewed_directory(STATE / 'profile', private=True) as profile:
+                if os.listdir(profile):
+                    raise ValueError
+            absent = UNIT
+        else:
+            required += ('state.json',)
+            check_file(fd, IDENTITY_FILE, hashlib.sha256(IDENTITY_MARKER).hexdigest(), arch)
+            absent = 'state.json.identity-pending'
+        try:
+            os.stat(absent, dir_fd=None if first_owner else fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError
+        for name in required:
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or
                     info.st_uid != os.geteuid() or info.st_nlink != 1 or not info.st_size):
@@ -505,6 +529,34 @@ def service_inputs(arch, script_pin, bundle_pin, approval_pin, resume_pin=None):
         raise ValueError
 
 
+def service_account():
+    uid, gid = os.geteuid(), os.getegid()
+    host = os.uname()
+    arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[host.machine]
+    if host.sysname != 'Linux' or not (0 < uid < 65534 and 0 < gid < 65534):
+        raise ValueError
+    return arch, uid, gid
+
+
+def owner_init_command(argv):
+    parser = argparse.ArgumentParser(allow_abbrev=False,
+        description='Print the local interactive command for a new dedicated owner; never run it.')
+    for role in ('script', 'bundle'):
+        parser.add_argument('--' + role + '-sha256', required=True)
+    args = parser.parse_args(argv)
+    try:
+        if sum(word.startswith('--') for word in argv) != 2:
+            raise ValueError
+        arch, _, _ = service_account()
+        service_installation(arch, reviewed_pin(args.script_sha256), reviewed_pin(args.bundle_sha256),
+                             first_owner=True)
+    except (ValueError, OSError, RuntimeError, OverflowError, KeyError, IndexError, TypeError, AttributeError):
+        parser.error('not a fresh dedicated installation; preserve the existing identity and check recovery')
+    data = STATE / 'data'
+    print(json.dumps({'argv': [str(KIT / arch / 'happy'), '--identity-action=initialize-interactive',
+                              '--data=' + str(data), '--password-policy=' + str(data / 'password-policy.json')]}))
+
+
 def service(argv, *, check):
     parser = argparse.ArgumentParser(
         allow_abbrev=False, description='Check the installed dedicated STCP profile as its service user. '
@@ -522,11 +574,7 @@ def service(argv, *, check):
         if sum(word.startswith('--') for word in argv) != count:
             raise ValueError
         script, bundle = map(reviewed_pin, (args.script_sha256, args.bundle_sha256))
-        uid, gid = os.geteuid(), os.getegid()
-        host = os.uname()
-        arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[host.machine]
-        if host.sysname != 'Linux' or not (0 < uid < 65534 and 0 < gid < 65534):
-            raise ValueError
+        arch, uid, gid = service_account()
         if args.certificate_pins is not None:
             if args.frpc_sha256 is not None or args.resume_ledger_sha256 is not None:
                 raise ValueError
@@ -587,6 +635,8 @@ LimitCORE=0
 
 
 def main():
+    if sys.argv[1:2] == ['owner-init-command']:
+        return owner_init_command(sys.argv[2:])
     if sys.argv[1:2] in (['service'], ['service-check']):
         return service(sys.argv[2:], check=sys.argv[1] == 'service-check')
     if sys.argv[1:2] == ['review']:

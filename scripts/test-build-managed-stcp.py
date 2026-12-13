@@ -1,4 +1,5 @@
 """Offline review only: synthetic file headers, no executable is run."""
+import os
 import hashlib
 import importlib.util
 import json
@@ -230,6 +231,35 @@ class DedicatedService(unittest.TestCase):
                               ['--certificate-pins', '4'*64]):
                     with self.assertRaises(SystemExit):
                         managed.service(common + wrong, check=False)
+
+    def test_owner_init_command_only_prints_the_existing_interactive_action(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        pins = ['--script-sha256', '1'*64, '--bundle-sha256', '2'*64]
+        for arch, machine in (('amd64', 'x86_64'), ('arm64', 'aarch64')):
+            with self.subTest(arch=arch), patch.object(managed.os, 'uname') as host, \
+                 patch.object(managed.os, 'geteuid', return_value=1201), \
+                 patch.object(managed.os, 'getegid', return_value=1202), \
+                 patch.object(managed, 'service_installation') as install, \
+                 patch.object(managed.subprocess, 'run', side_effect=AssertionError), \
+                 patch('sys.stderr', StringIO()), redirect_stdout(StringIO()) as out:
+                host.return_value.sysname, host.return_value.machine = 'Linux', machine
+                with patch.object(sys, 'argv', ['checker', 'owner-init-command', *pins]):
+                    managed.main()
+                install.assert_called_once_with(arch, '1'*64, '2'*64, first_owner=True)
+                data = '/var/lib/happy-managed-stcp/data'
+                self.assertEqual(json.loads(out.getvalue()), {'argv': [
+                    '/opt/happy-managed-stcp/' + arch + '/happy', '--identity-action=initialize-interactive',
+                    '--data=' + data, '--password-policy=' + data + '/password-policy.json']})
+                before = out.getvalue()
+                for extra in (pins, ['--approved-sha256', '3'*64], ['--identity-input', 'forbidden'],
+                              ['--resume-ledger-sha256', '9'*64], ['--frpc-sha256', '8'*64]):
+                    with self.assertRaises(SystemExit):
+                        managed.owner_init_command(pins + extra)
+                install.side_effect = ValueError
+                with self.assertRaises(SystemExit):
+                    managed.owner_init_command(pins)
+                self.assertEqual(before, out.getvalue())
 
     def test_install_authority_requires_root_and_fixed_unaliased_paths(self):
         import stat
@@ -607,6 +637,56 @@ class Review(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 managed.preparation_profile()
 
+    def test_fresh_identity_and_installed_identity_are_mutually_exclusive(self):
+        script = self.base / 'build-managed-stcp.py'
+        script.write_bytes(SCRIPT.read_bytes())
+        data, unit = self.base / 'data', self.base / 'installed.service'
+        data.mkdir(mode=0o700)
+        for name in ('password-policy.json', 'management-tls.json', 'management-ca.pem'):
+            (data / name).write_bytes(b'not interpreted by renderer')
+            (data / name).chmod(0o600)
+        self.bundle.rename(self.base / self.arch)
+        state, marker = data / 'state.json', data / 'state.json.identity-required'
+        pending = data / 'state.json.identity-pending'
+        with patch.object(managed, 'KIT', self.base), patch.object(managed, 'STATE', self.base), \
+             patch.object(managed, 'UNIT', unit), patch.object(managed, '__file__', str(script)), \
+             patch.object(managed, 'root_directory'), patch.object(managed, 'root_path', lambda p: p.lstat()):
+            def check(fresh, allowed):
+                args = (self.arch, sha(script.read_bytes()), self.pin)
+                if allowed:
+                    self.assertEqual(managed.service_installation(*args, first_owner=fresh), self.files)
+                else:
+                    with self.assertRaises((ValueError, OSError)):
+                        managed.service_installation(*args, first_owner=fresh)
+            check(True, True)
+            check(False, False)
+            for conflict in (self.approval, unit, pending, data / 'state.json.lock', marker):
+                conflict.touch(mode=0o600)
+                check(True, False)
+                conflict.unlink()
+            state.write_bytes(b'PRIVATE_FIXTURE')
+            state.chmod(0o600)
+            check(True, False)
+            check(False, False)
+            marker.write_bytes(b'happy-identity-required-v0\n')
+            marker.chmod(0o600)
+            check(False, False)
+            marker.write_bytes(b'happy-identity-required-v1\n')
+            check(True, False)
+            check(False, True)
+            pending.symlink_to('missing')
+            check(False, False)
+            pending.unlink()
+            marker.chmod(0o644)
+            check(False, False)
+            marker.chmod(0o600)
+            os.link(marker, self.base / 'other')
+            check(False, False)
+            marker.unlink()
+            marker.symlink_to(self.base / 'other')
+            check(False, False)
+            self.assertEqual(state.read_bytes(), b'PRIVATE_FIXTURE')
+
     def test_service_rechecks_actual_pair_approval_and_private_data(self):
         # Only the root ownership provision is substituted on this unprivileged fixture.
         (self.base / 'build-managed-stcp.py').write_bytes(SCRIPT.read_bytes())
@@ -615,6 +695,9 @@ class Review(unittest.TestCase):
         for name in ('state.json', 'password-policy.json', 'management-tls.json', 'management-ca.pem'):
             (data / name).write_bytes(b'not interpreted by renderer')
             (data / name).chmod(0o600)
+        marker = data / 'state.json.identity-required'
+        marker.write_bytes(b'happy-identity-required-v1\n')
+        marker.chmod(0o600)
         body = self.client_fixture()
         approval = self.plan_args(body)[3]
         self.bundle.rename(self.base / self.arch)

@@ -224,10 +224,35 @@ python3 scripts/build-managed-stcp-cohort.py stage-service \
 - `/opt/happy-managed-stcp/amd64/` 或 `/opt/happy-managed-stcp/arm64/`：
   保留同一架构包内原有四个文件，脚本按本机架构选择。
 - `/var/lib/happy-managed-stcp/` 由 root 持有。其下 `data/` 和 `profile/`
-  是专用账号各自持有的两个独立 0700 目录。`data/` 已有本机账号、密码策略和
-  受信任的管理 HTTPS，对应文件 `state.json`、`password-policy.json`、
-  `management-tls.json`、`management-ca.pem` 均为 0600。`profile/` 是原先审核的
-  私有目录，不要放在 `data/` 内。已有批准配置时保留 0600 的 `approved.json`。
+  是专用账号各自持有的两个独立 0700 目录，不互相嵌套。将审核过的密码策略
+  `password-policy.json` 和管理 HTTPS 的 `management-tls.json`、`management-ca.pem`
+  放在 `data/`，均由专用账号持有，权限 0600。
+
+**仅全新安装，尚无本机账号**：管理员将已核对的交接目录中的
+`happy-managed-stcp/` 按上述路径安装到 `/opt/happy-managed-stcp/`。先不要安装
+unit 或放入任何中继资料。`profile/` 必须为空，`data/` 只能有以上三个文件。
+以专用账号核对脚本和本架构清单的独立摘要，取得本机初始化命令：
+
+```sh
+/usr/bin/python3 -I -B -S /opt/happy-managed-stcp/build-managed-stcp.py owner-init-command \
+  --script-sha256 "$SCRIPT_SHA" --bundle-sha256 "$BUNDLE_SHA"
+```
+
+此命令只输出 JSON 参数列表，不创建账号、不启动服务。逐项核对，在本机交互终端
+仍以专用账号手动执行。例如 amd64 如下，arm64 使用对应架构目录；不要用
+`eval`，密码只在交互提示中输入，检查预览后确认。
+
+```sh
+/opt/happy-managed-stcp/amd64/happy --identity-action=initialize-interactive \
+  --data=/var/lib/happy-managed-stcp/data \
+  --password-policy=/var/lib/happy-managed-stcp/data/password-policy.json
+```
+
+**已有账号**：跳过初始化，保留原来的完整私有目录，包括 0600 的
+`state.json`、`state.json.identity-required` 和已有的 `profile/approved.json`。
+发现标记缺失、错误或有 `state.json.identity-pending` 时，先停止并按原身份恢复流程
+处理。不要删除原状态、补造标记或重新初始化。生成服务和启动前均检查标记，
+身份内容仍由 Happy 验证。
 
 **首次准备，未生成批准配置时**：如需直接在这个专用服务里完成第 2 步，在
 `profile/` 放好第 2 步的六份文件。不能有原批准配置、撤销记录或锁文件。以专用账号
