@@ -303,6 +303,72 @@ class BuildFPK(unittest.TestCase):
             icon.symlink_to(self.project.root/"ICON.PNG")
             refuse(argv)
 
+    def test_rebuild_in_private_output_preserves_stationary_receipt(self):
+        argv = self.stage_request()
+        parent = tempfile.TemporaryDirectory()
+        self.addCleanup(parent.cleanup)
+        output = Path(parent.name)/"separate"
+        fixed = self.output
+        with patch.dict(self.build.__globals__, pack=self.pack_fixture), patch("sys.stdout", new=io.StringIO()):
+            self.cmd["main"](argv)
+        def saved():
+            return {p.name: (p.stat().st_ino, p.read_bytes()) for p in fixed.iterdir()}
+        original = saved()
+        def repack(tool, stage):
+            self.assertEqual(stage.parent.parent.parent, output.parent)
+            self.assertFalse(os.path.lexists(output))
+            return self.pack_fixture(tool, stage)
+        with patch.dict(self.build.__globals__, pack=repack), patch("sys.stdout", new=io.StringIO()) as stdout:
+            self.cmd["main"](argv + ["--output", str(output)])
+        self.assertEqual(original, saved())
+        self.assertEqual(output.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(list(output.parent.iterdir()), [output])
+        self.output = output
+        self.check_output(json.loads(stdout.getvalue()))
+        self.assertEqual((output/"Happy.lock.json").read_bytes(), self.lock.read_bytes())
+        for p in output.iterdir():
+            self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+        before = (output/"fnos.json").read_bytes()
+        with patch.dict(self.build.__globals__, pack=lambda *_: self.fail("unexpected pack")), self.assertRaises(SystemExit):
+            self.cmd["main"](argv + ["--output", str(output)])
+        self.assertEqual((output/"fnos.json").read_bytes(), before)
+
+    def test_custom_output_refuses_unsafe_or_overlapping_roots_before_pack(self):
+        argv = self.stage_request()
+        parent = tempfile.TemporaryDirectory()
+        self.addCleanup(parent.cleanup)
+        base = Path(parent.name)
+        shared = base/"shared"
+        shared.mkdir()
+        shared.chmod(0o775)
+        alias = base/"alias"
+        alias.symlink_to(base, target_is_directory=True)
+        for path in (Path("relative"), self.project.root/"outside-packages", self.review/"result",
+                     self.review/"Happy/out", shared/"candidate", alias/"candidate", self.args[-1]):
+            with self.subTest(path=path), patch.dict(self.build.__globals__, pack=lambda *_: self.fail("unexpected pack")), \
+                    self.assertRaises(SystemExit) as error:
+                self.cmd["main"](argv + ["--output", str(path)])
+            self.assertEqual(error.exception.code, 1)
+            self.assertFalse(os.path.lexists(path))
+        self.assertFalse(os.path.lexists(self.output))
+
+    def test_custom_output_late_race_never_clobbers_winner(self):
+        argv = self.stage_request()
+        parent = tempfile.TemporaryDirectory()
+        self.addCleanup(parent.cleanup)
+        output = Path(parent.name)/"separate"
+        def race(*args):
+            output.mkdir()
+            self.winner = output.stat()
+            return self.pack_fixture(*args)
+        with patch.dict(self.build.__globals__, pack=race), self.assertRaises(SystemExit) as error:
+            self.cmd["main"](argv + ["--output", str(output)])
+        self.assertEqual(error.exception.code, 1)
+        self.assertTrue(os.path.samestat(self.winner, output.stat()))
+        self.assertEqual(list(output.iterdir()), [])
+        self.assertEqual(list(output.parent.iterdir()), [output])
+        self.assertFalse(os.path.lexists(self.output))
+
     def test_original_explicit_input_cli_still_publishes(self):
         self.release()
         options = ("native-version","revision","sha256","version","icons","icon-sha256","large-icon-sha256","fnpack")

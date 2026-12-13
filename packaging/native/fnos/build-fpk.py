@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and read back a local unsigned x86 fnOS FPK from a clean native release."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import io
 import json
@@ -152,7 +153,32 @@ def verify(path, lock):
 publish = project["publish"]
 
 
-def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack, *, approved_lock=None):
+def private_parent(output, icons, fnpack, approved_lock):
+    # Rebuilds use a new destination, never the reviewed project, tool,
+    # checkout, or an earlier set of FPK outputs as their working area.
+    custody = project["custody"]
+    parts = custody["components"](str(output))
+    inputs = icons.resolve(strict=True)
+    if approved_lock is not None:
+        inputs = inputs.parent
+    parent = output.parent
+    need(len(parts) > 1 and not output.is_relative_to(ROOT)
+         and not output.is_relative_to(inputs) and not fnpack.resolve().is_relative_to(output)
+         and not output.is_relative_to(fnpack.resolve()), "choose a separate new output directory")
+    with ExitStack() as stack:
+        edges = []
+        fd = custody["held_path"](stack, parts[:-1], os.geteuid(), edges)
+        info = os.fstat(fd)
+        need(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700
+             and parent.resolve(strict=True) == parent, "use an owned 0700 output parent")
+        need(not {"fnos.json", "Happy.lock.json"}.intersection(os.listdir(fd)),
+             "output must not modify an existing handoff or stage")
+        custody["unchanged"](edges)
+        return info.st_dev, info.st_ino, custody["fd_mount_id"](fd)
+
+
+def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack, *,
+          approved_lock=None, output=None):
     native = runpy.run_path(str(ROOT / "scripts/native-packages.py"))
     cohort = runpy.run_path(str(ROOT / "scripts/verify-platform-cohort.py"))
     project["metadata"](version)
@@ -163,10 +189,14 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
     need(packages.resolve(strict=True) == packages and not packages.stat().st_mode & 0o022,
          "expected private canonical native output directory")
     product = native["verified_program"](ROOT, native_version, "amd64", "product", source)
-    output = packages / f"happy-fnos-{native_version}-{version}"
+    destination = None
+    if output is None:
+        output = packages / f"happy-fnos-{native_version}-{version}"
+    else:
+        destination = private_parent(output, icons, fnpack, approved_lock)
     if os.path.lexists(output):
         raise FileExistsError("fnOS output already exists")
-    with tempfile.TemporaryDirectory(prefix=".fnpack-", dir=packages) as temp:
+    with tempfile.TemporaryDirectory(prefix=".fnpack-", dir=output.parent) as temp:
         stage = Path(temp) / "stage"
         lock = prepare(source, product, bundle, sha256, revision, version, icons,
                        icon_sha256, large_icon_sha256, stage)
@@ -197,6 +227,9 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
                 file.write(raw)
             need(sidecar.read_bytes() == raw, "fnOS sidecar readback differs")
         need(cohort["sha"](path) == digest, "FPK changed before publication")
+        if destination is not None:
+            need(private_parent(output, icons, fnpack, approved_lock) == destination,
+                 "private output parent changed before publication")
         publish(pending, output)
     return result
 
@@ -228,6 +261,9 @@ def main(argv=None):
     parser.add_argument("--fnpack", required=True, action=once, type=Path)
     for key in manual:
         parser.add_argument("--" + key, action=once, type=Path if key == "icons" else str)
+    parser.add_argument("--output", action=once, type=Path,
+                        help="new absolute directory under an owned 0700 parent outside the checkout "
+                             "and inputs; defaults to the versioned bin/packages directory")
     parser.add_argument("--reviewed-stage", action=once, type=Path, help="private stage-project.py output directory")
     parser.add_argument("--lock-sha256", action=once, help="independently approved Happy.lock.json digest")
     args = parser.parse_args(argv)
@@ -239,7 +275,7 @@ def main(argv=None):
             values = reviewed_inputs(args.reviewed_stage, args.lock_sha256, args.fnpack)
         elif any(v is None for v in values.values()):
             parser.error("supply --revision --sha256 --version --icons --icon-sha256 --large-icon-sha256")
-        print(json.dumps(build(native_version=args.native_version, fnpack=args.fnpack, **values), sort_keys=True))
+        print(json.dumps(build(native_version=args.native_version, fnpack=args.fnpack, output=args.output, **values), sort_keys=True))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError, EOFError,
             RecursionError, subprocess.SubprocessError) as error:
         parser.exit(1, f"fnOS build failed: {error}\n")
