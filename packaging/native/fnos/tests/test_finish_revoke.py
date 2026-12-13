@@ -6,6 +6,7 @@ import fcntl
 import os
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -13,7 +14,40 @@ fixture = runpy.run_path(str(Path(__file__).with_name("test_stage_project.py")))
 
 
 class FinishRevocation(unittest.TestCase):
+    def test_competing_archive_target_never_replaces_either_record(self):
+        module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "configure-launch.py"))
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = Path(temp)
+            records = [cfg / module[key] for key in ("APPROVAL", "REVIEW")]
+            for record in records:
+                record.write_bytes(b"original")
+                record.chmod(0o600)
+            pins = {record.name: module["p"].stamp(record.stat()) for record in records}
+            sync = os.fsync
+            with contextlib.ExitStack() as held:
+                directory = os.open(temp, os.O_DIRECTORY | os.O_RDONLY)
+                held.callback(os.close, directory)
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+                def compete(fd):
+                    if fd == directory:
+                        [archive] = cfg.glob("revoked-*")
+                        (archive / records[0].name).write_bytes(b"competing record")
+                    sync(fd)
+
+                with patch("os.fsync", side_effect=compete), self.assertRaises(FileExistsError):
+                    module["archive_pair"](directory, os.geteuid(), os.getegid(), pins)
+            [archive] = cfg.glob("revoked-*")
+            self.assertEqual((archive / records[0].name).read_bytes(), b"competing record")
+            self.assertEqual(pins, {record.name: module["p"].stamp(record.stat()) for record in records})
+
     def test_finish_only_the_stable_gap_with_both_original_pins(self):
+        self.exercise_interruption(after_sync=True)
+
+    def test_first_archive_sync_failure_preserves_single_link_recovery(self):
+        self.exercise_interruption(after_sync=False)
+
+    def exercise_interruption(self, after_sync):
         project = fixture["Project"]()
         project.setUp()
         self.addCleanup(project.doCleanups)
@@ -43,19 +77,27 @@ class FinishRevocation(unittest.TestCase):
             original = {x.name: (x.stat().st_ino, x.read_bytes()) for x in (approval, review)}
             grant_pin = fixture["sha"](approval.read_bytes())
             prior = receipt["reviewSHA256"]
-            link = os.link
+            sync = os.fsync
 
-            def interrupt(name, *other, **kwargs):
-                if name == review.name:
+            def interrupt(fd):
+                # Both a failed archive sync and interruption after the
+                # source sync must leave the same one-link recovery shape.
+                here = os.path.samestat(os.fstat(fd), cfg.stat())
+                if not after_sync and not here and approval.name in os.listdir(fd):
                     raise InterruptedError
-                return link(name, *other, **kwargs)
+                sync(fd)
+                if after_sync and here and approval.name not in os.listdir(fd):
+                    raise InterruptedError
 
-            with patch("os.link", side_effect=interrupt), self.assertRaises(InterruptedError):
+            with patch("os.fsync", side_effect=interrupt), self.assertRaises(InterruptedError):
                 setup("revoke", *args)
             [archive] = cfg.glob("revoked-*")
             held = archive / approval.name
             self.assertFalse(approval.exists())
             self.assertTrue(held.exists())
+            self.assertEqual(held.stat().st_nlink, 1)
+            self.assertEqual(review.stat().st_nlink, 1)
+            self.assertEqual(original, {x.name: (x.stat().st_ino, x.read_bytes()) for x in (held, review)})
             self.assertEqual(main("upgrade_init"), 1)
             self.assertEqual(main("uninstall_init"), 1)
             argv = ["finish-revoke", "--files", args[0], "--lock", args[1], "--lock-sha256", args[2],

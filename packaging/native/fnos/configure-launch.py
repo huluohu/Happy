@@ -180,7 +180,8 @@ def write_new(directory, name, data):
 
 def archive_pair(directory, uid, gid, pins):
     # No replacement, deletion of data, or fallback to an older approval.
-    # Link the approval first: even a crash leaving two links disables start.
+    # Move the approval first. Each move preserves a single link so an
+    # interruption between the two can still qualify for finish-revoke.
     name = "revoked-" + secrets.token_hex(16)
     os.mkdir(name, 0o700, dir_fd=directory)
     archive = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -188,19 +189,37 @@ def archive_pair(directory, uid, gid, pins):
     try:
         lifecycle["private_dir"](archive, uid, gid)
         os.fsync(directory)
+
+        def same_archive():
+            named = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            p.need(os.path.samestat(named, os.fstat(archive))
+                   and p.fd_mount_id(directory) == p.fd_mount_id(archive), "archive directory changed")
+
+        moved = {}
         for member in (APPROVAL, REVIEW):
-            before = os.stat(member, dir_fd=directory, follow_symlinks=False)
-            p.need(p.stamp(before) == pins[member], "configuration record changed")
-            os.link(member, member, src_dir_fd=directory, dst_dir_fd=archive, follow_symlinks=False)
-            linked = os.stat(member, dir_fd=archive, follow_symlinks=False)
-            p.need(os.path.samestat(before, linked) and linked.st_nlink == 2,
-                   "unexpected archive link")
-            os.fsync(archive)
-            p.need(os.path.samestat(linked, os.stat(member, dir_fd=directory, follow_symlinks=False)),
-                   "configuration record changed during archival")
-            os.unlink(member, dir_fd=directory)
-            os.fsync(directory)
+            same_archive()
+            fd = os.open(member, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+            try:
+                before = os.fstat(fd)
+                p.need(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
+                       and p.stamp(before) == pins[member] ==
+                       p.stamp(os.stat(member, dir_fd=directory, follow_symlinks=False)),
+                       "configuration record changed")
+                move_record(directory, archive, member)
+                os.fsync(archive)
+                os.fsync(directory)
+                after = p.stamp(os.fstat(fd))
+                p.need(after[:-1] == pins[member][:-1] and
+                       after == p.stamp(os.stat(member, dir_fd=archive, follow_symlinks=False)),
+                       "configuration record changed during archival")
+                moved[member] = after
+            finally:
+                os.close(fd)
+        same_archive()
         p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(directory)), "approval still present")
+        p.need(set(os.listdir(archive)) == set(moved) and
+               all(p.stamp(os.stat(item, dir_fd=archive, follow_symlinks=False)) == stamp
+                   for item, stamp in moved.items()), "archive records changed")
     finally:
         os.close(archive)
     return name
@@ -346,14 +365,18 @@ def create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state)
     p.unchanged(children + [edge for edge in edges if edge[2] == state])
 
 
-def move_review(directory, archive):
+def move_record(directory, archive, member):
     import ctypes
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     p.need(rename is not None, "atomic no-replace rename unavailable")
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
     rename.restype = ctypes.c_int
-    if rename(directory, REVIEW.encode(), archive, REVIEW.encode(), 1) != 0:
-        raise OSError(ctypes.get_errno(), "review not moved")
+    if rename(directory, member.encode(), archive, member.encode(), 1) != 0:
+        raise OSError(ctypes.get_errno(), "configuration record not moved")
+
+
+def move_review(directory, archive):
+    move_record(directory, archive, REVIEW)
 
 
 def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin, approval_pin, inputs):
