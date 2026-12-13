@@ -18,6 +18,9 @@ Only prepare-restore writes inactive same-source copies. Both original disks mus
 still be healthy. This is NOT disaster recovery. Use restore-preflight pins plus
 --candidate-app DIR --candidate-app-id DEV:INO --candidate-store DIR
 --candidate-store-id DEV:INO --confirm prepare-private-plaintext.
+Use create-v2 instead of create for independent offline integrity checks.
+verify-cold-v2 uses compare arguments with an independently approved retained
+copy of the tool and --tool-sha256 only (no --lifecycle-sha256).
 This does not migrate data, transfer authority, approve an upgrade or restore.
 """
 import argparse
@@ -111,7 +114,7 @@ def inactive_name(name):
     return name if name == MARKER else name+".inactive"
 
 
-def archive(pair, role, root, entries, create, *, inactive=False):
+def archive(pair, role, root, entries, create, *, inactive=False, inventory=None):
     # Encode the same deterministic USTAR stream on compare; never parse or
     # extract an untrusted archive. Compare the whole on-disk file, padding too.
     path = pair/(role+".tar")
@@ -134,6 +137,8 @@ def archive(pair, role, root, entries, create, *, inactive=False):
                 need(data)
             header = tarfile.TarInfo(prefix+name)
             header.mode, header.size = 0o600, len(data)
+            if inventory is not None:
+                inventory[name] = dict(mode=header.mode, size=len(data), sha256=sha(data))
             emit(header.tobuf(format=tarfile.USTAR_FORMAT))
             emit(data)
             emit(bytes(-len(data) % 512))
@@ -145,6 +150,114 @@ def archive(pair, role, root, entries, create, *, inactive=False):
     return digest.hexdigest()
 
 
+V2 = "happy-dsm-stopped-pair-v2"
+
+
+def verify_stream(stream, role, entries, expected, registration_pin):
+    # The manifest only selects strict bounded member IDs. It never supplies
+    # a filesystem path. Validate the complete canonical USTAR encoding.
+    need(type(entries) is dict)
+    if role == "app":
+        need(set(entries) == set(APP))
+        prefix = "happy/"
+    else:
+        need(role == "media" and INDEX in entries and 1 <= len(entries) <= 65
+             and all(n == INDEX or re.fullmatch(r"b-[0-9a-f]{32}", n) for n in entries))
+        prefix = STORE+"/"
+    digest = hashlib.sha256()
+
+    def consume(n):
+        chunk = stream.read(n)
+        need(len(chunk) == n)
+        digest.update(chunk)
+        return chunk
+
+    for name in sorted(entries):
+        item = entries[name]
+        limit = APP[name] if role == "app" else (2 << 20 if name == INDEX else 32 << 20)
+        need(type(item) is dict and set(item) == {"size", "sha256", "mode"}
+             and type(item["size"]) is int and 0 <= item["size"] <= limit
+             and (item["size"] or (role == "media" and name != INDEX))
+             and type(item["mode"]) is int and item["mode"] == 0o600
+             and re.fullmatch(HEX, item["sha256"]))
+        info = tarfile.TarInfo(prefix+name)
+        info.mode, info.size = item["mode"], item["size"]
+        need(consume(512) == info.tobuf(format=tarfile.USTAR_FORMAT))
+        member = hashlib.sha256()
+        remaining = info.size
+        while remaining:
+            block = consume(min(1 << 20, remaining))
+            member.update(block)
+            remaining -= len(block)
+        need(member.hexdigest() == item["sha256"])
+        if name == REG:
+            need(item["sha256"] == registration_pin)
+        if name == MARKER:
+            need(item["sha256"] == sha(b"happy-identity-required-v1\n"))
+        padding = -info.size % 512
+        need(consume(padding) == bytes(padding))
+    need(consume(1024) == bytes(1024) and not stream.read(1) and digest.hexdigest() == expected)
+
+
+def verify_cold(args):
+    # Neither the original installation nor its registration path is opened.
+    # Trust comes from the independently reviewed tool and retained pins.
+    need(not any(k.startswith("SYNOPKG_") for k in os.environ)
+         and not args.lifecycle_sha256 and len(args.tool_sha256) == 1)
+    actor = pwd.getpwnam("Happy")
+    need(os.getuid() == os.geteuid() == actor.pw_uid > 0
+         and os.getgid() == os.getegid() == actor.pw_gid > 0 and 0 not in os.getgroups())
+    tool = Path(__file__).resolve(strict=True)
+    info = tool.lstat()
+    need(info.st_uid in (0, actor.pw_uid) and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+         and stat.S_IMODE(info.st_mode) == 0o644 and 0 < info.st_size <= 65536)
+    with os.fdopen(os.open(tool, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as script:
+        need(stamp(os.fstat(script.fileno())) == stamp(info) and sha(script.read(65537)) == args.tool_sha256[0])
+    output = Path(args.output[0])
+    parent = output.parent
+    need(output.is_absolute() and output.resolve(strict=True) == output and output != parent)
+    names = {"receipt.json", "app.tar", "media.tar"}
+    with ExitStack() as stack:
+        seen = {tool: stamp(info)}
+        for path in (parent, output):
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            st = os.fstat(fd)
+            need(st.st_uid == actor.pw_uid and stat.S_IMODE(st.st_mode) == 0o700)
+            if path == parent:
+                need(f"{st.st_dev}:{st.st_ino}" == args.parent_id[0])
+                device = st.st_dev
+            else:
+                need(st.st_dev == device and set(os.listdir(fd)) == names)
+            seen[path] = stamp(st)
+        base = Path(f"/proc/self/fd/{fd}")
+        for name in names:
+            st = (base/name).lstat()
+            need(stat.S_ISREG(st.st_mode) and st.st_uid == actor.pw_uid and st.st_dev == device
+                 and st.st_nlink == 1 and stat.S_IMODE(st.st_mode) == 0o600 and 0 < st.st_size <= 3 << 30)
+            seen[output/name] = stamp(st)
+        raw = read(base, "receipt.json", 24 << 10)
+        need(sha(raw) == args.receipt_sha256[0])
+        record = json.loads(raw)
+        roles = {"app", "media"}
+        need(type(record) is dict and set(record) == {"format", "binary", "registration", "observation",
+                                                       "archives", "members"}
+             and canonical(record) == raw and record["format"] == V2
+             and record["binary"] == args.binary_sha256[0] and record["registration"] == args.registration_sha256[0]
+             and all(re.fullmatch(HEX, record[k]) for k in ("binary", "registration", "observation"))
+             and all(type(record[k]) is dict and set(record[k]) == roles for k in ("archives", "members")))
+        for role in ("app", "media"):
+            name = role+".tar"
+            with os.fdopen(os.open(base/name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as cold:
+                need(stamp(os.fstat(cold.fileno())) == seen[output/name])
+                verify_stream(cold, role, record["members"][role], record["archives"][role], record["registration"])
+                need(stamp(os.fstat(cold.fileno())) == seen[output/name])
+        need(output.resolve(strict=True) == output and set(os.listdir(fd)) == names
+             and all(stamp(p.lstat()) == value for p, value in seen.items()))
+        return sha(raw)
+
+
 def readback(pair, record, hooks):
     files = {role+".tar": digest for role, digest in record["archives"].items()}
     files["receipt.json"] = sha(canonical(record))
@@ -154,10 +267,14 @@ def readback(pair, record, hooks):
     for name, expected in files.items():
         with hooks["regular"](pair/name, {os.getuid()}, 0o600, 3 << 30) as stream:
             before = stamp(os.fstat(stream.fileno()))
-            digest = hashlib.sha256()
-            for block in iter(lambda: stream.read(1 << 20), b""):
-                digest.update(block)
-            need(digest.hexdigest() == expected)
+            if record["format"] == V2 and name.endswith(".tar"):
+                role = name[:-4]
+                verify_stream(stream, role, record["members"][role], expected, record["registration"])
+            else:
+                digest = hashlib.sha256()
+                for block in iter(lambda: stream.read(1 << 20), b""):
+                    digest.update(block)
+                need(digest.hexdigest() == expected)
             stamps[name] = before
     def stable():
         need(names == set(os.listdir(pair)) and all(stamp((pair/n).lstat()) == s for n, s in stamps.items()))
@@ -323,7 +440,9 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
 
 
 def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins, lifecycle_pins,
-           recipients=None, candidates=None):
+           recipients=None, candidates=None, *, v2=False):
+    if v2:
+        need(previous is None and not any(k.startswith("SYNOPKG_") for k in os.environ))
     need(candidates is None or (recipients is not None and set(candidates) == {"app", "store"}))
     create = previous is None
     need(re.fullmatch(HEX, binary_pin) and re.fullmatch(HEX, registration_pin)
@@ -432,10 +551,14 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
         need(set(os.listdir(store)) == set(blobs))
         app_files = {k: (v, None) for k,v in APP.items()}
         app_files[REG] = len(raw), registration_pin
-        archives = {"app": archive(pair, "app", app, app_files, create),
-                    "media": archive(pair, "media", store, blobs, create)}
+        members = {"app": {}, "media": {}} if v2 else {}
+        archives = {"app": archive(pair, "app", app, app_files, create, inventory=members.get("app")),
+                    "media": archive(pair, "media", store, blobs, create, inventory=members.get("media"))}
         record = dict(format="happy-dsm-stopped-pair-v1", binary=binary_pin, registration=registration_pin,
                       observation=witness, archives=archives)
+        if v2:
+            record.update(format=V2, members=members)
+            need(len(canonical(record)) <= 24 << 10)
         digest = sha(canonical(record))
         if create:
             with (pair/"receipt.json").open("xb") as out:
@@ -475,14 +598,15 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore"])
+    parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore",
+                                         "create-v2", "verify-cold-v2"])
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
                  "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
                  "candidate-app", "candidate-store", "candidate-app-id", "candidate-store-id"):
         parser.add_argument("--"+name, action="append", default=[])
     args = parser.parse_args()
     try:
-        create = args.mode == "create"
+        create = args.mode in ("create", "create-v2")
         preparing = args.mode == "prepare-restore"
         options = (args.candidate_app, args.candidate_store, args.candidate_app_id, args.candidate_store_id)
         candidates = None
@@ -502,18 +626,27 @@ def main():
             recipients = (args.app_id[0], args.store_id[0])
         else:
             need(not args.app_id and not args.store_id)
+        if args.mode == "verify-cold-v2":
+            print("cold-verified-v2", verify_cold(args))
+            return
         digest = backup(Path(args.output[0]), args.parent_id[0], args.binary_sha256[0],
                         args.registration_sha256[0], None if create else args.receipt_sha256[0],
-                        args.tool_sha256, args.lifecycle_sha256, recipients, candidates)
+                        args.tool_sha256, args.lifecycle_sha256, recipients, candidates,
+                        v2=args.mode == "create-v2")
     except RecipientDiffers:
         parser.exit(2, "Pinned archive hashes match; recipient differs. No restore performed.\n")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):
         if preparing:
             parser.exit(1, "Preparation unconfirmed. Both sides inactive; retain .happy-{app,store}.incomplete "
                         "and happy-{app,store}.inactive for private inspection. Keep Happy stopped.\n")
+        if args.mode == "verify-cold-v2":
+            parser.exit(1, "Cold backup not verified. Keep both private archives and the independent receipt.\n")
         parser.exit(1, "DSM pair not confirmed. Keep Happy stopped and inspect the private destination.\n")
     if preparing:
         print("prepared-inactive-same-source", digest)
+        return
+    if args.mode == "create-v2":
+        print("created-v2", digest)
         return
     print("preflight-matched" if recipients else ("created" if create else "matched"), digest)
 

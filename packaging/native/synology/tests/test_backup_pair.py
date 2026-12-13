@@ -404,3 +404,93 @@ else:
         self.prepare()
         self.assertEqual(list(self.app_out.iterdir()), [])
         self.assertEqual(list(self.media_out.iterdir()), [])
+
+    def cold_fixture(self):
+        install, source, _ = self.installed_fixture()
+        approval = install(source)
+        result = subprocess.run([sys.executable, "-IBS", str(self.command), "create-v2",
+                                 "--confirm", "private-plaintext", *self.args, *approval],
+                                env={}, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, rb"^created-v2 [a-f0-9]{64}\n$")
+        self.pin = result.stdout.split()[1].decode()
+        self.offline = self.f.base/"offline-copy.py"
+        self.offline.write_bytes(self.command.read_bytes())
+        self.offline.chmod(0o644)
+        self.cold_args = [*self.args, *approval[:2], "--receipt-sha256", self.pin]
+        self.f.worker.parents[1].rename(self.f.base/"absent-target")
+        self.f.var.rename(self.f.base/"absent-var")
+        self.media.rename(self.f.base/"absent-media")
+
+    def cold(self, ok=False, args=None, env=None):
+        got = subprocess.run([sys.executable, "-IBS", str(self.offline), "verify-cold-v2",
+                              *(self.cold_args if args is None else args)],
+                             env={} if env is None else env, capture_output=True, timeout=10)
+        self.assertEqual(got.returncode == 0, ok, (got.stdout, got.stderr))
+        if ok:
+            self.assertEqual(got.stdout, ("cold-verified-v2 "+self.pin+"\n").encode())
+        else:
+            self.assertEqual(got.stdout, b"")
+        for item in (DATA, BLOB.encode(), self.args[-1].encode(), self.args[-3].encode(),
+                     self.registration["owner"].encode(), str(self.f.base).encode()):
+            self.assertNotIn(item, got.stdout+got.stderr)
+
+    def test_cold_pair_with_no_installed_service_or_live_disks(self):
+        self.cold_fixture()
+        def snapshot():
+            return {p: (p.stat().st_ino, p.stat().st_size, p.stat().st_ctime_ns)
+                    for p in self.dest.rglob("*")}
+        before = snapshot()
+        rec = json.loads((self.pair/"receipt.json").read_bytes())
+        self.assertEqual(rec["members"]["media"][BLOB],
+                         {"size":len(DATA), "sha256":sha(DATA), "mode":0o600})
+        self.cold(ok=True)
+        for flag in ("--binary-sha256", "--registration-sha256", "--receipt-sha256",
+                     "--tool-sha256", "--parent-id"):
+            bad = self.cold_args.copy()
+            bad[bad.index(flag)+1] = "0"*64
+            self.cold(args=bad)
+        self.cold(args=self.cold_args+["--confirm","private-plaintext"])
+        self.cold(env={"SYNOPKG_PKGNAME":"Happy"})
+        self.assertEqual(before, snapshot())
+        for name in ("app.tar", "media.tar", "receipt.json"):
+            entry = self.pair/name
+            raw = entry.read_bytes()
+            entry.write_bytes(raw[:-1]+b"!")
+            self.cold()
+            entry.write_bytes(raw)
+            entry.chmod(0o640)
+            self.cold()
+            entry.chmod(0o600)
+        self.cold(ok=True)
+
+    def test_cold_refuses_noncanonical_and_inconsistent_objects_even_if_repinned(self):
+        self.cold_fixture()
+        path = self.pair/"receipt.json"
+        original = path.read_bytes()
+
+        def reject(item):
+            raw = json.dumps(item, sort_keys=True, separators=(",", ":")).encode()+b"\n"
+            path.write_bytes(raw)
+            self.cold(args=self.cold_args[:-1]+[sha(raw)])
+
+        for field, value in (("size", True), ("size", 3), ("sha256", "f"*64), ("mode", 0o640)):
+            record = json.loads(original)
+            record["members"]["media"][BLOB][field] = value
+            reject(record)
+        record = json.loads(original)
+        record["members"]["app"]["../state.json"] = record["members"]["app"].pop("state.json")
+        reject(record)
+        record = json.loads(original)
+        record["format"] = "happy-dsm-stopped-pair-v1"
+        reject(record)
+        media = self.pair/"media.tar"
+        raw = media.read_bytes()
+        for changed in (raw.replace(DATA, b"x"*len(DATA)), raw+b"\x00", raw.replace(BLOB.encode(), b"z"*len(BLOB))):
+            media.write_bytes(changed)
+            record = json.loads(original)
+            record["archives"]["media"] = sha(changed)
+            reject(record)
+        path.write_bytes(original)
+        media.write_bytes(raw)
+        self.cold(ok=True)

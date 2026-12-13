@@ -310,6 +310,40 @@ Creation uses Linux `renameat2(RENAME_NOREPLACE)` for `app.tar`,
 keep Happy stopped and preserve the destination for inspection. A match
 does not authorize restoration, downgrade or an upgrade.
 
+### Verify a V2 backup without the original disks
+
+For a new backup, use `create-v2` instead of `create` in the command
+above, from the reviewed installed tool. It uses the same stopped profile
+and fresh output rules, adding a private per-file inventory to the receipt.
+V1 and V2 are separate: `compare`, `restore-preflight` and
+`prepare-restore` above or below use only V1. Do not relabel old backups.
+
+Before losing access to the installation, retain a separately reviewed
+0644 copy of `backup-pair.py` (outside the backup directory), its approved
+SHA-256, the original approved product and registration digests, the
+backup parent device/inode and the digest printed by `created-v2` in a
+separate trusted record. Do not derive these pins from the backup. The
+registration digest binds the approved owner and original library scope;
+it does not transfer ownership.
+
+With the same authorized non-root Happy package account and original
+private backup parent still available, independently verify the retained
+script *before* invoking it. No installation links, source data, product
+executable, lifecycle script or service are needed:
+
+```sh
+/usr/bin/python3 -IBS "$REVIEWED_TOOL_COPY" verify-cold-v2 \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$V2_RECEIPT_SHA256"
+```
+
+`cold-verified-v2` confirms byte integrity against the independently
+retained receipt, including both complete archives and their member
+names, sizes, modes and SHA-256 values. It does not prove a different
+machine can use the contents, extract files, contact old mounts, restore
+a service, change registration or approve an upgrade.
+
 ### Read-only restore preflight
 
 Use only on the same stopped installation, after separately withdrawing its
