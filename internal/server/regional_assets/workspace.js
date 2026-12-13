@@ -583,6 +583,17 @@
       // Read local authority once on termination and once across the deadline;
       // a clock only schedules that observation, never decides authorization.
       let checkedWindow=null;
+      async function terminalAuthority(){
+        try{
+          const reply=await req(provider,"status");
+          if(reply.status===200&&!reply.redirected)return await reply.json();
+        }catch{ /* A failed observation cannot attest to the original grant. */ }
+      }
+      const terminalDirectory=(state,folder)=>state?.available===true&&state.directory===true&&
+        state.folder===folder&&state.baiduScheduleUpload===true;
+      const terminalGrant=(state,folder,grant)=>terminalDirectory(state,folder)&&state.connected===true&&
+        state.authorized===true&&state.baiduUpload===true&&typeof grant==="string"&&
+        /^[A-Za-z0-9_-]{43}$/.test(grant)&&state.baiduDirectoryGrant===grant;
       async function checkTerminalWindow(result,serverTime,currentRead){
         if(!scheduleConnected||scheduleActive||scheduleMutation||baiduEditFenced()||baiduDisconnect||
            result.active!==false||!["complete","stopped"].includes(result.state)||
@@ -593,17 +604,12 @@
         const due=(Number.isFinite(now)?now:Date.now())>=end;
         if(checkedWindow?.end===end&&(checkedWindow.due||!due))return;
         const grant=scheduleGrant, folder=scheduleFolder, view=paintRequest;
-        let state;
-        try{
-          const reply=await req(provider,"status");
-          if(reply.status===200&&!reply.redirected)state=await reply.json();
-        }catch{ /* A failed observation cannot attest to the original grant. */ }
+        const state=await terminalAuthority();
         if(!currentRead()||baiduDisconnect||view!==paintRequest||grant!==scheduleGrant||folder!==scheduleFolder||
            !schedulePanel.isConnected||scheduleActive||scheduleMutation||baiduEditFenced())return;
         checkedWindow={end,due};
-        const same=state?.available===true&&state.directory===true&&state.folder===folder&&state.baiduScheduleUpload===true;
-        if(same&&state.connected===true&&state.authorized===true&&state.baiduUpload===true&&
-           typeof grant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(grant)&&state.baiduDirectoryGrant===grant)return;
+        const same=terminalDirectory(state,folder);
+        if(terminalGrant(state,folder,grant))return;
         retirePairReview();
         if(same&&state.connected===false&&!state.authorized&&!state.awaiting&&!state.baiduDirectoryGrant&&!state.baiduDirectoryReview){
           // Use this exact disconnected owner read. Do not race a new
@@ -1230,6 +1236,19 @@
                 }finally{lease.fill(0);}
               }finally{bytes.fill(0);input.fill(0);}
               if(!visibilityCurrent()||!grantCurrent()||scheduleMutation)return;
+              if(reviewingSavedBaidu&&checkedWindow){
+                // A finished window is no longer polled for changes of
+                // consent. Recheck locally on this explicit Start only.
+                const view=paintRequest;
+                const authority=await terminalAuthority();
+                if(!visibilityCurrent()||!grantCurrent()||scheduleMutation||baiduDisconnect||
+                   baiduEditFenced()||view!==paintRequest)return;
+                if(!terminalGrant(authority,scheduleFolder,editGrant)){
+                  retirePairReview();
+                  offerPairReload();
+                  return;
+                }
+              }
               if(reviewing){
                 // No writes or timer: the owner must use the separate Start
                 // button after the short-lived account review comes back.

@@ -150,7 +150,7 @@ async function scenario(kind){
   const coldConsent=inbound||!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
   let reviewID="c".repeat(43), begins=0;
   let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
-  const priorStatus=prior==="late"?Promise.withResolvers():null;
+  const priorStatus=prior==="late"||terminal==="post-window-active"?Promise.withResolvers():null;
   const reopening=typeof kind==="object"?kind.reopen:null;
   const mountReview=kind?.mountReview;
   const verification=typeof kind==="object"?kind.verify:null;
@@ -686,6 +686,8 @@ async function scenario(kind){
       return result({preset:null});
     case "pair-schedule/start":{
       assert.ok((verification==="equal"||savedRestart)&&permitStart,"receipt alone must not start a round");
+      if(terminal.startsWith("post-window-")&&JSON.parse(init.body).reviewedGrant!==reviewFingerprint(grant))
+        return result({code:"baidu_preset_unavailable"},409);
       assert.deepEqual(JSON.parse(init.body),{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},presetId:a,reviewedGrant:reviewFingerprint(grant)});
       if(rejectedStart){
         const refusal=rejectedStart;
@@ -2206,11 +2208,12 @@ async function scenario(kind){
     const stale=button("start");
     assert.ok(stale);
     serverTime="Sun, 13 Dec 2026 10:00:01 GMT";
-    if(terminal==="stopped")pairReceipt.state="stopped";
+    const later=terminal.startsWith("post-window-");
+    if(terminal==="stopped"||later)pairReceipt.state="stopped";
     if(terminal==="late")holdFinishStatus=true;
     else if(terminal==="replaced")grant=grantB;
     else if(terminal==="unknown")failStatus=true;
-    else if(terminal!=="current")grant=null;
+    else if(terminal!=="current"&&!later)grant=null;
     if(terminal==="redirect")redirectRead=true;
     const pending=poll();
     if(terminal==="late"){
@@ -2234,6 +2237,52 @@ async function scenario(kind){
     await poll();await poll();
     assert.equal(reads(),count,"an unchanged terminal window cannot force endless status reads");
     totals();
+    if(later){
+      // Same owner, same saved pair and unchanged old worker deadline.
+      // A new local consent after that deadline is not the reviewed lease.
+      if(terminal==="post-window-replaced")grant=grantB;
+      if(terminal==="post-window-offline")failStatus=true;
+      permitStart=true;
+      if(terminal==="post-window-active"){
+        holdFinishStatus=true;
+        const pending=stale.click();
+        assert.ok(await Promise.race([priorStatus.promise.then(()=>true),pending.then(()=>false)]));
+        assert.equal(typeof releaseFinishStatus,"function");
+        pairReceipt={...completedPair,state:"waiting",active:true};
+        await poll();
+        releaseFinishStatus();
+        await pending;
+        assert.deepEqual(posts(),[]);
+        assert.equal(receipt().dataset.state,"waiting");
+        assert.equal(stale.isConnected,false);
+        assert.deepEqual(unexpected,[]);
+        return;
+      }
+      await stale.click();
+      await stale.listeners.click();
+      if(terminal!=="post-window-current"){
+        assert.deepEqual(posts(),[],"do not send an old grant or assume an offline check means revoked");
+        assert.equal(stale.isConnected,false);
+        totals();
+        assert.equal(control("begin"),null);
+        const reload=panel.querySelector("[data-baidu-preset-reload]");
+        assert.ok(reload?.isConnected);
+        failStatus=false;
+        await reload.click();await tick();
+        totals();
+        assert.equal(button("start"),null);
+        assert.deepEqual(posts(),[]);
+        await button("use").click();
+        const fresh=button("start");
+        assert.ok(fresh?.isConnected);
+        await fresh.click();
+        await fresh.listeners.click();
+      }
+      assert.deepEqual(posts(),["pair-schedule/start"]);
+      assert.equal(receipt().dataset.state,"waiting");
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(terminal==="current"){
       assert.equal(button("start"),stale,"a current grant remains usable even after an old job window");
       assert.equal(control("begin"),null);
@@ -3472,7 +3521,7 @@ for(const picker of ["first","edit","saved"])
 for(const phase of ["before","hash","during","redirect-review","refused-review","replaced","expired","failed","folder","redirect-status","blocked","late","current"])
   test("Baidu device batch binds file selection to the current directory grant: "+phase,()=>scenario("device-grant-"+phase));
 
-for(const phase of ["complete","stopped","current","replaced","unknown","redirect","wrong-account","late"])
+for(const phase of ["complete","stopped","current","replaced","unknown","redirect","wrong-account","late","post-window-replaced","post-window-offline","post-window-current","post-window-active"])
   test("Baidu terminal pair rechecks the original owner at the job deadline: "+phase,()=>scenario("terminal-window-"+phase));
 
 for(const flow of ["single","multi","wrong","before","hash","move","swap","single-swap","offline","late","between","stale-status","redirect","wrong-batch"])
