@@ -254,6 +254,15 @@ for (const mode of [
   "stale parent",
   "later generation",
   "later version",
+  "mounted restore",
+  "mounted trash",
+  "mounted stale",
+  "mounted replaced",
+  "mounted unavailable",
+  "mounted held",
+  "mounted review hold",
+  "mounted changed owner",
+  "mounted late mismatch",
 ]) {
   test(
     "Recycle-bin success requires the original folder transition: " + mode,
@@ -264,13 +273,14 @@ for (const mode of [
         parent: "root",
         revision: 3,
       };
+      const large = mode.startsWith("mounted ");
       const item = {
         id: "f-" + "3".repeat(32),
-        name: "invoice.txt",
-        bytes: 3,
+        name: large ? "invoice.mp4" : "invoice.txt",
+        bytes: large ? 32 << 20 : 3,
         sha256: "a".repeat(64),
         revision: 2,
-        trashed: mode !== "trash",
+        trashed: mode !== "trash" && mode !== "mounted trash",
       };
       const changed = { ...item, revision: 3, trashed: !item.trashed };
       let writes = 0,
@@ -301,30 +311,56 @@ for (const mode of [
               id,
             );
           assert.equal(id, folder.id);
-          const firstReadback = ++reads === 2;
-          const row = reads === 1 ? item : changed;
+          ++reads;
+          if (large && reads === 2) {
+            if (mode === "mounted unavailable") throw Error("unavailable");
+            if (mode === "mounted held") {
+              mounted.props.canCreate = false;
+              await flush();
+              mounted.props.canCreate = true;
+              await flush();
+            }
+            if (mode === "mounted review hold") {
+              mounted.props.trashReadback = "held";
+              await flush();
+              mounted.props.trashReadback = "available";
+              await flush();
+            }
+            if (mode === "mounted changed owner") {
+              mounted.props.scope = "other";
+              await flush();
+            }
+          }
+          const before = reads === 1 || (large && reads === 2);
+          const firstReadback = reads === (large ? 3 : 2);
+          const row =
+            mode === "mounted replaced" && reads === 2
+              ? { ...item, sha256: "f".repeat(64) }
+              : before
+                ? item
+                : changed;
           return ownedFolderView(
             {
               current: {
                 ...folder,
                 revision:
-                  reads === 1 || (firstReadback && mode === "stale parent")
-                    ? 3
-                    : 4,
+                  before || (firstReadback && mode === "stale parent") ? 3 : 4,
               },
               children: [],
-              version:
-                reads === 1
-                  ? 4
-                  : firstReadback && mode === "later version"
-                    ? 6
-                    : 5,
-              generation:
-                reads === 1
+              version: before
+                ? 4
+                : firstReadback && mode === "later version"
                   ? 6
-                  : firstReadback && mode === "later generation"
-                    ? 8
-                    : 7,
+                  : 5,
+              generation: before
+                ? mode === "mounted stale" && reads === 2
+                  ? 7
+                  : 6
+                : firstReadback &&
+                    (mode === "later generation" ||
+                      mode === "mounted late mismatch")
+                  ? 8
+                  : 7,
               ...(firstReadback && mode === "changed mount profile"
                 ? {}
                 : { mountedMedia: "mounted-media-v1" }),
@@ -340,8 +376,14 @@ for (const mode of [
         renameFile: deny,
         upload: deny,
         download: deny,
-        setFileTrashed: async () => {
+        setFileTrashed: async (...args: unknown[]) => {
           writes++;
+          if (large) {
+            const catalog = args[5] as folderModel.FolderView;
+            assert.equal(catalog.mountedMedia, "mounted-media-v1");
+            assert.equal(catalog.current.id, folder.id);
+            assert.equal(args[2], !item.trashed);
+          }
           return changed;
         },
       });
@@ -365,9 +407,21 @@ for (const mode of [
         .id("owned-folder-trash-confirm")
         .props.onSubmit({ preventDefault() {} });
       await flush();
-      assert.equal(reads, 2);
+      if (
+        large &&
+        !["mounted trash", "mounted restore", "mounted late mismatch"].includes(
+          mode,
+        )
+      ) {
+        assert.equal(writes, 0);
+        assert.equal(reads, 2);
+        return;
+      }
+      assert.equal(reads, large ? 3 : 2);
       assert.equal(writes, 1);
-      if (mode === "restore" || mode === "trash") {
+      if (
+        ["restore", "trash", "mounted restore", "mounted trash"].includes(mode)
+      ) {
         assert.equal(status(), item.trashed ? copy.restored : copy.trashed);
         return;
       }
@@ -378,7 +432,7 @@ for (const mode of [
           .find((n) => n.type === "button" && n.text === "Refresh folder")!,
       );
       assert.equal(status(), copy.foundInFolder);
-      assert.equal(reads, 3);
+      assert.equal(reads, large ? 4 : 3);
       assert.equal(writes, 1);
     },
   );

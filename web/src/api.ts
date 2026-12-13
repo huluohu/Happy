@@ -28,6 +28,8 @@ import {
   isMountedMedia,
   isSameMountedMediaKind,
   ownedMountedMediaSelection,
+  ownedMountedVisibilitySelection,
+  ownedMountedTrashItem,
   ownedMountedMediaDestination,
   ownedMountedMediaItem,
 } from "./owned-folders-model.ts";
@@ -872,12 +874,29 @@ export async function ownedFoldersSetTrashed(
   toTrash: boolean,
   session: string,
   signal: AbortSignal,
+  mountedView?: FolderView,
 ) {
   if (!/^[a-f0-9]{64}$/.test(session)) throw new APIError("files_invalid");
   const payload = ownedFolderTrashPayload(input);
-  const original = toTrash
-    ? ownedFolderItem(current)
-    : ownedFolderTrashItem(current);
+  const larger = current.bytes > MAX_FOLDER_UPLOAD_BYTES;
+  const original = larger
+    ? ownedMountedVisibilitySelection(
+        mountedView,
+        payload.parent,
+        current,
+        !toTrash,
+      )
+    : toTrash
+      ? ownedFolderItem(current)
+      : ownedFolderTrashItem(current);
+  if (
+    larger &&
+    (!mountedView ||
+      mountedView.current.revision !== payload.parentRevision ||
+      mountedView.version !== payload.version ||
+      mountedView.generation !== payload.generation)
+  )
+    throw new APIError("files_invalid");
   if (
     payload.fileId !== original.id ||
     payload.fileRevision !== original.revision
@@ -891,7 +910,13 @@ export async function ownedFoldersSetTrashed(
     undefined,
     { session, ordinary, moveBody: JSON.stringify(payload) },
   );
-  const updated = toTrash ? ownedFolderTrashItem(raw) : ownedFolderItem(raw);
+  const updated = larger
+    ? toTrash
+      ? ownedMountedTrashItem(raw)
+      : ownedMountedMediaItem(raw)
+    : toTrash
+      ? ownedFolderTrashItem(raw)
+      : ownedFolderItem(raw);
   if (
     updated.id !== original.id ||
     updated.revision !== original.revision + 1 ||

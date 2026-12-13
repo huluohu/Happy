@@ -318,19 +318,34 @@ export function ownedMountedMediaSelection(
   parent: string,
   current: FileItem,
 ): FileItem {
-  const item = ownedMountedMediaItem(current);
+  return ownedMountedVisibilitySelection(view, parent, current, false);
+}
+export function ownedMountedTrashItem(raw: unknown): FileItem {
+  const item = parseFolderItem(raw, true, true);
+  if (!isMountedMedia(item.name, item.bytes)) throw Error("files_invalid");
+  return item;
+}
+export function ownedMountedVisibilitySelection(
+  view: FolderView | undefined,
+  parent: string,
+  current: FileItem,
+  trashed: boolean,
+): FileItem {
+  const item = trashed
+    ? ownedMountedTrashItem(current)
+    : ownedMountedMediaItem(current);
   if (
     parent === "root" ||
     view?.mountedMedia !== "mounted-media-v1" ||
     view.current.id !== parent ||
-    !view.items.some(
+    !(trashed ? (view.trash ?? []) : view.items).some(
       (row) =>
         row.id === item.id &&
         row.revision === item.revision &&
         row.sha256 === item.sha256 &&
         row.bytes === item.bytes &&
         row.name === item.name &&
-        row.trashed === false,
+        row.trashed === trashed,
     )
   )
     throw Error("files_invalid");

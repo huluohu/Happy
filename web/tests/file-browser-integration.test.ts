@@ -2260,7 +2260,7 @@ test("mounted Files verifies the chosen larger folder item before offering an ex
     h
       .nodes()
       .some((node) => node.props.id === "owned-folder-trash-file-" + row.id),
-    false,
+    true,
   );
   await click(h.id("owned-folder-download-" + row.id));
   const save = h.id("owned-folder-save");
@@ -2310,6 +2310,9 @@ test("mounted Files reviews one larger same-folder rename without sending stale 
   };
   let writes = 0;
   const renamed = { ...item, name: "field archive.wav", revision: 2 };
+  const recycled = { ...renamed, revision: 3, trashed: true };
+  const restored = { ...renamed, revision: 4 };
+  let listingReads = 0;
   const folder = () => ({
     id: doc,
     parent: "root",
@@ -2326,15 +2329,39 @@ test("mounted Files reviews one larger same-folder rename without sending stale 
           current: { id: "root", parent: "", name: "root", revision: 2 },
           children: [folder()],
         };
-      if (path === "/api/files/folders?parent=" + doc)
+      if (path === "/api/files/folders?parent=" + doc) {
+        listingReads++;
         return {
           version: 3 + writes,
           generation: 4 + writes,
           current: folder(),
           children: [],
-          items: [writes ? renamed : item],
+          ...(writes === 2
+            ? { trash: [recycled] }
+            : { items: [writes === 3 ? restored : writes ? renamed : item] }),
           mountedMedia: "mounted-media-v1",
         };
+      }
+      if (
+        path === "/api/files/folders/trash-file" ||
+        path === "/api/files/folders/restore-file"
+      ) {
+        assert.equal(
+          path,
+          "/api/files/folders/" +
+            (writes === 1 ? "trash-file" : "restore-file"),
+        );
+        assert.deepEqual(body, {
+          parent: doc,
+          parentRevision: 2 + writes,
+          fileId: item.id,
+          fileRevision: 1 + writes,
+          version: 3 + writes,
+          generation: 4 + writes,
+        });
+        writes++;
+        return writes === 2 ? recycled : restored;
+      }
       if (path === "/api/files/folders/rename-file") {
         assert.deepEqual(body, {
           parent: doc,
@@ -2389,11 +2416,29 @@ test("mounted Files reviews one larger same-folder rename without sending stale 
   );
   assert.equal(
     h.nodes().some((n) => n.props.id === "owned-folder-trash-file-" + item.id),
-    false,
+    true,
   );
   assert.equal(
     h.nodes().some((n) => n.props.id === "owned-folder-move-file-" + item.id),
     true,
+  );
+  for (const [before, action] of [
+    [1, "trash"],
+    [2, "restore"],
+  ] as const) {
+    const reads = listingReads;
+    await click(h.id("owned-folder-" + action + "-file-" + item.id));
+    assert.equal(writes, before);
+    await h
+      .id("owned-folder-trash-confirm")
+      .props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.equal(writes, before + 1);
+    assert.equal(listingReads, reads + 2);
+  }
+  assert.match(
+    String(h.id("owned-folder-rename-file-" + item.id).props["aria-label"]),
+    /field archive\.wav/,
   );
 });
 

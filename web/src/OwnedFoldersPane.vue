@@ -16,6 +16,7 @@ import OwnedMountedMediaIntake from "./OwnedMountedMediaIntake.vue";
 import {
   isSameMountedMediaKind,
   ownedFolderTrashItem,
+  ownedMountedVisibilitySelection,
   MAX_FOLDER_UPLOAD_BYTES,
 } from "./owned-folders-model.ts";
 import { mountedMediaCopy } from "./owned-mounted-media-locales.ts";
@@ -82,6 +83,7 @@ const props = defineProps<{
     toTrash: boolean,
     scope: string,
     signal: AbortSignal,
+    mountedView?: FolderView,
   ) => Promise<FileItem>;
   upload: (
     input: FolderCreate,
@@ -705,6 +707,12 @@ watch(
   (held) => {
     if (held) {
       pendingTrashRead = null;
+      if (
+        working.value !== "write" &&
+        trashItem.value &&
+        trashItem.value.bytes > MAX_FOLDER_UPLOAD_BYTES
+      )
+        trashItem.value = null;
       clearMediaObservation();
     }
   },
@@ -714,7 +722,14 @@ watch(
   () => props.canCreate,
   (allowed) => {
     if (!allowed) clearSetup();
-    if (!allowed && !working.value) trashItem.value = null;
+    if (
+      !allowed &&
+      (!working.value ||
+        (working.value === "read" &&
+          trashItem.value &&
+          trashItem.value.bytes > MAX_FOLDER_UPLOAD_BYTES))
+    )
+      trashItem.value = null;
     if (!allowed && requireMount.value) {
       placementEpoch++;
       uploadFile.value = null;
@@ -1385,9 +1400,26 @@ async function confirmRename() {
       renamed,
     );
 }
+function canReviewVisibility(item: FileItem, catalog: FolderView) {
+  if (item.bytes <= MAX_FOLDER_UPLOAD_BYTES) return true;
+  if (props.trashReadback === "held") return false;
+  try {
+    ownedMountedVisibilitySelection(
+      catalog,
+      catalog.current.id,
+      item,
+      item.trashed,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
 async function selectTrash(item: FileItem) {
   if (
     !props.setFileTrashed ||
+    !view.value ||
+    !canReviewVisibility(item, view.value) ||
     working.value ||
     needsRead.value ||
     picked.value ||
@@ -1428,10 +1460,36 @@ async function confirmTrash() {
     return;
   const run = new AbortController();
   flight = run;
-  working.value = "write";
+  const larger = item.bytes > MAX_FOLDER_UPLOAD_BYTES;
+  working.value = larger ? "read" : "write";
   status.value = "";
   let changed: FileItem | undefined;
+  let dispatched = false;
   try {
+    if (larger) {
+      // Recheck the reviewed mounted listing without adopting replacement
+      // rows. The server retains the actual storage and owner checks.
+      const fresh = await props.list(latest.current.id, scope, run.signal);
+      if (!current(run, scope)) return;
+      if (
+        !props.canCreate ||
+        trashItem.value !== item ||
+        view.value !== latest ||
+        !canReviewVisibility(item, latest) ||
+        !canReviewVisibility(item, fresh) ||
+        fresh.current.id !== latest.current.id ||
+        fresh.current.name !== latest.current.name ||
+        fresh.current.parent !== latest.current.parent ||
+        fresh.current.revision !== latest.current.revision ||
+        fresh.version !== latest.version ||
+        fresh.generation !== latest.generation
+      ) {
+        needsRead.value = true;
+        status.value = "conflict";
+        return;
+      }
+      working.value = "write";
+    }
     pendingTrashRead = {
       folder: { ...latest.current },
       version: latest.version,
@@ -1439,6 +1497,7 @@ async function confirmTrash() {
       mountedMedia: latest.mountedMedia,
       item: { ...item },
     };
+    dispatched = true;
     changed = await props.setFileTrashed(
       {
         parent: latest.current.id,
@@ -1452,11 +1511,21 @@ async function confirmTrash() {
       !item.trashed,
       scope,
       run.signal,
+      larger ? latest : undefined,
     );
     if (!current(run, scope)) changed = undefined;
   } catch (error) {
     if (current(run, scope)) {
       needsRead.value = true;
+      if (!dispatched) {
+        status.value =
+          code(error) === "files_storage_read_only"
+            ? "storageReadOnly"
+            : code(error) === "files_storage_unavailable"
+              ? "storageUnavailable"
+              : "mountUnavailable";
+        return;
+      }
       if (code(error) === "files_conflict") pendingTrashRead = null;
       status.value =
         code(error) === "files_conflict" ? "conflict" : "trashUnknown";
@@ -1927,7 +1996,7 @@ async function prepareDownload(item: FileItem) {
                 !picked &&
                 !renameItem &&
                 !trashItem &&
-                file.bytes <= MAX_FOLDER_UPLOAD_BYTES
+                canReviewVisibility(file, view)
               "
               :id="'owned-folder-trash-file-' + file.id"
               type="button"
@@ -1960,6 +2029,7 @@ async function prepareDownload(item: FileItem) {
                 {{ labels.localCopyAction }}
               </button>
               <button
+                v-if="canReviewVisibility(file, view)"
                 :id="'owned-folder-restore-file-' + file.id"
                 type="button"
                 :aria-label="copy.restoreFile + ': ' + file.name"

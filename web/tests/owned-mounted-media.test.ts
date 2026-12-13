@@ -481,3 +481,116 @@ test("larger mount move binds both reviewed directories and never accepts a chan
   );
   assert.equal(sends, 2);
 });
+
+for (const toTrash of [true, false]) {
+  test(
+    "larger mounted media visibility is scoped to the reviewed bucket: " +
+      toTrash,
+    async (t) => {
+      const { ownedFoldersSetTrashed, setExpectedSession } = await import(
+        "../src/api.ts"
+      );
+      const session = "1".repeat(64);
+      const nativeFetch = globalThis.fetch;
+      t.after(() => {
+        globalThis.fetch = nativeFetch;
+        setExpectedSession("");
+      });
+      setExpectedSession(session);
+      const original = { ...file, revision: 2, trashed: !toTrash };
+      const expected = { ...original, revision: 3, trashed: toTrash };
+      const catalog = ownedFolderView(
+        {
+          ...view,
+          mountedMedia: "mounted-media-v1",
+          current: { ...view.current, revision: 3 },
+          version: 4,
+          generation: 6,
+          items: toTrash ? [original] : [],
+          ...(!toTrash ? { trash: [original] } : {}),
+        },
+        folder,
+      );
+      const request = {
+        parent: folder,
+        parentRevision: 3,
+        fileId: original.id,
+        fileRevision: 2,
+        version: 4,
+        generation: 6,
+      };
+      const signal = new AbortController().signal;
+      let writes = 0,
+        wrong = false;
+      globalThis.fetch = async (path, init) => {
+        writes++;
+        assert.equal(
+          path,
+          "/api/files/folders/" + (toTrash ? "trash-file" : "restore-file"),
+        );
+        assert.equal(
+          new Headers(init?.headers).get("X-Happy-Session"),
+          session,
+        );
+        assert.deepEqual(JSON.parse(init?.body as string), request);
+        return new Response(
+          JSON.stringify(
+            wrong ? { ...expected, sha256: "0".repeat(64) } : expected,
+          ),
+          { headers: { "Content-Type": "application/json" } },
+        );
+      };
+      for (const candidate of [
+        undefined,
+        { ...catalog, mountedMedia: undefined },
+        { ...catalog, items: [], trash: [] },
+        { ...catalog, generation: 7 },
+        { ...catalog, version: 5 },
+        { ...catalog, current: { ...catalog.current, revision: 4 } },
+      ])
+        await assert.rejects(
+          ownedFoldersSetTrashed(
+            request,
+            original,
+            toTrash,
+            session,
+            signal,
+            candidate,
+          ),
+        );
+      for (const invalid of [
+        { ...original, bytes: 33_554_433 },
+        { ...original, name: "moved.txt" },
+        { ...original, sha256: "0".repeat(64) },
+        { ...original, trashed: toTrash },
+      ])
+        await assert.rejects(
+          ownedFoldersSetTrashed(
+            request,
+            invalid,
+            toTrash,
+            session,
+            signal,
+            catalog,
+          ),
+        );
+      const send = () =>
+        ownedFoldersSetTrashed(
+          request,
+          original,
+          toTrash,
+          session,
+          signal,
+          catalog,
+        );
+      setExpectedSession("2".repeat(64));
+      await assert.rejects(send());
+      assert.equal(writes, 0);
+      setExpectedSession(session);
+      assert.deepEqual(await send(), expected);
+      wrong = true;
+      await assert.rejects(send());
+      assert.equal(writes, 2, "no retry on wrong acknowledgement");
+    },
+  );
+}

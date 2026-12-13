@@ -2599,9 +2599,10 @@ function setOwnedFileTrashed(
   toTrash: boolean,
   scope: string,
   signal: AbortSignal,
+  mountedView?: import("./owned-folders-model.ts").FolderView,
 ) {
   return mutateOwnedFolder(scope, signal, (stamp) =>
-    ownedFoldersSetTrashed(input, current, toTrash, stamp, signal),
+    ownedFoldersSetTrashed(input, current, toTrash, stamp, signal, mountedView),
   );
 }
 function uploadOwnedFolder(
