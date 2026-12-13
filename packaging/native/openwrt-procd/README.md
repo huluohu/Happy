@@ -241,6 +241,29 @@ sh ./check-first-install.sh --verify-disabled-restore "$APPROVED_APP_UUID" "$APP
 端口和 HTTPS 模式与批准值一致。失败时不要启动或重新初始化。检查不还原、不写盘，
 不代表 TLS 可用或用户文件内容完整；仍需按前述步骤检查存储并在获准启动后核对文件。
 
+### 旧版内置或单应用盘 HTTPS：制作停用副本
+
+仅用于原来就没有用户文件盘绑定的实例。核准原版 `/etc/config/happy` 已提交文件的完整
+SHA-256、端口和原布局，单应用盘还要核准原 UUID。在离线工作站的私有空目录按原布局选一条：
+
+```sh
+umask 077
+set -C
+# 内置存储，无 UUID
+python3 "$TRUSTED_DIR/prepare-disabled-restore.py" --legacy-layout overlay \
+  --backup-sha256 "$APPROVED_BACKUP_SHA256" --approved-port "$PORT" < saved-happy > disabled-overlay
+# 单应用盘，必须保留原应用盘 UUID
+python3 "$TRUSTED_DIR/prepare-disabled-restore.py" --legacy-layout mounted \
+  --backup-sha256 "$APPROVED_BACKUP_SHA256" --approved-port "$PORT" \
+  --approved-app-uuid "$APPROVED_APP_UUID" < saved-happy > disabled-mounted
+```
+
+只接受成功输出。仅将明确启用的 `enabled` 从 1 改为 0，不改变文件中的其他字节。
+任何 `user_files_uuid` 字段（即使为空）均拒绝；不要删字段或改用其他布局重试。
+此命令不操作路由器。核准副本后由管理员另行恢复；仍须核对软件包、账号、数据和原挂载，
+保持停服和禁止自启，再按原布局执行后文的 `check_storage` 和 `check_https`。
+双盘专用的 `--verify-disabled-restore` 不适用于旧布局。
+
 ## OpenWrt 24.10 x86-64：离线 IPK 源
 
 OpenWrt 24.10.8 x86-64 已在官方固件虚拟机验证签名离线安装；未验证实体路由器。

@@ -1,4 +1,4 @@
-"""Prepare a disabled copy of an approved, previously committed split Happy UCI file."""
+"""Prepare a disabled copy of an approved, previously committed HTTPS Happy UCI file."""
 import argparse
 import hashlib
 import re
@@ -16,25 +16,38 @@ def main():
 
 Use an independently approved byte copy of /etc/config/happy, not uci export
 or a live lookup. Use a new output name; discard incomplete output on error.
-Only the six-option, committed dual-mount HTTPS layout is accepted.
+Default: six-option dual-mount HTTPS, both UUIDs mandatory.
+For an existing single app mount, use --legacy-layout mounted with only
+--approved-app-uuid. For internal storage use --legacy-layout overlay with
+neither UUID. Never remove a user-files binding to fit a legacy layout.
 Review as data, never shell. This does not install, stop or disable a service.
 Keep boot registration off and verify the original accounts, package and disks
-before restoring. Once separately restored, run check-first-install.sh
---verify-split-recovery with both original UUIDs and check_storage while disabled.
+before restoring. After a separately authorized restore, check_storage and
+check_https while disabled. For dual mounts also run check-first-install.sh
+--verify-split-recovery with both original UUIDs.
 This copy proves neither a successful restore nor working TLS.""",
     )
+    parser.add_argument("--legacy-layout", choices=("overlay", "mounted"), action="append")
     for flag in ("backup-sha256", "approved-app-uuid", "approved-files-uuid", "approved-port"):
-        parser.add_argument("--" + flag, required=True, action="append")
+        parser.add_argument("--" + flag, required=flag in ("backup-sha256", "approved-port"), action="append")
     args = parser.parse_args()
-    if any(len(value) != 1 for value in vars(args).values()):
+    if any(value is not None and len(value) != 1 for value in vars(args).values()):
         parser.error("supply each approval exactly once")
-    app, files = args.approved_app_uuid[0], args.approved_files_uuid[0]
+    layout = args.legacy_layout[0] if args.legacy_layout else "split"
+    if (bool(args.approved_app_uuid) != (layout != "overlay") or
+            bool(args.approved_files_uuid) != (layout == "split")):
+        parser.error("supply the exact UUID approvals for the selected storage layout")
+    disks = {}
+    if args.approved_app_uuid:
+        disks[b"mount_uuid"] = args.approved_app_uuid[0]
+    if args.approved_files_uuid:
+        disks[b"user_files_uuid"] = args.approved_files_uuid[0]
     port = args.approved_port[0]
     pattern = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
-    for uuid in (app, files):
+    for uuid in disks.values():
         if not pattern.fullmatch(uuid) or not int(uuid.replace("-", ""), 16):
             parser.error("expected nonzero filesystem UUIDs")
-    if app.lower() == files.lower():
+    if len({uuid.lower() for uuid in disks.values()}) != len(disks):
         parser.error("expected distinct app and file disks")
     if not re.fullmatch("[1-9][0-9]{3,4}", port) or not 1024 <= int(port) <= 65535:
         parser.error("expected a port from 1024 to 65535")
@@ -45,24 +58,30 @@ This copy proves neither a successful restore nor working TLS.""",
     # libuci file.c: uci_export_package(..., header=false), one named section.
     # This is intentionally not a parser for hand-edited UCI or arbitrary exports.
     lines = data.split(b"\n")
-    if len(lines) != 10 or lines[:2] != [b"", b"config happy 'main'"] or lines[-2:] != [b"", b""]:
+    if not 8 <= len(lines) <= 10 or lines[:2] != [b"", b"config happy 'main'"] or lines[-2:] != [b"", b""]:
         parser.error("expected one committed Happy main section")
     options = {}
     for line in lines[2:-2]:
-        field = re.fullmatch(rb"\toption ([a-z_]+) '([a-zA-Z0-9-]+)'", line)
+        field = re.fullmatch(rb"\toption ([a-z_]+) '([a-zA-Z0-9-]*)'", line)
         if not field or field[1] in options:
             parser.error("unexpected or duplicate option")
         options[field[1]] = field[2]
     expected = {
-        b"storage": b"mounted", b"management_transport": b"https", b"port": port.encode(),
-        b"mount_uuid": app.lower().encode(), b"user_files_uuid": files.lower().encode(),
+        b"storage": b"overlay" if layout == "overlay" else b"mounted",
+        b"management_transport": b"https", b"port": port.encode(),
     }
     if options.pop(b"enabled", None) not in (b"0", b"1"):
         parser.error("explicit enabled state required")
-    for key in (b"mount_uuid", b"user_files_uuid"):
-        options[key] = options.get(key, b"").lower()
+    # For overlay, allow an absent mount_uuid or the factory empty value.
+    # A user-files field (including an empty one) is never a legacy layout.
+    if layout == "overlay" and b"mount_uuid" in options:
+        expected[b"mount_uuid"] = b""
+    for key, value in disks.items():
+        expected[key] = value.lower().encode()
+        if key in options:
+            options[key] = options[key].lower()
     if options != expected:
-        parser.error("expected the approved split HTTPS layout")
+        parser.error("expected the approved HTTPS storage layout")
     sys.stdout.buffer.write(data.replace(b"\toption enabled '1'\n", b"\toption enabled '0'\n"))
 
 

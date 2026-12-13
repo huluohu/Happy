@@ -1,4 +1,4 @@
-"""Offline copy of committed split settings; no router or UCI writes."""
+"""Offline copy of committed HTTPS settings; no router or UCI writes."""
 import hashlib
 from pathlib import Path
 import re
@@ -24,7 +24,8 @@ ORIGINAL = (
 def run(data=ORIGINAL, app=APP, files=FILES, port="17007", digest=None, extra=()):
     return subprocess.run(
         [*CLI, "--backup-sha256", digest if digest is not None else hashlib.sha256(data).hexdigest(),
-         "--approved-app-uuid", app, "--approved-files-uuid", files,
+         *(["--approved-app-uuid", app] if app is not None else []),
+         *(["--approved-files-uuid", files] if files is not None else []),
          "--approved-port", port, *extra], input=data, capture_output=True, timeout=5,
     )
 
@@ -59,6 +60,46 @@ class DisabledRestore(unittest.TestCase):
         lines[2], lines[7] = lines[7], lines[2]
         saved = b"\n".join(lines)
         self.assertEqual(run(saved).stdout, saved.replace(b"enabled '1'", b"enabled '0'"))
+
+    def test_legacy_restore_preserves_bytes_and_hands_off_disabled_https(self):
+        from test_procd import invoke
+
+        single = ORIGINAL.replace(f"\toption user_files_uuid '{FILES}'\n".encode(), b"")
+        internal = single.replace(b"mounted", b"overlay").replace(APP.encode(), b"")
+        for data, layout, app in ((single.replace(APP.encode(), APP.upper().encode()), "mounted", APP),
+                                  (internal, "overlay", None),
+                                  (internal.replace(b"\toption mount_uuid ''\n", b""), "overlay", None)):
+            with self.subTest(layout=layout, size=len(data)):
+                args = dict(app=app, files=None, extra=("--legacy-layout", layout))
+                result = run(data, **args)
+                disabled = data.replace(b"enabled '1'", b"enabled '0'")
+                self.assertEqual((result.returncode, result.stdout), (0, disabled), result.stderr)
+                self.assertEqual(run(disabled, **args).stdout, disabled)
+                fields = dict(re.findall(r"\toption ([a-z_]+) '([^']*)'\n", result.stdout.decode()))
+                check = invoke(fields["enabled"], fields["port"], storage=fields["storage"],
+                               transport=fields["management_transport"], uuid=fields.get("mount_uuid", ""),
+                               action="check_https", typed_activation=fields["enabled"],
+                               args=(app or "overlay", "17007"))
+                self.assertEqual((check.returncode, check.stdout),
+                                 (0, "Happy: HTTPS plan matches; no start requested.\n"), check.stderr)
+
+    def test_legacy_mode_never_infers_or_drops_a_disk(self):
+        single = ORIGINAL.replace(f"\toption user_files_uuid '{FILES}'\n".encode(), b"")
+        internal = single.replace(b"mounted", b"overlay").replace(APP.encode(), b"")
+        mounted = ("--legacy-layout", "mounted")
+        overlay = ("--legacy-layout", "overlay")
+        for data, app, files, flags in (
+                (ORIGINAL, APP, None, mounted), (ORIGINAL, APP, FILES, mounted),
+                (ORIGINAL.replace(FILES.encode(), b""), APP, None, mounted),
+                (single, APP, None, ()), (single, None, None, mounted), (single, FILES, None, mounted),
+                (single, APP, None, mounted+mounted), (single, None, None, overlay),
+                (internal, APP, None, overlay), (internal, None, FILES, overlay),
+                (internal.replace(b"''", ("'"+APP+"'").encode()), None, None, overlay),
+                (internal.replace(b"https", b"http"), None, None, overlay),
+                (internal.replace(b"17007", b"17008"), None, None, overlay),
+                (internal.replace(b"mount_uuid", b"user_files_uuid"), None, None, overlay)):
+            with self.subTest(flags=flags, app=app, files=files):
+                self.reject(data, app=app, files=files, extra=flags)
 
     def test_external_bindings(self):
         self.reject(digest="0"*64)
