@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import type { CertificateReport as CertificateReportData } from "./api";
 import { messages, type MessageKey } from "./locales";
 import { formatLocale, type Locale } from "./preferences";
@@ -10,6 +11,40 @@ function date(value: string) {
     timeStyle: "medium",
   }).format(new Date(value));
 }
+// Compare UTC observations, not the browser clock. Preserve sub-millisecond
+// precision: the server treats the leaf's exact expiry instant as inclusive.
+function instant(value: unknown, fractional = false) {
+  if (typeof value !== "string") return null;
+  const parts = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z$/.exec(
+    value,
+  );
+  if (!parts || (!fractional && parts[2])) return null;
+  const time = new Date(parts[1] + "Z");
+  if (
+    !Number.isFinite(time.valueOf()) ||
+    time.toISOString() !== parts[1] + ".000Z"
+  )
+    return null;
+  return parts[1] + "." + (parts[2] ?? "").padEnd(9, "0");
+}
+const renewal = computed(() => {
+  const { renewalWindow: hint, certificates, observedAt } = props.report;
+  if (!hint || !["upcoming", "due", "expired"].includes(hint.status))
+    return null;
+  const start = instant(hint.startsAt);
+  if (!start) return null;
+  const leaf = certificates[0];
+  if (!leaf) return observedAt === undefined ? hint : null;
+  const issued = instant(leaf.notBefore),
+    end = instant(leaf.notAfter);
+  if (!issued || !end || start <= issued || start > end || leaf.isCA)
+    return null;
+  if (observedAt === undefined) return hint;
+  const seen = instant(observedAt, true);
+  if (!seen || seen < issued) return null;
+  const status = seen > end ? "expired" : seen >= start ? "due" : "upcoming";
+  return status === hint.status ? hint : null;
+});
 </script>
 <template>
   <div class="certificate-report-detail">
@@ -31,19 +66,19 @@ function date(value: string) {
       {{ t(("certificateChain_" + report.chainStatus) as MessageKey) }}
     </p>
     <div
-      v-if="report.renewalWindow"
+      v-if="renewal"
       data-testid="certificate-renewal-window"
-      :data-status="report.renewalWindow.status"
+      :data-status="renewal.status"
     >
       <p>
         {{ t("certificateRenewalWindow") }}:
-        <time :datetime="report.renewalWindow.startsAt">{{
-          date(report.renewalWindow.startsAt)
+        <time :datetime="renewal.startsAt">{{
+          date(renewal.startsAt)
         }}</time>
         ·
         {{
           t(
-            `certificateRenewalWindow_${report.renewalWindow.status}` as MessageKey,
+            `certificateRenewalWindow_${renewal.status}` as MessageKey,
           )
         }}
       </p>

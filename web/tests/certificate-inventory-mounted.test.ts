@@ -426,3 +426,101 @@ for (const update of ["none", "owner", "inactive", "write permission"]) {
     assert.equal(r.calls.length, 1);
   });
 }
+
+for (const bad of [
+  { status: "due", startsAt: "not-a-date" },
+  { status: "due", startsAt: "2026-11-31T00:00:00Z" },
+  { status: "renewed", startsAt: "2026-12-12T00:00:00Z" },
+  { status: "due", startsAt: "2028-01-01T00:00:00Z" },
+]) {
+  test(
+    "invalid optional renewal hint leaves the certificate readable: " +
+      JSON.stringify(bad),
+    async (t) => {
+      const r = reader(t);
+      await flush();
+      r.setAnswer(() => ({
+        ...r.response(),
+        report: { ...r.response().report, renewalWindow: bad },
+      }));
+      await r.inspect();
+      assert.equal(r.displayed(), false);
+      assert.ok(r.h.id("certificate-inspection-result"));
+      assert.ok(
+        r.h.nodes().some((n) => n.text === messages.en.certificateTimeValid),
+      );
+      assert.equal(r.refresh(), 0);
+      assert.equal(r.calls.length, 1);
+      r.setAnswer(() => r.response());
+      await r.inspect();
+      assert.equal(r.displayed(), true);
+      assert.equal(r.calls.length, 2);
+    },
+  );
+}
+
+test("invalid optional renewal status cannot disagree with its own UTC observation", async (t) => {
+  const r = reader(t);
+  await flush();
+  for (const [observedAt, status, shown] of [
+    ["2026-12-11T23:59:59.999999999Z", "upcoming", true],
+    ["2026-12-11T23:59:59.999999999Z", "due", false],
+    ["2026-12-12T00:00:00Z", "due", true],
+    ["2026-12-12T00:00:00Z", "upcoming", false],
+    ["2026-12-12T00:00:00.2Z", "due", true],
+    ["2026-12-12T00:00:00.123456Z", "due", true],
+    ["2027-01-01T00:00:00Z", "due", true],
+    ["2027-01-01T00:00:00Z", "expired", false],
+    ["2027-01-01T00:00:00.000000001Z", "expired", true],
+    ["2027-01-01T00:00:00.000000001Z", "due", false],
+    ["2026-10-09T00:00:00Z", "upcoming", false],
+    ["not-an-instant", "due", false],
+  ] as const) {
+    const current = r.response();
+    const leaf = current.report.certificates[0]!;
+    const expired = observedAt.endsWith(".000000001Z");
+    r.setAnswer(() => ({
+      ...current,
+      report: {
+        ...current.report,
+        observedAt,
+        currentlyValid: !expired,
+        certificates: [
+          {
+            ...leaf,
+            notBefore: "2026-11-02T00:00:00Z",
+            timeStatus: expired ? "expired" : "valid",
+          },
+        ],
+        renewalWindow: { startsAt: "2026-12-12T00:00:00Z", status },
+      },
+    }));
+    await r.inspect();
+    assert.equal(r.displayed(), shown, observedAt + " " + status);
+  }
+  assert.equal(r.refresh(), 0);
+});
+
+test("a short leaf may legitimately open its renewal window exactly at expiry", async (t) => {
+  const r = reader(t);
+  await flush();
+  const current = r.response();
+  const end = "2026-12-12T00:00:00Z";
+  r.setAnswer(() => ({
+    ...current,
+    report: {
+      ...current.report,
+      observedAt: end,
+      certificates: [
+        {
+          ...current.report.certificates[0]!,
+          notBefore: "2026-12-11T23:59:59Z",
+          notAfter: end,
+        },
+      ],
+    },
+  }));
+  await r.inspect();
+  assert.equal(r.displayed(), true);
+  assert.equal(r.refresh(), 0);
+});
