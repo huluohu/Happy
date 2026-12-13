@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import stat
 import sys
@@ -88,7 +89,7 @@ def read_helper(stream, arch, archive_pin, helper_pin):
     return raw
 
 
-def hold_pair(stack, args):
+def hold_pair(stack, args, *, existing=False):
     """Retain the original eight inputs through the last publication check."""
     pair = runpy.run_path(str(Path(__file__).with_name("verify-native-linux-pair.py")))
     _, pins, root, evidence, archives = pair["inputs"](args)
@@ -96,7 +97,8 @@ def hold_pair(stack, args):
     need(root != dest and root not in dest.parents and dest not in root.parents, "overlap")
     target = held(stack, dest, True)
     base = held(stack, root, True)
-    need(not os.listdir(target) and (os.fstat(target).st_dev != os.fstat(base).st_dev
+    expected = [NAME] if existing else []
+    need(os.listdir(target) == expected and (os.fstat(target).st_dev != os.fstat(base).st_dev
          or mount_id(target) == mount_id(base)), "occupied or ambiguous destination")
     originals = {root:base}
     for path in (evidence.parent, evidence):
@@ -137,6 +139,46 @@ def hold_pair(stack, args):
                                    bundle_sha256=pins[args.arch]["archive"],
                                    helper_sha256=pins[args.arch]["helper"])
     return selection, originals[selection.bundle], target, unchanged
+
+
+def review_install(args):
+    """Produce argv for human review only. Never call the helper or inspect a live account."""
+    need(sys.platform == "linux" and args.service_user != "root" and
+         re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", args.service_user), "invalid service account name")
+    binary = args.helper_directory/NAME
+    need(str(binary).isprintable() and str(args.directory).isprintable(), "ambiguous display path")
+    with ExitStack() as stack:
+        target = held(stack, args.helper_directory, True)
+        destination = identity(target)
+        need(os.listdir(target) == [NAME], "expected exactly the staged helper")
+        helper = held(stack, binary, False)
+        token = identity(helper)
+        info = os.fstat(helper)
+        need(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o500
+             and info.st_size <= 64 << 20 and token[-1] == destination[-1]
+             and os.path.samestat(info, os.stat(NAME, dir_fd=target, follow_symlinks=False)),
+             "unexpected staged helper")
+        selected, source, current, unchanged = hold_pair(stack, args, existing=True)
+        with os.fdopen(os.dup(source), "rb") as stream:
+            raw = read_helper(stream, selected.arch, selected.bundle_sha256, selected.helper_sha256)
+        with os.fdopen(os.dup(helper), "rb") as stream:
+            need(info.st_size == len(raw) and hashlib.file_digest(stream, "sha256").hexdigest()
+                 == selected.helper_sha256, "staged helper differs")
+        tail = ["--bundle", str(selected.bundle), "--bundle-sha256", selected.bundle_sha256,
+                "--service-user", args.service_user]
+        unchanged()
+        need(destination == identity(target) == identity(current) == identity(held(stack, args.helper_directory, True))
+             and os.listdir(target) == [NAME] and identity(helper) == token == identity(held(stack, binary, False)),
+             "staged helper changed")
+        return dict(status="fresh_install_review_only", architecture=args.arch, sourceCommit=args.revision,
+                    sourceTree=args.tree, helperSHA256=selected.helper_sha256,
+                    preflightArgv=[str(binary), "preflight", "--operation", "install", *tail],
+                    installArgv=[str(binary), "install", *tail], signatureVerified=False,
+                    installationApproved=False, accountVerified=False, hostChecked=False,
+                    preflightExecuted=False, installExecuted=False,
+                    notice="Not shell commands or approval. Independently recheck paths, ownership and "
+                           "both hashes under administrator control before each use; require successful "
+                           "host preflight and separate approval before installation.")
 
 
 def receive(args):
@@ -197,25 +239,32 @@ class Once(argparse.Action):
 
 
 def parse(argv):
-    if argv and argv[0] == "from-pair":
+    if argv and argv[0] in ("from-pair", "review-install"):
+        review = argv[0] == "review-install"
         pair = runpy.run_path(str(Path(__file__).with_name("verify-native-linux-pair.py")))
-        parser = argparse.ArgumentParser(prog="receive-native-helper.py from-pair", allow_abbrev=False,
-            description="Verify both transferred fresh ABI1 bundles and stage one helper without executing it.",
+        parser = argparse.ArgumentParser(prog="receive-native-helper.py "+argv[0], allow_abbrev=False,
+            description=("Read back a staged helper and both transfers; print fresh install argv only. "
+                         "Private output includes local paths and the service name. No commands are run."
+                         if review else "Verify both transferred fresh ABI1 bundles and stage one helper without executing it."),
             epilog="Use the eight independently approved SHA-256 values, revision and tree from "
                    "verify-native-linux-pair.py. Never trust pins supplied with the transfer. "
                    "No signature, installation, service or upgrade authorization.")
         pair["add_inputs"](parser)
         parser.add_argument("--arch", required=True, choices=pair["ARCHES"], action=Once)
         parser.add_argument("--helper-directory", required=True, type=Path, action=Once,
-                            help="existing empty owned 0700 directory outside --directory on Linux with "
-                                 "procfs and O_TMPFILE; keep both directories exclusive through publication")
+                            help=("existing owned 0700 directory containing only the staged 0500 happy-native"
+                                  if review else "existing empty owned 0700 directory outside --directory on Linux with "
+                                  "procfs and O_TMPFILE; keep both directories exclusive through publication"))
+        if review:
+            parser.add_argument("--service-user", required=True, action=Once,
+                                help="proposed dedicated nonroot name; account properties are not verified")
         return parser.parse_args(argv[1:])
 
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
         epilog="Use an exclusive private Linux directory supporting O_TMPFILE and procfs. "
                "Both SHA-256 values must come from independently trusted records, not the received archive. "
                "This does not replace the controller's full bundle verification or authorize install.")
-    parser.epilog += " For a transferred pair see: receive-native-helper.py from-pair --help."
+    parser.epilog += " For a pair see from-pair --help; for read-only argv see review-install --help."
     parser.add_argument("--arch", required=True, choices=("amd64", "arm64"), action=Once)
     parser.add_argument("--bundle", required=True, type=Path, action=Once)
     parser.add_argument("--bundle-sha256", required=True, action=Once)
@@ -226,13 +275,19 @@ def parse(argv):
 
 
 def main(argv=None):
+    options = sys.argv[1:] if argv is None else argv
+    review = bool(options) and options[0] == "review-install"
     try:
-        args = parse(sys.argv[1:] if argv is None else argv)
-        print(json.dumps(receive(args), sort_keys=True))
+        args = parse(options)
+        result = review_install(args) if review else receive(args)
+        print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, IndexError,
             OverflowError, tarfile.TarError, EOFError, zlib.error):
-        print("Helper handoff refused or unconfirmed; inspect the destination before retrying.", file=sys.stderr)
+        if review:
+            print("Read-only fresh installation review refused.", file=sys.stderr)
+        else:
+            print("Helper handoff refused or unconfirmed; inspect the destination before retrying.", file=sys.stderr)
         return 1
 
 

@@ -225,6 +225,99 @@ for arch in (["amd64"] if "--linux-amd64" in sys.argv else ["amd64","arm64"]):
                     operation.assert_called_once()
                 self.assertEqual(list(dest.iterdir()), [dest/"happy-native"] if method == "link" else [])
 
+    def review(self, dest, arch, *extra, user="happy_svc", success=False):
+        def snapshot():
+            return {p:(p.lstat().st_ino, p.lstat().st_ctime_ns) for base in (dest, self.root)
+                    for p in (base, *base.rglob("*"))}
+        args = ["review-install", *("--"+k+"="+v for k,v in self.args.items()),
+                "--arch", arch, "--helper-directory", str(dest)]
+        if user is not None:
+            args.extend(("--service-user", user))
+        before = snapshot()
+        result = subprocess.run([sys.executable, "-IBS", HERE/"receive-native-helper.py", *args, *extra],
+                                cwd=self.root, capture_output=True, timeout=12, env={"PATH":"/nonexistent"})
+        self.assertEqual(before, snapshot())
+        if not success:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            return
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux helper review")
+    def test_review_install_exact_fresh_argv_no_execution(self):
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory(prefix="review space ") as tmp:
+                dest = Path(tmp).resolve()
+                self.stage(dest, arch, success=True)
+                report = self.review(dest, arch, success=True)
+                helper = str(dest/"happy-native")
+                bundle = self.root/f"happy-native-v1-linux-{arch}.tar.gz"
+                tail = ["--bundle", str(bundle), "--bundle-sha256", self.args[arch+"-archive-sha256"],
+                        "--service-user", "happy_svc"]
+                self.assertEqual(report["preflightArgv"], [helper, "preflight", "--operation", "install", *tail])
+                self.assertEqual(report["installArgv"], [helper, "install", *tail])
+                self.assertEqual(report["helperSHA256"], self.args[arch+"-helper-sha256"])
+                self.assertEqual(report["architecture"], arch)
+                self.assertEqual(report["sourceCommit"], self.args["revision"])
+                self.assertEqual(report["sourceTree"], self.args["tree"])
+                self.assertEqual(report["status"], "fresh_install_review_only")
+                for key in ("signatureVerified", "installationApproved", "hostChecked",
+                            "accountVerified", "preflightExecuted", "installExecuted"):
+                    self.assertIs(report[key], False)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux helper review")
+    def test_review_install_rejects_other_account_scope_and_helper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp).resolve()
+            self.review(dest, "amd64")
+            self.stage(dest, "amd64", success=True)
+            for user in (None, "", "root", "0", "happy!", "a"*33):
+                self.review(dest, "amd64", user=user)
+            for arg in ("--reuse-retained=old", "--enable-at-boot", "--service-user=other"):
+                self.review(dest, "amd64", arg)
+            self.review(dest, "arm64")
+            with patch.dict(self.args, {"arm64-helper-sha256":"0"*64}):
+                self.review(dest, "amd64")
+            helper = dest/"happy-native"
+            extra = dest/"extra"
+            extra.touch()
+            self.review(dest, "amd64")
+            extra.unlink()
+            helper.chmod(0o700)
+            self.review(dest, "amd64")
+            helper.write_bytes(b"wrong")
+            helper.chmod(0o500)
+            self.review(dest, "amd64")
+            helper.unlink()
+            helper.symlink_to(self.evidence/"amd64-inventory.json")
+            self.review(dest, "amd64")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux helper review")
+    def test_review_install_same_bytes_replaced_during_read(self):
+        receiver = runpy.run_path(str(HERE/"receive-native-helper.py"))
+        main, original = receiver["main"], receiver["read_helper"]
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp).resolve()
+            self.stage(dest, "amd64", success=True)
+            args = ["review-install", *("--"+k+"="+v for k,v in self.args.items()),
+                    "--arch", "amd64", "--helper-directory", str(dest), "--service-user", "happy_svc"]
+            for path in (dest/"happy-native", self.evidence/"arm64-inventory.json"):
+                changed = []
+                def replace(stream, arch, *pins):
+                    raw = original(stream, arch, *pins)
+                    if arch == "amd64":
+                        new = path.with_name("replacement")
+                        new.write_bytes(path.read_bytes())
+                        new.chmod(path.stat().st_mode & 0o777)
+                        new.replace(path)
+                        changed.append(path)
+                    return raw
+                with self.subTest(path=path), patch.dict(main.__globals__, read_helper=replace), \
+                        patch("builtins.print"):
+                    self.assertEqual(main(args), 1)
+                    self.assertEqual(changed, [path])
+
     def test_relocated_pair_without_producer_or_engine(self):
         report = self.invoke(success=True)
         self.assertEqual(report["status"], "linux-pair-content-only")
