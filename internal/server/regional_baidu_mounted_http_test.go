@@ -245,6 +245,68 @@ func baiduHTTPPairReview(domain, grant string) string {
 	_, _ = proof.Write(fingerprint[:])
 	return hex.EncodeToString(proof.Sum(nil))
 }
+
+// Only the in-source fixture payload is safe to fingerprint in test output.
+// A missing response is not proof of rollback. Never print transport errors,
+// headers, arbitrary response bytes or names returned by the endpoint.
+func baiduSeedReceipt(res *http.Response, transportErr error) (fb.Item, error) {
+	status := 0
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut)))
+	fail := func(reason string) (fb.Item, error) {
+		return fb.Item{}, fmt.Errorf("owned pair seed status=%d expected_bytes=%d expected_sha256=%s reason=%s", status, len(baiduOwnedPairOut), sum, reason)
+	}
+	if res != nil {
+		status = res.StatusCode
+	}
+	if transportErr != nil || res == nil || res.Body == nil {
+		return fail("transport")
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, fb.MaxErrorBytes+1))
+	if err != nil || len(raw) > fb.MaxErrorBytes {
+		return fail("unreadable")
+	}
+	if status != http.StatusCreated {
+		var problem fb.ErrorResponse
+		if fb.DecodeExact(raw, &problem) == nil {
+			return fail(problem.Code)
+		}
+		return fail("unrecognized")
+	}
+	var item fb.Item
+	if fb.DecodeExact(raw, &item) != nil || item.Trashed || item.Name != baiduOwnedPairOutName ||
+		item.Bytes != int64(len(baiduOwnedPairOut)) || item.SHA256 != sum {
+		return fail("receipt-mismatch")
+	}
+	return item, nil
+}
+
+func TestBaiduOwnedPairSeedReceipt(t *testing.T) {
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut)))
+	for _, tc := range []struct {
+		status int
+		body   string
+		reason string
+	}{
+		{503, `{"code":"files_storage_uncertain"}`, "files_storage_uncertain"},
+		{503, `{"code":"private-test-marker"}`, "unrecognized"},
+		{201, strings.Repeat("x", fb.MaxErrorBytes+1), "unreadable"},
+		{201, fmt.Sprintf(`{"id":"f-%032d","name":%q,"bytes":%d,"sha256":"%064d","revision":1,"trashed":false}`, 1, baiduOwnedPairOutName, len(baiduOwnedPairOut), 0), "receipt-mismatch"},
+		{0, "", "transport"},
+	} {
+		res := &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}
+		var transportErr error
+		if tc.status == 0 {
+			res, transportErr = nil, fmt.Errorf("private-test-marker")
+		}
+		_, err := baiduSeedReceipt(res, transportErr)
+		want := fmt.Sprintf("owned pair seed status=%d expected_bytes=%d expected_sha256=%s reason=%s", tc.status, len(baiduOwnedPairOut), sum, tc.reason)
+		if err == nil || err.Error() != want {
+			t.Fatalf("insufficient or unsafe diagnostic for %s", tc.reason)
+		}
+	}
+}
+
 func saveOriginalBaiduHTTPPair(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider, root string) baiduOwnedHTTPPair {
 	t.Helper()
 	from := listBaiduOwnedPairFolder(t, c, "root", root)
@@ -267,13 +329,9 @@ func saveOriginalBaiduHTTPPair(t *testing.T, c *deviceHTTPSClient, p *baiduOwned
 	req.Header.Set("X-Happy-Session", c.stamp)
 	req.Header.Set("X-Happy-Folder-Upload", base64.RawURLEncoding.EncodeToString(wire))
 	req.Header.Set("Content-Type", "application/octet-stream")
-	res, err := c.client.Do(req)
+	seed, err := baiduSeedReceipt(c.client.Do(req))
 	if err != nil {
 		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != 201 {
-		t.Fatal("local pair seed refused", res.StatusCode)
 	}
 	var st struct {
 		Grant string `json:"baiduDirectoryGrant"`
@@ -283,6 +341,9 @@ func saveOriginalBaiduHTTPPair(t *testing.T, c *deviceHTTPSClient, p *baiduOwned
 		t.Fatal("no original grant")
 	}
 	l = listBaiduOwnedPairFolder(t, c, f.ID, root)
+	if len(l.Items) != 1 || l.Items[0] != seed {
+		t.Fatalf("owned pair seed status=201 expected_bytes=%d expected_sha256=%s reason=listing-mismatch", seed.Bytes, seed.SHA256)
+	}
 	response := c.call(t, "/api/cloud-storage/baidu/pair-preset/save", map[string]any{
 		"id": "", "local": baiduHTTPPairTarget(l), "reviewedGrant": baiduHTTPPairReview(baiduPresetSaveReviewDomain, st.Grant),
 	})
