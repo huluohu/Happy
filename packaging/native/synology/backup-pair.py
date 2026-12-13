@@ -11,9 +11,13 @@ Use an independently selected, encrypted, package-user-owned 0700 backup directo
 on another filesystem. Parent ID is decimal stat -c '%d:%i' of that directory.
 These tar files include confidential app state and TLS material, not just settings.
 Keep the printed receipt SHA-256 separately. Use compare with the same arguments
-except --receipt-sha256 PIN instead of --confirm. No archives are extracted.
+except --receipt-sha256 PIN instead of --confirm. Compare never extracts files.
 For restore-preflight, use the installed tool with compare arguments and both
 --app-id DEV:INO and --store-id DEV:INO after withdrawing the launch grant.
+Only prepare-restore writes inactive same-source copies. Both original disks must
+still be healthy. This is NOT disaster recovery. Use restore-preflight pins plus
+--candidate-app DIR --candidate-app-id DEV:INO --candidate-store DIR
+--candidate-store-id DEV:INO --confirm prepare-private-plaintext.
 This does not migrate data, transfer authority, approve an upgrade or restore.
 """
 import argparse
@@ -100,7 +104,14 @@ def catalog(exe, registration, index):
     return entries
 
 
-def archive(pair, role, root, entries, create):
+def inactive_name(name):
+    # Keep the authentic identity-required interlock. It refuses fresh
+    # initialization in place of a missing state. Never expose the live
+    # registration, identity, configuration or catalog under service names.
+    return name if name == MARKER else name+".inactive"
+
+
+def archive(pair, role, root, entries, create, *, inactive=False):
     # Encode the same deterministic USTAR stream on compare; never parse or
     # extract an untrusted archive. Compare the whole on-disk file, padding too.
     path = pair/(role+".tar")
@@ -116,7 +127,7 @@ def archive(pair, role, root, entries, create):
                 need(out.write(data) == len(data))
         for name in sorted(entries):
             limit, expected = entries[name]
-            data = read(root, name, limit)
+            data = read(root, inactive_name(name) if inactive else name, limit)
             if expected is not None:
                 need(len(data) == limit and sha(data) == expected)
             else:
@@ -219,8 +230,101 @@ def cold_record(pair, expected, live):
     return cold
 
 
+def materialize(pair, role, source, members, fd, hooks):
+    # Member names, sizes and order come from the checked live profile, never
+    # from a tar parser. No links, path interpretation or metadata replay.
+    archive_name = "app" if role == "app" else "media"
+    prefix = "happy/" if role == "app" else STORE+"/"
+    created = {}
+    with hooks["regular"](pair/(archive_name+".tar"), {os.getuid()}, 0o600, 3 << 30) as cold:
+        for name in sorted(members):
+            expected = read(source, name, members[name][0])
+            header = tarfile.TarInfo(prefix+name)
+            header.mode, header.size = 0o600, len(expected)
+            need(cold.read(512) == header.tobuf(format=tarfile.USTAR_FORMAT))
+            data = cold.read(len(expected))
+            padding = -len(expected) % 512
+            need(data == expected and cold.read(padding) == bytes(padding))
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            entry = inactive_name(name)
+            with os.fdopen(os.open(entry, flags, 0o600, dir_fd=fd), "wb") as out:
+                need(out.write(data) == len(data))
+                out.flush()
+                os.fsync(out.fileno())
+                created[entry] = stamp(os.fstat(out.fileno()))
+            del expected, data
+        need(cold.read(1025) == bytes(1024))
+    os.fsync(fd)
+    return created
+
+
+def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest):
+    # The two volumes have no shared transaction. Neither pending nor final
+    # names are install paths; no callback consumes them. Never remove either.
+    parents = {}
+    owners = {os.getuid()}
+    devices = {p.stat().st_dev for p in excluded[:3]}
+    for role, (parent, identity) in candidates.items():
+        need(parent.is_absolute() and parent.resolve(strict=True) == parent)
+        for other in (*excluded, *(entry[0] for entry in parents.values())):
+            need(parent != other and parent not in other.parents and other not in parent.parents)
+        hooks["folder"](parent, owners, 0o700)
+        fd = hold(parent)
+        st = os.fstat(fd)
+        need(identity == f"{st.st_dev}:{st.st_ino}" and not os.listdir(fd)
+             and not os.fstatvfs(fd).f_flag & os.ST_RDONLY)
+        devices.add(st.st_dev)
+        parents[role] = parent, fd
+    need(len(devices) == 5)
+    check()
+
+    staged = {}
+    for role, (parent, parent_fd) in parents.items():
+        name = ".happy-"+role+".incomplete"
+        need(not os.listdir(parent_fd))
+        os.mkdir(name, mode=0o700, dir_fd=parent_fd)
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent_fd)
+        stack.callback(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        st = os.fstat(fd)
+        need(st.st_dev == os.fstat(parent_fd).st_dev and st.st_uid == os.getuid()
+             and stat.S_IMODE(st.st_mode) == 0o700 and not os.listdir(fd))
+        source, members, _ = profiles[role]
+        created = materialize(pair, role, source, members, fd, hooks)
+        os.fsync(parent_fd)
+        staged[role] = name, fd, created
+
+    def verify(contents):
+        check()
+        for role, (name, fd, created) in staged.items():
+            parent, parent_fd = parents[role]
+            hooks["folder"](parent, owners, 0o700)
+            need(os.listdir(parent_fd) == [name] and os.path.samestat(os.fstat(fd), (parent/name).lstat()))
+            root = Path(f"/proc/self/fd/{fd}")
+            hooks["folder"](parent/name, owners, 0o700)
+            need(set(os.listdir(fd)) == set(created))
+            if contents:
+                _, members, expected = profiles[role]
+                kind = "app" if role == "app" else "media"
+                need(archive(pair, kind, root, members, False, inactive=True) == expected)
+            need(all(stamp((root/n).lstat()) == s for n, s in created.items()))
+
+    verify(True)
+    for role, (parent, parent_fd) in parents.items():
+        verify(False)
+        name, fd, created = staged[role]
+        pending = Path(f"/proc/self/fd/{parent_fd}")/name
+        final = "happy-"+role+".inactive"
+        publish(parent_fd, pending, final)
+        staged[role] = final, fd, created
+    verify(False)
+    return lambda: verify(False), sha(canonical(dict(format="happy-dsm-inactive-same-source-v1", receipt=digest,
+                              parents={key: value[1] for key, value in candidates.items()})))
+
+
 def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins, lifecycle_pins,
-           recipients=None):
+           recipients=None, candidates=None):
+    need(candidates is None or (recipients is not None and set(candidates) == {"app", "store"}))
     create = previous is None
     need(re.fullmatch(HEX, binary_pin) and re.fullmatch(HEX, registration_pin)
          and (create or re.fullmatch(HEX, previous)))
@@ -353,6 +457,16 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
         check_layout()
         if recipients is not None and digest != previous:
             raise RecipientDiffers
+        if candidates is not None:
+            def check():
+                stable()
+                need(snapshot() == initial)
+            profiles = {"app": (app, app_files, archives["app"]), "store": (store, blobs, archives["media"])}
+            verify_prepared, prepared = prepare_inactive(candidates, pair, (app, media, parent, target, var), profiles,
+                                        hooks, hold, stack, check, digest)
+            need(observe() == witness)
+            verify_prepared()
+            return prepared
         if create:
             publish(dest, pair, output.name)
         return digest
@@ -361,29 +475,46 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("mode", choices=["create", "compare", "restore-preflight"])
+    parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore"])
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
-                 "tool-sha256", "lifecycle-sha256", "app-id", "store-id"):
+                 "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
+                 "candidate-app", "candidate-store", "candidate-app-id", "candidate-store-id"):
         parser.add_argument("--"+name, action="append", default=[])
     args = parser.parse_args()
     try:
         create = args.mode == "create"
+        preparing = args.mode == "prepare-restore"
+        options = (args.candidate_app, args.candidate_store, args.candidate_app_id, args.candidate_store_id)
+        candidates = None
+        if preparing:
+            need(all(len(x) == 1 for x in options))
+            candidates = {"app": (Path(args.candidate_app[0]), args.candidate_app_id[0]),
+                          "store": (Path(args.candidate_store[0]), args.candidate_store_id[0])}
+        else:
+            need(not any(options))
         need(all(len(x) == 1 for x in (args.output, args.parent_id, args.binary_sha256, args.registration_sha256))
              and (args.confirm == ["private-plaintext"] and not args.receipt_sha256 if create else
-                  not args.confirm and len(args.receipt_sha256) == 1))
+                  args.confirm == (["prepare-private-plaintext"] if preparing else [])
+                  and len(args.receipt_sha256) == 1))
         recipients = None
-        if args.mode == "restore-preflight":
+        if args.mode == "restore-preflight" or preparing:
             need(len(args.app_id) == len(args.store_id) == 1)
             recipients = (args.app_id[0], args.store_id[0])
         else:
             need(not args.app_id and not args.store_id)
         digest = backup(Path(args.output[0]), args.parent_id[0], args.binary_sha256[0],
                         args.registration_sha256[0], None if create else args.receipt_sha256[0],
-                        args.tool_sha256, args.lifecycle_sha256, recipients)
+                        args.tool_sha256, args.lifecycle_sha256, recipients, candidates)
     except RecipientDiffers:
         parser.exit(2, "Pinned archive hashes match; recipient differs. No restore performed.\n")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):
+        if preparing:
+            parser.exit(1, "Preparation unconfirmed. Both sides inactive; retain .happy-{app,store}.incomplete "
+                        "and happy-{app,store}.inactive for private inspection. Keep Happy stopped.\n")
         parser.exit(1, "DSM pair not confirmed. Keep Happy stopped and inspect the private destination.\n")
+    if preparing:
+        print("prepared-inactive-same-source", digest)
+        return
     print("preflight-matched" if recipients else ("created" if create else "matched"), digest)
 
 

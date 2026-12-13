@@ -158,9 +158,12 @@ else:
     def test_late_change_and_competing_target(self):
         for action in ('(app/"state.json").write_bytes(b"changed")',
                        '(pair/"media.tar").write_bytes(b"truncated")'):
-            self.command.write_text(self.fixture.replace("        stable()\n", "        "+action+"\n        stable()\n")
+            self.assertEqual(self.fixture.count("\n        stable()\n"), 1)
+            self.assertEqual(self.fixture.count("\n        need(observe() == witness and snapshot() == initial)\n"), 1)
+            self.command.write_text(self.fixture.replace("\n        stable()\n", "\n        "+action+"\n        stable()\n", 1)
                                     if "media.tar" in action else
-                                    self.fixture.replace("        need(observe() == witness", "        "+action+"\n        need(observe() == witness"))
+                                    self.fixture.replace("\n        need(observe() == witness and snapshot() == initial)\n",
+                                                         "\n        "+action+"\n        need(observe() == witness and snapshot() == initial)\n", 1))
             self.run_tool()
             self.assertEqual(list(self.dest.iterdir()), [])
         self.command.write_text(self.fixture.replace("            publish(dest, pair, output.name)",
@@ -168,7 +171,7 @@ else:
         self.run_tool()
         self.assertEqual(list(self.pair.iterdir()), [])
 
-    def installed_fixture(self):
+    def installed_fixture(self, source_override=None):
         f = self.f
         target = f.worker.parents[1]
         registry = f.base/"packages"/"Happy"
@@ -181,7 +184,7 @@ else:
         lifecycle = private/"lifecycle.py"
         lifecycle.write_bytes((HERE/"lifecycle.py").read_bytes())
         lifecycle.chmod(0o644)
-        source = self.fixture.replace('Path("/var/packages/Happy")', 'Path('+repr(str(registry))+')')
+        source = (source_override or self.fixture).replace('Path("/var/packages/Happy")', 'Path('+repr(str(registry))+')')
 
         def install(text):
             self.command.write_text(text)
@@ -294,3 +297,110 @@ else:
         check()
         (self.store/BLOB).chmod(0o600)
         self.assertEqual(self.run_tool(pin, extra=approval, env={}, preflight=True, ok=True), pin)
+
+    def prepare_fixture(self, transform=lambda s: s):
+        # Only the new device inequality is substituted for self-owned dirs.
+        source = self.fixture.replace("need(len(devices) == 5)", "need(True)")
+        install, source, _ = self.installed_fixture(transform(source))
+        self.approval = install(source)
+        self.receipt = self.run_tool(extra=self.approval, env={}, ok=True)
+        self.app_out = self.f.base/"app-out"
+        self.media_out = self.f.base/"media-out"
+        self.app_out.mkdir(mode=0o700)
+        self.media_out.mkdir(mode=0o700)
+        (self.f.app/"enable").unlink()
+        self.options = []
+        for key, root in (("app", self.f.app), ("store", self.store),
+                          ("candidate-app", self.app_out), ("candidate-store", self.media_out)):
+            if key.startswith("candidate-"):
+                self.options += ["--"+key, str(root)]
+            st = root.stat()
+            self.options += ["--"+key+"-id", f"{st.st_dev}:{st.st_ino}"]
+        self.install_again = install
+
+    def prepare(self, ok=False, confirm="prepare-private-plaintext"):
+        command = [sys.executable, "-IBS", str(self.command), "prepare-restore",
+                   "--confirm", confirm, "--receipt-sha256", self.receipt,
+                   *self.args, *self.approval, *self.options]
+        got = subprocess.run(command, env={}, capture_output=True, timeout=10)
+        self.assertEqual(got.returncode == 0, ok, (got.stdout, got.stderr))
+        for value in (str(self.f.base).encode(), DATA, self.registration["owner"].encode(), b"private index"):
+            self.assertNotIn(value, got.stdout+got.stderr)
+        if ok:
+            self.assertRegex(got.stdout, rb"^prepared-inactive-same-source [0-9a-f]{64}\n$")
+        else:
+            self.assertIn(b"inactive", got.stderr)
+
+    def test_offline_candidates_no_activation_or_overwrite(self):
+        self.prepare_fixture()
+        def untouched():
+            return [(p, p.stat().st_ino, p.stat().st_ctime_ns, p.stat().st_size)
+                    for root in (self.f.app, self.store, self.pair) for p in sorted(root.rglob("*"))]
+        before = untouched()
+        self.prepare(ok=True)
+        for parent, role, origin in ((self.app_out, "app", self.f.app), (self.media_out, "store", self.store)):
+            out = parent/("happy-"+role+".inactive")
+            self.assertEqual(list(parent.iterdir()), [out])
+            self.assertEqual(out.stat().st_mode & 0o777, 0o700)
+            names = set(os.listdir(origin))-{"state.json.lock"}
+            marker = "state.json.identity-required"
+            self.assertEqual(set(os.listdir(out)), {n if n == marker else n+".inactive" for n in names})
+            for name in names:
+                original = origin/name
+                if name != marker:
+                    self.assertFalse(os.path.lexists(out/name))
+                child = out/(name if name == marker else name+".inactive")
+                self.assertFalse(original.samefile(child))
+                self.assertEqual(child.read_bytes(), original.read_bytes())
+                self.assertEqual(child.stat().st_mode & 0o777, 0o600)
+        candidate = self.app_out/"happy-app.inactive"
+        retained = json.loads((candidate/(REG+".inactive")).read_bytes())
+        self.assertEqual(retained["mediaRoot"], str(self.media))
+        self.assertFalse((candidate/"enable").exists())
+        self.assertFalse((candidate/"state.json.lock").exists())
+        self.prepare()
+        self.assertEqual(before, untouched())
+        self.assertFalse((self.f.app/"enable").exists())
+
+    def test_preparation_rejects_conflicts_before_either_write(self):
+        self.prepare_fixture()
+        self.prepare(confirm="private-plaintext")
+        first = self.options[-1]
+        self.options[-1] = "1:1"
+        self.prepare()
+        self.options[-1] = first
+        unexpected = self.media_out/"existing"
+        unexpected.write_bytes(b"must survive")
+        self.prepare()
+        self.assertEqual(unexpected.read_bytes(), b"must survive")
+        unexpected.unlink()
+        self.media_out.chmod(0o750)
+        self.prepare()
+        self.media_out.chmod(0o700)
+        cold = self.pair/"app.tar"
+        original = cold.read_bytes()
+        cold.write_bytes(original[:-1]+b"!")
+        self.prepare()
+        cold.write_bytes(original)
+        self.assertEqual(list(self.app_out.iterdir()), [])
+        self.assertEqual(list(self.media_out.iterdir()), [])
+        self.prepare(ok=True)
+
+    def test_preparation_interrupted_second_publish_keeps_inactive_only(self):
+        def inject(source):
+            return source.replace("        publish(parent_fd, pending, final)",
+                '        if role == "store":\n            (parent/final).mkdir()\n'
+                '        publish(parent_fd, pending, final)')
+        self.prepare_fixture(inject)
+        self.prepare()
+        self.assertTrue((self.app_out/"happy-app.inactive"/(REG+".inactive")).is_file())
+        self.assertEqual(list((self.media_out/"happy-store.inactive").iterdir()), [])
+        self.assertEqual((self.media_out/".happy-store.incomplete"/(BLOB+".inactive")).read_bytes(), DATA)
+        self.assertEqual((self.store/BLOB).read_bytes(), DATA)
+        self.assertFalse((self.f.app/"enable").exists())
+
+    def test_preparation_requires_independent_devices(self):
+        self.prepare_fixture(lambda s: s.replace("need(True)", "need(len(devices) == 5)"))
+        self.prepare()
+        self.assertEqual(list(self.app_out.iterdir()), [])
+        self.assertEqual(list(self.media_out.iterdir()), [])

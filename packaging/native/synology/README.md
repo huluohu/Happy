@@ -258,7 +258,10 @@ Stop Happy first. Use a separately authorized maintenance session as the
 existing non-root Happy package user, outside any callback, with **no**
 `SYNOPKG_*` environment variables. Do not switch identities, change file
 permissions or manufacture a callback. If no such session is available,
-this command is not available. The installed tool resolves the DSM
+this command is not available. Package Center runs the package callbacks as
+the package account, but that does not provide an interactive maintenance
+session. A normal administrator shell or root is not accepted.
+The installed tool resolves the DSM
 [package links](https://help.synology.com/developer-guide/integrate_dsm/fhs.html)
 `/var/packages/Happy/target` and `/var/packages/Happy/var` and requires the
 volume-installed layout above.
@@ -331,6 +334,47 @@ data did not match. Otherwise treat any error as unverified. Do not overwrite
 the live data. This command neither extracts nor restores files, cannot be
 used for a different binary, missing directories or a changed registration,
 and does not reserve the installation after exit.
+
+### Prepare two inactive copies from intact originals (optional)
+
+This is an offline copy rehearsal, **not** a command for switching service
+roots. Both original filesystems, the current registration and live files
+must still match the backup. This cannot recover lost or damaged disks.
+First pass the preflight above and keep Happy stopped with launch
+authorization withdrawn. Provide two additional, empty, private (0700)
+package-user-owned directories, each on its own protected encrypted
+filesystem, separate from both live filesystems and the backup. Verify the
+mounts and separately record each directory's decimal device and inode.
+Encryption is your responsibility. The output includes plaintext secrets.
+
+```sh
+/usr/bin/python3 -IBS "$tool" prepare-restore --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --lifecycle-sha256 "$APPROVED_LIFECYCLE_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$RECEIPT_SHA256" \
+  --app-id "$APP_ID" --store-id "$STORE_ID" \
+  --candidate-app "$EMPTY_APP" --candidate-app-id "$EMPTY_APP_ID" \
+  --candidate-store "$EMPTY_STORE" --candidate-store-id "$EMPTY_STORE_ID" \
+  --confirm prepare-private-plaintext
+```
+
+Only a successful `prepared-inactive-same-source` result confirms both copies were
+read back. Keep its digest with the private record of the two destination
+identities and original receipt. The command writes only fixed approved
+members and does not recreate the live lock or launch grant. The retained
+registration still names the original media root. To avoid confusing the
+copies with service directories, every copied member has an added
+`.inactive` suffix except the original `state.json.identity-required`
+marker. The marker prevents treating a missing active state as a fresh
+installation. Do not remove suffixes, point Happy at these copies or use
+them as live configuration.
+
+Each filesystem publishes its own inactive directory without replacement.
+There is **no shared commit**. On interruption, keep Happy stopped; preserve
+`.happy-app.incomplete` or `happy-app.inactive` on the first destination,
+and `.happy-store.incomplete` or `happy-store.inactive` on the second.
+Neither name indicates a usable pair. There is no automatic cleanup,
+activation, restore, upgrade authorization or downgrade.
 
 ### Service and upgrade behavior
 
