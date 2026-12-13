@@ -86,6 +86,7 @@ const needsCreateListing = ref(false);
 function acceptsCreateSource(id: string) {
   if (
     (source.value && source.value !== id) ||
+    (pathSource.value && pathSource.value !== id) ||
     (listedSource.value && listedSource.value !== id)
   )
     needsCreateListing.value = true;
@@ -114,9 +115,9 @@ const mkdirName = ref("");
 const mkdirError = ref("");
 const mkdirCreated = ref(false);
 // A folder read can release a fresh review, never prove an earlier POST.
-type MkdirLocation = { sourceId: string; folder: string[] };
-const mkdirUnconfirmed = shallowRef<MkdirLocation | null>(null);
-let mkdirInFlight: MkdirLocation | null = null;
+type CreateLocation = { sourceId: string; folder: string[] };
+const mkdirUnconfirmed = shallowRef<CreateLocation | null>(null);
+let mkdirInFlight: CreateLocation | null = null;
 const mkdirInput = ref<HTMLInputElement | null>(null);
 const mkdirOpen = ref<HTMLButtonElement | null>(null);
 function clearMkdir() {
@@ -151,8 +152,8 @@ const uploadError = ref("");
 const uploadCreated = ref(false);
 const uploadInput = ref<HTMLInputElement | null>(null);
 const uploadOpen = ref<HTMLButtonElement | null>(null);
-const uploadUnconfirmed = ref<string[] | null>(null);
-let uploadInFlight: string[] | null = null;
+const uploadUnconfirmed = shallowRef<CreateLocation | null>(null);
+let uploadInFlight: CreateLocation | null = null;
 function clearUpload() {
   uploadTarget.value = null;
   uploadFile.value = null;
@@ -513,7 +514,11 @@ async function refresh(to: string[] = folder.value, discoverRoot = false) {
         sameFolder(mkdirUnconfirmed.value.folder, to)
       )
         mkdirUnconfirmed.value = null;
-      if (uploadUnconfirmed.value && sameFolder(uploadUnconfirmed.value, to))
+      if (
+        uploadUnconfirmed.value &&
+        observed === uploadUnconfirmed.value.sourceId &&
+        sameFolder(uploadUnconfirmed.value.folder, to)
+      )
         uploadUnconfirmed.value = null;
       // Reading both original folders permits fresh review only; it
       // cannot prove that the original MOVE was applied.
@@ -647,10 +652,22 @@ async function confirmMkdir() {
   const name = mkdirName.value;
   clearMkdir();
   const location = { sourceId: id, folder: target };
-  mkdirInFlight = location;
   let created = false;
   try {
-    await createDAVDirectory({ session, owner }, req.signal, id, target, name);
+    await createDAVDirectory(
+      { session, owner },
+      req.signal,
+      id,
+      target,
+      name,
+      () => {
+        if (!live(req)) return;
+        // The first root write may precede any listing. A later read must
+        // still be pinned to the source authorized by this POST.
+        pathSource.value = id;
+        mkdirInFlight = location;
+      },
+    );
     created = live(req);
   } catch (e) {
     if (live(req)) {
@@ -666,7 +683,8 @@ async function confirmMkdir() {
         ].includes(code)
       )
         mkdirError.value = code;
-      else mkdirUnconfirmed.value = location;
+      else if (mkdirInFlight === location) mkdirUnconfirmed.value = location;
+      else mkdirError.value = "offline";
     }
   } finally {
     if (mkdirInFlight === location) mkdirInFlight = null;
@@ -754,7 +772,7 @@ async function confirmUpload() {
   const req = begin("upload");
   if (!req) return;
   const target = [...folder.value];
-  uploadInFlight = target;
+  const location = { sourceId: capability.sourceId, folder: target };
   clearUpload();
   let stored = false;
   try {
@@ -765,6 +783,11 @@ async function confirmUpload() {
       target,
       selected,
       capability.maxBytes,
+      () => {
+        if (!live(req)) return;
+        pathSource.value = location.sourceId;
+        uploadInFlight = location;
+      },
     );
     stored = live(req);
   } catch (error) {
@@ -782,10 +805,11 @@ async function confirmUpload() {
         ].includes(code)
       )
         uploadError.value = code;
-      else uploadUnconfirmed.value = target;
+      else if (uploadInFlight === location) uploadUnconfirmed.value = location;
+      else uploadError.value = "offline";
     }
   } finally {
-    if (uploadInFlight === target) uploadInFlight = null;
+    if (uploadInFlight === location) uploadInFlight = null;
     finish(req);
   }
   if (stored) {
@@ -1483,7 +1507,9 @@ async function download(entry: DAVFile, event?: MouseEvent) {
     >
       {{ uploadLabels[7] }}
       <bdi class="technical-wrap">{{
-        uploadUnconfirmed.length ? uploadUnconfirmed.join(" / ") : "/"
+        uploadUnconfirmed.folder.length
+          ? uploadUnconfirmed.folder.join(" / ")
+          : "/"
       }}</bdi>
     </p>
     <p v-else-if="uploadError" role="alert">{{ uploadMessage(uploadError) }}</p>

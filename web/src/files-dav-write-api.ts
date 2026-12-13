@@ -65,6 +65,7 @@ async function request(
   authority: Authority,
   lifetime: AbortSignal,
   body?: { sourceId: string; folder: string[]; name: string; confirm: true },
+  onDispatch?: () => void,
 ) {
   const route = body ? base + "/mkdir" : base;
   const headers = managementHeaders(route);
@@ -76,7 +77,7 @@ async function request(
     throw Error("files_forbidden");
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(15_000)]);
   signal.throwIfAborted();
-  const r = await fetch("/api/" + route, {
+  const response = fetch("/api/" + route, {
     method: body ? "POST" : "GET",
     headers: {
       ...headers,
@@ -89,6 +90,8 @@ async function request(
     redirect: "error",
     signal,
   });
+  if (body) onDispatch?.();
+  const r = await response;
   signal.throwIfAborted();
   if (r.status === 404 || r.status === 424) throw Error("dav_mkdir_disabled");
   if (r.status === 401 || r.status === 403) throw Error("files_forbidden");
@@ -119,6 +122,7 @@ export async function createDAVDirectory(
   sourceId: string,
   folder: string[],
   name: string,
+  onDispatch?: () => void,
 ) {
   if (
     !id.test(sourceId) ||
@@ -126,12 +130,17 @@ export async function createDAVDirectory(
     ![...folder, name].every(davFolderSegment)
   )
     throw Error("files_invalid");
-  const result = await request(authority, signal, {
-    sourceId,
-    folder,
-    name,
-    confirm: true,
-  });
+  const result = await request(
+    authority,
+    signal,
+    {
+      sourceId,
+      folder,
+      name,
+      confirm: true,
+    },
+    onDispatch,
+  );
   if (result.created !== true) throw Error("dav_mkdir_unconfirmed");
 }
 
@@ -142,6 +151,7 @@ async function uploadRequest(
   authority: Authority,
   signal: AbortSignal,
   payload?: { metadata: string; bytes: Blob },
+  onDispatch?: () => void,
 ) {
   const headers = managementHeaders(uploadRoute);
   if (
@@ -153,7 +163,7 @@ async function uploadRequest(
   signal.throwIfAborted();
   let r: Response;
   try {
-    r = await fetch("/api/" + uploadRoute, {
+    const response = fetch("/api/" + uploadRoute, {
       method: payload ? "POST" : "GET",
       headers: {
         ...headers,
@@ -171,6 +181,8 @@ async function uploadRequest(
       redirect: "error",
       signal,
     });
+    if (payload) onDispatch?.();
+    r = await response;
     signal.throwIfAborted();
   } catch {
     throw Error(payload ? "dav_upload_unconfirmed" : "offline");
@@ -224,6 +236,7 @@ export async function uploadDAVFile(
   folder: string[],
   file: File,
   maxBytes: number,
+  onDispatch?: () => void,
 ) {
   const name = file.name;
   if (
@@ -266,7 +279,12 @@ export async function uploadDAVFile(
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replace(/=+$/, "");
-  const result = await uploadRequest(authority, signal, { metadata, bytes });
+  const result = await uploadRequest(
+    authority,
+    signal,
+    { metadata, bytes },
+    onDispatch,
+  );
   if (result.created !== true || result.sha256 !== sha256)
     throw Error("dav_upload_unconfirmed");
 }

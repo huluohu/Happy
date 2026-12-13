@@ -81,8 +81,16 @@ test("an unconfirmed upload stays locked through refresh failure; success reconc
       imports: {
         "./files-dav-api": {
           davFolderSegment: (value: string) => !!value,
-          listFilesDAV: async () => {
+          listFilesDAV: async (
+            _session: string,
+            _signal: AbortSignal,
+            _folder: string[],
+            source: string,
+            observe: (id: string) => void,
+          ) => {
+            assert.equal(source, "dav-" + "c".repeat(32));
             if (++refreshes === 1) throw Error("offline");
+            observe(source);
             return [];
           },
         },
@@ -91,7 +99,10 @@ test("an unconfirmed upload stays locked through refresh failure; success reconc
             sourceId: "dav-" + "c".repeat(32),
             maxBytes: 4,
           }),
-          uploadDAVFile: async () => {
+          uploadDAVFile: async (
+            ...args: Parameters<typeof writes.uploadDAVFile>
+          ) => {
+            args[6]?.();
             calls++;
             throw Error("dav_upload_unconfirmed");
           },
@@ -269,4 +280,189 @@ for (const action of ["mkdir", "upload"]) {
       assert.ok(node("dav-" + action + "-created"));
     },
   );
+}
+
+for (const action of ["mkdir", "upload"]) {
+  for (const outcome of [
+    "lost",
+    "ack",
+    "success",
+    ...(action === "upload" ? ["waiting"] : []),
+    "before dispatch",
+    "blocked",
+    "owner",
+  ]) {
+    test(`first root ${action} stays on the dispatched source: ${outcome}`, async (t) => {
+      const a = "dav-" + "a".repeat(32),
+        b = "dav-" + "b".repeat(32),
+        session = "c".repeat(64);
+      const host = harness(
+        async () => assert.fail("unexpected fetch"),
+        undefined,
+        {
+          imports: { "./files-dav-api": dav, "./files-dav-write-api": writes },
+        },
+      );
+      const view = host.mount("FileBrowserDAVPane.vue", {
+        active: true,
+        authorized: true,
+        session,
+        owner: "d".repeat(64),
+        locale: "en",
+      });
+      const node = (id: string) =>
+        host.nodes().find((n) => n.props["data-testid"] === id);
+      const click = async (id: string) => {
+        const n = node(id);
+        assert.ok(n, id);
+        await n.props.onClick();
+        await flush();
+      };
+      const saved = globalThis.fetch;
+      t.after(() => {
+        view.app.unmount();
+        setExpectedSession("");
+        globalThis.fetch = saved;
+      });
+      setExpectedSession(session);
+      let stamp = a,
+        attempts = 0;
+      const reads: (string | null)[] = [],
+        ids: string[] = [];
+      const delayed = Promise.withResolvers<Response>();
+      const sent = Promise.withResolvers<void>();
+      const reply = (value: unknown, status = 200) => {
+        const text = JSON.stringify(value);
+        return new Response(text, {
+          status,
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(text.length),
+            ...(stamp ? { "X-Happy-DAV-Source": stamp } : {}),
+          },
+        });
+      };
+      globalThis.fetch = (url, init) => {
+        const endpoint = String(url).replace("/api/files/dav-source", "");
+        if (!endpoint) {
+          reads.push(new Headers(init?.headers).get("X-Happy-DAV-Source"));
+          return Promise.resolve(reply([{ directory: true, name: "same" }]));
+        }
+        if (init?.method === "GET")
+          return Promise.resolve(
+            reply(
+              endpoint === "/write"
+                ? { sourceId: stamp }
+                : { sourceId: stamp, maxBytes: 32 },
+            ),
+          );
+        attempts++;
+        if (outcome === "before dispatch") throw new TypeError("not sent");
+        const meta =
+          action === "mkdir"
+            ? JSON.parse(String(init?.body))
+            : JSON.parse(
+                Buffer.from(
+                  new Headers(init?.headers).get("X-Happy-DAV-Create")!,
+                  "base64url",
+                ).toString(),
+              );
+        ids.push(meta.sourceId);
+        sent.resolve();
+        if (outcome !== "success") stamp = b;
+        if (outcome === "owner" || outcome === "blocked")
+          return delayed.promise;
+        return Promise.resolve(
+          outcome === "lost"
+            ? reply({}, 503)
+            : reply({ created: true, sha256: meta.sha256 }, 201),
+        );
+      };
+      const prefix = "dav-" + action + "-";
+      await click(prefix + "open");
+      const local = Promise.withResolvers<ArrayBuffer>();
+      const file = new File(["data"], "same");
+      if (outcome === "waiting") file.arrayBuffer = () => local.promise;
+      if (action === "mkdir")
+        node("dav-mkdir-name")!.props["onUpdate:modelValue"]("same");
+      else
+        node("dav-upload-file")!.props.onChange({
+          target: { files: [file] },
+        });
+      await flush();
+      const submit = click(prefix + "confirm");
+      if (outcome === "waiting") {
+        await flush();
+        view.props.blocked = true;
+        await flush();
+        view.props.blocked = false;
+        local.resolve(new ArrayBuffer(4));
+        await submit;
+        assert.equal(attempts, 0);
+        assert.ok(!node(prefix + "unconfirmed"));
+        stamp = b;
+        await click("dav-files-refresh");
+        assert.deepEqual(reads, [null]);
+        assert.ok(node("dav-folder-open"));
+        return;
+      }
+      if (outcome === "blocked" || outcome === "owner") {
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            sent.promise,
+            new Promise<never>((_, reject) => {
+              deadline = setTimeout(() => reject(Error("write not dispatched")), 3000);
+            }),
+          ]);
+        } finally {
+          clearTimeout(deadline);
+        }
+        assert.deepEqual(ids, [a]);
+        if (outcome === "blocked") view.props.blocked = true;
+        else view.props.owner = "e".repeat(64);
+        await flush();
+        view.props.blocked = false;
+        delayed.resolve(reply({}, 503));
+      }
+      await submit;
+      assert.equal(attempts, 1);
+      if (outcome === "owner" || outcome === "before dispatch") {
+        assert.ok(!node(prefix + "unconfirmed"));
+        stamp = b;
+        await click("dav-files-refresh");
+        assert.deepEqual(reads, [null]);
+        assert.ok(node("dav-folder-open"));
+        return;
+      }
+      assert.deepEqual(ids, [a]);
+      if (outcome === "ack" || outcome === "success") {
+        assert.deepEqual(reads, [a]);
+        assert.ok(node(prefix + "created"));
+        assert.equal(!!node("dav-folder-open"), outcome === "success");
+        return;
+      }
+      assert.deepEqual(reads, []);
+      assert.ok(node(prefix + "unconfirmed"));
+      const other = action === "upload" ? "mkdir" : "upload";
+      await click("dav-" + other + "-open");
+      assert.ok(!node("dav-" + other + "-confirm"));
+      for (const foreign of [b, ""]) {
+        stamp = foreign;
+        await click("dav-files-refresh");
+        assert.ok(!node("dav-folder-open"));
+        assert.ok(node(prefix + "unconfirmed"));
+        assert.ok(!node(prefix + "open"));
+      }
+      stamp = a;
+      await click("dav-files-refresh");
+      assert.deepEqual(reads, [a, a, a]);
+      assert.ok(node("dav-folder-open"));
+      assert.ok(!node(prefix + "unconfirmed"));
+      assert.ok(!node(prefix + "created"));
+      await click(prefix + "open");
+      assert.ok(node(prefix + "confirm")?.props.disabled);
+      assert.equal(attempts, 1);
+    });
+  }
 }
