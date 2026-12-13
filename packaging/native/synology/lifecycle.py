@@ -373,7 +373,8 @@ def stopped(app, expected, retry_lock=None, *, reply=None):
         os.close(probe)
 
 
-def service(app, action, callback_lock=None, *, retry_stop=False):
+def service(app, action, callback_lock=None, *, retry_stop=False, confirm_by=None):
+    require(confirm_by is None or action == "status")
     marker = app/"active"
     stamp = app.lstat()
     if stopped(app, stamp, callback_lock if action == "stop" and retry_stop else None):
@@ -387,8 +388,11 @@ def service(app, action, callback_lock=None, *, retry_stop=False):
     stop = action == "stop"
     command = ("stop-" if stop else "status-")+token
     result = app/("stopped-"+token) if stop else marker/("running-"+token)
+    require(confirm_by is None or time.monotonic() < confirm_by)
     (marker/command).touch(mode=0o600, exist_ok=False)
     deadline = time.monotonic() + (14 if stop else 2)
+    if confirm_by is not None:
+        deadline = min(deadline, confirm_by)
     while time.monotonic() < deadline:
         if os.path.lexists(result):
             if stop:
@@ -398,32 +402,59 @@ def service(app, action, callback_lock=None, *, retry_stop=False):
                 require(stopped(app, stamp, callback_lock, reply=result.name))
             else:
                 result.unlink()
+                require(confirm_by is None or time.monotonic() < deadline)
             return 0
-        time.sleep(0.05)
+        if confirm_by is None:
+            time.sleep(0.05)
+        else:
+            remaining = deadline-time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.05, remaining))
     raise ValueError("no process receipt")
 
 
-def ready(app, exe, starting):
+def ready(app, exe, starting, original):
     # Probe only after the monitor confirmed its own worker. Do not give
     # the probe a data argument, the TLS private input, or the worker lease.
     deadline = time.monotonic() + (5 if starting else 3)
     fd = exe.fileno()
     ca = app/"management-ca.pem"
-    while time.monotonic() < deadline:
-        with regular(ca, {os.getuid()}, 0o600, 1 << 20) as checked:
-            probe = subprocess.run(
-                [f"/proc/self/fd/{fd}", "-healthcheck", "-listen", "127.0.0.1:16666",
-                 "-management-origin", "https://127.0.0.1:16666", "-management-ca", str(ca)],
-                pass_fds=(fd,), env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"},
-                cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=max(0.01, min(3, deadline-time.monotonic())))
-            require(os.path.samestat(os.fstat(checked.fileno()), ca.lstat()))
-            if probe.returncode == 0:
-                require(service(app, "status") == 0)
-                return
-        if not starting:
-            break
-        time.sleep(0.25)
+    marker = app/"active"
+    with regular(ca, {os.getuid()}, 0o600, 1 << 20) as checked:
+        authority = launch_identity(os.fstat(checked.fileno()))
+
+        def same_inputs():
+            require(launch_identity(ca.lstat()) == authority and os.path.samestat(original, marker.lstat()))
+
+        while True:
+            same_inputs()
+            remaining = deadline-time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                probe = subprocess.run(
+                    [f"/proc/self/fd/{fd}", "-healthcheck", "-listen", "127.0.0.1:16666",
+                     "-management-origin", "https://127.0.0.1:16666", "-management-ca", str(ca)],
+                    pass_fds=(fd,), env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"},
+                    cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=min(3, remaining))
+            except subprocess.TimeoutExpired:
+                # run() has killed and waited for the probe, never the worker.
+                if not starting:
+                    raise
+            else:
+                if probe.returncode == 0:
+                    same_inputs()
+                    require(time.monotonic() < deadline and service(app, "status", confirm_by=deadline) == 0)
+                    same_inputs()
+                    require(time.monotonic() < deadline)
+                    return
+            same_inputs()
+            remaining = deadline-time.monotonic()
+            if not starting or remaining <= 0:
+                break
+            time.sleep(min(0.25, remaining))
     raise ValueError("management HTTPS not ready")
 
 
@@ -626,14 +657,22 @@ def main(hook, pin, version, args):
                             require(launch_store(app, root) == snapshot)
 
                     launch(app, exe, lock, media, expected, recheck)
+                marker = app/"active"
+                original = marker.lstat()
+                held = None
                 try:
-                    ready(app, exe, starting)
+                    held = os.open(marker, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+                    require(os.path.samestat(original, os.fstat(held)))
+                    ready(app, exe, starting, original)
                 except Exception:
                     # Failed first start: retire only the worker just launched.
                     # Failed status or repeated start must not disrupt a live worker.
-                    if starting:
+                    if starting and os.path.samestat(original, marker.lstat()):
                         service(app, "stop", lock)
                     raise
+                finally:
+                    if held is not None:
+                        os.close(held)
             return 0
         # DSM pre-hooks are checks only. Never enqueue a status request
         # against a live monitor; still test the lease if no marker exists.

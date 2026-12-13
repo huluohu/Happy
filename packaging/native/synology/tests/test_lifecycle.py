@@ -90,6 +90,19 @@ if [ "$1" = "-healthcheck" ]; then
     [ "$6" = "-management-ca" ] && [ "${7##*/}" = "management-ca.pem" ] || exit 43
     app=${7%/*}
     [ -f "$app/worker-started" ] || exit 44
+    if [ -f "$app/slow-probe" ] || { [ -f "$app/slow-first" ] && [ ! -f "$app/probe-log" ]; }; then
+        echo $ >>"$app/slow-pids"
+        echo timeout >>"$app/probe-log"
+        if [ -f "$app/next-ca" ]; then mv "$app/next-ca" "$7" || exit 46; fi
+        exec /bin/sleep 30
+    fi
+    if [ -f "$app/swap-active" ]; then
+        /usr/bin/python3 -IBS -c '
+import ctypes, os, sys
+a,b = map(os.fsencode, sys.argv[1:])
+assert ctypes.CDLL(None).renameat2(-100,a,-100,b,2) == 0
+' "$app/active" "$app/original-active" || exit 47
+    fi
     echo checked >>"$app/probe-log"
     [ "$(cat "$7")" = fixture ] && [ ! -e "$app/unhealthy" ] || exit 45
     exit 0
@@ -688,6 +701,106 @@ exec /bin/sleep 40
         (self.app/"enable").write_text(pin+"\n")
         for action in ("start", "status", "stop", "preuninst"):
             self.assertEqual(self.invoke(action), 4)
+
+    def probe_delay(self, flag):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        if flag:
+            (self.app/flag).touch()
+
+    def assert_probes_reaped(self, expected):
+        pids = (self.app/"slow-pids").read_text().splitlines()
+        self.assertEqual(len(pids), expected)
+        for pid in pids:
+            self.assertFalse(Path("/proc", pid).exists())
+
+    def test_first_probe_timeout_uses_remaining_start_budget(self):
+        self.probe_delay("slow-first")
+        self.assertEqual(self.invoke("start"), 0)
+        self.assert_probes_reaped(1)
+        self.assertEqual((self.app/"probe-log").read_text(), "timeout\nchecked\n")
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+
+    def test_repeated_probe_timeout_exhausts_one_start_window(self):
+        self.probe_delay("slow-probe")
+        self.assertEqual(self.invoke("start"), 4)
+        self.assert_probes_reaped(2)
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+
+    def test_probe_timeout_does_not_switch_ca_on_second_attempt(self):
+        self.probe_delay("slow-first")
+        other = self.app/"next-ca"
+        other.write_bytes((self.app/"management-ca.pem").read_bytes())
+        other.chmod(0o600)
+        self.assertEqual(self.invoke("start"), 4)
+        self.assert_probes_reaped(1)
+        self.assertEqual((self.app/"probe-log").read_text(), "timeout\n")
+        self.assertEqual(self.invoke("status"), 3)
+
+    def test_successful_probe_never_acknowledges_a_swapped_marker(self):
+        self.probe_delay("swap-active")
+        active = self.app/"active"
+        old = self.app/"original-active"
+        old.mkdir(mode=0o700)
+        spare = old.stat()
+        try:
+            self.assertEqual(self.invoke("start"), 4)
+            self.assertTrue(old.is_dir())
+            self.assertEqual(list(active.iterdir()), [])
+        finally:
+            (self.app/"swap-active").unlink()
+            if active.is_dir() and os.path.samestat(active.stat(), spare):
+                import ctypes
+                self.assertEqual(ctypes.CDLL(None).renameat2(-100, os.fsencode(active),
+                                                             -100, os.fsencode(old), 2), 0)
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+
+    def check_late_confirmation(self, at_reply):
+        self.probe_delay(None)
+        script = self.scripts/"start-stop-status"
+        original = script.read_text()
+        # Advance only the caller's clock, after fork, either before it
+        # posts the confirmation or after it sees the real worker reply.
+        point = ('                result.unlink()\n' if at_reply else
+                 '    result = app/("stopped-"+token) if stop else marker/("running-"+token)\n')
+        sent = '    (marker/command).touch(mode=0o600, exist_ok=False)\n'
+        self.assertEqual(original.count(point), 1)
+        self.assertEqual(original.count(sent), 1)
+        shifted = ('                clock = time.monotonic\n'
+                   '                time.monotonic = lambda: clock()+6\n')
+        trace = self.base/"posted"
+        source = original.replace(point, point+('' if at_reply else '    if not stop:\n')+shifted)
+        source = source.replace(sent, sent+'    if not stop: Path('+repr(str(trace))+').touch()\n')
+        script.write_text(source)
+        try:
+            self.assertEqual(self.invoke("start"), 4)
+        finally:
+            script.write_text(original)
+        self.assertEqual(trace.exists(), at_reply)
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+
+    def test_expired_confirmation_posts_no_request(self):
+        self.check_late_confirmation(False)
+
+    def test_received_confirmation_after_deadline_does_not_report_success(self):
+        self.check_late_confirmation(True)
+
+    def test_status_probe_timeout_never_repeats_or_stops(self):
+        self.probe_delay(None)
+        self.assertEqual(self.invoke("start"), 0)
+        flag = self.app/"slow-probe"
+        flag.touch()
+        self.assertEqual(self.invoke("status"), 4)
+        self.assert_probes_reaped(1)
+        self.assertEqual((self.app/"probe-log").read_text(), "checked\ntimeout\n")
+        flag.unlink()
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
 
     def test_https_failure_does_not_hide_stop_or_restart_worker(self):
         self.install()
