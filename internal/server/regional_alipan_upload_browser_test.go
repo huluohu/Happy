@@ -298,7 +298,7 @@ func (f *alipanUploadFixture) metadata(w http.ResponseWriter, r *http.Request, m
 		f.complete.Add(1)
 	}
 	up.data = joined
-	if up.name == "lost.bin" {
+	if up.name == "lost.bin" || up.name == "child-02-proof-lost.bin" {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return true
 	}

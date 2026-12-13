@@ -25,7 +25,18 @@ func (tr alipanPriorTransport) RoundTrip(r *http.Request) (*http.Response, error
 // A previous attempt at z must be seen before a newly planned a or the
 // inbound row can cross the transfer boundary. Only the QR lease is staged.
 func TestOwnedAlipanScheduledPrior(t *testing.T) {
-	for _, mode := range []string{"clean", "other-parent", "other-name", "attempt", "bound", "other-account", "bound-only", "damaged", "wrong-grant", "wrong-parent", "changed-list", "late-reservation", "closed-journal"} {
+	testAlipanScheduled(t, []string{"clean", "other-parent", "other-name", "attempt", "bound", "other-account", "bound-only", "damaged", "wrong-grant", "wrong-parent", "changed-list", "late-reservation", "closed-journal"})
+}
+
+func TestOwnedAlipanScheduledProof(t *testing.T) {
+	testAlipanScheduled(t, []string{"proof-exact", "proof-child", "proof-child-moved", "proof-prior", "proof-unbound",
+		"proof-owner", "proof-name", "proof-revision", "proof-reconnected", "proof-account", "proof-folder",
+		"proof-file", "proof-size", "proof-bytes", "proof-late-account", "proof-late-job", "proof-late-record",
+		"proof-record", "proof-attempt", "proof-missing-bound", "proof-no-job"})
+}
+
+func testAlipanScheduled(t *testing.T, modes []string) {
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "journal")
 			if err := os.Mkdir(dir, 0700); err != nil {
@@ -52,7 +63,16 @@ func TestOwnedAlipanScheduledPrior(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			switch mode {
+			proving := strings.HasPrefix(mode, "proof-")
+			child := strings.HasPrefix(mode, "proof-child")
+			seedMode := mode
+			if proving {
+				seedMode = "clean"
+				if mode == "proof-prior" {
+					seedMode = "bound"
+				}
+			}
+			switch seedMode {
 			case "clean", "late-reservation", "closed-journal":
 			case "bound-only", "damaged":
 				suffix := ".bound"
@@ -72,7 +92,7 @@ func TestOwnedAlipanScheduledPrior(t *testing.T) {
 				if err := seed.reserve(old); err != nil {
 					t.Fatal(err)
 				}
-				if mode == "bound" || mode == "other-account" {
+				if seedMode == "bound" || mode == "other-account" {
 					prior := account
 					if mode == "other-account" {
 						prior = "someone-else"
@@ -120,6 +140,28 @@ func TestOwnedAlipanScheduledPrior(t *testing.T) {
 			before := snapshot()
 			var lists, reads, creates, links, bodies, saves int
 			files := map[string]string{"in-id": "in.bin"}
+			checking, current := false, true
+			startFolder := folder
+			if child {
+				startFolder = "original-root"
+			}
+			alterRecord := func(suffix string) {
+				t.Helper()
+				for file, data := range snapshot() {
+					if !strings.HasSuffix(file, suffix) {
+						continue
+					}
+					changed := strings.Replace(data, "a-id", "other-id", 1)
+					if suffix == ".attempt" {
+						changed = strings.Replace(data, digest, strings.Repeat("0", 64), 1)
+					}
+					if changed == data || os.WriteFile(filepath.Join(dir, file), []byte(changed), 0600) != nil {
+						t.Fatal("fixture record not changed")
+					}
+					return
+				}
+				t.Fatal("missing test record")
+			}
 			tr := alipanPriorTransport(func(r *http.Request) (*http.Response, error) {
 				respond := func(body string) (*http.Response, error) {
 					return &http.Response{StatusCode: 200, ContentLength: int64(len(body)), Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -135,6 +177,17 @@ func TestOwnedAlipanScheduledPrior(t *testing.T) {
 					bodies++
 					if r.Method != "GET" || r.Header.Get("Authorization") != "" {
 						t.Fatal("unexpected media request")
+					}
+					if proving && !checking {
+						return nil, io.ErrUnexpectedEOF // create bound; initial readback lost
+					}
+					switch mode {
+					case "proof-late-job":
+						current = false
+					case "proof-late-record":
+						alterRecord(".bound")
+					case "proof-bytes":
+						return respond("no")
 					}
 					return respond("ok")
 				}
@@ -152,7 +205,7 @@ func TestOwnedAlipanScheduledPrior(t *testing.T) {
 				switch r.URL.Path {
 				case "/oauth/users/scopes":
 					user := account
-					if mode == "wrong-grant" {
+					if mode == "wrong-grant" || checking && (mode == "proof-account" || mode == "proof-late-account" && bodies > 1) {
 						user = "wrong"
 					}
 					return reply(map[string]any{"id": user, "scopes": []map[string]string{{"scope": "user:base"}, {"scope": "file:all:read"}, {"scope": "file:all:write"}}})
@@ -176,7 +229,13 @@ func TestOwnedAlipanScheduledPrior(t *testing.T) {
 					}
 					return reply(map[string]any{"items": rows})
 				case "/adrive/v1.0/openFile/create":
+					if checking {
+						t.Fatal("verification retried a create")
+					}
 					creates++
+					if mode == "proof-unbound" {
+						return nil, io.ErrUnexpectedEOF
+					}
 					name, _ := in["name"].(string)
 					if (name != "a.bin" && name != "z.bin") || in["parent_file_id"] != folder || in["drive_id"] != drive || in["check_name_mode"] != "refuse" {
 						t.Fatal("unexpected create")
@@ -185,7 +244,28 @@ func TestOwnedAlipanScheduledPrior(t *testing.T) {
 					files[id] = name
 					return reply(map[string]any{"drive_id": drive, "parent_file_id": folder, "file_name": name, "file_id": id, "rapid_upload": true})
 				case "/adrive/v1.0/openFile/get":
-					return reply(file(id))
+					if child && id == folder {
+						parent := startFolder
+						if checking && mode == "proof-child-moved" {
+							parent = "sibling"
+						}
+						return reply(map[string]any{"drive_id": drive, "parent_file_id": parent, "file_id": folder, "type": "folder", "name": "child"})
+					}
+					row := file(id)
+					if checking {
+						if id != "a-id" {
+							t.Fatal("did not request original file")
+						}
+						switch mode {
+						case "proof-folder":
+							row["parent_file_id"] = "other"
+						case "proof-file":
+							row["file_id"] = "other-id"
+						case "proof-size":
+							row["size"] = 3
+						}
+					}
+					return reply(row)
 				case "/adrive/v1.0/openFile/getDownloadUrl":
 					links++
 					return reply(map[string]any{"url": media + "/exact", "method": "GET", "expiration": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)})
@@ -194,7 +274,7 @@ func TestOwnedAlipanScheduledPrior(t *testing.T) {
 					return nil, ErrScope
 				}
 			})
-			c, err := NewAlipanOwnedNativeWriteProfile(api, media, "https://127.0.0.1:19202", "https://127.0.0.1:19203", "https://127.0.0.1:19204", "app", account, drive, folder, dir, marker, fp, tr)
+			c, err := NewAlipanOwnedNativeWriteProfile(api, media, "https://127.0.0.1:19202", "https://127.0.0.1:19203", "https://127.0.0.1:19204", "app", account, drive, startFolder, dir, marker, fp, tr)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -208,7 +288,14 @@ func TestOwnedAlipanScheduledPrior(t *testing.T) {
 			defer cancel()
 			c.lease = &browserLease{owner: owner, expires: time.Now().Add(time.Minute), ctx: ctx, cancel: cancel, reader: reader}
 			defer c.Disconnect(owner)
-			source, err := c.BindAlipanPairSchedule(ctx, owner, folder)
+			target := folder
+			if child {
+				target = alipanFolderHandlePrefix + strings.Repeat("a", 32)
+				c.lease.alipanFolderView = map[string]alipanFolderTarget{target: {
+					folderSelection: true, chain: []Entry{{ID: folder, Name: "child", Kind: KindFolder}},
+				}}
+			}
+			source, err := c.BindAlipanPairSchedule(ctx, owner, target)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -233,6 +320,66 @@ func TestOwnedAlipanScheduledPrior(t *testing.T) {
 					}
 					return "verified", nil
 				},
+			}
+			if proving {
+				revision := strings.Repeat("ab", 24)
+				view, proof, e := source.RunPairWithProof(ctx, work, revision)
+				if !errors.Is(e, ErrAlipanPairUploadUnknown) || !view.Stopped || view.Uploaded+view.Imported+saves != 0 {
+					t.Fatal("expected original uncertain upload", view, e)
+				}
+				session, name := owner, "a.bin"
+				switch mode {
+				case "proof-prior":
+					name = "z.bin"
+				case "proof-revision":
+					revision = strings.Repeat("ba", 24)
+				case "proof-owner":
+					session = "other-session"
+				case "proof-name":
+					name = "other.bin"
+				case "proof-reconnected":
+					c.Disconnect(owner)
+					next, stop := context.WithCancel(context.Background())
+					defer stop()
+					c.lease = &browserLease{owner: owner, expires: time.Now().Add(time.Minute), ctx: next, cancel: stop, reader: reader}
+				case "proof-record":
+					alterRecord(".bound")
+				case "proof-attempt":
+					alterRecord(".attempt")
+				case "proof-missing-bound":
+					for file := range snapshot() {
+						if strings.HasSuffix(file, ".bound") && os.Remove(filepath.Join(dir, file)) != nil {
+							t.Fatal("could not remove fixture binding")
+						}
+					}
+				case "proof-no-job":
+					current = false
+				}
+				checking = true
+				before = snapshot()
+				l0, c0, b0, r0, u0 := lists, creates, bodies, reads, links
+				e = c.VerifyAlipanPairProof(context.Background(), session, revision, name, proof, func() bool { return current })
+				if mode == "proof-exact" || mode == "proof-child" {
+					if e != nil || bodies != b0+1 || links != u0+1 {
+						t.Fatal("original binding failed", e)
+					}
+				} else if !errors.Is(e, ErrAlipanPairUnconfirmed) {
+					t.Fatal("unrelated or unconfirmed result treated as proven", e)
+				}
+				switch mode {
+				case "proof-exact", "proof-child", "proof-bytes", "proof-late-account", "proof-late-job", "proof-late-record":
+					if bodies != b0+1 || links != u0+1 {
+						t.Fatal("missing single bounded read")
+					}
+				default:
+					if bodies != b0 || links != u0 {
+						t.Fatal("content read outside original scope")
+					}
+				}
+				if lists != l0 || creates != c0 || reads != r0 || saves != 0 || mode != "proof-late-record" && !reflect.DeepEqual(snapshot(), before) {
+					t.Fatal("proof retried, transferred, listed or changed history")
+				}
+				return
 			}
 			result, err := source.RunPair(ctx, work)
 			switch mode {

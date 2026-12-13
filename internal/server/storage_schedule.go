@@ -86,6 +86,8 @@ type storageScheduleStatus struct {
 	CheckUploadReceiptRevision string `json:"checkUploadReceiptRevision,omitempty"`
 	PresetLocked               bool   `json:"presetLocked,omitempty"`
 	baiduPairProof             cloudstorage.BaiduFileDigest
+	AlipanReceiptRevision      string `json:"alipanReceiptRevision,omitempty"`
+	alipanProof                cloudstorage.AlipanPairProof
 }
 
 type scheduledAlipanBinder interface {
@@ -126,6 +128,8 @@ type storageScheduleJob struct {
 	cancel      context.CancelFunc
 	done        chan struct{}
 	status      storageScheduleStatus // all access under storageScheduleMu
+
+	alipanJobRevision string
 
 	baiduPairMedia baiduPairPlacement // private to this run; released with the source
 
@@ -229,6 +233,12 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	switch r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:] {
+	case "check":
+		if provider != alipanPairSchedule {
+			problem(w, 404, "not_found")
+			return
+		}
+		s.checkAlipanScheduledReceipt(w, r, p)
 	case "status":
 		if r.Method != "GET" || r.ContentLength != 0 {
 			problem(w, 405, "method")
@@ -241,6 +251,9 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		if j := s.storageSchedule; j != nil && j.owner.Session == p.Session && j.provider == provider {
 			state = j.status
 			original = j.baiduGrantFingerprint
+			if provider == alipanPairSchedule && !s.storageScheduleClosing && alipanHeldUpload(j, p) != "" {
+				state.AlipanReceiptRevision = j.alipanJobRevision
+			}
 			if provider == baiduPairSchedule {
 				state.CheckUploadName = ""
 				state.CheckUploadReceiptRevision = ""
@@ -338,6 +351,13 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		var receiptRevision string
 		var receiptAccount cloudstorage.BaiduPairReceiptAccount
+		if provider == alipanPairSchedule {
+			var err error
+			if receiptRevision, err = readBaiduPairReceiptRevision(rand.Reader); err != nil {
+				problem(w, http.StatusServiceUnavailable, "alipan_receipt_unavailable")
+				return
+			}
+		}
 		if provider == baiduPairSchedule {
 			// An unavailable selector must not start a job. Read it before
 			// acquiring schedule locks, contacting the provider or making a timer.
@@ -587,6 +607,9 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		j := &storageScheduleJob{provider: provider, owner: p, source: source, target: in.Destination, localName: dest, localParent: parent, cancel: cancel, done: make(chan struct{}),
 			status: storageScheduleStatus{Active: true, State: "waiting", Source: from, Target: into}}
 		j.baiduGrantFingerprint = grantFingerprint
+		if provider == alipanPairSchedule {
+			j.alipanJobRevision = receiptRevision
+		}
 		if provider == baiduPairSchedule {
 			j.baiduPairMedia = media
 			j.baiduPairPresetID = in.Preset
@@ -709,6 +732,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 			j.status.PairRows = result.PairRows
 			j.status.CheckUploadName = result.CheckUploadName
 			j.status.baiduPairProof = result.baiduPairProof
+			j.status.alipanProof = result.alipanProof
 			j.status.Copied, j.status.Kept, j.status.Skipped = result.Copied, result.Kept, result.Skipped
 			j.status.Uploaded, j.status.Imported = result.Uploaded, result.Imported
 			if j.provider == "baidu" {
@@ -937,6 +961,16 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 		work, e := s.buildBaiduPairWork(ctx, j.owner, cloudBatchTarget{Parent: j.target.Parent}, binding, active)
 		if e != nil {
 			return out, e
+		}
+		if j.provider == alipanPairSchedule {
+			source, ok := j.source.(*cloudstorage.AlipanPairSource)
+			if !ok {
+				return out, cloudstorage.ErrScope
+			}
+			result, proof, err := source.RunPairWithProof(ctx, work, j.alipanJobRevision)
+			out = regionalScheduledPairStatus(j.provider, result)
+			out.alipanProof = proof
+			return out, err
 		}
 		result, e := bound.RunPair(ctx, work)
 		return regionalScheduledPairStatus(j.provider, result), e

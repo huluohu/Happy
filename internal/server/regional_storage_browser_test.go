@@ -5249,7 +5249,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				t.Log("Alipan child pair: opening timed child pair")
 				wait("child schedule exact local folder", func() bool { return js("!!("+childPicker+")") == true })
 				cadenceStart := time.Now()
-				alipanPairReceipt := os.Getenv("HAPPY_TEST_ALIPAN_PAIR_RECEIPT") == "1"
+				alipanProof := os.Getenv("HAPPY_TEST_ALIPAN_PAIR_PROOF") == "1"
+				alipanPairReceipt := alipanProof || os.Getenv("HAPPY_TEST_ALIPAN_PAIR_RECEIPT") == "1"
 				alipanLocalBusy := os.Getenv("HAPPY_TEST_ALIPAN_PAIR_LOCAL_BUSY") == "1"
 				if alipanWallCadence {
 					fresh.storageScheduleInterval = 0
@@ -5267,12 +5268,17 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				if alipanPairReceipt {
 					const clean = "child-01-roster-verified.bin"
-					const held = "child-02-roster-uncertain.bin"
+					held, payload := "child-02-roster-uncertain.bin", "staged once with a wrong part receipt"
+					completed := int32(1)
+					if alipanProof {
+						held, payload = "child-02-proof-lost.bin", "owned bytes with a lost complete response"
+						completed = 2
+					}
 					const pending = "child-03-roster-pending.bin"
 					const inbound = "child-inbound-pending.bin"
 					c, p, f0, v := f.childCreated.Load(), f.childPut.Load(), f.childComplete.Load(), f.roster.Load()
 					stageChild(clean, "confirmed before the next upload stopped the round")
-					stageChild(held, "staged once with a wrong part receipt")
+					stageChild(held, payload)
 					stageChild(pending, "must remain queued and untouched")
 					f.mu.Lock()
 					f.files["pending-child-inbound"] = &alipanFixtureUpload{id: "pending-child-inbound", name: inbound, parent: "grandchild-folder", data: []byte(inbound)}
@@ -5287,14 +5293,20 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					})
 					snapshot, _ = readChildLocal().(map[string]any)
 					good, _ := ali.file(fmt.Sprintf("child-file-%d", c+1))
-					if f.childCreated.Load() != c+2 || f.childPut.Load() != p+2 || f.childComplete.Load() != f0+1 || f.roster.Load() != v+2 ||
+					if f.childCreated.Load() != c+2 || f.childPut.Load() != p+2 || f.childComplete.Load() != f0+completed || f.roster.Load() != v+2 ||
 						string(good) != "confirmed before the next upload stopped the round" || snapshot[inbound] != nil || snapshot["child-good.bin"] != "exact selected child payload" {
 						t.Fatal("stopped round lost a confirmed transfer or touched another file", snapshot)
 					}
 					callsAfterStop := ali.calls.Load()
 					time.Sleep(8500 * time.Millisecond)
-					if ali.calls.Load() != callsAfterStop || f.childComplete.Load() != f0+1 {
+					if ali.calls.Load() != callsAfterStop || f.childComplete.Load() != f0+completed {
 						t.Fatal("stopped round resumed or finalized a held upload")
+					}
+					if alipanProof {
+						ali.checkHeldSchedule(t, js, wait, held)
+						if f.childCreated.Load() != c+2 || f.childPut.Load() != p+2 || f.childComplete.Load() != f0+2 || f.roster.Load() != v+2 {
+							t.Fatal("checking the original receipt retried a write")
+						}
 					}
 					t.Log("Alipan real Chromium timed pair: retained earlier verified transfers, identified the uncertain upload and untouched later steps, stopped without another provider call")
 					return

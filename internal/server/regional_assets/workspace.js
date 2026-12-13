@@ -184,7 +184,47 @@
       const requireSavedResume=(ref115||ali)&&pair;
       let preset=null,presetLoaded=false,scheduleActive=false,presetGeneration=0;
       const alipanPair=ali&&pair;
-      let alipanReceipt=null;
+      let alipanReceipt=null,alipanCheckKey=null;
+      const showAlipanCheck=view=>{
+        const panel=schedulePanel.querySelector("[data-alipan-job-check]");
+        if(!panel)return;
+        const unknown=view?.pairRows?.filter(r=>r.state==="unknown");
+        const revision=view?.alipanReceiptRevision;
+        const eligible=scheduleConnected&&view?.active===false&&view.state==="alipan-upload-unknown"&&
+          typeof revision==="string"&&/^[a-f0-9]{48}$/.test(revision)&&
+          unknown?.length===1&&unknown[0].direction==="upload";
+        const key=eligible?JSON.stringify([pageGeneration,view]):null;
+        if(key===alipanCheckKey)return;
+        alipanCheckKey=key;
+        panel.replaceChildren();
+        if(!eligible)return;
+        const name=unknown[0].name, generation=pageGeneration;
+        let busy=false;
+        const current=()=>key===alipanCheckKey&&generation===pageGeneration&&
+          check.isConnected&&scheduleConnected&&!scheduleMutation;
+        const check=button(panel,t("alipanCheck")+" · "+name,async()=>{
+          if(busy||!current()||document.hidden)return;
+          busy=true;
+          result.textContent=t("checking");delete result.dataset.outcome;
+          let verified=false;
+          try{
+            // The server resolves the original upload. No name, path or
+            // provider selector from this page can retarget that receipt.
+            const reply=await req(provider,route+"/check",{receiptRevision:revision});
+            const data=await reply.json();
+            verified=reply.status===200&&!reply.redirected&&data?.state==="verified"&&
+              data.receiptRevision===revision&&Object.keys(data).length===2;
+          }catch{ /* A failed check never resolves an unknown upload. */ }
+          finally{busy=false;}
+          if(!current())return;
+          result.dataset.outcome=verified?"verified":"unknown";
+          result.textContent=name+" · "+t(verified?"alipanCheckVerified":"alipanCheckUnknown");
+        });
+        check.dataset.scheduleProof="";
+        const result=add(panel,"p");
+        result.dataset.scheduleProofResult="";
+        result.setAttribute("role","status");
+      };
       const alipanReady=()=>alipanReceipt!==null&&scheduleConnected&&!scheduleActive&&!scheduleMutation;
       const observeAlipan=receipt=>{
         if(receipt!==alipanReceipt){
@@ -591,7 +631,7 @@
             statusReply=await req(provider,route+"/status");
             result=await statusReply.json();
           }catch(error){
-            if(alipanPair&&currentRead())observeAlipan(null);
+            if(alipanPair&&currentRead()){observeAlipan(null);showAlipanCheck(null);}
             // The mount can disappear before the first poll or after an idle
             // view. Neither proves the absence of a worker in this session.
             if(baiduPair&&currentRead()&&error.status===404&&!localPairOnly){
@@ -631,7 +671,7 @@
                (result.pairRows!==undefined&&(!Array.isArray(result.pairRows)||!result.pairRows.every(row=>
                  typeof row?.name==="string"&&row.name&&["upload","import"].includes(row.direction)&&
                  ["verified","kept","unknown","not-started"].includes(row.state))))){
-              observeAlipan(null);
+              observeAlipan(null);showAlipanCheck(null);
               return;
             }
             // Show valid stopped/error rows independently of restart eligibility.
@@ -639,6 +679,7 @@
               "check-remote-roster","alipan-scope-stopped"].includes(result.state)&&
               !result.pairRows?.some(row=>row.state==="unknown");
             observeAlipan(eligible?JSON.stringify(result):null);
+            showAlipanCheck(result);
           }
           if(restorePending&&(statusReply.status!==200||statusReply.redirected||
               typeof result?.active!=="boolean"||!(result.presetLocked===undefined||typeof result.presetLocked==="boolean")))return;
@@ -849,7 +890,7 @@
         scheduleGrant=typeof state.baiduDirectoryGrant==="string"?state.baiduDirectoryGrant:null;
         scheduleSelection="";
         lastUploadIssue=null;
-        if(alipanPair){alipanReceipt=null;scheduleStatusRead=null;}
+        if(alipanPair){alipanReceipt=null;alipanCheckKey=null;scheduleStatusRead=null;}
         if(baiduOutbound)scheduleStatusRead=null; // Let the replacement view read its receipt immediately.
         scheduledCheck=null;
         scheduleEnabled=(open115&&!pair&&!outbound&&state.available)||(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
@@ -870,7 +911,10 @@
         receipt.setAttribute("role","status");receipt.dataset.scheduleReceipt="";
         if(quark&&outbound)add(schedulePanel,"ul").dataset.quarkOutboundRows="";
         if(quark&&pair)add(schedulePanel,"ul").dataset.quarkTimedPairRows="";
-        if(ali&&pair)add(schedulePanel,"ul").dataset.alipanTimedPairRows="";
+        if(alipanPair){
+          add(schedulePanel,"ul").dataset.alipanTimedPairRows="";
+          add(schedulePanel,"div").dataset.alipanJobCheck="";
+        }
         if(pair&&(provider==="baidu"||ref115))add(schedulePanel,"ul").dataset.regionalTimedPairRows="";
         if(baiduPair||baiduOutbound)add(schedulePanel,"div").dataset.baiduScheduledRecovery="";
         const choose=button(schedulePanel,t("baiduScheduleChoose"),()=>{
@@ -1133,6 +1177,9 @@
       if(provider==="baidu" || (open115&&!pair&&!outbound) || quark || ((ref115||ali)&&pair))window.setInterval(()=>showScheduledImport().catch(()=>{}),1500);
       scheduleView.selectRemote=(selection,path)=>{
         if(!ali||!pair)return;
+        // A new listing invalidates the prior button before the next local job poll.
+        // Only a fresh status may offer the original read; never replay it here.
+        if(selection===null)showAlipanCheck(null);
         scheduleSelection=selection;
         scheduleFolder=path;
         schedulePick++;

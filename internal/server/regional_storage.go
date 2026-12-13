@@ -323,13 +323,13 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if provider == "alipan-reference" {
 		switch action {
-		case "list", "begin", "complete", "download", "disconnect", "import", "folder/list", "qr/poll", "write/preview", "write/commit", "write/check", "pair/preview", "pair/commit", "pair-schedule/status", "pair-schedule/start", "pair-schedule/stop":
+		case "list", "begin", "complete", "download", "disconnect", "import", "folder/list", "qr/poll", "write/preview", "write/commit", "write/check", "pair/preview", "pair/commit", "pair-schedule/status", "pair-schedule/start", "pair-schedule/stop", "pair-schedule/check":
 		default:
 			problem(w, 404, "not_found")
 			return
 		}
 	}
-	if provider == "alipan-reference" && (action == "pair-schedule/status" || action == "pair-schedule/start" || action == "pair-schedule/stop") {
+	if provider == "alipan-reference" && (action == "pair-schedule/status" || action == "pair-schedule/start" || action == "pair-schedule/stop" || action == "pair-schedule/check") {
 		if !c.Status(p.Session).AlipanWrite {
 			problem(w, 404, "cloud_storage_unavailable")
 			return

@@ -30,7 +30,12 @@ type alipanOwnedSchedulePause struct {
 	entered, cancelled chan struct{}
 }
 
+type alipanProofReadPause struct {
+	entered, release chan struct{}
+}
+
 type alipanBrowserFixture struct {
+	proofPause                                                     atomic.Pointer[alipanProofReadPause]
 	nativeWriter                                                   bool
 	profileData                                                    string
 	profileFile                                                    string
@@ -87,6 +92,14 @@ func newAlipanBrowserFixture(t *testing.T, origin string, enableWrite ...bool) *
 		if a.mediaRedirect.Load() {
 			http.Redirect(w, r, a.unlisted.URL+"/redirected", http.StatusFound)
 			return
+		}
+		if pause := a.proofPause.Swap(nil); pause != nil {
+			close(pause.entered)
+			select {
+			case <-pause.release:
+			case <-r.Context().Done():
+				return
+			}
 		}
 		if id == "Nested" && a.childMoveDuringRead.Swap(false) {
 			a.childMoved.Store(true)
@@ -566,5 +579,90 @@ func TestAlipanQRDisconnectCancelsInflightScopeCheck(t *testing.T) {
 	}
 	if _, err := c.List(ctx, "owner-session"); err == nil || a.calls.Load() != before {
 		t.Fatal("list accessed provider after disconnect")
+	}
+}
+
+func (a *alipanBrowserFixture) checkHeldSchedule(t *testing.T, js func(string) any, wait func(string, func() bool), held string) {
+	t.Helper()
+	const panel = "#provider-alipan-reference [data-schedule-direction=pair]"
+	const check = panel + " [data-schedule-proof]"
+	const result = panel + " [data-schedule-proof-result]"
+	wait("proof of original uncertain upload", func() bool {
+		return js(`document.querySelector("`+check+`")?.textContent.includes("`+held+`")`) == true
+	})
+	const prelude = `(async()=>{
+	 const {sessionStamp}=await(await fetch("/api/state")).json();
+	 const headers={"Content-Type":"application/json","X-Happy-Session":sessionStamp};
+	 const url="/api/cloud-storage/alipan-reference/pair-schedule/";
+	 const receipt=await(await fetch(url+"status",{headers})).json();
+	 const receiptRevision=receipt.alipanReceiptRevision;
+	 if(!/^[a-f0-9]{48}$/.test(receiptRevision))return false;
+	 const send=(obj,h=headers)=>fetch(url+"check",{method:"POST",headers:h,body:JSON.stringify(obj)});
+	 const matches=(v,state)=>v.receiptRevision===receiptRevision&&v.state===state&&Object.keys(v).length===2;
+	`
+	before, bytes := a.calls.Load(), a.transfers.Load()
+	if js(prelude+`
+	 const other=(receiptRevision[0]==="0"?"1":"0")+receiptRevision.slice(1);
+	 return (await send({receiptRevision:other})).status===412&&
+	   (await send({name:"child-02-proof-lost.bin",receiptRevision})).status===400&&
+	   (await send({receiptRevision},{...headers,"X-Happy-Session":"not-current"})).status===401&&
+	   (await fetch(url+"check",{headers})).status===405;
+	})()`) != true || a.calls.Load() != before {
+		t.Fatal("invalid revision, selector, session or method reached the provider")
+	}
+	a.childMoved.Store(true)
+	if js(prelude+`
+	 const response=await send({receiptRevision});
+	 return response.status===200&&matches(await response.json(),"unknown");
+	})()`) != true || a.transfers.Load() != bytes {
+		t.Fatal("moved directory exposed proof or read bytes")
+	}
+	a.childMoved.Store(false)
+	js(`document.querySelector("` + check + `").click()`)
+	wait("only the original child is verified", func() bool {
+		return js(`document.querySelector("`+result+`")?.dataset.outcome==="verified"`) == true
+	})
+	if a.transfers.Load() != bytes+1 || js(prelude+`
+	 const panel=document.querySelector("`+panel+`");
+	 const held=panel.querySelector("[data-alipan-timed-pair-rows] [data-outcome=unknown]");
+	 return held?.textContent.includes("child-02-proof-lost.bin")&&receipt.state==="alipan-upload-unknown"&&
+	   receipt.totalUploaded===1&&receipt.totalImported===0&&!receipt.active&&
+	   panel.querySelector("[data-schedule-choose]").hidden&&!panel.querySelector("[data-schedule-start]")&&
+	   !JSON.stringify(receipt).includes("grandchild-folder");
+	})()`) != true {
+		t.Fatal("verification changed the historical row, counters or restart controls")
+	}
+	if js(prelude+`
+	 const response=await send({receiptRevision});
+	 return response.status===200&&matches(await response.json(),"verified");
+	})()`) != true || a.transfers.Load() != bytes+2 {
+		t.Fatal("verification must return only the same revision and observation")
+	}
+
+	// Retire the actual owner session while the provider holds the body.
+	// Do not model logout by changing a local JavaScript flag.
+	pause := &alipanProofReadPause{entered: make(chan struct{}), release: make(chan struct{})}
+	a.proofPause.Store(pause)
+	func() {
+		defer close(pause.release)
+		if js(prelude+`
+		  window.heldProof=send({receiptRevision}).then(async r=>[r.status,await r.text()]);
+		  return true;
+		})()`) != true {
+			t.Fatal("could not start original proof read")
+		}
+		select {
+		case <-pause.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("provider body did not enter the test gate")
+		}
+		if js(`(async()=>{const r=await fetch("/api/logout",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});return r.ok})()`) != true {
+			t.Fatal("failed to retire the owner session")
+		}
+	}()
+	if js(`(async()=>{const [status,raw]=await window.heldProof;
+	 return status===401&&!raw.includes("verified")&&!raw.includes("receiptRevision")&&!raw.includes("child-02-proof-lost.bin");
+	})()`) != true {
+		t.Fatal("late provider result escaped after the owner logged out")
 	}
 }

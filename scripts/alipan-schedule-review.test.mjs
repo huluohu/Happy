@@ -34,7 +34,10 @@ const blocked=["future-terminal","check-local","check-remote","check-prior","aut
  "pair-media-unavailable","pair-local-record-unverified","pair-round-limit","pair-stopped",
  "alipan-upload-unknown","alipan-scope-stopped","check-remote-roster","stopped-unknown"];
 const restartable=["fresh-pair-stopped","fresh-check-remote-roster","fresh-alipan-scope-stopped"];
-for (const mode of [...blocked,...restartable,"future-no-rows","future-running","idle-positive-count","unresolved-no-row","safe-stopped","safe-complete","safe-after-issue","idle","active","stopped","uncertain","repeat","changed","late-folder","first-read","late-start","saved","saved-active","changed-before-click","unavailable","malformed","pending-issue","recovered","different-window","malformed-row","unknown-state"]) {
+const checks=["proof-nav","proof-nav-late","proof-nav-retired","proof-nav-replaced","proof-verified","proof-unknown","proof-offline","proof-denied","proof-no-revision","proof-invalid",
+ "proof-import","proof-multiple","proof-active","proof-changed-reply","proof-late","proof-detached","proof-late-outage",
+ "proof-repeated","proof-hidden","proof-other-state","proof-child","proof-extra"];
+for (const mode of [...checks,...blocked,...restartable,"future-no-rows","future-running","idle-positive-count","unresolved-no-row","safe-stopped","safe-complete","safe-after-issue","idle","active","stopped","uncertain","repeat","changed","late-folder","first-read","late-start","saved","saved-active","changed-before-click","unavailable","malformed","pending-issue","recovered","different-window","malformed-row","unknown-state"]) {
  test("Alipan reference pair schedule: "+mode,async()=>{
   const body=new Element("body"),root=new Element("main"),notice=new Element("p");
   body.append(root);body.append(notice);
@@ -46,12 +49,24 @@ for (const mode of [...blocked,...restartable,"future-no-rows","future-running",
   const idle={active:false,state:"idle",rounds:0,uploaded:0,imported:0,kept:0,totalUploaded:0,totalImported:0};
   const active={...idle,state:"scanning",active:true,source:"local",destination:"approved",windowEnds:"2026-12-13T08:55:00Z"};
   const issue={...active,active:false,state:"alipan-upload-unknown",pairRows:[row]};
+  const revision="a".repeat(48);
+  const original={...issue,alipanReceiptRevision:revision};
   const saved=mode.startsWith("saved");
   const selection="ali-view."+"a".repeat(32);
   const preset={id:"f".repeat(48),remote:"approved / docs",local:{id:"root",revision:3,name:"local",parent:""}};
   const completed={...active,state:"complete",active:false,rounds:1,uploaded:1,totalUploaded:1};
   const stopped={...completed,state:"stopped",pairRows:[{...row,state:"verified"}]};
   let status=mode==="safe-complete"?completed:["repeat","changed","safe-stopped","different-window"].includes(mode)?stopped:idle;
+  if(checks.includes(mode)){
+   status=original;
+   if(mode==="proof-no-revision")status=issue;
+   if(mode==="proof-invalid")status={...original,alipanReceiptRevision:revision.slice(1)};
+   if(mode==="proof-import")status={...original,pairRows:[{...row,direction:"import"}]};
+   if(mode==="proof-multiple")status={...original,pairRows:[row,{...row,name:"b.bin"}]};
+   if(mode==="proof-active")status={...original,active:true};
+   if(mode==="proof-other-state")status={...original,state:"pair-stopped"};
+   if(mode==="proof-child")status={...original,destination:"approved / child"};
+  }
   const next=()=>new Promise(resolve=>setImmediate(resolve));
   const deferred=()=>{let done;const promise=new Promise(resolve=>{done=resolve});return {promise,done}};
   const hold=deferred();
@@ -79,13 +94,90 @@ for (const mode of [...blocked,...restartable,"future-no-rows","future-running",
     return reply(status);
    }
    calls.push([op,JSON.parse(init.body)]);
+   if(op==="pair-schedule/check"){
+    if(["proof-late","proof-late-outage","proof-repeated","proof-nav-late"].includes(mode))await hold.promise;
+    if(mode==="proof-offline")throw Error("offline");
+    if(mode==="proof-denied")return {ok:false,status:412};
+    if(mode==="proof-extra")return reply({receiptRevision:revision,state:"verified",name:"b.bin"});
+    return reply({receiptRevision:mode==="proof-changed-reply"?"b".repeat(48):revision,state:mode==="proof-unknown"?"unknown":"verified"});
+   }
    if(mode==="late-start")await hold.promise;
    return reply(active);
   };
+  const doc={body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)};
   await vm.runInNewContext(source,{fetch,queueMicrotask,structuredClone,window:{clearTimeout(){},setInterval:fn=>ticks.push(fn)},
-   document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)}});
+   document:doc});
   await next();
   const poll=async state=>{status=state;await Promise.all(ticks.map(fn=>fn()));await next()};
+  if(checks.includes(mode)){
+   assert.deepEqual(calls,[]);
+   const check=action("proof"),result=()=>action("proof-result");
+   assert.equal(action("choose").hidden,true);
+   if(["proof-no-revision","proof-invalid","proof-import","proof-multiple","proof-active","proof-other-state"].includes(mode)){
+    assert.equal(check,null);return;
+   }
+   assert.ok(check?.textContent.includes(row.name));
+   const replacement={...original,alipanReceiptRevision:"b".repeat(48)};
+   if(mode.startsWith("proof-nav")){
+    const request=check.click();
+    if(mode!=="proof-nav-late"){
+     await request;
+     assert.equal(result().dataset.outcome,"verified");
+    }
+    const first=[["pair-schedule/check",{receiptRevision:revision}]];
+    assert.deepEqual(calls,first);
+    await pane().all().find(n=>n.dataset.action==="alipan-reference-browse").click();
+    assert.equal(action("proof"),null,"the previous review must disappear before the next poll");
+    assert.equal(result(),null);
+    await pane().all().find(n=>n.dataset.action==="alipan-folder-open").click();
+    await next();
+    hold.done();await request;await check.click();
+    assert.equal(action("proof"),null);
+    assert.equal(result(),null);
+    assert.deepEqual(calls,first,"navigation must not recheck the provider");
+    await poll(mode==="proof-nav-retired"?issue:mode==="proof-nav-replaced"?replacement:original);
+    assert.equal(action("choose").hidden,true);
+    assert.equal(action("start"),null);
+    assert.equal(action("receipt").dataset.state,"alipan-upload-unknown");
+    assert.deepEqual(calls,first);
+    if(mode==="proof-nav-retired"){
+     assert.equal(action("proof"),null);assert.equal(result(),null);return;
+    }
+    const fresh=action("proof");
+    assert.ok(fresh&&fresh!==check);
+    assert.equal(result().dataset.outcome,undefined);
+    await check.click();
+    assert.deepEqual(calls,first);
+    if(mode==="proof-nav-replaced")return;
+    await fresh.click();
+    assert.deepEqual(calls,[...first,...first]);
+    assert.equal(result().dataset.outcome,"verified");
+    assert.equal(action("start"),null);
+    return;
+   }
+   if(mode==="proof-detached")await poll(replacement);
+   if(mode==="proof-hidden")doc.hidden=true;
+   const request=check.click();
+   if(mode==="proof-detached"||mode==="proof-hidden"){await request;assert.deepEqual(calls,[]);return}
+   if(mode==="proof-late")await poll(replacement);
+   if(mode==="proof-late-outage")await poll(null);
+   if(mode==="proof-repeated"){await poll(original);await check.click()}
+   hold.done();await request;
+   assert.deepEqual(calls,[["pair-schedule/check",{receiptRevision:revision}]]);
+   if(mode==="proof-late"||mode==="proof-late-outage"){
+    assert.notEqual(result()?.dataset.outcome,"verified");return;
+   }
+   const expected=["proof-verified","proof-repeated","proof-child"].includes(mode)?"verified":"unknown";
+   assert.equal(result()?.dataset.outcome,expected);
+   assert.ok(result().textContent.includes(row.name));
+   await poll(status);
+   assert.equal(result()?.dataset.outcome,expected);
+   assert.equal(action("receipt").dataset.state,"alipan-upload-unknown");
+   assert.ok(panel().all().some(n=>n.tag==="li"&&n.dataset.outcome==="unknown"));
+   assert.equal(action("choose").hidden,true);
+   assert.equal(action("start"),null);
+   assert.equal(calls.length,1);return;
+  }
   if(mode==="first-read"){
    assert.equal(action("choose").hidden,true);
    status=active;hold.done();await next();
