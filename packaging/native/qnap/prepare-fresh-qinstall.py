@@ -288,6 +288,84 @@ def guard_unregistration(vendor):
     return vendor
 
 
+
+# These tests are embedded in QDK's here-document. Expand the physical
+# installation name and identity once, not the uninstaller's shell variables.
+TREE_BOUNDARY = rb"""
+happy_qdk_removal_ready() (
+    root="$SYS_QPKG_DIR"
+    installed="$identity"
+""" + rb"""
+    happy_qdk_links_match || exit 1
+    [ -n "$installed" ] && [ -d "$root" ] && [ ! -L "$root" ] &&
+        [ "$(CDPATH= cd -P "$root" && pwd -P)" = "$root" ] &&
+        [ "$(/bin/stat -c '%d:%i' "$root")" = "$installed" ] || exit 1
+    # A bind mount can have the same device number as the package.
+    # Compare complete, decoded mount points, not devices or substrings.
+    LC_ALL=C HAPPY_PACKAGE="$root" /bin/awk '
+        BEGIN {
+            pkg = ENVIRON["HAPPY_PACKAGE"]
+            slash = sprintf("%c", 92)
+            charmap["040"]=" "; charmap["011"]=sprintf("%c",9)
+            charmap["012"]=sprintf("%c",10); charmap["134"]=slash
+        }
+        function decoded(s,    pos, out, code) {
+            while ((pos=index(s,slash)) != 0) {
+                code=substr(s,pos+1,3)
+                if (!(code in charmap)) { bad=1; return "" }
+                out=out substr(s,1,pos-1) charmap[code]
+                s=substr(s,pos+4)
+            }
+            return out s
+        }
+        {
+            for (i=7; i<=NF && $i!="-"; i++) {}
+            if (i+3!=NF || $1!~/^[0-9]+$/ || $2!~/^[0-9]+$/ || $3!~/^[0-9]+:[0-9]+$/ ||
+                substr($4,1,1)!="/" || substr($5,1,1)!="/") { bad=1; exit }
+            point=decoded($5)
+            if (point=="/") root_seen=1
+            if (point==pkg || index(point,pkg "/")==1) { bad=1; exit }
+        }
+        END { exit (bad || !root_seen || substr(pkg,1,1)!="/") }
+    ' < /proc/self/mountinfo || exit 1
+    [ ! -L "$root" ] && [ "$(CDPATH= cd -P "$root" && pwd -P)" = "$root" ] &&
+        [ "$(/bin/stat -c '%d:%i' "$root")" = "$installed" ]
+)
+""".replace(b"$", rb"\$")
+
+OLD_TREE_CLEANUP = rb"""if which rsync >/dev/null 2>&1; then
+	$CMD_MKDIR -p /tmp/qpkg_blankdir
+	rsync -a --delete /tmp/qpkg_blankdir "$SYS_QPKG_DIR"
+	$CMD_RM -fr "$SYS_QPKG_DIR"
+fi
+$CMD_RM -fr "$SYS_QPKG_DIR"
+"""
+# No second recursive pass after the original package root is gone.
+CHECKED_TREE_CLEANUP = rb"""happy_qdk_removal_ready || exit 1
+if which rsync >/dev/null 2>&1; then
+    $CMD_MKDIR -p /tmp/qpkg_blankdir || exit 1
+    happy_qdk_removal_ready || exit 1
+    rsync -a --delete /tmp/qpkg_blankdir "$SYS_QPKG_DIR" || exit 1
+fi
+happy_qdk_removal_ready || exit 1
+$CMD_RM -fr "$SYS_QPKG_DIR" || exit 1
+"""
+
+
+def guard_removal_tree(vendor):
+    loop = b"for action in stop remove; do\n        happy_qdk_links_match || exit 1\n"
+    for old, new in (
+        (LINK_CHECKS, LINK_CHECKS + TREE_BOUNDARY),
+        (b"\n$CMD_SLEEP 5\n$CMD_SYNC\n", b"\n$CMD_SLEEP 5 || exit 1\n$CMD_SYNC || exit 1\n"),
+        (loop, loop.replace(b"happy_qdk_links_match", b"happy_qdk_removal_ready")),
+        (CHECKED_PRE_REMOVE, b"\nhappy_qdk_removal_ready || exit 1\n" + CHECKED_PRE_REMOVE),
+        (CLEANUP_HEADER + OLD_TREE_CLEANUP, CLEANUP_HEADER + CHECKED_TREE_CLEANUP),
+    ):
+        QDK.need(vendor.count(old) == 1, "unexpected QDK package-tree removal")
+        vendor = vendor.replace(old, new, 1)
+    return vendor
+
+
 # QDK copies qpkg.cfg into the control archive. Clear inherited state
 # before sourcing that reviewed file. A missing marker cannot convert a
 # staged local actor into an ordinary auto-start installation.
@@ -376,6 +454,7 @@ create_uninstall_script() (
     work="$SYS_QPKG_DIR/.happy-remove-stage"
     /bin/mkdir "$work" || exit 1
     draft="$work/script"
+    identity=$(/bin/stat -c '%d:%i' "$SYS_QPKG_DIR") || exit 1
     "$CMD_CAT" > "$draft" <<-EOF || exit 1
 """
 REMOVAL_PUBLISH = rb"""
@@ -442,7 +521,7 @@ def patch_approved(vendor, guard):
     QDK.need(QDK.digest(vendor) == INSTALLER_SHA256, "vendor installer is not the exact QDK 2.5.4 input")
     vendor = guard_firmware_read(vendor)
     cooked = guard_unregistration(guard_callback_results(guard_registration(insert_guard(vendor, guard))))
-    return guard_removal_writer(guard_local_actor(cooked))
+    return guard_removal_writer(guard_local_actor(guard_removal_tree(cooked)))
 
 
 def write_output(output, raw):

@@ -268,7 +268,18 @@ entries to force an installation.
 
 The guarded QDK 2.5.4 uninstaller requires the exact service, startup and
 shutdown links registered by this build. Before each service callback and
-before package cleanup it checks those link targets. A missing or changed
+before package cleanup it checks those link targets. Newly generated
+uninstallers also check the physical package path, its original device
+and inode, and the current mount table. An unreadable or ambiguous table,
+a mount on the package directory or below it (including a bind mount),
+or a changed directory identity blocks further cleanup. A mount on a
+parent volume is normal. Even a device number change after reboot can
+require manual review; do not edit the guard to force removal. These
+checks cover this script only, not separate manager actions, vendor hooks
+or a mount introduced after a check. Cleanup errors can leave a partial
+installation and must not be treated as rollback.
+
+A missing or changed
 link, failed stop or failed remove blocks cleanup. Service deregistration
 addresses only `QS101Happy`, `QK899Happy` and `Happy.sh`, not other
 packages with a similar suffix. This requires exclusive maintenance;

@@ -85,3 +85,73 @@ class Unregister(unittest.TestCase):
                 link.unlink()
                 link.with_suffix(".saved").rename(link)
         check(["stop", "remove"], 'mv "$SYS_STARTUP_DIR/QS101Happy" "$SYS_STARTUP_DIR/moved"')
+
+    def test_package_mounts_or_directory_changes_block_recursive_removal(self):
+        self.service.symlink_to(self.hook)
+        self.boot.symlink_to(self.service)
+        self.shutdown.symlink_to(self.service)
+        self.hook.write_text('#!/bin/sh\necho "$1"\nif [ "$MODE" = stop ]; then printf "%s" "$NESTED" >> "$MOUNTS"; fi\n')
+        root = self.package.parent
+        mounts = root/"fixture.mountinfo"
+        def row(path, number=8):
+            return f"{number} 1 8:2 / {path} rw shared:4 - ext4 /dev/example rw\n"
+        normal = row("/", 1) + row(root, 2) + row(str(self.package)+"Extra", 3)
+        normal += row(str(root)+r"/Family\040Files/Happy", 4) + row(root/"state", 5)
+        nested = row(str(self.package)+r"/My\040Files/Example\134Child")
+        template = (guard.CHECKED_CALLBACKS + guard.CHECKED_PRE_REMOVE +
+                    guard.CLEANUP_HEADER + guard.OLD_TREE_CLEANUP + guard.REMOVE_LINKS)
+        checked = guard.guard_removal_tree(guard.guard_unregistration(template))
+        self.assertEqual(checked.count(b'$CMD_RM -fr "$SYS_QPKG_DIR"'), 1)
+        self.assertEqual(checked.count(b'rsync -a --delete /tmp/qpkg_blankdir "$SYS_QPKG_DIR"'), 1)
+        # All cleanup tools are inert traces; no vendor binary or mount.
+        checked = checked.replace(b"/proc/self/mountinfo", str(mounts).encode())
+        checked = checked.replace(b"rsync -a --delete", b"trace_copy -a --delete")
+        generate = b'identity=$(/bin/stat -c "%d:%i" "$SYS_QPKG_DIR")\ncat <<-EOF\n'+checked+b"\nEOF\n"
+        script = subprocess.run(["/bin/sh"], input=generate, env=dict(
+            self.env, CMD_MKDIR="trace_mkdir", CMD_SYNC="trace_sync", PKG_PRE_REMOVE="before_cleanup"),
+            capture_output=True, check=True, timeout=3).stdout
+        trace = rb"""
+which(){ [ "$MODE" != no_copy ]; }
+trace_sync(){ [ "$MODE" != sync ]; }
+before_cleanup(){ if [ "$MODE" = late ]; then printf '%s' "$NESTED" >> "$MOUNTS"; fi; }
+trace_mkdir(){
+    echo mkdir
+    if [ "$MODE" = during ]; then printf '%s' "$NESTED" >> "$MOUNTS"; fi
+    [ "$MODE" != mkdir ]
+}
+trace_copy(){
+    echo copy
+    if [ "$MODE" = after ]; then printf '%s' "$NESTED" >> "$MOUNTS"; fi
+    [ "$MODE" != copy ]
+}
+trace_only(){ echo "$1"; [ "$MODE" != tree ]; }
+"""
+        def check(data, expected, mode="", ok=False):
+            if data is not None:
+                mounts.write_text(data)
+            result = subprocess.run(["/bin/sh"], input=trace+script, capture_output=True, timeout=4,
+                                    env=dict(self.env, MODE=mode, MOUNTS=str(mounts), NESTED=nested))
+            self.assertEqual(result.returncode == 0, ok, result.stderr)
+            self.assertEqual(result.stdout.decode().splitlines(), expected)
+        callbacks = ["stop", "remove"]
+        tail = ["-fr", "-f", "-f", "-f"]
+        for invalid in (None, "", "broken\n", row(root), normal + row(self.package), normal + nested,
+                        normal + row(str(self.package)+r"/bad\999"), normal + "8 1 8:2 / /bad rw\n"):
+            with self.subTest(invalid=invalid):
+                check(invalid, [])
+        check(normal, callbacks + ["mkdir", "copy"] + tail, ok=True)
+        check(normal, callbacks + tail, mode="no_copy", ok=True)
+        check(normal, ["stop"], mode="stop")
+        for mode, events in (("sync", []), ("late", []), ("mkdir", ["mkdir"]), ("during", ["mkdir"]),
+                             ("copy", ["mkdir", "copy"]), ("after", ["mkdir", "copy"]),
+                             ("tree", ["mkdir", "copy", "-fr"])):
+            with self.subTest(mode=mode):
+                check(normal, callbacks + events, mode=mode)
+        self.package.rename(root/"retained")
+        self.package.symlink_to(root/"retained", target_is_directory=True)
+        check(normal, [])
+        self.package.rename(root/"saved-link")
+        self.package.mkdir()
+        self.hook.write_bytes((root/"retained/Happy.sh").read_bytes())
+        self.hook.chmod(0o755)
+        check(normal, [])
