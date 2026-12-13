@@ -97,16 +97,9 @@ def check_media_mount(app, root):
     require(found)
 
 
-def enrolled_media(app, target, exe, *, expected=None):
-    manifest = app/"file-folders-enrolled-v1.json"
-    try:
-        manifest.lstat()
-    except FileNotFoundError:
-        return []
-    with regular(manifest, {os.getuid()}, 0o600, 4096) as stream:
-        raw = stream.read(4097)
-    require(expected is None or raw == expected)
+def decode_enrollment(raw):
     registration = json.loads(raw)
+    require(type(registration) is dict)
     binding = {key: registration[key] for key in ("store", "owner", "epoch")}
     require(re.fullmatch("fs-[0-9a-f]{32}", binding["store"])
             and all(re.fullmatch("[0-9a-f]{64}", binding[key]) for key in ("owner", "epoch")))
@@ -116,6 +109,20 @@ def enrolled_media(app, target, exe, *, expected=None):
     encoded = json.dumps(binding, separators=(",", ":")).encode()
     if "mediaRoot" not in registration:
         require(raw == encoded)
+    return registration, binding, encoded
+
+
+def enrolled_media(app, target, exe, *, expected=None):
+    manifest = app/"file-folders-enrolled-v1.json"
+    try:
+        manifest.lstat()
+    except FileNotFoundError:
+        return []
+    with regular(manifest, {os.getuid()}, 0o600, 4096) as stream:
+        raw = stream.read(4097)
+    require(expected is None or raw == expected)
+    registration, binding, encoded = decode_enrollment(raw)
+    if "mediaRoot" not in registration:
         return []  # Existing single-volume enrollment.
     path = registration["mediaRoot"]
     require(list(registration) == [*binding, "mediaRoot"] and type(path) is str and path.startswith("/")
@@ -415,8 +422,9 @@ def check_outgoing_media(app, target, pin, state):
     with regular(path, {os.getuid()}, 0o600, 4096) as source:
         require(os.path.samestat(initial, os.fstat(source.fileno())))
         raw = source.read(4097)
-        registration = json.loads(raw)
-        require(type(registration) is dict)
+        # Missing media keys imply local storage only for a canonical
+        # registration that the launcher itself would admit.
+        registration, _, _ = decode_enrollment(raw)
         # mediaRoot also exists on legacy external libraries. The profile
         # selects larger file limits, not whether the disk must be present.
         if "mediaRoot" in registration or "largeMediaProfile" in registration:

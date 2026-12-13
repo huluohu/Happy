@@ -688,6 +688,27 @@ exec /bin/sleep 40
         self.registration()  # Legacy single-volume install.
         self.assertEqual(self.invoke("preuninst", "UPGRADE"), 0)
 
+    def test_upgrade_only_accepts_a_launchable_single_volume_registration(self):
+        self.install()
+        self.enroll()
+        self.assertEqual(self.invoke("preuninst", "UPGRADE"), 0)  # Never enrolled.
+        manifest = self.registration()
+        raw = manifest.read_bytes()
+        for invalid in (b"{}", raw+b"\n", raw[:-1]+b',"mediaRot":"/missing"}',
+                        raw.replace(b'"owner":', b'"owner":"duplicate","owner":'),
+                        raw.replace(b'"store":"fs-', b'"store":"xx-'),
+                        raw.replace(b'"epoch":', b'"unknown":')):
+            with self.subTest(invalid=invalid):
+                manifest.write_bytes(invalid)
+                before = {p: p.read_bytes() for p in self.app.iterdir()}
+                self.assertEqual(self.invoke("preuninst", "UPGRADE"), 4)
+                self.assertEqual(self.invoke("preuninst", "UNINSTALL"), 0)
+                self.assertEqual({p: p.read_bytes() for p in self.app.iterdir()}, before)
+        manifest.write_bytes(raw)
+        self.assertEqual(self.invoke("preuninst", "UPGRADE"), 0)
+        self.assertFalse((self.app/"state.json.lock").exists())
+        self.assertFalse((self.app/"worker-started").exists())
+
     def test_upgrade_protects_legacy_external_root_without_large_profile(self):
         self.install()
         self.enroll()
