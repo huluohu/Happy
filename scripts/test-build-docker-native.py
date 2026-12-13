@@ -608,6 +608,48 @@ class NativeDistribution(unittest.TestCase):
             invoke(check + ["--archive-sha256", row["archiveSHA256"]])
             invoke(check[:5] + ["0"*64] + check[6:])
             invoke(check[:2] + ["--inspect-before-load"] + check[4:])
+            # Use the canonical permanent override written by both
+            # install-local and upgrade-local. Never rewrite it as service-only.
+            project = "owned_test-1"
+            permanent = self.root / f"docker-compose.local-{project}.yml"
+            option = ["--installed-project", project]
+            installed = approved[arch] + ["--check-output", str(permanent)]
+            content = runpy.run_path(str(ROOT / "docker/local-image-pin.py"))["content"]
+            permanent.write_bytes(content(row["imageID"], arch, project + "_happy_data"))
+            permanent.chmod(0o600)
+            with self.subTest(arch=arch):
+                invoke(installed + option, accept=True)
+            if arch == "arm64":
+                module = runpy.run_path(str(ROOT / "scripts/pin-docker-native.py"))
+                verify = module["verified_pair"]
+                def swap(*args, **kwargs):
+                    result = verify(*args, **kwargs)
+                    fresh.write_bytes(permanent.read_bytes())
+                    fresh.chmod(0o600)
+                    fresh.replace(permanent)
+                    return result
+                with patch.dict(module["main"].__globals__, verified_pair=swap), \
+                        patch.object(sys, "argv", base[2:] + installed + option), \
+                        self.assertRaises(SystemExit) as error:
+                    module["main"]()
+                with self.subTest(change="replaced after inspection"):
+                    self.assertEqual(error.exception.code, 1)
+            invoke(installed)
+            invoke(installed + option + option)
+            invoke(installed + ["--installed-project", "other"])
+            invoke(installed[:5] + ["0"*64] + installed[6:] + option)
+            invoke(flags + ["--output", str(fresh)] + option)
+            permanent.rename(fresh)
+            invoke(approved[arch] + ["--check-output", str(fresh)] + option)
+            fresh.rename(permanent)
+            wrong_arch = "arm64" if arch == "amd64" else "amd64"
+            permanent.write_bytes(content(row["imageID"], wrong_arch, project + "_happy_data"))
+            invoke(installed + option)
+            permanent.write_bytes(content(row["imageID"], arch, "other_happy_data"))
+            invoke(installed + option)
+            permanent.write_bytes(pin.read_bytes())
+            invoke(installed + option)
+            permanent.unlink()
             if arch == "amd64":
                 pin.unlink()
         invoke(approved["amd64"] + ["--check-output", str(pin)])

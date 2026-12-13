@@ -95,7 +95,8 @@ class Once(argparse.Action):
 
 
 def check_service_pin(args):
-    # This is the service-only override, never install-local's volume declaration.
+    # Default to the service-only override. Only an explicitly selected
+    # local install/upgrade project can identify its external volume.
     # Pin the original file on both sides of the potentially slow archive checks.
     path = args.check_output
     def snapshot():
@@ -106,9 +107,16 @@ def check_service_pin(args):
     saved = snapshot()
     need(saved is not None and check["H"].fullmatch(args.archive_sha256), "missing pin or digest")
     selected = verified_pair(args, before_load=True)
+    expected = pin["service"](selected["imageID"], args.arch)
+    if args.installed_project is not None:
+        project = args.installed_project
+        mount = runpy.run_path(str(ROOT / "docker/verify-restore-mount.py"))
+        volume = project + "_happy_data"
+        need(re.fullmatch(mount["PROJECT"], project) and re.fullmatch(mount["VOLUME"], volume)
+             and path.name == f"docker-compose.local-{project}.yml", "unexpected local project")
+        expected = pin["content"](selected["imageID"], args.arch, volume)
     need(selected["archiveSHA256"] == args.archive_sha256 and selected["imageID"] == args.image
-         and saved[1] == pin["service"](selected["imageID"], args.arch)
-         and snapshot() == saved, "service override differs")
+         and saved[1] == expected and snapshot() == saved, "service override differs")
 
 
 def main():
@@ -129,7 +137,13 @@ def main():
                            "and --image; no Docker call, no writes, exit 0 on exact match")
     parser.add_argument("--archive-sha256", action=Once,
                         help="independently approved SHA-256 of the selected tar; required only with --check-output")
+    parser.add_argument("--installed-project", action=Once, metavar="PROJECT",
+                        help="only with --check-output: verify docker-compose.local-PROJECT.yml "
+                             "from install-local or upgrade-local, including PROJECT_happy_data; "
+                             "checks the file, not the running installation or volume")
     args = parser.parse_args()
+    if args.installed_project is not None and args.check_output is None:
+        parser.error("--installed-project requires --check-output")
     if (args.check_output is not None) != (args.archive_sha256 is not None):
         parser.error("supply --check-output and --archive-sha256 together")
     if args.inspect_before_load == (args.output is not None or args.check_output is not None):
