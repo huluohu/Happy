@@ -14,7 +14,7 @@ import (
 )
 
 func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
-	for _, mode := range []string{"scheduled", "import"} {
+	for _, mode := range []string{"scheduled", "import", "download", "legacy"} {
 		for _, change := range []string{"unchanged", "rename", "same-size", "after-link", "after-data"} {
 			t.Run(mode+"/"+change, func(t *testing.T) {
 				var scans, links, reads, saved int
@@ -39,7 +39,7 @@ func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 						if r.Method != "GET" || r.URL.Query().Get("cid") != "21" {
 							t.Fatal("wrong folder")
 						}
-						if scans > 2 {
+						if scans > 2 && (mode != "legacy" || scans > 4) {
 							switch change {
 							case "rename":
 								name = "other.txt"
@@ -112,9 +112,21 @@ func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 					saved++
 					return nil
 				}
-				if mode == "scheduled" {
+				if mode != "import" {
 					var got Download
-					got, err = job.Read(ctx, rows[0])
+					switch mode {
+					case "scheduled":
+						got, err = job.Read(ctx, rows[0])
+					case "legacy":
+						got, err = c.Download(ctx, "owner", rows[0].ID)
+					case "download":
+						invalid := rows[0]
+						invalid.Version = ""
+						if _, e := c.DownloadOfficial115Selection(ctx, "owner", invalid); !errors.Is(e, ErrInvalid) || scans != 2 {
+							t.Fatal("missing version triggered a read", e, scans)
+						}
+						got, err = c.DownloadOfficial115Selection(ctx, "owner", rows[0])
+					}
 					if err == nil {
 						err = save(ctx, got)
 					} else if len(got.Data) > 0 {

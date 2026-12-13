@@ -651,6 +651,40 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(file.Data)))
 		w.Header().Set("X-Happy-SHA256", file.SHA256)
 		_, _ = w.Write(file.Data)
+	case "download-reviewed":
+		// This route never accepts the legacy ID-only download contract.
+		if provider != cloudstorage.Official115Provider {
+			problem(w, 404, "not_found")
+			return
+		}
+		var selected struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Kind    string `json:"kind"`
+			Version string `json:"version"`
+			Bytes   *int64 `json:"bytes"`
+		}
+		if !decodeFrontendTLS(w, r, &selected) {
+			return
+		}
+		if selected.ID == "" || selected.Name == "" || selected.Kind != cloudstorage.KindBinary || selected.Version == "" || selected.Bytes == nil || *selected.Bytes < 0 || *selected.Bytes > 16<<20 {
+			problem(w, 400, "invalid_input")
+			return
+		}
+		downloader, ok := c.(*cloudstorage.BrowserConnection)
+		if !ok {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		file, e := downloader.DownloadOfficial115Selection(r.Context(), p.Session, cloudstorage.Entry{ID: selected.ID, Name: selected.Name, Kind: selected.Kind, Version: selected.Version, Bytes: *selected.Bytes})
+		defer clear(file.Data)
+		if !s.regionalAfterProvider(w, r, p, e) {
+			return
+		}
+		w.Header().Set("X-Happy-115-ID", file.Entry.ID)
+		w.Header().Set("X-Happy-115-Version", file.Entry.Version)
+		w.Header().Set("X-Happy-115-Name", url.PathEscape(file.Entry.Name))
+		writeRegionalAttachment(w, file)
 	case "download":
 		var in struct {
 			ID       string              `json:"id"`
@@ -689,14 +723,17 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		if !s.regionalAfterProvider(w, r, p, e) {
 			return
 		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Entry.Name}))
-		w.Header().Set("Content-Length", strconv.Itoa(len(file.Data)))
-		w.Header().Set("X-Happy-SHA256", file.SHA256)
-		w.Write(file.Data)
+		writeRegionalAttachment(w, file)
 	default:
 		problem(w, 404, "not_found")
 	}
+}
+func writeRegionalAttachment(w http.ResponseWriter, file cloudstorage.Download) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Entry.Name}))
+	w.Header().Set("Content-Length", strconv.Itoa(len(file.Data)))
+	w.Header().Set("X-Happy-SHA256", file.SHA256)
+	w.Write(file.Data)
 }
 func (s *Server) regionalAfterProvider(w http.ResponseWriter, r *http.Request, p core.Principal, e error) bool {
 	if st := s.runningBuildAuthority(r, p); st != 200 {

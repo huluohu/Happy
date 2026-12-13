@@ -330,6 +330,15 @@ func runOwnedOfficial115Browser(t *testing.T, f *official115OwnedFixture, dir st
 		return js(`document.querySelector("#provider-115-open").innerText.includes("one-115.txt")&&document.querySelector("#provider-115-open").innerText.includes("subfolder")`) == true
 	})
 	first := f.bytes.Load()
+	for _, invalid := range []string{`{id:"51"}`, `{id:"51",name:"one-115.txt",kind:"binary",bytes:1}`, `{id:"51",name:"one-115.txt",kind:"binary",version:"old"}`} {
+		if got := status("download-reviewed", invalid); got != float64(400) || f.bytes.Load() != first {
+			t.Fatal("incomplete review fell back to ID-only", got)
+		}
+	}
+	stale := fmt.Sprintf(`{id:"51",name:"one-115.txt",kind:"binary",bytes:%d,version:"%x:20"}`, len(test115OfficialBody), sha1.Sum([]byte("replaced")))
+	if got := status("download-reviewed", stale); got != float64(409) || f.bytes.Load() != first {
+		t.Fatal("stale 115 version downloaded", got)
+	}
 	if got := status("download", `{id:"52"}`); got != float64(409) || f.bytes.Load() != first {
 		t.Fatal("folder downloaded", got)
 	}

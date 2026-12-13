@@ -447,6 +447,10 @@ func (c *BrowserConnection) Download(ctx context.Context, owner, id string) (Dow
 	if c.provider == "baidu" {
 		return c.downloadBaiduRow(ctx, owner, id, nil)
 	}
+	if c.provider == Official115Provider {
+		// Existing ID-only clients select from the current authorized listing.
+		return c.downloadOfficial115Row(ctx, owner, id, nil)
+	}
 	var out Download
 	e := c.run(ctx, owner, func(ctx context.Context, r BinaryReader) error {
 		cat, e := r.List(ctx)

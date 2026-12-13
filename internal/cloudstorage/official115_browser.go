@@ -98,6 +98,51 @@ func newOfficial115Read(folder, origin string, tr []http.RoundTripper) (*Browser
 	return c, providerHTTP(audited), nil
 }
 
+// DownloadOfficial115Selection requires the actual version shown to the owner.
+// Never retry a stale selection using the ID-only contract.
+func (c *BrowserConnection) DownloadOfficial115Selection(ctx context.Context, owner string, selected Entry) (Download, error) {
+	if c.provider != Official115Provider || selected.Kind != KindBinary || selected.Version == "" || !safeName(selected.Name) || !official115ID.MatchString(selected.ID) || selected.ID == "0" || selected.Bytes < 0 || selected.Bytes > maxBinary || selected.DocumentExport != "" {
+		return Download{}, ErrInvalid
+	}
+	return c.downloadOfficial115Row(ctx, owner, selected.ID, &selected)
+}
+
+func (c *BrowserConnection) downloadOfficial115Row(ctx context.Context, owner, id string, reviewed *Entry) (Download, error) {
+	var out Download
+	err := c.run(ctx, owner, func(call context.Context, r BinaryReader) error {
+		catalog, ok := r.(*official115Catalog)
+		if !ok {
+			return ErrScope
+		}
+		listed, e := catalog.List(call)
+		if e != nil {
+			return e
+		}
+		for _, row := range listed.Entries {
+			if row.ID != id || row.Kind != KindBinary {
+				continue
+			}
+			if reviewed != nil && row != *reviewed {
+				return ErrIncomplete
+			}
+			out, e = catalog.download(call, id, &row)
+			if e != nil {
+				return e
+			}
+			if out.Entry != row {
+				return ErrIncomplete
+			}
+			return nil
+		}
+		return ErrScope
+	})
+	if err != nil {
+		clear(out.Data)
+		return Download{}, err
+	}
+	return out, nil
+}
+
 func (c *BrowserConnection) WithOfficial115ImportSource(ctx context.Context, owner string, selected Entry, save func(context.Context, Download) error) error {
 	if c.provider != Official115Provider || selected.Kind != KindBinary || selected.Version == "" || save == nil {
 		return ErrScope

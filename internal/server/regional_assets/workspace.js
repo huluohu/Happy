@@ -79,11 +79,16 @@
       document.removeEventListener("visibilitychange",observeVisibility);
     }
   }
-  const saveVerified = async (response, name, mime, stillCurrent, beforeSave=null) => {
+  const saveVerified = async (response, name, mime, stillCurrent, beforeSave=null, reviewed115=null) => {
     const bytes = await response.arrayBuffer();
     const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
       (n) => n.toString(16).padStart(2, "0")).join("");
     if (sum !== response.headers.get("X-Happy-SHA256")) throw Error();
+    if (reviewed115) {
+      const content = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-1", bytes)),
+        n => n.toString(16).padStart(2, "0")).join("");
+      if (bytes.byteLength !== reviewed115.bytes || content !== reviewed115.version.split(":")[0]) throw Error();
+    }
     if (beforeSave && !await beforeSave()) return;
     if (!stillCurrent()) return;
     const local = URL.createObjectURL(new Blob([bytes], {type: mime}));
@@ -2707,11 +2712,26 @@
                 });
                 if (provider === "baidu") button(row,t("importChoose"),()=>renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action="baidu-import-choose";
               } else add(row, "span", file.name);
+              if(open115 && (typeof file.id!=="string" || !/^[1-9][0-9]{0,19}$/.test(file.id) ||
+                typeof file.name!=="string" || !file.name || typeof file.version!=="string" ||
+                !/^[0-9a-f]{40}:-?[0-9]+$/.test(file.version) || !Number.isSafeInteger(size) ||
+                size<0 || size>16*1024*1024)) continue;
               if((provider==="alipan-reference"||openAli||open115||ref115||quark) && file.id && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)
                 button(row,t("importChoose"),()=>renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action=provider+"-import-choose";
               if ((!quark || file.id) && (!openAli || Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)) button(row, t("download"), async () => {
                 if (generation !== pageGeneration) return;
                 try {
+                  if(open115){
+                    const selected={id:file.id,name:file.name,kind:file.kind,bytes:size,version:file.version};
+                    const response=await req(provider,"download-reviewed",selected);
+                    if(response.status!==200 || response.redirected ||
+                      response.headers.get("X-Happy-115-ID")!==selected.id ||
+                      response.headers.get("X-Happy-115-Version")!==selected.version ||
+                      decodeURIComponent(response.headers.get("X-Happy-115-Name")||"")!==selected.name ||
+                      response.headers.get("Content-Length")!==String(selected.bytes)) throw Error();
+                    await saveVerified(response,selected.name,"application/octet-stream",attachmentCurrent,null,selected);
+                    return;
+                  }
                   const selected = provider === "baidu"
                     ? {id: file.id, selected: {id: file.id, name: file.name, kind: file.kind, bytes: size}}
                     : {id: file.id};
@@ -2719,6 +2739,10 @@
                   const response = await req(provider, "download", selected);
                   await saveVerified(response, file.name, "application/octet-stream", attachmentCurrent, checkAttachment);
                 } catch(e) {
+                  if (open115) {
+                    if(attachmentCurrent())report(t("baiduDownloadRebrowse"));
+                    return;
+                  }
                   if (checkAttachment&&!attachmentCurrent())return;
                   if (checkAttachment&&e?.status===410)return retireAttachments(true);
                   if (provider === "baidu" && e?.status === 409 && generation === pageGeneration)
