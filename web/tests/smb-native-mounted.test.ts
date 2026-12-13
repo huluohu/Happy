@@ -1696,3 +1696,165 @@ test("SMB data-only pending receipt cannot enter a new owner or the hard dialog"
     }
   }
 });
+for (const interruption of [
+  "offline",
+  "slow",
+  "forbidden",
+  "not_enabled",
+  "session",
+  "owner",
+  "capability",
+  "stopped",
+  "hidden",
+]) {
+  test(
+    "SMB data-only account recovery after a transient listener read: " +
+      interruption,
+    async (t) => {
+      let clock = 1;
+      let mode = "live";
+      let receipt = "settled";
+      const actions: string[] = [];
+      const host = harness(
+        async () => assert.fail("unexpected request"),
+        undefined,
+        {
+          globals: { performance: { now: () => clock } },
+          imports: {
+            "./smb-native-api": {
+              readNativeSMBStatus: async () => {
+                if (mode === "offline") throw Error("smb_native_unavailable");
+                if (mode === "forbidden" || mode === "not_enabled")
+                  throw Error("smb_native_" + mode);
+                if (mode === "slow") clock += 3000;
+                return {
+                  enabled: true,
+                  listening: mode !== "stopped",
+                  revokeDataAccess: mode !== "capability",
+                };
+              },
+              reviewNativeSMBDataAccess: async (_: unknown, name: string) => {
+                actions.push("preview:" + name);
+                return "local-review";
+              },
+              executeNativeSMBDataAccess: async (_: unknown, name: string) => {
+                actions.push("execute:" + name);
+                return "pending";
+              },
+              readNativeSMBDataAccess: async (_: unknown, name: string) => {
+                actions.push("receipt:" + name);
+                if (receipt === "no-current-receipt")
+                  throw Error("smb_native_unavailable");
+                return receipt;
+              },
+            },
+          },
+        },
+      );
+      const mounted = host.mount("SMBNativePanel.vue", {
+        active: true,
+        session: "a".repeat(64),
+        owner: "b".repeat(64),
+        locale: "en",
+      });
+      t.after(() => mounted.app.unmount());
+      const row = (key: string) =>
+        host
+          .nodes()
+          .find((n) => n.props["data-testid"] === "native-smb-" + key);
+      const page = () =>
+        host
+          .nodes()
+          .map((n) => n.text ?? "")
+          .join(" ");
+      async function click(key: string) {
+        const n = row(key);
+        assert.ok(n, key);
+        assert.notEqual(n.props.disabled, true);
+        await n.props.onClick();
+        await flush();
+      }
+      await click("read");
+      await click("data-open");
+      row("data-account")!.props.onInput({ target: { value: "alice" } });
+      await flush();
+      await click("data-review");
+      const confirm = row("data-confirm")!.props.onClick;
+      await click("data-confirm");
+      if (interruption !== "slow") {
+        await click("data-receipt");
+        assert.match(page(), /were blocked/);
+      }
+      if (interruption === "offline") {
+        row("data-account")!.props.onInput({ target: { value: "bob" } });
+        await flush();
+        await click("data-review");
+        await click("data-confirm");
+        row("data-account")!.props.onInput({ target: { value: "unsent" } });
+        await flush();
+        await click("data-review");
+      }
+      const stale = row("data-recheck")!.props.onClick;
+      mode = interruption === "slow" ? "slow" : "offline";
+      await click("read");
+      assert.ok(!row("data-account"));
+      assert.doesNotMatch(page(), /alice|bob|unsent|were blocked/);
+      const before = actions.slice();
+      if (interruption === "session" || interruption === "owner")
+        mounted.props[interruption] = "d".repeat(64);
+      else if (interruption === "hidden") {
+        host.setVisibility("hidden");
+        host.setVisibility("visible");
+      } else if (!["offline", "slow"].includes(interruption)) {
+        mode = interruption;
+        await click("read");
+      }
+      await flush();
+      mode = "live";
+      await click("read");
+      await stale();
+      await confirm();
+      await flush();
+      assert.deepEqual(actions, before);
+      assert.doesNotMatch(page(), /were blocked|Sessions ended/);
+      if (!["offline", "slow"].includes(interruption)) {
+        assert.ok(!row("data-recheck"));
+        assert.doesNotMatch(page(), /alice/);
+        assert.ok(row("data-open"));
+        return;
+      }
+      assert.ok(row("data-recheck"));
+      assert.equal(row("data-account")!.props.disabled, true);
+      assert.doesNotMatch(page(), /unsent/);
+      const rows = host
+        .nodes()
+        .filter((n) => n.props["data-testid"] === "native-smb-data-recheck");
+      assert.equal(rows.length, interruption === "offline" ? 2 : 1);
+      assert.equal(row("data-account")!.props.value, "alice");
+      assert.ok(!row("data-review") && !row("data-confirm") && !row("retire"));
+      receipt = "no-current-receipt";
+      await click("data-recheck");
+      assert.match(page(), /pause is unverified/);
+      assert.ok(!row("data-review"));
+      receipt = "settled";
+      await click("data-recheck");
+      assert.match(page(), /were blocked/);
+      assert.deepEqual(actions, [...before, "receipt:alice", "receipt:alice"]);
+      if (interruption === "offline") {
+        receipt = "retry";
+        await rows[1]!.props.onClick();
+        await flush();
+        assert.equal(row("data-account")!.props.value, "bob");
+        assert.ok(row("data-review"));
+        assert.deepEqual(actions, [
+          ...before,
+          "receipt:alice",
+          "receipt:alice",
+          "receipt:bob",
+        ]);
+      }
+      await click("data-close");
+      assert.ok(row("retire"));
+    },
+  );
+}

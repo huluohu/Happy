@@ -143,7 +143,15 @@ async function read() {
     if (active()) {
       const remaining = OBSERVATION_MS - elapsed(started);
       if (remaining <= 0 || isHidden()) {
-        if (dataOnly.value) dismiss();
+        if (dataOnly.value) {
+          if (
+            isHidden() ||
+            !status.listening ||
+            status.revokeDataAccess !== true
+          )
+            dismiss();
+          else suspendDataReceipts();
+        }
         expireObservation();
         return;
       }
@@ -154,6 +162,8 @@ async function read() {
         (dataOnly.value && status.revokeDataAccess !== true)
       )
         dismiss();
+      else if (dataRecovery.value === "offline")
+        dataRecovery.value = "receipts";
       lastObservedAt.value = started.wall;
       showRecoveryGuide.value = status.enabled && !status.listening;
       expiryTimer = setTimeout(() => {
@@ -162,7 +172,6 @@ async function read() {
     }
   } catch (error) {
     if (active()) {
-      if (dataOnly.value) dismiss();
       unavailable.value =
         typeof error === "object" && error && "message" in error
           ? String(error.message)
@@ -176,7 +185,7 @@ async function read() {
         dismiss();
         showRecoveryGuide.value = false;
         lastObservedAt.value = undefined;
-      }
+      } else if (dataOnly.value) suspendDataReceipts();
     }
   } finally {
     if (inFlight === op) {
@@ -188,6 +197,18 @@ async function read() {
 const dialog = ref(false);
 const dataOnly = ref(false);
 const dialogGeneration = ref(0);
+// A failed listener read is neither a process restart nor proof the
+// previous pause is still active. Keep only the account names in memory.
+const dataRecovery = ref<"" | "offline" | "receipts">("");
+function suspendDataReceipts() {
+  if (isHidden() || !targets.value.size) return dismiss();
+  dialogGeneration.value++;
+  clearReview();
+  checked.clear();
+  if (!targets.value.has(account.value)) account.value = [...targets.value][0]!;
+  outcome.value = "unknown";
+  dataRecovery.value = "offline";
+}
 function openDialog(data: boolean) {
   const status = current.value;
   if (
@@ -323,6 +344,7 @@ function clearReview() {
 function dismiss() {
   dialogGeneration.value++;
   dataOnly.value = false;
+  dataRecovery.value = "";
   clearReview();
   account.value = "";
   checked.clear();
@@ -334,13 +356,13 @@ function pasteAccount(event: ClipboardEvent) {
   const pasted = event.clipboardData?.getData("text/plain");
   if (pasted !== undefined && !/[\r\n]/.test(pasted)) return;
   event.preventDefault();
-  if (action || pending.value) return;
+  if (action || pending.value || dataRecovery.value) return;
   clearReview();
   account.value = "";
   rejectedPaste.value = true;
 }
 function edit(event: Event) {
-  if (action || pending.value) return;
+  if (action || pending.value || dataRecovery.value) return;
   clearReview();
   account.value = (event.target as HTMLInputElement).value;
   if (targets.value.has(account.value)) outcome.value = "unknown";
@@ -367,6 +389,8 @@ async function act(mode: "review" | "confirm" | "receipt") {
     action ||
     !accountValid.value ||
     pending.value ||
+    dataRecovery.value === "offline" ||
+    (dataRecovery.value === "receipts" && mode !== "receipt") ||
     (mode === "confirm" && !review.value) ||
     (mode === "review" && (!!review.value || receiptOnly.value))
   )
@@ -403,6 +427,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
       if (currentAction()) {
         targets.value.add(account.value);
         checked.set(account.value, state);
+        if (data && state === "retry") dataRecovery.value = "";
         outcome.value = state;
       }
     } else if (mode === "review") {
@@ -544,7 +569,10 @@ async function act(mode: "review" | "confirm" | "receipt") {
     >
       {{ smbDataAccessCopy[locale][0] }}
     </button>
-    <fieldset v-if="dialog" :key="dialogGeneration">
+    <fieldset
+      v-if="dialog && dataRecovery !== 'offline'"
+      :key="dialogGeneration"
+    >
       <legend>{{ retirementCopy[0] }}</legend>
       <p>{{ retirementCopy[1] }}</p>
       <p id="native-smb-shared-impact" class="caption">
@@ -557,7 +585,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
           :value="account"
           :aria-invalid="invalidAccount"
           :aria-describedby="invalidAccount ? 'native-smb-format' : undefined"
-          :disabled="running || pending"
+          :disabled="running || pending || !!dataRecovery"
           autocomplete="off"
           spellcheck="false"
           autocapitalize="none"
@@ -568,7 +596,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
         {{ smbAccountFormat[locale] }}
       </p>
       <button
-        v-if="!review && !receiptOnly && !running"
+        v-if="!review && !receiptOnly && !running && !dataRecovery"
         type="button"
         :data-testid="fieldID('review')"
         :disabled="pending || running || !accountValid"
