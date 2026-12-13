@@ -289,6 +289,32 @@ class Parallel(unittest.TestCase):
         self.assertEqual(len(self.calls),4)
         self.assertFalse((self.out/"candidate.json").exists())
 
+    def test_qdk_output_rejected_before_any_dispatch(self):
+        project = runpy.run_path(str(HERE.parent/"packaging/native/qnap/prepare-qdk-project.py"))
+        for name in ("Happy builds", "待审"):
+            outer = self.parents/name
+            outer.mkdir(mode=0o700)
+            # Same parent and leaf shape the QNAP subprocess would receive.
+            with self.assertRaisesRegex(ValueError, "QDK-safe"):
+                project["output_path"](outer/"qnap")
+            outer.rmdir()
+            args = self.args.copy()
+            args[args.index("--output")+1] = str(outer)
+            started = []
+            with self.subTest(name=name), patch.dict(self.main.__globals__, invoke=started.append):
+                with self.assertRaises(SystemExit):
+                    self.main(args+["--record-on-failure"])
+                self.assertEqual(len(started), 0)
+                self.assertFalse(outer.exists())
+
+    def test_qdk_output_does_not_constrain_review_directory(self):
+        reviews = self.parents/"待审 inputs"
+        (self.parents/"qnap-reviews").rename(reviews)
+        self.args[self.args.index("--qnap-reviews")+1] = str(reviews)
+        self.main(self.args)
+        self.assertEqual(set(self.calls), {"docker","fnos","qnap","dsm"})
+        self.assertTrue((self.out/"candidate.json").is_file())
+
     def test_missing_or_changed_approvals_and_wrong_checkout_never_launch(self):
         for flag, value in (("--revision","d"*40),("--qnap-arm64-sha256","d"*64),
                             ("--openwrt-key-sha256","d"*64),("--fnos-lock-sha256","d"*64),

@@ -290,7 +290,14 @@ def assemble(a):
     if a.resume_sha256:
         doc = resume(a,paths,proof)
         jobs = {k:v for k,v in jobs.items() if k not in doc["completed"]}
-    else:
+    if "qnap" in jobs:
+        # QDK runs in a private subtree of this exact output. An interruption
+        # record pins its location, so a retry cannot repair an unsafe name.
+        # Review files aren't vendor working paths; don't constrain those.
+        qdk = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/qnap/prepare-qdk-project.py"))
+        JOIN["need"](qdk["match"](qdk["PATH"], str(paths["qnap"].parent)),
+                     "choose a QDK-safe --output (ASCII letters, digits, dot, underscore and hyphen in each component)")
+    if not a.resume_sha256:
         a.output.mkdir(mode=0o700)
     if a.record_on_failure:
         initial = binding(a,*proof)
