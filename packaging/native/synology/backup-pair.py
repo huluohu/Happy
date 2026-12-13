@@ -275,7 +275,7 @@ def v1_members(stream, role, expected):
     return entries
 
 
-def verify_cold(args, candidates=None, journal=None, *, product=None):
+def verify_cold(args, candidates=None, journal=None, *, product=None, export_media=None):
     legacy = args.mode in ("prepare-cold-v1", "verify-inactive-v1")
     need((product is not None) == (args.mode in ("verify-inactive-v1", "verify-inactive-v2")))
     need(not legacy or (candidates is not None and journal is None))
@@ -346,6 +346,15 @@ def verify_cold(args, candidates=None, journal=None, *, product=None):
             need(output.resolve(strict=True) == output and set(os.listdir(fd)) == names
                  and all(stamp(p.lstat()) == value for p, value in seen.items()))
         check()
+        if export_media is not None:
+            need(args.mode == "verify-cold-v2" and candidates is None and journal is None)
+            # Keep both original locks. Pass only registration and the held
+            # media stream; no application archive or lifecycle authority.
+            with os.fdopen(os.open(base/"media.tar", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as media:
+                need(stamp(os.fstat(media.fileno())) == seen[output/"media.tar"])
+                result = export_media(original, media, record["members"]["media"], check)
+                check()
+                return result
         if candidates is None:
             return sha(raw)
         if journal is not None:

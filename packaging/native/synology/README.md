@@ -500,6 +500,47 @@ names, sizes, modes and SHA-256 values. It does not prove a different
 machine can use the contents, extract files, contact old mounts, restore
 a service, change registration or approve an upgrade.
 
+### Export only the V2 file library for offline review
+
+If the original owner has explicitly authorized this export, use the same
+stopped, non-root Happy package account, original private backup parent
+and independently retained V2 approvals above. Work from an independently
+reviewed source tree containing the exporter and its matching
+`packaging/native/synology/backup-pair.py`; supply the reviewed digest of
+that **tool**, never one selected by the backup. Approve the exact original
+library path as text. Do not point the exporter at live application data.
+
+Choose a new, empty, encrypted, private 0700 directory on independent
+storage outside any package or live library. Check the physical separation,
+mount and ownership yourself. The exporter checks device numbers but
+cannot identify a physical disk or verify encryption. Independently record
+the directory ID with `stat -c '%d:%i'` and keep it quiescent.
+
+```sh
+/usr/bin/python3 -IBS scripts/export-dsm-folder-copy.py \
+  --pair "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$V2_RECEIPT_SHA256" \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" --original-media-root "$ORIGINAL_MEDIA_ROOT" \
+  --private-parent "$EXPORT_PARENT" --private-parent-id "$EXPORT_PARENT_ID" \
+  --confirm export-private-media-v2
+```
+
+Only after `offline_media_exported`, retain the printed SHA-256 values
+separately. The new `offline-media/` contains the original confidential
+registration and `media.tgz`, not account state, TLS or an application backup.
+Do not launch it. If interrupted, preserve any partial directory privately;
+do not reuse it. Only mounted-media-v1 libraries within the native copy
+limits are supported (64 blobs, 32 MiB each, 124 MiB total).
+
+On a trusted Linux receiver use the original root text, both independently
+approved digests, and a separately approved compatible reader with
+[`verify-native-folder-copy.py --emit-import-manifest`](../../../scripts/verify-native-folder-copy.py).
+Verify catalog contents there before approving that manifest and choosing a
+new, unused private parent and ID for
+[`stage-native-folder-copy.py`](../../../scripts/stage-native-folder-copy.py).
+No path, owner or installation authority transfers. Neither step remaps the
+old registration or activates a replacement library.
+
 ### Retrieve inactive copies from an original V1 backup without the live disks
 
 Use only an intact V1 pair made with `create`. Keep Happy stopped. Use a

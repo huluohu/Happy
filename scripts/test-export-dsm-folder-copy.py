@@ -1,0 +1,188 @@
+"""Synthetic DSM V2 -> native offline copier. No installed package or live service."""
+import contextlib
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import pwd
+import runpy
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+TOOL = HERE.parent/"packaging/native/synology/backup-pair.py"
+dsm = runpy.run_path(str(TOOL))
+native = runpy.run_path(str(HERE/"test-stage-native-folder-copy.py"))
+bridge = runpy.run_path(str(HERE/"export-dsm-folder-copy.py"))
+sha = dsm["sha"]
+
+
+def ident(path):
+    st = path.stat()
+    return f"{st.st_dev}:{st.st_ino}"
+
+
+class Export(unittest.TestCase):
+    def setUp(self):
+        self.stage = native["StageCopy"]()
+        self.addCleanup(self.stage.doCleanups)
+        self.stage.setUp()
+        self.copy = self.stage.copy
+        self.actor = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
+        lookup = patch.object(pwd, "getpwnam", return_value=self.actor)
+        lookup.start()
+        self.addCleanup(lookup.stop)
+        self.vault = self.copy.box/"vault"
+        self.vault.mkdir(0o700)
+        self.src = self.vault/"export"
+        self.src.mkdir(0o700)
+        self.rec = dict(format=dsm["V2"], binary="a"*64, registration=self.stage.args["registration_sha256"],
+                        observation="b"*64, archives={}, members={})
+        app = {k:b"private app placeholder" for k in dsm["APP"]}
+        app[dsm["REG"]] = self.copy.registration.read_bytes()
+        app[dsm["MARKER"]] = b"happy-identity-required-v1\n"
+        for role, data in (("app",app), ("media",{self.copy.blob:self.copy.content,"index.json":self.copy.index})):
+            folder = self.copy.box/role
+            folder.mkdir()
+            entries = {}
+            for key, raw in data.items():
+                (folder/key).write_bytes(raw)
+                (folder/key).chmod(0o600)
+                entries[key] = len(raw), sha(raw)
+            self.rec["members"][role] = {}
+            self.rec["archives"][role] = dsm["archive"](self.src, role, folder, entries, True,
+                                                         inventory=self.rec["members"][role])
+            (self.src/(role+".tar")).chmod(0o600)
+        raw = dsm["canonical"](self.rec)
+        (self.src/"receipt.json").write_bytes(raw)
+        (self.src/"receipt.json").chmod(0o600)
+        self.args = dict(pair=str(self.src), parent_id=ident(self.vault), receipt_sha256=sha(raw),
+                         binary_sha256=self.rec["binary"], registration_sha256=self.rec["registration"],
+                         original_media_root=self.copy.original, tool_sha256=sha(TOOL.read_bytes()),
+                         confirm="export-private-media-v2")
+        self.destination(self.copy.box)
+
+    def destination(self, base):
+        temp = tempfile.TemporaryDirectory(dir=base)
+        self.addCleanup(temp.cleanup)
+        self.dest = Path(temp.name).resolve()
+        self.args.update(private_parent=str(self.dest), private_parent_id=ident(self.dest))
+
+    def distinct(self):
+        base = os.environ.get("HAPPY_TEST_EXPORT_PARENT")
+        if not base or Path(base).stat().st_dev == self.src.stat().st_dev:
+            self.skipTest("set HAPPY_TEST_EXPORT_PARENT to a private test path on a second filesystem")
+        self.destination(base)
+
+    def run_export(self, ok=False, **changes):
+        argv = [part for k,v in {**self.args, **changes}.items() for part in ("--"+k.replace("_","-"), v)]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(bridge["main"](argv), 0 if ok else 1)
+        self.assertNotIn(self.copy.original, out.getvalue())
+        self.assertNotIn(self.copy.binding["owner"], out.getvalue())
+        self.copy.run_reader.assert_not_called()
+        return json.loads(out.getvalue())
+
+    def test_export_two_members_only_then_existing_receiver(self):
+        self.distinct()
+        result = self.run_export(True)
+        self.assertEqual(result["status"], "offline_media_exported")
+        target = self.dest/"offline-media"
+        self.assertEqual({p.name for p in target.iterdir()}, {dsm["REG"], "media.tgz"})
+        self.assertEqual((target/dsm["REG"]).read_bytes(), self.copy.registration.read_bytes())
+        self.assertEqual(result["mediaSHA256"], sha((target/"media.tgz").read_bytes()))
+        self.run_export()
+        self.stage.args.update(copy=str(target), media_sha256=result["mediaSHA256"])
+        manifest = self.stage.emit()
+        self.stage.receive(manifest, True)
+
+    def test_same_filesystem_rejected(self):
+        self.run_export()
+        self.assertFalse(os.listdir(self.dest))
+
+    def test_approvals_and_authority_precede_output(self):
+        self.distinct()
+        for key in ("binary_sha256","receipt_sha256","registration_sha256","tool_sha256","private_parent_id",
+                    "parent_id","original_media_root","confirm"):
+            self.run_export(**{key:"0"*64})
+        self.actor.pw_uid += 1
+        self.run_export()
+        self.assertFalse(os.listdir(self.dest))
+
+    def test_truncated_or_extra_never_accepted(self):
+        self.distinct()
+        (self.src/"extra").touch()
+        self.run_export()
+        (self.src/"extra").unlink()
+        for name in ("app.tar","media.tar","receipt.json"):
+            path = self.src/name
+            original = path.read_bytes()
+            path.write_bytes(original[:-1])
+            self.run_export()
+            path.write_bytes(original)
+        self.assertFalse(os.listdir(self.dest))
+
+    def test_original_locks_held_and_changed_member_rejected(self):
+        self.distinct()
+        original = bridge["pack"]
+        def replace(*args):
+            for p in (self.vault, self.src):
+                fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+            original(*args)
+            path = self.src/"media.tar"
+            old = path.rename(self.vault/"old")
+            path.write_bytes(old.read_bytes())
+            path.chmod(0o600)
+        with patch.dict(bridge["main"].__globals__, pack=replace):
+            self.run_export()
+        self.assertTrue((self.vault/"old").exists())
+        self.assertFalse((self.dest/"offline-media").exists())
+
+    def test_different_registration_even_with_matching_archive_approval(self):
+        self.distinct()
+        index = self.copy.index.replace(b"2"*64, b"9"*64)
+        (self.copy.box/"media/index.json").write_bytes(index)
+        (self.src/"media.tar").unlink()
+        self.rec["archives"]["media"] = dsm["archive"](
+            self.src, "media", self.copy.box/"media",
+            {"index.json":(len(index), sha(index)), self.copy.blob:(len(self.copy.content),sha(self.copy.content))},
+            True, inventory=self.rec["members"]["media"])
+        (self.src/"media.tar").chmod(0o600)
+        raw = dsm["canonical"](self.rec)
+        (self.src/"receipt.json").write_bytes(raw)
+        self.run_export(receipt_sha256=sha(raw))
+        self.assertFalse((self.dest/"offline-media").exists())
+
+    def test_swapped_published_file_never_confirms(self):
+        self.distinct()
+        original = bridge["backup"]["publish"]
+        def swap(*args):
+            original(*args)
+            path = self.dest/"offline-media/media.tgz"
+            data = path.read_bytes()
+            path.unlink()
+            path.write_bytes(data)
+            path.chmod(0o600)
+        with patch.dict(bridge["backup"], publish=swap):
+            self.run_export()
+        self.assertTrue((self.dest/"offline-media/media.tgz").exists())
+
+    def test_late_destination_is_never_replaced(self):
+        self.distinct()
+        original = bridge["pack"]
+        def compete(*args):
+            original(*args)
+            (self.dest/"offline-media").mkdir()
+            (self.dest/"offline-media/keep").write_bytes(b"kept")
+        with patch.dict(bridge["main"].__globals__, pack=compete):
+            self.run_export()
+        self.assertEqual((self.dest/"offline-media/keep").read_bytes(), b"kept")
