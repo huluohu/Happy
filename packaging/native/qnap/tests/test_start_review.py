@@ -132,6 +132,101 @@ class StartReview(unittest.TestCase):
         return ["handoff", *self.common, *owner_args, "--actor-review", str(self.actor),
                 "--actor-review-sha256", fixture.digest(actor), "--output", str(self.out)]
 
+    def media_args(self):
+        stage = runpy.run_path(str(TOOL.parents[3]/"scripts/test-stage-native-folder-copy.py"))
+        fixture_copy = stage["StageCopy"]()
+        self.addCleanup(fixture_copy.doCleanups)
+        fixture_copy.setUp()
+        copy = fixture_copy.copy
+        copy.original = copy.marker["mediaRoot"] = self.paths[2]
+        copy.save_marker()
+        fixture_copy.args["original_media_root"] = copy.original
+        fixture_copy.args["registration_sha256"] = fixture.digest(copy.registration.read_bytes())
+        reader = fixture_copy.args["reader_sha256"]
+        for path, option, field in ((self.review, "--project-review-sha256", "files"),
+                                    (self.marker, "--source-marker-sha256", "sha256")):
+            obj = json.loads(path.read_bytes())
+            if field == "files":
+                obj[field]["happy"] = reader
+            else:
+                obj[field] = reader
+            path.write_bytes((json.dumps(obj, sort_keys=True)+"\n").encode())
+            self.common[self.common.index(option)+1] = fixture.digest(path.read_bytes())
+        self.obs.write_bytes(self.observed())
+        self.common[3] = fixture.digest(self.obs.read_bytes())
+        args = self.approved_pair()
+        self.render(args)
+        args = ["stage-media", *args[1:-2]]
+        for name in ("owner", "actor"):
+            args[args.index("--"+name+"-review")+1] = str(self.out/(name+".json"))
+        for key in ("reader", "reader_sha256", "copy", "private_parent", "private_parent_id"):
+            args.extend(["--"+key.replace("_", "-"), fixture_copy.args[key]])
+        pins = ["--registration-sha256", fixture_copy.args["registration_sha256"],
+                "--media-sha256", fixture_copy.args["media_sha256"]]
+        return fixture_copy, args, pins
+
+    def test_stage_media_explicit_manifest_and_approved_pair(self):
+        data, args, pins = self.media_args()
+        raw = data.emit()
+        path = data.copy.box/"manifest"
+        approved = ["--approved-manifest-sha256", fixture.digest(raw)]
+
+        def check(argv):
+            with path.open() as source, patch.object(sys, "stdin", source):
+                return json.loads(self.render(argv))
+
+        for extra in ([], pins[:2], approved+pins, approved+pins[2:], [approved[0], "0"*64]):
+            with self.assertRaises(ValueError):
+                check(args+extra)
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            check(args+approved)
+        path.chmod(0o600)
+        for key, value in (("originalRootSHA256", "a"*64), ("readerSHA256", "b"*64),
+                           ("registrationSHA256", "e"*64), ("mediaSHA256", "c"*64),
+                           ("bytes", 99), ("files", 9)):
+            with self.subTest(key=key):
+                changed = dict(json.loads(raw), **{key: value})
+                path.write_bytes((json.dumps(changed, sort_keys=True, separators=(",", ":"))+"\n").encode())
+                with self.assertRaises(ValueError):
+                    check(args+[approved[0], fixture.digest(path.read_bytes())])
+        path.write_bytes(raw)
+        for option in ("--owner-review-sha256", "--actor-review-sha256", "--reader-sha256"):
+            changed = args.copy()
+            changed[changed.index(option)+1] = "f"*64
+            with self.assertRaises(ValueError):
+                check(changed+approved)
+        self.assertFalse(data.directory.exists())
+        result = check(args+approved)
+        self.assertEqual(result["status"], "offline_media_staged")
+        self.assertEqual(result["manifestSHA256"], approved[1])
+        self.assertEqual((data.directory/"private-files-v1"/data.copy.blob).read_bytes(), data.copy.content)
+        with self.assertRaises(ValueError):
+            check(args+approved)
+
+    def test_stage_media_legacy_split_pins_never_read_stdin(self):
+        data, args, pins = self.media_args()
+        with patch.object(sys, "stdin", None):
+            result = json.loads(self.render(args+pins))
+        self.assertEqual(result["status"], "offline_media_staged")
+        self.assertNotIn("manifestSHA256", result)
+        self.assertEqual((data.directory/"private-files-v1"/data.copy.blob).read_bytes(), data.copy.content)
+
+    def test_stage_media_refuses_two_disjoint_binds_of_one_device(self):
+        # These labels are distinct mounts for an ordinary legacy owner review.
+        self.roots[1].update(Basis="/first")
+        self.roots[2].update(Basis="/second", Ino=3, FS=self.roots[1]["FS"], Dev=self.roots[1]["Dev"])
+        data, args, pins = self.media_args()
+        raw = data.emit()
+        data.copy.run_reader.reset_mock()
+        for extra in (pins, ["--approved-manifest-sha256", fixture.digest(raw)]):
+            with (data.copy.box/"manifest").open() as source, patch.object(sys, "stdin", source):
+                with self.assertRaisesRegex(ValueError, "different devices"):
+                    self.render(args+extra)
+                self.assertEqual(source.tell(), 0)
+        data.copy.run_reader.assert_not_called()
+        self.assertFalse(data.directory.exists())
+
     def test_handoff_stages_unchanged_approved_launcher_inputs_together(self):
         args = self.approved_pair()
         got = subprocess.run([sys.executable, "-IB", str(TOOL), *args], capture_output=True, timeout=5)

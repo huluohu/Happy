@@ -225,7 +225,12 @@ def stage_media(args, actor, product, tool, snapshot, before):
 
     current()
     args.original_media_root = args.user_files
-    result = tool["stage"](args, before_publish=current)
+    if args.approved_manifest_sha256 is None:
+        result = tool["stage"](args, before_publish=current)
+    else:
+        approved = tool["copy"].read_manifest(args)
+        current()
+        result = tool["stage"](args, before_publish=current, manifest=approved)
     current()
     # Read the published directory through the existing catalog verifier too.
     args.staged_media = str(Path(args.private_parent)/tool["FINAL"])
@@ -244,8 +249,9 @@ def render(argv):
                            ("stage-media", ("owner-review", "actor-review"))):
         sub = commands.add_parser(command, allow_abbrev=False)
         if command == "stage-media":
-            for name in ("copy", "reader", "reader-sha256", "registration-sha256", "media-sha256",
-                         "private-parent", "private-parent-id"):
+            for name in ("registration-sha256", "media-sha256", "approved-manifest-sha256"):
+                sub.add_argument("--"+name, action=Once)
+            for name in ("copy", "reader", "reader-sha256", "private-parent", "private-parent-id"):
                 sub.add_argument("--"+name, required=True, action=Once)
         if command == "handoff":
             sub.add_argument("--output", required=True, type=Path, action=Once)
@@ -257,6 +263,9 @@ def render(argv):
             sub.add_argument("--"+name, required=True, action=Once)
     args = parser.parse_args(argv)
     if args.kind == "stage-media":
+        need((args.registration_sha256 is None) == (args.media_sha256 is None)
+             == (args.approved_manifest_sha256 is not None),
+             "supply both copy digests or a separately approved manifest, never a mixture")
         tool = runpy.run_path(str(Path(__file__).resolve().parents[3]/"scripts/stage-native-folder-copy.py"))
         snapshot = offline_inputs(args, tool)
         before = snapshot()
@@ -284,6 +293,10 @@ def render(argv):
          "approved owner review differs from these exact inputs")
     actor = actor_record(obs, args.owner_review_sha256)
     if args.kind == "stage-media":
+        # This copy route accepts only mounted-media-v1. Ordinary legacy
+        # reviews can still describe disjoint mounts of the same filesystem.
+        need(obs["roots"][1]["Dev"] != obs["roots"][2]["Dev"],
+             "mounted-media-v1 requires app and user files on different devices")
         return stage_media(args, actor, project["files"]["happy"], tool, snapshot, before)
     if args.kind == "handoff":
         return handoff(args, owner, actor)
