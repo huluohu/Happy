@@ -515,6 +515,62 @@ class Project(unittest.TestCase):
                              ["management-tls-check", "password-policy-check", "--data=" + str(state)])
             self.assertFalse(any(arg.startswith("--require-enrolled-media-root=") for arg in argv))
             if not external:
+                # Supply a second filesystem observation for this one owned
+                # directory only. Keep the real files, descriptors, private
+                # grants, original mount parser and stopped transition lock.
+                from types import SimpleNamespace
+                actual = roles["files"].stat()
+                device = os.makedev(7, 619)
+                review["roots"]["files"]["dev"] = device
+                raw = configure["encode"](review)
+                data = json.dumps({"store": "fs-" + "a" * 32, "owner": "a" * 64, "epoch": "b" * 64,
+                                   "largeMediaProfile": "mounted-media-v1", "mediaRoot": str(roles["files"])},
+                                  separators=(",", ":")).encode()
+                write(state / "file-folders-enrolled-v1.json", data)
+                write(cfg / "launch-review.json", raw)
+                write(grant, json.dumps(dict(approval, reviewSHA256=sha(raw),
+                                              mediaRegistrationSHA256=sha(data))).encode())
+                stat_path, stat_fd, vfs = os.stat, os.fstat, os.fstatvfs
+                coordinates = preflight.backing_coordinates
+
+                def media_id(info):
+                    if not os.path.samestat(info, actual):
+                        return info
+                    fields = {key: getattr(info, key) for key in dir(info) if key.startswith("st_")}
+                    fields["st_dev"] = device
+                    return SimpleNamespace(**fields)
+
+                def mounted(fd):
+                    if not os.path.samestat(stat_fd(fd), actual):
+                        return mount_id(fd)
+                    return b"929202" if event == "rebind" and probe.call_count == 3 else b"929201"
+
+                def flags(fd):
+                    if os.path.samestat(stat_fd(fd), actual) and event == "readonly" and probe.call_count == 3:
+                        return SimpleNamespace(f_flag=os.ST_RDONLY)
+                    return vfs(fd)
+
+                def roster(original, rows):
+                    return coordinates(original + b"929201 1 7:619 / / rw - tmpfs tmpfs rw\n", rows)
+
+                with patch.object(preflight, "fd_mount_id", mounted), \
+                        patch.object(preflight, "backing_coordinates", roster), \
+                        patch("os.stat", lambda *a, **k: media_id(stat_path(*a, **k))), \
+                        patch("os.fstat", lambda fd: media_id(stat_fd(fd))), patch("os.fstatvfs", flags):
+                    for event in ("unchanged", "rebind", "readonly"):
+                        for action in ("check-config", "start"):
+                            launch.reset_mock()
+                            probe.reset_mock()
+                            with self.subTest(media=event, action=action):
+                                if event != "unchanged":
+                                    with self.assertRaisesRegex(ValueError, "registered file store"):
+                                        main(action)
+                                    launch.assert_not_called()
+                                else:
+                                    self.assertEqual(main(action), 0)
+                                    self.assertEqual(launch.call_count, int(action == "start"))
+                                self.assertEqual(probe.call_count, 3)
+                self.assertEqual(list(roles["files"].iterdir()), [])
                 return
             launch.reset_mock()
             setup = configure["setup"]

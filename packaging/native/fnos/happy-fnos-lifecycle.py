@@ -96,7 +96,7 @@ def lifecycle_mount(preflight, app, state, *, stopped=False):
         return False
 
 
-def media_registration(held, edges, preflight, review, uid, gid, *, inputs=None):
+def media_registration(held, edges, preflight, review, uid, gid, *, inputs=None, mounts=None):
     """Bind external folders to the precise reviewed grant, not an observed mount."""
     app, files = (review["roots"][role] for role in ("app", "files"))
     data = preflight.components(app["path"]) + ("state",)
@@ -141,14 +141,22 @@ def media_registration(held, edges, preflight, review, uid, gid, *, inputs=None)
     if "mediaRoot" not in entry:
         return None
     preflight.need(entry["mediaRoot"] == files["path"], "registered folder differs from selected grant")
+    media = registered_media(held, edges, preflight, files, state, uid, gid)
+    if mounts is not None:
+        mounts.append((media, preflight.fd_mount_id(media), state))
+    return hashlib.sha256(raw).hexdigest()
+
+
+def registered_media(held, edges, preflight, files, state, uid, gid):
     media = preflight.held_path(held, preflight.components(files["path"]), uid, edges)
+    private_dir(media, uid, gid)
     location = os.fstat(media)
     preflight.need((location.st_dev, location.st_ino) == (files["dev"], files["ino"])
                    and location.st_dev != os.fstat(state).st_dev
                    and not os.fstatvfs(media).f_flag & os.ST_RDONLY
                    and os.access(".", os.W_OK | os.X_OK, dir_fd=media, effective_ids=True),
                    "expected an independent writable registered file store")
-    return hashlib.sha256(raw).hexdigest()
+    return media
 
 
 def verify_package_labels(env, uid, gid):
@@ -481,7 +489,8 @@ def main(action):
         raw = preflight.read_review(cfg + "/launch-review.json", pin["reviewSHA256"], uid, gid,
                                     held, edges)
         review = json.loads(raw, object_pairs_hook=preflight.unique)
-        registration = media_registration(held, edges, preflight, review, uid, gid, inputs=inputs)
+        mounts = []
+        registration = media_registration(held, edges, preflight, review, uid, gid, inputs=inputs, mounts=mounts)
         preflight.need(registration == pin.get("mediaRegistrationSHA256"),
                        "folder registration changed; review the original grant")
         if registration:
@@ -518,10 +527,18 @@ def main(action):
         recheck_mounts(preflight, inputs)
         if not lifecycle_mount(preflight, app_fd, state_dir, stopped=True):
             return 1
+        if action == "check-config" and not lifetime.confirmed_stopped(state_dir):
+            return 1
+        if registration:
+            # Reopen only the approved role while its original handle is
+            # still held. A remount need not alter any file stat fields.
+            (original, mount_id, original_state), = mounts
+            current = registered_media(held, edges, preflight, review["roots"]["files"], original_state, uid, gid)
+            preflight.need(os.path.samestat(os.fstat(original), os.fstat(current))
+                           and preflight.fd_mount_id(current) == mount_id,
+                           "registered file store mount changed")
+        preflight.unchanged(edges)
         if action == "check-config":
-            if not lifetime.confirmed_stopped(state_dir):
-                return 1
-            preflight.unchanged(edges)
             return 0
         return lifetime.launch_and_wait(state_dir, exe, start, lambda: probe(health))
 
