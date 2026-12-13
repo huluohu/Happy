@@ -15,7 +15,7 @@ class RemovedEntries(unittest.TestCase):
     def test_removed_entries_and_registrations(self):
         for case in ("gone", "empty-helper-parent", "init", "binary", "helper", "dangling",
                      "unsafe", "linked-parent", "extra-alias", "renamed", "query-failed", "registered",
-                     "reappeared", "relinked", "wrong-arity"):
+                     "reappeared", "relinked", "wrong-arity", "mixed-mode"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 etc, usr = root / "etc", root / "usr"
@@ -68,11 +68,18 @@ echo '{}'
                     "0:0:", f"{os.geteuid()}:{os.getegid()}:").replace(
                     "PATH=/usr/sbin", f"PATH={root}:/usr/sbin")
                 args = ["--after-removal"] + (["0" * 64] if case == "wrong-arity" else [])
+                if case == "mixed-mode":
+                    # A removed host is not a successful activation check.
+                    args = ["--activated-split", "--after-removal", "a" * 64, "16666",
+                            "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956", "31cc1034-7667-4a23-81e6-cd8fbbd36510"]
                 result = subprocess.run(["/bin/sh", "-s", "--", *args], input=source, text=True,
                                         timeout=5, capture_output=True,
                                         env={**os.environ, "TEST": case, "TRACE": str(trace),
                                              "BINARY": str(binary), "ALIAS": str(aliases / "K10happy")})
                 self.assertEqual(shape(retained), before)
+                if case == "mixed-mode":
+                    self.assertFalse(trace.exists())
+                    self.assertIn("invalid approved init SHA-256", result.stderr)
                 if case in ("gone", "empty-helper-parent"):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn("package database and process exit not verified", result.stdout)

@@ -28,9 +28,8 @@ if [ "${1:-}" = --activated-split ]; then
         [ "${#role}" -eq 36 ] || refuse 'invalid UUID'
     done
     required=$(printf 'split %s %s' "$5" "$6" | tr 'A-F' 'a-f') || refuse 'invalid UUID'
-    set -- "$2"
-fi
-if [ "${1:-}" = --after-removal ]; then
+    approved=$2
+elif [ "${1:-}" = --after-removal ]; then
     [ "$#" -eq 1 ] || refuse 'expected --after-removal alone'
     mode=removed
 else
@@ -40,6 +39,8 @@ else
     fi
     [ "$#" -eq 1 ] || refuse 'expected [--maintenance] APPROVED_INIT_SHA256'
     approved=$1
+fi
+if [ "$mode" != removed ]; then
     case "$approved" in *[!0-9a-f]*) refuse 'invalid approved init SHA-256';; esac
     [ "${#approved}" -eq 64 ] || refuse 'invalid approved init SHA-256'
 fi
