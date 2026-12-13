@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Build-time native bundle wiring. No input program or native host is executed."""
+"""Build-time native bundle wiring. No input program or native host is executed.
+
+If publication stopped after amd64 and before arm64, retain the same clean
+checkout and both complete sets of build evidence. With independent approval
+of the original amd64 archive digest, run:
+  python3 -IB scripts/native-packages.py native-complete VERSION --amd64-sha256 APPROVED_SHA256
+Do not derive approval from leftovers. Rebuild checksums and run the usual
+package verification separately; these two release names are not atomic.
+"""
 import hashlib
 import json
 import os
@@ -25,6 +33,7 @@ NATIVE_OFFLINE_HELP = (
     'docs/native-linux-systemd.md',
     'docs/platform-installation-matrix.md',
     'docs/files/owned-folders.md',
+    'scripts/check-native-storage-layout.py',
     'packaging/native/openwrt-procd/README.md',
     'packaging/native/openwrt-procd/check-first-install.sh',
     'packaging/native/openwrt-procd/check-upgrade-space.sh',
@@ -252,19 +261,25 @@ OPERATOR_GUIDES = ('docs/native-operator-guide.md', 'docs/mcp/external-managemen
 
 
 MCP_CHECKER = 'happy-mcp-read-check.py'
+STORAGE_CHECKER = 'check-native-storage-layout.py'
 
 
 def tracked_mcp_checker(commit='HEAD'):
+    return tracked_linux_checker(MCP_CHECKER, commit)
+
+
+def tracked_linux_checker(name, commit):
     # Read the reviewed source blob, not an independently editable helper
     # in the product directory. Do not download missing objects.
-    require(commit == 'HEAD' or re.fullmatch(r'[0-9a-f]{40}', commit), 'Invalid MCP checker commit')
+    require(name in (MCP_CHECKER, STORAGE_CHECKER) and
+            (commit == 'HEAD' or re.fullmatch(r'[0-9a-f]{40}', commit)), 'Invalid Linux checker source')
     git = ['git', '--no-optional-locks', '--no-replace-objects']
     env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
-    ref = commit + ':scripts/' + MCP_CHECKER
+    ref = commit + ':scripts/' + name
     size = int(metadata_output(git + ['cat-file', '-s', ref], cwd=ROOT, env=env))
-    require(0 < size <= 64 << 10, 'Unsupported MCP checker size')
+    require(0 < size <= 64 << 10, 'Unsupported Linux checker size')
     raw = metadata_output(git + ['cat-file', 'blob', ref], cwd=ROOT, env=env)
-    require(len(raw) == size, 'MCP checker source changed')
+    require(len(raw) == size, 'Linux checker source changed')
     return raw
 
 
@@ -458,6 +473,10 @@ def inventory(root, version, arch, source):
     raw = tracked_mcp_checker(source['sourceCommit'])
     require(checked['size'] == len(raw) and checked['sha256'] == hashlib.sha256(raw).hexdigest(),
             'Linux MCP checker differs from exact source commit')
+    layout, = (item for item in payload if item['path'] == 'scripts/' + STORAGE_CHECKER)
+    raw = tracked_linux_checker(STORAGE_CHECKER, source['sourceCommit'])
+    require(layout['size'] == len(raw) and layout['sha256'] == hashlib.sha256(raw).hexdigest(),
+            'Linux storage checker differs from exact source commit')
     payload.extend(native_runtime_notices(root, source, product, helper))
     require(len({item['path'] for item in payload}) == len(payload), 'Duplicate native payload path')
     payload.sort(key=lambda item: item['path'])
@@ -509,12 +528,40 @@ def restart_bundle_v2(args):
     print(fingerprint + '  ' + output.name)
 
 
-def native_bundles(version):
+def archive_observation(path):
+    def stamp(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mode, info.st_mtime_ns, info.st_ctime_ns)
+
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
+            and 0 < info.st_size <= 1 << 30, 'Expected a single owned native archive')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        require(stamp(os.fstat(fd)) == stamp(info), 'Native archive changed before readback')
+        remaining = info.st_size
+        h = hashlib.sha256()
+        while remaining:
+            chunk = stream.read(min(1 << 20, remaining))
+            require(chunk, 'Native archive shortened during readback')
+            h.update(chunk)
+            remaining -= len(chunk)
+        require(stamp(os.fstat(fd)) == stamp(info) == stamp(path.lstat()), 'Native archive changed during readback')
+        return stamp(info), h.hexdigest()
+
+
+def native_bundles(version, *, approved_amd64=None):
     before = source_identity()
     _, native = archive_names(version)
-    for name in native:
-        output = ROOT / 'bin/packages' / name
-        require(not output.exists() and not output.is_symlink(), 'Native artifact name already occupied')
+    packages = ROOT / 'bin/packages'
+    first, second = (packages / name for name in native)
+    completing = approved_amd64 is not None
+    if completing:
+        require(re.fullmatch('[a-f0-9]{64}', approved_amd64), 'Expected independent amd64 archive SHA-256')
+        original = archive_observation(first)
+        require(original[1] == approved_amd64, 'Existing amd64 archive differs from approval')
+    outputs = (second,) if completing else (first, second)
+    for output in outputs:
+        require(not os.path.lexists(output), 'Native artifact name already occupied')
     # Both product builds must exist and be tied to this exact clean source
     # before compiling any helper or leaving the first archive behind.
     for arch in ('amd64', 'arm64'):
@@ -523,19 +570,36 @@ def native_bundles(version):
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             raise ValueError(f'Native linux/{arch} product is not ready; rebuild that product '
                              f'from this exact commit before packaging: {error}') from error
-    for arch, name in zip(['amd64', 'arm64'], native):
-        helper = ROOT / 'bin/native-helper' / ('happy-native-' + version + '-linux-' + arch)
-        helper.parent.mkdir(parents=True, exist_ok=True)
-        build_program(helper, 'linux', arch, 'helper', version)
-        data = inventory(ROOT, version, arch, before)
-        path = evidence_dir(ROOT, version) / (arch + '-inventory.json')
-        path.write_bytes(json_bytes(data))
-        output = ROOT / 'bin/packages' / name
-        with tempfile.TemporaryDirectory(prefix='.native-build-', dir=output.parent) as temporary:
+    with tempfile.TemporaryDirectory(prefix='.native-build-', dir=packages) as temporary:
+        ready = {}
+        for arch, name in zip(('amd64', 'arm64'), native):
+            if not completing:
+                helper = ROOT / 'bin/native-helper' / ('happy-native-' + version + '-linux-' + arch)
+                helper.parent.mkdir(parents=True, exist_ok=True)
+                build_program(helper, 'linux', arch, 'helper', version)
+            data = inventory(ROOT, version, arch, before)
+            path = evidence_dir(ROOT, version) / (arch + '-inventory.json')
+            if completing:
+                # Recovery must neither replace nor synthesize prior build evidence.
+                require(json_bytes(closed_json(path)) == json_bytes(data), 'Retained native inventory differs')
+                path = pathlib.Path(temporary) / path.name
+            path.write_bytes(json_bytes(data))
             built = pathlib.Path(temporary) / name
             build_bundle(path, before, built)
-            publish_native_bundle(built, output)
-
+            ready[packages / name] = (built, archive_observation(built))
+        for built, observation in ready.values():
+            require(archive_observation(built) == observation, 'Staged native archive changed')
+        if completing:
+            _, (_, rebuilt_digest) = ready[first]
+            require(rebuilt_digest == approved_amd64, 'Retained amd64 archive does not match the exact rebuild')
+        require(source_identity() == before, 'Source changed during native packaging')
+        if completing:
+            require(archive_observation(first) == original, 'Retained amd64 archive changed')
+        require(not any(os.path.lexists(output) for output in outputs), 'Native artifact name already occupied')
+        # Two fixed release names are not one transaction. Never unlink a
+        # winner: use explicit native-complete if the second link failed.
+        for output in outputs:
+            publish_native_bundle(ready[output][0], output)
     require(source_identity() == before, 'Source changed during native packaging')
 
 
@@ -560,6 +624,11 @@ def main():
         copy_operator_guides(pathlib.Path(sys.argv[2]))
     elif operation == 'native':
         native_bundles(sys.argv[2])
+    elif operation == 'native-complete':
+        require(len(sys.argv) == 5 and sys.argv[3] == '--amd64-sha256',
+                'Expected native-complete VERSION --amd64-sha256 APPROVED_SHA256')
+        version, _ = package_request([sys.argv[2]])
+        native_bundles(version, approved_amd64=sys.argv[4])
     elif operation == 'native-restart-v2':
         restart_bundle_v2(sys.argv[2:])
     elif operation == 'checksums':

@@ -146,6 +146,104 @@ class PackageContractTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'changed during read'):
                     build.closed_json(path)
 
+    def test_native_pair_waits_for_both_then_retries_same_version(self):
+        for failure in ("helper", "bundle", "source", "changed-first", "occupied"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                packages = root / "bin/packages"
+                build.evidence_dir(root, VERSION).mkdir(parents=True)
+                first, second = (packages / name for name in build.archive_names(VERSION)[1])
+                source = {"sourceCommit": "1" * 40}
+                retry = False
+                made = []
+
+                def compile_helper(_path, _system, arch, *_):
+                    if not retry and failure == "helper" and arch == "arm64":
+                        raise ValueError("helper failed")
+
+                def assemble(path, _source, output):
+                    made.append(output)
+                    if not retry and len(made) == 2:
+                        if failure == "bundle":
+                            raise ValueError("archive failed")
+                        if failure == "changed-first":
+                            made[0].write_bytes(b"changed")
+                        if failure == "occupied":
+                            second.write_bytes(b"not ours")
+                    output.write_bytes(path.read_bytes())
+
+                def identity():
+                    return {} if not retry and failure == "source" and len(made) == 2 else source
+
+                with (patch.object(build, "ROOT", root), patch.object(build, "source_identity", identity),
+                      patch.object(build, "build_program", compile_helper), patch.object(build, "verified_program"),
+                      patch.object(build, "inventory", lambda _r, _v, arch, _s: {"arch": arch}),
+                      patch.object(build, "build_bundle", assemble)):
+                    with self.assertRaises(ValueError):
+                        build.native_bundles(VERSION)
+                    self.assertFalse(first.exists())
+                    if failure == "occupied":
+                        self.assertEqual(second.read_bytes(), b"not ours")
+                        continue
+                    self.assertFalse(second.exists())
+                    retry = True
+                    made.clear()
+                    build.native_bundles(VERSION)
+                    for archive, arch in ((first, "amd64"), (second, "arm64")):
+                        self.assertEqual(archive.read_bytes(), build.json_bytes({"arch": arch}))
+
+    def test_native_complete_requires_exact_rebuild_and_preserves_first_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            packages = root / "bin/packages"
+            records = build.evidence_dir(root, VERSION)
+            records.mkdir(parents=True)
+            first, second = (packages / name for name in build.archive_names(VERSION)[1])
+            source = {"sourceCommit": "1" * 40}
+            publish = build.publish_native_bundle
+
+            def interrupted(ready, destination):
+                if destination == second:
+                    raise OSError("second publication interrupted")
+                publish(ready, destination)
+
+            def assemble(path, _source, output):
+                output.write_bytes(path.read_bytes())
+
+            with (patch.object(build, "ROOT", root), patch.object(build, "source_identity", return_value=source),
+                  patch.object(build, "verified_program"), patch.object(build, "build_program") as compile_helper,
+                  patch.object(build, "inventory", lambda _r, _v, arch, _s: {"arch": arch}),
+                  patch.object(build, "build_bundle", assemble)):
+                with patch.object(build, "publish_native_bundle", interrupted), self.assertRaises(OSError):
+                    build.native_bundles(VERSION)
+                compile_helper.reset_mock()
+                saved = first.stat()
+                pin = build.digest(first)
+                snapshot = {p: (p.stat().st_ino, p.read_bytes()) for p in records.iterdir()}
+                args = ["native-packages.py", "native-complete", VERSION, "--amd64-sha256", pin]
+                with self.assertRaises(ValueError):
+                    build.native_bundles(VERSION)
+                for wrong in (args[:-2], args[:-1] + ["0" * 64], args + ["extra"]):
+                    with patch.object(sys, "argv", wrong), self.assertRaises(ValueError):
+                        build.main()
+                with patch.object(sys, "argv", args):
+                    def different(path, _source, output):
+                        assemble(path, _source, output)
+                        if output.name == first.name:
+                            output.write_bytes(b"same source, different build")
+
+                    with patch.object(build, "build_bundle", different), self.assertRaises(ValueError):
+                        build.main()
+                    self.assertFalse(second.exists())
+                    build.main()
+                    self.assertEqual(second.read_bytes(), build.json_bytes({"arch": "arm64"}))
+                    with self.assertRaises(ValueError):
+                        build.main()
+                self.assertTrue(os.path.samestat(first.stat(), saved))
+                self.assertEqual(build.digest(first), pin)
+                self.assertEqual(snapshot, {p: (p.stat().st_ino, p.read_bytes()) for p in records.iterdir()})
+                compile_helper.assert_not_called()
+
     def test_native_archive_publication_no_replace(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -284,6 +382,7 @@ def owned_package(helper_dependencies=None):
                               'cgoEnabled': False, 'verificationSHA256': '1' * 64}
         raw_index = (REPO / RETAINED / 'inventory.json').read_bytes()
         tracked_template = (REPO / UNIT_TEMPLATE).read_bytes()
+        tracked_layout = (REPO / 'scripts/check-native-storage-layout.py').read_bytes()
         original = json.loads(raw_index)
         dependencies = {module: record['version'] for module, record in original['modules'].items()}
 
@@ -295,11 +394,13 @@ def owned_package(helper_dependencies=None):
                 commit = NOTICE_SOURCE['sourceCommit']
                 if command == ['rev-parse', commit + '^{tree}'] and kwargs['cwd'] == build.ROOT:
                     return (NOTICE_SOURCE['sourceTree'] + '\n').encode()
-                if command[-1] == commit + ':scripts/happy-mcp-read-check.py' and kwargs['cwd'] == build.ROOT:
+                if command[-1] in (commit + ':scripts/happy-mcp-read-check.py',
+                                    commit + ':scripts/check-native-storage-layout.py') and kwargs['cwd'] == build.ROOT:
+                    script = tracked_layout if command[-1].endswith('check-native-storage-layout.py') else checker
                     if command[:-1] == ['cat-file', '-s']:
-                        return f'{len(checker)}\n'.encode()
+                        return f'{len(script)}\n'.encode()
                     if command[:-1] == ['cat-file', 'blob']:
-                        return checker
+                        return script
                 refs = {
                     commit + ':' + RETAINED + '/inventory.json': (root, raw_index),
                     commit + ':' + UNIT_TEMPLATE: (build.ROOT, tracked_template),
@@ -327,6 +428,18 @@ def owned_package(helper_dependencies=None):
 
 
 class NativeOfflineHelp(unittest.TestCase):
+    def test_storage_check_uses_pinned_source_and_never_runs_during_build(self):
+        with owned_package() as (root, _, _):
+            tracked = build.tracked_linux_checker
+
+            def altered(name, commit):
+                data = tracked(name, commit)
+                return data + b'# changed' if name == 'check-native-storage-layout.py' else data
+
+            with patch.object(build, 'tracked_linux_checker', side_effect=altered):
+                with self.assertRaisesRegex(ValueError, 'storage checker differs'):
+                    build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+
     def test_native_help_tree_is_exact_and_all_local_links_resolve(self):
         paths = (
             'docs/native-linux-systemd.md',
@@ -337,6 +450,7 @@ class NativeOfflineHelp(unittest.TestCase):
             'packaging/native/openwrt-procd/check-boot-registration.sh',
             'packaging/native/openwrt-procd/verify-mounted-procd-registration.py',
             'docs/files/owned-folders.md',
+            'scripts/check-native-storage-layout.py',
         )
         with owned_package() as (root, _, _):
             inv = build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
@@ -550,6 +664,9 @@ class NativeRuntimeNotices(unittest.TestCase):
             (help_member, 'member-and-manifest', 'Native offline help member missing'),
             (help_member, 'changed-member', 'Native offline help bytes or metadata differ'),
             (help_member, 'stale-sidecar', 'Native inventory source/binary/payload/evidence differs'),
+            ('scripts/check-native-storage-layout.py', 'member-and-manifest', 'Native offline help member missing'),
+            ('scripts/check-native-storage-layout.py', 'changed-member', 'Native offline help bytes or metadata differ'),
+            ('scripts/check-native-storage-layout.py', 'stale-sidecar', 'Native inventory source/binary/payload/evidence differs'),
             (help_member, 'exact', None),
         )
         for omitted, variant, reason in scenarios:
