@@ -154,7 +154,16 @@ watch(
       readGate.invalidate();
       reading.value = false;
     }
-    if (active && !profile.value && props.state.canEditProfile) void read();
+    // This view stays mounted across tabs. An off-page identity change
+    // invalidates the old editing baseline without starting a hidden read.
+    if (
+      active &&
+      props.state.canEditProfile === true &&
+      !reading.value &&
+      (!profile.value ||
+        profile.value.identityVersion !== props.state.identityVersion)
+    )
+      void read();
   },
 );
 watch(
