@@ -69,7 +69,7 @@ func (s *Official115ScheduledRead) Read(ctx context.Context, want Entry) (Downlo
 	}
 	call, done := browserOperation(ctx, s.l.ctx)
 	defer done()
-	got, err := s.r.Download(call, want.ID)
+	got, err := s.r.download(call, want.ID, &want)
 	if err != nil {
 		return Download{}, err
 	}

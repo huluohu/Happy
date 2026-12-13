@@ -30,6 +30,12 @@ func official115ValidSHA1(s string) bool {
 }
 
 func (c *official115Catalog) Download(ctx context.Context, id string) (Download, error) {
+	return c.download(ctx, id, nil)
+}
+
+// Imports and scheduled reads must reject a changed selection before
+// requesting a link, even when the provider reuses the same file ID.
+func (c *official115Catalog) download(ctx context.Context, id string, reviewed *Entry) (Download, error) {
 	if !official115ReadAllowed(ctx) || c.content == nil || !official115ID.MatchString(id) || id == "0" {
 		return Download{}, ErrScope
 	}
@@ -42,6 +48,9 @@ func (c *official115Catalog) Download(ctx context.Context, id string) (Download,
 		return Download{}, ErrScope
 	}
 	row := before[i]
+	if reviewed != nil && row.Entry != *reviewed {
+		return Download{}, ErrIncomplete
+	}
 	if row.Kind != KindBinary || row.Bytes < 0 || row.Bytes > maxBinary || !official115Pick.MatchString(row.pick) || !official115ValidSHA1(row.sha1) {
 		return Download{}, ErrScope
 	}

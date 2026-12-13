@@ -103,7 +103,11 @@ func (c *BrowserConnection) WithOfficial115ImportSource(ctx context.Context, own
 		return ErrScope
 	}
 	return c.run(ctx, owner, func(call context.Context, r BinaryReader) error {
-		f, err := r.Download(call, selected.ID)
+		catalog, ok := r.(*official115Catalog)
+		if !ok {
+			return ErrScope
+		}
+		f, err := catalog.download(call, selected.ID, &selected)
 		defer clear(f.Data)
 		if err != nil {
 			return err
