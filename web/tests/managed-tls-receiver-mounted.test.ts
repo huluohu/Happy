@@ -374,3 +374,122 @@ test("a delayed export response cannot resurrect an invitation after its reporte
   );
   assert.ok(h.nodes().some((n) => n.props.role === "alert"));
 });
+
+for (const frontend of [false, true])
+  test(`receiver approval matches the draft submitted to ${frontend ? "sites" : "management"}`, async (t) => {
+    for (const change of [
+      "endpoint",
+      "label",
+      "sender-ca",
+      "sender-cert",
+      "edit-back",
+      "wrong-endpoint",
+      "waiting-for-lock",
+    ]) {
+      await t.test(change, async (t) => {
+        const writes: Record<string, unknown>[] = [];
+        let release!: () => void;
+        const wait = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let queued = false;
+        const h = harness(
+          async (path, body) => {
+            assert.equal(
+              path,
+              frontend
+                ? "http/tls/frontend-receiver"
+                : "http/tls/managed-receiver",
+            );
+            if (!body) return withdrawn;
+            writes.push(structuredClone(body));
+            if (body.action === "enable") return { status: replacement };
+            assert.equal(body.action, "preview");
+            await wait;
+            const first = change !== "waiting-for-lock" && writes.length === 1;
+            return {
+              status: {
+                ...replacement,
+                revision: 2,
+                phase: "review",
+                endpoint:
+                  first && change === "wrong-endpoint"
+                    ? active.endpoint
+                    : body.endpoint,
+              },
+              review: first ? "old-review" : "fresh-review",
+            };
+          },
+          async (action, current) => {
+            if (queued) await wait;
+            if (current && !current()) throw Error("authentication_superseded");
+            return action();
+          },
+          { imports },
+        );
+        const view = h.mount("ManagedTLSReceiver.vue", {
+          active: true,
+          blocked: false,
+          locale: "en",
+          authority: "operator-a",
+          frontend,
+        });
+        t.after(() => view.app.unmount());
+        const id = (key: string) =>
+          (frontend ? "frontend-" : "") + "tls-receiver-" + key;
+        const submit = () =>
+          h.id(id("preview")).parent!.props.onSubmit({ preventDefault() {} });
+        await flush();
+        const draft = {
+          endpoint: replacement.endpoint,
+          label: "New receiver",
+          "sender-ca": "owned public ca",
+          "sender-cert": "owned public certificate",
+        };
+        for (const [key, value] of Object.entries(draft))
+          await set(h.id(id(key)), value);
+        queued = change === "waiting-for-lock";
+        submit();
+        await flush();
+        if (change !== "wrong-endpoint") {
+          const key = ["waiting-for-lock", "edit-back"].includes(change)
+            ? "label"
+            : change;
+          const value =
+            key === "endpoint" ? active.endpoint : "revised public draft";
+          await set(h.id(id(key)), value);
+          if (change === "edit-back") await set(h.id(id(key)), draft.label);
+          else Object.assign(draft, { [key]: value });
+        }
+        release();
+        await flush();
+        assert.ok(!h.nodes().some((node) => node.props.id === id("approve")));
+        assert.deepEqual(
+          writes.map((body) => body.action),
+          queued ? [] : ["preview"],
+        );
+        assert.equal(h.id(id("preview")).props.disabled, false);
+        submit();
+        await flush();
+        assert.deepEqual(writes.at(-1), {
+          action: "preview",
+          revision: 2,
+          endpoint: draft.endpoint,
+          label: draft.label,
+          senderCA: draft["sender-ca"],
+          senderCertificate: draft["sender-cert"],
+        });
+        await click(h.id(id("approve")));
+        assert.deepEqual(writes.at(-1), {
+          action: "enable",
+          revision: 2,
+          confirm: true,
+          review: "fresh-review",
+        });
+        assert.equal(
+          writes.filter((body) => body.action === "enable").length,
+          1,
+        );
+      });
+    }
+  });

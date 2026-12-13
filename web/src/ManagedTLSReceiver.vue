@@ -82,6 +82,17 @@ const expiresAt = (value: Status | undefined) =>
 const canExport = (value: Status | undefined) =>
   value?.phase === "listening" && expiresAt(value) > Date.now();
 let epoch = 0;
+let draftVersion = 0;
+// The form remains editable while the local review is being prepared.
+// Editing back to the original text still requires a fresh submission.
+watch(
+  [endpoint, label, senderCA, senderCertificate],
+  () => {
+    draftVersion++;
+    preview.value = undefined;
+  },
+  { flush: "sync" },
+);
 const phases = [
   "idle",
   "listening",
@@ -172,12 +183,16 @@ async function command(action: "preview" | "enable" | "export" | "revoke") {
     return;
   const stamp = ++epoch;
   const allowed = stillCurrent(stamp);
+  const version = draftVersion;
+  const submittedEndpoint = endpoint.value.trim();
+  const currentRequest = () =>
+    allowed() && (action !== "preview" || version === draftVersion);
   const body = {
     action,
     revision: old.revision,
     ...(action === "preview"
       ? {
-          endpoint: endpoint.value.trim(),
+          endpoint: submittedEndpoint,
           label: label.value.trim(),
           senderCA: senderCA.value.trim(),
           senderCertificate: senderCertificate.value.trim(),
@@ -193,12 +208,13 @@ async function command(action: "preview" | "enable" | "export" | "revoke") {
   try {
     const got = await authenticationTransaction(
       () => api<Reply>(endpointPath.value, body),
-      allowed,
+      currentRequest,
     );
-    if (!allowed()) return;
+    if (!currentRequest()) return;
     if (action === "preview") {
       if (
         got.status.phase !== "review" ||
+        got.status.endpoint !== submittedEndpoint ||
         !got.review ||
         got.status.revision !== old.revision
       )
@@ -221,7 +237,10 @@ async function command(action: "preview" | "enable" | "export" | "revoke") {
       }
     }
   } catch (e) {
-    if (allowed()) {
+    if (
+      currentRequest() ||
+      (allowed() && e instanceof APIError && e.code === "unauthorized")
+    ) {
       if (action !== "preview") needsRefresh.value = true;
       unavailable(e);
     }
