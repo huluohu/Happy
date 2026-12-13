@@ -795,6 +795,7 @@ function recoveryFor(p: FilePlan): Extract<FileRecovery, { kind: "mutation" }> {
   };
 }
 interface FileRequestContext {
+  initializingPreview: boolean;
   generation: number;
   signal: AbortSignal;
   sessionStamp: string;
@@ -943,6 +944,16 @@ export class FileBrowserController {
       (this.canManage && !canManage) ||
       (this.initialized && !initialized) ||
       (!this.externallyBlocked && blocked);
+    // A different owner page can publish a ready store without changing
+    // the main version. This retires an unsent review, not a job receipt.
+    const retirePreview =
+      !this.initialized &&
+      initialized &&
+      !this.recovery &&
+      !this.unknown &&
+      (this.initPlan || this.operation?.initializingPreview);
+    if (retirePreview && this.operation?.initializingPreview)
+      this.operation.cleaned = true;
     this.canManage = canManage;
     this.initialized = initialized;
     this.externallyBlocked = blocked;
@@ -953,7 +964,7 @@ export class FileBrowserController {
       this.withdrawnStore = { storeId, blocked };
       this.snapshot = null;
     }
-    if (lost) this.invalidate(false);
+    if (lost || retirePreview) this.invalidate(false);
     this.publish();
   }
   setMainVersion(version: number) {
@@ -1070,7 +1081,7 @@ export class FileBrowserController {
     this.error = "";
     this.publish();
   }
-  private begin(): FileRequestContext | null {
+  private begin(initializingPreview = false): FileRequestContext | null {
     if (
       this.pending ||
       !this.active ||
@@ -1085,6 +1096,7 @@ export class FileBrowserController {
     this.interruptedDownload = null;
     this.current = new AbortController();
     const op = {
+      initializingPreview,
       generation: this.generation,
       signal: this.current.signal,
       sessionStamp: this.sessionStamp,
@@ -1513,8 +1525,8 @@ export class FileBrowserController {
     )
       return;
     this.mainVersion = mainVersion;
-    const op = this.begin();
-    if (!op) return;
+    const op = this.begin(true);
+    if (!op || !this.live(op)) return;
     try {
       const p = await this.request<FileInitPlan>(
         "/api/files/initialize/preview",
@@ -1604,6 +1616,7 @@ export class FileBrowserController {
   async initializeApprove() {
     const p = this.initPlan;
     if (
+      this.initialized ||
       this.pending ||
       this.unknown ||
       !this.active ||
@@ -1617,7 +1630,7 @@ export class FileBrowserController {
     )
       return;
     const op = this.begin();
-    if (!op) return;
+    if (!op || !this.live(op)) return;
     this.recovery = {
       kind: "initialize",
       planId: p.id,

@@ -2239,3 +2239,110 @@ test("withdrawn local file access keeps the original unknown publication for exp
     ],
   );
 });
+
+for (const mode of ["review", "late", "unchanged", "sent", "lost"]) {
+  test("first Files setup, unchanged core version: " + mode, async (t) => {
+    const plan = {
+      id: "6".repeat(48),
+      operation: "files.initialize",
+      version: 37,
+      identityVersion: 7,
+      storeId: "fs-" + "7".repeat(32),
+      schemaFloor: 19,
+      expiresAt: new Date(Date.now() + 90000).toISOString(),
+      digest: "7".repeat(64),
+    };
+    const receipt = {
+      id: "8".repeat(48),
+      planId: plan.id,
+      operation: plan.operation,
+      actor: "owner",
+      digest: plan.digest,
+      version: 37,
+      status: "succeeded",
+      at: new Date().toISOString(),
+    };
+    let release!: () => void;
+    const pause = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const h = setup(async (path) => {
+      if (path.endsWith("initialize/preview")) {
+        if (mode === "late") await pause;
+        return plan;
+      }
+      if (path.endsWith("initialize/execute")) {
+        if (mode === "sent") await pause;
+        if (mode === "lost") throw Error("lost");
+        return receipt;
+      }
+      if (path.endsWith("initialize/receipt")) return receipt;
+      if (path.endsWith("initialize/cancel")) return { cancelled: true };
+      return snapshot();
+    });
+    t.after(() => h.unmount());
+    h.props.initialized = false;
+    await flush();
+    h.calls.length = 0;
+    const c = h.vm.c;
+    const preview = c.initializePreview(h.props.mainVersion);
+    if (mode !== "late") {
+      await preview;
+      assert.equal(c.initPlan?.id, plan.id);
+    }
+    if (mode === "unchanged") {
+      h.props.locale = "zh-Hans";
+      await flush();
+      assert.equal(c.initPlan?.id, plan.id);
+      await c.initializeApprove();
+      assert.equal(c.notice, "initialized");
+      assert.equal(
+        h.calls.filter((x) => x.path.endsWith("initialize/execute")).length,
+        1,
+      );
+      return;
+    }
+    if (mode === "sent" || mode === "lost") {
+      const execute = c.initializeApprove();
+      if (mode === "lost") await execute;
+      h.props.initialized = true;
+      await flush();
+      assert.equal(c.recovery?.planId, plan.id);
+      assert.equal(c.unknown, true);
+      assert.notEqual(c.notice, "initialized");
+      assert.equal(
+        h.calls.some((x) => x.path.endsWith("initialize/receipt")),
+        false,
+      );
+      release();
+      await execute;
+      if (mode === "lost") await c.initializeCheckReceipt();
+      assert.equal(c.unknown, false);
+      assert.equal(c.notice, "initialized");
+      assert.equal(
+        h.calls.filter((x) => x.path.endsWith("initialize/execute")).length,
+        1,
+      );
+      return;
+    }
+    // Another tab completed setup. Gateway publishes ready without incrementing version.
+    h.props.initialized = true;
+    await flush();
+    release();
+    await preview;
+    await flush();
+    await c.initializeApprove();
+    assert.equal(
+      h.calls.some((x) => x.path.endsWith("initialize/execute")),
+      false,
+    );
+    assert.equal(c.initPlan, null);
+    assert.equal(c.awaiting, false);
+    assert.equal(c.unknown, false);
+    assert.equal(c.snapshot?.storeId, snapshot().storeId);
+    assert.deepEqual(
+      h.calls.map((x) => x.path),
+      ["/api/files/initialize/preview", "/api/files"],
+    );
+  });
+}
