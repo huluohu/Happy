@@ -48,6 +48,10 @@ DEV:INO and --pending-review-sha256 PIN from that independently retained
 token. It publishes only the checkpoint. Never infer approval from a file.
 inspect-inactive-v2 uses the finish arguments except --confirm. It only
 reports which inactive names exist, not durability or activation.
+To return only these offline copies to staged names, use return-inactive-v2
+with finish inputs and --confirm return-inactive-to-staged-only. Keep the
+same tool, paths, checkpoint and independent pins. Inspect after interruption.
+Neither direction activates data. A past finish digest is not current status.
 verify-inactive-v1 and verify-inactive-v2 take the corresponding prepare-cold
 inputs without --confirm. Also supply --catalog-product /private/release/happy
 --catalog-product-id DEV:INO for the original approved product on independent
@@ -371,6 +375,7 @@ def verify_cold(args, candidates=None, journal=None, *, product=None, export_med
             journal = (*journal, custody)
         return prepare_cold(record, sha(raw), candidates, original, output, base, seen, device, check, stack, journal,
                             product=product, bytes_only=args.mode == "verify-cold-v2",
+                            returning=args.mode == "return-inactive-v2",
                             inspect=args.mode == "inspect-inactive-v2", emit=bool(args.emit_pending_review),
                             review=(args.pending_id[0], args.pending_review_sha256[0]) if args.pending_id else None)
 
@@ -456,7 +461,7 @@ def verify_inactive_catalog(product, excluded, binding, record, store, members, 
         need(check() == measured)
 
 
-def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False, emit=False, review=None, product=None, bytes_only=False):
+def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False, emit=False, review=None, product=None, bytes_only=False, returning=False):
     # Read only the original media name, never inspect or follow it.
     binding = json.loads(original)
     need(type(binding) is dict and binding.get("largeMediaProfile") == "mounted-media-v1")
@@ -508,7 +513,8 @@ def prepare_cold(record, pin, candidates, original, output, base, seen, device, 
                                       {"folder": folder, "regular": regular}, hold, stack,
                                       check, pin, cold_device=device, journal=journal, inspect=inspect,
                                       emit=emit, review=review, legacy=record["format"] != V2,
-                                      audit=check_catalog if product is not None else None, bytes_only=bytes_only)
+                                      audit=check_catalog if product is not None else None, bytes_only=bytes_only,
+                                      returning=returning)
     verify()
     return result
 
@@ -694,7 +700,7 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id, *, emit=Fal
 
 
 def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest, *,
-                     cold_device=None, journal=None, inspect=False, emit=False, review=None, legacy=False, audit=None, bytes_only=False):
+                     cold_device=None, journal=None, inspect=False, emit=False, review=None, legacy=False, audit=None, bytes_only=False, returning=False):
     need(not bytes_only or (cold_device is not None and journal is None and audit is None and not legacy))
     reviewing = audit is not None or bytes_only
     need(audit is None or (cold_device is not None and journal is None))
@@ -705,6 +711,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
     owners = {os.getuid()}
     resuming = journal is not None and (journal[2] is not None or review is not None)
     existing = resuming or reviewing
+    need(not returning or (resuming and journal[2] is not None and not inspect and review is None))
     need(not emit or journal is not None and not resuming)
     need(review is None or resuming and journal[2] is None and not inspect)
     need(not inspect or (resuming and cold_device is not None))
@@ -829,11 +836,13 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
             return lambda: verify(False), layout[names]
         if not resuming:
             return lambda: verify(False), ticket
-    for role, (parent, parent_fd) in parents.items():
+    # Preserve all three checkpoint layouts even if either rename loses its reply.
+    for role in (("store", "app") if returning else parents):
+        parent, parent_fd = parents[role]
         verify(False)
         name, fd, created = staged[role]
         pending = Path(f"/proc/self/fd/{parent_fd}")/name
-        final = "happy-"+role+".inactive"
+        final = ".happy-"+role+".incomplete" if returning else "happy-"+role+".inactive"
         if name == final:
             # A crash could have happened between rename and fsync.
             os.fsync(parent_fd)
@@ -841,7 +850,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         publish(parent_fd, pending, final)
         staged[role] = final, fd, created
     verify(False)
-    if legacy:
+    if legacy or returning:
         return lambda: verify(False), None
     return lambda: verify(False), sha(canonical(dict(format=tag, receipt=digest,
                               parents={key: value[1] for key, value in candidates.items()})))
@@ -1097,7 +1106,7 @@ def main():
                                          "seal-upgrade-v2", "compare-upgrade-v2", "verify-inactive-v1", "verify-inactive-v2",
                                          "create-v2", "compare-v2", "verify-cold-v2", "prepare-cold-v2", "prepare-cold-v1",
                                          "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2",
-                                         "finish-staged-checkpoint-v2"])
+                                         "finish-staged-checkpoint-v2", "return-inactive-v2"])
     parser.add_argument("--emit-pending-review", action="count", default=0)
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
                  "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
@@ -1112,7 +1121,8 @@ def main():
         finishing = args.mode == "finish-inactive-v2"
         inspecting = args.mode == "inspect-inactive-v2"
         recovery = args.mode == "finish-staged-checkpoint-v2"
-        resume = finishing or inspecting
+        returning = args.mode == "return-inactive-v2"
+        resume = finishing or inspecting or returning
         legacy = args.mode == "prepare-cold-v1"
         offline = legacy or args.mode == "prepare-cold-v2" or staging or resume or recovery
         auditing = args.mode in ("verify-inactive-v1", "verify-inactive-v2")
@@ -1148,6 +1158,8 @@ def main():
             confirmation = []
         elif recovery:
             confirmation = ["publish-checkpoint-only"]
+        elif returning:
+            confirmation = ["return-inactive-to-staged-only"]
         elif staging or finishing:
             confirmation = ["stage-private-plaintext" if staging else "finish-inactive-only"]
         need(all(len(x) == 1 for x in (args.output, args.parent_id, args.binary_sha256, args.registration_sha256))
@@ -1170,6 +1182,10 @@ def main():
         if legacy:
             verify_cold(args, candidates)
             print("prepared-inactive-cold-v1")
+            return
+        if returning:
+            verify_cold(args, candidates, journal)
+            print("returned-to-staged-only")
             return
         if offline:
             print("staged-inactive-v2" if staging or recovery else "prepared-inactive-cold-v2",
@@ -1195,6 +1211,8 @@ def main():
             parser.exit(1, "Inactive layout not verified. Preserve the checkpoint and both copies.\n")
         if recovery:
             parser.exit(1, "Checkpoint publication not confirmed. Preserve both inactive copies and journal.\n")
+        if returning:
+            parser.exit(1, "Return unconfirmed. Preserve both copies and checkpoint; use inspect-inactive-v2.\n")
         if staging or finishing:
             parser.exit(1, "Both sides inactive, result unconfirmed. Preserve journal and both copies. "
                         "Retry finish only with the originally retained checkpoint digest.\n")

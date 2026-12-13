@@ -1100,7 +1100,7 @@ else:
         self.assertEqual(list((self.targets[1]/"happy-store.inactive").iterdir()), [])
         self.assertEqual((self.targets[1]/".happy-store.incomplete"/(BLOB+".inactive")).read_bytes(), DATA)
 
-    def journal_fixture(self):
+    def journal_fixture(self, inject=lambda s: s):
         self.break_at = self.f.base/"interrupt"
         def fault(source):
             source = source.replace("def main():", "def main():\n"
@@ -1118,7 +1118,7 @@ else:
                 f"        flag = Path({str(self.break_at)!r})\n"
                 f"        if flag.exists() and flag.read_text() == role:\n"
                 f"            os._exit(79)")
-        self.cold_destinations(fault)
+        self.cold_destinations(lambda source: inject(fault(source)))
         self.journal = self.f.base/"journal"
         self.journal.mkdir(mode=0o700)
         st = self.journal.stat()
@@ -1316,6 +1316,107 @@ else:
         self.inspect_journal(ticket)
         self.assertEqual(blob.read_bytes(), DATA)
         self.assertFalse((app/"happy-app.inactive").exists())
+
+    def return_inactive(self, ticket, code=0, *, confirm="return-inactive-to-staged-only", targets=None):
+        pins = [] if ticket is None else ["--journal-sha256", ticket]
+        consent = [] if confirm is None else ["--confirm", confirm]
+        result = subprocess.run([sys.executable, "-IBS", str(self.offline), "return-inactive-v2",
+                                 *self.cold_args, *(self.target_args if targets is None else targets),
+                                 *self.journal_args, *pins, *consent], env={}, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, code, result.stderr)
+        self.assertEqual(result.stdout, b"" if code else b"returned-to-staged-only\n")
+        for value in (DATA, self.pin.encode(), BLOB.encode(), self.registration["owner"].encode(),
+                      str(self.f.base).encode()):
+            self.assertNotIn(value, result.stderr)
+
+    def test_return_inactive_reverses_both_without_losing_originals(self):
+        self.journal_fixture()
+        ticket = self.journal_call()
+        app, store = self.targets
+        left, right = app/".happy-app.incomplete", store/".happy-store.incomplete"
+        def original():
+            return {p:(p.stat().st_ino, sha(p.read_bytes())) for base in (left,right,self.journal,self.pair)
+                    for p in base.iterdir()}
+        before = original()
+        proof = self.journal_call(ticket)
+        self.return_inactive(proof, 1)  # Final observation is not the checkpoint.
+        self.inspect_journal(ticket, "both-renamed")
+        self.return_inactive(ticket)
+        self.inspect_journal(ticket, "both-staged")
+        self.check_inactive_bytes()
+        self.return_inactive(ticket)
+        self.assertEqual(original(), before)
+        self.assertFalse((left/REG).exists())
+        self.assertFalse((right/"index.json").exists())
+        self.assertFalse((left/"enable").exists())
+        self.assertEqual(self.journal_call(ticket), proof)
+        self.inspect_journal(ticket, "both-renamed")
+
+    def test_return_inactive_interrupt_each_rename_before_sync_and_retry(self):
+        def fault(source):
+            start, marker, rest = source.partition("def publish(parent, pending, name):")
+            self.assertTrue(marker)
+            return start+marker+rest.replace("    os.fsync(parent)",
+                f"    flag = Path({str(self.break_at)!r})\n"
+                "    if flag.exists() and flag.read_text() == name: os._exit(80)\n"
+                "    os.fsync(parent)", 1)
+        self.journal_fixture(fault)
+        ticket = self.journal_call()
+        self.journal_call(ticket)
+        for role, state in (("store","app-renamed"), ("app","both-staged")):
+            self.break_at.write_text(f".happy-{role}.incomplete")
+            self.return_inactive(ticket, 80)
+            self.inspect_journal(ticket, state)
+            self.check_inactive_bytes()
+        self.break_at.unlink()
+        self.return_inactive(ticket)
+        self.inspect_journal(ticket, "both-staged")
+        self.break_at.write_text("app")
+        self.journal_call(ticket, code=79)
+        self.break_at.unlink()
+        self.return_inactive(ticket)
+        self.inspect_journal(ticket, "both-staged")
+
+    def test_return_inactive_requires_checkpoint_consent_and_original_identities(self):
+        self.journal_fixture()
+        ticket = self.journal_call()
+        self.journal_call(ticket)
+        app, store = self.targets
+        for token in (None, "0"*64):
+            self.return_inactive(token, 1)
+        for consent in (None, "finish-inactive-only", "publish-checkpoint-only"):
+            self.return_inactive(ticket, 1, confirm=consent)
+        self.return_inactive(ticket, 1, targets=[*self.target_args[:-1], "0:1"])
+        fd = os.open(app, os.O_RDONLY|os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX|fcntl.LOCK_NB)
+            self.return_inactive(ticket, 1)
+        finally:
+            os.close(fd)
+        self.inspect_journal(ticket, "both-renamed")
+        blob = store/"happy-store.inactive"/(BLOB+".inactive")
+        saved = blob.rename(self.f.base/"saved-media")
+        blob.write_bytes(saved.read_bytes())
+        blob.chmod(0o600)
+        self.return_inactive(ticket, 1)
+        self.assertTrue((app/"happy-app.inactive").is_dir())
+        self.assertEqual(blob.read_bytes(), DATA)
+
+    def test_return_inactive_does_not_overwrite_competing_staged_name(self):
+        def fault(source):
+            point = "        publish(parent_fd, pending, final)"
+            self.assertEqual(source.count(point), 1)
+            return source.replace(point, '        if final == ".happy-store.incomplete":\n'
+                '            os.mkdir(final, 0o700, dir_fd=parent_fd)\n'+point)
+        self.journal_fixture(fault)
+        ticket = self.journal_call()
+        self.journal_call(ticket)
+        self.return_inactive(ticket, 1)
+        app, store = self.targets
+        self.assertTrue((app/"happy-app.inactive").is_dir())
+        self.assertTrue((store/"happy-store.inactive").is_dir())
+        self.assertEqual(list((store/".happy-store.incomplete").iterdir()), [])
+        self.return_inactive(ticket, 1)
 
     def test_journal_resume_after_each_publish_and_repeat_without_overwriting(self):
         for role in ("app", "store"):
