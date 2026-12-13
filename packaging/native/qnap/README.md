@@ -240,6 +240,45 @@ start-precondition check. Success is not service startup and does not
 approve package installation, attach either persistent root, activate a
 worker, or establish vendor-to-package-user delegation. The installed
 QTS/QuTS caller, account setup and App Center callbacks remain unverified.
+
+### Render an owner or actor candidate offline
+
+For a reviewed `--with-local-actor` package, obtain the exact output of
+`happy-qnap-owned-start --observe PACKAGE APP USERFILES` under the package
+account described above. Preserve the three roles in that order. Transfer
+the unedited observation, the matching project review and a copy of the
+package's `share/source.json` to a private Linux workstation. Do not copy
+owner data or credentials. Review the source, product and current boot,
+mount and account identities independently. Use the approved SHA-256 values
+of `password-policy.json`, `state.json` and `state.json.identity-required`
+from the application root, not the contents of these files.
+
+```sh
+set -- --observation "$OBSERVATION" --observation-sha256 "$OBSERVATION_SHA256" \
+  --project-review "$REVIEW_JSON" --project-review-sha256 "$APPROVED_REVIEW_SHA256" \
+  --source-marker "$SOURCE_JSON" --source-marker-sha256 "$SOURCE_JSON_SHA256" \
+  --revision "$REVISION" --tree "$TREE" --qdk-arch "$QDK_ARCH" \
+  --uid "$PACKAGE_UID" --gid "$PACKAGE_GID" --package "$PACKAGE_ROOT" \
+  --app "$APP_ROOT" --user-files "$FILES_ROOT" --policy-sha256 "$POLICY_SHA256" \
+  --state-sha256 "$STATE_SHA256" --marker-sha256 "$IDENTITY_MARKER_SHA256"
+python3 -IB packaging/native/qnap/prepare-start-review.py owner "$@"
+```
+
+Capture stdout privately and exactly, including the final LF. Do not use
+shell command substitution or accept a partial or failed result. Only
+after independent approval of that owner record, in the same shell:
+
+```sh
+python3 -IB packaging/native/qnap/prepare-start-review.py actor "$@" \
+  --owner-review "$OWNER_REVIEW_FILE" --owner-review-sha256 "$APPROVED_OWNER_REVIEW_SHA256"
+```
+
+Both outputs are **unapproved candidates**. Review the actor and obtain
+its separate approval before using the checks above. The renderer never
+opens the specified target roots, grants authority or starts Happy. It
+cannot establish current target identity; any changed boot, roots, account
+or owner state requires fresh observation and review.
+
 ## Native service control boundary
 
 The QNAP owned-start helper includes a retained, package-owned Linux child

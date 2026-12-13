@@ -1,0 +1,116 @@
+"""No target mounts or accounts: exact owned-start wire records only."""
+import io
+import json
+from pathlib import Path
+import runpy
+import unittest
+from unittest.mock import patch
+
+import test_prepare_qdk_project as fixture
+
+
+TOOL = fixture.TOOL.with_name("prepare-start-review.py")
+
+
+class StartReview(unittest.TestCase):
+    def setUp(self):
+        self.render = runpy.run_path(str(TOOL))["render"]
+        f = fixture.ProjectFixture()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        self.obs = f.root/"observed"
+        self.owner = f.root/"owner"
+        self.review = f.review
+        self.paths = ["/package/Happy", "/app", "/用户&文件"]
+        self.roots = [dict(Path=name, ID=i, FS=f"8:{i}", Basis="/", FSType="ext4",
+                           Dev=2048+i, Ino=2, Writable=i > 1, Exact=i > 1)
+                      for i, name in enumerate(self.paths, 1)]
+        self.identity = dict(format="happy-qnap-start-roots-v2", uid=123, gid=456,
+                             boot="a"*8+"-1234-1234-1234-"+"a"*12, roots=self.roots)
+        self.obs.write_bytes(self.observed())
+        self.files = {key:"c"*64 for key in fixture.REQUIRED}
+        self.files.update({"Happy-local-actor.sh": "d"*64, "happy-qnap-owned-start":"e"*64})
+        f.pin(format="happy-qdk-project-local-actor-input-v1", files=self.files)
+        self.marker = f.root/"source.json"
+        self.marker.write_bytes((json.dumps(dict(revision=fixture.REV, tree=fixture.TREE, sha256=self.files["happy"]),
+                                            sort_keys=True)+"\n").encode())
+        self.common = ["--observation", str(self.obs), "--observation-sha256", fixture.digest(self.obs.read_bytes()),
+                       "--project-review", str(f.review), "--project-review-sha256", fixture.digest(f.review.read_bytes()),
+                       "--source-marker", str(self.marker), "--source-marker-sha256", fixture.digest(self.marker.read_bytes()),
+                       "--revision", fixture.REV, "--tree", fixture.TREE, "--qdk-arch", "x86_64",
+                       "--uid", "123", "--gid", "456", "--package", self.paths[0],
+                       "--app", self.paths[1], "--user-files", self.paths[2],
+                       "--policy-sha256", "1"*64, "--state-sha256", "2"*64, "--marker-sha256", "3"*64]
+
+    def observed(self):
+        return (json.dumps(self.identity, ensure_ascii=False, separators=(",", ":")).replace("&", r"\u0026")+"\n").encode()
+
+    def test_owner_then_separate_actor_exact_wire(self):
+        expected = (b'{"format":"happy-qnap-reviewed-start-v2","identity":'+self.obs.read_bytes()[:-1]+
+                    b',"productSHA256":"'+b"c"*64+b'","policySHA256":"'+b"1"*64+
+                    b'","stateSHA256":"'+b"2"*64+b'","markerSHA256":"'+b"3"*64+b'"}\n')
+        self.assertEqual(self.render(["owner", *self.common]), expected)
+        self.assertFalse(self.owner.exists())
+        self.owner.write_bytes(expected)
+        pin = fixture.digest(expected)
+        args = ["actor", *self.common, "--owner-review", str(self.owner), "--owner-review-sha256", pin]
+        self.assertEqual(self.render(args), b'{"format":"happy-qnap-package-actor-v1","uid":123,"gid":456,'
+                         b'"reviewSHA256":"'+pin.encode()+b'"}\n')
+        for wrong in (args[:-1]+["f"*64], [v if v!="2"*64 else "4"*64 for v in args]):
+            with self.assertRaises(ValueError):
+                self.render(wrong)
+        self.owner.write_bytes(expected+b"\n")
+        with self.assertRaises(ValueError):
+            self.render(args[:-1]+[fixture.digest(self.owner.read_bytes())])
+
+    def test_no_cross_role_mount_or_source_substitution_even_with_new_digest(self):
+        for change in (dict(Path="/app/media"), dict(Writable=False), dict(Exact=False), dict(ID=2),
+                       dict(FS="8:2"), dict(FSType="tmpfs"), dict(Ino=True), dict(ID=2**64), dict(other=1)):
+            with self.subTest(change=change), patch.dict(self.roots[2], change):
+                self.obs.write_bytes(self.observed())
+                args = self.common.copy()
+                args[args.index("--user-files")+1] = self.roots[2]["Path"]
+                args[3] = fixture.digest(self.obs.read_bytes())
+                with self.assertRaises(ValueError):
+                    self.render(["owner", *args])
+        self.obs.write_bytes(self.observed())
+        for name, value in (("app", "/different"), ("uid", "0"), ("gid", "123"), ("revision", "d"*40),
+                            ("tree", "c"*40), ("qdk-arch", "arm_64"), ("observation-sha256", "d"*64),
+                            ("project-review-sha256", "e"*64), ("policy-sha256", "abc")):
+            args = self.common.copy()
+            args[args.index("--"+name)+1] = value
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.render(["owner", *args])
+
+    def test_same_source_marker_and_explicit_local_actor_profile_required(self):
+        args = self.common.copy()
+        project = json.loads(self.review.read_bytes())
+        project["qdkArch"] = "arm_64"
+        self.review.write_text(json.dumps(project))
+        args[args.index("--project-review-sha256")+1] = fixture.digest(self.review.read_bytes())
+        args[args.index("--qdk-arch")+1] = "arm_64"
+        self.assertEqual(json.loads(self.render(["owner", *args]))["productSHA256"], self.files["happy"])
+        marker = self.marker.read_bytes()
+        self.marker.write_bytes(marker.replace(b"c"*64, b"d"*64))
+        index = args.index("--source-marker-sha256")+1
+        args[index] = fixture.digest(self.marker.read_bytes())
+        with self.assertRaises(ValueError):
+            self.render(["owner", *args])
+        self.marker.write_bytes(marker)
+        args[index] = fixture.digest(marker)
+        project["format"] = "happy-qdk-project-input-v1"
+        project["files"] = {k:self.files[k] for k in fixture.REQUIRED}
+        self.review.write_text(json.dumps(project))
+        args[args.index("--project-review-sha256")+1] = fixture.digest(self.review.read_bytes())
+        with self.assertRaises(ValueError):
+            self.render(["owner", *args])
+
+    def test_never_adopts_unknown_shape_or_implicit_approval(self):
+        for raw in (self.observed().replace(b'"uid":123,', b'"uid":123,"uid":123,'),
+                    self.observed().replace(b'"uid":123,', b'"uid":123, '), self.observed().rstrip()):
+            self.obs.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                self.render(["owner", *self.common[:3], fixture.digest(raw), *self.common[4:]])
+        for args in (["actor", *self.common], ["owner", *self.common, "--uid", "123"]):
+            with patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit):
+                self.render(args)
