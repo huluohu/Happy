@@ -345,16 +345,22 @@ async function checkSavedFolder(service: DLNAService) {
     origin.blocked
   )
     return;
-  // A locked share cannot use the editable picker. Only its own explicit
-  // check can supply a fresh roster here, never a check of a different row.
+  // A saved-folder check can refresh the original locked or manually
+  // stopped selection, never a different row or an edited draft.
   const recheck =
-    service.enabled &&
-    service.runtime === "restart_locked" &&
+    ((service.enabled && service.runtime === "restart_locked") ||
+      (!service.enabled &&
+        service.runtime === "stopped" &&
+        !!service.folderScope)) &&
     loaded.value &&
     samePolicy(service, loaded.value) &&
     !formDirty.value &&
     folderSelected.value === id;
-  if (recheck) pickedFolder.value = null;
+  if (recheck) {
+    // A failed check must also retire the same folder's old picker.
+    if (folderBrowseTarget === id) resetFolders();
+    else pickedFolder.value = null;
+  }
   const controller = new AbortController();
   const { signal } = controller;
   checkingFolder.value = controller;

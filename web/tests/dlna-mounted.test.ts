@@ -3583,3 +3583,136 @@ for (const stop of [false, true]) {
     );
   });
 }
+
+for (const initial of ["loaded", "refreshed"]) {
+  test(
+    "manual DLNA stop requires a current exact directory check before resharing: " +
+      initial,
+    async (t) => {
+      const album = {
+        id: "d-" + "6".repeat(32),
+        parent: "root",
+        name: "Album",
+        revision: 3,
+      };
+      const neighbor = {
+        ...source,
+        id: "f-" + "7".repeat(32),
+        name: "private.wav",
+      };
+      let mounted = true,
+        current = source;
+      const x = setup({
+        filesUnavailable: () => true,
+        folder: (id: string) => ({
+          version: 4,
+          generation: 4,
+          excluded: 0,
+          overLimit: false,
+          current:
+            id === "root"
+              ? { id, parent: "", name: "root", revision: 2 }
+              : { ...album },
+          children: id === "root" ? [album] : [],
+          items: id === "root" ? [] : [current, neighbor],
+          ...(mounted && id !== "root"
+            ? { mountedMedia: "mounted-media-v1" }
+            : {}),
+        }),
+      });
+      t.after(() => x.view.app.unmount());
+      const press = (id: string) => click(x.host.id("dlna-" + id));
+      const submit = async () => {
+        await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+        await flush();
+      };
+      const approve = async () => {
+        const button = x.host
+          .nodes()
+          .find(
+            (n) =>
+              n.type === "button" && n.text?.trim() === messages.en.execute,
+          );
+        assert.ok(button);
+        await click(button);
+        await flush();
+      };
+      const writes = () =>
+        x.calls.map((c) => c.path).filter((p) => /preview|execute/.test(p));
+      const controls = () => x.host.id("dlna-prepare").props.disabled;
+      await flush();
+      await set(x.host.id("dlna-name"), "album");
+      await press("folder-root");
+      await press("folder-open-" + album.id);
+      await press("folder-member-" + source.id);
+      await submit();
+      const original = structuredClone(x.review());
+      await approve();
+      await press("refresh");
+      await press("stop-album");
+      await approve();
+      await press("refresh");
+      await press("load-album");
+      if (x.host.nodes().some((n) => n.props.id === "dlna-replace"))
+        await press("replace");
+      const stopped = [
+        "dlna/preview",
+        "dlna/execute",
+        "dlna/stop-preview",
+        "dlna/execute",
+      ];
+      assert.deepEqual(writes(), stopped);
+      assert.equal(controls(), true);
+      if (initial === "refreshed") {
+        await press("folder-root");
+        await press("folder-open-" + album.id);
+        await press("refresh");
+        assert.ok(x.host.id("dlna-folder-member-" + neighbor.id));
+        assert.equal(controls(), false);
+        mounted = false;
+        await press("folder-check-album");
+        assert.equal(
+          controls(),
+          true,
+          "a newly missing mount retires the old read",
+        );
+        assert.ok(
+          !x.host.nodes().some((n) => n.props.id === "dlna-folder-member-" + neighbor.id),
+        );
+        await submit();
+        mounted = true;
+      }
+      await press("folder-check-album");
+      assert.equal(
+        controls(),
+        false,
+        "the original saved roster is independently verified",
+      );
+      current = { ...source, revision: 2, sha256: "c".repeat(64) };
+      await press("folder-check-album");
+      assert.equal(controls(), true);
+      await submit();
+      current = source;
+      album.revision++;
+      await press("folder-check-album");
+      assert.equal(controls(), true);
+      await submit();
+      album.revision--;
+      await press("folder-check-album");
+      assert.equal(controls(), false);
+      assert.deepEqual(writes(), stopped);
+      assert.ok(!x.host.nodes().some((n) => n.text?.includes(neighbor.name)));
+      await submit();
+      assert.deepEqual(writes(), [...stopped, "dlna/preview"]);
+      assert.deepEqual(x.review().selections, original.selections);
+      assert.deepEqual(x.review().folderScope, original.folderScope);
+      await approve();
+      assert.deepEqual(writes(), [...stopped, "dlna/preview", "dlna/execute"]);
+      assert.ok(
+        x.host
+          .nodes()
+          .some((n) => n.text?.includes(dlnaMessages.en.runtime_listening)),
+      );
+    },
+  );
+}
