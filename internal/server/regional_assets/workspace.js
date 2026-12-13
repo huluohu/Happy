@@ -1993,10 +1993,10 @@
           const output=add(mount,"div");
           output.setAttribute("role","status");
           let selection=0, accountRefused=false;
-          // Ordinary comparisons and lost manual writes must still refer to
-          // this exact authorization when a digest is sent and when its result
-          // is shown. Scheduled receipts have their own job-bound checks.
-          const checkDirectory=!expected?.scheduled;
+          // Only the paired receipt uses the job-bound verifier. A stopped
+          // one-way upload uses verify-file too; pin its directory before
+          // sending the digest and again before displaying the comparison.
+          const checkDirectory=!expected?.pairReceipt;
           const scope=baiduManualFillScope;
           const originalDirectory=async selected=>{
             const live=()=>current()&&selected===selection&&picker.isConnected;
@@ -2083,6 +2083,10 @@
               const status=["equal","conflict","not-visible","unverified"].includes(result)?result:"unverified";
               if(!isBatch)output.dataset.baiduVerifyFileResult=status;
               add(output,"p",file.name+" · "+t(status==="equal"?"baiduVerifyFileMatch":"baiduCompare-"+status)).dataset.baiduVerifyRow=status;
+              if(expected?.scheduled&&!expected.pairReceipt&&(status==="not-visible"||status==="equal")){
+                add(output,"p",t(status==="equal"?"baiduUploadVerificationManualStart":"baiduUploadVerificationStillUnknown"))
+                  .dataset.baiduScheduledUploadGuidance=status;
+              }
               if(expected?.pairReceipt&&(status==="not-visible"||status==="equal")){
                 add(output,"p",t(status==="equal"?"baiduPairVerificationManualStart":"baiduPairVerificationStillUnknown"))
                   .dataset.baiduPairVerificationGuidance=status;

@@ -29,6 +29,7 @@ class Element {
   constructor(tag, parent=null) {
     this.tag=tag; this.parent=parent; this.children=[]; this.dataset={}; this.listeners={};
   }
+  contains(node){return node===this||this.children.some(child=>child.contains(node));}
   get isConnected() {return this.tag==="body"||!!this.parent?.isConnected;}
   append(node){ node.parent=this;this.children.push(node); }
   remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null;}}
@@ -126,6 +127,7 @@ async function scenario(kind){
   const localProbe=kind?.localProbe;
   const inbound=typeof kind==="string"&&kind.startsWith("cold-inbound-");
   const directSchedule=typeof kind==="string"&&/^direct-(pair|outbound)-/.test(kind);
+  const stoppedUpload=directSchedule&&kind.startsWith("direct-outbound-recovery-")?kind.slice("direct-outbound-recovery-".length):"";
   const direction=directSchedule?kind.split("-")[1]:null;
   const directRoute=direction==="pair"?"pair-schedule/start":"upload-schedule/start";
   const directStarts=[];
@@ -234,6 +236,12 @@ async function scenario(kind){
       return reject("unexpected provider action");
     }
     const route=url.slice(prefix.length);
+    if(stoppedUpload&&route==="verify-file"&&method==="POST"){
+      payloadSeen=JSON.parse(init.body);
+      if(stoppedUpload==="after")grant=grantB;
+      if(stoppedUpload==="unavailable")failStatus=true;
+      return result({result:stoppedUpload==="prior"?"not-visible":"equal"});
+    }
     if(directSchedule&&route===directRoute&&method==="POST"){
       directStarts.push(JSON.parse(init.body));
       if(kind.endsWith("-media"))return result({code:direction==="pair"?"baidu_pair_media_unavailable":"files_storage_unavailable"},503);
@@ -505,7 +513,9 @@ async function scenario(kind){
       return result({active:true,state:"waiting"});
     }
     case "schedule/status":return result(inboundReceipt??{active:inboundStarted,state:inboundStarted?"waiting":"idle"});
-    case "upload-schedule/status":return result({active:false,state:"idle"});
+    case "upload-schedule/status":return result(stoppedUpload?
+      {active:false,state:stoppedUpload==="prior"?"check-prior":"check-remote",source:"root",destination:"/approved",
+       ...(grant===grantA?{checkUploadName:"local.txt"}:{})}:{active:false,state:"idle"});
     case "pair-schedule/stop":
       assert.ok(journalReceipt.stopWhileReading);
       assert.deepEqual(JSON.parse(init.body),{});
@@ -625,7 +635,7 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(handoff||journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
+  if(stoppedUpload||handoff||journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
@@ -633,6 +643,36 @@ async function scenario(kind){
   if(directSchedule){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const section=pane.querySelector("[data-schedule-direction="+direction+"]");
+    if(stoppedUpload){
+      const action=name=>section.querySelector("[data-baidu-"+name+"]");
+      await action("scheduled-check").click();
+      const picker=action("verify-file-input"),run=action("verify-file-run");
+      picker.files=[new File(["hello"],"local.txt")];
+      if(stoppedUpload==="before")grant=grantB;
+      await run.click();
+      const posts=()=>traces.filter(([,method])=>method==="POST").map(([path])=>path.split("/baidu/")[1]);
+      const expected=stoppedUpload==="before"?[]:["verify-file"];
+      assert.deepEqual(posts(),expected);
+      if(expected.length)assert.deepEqual(payloadSeen,{grant:grantA,name:"local.txt",size:5,
+        sha256:createHash("sha256").update("hello").digest("hex")});
+      if(["before","after","unavailable"].includes(stoppedUpload)){
+        assert.equal(action("verify-file-result"),null);
+        assert.ok(pane.querySelector("[data-baidu-outbound-recovery-notice]"));
+        assert.equal(run.isConnected,false);
+        await run.listeners.click();
+      }else{
+        const status=stoppedUpload==="prior"?"not-visible":"equal";
+        assert.equal(action("verify-file-result").dataset.baiduVerifyFileResult,status);
+        const guidance=action("scheduled-upload-guidance");
+        assert.match(guidance.textContent,status==="equal"?/手动确认启动/:/不会重传/);
+        assert.equal(section.querySelector("[data-schedule-start]"),null);
+        await section.querySelector("[data-schedule-choose]").click();
+        assert.ok(section.querySelector("[data-schedule-start]")?.isConnected);
+      }
+      assert.deepEqual(posts(),expected,"comparison and folder review cannot start or retry");
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     await section.querySelector("[data-schedule-choose]").click();
     const start=section.querySelector("[data-schedule-start]");
     assert.ok(start?.isConnected);
@@ -2879,4 +2919,8 @@ for(const mode of ["plain","directory"])for(const action of ["download","export"
     ...(mode==="directory"?["before-grant","after-grant","before-move"]:[])]){
     test("Baidu attachment "+mode+" "+action+" "+state,()=>scenario("handoff-"+mode+"-"+action+"-"+state));
   }
+}
+
+for(const state of ["before","after","unavailable","current","prior"]){
+  test("Baidu stopped upload: read-only comparison and separate restart decision "+state,()=>scenario("direct-outbound-recovery-"+state));
 }
