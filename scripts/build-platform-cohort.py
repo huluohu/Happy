@@ -93,6 +93,8 @@ def commands(a):
                  ["--native-version",a.version,"--reviewed-stage",a.fnos_stage,
                   "--lock-sha256",a.fnos_lock_sha256,"--fnpack",a.fnpack]),
     }
+    if hasattr(a, "frp_archives"):
+        jobs["docker"][1].extend(["--frp-archives",a.frp_archives])
     args = ["--version",a.version,"--from-linux-build",a.revision,
             "--docker",docker/"docker-pair.json","--fnos",fnos/"fnos.json",
             "--dsm-pair",out/"dsm/dsm-pair.json","--qnap-pair",out/"qnap/qnap-pair.json",
@@ -121,6 +123,11 @@ def binding(a, source, rows, cohort):
     # Hash only the public build selection and approval inputs. No environment,
     # key material or script output is used to choose a branch.
     options = {k:v for k,v in vars(a).items() if k not in ("record_on_failure","resume_sha256")}
+    if "frp_archives" in options:
+        # In addition to the selected absolute path, bind the two independently
+        # pinned release inputs, never checksums supplied by that directory.
+        release = runpy.run_path(str(Path(__file__).with_name("frp-native-supplement.py")))
+        options["frpArchiveSHA256"] = {arch:release["PINS"][arch][0] for arch in ("amd64","arm64")}
     roots = [directory_id(p) for p in (ROOT/"bin/packages",a.output)]
     data = json.dumps([options,source,rows,cohort,roots,os.geteuid(),os.getegid()],
                       default=str,sort_keys=True).encode()
@@ -297,6 +304,11 @@ def assemble(a):
         qdk = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/qnap/prepare-qdk-project.py"))
         JOIN["need"](qdk["match"](qdk["PATH"], str(paths["qnap"].parent)),
                      "choose a QDK-safe --output (ASCII letters, digits, dot, underscore and hyphen in each component)")
+    if hasattr(a, "frp_archives"):
+        # Validate both before dispatch (also on resume). Docker rereads and
+        # authenticates the pair independently before assembling its contexts.
+        builder = runpy.run_path(str(Path(__file__).with_name("build-docker-native.py")))
+        builder["reviewed_frp"](a.frp_archives)
     if not a.resume_sha256:
         a.output.mkdir(mode=0o700)
     if a.record_on_failure:
@@ -344,6 +356,10 @@ def main(argv=None):
         p.add_argument("--"+name,action=Once,required=True)
     for name in ("dsm-stages","qnap-reviews","fnos-stage","fnpack","qdk-deb","openwrt","apk-root","output"):
         p.add_argument("--"+name,action=Once,type=Path,required=True)
+    # Omit the key entirely for compatibility with existing interruption records.
+    p.add_argument("--frp-archives",type=Path,action=Once,default=argparse.SUPPRESS,metavar="DIR",
+                   help="Docker only: absolute directory of both pinned read-only FRP archives. "
+                        "Disables network for RUN, not base resolution. Repeat the same selection on resume.")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--record-on-failure",action="store_true",
                       help="after a partial failure record only completed and checked outputs in partial.json")

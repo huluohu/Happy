@@ -289,6 +289,104 @@ class Parallel(unittest.TestCase):
         self.assertEqual(len(self.calls),4)
         self.assertFalse((self.out/"candidate.json").exists())
 
+    def local_archives(self):
+        directory = self.parents/"offline dependencies"
+        directory.mkdir()
+        tools = runpy.run_path(str(HERE/"frp-native-supplement.py"))
+        files = {arch:directory/f"frp_{tools['VERSION']}_linux_{arch}.tar.gz"
+                 for arch in ("amd64","arm64")}
+        for arch, path in files.items():
+            path.write_bytes(arch.encode())
+            path.chmod(0o400)
+        return directory, files
+
+    def fixture_archives(self):
+        # Retain the production directory/permission checks and two reads;
+        # replace only the release fingerprints for inert test bytes.
+        original = runpy.run_path
+        def supplement(path, *args, **kwargs):
+            tool = original(path,*args,**kwargs)
+            if Path(path).name == "frp-native-supplement.py":
+                def check(arch, raw):
+                    if raw != arch.encode():
+                        raise ValueError("fixture digest differs")
+                tool["checked_members"] = check
+            return tool
+        return patch.object(runpy, "run_path", supplement)
+
+    def test_local_archives_route_only_to_docker(self):
+        directory, files = self.local_archives()
+        flags = ["--frp-archives",str(directory)]
+        with self.assertRaises(SystemExit):
+            self.main(self.args+flags)  # Actual release hashes reject fixture bytes.
+        with self.fixture_archives():
+            for bad in (flags*2, ["--frp-archives","relative"]):
+                with self.assertRaises(SystemExit):
+                    self.main(self.args+bad)
+            files["arm64"].unlink()
+            with self.assertRaises(SystemExit):
+                self.main(self.args+flags)
+            self.assertFalse(self.out.exists())
+            self.assertFalse(self.calls)
+            files["arm64"].write_bytes(b"arm64")
+            files["arm64"].chmod(0o400)
+            self.main(self.args+flags)
+        for name, command in self.calls.items():
+            if name == "docker":
+                self.assertEqual(command[-2:], flags)
+                self.assertEqual(command.count("--frp-archives"),1)
+                # Parse the exact argv with the real Docker CLI; stop at the
+                # parser boundary, before any source checks or build.
+                import argparse
+                parse = argparse.ArgumentParser.parse_args
+                class Parsed(Exception):
+                    pass
+                def consume(parser):
+                    result = parse(parser, command[4:])
+                    self.assertEqual(result.frp_archives, [directory])
+                    raise Parsed
+                with patch.object(argparse.ArgumentParser, "parse_args", consume), self.assertRaises(Parsed):
+                    runpy.run_path(str(HERE/"build-docker-native.py"),run_name="__main__")
+            else:
+                self.assertNotIn("--frp-archives", command)
+        self.assertTrue((self.out/"candidate.json").is_file())
+
+    def test_local_archives_cannot_redirect_an_interrupted_build(self):
+        directory, files = self.local_archives()
+        with self.fixture_archives():
+            self.args.extend(["--frp-archives",str(directory)])
+            self.interrupt()
+            index = self.args.index("--frp-archives")
+            without = self.args[:index] + self.args[index+2:]
+            with self.assertRaises(SystemExit):
+                self.main(without)
+            other = self.parents/"other"
+            directory.rename(other)
+            with self.assertRaises(SystemExit):
+                self.main(without+["--frp-archives",str(other)])
+            other.rename(directory)
+            files["amd64"].unlink()
+            files["amd64"].write_bytes(b"arm64")
+            files["amd64"].chmod(0o400)
+            with self.assertRaises(SystemExit):
+                self.main(self.args)
+            self.assertFalse(self.calls)
+            self.assertFalse((self.out/"candidate.json").exists())
+            files["amd64"].unlink()
+            files["amd64"].write_bytes(b"amd64")
+            files["amd64"].chmod(0o400)
+            self.main(self.args)
+            self.assertEqual(set(self.calls), {"qnap","fnos"})
+
+    def test_local_archives_cannot_change_default_recovery(self):
+        directory, _ = self.local_archives()
+        self.interrupt()
+        with self.fixture_archives(), self.assertRaises(SystemExit):
+            self.main(self.args+["--frp-archives",str(directory)])
+        self.assertFalse(self.calls)
+        self.main(self.args)
+        self.assertEqual(set(self.calls), {"qnap","fnos"})
+
     def test_qdk_output_rejected_before_any_dispatch(self):
         project = runpy.run_path(str(HERE.parent/"packaging/native/qnap/prepare-qdk-project.py"))
         for name in ("Happy builds", "待审"):
