@@ -518,11 +518,23 @@ async function read() {
       const subjectsChanged =
         !previous ||
         JSON.stringify(previous.subjects) !== JSON.stringify(saved.subjects);
+      // The saved policy can remain byte-identical while another Start
+      // ends this offline window. A subsequent Stop must not revive its
+      // staged materials, selected key or unsubmitted Start approval.
+      const windowChanged =
+        previous &&
+        !completed &&
+        (previous.runtime !== saved.runtime ||
+          previous.enabled !== saved.enabled);
       loaded.value = saved;
-      if (changedPolicy) {
+      if (changedPolicy || windowChanged) {
         clearStages();
         if (notice.value === "staged") notice.value = null;
-        if (plan.value?.name === saved.name) clearPlan();
+        if (
+          plan.value?.name === saved.name &&
+          (changedPolicy || plan.value.operation === "ftp.start")
+        )
+          clearPlan();
       }
       if (previous && (changedPolicy || (!dirty.value && !plan.value))) {
         // The saved form is not a user edit. Keep the accepted read running.
@@ -547,6 +559,7 @@ async function read() {
       }
       if (
         subjectsChanged ||
+        windowChanged ||
         (!credentialStage.value && previous?.runtime !== saved.runtime)
       ) {
         clearPasswords();

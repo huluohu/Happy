@@ -2079,3 +2079,106 @@ test("FTPS refresh distinguishes local policy edits from staged material", async
     });
   }
 });
+
+for (const runtime of ["listening", "restart_locked", "starting"] as const) {
+  test(
+    "FTPS cannot carry a staged start through another " + runtime + " window",
+    async (t) => {
+      const saved = await savedFixture();
+      const x = setup();
+      t.after(() => x.view.app.unmount());
+      await flush();
+      const refresh = () => click(x.host.id("ftp-refresh"));
+      x.setModule(savedStatus(saved));
+      await refresh();
+      await click(x.host.id("ftp-load-owned-ftps"));
+      await fill(x);
+      const oldApply = x.host
+        .nodes()
+        .find(
+          (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+        );
+      assert.ok(oldApply);
+      const before = x.calls.length;
+      x.setModule(
+        savedStatus({
+          ...saved,
+          enabled: true,
+          revision: 2,
+          runtime,
+          ...(runtime === "listening"
+            ? { address: saved.config.ControlListen }
+            : {}),
+        }),
+      );
+      await refresh();
+      await oldApply.props.onClick();
+      assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-review"));
+      x.setModule(savedStatus({ ...saved, revision: 3 }));
+      await refresh();
+      assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+      assert.ok(!x.host.nodes().some((n) => n.text === ftpMessages.en.staged));
+      await x.host
+        .nodes()
+        .find((n) => n.type === "form")!
+        .props.onSubmit({ preventDefault() {} });
+      await flush();
+      assert.deepEqual(
+        x.calls.slice(before).map((c) => c.path),
+        ["ftp/status", "ftp/status"],
+      );
+      await stageFixtureKey(x);
+      assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+      await set(x.host.id("ftp-password-0"), "new fixture input");
+      await click(x.host.id("ftp-credentials"));
+      await x.host
+        .nodes()
+        .find((n) => n.type === "form")!
+        .props.onSubmit({ preventDefault() {} });
+      await flush();
+      assert.equal(x.calls.at(-1)?.path, "ftp/preview");
+      assert.equal(x.review().version, 3);
+      assert.ok(!x.calls.some((c) => c.path === "ftp/execute"));
+    },
+  );
+}
+
+test("FTPS reload retires even an unsubmitted selected key on relock", async (t) => {
+  const saved = await savedFixture();
+  const x = setup();
+  t.after(() => x.view.app.unmount());
+  await flush();
+  x.setModule(savedStatus(saved));
+  await click(x.host.id("ftp-refresh"));
+  await click(x.host.id("ftp-load-owned-ftps"));
+  let reads = 0;
+  await x.host.id("ftp-key").props.onChange({
+    target: {
+      files: [
+        {
+          size: 3,
+          arrayBuffer: async () => {
+            reads++;
+            return new Uint8Array(3).buffer;
+          },
+        },
+      ],
+      value: "fixture.pem",
+    },
+  });
+  await flush();
+  assert.equal(x.host.id("ftp-tls-stage").props.disabled, false);
+  x.setModule(
+    savedStatus({
+      ...saved,
+      enabled: true,
+      revision: 2,
+      runtime: "restart_locked",
+    }),
+  );
+  await click(x.host.id("ftp-refresh"));
+  assert.equal(x.host.id("ftp-tls-stage").props.disabled, true);
+  await x.host.id("ftp-tls-stage").props.onClick();
+  assert.equal(reads, 0);
+  assert.ok(x.calls.every((c) => c.path === "ftp/status"));
+});
