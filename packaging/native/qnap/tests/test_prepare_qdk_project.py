@@ -74,6 +74,24 @@ class ProjectFixture(unittest.TestCase):
         self.assertIn(reason,result.stderr)
         self.assertFalse(self.project.exists())
 
+    def test_duplicate_project_options_do_not_stage_even_when_last_matches(self):
+        pin = self.pin()
+        for name in ("input","review","review-sha256","output","qbuild-output"):
+            for same in (False, True):
+                with self.subTest(name=name, same=same):
+                    out = self.root/(name+str(same))
+                    options = {"input":str(self.stage), "review":str(self.review), "review-sha256":pin,
+                               "output":str(out), "qbuild-output":str(self.qpkg_dir)}
+                    first = ["--"+name, options[name]] if same else ["--"+name+"=other-input"]
+                    argv = [arg for k,v in options.items() for arg in ("--"+k,v)]
+                    result = subprocess.run([sys.executable,"-IB",str(TOOL),*first,*argv],
+                                            capture_output=True,text=True,timeout=7)
+                    self.assertEqual((result.returncode,result.stdout),(2,""),result.stderr)
+                    self.assertIn("--"+name+" supplied more than once", result.stderr)
+                    self.assertNotIn("other-input",result.stderr)
+                    self.assertFalse(out.exists())
+                    self.assertFalse(self.qpkg_dir.exists())
+
     def test_actual_project_roster_and_vendor_argv_for_both_architectures(self):
         for selector,machine in (("x86_64",62),("arm_64",183)):
             with self.subTest(selector=selector):

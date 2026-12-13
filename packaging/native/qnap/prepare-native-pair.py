@@ -133,25 +133,21 @@ def prepare(args):
         publish_pair(ready, args.output)
 
 
-class Once(argparse.Action):
-    def __call__(self, parser, namespace, value, option_string=None):
-        if getattr(namespace, self.dest, None) is not None:
-            parser.error(option_string + " supplied more than once")
-        setattr(namespace, self.dest, value)
+Once = qdk.Once
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("version","native-version","minimum-qts"):
-        parser.add_argument("--"+name, required=True)
+        parser.add_argument("--"+name, required=True, action=Once)
     parser.add_argument("--target", choices=sorted(TARGETS), action=Once,
                         help="stage only this selector and its --SELECTOR-sha256 under OUTPUT/SELECTOR "
                              "for separate review and build-qpkg.py; omit to require both")
     for target in TARGETS:
         parser.add_argument("--"+target+"-sha256", dest=target, action=Once, help="approved native Happy ELF SHA-256")
     for name in ("vendor-dir","output"):
-        parser.add_argument("--"+name, type=Path, required=True)
-    parser.add_argument("--with-local-actor", action="store_true", help="also build the separate local actor; not a QTS bridge")
+        parser.add_argument("--"+name, type=Path, required=True, action=Once)
+    parser.add_argument("--with-local-actor", action=Once, nargs=0, default=False, help="also build the separate local actor; not a QTS bridge")
     try:
         args = parser.parse_args(argv)
         prepare(args)

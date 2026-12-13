@@ -259,13 +259,20 @@ def approved_inputs(stage, r):
     return files
 
 
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest, None) is not self.default:
+            parser.error(option_string + " supplied more than once")
+        setattr(namespace, self.dest, True if self.nargs == 0 else value)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
-    p.add_argument("--input",required=True,type=Path)
-    p.add_argument("--review",required=True)
-    p.add_argument("--review-sha256",required=True)
-    p.add_argument("--output",required=True,type=Path)
-    p.add_argument("--qbuild-output",required=True,type=Path)
+    p.add_argument("--input",required=True,action=Once,type=Path)
+    p.add_argument("--review",required=True,action=Once)
+    p.add_argument("--review-sha256",required=True,action=Once)
+    p.add_argument("--output",required=True,action=Once,type=Path)
+    p.add_argument("--qbuild-output",required=True,action=Once,type=Path)
     args = p.parse_args()
     try:
         r = review(args.review,args.review_sha256)

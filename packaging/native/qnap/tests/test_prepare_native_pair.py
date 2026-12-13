@@ -20,6 +20,38 @@ spec.loader.exec_module(pair)
 
 
 class PairArguments(unittest.TestCase):
+    def test_preparation_choices_are_unique_before_staging(self):
+        fields = {"version":"1.0.0", "native-version":"v1", "minimum-qts":"5.1.0",
+                  "vendor-dir":"/vendor", "output":"/proposal", "x86_64-sha256":"a"*64,
+                  "arm_64-sha256":"b"*64}
+        argv = [arg for key, value in fields.items() for arg in ("--"+key, value)]
+        with patch.object(pair,"prepare") as stage, patch("sys.stdout",new=io.StringIO()):
+            pair.main(argv)
+            expected = argparse.Namespace(version="1.0.0", native_version="v1", minimum_qts="5.1.0",
+                vendor_dir=Path("/vendor"), output=Path("/proposal"), target=None,
+                x86_64="a"*64, arm_64="b"*64, with_local_actor=False)
+            stage.assert_called_once_with(expected)
+            stage.reset_mock()
+            pair.main(["--"+k+"="+v for k,v in fields.items()]+["--with-local-actor"])
+            expected.with_local_actor = True
+            stage.assert_called_once_with(expected)
+            stage.reset_mock()
+            for key, value in fields.items():
+                for duplicate in (["--"+key, value], ["--"+key+"=other-input"]):
+                    stage.reset_mock()
+                    with self.subTest(key=key, same=len(duplicate)==2), patch("sys.stderr",new=io.StringIO()) as err:
+                        with self.assertRaises(SystemExit) as refused:
+                            pair.main(duplicate+argv)
+                        self.assertEqual(refused.exception.code, 2)
+                        self.assertIn("--"+key+" supplied more than once", err.getvalue())
+                        self.assertNotIn("other-input", err.getvalue())
+                        stage.assert_not_called()
+            with patch("sys.stderr",new=io.StringIO()) as err, self.assertRaises(SystemExit) as refused:
+                pair.main(argv+["--with-local-actor"]*2)
+            self.assertEqual(refused.exception.code, 2)
+            self.assertIn("--with-local-actor supplied more than once", err.getvalue())
+            stage.assert_not_called()
+
     def test_pins_and_paths_must_each_be_supplied_once(self):
         parse = runpy.run_path(str(HERE/"build-pair.py"))["parse"]
         fields = {"native-version":"v1", "review-dir":"/reviews", "output":"/packages",
