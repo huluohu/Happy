@@ -1,11 +1,13 @@
 """Git/source and argv preflight; no Docker daemon is used."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 TOOL = Path(__file__).with_name('plan-docker-release.py')
 SOURCE = 'https://github.com/example/happy'
@@ -56,10 +58,27 @@ class ReleaseSourcePlan(unittest.TestCase):
                         '--platform', 'linux/' + arch, '--label',
                         'org.opencontainers.image.revision=' + self.revision,
                         '--label', 'org.opencontainers.image.source=' + SOURCE,
+                        '--build-arg', 'SOURCE_DATE_EPOCH=' + self.git('show', '-s', '--format=%ct', self.revision),
                         '--iidfile', 'happy-image-' + arch + '.iid',
                         '--tag', 'happy-docker-check:' + arch, '--load', '-']
             self.assertEqual(build, expected)
         self.assertEqual(self.git('status', '--porcelain'), 'M Dockerfile\n?? untracked.bin')
+
+    def test_selected_commit_not_head_or_environment_sets_both_build_epochs(self):
+        epoch = self.git('show', '-s', '--format=%ct', self.revision)
+        (self.root / 'Dockerfile').write_text('FROM scratch\n# later source\n')
+        with patch.dict(os.environ, GIT_COMMITTER_DATE='@' + str(int(epoch) + 60) + ' +0000'):
+            self.commit()
+        self.assertNotEqual(epoch, self.git('show', '-s', '--format=%ct', 'HEAD'))
+        with patch.dict(os.environ, SOURCE_DATE_EPOCH=str(int(epoch) + 90)):
+            run = self.plan()
+        self.assertEqual(run.returncode, 0, run.stderr.decode())
+        plan = json.loads(run.stdout)
+        self.assertEqual(plan['source_date_epoch'], int(epoch))
+        for arch in ('amd64', 'arm64'):
+            argv = plan['builds'][arch]
+            self.assertEqual([argv[i + 1] for i, flag in enumerate(argv) if flag == '--build-arg'],
+                             ['SOURCE_DATE_EPOCH=' + epoch])
 
     def test_rejects_symbolic_revision_and_source_mismatch(self):
         for rev, repo in [('HEAD', 'example/happy'), (self.revision, 'mistaken/project')]:

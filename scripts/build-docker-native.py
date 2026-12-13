@@ -238,6 +238,8 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None)
     source = NATIVE['source_identity'](ROOT)
     require(source['sourceCommit'] == revision, 'checkout must match the requested revision')
     plan = PLANNER['plan'](ROOT, revision, repository)
+    require(type(source['sourceDateEpoch']) is int and source['sourceDateEpoch'] == plan['source_date_epoch'],
+            'native source epoch differs from the selected Docker commit')
     # Validate BOTH build records, ELF machines, Go targets and VCS stamps before invoking Buildx.
     products = {arch: NATIVE['verified_program'](ROOT, version, arch, 'product', source)
                 for arch in PLANNER['ARCHES']}

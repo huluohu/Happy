@@ -497,6 +497,18 @@ class NativeDistribution(unittest.TestCase):
         arm.write_bytes(arm.read_bytes() + b'changed')
         cli('amd64', ids['amd64'])
 
+    def test_native_export_refuses_record_timestamp_drift_before_products_or_buildx(self):
+        tool = runpy.run_path(str(TOOL))
+        build = tool['build']
+        build.__globals__['ROOT'] = self.root
+        record = tool['NATIVE']['source_identity'](self.root)
+        record['sourceDateEpoch'] += 1
+        with patch.dict(tool['NATIVE'], source_identity=lambda root: record,
+                        verified_program=lambda *_: self.fail('attempted product intake')):
+            with self.assertRaisesRegex(ValueError, 'source epoch differs'):
+                build('v1', self.rev, 'example/happy')
+        self.assertFalse((self.root / 'bin/packages/happy-docker-v1').exists())
+
     def test_native_epoch_wins_over_unrelated_buildx_environment(self):
         ambient = str(int(self.git('show', '-s', '--format=%ct', self.rev)) + 42)
         with patch.dict(os.environ, SOURCE_DATE_EPOCH=ambient):

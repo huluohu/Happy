@@ -115,6 +115,11 @@ def plan(checkout, revision, repo):
     require(origin in allowed, 'checkout origin does not match the intended GitHub source')
     resolved = git(checkout, 'rev-parse', '--verify', revision + '^{commit}').decode().strip()
     require(resolved == revision, 'revision does not identify the exact commit')
+    # This checkout may have advanced since the selected release commit.
+    # Bind the source-only --load builds to the same epoch as native exports.
+    stamp = git(checkout, 'show', '-s', '--no-notes', '--no-show-signature', '--format=%ct', revision).strip()
+    require(stamp.isdigit() and int(stamp) < (1 << 33), 'invalid Docker source epoch')
+    epoch = int(stamp)
     archive_argv = [*ARCHIVE, revision]
     dockerfile_hash, archive_hash = inspect_archive(
         checkout, archive_argv, tracked(checkout, revision))
@@ -123,11 +128,13 @@ def plan(checkout, revision, repo):
                '--platform', 'linux/' + arch, '--label',
                'org.opencontainers.image.revision=' + revision, '--label',
                'org.opencontainers.image.source=' + source,
+               '--build-arg', 'SOURCE_DATE_EPOCH=' + str(epoch),
                '--iidfile', 'happy-image-' + arch + '.iid',
                '--tag', 'happy-docker-check:' + arch, '--load', '-']
         for arch in ARCHES
     }
     return {'status': 'source-plan-only', 'revision': revision, 'source': source,
+            'source_date_epoch': epoch,
             'dockerfile_sha256': dockerfile_hash, 'source_archive_sha256': archive_hash,
             'source_archive_argv': archive_argv, 'builds': builds}
 
