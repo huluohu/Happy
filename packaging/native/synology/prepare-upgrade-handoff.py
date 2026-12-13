@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Offline review station: copy one exact unsigned SPK to a new private handoff.
+
+Supply separately approved old and new Happy review and archive hashes, the
+private V2 receipt copy with its independent digest and original registration
+digest, and the private one-line stdout of compare-v2. Get the installed
+version, exact DSM architecture label and DSM version from the operator.
+These statements are not device attestations. Never provide application or
+media archives. Does not install, sign, contact DSM or establish compatibility.
+"""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import stat
+import tarfile
+import tempfile
+import zlib
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("stage", HERE/"prepare-stage.py")
+stage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stage)
+spk = stage.SPK
+need = spk.need
+backup = runpy.run_path(str(HERE/"backup-pair.py"))
+parts = runpy.run_path(str(HERE/"lifecycle.py"))["version_parts"]
+
+
+def private(path, limit):
+    need(path.is_absolute() and path.resolve(strict=True) == path
+         and path.lstat().st_uid == os.geteuid(), "private copy required")
+    return spk.regular_at(path, None, limit, 0o600)
+
+
+def compare(args, binary):
+    pin = args.receipt_sha256
+    need(spk.valid(spk.DIGEST, pin) and spk.valid(spk.DIGEST, args.registration_sha256)
+         and private(args.comparison, 128) == ("matched-v2 "+pin+"\n").encode(), "expected compare-v2 record")
+    raw = private(args.receipt, 24 << 10)
+    need(spk.pinned(raw) == pin, "receipt differs")
+    r = json.loads(raw, object_pairs_hook=spk.object_pairs)
+    roles = {"app", "media"}
+    need(type(r) is dict and set(r) == {"format","binary","registration","observation","archives","members"}
+         and backup["canonical"](r) == raw and r["format"] == backup["V2"]
+         and r["binary"] == binary and r["registration"] == args.registration_sha256
+         and spk.valid(spk.DIGEST, r["observation"])
+         and all(type(r[k]) is dict and set(r[k]) == roles for k in ("archives","members"))
+         and all(spk.valid(spk.DIGEST, x) for x in r["archives"].values()), "wrong receipt scope")
+    # Only the bounded inventory is present; no attempt to open either archive.
+    app, media = r["members"]["app"], r["members"]["media"]
+    index = backup["INDEX"]
+    need(type(app) is dict and set(app) == set(backup["APP"])
+         and type(media) is dict and index in media and 1 <= len(media) <= 65
+         and all(n == index or re.fullmatch("b-[a-f0-9]{32}", n) for n in media), "wrong roles")
+    for entries in (app, media):
+        for name, item in entries.items():
+            limit = backup["APP"][name] if entries is app else (2 << 20 if name == index else 32 << 20)
+            need(type(item) is dict and set(item) == {"mode","size","sha256"}
+                 and type(item["mode"]) is int and item["mode"] == 0o600
+                 and type(item["size"]) is int and 0 <= item["size"] <= limit
+                 and (item["size"] or (entries is media and name != index))
+                 and spk.valid(spk.DIGEST, item["sha256"]), "invalid inventory")
+    marker = b"happy-identity-required-v1\n"
+    need(app[backup["REG"]]["sha256"] == args.registration_sha256
+         and app[backup["MARKER"]] == dict(mode=0o600, size=len(marker), sha256=spk.pinned(marker)),
+         "unexpected registration or marker")
+
+
+def package(specification, args):
+    review, pin, archive, expected = specification
+    for path in (Path(review), Path(archive)):
+        need(path.is_absolute() and path.resolve(strict=True) == path, "canonical paths required")
+    r = spk.review_input(review, pin)
+    need(r["dsmArch"] == args.dsm_arch
+         and spk.META.identifiers("Happy", r["version"], r["dsmArch"], args.dsm_version),
+         "unmatched DSM target")
+    feature, serial = parts(args.dsm_version)
+    required, floor = parts(r["minimumDSM"])
+    need(feature >= required and serial >= floor >= 40314, "unsupported target floor")
+    content = spk.read_retained(Path(archive), expected, args.dsm_arch, r)
+    spk.validate_stage(content, r)
+    spk.validate_payload(content["package.tgz"][1], r)
+    return r, content
+
+
+def handoff(args):
+    out = args.output
+    need(out.is_absolute() and out.parent.resolve(strict=True) == out.parent
+         and not os.path.lexists(out) and out.parent.stat().st_uid == os.geteuid()
+         and stat.S_IMODE(out.parent.stat().st_mode) == 0o700, "new private output required")
+    old, content = package(args.prior, args)
+    need(old["version"] == args.installed_version, "installed release differs")
+    compare(args, old["binarySHA256"])
+    # Reject noncanonical headers, padding or a signed envelope. Never run
+    # any code from the retained archive, including installation hooks.
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        spk.assemble(Path(tmp)/"prior.spk", content, expected=args.prior[3])
+    del content
+    new, content = package(args.next, args)
+    old_features, old_number = parts(old["version"])
+    new_features, new_number = parts(new["version"])
+    need(new_features >= old_features and new_number > old_number
+         and new["elfArch"] == old["elfArch"]
+         and out.name == f'Happy-{new["version"]}-{new["dsmArch"]}.spk', "expected forward package")
+    digest = spk.assemble(out, content, expected=args.next[3])
+    return dict(status="unsigned-handoff-copied", archiveSHA256=digest,
+                comparisonSource="operator-supplied", liveStateVerified=False,
+                installationAuthorized=False, compatibilityVerified=False)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for flag in ("prior", "next"):
+        parser.add_argument("--"+flag, action=spk.META.StoreOnce, required=True, nargs=4,
+                            metavar=("REVIEW","REVIEW_SHA256","SPK","SPK_SHA256"))
+    for flag in ("receipt", "comparison", "output", "registration-sha256", "receipt-sha256",
+                 "installed-version", "dsm-version", "dsm-arch"):
+        parser.add_argument("--"+flag, action=spk.META.StoreOnce, required=True,
+                            type=Path if flag in ("receipt","comparison","output") else str)
+    args = parser.parse_args(argv)
+    try:
+        print(json.dumps(handoff(args), sort_keys=True))
+    except (OSError, ValueError, KeyError, TypeError, EOFError, RuntimeError, tarfile.TarError, zlib.error):
+        parser.exit(1, "Unsigned handoff unconfirmed. Check original pins, operator inputs and private output.\n")
+
+
+if __name__ == "__main__":
+    main()
