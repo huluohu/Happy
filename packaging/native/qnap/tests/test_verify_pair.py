@@ -1,5 +1,8 @@
 """Only synthetic, non-installable QDK inputs. No builder, signer or target."""
+import gzip
 from hashlib import sha256
+import io
+import tarfile
 import json
 from pathlib import Path
 import runpy
@@ -21,11 +24,12 @@ class VerifyPair(unittest.TestCase):
                      "version":"1.0", "minimum-qts":"5.1.0"}
         self.make()
 
-    def make(self, change=None):
+    def make(self, change=None, *, packed=None):
         record = dict(source=self.args["revision"], tree=self.args["tree"], artifacts=[], binaries={})
         for arch, target, machine in (("amd64", "x86_64", 62), ("arm64", "arm_64", 183)):
             elf = b"\x7fELF\x02\x01"+bytes(12)+machine.to_bytes(2, "little")
-            raw = package(arch, elf, changed=change if arch == "arm64" else None)
+            elf, payload = packed[arch] if packed else (elf, None)
+            raw = package(arch, elf, changed=change if arch == "arm64" else None, payload=payload)
             name = f"Happy_1.0_{target}.qpkg"
             (self.root/name).write_bytes(raw)
             record["binaries"][arch] = self.args[arch+"-sha256"] = sha256(elf).hexdigest()
@@ -58,6 +62,48 @@ class VerifyPair(unittest.TestCase):
         self.assertEqual(set(report["packagesSHA256"]), {"amd64","arm64"})
         for field in ("signatureVerified","releaseApproved","runtimeVerified","installed"):
             self.assertIs(report[field], False)
+
+    def packed_pair(self, blocks):
+        fixture = runpy.run_path(str(HERE/"tests/test_prepare_qdk_project.py"))["ProjectFixture"]
+        builder = runpy.run_path(str(HERE/"build-qpkg.py"))
+        pair = {}
+        for arch, target, machine in (("amd64", "x86_64", 62), ("arm64", "arm_64", 183)):
+            f = fixture()
+            self.addCleanup(f.doCleanups)
+            f.setUp()
+            f.elf(machine)
+            f.put("THIRD_PARTY_NOTICES.md", b"N"*(512*blocks))
+            result = f.call(f.pin(target, version="1.0", minimumQTS="5.1.0"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            roster = json.loads(result.stdout)["files"]
+            out = f.root/"data.tar.gz"
+            builder["pack_data"](f.project, roster, target, out)
+            payload = out.read_bytes()
+            builder["verify_payload"](payload, roster)
+            raw = gzip.decompress(payload)
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+                last = tar.getmembers()[-1]
+                end = last.offset_data + ((last.size+511)//512)*512
+            self.assertEqual((end, len(raw), len(raw)-end),
+                             {8:(9216, 10240, 1024), 9:(9728, 20480, 10752)}[blocks])
+            self.assertEqual(raw[end:], bytes(len(raw)-end))
+            pair[arch] = ((f.stage/"happy").read_bytes(), payload)
+        return pair
+
+    def test_production_ustar_eof_spans_record(self):
+        for blocks in (8, 9):
+            pair = self.packed_pair(blocks)
+            self.make(packed=pair)
+            self.invoke(success=True)
+            for arch, (elf, payload) in pair.items():
+                raw = gzip.decompress(payload)
+                bad = (raw[:9216]+bytes(10752),) if blocks == 8 else (
+                    raw+bytes(512), raw[:-1]+b"X", raw[:9728]+bytes(512))
+                for i, data in enumerate(bad):
+                    with self.subTest(arch=arch, blocks=blocks, case=i):
+                        # Repin the wrapper and receipt so that rejection is on inner bytes.
+                        self.make(packed={**pair, arch:(elf, gzip.compress(data, mtime=0))})
+                        self.invoke()
 
     def test_pins_are_independent_and_not_repeatable(self):
         for key in self.args:

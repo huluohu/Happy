@@ -34,7 +34,7 @@ def archive(files, mode="w:gz", *, modes=None):
     return output.getvalue()
 
 
-def single_qpkg(arch, product, *, changed=None):
+def single_qpkg(arch, product, *, changed=None, payload=None):
     """Synthetic bytes only. The joined QNAP rows use the real archive readers."""
     project = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/qnap/prepare-qdk-project.py"))
     minimum = "5.2.0" if changed == "minimum" else "5.1.0"
@@ -52,7 +52,8 @@ def single_qpkg(arch, product, *, changed=None):
                "./share/happy/THIRD_PARTY_NOTICES.md":b"notices"}
     if changed in ("./Happy.sh", "./share/happy/THIRD_PARTY_NOTICES.md"):
         members[changed] += b" other"
-    payload = archive(members, modes={"./bin/happy":0o755,"./Happy.sh":0o755})
+    if payload is None:
+        payload = archive(members, modes={"./bin/happy":0o755,"./Happy.sh":0o755})
     cpu = {"amd64":"x86_64", "arm64":"aarch64"}[arch]
     header = (f'#!/bin/sh\n[ $(/usr/bin/expr match "$cpu_arch" "{cpu}") -ne 0 ] || return 1\n'
               f'script_len=1024\noffset=$(/usr/bin/expr $script_len + {len(wrapper)})\n'

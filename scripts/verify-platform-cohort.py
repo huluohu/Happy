@@ -308,7 +308,13 @@ def qdk_native(path, arch, rev, tree, wanted, *, paired=False, received=None):
                  "unexpected native QDK member")
             seen.add(name)
             end = member.offset_data + ((member.size + 511) // 512) * 512
-        need(seen in (base, base | actor) and 1024 <= len(raw)-end <= 10240 and len(raw) % 512 == 0
+        # Keep historical tails. pack_data's two EOF blocks can straddle a
+        # record boundary, requiring one more block than a whole record.
+        block, record = tarfile.BLOCKSIZE, tarfile.RECORDSIZE
+        tail = len(raw)-end
+        padded = 2*block + (-(end+2*block) % record)
+        need(seen in (base, base | actor) and len(raw) % block == 0
+             and (2*block <= tail <= record or tail == record+block == padded)
              and not any(raw[end:]), "incomplete native QDK roster or padding")
         need(metadata(tar, "./share/source.json") == {"revision": rev, "tree": tree, "sha256": wanted},
              "native QDK provenance differs")
