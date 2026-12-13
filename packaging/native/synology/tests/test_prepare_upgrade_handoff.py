@@ -78,6 +78,56 @@ class Handoff(unittest.TestCase):
         if ok:
             return json.loads(out.getvalue())
 
+    def repack_hooks(self, source, label, edit):
+        spk = job["spk"]
+        record = spk.review_input(*source[:2])
+        content = spk.read_retained(Path(source[2]), source[3], record["dsmArch"], record)
+        for hook in spk.HOOKS:
+            name = "scripts/"+hook
+            mode, raw = content[name]
+            updated = edit(hook, raw)
+            content[name] = (mode, updated)
+            record["files"][name] = sha(updated)
+        # Both new pins cover the changed envelope. Nothing is executed.
+        review, archive = self.base/(label+".json"), self.base/(label+".spk")
+        review.write_bytes(job["stage"].encode(record))
+        return [str(review), sha(review.read_bytes()), str(archive), spk.assemble(archive, content)]
+
+    def test_handoff_rejects_mismatched_generated_callbacks_even_if_repinned(self):
+        def mixed(hook, raw):
+            return b"#!/bin/sh\nexit 73\n" if hook == "preupgrade" else raw
+
+        def wrong_build(hook, raw):
+            return raw.replace(b' 1.10-10 "$@"', b' 1.9-9 "$@"', 1)
+
+        def wrong_product(hook, raw):
+            return raw.replace(self.approved.encode(), b"0"*64, 1) if hook == "postuninst" else raw
+
+        def mixed_version(hook, raw):
+            return raw.replace(b' 1.9-9 "$@"', b' "$@"', 1) if hook == "preuninst" else raw
+
+        for i, (source, edit) in enumerate(((self.new, wrong_build), (self.old, wrong_product),
+                                             (self.new, mixed), (self.old, mixed_version))):
+            with self.subTest(case=edit.__name__):
+                package = self.repack_hooks(source, "changed"+str(i), edit)
+                self.assertNotEqual(package[3], source[3])
+                command = self.args.copy()
+                start = 1 if source is self.old else 6
+                command[start:start+4] = package
+                self.run_cli(command)
+                self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_handoff_keeps_versionless_and_independently_reviewed_manual_hooks(self):
+        self.old = self.repack_hooks(self.old, "legacy",
+                                     lambda hook, raw: raw.replace(b' 1.9-9 "$@"', b' "$@"', 1))
+        self.new = self.repack_hooks(self.new, "manual", lambda hook, raw: b"#!/bin/sh\nexit 73\n")
+        self.seal()
+        result = self.run_cli(self.args, True)
+        self.assertEqual(result["archiveSHA256"], self.new[3])
+        self.assertEqual(Path(self.args[-1]).read_bytes(), Path(self.new[2]).read_bytes())
+        self.assertFalse(result["installationAuthorized"])
+        self.assertFalse(result["compatibilityVerified"])
+
     def test_reported_dsm_micro_version_keeps_original_spk(self):
         self.args[self.args.index("--dsm-version")+1] = "7.2.2-72806"
         originals = {Path(p):Path(p).read_bytes() for p in (self.old[0],self.old[2],self.new[0],self.new[2])}

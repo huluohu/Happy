@@ -95,6 +95,13 @@ def package(specification, args):
     need(feature >= required and serial >= floor >= 40314, "unsupported target floor")
     content = spk.read_retained(Path(archive), expected, args.dsm_arch, r)
     spk.validate_stage(content, r)
+    # A complete manual roster is still an independent review. If even one
+    # hook uses Happy's generated wrapper, check all seven against this
+    # package's own INFO and product, including the older versionless form.
+    generated = b'#!/bin/sh\n[ -x /usr/bin/python3 ] || exit 4\nexec /usr/bin/python3 -IBS - '
+    if any(content["scripts/"+hook][1].startswith(generated)
+           and b'"$@" <<\'HAPPY_PY\'\n' in content["scripts/"+hook][1] for hook in spk.HOOKS):
+        runpy.run_path(str(HERE/"prepare-pair.py"))["predecessor_lifecycle"](content, r)
     spk.validate_payload(content["package.tgz"][1], r)
     return r, content
 
