@@ -1,0 +1,141 @@
+"""Synthetic, non-runnable ELF excerpts and case bytes. No compatibility execution."""
+from hashlib import sha256
+import io
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+TOOL = HERE/"verify-native-forward-traces.py"
+FORWARD = runpy.run_path(str(HERE/"build-native-forward-v1.py"))
+
+
+def digest(raw):
+    return sha256(raw).hexdigest()
+
+
+def encode(value):
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+class Received(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def make(self, arch="amd64", fault=""):
+        product = b"\x7fELF\x02\x01"+bytes(12)+(62 if arch == "amd64" else 183).to_bytes(2, "little")
+        helper = product+b"helper"
+        before = self.root/"previous.json"
+        out = self.root/"received.tar.gz"
+        release = "forward-v1-"+"5"*48
+        files = {name:name.encode() for name in ("README.md", "happy.service.in", "THIRD_PARTY_NOTICES.md",
+                 "docs/rollback.md", "docs/local-identity.md", "docs/password-policy.md",
+                 "core.cdx.json", "web.cdx.json", "licenses/notice")}
+        files.update({"happy":product+b"previous", "happy-native":helper+b"old"})
+
+        def records():
+            return [dict(path=k, sha256=digest(v), size=len(v), mode=0o755 if k in ("happy","happy-native")
+                         else 0o644) for k,v in sorted(files.items())]
+
+        old = dict(format="happy-native-linux-v1", adapterABI=1, releaseId="previous", releaseSequence=3,
+                   sourceCommit="a"*40, sourceTree="b"*40, os="linux", arch=arch, goVersion="go1.27.4",
+                   isa="v1" if arch=="amd64" else "v8.0", cgoEnabled=False,
+                   stateReadSchemas=[*range(1,13),16,17,18], stateWriteCeiling=18,
+                   cliProfile=FORWARD["PROFILE"], files=records(), upgradeFrom=[])
+        previous = digest(files["happy"])
+        before.write_bytes(encode(old))
+        files.update({"happy":product, "happy-native":helper})
+        cases = []
+        for name in FORWARD["CASES"]:
+            raw = b"synthetic "+(b"shared" if fault=="shared" else name.encode())
+            pin = digest(raw)
+            cases.append(dict(name=name, result="pass", traceSHA256=pin))
+            path = "compatibility/traces/"+pin+".log"
+            files[path] = raw
+        if fault == "missing":
+            del files[path]
+        if fault == "changed":
+            files[path] = b"other recorded bytes"
+        if fault == "extra":
+            files["compatibility/traces/"+digest(b"x")+".log"] = b"x"
+        if fault == "duplicate":
+            cases[0]["name"] = cases[1]["name"]
+        if fault == "failed":
+            cases[0]["result"] = "skip"
+        proof = dict(format="happy-forward-evidence-v1",
+                     old=dict(sourceCommit="a"*40, sourceTree="b"*40, binarySHA256=previous, cliProfile=old["cliProfile"]),
+                     new=dict(sourceCommit="c"*40, sourceTree="d"*40, binarySHA256=digest(product), cliProfile=old["cliProfile"]),
+                     os="linux", arch=arch, fixtureSuite="native-forward-v1", fixtureSourceTree="e"*40,
+                     executionKind="actual-binaries", execution=dict(runner="fixture", os="linux", kernel="test", arch=arch),
+                     cases=cases, verdict="pass")
+        if fault == "old":
+            proof["old"]["sourceCommit"] = "f"*40
+        if fault == "new":
+            proof["new"]["sourceTree"] = "f"*40
+        evidence = encode(proof)+(b"\n" if fault=="noncanonical" else b"")
+        files["compatibility/"+previous+"/"+digest(product)+".json"] = evidence
+        relation = dict(releaseId="different" if fault=="relation" else "previous", binarySHA256=previous,
+                        compatibilityEvidenceSHA256=digest(evidence))
+        manifest = encode(dict(old, sourceCommit="c"*40, sourceTree="d"*40, releaseId=release,
+                               releaseSequence=5 if fault=="sequence" else 4, adapterABI=2 if fault=="abi" else 1,
+                               stateWriteCeiling=19, stateReadSchemas=old["stateReadSchemas"]+[19],
+                               files=records(), upgradeFrom=[relation]))
+        files["manifest.json"] = manifest
+        with tarfile.open(out,"w:gz",format=tarfile.USTAR_FORMAT) as tar:
+            for row in records():
+                item = tarfile.TarInfo(row["path"])
+                item.mode, item.size = row["mode"], row["size"]
+                tar.addfile(item, io.BytesIO(files[item.name]))
+        return {"previous":str(before), "previous-sha256":digest(before.read_bytes()), "arch":arch,
+                "previous-id":"previous", "release-id":release, "sequence":"4",
+                "bundle":str(out), "bundle-sha256":digest(out.read_bytes()), "helper-sha256":digest(helper),
+                "manifest-sha256":digest(manifest), "evidence-sha256":digest(evidence)}
+
+    def invoke(self, args, *extra, ok=False):
+        cmd = [sys.executable,"-IBS",str(TOOL),*["--"+k+"="+v for k,v in args.items()],*extra]
+        before = {f.name:f.read_bytes() for f in self.root.iterdir()}
+        result = subprocess.run(cmd, capture_output=True, cwd=self.root, env={"PATH":"/nonexistent"}, timeout=5)
+        self.assertEqual(before, {f.name:f.read_bytes() for f in self.root.iterdir()})
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            reply = json.loads(result.stdout)
+            self.assertEqual(reply["cases"], 8)
+            self.assertFalse(reply["upgradeAuthorized"] or reply["runtimeVerified"] or reply["ancestryVerified"])
+            self.assertNotIn(b"synthetic", result.stdout)
+        else:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_relocated_both_targets_and_shared_log(self):
+        for arch in ("amd64","arm64"):
+            self.invoke(self.make(arch),ok=True)
+        self.invoke(self.make(fault="shared"),ok=True)
+
+    def test_independent_pins_and_sequence(self):
+        args = self.make()
+        for key in args:
+            if key.endswith("-sha256") or key in ("previous-id","release-id","arch","sequence"):
+                with self.subTest(key=key):
+                    self.invoke({**args,key:{"arch":"arm64","sequence":"5"}.get(key,"0"*64)})
+        self.invoke(args,"--sequence=4")
+
+    def test_inconsistent_resealed_inputs(self):
+        for fault in ("missing","changed","extra","duplicate","failed","old","new","noncanonical",
+                      "relation","sequence","abi"):
+            with self.subTest(fault=fault):
+                self.invoke(self.make(fault=fault))
+
+    def test_changed_archive_or_predecessor(self):
+        for key in ("bundle","previous"):
+            args = self.make()
+            with Path(args[key]).open("ab") as stream:
+                stream.write(b" ")
+            self.invoke(args)
