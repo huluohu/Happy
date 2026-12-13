@@ -113,6 +113,24 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py --verify \
 成功后同时输出两份已核摘要。此命令只接受完整的四件组，只读核对收件与指定公钥，不签名、不安装，
 也不能证明设备已适配。原生程序与源码的对应关系依赖上游独立批准的摘要，不会重新编译。
 
+### 生成 OpenWrt 25.12 的两个本地签名软件源
+
+仅在获准为这组包签发索引时，将上面四件核对命令的首个参数 `--verify` 改为
+`--build-indexes`，保留其余全部参数，并在末尾追加：
+
+```sh
+  --index-signing-key "$LOCAL_INDEX_SIGNING_KEY" \
+  --index-public-key "$INDEX_PUBLIC_KEY" --index-public-key-sha256 "$APPROVED_INDEX_KEY_SHA256" \
+  --output "$NEW_PRIVATE_REPOSITORIES"
+```
+
+使用独立于 APK 和 IPK 的索引公钥及事先核准的摘要。仅将本机自有 0600 签名文件的
+规范绝对路径交给受信的 ImageBuilder apk；该路径对可查看命令行的本机用户可见。
+在私有 0700 父目录下选择不存在的目录。先核对原四件，再分别用各自架构的工具
+为原包生成单条目签名索引，逐件验签并重算索引记录，全部通过才一起输出。
+`x86_64/` 和 `aarch64_generic/` 各有一个原名 APK 及对应的 `packages.adb`。
+保留终端输出的两个索引摘要。该操作不上传、不安装，不会把索引公钥导入设备，也不包含依赖包。
+
 ### 在另一台发布机将双 APK 加入六平台候选
 
 仅复制原 `openwrt-pair.json` 和两个对应版本的 APK 到专用目录（0700，三个文件均为 0600，

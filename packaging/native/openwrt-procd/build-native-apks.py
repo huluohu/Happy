@@ -252,7 +252,7 @@ def nonempty(value):
     return value
 
 
-def verify(args):
+def verify(args, *, observed=None):
     """Verify a received four-target release; producer paths are labels, never inputs."""
     root = args.pair
     hosts = dict(amd64=args.amd64_host, arm64=args.arm64_host)
@@ -318,12 +318,124 @@ def verify(args):
             version=args.version, target="linux-"+arch, binary=binaries[arch], sha256=approved[arch]))
     native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == stamp
                        for path, stamp in pins), "Release or trust inputs changed")
+    if observed is not None:
+        held, rows_out = observed
+        held.update(pins)
+        rows_out.extend(expected)
     return args.receipt_sha256, ipk_pin
 
 
-def verify_main(argv):
-    parser = argparse.ArgumentParser(prog="build-native-apks.py --verify", allow_abbrev=False,
-                                     description="Verify both APKs and both feeds without signing or installing.")
+def build_indexes(args):
+    """Create two private, independently verified, single-package repositories."""
+    stage = apk.STAGE
+    output = args.output
+    parent = output.parent.stat()
+    native.require(output.is_absolute() and output.name not in ("", ".", "..") and not os.path.lexists(output)
+                   and output.parent.resolve(strict=True) == output.parent and parent.st_uid == os.geteuid()
+                   and stat.S_IMODE(parent.st_mode) == 0o700 and args.pair not in output.parents,
+                   "Expected new separate destination under private directory")
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    native.require(sys.platform == "linux" and rename is not None, "Linux no-replace required")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    signing = args.index_signing_key
+    info = signing.lstat()
+    native.require(signing.resolve(strict=True) == signing and stat.S_ISREG(info.st_mode)
+                   and info.st_nlink == 1 and info.st_uid == os.geteuid() and 0 < info.st_size <= 65536
+                   and stat.S_IMODE(info.st_mode) == 0o600
+                   and signing not in (args.index_public_key, args.public_key, args.ipk_public_key,
+                                       args.amd64_binary, args.arm64_binary)
+                   and all(root not in signing.parents for root in
+                           (args.pair, args.amd64_host, args.arm64_host, args.ipk_amd64_host, args.ipk_arm64_host)),
+                   "Expected explicit private operator path")
+    pins = {signing: stage.input_stamp(info)}
+    index_key = args.index_public_key
+    pins[index_key] = stage.input_stamp(index_key.lstat())
+    native.require(index_key.resolve(strict=True) == index_key and
+                   hashlib.sha256(stage.read_input(index_key, 65536)).hexdigest() == args.index_public_key_sha256
+                   and args.index_public_key_sha256 not in (args.public_key_sha256, args.ipk_public_key_sha256),
+                   "Separate reviewed index key required")
+    rows = []
+    verify(args, observed=(pins, rows))
+
+    def stable():
+        native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == stamp
+                           for path, stamp in pins.items()), "Repository material changed")
+
+    spec = "${name}-${version}-${arch}.apk"
+    hashes = {}
+    with tempfile.TemporaryDirectory(prefix=".happy-indexes-", dir=output.parent) as temp:
+        scratch = Path(temp)
+        ready, keys = scratch/"repos", scratch/"keys"
+        ready.mkdir(mode=0o700)
+        keys.mkdir(mode=0o700)
+        public = stage.read_input(args.public_key, 65536)
+        native.require(hashlib.sha256(public).hexdigest() == args.public_key_sha256, "APK trust changed")
+        (keys/"operator.pem").write_bytes(public)
+        members = {ready: set()}
+        for row in rows:
+            arch = row["architecture"]
+            target = "linux-"+arch
+            label = apk.APK_ARCH[target]
+            host = getattr(args, arch+"_host")
+            folder = ready/label
+            folder.mkdir(mode=0o700)
+            members[ready].add(label)
+            package = folder/Path(row["path"]).name
+            index = folder/"packages.adb"
+            members[folder] = {package.name, index.name}
+            data = stage.read_input(args.pair/package.name, apk.MAX_APK)
+            native.require(hashlib.sha256(data).hexdigest() == row["sha256"], "APK changed")
+            with package.open("xb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+                pins[package] = stage.input_stamp(os.fstat(stream.fileno()))
+            del data
+            env = {"PATH": str(host/"bin")+":/usr/bin:/bin", "STAGING_DIR_HOST": str(host),
+                   "HOME": temp, "LANG": "C", "TZ": "UTC", "SOURCE_DATE_EPOCH": "0"}
+            stable()
+            native.require(native.digest(package) == row["sha256"], "Staged APK differs")
+            # The operator's local apk alone opens the explicit signing path.
+            subprocess.run([str(host/"bin/apk"), "--no-network", "--no-cache", "--no-logfile",
+                            "--repositories-file", "/dev/null", "--keys-dir", str(keys), "mkndx",
+                            "--hash", "sha256", "--pkgname-spec", spec, "--sign-key", str(signing),
+                            "--output", str(index), str(package)], env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=120)
+            pins[index] = stage.input_stamp(index.lstat())
+            stable()
+            digest = hashlib.sha256(stage.read_input(index, 8 << 20)).hexdigest()
+            apk.verify_repository_apk(argparse.Namespace(
+                imagebuilder_host=host, version=args.version, target=target,
+                apk=package, apk_sha256=row["sha256"], binary=getattr(args, arch+"_binary"),
+                sha256=getattr(args, arch+"_sha256"), public_key=args.public_key,
+                public_key_sha256=args.public_key_sha256, index=index, index_sha256=digest,
+                index_public_key=index_key, index_public_key_sha256=args.index_public_key_sha256),
+                exact_spec=spec)
+            with index.open("rb") as stream:
+                os.fsync(stream.fileno())
+            hashes[label] = digest
+        stable()
+        publish(ready, output, parent, members, pins, rename)
+    return hashes
+
+
+class IndexParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Invalid repository arguments; see --build-indexes --help.\n")
+
+
+def verify_main(argv, *, indexes=False):
+    if indexes:
+        parser = IndexParser(prog="build-native-apks.py --build-indexes", allow_abbrev=False,
+                             description="Verify the four outputs, then sign two local 25.12 indexes.")
+        for name in ("index-signing-key", "index-public-key", "output"):
+            parser.add_argument("--"+name, action=apk.STAGE.SingleInput, required=True,
+                                type=lambda value: Path(nonempty(value)))
+        parser.add_argument("--index-public-key-sha256", action=apk.STAGE.SingleInput, required=True, type=nonempty)
+    else:
+        parser = argparse.ArgumentParser(prog="build-native-apks.py --verify", allow_abbrev=False,
+                                         description="Verify both APKs and both feeds without signing or installing.")
     for name in ("receipt-sha256", "ipk-receipt-sha256", "revision", "tree", "version", "amd64-sha256",
                  "arm64-sha256", "public-key-sha256", "ipk-public-key-sha256"):
         parser.add_argument("--"+name, action=apk.STAGE.SingleInput, required=True, type=nonempty)
@@ -333,6 +445,10 @@ def verify_main(argv):
                             type=lambda value: Path(nonempty(value)))
     args = parser.parse_args(argv)
     try:
+        if indexes:
+            for label, digest in build_indexes(args).items():
+                print("openwrt_index_sha256", label, digest)
+            return
         apk_pin, ipk_pin = verify(args)
         print("verified_openwrt_pair_sha256", apk_pin)
         print("verified_openwrt_ipk_pair_sha256", ipk_pin)
@@ -341,6 +457,10 @@ def verify_main(argv):
 
 
 def main():
+    if sys.argv[1:2] == ["--build-indexes"]:
+        return verify_main(sys.argv[2:], indexes=True)
+    if any(arg.split("=", 1)[0] == "--index-signing-key" for arg in sys.argv[1:]):
+        raise SystemExit("Use --build-indexes first to specify index signing.")
     if sys.argv[1:2] == ["--verify"]:
         return verify_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)

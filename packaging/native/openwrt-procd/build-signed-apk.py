@@ -536,7 +536,7 @@ def repository_row(raw, args, *, regenerated=False):
     return matches[0]
 
 
-def verify_repository_apk(args):
+def verify_repository_apk(args, *, exact_spec=None):
     """Bind a retained signed repository index to a separately verified APK, offline."""
     tool = args.imagebuilder_host / "bin/apk"
     inputs = (tool, args.apk, args.binary, args.public_key, args.index, args.index_public_key)
@@ -591,7 +591,10 @@ def verify_repository_apk(args):
                 raise ValueError("retained index differs")
             # adbdump alone accepts untrusted input. Always verify separately.
             run(index_cmd, fd, "verify")
-            original = repository_row(dump(index_cmd, fd), args)
+            raw = dump(index_cmd, fd)
+            original = repository_row(raw, args, regenerated=exact_spec is not None)
+            if exact_spec is not None and stock_json(raw, 8 << 20).get("pkgname-spec") != exact_spec:
+                raise ValueError("index filename format differs")
             if bounded_fd_sha256(stream, info.st_size) != args.index_sha256:
                 raise ValueError("index changed")
 

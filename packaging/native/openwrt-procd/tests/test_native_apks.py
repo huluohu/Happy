@@ -630,6 +630,137 @@ class NativeAPKs(unittest.TestCase):
         self.builder.side_effect = AssertionError("no new signing")
         return options, tool
 
+    def indexes(self):
+        options, tool = self.received()
+        signing = self.root/"explicit-placeholder"
+        signing.touch(mode=0o600)
+        signing.write_bytes(b"placeholder, no private material")
+        public = self.root/"index.pem"
+        public.write_bytes(b"separate index trust fixture")
+        options.update(index_signing_key=signing, index_public_key=public,
+                       index_public_key_sha256=pair.native.digest(public), output=self.root/"indexes")
+        verify, dump = tool.side_effect, pair.apk.bounded_adbdump.side_effect
+        self.signs, self.index_checks = [], []
+
+        def run(cmd, **kw):
+            if "mkndx" in cmd:
+                self.assertIn("--no-network", cmd)
+                self.assertNotIn("--index", cmd)
+                self.assertEqual(cmd[cmd.index("--hash")+1], "sha256")
+                dst = Path(cmd[cmd.index("--output")+1])
+                if "--sign-key" in cmd:
+                    self.assertEqual(cmd[cmd.index("--sign-key")+1], str(signing))
+                    self.assertEqual(cmd[cmd.index("--pkgname-spec")+1], "${name}-${version}-${arch}.apk")
+                    self.assertEqual(Path(cmd[-1]).read_bytes(), (self.output/Path(cmd[-1]).name).read_bytes())
+                    self.signs.append(dst)
+                    dst.write_bytes(b"signed placeholder")
+                else:
+                    dst.write_bytes(b"comparison")
+            elif "verify" in cmd and Path(cmd[-1]).read_bytes() == b"signed placeholder":
+                self.assertEqual((Path(cmd[cmd.index("--keys-dir")+1])/"operator.pem").read_bytes(),
+                                 public.read_bytes())
+                self.index_checks.append(cmd[0])
+                if self.reject_index and len(self.index_checks) == 2:
+                    raise pair.subprocess.CalledProcessError(1, cmd)
+            else:
+                verify(cmd, **kw)
+
+        def stock(cmd, env, fd, **kwargs):
+            if not kwargs:
+                return dump(cmd, env, fd)
+            arch = next(a for a in self.records if cmd[0] == str(options[a+"_host"]/"bin/apk"))
+            label = pair.apk.APK_ARCH["linux-"+arch]
+            row = dict(name="happy", version=options["version"], arch=label, hashes=("a" if arch=="amd64" else "b")*64)
+            row["file-size"] = next(self.output.glob("*-"+label+".apk")).stat().st_size
+            result = {"packages":[row]}
+            if Path(cmd[-1]).read_bytes() == b"signed placeholder":
+                result["pkgname-spec"] = "${name}-${version}-${arch}.apk"
+                if arch == "arm64":
+                    self.alter(result)
+            return json.dumps(result).encode()
+
+        self.reject_index = False
+        self.alter = lambda _: None
+        tool.side_effect = run
+        pair.apk.bounded_adbdump.side_effect = stock
+        return options
+
+    def index_cli(self, options, *tail, reject=False):
+        argv = [str(path), "--build-indexes", *APKPairCLI().argv(options)[1:], *tail]
+        with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=io.StringIO) as err, \
+                patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+            if reject:
+                with self.assertRaises(SystemExit) as exc:
+                    pair.main()
+                self.assertIn(exc.exception.code, (1,2))
+                self.assertFalse(out.getvalue())
+            else:
+                pair.main()
+            self.assertNotIn("explicit-placeholder", err.getvalue()+out.getvalue())
+            return out.getvalue()
+
+    def test_index_pair_from_moved_release(self):
+        opts = self.indexes()
+        result = self.index_cli(opts)
+        self.assertEqual(len(self.signs), 2)
+        self.assertEqual(len(set(self.index_checks)), 2)
+        for label in ("x86_64", "aarch64_generic"):
+            folder = opts["output"]/label
+            name = "happy-1.2.3-r1-"+label+".apk"
+            self.assertEqual({p.name for p in folder.iterdir()}, {"packages.adb", name})
+            self.assertEqual((folder/name).read_bytes(), (self.output/name).read_bytes())
+            self.assertIn(label+" "+pair.native.digest(folder/"packages.adb"), result)
+        self.index_cli(opts, reject=True)
+        self.assertEqual(len(self.signs), 2)
+
+    def test_index_pair_trust_before_signing(self):
+        opts = self.indexes()
+        for key in ("revision", "tree", "version", "amd64_sha256", "ipk_receipt_sha256",
+                    "receipt_sha256", "index_public_key_sha256", "public_key_sha256"):
+            self.index_cli(dict(opts, **{key:"2.0.0-r1" if key=="version" else "0"*len(opts[key])}), reject=True)
+        self.index_cli(opts, "--index-signing-key", str(opts["index_signing_key"]), reject=True)
+        self.index_cli({k:v for k,v in opts.items() if k != "index_signing_key"}, reject=True)
+        x, y = self.output.glob("*.apk")
+        x.write_bytes(y.read_bytes())
+        self.index_cli(opts, reject=True)
+        self.assertFalse(self.signs)
+        self.assertFalse(opts["output"].exists())
+
+    def test_index_pair_reject_untrusted_second_signature(self):
+        opts = self.indexes()
+        self.reject_index = True
+        self.index_cli(opts, reject=True)
+        self.assertEqual(len(self.index_checks), 2)
+        self.assertFalse(opts["output"].exists())
+
+    def test_index_pair_no_implicit_or_shared_key(self):
+        opts = self.indexes()
+        signing = opts["index_signing_key"]
+        alias = self.root/"alias"
+        alias.symlink_to(signing)
+        self.index_cli(dict(opts, index_signing_key=alias), reject=True)
+        self.index_cli(dict(opts, index_public_key=opts["public_key"],
+                            index_public_key_sha256=opts["public_key_sha256"]), reject=True)
+        self.index_cli(dict(opts, index_signing_key=opts["index_public_key"]), reject=True)
+        signing.chmod(0o644)
+        self.index_cli(opts, reject=True)
+        self.assertFalse(self.signs)
+        self.assertFalse(opts["output"].exists())
+
+    def test_index_pair_second_leg_refusal_never_exposes_first(self):
+        opts = self.indexes()
+        for change in (lambda r: r["packages"][0].update(hashes="a"*64),
+                       lambda r: r.update({"pkgname-spec":"wrong"}),
+                       lambda r: r["packages"].append({"name":"other"}),
+                       lambda r: r["packages"][0].update(arch="x86_64"),
+                       lambda r: r["packages"][0].update(version="2.0.0-r1"),
+                       lambda r: self.signs[-2].write_bytes(b"changed")):
+            self.alter = change
+            self.signs.clear()
+            self.index_cli(opts, reject=True)
+            self.assertEqual(len(self.signs), 2)
+            self.assertFalse(opts["output"].exists())
+
     def test_verify_relocated_four_outputs_never_builds(self):
         options, tool = self.received()
         argv = [str(path), "--verify", *APKPairCLI().argv(options)[1:]]
