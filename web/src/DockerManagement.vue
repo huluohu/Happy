@@ -72,8 +72,8 @@ const status = ref<DockerStatus | null>(null),
   evidence = ref<DockerEvidence[]>([]),
   targetInput = ref<HTMLSelectElement | null>(null),
   reviewContext = ref<DockerContext | null>(null);
+const epoch = ref(0);
 let alive = true,
-  epoch = 0,
   controller: AbortController | null = null;
 const snapshot = () => ({ ...props.context });
 function authority() {
@@ -217,7 +217,7 @@ function clearObservation() {
 // dispatch hook runs, expiry must not touch its evidence or receipt read.
 function expireUnsent(r: DockerReview) {
   if (review.value !== r || !reviewContext.value) return;
-  epoch++;
+  epoch.value++;
   controller?.abort();
   controller = null;
   busy.value = false;
@@ -243,7 +243,7 @@ watch(
   { flush: "sync" },
 );
 function invalidate() {
-  epoch++;
+  epoch.value++;
   controller?.abort();
   controller = null;
   busy.value = false;
@@ -303,13 +303,13 @@ function start() {
   error.value = null;
   return {
     c: snapshot(),
-    n: ++epoch,
+    n: ++epoch.value,
     signal: controller.signal,
     focus: document.activeElement,
   };
 }
 function current(a: ReturnType<typeof start>) {
-  return a.n === epoch && !a.signal.aborted && live(a.c);
+  return a.n === epoch.value && !a.signal.aborted && live(a.c);
 }
 function check(a: ReturnType<typeof start>, write = false) {
   if (
@@ -328,7 +328,7 @@ function checkObservation(a: ReturnType<typeof start>) {
   if (!observationAllowed()) throw Error("docker_context_changed");
 }
 function finish(a: ReturnType<typeof start>) {
-  if (a.n === epoch) {
+  if (a.n === epoch.value) {
     busy.value = false;
     controller = null;
   }
@@ -453,7 +453,8 @@ async function sampleResources() {
   }
 }
 async function preview() {
-  if (!writable.value || !observed.value || !status.value?.available) return;
+  if (review.value || !writable.value || !observed.value || !status.value?.available)
+    return;
   const before = observed.value,
     version = status.value.version,
     operation = before.running ? "docker.stop" : "docker.start",
@@ -578,6 +579,18 @@ async function receipt(e: DockerEvidence) {
     finish(a);
   }
 }
+// A delayed approval event belongs only to the plan that rendered it.
+const reviewActions = computed(() => {
+  const shown = review.value;
+  return {
+    execute: () => {
+      if (shown && review.value === shown) return execute();
+    },
+    cancel: () => {
+      if (shown && review.value === shown) return cancelReview();
+    },
+  };
+});
 async function execute() {
   if (
     !writable.value ||
@@ -633,18 +646,23 @@ async function execute() {
   }
   if (sent && current(a)) await receipt(original);
 }
-async function cancel() {
-  if (busy.value) {
-    epoch++;
+// Cancelling a local wait must never turn into a server-side plan
+// cancellation or interrupt a later request, including a receipt check.
+const cancelPending = computed(() => {
+  const n = epoch.value;
+  return () => {
+    if (!alive || !busy.value || epoch.value !== n) return;
+    epoch.value++;
     controller?.abort();
     controller = null;
     busy.value = false;
     clearObservation();
     review.value = null;
     reviewContext.value = null;
-    return;
-  }
-  if (!review.value) return;
+  };
+});
+async function cancelReview() {
+  if (busy.value || !review.value) return;
   // Abandoning a plan is final locally even if cancellation is not
   // confirmed. Retain the review for reconciliation, not for execution.
   reviewContext.value = null;
@@ -695,7 +713,12 @@ onUnmounted(() => {
     <div class="actions">
       <button :disabled="busy || !active || !canManage" @click="refresh">
         {{ t("refresh") }}</button
-      ><button v-if="busy" id="docker-cancel-pending" @click="cancel">
+      ><button
+        v-if="busy"
+        :key="epoch"
+        id="docker-cancel-pending"
+        v-on="{ click: cancelPending }"
+      >
         {{ t("cancel") }}
       </button>
     </div>
@@ -874,6 +897,7 @@ onUnmounted(() => {
     </section>
     <ApprovalReview
       v-if="review"
+      :key="review.id"
       review-id="docker-review"
       :locale="locale"
       :busy="busy || !writable"
@@ -882,8 +906,7 @@ onUnmounted(() => {
       :expires="review.expires"
       :version="review.configVersion"
       :identity-version="review.identityVersion"
-      @execute="execute"
-      @cancel="cancel"
+      v-on="reviewActions"
       ><template #impact
         ><p>{{ t("impact") }}</p></template
       ><template #diff

@@ -1380,3 +1380,134 @@ for (const stage of [
     assert.equal(x.settled.length, 1);
   });
 }
+
+for (const stage of ["review", "queued", "dispatched"]) {
+  test("Docker old local cancel cannot interrupt another container: " + stage, async (t) => {
+    const first = golden.configured.descriptor.targets[0];
+    const other = {
+      ...first,
+      Name: "owned-secondary",
+      ContainerID: "c".repeat(64),
+    };
+    const read = deferred(), wait = deferred();
+    const options: any = {
+      statusReply: {
+        ...golden.configured,
+        descriptor: { ...golden.configured.descriptor, targets: [first, other] },
+      },
+      inspectReply: read.promise.then(() => ({
+        ...golden.snapshot,
+        target: other.Name,
+        containerId: other.ContainerID,
+      })),
+      beforeDispatch: stage === "queued" ? () => wait.promise : undefined,
+      afterDispatch: stage === "dispatched" ? () => wait.promise : undefined,
+    };
+    const x = setup(options);
+    t.after(() => {
+      wait.resolve();
+      read.resolve();
+      x.view.app.unmount();
+    });
+    await flush();
+    await set(x.host.id("docker-target"), other.Name);
+    const inspect = x.host.id("docker-inspect").props.onClick();
+    await flush();
+    const old = x.host.id("docker-cancel-pending").props.onClick;
+    read.resolve();
+    await inspect;
+    await flush();
+    assert.equal(x.host.id("docker-observed-container").text, other.ContainerID);
+    await set(x.host.id("docker-target"), first.Name);
+    options.inspectReply = golden.snapshot;
+    await prepare(x);
+    assert.equal(x.host.id("docker-observed-container").text, first.ContainerID);
+    assert.equal(x.calls.at(-1).body.target, first.Name);
+    if (stage === "review") {
+      await old();
+      await flush();
+      assert.ok(!x.calls.some((c) => c.action === "cancel"));
+      const cancel = x.host.nodes().find(
+        (n) => n.type === "button" && n.text === messages.en.cancel,
+      );
+      assert.ok(cancel);
+      await cancel.props.onClick();
+      await flush();
+      assert.deepEqual(
+        x.calls.filter((c) => c.action === "cancel").map((c) => ({ ...c.body })),
+        [{ planId: golden.startReview.id }],
+      );
+      assert.equal(x.dispatched, false);
+      return;
+    }
+    const flight = execute(x);
+    await flush();
+    assert.equal(x.dispatched, stage === "dispatched");
+    await old();
+    await flush();
+    wait.resolve();
+    await flight;
+    await flush();
+    assert.deepEqual(
+      x.calls.map((c) => c.action),
+      ["status", "inspect", "inspect", "preview", "execute", "receipt"],
+    );
+    assert.equal(x.settled.length, 1);
+    assert.equal(x.settled[0][0].target, first.Name);
+    assert.equal(x.settled[0][0].planId, golden.startReview.id);
+  });
+}
+
+for (const stale of ["cancel", "execute"] as const) {
+  test("Docker detached review cannot " + stale + " a new plan", async (t) => {
+    const former = "f".repeat(48);
+    const options = { previewReply: { ...golden.startReview, id: former } };
+    const x = setup(options);
+    t.after(() => x.view.app.unmount());
+    await prepare(x);
+    const old = x.host.nodes().find(
+      (n) => n.type === "button" && n.text === messages.en[stale],
+    );
+    assert.ok(old);
+    const refresh = x.host.nodes().find(
+      (n) => n.type === "button" && n.text === "Refresh status",
+    );
+    assert.ok(refresh);
+    await refresh.props.onClick();
+    options.previewReply = golden.startReview;
+    await prepare(x);
+    const before = x.calls.length;
+    await old.props.onClick();
+    await flush();
+    assert.equal(x.calls.length, before);
+    await execute(x);
+    assert.equal(x.settled.length, 1);
+  });
+}
+for (const action of ["execute", "cancel"] as const) {
+  test("Docker delayed preview cannot replace the plan for " + action, async (t) => {
+    const options = { previewReply: golden.startReview };
+    const x = setup(options);
+    t.after(() => x.view.app.unmount());
+    await flush();
+    await x.host.id("docker-inspect").props.onClick();
+    await flush();
+    const preview = x.host.id("docker-preview").props.onClick;
+    await preview();
+    await flush();
+    const old = x.host.nodes().find(
+      (n) => n.type === "button" && n.text === messages.en[action],
+    );
+    assert.ok(old);
+    options.previewReply = { ...golden.startReview, id: "f".repeat(48) };
+    await preview();
+    await flush();
+    await old.props.onClick();
+    await flush();
+    assert.deepEqual(
+      x.calls.filter((c) => c.action === action).map((c) => c.body.planId),
+      [golden.startReview.id],
+    );
+    assert.equal(x.calls.filter((c) => c.action === "preview").length, 1);
+  });
+}
