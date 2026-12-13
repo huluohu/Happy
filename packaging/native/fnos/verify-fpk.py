@@ -19,7 +19,7 @@ custody = project["custody"]
 need = project["need"]
 
 
-def verify_received(directory, pin):
+def verify_received(directory, pin, *, include_native_archive=False):
     # The independently approved receipt is the sole trust input. Its old
     # absolute artifact path is metadata, never a path to resolve or open.
     need(cohort["H"].fullmatch(pin), "expected an independently reviewed receipt digest")
@@ -79,9 +79,12 @@ def verify_received(directory, pin):
                     tarfile.open(fileobj=member, mode="r:gz") as inner:
                 cohort["binary"](inner, "bin/happy", "amd64", wanted)
         custody["unchanged"](edges)
-        return dict(status="unsigned_fpk_verified", signed=False, filename=name, sha256=row["sha256"],
-                    version=version, source=receipt["source"], tree=receipt["tree"],
-                    happySHA256=wanted, lockSHA256=receipt["lockSHA256"], receiptSHA256=pin)
+        result = dict(status="unsigned_fpk_verified", signed=False, filename=name, sha256=row["sha256"],
+                      version=version, source=receipt["source"], tree=receipt["tree"],
+                      happySHA256=wanted, lockSHA256=receipt["lockSHA256"], receiptSHA256=pin)
+        if include_native_archive:
+            result["nativeArchiveSHA256"] = receipt["nativeArchiveSHA256"]
+        return result
 
 
 def main(argv=None):

@@ -488,6 +488,33 @@ def artifact(row, rev, tree, wanted, apk_root, *, docker_source=None):
     return {"platform":platform,"architecture":arch,"artifactSHA256":pinned,"happySHA256":wanted,**evidence}
 
 
+class HandoffPin(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest, None) is not None or not H.fullmatch(value):
+            parser.error("provide one independent lowercase SHA-256 for the fnOS handoff")
+        setattr(namespace, self.dest, value)
+
+
+def received_fnos(sidecar, pin, cohort, rows):
+    # Never follow the producer's original path. The three local files are
+    # read together by the same held-directory verifier as the receiver CLI.
+    need(sidecar.is_absolute() and sidecar.name == "fnos.json" and H.fullmatch(pin),
+         "expected the received fnos.json and independent receipt digest")
+    verifier = Path(__file__).resolve().parents[1] / "packaging/native/fnos/verify-fpk.py"
+    try:
+        report = runpy.run_path(str(verifier))["verify_received"](
+            str(sidecar.parent), pin, include_native_archive=True)
+    except (zlib.error, OverflowError, RecursionError, EOFError, tarfile.TarError) as error:
+        raise ValueError("invalid received fnOS archive") from error
+    linux, = [row for row in rows if (row["platform"], row["architecture"]) == ("linux", "amd64")]
+    need(report["signed"] is False and report["receiptSHA256"] == pin
+         and report["source"] == cohort["source"] and report["tree"] == cohort["tree"]
+         and report["happySHA256"] == cohort["binaries"]["amd64"]
+         and report["nativeArchiveSHA256"] == linux["sha256"], "fnOS handoff differs from cohort")
+    return dict(platform="fnos", architecture="amd64", path=str(sidecar.with_name(report["filename"])),
+                sha256=report["sha256"])
+
+
 def verify_fnos_receipt(cohort, pin):
     """Bind the optional reviewed fnOS build record to this exact Linux archive."""
     rows = {(row["platform"], row["architecture"]): row for row in cohort["artifacts"]}
@@ -522,9 +549,14 @@ def verify_fnos_receipt(cohort, pin):
     need(builder["verify"](package, lock) == fpk["sha256"], "fnOS package differs from build receipt")
 
 
-def verify_candidate(c, apk_root):
+def verify_candidate(c, apk_root, *, fnos_pin=None):
     fields = {"source","tree","binaries","artifacts"}
-    need(set(c) in (fields, fields | {"fnosReceiptSHA256"}) and REV.fullmatch(c["source"])
+    if fnos_pin is not None:
+        need(set(c) == fields | {"fnosHandoffSHA256"} and H.fullmatch(fnos_pin)
+             and c["fnosHandoffSHA256"] == fnos_pin, "received fnOS receipt pin differs")
+    else:
+        need(set(c) in (fields, fields | {"fnosReceiptSHA256"}), "invalid cohort or missing fnOS handoff pin")
+    need(REV.fullmatch(c["source"])
          and REV.fullmatch(c["tree"]), "invalid source pins")
     need(set(c["binaries"]) == {"amd64","arm64"} and all(H.fullmatch(x) for x in c["binaries"].values()),
          "wrong native binary pins")
@@ -532,7 +564,8 @@ def verify_candidate(c, apk_root):
     roles = {(r["platform"],r["architecture"]) for r in rows}
     need(len(rows) == len(roles) and roles in (ROLES, ROLES | {("dsm","arm64")}),
          "incomplete, duplicate, or unsupported platform cohort")
-    proof=[artifact(r,c["source"],c["tree"],c["binaries"][r["architecture"]],apk_root) for r in rows]
+    proof = [artifact(r, c["source"], c["tree"], c["binaries"][r["architecture"]], apk_root)
+             for r in rows if fnos_pin is None or r["platform"] != "fnos"]
     # Compare verified package metadata, never a filename or caller-supplied version.
     versions = [item.pop("apkVersion", None) for item in proof if item["platform"] == "openwrt"]
     need(len(versions) == 2 and all(versions) and versions[0] == versions[1], "OpenWrt package versions differ")
@@ -541,7 +574,17 @@ def verify_candidate(c, apk_root):
     qdk_pair(proof)
     need(len({"nativeInventorySHA256" in r for r in rows if r["platform"] == "linux"}) == 1,
          "incomplete Linux inventory pair")
-    if "fnosReceiptSHA256" in c:
+    if fnos_pin is not None:
+        index, = [i for i, r in enumerate(rows) if r["platform"] == "fnos"]
+        fpk = rows[index]
+        sidecar = Path(fpk["path"]).with_name("fnos.json")
+        received = received_fnos(sidecar, fnos_pin, c, rows)
+        need(fpk == received, "fnOS candidate row differs from received package")
+        # The held reader checked the nested binary, architecture, controls,
+        # lock and artifact. Do not reopen a mutable input path.
+        proof.insert(index, dict(platform="fnos", architecture="amd64", artifactSHA256=received["sha256"],
+                                 happySHA256=c["binaries"]["amd64"]))
+    elif "fnosReceiptSHA256" in c:
         verify_fnos_receipt(c, c["fnosReceiptSHA256"])
     return proof
 
@@ -564,6 +607,8 @@ def main():
     p.add_argument("--receipt", required=True, type=Path, help="independently reviewed candidate cohort JSON")
     p.add_argument("--receipt-sha256", required=True, help="separately trusted SHA-256 of the whole receipt")
     p.add_argument("--apk-root", type=Path, help="reviewed OpenWrt x86 verifier runtime root")
+    p.add_argument("--fnos-receipt-sha256", action=HandoffPin,
+                   help="also require the independently reviewed fnos.json digest for a received trio")
     a=p.parse_args()
     try:
         need(a.receipt.is_absolute() and a.receipt == a.receipt.resolve(strict=True)
@@ -573,7 +618,7 @@ def main():
         need(0 < len(raw) <= 64 << 10 and sha256(raw).hexdigest() == a.receipt_sha256,
              "detached trusted receipt differs")
         c=obj(raw)
-        proof=verify_candidate(c, a.apk_root)
+        proof=verify_candidate(c, a.apk_root, fnos_pin=a.fnos_receipt_sha256)
         print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
                           "release":False,"runtimeVerified":False},sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, EOFError, tarfile.TarError, subprocess.SubprocessError) as e:

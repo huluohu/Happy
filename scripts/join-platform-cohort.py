@@ -138,8 +138,15 @@ def join(args):
     else:
         rows = linux_rows(args.native_checksums, args.version)
         cohort = {}
+    fnos_pin = getattr(args, "fnos_receipt_sha256", None)
+    if fnos_pin is not None:
+        need(out.parent != args.fnos.parent, "write the draft outside the received fnOS trio")
     for platform in ("docker", "openwrt", "fnos"):
         path = getattr(args, platform)
+        if platform == "fnos" and fnos_pin is not None:
+            rows.append(check["received_fnos"](path, fnos_pin, cohort, rows))
+            cohort["fnosHandoffSHA256"] = fnos_pin
+            continue
         raw = read(path)
         doc = check["obj"](raw)
         if not cohort:
@@ -164,7 +171,11 @@ def join(args):
     rows.extend(dsm_rows(args,cohort))
     rows.extend(qnap_rows(args, cohort))
     cohort["artifacts"] = sorted(rows, key=lambda r:(r["platform"],r["architecture"]))
-    check["verify_candidate"](cohort, args.apk_root)
+    if fnos_pin is None:
+        check["verify_candidate"](cohort, args.apk_root)
+    else:
+        check["verify_candidate"](cohort, args.apk_root, fnos_pin=fnos_pin)
+        need(not out.parent.samefile(args.fnos.parent), "draft location aliases received directory")
     data = (json.dumps(cohort, sort_keys=True, indent=2)+"\n").encode()
     need(len(data) <= 64 << 10, "cohort too large")
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
@@ -190,6 +201,9 @@ def main(argv=None):
                             ("fnos","fnos.json next to the FPK"),("apk-root","reviewed APK verifier root"),
                             ("output","new unapproved JSON file")):
         parser.add_argument("--"+name, type=Path, required=True, help=help_text)
+    parser.add_argument("--fnos-receipt-sha256", action=check["HandoffPin"],
+                        help="for a received trio: supply the independently approved fnos.json digest "
+                             "here and again to verify-platform-cohort.py; output outside the trio")
     parser.add_argument("--dsm-pair", type=Path, help="dsm-pair.json instead of separate DSM rows")
     parser.add_argument("--qnap-pair", type=Path, help="qnap-pair.json instead of separate QNAP rows")
     for name in ("dsm-amd64", "dsm-arm64", "qnap-amd64", "qnap-arm64"):
