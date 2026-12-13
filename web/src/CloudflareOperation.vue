@@ -116,20 +116,20 @@ const choices = computed(() =>
 const selected = computed(() =>
   choices.value.find((s) => s.name === name.value),
 );
-const binding = computed<
-  "missingReference" | "wrongZone" | "matched" | null
->(() => {
-  const service = selected.value,
-    descriptor = capability.value;
-  if (!descriptor?.available || !service || !isCloudflareDNSSpec(service))
-    return null;
-  const config = service.cloudflareDNS!;
-  const entry = descriptor.credentials.find(
-    (c) => c.ref === config.credentialRef,
-  );
-  if (!entry) return "missingReference";
-  return entry.zoneId === config.zoneId ? "matched" : "wrongZone";
-});
+const binding = computed<"missingReference" | "wrongZone" | "matched" | null>(
+  () => {
+    const service = selected.value,
+      descriptor = capability.value;
+    if (!descriptor?.available || !service || !isCloudflareDNSSpec(service))
+      return null;
+    const config = service.cloudflareDNS!;
+    const entry = descriptor.credentials.find(
+      (c) => c.ref === config.credentialRef,
+    );
+    if (!entry) return "missingReference";
+    return entry.zoneId === config.zoneId ? "matched" : "wrongZone";
+  },
+);
 const available = computed(() => binding.value === "matched");
 let generation = 0;
 async function load() {
@@ -326,9 +326,9 @@ onBeforeUnmount(() => {
       <p v-if="historyError" role="alert">{{ text.failed }}</p>
       <ul>
         <li v-for="row in capability.recentUnresolved" :key="row.id">
-          <p>
+          <p :id="'cf-operation-history-target-' + row.id">
             {{ row.service }} · {{ row.recordName }} · {{ row.recordType }} ·
-            {{ row.at }}
+            {{ text.target }}: {{ row.after }} · {{ row.at }}
           </p>
           <button
             :id="'cf-operation-history-observe-' + row.id"
@@ -351,7 +351,12 @@ onBeforeUnmount(() => {
             role="status"
           >
             {{ text.observed }}: {{ historyObservation.content }} ·
-            {{ historyObservation.observedAt }} · {{ labels.unknown }}
+            {{ historyObservation.observedAt }} ·
+            {{
+              historyObservation.matchesTarget ? text.matches : text.differs
+            }}
+            ·
+            {{ labels.unknown }}
           </p>
         </li>
       </ul>
@@ -378,7 +383,14 @@ onBeforeUnmount(() => {
         </select></label
       >
       <p
-        v-if="active && context && !blocked && !model.flow && binding && binding !== 'matched'"
+        v-if="
+          active &&
+          context &&
+          !blocked &&
+          !model.flow &&
+          binding &&
+          binding !== 'matched'
+        "
         id="cf-operation-binding"
         role="status"
       >
@@ -390,7 +402,11 @@ onBeforeUnmount(() => {
           v-model="consent"
           type="checkbox"
           :disabled="
-            loading || model.pending || !!model.review || !!model.flow || blocked
+            loading ||
+            model.pending ||
+            !!model.review ||
+            !!model.flow ||
+            blocked
           "
         />{{ text.consent }}</label
       >
@@ -463,6 +479,15 @@ onBeforeUnmount(() => {
       <p>
         {{ text.status }}: {{ labels[model.flow.job?.status ?? "unknown"] }}
       </p>
+      <p
+        v-if="model.flow.uncertain && active && !blocked && context"
+        id="cf-operation-original-target"
+      >
+        {{ model.flow.review.service }} · {{ model.flow.review.recordName }} ·
+        {{ model.flow.review.recordType }} · {{ model.flow.review.zoneId }} /
+        {{ model.flow.review.recordId }} · {{ text.target }}:
+        {{ model.flow.review.after }}
+      </p>
       <p v-if="model.flow.uncertain">{{ text.unknown }}</p>
       <button
         v-if="model.flow.job?.status === 'succeeded' && !model.flow.uncertain"
@@ -489,9 +514,21 @@ onBeforeUnmount(() => {
       >
         {{ text.observe }}
       </button>
-      <p v-if="model.observation">
+      <p
+        v-if="
+          model.observation &&
+          model.observation.jobId === model.flow.job?.id &&
+          active &&
+          !blocked &&
+          context
+        "
+        id="cf-operation-observation"
+        role="status"
+      >
         {{ text.observed }}: {{ model.observation.content }} ·
-        {{ model.observation.observedAt }}. {{ text.unknown }}
+        {{ model.observation.observedAt }} ·
+        {{ model.observation.matchesTarget ? text.matches : text.differs }} ·
+        {{ labels.unknown }}
       </p>
     </section>
   </section>

@@ -327,6 +327,9 @@ export class CloudflareController {
     )
       return;
     const e = this.epoch;
+    // A previous observation cannot stand in for a fresh read that fails.
+    this.observation = null;
+    this.error = "";
     this.pending = true;
     this.notify();
     try {
@@ -335,7 +338,7 @@ export class CloudflareController {
         { jobId: f.job.id, readConsent: true },
         c,
       );
-      if (this.valid(c, e))
+      if (this.valid(c, e) && this.flow === f)
         this.observation = decodeCloudflareCurrent(value, f.job);
     } catch {
       if (this.valid(c, e)) this.error = "request_failed";

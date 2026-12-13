@@ -50,7 +50,18 @@ test("provider panel requires explicit consent and does not collect a token", as
   );
 });
 
-test("unknown tuple survives component remount in owner RAM without another execute", async (t) => {
+for (const outcome of ["succeeded", "unknown"]) {
+  test(
+    "unknown tuple survives component remount in owner RAM without another execute: " +
+      outcome,
+    (t) => recoverAndObserve(t, outcome),
+  );
+}
+
+async function recoverAndObserve(
+  t: import("node:test").TestContext,
+  outcome: string,
+) {
   t.mock.method(Date, "now", () => Date.parse(fixture.review.observedAt));
   const context = {
     session: "a".repeat(64),
@@ -60,7 +71,22 @@ test("unknown tuple survives component remount in owner RAM without another exec
   };
   const recovery: Record<string, unknown> = {};
   let executions = 0,
-    receipts = 0;
+    receipts = 0,
+    reads = 0;
+  let respond!: (v: unknown) => void;
+  const unknown = {
+    ...fixture.receipt,
+    status: "unknown",
+    code: "ddns_provider_unknown",
+  };
+  const observation = {
+    jobId: unknown.id,
+    operationStatus: "unknown",
+    historicalOutcome: "unknown",
+    observedAt: unknown.at,
+    content: fixture.review.after,
+    matchesTarget: true,
+  };
   const h = harness(async () => {});
   const props = {
     active: true,
@@ -101,7 +127,29 @@ test("unknown tuple survives component remount in owner RAM without another exec
       }
       if (action === "receipt") {
         receipts++;
-        return { job: fixture.receipt };
+        return { job: outcome === "unknown" ? unknown : fixture.receipt };
+      }
+      if (action === "read-current") {
+        reads++;
+        assert.equal(
+          JSON.stringify(_body),
+          JSON.stringify({
+            jobId: unknown.id,
+            readConsent: true,
+          }),
+        );
+        if (reads === 1) return observation;
+        if (reads === 2) throw Error("offline");
+        if (reads === 3)
+          return {
+            ...observation,
+            content: fixture.review.before,
+            matchesTarget: false,
+          };
+        if (reads === 4) return { ...observation, jobId: "e".repeat(48) };
+        return new Promise((resolve) => {
+          respond = resolve;
+        });
       }
       throw Error(action);
     },
@@ -131,7 +179,60 @@ test("unknown tuple survives component remount in owner RAM without another exec
   await click(h.id("cf-operation-recover"));
   assert.equal(executions, 1);
   assert.equal(receipts, 1);
-});
+  if (outcome === "succeeded") {
+    assert.ok(h.id("cf-operation-finish"));
+    return;
+  }
+  const read = () => click(h.id("cf-operation-observe"));
+  const result = () =>
+    h.nodes().find((n) => n.props.id === "cf-operation-observation");
+  await read();
+  assert.ok(h.nodes().some((n) => n.text?.includes("Observed DNS")));
+  const matched = result()?.text;
+  await read();
+  assert.equal(
+    h.nodes().some((n) => n.text?.includes("Observed DNS")),
+    false,
+  );
+  assert.match(matched ?? "", /matches.*unconfirmed/i);
+  const target = h.id("cf-operation-original-target").text!;
+  for (const part of [
+    fixture.review.recordName,
+    fixture.review.recordId,
+    fixture.review.recordType,
+    fixture.review.zoneId,
+    fixture.review.after,
+  ])
+    assert.ok(target.includes(part));
+  assert.equal(result(), undefined);
+  assert.ok(h.nodes().some((n) => n.props.role === "alert"));
+  await read();
+  assert.match(result()?.text ?? "", /differs.*unconfirmed/i);
+  assert.ok(result()?.text?.includes(fixture.review.before));
+  assert.equal(
+    h.nodes().some((n) => n.props.role === "alert"),
+    false,
+  );
+  await read();
+  assert.equal(result(), undefined);
+  const delayed = read();
+  await flush();
+  second.props.active = false;
+  await flush();
+  second.props.active = true;
+  await flush();
+  respond(observation);
+  await delayed;
+  assert.equal(result(), undefined);
+  assert.equal(reads, 5);
+  assert.equal(executions, 1);
+  assert.equal(receipts, 1);
+  assert.equal(h.id("cf-operation-preview").props.disabled, true);
+  assert.equal(
+    h.nodes().some((n) => n.props.id === "cf-operation-finish"),
+    false,
+  );
+}
 
 test("composition session blocks preview, then owned review cancellation restores focus", async (t) => {
   t.mock.method(Date, "now", () => Date.parse(fixture.review.observedAt));
@@ -331,159 +432,212 @@ test("fresh panel discovers original unknown only after load and checks without 
     JSON.stringify({ jobId: id, readConsent: true }),
   );
   const outcome = h.id("cf-operation-history-result-" + id);
-  assert.match(outcome?.text ?? "", /historical.*unconfirmed/i);
+  assert.match(outcome?.text ?? "", /historical.*matches.*unconfirmed/i);
+  assert.ok(
+    h
+      .id("cf-operation-history-target-" + id)
+      .text?.includes(fixture.review.after),
+  );
   assert.ok(h.nodes().every((n) => n.props.id !== "cf-operation-recover"));
 });
 
-for (const outcome of ["unavailable", "unconfirmed", "available", "navigated"]) {
-  test("descriptor refresh retires the previous unsubmitted review: " + outcome, async (t) => {
-    t.mock.method(Date, "now", () => Date.parse(fixture.review.observedAt));
-    const context = {
-      session: "a".repeat(64),
-      owner: "b".repeat(64),
-      identityVersion: fixture.review.identityVersion,
-      configVersion: fixture.review.version,
-    };
-    const available = {
-      available: true,
-      provider: "cloudflare-v1",
-      maxConcurrent: 2,
-      credentials: [{ ref: fixture.review.credentialRef, zoneId: fixture.review.zoneId }],
-    };
-    let resume!: () => void;
-    const wait = new Promise<void>((resolve) => { resume = resolve; });
-    const actions: string[] = [], cancelled: string[] = [];
-    const h = harness(async () => {});
-    const m = h.mount("CloudflareOperation.vue", {
-      active: true,
-      locale: "en",
-      services: fixture.state.services,
-      context,
-      current: () => context,
-      liveActive: () => true,
-      blocked: false,
-      request: async (action: string) => {
-        actions.push(action);
-        if (action === "preview") return fixture.review;
-        if (action !== "descriptor") throw Error(action);
-        if (actions.length === 1) return available;
-        await wait;
-        if (outcome === "unconfirmed") throw Error("status unavailable");
-        return outcome !== "unavailable"
-          ? available
-          : { ...available, available: false, credentials: [] };
-      },
-      cancelReview: async (id: string) => { cancelled.push(id); },
-    });
-    t.after(() => m.app.unmount());
-    await flush();
-    const load = h.id("cf-operation-load");
-    await click(load);
-    await set(h.id("cf-operation-service"), fixture.review.service);
-    await set(h.id("cf-operation-consent"), true);
-    const form = h.id("cf-operation-preview").parent!;
-    await form.props.onSubmit({ preventDefault() {} });
-    await flush();
-    assert.ok(h.id("cf-operation-review"));
-    const pending = load.props.onClick();
-    const duplicate = load.props.onClick();
-    await flush();
-    const during = h.nodes().some((n) => n.props.id === "cf-operation-review");
-    if (outcome === "available")
-      await form.props.onSubmit({ preventDefault() {} });
-    if (outcome === "navigated") {
-      m.props.active = false;
+for (const outcome of [
+  "unavailable",
+  "unconfirmed",
+  "available",
+  "navigated",
+]) {
+  test(
+    "descriptor refresh retires the previous unsubmitted review: " + outcome,
+    async (t) => {
+      t.mock.method(Date, "now", () => Date.parse(fixture.review.observedAt));
+      const context = {
+        session: "a".repeat(64),
+        owner: "b".repeat(64),
+        identityVersion: fixture.review.identityVersion,
+        configVersion: fixture.review.version,
+      };
+      const available = {
+        available: true,
+        provider: "cloudflare-v1",
+        maxConcurrent: 2,
+        credentials: [
+          { ref: fixture.review.credentialRef, zoneId: fixture.review.zoneId },
+        ],
+      };
+      let resume!: () => void;
+      const wait = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const actions: string[] = [],
+        cancelled: string[] = [];
+      const h = harness(async () => {});
+      const m = h.mount("CloudflareOperation.vue", {
+        active: true,
+        locale: "en",
+        services: fixture.state.services,
+        context,
+        current: () => context,
+        liveActive: () => true,
+        blocked: false,
+        request: async (action: string) => {
+          actions.push(action);
+          if (action === "preview") return fixture.review;
+          if (action !== "descriptor") throw Error(action);
+          if (actions.length === 1) return available;
+          await wait;
+          if (outcome === "unconfirmed") throw Error("status unavailable");
+          return outcome !== "unavailable"
+            ? available
+            : { ...available, available: false, credentials: [] };
+        },
+        cancelReview: async (id: string) => {
+          cancelled.push(id);
+        },
+      });
+      t.after(() => m.app.unmount());
       await flush();
-      m.props.active = true;
-      await flush();
-    }
-    resume();
-    await Promise.all([pending, duplicate]);
-    await flush();
-    assert.deepEqual(actions, ["descriptor", "preview", "descriptor"]);
-    assert.equal(during, false);
-    assert.deepEqual(cancelled, [fixture.review.id]);
-    assert.equal(
-      h.nodes().some((n) => n.text?.includes("Provider unavailable.")),
-      outcome === "unavailable",
-    );
-    assert.equal(
-      h.nodes().some((n) => n.text?.includes("Request failed or context changed.")),
-      outcome === "unconfirmed",
-    );
-    if (outcome === "navigated")
+      const load = h.id("cf-operation-load");
+      await click(load);
       await set(h.id("cf-operation-service"), fixture.review.service);
-    assert.ok(h.nodes().every((n) => n.props.id !== "cf-operation-review"));
-    assert.equal(h.id("cf-operation-preview").props.disabled, true);
-    assert.equal((h.id("cf-operation-consent") as { checked?: boolean }).checked, false);
-    await set(h.id("cf-operation-consent"), true);
-    await form.props.onSubmit({ preventDefault() {} });
-    await flush();
-    assert.deepEqual(actions.slice(3), outcome === "available" ? ["preview"] : []);
-    assert.equal(h.nodes().some((n) => n.props.id === "cf-operation-review"), outcome === "available");
-  });
+      await set(h.id("cf-operation-consent"), true);
+      const form = h.id("cf-operation-preview").parent!;
+      await form.props.onSubmit({ preventDefault() {} });
+      await flush();
+      assert.ok(h.id("cf-operation-review"));
+      const pending = load.props.onClick();
+      const duplicate = load.props.onClick();
+      await flush();
+      const during = h
+        .nodes()
+        .some((n) => n.props.id === "cf-operation-review");
+      if (outcome === "available")
+        await form.props.onSubmit({ preventDefault() {} });
+      if (outcome === "navigated") {
+        m.props.active = false;
+        await flush();
+        m.props.active = true;
+        await flush();
+      }
+      resume();
+      await Promise.all([pending, duplicate]);
+      await flush();
+      assert.deepEqual(actions, ["descriptor", "preview", "descriptor"]);
+      assert.equal(during, false);
+      assert.deepEqual(cancelled, [fixture.review.id]);
+      assert.equal(
+        h.nodes().some((n) => n.text?.includes("Provider unavailable.")),
+        outcome === "unavailable",
+      );
+      assert.equal(
+        h
+          .nodes()
+          .some((n) => n.text?.includes("Request failed or context changed.")),
+        outcome === "unconfirmed",
+      );
+      if (outcome === "navigated")
+        await set(h.id("cf-operation-service"), fixture.review.service);
+      assert.ok(h.nodes().every((n) => n.props.id !== "cf-operation-review"));
+      assert.equal(h.id("cf-operation-preview").props.disabled, true);
+      assert.equal(
+        (h.id("cf-operation-consent") as { checked?: boolean }).checked,
+        false,
+      );
+      await set(h.id("cf-operation-consent"), true);
+      await form.props.onSubmit({ preventDefault() {} });
+      await flush();
+      assert.deepEqual(
+        actions.slice(3),
+        outcome === "available" ? ["preview"] : [],
+      );
+      assert.equal(
+        h.nodes().some((n) => n.props.id === "cf-operation-review"),
+        outcome === "available",
+      );
+    },
+  );
 }
 
 for (const mismatch of ["ref", "zone"]) {
-  test("a loaded descriptor explains the selected configuration mismatch: " + mismatch, async (t) => {
-    const context = {
-      session: "a".repeat(64),
-      owner: "b".repeat(64),
-      identityVersion: fixture.review.identityVersion,
-      configVersion: fixture.review.version,
-    };
-    const ref = fixture.review.credentialRef, zoneId = fixture.review.zoneId;
-    const otherZone = (zoneId[0] === "a" ? "b" : "a").repeat(32);
-    const actions: string[] = [];
-    const h = harness(async () => {});
-    const m = h.mount("CloudflareOperation.vue", {
-      active: true,
-      locale: "en",
-      services: fixture.state.services,
-      context,
-      current: () => context,
-      liveActive: () => true,
-      blocked: false,
-      request: async (action: string) => {
-        actions.push(action);
-        if (action !== "descriptor" || actions.length > 1) throw Error("no status");
-        return {
-          available: true,
-          provider: "cloudflare-v1",
-          maxConcurrent: 2,
-          credentials: [
-            { ref: "unrelated-reference", zoneId },
-            ...(mismatch === "zone" ? [{ ref, zoneId: otherZone }] : []),
-          ],
-        };
-      },
-      cancelReview: async () => {},
-    });
-    t.after(() => m.app.unmount());
-    await flush();
-    const diagnostic = () =>
-      h.nodes().find((n) => n.props.id === "cf-operation-binding")?.text;
-    await set(h.id("cf-operation-service"), fixture.review.service);
-    assert.equal(diagnostic(), undefined);
-    await click(h.id("cf-operation-load"));
-    assert.match(diagnostic() ?? "", mismatch === "zone" ? /Zone ID/ : /Credential reference/);
-    const translations = new Set<string>();
-    for (const locale of ["en", "zh-Hans", "zh-Hant", "lzh-Hant", "fr", "eo"]) {
-      m.props.locale = locale;
+  test(
+    "a loaded descriptor explains the selected configuration mismatch: " +
+      mismatch,
+    async (t) => {
+      const context = {
+        session: "a".repeat(64),
+        owner: "b".repeat(64),
+        identityVersion: fixture.review.identityVersion,
+        configVersion: fixture.review.version,
+      };
+      const ref = fixture.review.credentialRef,
+        zoneId = fixture.review.zoneId;
+      const otherZone = (zoneId[0] === "a" ? "b" : "a").repeat(32);
+      const actions: string[] = [];
+      const h = harness(async () => {});
+      const m = h.mount("CloudflareOperation.vue", {
+        active: true,
+        locale: "en",
+        services: fixture.state.services,
+        context,
+        current: () => context,
+        liveActive: () => true,
+        blocked: false,
+        request: async (action: string) => {
+          actions.push(action);
+          if (action !== "descriptor" || actions.length > 1)
+            throw Error("no status");
+          return {
+            available: true,
+            provider: "cloudflare-v1",
+            maxConcurrent: 2,
+            credentials: [
+              { ref: "unrelated-reference", zoneId },
+              ...(mismatch === "zone" ? [{ ref, zoneId: otherZone }] : []),
+            ],
+          };
+        },
+        cancelReview: async () => {},
+      });
+      t.after(() => m.app.unmount());
       await flush();
-      const hint = diagnostic();
-      assert.ok(hint);
-      assert.ok(!hint.includes("unrelated-reference") && !hint.includes(otherZone));
-      translations.add(hint);
-    }
-    assert.equal(translations.size, 6);
-    await set(h.id("cf-operation-consent"), true);
-    assert.equal(h.id("cf-operation-preview").props.disabled, true);
-    await h.id("cf-operation-preview").parent!.props.onSubmit({ preventDefault() {} });
-    await click(h.id("cf-operation-load"));
-    assert.equal(diagnostic(), undefined);
-    assert.deepEqual(actions, ["descriptor", "descriptor"]);
-  });
+      const diagnostic = () =>
+        h.nodes().find((n) => n.props.id === "cf-operation-binding")?.text;
+      await set(h.id("cf-operation-service"), fixture.review.service);
+      assert.equal(diagnostic(), undefined);
+      await click(h.id("cf-operation-load"));
+      assert.match(
+        diagnostic() ?? "",
+        mismatch === "zone" ? /Zone ID/ : /Credential reference/,
+      );
+      const translations = new Set<string>();
+      for (const locale of [
+        "en",
+        "zh-Hans",
+        "zh-Hant",
+        "lzh-Hant",
+        "fr",
+        "eo",
+      ]) {
+        m.props.locale = locale;
+        await flush();
+        const hint = diagnostic();
+        assert.ok(hint);
+        assert.ok(
+          !hint.includes("unrelated-reference") && !hint.includes(otherZone),
+        );
+        translations.add(hint);
+      }
+      assert.equal(translations.size, 6);
+      await set(h.id("cf-operation-consent"), true);
+      assert.equal(h.id("cf-operation-preview").props.disabled, true);
+      await h
+        .id("cf-operation-preview")
+        .parent!.props.onSubmit({ preventDefault() {} });
+      await click(h.id("cf-operation-load"));
+      assert.equal(diagnostic(), undefined);
+      assert.deepEqual(actions, ["descriptor", "descriptor"]);
+    },
+  );
 }
 
 for (const first of ["answered", "lost"]) {
