@@ -682,7 +682,8 @@ def upgrade(args, *, execute=run):
              and (pinned or image_info(tag) == (image, arch)), "upgrade_preflight_changed")
         save_record(location, "start-pending.json",
                     {"version": 1, "phase": "start_pending", "target": target, "manifestSHA256": digest})
-        new = check(target, image, "created")["State"]
+        pending = check(target, image, "created")
+        new = pending["State"]
         need(new["StartedAt"] == ZERO_STARTED and new["Pid"] == 0, "replacement_already_started")
         exclusive(target)
         verify_app_volume()
@@ -690,6 +691,15 @@ def upgrade(args, *, execute=run):
             need(images_match() and engine_identity(call) == engine and verify_network() == network,
                  "pinned_deployment_changed")
             compose_for(image)
+        else:
+            # check() bound the immutable image ID. Also bind the command
+            # and the project reference that a future recreate would use.
+            # Keep both recovery records on drift; never retag back or retry.
+            config = pending["Config"]
+            need(config["Image"] in (tag, tag.removesuffix(":latest"))
+                 and config["Cmd"] == old["Config"]["Cmd"], "deployment_changed")
+            need(engine_identity(call) == engine and verify_network() == network
+                 and image_info(tag) == (image, arch), "upgrade_preflight_changed")
         call("container", "start", target, timeout=60)
         wait_healthy(target, image, network)
         return {"status": "storage_upgrade_healthy", "project": project, "port": port, "container": target}

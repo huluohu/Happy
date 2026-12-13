@@ -322,6 +322,12 @@ class UpgradePinnedStorage(unittest.TestCase):
                 with self.subTest(phase=phase, fault=fault):
                     self.exercise("standard", phase=phase, fault=fault)
 
+    def test_standard_upgrade_checks_pending_target_before_start(self):
+        self.exercise("standard", phase="implicit-latest")
+        for fault in ("tag", "engine", "network", "command", "reference"):
+            with self.subTest(fault=fault):
+                self.exercise("standard", phase="pending", fault=fault)
+
     def test_standard_upgrade_keeps_the_exact_cold_pair(self):
         with tempfile.TemporaryDirectory() as tmp:
             other, _ = pack(Path(tmp), "b", b"other cold generation")
@@ -384,6 +390,10 @@ class UpgradePinnedStorage(unittest.TestCase):
                     ref = tag
                 if case == "late-source" and rendered:
                     ref = new
+                if phase == "implicit-latest" and current == target:
+                    ref = tag.removesuffix(":latest")
+                if phase == "pending" and "pending" in changes and fault == "reference":
+                    ref = "unrelated:latest"
                 changed = "verified" in changes and current == source
                 started = "2026-12-11T00:10:00.123456789Z"
                 finished = "2026-12-11T00:10:00.123456790Z"
@@ -408,7 +418,9 @@ class UpgradePinnedStorage(unittest.TestCase):
                     "Config": {"Image": ref, "User": t.UID, "Entrypoint": ["/usr/local/bin/happy"],
                                "Labels": {"com.docker.compose.project": project, "com.docker.compose.service": "happy",
                                           "com.docker.compose.oneoff": "False"},
-                               "Cmd": cmd + (["unexpected"] if current == target and case == "created-cmd" else []), "Healthcheck": {"Test": health}},
+                               "Cmd": cmd + (["unexpected"] if current == target and (case == "created-cmd" or
+                                   (phase == "pending" and "pending" in changes and fault == "command")) else []),
+                               "Healthcheck": {"Test": health}},
                     "HostConfig": {"Privileged": False, "ReadonlyRootfs": True, "PortBindings": ports},
                     "NetworkSettings": {"Networks": {network: {}}, "Ports": ports}}]).encode()
             if op[:2] == ["image", "inspect"]:
@@ -420,7 +432,8 @@ class UpgradePinnedStorage(unittest.TestCase):
                 return json.dumps([{"Name": app["Name"], "Driver": "local", "Scope": "local",
                                     "Mountpoint": app["Source"], "Options": None}]).encode()
             if op[:2] == ["network", "inspect"]:
-                net_id = "other" if case == "late-network" and "pending" in changes else "network"
+                changed = case == "late-network" or (phase == "pending" and fault == "network")
+                net_id = "other" if changed and "pending" in changes else "network"
                 return json.dumps([{"Id": net_id, "Driver": "bridge",
                                     "Labels": {"com.docker.compose.project": project,
                                                "com.docker.compose.network": "happy_storage_management"},
@@ -503,13 +516,17 @@ class UpgradePinnedStorage(unittest.TestCase):
                 raise ValueError("bad pair")
 
         def save_record(path, name, payload):
+            nonlocal tagged
             if name == "intent.json":
                 replace_member("before")
-            if name == "start-pending.json" and case in ("late-network", "late-engine"):
+            if name == "start-pending.json" and (case in ("late-network", "late-engine") or phase == "pending"):
                 changes.append("pending")
+                if phase == "pending" and fault == "tag":
+                    tagged = old  # Simulate a separate retag, never a rollback by the upgrader.
 
         def engine(_):
-            return "other" if case == "late-engine" and "pending" in changes else "engine"
+            changed = case == "late-engine" or (phase == "pending" and fault == "engine")
+            return "other" if changed and "pending" in changes else "engine"
 
         args = SimpleNamespace(source_container=source, image=old if case == "same-image" else new,
                                source_pin=None if standard else before, target_pin=None if standard or case == "missing" else after,
@@ -534,6 +551,16 @@ class UpgradePinnedStorage(unittest.TestCase):
                       redirect_stdout(output), patch.object(sys, "stderr", error)):
                     code = t.main()
                 self.assertEqual(code, int(bool(fault)), error.getvalue())
+                if phase == "pending":
+                    self.assertEqual(changes, ["stop", "backup", "verified", "tag", "create", "pending"])
+                    self.assertEqual((current, status), (target, "created"))
+                    self.assertEqual(tagged, old if fault == "tag" else new)
+                    self.assertEqual([row.args[1] for row in save.call_args_list],
+                                     ["intent.json", "start-pending.json"])
+                    self.assertNotIn("storage_upgrade_healthy", output.getvalue())
+                    reason = "deployment_changed" if fault in ("command", "reference") else "upgrade_preflight_changed"
+                    self.assertIn("storage_upgrade_refused_or_unverified: " + reason, error.getvalue())
+                    return
                 if fault:
                     self.assertEqual(changes, ["stop", "backup", "verified"] + (["tag"] if phase == "after" else []))
                     self.assertEqual(tagged, new if phase == "after" else old)
