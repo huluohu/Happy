@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 "use strict";
-// Read-only; no build commands. Use a clean, approved checkout and a trusted
-// Git binary. No report supplies paths, Git arguments or executable names.
+// No build commands. Use a clean, approved checkout and a trusted Git binary.
+// stage-go-proxy alone writes approved inputs. No report supplies executable names.
 // node scripts/docker-source-pair.cjs manifest REV > "$OUT/happy-source-selection.json"
 // Optional, separate lock inventory for the builder, not the target:
 // node scripts/docker-source-pair.cjs dependency-inputs REV linux/amd64  # or linux/arm64
@@ -10,6 +10,16 @@
 // node scripts/docker-source-pair.cjs check-npm-archive REV linux/amd64 INPUTS_SHA256 node_modules/vue /private/vue-VERSION.tgz
 // One explicit Go proxy @v directory, no cache search. Node 24; bounded ASCII ZIP32 only.
 // node scripts/docker-source-pair.cjs check-go-module REV linux/amd64 INPUTS_SHA256 github.com/google/uuid /private/uuid/@v
+// Linux Node 24: stage-go-proxy is the only writer; never starts a build.
+// node scripts/docker-source-pair.cjs stage-go-proxy REV linux/amd64 INPUTS_SHA256 APPROVAL_SHA256 APPROVAL_JSON PRIVATE_PARENT POOL_A [POOL_B]
+// Independent UTF-8 JSON.stringify + LF, in this exact order:
+// {schema:"happy-go-proxy/v1",commit,buildPlatform,inputsSHA256,locationsSHA256,modules:[{name,version,rootIndex,infoSHA256}]}
+// locationsSHA256 = SHA256(JSON.stringify([PRIVATE_PARENT,POOL_A,...])) (no LF).
+// Canonical absolute paths, 0700 exclusive parent. Ordered plan.go.modules,
+// zero-based rootIndex points to a cache/download-style root. Review exact
+// original .info bytes separately. Only use the printed child after success
+// and independent SHA256SUMS readback. Use a new separate GOMODCACHE and
+// GOPROXY=file:///.../child with the pinned local Go toolchain; no fallback.
 // pin=$(sha256sum "$OUT/happy-source-selection.json" | cut -d' ' -f1)
 // git --no-replace-objects -c tar.umask=0022 archive --format=tar --add-file="$OUT/happy-source-selection.json" REV |
 //   docker buildx build --target source-evidence --platform linux/amd64,linux/arm64 \
@@ -262,46 +272,211 @@ function goZipH1(zip, prefix) {
   return goH1(files);
 }
 
+const sameFile=(a,b)=>check(["dev","ino","ctimeNs","mtimeNs","size","mode","nlink"].every(k=>a[k]===b[k]));
+function readHeld(input) {
+  const {fd,st}=input, raw=Buffer.alloc(Number(st.size));
+  sameFile(st,fs.fstatSync(fd,{bigint:true}));
+  for (let pos=0;pos<raw.length;) {
+    const n=fs.readSync(fd,raw,pos,raw.length-pos,pos);
+    check(n>0);
+    pos+=n;
+  }
+  check(fs.readSync(fd,raw,0,1,raw.length)===0);
+  sameFile(st,fs.fstatSync(fd,{bigint:true}));
+  return raw;
+}
+function holdGoFile(held,file,limit) {
+  const st=fs.lstatSync(file,{bigint:true});
+  check(st.isFile() && st.nlink===1n && st.size>0n && st.size<=BigInt(limit)
+    && fs.realpathSync(file)===file);
+  const {O_RDONLY,O_NOFOLLOW,O_NONBLOCK}=fs.constants;
+  check(O_NOFOLLOW && O_NONBLOCK);
+  const fd=fs.openSync(file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+  const item={fd,file,st};
+  held.push(item);
+  const raw=readHeld(item);
+  item.sha256=digest(raw);
+  return raw;
+}
+function recheckGoFiles(held) {
+  for (const {fd,file,st} of held) {
+    sameFile(st,fs.fstatSync(fd,{bigint:true}));
+    sameFile(st,fs.lstatSync(file,{bigint:true}));
+    check(fs.realpathSync(file)===file);
+  }
+}
+function checkGoPair(held,row,folder) {
+  check(row);
+  const {name,version}=row;
+  check(/^[a-z0-9._/-]+$/.test(name) && name.split('/').every(p=>p && !p.startsWith('.') && !p.endsWith('.'))
+    && /^v[0-9a-z.+-]+$/.test(version));
+  const base=path.join(folder,version);
+  check(goH1(new Map([["go.mod",digest(holdGoFile(held,base+".mod",1048576))]]))===row.modH1);
+  check(goZipH1(holdGoFile(held,base+".zip",64*1024*1024),name+"@"+version+"/")===row.h1);
+}
 function checkGoModule(cwd,commit,buildPlatform,inputsSHA256,name,folder) {
   check(sha(inputsSHA256) && path.isAbsolute(folder) && fs.realpathSync(folder)===folder);
   const plan=dependencyInputs(cwd,commit,buildPlatform);
   check(digest(JSON.stringify(plan)+"\n")===inputsSHA256);
   const row=plan.go.modules.find(m=>m.name===name);
-  check(row && /^[a-z0-9._/-]+$/.test(name) && name.split('/').every(p=>p && !p.startsWith('.') && !p.endsWith('.')) && /^v[0-9a-z.+-]+$/.test(row.version));
   const dir=fs.lstatSync(folder,{bigint:true}), held=[];
   check(dir.isDirectory());
-  const same=(a,b)=>check(["dev","ino","ctimeNs","mtimeNs","size","mode","nlink"].every(k=>a[k]===b[k]));
-  const read=(ext,limit)=>{
-    const file=path.join(folder,row.version+ext);
-    const st=fs.lstatSync(file,{bigint:true});
-    check(st.isFile() && st.nlink===1n && st.size>0n && st.size<=BigInt(limit));
-    const {O_RDONLY,O_NOFOLLOW,O_NONBLOCK}=fs.constants;
-    check(O_NOFOLLOW && O_NONBLOCK);
-    const fd=fs.openSync(file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
-    held.push({fd,file,st});
-    same(st,fs.fstatSync(fd,{bigint:true}));
-    const raw=Buffer.alloc(Number(st.size));
-    for (let pos=0;pos<raw.length;) {
-      const n=fs.readSync(fd,raw,pos,raw.length-pos,null);
-      check(n>0);
-      pos+=n;
-    }
-    check(fs.readSync(fd,raw,0,1,null)===0);
-    return raw;
-  };
   try {
-    check(goH1(new Map([["go.mod",digest(read(".mod",1048576))]]))===row.modH1);
-    check(goZipH1(read(".zip",64*1024*1024),name+"@"+row.version+"/")===row.h1);
+    checkGoPair(held,row,folder);
     check(digest(selection(cwd,commit).bytes)===plan.selectionSHA256);
-    for (const {fd,file,st} of held) {
-      same(st,fs.fstatSync(fd,{bigint:true}));
-      same(st,fs.lstatSync(file,{bigint:true}));
-    }
+    recheckGoFiles(held);
     check(fs.realpathSync(folder)===folder);
-    same(dir,fs.lstatSync(folder,{bigint:true}));
+    sameFile(dir,fs.lstatSync(folder,{bigint:true}));
     return {status:"one-go-module-digests-matched",commit,buildPlatform,inputsSHA256,
       module:row,cacheVerified:false,imageVerified:false};
   } finally { for (const {fd} of held) fs.closeSync(fd); }
+}
+
+function approvedInfo(raw,version) {
+  const info=JSON.parse(raw), body=JSON.stringify(info);
+  check(raw.equals(Buffer.from(body)) || raw.equals(Buffer.from(body+"\n")));
+  check(Object.keys(info).every(k=>["Version","Time","Origin"].includes(k)) && info.Version===version);
+  check(typeof info.Time==="string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(info.Time));
+  const seconds=info.Time.slice(0,19);
+  check(new Date(seconds+"Z").toISOString()===seconds+".000Z");
+  if (Object.hasOwn(info,"Origin")) {
+    const allowed=["VCS","URL","Subdir","Hash","Ref","TagPrefix","TagSum","RepoSum"];
+    check(info.Origin && typeof info.Origin==="object" && !Array.isArray(info.Origin)
+      && Object.entries(info.Origin).every(([k,v])=>allowed.includes(k) && typeof v==="string"));
+  }
+}
+
+// Linux, private exclusive workspace. Keep every input FD until completion.
+// Any ambiguous replacement is left alone, never recursively removed.
+function stageGoProxy(cwd,commit,buildPlatform,inputsSHA256,approvalSHA256,approval,parent,...pools) {
+  check(process.platform==="linux" && sha(inputsSHA256) && sha(approvalSHA256)
+    && pools.length>=1 && pools.length<=2);
+  const plan=dependencyInputs(cwd,commit,buildPlatform);
+  check(digest(JSON.stringify(plan)+"\n")===inputsSHA256 && plan.go.modules.length<=128);
+  const locations=[parent,...pools], opts={bigint:true}, held=[], dirs=[], made=[];
+  const children=new Map(), listed=new Map(), roster=new Map();
+  const stat=p=>fs.lstatSync(p,opts);
+  const identity=(a,b)=>check(a.dev===b.dev && a.ino===b.ino && a.mode===b.mode);
+  const separate=(a,b)=>a!==b && !a.startsWith(b+"/") && !b.startsWith(a+"/");
+  const privateDir=s=>check(s.isDirectory() && s.uid===BigInt(process.geteuid()) && (s.mode&0o7777n)===0o700n);
+  const {O_DIRECTORY,O_NOFOLLOW,O_RDONLY,O_RDWR,O_EXCL,O_CREAT}=fs.constants;
+  check(O_DIRECTORY && O_NOFOLLOW && separate(parent,fs.realpathSync(cwd)) && separate(parent,approval));
+  const roots=locations.map((p,i)=>{
+    check(path.isAbsolute(p) && p!=="/" && fs.realpathSync(p)===p
+      && locations.slice(0,i).every(q=>separate(p,q)));
+    const s=stat(p);
+    check(s.isDirectory());
+    if (!i) privateDir(s);
+    return s;
+  });
+  function pinDir(p,expected) {
+    const fd=fs.openSync(p,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+    dirs.push(fd);
+    const opened=fs.fstatSync(fd,opts);
+    privateDir(opened);
+    identity(expected,opened);
+    const dir="/proc/self/fd/"+fd;
+    roster.set(dir,[]);
+    return dir;
+  }
+  function createDir(p) {
+    fs.mkdirSync(p,{mode:0o700});
+    const st=stat(p);
+    made.push({p,st,dir:true});
+    return pinDir(p,st);
+  }
+  function save(rel,bytes) {
+    const parts=rel.split("/"), leaf=parts.pop();
+    let at=children.get(""), stem="";
+    for (const part of parts) {
+      stem+=part+"/";
+      if (!children.has(stem)) {
+        children.set(stem,createDir(at+"/"+part));
+        roster.get(at).push(part);
+      }
+      at=children.get(stem);
+    }
+    roster.get(at).push(leaf);
+    const p=at+"/"+leaf, fd=fs.openSync(p,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW,0o600);
+    try {
+      const item={p,st:fs.fstatSync(fd,opts)};
+      made.push(item);
+      fs.writeFileSync(fd,bytes);
+      fs.fsyncSync(fd);
+      const st=fs.fstatSync(fd,opts);
+      identity(item.st,st);
+      check(st.nlink===1n && st.size===BigInt(bytes.length) && (st.mode&0o7777n)===0o600n
+        && readHeld({fd,st}).equals(bytes));
+      item.st=st;
+    } finally { fs.closeSync(fd); }
+  }
+  try {
+    const raw=holdGoFile(held,approval,65536);
+    check(digest(raw)===approvalSHA256 && (held[0].st.mode&0o022n)===0n);
+    const {modules}=JSON.parse(raw);
+    check(Array.isArray(modules) && modules.length===plan.go.modules.length);
+    const locationsSHA256=digest(JSON.stringify(locations));
+    const expected=plan.go.modules.map(({name,version},i)=>{
+      const {rootIndex,infoSHA256}=modules[i];
+      check(Number.isInteger(rootIndex) && rootIndex>=0 && rootIndex<pools.length && sha(infoSHA256));
+      return {name,version,rootIndex,infoSHA256};
+    });
+    check(raw.equals(Buffer.from(JSON.stringify({schema:"happy-go-proxy/v1",commit,buildPlatform,
+      inputsSHA256,locationsSHA256,modules:expected})+"\n")));
+    for (const [i,row] of plan.go.modules.entries()) {
+      const {name,version,rootIndex,infoSHA256}=expected[i], base=pools[rootIndex];
+      const folder=path.join(base,name,"@v"), first=held.length;
+      check(folder.startsWith(base+"/") && fs.realpathSync(folder)===folder);
+      checkGoPair(held,row,folder);
+      const info=holdGoFile(held,path.join(folder,version+".info"),65536);
+      check(digest(info)===infoSHA256);
+      approvedInfo(info,version);
+      for (const item of held.slice(first)) {
+        const rel=path.relative(base,item.file);
+        check(!listed.has(rel));
+        listed.set(rel,item);
+      }
+    }
+    function recheck() {
+      check(digest(selection(cwd,commit).bytes)===plan.selectionSHA256);
+      recheckGoFiles(held);
+      locations.forEach((p,i)=>{
+        check(fs.realpathSync(p)===p);
+        identity(roots[i],stat(p));
+      });
+    }
+    recheck();
+    const parentFD=pinDir(parent,roots[0]);
+    const root=fs.mkdtempSync(parentFD+"/happy-proxy-"), folder=path.basename(root), st=stat(root);
+    made.push({p:root,st,dir:true});
+    children.set("",pinDir(root,st));
+    let sums="";
+    for (const [rel,item] of listed) {
+      const bytes=readHeld(item);
+      check(digest(bytes)===item.sha256);
+      save(rel,bytes);
+      sums+=item.sha256+"  "+rel+"\n";
+    }
+    save("SHA256SUMS",Buffer.from(sums));
+    for (const fd of [...dirs].reverse()) fs.fsyncSync(fd);
+    recheck();
+    for (const [dir,names] of roster) if (dir!==parentFD) equal(fs.readdirSync(dir).sort(),names.sort());
+    for (const item of made) (item.dir ? identity : sameFile)(item.st,stat(item.p));
+    identity(st,stat(path.join(parent,folder)));
+    return {status:"go-proxy-inputs-staged",commit,buildPlatform,inputsSHA256,approvalSHA256,folder,
+      sumsSHA256:digest(sums),modules:expected.length,cacheVerified:false,imageVerified:false};
+  } catch (error) {
+    for (const {p,st,dir} of made.reverse()) {
+      try {
+        identity(st,stat(p));
+        if (dir) fs.rmdirSync(p); else fs.unlinkSync(p);
+      } catch { /* retain any uncertain entry */ }
+    }
+    throw error;
+  } finally {
+    for (const {fd} of held) fs.closeSync(fd);
+    for (const fd of dirs) fs.closeSync(fd);
+  }
 }
 
 function verifyReport(raw, arch, commit, selectionSHA256, expected) {
@@ -388,6 +563,8 @@ if (require.main === module) {
       console.log(JSON.stringify(checkNpmArchive(process.cwd(),...args)));
     else if (cmd === "check-go-module" && args.length === 5)
       console.log(JSON.stringify(checkGoModule(process.cwd(),...args)));
+    else if (cmd === "stage-go-proxy" && (args.length === 7 || args.length === 8))
+      console.log(JSON.stringify(stageGoProxy(process.cwd(),...args)));
     else if (cmd === "verify" && args.length === 4) console.log(JSON.stringify(verify(process.cwd(),...args)));
     else throw new Error();
   } catch { console.error("refused source reports: check reviewed revision, archive selection and independent report pins"); process.exitCode = 1; }
