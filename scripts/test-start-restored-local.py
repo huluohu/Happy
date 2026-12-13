@@ -202,6 +202,12 @@ class RestoreStart(unittest.TestCase):
                     return expected
                 with patch.object(self.mod.RESTORE, "checked_archive_inventory", return_value=expected) as parse, patch.object(
                         self.mod.RESTORE, "recheck_restored_volume", side_effect=recheck) as verify:
+                    if archive_fault == "too-long":
+                        with self.assertRaises(ValueError):
+                            self.mod.start_restored(work, options, apply=apply, execute=runner)
+                        self.assertFalse((work / f"docker-restore-start.local-{PROJECT}.json").exists())
+                        verify.assert_not_called()
+                        return events, output.getvalue()
                     if archive_fault in ("resume", "already-running", "missing-pin"):
                         interrupted = False
                         resume_fault = "created"
@@ -444,6 +450,27 @@ class RestoreStart(unittest.TestCase):
                 self.assertEqual(self.mod.main(), 0 if enrolled else 1)
                 self.assertTrue(check.call_args.kwargs["check_owner_status"])
                 self.assertFalse(check.call_args.kwargs["apply"])
+
+    def test_restore_refuses_oversized_receipt_before_preview_or_create(self):
+        # Original fixture with a pinned cold archive: two mount paths
+        # differing by one byte each take the receipt from 1023 to 1025.
+        def roots(prefix):
+            base = prefix + "space/" * 19 + "docker/volumes/"
+            return patch.dict(globals(), SOURCE_MOUNT=base + SOURCE_VOLUME + "/_data",
+                              RESTORE_MOUNT=base + VOLUME + "/_data")
+
+        with roots("/ds/"):
+            events, output = self.scenario(archive_fault="fresh")
+            self.assertEqual(events.count("create"), 1)
+            self.assertEqual(events.count("start"), 1)
+            self.assertIn("restore_container_ready", output)
+        for apply in (False, True):
+            with self.subTest(apply=apply), roots("/srv/"):
+                events, output = self.scenario(apply=apply, archive_fault="too-long")
+                self.assertNotIn("create", events)
+                self.assertNotIn("start", events)
+                self.assertNotIn("restore_start_plan_verified", output)
+                self.assertNotIn("restore_start_receipt_saved", output)
 
     def test_checked_archive_on_first_start_and_before_resuming_a_created_target(self):
         for case in ("fresh", "resume", "already-running", "preview", "wrong-bytes", "missing-pin"):

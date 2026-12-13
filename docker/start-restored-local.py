@@ -261,6 +261,10 @@ def start_restored(root, args, *, apply=False, resume_start=False, check_owner_s
             start_created(target)
     else:
         require(frozen is None and not selected() and not consumers())
+        # Container IDs are exactly 64 lowercase hex bytes. The validated
+        # source ID gives the same encoded length as any future target ID.
+        # Never create a project that cannot save its resume receipt.
+        require(len(INSTALL.encode_receipt({**fields, "container": args.source_container})) <= 1024)
         print(f"restore_start_plan_verified project={args.project} volume={args.restore_volume} image={args.image}",
               flush=True)
         if checksum is not None:
