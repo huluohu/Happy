@@ -91,7 +91,16 @@ _procd_status() {
 happy_identity_transition_clear() { return "${TEST_IDENTITY_CLEAR:-0}"; }
 happy_probe() {
     printf 'probe'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'
-    [ "$TEST_HEALTH_MODE" != vanished ] || TEST_MANAGER_STATE=stopped
+    case "$TEST_HEALTH_MODE" in
+        probe-app-remount) TEST_APP_MOUNT_ID=39;;
+        probe-files-remount) TEST_FILES_MOUNT_ID=40;;
+        probe-files-uuid) TEST_FILES_UUID=aceeae14-5755-42ed-8874-abf44d347250;;
+        probe-app-missing) TEST_MOUNTED=1;;
+        probe-files-missing) TEST_FILES_DISK=1;;
+        probe-disabled) TEST_ENABLED=0;;
+        probe-port) TEST_PORT=18008;;
+        vanished) TEST_MANAGER_STATE=stopped;;
+    esac
     [ "$TEST_HEALTH_MODE" != refused ]
 }
 checks=0
@@ -321,6 +330,24 @@ status "$@"
                 self.assertIn("readiness not confirmed", result.stderr)
                 self.assertEqual(result.stdout.splitlines().count("open"), 1)
                 self.assertEqual(result.stdout.splitlines().count("close"), 1)
+
+    def test_health_rechecks_both_disks_and_config_after_a_successful_probe(self):
+        # The HTTP listener and instance1 both remain up across the switch.
+        for transport in ("http", "https"):
+            for mode in ("probe-app-remount", "probe-files-remount", "probe-files-uuid",
+                         "probe-app-missing", "probe-files-missing", "probe-disabled", "probe-port"):
+                opts = dict(storage="mounted", transport=transport,
+                            files_uuid="31cc1034-7667-4a23-81e6-cd8fbbd36510", health_mode=mode)
+                with self.subTest(transport=transport, mode=mode, action="health"):
+                    got = invoke("1", "17007", action="health", **opts)
+                    self.assertEqual(got.stdout.count("probe|"), 1)
+                    self.assertEqual(got.returncode, 1, got.stdout)
+                with self.subTest(transport=transport, mode=mode, action="start"):
+                    got = invoke("1", "17007", action="stock_rc_start_shape", expected_checks=2, **opts)
+                    self.assertEqual(got.returncode, 1, got.stdout)
+                    self.assertIn("readiness not confirmed", got.stderr)
+                    self.assertEqual(got.stdout.splitlines().count("open"), 1)
+                    self.assertEqual(got.stdout.splitlines().count("close"), 1)
 
     def test_existing_endpoint_availability_is_not_a_new_registration_ack(self):
         # The same running status and successful listener can outlive a failed

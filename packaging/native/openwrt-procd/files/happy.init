@@ -44,7 +44,7 @@ happy_split_uci() (
 	printf '%s\n' "$projection"
 )
 
-# Reject overmounts; handle optional fields.
+# Reject overmounts.
 happy_mounted_rw_ext4() {
 	[ -r "$1" ] || return 1
 	awk -v mountpoint="${2:-/mnt/happy-data}" -v child="${3:-/mnt/happy-data/state}" '
@@ -225,7 +225,7 @@ happy_https_custody() {
 		happy_private_regular "$1/management-ca.pem" "$uid" "$gid"
 }
 
-# Isolate PID check from running instances.
+# Isolate PID check.
 happy_https_preflight() (
 	local scratch
 	command -v timeout >/dev/null 2>&1 && command -v start-stop-daemon >/dev/null 2>&1 || exit 1
@@ -370,12 +370,14 @@ happy_service_context() {
 	[ "${#happy_plan}" = 64 ]
 }
 
+happy_same_plan() (
+	local saved="$happy_plan"
+	happy_service_context "$@" && [ "$happy_plan" = "$saved" ]
+)
+
 happy_https_plan() {
 	happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || { echo 'Happy: HTTPS certificate, key or CA failed verification' >&2; return 1; }
-	if ! (
-		set -- "$happy_plan" "${2-}" "${3-}"
-		happy_service_context "$2" "$3" && [ "$happy_plan" = "$1" ]
-	); then
+	if ! happy_same_plan "${2-}" "${3-}"; then
 		echo "Happy: $storage HTTPS $1 plan changed during preflight" >&2
 		return 1
 	fi
@@ -395,7 +397,7 @@ health() {
 	else
 		happy_probe --healthcheck --listen "127.0.0.1:$port" || return 1
 	fi
-	happy_managed_instance_running
+	happy_managed_instance_running && happy_same_plan
 }
 
 service_started() {
@@ -439,7 +441,7 @@ start_service() {
 	procd_set_param command "$@"
 	procd_set_param user happy
 	procd_set_param group happy
-	# Respawn skips preflight; only for overlay HTTP.
+	# Respawn skips preflight.
 	if [ "$storage" = overlay ] && [ "$management_transport" = http ]; then
 		procd_set_param respawn 3600 5 3
 	fi
