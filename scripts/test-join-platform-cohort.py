@@ -16,13 +16,15 @@ def digest(raw):
     return sha256(raw).hexdigest()
 
 
-def archive(files, mode="w:gz"):
+def archive(files, mode="w:gz", *, modes=None):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode=mode) as tar:
         for name, data in files.items():
             entry = tarfile.TarInfo(name)
             if name in ("happy", "happy-native"):
                 entry.mode = 0o755
+            if modes and name in modes:
+                entry.mode = modes[name]
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
     return output.getvalue()
@@ -68,6 +70,12 @@ class Join(unittest.TestCase):
                 encoded = json.dumps(record).encode()
                 (self.evidence/(arch+"-"+kind+".json")).write_bytes(encoded)
                 inventory[kind] = dict(identity, sha256=pin, path=record["path"], verificationSHA256=digest(encoded))
+            inventory.update(payloadFiles=[], compatibilityFiles=[], predecessors=[])
+            for name, raw in (("happy.service.in", b"current unit\n"), ("docs/rollback.md", b"current guide\n")):
+                meta = dict(path=name, size=len(raw), mode=0o644, sha256=digest(raw))
+                manifest["files"].append(meta)
+                inventory["payloadFiles"].append(dict(meta, sourcePath="/not-present/"+name))
+                programs[name] = raw
             (self.evidence/(arch+"-inventory.json")).write_text(json.dumps(inventory))
             raw = archive({"manifest.json":json.dumps(manifest).encode(), **programs})
             name = f"happy-native-v1-linux-{arch}.tar.gz"
@@ -164,6 +172,39 @@ class Join(unittest.TestCase):
                 receipt = dict(platform="linux", architecture="amd64", path=str(path), sha256=digest(raw))
                 with self.assertRaises(ValueError):
                     self.check["artifact"](receipt, "a"*40,"b"*40, original["files"][0]["sha256"],None)
+
+    def test_linux_payload_must_match_reviewed_inventory_before_draft(self):
+        path = self.a.output.parent/"happy-native-v1-linux-arm64.tar.gz"
+        sums = self.a.native_checksums.read_text()
+        old = digest(path.read_bytes())
+        with tarfile.open(path) as tar:
+            files = {m.name:tar.extractfile(m).read() for m in tar}
+        for case in ("previous unit", "previous guide", "relisted", "missing", "unlisted", "mode", "member-mode"):
+            with self.subTest(case=case):
+                self.a.output = path.parent / ("draft-" + case)
+                parts = dict(files)
+                manifest = json.loads(files["manifest.json"])
+                name = "docs/rollback.md" if case == "previous guide" else "happy.service.in"
+                item = next(f for f in manifest["files"] if f["path"] == name)
+                if case == "missing":
+                    del parts[name]
+                    manifest["files"].remove(item)
+                elif case == "unlisted":
+                    parts["other.txt"] = b"extra"
+                    manifest["files"].append(dict(path="other.txt", mode=0o644, size=5, sha256=digest(b"extra")))
+                elif case == "mode":
+                    item["mode"] = 0o600
+                elif case != "member-mode":
+                    parts[name] = files[name].replace(b"current", b"earlier")
+                    if case == "relisted":
+                        item["sha256"] = digest(parts[name])
+                parts["manifest.json"] = json.dumps(manifest).encode()
+                raw = archive(parts, modes={name:0o600} if case == "member-mode" else None)
+                path.write_bytes(raw)
+                self.a.native_checksums.write_text(sums.replace(old, digest(raw)))
+                with self.assertRaisesRegex(ValueError, "native payload"):
+                    self.join(self.a)
+                self.assertFalse(self.a.output.exists())
 
     def test_tagged_owner_cannot_join_ordinary_native_inventory(self):
         evidence = self.evidence/"arm64-product.json"

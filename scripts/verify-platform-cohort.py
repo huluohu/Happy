@@ -79,6 +79,43 @@ def linux_inventory(path, arch):
     return inventory
 
 
+def linux_payload(outer, inventory, records):
+    # Only the archive and pinned inventory travel together. Never open a
+    # producer's sourcePath, which can belong to a different workstation.
+    need(len(records) < 4096, "native payload exceeds member bound")
+    expected = {}
+    for field in ("payloadFiles", "compatibilityFiles"):
+        items = inventory.get(field)
+        need(isinstance(items, list) and len(items) <= len(records), "invalid native payload inventory")
+        for item in items:
+            need(isinstance(item, dict) and set(item) == {"path","sourcePath","sha256","size","mode"},
+                 "invalid native payload inventory entry")
+            name = item["path"]
+            need(isinstance(name, str) and name not in expected and name not in ("happy", "happy-native")
+                 and isinstance(item["sourcePath"], str) and item["sourcePath"]
+                 and name.startswith("compatibility/") == (field == "compatibilityFiles")
+                 and isinstance(item["sha256"], str) and H.fullmatch(item["sha256"])
+                 and type(item["size"]) is int and item["size"] >= 0
+                 and type(item["mode"]) is int and item["mode"] == 0o644,
+                 "invalid native payload metadata")
+            expected[name] = {k: item[k] for k in ("path", "sha256", "size", "mode")}
+    need("happy.service.in" in expected and set(expected) == set(records) - {"happy", "happy-native"},
+         "native payload roster differs")
+    # Follow archive order for the compressed stream. Match the native bundle
+    # size budget and hash the actual members, not only their manifest entries.
+    for member in outer:
+        need(member.offset_data + member.size <= 2 << 30, "native payload exceeds size bound")
+        if member.name not in expected:
+            continue
+        entry = records[member.name]
+        need(entry == expected[member.name] and type(entry["size"]) is int and type(entry["mode"]) is int
+             and member.isreg() and not member.issparse() and not member.linkname
+             and member.mode == entry["mode"] and member.size == entry["size"],
+             "native payload manifest or member differs")
+        with outer.extractfile(member) as stream:
+            need(file_digest(stream, "sha256").hexdigest() == entry["sha256"], "native payload content differs")
+
+
 def linux_programs(outer, doc, row, wanted):
     arch = row["architecture"]
     binary(outer, "happy", arch, wanted)
@@ -140,6 +177,7 @@ def linux_programs(outer, doc, row, wanted):
              and all(settings[key] == target[key] for key in ("GOARCH","GOOS","CGO_ENABLED",isa))
              and settings["vcs"] == "git" and settings["vcs.modified"] == "false"
              and settings["vcs.revision"] == doc["sourceCommit"], "native "+kind+" build identity differs")
+    linux_payload(outer, inventory, records)
     result["nativeInventorySHA256"] = row["nativeInventorySHA256"]
     return result
 
