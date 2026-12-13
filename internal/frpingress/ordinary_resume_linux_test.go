@@ -220,32 +220,35 @@ func TestManagedResumeRebindsOnlyTheSurvivingDataPath(t *testing.T) {
 		}
 		t.Fatal("closed manager retained B admission")
 	}
-	register := func(i int, ev *ordinaryControlEvidence) func(net.Conn) (*ordinaryStockStream, error) {
-		t.Helper()
-		approved, err := auth.approveStockBinding(rows[i].route, ev)
-		if err != nil {
-			t.Fatal(err)
-		}
-		admit, err := auth.resolveStockBinding(approved, ev)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return admit
-	}
-	admitA, admitB := register(0, ca), register(1, cb)
+	// Keep the original two-route roster and verified A identity. A must
+	// fail at proxy registration, not just when its first visitor arrives.
 	denied := func() {
 		t.Helper()
-		aFront, _ := pair()
-		stream, err := admitA(aFront)
-		if stream != nil {
-			stream.Finish()
-			t.Fatal("a retired route admitted a visitor after resume")
+		approval, err := auth.approveStockBinding(rows[0].route, ca)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err != ErrRetirementUnavailable {
-			t.Fatalf("unexpected retired result: %v", err)
+		if admit, err := auth.resolveStockBinding(approval, ca); err != ErrRetirementUnavailable || admit != nil {
+			t.Fatalf("retired A reached stock registration after resume: %v", err)
+		}
+		if _, used := auth.used[rows[0].route]; used {
+			t.Fatal("rejected A acquired a control slot")
+		}
+		aFront, _ := pair()
+		if lease := resumed.admit(ctx, scope, a, aFront); lease != nil {
+			lease.finish()
+			t.Fatal("a retired route admitted a visitor after resume")
 		}
 	}
 	denied()
+	approval, err := auth.approveStockBinding(rows[1].route, cb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitB, err := auth.resolveStockBinding(approval, cb)
+	if err != nil {
+		t.Fatal(err)
+	}
 	front, visitor := pair()
 	work, backend := pair()
 	stream, err := admitB(front)

@@ -188,10 +188,13 @@ func (m *ManagedSTCPOwner) ControlLogin(ctx context.Context, actor, epoch, sessi
 	}
 	v := m.viewLocked(session, authVersion, fresh)
 	allowed := (action == "enroll" && v.Status == "new") || (action == "start" && (v.Status == "enrolled" || v.Status == "resume")) || (action == "retire" && v.Status == "bound")
+	// Consume a matching resume confirmation even if a restore made the
+	// old v1 ledger startable again. Restoring v2 later must not revive it.
+	if confirm && preview != "" && preview == m.challenge && m.reviewSession == session && m.action == action && m.reviewedState == "resume" && v.Status != "resume" {
+		m.challenge = ""
+		return bad
+	}
 	if !allowed {
-		if confirm && preview != "" && preview == m.challenge && m.reviewSession == session && m.action == action && m.run != nil && m.reviewedState == "resume" {
-			m.challenge = ""
-		}
 		return bad
 	}
 	if !confirm {
@@ -248,12 +251,13 @@ func (m *ManagedSTCPOwner) ControlLogin(ctx context.Context, actor, epoch, sessi
 			return bad
 		}
 		approval := m.approval
-		if m.run != nil {
-			// Re-open the operator-pinned directory, signed-off bytes and
-			// sibling executable. Do not launch from a detached old directory.
-			if mode != startResume || fresh == nil || !fresh(m.reapedAt) {
-				return bad
-			}
+		if m.run != nil && (mode != startResume || fresh == nil || !fresh(m.reapedAt)) {
+			return bad
+		}
+		if mode == startResume {
+			// On a cold resume too, the startup descriptors may now point
+			// at a detached approval. Reopen the directory, reviewed bytes
+			// and pinned sibling executable before handing them to the child.
 			next, err := OpenManagedSTCPOwner(m.ctx, m.approval.Policy.Name(), v.Digest)
 			if err != nil {
 				return bad
@@ -261,7 +265,7 @@ func (m *ManagedSTCPOwner) ControlLogin(ctx context.Context, actor, epoch, sessi
 			defer next.Close()
 			previous, err1 := m.approval.Policy.Stat()
 			current, err2 := next.approval.Policy.Stat()
-			if err1 != nil || err2 != nil || !os.SameFile(previous, current) || !bytes.Equal(next.approval.Bootstrap, m.approval.Bootstrap) || ctx.Err() != nil || !time.Now().Before(m.expires) || !fresh(m.reapedAt) {
+			if err1 != nil || err2 != nil || !os.SameFile(previous, current) || !bytes.Equal(next.approval.Bootstrap, m.approval.Bootstrap) || ctx.Err() != nil || !time.Now().Before(m.expires) || (m.run != nil && !fresh(m.reapedAt)) {
 				return bad
 			}
 			approval = next.approval

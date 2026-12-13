@@ -159,9 +159,12 @@ func (a *ordinaryAuthority) bind(route [32]byte, cp *ordinaryControlEvidence) (f
 		return nil, ErrRetirementStale
 	}
 	a.manager.mu.Lock()
-	current := a.manager.liveCurrent(lifetime, a.scope)
-	a.manager.mu.Unlock()
-	if !current {
+	defer a.manager.mu.Unlock()
+	// Resume retains the entire pinned roster. Refuse a retired proxy at
+	// registration as well as at data admission; only a surviving service
+	// may acquire a control slot in this new helper epoch.
+	i, known := a.manager.index[row.service]
+	if !known || !a.manager.liveCurrent(lifetime, a.scope) || a.manager.current.Retired[i] != "" {
 		return nil, ErrRetirementUnavailable
 	}
 	bound := &ordinaryBoundControl{cp, row.principal, generation, lifetime}
