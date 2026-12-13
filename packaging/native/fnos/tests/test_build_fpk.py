@@ -104,6 +104,67 @@ class BuildFPK(unittest.TestCase):
         linux = dict(platform="linux", architecture="amd64", path=str(self.bundle), sha256=self.args[2])
         self.cohort["verify_fnos_receipt"](dict(receipt,artifacts=[linux,row]), fixture["sha"](raw))
 
+    def review_cli(self):
+        options = ("bundle", "sha256", "source", "version", "icons", "icon-sha256", "large-icon-sha256", "output")
+        argv = [str(HERE / "stage-project.py")]
+        for name, value in zip(options, self.project.args, strict=True):
+            argv.extend(["--" + name, str(value)])
+        with patch("sys.argv", argv):
+            runpy.run_path(argv[0], run_name="__main__")
+
+    def test_review_cli_partial_lock_then_same_arguments(self):
+        output = self.project.out
+        before = set(output.parent.iterdir())
+
+        def fail(lock, stream, **kwargs):
+            stream.write("{")
+            raise OSError("interrupted lock write")
+
+        with patch.object(json, "dump", fail), self.assertRaises(SystemExit) as error:
+            self.review_cli()
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(set(output.parent.iterdir()), before)
+        self.review_cli()
+        raw = (output / "Happy.lock.json").read_bytes()
+        self.assertNotIn(str(output.parent).encode(), raw)
+        self.assertNotIn(b".fnos-review-", raw)
+        self.assertEqual(set(p.name for p in output.iterdir()), {"Happy", "Happy.lock.json"})
+        args = self.cmd["reviewed_inputs"](output, fixture["sha"](raw), output.parent / "fnpack")
+        self.assertEqual(args["approved_lock"], raw)
+        self.assertEqual(args["icons"], output / "Happy")
+        # A private fresh stage with a different location must reproduce the lock.
+        self.project.stage(*self.project.args[:-1], output.parent / "fresh")
+        self.assertEqual((output.parent / "fresh/Happy.lock.json").read_bytes(), raw)
+
+    def test_review_cli_must_read_lock_back_before_publication(self):
+        def truncated(lock, stream, **kwargs):
+            stream.write("{}")
+
+        with patch.object(json, "dump", truncated), self.assertRaises(SystemExit) as error:
+            self.review_cli()
+        self.assertEqual(error.exception.code, 2)
+        self.assertFalse(os.path.lexists(self.project.out))
+
+    def test_review_cli_racing_empty_directory_wins(self):
+        output = self.project.out
+        dump = json.dump
+
+        def race(lock, stream, **kwargs):
+            dump(lock, stream, **kwargs)
+            self.assertFalse(os.path.lexists(output))
+            output.mkdir()
+            self.winner = output.stat()
+
+        with patch.object(json, "dump", race), self.assertRaises(SystemExit) as error:
+            self.review_cli()
+        self.assertEqual(error.exception.code, 2)
+        self.assertTrue(os.path.samestat(output.stat(), self.winner))
+        self.assertEqual(list(output.iterdir()), [])
+        (output / "keep").write_bytes(b"other stage")
+        with self.assertRaises(SystemExit):
+            self.review_cli()
+        self.assertEqual((output / "keep").read_bytes(), b"other stage")
+
     def stage_request(self):
         parent = tempfile.TemporaryDirectory()
         self.addCleanup(parent.cleanup)

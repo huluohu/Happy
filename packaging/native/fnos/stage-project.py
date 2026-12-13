@@ -2,6 +2,7 @@
 """Make a fresh fnpack project + detached file lock from approved native inputs."""
 
 import argparse
+import ctypes
 import hashlib
 import io
 import json
@@ -12,6 +13,7 @@ import runpy
 import stat
 import struct
 import tarfile
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 custody = runpy.run_path(str(HERE / "installer-input-preflight.py"))
@@ -164,6 +166,29 @@ def stage(bundle, sha256, source, version, icons, icon_sha256, large_icon_sha256
     with (output / "Happy.lock.json").open("x", encoding="utf-8") as f:
         json.dump(lock, f, sort_keys=True, indent=2)
         f.write("\n")
+    expected = (json.dumps(lock, sort_keys=True, indent=2) + "\n").encode()
+    reviewed(output / "Happy.lock.json", digest(expected), len(expected))
+
+
+def publish(stage, output):
+    # Never replace a racing publisher, even if it created an empty directory.
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    at_fdcwd, no_replace = -100, 1
+    if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(output), no_replace):
+        raise OSError(ctypes.get_errno(), "fnOS output requires renameat2(RENAME_NOREPLACE)")
+
+
+def stage_review(output, **inputs):
+    # Only the standalone review command publishes a project. The FPK
+    # builder already regenerates its stage inside a private workspace.
+    if os.path.lexists(output):
+        raise FileExistsError("fnOS review output already exists")
+    with tempfile.TemporaryDirectory(prefix=".fnos-review-", dir=output.parent) as temp:
+        pending = Path(temp) / "review"
+        stage(output=pending, **inputs)
+        publish(pending, output)
 
 
 if __name__ == "__main__":
@@ -172,6 +197,6 @@ if __name__ == "__main__":
         parser.add_argument("--" + option, required=True,
                             type=Path if option in ("bundle", "icons", "output") else str)
     try:
-        stage(**vars(parser.parse_args()))
+        stage_review(**vars(parser.parse_args()))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError, EOFError) as error:
         parser.error(str(error))

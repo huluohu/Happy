@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build and read back a local unsigned x86 fnOS FPK from a clean native release."""
 import argparse
-import ctypes
 import hashlib
 import io
 import json
@@ -141,14 +140,7 @@ def verify(path, lock):
         return digest
 
 
-def publish(stage, output):
-    # Never replace a racing publisher, even if it created an empty directory.
-    rename = ctypes.CDLL(None, use_errno=True).renameat2
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-    at_fdcwd, no_replace = -100, 1
-    if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(output), no_replace):
-        raise OSError(ctypes.get_errno(), "fnOS output requires renameat2(RENAME_NOREPLACE)")
+publish = project["publish"]
 
 
 def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack, *, approved_lock=None):
