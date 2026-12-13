@@ -262,7 +262,10 @@ def build(binary, approved, target, output, *, upgrade_from=None):
         tmp.flush()
         os.fsync(tmp.fileno())
         # Never replace an existing output or follow an output symlink.
+        # The caller can bind its readback to the original writer's inode.
+        written = os.fstat(tmp.fileno())
         os.link(tmp.name, output)
+        return written
 
 
 def verify_main(argv):

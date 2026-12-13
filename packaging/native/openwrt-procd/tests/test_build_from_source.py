@@ -30,6 +30,7 @@ class SourceBuild(unittest.TestCase):
         self.digest = mock.patch.object(entry.native, "digest", return_value="b" * 64).start()
         self.metadata = mock.patch.object(entry.native, "build_metadata").start()
         self.stage = mock.patch.object(entry.stage, "build").start()
+        self.verify = mock.patch.object(entry, "verify_fresh").start()
         self.publish = mock.patch.object(entry.os, "link").start()
 
     def test_each_target_builds_locked_frontend_before_pinned_product_and_stages_it(self):
@@ -51,6 +52,7 @@ class SourceBuild(unittest.TestCase):
                                   environment["CGO_ENABLED"], environment[flag]), ("linux", arch, "0", isa))
                 self.metadata.assert_called_with(self.binary, "linux", arch, self.source, "product")
                 self.stage.assert_called_with(self.binary, "b" * 64, target, self.archive)
+                self.verify.assert_called_with(self.archive, self.stage.return_value, target, "b" * 64, [])
                 self.publish.assert_called_with(self.archive, self.output)
 
     def test_dirty_final_source_does_not_publish_archive(self):
@@ -134,6 +136,56 @@ class NativeHandoff(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 entry.build("linux-"+arch, output, **self.options)
         self.run.assert_not_called()
+
+    def test_fresh_publication_checks_the_exact_staged_file_and_consumer(self):
+        self.product("arm64")
+        original = entry.stage.build
+        for fault in ("malformed", "replaced", "after_read", "competing", "wrong_payload"):
+            paths = []
+            def produce(binary, approved, target, archive):
+                paths.append(archive)
+                if fault == "wrong_payload":
+                    other = archive.with_name("other")
+                    other.write_bytes(binary.read_bytes()+b"different")
+                    return original(other, entry.native.digest(other), target, archive)
+                result = original(binary, approved, target, archive)
+                if fault == "malformed":
+                    archive.write_bytes(b"not gzip")
+                elif fault == "replaced":
+                    copy = archive.with_name("copy")
+                    copy.write_bytes(archive.read_bytes())
+                    copy.replace(archive)
+                return result
+
+            def source():
+                if paths and fault == "after_read":
+                    paths[0].write_bytes(b"changed")
+                if paths and fault == "competing":
+                    self.output.write_bytes(b"occupied")
+                return self.source
+
+            self.read.side_effect = source
+            with self.subTest(fault=fault), mock.patch.object(entry.stage, "build", side_effect=produce), \
+                    self.assertRaises((ValueError, FileExistsError)):
+                entry.build("linux-arm64", self.output, **self.options)
+            if fault == "competing":
+                self.assertEqual(self.output.read_bytes(), b"occupied")
+                self.output.unlink()
+            else:
+                self.assertFalse(self.output.exists())
+        self.run.assert_not_called()
+
+    def test_no_ambiguous_target_or_destination_before_source_or_build(self):
+        base = ["--target", "linux-arm64", "--output", str(self.output)]
+        for flags in (base+["--target=linux-amd64"], base+["--output", str(self.output)],
+                      ["--tar", "linux-arm64", "--output", str(self.output)]):
+            with self.subTest(flags=flags), mock.patch.object(sys, "argv", [str(entry_path)]+flags), \
+                    mock.patch("sys.stderr"), mock.patch.object(entry, "build") as build:
+                with self.assertRaises(SystemExit) as refused:
+                    entry.main()
+                self.assertEqual(refused.exception.code, 2)
+                build.assert_not_called()
+        self.read.assert_not_called()
 
     def test_partial_inputs_wrong_revision_pin_or_missing_record_never_rebuild(self):
         self.product("amd64")

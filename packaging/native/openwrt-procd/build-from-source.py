@@ -8,7 +8,9 @@ import re
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
+import zlib
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
@@ -24,6 +26,21 @@ def load(name, path):
 
 native = load("happy_native_packages", ROOT / "scripts" / "native-packages.py")
 stage = load("happy_openwrt_stage", HERE / "stage-openwrt.py")
+
+
+def verify_fresh(archive, expected, target, approved, pins):
+    # Use the same bounded, read-only consumer as the IPK/APK handoff.
+    package = load("happy_openwrt_input", HERE / "prepare-package-input.py")
+    saved = archive.lstat()
+    native.require(os.path.samestat(expected, saved) and saved.st_nlink == 1
+                   and saved.st_size == expected.st_size and saved.st_mtime_ns == expected.st_mtime_ns,
+                   "Fresh archive changed before readback")
+    packed = stage.read_input(archive, stage.MAX_ARCHIVE, observed=pins)
+    native.require(pins[-1][1] == stage.input_stamp(saved), "Fresh archive changed during readback")
+    try:
+        package.binary_from_stage(packed, target, approved)
+    except (zlib.error, tarfile.TarError) as exc:
+        raise ValueError("Invalid fresh archive") from exc
 
 
 def check_predecessor(target, approved, copies, pins):
@@ -79,8 +96,8 @@ def build(target, output, *, native_version=None, revision=None, sha256=None,
                            cwd=ROOT, env=environment, check=True)
             approved = native.digest(binary)
             native.build_metadata(binary, "linux", arch, source, "product")
+        pins = []
         if upgrade:
-            pins = []
             check_predecessor(target, upgrade_from, copies, pins)
             stage.build(binary, approved, target, archive, upgrade_from=upgrade_from)
             # Self-digest for immediate readback only, not independent approval to deploy.
@@ -90,11 +107,11 @@ def build(target, output, *, native_version=None, revision=None, sha256=None,
                            result["replacementBinarySha256"] == approved,
                            "Upgrade archive differs from the requested program pair")
         else:
-            stage.build(binary, approved, target, archive)
+            expected = stage.build(binary, approved, target, archive)
+            verify_fresh(archive, expected, target, approved, pins)
         native.require(native.source_identity() == source, "Source changed during OpenWrt build")
-        if upgrade:
-            native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == pin
-                               for path, pin in pins), "Upgrade material changed during verification")
+        native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == pin
+                           for path, pin in pins), "Staging material changed during verification")
         # The staging command already flushed the archive; never replace a
         # concurrent output pathname or make an unchecked archive visible.
         os.link(archive, output)
@@ -108,9 +125,9 @@ class NativeInput(argparse.Action):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=sorted(stage.MACHINES), required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--target", choices=sorted(stage.MACHINES), action=NativeInput, required=True)
+    parser.add_argument("--output", type=Path, action=NativeInput, required=True)
     group = parser.add_argument_group("Reuse a verified Linux build without compiling (all three required)")
     group.add_argument("--native-version", action=NativeInput, help="Version label passed to scripts/package.sh")
     group.add_argument("--revision", action=NativeInput, help="Independently reviewed full Git commit")
