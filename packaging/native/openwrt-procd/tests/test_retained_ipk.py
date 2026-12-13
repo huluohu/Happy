@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_signed_ipk import ipk, executable
+from test_signed_ipk import ipk, executable, members
 
 
 class RetainedIPK(unittest.TestCase):
@@ -132,6 +132,10 @@ class RetainedIPK(unittest.TestCase):
             self.assertEqual(receipt["binarySha256"], native)
             self.assertEqual(receipt["signedIndexSha256"], digest(index))
             self.assertEqual(receipt["initSha256"], digest((ipk.ROOT / "files/happy.init").read_bytes()))
+            data = members(members(raw)["data.tar.gz"][0])
+            self.assertEqual(receipt["readerSha256"], digest(data[ipk.STAGE.UCI_HELPER][0]))
+            self.assertEqual(receipt["installedManifestSha256"],
+                             digest(data["usr/share/doc/happy/manifest.json"][0]))
             self.assertNotIn("localFileQ1", receipt)
             self.assertEqual(retained.stat().st_mode & 0o777, 0o400)
             self.assertEqual(sorted(p.name for p in feed.iterdir()), ["Packages.gz", "Packages.sig"])

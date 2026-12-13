@@ -341,6 +341,25 @@ python3 -B packaging/native/openwrt-procd/build-signed-ipk-feed.py --verify-reta
 此命令不查询设备、不推断 opkg 实际选包、不安装或回滚，也不生成 APK 专用的 Q1。
 缺少原签名索引、原件或审批依据时，不能只凭包名或版本号替代。
 
+### 在设备上核对已安装的 IPK
+
+适用于官方 OpenWrt 24.10.8（`r29233-443ec4032a`）默认根目的地。先在独占维护窗口
+取消自启、停服并核实原进程已经退出。再用上述留存包核验结果中独立确认的 `target`、
+`version`、`binarySha256`、`initSha256`、`readerSha256`、`installedManifestSha256`
+依次填入参数。最后一项是包内安装清单，不是源目录下的发布清单；不要从待查机器反算批准值。
+
+```sh
+sh ./check-installed-ipk.sh "$TARGET" "$OLD_PACKAGE_VERSION" \
+  "$APPROVED_OLD_BINARY_SHA256" "$APPROVED_INSTALLED_INIT_SHA256" \
+  "$APPROVED_READER_SHA256" "$APPROVED_INSTALLED_MANIFEST_SHA256"
+```
+
+脚本只读比对固件、内核架构、根 opkg 库中 opkg 与 Happy 的已安装记录，以及程序、启动脚本、
+双盘读取器和包内清单。两次观察之间相隔一秒，遇到包管理器锁、procd 登记或无法核实时拒绝。
+不读取现场 UCI 设置或两块数据盘，不执行包管理器，不判断安装来源和可变配置是否仍然相同。
+不持有维护锁，不证明进程退出；仍需单独执行 `check-boot-registration.sh --maintenance`
+并确认冷备份。通过也不能作为恢复、降级或启动授权。
+
 ## 生成候选
 
 从同一干净的 Git 检出构建。安装项目 `.node-version` 指定的 Node/npm 和

@@ -242,6 +242,8 @@ def verify(feed, host, pub, public_digest, *, target=TARGET, retained=None, rest
             raise ValueError("retained native binary does not match the approved program")
         receipt.update(signedIndexSha256=hashlib.sha256(index).hexdigest(),
                        initSha256=installed["etc/init.d/happy"][2], version=retained.version,
+                       readerSha256=installed[STAGE.UCI_HELPER][2],
+                       installedManifestSha256=installed["usr/share/doc/happy/manifest.json"][2],
                        target=target)
     if any(STAGE.input_stamp(path.lstat()) != stamp for path, stamp in observed):
         raise ValueError("IPK verification material changed during readback")
