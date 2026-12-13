@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build one offline, signed OpenWrt 24.10 x86-64 or ARM64 opkg feed. Never installs."""
 import argparse
+from contextlib import contextmanager
 import ctypes
 import gzip
 import hashlib
@@ -198,7 +199,61 @@ def feed_manifest(arch, version, approved, public_digest, digests):
     }, sort_keys=True, indent=2) + "\n").encode()
 
 
-def verify(feed, host, pub, public_digest, *, target=TARGET, retained=None, restore_to=None):
+@contextmanager
+def approved_verifier(tool, digest, inputs):
+    """Hold a separately reviewed, kernel-protected ImageBuilder executable.
+    Linux x86_64 UAPI linux/fsverity.h: _IOWR('f', 134, struct fsverity_digest).
+    Measuring proves immutable storage, not signer identity or a whole-file SHA.
+    """
+    if sys.platform != "linux" or os.uname().machine != "x86_64" or not STAGE.SHA256.fullmatch(digest):
+        raise ValueError("require reviewed Linux x86_64 usign")
+    import fcntl
+    import struct
+    if struct.calcsize("P") != 8:
+        raise ValueError("require a 64-bit host process")
+
+    for directory in (tool.parent.parent, tool.parent):
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid())
+                or info.st_mode & 0o022 or os.access(directory, os.W_OK, effective_ids=True)):
+            raise ValueError("require protected ImageBuilder host directories")
+
+    descriptor = os.open(tool, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(descriptor)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o6222
+                or info.st_uid not in (0, os.geteuid()) or not 0 < info.st_size <= 16 << 20):
+            raise ValueError("require a read-only ImageBuilder verifier")
+        measured = bytearray(struct.pack("<HH", 0, 64) + bytes(64))
+        if fcntl.ioctl(descriptor, 0xc0046686, measured, True) or struct.unpack_from("<HH", measured) not in (
+                (1, 32), (2, 64)):
+            raise ValueError("expected fs-verity on the reviewed executable")
+        header = stream.read(20)
+        if (header[:7] != b"\x7fELF\x02\x01\x01" or header[16:18] not in (b"\x02\0", b"\x03\0")
+                or header[18:] != b"\x3e\0"):
+            raise ValueError("require the approved host ELF, not a script or target executable")
+        stream.seek(0)
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError("ImageBuilder verifier differs from independent approval")
+        stream.seek(0)
+        executable = f"/proc/self/fd/{descriptor}"
+
+        def checked_fd(selected):
+            if (selected != tool or os.readlink(executable) != str(tool)
+                    or STAGE.input_stamp(os.fstat(descriptor)) != STAGE.input_stamp(info)
+                    or not os.path.samestat(os.stat(executable), info)
+                    or not os.path.samestat(tool.lstat(), info)
+                    or any(p.resolve(strict=True) != p or STAGE.input_stamp(p.lstat()) != stamp
+                           for p, stamp in inputs)):
+                raise ValueError("changed OpenWrt inputs or verifier")
+            return descriptor
+
+        checked_fd(tool)
+        yield checked_fd
+        checked_fd(tool)
+
+
+def verify(feed, host, pub, public_digest, *, target=TARGET, retained=None, restore_to=None, verifier=None):
     arch = opkg_arch(target)
     if restore_to is not None and retained is None:
         raise ValueError("approved original required")
@@ -228,10 +283,16 @@ def verify(feed, host, pub, public_digest, *, target=TARGET, retained=None, rest
         index_file, key_file, signature = (scratch / x for x in ("Packages", "operator.pub", "Packages.sig"))
         for path, data in ((index_file, index), (key_file, public), (signature, signed)):
             path.write_bytes(data)
+        options = {}
+        if verifier is not None:
+            fd = verifier(usign)
+            options = {"executable":f"/proc/self/fd/{fd}", "pass_fds":(fd,)}
         subprocess.run([str(usign), "-V", "-m", str(index_file), "-p", str(key_file), "-x", str(signature)],
                        env={"PATH": str(host / "bin") + ":/usr/bin:/bin", "HOME": name, "LANG": "C"},
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=25, check=True)
+                       timeout=25, check=True, **options)
+        if verifier is not None:
+            verifier(usign)
     if retained is not None and (filename != f"happy_{retained.version}_{arch}.ipk"
                                  or digest != retained.ipk_sha256):
         raise ValueError("signed selection differs from the approved prior release")

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build two OpenWrt 24.10 signed feeds from one verified native pair. No APK tools or installation."""
 import argparse
+from contextlib import ExitStack
 import ctypes
 import hashlib
 import importlib.util
@@ -30,7 +31,7 @@ ipk = load("openwrt_opkg", HERE / "build-signed-ipk-feed.py")
 stage = ipk.STAGE
 
 
-def checked_feed(feed, host, public_key, pin, target, version, approved, digest, pins):
+def checked_feed(feed, host, public_key, pin, target, version, approved, digest, pins, *, verifier=None):
     label = ipk.opkg_arch(target)
     filename = f"happy_{version}_{label}.ipk"
     artifacts = {filename: digest}
@@ -45,7 +46,8 @@ def checked_feed(feed, host, public_key, pin, target, version, approved, digest,
                     artifacts=artifacts)
     native.require(manifest == (json.dumps(expected, sort_keys=True, indent=2) + "\n").encode(),
                    "IPK feed manifest changed")
-    checked = ipk.verify(feed, host, public_key, pin, target=target)
+    options = {} if verifier is None else {"verifier":verifier}
+    checked = ipk.verify(feed, host, public_key, pin, target=target, **options)
     native.require(checked == dict(package=filename, packageSha256=digest, binarySha256=approved,
                                    operatorPublicKeySha256=pin), "Verified IPK selection differs")
     return dict(architecture=label, manifestSha256=hashlib.sha256(manifest).hexdigest(), **checked)
@@ -142,7 +144,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
 
 
 def verify(*, pair, receipt_sha256, revision, tree, version, amd64_host, arm64_host,
-           amd64_sha256, arm64_sha256, public_key, public_key_sha256, observed=None):
+           amd64_sha256, arm64_sha256, public_key, public_key_sha256, observed=None, usign_pins=None):
     """Read a relocated pair without access to the build checkout, records or signing key."""
     approved = {"amd64": amd64_sha256, "arm64": arm64_sha256}
     hosts = {"amd64": amd64_host, "arm64": arm64_host}
@@ -197,11 +199,22 @@ def verify(*, pair, receipt_sha256, revision, tree, version, amd64_host, arm64_h
     expected = dict(format="happy-openwrt-24.10-ipk-pair-v1", version=version, source=revision,
                     tree=tree, feeds=feeds, deviceQualification="not-run")
     native.require(native.json_bytes(expected) == raw, "Pair differs from approved release")
-    for arch, host in hosts.items():
-        entry = feeds[arch]
-        checked = checked_feed(pair/entry["architecture"], host, public_key, public_key_sha256,
-                               "linux-" + arch, version, approved[arch], entry["packageSha256"], pins)
-        native.require(checked == entry, "Verified feed differs from pair receipt")
+    with ExitStack() as held:
+        options = {arch:{} for arch in hosts}
+        if usign_pins is not None:
+            native.require(set(usign_pins) == set(hosts), "require both host verifier pins")
+            for host in hosts.values():
+                pin(host, True)
+                pin(host/"bin", True)
+            for arch, host in hosts.items():
+                guard = ipk.approved_verifier(ipk.host_usign(host), usign_pins[arch], pins)
+                options[arch]["verifier"] = held.enter_context(guard)
+        for arch, host in hosts.items():
+            entry = feeds[arch]
+            checked = checked_feed(pair/entry["architecture"], host, public_key, public_key_sha256,
+                                   "linux-" + arch, version, approved[arch], entry["packageSha256"], pins,
+                                   **options[arch])
+            native.require(checked == entry, "Verified feed differs from pair receipt")
     native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == stamp
                        for path, stamp in pins), "Pair or trust inputs changed")
     if observed is not None:

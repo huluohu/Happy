@@ -75,11 +75,13 @@ def commands(a):
     hashes = cohort["binaries"]
     trust = check["openwrt_trust"](a)
     need(trust is not None and not out.is_relative_to(a.openwrt.parent), "separate signed APK pair required")
-    apks, version, _ = check["received_openwrt"](a.openwrt, trust, cohort)
+    apks, version, stamps = check["received_openwrt"](a.openwrt, trust, cohort)
     for item in apks:
         proof = check["artifact"](item, a.revision, cohort["tree"], hashes[item["architecture"]], a.apk_root)
         need(proof["apkVersion"] == version, "signed APK version differs from receipt")
 
+    if len(trust) == 4:
+        check["verify_ipks"](a.openwrt, trust, cohort, version, stamps)
     dsm = ["--reviewed-stages",a.dsm_stages,"--output",out/"dsm"]
     qnap = ["--native-version",a.version,"--review-dir",a.qnap_reviews,
             "--qdk-deb",a.qdk_deb,"--output",out/"qnap"]
@@ -129,6 +131,9 @@ def commands(a):
             "--dsm-pair",out/"dsm/dsm-pair.json","--qnap-pair",out/"qnap/qnap-pair.json",
             "--openwrt",a.openwrt,"--apk-root",a.apk_root,"--openwrt-pair-sha256",trust[0],
             "--openwrt-key",trust[1],"--openwrt-key-sha256",trust[2],"--output",out/"candidate.json"]
+    if len(trust) == 4:
+        for key, value in trust[3].items():
+            args.extend(["--openwrt-ipk-"+key, value])
     paths = dict(docker=docker/"docker-pair.json", fnos=fnos/"fnos.json",
                  dsm=out/"dsm/dsm-pair.json", qnap=out/"qnap/qnap-pair.json")
     if a.record_on_failure or a.resume_sha256:

@@ -152,6 +152,31 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py --verify \
 两次核验均按本机 APK、公钥和固定工具核对身份，不访问回执中的旧路径。
 草稿本身仍需另行独立审阅；通过不表示批准发布或设备安装。
 
+**可选：整组一起核对**。若原交付还包含同版、同源、双架构的 `opkg-24.10/`，
+也可保留完整目录，不必另复制三件。整个交付中目录 0700、文件 0600。
+在上述 APK 参数以外，对组装和复核命令均追加以下七项；并行构建与续建也用同一组参数：
+
+```sh
+  --openwrt-ipk-pair-sha256 "$APPROVED_IPK_PAIR_SHA256" \
+  --openwrt-ipk-key "$OPERATOR_IPK_PUBLIC_KEY" \
+  --openwrt-ipk-key-sha256 "$APPROVED_OPKG_PUBLIC_SHA256" \
+  --openwrt-ipk-amd64-host "$IPK_AMD64_IMAGEBUILDER_HOST" \
+  --openwrt-ipk-amd64-usign-sha256 "$APPROVED_AMD64_HOST_USIGN_SHA256" \
+  --openwrt-ipk-arm64-host "$IPK_ARM64_IMAGEBUILDER_HOST" \
+  --openwrt-ipk-arm64-usign-sha256 "$APPROVED_ARM64_HOST_USIGN_SHA256"
+```
+
+回执摘要指 `opkg-24.10/openwrt-ipk-pair.json`。核验机须自行提供并独立核准
+两套官方 24.10 ImageBuilder 的 `staging_dir/host` 和运行环境，以及各自 `bin/usign`
+的 SHA-256，不得使用交付目录里的程序或自报摘要。IPK 公钥与 APK 公钥分开。
+整组联验限 Linux x86_64 核验机。两套工具都必须是已受审的本机 x86_64 ELF，
+不是目标机程序。工具文件须只读、事先已由管理员启用 fs-verity；
+`host` 和 `host/bin` 须对核验账号不可写，动态加载器、依赖库和上级路径
+由管理员独立保护。命令不启用 fs-verity，不接收归档中的程序。它从同一已打开的文件
+核对内核保护状态及独立批准的整文件摘要，并仅经 `/proc/self/fd` 执行该核验程序。
+没有这些条件时请保留三件副本方式和原整组独立核验，不能把三件副本结果当作 IPK 联验。
+只核对两套签名源，不签发、不安装，也不接受单架构源作为这份附带证明。
+
 升级已有 APK 安装前，把新版包存为系统管理员拥有且其他用户不可修改的常规文件。包及其各级目录不可经由符号链接，所有上级目录须由 root 控制且组用户及其他用户均不可写。
 从可信源取得 [空间检查脚本](check-upgrade-space.sh)，复制到目标。先用独立批准的包 SHA-256 做只读空间检查，**通过后再停止服务**：
 

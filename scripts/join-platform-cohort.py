@@ -159,6 +159,9 @@ def join(args):
             local, _, apk_initial = check["received_openwrt"](path, openwrt, cohort)
             rows.extend(local)
             cohort["openwrtHandoffSHA256"] = openwrt[0]
+            if len(openwrt) == 4:
+                need(not out.is_relative_to(path.parent), "write outside the signed OpenWrt feeds")
+                cohort["openwrtIPKHandoffSHA256"] = openwrt[3]["pair-sha256"]
             continue
         if platform == "fnos" and fnos_pin is not None:
             rows.append(check["received_fnos"](path, fnos_pin, cohort, rows))

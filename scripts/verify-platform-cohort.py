@@ -611,7 +611,22 @@ def received_docker(sidecar, trust, cohort):
     return rows, identity, stamps
 
 
+IPK_OPTIONS = ("pair-sha256", "key", "key-sha256", "amd64-host", "amd64-usign-sha256",
+               "arm64-host", "arm64-usign-sha256")
+
+
+class IPKPath(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if hasattr(namespace, self.dest):
+            parser.error(option_string+" supplied twice")
+        setattr(namespace, self.dest, value)
+
+
 def openwrt_options(parser):
+    for name in IPK_OPTIONS:
+        option = {"action":HandoffPin} if name.endswith("sha256") else {"type":Path,"action":IPKPath}
+        parser.add_argument("--openwrt-ipk-"+name, **option, default=argparse.SUPPRESS,
+                            help="24.10 dual feeds only: supply all seven independently reviewed inputs with APK pins")
     parser.add_argument("--openwrt-pair-sha256", action=HandoffPin,
                         help="digest of the received openwrt-pair.json; requires both OpenWrt key options")
     parser.add_argument("--openwrt-key", type=Path, action="append", help="one local independently reviewed APK key")
@@ -621,10 +636,36 @@ def openwrt_options(parser):
 def openwrt_trust(args):
     pin, keys, digest = (getattr(args, name, None) for name in
                          ("openwrt_pair_sha256", "openwrt_key", "openwrt_key_sha256"))
-    if pin is keys is digest is None:
+    companion = {k:getattr(args, "openwrt_ipk_"+k.replace("-", "_"), None) for k in IPK_OPTIONS}
+    if pin is keys is digest is None and not any(companion.values()):
         return None
     need(pin and keys and len(keys) == 1 and digest, "provide all three OpenWrt handoff inputs once")
-    return pin, keys[0], digest
+    if not any(companion.values()):
+        return pin, keys[0], digest
+    need(all(companion.values()) and companion["key-sha256"] != digest and
+         companion["amd64-host"] != companion["arm64-host"], "require independent dual IPK inputs")
+    return pin, keys[0], digest, companion
+
+
+def verify_ipks(sidecar, trust, cohort, version, stamps):
+    """Run only the separately approved ImageBuilder tools. No receipt selects a program."""
+    opts = trust[3]
+    feed = sidecar.parent/"opkg-24.10"
+    pair = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                              "packaging/native/openwrt-procd/build-native-ipks.py"))
+    need(received_openwrt(sidecar, trust, cohort)[2] == stamps, "OpenWrt companion changed before verification")
+    pin = opts["pair-sha256"]
+    need(pair["verify"](pair=feed, receipt_sha256=pin, revision=cohort["source"], tree=cohort["tree"],
+                        version=version, amd64_host=opts["amd64-host"], arm64_host=opts["arm64-host"],
+                        amd64_sha256=cohort["binaries"]["amd64"], arm64_sha256=cohort["binaries"]["arm64"],
+                        usign_pins={a:opts[a+"-usign-sha256"] for a in ("amd64", "arm64")},
+                        public_key=opts["key"], public_key_sha256=opts["key-sha256"]) == pin,
+         "signed IPK feeds differ")
+    with (feed/"openwrt-ipk-pair.json").open("rb") as f:
+        raw = f.read(8193)
+    need(len(raw) <= 8192 and sha256(raw).hexdigest() == pin and
+         received_openwrt(sidecar, trust, cohort)[2] == stamps, "OpenWrt companion changed")
+    return obj(raw)["feeds"]
 
 
 def received_openwrt(sidecar, trust, cohort):
@@ -632,18 +673,18 @@ def received_openwrt(sidecar, trust, cohort):
     import os
     import stat
 
-    pin, key, key_pin = trust
+    pin, key, key_pin = trust[:3]
     root = sidecar.parent
     need(H.fullmatch(pin) and H.fullmatch(key_pin) and sidecar.name == "openwrt-pair.json"
          and root.is_absolute() and root.resolve(strict=True) == root and key.is_absolute()
          and key.parent != root and key.suffix in (".pub", ".pem"), "invalid OpenWrt handoff")
     stamps = {}
-    def observe(path, directory=False):
+    def observe(path, directory=False, *, external=False):
         info = path.lstat()
         need(path.resolve(strict=True) == path and
              (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
              "noncanonical OpenWrt input")
-        if path not in (key, key.parent):
+        if not external and path not in (key, key.parent):
             need(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == (0o700 if directory else 0o600),
                  "private OpenWrt handoff required")
         stamps[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
@@ -675,11 +716,32 @@ def received_openwrt(sidecar, trust, cohort):
         origins.add((path.parent, original_key))
         versions.add(match[1])
         rows.append(dict(row, path=str(root/path.name), key=str(key)))
-    need(len(origins) == len(versions) == 1 and
-         set(root.iterdir()) == {sidecar, *(Path(row["path"]) for row in rows)}, "unexpected APK pair layout")
+    need(len(origins) == len(versions) == 1, "mixed APK versions or origins")
+    version = versions.pop()
+    expected = {sidecar, *(Path(row["path"]) for row in rows)}
+    if len(trust) == 4:
+        opts = trust[3]
+        feed = root/"opkg-24.10"
+        expected.add(feed)
+        observe(feed, True)
+        observe(feed/"openwrt-ipk-pair.json")
+        for arch, cpu in labels:
+            folder = feed/cpu
+            observe(folder, True)
+            for name in ("manifest.json", "Packages.gz", "Packages.sig", f"happy_{version}_{cpu}.ipk"):
+                observe(folder/name)
+            host = opts[arch+"-host"]
+            tool = host/"bin/usign"
+            need(host.is_absolute() and not host.is_relative_to(root) and not root.is_relative_to(host)
+                 and 0 < observe(tool, external=True) <= 16 << 20 and sha(tool) == opts[arch+"-usign-sha256"],
+                 "require a separate approved 24.10 ImageBuilder and usign digest")
+        public = opts["key"]
+        need(public.is_absolute() and not public.is_relative_to(root) and 0 < observe(public, external=True) <= 4096
+             and sha(public) == opts["key-sha256"], "IPK public key differs")
+    need(set(root.iterdir()) == expected, "unexpected APK pair layout")
     for row in rows:
         need(0 < observe(Path(row["path"])) <= 384 << 20, "unexpected APK size")
-    return rows, versions.pop(), stamps
+    return rows, version, stamps
 
 
 def received_dsm(sidecar, pin, cohort, *, verify=False):
@@ -864,6 +926,9 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
     if openwrt is not None:
         need(c.get("openwrtHandoffSHA256") == openwrt[0], "received OpenWrt pin differs")
         fields.add("openwrtHandoffSHA256")
+        if len(openwrt) == 4:
+            need(c.get("openwrtIPKHandoffSHA256") == openwrt[3]["pair-sha256"], "IPK handoff pin differs")
+            fields.add("openwrtIPKHandoffSHA256")
     if dsm_pin is not None:
         need(H.fullmatch(dsm_pin) and c.get("dsmHandoffSHA256") == dsm_pin, "received DSM receipt pin differs")
         fields.add("dsmHandoffSHA256")
@@ -919,6 +984,11 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
     need(len(versions) == 2 and all(versions) and versions[0] == versions[1], "OpenWrt package versions differ")
     if openwrt is not None:
         need(versions[0] == apk_version, "signed APK version differs from received names")
+        if len(openwrt) == 4:
+            feeds = verify_ipks(apk_receipt, openwrt, c, apk_version, apk_snapshot)
+            for item in proof:
+                if item["platform"] == "openwrt":
+                    item["ipkArtifactSHA256"] = feeds[item["architecture"]]["packageSha256"]
     dsm_versions = {item.pop("dsmVersion") for item in proof if item["platform"] == "dsm"}
     need(len(dsm_versions) == 1, "DSM package versions differ")
     # Individual producer receipts cannot inherit a pair's build-time
