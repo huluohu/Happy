@@ -13,7 +13,8 @@ fixture = runpy.run_path(str(Path(__file__).with_name("test_stage_project.py")))
 
 
 class VerifyLaunch(unittest.TestCase):
-    def test_current_manager_version_is_not_a_substitute_for_release_approval(self):
+    @contextlib.contextmanager
+    def installed(self):
         project = fixture["Project"]()
         project.setUp()
         self.addCleanup(project.doCleanups)
@@ -36,6 +37,54 @@ class VerifyLaunch(unittest.TestCase):
             user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
             user.return_value.pw_gid = os.getgid()
             self.assertEqual(main("install_callback"), 0)
+            yield setup, main, args, app, cfg, files
+            process.assert_not_called()
+
+    def test_new_approval_needs_complete_version_one_platform_controls(self):
+        with self.installed() as (setup, main, args, app, cfg, files):
+            lock = Path(args[1])
+            original = lock.read_bytes()
+            cases = ("manifest", "config/privilege", "config/resource", "cmd/main", "cmd/upgrade_init",
+                     "cmd/upgrade_callback", "cmd/uninstall_init", "cmd/config_callback",
+                     "sourceTree", "archiveSHA256", "wrong-mode", "invalid-hash", "boolean-size")
+            for missing in cases:
+                with self.subTest(missing=missing):
+                    data = json.loads(original)
+                    rows = data["members"]
+                    if missing in ("sourceTree", "archiveSHA256"):
+                        del data[missing]
+                    elif missing == "wrong-mode":
+                        rows["cmd/main"]["mode"] = 0o644
+                    elif missing == "invalid-hash":
+                        rows["config/privilege"]["sha256"] = "?"
+                    elif missing == "boolean-size":
+                        rows["manifest"]["bytes"] = True
+                    else:
+                        del rows[missing]
+                    lock.write_text(json.dumps(data))
+                    pinned = (*args[:2], fixture["sha"](lock.read_bytes()))
+                    with patch.dict(setup.__globals__, confirm=lambda _: self.fail("unexpected prompt")):
+                        for action, extra in (("approve", ()), ("preview", ()),
+                                              ("approve-upgrade", ("revoked-" + "a" * 32, "b" * 64, "c" * 64))):
+                            with self.assertRaisesRegex(ValueError, "incomplete platform lock"):
+                                setup(action, *pinned, *extra)
+                    self.assertEqual(list(cfg.iterdir()), [])
+            lock.write_bytes(original)
+            with patch.dict(setup.__globals__, confirm=lambda _: True):
+                approved = setup("approve", *args)
+                self.assertEqual(setup("verify", *args), approved)
+                data = json.loads(original)
+                del data["members"]["config/resource"]
+                lock.write_text(json.dumps(data))
+                earlier = (*args[:2], fixture["sha"](lock.read_bytes()))
+                self.assertTrue(setup("verify", *earlier)["enabled"])
+                self.assertEqual(main("stop"), 0)
+                self.assertFalse(setup("revoke", *earlier)["enabled"])
+                self.assertEqual(main("status"), 3)
+                self.assertEqual(list(files.iterdir()), [])
+
+    def test_current_manager_version_is_not_a_substitute_for_release_approval(self):
+        with self.installed() as (setup, main, args, app, cfg, files):
             legacy = setup("preview", *args)
             current = legacy["version"]
             self.assertEqual(current, "1.2.3")
@@ -65,7 +114,6 @@ class VerifyLaunch(unittest.TestCase):
                     self.assertFalse(setup("revoke", *args)["enabled"])
             self.assertEqual(main("status"), 3)
             self.assertEqual(list(files.iterdir()), [])
-            process.assert_not_called()
 
     def test_concurrent_revocation_retires_inflight_verification(self):
         project = fixture["Project"]()

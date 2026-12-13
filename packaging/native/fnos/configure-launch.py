@@ -28,7 +28,32 @@ def encode(value):
     return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
 
 
-def release(lock, pin, uid):
+def platform_lock(data):
+    # Check the roles promised by happy-fnos-project-v1 before a new grant.
+    # Manager-side files are not necessarily present under TRIM_APPDEST.
+    # Their installed contents and publisher trust are not asserted here.
+    message = "incomplete platform lock"
+    for field, length in (("sourceTree", 40), ("archiveSHA256", 64)):
+        value = data.get(field)
+        p.need(isinstance(value, str) and re.fullmatch(f"[a-f0-9]{{{length}}}", value), message)
+    controls = {"manifest": 0o644, "config/privilege": 0o644, "config/resource": 0o644,
+                "cmd/main": 0o755}
+    for phase in ("install", "upgrade", "uninstall", "config"):
+        for hook in ("init", "callback"):
+            controls[f"cmd/{phase}_{hook}"] = 0o755
+    members = data.get("members")
+    p.need(isinstance(members, dict) and
+           {name for name in members if name == "manifest" or name.startswith(("cmd/", "config/"))}
+           == set(controls), message)
+    for name, mode in controls.items():
+        row = members[name]
+        p.need(isinstance(row, dict) and set(row) == {"mode", "bytes", "sha256"}
+               and type(row["mode"]) is int and row["mode"] == mode
+               and type(row["bytes"]) is int and 0 < row["bytes"] <= 1 << 20
+               and isinstance(row["sha256"], str) and re.fullmatch("[a-f0-9]{64}", row["sha256"]), message)
+
+
+def release(lock, pin, uid, *, new_approval=False):
     # The digest must come from a separate review, never from the installed ELF.
     p.need(re.fullmatch("[a-f0-9]{64}", pin), "invalid independent release lock digest")
     with ExitStack() as stack:
@@ -45,6 +70,8 @@ def release(lock, pin, uid):
     p.need(data["format"] == "happy-fnos-project-v1"
            and re.fullmatch("[0-9]{1,4}(?:[.][0-9]{1,4}){2}", data["version"])
            and re.fullmatch("[0-9a-f]{40}", data["sourceCommit"]), "invalid fnOS release lock")
+    if new_approval:
+        platform_lock(data)
     product = data["members"]["app/bin/happy"]
     p.need(product["mode"] == 0o755 and type(product["bytes"]) is int
            and 64 <= product["bytes"] <= p.ELF_MAX_BYTES
@@ -89,11 +116,11 @@ def installed_helpers(stack, edges, target, members, uid, gid):
         raise ValueError(message) from None
 
 
-def proposal(files, lock, pin, *, revoking=False, preparing=False, verification=None):
+def proposal(files, lock, pin, *, revoking=False, preparing=False, verification=None, new_approval=False):
     env = os.environ
     uid, gid = p.actor()
     lifecycle["verify_package_labels"](env, uid, gid)
-    version, commit, digest, size, members = release(lock, pin, uid)
+    version, commit, digest, size, members = release(lock, pin, uid, new_approval=new_approval)
     # Manual setup checks the installed release, not the previous upgrade
     # version. Manager labels can contradict a lock, never authorize one.
     if not revoking and "TRIM_APPVER" in env:
@@ -754,6 +781,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         edges = []
         launch = {}
         draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS,
+                         new_approval=action in ("preview", "approve", "approve-upgrade"),
                          verification=(stack, edges, launch) if action in
                          ("verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
         if action == "preview":
