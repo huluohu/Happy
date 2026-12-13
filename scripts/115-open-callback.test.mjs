@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { webcrypto } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
@@ -8,6 +8,7 @@ const source = fs.readFileSync(new URL("../internal/server/regional_assets/works
 class Element {
   constructor(tag) { this.tag=tag; this.dataset={}; this.attrs={}; this.listeners={}; this.children=[]; }
   get isConnected() { return this.tag==="body" || !!this.parent?.isConnected; }
+  remove() { if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this); this.parent=null; }
   append(child) { child.parent=this; this.children.push(child); }
   replaceChildren() { for(const node of this.children) node.parent=null; this.children=[]; }
   setAttribute(key,value) { this.attrs[key]=value; }
@@ -20,7 +21,7 @@ class Element {
   }
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-const result=(data,status=200)=>({status,ok:status===200,redirected:false,json:async()=>data});
+const result=(data,status=200)=>({status,ok:status>=200&&status<300,redirected:false,json:async()=>data});
 // Local DOM and same-origin Happy responses only; no live provider exchanges.
 for (const mode of ["fresh","waiting","waiting-done","waiting-timeout","late-waiting","late-done","wrong-folder","lost","wrong-mode","hidden","device","wrong-challenge","already-connected"]) {
   test("115 official approval: "+mode,async()=>{
@@ -87,5 +88,146 @@ for (const mode of ["fresh","waiting","waiting-done","waiting-timeout","late-wai
       assert.deepEqual(calls,mode==="hidden"?[]:mode==="fresh"||mode==="wrong-challenge"?["status","begin"]:["status"]);
     }
     assert.deepEqual(navigation,mode==="fresh"?[consent]:[]);
+  });
+}
+
+for (const mode of ["fresh","changed","expired","device-expired","wrong-folder","unrelated","timeout","name","version","sha1","sha256","length","late-list","late-status","old-target","import-lost","import-refused","import-done","list-expired","import-ambiguous","import-late","import-201-redirect"]) {
+  test("115 reviewed selection: "+mode,async()=>{
+    const body=new Element("body"), root=new Element("main"), feedback=new Element("p");
+    body.append(root);body.append(feedback);
+    const actions=[],saved=[];
+    const create=tag=>{
+      const el=new Element(tag);
+      if(tag==="a")el.click=()=>saved.push(el.download);
+      return el;
+    };
+    const prefix="/api/cloud-storage/115-open/";
+    const folder="9007199254740993",device=mode==="device-expired"?{official115Device:true}:{};
+    const connected={available:true,authorized:true,connected:true,folder,...device};
+    const disconnected={available:true,connected:false,folder,...device};
+    const data=Buffer.from("one"), sha=algorithm=>createHash(algorithm).update(data).digest("hex");
+    const file={name:"one.txt",id:"51",bytes:3,kind:"binary",version:sha("sha1")+":20"};
+    const denied=()=>result({code:"cloud_storage_operation_refused"},409);
+    let status=connected, release, ready, first=true, review;
+    const waiting=new Promise(resolve=>{ready=resolve;});
+    const hold=()=>new Promise(resolve=>{release=resolve;ready();});
+    const fetch=async(url,init)=>{
+      if(url==="/api/state")return result({sessionStamp:"local"});
+      if(url==="/api/files/folders?parent=root"){
+        actions.push("folders");
+        return result({current:{id:"root",name:"library",revision:1},version:2,generation:4,children:[]});
+      }
+      if(!url.startsWith(prefix))return result({available:false});
+      const action=url.slice(prefix.length);
+      if(action==="schedule/status"&&init.method!=="POST")return result({active:false,state:"idle"});
+      actions.push(action);
+      if(action==="status")return status===null?hold():result(status);
+      if(action==="list"&&mode==="list-expired")return denied();
+      if(action==="list")return result({coverage:"authorized-subset",entries:[{...file,name:first?"one.txt":"new.txt"}]});
+      if(action==="import"){
+        if(mode==="import-refused")return denied();
+        if(mode==="import-lost")throw Error();
+        if(mode==="import-ambiguous")return result({code:"files_conflict"},409);
+        if(mode==="import-late")return hold();
+        if(mode==="import-201-redirect")return {...result({name:file.name,bytes:3,sha256:sha("sha256")},201),redirected:true};
+        return result({name:file.name,bytes:3,sha256:sha("sha256")},201);
+      }
+      if(action!=="download-reviewed")throw Error();
+      review=JSON.parse(init.body);
+      if(mode==="timeout")throw Error();
+      if(mode==="unrelated")return result({code:"unrelated"},409);
+      if(mode==="late-list")return hold();
+      if(!["fresh","name","version","length","sha1","sha256"].includes(mode))return denied();
+      const bytes=mode==="length"?Buffer.from("on"):mode==="sha1"?Buffer.from("two"):data;
+      const headers=new Map([["X-Happy-115-ID",file.id],["X-Happy-115-Version",mode==="version"?"bad":file.version],
+        ["X-Happy-115-Name",mode==="name"?"other.txt":file.name],["Content-Length","3"],
+        ["X-Happy-SHA256",mode==="sha256"?"a".repeat(64):createHash("sha256").update(bytes).digest("hex")]]);
+      return {...result(null),headers,arrayBuffer:async()=>Uint8Array.from(bytes).buffer};
+    };
+    await vm.runInNewContext(source,{
+      document:{body,hidden:false,createElement:create,getElementById:id=>id==="workspace"?root:feedback},
+      window:{setInterval(){}},crypto:webcrypto,fetch,queueMicrotask,setTimeout:fn=>queueMicrotask(fn),URL,Blob,
+    },{contextCodeGeneration:{strings:false,wasm:false}});
+    await tick();
+    const pane=root.all().find(node=>node.id==="provider-115-open");
+    const control=key=>pane.all().find(n=>n.dataset.action==="115-open-"+key);
+    const show=text=>pane.all().some(n=>n.textContent?.includes(text));
+    if(mode==="list-expired"){
+      status=disconnected;
+      await control("browse").click();
+      assert.deepEqual(actions,["status","list","status"]);
+      assert.ok(show("authorize")&&!control("download"));
+      return;
+    }
+    await control("browse").click();
+    const download=control("download"), choose=control("import-choose");
+    assert.ok(download&&choose);
+    if(mode==="old-target"||mode.startsWith("import-"))await choose.click();
+    const confirm=control("import-confirm");
+    actions.length=0;
+    if(mode.endsWith("expired")||mode==="import-refused")status=disconnected;
+    if(mode==="wrong-folder")status={...disconnected,folder:"12"};
+    if(mode==="late-status")status=null;
+    if(mode==="import-late"){
+      const saving=confirm.click();
+      await waiting;
+      status=disconnected;
+      await download.click();
+      assert.ok(show("authorize")&&!download.isConnected);
+      release(result({name:file.name,bytes:3,sha256:sha("sha256")},201));
+      await saving;
+      assert.ok(show("SHA-256 "+sha("sha256"))&&show("authorize"));
+      assert.deepEqual(actions,["import","download-reviewed","status"]);
+      return;
+    }
+    if(mode.startsWith("import-")){
+      await confirm.click();
+      await confirm.click();
+      assert.deepEqual(actions,mode==="import-refused"?["import","status"]:["import"]);
+      if(mode==="import-refused")assert.ok(show("authorize"));
+      if(mode==="import-done"){
+        assert.ok(show("SHA-256 "+sha("sha256")));
+      }else assert.ok(show("importCheck"));
+      if(mode!=="import-done"){
+        assert.ok(!download.isConnected&&!choose.isConnected);
+        return;
+      }
+      actions.length=0;
+    }
+    const running=download.click();
+    if(mode.startsWith("late-")){
+      if(mode==="late-list")await waiting;
+      else {await tick();assert.ok(release);}
+      first=false;
+      await control("browse").click();
+      release(mode==="late-list"?denied():result(disconnected));
+      await running;
+      assert.ok(control("download")?.isConnected&&show("new.txt"));
+      assert.ok(!show("authorize"));
+      assert.deepEqual(saved,[]);
+      return;
+    }
+    await running;
+    assert.deepEqual(review,file);
+    if(mode==="fresh"){
+      assert.deepEqual(saved,[file.name]);
+      assert.deepEqual(actions,["download-reviewed"]);
+      return;
+    }
+    assert.deepEqual(saved,[]);
+    assert.ok(!download.isConnected&&!choose.isConnected);
+    await download.click();
+    await choose.click();
+    if(confirm)await confirm.click();
+    const probe=["changed","expired","device-expired","wrong-folder","old-target","import-done"].includes(mode);
+    assert.deepEqual(actions,probe?["download-reviewed","status"]:["download-reviewed"]);
+    if(mode==="import-done")assert.ok(show("SHA-256 "+sha("sha256")));
+    if(mode.endsWith("expired"))assert.ok(show(mode==="expired"?"authorize":"official115DeviceStart"));
+    else {
+      assert.ok(!show("authorize"));
+      first=false;
+      await control("browse").click();
+      assert.ok(control("download")?.isConnected&&show("new.txt"));
+    }
   });
 }

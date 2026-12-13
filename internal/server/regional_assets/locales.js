@@ -303,6 +303,13 @@ translations["lzh-Hant"].push("未啟：原盤掛載之獨識未可驗。請核�
 translations.en.push("Not started: the original mount could not be identified. Check the volume and system support for unique mount IDs.","Stopped: the original mount could not be verified. Check the volume and both folders. Completed writes have not been undone.");
 translations.fr.push("Non démarré : impossible de vérifier le montage initial. Vérifiez le volume et la prise en charge des identifiants de montage uniques.","Arrêt : impossible de vérifier le montage initial. Vérifiez le volume et les deux dossiers. Les écritures terminées sont conservées.");
 translations.eo.push("Ne komencita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj la sisteman subtenon por unikaj muntaj identigiloj.","Haltigita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj ambaŭ dosierujojn. Finitaj skriboj restas.");
+keys.push("official115ReadReconnect","official115ListRefused");
+translations["zh-Hans"].push("115 已断开。请重新授权后再浏览目录。","未能核对 115 目录。请重新浏览。");
+translations["zh-Hant"].push("115 已斷開。請重新授權後再瀏覽目錄。","未能核對 115 目錄。請重新瀏覽。");
+translations["lzh-Hant"].push("115 既斷，請復授權而閱之。","115 目錄未驗，請復閱。");
+translations.en.push("115 is disconnected. Authorize it again before browsing.","The 115 folder could not be verified. Browse again.");
+translations.fr.push("115 est déconnecté. Autorisez à nouveau l’accès avant de parcourir le dossier.","Dossier 115 non vérifié. Parcourez-le à nouveau.");
+translations.eo.push("115 estas malkonektita. Rajtigu denove antaŭ ol foliumi.","La dosierujo de 115 ne povis esti kontrolita. Foliumu denove.");
 keys.push("official115CallbackPending","official115CallbackRecheck");
 translations["zh-Hans"].push("正在等待 115 授权。请在原页面完成授权；若已关闭，请在五分钟后检查状态，再手动授权。","检查 115 授权状态");
 translations["zh-Hant"].push("正在等待 115 授權。請在原頁面完成授權；若已關閉，請在五分鐘後檢查狀態，再手動授權。","檢查 115 授權狀態");
