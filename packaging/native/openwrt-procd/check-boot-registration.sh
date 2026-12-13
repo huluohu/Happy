@@ -14,20 +14,45 @@ umask 077
 refuse() { printf 'Happy boot registration check refused: %s\n' "$1" >&2; exit 1; }
 mode=boot
 activated=no
-if [ "${1:-}" = --activated-split ]; then
-    [ "$#" -eq 6 ] || refuse 'expected --activated-split INIT_SHA256 CONFIG_SHA256 PORT APP_UUID FILES_UUID'
-    activated=yes
+legacy=no
+if [ "${1:-}" = --activated-split ] || [ "${1:-}" = --maintenance-legacy ]; then
+    activation=1 transport=https
+    if [ "$1" = --activated-split ]; then
+        [ "$#" -eq 6 ] || refuse 'expected --activated-split INIT_SHA256 CONFIG_SHA256 PORT APP_UUID FILES_UUID'
+        activated=yes
+    else
+        [ "$#" -eq 6 ] || [ "$#" -eq 7 ] ||
+            refuse 'expected --maintenance-legacy INIT_SHA256 DISABLED_SHA256 PORT https|HTTP_ORIGIN overlay|mounted [APP_UUID]'
+        mode=maintenance legacy=yes activation=plan
+    fi
     config_pin=$3 port=$4
     case "$config_pin" in *[!0-9a-f]*) refuse 'invalid approved config SHA-256';; esac
     [ "${#config_pin}" -eq 64 ] || refuse 'invalid approved config SHA-256'
     case "$port" in ''|0*|*[!0-9]*) refuse 'invalid port';; esac
     [ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || refuse 'invalid port'
-    # The trusted reader emits only distinct, nonzero lowercase UUIDs.
-    for role in "$5" "$6"; do
-        case "$role" in *[!0-9a-fA-F-]*) refuse 'invalid UUID';; esac
-        [ "${#role}" -eq 36 ] || refuse 'invalid UUID'
-    done
-    required=$(printf 'split %s %s' "$5" "$6" | tr 'A-F' 'a-f') || refuse 'invalid UUID'
+    # Compare exactly with the pinned reader's disabled-plan or enabled view.
+    valid_role() {
+        case "$1" in *[!0-9a-fA-F-]*) refuse 'invalid UUID';; esac
+        [ "${#1}" -eq 36 ] || refuse 'invalid UUID'
+    }
+    if [ "$legacy" = yes ]; then
+        case "$5" in
+            https) ;;
+            "http://127.0.0.1:$port") transport=http ;;
+            *) refuse 'approve HTTPS or the exact original HTTP loopback origin' ;;
+        esac
+        case "$6:$#" in
+            overlay:6) required='legacy overlay' ;;
+            mounted:7)
+                valid_role "$7"
+                required=$(printf 'legacy mounted %s' "$7" | tr 'A-F' 'a-f') || refuse 'invalid UUID' ;;
+            *) refuse 'keep original layout and supply UUID for mounted storage only' ;;
+        esac
+    else
+        valid_role "$5"
+        valid_role "$6"
+        required=$(printf 'split %s %s' "$5" "$6" | tr 'A-F' 'a-f') || refuse 'invalid UUID'
+    fi
     approved=$2
 elif [ "${1:-}" = --after-removal ]; then
     [ "$#" -eq 1 ] || refuse 'expected --after-removal alone'
@@ -94,7 +119,7 @@ unique_happy_aliases() {
 
 # Hold the approved bytes for the same committed/effective view used by
 # happy.init. Do not run the installed service, or expose UCI diagnostics.
-activated_snapshot() (
+config_snapshot() (
     local usr=/usr config=/etc/config/happy helper=/usr/libexec/happy/openwrt-split-uci.uc
     local dir c h value view
     for dir in "$usr" "$usr/libexec" "$usr/libexec/happy" /etc/config; do
@@ -113,8 +138,8 @@ activated_snapshot() (
     value=$(sha256sum /proc/self/fd/3) && [ "${value%% *}" = "$config_pin" ] || exit 1
     value=$(sha256sum /proc/self/fd/4) &&
         [ "${value%% *}" = 096d0a52cdcbd70367c2c94836b7b62a06ac563e13f9f427490fc2e337e0dcdc ] || exit 1
-    view=$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HAPPY_OPENWRT_REQUIRE_ENABLED=1 \
-        HAPPY_OPENWRT_ENDPOINT="$port:https" /usr/bin/ucode - <&4 2>/dev/null) || exit 1
+    view=$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HAPPY_OPENWRT_REQUIRE_ENABLED="$activation" \
+        HAPPY_OPENWRT_ENDPOINT="$port:$transport" /usr/bin/ucode - <&4 2>/dev/null) || exit 1
     value=$(sha256sum /proc/self/fd/3) && [ "${value%% *}" = "$config_pin" ] || exit 1
     [ "$view" = "$required" ] && [ "$(stat -c "$fmt" "$config")" = "$c" ] &&
         [ "$(stat -c "$fmt" "$helper")" = "$h" ] || exit 1
@@ -177,15 +202,24 @@ hash=$(
 ) 3<"$init" || refuse 'cannot pin or hash canonical init'
 [ "$hash" = "$approved" ] || refuse 'canonical init differs from approved package'
 if [ "$activated" = yes ]; then
-    first=$(activated_snapshot) && last=$(activated_snapshot) && [ "$first" = "$last" ] ||
+    first=$(config_snapshot) && last=$(config_snapshot) && [ "$first" = "$last" ] ||
         refuse 'check approved enabled split HTTPS configuration and reader'
 elif [ "$mode" = maintenance ]; then
+    if [ "$legacy" = yes ]; then
+        first=$(config_snapshot) || refuse 'check original disabled legacy configuration and reader'
+    fi
     manager_clear && sleep 1 && manager_clear ||
         refuse 'cannot confirm removal of the Happy procd registration; do not replace the package'
+    if [ "$legacy" = yes ]; then
+        last=$(config_snapshot) && [ "$first" = "$last" ] ||
+            refuse 'legacy restore changed during maintenance'
+    fi
 fi
 after=$(snapshot) || refuse 'registration changed during observation'
 [ "$before" = "$after" ] || refuse 'registration changed during observation'
-if [ "$mode" = maintenance ]; then
+if [ "$legacy" = yes ]; then
+    printf '%s\n' 'Approved disabled legacy config matches; no Happy boot aliases or procd entry observed (mount, TLS and process exit not verified).'
+elif [ "$mode" = maintenance ]; then
     printf '%s\n' 'No standard Happy boot aliases or procd entry observed (registration only; process exit not verified).'
 elif [ "$activated" = yes ]; then
     printf '%s\n' 'Happy boot aliases and enabled split HTTPS configuration match (mounts, process and actual boot not verified).'

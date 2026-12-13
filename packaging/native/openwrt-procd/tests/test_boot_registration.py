@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -222,6 +223,114 @@ echo 'split {app} {files}'
                     self.assertEqual((result.returncode, result.stdout), (1, ""))
                     if case in ("changed", "relinked", "late-relink"):
                         self.assertNotEqual(before, self.shape(paths))
+
+    def test_disabled_legacy_restore_is_held_across_maintenance(self):
+        app = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
+        reader = (SCRIPT.parent / "files/openwrt-split-uci.uc").read_bytes()
+        for case in ("overlay", "mounted", "http", "wrong-disk", "wrong-config", "wrong-port",
+                     "wrong-storage", "wrong-mode", "active", "pending", "registered",
+                     "after-query", "replaced", "late-active", "last-alias", "missing-app", "wrong-origin"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                etc, usr = root / "etc", root / "usr"
+                for folder in (etc, etc / "init.d", etc / "config", etc / "rc.d",
+                               usr, usr / "libexec", usr / "libexec/happy"):
+                    folder.mkdir(mode=0o755)
+                    folder.chmod(0o755)
+                init = etc / "init.d/happy"
+                init.write_bytes(b"never run\n")
+                init.chmod(0o755)
+                config, helper = etc / "config/happy", usr / "libexec/happy/openwrt-split-uci.uc"
+                helper.write_bytes(reader)
+                helper.chmod(0o644)
+                storage = "overlay" if case == "overlay" else "mounted"
+                scheme = "http" if case in ("http", "wrong-origin") else "https"
+                endpoint = "http://127.0.0.1:16666" if scheme == "http" else "https"
+                options = dict(storage=storage, port="16666", management_transport=scheme, enabled="1")
+                flags = ["--legacy-layout", storage, "--approved-port", "16666"]
+                expected = "legacy " + storage
+                if storage == "mounted":
+                    flags += ["--approved-app-uuid", app]
+                    options["mount_uuid"] = app
+                    expected += " " + app
+                if scheme == "http":
+                    flags += ["--legacy-http-origin", endpoint]
+                saved = ("\nconfig happy 'main'\n" + "".join(
+                    f"\toption {k} '{v}'\n" for k, v in options.items()) + "\n").encode()
+                result = subprocess.run([sys.executable, "-B", str(SCRIPT.parent / "prepare-disabled-restore.py"),
+                                         *flags, "--backup-sha256", hashlib.sha256(saved).hexdigest()],
+                                        input=saved, capture_output=True, timeout=5, check=True)
+                approved = result.stdout
+                config.write_bytes(saved if case == "active" else approved)
+                config.chmod(0o600)
+                args = ["--maintenance-legacy", hashlib.sha256(init.read_bytes()).hexdigest(),
+                        hashlib.sha256(approved).hexdigest(), "16666", endpoint, storage]
+                if storage == "mounted":
+                    args.append(app.upper())
+                if case == "wrong-disk":
+                    args[-1] = "90" + app[2:]
+                if case == "wrong-storage":
+                    args[5:] = ["overlay"]
+                if case == "wrong-port":
+                    args[3] = "16667"
+                if case == "wrong-config":
+                    args[2] = "0"*64
+                if case == "wrong-mode":
+                    args[4] = "http://127.0.0.1:16666"
+                if case == "missing-app":
+                    args.pop()
+                if case == "wrong-origin":
+                    args[4] = "http://localhost:16666"
+                trace = root / "observed"
+                stub = root / "reader"
+                stub.write_text(f"""#!/bin/sh
+set -eu
+[ "$1" = - ] && [ "$HAPPY_OPENWRT_REQUIRE_ENABLED" = plan ] || exit 1
+[ "$HAPPY_OPENWRT_ENDPOINT" = 16666:{scheme} ] || exit 1
+cmp - '{helper}' || exit 1
+[ "$(cat <&3)" = "$(cat '{config}')" ] || exit 1
+echo read >>'{trace}'
+case '{case}' in
+    pending) exit 1 ;;
+    late-active) if grep -q query '{trace}'; then exit 1; fi ;;
+    last-alias) if grep -q query '{trace}'; then ln -s ../init.d/happy '{etc}/rc.d/S95happy'; fi ;;
+esac
+echo '{expected}'
+""")
+                stub.chmod(0o700)
+                manager = root / "ubus"
+                manager.write_text(f"""#!/bin/sh
+[ "$#" = 4 ] && [ "$1 $2 $3" = "call service list" ] && [ "$4" = '{{"name":"happy"}}' ] || exit 1
+echo query >>'{trace}'
+if [ "$(grep -c query '{trace}')" = 2 ]; then
+    case '{case}' in
+        registered) echo '{{"happy":{{}}}}'; exit 0 ;;
+        after-query) echo other >'{config}' ;;
+        replaced) cp -p '{config}' '{config}.tmp' && mv '{config}.tmp' '{config}' ;;
+    esac
+fi
+echo '{{}}'
+""")
+                manager.chmod(0o700)
+                source = SCRIPT.read_text().replace("/usr/bin/ucode", str(stub)).replace(
+                    "/etc", str(etc)).replace("/usr/libexec", str(usr / "libexec")).replace(
+                    "usr=/usr", "usr=" + str(usr)).replace("0:0:", f"{os.geteuid()}:{os.getegid()}:").replace(
+                    "timeout -k 1 3 ubus call", f"timeout -k 1 3 {manager} call")
+                self.assertNotIn(" ubus call", source)
+                self.assertNotIn("/usr/bin/ucode", source)
+                result = subprocess.run(["/bin/sh", "-s", "--", *args], input=source, text=True,
+                                        capture_output=True, timeout=6)
+                if case in ("overlay", "mounted", "http"):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("not verified", result.stdout)
+                    self.assertEqual(trace.read_text().splitlines(), ["read", "query", "query", "read"])
+                    self.assertEqual(config.read_bytes(), approved)
+                else:
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    if case in ("registered", "after-query", "replaced", "late-active", "last-alias"):
+                        self.assertEqual(trace.read_text().splitlines().count("query"), 2)
+                    elif trace.exists():
+                        self.assertNotIn("query", trace.read_text())
 
     @staticmethod
     def shape(paths):

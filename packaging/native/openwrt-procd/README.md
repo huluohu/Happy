@@ -444,6 +444,18 @@ python3 "$TRUSTED_DIR/prepare-disabled-restore.py" --legacy-layout mounted \
 保持停服和禁止自启，再按原布局执行后文的 `check_storage`；HTTPS 还须执行 `check_https`。
 双盘专用的 `--verify-disabled-restore` 不适用于旧布局。
 
+在工作站核对上面成功输出的停用副本，独立记录它的 SHA-256 为 `DISABLED_SHA256`（不是原备份或设备现读值）。
+还原后，使用与已安装版本对应的受信脚本、已批准的 init 摘要及原端口，按原布局只选一条：
+
+```sh
+sh ./check-boot-registration.sh --maintenance-legacy "$APPROVED_INSTALLED_INIT_SHA256" "$DISABLED_SHA256" "$PORT" https overlay
+sh ./check-boot-registration.sh --maintenance-legacy "$APPROVED_INSTALLED_INIT_SHA256" "$DISABLED_SHA256" "$PORT" https mounted "$APPROVED_APP_UUID"
+```
+
+只有在上一条准备命令明确指定原 HTTP 回环地址时，才把这里的 `https` 换成同一个 `"http://127.0.0.1:$PORT"`。
+该检查在两次 procd 空登记核对前后比对停用副本、已提交及生效的停用状态、端口、协议、布局和单盘 UUID，
+同时要求原开机登记已撤下。失败时保持停用。通过不代表实际挂载、TLS、进程退出或恢复的业务数据已验证。
+
 ## OpenWrt 24.10 x86-64 / ARM64：离线 IPK 源
 
 OpenWrt 24.10.8 x86-64 已在官方固件虚拟机验证签名离线安装；未验证实体路由器。
