@@ -70,7 +70,10 @@ def manifest(raw, version, checksum):
     need(project["unique"](fields) == expected, "generated manifest or app checksum differs")
 
 
-def check_members(archive, pins, special, extra_dirs=()):
+def check_members(archive, pins, special, extra_dirs=(), *, application=False):
+    if application:
+        need({name for name in pins if name == "bin" or name.startswith("bin/")} == {"bin/happy"},
+             "expected only the fnOS executable in bin")
     dirs = set(extra_dirs)
     for path in pins:
         dirs.update(str(parent) for parent in PurePosixPath(path).parents if str(parent) != ".")
@@ -91,9 +94,20 @@ def check_members(archive, pins, special, extra_dirs=()):
                 result[name] = member.read()
             else:
                 pin = pins[name]
-                need(item.mode == pin["mode"] and item.size == pin["bytes"]
-                     and hashlib.file_digest(member, "sha256").hexdigest() == pin["sha256"],
-                     "packed member differs from the reviewed project: " + name)
+                message = "packed member differs from the reviewed project: " + name
+                need(item.mode == pin["mode"] and item.size == pin["bytes"], message)
+                if application and name == "bin/happy":
+                    # A matching lock and archive can still disagree with
+                    # the executable contract used by setup and staging.
+                    need(type(pin["mode"]) is int and type(pin["bytes"]) is int
+                         and item.mode == 0o755 and 64 <= item.size <= project["custody"]["ELF_MAX_BYTES"],
+                         "invalid fnOS executable record")
+                    raw = member.read(item.size + 1)
+                    need(len(raw) == item.size and project["digest"](raw) == pin["sha256"], message)
+                    project["check_product"](raw)
+                    del raw
+                else:
+                    need(hashlib.file_digest(member, "sha256").hexdigest() == pin["sha256"], message)
     need(seen == known, "incomplete FPK member roster")
     project["check_tar_end"](archive, LIMIT)
     return result
@@ -127,7 +141,7 @@ def verify(path, lock):
                 if item.name == "config" or item.name.startswith("config/"):
                     app.update({name: top[name] for name in ("config/privilege", "config/resource")})
                     break
-            check_members(inner, app, {})
+            check_members(inner, app, {}, application=True)
         f.seek(0)
         digest = hashlib.file_digest(f, "sha256").hexdigest()
         stamp = project["custody"]["stamp"]

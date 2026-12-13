@@ -22,7 +22,9 @@ class Receive(unittest.TestCase):
         for target, change in (("", "valid"), ("cmd/upgrade_callback", "omit"),
                                ("cmd/main", "mode"), ("app/libexec/owned-worker.py", "bytes"),
                                ("config/privilege", "bytes"), ("config/resource", "omit"),
-                               ("cmd/extra", "add"), ("app/libexec/extra.py", "add")):
+                               ("cmd/extra", "add"), ("app/libexec/extra.py", "add"),
+                               ("app/bin/happy", "mode"), ("app/bin/extra", "add"),
+                               ("app/bin/happy", "no-entry")):
             with self.subTest(target=target, change=change), contextlib.ExitStack() as stack:
                 fixture = tests["BuildFPK"]()
                 fixture.setUp()
@@ -38,6 +40,11 @@ class Receive(unittest.TestCase):
                 elif change == "mode":
                     (project / target).chmod(0o644)
                     members[target]["mode"] = 0o644
+                elif change == "no-entry":
+                    data = tests["fixture"]["elf_fixture"]("entry-is-not-executable", "x86_64")
+                    (project / target).write_bytes(data)
+                    members[target].update(bytes=len(data), sha256=sha(data))
+                    fixture.record["sha256"] = sha(data)
                 elif change in ("bytes", "add"):
                     data = b"{}\n" if target == "config/privilege" else b"# different helper\n"
                     (project / target).write_bytes(data)
@@ -68,7 +75,10 @@ class Receive(unittest.TestCase):
                             if change == "valid":
                                 fn(*args)
                             else:
-                                with self.assertRaisesRegex(ValueError, "package-owned"):
+                                error = ("executable load segment" if change == "no-entry"
+                                         else "fnOS executable" if target.startswith("app/bin/")
+                                         else "package-owned")
+                                with self.assertRaisesRegex(ValueError, error):
                                     fn(*args)
                     run.assert_not_called()
                     spawn.assert_not_called()

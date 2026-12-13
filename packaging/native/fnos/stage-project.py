@@ -59,6 +59,13 @@ def check_tar_end(archive, limit):
     need(size - end >= 1024 and size % 512 == 0, "incomplete archive terminator")
 
 
+def check_product(elf):
+    need(len(elf) >= 64 and elf[:7] == b"\x7fELF\x02\x01\x01"
+         and struct.unpack_from("<HHI", elf, 16) in {(2, 62, 1), (3, 62, 1)}
+         and struct.unpack_from("<H", elf, 52)[0] == 64, "expected Linux amd64 executable")
+    custody["check_loadable_entry"](elf, elf[:64], len(elf))
+
+
 def project_native(archive, commit):
     # Never extract the archive. Project the native ELF, its distribution
     # records and the reviewed runtime notices from this one pinned archive.
@@ -108,10 +115,7 @@ def project_native(archive, commit):
             return data
 
         elf = verified("happy", custody["ELF_MAX_BYTES"], 0o755)
-        need(len(elf) >= 64 and elf[:7] == b"\x7fELF\x02\x01\x01"
-             and struct.unpack_from("<HHI", elf, 16) in {(2, 62, 1), (3, 62, 1)}
-             and struct.unpack_from("<H", elf, 52)[0] == 64, "expected Linux amd64 executable")
-        custody["check_loadable_entry"](elf, elf[:64], len(elf))
+        check_product(elf)
         inventory = verified(NOTICES + "inventory.json", 1 << 20, 0o644)
         modules = json.loads(inventory, object_pairs_hook=unique)["modules"]
         licenses = unique([(k, v) for mod in modules.values() for k, v in mod["files"].items()])
