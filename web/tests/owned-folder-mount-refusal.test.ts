@@ -146,6 +146,37 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
       .nodes()
       .map((n) => n.text ?? "")
       .join(" ");
+  const byId = (id: string) => host.nodes().find((n) => n.props.id === id);
+  const fresh = () => byId("owned-folder-new-library");
+  const choose = (id: string) => click(byId(id)!);
+  const linux = "owned-folder-local-setup-linux";
+  const profile = "owned-folder-linux-profile";
+  assert.match(visible(), /previously had .* or .* unsure.*do not enroll/i);
+  assert.doesNotMatch(
+    visible(),
+    /folders-enroll/,
+    "known library must be reconnected, never set up again",
+  );
+  assert.equal(fresh(), undefined);
+  await click(button(folderCopy.ownedFolderCopy.en.close));
+  await click(button(folderCopy.ownedFolderCopy.en.open));
+  assert.equal(
+    fresh(),
+    undefined,
+    "same scope retains evidence through close/open",
+  );
+  assert.equal(network.mock.callCount(), 4);
+  mount.props.scope = "new-instance";
+  await flush();
+  await click(button(folderCopy.ownedFolderCopy.en.open));
+  assert.ok(fresh());
+  assert.doesNotMatch(
+    visible(),
+    /folders-enroll/,
+    "unavailable is not proof of first use",
+  );
+  const oldFresh = fresh()!.props.onClick;
+  await choose("owned-folder-new-library");
   assert.match(visible(), /only if .* never .* enrolled/i);
   assert.match(visible(), /previously had .* or .* unsure.*do not enroll/i);
   assert.match(
@@ -169,6 +200,19 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
     folderCopy.ownedFolderCopy.en.localSetupOpenWrt,
     /approved UUIDs.*without importing.*cannot be upgraded in place/i,
   );
+  const regular = command(linux);
+  const optIn =
+    regular + " --media-profile=mounted-media-v1 --registration-receipt=sha256";
+  const showProfile = byId(profile)!.props.onClick;
+  await choose(profile);
+  assert.equal(command(linux), optIn);
+  assert.equal(host.nodes().filter((n) => n.props.id === linux).length, 1);
+  assert.doesNotMatch(
+    command("owned-folder-local-setup-openwrt"),
+    /registration-receipt/,
+  );
+  assert.match(visible(), /different file systems/i);
+  assert.match(visible(), /registrationSHA256/);
   for (const [locale, copy] of Object.entries(folderCopy.ownedFolderCopy)) {
     mount.props.locale = locale;
     await flush();
@@ -178,13 +222,38 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
     assert.ok(visible().includes(copy.localSetupReview), locale);
     assert.ok(visible().includes(copy.localSetupOpenWrt), locale);
     assert.ok(visible().includes(copy.localSetupOtherLinux), locale);
+    assert.ok(visible().includes(copy.localSetupReceipt), locale);
+    assert.equal(command(linux), optIn);
   }
   mount.props.locale = "en";
   await flush();
+  await choose(profile);
+  assert.equal(command(linux), regular);
+  await choose(profile);
+  mount.props.canCreate = false;
+  await flush();
+  assert.equal(fresh(), undefined);
+  assert.equal(byId(linux), undefined);
+  mount.props.canCreate = true;
+  await flush();
+  assert.ok(fresh());
+  await oldFresh();
+  await showProfile();
+  await flush();
+  assert.equal(byId(linux), undefined);
   assert.equal(
     network.mock.callCount(),
-    3,
+    5,
     "guidance does not start enrollment",
+  );
+  await choose("owned-folder-new-library");
+  await choose(profile);
+  await click(button(folderCopy.ownedFolderCopy.en.refresh));
+  assert.ok(fresh());
+  assert.equal(
+    byId(linux),
+    undefined,
+    "refresh requires a new explicit choice",
   );
   problem = "files_invalid";
   await click(button(folderCopy.ownedFolderCopy.en.refresh));
@@ -203,7 +272,7 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
     undefined,
     "a session change withdraws the prior guide",
   );
-  assert.equal(network.mock.callCount(), 5);
+  assert.equal(network.mock.callCount(), 8);
   assert.equal(
     host.nodes().some((n) => n.type === "form" || n.type === "input"),
     false,

@@ -184,6 +184,35 @@ function clearQuery() {
 }
 const working = ref<"read" | "write" | "">("");
 const status = ref<keyof typeof copy.value | "">("");
+// Missing storage cannot distinguish first use from a disconnected library.
+// A successful listing in this authority rules out first use even after close.
+const knownLibrary = ref(false);
+const firstUse = ref(false);
+const mountedSetup = ref(false);
+const setupOffer = computed(() =>
+  props.scope &&
+  props.canCreate &&
+  opened.value &&
+  !knownLibrary.value &&
+  target.value === "root" &&
+  status.value === "storageUnavailable"
+    ? { scope: props.scope, first: firstUse.value, mounted: mountedSetup.value }
+    : null,
+);
+function clearSetup() {
+  firstUse.value = false;
+  mountedSetup.value = false;
+}
+function chooseSetup(
+  offer: NonNullable<typeof setupOffer.value>,
+  profile = false,
+) {
+  if (setupOffer.value !== offer) return;
+  if (!profile) {
+    if (offer.first) clearSetup();
+    else firstUse.value = true;
+  } else if (offer.first) mountedSetup.value = !offer.mounted;
+}
 const needsRead = ref(false);
 const trashItem = shallowRef<FileItem | null>(null);
 const trashConfirm = ref<HTMLButtonElement>();
@@ -631,6 +660,7 @@ let flight: AbortController | null = null;
 const cancelFolderDownload = shallowRef<(() => Promise<void>) | null>(null);
 
 function reset() {
+  clearSetup();
   clearMediaObservation();
   pendingTrashRead = null;
   requireMount.value = false;
@@ -653,6 +683,7 @@ function reset() {
 watch(
   () => props.scope,
   () => {
+    knownLibrary.value = false;
     opened.value = false;
     reset();
   },
@@ -676,6 +707,7 @@ watch(
 watch(
   () => props.canCreate,
   (allowed) => {
+    if (!allowed) clearSetup();
     if (!allowed && !working.value) trashItem.value = null;
     if (!allowed && requireMount.value) {
       placementEpoch++;
@@ -716,6 +748,7 @@ async function load(
 ) {
   const scope = props.scope;
   if (!scope || !opened.value || working.value) return;
+  clearSetup();
   // Remember only a direct parent proven by this owner's last listing.
   // Refreshing a failed child may retry its read, never a mutation.
   const previous = view.value;
@@ -748,6 +781,7 @@ async function load(
   try {
     const next = await props.list(id, scope, run.signal);
     if (!current(run, scope)) return;
+    knownLibrary.value = true;
     view.value = next;
     needsRead.value = false;
     status.value =
@@ -1563,20 +1597,45 @@ async function prepareDownload(item: FileItem) {
       >
         <summary>{{ copy.localSetupTitle }}</summary>
         <p>{{ copy.localSetupRecover }}</p>
-        <p>{{ copy.localSetupFirst }}</p>
-        <p>{{ copy.localSetupOpenWrt }}</p>
-        <code id="owned-folder-local-setup-openwrt"
-          >start-stop-daemon -S -c happy:happy -x /usr/sbin/happy --
-          folders-enroll --data=/mnt/happy-data/state --owner-input=OWNER_INPUT
-          --media-root=/mnt/happy-user-files
-          --media-profile=mounted-media-v1</code
+        <template
+          v-for="offer in setupOffer ? [setupOffer] : []"
+          :key="offer.scope"
         >
-        <p>{{ copy.localSetupOtherLinux }}</p>
-        <code id="owned-folder-local-setup-linux"
-          >happy folders-enroll --data APP_DATA --owner-input OWNER_INPUT
-          --media-root USER_FILES_MOUNT</code
+          <button
+            type="button"
+            id="owned-folder-new-library"
+            :aria-pressed="offer.first"
+            @click="chooseSetup(offer)"
+          >
+            {{ copy.localSetupNew }}
+          </button>
+          <template v-if="offer.first">
+            <p>{{ copy.localSetupFirst }}</p>
+            <p>{{ copy.localSetupOpenWrt }}</p>
+            <code id="owned-folder-local-setup-openwrt"
+              >start-stop-daemon -S -c happy:happy -x /usr/sbin/happy --
+              folders-enroll --data=/mnt/happy-data/state
+              --owner-input=OWNER_INPUT --media-root=/mnt/happy-user-files
+              --media-profile=mounted-media-v1</code
+            >
+            <p>{{ copy.localSetupOtherLinux }}</p>
+            <button
+              type="button"
+              id="owned-folder-linux-profile"
+              :aria-pressed="offer.mounted"
+              @click="chooseSetup(offer, true)"
+            >
+              {{ copy.localSetupMounted }}
+            </button>
+            <code id="owned-folder-local-setup-linux">{{
+              offer.mounted
+                ? "happy folders-enroll --data APP_DATA --owner-input OWNER_INPUT --media-root USER_FILES_MOUNT --media-profile=mounted-media-v1 --registration-receipt=sha256"
+                : "happy folders-enroll --data APP_DATA --owner-input OWNER_INPUT --media-root USER_FILES_MOUNT"
+            }}</code>
+            <p v-if="offer.mounted">{{ copy.localSetupReceipt }}</p>
+            <p>{{ copy.localSetupReview }}</p>
+          </template></template
         >
-        <p>{{ copy.localSetupReview }}</p>
       </details>
       <button type="button" :disabled="!!working" @click="load(target)">
         {{ copy.refresh }}

@@ -30,8 +30,13 @@ const en = {
     "Only if you know this instance has never been enrolled: on a native Linux installation with management HTTPS, stop Happy before setup. Use the local terminal as Happy’s existing OS user. The input is a private file for the existing Happy owner (file mode 0600, directory mode 0700). Never put a password in the browser, command, or log for this setup.",
   localSetupOpenWrt:
     "OpenWrt with two separate disks: verify that the original writable app and user-files mounts match the approved UUIDs. Use only this command. It creates an empty library without importing files already on the disk. The ordinary command below cannot be upgraded in place to this profile.",
+  localSetupNew: "I confirm this instance has never had a folder library",
   localSetupOtherLinux:
-    "Other native Linux installations: use the ordinary command below.",
+    "Other native Linux installations: the ordinary separate mount is the default. For WAV or MP4 over 16 MiB and up to 32 MiB, choose the media profile now. It requires different file systems for app data and user files, not a bind mount on the same file system. You cannot switch an existing library in place.",
+  localSetupMounted:
+    "Use an independent media volume and request the first registration digest",
+  localSetupReceipt:
+    "Verify mediaRoot and mediaProfile in the local plan. Save registrationSHA256 from the first successful result privately. If the result is lost, do not enroll again.",
   localSetupReview:
     "Replace the placeholders with existing absolute paths. Review the separate writable mount and confirm the exact plan ID. This creates an empty library, not a migration. Resume the existing HTTPS startup and open Files again.",
   unavailable:
@@ -67,7 +72,12 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "仅在确认此实例从未登记文件夹库时使用：Linux 原生实例须已配置管理 HTTPS。设置前停止 Happy，在本机终端使用其原有系统运行用户。为现有 Happy 所有者准备私有输入文件（文件权限 0600，目录权限 0700），不要把密码放进网页、命令或日志。",
     localSetupOpenWrt:
       "OpenWrt 双盘安装：先核对原应用盘和原文件盘已挂载、可写，且 UUID 与批准记录一致。只用下面这条命令。它只建空库，不导入盘上已有的文件；再下方的普通命令创建的库不能原地切换到此模式。",
-    localSetupOtherLinux: "其他 Linux 原生安装：使用下面的普通命令。",
+    localSetupNew: "我确认此实例从未登记过文件夹库",
+    localSetupOtherLinux:
+      "其他原生 Linux 默认使用普通独立挂载。如需上传大于 16 MiB、最大 32 MiB 的 WAV 或 MP4，请在首次登记时选择独立媒体盘。应用数据和用户文件必须分属不同文件系统，不能用同一文件系统的绑定挂载替代。已有库不能原地切换。",
+    localSetupMounted: "选择独立媒体盘并获取首次登记摘要",
+    localSetupReceipt:
+      "请在本机计划中核对 mediaRoot 和 mediaProfile，首次成功后私下保存 registrationSHA256。如回执丢失，请勿重新登记。",
     localSetupReview:
       "用现有绝对路径替换占位符。核对独立可写挂载点，再确认准确的计划 ID。此操作创建空库，不迁移文件。按原 HTTPS 配置启动后，重新进入「文件」。",
     unavailable: "文件夹库不可用。请确认此实例已启用文件夹库。",
@@ -100,7 +110,12 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "僅在確認此執行個體從未登記資料夾庫時使用：Linux 原生執行個體須已設定管理 HTTPS。設定前停止 Happy，在本機終端機使用其原有系統執行帳號。為現有 Happy 擁有者準備私有輸入檔（檔案權限 0600，目錄權限 0700），請勿把密碼放進網頁、命令或記錄。",
     localSetupOpenWrt:
       "OpenWrt 雙碟安裝：先核對原應用磁碟與原檔案磁碟已掛載、可寫入，且 UUID 與核准記錄一致。只用下面這條指令。它只建立空庫，不匯入磁碟上已有的檔案；再下方的一般指令建立的庫不能就地切換至此模式。",
-    localSetupOtherLinux: "其他 Linux 原生安裝：使用下面的一般指令。",
+    localSetupNew: "我確認此實例從未登記過資料夾庫",
+    localSetupOtherLinux:
+      "其他原生 Linux 預設使用一般獨立掛載。如需上傳大於 16 MiB、最大 32 MiB 的 WAV 或 MP4，請在首次登記時選擇獨立媒體碟。應用資料和使用者檔案須分屬不同檔案系統，不能用同一檔案系統的繫結掛載替代。已有庫不能就地切換。",
+    localSetupMounted: "選擇獨立媒體碟並取得首次登記摘要",
+    localSetupReceipt:
+      "請在本機計畫中核對 mediaRoot 與 mediaProfile，首次成功後私下保存 registrationSHA256。如遺失回執，請勿重新登記。",
     localSetupReview:
       "以現有絕對路徑替換佔位符。核對獨立可寫入的掛載點，再確認確切的計畫 ID。此操作建立空庫，不遷移檔案。依原 HTTPS 設定啟動後，重新開啟「檔案」。",
     unavailable: "資料夾庫無法使用。請確認此執行個體已啟用資料夾庫。",
@@ -132,7 +147,12 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "惟確知此例從未登記始可為：Linux 原生之例須已具 HTTPS 管理。先停大喜，以其原有系統帳於本機終端施行。為原有主人備私檔，檔權 0600，所在目權 0700。密語毋入網頁、命令、日誌。",
     localSetupOpenWrt:
       "OpenWrt 分置雙卷者，先驗原應用卷與原檔卷皆已掛且可寫，UUID 合於所准。惟用此令，止立空庫，不納卷中舊檔；若用下列常令立庫，則不可就地改從此式。",
-    localSetupOtherLinux: "其餘 Linux 原生之裝，依下列常令。",
+    localSetupNew: "確知此處未嘗立庫",
+    localSetupOtherLinux:
+      "餘 Linux 原生者，預用常式分掛。欲納逾 16 MiB 而不逾 32 MiB 之 WAV、MP4，必初立時選獨立媒卷。程式與用戶之檔各用異檔系，同系重掛不可代。既立則不可就地改之。",
+    localSetupMounted: "擇獨立媒卷，取初登摘要",
+    localSetupReceipt:
+      "就本機驗 mediaRoot、mediaProfile。初成密存 registrationSHA256。回執若失，勿重登。",
     localSetupReview:
       "以實存之絕對路徑代其符。驗別卷可寫，核其計畫 ID。是立空庫，非移舊檔。依舊 HTTPS 之法啟行，再啟「檔案」。",
     unavailable: "此目庫不可用，請查其已啟否。",
@@ -168,8 +188,14 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "Uniquement si vous savez que cette instance n’a jamais été inscrite : sur une installation Linux native déjà configurée en HTTPS pour la gestion, arrêtez Happy. Utilisez le terminal local avec le compte système habituel de Happy. Préparez un fichier privé pour le propriétaire Happy existant (fichier 0600, dossier 0700). Ne saisissez pas le mot de passe dans le navigateur, la commande ou les journaux.",
     localSetupOpenWrt:
       "OpenWrt avec deux disques distincts : vérifiez que les volumes d’origine, montés en écriture, correspondent aux UUID approuvés. Utilisez uniquement cette commande. Elle crée une bibliothèque vide sans importer les fichiers du disque. La commande ordinaire ci-dessous ne permet pas de passer ensuite à ce profil sur la même bibliothèque.",
+    localSetupNew:
+      "Je confirme que cette instance n’a jamais eu de bibliothèque de dossiers",
     localSetupOtherLinux:
-      "Autres installations Linux natives : utilisez la commande ordinaire ci-dessous.",
+      "Autres Linux natifs : montage séparé ordinaire par défaut. Pour les WAV ou MP4 de plus de 16 Mio et de 32 Mio au maximum, choisissez le profil multimédia dès l’inscription. Les données et les fichiers exigent deux systèmes de fichiers distincts, pas un montage bind sur le même système. Pas de conversion sur place.",
+    localSetupMounted:
+      "Utiliser un volume multimédia indépendant et obtenir l’empreinte initiale",
+    localSetupReceipt:
+      "Vérifiez mediaRoot et mediaProfile dans le plan local. Conservez en lieu sûr registrationSHA256 du premier succès. Ne recommencez pas si le reçu est perdu.",
     localSetupReview:
       "Remplacez les paramètres fictifs par des chemins absolus existants. Vérifiez le point de montage séparé accessible en écriture, puis confirmez l’identifiant exact du plan. Cela crée une bibliothèque vide, sans migration. Redémarrez avec la configuration HTTPS existante, puis rouvrez Fichiers.",
     unavailable:
@@ -205,8 +231,14 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "Nur se vi certe scias, ke ĉi tiu instanco neniam estis registrita: ĉe denaska Linux-instalo jam agordita por HTTPS-administrado, haltigu Happy. Uzu la lokan terminalon kun la ekzistanta sistema konto de Happy. Preparu privatan enigdosieron por la ekzistanta posedanto de Happy (dosiero 0600, dosierujo 0700). Ne metu la pasvorton en la retumilon, komandon aŭ protokolon.",
     localSetupOpenWrt:
       "OpenWrt kun du apartaj diskoj: kontrolu, ke la originalaj skribeblaj aplika kaj dosiera volumoj estas muntitaj kaj kongruas kun la aprobitaj UUID-oj. Uzu nur ĉi tiun komandon. Ĝi kreas malplenan bibliotekon sen importi jamajn dosierojn. Biblioteko kreita per la ordinara komando sube ne povas esti ŝanĝita surloke al ĉi tiu profilo.",
+    localSetupNew:
+      "Mi konfirmas, ke ĉi tiu instanco neniam havis dosierujan bibliotekon",
     localSetupOtherLinux:
-      "Aliaj denaskaj Linuksaj instalaĵoj: uzu la ordinaran komandon sube.",
+      "Aliaj denaskaj Linuksoj: ordinara aparta muntado defaŭlte. Por WAV aŭ MP4 pli grandaj ol 16 MiB ĝis 32 MiB elektu la aŭdvidan profilon ĉe la unua registrado. Aplikaj datumoj kaj dosieroj bezonas malsamajn dosiersistemojn, ne du muntadojn de la sama. Ne eblas poste ŝanĝi la profilon surloke.",
+    localSetupMounted:
+      "Uzi sendependan aŭdvidan volumon kaj ricevi la unuan registran haketaĵon",
+    localSetupReceipt:
+      "Kontrolu mediaRoot kaj mediaProfile en la loka plano. Konservu private registrationSHA256 post la unua sukceso. Se la kvitanco perdiĝas, ne registru denove.",
     localSetupReview:
       "Anstataŭigu la lokokupilojn per ekzistantaj absolutaj vojoj. Kontrolu la apartan skribeblan muntlokon kaj konfirmu la precizan planan identigilon. Tio kreas malplenan kolekton, sen migrado. Restartigu kun la ekzistanta HTTPS-agordo kaj remalfermu Dosierojn.",
     unavailable:
