@@ -1388,11 +1388,18 @@ async function prepareDownload(item: FileItem) {
     status.value = "ready";
   } catch (error) {
     if (current(run, scope)) {
-      const problem = code(error);
+      // Never infer a mount refusal from a network exception's message.
+      const problem =
+        typeof error === "object" &&
+        error !== null &&
+        "status" in error &&
+        error.status === 503 &&
+        "code" in error
+          ? error.code
+          : null;
       if (
-        !larger &&
-        (problem === "files_storage_read_only" ||
-          problem === "files_storage_unavailable")
+        problem === "files_storage_read_only" ||
+        problem === "files_storage_unavailable"
       ) {
         view.value = null;
         needsRead.value = true;

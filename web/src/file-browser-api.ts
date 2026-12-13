@@ -220,7 +220,10 @@ function scopedFileTransport(
       const result = (await decodeFileRecord("error", raw)) as { code: string };
       if (!validFileErrorStatus(result.code, response.status))
         throw Error("files_invalid");
-      throw Object.assign(Error(result.code), { code: result.code });
+      throw Object.assign(Error(result.code), {
+        code: result.code,
+        status: response.status,
+      });
     }
   }
   return {
@@ -431,6 +434,9 @@ function scopedFileTransport(
             if (s.aborted) throw Error("cancelled");
             resume = await requestSuffix();
           }
+          // A mount can go away between the initial response and its range.
+          // Use the same bounded status/code decoder as the initial request.
+          if (resume.status === 503) await checked(resume, wait, own);
           // Do not append a complete 200, unknown/stale ETag or offset.
           if (
             resume.redirected ||
