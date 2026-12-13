@@ -144,6 +144,7 @@ async function scenario(kind){
   const inbound=typeof kind==="string"&&kind.startsWith("cold-inbound-");
   const directSchedule=typeof kind==="string"&&/^direct-(pair|outbound)-/.test(kind);
   const stoppedUpload=directSchedule&&kind.startsWith("direct-outbound-recovery-")?kind.slice("direct-outbound-recovery-".length):"";
+  const revisit=kind?.revisit||(stoppedUpload.startsWith("revisit-")?stoppedUpload.slice(8):"");
   let uploadReceipt, localReceiptOffline=false;
   const direction=directSchedule?kind.split("-")[1]:null;
   const directRoute=direction==="pair"?"pair-schedule/start":"upload-schedule/start";
@@ -426,6 +427,7 @@ async function scenario(kind){
       return response;
     }
     case "list":
+      if(revisit)return result({coverage:"authorized-subset",entries:[]});
       if(navigation)return navigation==="refused"?result({code:"cloud_storage_operation_refused"},409):result({coverage:"authorized-subset",entries:[]});
       if(kind==="preset-read-navigation")return result({coverage:"authorized-subset",entries:[]});
       if(!batch&&!handoff)return reject("unplanned browse");
@@ -819,6 +821,96 @@ async function scenario(kind){
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(revisit){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const zone=verification?panel:pane.querySelector("[data-schedule-direction=outbound]");
+    const q=name=>zone.querySelector("[data-baidu-"+name+"]");
+    const posts=()=>traces.filter(([,m])=>m==="POST").map(([p])=>p.split("/baidu/")[1]);
+    const expected=verification?"verify-pair-receipt":"verify-upload-receipt";
+    const choose=async()=>{
+      await q("scheduled-check").click();
+      const input=q("verify-file-input");
+      assert.ok(input?.isConnected,"a visible original check must open its actual file review");
+      assert.equal(input.files?.length??0,0);
+      const bytes=verification?originalBody:new TextEncoder().encode("hello");
+      input.files=[{name:verification?"original.txt":"local.txt",size:bytes.length,arrayBuffer:async()=>bytes.slice().buffer}];
+      input.listeners.change();
+      return q("verify-file-run");
+    };
+    const original=q("scheduled-check");
+    assert.ok(original?.isConnected);
+    const run=["picked","sent","done","spent"].includes(revisit)?await choose():null;
+    let pending;
+    if(revisit==="sent"){pending=run.click();await verificationReached;}
+    if(revisit==="done"||revisit==="spent")await run.click();
+    await pane.querySelector("[data-action=baidu-browse]").click();
+    for(const fn of intervals)await fn();
+    await tick();
+    if(pending){releaseVerification();await pending;}
+    if(revisit==="spent"){
+      assert.ok(q("verify-account-unverified"));
+      assert.equal(q("scheduled-refresh-status"),null);
+      assert.equal(q("scheduled-check"),null);
+      assert.deepEqual(posts(),[expected]);
+      return;
+    }
+    if(revisit==="done")assert.equal(q("verify-file-result")?.dataset.baiduVerifyFileResult,"equal");
+    const sent=revisit==="sent"||revisit==="done";
+    if(revisit==="same"&&q("scheduled-check"))await choose();
+    const refresh=q("scheduled-refresh-status");
+    assert.ok(refresh?.isConnected,"a retired verifier needs an explicit status read");
+    await original.listeners.click();
+    if(run)await run.listeners.click();
+    assert.equal(q("verify-file-input"),null);
+    assert.deepEqual(posts(),sent?[expected]:[]);
+    if(revisit==="owner")invalidGrant="owner";
+    if(revisit==="grant")grant=grantB;
+    if(revisit==="folder")setupFolder="/changed";
+    if(revisit==="job"||revisit==="scope"){
+      const change=revisit==="job"?{checkUploadReceiptRevision:"d".repeat(48)}:{source:"other"};
+      if(verification)pairReceipt={...pairReceipt,...change};
+      else uploadReceipt={active:false,state:"check-remote",source:"root",destination:"/approved",
+        checkUploadName:"local.txt",checkUploadReceiptRevision:"c".repeat(48),...change};
+    }
+    if(revisit==="late"){
+      holdPairRefresh=true;
+      const old=refresh.click();
+      await tick();
+      await pane.querySelector("[data-action=baidu-browse]").click();
+      releasePairRefresh();
+      await old;
+      assert.equal(q("scheduled-check"),null);
+      await refresh.listeners.click();
+      assert.equal(q("scheduled-check"),null);
+      assert.deepEqual(posts(),[]);
+      await q("scheduled-refresh-status").click();
+      await choose();
+      assert.deepEqual(posts(),[]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    const before=traces.length;
+    await refresh.click();
+    const job=verification?"pair-schedule/status":"upload-schedule/status";
+    const exact=!["scope","job"].includes(revisit);
+    assert.deepEqual(traces.slice(before).map(([path,m])=>[path.split("/baidu/")[1],m]),
+      [[job,"GET"],...(exact?[["status","GET"]]:[])]);
+    const denied=["owner","grant","folder","job","scope"].includes(revisit);
+    if(denied){
+      assert.equal(q("scheduled-check"),null);
+      assert.equal(q("verify-file-input"),null);
+    }else{
+      const fresh=await choose();
+      assert.notEqual(fresh,run);
+      if(!sent){
+        await fresh.click();
+        assert.equal(q("verify-file-result")?.dataset.baiduVerifyFileResult,"equal");
+      }
+    }
+    assert.deepEqual(posts(),sent||!denied?[expected]:[]);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(navigation){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const mode=navigation==="inbound"?"inbound":direction;
@@ -3773,6 +3865,12 @@ for(const mode of ["unavailable","empty","active","retry","grant","late","absent
 
 for(const mode of ["current","reference","changed-before","changed-after","retired","expired","other","redirect","unavailable","incomplete"])
   test("Baidu compare source pins the reviewed directory: "+mode,()=>scenario("compare-source-"+mode));
+
+for(const direction of ["pair","outbound"])
+  for(const revisit of ["same","picked","done","owner","grant","folder","job","scope",...(direction==="pair"?["sent","spent","late"]:[])])
+    test("Baidu "+direction+" rechecks the original scheduled receipt after browsing: "+revisit,()=>scenario(direction==="pair"?
+      {verify:"equal",revisit,refreshWhileVerifying:revisit==="sent",accountAtVerification:revisit==="spent"}:
+      "direct-outbound-recovery-revisit-"+revisit));
 
 for(const direction of ["pair","outbound"])
   for(const mode of ["browse","refused","away","folder","review","approved","sent",...(direction==="pair"?["inbound"]:[])])

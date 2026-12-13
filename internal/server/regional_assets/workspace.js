@@ -864,6 +864,10 @@
             // refresh can replace a spent verifier for the same exact receipt.
             if(entry&&refreshBinding&&scheduledCheck===refreshBinding&&name){
               if(statusReply.status!==200||statusReply.redirected||result.active!==false)return;
+              if(refreshBinding.afterBrowse&&refreshBinding.receiptRevision!==receiptRevision){
+                clearBaiduScheduleCheck();
+                return;
+              }
               // A different revision can only offer a separate, blank check.
               // The same revision cannot change its scope in place.
               if(refreshBinding.receiptRevision===receiptRevision&&changed){
@@ -1326,6 +1330,26 @@
         // A new cloud listing invalidates the folder review, even if the
         // listing fails. Leave a dispatched mutation and its receipt alone.
         if(provider!=="baidu"||scheduleMutation||baiduEditFenced())return;
+        // Browsing also retires the page-bound scheduled verifier. Keep a
+        // completed verdict visible but never carry over a selected file.
+        const binding=scheduledCheck, opener=openBaiduScheduleCheck;
+        const entry=schedulePanel.querySelector("[data-baidu-scheduled-recovery]");
+        if(binding&&entry?.querySelector("[data-baidu-scheduled-check], [data-baidu-verify-file-input], [data-baidu-scheduled-refresh-status]")){
+          binding.afterBrowse=true;
+          if(entry.querySelector("[data-baidu-verify-file-result], [data-baidu-scheduled-refresh-status]")){
+            const file=entry.querySelector("[data-baidu-verify-file-input]");
+            (file?.parentElement||file)?.remove();
+            entry.querySelector("[data-baidu-verify-file-run]")?.remove();
+            entry.querySelector("[data-baidu-scheduled-refresh-status]")?.remove();
+          }else entry.replaceChildren();
+          const refresh=button(entry,t("baiduScheduledRefreshStatus"),async()=>{
+            if(!refresh.isConnected||binding!==scheduledCheck||opener!==openBaiduScheduleCheck||
+               !scheduleConnected||baiduDisconnect||
+               scheduleMutation||baiduEditFenced()||scheduleActive)return;
+            await showScheduledImport(binding);
+          });
+          refresh.dataset.baiduScheduledRefreshStatus="";
+        }
         const pick=schedulePanel.querySelector("[data-schedule-target]");
         if(!pick?.children.length)return;
         schedulePick++;
