@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -154,6 +155,76 @@ def read_previous(args, receipt, pin, fd=None, stamps=None):
     return versions.pop()
 
 
+def archived_inputs(args, source, inputs, work):
+    # An inventory's original path/sourcePath fields belong to the producer.
+    # Only the fixed local archive and evidence names are opened here.
+    root, native, spk, check = args.native_archives, builder.native, builder.spk, pair.check
+    need = spk.need
+    evidence = root/"native-evidence"/("happy-"+args.native_version)
+    names = native.archive_names(args.native_version, linux_only=True)[1]
+    archives = dict(zip(ARCHES, (root/name for name in names)))
+    paths = [root, evidence.parent, evidence, *archives.values(),
+             *(evidence/(a+"-"+kind+".json") for a in ARCHES for kind in ("inventory","product","helper"))]
+
+    def snapshot():
+        result = {}
+        for path in paths:
+            st = path.lstat()
+            valid = stat.S_ISDIR(st.st_mode) if path in paths[:3] else stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+            need(valid and not st.st_mode & 0o022 and path.resolve(strict=True) == path,
+                 "unsafe native input")
+            result[path] = spk.META.stamp(st)
+        return result
+
+    initial = snapshot()
+    shared = None
+    offline = dict(GOPROXY="off", GONOPROXY="none", GOENV="off", GOFLAGS="", GOWORK="off", GOTELEMETRY="off")
+    saved = {name: os.environ.get(name) for name in offline}
+    try:
+        os.environ.update(offline)
+        for arch, archive in archives.items():
+            pin, inventory_pin = getattr(args, arch+"_native_pins")
+            need(all(spk.valid(spk.DIGEST, value) for value in (pin, inventory_pin)), "invalid archive pins")
+            request = inputs[arch]
+            row = dict(platform="linux", architecture=arch, path=str(archive), sha256=pin,
+                       nativeInventorySHA256=inventory_pin)
+            proof = check["artifact"](row, source["sourceCommit"], source["sourceTree"], request.binary_sha256, None)
+            observed = proof["_linuxShared"]
+            need(observed[0] == source["sourceDateEpoch"] and (shared is None or shared == observed),
+                 "Linux build epochs or unit templates differ")
+            shared = observed
+            dest = work/arch
+            dest.mkdir(mode=0o700)
+            with tarfile.open(archive, "r:gz") as bundle:
+                for kind, name, expected in (("product","happy",request.binary_sha256),
+                                             ("helper","happy-native",proof["helperSHA256"])):
+                    path = dest/name
+                    with check["select"](bundle, name, 64 << 20) as stream, path.open("xb") as out:
+                        data = stream.read((64 << 20)+1)
+                        need(spk.pinned(data) == expected and out.write(data) == len(data), "program changed")
+                        del data
+                    if kind == "product":
+                        path.chmod(0o755)
+                    # Inspect Go metadata only; never run the archive's executables.
+                    compiler, settings = native.build_metadata(path, "linux", arch, source, kind)
+                    record = native.closed_json(evidence/(arch+"-"+kind+".json"))
+                    need(compiler == record["goVersion"] and settings == record["buildSettings"]
+                         and native.digest(path) == expected, "compiled Linux metadata differs")
+            request.binary = dest/"happy"
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def stable():
+        need(snapshot() == initial, "native build inputs changed")
+
+    stable()
+    return stable
+
+
 def prepare(args):
     native, spk = builder.native, builder.spk
     native.package_request([args.native_version])
@@ -168,6 +239,13 @@ def prepare(args):
         version = next_release(previous_release(args), feature)
     else:
         spk.need(version is not None and feature is None, "explicit version required")
+    archived = getattr(args, "native_archives", None) is not None
+    spk.need(all((getattr(args, arch+"_native_pins", None) is not None) == archived for arch in ARCHES),
+             "both archive and inventory pins are required only with --native-archives")
+    if archived:
+        root = args.native_archives
+        spk.need(root.is_absolute() and root.resolve(strict=True) == root and not output.is_relative_to(root),
+                 "separate canonical native archive directory required")
     source = native.source_identity()
     inputs = {}
     for arch in ARCHES:
@@ -175,12 +253,17 @@ def prepare(args):
         spk.need(spk.META.identifiers("Happy", version, target, minimum)
                  and spk.META.PAYLOAD_MACHINE.get(target) == spk.MACHINES[arch]
                  and spk.valid(spk.DIGEST, pin), "invalid approved product pin or DSM target")
-        product = native.verified_program(builder.ROOT, args.native_version, arch, "product", source)
-        spk.need(product["sha256"] == pin, "native product differs from approved ELF")
-        inputs[arch] = argparse.Namespace(binary=Path(product["path"]), binary_sha256=pin,
+        binary = None
+        if not archived:
+            product = native.verified_program(builder.ROOT, args.native_version, arch, "product", source)
+            spk.need(product["sha256"] == pin, "native product differs from approved ELF")
+            binary = Path(product["path"])
+        inputs[arch] = argparse.Namespace(binary=binary, binary_sha256=pin,
             icons=args.icons, version=version, dsm_arch=target, minimum_dsm=minimum,
             revision=source["sourceCommit"], tree=source["sourceTree"])
     with tempfile.TemporaryDirectory(prefix=".happy-dsm-review-", dir=output.parent) as tmp:
+        if archived:
+            stable = archived_inputs(args, source, inputs, Path(tmp))
         ready = Path(tmp)/"pair"
         ready.mkdir(mode=0o700)
         proposals = {}
@@ -203,12 +286,19 @@ def prepare(args):
                      "DSM icons changed during preparation")
             spk.read_stage(directory/"stage", review)
         spk.need(native.source_identity() == source, "source changed during DSM preparation")
+        if archived:
+            stable()
         pair.publish(ready, output)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--native-version", action=builder.PairInput, required=True)
+    parser.add_argument("--native-archives", type=Path, action=builder.PairInput,
+                        help="use this transferred Linux package directory instead of local build products")
+    for arch in ARCHES:
+        parser.add_argument("--"+arch+"-native-pins", nargs=2, action=builder.PairInput,
+                            metavar=("ARCHIVE_SHA256", "INVENTORY_SHA256"))
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--version", action=builder.PairInput, help="common DSM package version")
     group.add_argument("--next-after", nargs=2, action=builder.PairInput, metavar=("DSM_PAIR_JSON", "REVIEWED_SHA256"),
@@ -227,7 +317,7 @@ def main(argv=None):
         parser.error("--next-feature requires a predecessor")
     try:
         prepare(args)
-    except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, RecursionError,
+    except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, RuntimeError,
             zlib.error, subprocess.SubprocessError):
         parser.exit(1, "DSM pair preparation refused: check version, predecessor, targets (DSM 7.0-40314 or later), ELF approvals, source, native build and output\n")
     print("Unapproved DSM inputs: amd64/review.json and arm64/review.json. Review both stages separately.")

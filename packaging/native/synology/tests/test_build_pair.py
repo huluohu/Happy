@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -355,6 +356,129 @@ class Pair(unittest.TestCase):
         (self.root/"bin/packages/happy-v1-linux-arm64/happy").write_bytes(b"stale")
         with self.assertRaises(ValueError):
             prepare.prepare(args)
+        self.assertFalse(args.output.exists())
+
+    def archive_inputs(self):
+        prepare, args = self.prepare_inputs()
+        native = self.native
+        root = args.native_archives = self.f.base/"transferred"
+        evidence = root/"native-evidence/happy-v1"
+        evidence.mkdir(parents=True)
+        original = native.subprocess.check_output.side_effect
+
+        def metadata(argv, **kwargs):
+            self.assertEqual(os.environ.get("GOPROXY"), "off")
+            result = original(argv, **kwargs)
+            if Path(argv[-1]).name == "happy-native":
+                return result.replace(native.PROGRAM_PATHS["product"], native.PROGRAM_PATHS["helper"])
+            return result
+
+        for arch in ("amd64","arm64"):
+            source = native.closed_json(native.record_path(self.root, "v1", arch, "product"))
+            product = Path(source["path"]).read_bytes()
+            identity = dict(arch=arch, os="linux", sourceCommit=fixture.REV, sourceTree=fixture.TREE,
+                            goVersion=source["goVersion"], cgoEnabled=False, isa="v1" if arch=="amd64" else "v8.0")
+            inv = dict(format="happy-native-inventory-v1", sourceDateEpoch=100,
+                       payloadFiles=[], compatibilityFiles=[], predecessors=[])
+            files = {"happy":product, "happy-native":product+b"helper", "happy.service.in":b"unit\n"}
+            manifest = dict(identity, files=[])
+            for name, data in files.items():
+                mode = 0o644 if name == "happy.service.in" else 0o755
+                item = dict(path=name, mode=mode, size=len(data), sha256=fixture.sha(data))
+                manifest["files"].append(item)
+                if mode == 0o644:
+                    inv["payloadFiles"].append(dict(item, sourcePath="/absent/old-host/"+name))
+                    continue
+                kind = "product" if name=="happy" else "helper"
+                command = ["sh","scripts/go.sh","build","-trimpath","-buildvcs=true","-ldflags","-s -w",
+                           "-o",name,"./"+native.PROGRAM_PATHS[kind].split("/",2)[2]]
+                record = dict(source, path="/absent/old-host/"+name, kind=kind, size=len(data),
+                              command=command, sha256=item["sha256"])
+                proof = evidence/(arch+"-"+kind+".json")
+                proof.write_bytes(native.json_bytes(record))
+                inv[kind] = dict(identity, path=record["path"], sha256=item["sha256"],
+                                 verificationSHA256=native.digest(proof))
+            inventory = evidence/(arch+"-inventory.json")
+            inventory.write_bytes(native.json_bytes(inv))
+            package = root/f"happy-native-v1-linux-{arch}.tar.gz"
+            with tarfile.open(package, "w:gz") as tar:
+                for name, data in {**files, "manifest.json":native.json_bytes(manifest)}.items():
+                    info = tarfile.TarInfo(name)
+                    info.mode = 0o755 if name in ("happy","happy-native") else 0o644
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+            setattr(args, arch+"_native_pins", [native.digest(package), native.digest(inventory)])
+        for path in (root, *root.rglob("*")):
+            path.chmod(0o700 if path.is_dir() else 0o600)
+        self.root.rename(self.f.base/"retired-checkout")
+        self.enterContext(patch.object(native.subprocess, "check_output", side_effect=metadata))
+        return prepare, args
+
+    def test_transferred_native_archives_reach_reviewed_pair_without_old_host(self):
+        prepare, args = self.archive_inputs()
+        cli = ["--native-version", "v1", "--version", args.version, "--icons", str(args.icons),
+               "--output", str(args.output), "--native-archives", str(args.native_archives)]
+        replay = ["--reviewed-stages", str(args.output), "--output", str(self.args.output)]
+        for arch in ("amd64","arm64"):
+            cli.extend(["--"+arch, *getattr(args, arch), "--"+arch+"-native-pins",
+                        *getattr(args,arch+"_native_pins")])
+            replay.extend(["--"+arch, str(args.output/arch/"review.json"), getattr(self.args,arch)[1]])
+        before = os.environ.get("GOPROXY")
+        with contextlib.redirect_stdout(io.StringIO()):
+            prepare.main(cli)
+            self.assertEqual(self.native.subprocess.check_output.call_count, 4)
+            self.assertEqual(os.environ.get("GOPROXY"), before)
+            self.assertEqual(set(os.listdir(args.output)), {"amd64","arm64"})
+            self.assertFalse(any(args.output.rglob("*.spk")))
+            pair.main(replay)
+        self.assertEqual(len(list(self.args.output.glob("*.spk"))), 2)
+
+    def test_transferred_native_archives_refuse_wrong_or_incomplete_approvals(self):
+        prepare, args = self.archive_inputs()
+        def reject():
+            with self.assertRaises((OSError, ValueError)):
+                prepare.prepare(args)
+            self.assertFalse(args.output.exists())
+        for key, value in (("arm64_native_pins",None), ("amd64_native_pins",args.arm64_native_pins),
+                           ("native_archives",None), ("amd64_native_pins",[args.amd64_native_pins[0],"0"*64]),
+                           ("arm64", [*args.arm64[:2], args.amd64[2]])):
+            with self.subTest(key=key), patch.object(args,key,value):
+                reject()
+        with patch.object(self.native,"source_identity",return_value=dict(
+                sourceCommit=fixture.REV, sourceTree="c"*40, sourceDateEpoch=100)):
+            reject()
+        with patch.object(self.native,"source_identity",return_value=dict(
+                sourceCommit=fixture.REV, sourceTree=fixture.TREE, sourceDateEpoch=101)):
+            reject()
+        with patch.object(args,"output",args.native_archives/"do-not-write"):
+            reject()
+        proof = args.native_archives/"native-evidence/happy-v1/arm64-helper.json"
+        proof.write_bytes(proof.read_bytes()+b" ")
+        reject()
+
+    def test_transferred_native_archives_refuse_wrong_role_and_late_replacement(self):
+        prepare, args = self.archive_inputs()
+        original = self.native.subprocess.check_output.side_effect
+        def wrong(argv, **kwargs):
+            return original(argv, **kwargs).replace(self.native.PROGRAM_PATHS["helper"],
+                                                     self.native.PROGRAM_PATHS["product"])
+        with patch.object(self.native.subprocess, "check_output", side_effect=wrong):
+            with self.assertRaises(ValueError):
+                prepare.prepare(args)
+        self.assertFalse(args.output.exists())
+        step = pair.builder.stage.prepare
+        def replace(request):
+            result = step(request)
+            if request.output.name == "arm64":
+                path = args.native_archives/"happy-native-v1-linux-amd64.tar.gz"
+                path.rename(self.f.base/"retained-archive")
+                path.write_bytes((self.f.base/"retained-archive").read_bytes())
+                path.chmod(0o600)
+            return result
+        with patch.object(pair.builder.stage,"prepare",side_effect=replace) as called:
+            with self.assertRaisesRegex(ValueError,"inputs changed"):
+                prepare.prepare(args)
+            self.assertEqual(called.call_count,2)
         self.assertFalse(args.output.exists())
 
     def stages(self):

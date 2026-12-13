@@ -111,6 +111,28 @@ python3 -IB packaging/native/synology/prepare-pair.py \
   --output "$REVIEW_DIR"
 ```
 
+If the Linux build was transferred from another workstation, use a clean
+checkout of the **same commit**, with the pinned Go toolchain already
+installed for metadata inspection. In a private directory outside the
+checkout, retain both `happy-native-$NATIVE_VERSION-linux-{amd64,arm64}.tar.gz`
+archives and the original `native-evidence/happy-$NATIVE_VERSION/` subdirectory
+with each architecture's `-inventory.json`, `-product.json` and `-helper.json`.
+Keep exact bytes and names, single-link regular files, no symlinks or
+group/other write permissions. Do not edit paths inside these records.
+Add all three options below to the prepare command, retaining both approved
+ELF hashes, target settings and the original native version:
+
+```sh
+  --native-archives "$TRANSFERRED_PACKAGES" \
+  --amd64-native-pins "$APPROVED_AMD64_ARCHIVE_SHA256" "$APPROVED_AMD64_INVENTORY_SHA256" \
+  --arm64-native-pins "$APPROVED_ARM64_ARCHIVE_SHA256" "$APPROVED_ARM64_INVENTORY_SHA256"
+```
+
+Use independently approved archive and inventory hashes. The original
+build host is not accessed. The output contains only unapproved stages.
+After separate review of both, use the `--reviewed-stages` build command
+below, **not** the local build-record command.
+
 For the same two DSM targets, you can replace `--version "$PACKAGE_VERSION"`
 above with `--next-after "$PREVIOUS_DSM_PAIR_JSON" "$APPROVED_PAIR_SHA256"`.
 Use the independently approved SHA-256 of the previous `dsm-pair.json`
