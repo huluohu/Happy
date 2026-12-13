@@ -1,5 +1,6 @@
 """Offline copy of committed HTTPS settings; no router or UCI writes."""
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -37,6 +38,37 @@ class DisabledRestore(unittest.TestCase):
         self.assertIn(b"error:", result.stderr)
         self.assertEqual(result.stdout, b"")
         self.assertNotIn(ORIGINAL, result.stderr)
+
+    @unittest.skipUnless(hasattr(os, "memfd_create"), "Linux anonymous output required")
+    def test_short_write_is_not_a_successful_disabled_copy(self):
+        # Bound only the disposable child's anonymous output; no router or disk.
+        runner = (
+            "import resource, runpy, sys; "
+            "limit = int(sys.argv.pop(1)); sys.argv.pop(0); "
+            "resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit)); "
+            "runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+        disabled = ORIGINAL.replace(b"enabled '1'", b"enabled '0'")
+        for limit in (len(disabled), disabled.index(b"\toption user_files_uuid"), 0):
+            # At zero capacity use buffered stdout so the failure occurs on flush.
+            flags = ["-u"] if limit else []
+            with self.subTest(limit=limit), os.fdopen(os.memfd_create("disabled-copy"), "w+b") as out:
+                result = subprocess.run(
+                    [*CLI[:2], *flags, "-c", runner, str(limit), CLI[2],
+                     "--backup-sha256", hashlib.sha256(ORIGINAL).hexdigest(),
+                     "--approved-app-uuid", APP, "--approved-files-uuid", FILES, "--approved-port", "17007"],
+                    input=ORIGINAL, stdout=out, stderr=subprocess.PIPE, timeout=5,
+                )
+                out.seek(0)
+                saved = out.read()
+                self.assertEqual(saved, disabled[:limit])
+                if limit == len(disabled):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    again = run(saved)
+                    self.assertEqual((again.returncode, again.stdout), (0, disabled), again.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"incomplete", result.stderr)
 
     def test_exact_copy_and_existing_disabled_guard(self):
         result = run()

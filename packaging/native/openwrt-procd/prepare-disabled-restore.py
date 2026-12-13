@@ -82,7 +82,13 @@ This copy proves neither a successful restore nor working TLS.""",
             options[key] = options[key].lower()
     if options != expected:
         parser.error("expected the approved HTTPS storage layout")
-    sys.stdout.buffer.write(data.replace(b"\toption enabled '1'\n", b"\toption enabled '0'\n"))
+    disabled = data.replace(b"\toption enabled '1'\n", b"\toption enabled '0'\n")
+    try:
+        if sys.stdout.buffer.write(disabled) != len(disabled):
+            raise SystemExit("incomplete disabled copy; discard output")
+        sys.stdout.buffer.flush()
+    except OSError:
+        raise SystemExit("incomplete disabled copy; discard output") from None
 
 
 if __name__ == "__main__":
