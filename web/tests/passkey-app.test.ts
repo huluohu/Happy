@@ -62,7 +62,10 @@ function setup(t: test.TestContext, options: any = {}) {
       return {
         ...copy(golden.view),
         version: executed ? 1 : 0,
-        devices: executed ? golden.view.devices : [],
+        devices:
+          executed && state.ownerStamp === "c".repeat(64)
+            ? golden.view.devices
+            : [],
       };
     if (action === "enroll-begin") return copy(golden.registration);
     if (action === "enroll-preview") return copy(golden.plan);
@@ -87,6 +90,8 @@ function setup(t: test.TestContext, options: any = {}) {
     calls.push({ path, body: copy(body ?? null) });
     if (path === "auth/mode") return { kind: "local-account" };
     if (path === "state") {
+      if (executed && options.interruptState)
+        throw new APIError("request_failed");
       if (!authenticated || options.stateFailure)
         throw new APIError("unauthorized");
       return copy(state);
@@ -381,3 +386,98 @@ test("lost passkey reply can find a later original job without repeating the cha
   assert.equal(x.calls.filter((c) => c.path === "passkey/execute").length, 1);
   assert.equal(x.calls.filter((c) => c.path === "passkey/receipt").length, 1);
 });
+
+for (const mode of ["confirmed", "pending", "other owner"] as const)
+  test(
+    "passkey page independently recovers interrupted state read · " + mode,
+    async (t) => {
+      let answered = mode !== "pending";
+      const options = {
+        interruptState: true,
+        expose: ["stateReadStatus"],
+        receipt: async () => {
+          if (!answered) throw new APIError("request_failed");
+          return copy(golden.job);
+        },
+      };
+      const x = setup(t, options);
+      await prepare(x);
+      await apply(x);
+      await until(() => x.root().stateReadStatus.value === "failed");
+      await flush();
+      const before = x.calls.length;
+      assert.ok(!x.h.nodes().some((n) => n.props.id === "passkey-prepare"));
+      assert.equal(text(x.h.id("passkey-refresh-devices")), "Check current session");
+      await click(x.h.id("passkey-refresh-devices"));
+      await flush();
+      assert.deepEqual(
+        x.calls.slice(before).map((c) => c.path),
+        ["state"],
+        "failed account refresh requires only a fresh session check",
+      );
+      assert.equal(x.root().stateReadStatus.value, "failed");
+      options.interruptState = false;
+      if (mode === "other owner") {
+        x.state.sessionStamp = "d".repeat(64);
+        x.state.ownerStamp = "e".repeat(64);
+      }
+      await click(x.h.id("passkey-refresh-devices"));
+      await flush();
+      assert.equal(x.root().stateReadStatus.value, "current");
+      if (mode === "other owner") {
+        assert.ok(
+          !x.h.nodes().some((n) => n.props.id === "passkey-inventory-query"),
+        );
+        assert.ok(
+          !x.h
+            .nodes()
+            .some((n) => n.text?.includes("Original operation confirmed")),
+        );
+        assert.ok(
+          !x.h
+            .nodes()
+            .some((n) => n.props.id === "passkey-read-" + golden.job.planId),
+        );
+      } else {
+        assert.deepEqual(
+          x.calls.slice(before).map((c) => c.path),
+          ["state", "state"],
+        );
+        if (mode === "pending") {
+          answered = true;
+          assert.equal(x.root().mutations.unknown, true);
+          await click(x.h.id("passkey-read-" + golden.job.planId));
+          await flush();
+          assert.equal(
+            x.calls.filter((c) => c.path === "passkey/receipt").length,
+            2,
+          );
+        } else {
+          await click(x.h.id("passkey-refresh-devices"));
+          await flush();
+          assert.deepEqual(
+            x.calls.slice(before).map((c) => c.path),
+            ["state", "state", "passkey/devices"],
+          );
+          assert.equal(
+            x.calls.filter((c) => c.path === "passkey/receipt").length,
+            1,
+          );
+        }
+        assert.equal(x.root().mutations.unknown, false);
+        assert.ok(
+          x.h
+            .nodes()
+            .some((n) => n.text?.includes("Original operation confirmed")),
+        );
+        assert.ok(
+          x.h.nodes().some((n) => n.props.id === "passkey-inventory-query"),
+        );
+      }
+      for (const action of ["enroll-begin", "enroll-preview", "execute"])
+        assert.equal(
+          x.calls.filter((c) => c.path === "passkey/" + action).length,
+          1,
+        );
+    },
+  );

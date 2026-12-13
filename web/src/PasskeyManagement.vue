@@ -39,6 +39,7 @@ const props = defineProps<{
   locale: Locale;
   jobs: unknown[];
   stateReading?: boolean;
+  stateFailed?: boolean;
   recoveries: PasskeyRecovery[];
   request: PasskeyTransport;
   browser?: PasskeyBrowserAdapter;
@@ -109,6 +110,7 @@ const chosen = computed(() =>
 const held = computed(
   () =>
     !readable.value ||
+    props.stateFailed ||
     !view.value ||
     props.externallyBlocked ||
     busy.value ||
@@ -236,8 +238,24 @@ function mergeEvidence() {
   records.value = [...map.values()];
   discover();
 }
+function refreshDevices() {
+  if (
+    !alive ||
+    !readable.value ||
+    props.stateReading ||
+    reading.value ||
+    busy.value ||
+    review.value
+  )
+    return;
+  // A failed account read closes the device transport. Only the operator
+  // requests this session check; a later click reads the device list.
+  if (props.stateFailed) emit("refresh");
+  else return load();
+}
 async function load() {
-  if (!readable.value || reading.value || busy.value) return;
+  if (!readable.value || props.stateFailed || reading.value || busy.value)
+    return;
   const ticket = gate.begin(),
     c = scope();
   controller?.abort();
@@ -614,6 +632,8 @@ async function readReceipt(e: PasskeyRecovery) {
     !readable.value ||
     busy.value ||
     reading.value ||
+    props.stateFailed ||
+    props.stateReading ||
     e.ownerStamp !== props.ownerStamp ||
     !e.jobId ||
     ambiguous.value.has(key)
@@ -683,6 +703,18 @@ watch(
     phase.value = null;
     error.value = notice.value = null;
     if (old) void cancelKnown(old);
+  },
+  { flush: "sync" },
+);
+watch(
+  () => props.stateFailed,
+  (failed) => {
+    if (!failed || review.value) return;
+    view.value = null;
+    updatingView = true;
+    selected.value = "";
+    password.value = "";
+    updatingView = false;
   },
   { flush: "sync" },
 );
@@ -771,10 +803,10 @@ onUnmounted(() => {
     <button
       id="passkey-refresh-devices"
       type="button"
-      :disabled="!readable || busy || reading || !!review"
-      @click="load"
+      :disabled="!readable || stateReading || busy || reading || !!review"
+      @click="refreshDevices"
     >
-      {{ t("refresh") }}
+      {{ stateFailed ? t("checkSession") : t("refresh") }}
     </button>
     <template v-if="view"
       ><p>
@@ -927,7 +959,9 @@ onUnmounted(() => {
         </button>
       </form>
     </template>
-    <p v-else-if="!reading">{{ t("unavailable") }}</p>
+    <p v-else-if="error && !reading && !stateFailed && !stateReading">
+      {{ t("unavailable") }}
+    </p>
     <ApprovalReview
       v-if="review"
       :locale="locale"
@@ -998,6 +1032,8 @@ onUnmounted(() => {
             :disabled="
               busy ||
               reading ||
+              stateFailed ||
+              stateReading ||
               !e.jobId ||
               ambiguous.has(passkeyRecoveryKey(e))
             "

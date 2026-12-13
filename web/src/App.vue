@@ -11444,6 +11444,7 @@ onUnmounted(() => {
             :jobs="state.jobs"
             :recoveries="passkeyRecoveries"
             :state-reading="stateReadStatus === 'reading'"
+            :state-failed="stateReadStatus === 'failed'"
             :request="passkeyAdapter"
             v-on="passkeyEvents()"
           />
