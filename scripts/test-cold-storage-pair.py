@@ -316,7 +316,23 @@ class UpgradePinnedStorage(unittest.TestCase):
             with self.subTest(case=case):
                 self.exercise(case)
 
-    def exercise(self, case):
+    def test_standard_upgrade_guards_both_sides_of_retag(self):
+        for phase in ("before", "after"):
+            for fault in ("restarted", "finish-drift"):
+                with self.subTest(phase=phase, fault=fault):
+                    self.exercise("standard", phase=phase, fault=fault)
+
+    def test_standard_upgrade_keeps_the_exact_cold_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other, _ = pack(Path(tmp), "b", b"other cold generation")
+            self.exercise("standard", pair=pack(Path(tmp), "a", b"original generation"))
+            for phase in ("before", "after"):
+                for member in ("app.tgz", "media.tgz", "manifest.json"):
+                    with self.subTest(phase=phase, member=member), tempfile.TemporaryDirectory() as root:
+                        pair = pack(Path(root), "a", b"original generation")
+                        self.exercise("standard", phase=phase, fault=member, pair=pair, other=other)
+
+    def exercise(self, case, *, phase=None, fault=None, pair=None, other=None):
         t = upgrade_tool
         old, new = "sha256:" + "1" * 64, "sha256:" + "2" * 64
         source, target = "3" * 64, "4" * 64
@@ -340,6 +356,12 @@ class UpgradePinnedStorage(unittest.TestCase):
         ports = {port + "/tcp": [{"HostIp": "127.0.0.1", "HostPort": port}]}
         current, status, tagged = source, "running", old
         changes, rendered = [], []
+        validate_original = t.PAIR.validate_pair
+        private_parent = t.PAIR.private_parent
+
+        def replace_member(when):
+            if pair and phase == when:
+                shutil.copyfile(other / fault, pair[0] / fault)
 
         def snapshot(path):
             image = pins[path]
@@ -365,6 +387,12 @@ class UpgradePinnedStorage(unittest.TestCase):
                 changed = "verified" in changes and current == source
                 started = "2026-12-11T00:10:00.123456789Z"
                 finished = "2026-12-11T00:10:00.123456790Z"
+                if changed and fault and phase == ("after" if "tag" in changes else "before"):
+                    if fault == "restarted":
+                        started = "2026-12-11T00:10:01Z"
+                        finished = "2026-12-11T00:10:02Z"
+                    if fault == "finish-drift":
+                        finished = "2026-12-11T00:10:01Z"
                 if changed and case == "restarted":
                     started = finished
                 if changed and case == "finish-drift":
@@ -443,6 +471,7 @@ class UpgradePinnedStorage(unittest.TestCase):
             if op == ["image", "tag", new, tag] and standard:
                 changes.append("tag")
                 tagged = new
+                replace_member("after")
                 return b""
             if op == ["container", "start", target]:
                 changes.append("start")
@@ -453,9 +482,17 @@ class UpgradePinnedStorage(unittest.TestCase):
         def backup(cid, *args, **kwargs):
             self.assertEqual((cid, status), (source, "exited"))
             changes.append("backup")
+            if pair:
+                return pair
             return Path("/fixture/backup/happy-pair.12345678"), "5" * 64
 
         def validate(path, digest):
+            if pair:
+                self.assertEqual((path, digest), (str(pair[0]), pair[1]))
+                validate_original(path, digest)
+                if "verified" not in changes:
+                    changes.append("verified")
+                return
             self.assertEqual((path, digest), ("/fixture/backup/happy-pair.12345678", "5" * 64))
             if "verified" in changes:
                 if case == "late-backup":
@@ -466,6 +503,8 @@ class UpgradePinnedStorage(unittest.TestCase):
                 raise ValueError("bad pair")
 
         def save_record(path, name, payload):
+            if name == "intent.json":
+                replace_member("before")
             if name == "start-pending.json" and case in ("late-network", "late-engine"):
                 changes.append("pending")
 
@@ -476,14 +515,39 @@ class UpgradePinnedStorage(unittest.TestCase):
                                source_pin=None if standard else before, target_pin=None if standard or case == "missing" else after,
                                private_parent="/fixture/backup", apply=case != "preview", resume_on_backup_refusal=False)
         with (patch.object(t, "docker_connection", return_value=(["docker"], {})),
-              patch.object(t.PAIR, "private_parent", side_effect=Path), patch.object(t, "ambient_matches"),
+              patch.object(t.PAIR, "private_parent", side_effect=lambda p: Path(p) if p == "/fixture/backup" else private_parent(p)),
+              patch.object(t, "ambient_matches"),
               patch.object(t, "host_identity", return_value=(10, 20)), patch.object(t, "engine_identity", side_effect=engine),
               patch.object(t, "storage_lock", return_value=nullcontext()), patch.object(t.PIN, "snapshot", side_effect=snapshot),
               patch.object(t.PAIR, "backup", side_effect=backup), patch.object(t.PAIR, "validate_pair", side_effect=validate),
               patch.object(t.PAIR, "make_private", return_value=Path("/fixture/backup/receipt")),
               patch.object(t.PAIR, "sync_dir"), patch.object(t, "save_record", side_effect=save_record) as save, redirect_stdout(io.StringIO())):
+            if standard:
+                # Exercise the real CLI with a controlled Engine driver. A
+                # late refusal must never retag back, recreate or resume.
+                run_upgrade = t.upgrade
+                argv = [UPGRADE.origin, "--source-container", source, "--image", new,
+                        "--private-parent", args.private_parent, "--apply", "--resume-on-backup-refusal"]
+                output, error = io.StringIO(), io.StringIO()
+                with (patch.object(sys, "argv", argv), patch.object(t.os, "umask"),
+                      patch.object(t, "upgrade", side_effect=lambda request: run_upgrade(request, execute=execute)),
+                      redirect_stdout(output), patch.object(sys, "stderr", error)):
+                    code = t.main()
+                self.assertEqual(code, int(bool(fault)), error.getvalue())
+                if fault:
+                    self.assertEqual(changes, ["stop", "backup", "verified"] + (["tag"] if phase == "after" else []))
+                    self.assertEqual(tagged, new if phase == "after" else old)
+                    self.assertEqual((current, status), (source, "exited"))
+                    self.assertEqual(save.call_count, 1)
+                    self.assertNotIn("storage_upgrade_healthy", output.getvalue())
+                    if not pair:
+                        self.assertIn("source_epoch_changed", error.getvalue())
+                    return
+                result = json.loads(output.getvalue().splitlines()[-1])
+
             if case in ("apply", "preview", "standard"):
-                result = t.upgrade(args, execute=execute)
+                if not standard:
+                    result = t.upgrade(args, execute=execute)
                 if case == "preview":
                     self.assertEqual((result["status"], set(rendered), changes), ("storage_upgrade_ready", {old, new}, []))
                     return

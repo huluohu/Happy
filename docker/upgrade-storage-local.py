@@ -590,9 +590,9 @@ def upgrade(args, *, execute=run):
             print(PREVIEW_SCOPE, file=sys.stderr, flush=True)
             return {"status": "storage_upgrade_ready", "project": project, "port": port, "container": source}
 
-        def unchanged():
+        def unchanged(expected_tag=old_info):
             need(model == rendered() and verify_network() == network and engine_identity(call) == engine
-                 and (pinned or image_info(tag) == old_info), "upgrade_preflight_changed")
+                 and (pinned or image_info(tag) == expected_tag), "upgrade_preflight_changed")
             verify_app_volume()
 
         unchanged()
@@ -654,20 +654,23 @@ def upgrade(args, *, execute=run):
         PAIR.sync_dir(parent)
         print(json.dumps({"status": "storage_upgrade_backup_verified", "path": str(pair), "receipt": str(location),
                           "manifestSHA256": digest, "originalImage": old_image}), flush=True)
-        if pinned:
-            PAIR.validate_pair(str(pair), digest)
+
+        def require_cold_source(expected_tag):
             # A restart followed by a clean exit may leave the same container
             # and mounts but a newer generation than the cold backup.
-            unchanged()
+            PAIR.validate_pair(str(pair), digest)
+            unchanged(expected_tag)
             exclusive(source)
             now = check(source, old_image, "exited")["State"]
             need(started and stopped["FinishedAt"] and now["StartedAt"] == started
                  and now["FinishedAt"] == stopped["FinishedAt"], "source_epoch_changed")
-        else:
-            check(source, old_image, "exited")
-            exclusive(source)
-            unchanged()
+
+        require_cold_source(old_info)
+        if not pinned:
             call("image", "tag", image, tag)
+            # Retagging is a separate effect. On a late refusal, leave the
+            # stopped container and the recovery record for operator review.
+            require_cold_source((image, arch))
             need(image_info(tag) == (image, arch), "project_image_tag_changed")
         call(*compose_for(image), "create", "--no-build", "--pull", "never", "--force-recreate", "happy", timeout=75)
         target = selected(image)
