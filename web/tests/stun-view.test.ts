@@ -1258,3 +1258,81 @@ test("only a current direct STUN execution can be stopped before its history row
     });
   }
 });
+
+test("STUN keeps the exact submitted terminal result visible outside the selected history slice", async (t) => {
+  for (const mode of ["submit", "recover", "timeout", "session", "owner", "identity", "mismatch", "page", "filter"]) {
+    await t.test(mode, async (t) => {
+      const plan = {
+        id: "1".repeat(48), actor: "owner", digest: "d".repeat(64),
+        operation: "stun.binding", version: 2, identityVersion: 1,
+        before: config, after: config, expires: "2099-01-01T00:00:00Z", cancelled: false,
+      };
+      const terminal = {
+        ...job, id: "2".repeat(48), planId: plan.id, digest: plan.digest, version: 2,
+        service: mode === "mismatch" ? "not-approved" : config.name,
+        ...(mode === "timeout" ? { status: "failed", code: "stun_timeout", stun: undefined } : {}),
+      };
+      const previous = Array.from({ length: 21 }, (_, i) => ({
+        ...job, service: "earlier", id: "earlier-" + i, planId: "other-" + i,
+        stun: { ...job.stun, mapped: "127.0.0.1:23455" },
+      }));
+      const calls: string[] = [];
+      const host = harness(async (path) => {
+        calls.push(path);
+        if (path === "stun/probe-preview") return plan;
+        if (path === "stun/probe-execute") return terminal;
+        assert.equal(path, "stun/probe-result");
+        return terminal;
+      }, undefined, { components: ["./ConfigurationReview.vue", "./ObservationHistoryControls.vue"] });
+      const m = host.mount("StunView.vue", {
+        locale: "en", active: true, blocked: false,
+        state: {
+          version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+          sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
+          services: [config], jobs: previous,
+        },
+        recovery: mode === "submit" ? null : { plan, key: "original", jobId: terminal.id },
+      });
+      t.after(() => m.app.unmount());
+      await flush();
+      if (mode !== "page") await set(host.id("stun-history-service"), "earlier");
+      if (mode !== "filter") await click(host.id("stun-history-next"));
+      if (mode === "submit") {
+        await click(host.id("stun-probe-" + config.name));
+        await click(host.nodes().find((n) => n.type === "button" && n.text?.trim() === messages.en.execute)!);
+      } else await click(host.id("stun-receipt"));
+      const shown = () => host.nodes().filter((n) => n.props["data-observation-id"] === terminal.id).length;
+      assert.equal(host.id("stun-history-service").value, mode === "page" ? "" : "earlier");
+      assert.equal(host.id("stun-history-next").props.disabled, mode !== "filter");
+      assert.equal(shown(), mode === "mismatch" ? 0 : 1);
+      assert.equal(host.nodes().some((n) => n.text?.includes(job.stun.mapped)), !["mismatch", "timeout"].includes(mode));
+      if (mode === "timeout") assert.ok(host.nodes().some((n) => n.text?.includes(messages.en.stunTimeout)));
+      if (mode === "mismatch") {
+        assert.ok(host.id("stun-receipt"));
+      } else if (mode === "filter") {
+        await set(host.id("stun-history-service"), "");
+        assert.equal(shown(), 1);
+        await set(host.id("stun-history-service"), "earlier");
+        assert.equal(shown(), 0);
+      } else if (["session", "owner", "identity"].includes(mode)) {
+        m.props.state = {
+          ...m.props.state,
+          [mode === "identity" ? "identityVersion" : mode + "Stamp"]: mode === "identity" ? 2 : "c".repeat(64),
+        };
+        await flush();
+        assert.equal(shown(), 0);
+      } else {
+        m.props.state = { ...m.props.state, jobs: [...previous, terminal] };
+        await flush();
+        assert.equal(shown(), 1);
+        await click(host.id("stun-history-previous"));
+        assert.equal(shown(), mode === "page" ? 1 : 0);
+        await set(host.id("stun-history-service"), "earlier");
+        assert.equal(shown(), 0);
+        await set(host.id("stun-history-service"), "");
+        assert.equal(shown(), 1, "the matching page never duplicates the result");
+      }
+      assert.deepEqual(calls, mode === "submit" ? ["stun/probe-preview", "stun/probe-execute"] : ["stun/probe-result"]);
+    });
+  }
+});

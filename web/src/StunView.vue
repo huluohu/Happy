@@ -81,7 +81,27 @@ const history = computed(() =>
     approval.submitted ? (approval.plan?.id ?? "") : "",
   ),
 );
-const jobs = computed(() => [...history.value.pinned, ...history.value.rows]);
+// A newly settled probe may fall outside the selected service or page.
+// Keep only its identity, never a second copy of the mapped address.
+const recentBinding = ref("");
+const recentReceipt = computed(() => {
+  if (!recentBinding.value || !props.state.canWrite) return;
+  const receipt = observedJobs.value.find(
+    (j) => bindingKey(j) === recentBinding.value &&
+      (j.status === "succeeded" || j.status === "failed"),
+  );
+  if (receipt && !history.value.rows.some((j) => j.id === receipt.id) &&
+      !history.value.pinned.some((j) => j.id === receipt.id))
+    return receipt;
+});
+const jobs = computed(() => [
+  ...history.value.pinned,
+  ...(recentReceipt.value ? [recentReceipt.value] : []),
+  ...history.value.rows,
+]);
+watch([historyService, historyPage], () => {
+  recentBinding.value = "";
+}, { flush: "sync" });
 watch(
   historyService,
   () => {
@@ -95,6 +115,11 @@ const pending = computed(() =>
   ),
 );
 const owner = computed(() => props.state.canWrite === true);
+let submittedHere = owner.value && approval.submitted ? approval.plan?.id : undefined;
+watch(owner, () => {
+  submittedHere = undefined;
+  recentBinding.value = "";
+}, { flush: "sync" });
 const held = computed(
   () =>
     !props.active ||
@@ -333,7 +358,11 @@ function accept(j: Job) {
     earlyTerminal.value = j;
   }
   result.value = j;
+  const ownProbe = submittedHere === approval.plan.id && approval.submitted &&
+    owner.value && reviewed.kind === "stun" && j.operation === "stun.binding";
   if (approval.resolve(j)) {
+    if (ownProbe) recentBinding.value = bindingKey(j);
+    submittedHere = undefined;
     notice.value = status(j);
     error.value = j.code ?? "";
     if (
@@ -374,6 +403,8 @@ async function execute() {
     approval.key === payload.key;
   busy.value = true;
   error.value = "";
+  if (probe) recentBinding.value = "";
+  submittedHere = probe ? plan.id : undefined;
   approval.submitted = true;
   evidence();
   try {
@@ -680,6 +711,8 @@ watch(
   () => {
     // Presentation/configuration updates and partial history reads cannot
     // withdraw exact terminal evidence within the same authenticated scope.
+    submittedHere = undefined;
+    recentBinding.value = "";
     earlyRun.value = null;
     verifiedTerminals.value.clear();
     earlyTerminal.value = null;
@@ -921,6 +954,7 @@ onUnmounted(() => {
         :data-observation-id="job.id"
         class="surface"
       >
+        <strong v-if="job === recentReceipt">{{ t("accessReceipt") }}</strong>
         <p class="technical-wrap">
           <template v-if="job.service">
             <code>{{ job.service }}</code> ·
