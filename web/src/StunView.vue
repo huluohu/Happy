@@ -256,6 +256,20 @@ function sameRule(candidate: Spec | null, spec: Spec) {
     candidate.enabled === spec.enabled
   );
 }
+// Generic configuration is an upsert: a new or copied route must still
+// be absent, and editing must retain the one exact original profile.
+function routeMatches(name: string, before: Spec | null) {
+  const matches = props.state.services.filter((row) => row.name === name);
+  return before
+    ? matches.length === 1 && sameRule(matches[0]!, before)
+    : matches.length === 0;
+}
+function formMatches(plan: Plan) {
+  return (
+    (plan.before ? sameRule(selected.value, plan.before) : !selected.value) &&
+    sameRule(stunPayload(draft, selected.value), plan.after)
+  );
+}
 async function prepare(s?: Spec) {
   if (held.value || approval.plan) return;
   if (!s) {
@@ -272,16 +286,7 @@ async function prepare(s?: Spec) {
     identity = props.state.identityVersion ?? 0;
   launcher = s ? "stun-probe-" + s.name : "stun-preview";
   const token = gate.begin(version, identity);
-  // Generic preview is an upsert. New/copy may never select an existing
-  // service implicitly, and edits retain the original route while queued.
-  const stillSelected = () => {
-    const matches = props.state.services.filter(
-      (row) => row.name === spec.name,
-    );
-    return before
-      ? matches.length === 1 && sameRule(matches[0]!, before)
-      : matches.length === 0;
-  };
+  const stillSelected = () => routeMatches(spec.name, before);
   if (!stillSelected()) {
     error.value = before ? "stunChanged" : "stunNameTaken";
     if (!before) document.getElementById("stun-name")?.focus();
@@ -345,7 +350,8 @@ function accept(j: Job) {
     (approval.jobId && approval.jobId !== j.id)
   )
     return;
-  const reviewed = approval.plan.after;
+  const plan = approval.plan,
+    reviewed = plan.after;
   if (
     approval.submitted &&
     reviewed.kind === "stun" &&
@@ -369,8 +375,20 @@ function accept(j: Job) {
       j.status === "succeeded" &&
       j.operation !== "stun.binding" &&
       reviewed.name === draft.name
-    )
-      selected.value = snapshot(reviewed);
+    ) {
+      // Settle the original save, but never adopt its old profile as the
+      // editor's base after the dashboard has already moved on.
+      const current =
+        (props.state.version === plan.version &&
+          routeMatches(reviewed.name, plan.before)) ||
+        (props.state.version === j.version &&
+          routeMatches(reviewed.name, reviewed));
+      if (current && formMatches(plan)) selected.value = snapshot(reviewed);
+      else {
+        notice.value = null;
+        error.value = "stunChanged";
+      }
+    }
     emit("recovery", approval.recovery());
     emit("receipt", "");
   } else evidence();
@@ -392,7 +410,7 @@ async function execute() {
     l = lease(),
     plan = approval.plan,
     probe = plan.operation === "stun.binding",
-    queued = probe ? gate.begin(plan.version, identityVersion ?? 0) : null;
+    queued = gate.begin(plan.version, identityVersion ?? 0);
   const sameSubmission = () =>
     alive &&
     props.state.sessionStamp === sessionStamp &&
@@ -410,31 +428,25 @@ async function execute() {
   try {
     const j = await authenticationTransaction(
       async () => {
-        if (queued) {
-          // The owner-authentication lock may outlive the plan or its view.
-          // Only a never-dispatched request can be released by this check.
-          if (!sameSubmission() || approval.jobId) return;
-          const expires = Date.parse(plan.expires);
-          const expired = !Number.isFinite(expires) || Date.now() >= expires;
-          const matches = props.state.services.filter(
-            (row) => row.name === plan.after.name,
-          );
-          if (
-            expired ||
-            !props.active ||
-            !owner.value ||
-            props.blocked ||
-            props.state.writeBlocked ||
-            pending.value ||
-            !gate.accepts(queued, props.state.version, identityVersion ?? 0) ||
-            !plan.after.enabled ||
-            matches.length !== 1 ||
-            !sameRule(matches[0]!, plan.after)
-          ) {
-            clear();
-            error.value = expired ? "approval_expired" : "stunChanged";
-            return;
-          }
+        // Only a never-dispatched request can be released here. An
+        // observed job belongs to receipt recovery, not a second execute.
+        if (!sameSubmission() || approval.jobId) return;
+        const expires = Date.parse(plan.expires);
+        const expired = !Number.isFinite(expires) || Date.now() >= expires;
+        if (
+          expired ||
+          !props.active ||
+          !owner.value ||
+          props.blocked ||
+          props.state.writeBlocked ||
+          pending.value ||
+          !gate.accepts(queued, props.state.version, identityVersion ?? 0) ||
+          !routeMatches(plan.after.name, probe ? plan.after : plan.before) ||
+          (probe ? !plan.after.enabled : !formMatches(plan))
+        ) {
+          clear();
+          error.value = expired ? "approval_expired" : "stunChanged";
+          return;
         }
         return api<Job>(probe ? "stun/probe-execute" : "execute", payload);
       },

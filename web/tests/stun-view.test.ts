@@ -1336,3 +1336,155 @@ test("STUN keeps the exact submitted terminal result visible outside the selecte
     });
   }
 });
+
+test("STUN configuration must still match its reviewed route when an owner save leaves the queue", async (t) => {
+  for (const change of [
+    "changed profile",
+    "changed form",
+    "new collision",
+    "owner",
+    "session",
+    "role",
+    "inactive",
+    "late replacement",
+    "removed",
+    "version",
+    "read only",
+    "leave-return",
+    "other write",
+    "expired",
+    "observed",
+    "edit",
+    "new",
+  ] as const) {
+    await t.test(change, async (t) => {
+      const wait = Promise.withResolvers<void>();
+      const paths: string[] = [],
+        receipts: string[] = [];
+      const response = Promise.withResolvers<void>();
+      const creating = change.startsWith("new");
+      const until = Date.parse("2099-01-01T00:00:00Z");
+      let now = until - 1000;
+      const host = harness(
+        async (path, body) => {
+          paths.push(path);
+          if (path === "preview")
+            return {
+              version: 2,
+              identityVersion: 1,
+              id: "setup",
+              actor: "owner",
+              digest: "d".repeat(64),
+              before: creating ? null : config,
+              after: body,
+              expires: new Date(until).toISOString(),
+              cancelled: false,
+            };
+          if (path === "execute") {
+            if (change === "late replacement") await response.promise;
+            return {
+              id: "saved",
+              planId: "setup",
+              version: 3,
+              status: "succeeded",
+            };
+          }
+          assert.fail(path);
+        },
+        async (action, current) => {
+          if (paths.length) await wait.promise;
+          if (current && !current()) throw Error("authentication_superseded");
+          return action();
+        },
+        {
+          components: ["./ConfigurationReview.vue"],
+          globals: {
+            Date: class extends Date {
+              static now() {
+                return now;
+              }
+            },
+          },
+        },
+      );
+      const mounted = host.mount("StunView.vue", {
+        locale: "en",
+        active: true,
+        blocked: false,
+        recovery: null,
+        onReceipt: (id: string) => receipts.push(id),
+        state: {
+          version: 2,
+          identityVersion: 1,
+          canWrite: true,
+          writeBlocked: false,
+          sessionStamp: "a".repeat(64),
+          ownerStamp: "b".repeat(64),
+          services: [structuredClone(config)],
+          jobs: [],
+        },
+      });
+      t.after(() => mounted.app.unmount());
+      const button = (label: string) =>
+        host
+          .nodes()
+          .find((n) => n.type === "button" && n.text?.trim() === label)!;
+      if (creating) await set(host.id("stun-name"), "new-route");
+      else await click(button(messages.en.stunEdit));
+      await set(host.id("stun-server"), "[::1]:16675");
+      await host
+        .nodes()
+        .find((n) => n.type === "form")!
+        .props.onSubmit({ preventDefault() {} });
+      await flush();
+      const pending = click(button(messages.en.execute));
+      await flush();
+      assert.deepEqual(paths, ["preview"]);
+      assert.equal(receipts.at(-1), "setup");
+      const state = mounted.props.state;
+      if (change === "changed form")
+        await set(host.id("stun-server"), "[::1]:16789");
+      if (change === "owner") state.ownerStamp = "c".repeat(64);
+      if (change === "session") state.sessionStamp = "c".repeat(64);
+      if (change === "role") state.canWrite = false;
+      if (change === "inactive") mounted.props.active = false;
+      if (change === "changed profile")
+        state.services[0].stun.transport = "udp";
+      if (change === "new collision")
+        state.services.push({ ...config, name: "new-route" });
+      if (change === "removed") state.services = [];
+      if (change === "version") state.version++;
+      if (change === "read only") state.writeBlocked = true;
+      if (change === "leave-return") {
+        mounted.props.active = false;
+        await flush();
+        mounted.props.active = true;
+      }
+      if (change === "other write") mounted.props.blocked = true;
+      if (change === "expired") now = until;
+      if (change === "observed")
+        state.jobs = [{ id: "saved", planId: "setup", status: "running" }];
+      await flush();
+      wait.resolve();
+      if (change === "late replacement") {
+        await flush();
+        assert.deepEqual(paths, ["preview", "execute"]);
+        state.version = 4;
+        state.services[0].stun.server = "[::1]:16888";
+        await flush();
+        response.resolve();
+      }
+      await pending;
+      await flush();
+      const valid =
+        change === "edit" || change === "new" || change === "late replacement";
+      assert.deepEqual(paths, valid ? ["preview", "execute"] : ["preview"]);
+      if (change === "session" || change === "owner") return;
+      assert.equal(receipts.at(-1), change === "observed" ? "setup" : "");
+      if (change === "late replacement")
+        assert.equal(host.id("stun-error").text, messages.en.stunChanged);
+      if (change === "observed") assert.ok(host.id("stun-receipt"));
+      else if (!valid) assert.ok(host.id("stun-error").text);
+    });
+  }
+});
