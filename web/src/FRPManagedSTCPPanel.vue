@@ -322,10 +322,11 @@ async function send(kind: "read" | "review" | "confirm") {
               : {}),
           });
     const retiring = kind === "confirm" && selected === "retire";
-    if (retiring) {
-      receiving = true;
-      retired = undefined;
-    }
+    // A start includes a reviewed resume. Do not abort it on backgrounding
+    // or race an in-flight launch with a foreground snapshot of the old ledger.
+    const launching = kind === "confirm" && selected === "start";
+    if (launching || retiring) receiving = true;
+    if (retiring) retired = undefined;
     const signal = AbortSignal.any([
       c.signal,
       AbortSignal.timeout(kind === "confirm" ? 48000 : 10000),
@@ -345,6 +346,7 @@ async function send(kind: "read" | "review" | "confirm") {
     });
     if ([401, 403, 404, 409].includes(response.status)) {
       if (c !== scope) return;
+      if (launching) refreshAfterReceipt = false;
       dropPair();
       if (!sameOwner(c)) return;
       // The native owner route may be temporarily unavailable after a
@@ -372,7 +374,7 @@ async function send(kind: "read" | "review" | "confirm") {
         : await response.json();
     if (signal.aborted) throw Error();
     if (retiring && sameOwner(c)) retired = result;
-    if (retiring && refreshAfterReceipt) return;
+    if ((launching || retiring) && refreshAfterReceipt) return;
     if (!valid(c)) return;
     if (kind === "read") {
       if (result.status === "prepare" || result.status === "prepared") {
@@ -512,7 +514,7 @@ function reset() {
 }
 function visibilityChanged() {
   if (!receiving) return reset();
-  // Backgrounding expires controls and snapshots, not a dispatched retirement.
+  // Clear controls and snapshots, not a dispatched start or retirement.
   // Wait for it before issuing a single foreground GET; never replay the POST.
   dismiss();
   state.value = undefined;
