@@ -178,6 +178,68 @@ class BuildSPK(unittest.TestCase):
         os.mkfifo(hook, 0o755)
         self.refused(pin,"unsafe_input")
 
+    def test_interrupted_spk_publication_remains_recoverable_without_stage(self):
+        pin = self.pin()
+        # Exit the CLI exactly when its output exists but before the
+        # private workspace can be unwound, including by finalizers.
+        script = """
+import os, runpy, sys, tempfile
+original = tempfile.TemporaryDirectory.__exit__
+def cut(work, *args):
+    if os.path.isfile(sys.argv[-1]):
+        os._exit(79)
+    return original(work, *args)
+tempfile.TemporaryDirectory.__exit__ = cut
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        cut = subprocess.run([sys.executable, "-IBS", "-c", script, str(ENTRY), "--stage", str(self.stage),
+                              "--review", str(self.review), "--review-sha256", pin, "--output", str(self.out)],
+                             capture_output=True, timeout=8)
+        self.assertEqual(cut.returncode, 79, cut.stderr)
+        self.stage.rename(self.base/"offline")
+        source = self.out.read_bytes()
+        output = self.base/"retained.spk"
+
+        def recover():
+            return subprocess.run([sys.executable, "-IBS", str(ENTRY), "--retained-spk", str(self.out),
+                                   "--retained-sha256", sha(source), "--retained-dsm-arch", "geminilake",
+                                   "--review", str(self.review), "--review-sha256", pin, "--output", str(output)],
+                                  capture_output=True, timeout=8)
+
+        result = recover()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output.read_bytes(), source)
+        for path in (self.out, output):
+            info = path.lstat()
+            self.assertEqual((info.st_nlink, info.st_mode & 0o7777), (1, 0o600))
+        output.rename(self.base/"complete.spk")
+        os.link(self.out, self.base/"foreign-link")
+        refused = recover()
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn(b"unsafe_input", refused.stderr)
+        self.assertFalse(output.exists())
+
+    def test_spk_late_competitor_is_not_replaced(self):
+        spec = importlib.util.spec_from_file_location("spk", ENTRY)
+        spk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(spk)
+        reviewed = spk.review_input(self.review, self.pin())
+        content = spk.read_stage(self.stage, reviewed)
+        publish = spk.publish_spk
+
+        def competing_output(candidate, destination):
+            self.assertEqual(candidate.stat().st_mode & 0o7777, 0o600)
+            self.assertFalse(destination.exists())
+            destination.write_bytes(b"other")
+            publish(candidate, destination)
+
+        with patch.object(spk, "publish_spk", side_effect=competing_output) as race:
+            with self.assertRaises(FileExistsError):
+                spk.assemble(self.out, content)
+            race.assert_called_once()
+        self.assertEqual(self.out.read_bytes(), b"other")
+
     def test_no_clobber_and_bad_review_pin(self):
         pin=self.pin()
         self.refused("0"*64,"review")

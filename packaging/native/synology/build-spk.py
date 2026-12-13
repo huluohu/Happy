@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Assemble an unsigned DSM 7 SPK from independently reviewed staging inputs."""
 import argparse
+import ctypes
 import gzip
 import hashlib
 import importlib.util
@@ -228,6 +229,17 @@ def validate_payload(raw, r):
          "payload path descends through a file")
 
 
+def publish_spk(candidate, output):
+    # A transient second hard link would make an interrupted publication
+    # unusable as a retained package. Move the sole name without clobbering.
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    need(rename is not None, "SPK publication requires renameat2(RENAME_NOREPLACE)")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(-100, os.fsencode(candidate), -100, os.fsencode(output), 1):
+        raise OSError(ctypes.get_errno(), "could not publish SPK without replacement")
+
+
 def assemble(output, content, *, expected=None):
     need(output.is_absolute() and output.suffix == ".spk" and output.parent.resolve(strict=True) == output.parent,
          "output must be an absolute .spk path in a canonical directory")
@@ -262,12 +274,12 @@ def assemble(output, content, *, expected=None):
             need(seen == FILES | {"conf", "scripts"}, "SPK readback roster differs")
         with candidate.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            os.fchmod(stream.fileno(), 0o600)
             os.fsync(stream.fileno())
         # A retained package must reproduce exactly, including the outer tar
         # header order and padding. Never publish a merely similar replacement.
         need(expected is None or digest == expected, "reconstructed SPK differs from retained release")
-        candidate.chmod(0o600)
-        os.link(candidate, output)
+        publish_spk(candidate, output)
         return digest
 
 

@@ -81,19 +81,19 @@ class Pair(unittest.TestCase):
 
     def test_pair_never_exposes_first_spk_before_publishing_the_set(self):
         output = self.args.output
-        link = pair.os.link
+        publish = pair.builder.spk.publish_spk
 
-        def observe(src, dst, **kwargs):
-            # A client restoring an older package into a visible but incomplete
-            # result must not be able to race the second SPK's publication.
-            first = output/"Happy-1.2-7-geminilake.spk"
-            if Path(dst).parent == output and first.exists() and not (output/"dsm-pair.json").exists():
-                first.unlink()
-                first.write_bytes(b"stale")
-            return link(src, dst, **kwargs)
+        def observe(src, dst):
+            # Neither individual SPK is visible to readers before the
+            # complete private pair and its receipt are published.
+            self.assertFalse(os.path.lexists(output))
+            publish(src, dst)
+            self.assertEqual(dst.lstat().st_nlink, 1)
+            self.assertFalse(os.path.lexists(output))
 
-        with patch.object(pair.os, "link", side_effect=observe):
+        with patch.object(pair.builder.spk, "publish_spk", side_effect=observe) as observed:
             pair.build(self.args)
+        self.assertEqual(observed.call_count, 2)
         receipt = json.loads((output/"dsm-pair.json").read_bytes())
         for row in receipt["artifacts"]:
             self.assertEqual(fixture.sha(Path(row["path"]).read_bytes()), row["sha256"])
