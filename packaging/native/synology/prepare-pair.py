@@ -73,6 +73,28 @@ def previous_release(args):
         os.close(fd)
 
 
+def predecessor_lifecycle(content, prior):
+    # These pairs claim Happy-generated callbacks, not arbitrary reviewed
+    # shell scripts. Compare their original bodies, never execute them or
+    # substitute the lifecycle from the newer checkout.
+    spk = builder.spk
+    identity = set()
+    for hook in spk.HOOKS:
+        raw = content["scripts/"+hook][1]
+        prefix = ('#!/bin/sh\n[ -x /usr/bin/python3 ] || exit 4\n'
+                  f'exec /usr/bin/python3 -IBS - {hook} {prior["binarySHA256"]} ').encode()
+        header, sep, body = raw.partition(b'"$@" <<\'HAPPY_PY\'\n')
+        versioned = prefix + prior["version"].encode() + b" "
+        spk.need(sep and header in (prefix, versioned) and body.endswith(b"\nHAPPY_PY\n"),
+                 "predecessor lifecycle invocation differs")
+        code = body.removesuffix(b"HAPPY_PY\n")
+        spk.need(code.strip() and b"HAPPY_PY" not in code.splitlines(),
+                 "invalid predecessor lifecycle body")
+        identity.add((header == versioned, spk.pinned(code)))
+    spk.need(len(identity) == 1, "inconsistent predecessor lifecycle")
+    return identity.pop()
+
+
 def read_previous(args, receipt, pin, fd=None, stamps=None):
     spk = builder.spk
     if fd is None:
@@ -89,7 +111,7 @@ def read_previous(args, receipt, pin, fd=None, stamps=None):
              and len(set(pair_doc["binaries"].values())) == 2
              and type(pair_doc["artifacts"]) is list and len(pair_doc["artifacts"]) == 2,
              "invalid predecessor pair")
-    versions, digests = set(), set()
+    versions, digests, lifecycles = set(), set(), set()
     for arch, row in zip(ARCHES, pair_doc["artifacts"]):
         spk.need(type(row) is dict and set(row) == {"architecture", "platform", "path", "sha256"}
                  and row["platform"] == "dsm" and row["architecture"] == arch
@@ -124,9 +146,11 @@ def read_previous(args, receipt, pin, fd=None, stamps=None):
                      binarySHA256=pair_doc["binaries"][arch])
         spk.validate_stage(content, prior)
         spk.validate_payload(content["package.tgz"][1], prior)
+        lifecycles.add(predecessor_lifecycle(content, prior))
         versions.add(info["version"])
         del content
     spk.need(len(versions) == 1, "predecessor DSM versions differ")
+    spk.need(len(lifecycles) == 1, "predecessor lifecycle differs between architectures")
     return versions.pop()
 
 

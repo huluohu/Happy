@@ -495,6 +495,54 @@ class Pair(unittest.TestCase):
     def test_separate_output_for_relocated_pair(self):
         self.check_separate_output(self.relocated_pair, "--relocated-predecessor")
 
+    def check_predecessor_hooks(self, fixture, option):
+        prepare, args, receipt = fixture()
+        spk = pair.builder.spk
+        rows = json.loads(receipt.read_bytes())
+        paths = [receipt.parent/Path(row["path"]).name for row in rows["artifacts"]]
+        originals = [spk.read_pinned_archive(path, row["sha256"], generated=True)
+                     for path, row in zip(paths, rows["artifacts"])]
+        hook = "scripts/preuninst"
+
+        def reapprove(contents):
+            for path, row, content in zip(paths, rows["artifacts"], contents):
+                path.unlink()
+                row["sha256"] = spk.assemble(path, content)
+            receipt.write_bytes(self.native.json_bytes(rows))
+            getattr(args, option)[1] = self.native.digest(receipt)
+
+        def legacy(content):
+            return {k: (mode, raw.replace(b' 1.2-7 "$@"', b' "$@"', 1) if k.startswith("scripts/") else raw)
+                    for k, (mode, raw) in content.items()}
+
+        left, right = originals
+        self.assertEqual(prepare.previous_release(args), "1.2-7")
+        for reason, changed in (
+                ("other-elf", {hook: left[hook]}),
+                ("other-action", {hook: right["scripts/preinst"]}),
+                ("other-version", {hook: (0o755, right[hook][1].replace(b' 1.2-7 "$@"', b' 1.2-9 "$@"', 1))}),
+                ("other-body", {k: (mode, raw.replace(b"\nHAPPY_PY\n", b"\n# different\nHAPPY_PY\n"))
+                                for k, (mode, raw) in right.items() if k.startswith("scripts/")}),
+                ("mixed-generation", legacy(right))):
+            with self.subTest(reason=reason):
+                reapprove([left, right | changed])
+                with self.assertRaisesRegex(ValueError, "lifecycle"):
+                    prepare.previous_release(args)
+        # An older generated wrapper omitted the release argument on every
+        # hook. The inspected bodies are opaque data, never run here.
+        reapprove([legacy(left), legacy(right)])
+        self.assertNotEqual(legacy(left)[hook], left[hook])
+        self.assertEqual(prepare.previous_release(args), "1.2-7")
+        prepare.prepare(args)
+        for arch in ("amd64", "arm64"):
+            self.assertEqual(json.loads((args.output/arch/"review.json").read_bytes())["version"], "1.2-8")
+
+    def test_predecessor_hooks_original(self):
+        self.check_predecessor_hooks(self.predecessor, "next_after")
+
+    def test_predecessor_hooks_relocated(self):
+        self.check_predecessor_hooks(self.relocated_pair, "relocated_predecessor")
+
     def test_relocated_predecessor_new_host_reaches_both_reviewed_stages(self):
         prepare, args, receipt = self.relocated_pair()
         before = {p.name:p.read_bytes() for p in receipt.parent.iterdir()}
