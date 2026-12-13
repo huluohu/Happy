@@ -13,6 +13,7 @@ import (
 // NativeSMBProfile is read only at startup. Paths are private configuration
 // and must not be returned by the management endpoint.
 type NativeSMBProfile struct {
+	SuspendedAccounts     []string                      `json:"suspendedAccounts,omitempty"`
 	Version               int                           `json:"version"`
 	Directory             string                        `json:"directory"`
 	CredentialFile        string                        `json:"credentialFile"`
@@ -152,12 +153,13 @@ func LoadNativeSMBProfile(path, data, managementPort string) (NativeSMBProfile, 
 	defer clear(raw)
 	var profile NativeSMBProfile
 	var rawFields map[string]json.RawMessage
-	if strictObject(raw, map[string]bool{"version": true, "directory": true, "credentialFile": true, "port": true, "additionalShares": true, "readerCredentialFiles": true, "privateLAN": true, "persistentWorkspace": true}, &profile) != nil || json.Unmarshal(raw, &rawFields) != nil ||
+	if strictObject(raw, map[string]bool{"version": true, "suspendedAccounts": true, "directory": true, "credentialFile": true, "port": true, "additionalShares": true, "readerCredentialFiles": true, "privateLAN": true, "persistentWorkspace": true}, &profile) != nil || json.Unmarshal(raw, &rawFields) != nil ||
 		(rawFields["additionalShares"] != nil && (len(profile.AdditionalShares) == 0 || len(profile.AdditionalShares) > 3)) ||
 		(rawFields["readerCredentialFiles"] != nil && (len(profile.ReaderCredentialFiles) == 0 || len(profile.ReaderCredentialFiles) > NativeSMBReaderLimit)) ||
 		(rawFields["privateLAN"] != nil && profile.PrivateLAN == nil) ||
 		(rawFields["persistentWorkspace"] != nil && (profile.PersistentWorkspace == nil || !profile.PersistentWorkspace.AdmitsTransport(profile.PrivateLAN))) ||
-		profile.Version != 1 || profile.Port < 1024 || profile.Port > 65535 || strconv.Itoa(profile.Port) == managementPort ||
+		(profile.Version == 1 && rawFields["suspendedAccounts"] != nil) ||
+		!validNativeSMBSuspension(profile.Version, profile.SuspendedAccounts) || profile.Port < 1024 || profile.Port > 65535 || strconv.Itoa(profile.Port) == managementPort ||
 		!smbPreviewPath.MatchString(profile.Directory) || !smbPreviewPath.MatchString(profile.CredentialFile) ||
 		filepath.Clean(profile.Directory) != profile.Directory || filepath.Clean(profile.CredentialFile) != profile.CredentialFile {
 		return failProfile()

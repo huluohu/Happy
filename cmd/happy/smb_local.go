@@ -243,6 +243,7 @@ func (r *localSMBRuntime) Status() core.NativeSMBStatus {
 }
 
 type preparedNativeSMB struct {
+	admission      core.NativeSMBAdmission
 	defaultShare   *smbLocalDirectory
 	defaultReaders []localSMBReader
 	extraShares    []localSMBExtraShare
@@ -356,9 +357,15 @@ func prepareManagedNativeSMB(ctx context.Context, p core.NativeSMBProfile) (*pre
 		}
 		workspace = &localSMBWorkspace{name: configured.Name, writers: writers, readers: readers, store: store, allowPrivateLAN: configured.PrivateLANWritable}
 	}
-	return &preparedNativeSMB{
+	admission, ok := core.NewNativeSMBAdmission(p.Version, p.SuspendedAccounts, assigned)
+	if !ok {
+		clear(watch.key[:])
+		workspace.close()
+		return nil, errors.New("smb_local_share_unavailable")
+	}
+	return &preparedNativeSMB{admission: admission,
 		defaultShare: newSMBLocalDirectory(members), defaultReaders: mainReaders, extraShares: extras,
-		user: user, password: password, watch: watch, workspace: workspace, accountCount: len(assigned),
+		user: user, password: password, watch: watch, workspace: workspace, accountCount: admission.Count(),
 	}, nil
 }
 
@@ -367,7 +374,7 @@ func startManagedNativeSMB(ctx context.Context, p core.NativeSMBProfile) (*local
 	if err != nil {
 		return nil, err
 	}
-	runtime, err := startProfileSMB(ctx, ready.defaultShare, ready.defaultReaders, ready.extraShares, ready.user, ready.password, p.Port, p.PrivateLAN, ready.workspace)
+	runtime, err := startProfileSMB(ctx, ready.defaultShare, ready.defaultReaders, ready.extraShares, ready.user, ready.password, p.Port, p.PrivateLAN, ready.workspace, &ready.admission)
 	if err != nil {
 		clear(ready.watch.key[:])
 		ready.workspace.close()
@@ -425,10 +432,19 @@ func (l *smbPrivateListener) Accept() (net.Conn, error) {
 }
 
 func startLocalSMB(ctx context.Context, f filesystem.Filesystem, readers []localSMBReader, extras []localSMBExtraShare, user, password string, port int) (*localSMBRuntime, error) {
-	return startProfileSMB(ctx, f, readers, extras, user, password, port, nil, nil)
+	return startProfileSMB(ctx, f, readers, extras, user, password, port, nil, nil, nil)
 }
 
-func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []localSMBReader, extras []localSMBExtraShare, user, password string, port int, lan *core.NativeSMBPrivateLAN, workspace *localSMBWorkspace) (*localSMBRuntime, error) {
+// Standalone smb-local retains its explicit one-account startup. Native
+// profiles filter credentials before registration, never by clearing ACLs.
+func smbProfileRegistration(s *smb.Server, admission *core.NativeSMBAdmission) func(string, string) {
+	if admission == nil {
+		return s.AddUser
+	}
+	return func(name, secret string) { admission.Register(s.AddUser, name, secret) }
+}
+
+func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []localSMBReader, extras []localSMBExtraShare, user, password string, port int, lan *core.NativeSMBPrivateLAN, workspace *localSMBWorkspace, admission *core.NativeSMBAdmission) (*localSMBRuntime, error) {
 	if ctx == nil || ctx.Err() != nil || port < 1024 || port > 65535 {
 		return nil, errors.New("smb_local_input_unavailable")
 	}
@@ -459,13 +475,14 @@ func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []loc
 	s.MaxInFlight = 2
 	s.MaxInFlightTotal = 8
 	s.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	s.AddUser(user, password)
+	register := smbProfileRegistration(s, admission)
+	register(user, password)
 	password = ""
 	shareName := "happy"
 	allow := func(first string, additional []localSMBReader) []string {
 		names := []string{first}
 		for i := range additional {
-			s.AddUser(additional[i].user, additional[i].password)
+			register(additional[i].user, additional[i].password)
 			additional[i].password = ""
 			names = append(names, additional[i].user)
 		}
@@ -505,7 +522,7 @@ func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []loc
 	for i := range extras {
 		share := &extras[i]
 		if share.user != user {
-			s.AddUser(share.user, share.password)
+			register(share.user, share.password)
 		}
 		share.password = ""
 		allowed := allow(share.user, share.additionalReaders)
@@ -527,7 +544,7 @@ func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []loc
 		for idx := range workspace.writers {
 			entry := &workspace.writers[idx]
 			writerNames = append(writerNames, entry.user)
-			s.AddUser(entry.user, entry.password)
+			register(entry.user, entry.password)
 			entry.password = ""
 		}
 		allowed := append(append([]string(nil), writerNames...), allow(writerNames[0], workspace.readers)[1:]...)

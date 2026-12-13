@@ -54,6 +54,10 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 	if ready.workspace != nil {
 		shares++
 	}
+	if len(profile.SuspendedAccounts) > 0 {
+		_, err = fmt.Fprintf(out, "smb_profile_snapshot_verified shares=%d accounts=%d suspended=%d listeners_not_checked\n", shares, ready.accountCount, len(profile.SuspendedAccounts))
+		return err
+	}
 	_, err = fmt.Fprintf(out, "smb_profile_snapshot_verified shares=%d accounts=%d listeners_not_checked\n",
 		shares, ready.accountCount)
 	return err

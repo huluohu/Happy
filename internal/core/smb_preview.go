@@ -9,7 +9,6 @@ import (
 )
 
 var smbPreviewPath = regexp.MustCompile(`^/[A-Za-z0-9._/-]{1,511}$`)
-var smbPreviewUser = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
 // PreviewSMBReadOnlyConfig validates explicit private directories and renders a
 // fixed local SMB3 policy. This function does not create directories, enroll
@@ -86,9 +85,4 @@ func PreviewSMBReadOnlyConfig(share, state, user string, port int) (string, erro
     wide links = no
     valid users = %s
 `, port, state, state, state, state, state, state, state, state, share, user), nil
-}
-
-// ValidNativeSMBAccount is the exact local profile spelling, not a display name.
-func ValidNativeSMBAccount(user string) bool {
-	return smbPreviewUser.MatchString(user) && user != "root" && user != "nobody" && user != "guest"
 }

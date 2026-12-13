@@ -47,7 +47,7 @@ happy smb-profile-check --profile=/private/smb/profile.json \
 ```
 
 该命令复用启动时的共享快照与账号检查，能发现共享目录不合规、文件权限不安全、
-凭据失效、账号跨共享重复或 SMB 端口与管理端口冲突。只输出通过时的共享数及独立账号数，
+凭据失效、账号跨共享重复或 SMB 端口与管理端口冲突。只输出通过时的共享数、可登录账号数和可选的暂停账号数，
 不显示路径、文件名、账号或口令。不写数据库、不启动服务、不让运行中的服务重载配置；
 即使 SMB 端口正在使用，也可做离线检查。检查成功不表示端口空闲、HTTPS 可用、
 已接纳任何线上会话或文件内容稍后不变；实际启动时仍重查。请在检查和启动时避免同时改动共享文件。
@@ -109,6 +109,30 @@ happy smb-profile-check --profile=/private/smb/profile.json \
 `"readerCredentialFiles": ["/private/smb/default-reviewer.json"]`。顶层新增的读者只读
 `happy`，不会自动获得附加共享权限，即使附加共享省略了 `credentialFile` 并沿用原默认账号。
 他们与附加共享的凭据文件和用户名也不能重复。
+
+### 让指定账号在重启后仍不能登录（Linux 原生配置）
+
+这由本机配置所有者设置，网页的单次暂停不会写入启动配置。先停止服务；如要让
+主账号 `main-reader` 暂停、保留现有读者 `backup-reader`，在原私有配置中使用版本 2，
+保留原有凭据文件、共享和权限。例如：
+
+```json
+{
+  "version": 2,
+  "directory": "/private/share",
+  "credentialFile": "/private/smb/main.json",
+  "readerCredentialFiles": ["/private/smb/backup.json"],
+  "port": 14445,
+  "suspendedAccounts": ["main-reader"]
+}
+```
+
+名单按 SMB 账号原名匹配，覆盖该账号的全部共享。版本 2 必须列出至少一个已配置账号，
+不能重复，也不能暂停全部账号。仍须保留所有原凭据文件及其权限；凭据变更仍会停止监听。
+运行 `smb-profile-check`，本例应显示 `accounts=1 suspended=1`。按原配置路径重新启动，
+被暂停账号不会注册，其他账号按各自原权限重新登录。重启会关闭所有旧连接。
+如需恢复，停服后从名单中移除相应账号；恢复最后一个时删除该字段并将版本改回 1。
+再次核对配置并重启。此配置不改变网页回执，也不会在运行中自动重载。
 
 ### 只暂停一个账号的数据访问（原生 HTTPS）
 

@@ -68,7 +68,7 @@ func TestManagedSMBCredentialInvalidationClosesListenerAndConnections(t *testing
 			address := rawFreeTCP4Address(t)
 			_, portText, _ := net.SplitHostPort(address)
 			port, _ := strconv.Atoi(portText)
-			profile := core.NativeSMBProfile{Directory: source, CredentialFile: primary, Port: port,
+			profile := core.NativeSMBProfile{Version: 1, Directory: source, CredentialFile: primary, Port: port,
 				AdditionalShares: []core.NativeSMBShare{{Name: "team-files", Directory: team,
 					ReaderCredentialFiles: []string{reviewer}}}}
 			rt, err := startManagedNativeSMB(t.Context(), profile)
@@ -154,7 +154,7 @@ func TestManagedSMBDefaultReaderCannotReplaceAnExistingPrincipal(t *testing.T) {
 	_, portText, _ := net.SplitHostPort(address)
 	port, _ := strconv.Atoi(portText)
 	r, e := startManagedNativeSMB(t.Context(), core.NativeSMBProfile{
-		Directory: shared, CredentialFile: primary, Port: port, ReaderCredentialFiles: []string{duplicate},
+		Version: 1, Directory: shared, CredentialFile: primary, Port: port, ReaderCredentialFiles: []string{duplicate},
 	})
 	if r != nil {
 		r.Close()
