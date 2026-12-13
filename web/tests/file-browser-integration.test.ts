@@ -2863,3 +2863,133 @@ for (const mode of ["ack", "stop", "lost", "queued", "owner", "sync"]) {
     },
   );
 }
+
+for (const mode of [
+  "restore",
+  "trash",
+  "different",
+  "owner",
+  "queued",
+  "finished",
+]) {
+  test("collapsing a folder during a trash operation: " + mode, async (t) => {
+    const folder = {
+      id: "d-" + "1".repeat(32),
+      name: "Audio",
+      parent: "root",
+      revision: 2,
+    };
+    const restore = mode !== "trash";
+    const item = {
+      id: "f-" + "2".repeat(32),
+      name: "file.bin",
+      bytes: 5,
+      sha256: "b".repeat(64),
+      revision: 1,
+      trashed: restore,
+    };
+    const changed = { ...item, revision: 2, trashed: !restore };
+    const reply = deferred(),
+      auth = deferred();
+    const reads: string[] = [];
+    const action =
+      "/api/files/folders/" + (restore ? "restore-file" : "trash-file");
+    let writes = 0,
+      queue = false;
+    const h = setup(
+      t,
+      (path) => {
+        if (path === "/api/files/folders?parent=root") {
+          reads.push("root");
+          return {
+            version: 3,
+            generation: 4,
+            current: { id: "root", name: "root", parent: "", revision: 2 },
+            children: [folder],
+          };
+        }
+        if (path === "/api/files/folders?parent=" + folder.id) {
+          reads.push(folder.id);
+          const row = !writes
+            ? item
+            : mode === "different"
+              ? { ...changed, sha256: "c".repeat(64) }
+              : changed;
+          return {
+            version: 3 + writes,
+            generation: 4 + writes,
+            current: { ...folder, revision: 2 + writes },
+            children: [],
+            ...(row.trashed ? { trash: [row] } : { items: [row] }),
+          };
+        }
+        if (path === action) {
+          writes++;
+          return reply.promise;
+        }
+      },
+      ["./OwnedFoldersPane.vue"],
+      () => (queue ? auth.promise : undefined),
+    );
+    const shown = (text: string) =>
+      h.nodes().some((n) => n.props.role === "status" && n.text === text);
+    const unknown = "无法确认操作结果。请刷新目录查看。";
+    const toggle = () => click(h.id("owned-folders-toggle"));
+    await flush();
+    await click(h.id("nav-files"));
+    await toggle();
+    await click(h.button("Audio"));
+    await click(
+      h.id(
+        (restore ? "owned-folder-restore-file-" : "owned-folder-trash-file-") +
+          item.id,
+      ),
+    );
+    queue = mode === "queued";
+    const pending = h
+      .id("owned-folder-trash-confirm")
+      .props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.equal(writes, queue ? 0 : 1);
+    if (mode === "finished") {
+      reply.resolve(changed);
+      await pending;
+      await flush();
+    }
+    const before = reads.slice();
+    await toggle();
+    assert.deepEqual(reads, before);
+    if (!queue && mode !== "finished")
+      assert.equal(h.calls.find((c) => c.path === action).signal.aborted, true);
+    queue = false;
+    auth.resolve();
+    reply.resolve(changed);
+    await pending;
+    await flush();
+    assert.deepEqual(reads, before);
+    const interrupted = mode !== "queued" && mode !== "finished";
+    assert.equal(shown(unknown), interrupted);
+    if (mode === "owner") {
+      h.current.ownerStamp = "d".repeat(64);
+      await h.refresh();
+      assert.equal(shown(unknown), false);
+    }
+    await toggle();
+    await flush();
+    const observe = interrupted && mode !== "owner";
+    assert.deepEqual(reads, [...before, observe ? folder.id : "root"]);
+    assert.equal(
+      shown(
+        restore
+          ? "已核对目录记录：原文件现位于此目录。"
+          : "已核对目录记录：原文件现位于回收站。",
+      ),
+      observe && mode !== "different",
+    );
+    assert.equal(
+      shown("当前目录记录与预期不符，无法确认原操作。未重复提交。"),
+      mode === "different",
+    );
+    assert.equal(writes, mode === "queued" ? 0 : 1);
+  });
+}

@@ -875,6 +875,7 @@ export async function ownedFoldersSetTrashed(
   session: string,
   signal: AbortSignal,
   mountedView?: FolderView,
+  onDispatch?: () => void,
 ) {
   if (!/^[a-f0-9]{64}$/.test(session)) throw new APIError("files_invalid");
   const payload = ownedFolderTrashPayload(input);
@@ -908,7 +909,7 @@ export async function ownedFoldersSetTrashed(
     undefined,
     signal,
     undefined,
-    { session, ordinary, moveBody: JSON.stringify(payload) },
+    { session, ordinary, moveBody: JSON.stringify(payload), onDispatch },
   );
   const updated = larger
     ? toTrash
@@ -1469,6 +1470,7 @@ async function fileJSON<T>(
   folderProof?: {
     session: string;
     moveBody?: string;
+    onDispatch?: () => void;
     ordinary?:
       | "list"
       | "create"
@@ -1637,6 +1639,8 @@ async function fileJSON<T>(
       held.body = response.body;
       return response;
     });
+    if (ordinaryFolder === "trash-file" || ordinaryFolder === "restore-file")
+      folderProof?.onDispatch?.();
     const response = await wait(pending);
     if (
       folderProof &&

@@ -84,6 +84,7 @@ const props = defineProps<{
     scope: string,
     signal: AbortSignal,
     mountedView?: FolderView,
+    onDispatch?: () => void,
   ) => Promise<FileItem>;
   upload: (
     input: FolderCreate,
@@ -221,13 +222,16 @@ const trashItem = shallowRef<FileItem | null>(null);
 const trashConfirm = ref<HTMLButtonElement>();
 // Only metadata from this open owner view survives a lost reply. Refresh
 // can check the transition but cannot establish who performed it.
-let pendingTrashRead: {
+type TrashObservation = {
+  sent: boolean;
   folder: Folder;
   version: number;
   generation: number;
   mountedMedia: FolderView["mountedMedia"];
   item: FileItem;
-} | null = null;
+};
+let pendingTrashRead: TrashObservation | null = null;
+const collapsedTrash = shallowRef<TrashObservation | null>(null);
 function matchesTrash(next: FolderView) {
   const prior = pendingTrashRead;
   if (!prior) return false;
@@ -672,6 +676,7 @@ function reset() {
   clearSetup();
   clearMediaObservation();
   pendingTrashRead = null;
+  collapsedTrash.value = null;
   requireMount.value = false;
   flight?.abort();
   flight = null;
@@ -708,6 +713,7 @@ watch(
   (held) => {
     if (held) {
       pendingTrashRead = null;
+      collapsedTrash.value = null;
       if (
         working.value !== "write" &&
         trashItem.value &&
@@ -899,14 +905,27 @@ async function load(
 async function toggle() {
   if (working.value === "media") return;
   if (opened.value) {
+    // Closing stops the local wait, not a POST already sent to Happy.
+    const interrupted =
+      working.value === "write" && trashItem.value && pendingTrashRead?.sent
+        ? pendingTrashRead
+        : null;
     opened.value = false;
     reset();
+    collapsedTrash.value = interrupted;
     await nextTick();
     toggleButton.value?.focus({ preventScroll: true });
     return;
   }
   opened.value = true;
-  await load("root");
+  const original = collapsedTrash.value;
+  collapsedTrash.value = null;
+  if (original) {
+    pendingTrashRead = original;
+    target.value = original.folder.id;
+    returnParent.value = original.folder.parent;
+  }
+  await load(original?.folder.id ?? "root");
 }
 async function submit() {
   const latest = view.value;
@@ -1521,12 +1540,14 @@ async function confirmTrash() {
       working.value = "write";
     }
     pendingTrashRead = {
+      sent: false,
       folder: { ...latest.current },
       version: latest.version,
       generation: latest.generation,
       mountedMedia: latest.mountedMedia,
       item: { ...item },
     };
+    const observation = pendingTrashRead;
     dispatched = true;
     changed = await props.setFileTrashed(
       {
@@ -1542,6 +1563,10 @@ async function confirmTrash() {
       scope,
       run.signal,
       larger ? latest : undefined,
+      () => {
+        if (current(run, scope) && pendingTrashRead === observation)
+          observation.sent = true;
+      },
     );
     if (!current(run, scope)) changed = undefined;
   } catch (error) {
@@ -1719,6 +1744,7 @@ async function prepareDownload(item: FileItem) {
     >
       {{ opened ? copy.close : copy.open }}
     </button>
+    <p v-if="!opened && collapsedTrash" role="status">{{ copy.trashUnknown }}</p>
     <div v-if="opened" id="owned-folders-content" class="owned-folder-content">
       <p v-if="status" role="status" aria-live="polite">{{ copy[status] }}</p>
       <p
