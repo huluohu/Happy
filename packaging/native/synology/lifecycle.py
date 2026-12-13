@@ -663,6 +663,9 @@ def main(hook, pin, version, args):
                         if "store" in observed:
                             root, snapshot = observed["store"]
                             require(launch_store(app, root) == snapshot)
+                        # Bind the grant and private inputs through the app lease
+                        # and again in the monitor before publishing active.
+                        require(inputs == private_inputs(app, pin))
 
                     launch(app, exe, lock, media, expected, recheck)
                 marker = app/"active"

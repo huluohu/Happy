@@ -1013,6 +1013,38 @@ exec /bin/sleep 40
         self.assertFalse((self.app/"worker-started").exists())
         self.assertEqual(self.invoke("status"), 3)
 
+    def test_start_binds_grant_through_lease_acquisition(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        retired = self.base/"withheld"
+        grant = self.app/"enable"
+        original = grant.stat()
+        self.check_launch_change(f"(app/'enable').rename({str(retired)!r})")
+        self.assertFalse(grant.exists())
+        self.assertTrue(os.path.samestat(original, retired.stat()))
+        self.assertEqual(self.invoke("start"), 4)
+        retired.rename(grant)
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+
+    def test_start_binds_private_policy_in_forked_monitor(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        path = self.app/"password-policy.json"
+        spare = self.base/"policy"
+        spare.write_bytes(path.read_bytes())
+        spare.chmod(0o600)
+        replacement = spare.stat()
+        self.check_launch_change(f"Path({str(spare)!r}).replace(app/'password-policy.json')", after_fork=True)
+        self.assertTrue(os.path.samestat(replacement, path.stat()))
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+
     def test_start_binds_initial_registration_presence_and_inode(self):
         self.install()
         self.enroll()
