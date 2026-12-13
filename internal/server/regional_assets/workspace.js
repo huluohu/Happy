@@ -183,6 +183,21 @@
       const supportsPreset=(provider==="baidu"||ref115||ali)&&pair;
       const requireSavedResume=(ref115||ali)&&pair;
       let preset=null,presetLoaded=false,scheduleActive=false,presetGeneration=0;
+      const alipanPair=ali&&pair;
+      let alipanReceipt=null;
+      const alipanReady=()=>alipanReceipt!==null&&scheduleConnected&&!scheduleActive&&!scheduleMutation;
+      const observeAlipan=receipt=>{
+        if(receipt!==alipanReceipt){
+          alipanReceipt=receipt;
+          schedulePick++;
+          schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+        }
+        if(receipt===null){
+          const choose=schedulePanel.querySelector("[data-schedule-choose]");
+          if(choose)choose.hidden=true;
+          schedulePanel.querySelector("[data-baidu-preset]")?.replaceChildren();
+        }
+      };
       let baiduScheduleKnown=false,restorePending=false,baiduEditing=false,baiduEditReceipt=null;
       const baiduEditFenced=()=>baiduPair&&baiduEditReceipt!==null;
       const validBaiduPreset=p=>p&&typeof p.id==="string"&&/^[a-f0-9]{48}$/.test(p.id)&&
@@ -387,9 +402,10 @@
           restorePending=false;
           if(choose)choose.hidden=scheduleActive||!scheduleConnected||baiduEditFenced()||!baiduScheduleKnown;
         }
-        if(choose&&requireSavedResume)choose.hidden=scheduleActive||!scheduleConnected||!!preset;
+        if(choose&&requireSavedResume)choose.hidden=scheduleActive||!scheduleConnected||!!preset||(alipanPair&&alipanReceipt===null);
         box.replaceChildren();
-        if(!preset || (baiduPair&&scheduleEnabled&&(!baiduScheduleKnown||scheduleActive))) return observed;
+        if(!preset || (baiduPair&&scheduleEnabled&&(!baiduScheduleKnown||scheduleActive)) ||
+           (alipanPair&&scheduleEnabled&&(alipanReceipt===null||scheduleActive))) return observed;
         const p=preset;
         const row=add(box,"p",t("baiduPresetPaused")+" · "+p.local.name+" ↔ "+p.remote);
         row.dataset.baiduPresetPaused="";
@@ -400,6 +416,7 @@
         if(scheduleEnabled && scheduleConnected && (!requireSavedResume||!scheduleActive) && (!ali||!!scheduleSelection) && p.remote===scheduleFolder) {
           button(box,t("baiduPresetUse"),()=>{
             if(baiduPair&&!currentBaiduPreset())return;
+            if(alipanPair&&(!alipanReady()||!row.isConnected||preset!==p))return;
             clearBaiduEdit();
             return chooseScheduleFolder(p.local.id,schedulePanel.querySelector("[data-schedule-target]"),p);
           }).dataset.baiduPresetUse="";
@@ -574,6 +591,7 @@
             statusReply=await req(provider,route+"/status");
             result=await statusReply.json();
           }catch(error){
+            if(alipanPair&&currentRead())observeAlipan(null);
             // The mount can disappear before the first poll or after an idle
             // view. Neither proves the absence of a worker in this session.
             if(baiduPair&&currentRead()&&error.status===404&&!localPairOnly){
@@ -598,7 +616,30 @@
             }
             throw error;
           }
-          if(!currentRead()||baiduEditReceipt!==pendingEdit||baiduPair&&scheduleMutation)return;
+          if(!currentRead()||baiduEditReceipt!==pendingEdit||(baiduPair||alipanPair)&&scheduleMutation)return;
+          const firstAlipan=alipanPair&&alipanReceipt===null;
+          if(alipanPair){
+            // The server does not issue a reusable permission to restart.
+            // Only an unchanged, inactive local receipt keeps a choice valid.
+            if(statusReply.status!==200||statusReply.redirected||typeof result?.active!=="boolean"||
+               typeof result.state!=="string"||!/^[a-z][a-z0-9-]{0,63}$/.test(result.state)||
+               ![result.rounds,result.uploaded,result.imported,result.kept,result.totalUploaded,result.totalImported].every(n=>Number.isSafeInteger(n)&&n>=0)||
+               (result.state==="idle"&&(result.active||result.windowEnds||result.source||result.destination||result.pairRows||
+                 result.rounds||result.uploaded||result.imported||result.kept||result.totalUploaded||result.totalImported))||
+               (result.state!=="idle"&&(typeof result.source!=="string"||!result.source||
+                 typeof result.destination!=="string"||!result.destination||typeof result.windowEnds!=="string"||!Number.isFinite(Date.parse(result.windowEnds))))||
+               (result.pairRows!==undefined&&(!Array.isArray(result.pairRows)||!result.pairRows.every(row=>
+                 typeof row?.name==="string"&&row.name&&["upload","import"].includes(row.direction)&&
+                 ["verified","kept","unknown","not-started"].includes(row.state))))){
+              observeAlipan(null);
+              return;
+            }
+            // Show valid stopped/error rows independently of restart eligibility.
+            const eligible=!result.active&&["idle","complete","stopped","pair-stopped",
+              "check-remote-roster","alipan-scope-stopped"].includes(result.state)&&
+              !result.pairRows?.some(row=>row.state==="unknown");
+            observeAlipan(eligible?JSON.stringify(result):null);
+          }
           if(restorePending&&(statusReply.status!==200||statusReply.redirected||
               typeof result?.active!=="boolean"||!(result.presetLocked===undefined||typeof result.presetLocked==="boolean")))return;
           if(localPairOnly){
@@ -744,11 +785,11 @@
             // Read local owner data once at the first unlocked poll. A failed
             // lookup leaves the explicit GET retry rather than a polling loop.
             if(!scheduleActive&&(firstBaiduStatus||before))await paintPreset(0,null,true);
-          }else if((requireSavedResume||baiduPair)&&preset&&(firstBaiduStatus||before!==scheduleActive))await paintPreset();
+          }else if((requireSavedResume||baiduPair)&&preset&&(firstBaiduStatus||firstAlipan||before!==scheduleActive))await paintPreset();
           if(!currentRead())return;
           const start=schedulePanel.querySelector("[data-schedule-choose]");
           const stop=schedulePanel.querySelector("[data-schedule-stop]");
-          if(start)start.hidden=restorePending||scheduleActive||!scheduleConnected||baiduEditFenced()||(requireSavedResume&&(!presetLoaded||!!preset));
+          if(start)start.hidden=(alipanPair&&alipanReceipt===null)||restorePending||scheduleActive||!scheduleConnected||baiduEditFenced()||(requireSavedResume&&(!presetLoaded||!!preset));
           if(stop)stop.hidden=!scheduleActive;
           if(baiduPair&&statusReply.status===200&&!statusReply.redirected&&
              (result.state==="complete"||result.state==="stopped")){
@@ -808,6 +849,7 @@
         scheduleGrant=typeof state.baiduDirectoryGrant==="string"?state.baiduDirectoryGrant:null;
         scheduleSelection="";
         lastUploadIssue=null;
+        if(alipanPair){alipanReceipt=null;scheduleStatusRead=null;}
         if(baiduOutbound)scheduleStatusRead=null; // Let the replacement view read its receipt immediately.
         scheduledCheck=null;
         scheduleEnabled=(open115&&!pair&&!outbound&&state.available)||(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
@@ -840,7 +882,7 @@
         const stop=button(schedulePanel,t(pair?"baiduPairScheduleStop":outbound?"baiduUploadScheduleStop":"baiduScheduleStop"),async()=>{
           if(baiduPair&&(!stop.isConnected||scheduleMutation||!scheduleActive||localPairOnly))return;
           scheduleMutation=true;
-          if(baiduPair)scheduleStatusRead=null;
+          if(baiduPair||alipanPair)scheduleStatusRead=null;
           try{await req(provider,route+"/stop",{});}
           finally{scheduleMutation=false;await showScheduledImport()}
         });
@@ -848,6 +890,7 @@
         queueMicrotask(()=>showScheduledImport().catch(()=>{}));
       }
       async function chooseScheduleFolder(id,pick,prior=null,edit=null,denied=false) {
+        if(alipanPair&&(!alipanReady()||!presetLoaded||preset!==prior||!pick.isConnected))return;
         if(baiduPair&&(restorePending||!baiduScheduleKnown||scheduleActive||scheduleMutation||baiduEditFenced()))return;
         if(!/^(root|d-[a-f0-9]{32})$/.test(id)||!scheduleConnected||scheduleSelection===null)throw Error();
         const generation=++schedulePick, editPage=pageGeneration, editGrant=scheduleGrant;
@@ -942,6 +985,7 @@
           }
           if(supportsPreset&&(!baiduPair||(presetLoaded&&!preset))&&(!ali||!!scheduleSelection))button(pick,t("baiduPresetSave"),async()=>{
             if(generation!==schedulePick||!scheduleConnected||baiduPair&&(!presetLoaded||preset))return;
+            if(alipanPair&&(!alipanReady()||!pick.isConnected))return;
             const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
             if(baiduPair)return withReviewedBaiduPresetSave(editGrant,()=>{
               return generation===schedulePick&&editPage===pageGeneration&&editGrant===scheduleGrant&&
@@ -997,6 +1041,15 @@
         button(pick,t(pair?"baiduPairScheduleStart":outbound?"baiduUploadScheduleStart":"baiduScheduleStart"),async()=>{
           if(checkingGrant||generation!==schedulePick||!scheduleConnected||
              (baiduPair&&(scheduleMutation||baiduEditFenced()))||(denial&&!current()))return;
+          if(alipanPair){
+            if(!alipanReady()||!current()||document.hidden)return;
+            // Recheck the local job on the explicit click, not the provider.
+            checkingGrant=true;
+            scheduleStatusRead=null;
+            try{await showScheduledImport();}finally{checkingGrant=false;}
+            if(!alipanReady()||!current()||document.hidden||preset!==prior)return;
+            observeAlipan(null);
+          }
           if(freshBaidu&&(scheduleMutation||!grantCurrent()))return;
           if(denial)denial.textContent="";
           if(reviewingSavedBaidu){savedStartNotice=null;showSavedStartNotice();}
