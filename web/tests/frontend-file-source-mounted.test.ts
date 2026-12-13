@@ -482,3 +482,112 @@ for (const result of [
     }
   });
 }
+
+for (const at of ["settled", "pending", "owner", "generation"]) {
+  test(
+    "a plain listener detour never restores a stale file grant: " + at,
+    async (t) => {
+      const source = item();
+      const plain = "127.0.0.1:18444";
+      let version = 9;
+      const other = "127.0.0.1:18445";
+      const calls: string[] = [];
+      const pending = Promise.withResolvers<void>();
+      const h = harness(
+        async (path, body) => {
+          if (path === "http/tls") {
+            calls.push("read");
+            return {
+              mode: "short-term-sealed-memory",
+              version,
+              canManage: true,
+              privateKeyMaxBytes: 4096,
+              items: [item(), { ...item(), listen: other }],
+            };
+          }
+          assert.equal(path, "http/tls/file-source");
+          assert.equal(body.listen, source.listen);
+          assert.equal(body.host, "one.test");
+          calls.push(body.action);
+          await pending.promise;
+          throw Error("lost reply");
+        },
+        undefined,
+        { ...options, components: ["./FrontendFileSource.vue"] },
+      );
+      const v = h.mount("FrontendTLSView.vue", {
+        ...props,
+        recovery: null,
+        state: {
+          version: 9,
+          identityVersion: 4,
+          sessionStamp: "session",
+          ownerStamp: "owner",
+          canManageAccounts: true,
+          writeBlocked: false,
+          jobs: [],
+          services: [
+            {
+              name: "site-1",
+              kind: "http",
+              listen: source.listen,
+              httpHost: "one.test",
+            },
+            {
+              name: "plain",
+              kind: "http",
+              listen: plain,
+              httpHost: "plain.test",
+            },
+          ],
+        },
+        onRefresh: () => {
+          /* parent refresh unavailable */
+        },
+      });
+      t.after(() => v.app.unmount());
+      await flush();
+      const has = (id: string) => h.nodes().some((n) => n.props.id === id);
+      const pendingWrite = click(h.id("frontend-file-source-disable-auto"));
+      await flush();
+      if (at === "settled") {
+        pending.resolve();
+        await pendingWrite;
+        assert.ok(has("frontend-file-source-refresh"));
+      }
+      await set(h.id("frontend-tls-listen"), plain);
+      assert.ok(!has("frontend-file-source"));
+      await set(h.id("frontend-tls-listen"), other);
+      assert.ok(has("frontend-file-source-disable-auto"), "independent listener");
+      if (at === "owner" || at === "generation") {
+        if (at === "owner") v.props.state.ownerStamp = "another";
+        else v.props.state.version = ++version;
+        await flush();
+        await set(h.id("frontend-tls-listen"), source.listen);
+        pending.resolve();
+        await pendingWrite;
+        await flush();
+        assert.ok(has("frontend-file-source-disable-auto"));
+        assert.deepEqual(calls, ["read", "disable-auto", "read"]);
+        return;
+      }
+      await set(h.id("frontend-tls-listen"), source.listen);
+      if (at === "pending") {
+        assert.ok(!has("frontend-file-source-disable-auto"), "in flight");
+        assert.equal(h.id("frontend-file-source-refresh").props.disabled, true);
+        pending.resolve();
+        await pendingWrite;
+        await flush();
+      }
+      assert.deepEqual(calls, ["read", "disable-auto"]);
+      assert.ok(
+        !has("frontend-file-source-disable-auto"),
+        "old auto grant must not be reused without a read",
+      );
+      assert.ok(has("frontend-file-source-refresh"));
+      await click(h.id("frontend-file-source-refresh"));
+      assert.ok(has("frontend-file-source-disable-auto"));
+      assert.deepEqual(calls, ["read", "disable-auto", "read"]);
+    },
+  );
+}

@@ -7,6 +7,7 @@ import type { Locale } from "./preferences";
 
 const props = defineProps<{
   item: FrontendTLSItem;
+  readbacks?: { rows: WeakMap<FrontendTLSItem, "writing" | "check"> };
   version: number;
   active: boolean;
   blocked: boolean;
@@ -76,11 +77,12 @@ const problem = ref<"" | "invalid" | "unknown">("");
 const review = ref<Review>();
 let seq = 0;
 let attached = true;
-const writing = ref(false);
 // Only a fresh parent inventory, not a different tab or a management
 // hold, replaces this item. It represents current state, not a receipt.
-const uncertain = reactive(new WeakSet<FrontendTLSItem>());
-const needsRead = computed(() => writing.value || uncertain.has(props.item));
+const local = reactive(new WeakMap<FrontendTLSItem, "writing" | "check">());
+const readbacks = computed(() => props.readbacks?.rows ?? local);
+const writing = computed(() => readbacks.value.get(props.item) === "writing");
+const needsRead = computed(() => readbacks.value.has(props.item));
 
 function clear() {
   ++seq;
@@ -124,7 +126,7 @@ async function readSource() {
     }
     const matches = state.items.filter(item => item.listen === props.item.listen);
     if (matches.length === 1 && sourceFrame(matches[0]!) === sourceFrame(props.item)) {
-      uncertain.delete(props.item);
+      readbacks.value.delete(props.item);
       clear();
     }
   } catch (e) {
@@ -154,7 +156,7 @@ async function command(action: "preview" | "install" | "cancel" | "disable-auto"
   if (action === "disable-auto" && !currentAuto.value) return;
   const stamp = ++seq;
   const current = () => attached && stamp === seq && props.active && !props.blocked;
-  const origin = props.item;
+  const origin = props.item, pending = readbacks.value;
   let submitted = false;
   const body = { action, listen: props.item.listen, version: props.version, source, ...(host.value ? { host: host.value } : {}),
     ...(action === "install" || action === "cancel" ? { review: review.value!.token } : {}),
@@ -169,7 +171,7 @@ async function command(action: "preview" | "install" | "cancel" | "disable-auto"
       () => {
         if (!current()) throw Error("stale scope");
         submitted = action === "install" || action === "disable-auto";
-        if (submitted) writing.value = true;
+        if (submitted) pending.set(origin, "writing");
         return api<{ review?: Review }>("http/tls/file-source", body);
       }, current,
     );
@@ -179,7 +181,7 @@ async function command(action: "preview" | "install" | "cancel" | "disable-auto"
     if (!current()) return;
     if (e instanceof APIError && e.code === "unauthorized") {
       submitted = false;
-      writing.value = false;
+      if (pending.get(origin) === "writing") pending.delete(origin);
       review.value = undefined;
       emit("unauthorized");
       return;
@@ -188,16 +190,15 @@ async function command(action: "preview" | "install" | "cancel" | "disable-auto"
       problem.value = "invalid";
       if (e.code !== "config_conflict" && e.code !== "approval_binding") {
         submitted = false;
-        writing.value = false;
+        if (pending.get(origin) === "writing") pending.delete(origin);
       }
     } else problem.value = "unknown";
     review.value = undefined;
   } finally {
     if (submitted) {
-      writing.value = false;
-      if (attached) uncertain.add(origin);
-      if (attached && props.item.listen === origin.listen) {
-        uncertain.add(props.item);
+      pending.set(origin, "check");
+      if (attached && readbacks.value === pending && props.item.listen === origin.listen) {
+        pending.set(props.item, "check");
         clear();
         if (props.active && !props.blocked) emit("changed");
       }

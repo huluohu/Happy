@@ -25,6 +25,7 @@ import {
   frontendListenerHosts,
   type FrontendTLSDraft,
   type FrontendTLSState,
+  type FrontendTLSItem,
   type FrontendPairRenewal,
   type FrontendTLSPlan,
   type FrontendTLSRecovery,
@@ -83,6 +84,9 @@ const hasWildcard = computed(() =>
 );
 const approval = reactive(new FrontendTLSApproval());
 if (props.recovery) approval.restore(props.recovery);
+// A listener without a file source unmounts its sibling editor. Keep only
+// transient readback flags for the exact inventory objects on this TLS page.
+const fileReadbacks = ref({ rows: new WeakMap<FrontendTLSItem, "writing" | "check">() });
 const status = ref<FrontendTLSState | null>(null),
   busy = ref(false),
   reading = ref(false),
@@ -1069,6 +1073,7 @@ watch(
 );
 watch([() => props.state.version, operatorAuthority], ([, owner], [, priorOwner]) => {
   gate.invalidate();
+  fileReadbacks.value = { rows: new WeakMap() };
   if (owner !== priorOwner) {
     status.value = null;
     receiptFloor = 0;
@@ -1330,6 +1335,7 @@ onUnmounted(() => {
       </div>
     </section>
     <FrontendFileSource
+      :readbacks="fileReadbacks"
       :hidden="!observed"
       v-if="bound && (bound.manualEligible || bound.fileSlots?.length) && status"
       :item="bound"
