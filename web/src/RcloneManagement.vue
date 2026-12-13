@@ -58,7 +58,12 @@ const emit = defineEmits<{
 const t = (key: RcloneMessageKey) => rcloneMessages[props.locale][key];
 const capability = ref<RcloneCapability | null>(null),
   files = ref<FileItem[]>([]),
-  catalog = ref<{ owner: string; storeId: string; ids: Set<string> }>(),
+  catalog = ref<{
+    owner: string;
+    storeId: string;
+    version: number;
+    ids: Set<string>;
+  }>(),
   selected = ref(""),
   selectedSource = ref<{ storeId: string; file: FileItem }>(),
   sourceReselect = ref(false),
@@ -364,6 +369,7 @@ async function refresh() {
     catalog.value = {
       owner: c.owner,
       storeId: snapshot.storeId,
+      version: snapshot.version,
       ids: new Set(snapshot.items.map((f) => f.id)),
     };
     files.value = snapshot.items.filter(
@@ -388,7 +394,10 @@ async function refresh() {
         job.value?.status === "succeeded" &&
         (!next ||
           previous?.storeId !== next.storeId ||
-          !next.ids.has(job.value.rclone.source.id))
+          !next.ids.has(job.value.rclone.source.id) ||
+          (carriedResult &&
+            (!previous || next.version < previous.version || !recovery.value ||
+              !latestVerifiedCopy(job.value, recovery.value))))
       ) {
         job.value = recovery.value = null;
         progress.value = observation.value = null;
@@ -1002,7 +1011,20 @@ function inspectRecovery(value: RcloneRecovery) {
   progress.value = null;
   void readOriginal();
 }
-watch(() => props.jobs, adoptJobs, { deep: true });
+let carriedResult = false;
+watch(job, () => { carriedResult = false; }, { flush: "sync" });
+watch(
+  () => props.jobs,
+  () => {
+    if (carriedResult && job.value && recovery.value &&
+        !latestVerifiedCopy(job.value, recovery.value)) {
+      job.value = null;
+      uncertain.value = true;
+    }
+    adoptJobs();
+  },
+  { deep: true },
+);
 watch(
   () => props.recoveries,
   (value) => {
@@ -1048,7 +1070,42 @@ watch(
   },
   { immediate: true, deep: true },
 );
-let previousOwner = props.ownerStamp,
+// Only a dedicated successful receipt can cross an unrelated forward
+// configuration refresh. Public history may veto it, never supply it.
+function latestVerifiedCopy(receipt: RcloneJob, original: RcloneRecordContext) {
+  if (
+    original.jobId !== receipt.id ||
+    original.actor !== receipt.actor ||
+    !files.value.some((row) => sameRcloneSource(row, receipt.rclone.source))
+  )
+    return false;
+  let found = false;
+  for (const value of props.jobs) {
+    if (!value || typeof value !== "object" || !("operation" in value) ||
+        value.operation !== receipt.operation) continue;
+    // Jobs are appended, not reordered when settled. An ambiguous match
+    // or a later copy requires a fresh explicit receipt read.
+    if (found) return false;
+    try {
+      const row = decodeRcloneJob(value);
+      if (row.id !== receipt.id && row.planId !== receipt.planId &&
+          row.rclone.componentJobId !== receipt.rclone.componentJobId) continue;
+      const exact = decodeRcloneJob(row, original);
+      if (
+        exact.status !== "succeeded" ||
+        exact.at !== receipt.at ||
+        exact.rclone.componentJobId !== receipt.rclone.componentJobId
+      )
+        return false;
+      found = true;
+    } catch {
+      return false;
+    }
+  }
+  return found;
+}
+let previousVersion = props.version,
+  previousOwner = props.ownerStamp,
   previousSession = props.sessionStamp,
   previousIdentity = props.identityVersion;
 watch(
@@ -1062,6 +1119,18 @@ watch(
     props.filesInitialized,
   ],
   () => {
+    const prior = downloadable.value;
+    const original = recovery.value;
+    const keep =
+      prior && original &&
+      readable.value && props.filesInitialized &&
+      !reading.value && !busy.value && !review.value && !records.value.length &&
+      previousOwner === props.ownerStamp &&
+      previousSession === props.sessionStamp &&
+      previousIdentity === props.identityVersion &&
+      Number.isSafeInteger(props.version) && props.version > previousVersion &&
+      latestVerifiedCopy(prior.receipt, original);
+    previousVersion = props.version;
     stop();
     error.value = notice.value = null;
     if (previousOwner !== props.ownerStamp) {
@@ -1089,8 +1158,28 @@ watch(
     observed.value = {};
     if (recovery.value) uncertain.value = true;
     if (readable.value) {
-      void refresh();
+      const c = context();
+      const loaded = refresh();
+      const epoch = generation;
       adoptJobs();
+      if (keep && prior && original)
+        void loaded.then(() => {
+          const next = catalog.value;
+          if (
+            !current(epoch, c) || !next || next.owner !== c.owner ||
+            next.storeId !== prior.proof.storeId ||
+            next.version < prior.proof.version ||
+            recovery.value !== original || !selectionMatches.value ||
+            records.value.length || job.value || reading.value || busy.value ||
+            !latestVerifiedCopy(prior.receipt, original)
+          )
+            return;
+          // Do not adopt(), emit a second settlement or issue a request.
+          // The new catalog yields a new target for a user-initiated read.
+          job.value = prior.receipt;
+          carriedResult = true;
+          uncertain.value = false;
+        });
     }
   },
   { immediate: true, flush: "sync" },
