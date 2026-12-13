@@ -98,6 +98,52 @@ class Pair(unittest.TestCase):
         for row in receipt["artifacts"]:
             self.assertEqual(fixture.sha(Path(row["path"]).read_bytes()), row["sha256"])
 
+    def test_pair_receipt_truncated_before_publish_refuses_both_packages(self):
+        args = self.args
+        cli = ["--native-version", args.native_version, "--icons", str(args.icons),
+               "--amd64", *args.amd64, "--arm64", *args.arm64, "--output", str(args.output)]
+        digest = pair.check["sha"]
+        changed = []
+
+        def truncate(path):
+            value = digest(path)
+            receipt = path.parent/"dsm-pair.json"
+            if not changed and path.suffix == ".spk" and receipt.exists():
+                receipt.write_bytes(b"{")
+                changed.append(path.name)
+            return value
+
+        with patch.dict(pair.check, {"sha": truncate}), contextlib.redirect_stdout(io.StringIO()) as log, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+            pair.main(cli)
+        self.assertEqual((failure.exception.code, len(changed), log.getvalue()), (1, 1, ""))
+        self.assertFalse(args.output.exists())
+        with contextlib.redirect_stdout(io.StringIO()) as retry:
+            pair.main(cli)
+        self.assertEqual(retry.getvalue().strip(), "dsm_pair_sha256 "+digest(args.output/"dsm-pair.json"))
+
+    def test_pair_receipt_replaced_after_publish_is_not_endorsed(self):
+        _, cli = self.stages()
+        publish = pair.publish
+        previous = self.f.base/"preserved"
+
+        def replace(stage, output):
+            publish(stage, output)
+            receipt = output/"dsm-pair.json"
+            receipt.rename(previous)
+            receipt.write_bytes(previous.read_bytes())
+            receipt.chmod(0o600)
+
+        with patch.object(pair, "publish", side_effect=replace), contextlib.redirect_stdout(io.StringIO()) as log, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+            pair.main(cli)
+        self.assertEqual((failure.exception.code, log.getvalue()), (1, ""))
+        current = self.args.output/"dsm-pair.json"
+        self.assertFalse(current.samefile(previous))
+        self.assertEqual(current.read_bytes(), previous.read_bytes())
+        for row in json.loads(previous.read_bytes())["artifacts"]:
+            self.assertEqual(self.native.digest(Path(row["path"])), row["sha256"])
+
     def test_pair_refuses_late_empty_destination(self):
         output = self.args.output
         encode = self.native.json_bytes

@@ -50,6 +50,41 @@ def assemble_stage(path, review, output):
     return spk.assemble(output, content)
 
 
+def publish_pair(stage, output, rows, raw):
+    # The paired receipt is the next build's input. Never report a digest
+    # computed from whatever happens to occupy its pathname after the move.
+    meta = builder.spk.META
+    name = "dsm-pair.json"
+    directory = meta.open_directory(stage)
+    try:
+        fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
+        with os.fdopen(fd, "wb") as receipt:
+            need(receipt.write(raw) == len(raw), "incomplete DSM receipt")
+            receipt.flush()
+            os.fchmod(fd, 0o600)
+            os.fsync(fd)
+            original = meta.stamp(os.fstat(fd))
+            packages = {}
+            for row in rows:
+                path = stage/Path(row["path"]).name
+                packages[path.name] = meta.stamp(path.lstat())
+                need(check["sha"](path) == row["sha256"], "DSM package changed before publication")
+
+            def verify(parent):
+                need(os.path.samestat(parent.lstat(), os.fstat(directory))
+                     and set(os.listdir(directory)) == set(packages) | {name}
+                     and meta.read_bounded(directory, name, mode=0o600) == (raw, original)
+                     and all(meta.stamp((parent/p).lstat()) == state for p, state in packages.items()),
+                     "DSM pair changed during publication")
+
+            verify(stage)
+            publish(stage, output)
+            verify(output)
+            return builder.spk.pinned(raw)
+    finally:
+        os.close(directory)
+
+
 def build(args):
     native = builder.native
     output = args.output
@@ -103,13 +138,8 @@ def build(args):
             row["path"] = str(output/name)
             rows.append(row)
         need(native.source_identity() == source, "source changed during DSM build")
-        receipt = stage/"dsm-pair.json"
-        receipt.write_bytes(native.json_bytes(dict(source=revision, tree=tree, binaries=hashes, artifacts=rows)))
-        receipt.chmod(0o600)
-        for row in rows:
-            need(check["sha"](stage/Path(row["path"]).name) == row["sha256"],
-                 "DSM package changed before publication")
-        publish(stage, output)
+        raw = native.json_bytes(dict(source=revision, tree=tree, binaries=hashes, artifacts=rows))
+        return publish_pair(stage, output, rows, raw)
 
 
 def main(argv=None):
@@ -126,8 +156,7 @@ def main(argv=None):
     if (args.icons is None) != (args.native_version is None):
         parser.error("--icons is required only with --native-version")
     try:
-        build(args)
-        print("dsm_pair_sha256", check["sha"](args.output/"dsm-pair.json"))
+        print("dsm_pair_sha256", build(args))
     except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, RecursionError,
             zlib.error, subprocess.SubprocessError) as error:
         parser.exit(1, f"DSM pair refused: {error}\n")
