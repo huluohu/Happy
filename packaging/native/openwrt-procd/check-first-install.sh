@@ -65,7 +65,7 @@ account_custody() {
 		END {exit !(names==1 && good==1 && uids==1 && gids==1)}
 	' "$3" || return 1
 	awk -F: -v gid="$groupid" '
-		# The stock manager initgroups() applies supplemental memberships.
+		# Include initgroups memberships.
 		$1 != "happy" && NF==4 && ("," $4 ",") ~ /,happy,/ { extras++ }
 		$3 ~ /^[0-9]+$/ && $3+0 == gid+0 { gids++ }
 		$1 == "happy" {
@@ -288,7 +288,7 @@ esac
 verify_stock_package_arch "$abi" || refuse 'cannot establish protected stock APK package architecture'
 app=/mnt/happy-data; state=$app/state; files=/mnt/happy-user-files
 valid_uuid "$1" && valid_uuid "$2" || refuse 'two valid independently approved ext4 UUIDs are required'
-[ "$(printf '%s' "$1" | tr 'A-F' 'a-f')" != "$(printf '%s' "$2" | tr 'A-F' 'a-f')" ] || refuse 'data and user-files UUIDs must differ'
+[ "$(lower_uuid "$1")" != "$(lower_uuid "$2")" ] || refuse 'data and user-files UUIDs must differ'
 for tool in start-stop-daemon uci; do
 	command -v "$tool" >/dev/null || refuse "missing target tool $tool"
 done
@@ -331,10 +331,11 @@ else
 	first_enrollment_clear "$state"
 fi
 verify_stock_package_arch "$abi" || refuse 'stock APK package architecture changed during inspection'
-if [ "$check_mode" = split-recovery ]; then
+recheck() {
 	again=$(receipt "$1" "$2") && [ "$again" = "$restored_config" ] || refuse 'restored Happy UCI changed during inspection'
 	restored_enrollment_custody "$state" "$uid" "$gid" || refuse 'restored enrollment changed during inspection'
-fi
+}
+[ "$check_mode" != split-recovery ] || recheck "$@"
 [ "$(check_block "$app_device" "$1")" = "$app_block" ] &&
 	[ "$(check_block "$files_device" "$2")" = "$files_block" ] ||
 	refuse 'filesystem UUID or block-device identity changed during inspection'
@@ -348,6 +349,7 @@ if [ -n "$elf" ]; then
 	[ "$(elf_stamp "$elf")" = "$elf_before" ] || refuse 'installed Happy ELF changed during preflight'
 fi
 if [ "$check_mode" = split-recovery ]; then
+	[ -z "$pin" ] || recheck "$@"
 	[ "$(restored_files "$state" "$files" "$uid" "$gid")" = "$folder_stamp" ] ||
 		refuse 'restored file library changed during inspection'
 	mounts_ok

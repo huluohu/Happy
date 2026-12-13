@@ -149,6 +149,7 @@ happy_split_uci() {
         case "$QA_ACTIVATION" in
             saved-active|effective-active|wrong-port|plaintext) return 1;;
             late-active) [ ! -f "$QA_MOUNT_CALLS" ] || return 1;;
+            enabled-on-hash) [ ! -f "$QA_MOUNT_CALLS.hash" ] || return 1;;
         esac
     fi
     if [ "${1:-}" = disabled ]; then
@@ -162,7 +163,10 @@ timeout() {
     case "$*" in
         "-k 1 1 /bin/sh -c :") shift 3; "$@" ;;
         "-k 1 8 sha256sum /proc/self/fd/3")
-            if [ -f "$QA_MOUNT_CALLS" ]; then : > "$QA_MOUNT_CALLS.hash"; fi
+            if [ -f "$QA_MOUNT_CALLS" ]; then
+                : > "$QA_MOUNT_CALLS.hash"
+                if [ "$QA_ACTIVATION" = pending-on-hash ]; then : > "$QA_PENDING_PATH"; fi
+            fi
             shift 3; "$@" ;;
         *) return 91 ;;
     esac
@@ -232,6 +236,15 @@ stat() {
                         else:
                             self.assertEqual((got.returncode, got.stdout), (1, ""), got.stderr)
                             self.assertIn("mount identities changed", got.stderr)
+
+    def test_disabled_restore_rechecks_after_last_elf_hash(self):
+        for arch in ("x86_64", "aarch64"):
+            for fault, message in (("enabled-on-hash", "restored Happy UCI changed"),
+                                   ("pending-on-hash", "restored enrollment changed")):
+                with self.subTest(arch=arch, fault=fault):
+                    got = self.invoke(fault, strict=True, elf="exact", arch=arch)
+                    self.assertEqual((got.returncode, got.stdout), (1, ""), got.stderr)
+                    self.assertIn(message, got.stderr)
 
     def test_disabled_restore_keeps_both_roots_and_requires_approved_endpoint_and_program(self):
         for arch in ("x86_64", "aarch64"):
