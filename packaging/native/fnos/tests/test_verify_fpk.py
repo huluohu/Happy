@@ -15,6 +15,64 @@ sha = tests["fixture"]["sha"]
 
 
 class Receive(unittest.TestCase):
+    def test_coherent_trio_still_requires_reviewed_package_commands_and_config(self):
+        # A package and lock made from the same incomplete or mixed stage
+        # agree with each other. Neither defines the project's own scripts.
+        verify = runpy.run_path(str(HERE / "verify-fpk.py"))["verify_received"]
+        for target, change in (("", "valid"), ("cmd/upgrade_callback", "omit"),
+                               ("cmd/main", "mode"), ("app/libexec/owned-worker.py", "bytes"),
+                               ("config/privilege", "bytes"), ("config/resource", "omit"),
+                               ("cmd/extra", "add"), ("app/libexec/extra.py", "add")):
+            with self.subTest(target=target, change=change), contextlib.ExitStack() as stack:
+                fixture = tests["BuildFPK"]()
+                fixture.setUp()
+                stack.callback(fixture.doCleanups)
+                fixture.release()
+                fixture.project.args[0] = fixture.bundle
+                lock = fixture.cmd["prepare"](fixture.source, fixture.record, *fixture.project.args)
+                project = fixture.project.out / "Happy"
+                members = lock["members"]
+                if change == "omit":
+                    (project / target).unlink()
+                    del members[target]
+                elif change == "mode":
+                    (project / target).chmod(0o644)
+                    members[target]["mode"] = 0o644
+                elif change in ("bytes", "add"):
+                    data = b"{}\n" if target == "config/privilege" else b"# different helper\n"
+                    (project / target).write_bytes(data)
+                    (project / target).chmod(0o644)
+                    members[target] = dict(bytes=len(data), mode=0o644, sha256=sha(data))
+                fixture.output.mkdir(mode=0o700)
+                package = fixture.pack_fixture(None, project).rename(
+                    fixture.output / "Happy-1.2.3-x86-unsigned.fpk")
+                raw = (json.dumps(lock, sort_keys=True, indent=2) + "\n").encode()
+                (fixture.output / "Happy.lock.json").write_bytes(raw)
+                row = dict(platform="fnos", architecture="amd64", path=str(package),
+                           sha256=sha(package.read_bytes()))
+                receipt = dict(source=lock["sourceCommit"], tree=lock["sourceTree"],
+                               binaries={"amd64": fixture.record["sha256"]}, artifacts=[row],
+                               fnpackSHA256=fixture.cmd["FNPACK"], lockSHA256=sha(raw),
+                               nativeArchiveSHA256=lock["archiveSHA256"], version=lock["version"], signed=False)
+                blob = (json.dumps(receipt, sort_keys=True, indent=2) + "\n").encode()
+                (fixture.output / "fnos.json").write_bytes(blob)
+                linux = dict(platform="linux", architecture="amd64", path=str(fixture.bundle),
+                             sha256=lock["archiveSHA256"])
+                candidate = dict(receipt, artifacts=[linux, row])
+                with patch("subprocess.run") as run, patch("subprocess.Popen") as spawn:
+                    for route, fn, args in (
+                        ("received", verify, (str(fixture.output), sha(blob))),
+                        ("local", fixture.cohort["verify_fnos_receipt"], (candidate, sha(blob))),
+                    ):
+                        with self.subTest(route=route):
+                            if change == "valid":
+                                fn(*args)
+                            else:
+                                with self.assertRaisesRegex(ValueError, "package-owned"):
+                                    fn(*args)
+                    run.assert_not_called()
+                    spawn.assert_not_called()
+
     def test_verify_original_and_moved_unsigned_handoff(self):
         main = runpy.run_path(str(HERE / "verify-fpk.py"))["main"]
         fixture = tests["BuildFPK"]()

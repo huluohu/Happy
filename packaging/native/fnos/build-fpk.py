@@ -114,6 +114,14 @@ def check_members(archive, pins, special, extra_dirs=()):
 
 def verify(path, lock):
     members = lock["members"]
+    # Use the trusted source matching this release, not the received lock,
+    # to define the package's execution and manager configuration surface.
+    # fnpack adds its app checksum to the original manifest separately.
+    expected = {name: dict(mode=mode, bytes=len(raw), sha256=project["digest"](raw))
+                for name, (raw, mode) in project["package_owned"](lock["version"]).items()}
+    controls = {name: pin for name, pin in members.items()
+                if name == "manifest" or name.startswith(("cmd/", "config/", "app/libexec/"))}
+    need(controls == expected, "package-owned commands or configuration differ from the reviewed source")
     top = {k: v for k, v in members.items() if k != "manifest" and not k.startswith("app/")}
     app = {k[4:]: v for k, v in members.items() if k.startswith("app/")}
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:

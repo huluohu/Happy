@@ -114,24 +114,29 @@ def set_epoch(fd, epoch):
     need(os.fstat(fd).st_mtime_ns == timestamp, "cannot represent native source epoch")
 
 
-def stage(bundle, sha256, source, version, icons, icon_sha256, large_icon_sha256, output, *, expected_epoch=None):
-    config = metadata(version)
-    tree, members, epoch = project_native(reviewed(bundle, sha256, 128 << 20), source)
-    if expected_epoch is not None:
-        need(type(expected_epoch) is int and epoch == expected_epoch, "native source epoch differs from checkout")
-    members.update({name: (value.encode(), 0o644) for name, value in config.items()})
-    for name, size, pin in (("ICON.PNG", 80, icon_sha256), ("ICON_256.PNG", 256, large_icon_sha256)):
-        data = reviewed(icons / name, pin, 2 << 20)
-        need(data[:16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" and data[16:24] == struct.pack(">II", size, size),
-             "unexpected icon format or size")
-        members[name] = data, 0o644
+def package_owned(version):
+    """Commands, helpers and controls from this trusted source revision."""
+    members = {name: (value.encode(), 0o644) for name, value in metadata(version).items()}
     for name in ("happy-fnos-lifecycle.py", "owned-worker.py", "installer-input-preflight.py",
                  "configure-launch.py"):
         members["app/libexec/" + name] = (HERE / name).read_bytes(), 0o644
     members["cmd/main"] = (HERE / "cmd/main").read_bytes(), 0o755
     for name in HOOKS:
         members["cmd/" + name] = (HERE / "cmd/hook").read_bytes(), 0o755
+    return members
 
+
+def stage(bundle, sha256, source, version, icons, icon_sha256, large_icon_sha256, output, *, expected_epoch=None):
+    owned = package_owned(version)
+    tree, members, epoch = project_native(reviewed(bundle, sha256, 128 << 20), source)
+    if expected_epoch is not None:
+        need(type(expected_epoch) is int and epoch == expected_epoch, "native source epoch differs from checkout")
+    members.update(owned)
+    for name, size, pin in (("ICON.PNG", 80, icon_sha256), ("ICON_256.PNG", 256, large_icon_sha256)):
+        data = reviewed(icons / name, pin, 2 << 20)
+        need(data[:16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" and data[16:24] == struct.pack(">II", size, size),
+             "unexpected icon format or size")
+        members[name] = data, 0o644
     # Only publish a lock after re-reading the complete closed project. No
     # scaffold, approvals, target state, launch credentials or signing files.
     output.mkdir(mode=0o700)
