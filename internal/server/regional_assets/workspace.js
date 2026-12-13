@@ -1386,7 +1386,22 @@
     let alipanQR = null;
     // A sent import has its own result; retiring a list must not erase it.
     const receipt115=open115?add(pane,"div"):null;
-    let device115Mode=false;
+    let device115Mode=false, receiptScope115=null;
+    const completed115=[];
+    // Keep the original local result visible after an expiry, but never
+    // attach it to another folder, device flow or newly authorized account.
+    const bindReceipts115=s=>{
+      const scope=JSON.stringify([s.folder,s.official115Device===true]);
+      const revision=s.authorized===true&&typeof s.official115ReadRevision==="string"&&
+        /^[0-9a-f]{64}$/.test(s.official115ReadRevision)?s.official115ReadRevision:null;
+      if(!s.available||scope!==receiptScope115?.scope||
+         (s.connected!==false&&(!revision||revision!==receiptScope115?.revision))){
+        receipt115.replaceChildren();
+        completed115.length=0;
+        receiptScope115=null;
+      }
+      if(s.connected===true&&revision)receiptScope115={scope,revision};
+    };
     const retire115=async(listed,folder,error,notice)=>{
       if(listed!==pageGeneration)return;
       const turn=++pageGeneration;
@@ -1879,7 +1894,7 @@
       let submitted=false;
       const confirm = button(choices,t("importConfirm"),async()=>{
         if (generation !== importLoad || listed !== pageGeneration) return;
-        let receipt,save;
+        let receipt,save,save115;
         if(baiduImports){
           if(submitted||!confirm.isConnected)return;
           submitted=true;
@@ -1891,9 +1906,10 @@
         if(open115){
           if(submitted||!confirm.isConnected)return;
           submitted=true;
-          receipt115.replaceChildren();
-          add(receipt115,"p",file.name+" → "+folderPath.join(" / "));
-          receipt=add(receipt115,"p",t("checking"));
+          save115=add(receipt115,"section");
+          save115.setAttribute("role","status");
+          add(save115,"p",file.name+" → "+folderPath.join(" / "));
+          receipt=add(save115,"p",t("checking"));
         }
         if(openAli){
           if(submitted||!confirm.isConnected)return;
@@ -1913,7 +1929,8 @@
           });
           if(save&&(response.status!==201||response.redirected!==false||
              response.url!==window.location.origin+"/api/cloud-storage/baidu/import"))throw Error();
-          if(open115&&(response.status!==201||response.redirected))throw Error();
+          if(open115&&(response.status!==201||response.redirected!==false||
+             response.url!==window.location.origin+"/api/cloud-storage/115-open/import"))throw Error();
           // A successful fetch is not necessarily this import's creation receipt.
           if(openAli&&(response.status!==201||response.redirected!==false||
              response.url!==window.location.origin+"/api/cloud-storage/alipan-open/import"))throw Error();
@@ -1929,10 +1946,16 @@
             return;
           }
           if(open115){
-            if(receipt.isConnected){
-              receipt.textContent=t("importSuccess");
-              add(receipt115,"p","SHA-256 "+item.sha256);
-            }
+            if(!save115.isConnected)return;
+            if(Object.keys(item).length!==6||typeof item.id!=="string"||!/^f-[0-9a-f]{32}$/.test(item.id)||
+               item.revision!==1||item.trashed!==false||typeof item.sha256!=="string")throw Error();
+            receipt.textContent=t("importSuccess");
+            add(save115,"p","ID "+item.id);
+            add(save115,"p","SHA-256 "+item.sha256);
+            // Keep the last sixteen successes in receipt order. An older request
+            // can finish last; don't evict it or any unconfirmed request.
+            completed115.push(save115);
+            if(completed115.length>16)completed115.shift().remove();
             if(generation===importLoad&&listed===pageGeneration)importPanel.replaceChildren();
             return;
           }
@@ -2227,7 +2250,7 @@
           scheduleView(s);uploadScheduleView(s);pairScheduleView(s);
         }
         if(quark){scheduleView(s);uploadScheduleView(s);pairScheduleView(s);}
-        if(open115){device115Mode=s.official115Device===true;scheduleView(s);}
+        if(open115){bindReceipts115(s);device115Mode=s.official115Device===true;scheduleView(s);}
         // Recovery after an expired 115 preview may only refresh local status.
         if((ref115&&!disconnectedStatus)||ali)pairScheduleView(s);
 		if (!s.available) return;

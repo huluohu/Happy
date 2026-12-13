@@ -91,7 +91,9 @@ for (const mode of ["fresh","waiting","waiting-done","waiting-timeout","late-wai
   });
 }
 
-for (const mode of ["fresh","changed","expired","device-expired","wrong-folder","unrelated","timeout","name","version","sha1","sha256","length","late-list","late-status","old-target","import-lost","import-refused","import-done","list-expired","import-ambiguous","import-late","import-201-redirect"]) {
+for (const mode of ["fresh","changed","expired","device-expired","wrong-folder","unrelated","timeout","name","version","sha1","sha256","length","late-list","late-status","old-target","import-lost","import-refused","import-done","list-expired","import-ambiguous","import-late","import-201-redirect",
+  "import-wrong-url","import-no-id","import-revised","import-trashed","import-bad-sha","import-extra",
+  "import-parallel","import-parallel-lost","import-new-grant","import-new-folder","import-new-device","import-new-missing"]) {
   test("115 reviewed selection: "+mode,async()=>{
     const body=new Element("body"), root=new Element("main"), feedback=new Element("p");
     body.append(root);body.append(feedback);
@@ -103,10 +105,19 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
     };
     const prefix="/api/cloud-storage/115-open/";
     const folder="9007199254740993",device=mode==="device-expired"?{official115Device:true}:{};
-    const connected={available:true,authorized:true,connected:true,folder,...device};
+    const connected={available:true,authorized:true,connected:true,folder,official115ReadRevision:"a".repeat(64),...device};
     const disconnected={available:true,connected:false,folder,...device};
     const data=Buffer.from("one"), sha=algorithm=>createHash(algorithm).update(data).digest("hex");
     const file={name:"one.txt",id:"51",bytes:3,kind:"binary",version:sha("sha1")+":20"};
+    const origin="https://happy.test";
+    const another={...file,name:"two.txt",id:"52",version:createHash("sha1").update("two").digest("hex")+":21"};
+    const created=(other=false,edit={})=>({
+      ...result({id:"f-"+(other?"b":"a").repeat(32),revision:1,trashed:false,
+        name:other?another.name:file.name,bytes:3,
+        sha256:other?createHash("sha256").update("two").digest("hex"):sha("sha256"),...edit},201),
+      url:origin+prefix+"import",
+    });
+    const parallel=mode.startsWith("import-parallel")||mode.startsWith("import-new-");
     const denied=()=>result({code:"cloud_storage_operation_refused"},409);
     let status=connected, release, ready, first=true, review;
     const waiting=new Promise(resolve=>{ready=resolve;});
@@ -123,14 +134,23 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       actions.push(action);
       if(action==="status")return status===null?hold():result(status);
       if(action==="list"&&mode==="list-expired")return denied();
+      if(action==="disconnect")return result({disconnected:true});
+      if(action==="list"&&parallel)return result({coverage:"authorized-subset",entries:[file,another]});
       if(action==="list")return result({coverage:"authorized-subset",entries:[{...file,name:first?"one.txt":"new.txt"}]});
       if(action==="import"){
+        if(parallel)return JSON.parse(init.body).selected.id===file.id?hold():created(true);
+        if(mode==="import-wrong-url")return {...created(),url:origin+"/api/cloud-storage/baidu/import"};
+        if(mode==="import-no-id")return created(false,{id:""});
+        if(mode==="import-revised")return created(false,{revision:2});
+        if(mode==="import-trashed")return created(false,{trashed:true});
+        if(mode==="import-bad-sha")return created(false,{sha256:[sha("sha256")]});
+        if(mode==="import-extra")return created(false,{other:true});
         if(mode==="import-refused")return denied();
         if(mode==="import-lost")throw Error();
         if(mode==="import-ambiguous")return result({code:"files_conflict"},409);
         if(mode==="import-late")return hold();
-        if(mode==="import-201-redirect")return {...result({name:file.name,bytes:3,sha256:sha("sha256")},201),redirected:true};
-        return result({name:file.name,bytes:3,sha256:sha("sha256")},201);
+        if(mode==="import-201-redirect")return {...created(),redirected:true};
+        return created();
       }
       if(action!=="download-reviewed")throw Error();
       review=JSON.parse(init.body);
@@ -146,7 +166,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
     };
     await vm.runInNewContext(source,{
       document:{body,hidden:false,createElement:create,getElementById:id=>id==="workspace"?root:feedback},
-      window:{setInterval(){}},crypto:webcrypto,fetch,queueMicrotask,setTimeout:fn=>queueMicrotask(fn),URL,Blob,
+      window:{location:{origin},setInterval(){}},crypto:webcrypto,fetch,queueMicrotask,setTimeout:fn=>queueMicrotask(fn),URL,Blob,
     },{contextCodeGeneration:{strings:false,wasm:false}});
     await tick();
     const pane=root.all().find(node=>node.id==="provider-115-open");
@@ -168,13 +188,59 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
     if(mode.endsWith("expired")||mode==="import-refused")status=disconnected;
     if(mode==="wrong-folder")status={...disconnected,folder:"12"};
     if(mode==="late-status")status=null;
+    if(parallel){
+      const saving=confirm.click();
+      await waiting;
+      if(mode.startsWith("import-new-")){
+        status=mode==="import-new-grant"?{...connected,official115ReadRevision:"b".repeat(64)}:
+          mode==="import-new-device"?{...connected,official115Device:true}:
+          mode==="import-new-missing"?{available:true,connected:true,authorized:true,folder}:{...connected,folder:"12"};
+        await pane.all().find(n=>n.textContent==="disconnect").click();
+        await control("browse").click();
+        assert.ok(!show("one.txt → library"));
+        if(mode==="import-new-missing"){
+          release(created());
+          await saving;
+          assert.ok(!show("importSuccess")&&!show("SHA-256 "+sha("sha256")));
+          assert.deepEqual(actions,["import","disconnect","status","list"]);
+          return;
+        }
+      }
+      const next=pane.all().filter(n=>n.dataset.action==="115-open-import-choose")[1];
+      await next.click();
+      const other=control("import-confirm");
+      await other.click();
+      await other.click();
+      release(mode==="import-parallel-lost"?result({},503):created());
+      await saving;
+      await confirm.click();
+      if(!mode.startsWith("import-new-")){
+        assert.ok(show("one.txt → library"));
+        assert.ok(show(mode==="import-parallel-lost"?"importCheck":"SHA-256 "+sha("sha256")));
+      }
+      const seen=pane.all().filter(n=>n.tag==="section"&&n.attrs.role==="status"&&n.all().some(x=>x.textContent?.includes(" → library")));
+      const text=n=>n.all().map(x=>x.textContent).join(" ");
+      assert.equal(seen.length,mode.startsWith("import-new-")?1:2);
+      const last=text(seen.at(-1));
+      assert.ok(last.includes("two.txt → library")&&last.includes("importSuccess")&&last.includes("ID f-"+"b".repeat(32)));
+      assert.ok(!last.includes(sha("sha256"))&&!last.includes("importCheck"));
+      if(seen.length===2){
+        const original=text(seen[0]);
+        assert.ok(original.includes("one.txt → library"));
+        if(mode==="import-parallel-lost"){
+          assert.ok(original.includes("importCheck")&&!original.includes("importSuccess")&&!original.includes("SHA-256"));
+        }else assert.ok(original.includes("importSuccess")&&original.includes("ID f-"+"a".repeat(32))&&original.includes(sha("sha256")));
+      }
+      assert.deepEqual(actions,["import",...(mode.startsWith("import-new-")?["disconnect","status","list"]:[]),"folders","import"]);
+      return;
+    }
     if(mode==="import-late"){
       const saving=confirm.click();
       await waiting;
       status=disconnected;
       await download.click();
       assert.ok(show("authorize")&&!download.isConnected);
-      release(result({name:file.name,bytes:3,sha256:sha("sha256")},201));
+      release(created());
       await saving;
       assert.ok(show("SHA-256 "+sha("sha256"))&&show("authorize"));
       assert.deepEqual(actions,["import","download-reviewed","status"]);
