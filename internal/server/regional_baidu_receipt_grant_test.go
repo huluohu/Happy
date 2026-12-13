@@ -21,9 +21,17 @@ type baiduReceiptGrantFixture struct {
 	scope    cloudstorage.BrowserStatus
 	compared int
 	atReturn func()
+	atStatus func()
 }
 
-func (f *baiduReceiptGrantFixture) Status(string) cloudstorage.BrowserStatus { return f.scope }
+func (f *baiduReceiptGrantFixture) Status(string) cloudstorage.BrowserStatus {
+	if f.atStatus != nil {
+		run := f.atStatus
+		f.atStatus = nil
+		run()
+	}
+	return f.scope
+}
 
 func (f *baiduReceiptGrantFixture) VerifyBaiduFiles(_ context.Context, _, grant string, files []cloudstorage.BaiduFileDigest, live func() bool, _ func(string, string) bool) ([]string, error) {
 	if !live() || grant != f.scope.BaiduGrantID || len(files) != 1 {
@@ -75,7 +83,7 @@ func TestBaiduPairReceiptRejectsGrantRetiredAfterVerification(t *testing.T) {
 	original, replacement := strings.Repeat("a", 43), strings.Repeat("b", 43)
 	rev := strings.Repeat("c", 48)
 	proof := cloudstorage.BaiduFileDigest{Name: "owned.txt", Size: 17, SHA256: strings.Repeat("2", 64)}
-	for _, mode := range []string{"unchanged", "disconnected", "replacement same directory", "changed directory"} {
+	for _, mode := range []string{"unchanged", "disconnected", "replacement same directory", "changed directory", "job replaced during status", "logout during status"} {
 		t.Run(mode, func(t *testing.T) {
 			s := privateBaiduReceiptServer(t)
 			intent := request(s, "GET", "/api/auth/mode", "", nil).Result().Cookies()[0]
@@ -110,6 +118,20 @@ func TestBaiduPairReceiptRejectsGrantRetiredAfterVerification(t *testing.T) {
 					f.scope.BaiduGrantID = replacement
 				case "changed directory":
 					f.scope.Folder = "/other"
+				case "job replaced during status":
+					f.atStatus = func() {
+						s.storageScheduleMu.Lock()
+						defer s.storageScheduleMu.Unlock()
+						next := *s.storageSchedule
+						next.baiduPairReceiptRevision = strings.Repeat("d", 48)
+						s.storageSchedule = &next
+					}
+				case "logout during status":
+					f.atStatus = func() {
+						s.mu.Lock()
+						defer s.mu.Unlock()
+						delete(s.sessions, owner.Value)
+					}
 				}
 			}
 			wire, err := json.Marshal(map[string]any{"name": proof.Name, "sha256": proof.SHA256, "size": proof.Size, "grant": original, "receiptRevision": rev})
@@ -130,11 +152,103 @@ func TestBaiduPairReceiptRejectsGrantRetiredAfterVerification(t *testing.T) {
 				if response.Code != 200 || !strings.Contains(response.Body.String(), `"result":"equal"`) {
 					t.Fatal("fresh exact receipt lost its result", response.Code, response.Body.String())
 				}
+			} else if mode == "logout during status" {
+				if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "cloud_storage_owner_required") ||
+					strings.Contains(response.Body.String(), `"result"`) {
+					t.Fatal("retired owner received the comparison", response.Code, response.Body.String())
+				}
 			} else if response.Code != http.StatusPreconditionFailed ||
 				!strings.Contains(response.Body.String(), "baidu_recovery_grant_unverified") ||
 				strings.Contains(response.Body.String(), `"result"`) {
 				t.Fatal("retired owner consent leaked completed comparison", response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+// An upload whose create reply was lost uses verify-file, not the paired
+// receipt route. The read must stay on the grant present at admission, even
+// when the caller selected a legacy single digest or a batch without a grant.
+type baiduDirectGrantFixture struct {
+	baiduReceiptGrantFixture
+	observed string
+}
+
+func (f *baiduDirectGrantFixture) VerifyBaiduFiles(_ context.Context, _, grant string, files []cloudstorage.BaiduFileDigest, live func() bool, _ func(string, string) bool) ([]string, error) {
+	f.observed = grant
+	if !live() || grant != "" && grant != f.scope.BaiduGrantID {
+		return nil, cloudstorage.ErrBaiduRecoveryGrant
+	}
+	f.compared++
+	results := make([]string, len(files))
+	for i := range results {
+		results[i] = "equal"
+	}
+	f.atReturn()
+	return results, nil
+}
+
+func TestBaiduDirectReceiptRequiresOriginalGrantAtReturn(t *testing.T) {
+	s := privateBaiduReceiptServer(t)
+	intent := request(s, "GET", "/api/auth/mode", "", nil).Result().Cookies()[0]
+	login := request(s, "POST", "/api/login", `{"username":"fixture-owner","password":"synthetic enrolled server fixture"}`, intent)
+	if login.Code != 200 {
+		t.Fatal("owner login refused", login.Code)
+	}
+	owner := login.Result().Cookies()[0]
+	stamp := s.sessionStamp(s.sessions[owner.Value].principal)
+	s.requireTLS = true
+	s.origin = "https://127.0.0.1:16666"
+	original, replacement := strings.Repeat("a", 43), strings.Repeat("b", 43)
+	first := cloudstorage.BaiduFileDigest{Name: "one.txt", Size: 17, SHA256: strings.Repeat("2", 64)}
+	second := cloudstorage.BaiduFileDigest{Name: "two.txt", Size: 19, SHA256: strings.Repeat("3", 64)}
+	for _, tc := range []struct {
+		name, route string
+		body        any
+		want        string
+	}{
+		{"upload receipt", "verify-file", baiduVerifyFileInput{first.Name, first.SHA256, first.Size, original}, `"result":"equal"`},
+		{"legacy", "verify-file", first, `"result":"equal"`},
+		{"batch", "verify-files", map[string]any{"files": []cloudstorage.BaiduFileDigest{first, second}}, `"results":["equal","equal"]`},
+	} {
+		for _, mode := range []string{"unchanged", "disconnected", "same path new consent", "changed path"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				f := &baiduDirectGrantFixture{}
+				f.scope = cloudstorage.BrowserStatus{Available: true, Connected: true, Directory: true, Folder: "/approved", BaiduGrantID: original}
+				s.regionalStorage = map[string]regionalStorageProvider{"baidu": f}
+				f.atReturn = func() {
+					switch mode {
+					case "disconnected":
+						f.scope.Connected = false
+					case "same path new consent":
+						f.scope.BaiduGrantID = replacement
+					case "changed path":
+						f.scope.Folder = "/other"
+					}
+				}
+				wire, err := json.Marshal(tc.body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest("POST", s.origin+"/api/cloud-storage/baidu/"+tc.route, strings.NewReader(string(wire)))
+				req.AddCookie(owner)
+				req.Header.Set("X-Happy-Session", stamp)
+				req.Header.Set("Origin", s.origin)
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				s.ServeHTTP(rec, req)
+				if f.compared != 1 || f.observed != original || f.disconnects != 0 || f.downloads != 0 {
+					t.Fatalf("comparison not bound exactly once to admission grant: count=%d status=%d", f.compared, rec.Code)
+				}
+				if mode == "unchanged" {
+					if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
+						t.Fatal("current owner lost verified result", rec.Code, rec.Body.String())
+					}
+				} else if rec.Code != http.StatusPreconditionFailed || !strings.Contains(rec.Body.String(), "baidu_recovery_grant_unverified") ||
+					strings.Contains(rec.Body.String(), "equal") || strings.Contains(rec.Body.String(), `"result`) {
+					t.Fatal("retired grant published comparison", rec.Code, rec.Body.String())
+				}
+			})
+		}
 	}
 }

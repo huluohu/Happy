@@ -89,6 +89,16 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 			pairJob = job
 		}
 	}
+	// A legacy single selection and a batch carry no grant on the wire.
+	// Bind them to the exact directory lease observed before decoding, so
+	// a same-path reconnect cannot service the earlier read.
+	if grant == "" {
+		grant = state.BaiduGrantID
+	}
+	if len(grant) != 43 || grant != state.BaiduGrantID {
+		problem(w, http.StatusPreconditionFailed, "baidu_recovery_grant_unverified")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	jobCurrent := func() bool {
@@ -133,19 +143,27 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 		return
 	}
 	latest, err := s.gateway.BaiduRecoveryBinding(ctx, p)
-	if err != nil || latest != binding || !jobCurrent() {
+	if err != nil || latest != binding {
 		refuseBinding("baidu_recovery_account_unverified")
 		return
 	}
 	// The read-only provider call released its lease lock before returning.
 	// Do not publish a comparison based on a grant that was disconnected
 	// or replaced while the handler checked the durable preset again.
-	if pairJob != nil {
-		live := c.Status(p.Session)
-		if !live.Directory || !live.Connected || live.Folder != state.Folder || live.BaiduGrantID != grant {
-			refuseBinding("baidu_recovery_grant_unverified")
-			return
-		}
+	live := c.Status(p.Session)
+	if !live.Directory || !live.Connected || live.Folder != state.Folder || live.BaiduGrantID != grant {
+		refuseBinding("baidu_recovery_grant_unverified")
+		return
+	}
+	// Status can wait on the provider while another job replaces this
+	// receipt under the same grant, or the local owner signs out.
+	if !jobCurrent() {
+		refuseBinding("baidu_recovery_grant_unverified")
+		return
+	}
+	if status := s.runningBuildAuthority(r, p); status != http.StatusOK {
+		problem(w, status, "cloud_storage_owner_required")
+		return
 	}
 	if batch {
 		write(w, http.StatusOK, map[string][]string{"results": results})
