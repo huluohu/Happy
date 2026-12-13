@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -425,6 +426,82 @@ else:
         for token in (DATA, b"private index", str(self.f.base).encode(),
                       self.args[-1].encode(), self.registration["owner"].encode()):
             self.assertNotIn(token, got.stdout+got.stderr)
+
+    def retired_stop(self, token="a"*32):
+        # A synthetic monitor proof on real inodes. Let the actual stop
+        # callback consume the interrupted response and retire it.
+        app = self.f.app
+        marker = app/("stopped-"+token)
+        marker.mkdir(mode=0o700)
+        command = "stop-"+token
+        (marker/command).touch(mode=0o600)
+        proof = marker/"reaped-v1"
+        proof.touch(mode=0o600)
+        hook = runpy.run_path(str(HERE/"lifecycle.py"))
+        proof.write_bytes(hook["stop_record"](app, marker, command)[0])
+        old = marker.stat()
+        self.run_tool()
+        self.assertFalse(self.pair.exists())
+        self.assertEqual(self.f.invoke("stop"), 0)
+        target = app/(".retained-"+marker.name)
+        self.assertTrue(os.path.samestat(old, target.stat()))
+        return target
+
+    def test_backup_after_retried_stop_keeps_retired_proof_private(self):
+        retired = (self.retired_stop(), self.retired_stop("f"*32))
+        def evidence():
+            return {p: (p.stat().st_ino, p.stat().st_ctime_ns, p.read_bytes())
+                    for r in retired for p in r.iterdir()}
+        before = evidence()
+        (self.f.app/"enable").unlink()
+        self.cold_fixture(keep_installed=True)
+        self.compare_v2(ok=True)
+        self.assertEqual(before, evidence())
+        self.assertFalse((self.f.app/"enable").exists())
+        for name in ("app.tar", "media.tar", "receipt.json"):
+            raw = (self.pair/name).read_bytes()
+            for token in (b"retained-stopped", b"reaped-v1", b"stop-"+b"a"*32):
+                self.assertNotIn(token, raw)
+
+    def test_retired_stop_requires_exact_identity_and_private_roster(self):
+        retired = self.retired_stop()
+        proof = retired/"reaped-v1"
+        raw = proof.read_bytes()
+        for extra in (retired/"extra", self.f.app/".retained-stopped-invalid", self.f.app/"active"):
+            extra.mkdir(mode=0o700)
+            self.run_tool()
+            self.assertFalse(self.pair.exists())
+            extra.rmdir()
+        proof.write_bytes(b"not a proof")
+        self.run_tool()
+        proof.write_bytes(raw)
+        proof.chmod(0o644)
+        self.run_tool()
+        proof.chmod(0o600)
+        old = self.f.base/"old-proof"
+        proof.rename(old)
+        proof.symlink_to(old)
+        self.run_tool()
+        self.assertTrue(proof.is_symlink())
+        proof.unlink()
+        proof.write_bytes(raw)
+        proof.chmod(0o600)
+        self.run_tool()
+        self.assertFalse(self.pair.exists())
+        self.assertEqual(old.read_bytes(), raw)
+        self.assertEqual(proof.read_bytes(), raw)
+
+    def test_retired_stop_rechecked_before_publish(self):
+        proof = self.retired_stop()/"reaped-v1"
+        step = '\n        need(observe() == witness and snapshot() == initial)\n'
+        self.assertEqual(self.fixture.count(step), 1)
+        code = ('\n        proof = Path('+repr(str(proof))+')\n'
+                '        proof.write_bytes(proof.read_bytes())\n')
+        self.command.write_text(self.fixture.replace(step, code+step))
+        self.run_tool()
+        self.assertFalse(self.pair.exists())
+        self.command.write_text(self.fixture)
+        self.run_tool(ok=True)
 
     def test_compare_v2_held_live_pair_read_only(self):
         self.cold_fixture(keep_installed=True)

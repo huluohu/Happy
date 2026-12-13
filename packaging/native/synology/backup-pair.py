@@ -710,18 +710,35 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
             hooks["folder"](pair, owners, 0o700)
             hooks["check_media_mount"](app, media)
             need(all(os.path.samestat(os.fstat(fd), p.lstat()) for p, fd in held.items()))
-            need(set(os.listdir(app)) in (set(APP) | {LOCK}, set(APP) | {LOCK, "enable"}))
+            # A completed retry of stop keeps the monitor's evidence. It
+            # belongs to this app inode, not the portable configuration.
+            before = stamp(os.fstat(held[app]))
+            names = set(os.listdir(held[app]))
+            need(set(APP) | {LOCK} <= names)
+            evidence = {}
+            for name in names - set(APP) - {LOCK, "enable"}:
+                match = re.fullmatch(r"\.retained-stopped-([0-9a-f]{32})", name)
+                need(match)
+                receipt = app/name
+                hooks["folder"](receipt, owners, 0o700)
+                command_name = "stop-"+match[1]
+                for entry in (receipt, receipt/command_name, receipt/"reaped-v1"):
+                    evidence[entry] = stamp(entry.lstat())
+                    need(evidence[entry][0] == before[0])
+                hooks["verify_reaped"](app, receipt, command_name)
             if recipients is not None:
-                need("enable" not in os.listdir(app))
+                need("enable" not in names)
                 for path, expected in zip((app, store), recipients):
                     hooks["folder"](path, owners, 0o700)
                     current = os.fstat(held[path])
                     need(f"{current.st_dev}:{current.st_ino}" == expected)
-            if "enable" in os.listdir(app):
+            if "enable" in names:
                 need(read(app, "enable", 65) == (binary_pin+"\n").encode())
             need(read(app, MARKER, 128) == b"happy-identity-required-v1\n")
-            return {p: stamp(p.lstat()) for p in (var, app, store, media, target/"bin"/"happy",
-                                                  *app.iterdir(), *store.iterdir())}
+            current = {p: stamp(p.lstat()) for p in (var, app, store, media, target/"bin"/"happy",
+                                                     *app.iterdir(), *store.iterdir())}
+            need(before == current[app] and all(stamp(p.lstat()) == value for p, value in evidence.items()))
+            return current | evidence
 
         initial = snapshot()
         blobs = catalog(exe, registration, read(store, INDEX, 2 << 20))

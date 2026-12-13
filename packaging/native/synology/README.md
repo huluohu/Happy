@@ -364,7 +364,10 @@ reviewed bytes. The program's own checks cannot establish initial trust.
 The supported source is the flat private app profile with
 a registered `mounted-media-v1` library on a different filesystem. This
 does not back up a whole NAS share, other service directories, a launch grant
-or a live lock. Unknown entries and pending operations are refused.
+or a live lock. A successful retry of an interrupted stop may leave a private
+`.retained-stopped-*` receipt. Keep it in place: the backup tool verifies
+it against the original app and file identities without archiving it.
+Unknown entries and pending operations are refused.
 
 The archives contain **plaintext secrets, including TLS private material**.
 Choose a separate encrypted backup filesystem yourself. The helper checks
