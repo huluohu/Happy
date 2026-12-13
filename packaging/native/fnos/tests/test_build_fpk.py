@@ -118,6 +118,35 @@ class BuildFPK(unittest.TestCase):
         with patch("sys.argv", argv):
             runpy.run_path(argv[0], run_name="__main__")
 
+    def test_review_cli_requires_complete_native_archive_before_project(self):
+        bundle, _, source = self.project.args[:3]
+        original = bundle.read_bytes()
+        with tarfile.open(fileobj=io.BytesIO(original), mode="r:gz") as native:
+            native.getmembers()
+            end = native.offset
+        contents = gzip.decompress(original)
+        body = contents[:end]
+        exact = gzip.compress(body + bytes(1024))
+        read = self.cmd["project"]["project_native"]
+        self.assertEqual(read(original, source), read(exact, source))
+        for label, data in (("omitted gzip trailer", original[:-8]),
+                            ("one tar block", gzip.compress(body + bytes(512))),
+                            ("partial padding", gzip.compress(body + bytes(1025))),
+                            ("second tar", exact + original)):
+            with self.subTest(label=label):
+                self.project.args[-1] = output = self.project.root / label
+                bundle.write_bytes(data)
+                self.project.args[1] = fixture["sha"](data)
+                with self.assertRaises(SystemExit) as caught:
+                    self.review_cli()
+                self.assertEqual(caught.exception.code, 2)
+                self.assertFalse(output.exists())
+        self.project.args[-1] = self.project.out
+        bundle.write_bytes(original)
+        self.project.args[1] = fixture["sha"](original)
+        self.review_cli()
+        self.assertTrue((self.project.out / "Happy.lock.json").is_file())
+
     def test_review_cli_partial_lock_then_same_arguments(self):
         output = self.project.out
         before = set(output.parent.iterdir())

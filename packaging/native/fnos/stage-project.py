@@ -42,6 +42,23 @@ def reviewed(path, expected, limit):
         return data
 
 
+def check_tar_end(archive, limit):
+    # TarFile can stop at a single zero block, before gzip validates its
+    # trailer. Require both USTAR blocks, allow whole-block zero padding,
+    # and consume through EOF within the caller's expanded size limit.
+    end = archive.offset
+    need(0 < end <= limit - 1024, "missing space for archive terminator")
+    archive.fileobj.seek(end)
+    size = end
+    while True:
+        block = archive.fileobj.read(min(64 << 10, limit - size + 1))
+        if not block:
+            break
+        size += len(block)
+        need(size <= limit and not block.strip(b"\0"), "invalid trailing data")
+    need(size - end >= 1024 and size % 512 == 0, "incomplete archive terminator")
+
+
 def project_native(archive, commit):
     # Never extract the archive. Project the native ELF, its distribution
     # records and the reviewed runtime notices from this one pinned archive.
@@ -59,6 +76,7 @@ def project_native(archive, commit):
                  and not member.issparse() and member.offset_data + member.size <= 256 << 20,
                  "unexpected native archive layout")
             members[member.name] = member
+        check_tar_end(tar, 256 << 20)
 
         def read(name, cap):
             item = members.get(name)
