@@ -47,7 +47,13 @@ function setup(t: test.TestContext, opts: any = {}) {
     jobs: [],
   };
   const calls: any[] = [];
-  let release: any;
+  let release: any, releaseState: any;
+  const revoked = {
+    ...receipt,
+    operation: "mcp.grant.revoke",
+    planId: "",
+    grantId: opts.items?.[0]?.id,
+  };
   const old = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     const path = String(url);
@@ -82,7 +88,12 @@ function setup(t: test.TestContext, opts: any = {}) {
           },
         });
       value = { receipt, credential };
-    } else if (action === "receipt") value = receipt;
+    } else if (action === "revoke") {
+      if (opts.waitRevoke) await new Promise((r) => (release = r));
+      if (opts.lose) throw Error("unconfirmed");
+      value = revoked;
+    } else if (action === "receipt")
+      value = opts.waitRevoke ? revoked : receipt;
     else throw Error("unexpected MCP action");
     return new Response(JSON.stringify(value), {
       headers: {
@@ -94,7 +105,10 @@ function setup(t: test.TestContext, opts: any = {}) {
   const h = harness(
     async (path) => {
       if (path === "auth/mode") return { kind: "local-account" };
-      if (path === "state") return clone(state);
+      if (path === "state") {
+        if (opts.holdState) await new Promise((r) => (releaseState = r));
+        return clone(state);
+      }
       throw new APIError("not_found");
     },
     opts.transaction,
@@ -114,6 +128,7 @@ function setup(t: test.TestContext, opts: any = {}) {
         "mcpCurrent",
         "assistantOpen",
         "ask",
+        "refresh",
         "stateReadStatus",
         "authenticated",
       ],
@@ -133,6 +148,7 @@ function setup(t: test.TestContext, opts: any = {}) {
     state,
     root: () => v.exposed.value.testState,
     release: () => release?.(),
+    releaseState: () => releaseState?.(),
   };
 }
 async function prepare(x: ReturnType<typeof setup>) {
@@ -161,7 +177,7 @@ async function execute(x: ReturnType<typeof setup>) {
       (n) =>
         n.type === "button" &&
         review.contains(n) &&
-        n.props.class === "primary",
+        (n.props.class === "primary" || n.props.class === "danger"),
     );
   assert.ok(button);
   await click(button);
@@ -421,4 +437,104 @@ test("a service answer from before an identity change cannot navigate to another
   await click(old);
   assert.deepEqual(x.calls, []);
   assert.notEqual(x.root().tab.value, "mcp");
+});
+
+for (const loss of ["refresh", "lost"]) {
+  test(
+    "service grant preflight is not a post-revoke observation: " + loss,
+    async (t) => {
+      const row = accessRow(18, ["alpha"]);
+      const opts = {
+        items: [row],
+        waitRevoke: true,
+        lose: loss === "lost",
+        holdState: false,
+        waitList: false,
+      };
+      const x = setup(t, opts);
+      await serviceStatus(x);
+      await click(x.h.id("assistant-service-grants"));
+      await click(x.h.id("mcp-revoke-" + row.id));
+      await execute(x);
+      await flush();
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list", "list", "revoke"],
+      );
+      const pending = x.root().mcpRecovery.value.pending;
+      assert.equal(pending.grant.id, row.id);
+
+      opts.holdState = loss === "refresh";
+      const refresh = opts.holdState ? x.root().refresh() : undefined;
+      await flush();
+      x.release();
+      await flush();
+      opts.holdState = false;
+      x.releaseState();
+      await refresh;
+      await flush();
+      assert.deepEqual(
+        inventoryIds(x),
+        [],
+        "a preflight must not become an active observation after dispatch",
+      );
+      assert.ok(
+        !x.h.nodes().some((n) => n.props.id === "mcp-grants-empty-service"),
+      );
+      assert.deepEqual(x.root().mcpRecovery.value.pending, pending);
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list", "list", "revoke"],
+      );
+
+      opts.waitList = true;
+      const checking = click(x.h.id("mcp-refresh"));
+      await flush();
+      const receiptCheck = x.h.id("mcp-check");
+      assert.equal(receiptCheck.props.disabled, true);
+      await click(receiptCheck);
+      assert.equal(x.calls.length, 4);
+      opts.waitList = false;
+      x.release();
+      await checking;
+      await flush();
+      assert.deepEqual(inventoryIds(x), ["mcp-revoke-" + row.id]);
+      assert.equal(x.h.id("mcp-revoke-" + row.id).props.disabled, true);
+      assert.deepEqual(x.root().mcpRecovery.value.pending, pending);
+      opts.items = [{ ...row, status: "revoked" }];
+      await click(x.h.id("mcp-check"));
+      await flush();
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list", "list", "revoke", "list", "receipt", "list"],
+      );
+      assert.deepEqual(x.calls[4].body, { planId: "", key: pending.key });
+      assert.equal(x.root().mcpRecovery.value, null);
+      assert.deepEqual(inventoryIds(x), []);
+      x.h.id("mcp-grants-empty-service");
+    },
+  );
+}
+
+test("service review cancellation keeps its authorized read without dispatch", async (t) => {
+  const row = accessRow(2, ["alpha"]);
+  const x = setup(t, { items: [row] });
+  await serviceStatus(x);
+  await click(x.h.id("assistant-service-grants"));
+  await click(x.h.id("mcp-revoke-" + row.id));
+  const review = x.h.id("mcp-review");
+  const cancel = x.h
+    .nodes()
+    .find(
+      (n) =>
+        n.type === "button" && review.contains(n) && n.props.class !== "danger",
+    );
+  assert.ok(cancel);
+  await click(cancel);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list"],
+  );
+  assert.equal(x.h.id("mcp-revoke-" + row.id).props.disabled, false);
+  assert.equal(x.root().mcpRecovery.value, null);
 });

@@ -647,6 +647,9 @@ async function execute() {
     )
       throw Error("authentication_superseded");
     target.dispatch(key, process);
+    // The active row was observed before this revoke. Once dispatched it
+    // cannot answer a later service lookup, even if the receipt is lost.
+    if (grant) list.value = null;
     dispatched = true;
     publish();
   };
@@ -782,7 +785,7 @@ async function execute() {
 async function check(extra = false) {
   let refreshNeeded = false;
   const target = extra ? reduction : approval;
-  if (!current() || busy.value || !target.unknown) return;
+  if (!current() || busy.value || reading.value || !target.unknown) return;
   const r = target.recovery()!,
     s = capture(),
     l = lease();
@@ -1089,14 +1092,14 @@ onUnmounted(() => {
         <button
           v-if="approval.unknown"
           id="mcp-check"
-          :disabled="!current() || busy"
+          :disabled="!current() || busy || reading"
           @click="check(false)"
         >
           {{ copy.check }}</button
         ><button
           v-if="reduction.unknown"
           id="mcp-revoke-check"
-          :disabled="!current() || busy"
+          :disabled="!current() || busy || reading"
           @click="check(true)"
         >
           {{ copy.check }} · {{ copy.revoke }}
