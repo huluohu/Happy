@@ -1,3 +1,5 @@
+import * as davAPI from "../src/files-dav-api.ts";
+import { setExpectedSession } from "../src/api.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { davFolderSegment } from "../src/files-dav-api.ts";
@@ -560,3 +562,160 @@ test("DAV pane saves a registered folder ZIP and never hands off a retired sessi
     mounted.app.unmount();
   }
 });
+
+for (const step of [
+  "open",
+  "parent",
+  "quota",
+  "retry",
+  "switched response",
+  "same source",
+]) {
+  test(
+    "WebDAV folder navigation keeps the observed source: " + step,
+    async (t) => {
+      const a = "dav-" + "a".repeat(32),
+        b = "dav-" + "b".repeat(32);
+      const session = "c".repeat(64);
+      let current = a,
+        offline = false;
+      const requests: [string, string | null, string[]][] = [];
+      const saves: string[] = [];
+      const host = harness(
+        async () => {
+          throw Error("unexpected transport");
+        },
+        undefined,
+        {
+          imports: { "./files-dav-api": davAPI },
+          globals: {
+            URL: {
+              createObjectURL: () => "blob:archive",
+              revokeObjectURL() {},
+            },
+            document: {
+              createElement: () => ({
+                download: "",
+                click() {
+                  saves.push(this.download);
+                },
+              }),
+            },
+          },
+        },
+      );
+      const view = host.mount("FileBrowserDAVPane.vue", {
+        active: true,
+        authorized: true,
+        session,
+        locale: "en",
+      });
+      setExpectedSession(session);
+      t.after(() => {
+        view.app.unmount();
+        setExpectedSession("");
+      });
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init: RequestInit) => {
+          const headers = new Headers(init.headers);
+          const stamp = headers.get("X-Happy-DAV-Source");
+          const path = url.replace("/api/files/dav-source", "");
+          const body = JSON.parse(String(init.body ?? "{}"));
+          requests.push([path, stamp, body.folder ?? []]);
+          assert.equal(headers.get("X-Happy-Session"), session);
+          if (offline) return new Response(null, { status: 503 });
+          if (stamp && stamp !== current && step !== "switched response")
+            return new Response(null, { status: 409 });
+          const zip = path === "/snapshot";
+          const bytes = zip
+            ? new Uint8Array([80, 75, 5, 6, ...new Array(18).fill(0)])
+            : new TextEncoder().encode(
+                JSON.stringify(
+                  path === "/quota"
+                    ? { usedBytes: "444", availableBytes: "555" }
+                    : !path
+                      ? [{ name: "reports", directory: true }]
+                      : [
+                          {
+                            name: current === a ? "first" : "other",
+                            directory: false,
+                          },
+                        ],
+                ),
+              );
+          return new Response(bytes, {
+            headers: {
+              "X-Happy-DAV-Source": current,
+              "Content-Type": zip ? "application/zip" : "application/json",
+              "Content-Length": String(bytes.length),
+            },
+          });
+        },
+      );
+      const get = (id: string) =>
+        host.nodes().find((n) => n.props["data-testid"] === "dav-" + id);
+      const run = async (id: string) => {
+        const n = get(id);
+        assert.ok(n, id);
+        assert.notEqual(n.props.disabled, true, id);
+        await n.props.onClick();
+        await flush();
+      };
+      await run("files-refresh");
+      const oldArchive = get("tree-export")!.props.onClick;
+      const oldEntry = get("folder-open")!.props.onClick;
+      if (step !== "open" && step !== "switched response")
+        await run("folder-open");
+      if (step === "same source") {
+        await run("files-quota");
+        await run("folder-export");
+        await run("folder-parent");
+        assert.deepEqual(requests, [
+          ["", null, []],
+          ["/browse", a, ["reports"]],
+          ["/quota", a, ["reports"]],
+          ["/snapshot", a, ["reports"]],
+          ["", a, []],
+        ]);
+        assert.deepEqual(saves, ["happy-webdav.zip"]);
+        return;
+      }
+      if (step === "retry") {
+        offline = true;
+        await run("files-refresh");
+        offline = false;
+      }
+      current = b;
+      await run(
+        step === "parent"
+          ? "folder-parent"
+          : step === "quota"
+            ? "files-quota"
+            : step === "retry"
+              ? "files-refresh"
+              : "folder-open",
+      );
+      assert.ok(requests.slice(1).every(([, stamp]) => stamp === a));
+      assert.equal(get("folder-export"), undefined);
+      assert.equal(get("tree-export"), undefined);
+      assert.ok(
+        !host
+          .nodes()
+          .some((n) => n.text?.includes("other") || n.text?.includes("444 B")),
+      );
+      const before = requests.length;
+      await run(step === "parent" ? "files-refresh" : "folder-root");
+      assert.deepEqual(requests.slice(before), [["", null, []]]);
+      await oldArchive();
+      await oldEntry();
+      await flush();
+      assert.equal(requests.length, before + 1);
+      await run("folder-open");
+      assert.deepEqual(requests.at(-1), ["/browse", b, ["reports"]]);
+      assert.ok(get("tree-export"));
+      assert.deepEqual(saves, []);
+    },
+  );
+}

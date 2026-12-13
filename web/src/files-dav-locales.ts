@@ -11,6 +11,7 @@ type Copy = readonly [
   accessDenied: string,
   openFolder: string,
   parentFolder: string,
+  readActiveRoot: string,
 ];
 
 export const davCopy: Record<Locale, Copy> = {
@@ -25,6 +26,7 @@ export const davCopy: Record<Locale, Copy> = {
     "WebDAV 拒绝访问。请核对凭据和读取权限。",
     "打开文件夹",
     "返回上一级",
+    "读取当前来源的根目录",
   ],
   "zh-Hant": [
     "WebDAV 來源",
@@ -37,6 +39,7 @@ export const davCopy: Record<Locale, Copy> = {
     "WebDAV 拒絕存取。請核對登入資料及讀取權限。",
     "開啟資料夾",
     "返回上一層",
+    "讀取目前來源的根目錄",
   ],
   "lzh-Hant": [
     "WebDAV 之源",
@@ -49,6 +52,7 @@ export const davCopy: Record<Locale, Copy> = {
     "其源不許讀取。請核其憑驗與讀取之權。",
     "開其卷目",
     "返上一目",
+    "讀今源之根目",
   ],
   en: [
     "WebDAV source",
@@ -61,6 +65,7 @@ export const davCopy: Record<Locale, Copy> = {
     "WebDAV denied access. Check the credentials and read permissions.",
     "Open folder",
     "Parent folder",
+    "Load active source root",
   ],
   fr: [
     "Source WebDAV",
@@ -73,6 +78,7 @@ export const davCopy: Record<Locale, Copy> = {
     "Accès WebDAV refusé. Vérifiez les identifiants et les droits de lecture.",
     "Ouvrir le dossier",
     "Dossier parent",
+    "Lire la racine de la source active",
   ],
   eo: [
     "WebDAV-fonto",
@@ -85,6 +91,7 @@ export const davCopy: Record<Locale, Copy> = {
     "WebDAV rifuzis aliron. Kontrolu la ensalutilojn kaj legopermesojn.",
     "Malfermi dosierujon",
     "Gepatra dosierujo",
+    "Legi la radikon de la aktiva fonto",
   ],
 };
 

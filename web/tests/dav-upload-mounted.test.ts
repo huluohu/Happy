@@ -250,6 +250,10 @@ for (const action of ["mkdir", "upload"]) {
       }
       stamp = b;
       await click("dav-files-refresh");
+      assert.equal(node(open)?.props.disabled, true);
+      assert.equal(writesTo.length, 0);
+      await click("dav-folder-root");
+      await click("dav-folder-open");
       await click(open);
       assert.equal(node(confirm)?.props.disabled, true);
       if (action === "mkdir")

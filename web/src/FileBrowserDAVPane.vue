@@ -73,6 +73,9 @@ const entries = ref<DAVFile[] | null>(null);
 const folder = ref<string[]>([]);
 const source = ref<string | null | undefined>();
 const listedSource = ref<string>();
+// A failed read removes the visible rows, not the origin of the path.
+// Never resolve a previously observed subfolder against a different server.
+const pathSource = ref<string>();
 // Preserve the latest observed identity across a same-source list refresh.
 // This can restrict a recovery, never grant it. Null means a lost selection.
 const recoverySource = ref<string | null | undefined>();
@@ -263,6 +266,7 @@ watch(
 let pending: AbortController | null = null;
 const links = new Map<string, ReturnType<typeof setTimeout>>();
 function reset() {
+  pathSource.value = undefined;
   needsCreateListing.value = false;
   clearMkdir();
   clearUpload();
@@ -346,6 +350,7 @@ function errorCode(error: unknown): string {
   return "offline";
 }
 function message(code: string) {
+  if (code === "dav_source_changed") return davCatalogCopy[props.locale][13];
   if (code === "dav_source_not_configured") return labels.value[4];
   if (code === "dav_source_unavailable") return labels.value[3];
   if (code === "dav_source_quota_unavailable")
@@ -381,7 +386,41 @@ async function navigate(to: string[], event?: MouseEvent) {
   )
     refreshButton.value?.focus();
 }
-async function refresh(to: string[] = folder.value) {
+const mayDiscover = computed(
+  () =>
+    source.value === undefined &&
+    !mkdirUnconfirmed.value &&
+    !uploadUnconfirmed.value &&
+    !renameUnconfirmed.value &&
+    !deleteWarning.value,
+);
+const folderActions = computed(() => {
+  const path = folder.value,
+    rows = entries.value;
+  const current = () => path === folder.value && rows === entries.value;
+  return {
+    refresh: () => current() && refresh(path, true),
+    root: () => {
+      if (current() && mayDiscover.value && path.length && pathSource.value)
+        return refresh([], true);
+    },
+    parent: (event: MouseEvent) => {
+      if (current() && path.length) return navigate(path.slice(0, -1), event);
+    },
+    quota: () => current() && checkQuota(),
+    zip: () => current() && exportFolder(),
+    tree: () => current() && exportFolder(true),
+  };
+});
+function openFolder(entry: DAVFile, event: MouseEvent) {
+  if (entry.directory && canOpen(entry) && entries.value?.includes(entry))
+    return navigate([...folder.value, entry.name], event);
+}
+async function refresh(to: string[] = folder.value, discoverRoot = false) {
+  const pin =
+    discoverRoot && !to.length && mayDiscover.value
+      ? undefined
+      : (source.value ?? pathSource.value);
   const request = begin("list");
   if (!request) return;
   clearMkdir();
@@ -401,12 +440,14 @@ async function refresh(to: string[] = folder.value) {
       props.session,
       request.signal,
       [...folder.value],
-      source.value ?? undefined,
+      pin,
       (id) => {
         observed = id;
       },
     );
     if (live(request)) {
+      if (pathSource.value && !observed) throw Error("dav_source_changed");
+      pathSource.value = observed;
       listedSource.value = observed;
       recoverySource.value =
         observed ??
@@ -437,8 +478,8 @@ async function refresh(to: string[] = folder.value) {
   } catch (error) {
     if (live(request)) {
       const code = errorCode(error);
-      if (code === "dav_source_changed") setSource(null);
-      else listError.value = code;
+      if (code === "dav_source_changed") retireDirectory();
+      listError.value = code;
     }
   } finally {
     finish(request);
@@ -446,9 +487,18 @@ async function refresh(to: string[] = folder.value) {
 }
 // Only a current read may retire this view. Do not discard receipts or
 // warnings for writes that might already have reached the server.
+function retireDirectory() {
+  recoverySource.value = null;
+  needsCreateListing.value = true;
+  withdrawDirectory();
+}
 function withdrawDeniedView(code: string) {
   if (code !== "files_forbidden" && code !== "dav_source_access_denied")
     return false;
+  withdrawDirectory();
+  return true;
+}
+function withdrawDirectory() {
   if (listedSource.value) needsCreateListing.value = true;
   entries.value = null;
   listedSource.value = undefined;
@@ -458,7 +508,6 @@ function withdrawDeniedView(code: string) {
   if (uploadTarget.value) clearUpload();
   if (renamePlan.value) clearRename();
   if (deletePlan.value) clearDelete();
-  return true;
 }
 async function checkQuota() {
   const request = begin("quota");
@@ -470,17 +519,15 @@ async function checkQuota() {
       props.session,
       request.signal,
       [...folder.value],
-      source.value ?? undefined,
+      source.value ?? pathSource.value,
     );
     if (live(request)) quota.value = result;
   } catch (error) {
     if (live(request)) {
       const code = errorCode(error);
-      if (code === "dav_source_changed") setSource(null);
-      else {
-        withdrawDeniedView(code);
-        quotaError.value = code;
-      }
+      if (code === "dav_source_changed") retireDirectory();
+      else withdrawDeniedView(code);
+      quotaError.value = code;
     }
   } finally {
     finish(request);
@@ -1114,11 +1161,9 @@ async function exportFolder(tree = false) {
   } catch (error) {
     if (!live(request)) return;
     const code = errorCode(error);
-    if (code === "dav_source_changed") setSource(null);
-    else {
-      downloadError.value = code;
-      withdrawDeniedView(code);
-    }
+    if (code === "dav_source_changed") retireDirectory();
+    else withdrawDeniedView(code);
+    downloadError.value = code;
   } finally {
     finish(request);
   }
@@ -1205,7 +1250,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         type="button"
         data-testid="dav-files-refresh"
         :disabled="phase !== 'idle' || source === null"
-        @click="refresh()"
+        :onClick="folderActions.refresh"
       >
         {{ copy.refresh }}
       </button>
@@ -1213,7 +1258,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         type="button"
         data-testid="dav-files-quota"
         :disabled="phase !== 'idle' || source === null"
-        @click="checkQuota"
+        :onClick="folderActions.quota"
       >
         {{ quotaLabels.query }}
       </button>
@@ -1223,7 +1268,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         data-testid="dav-folder-export"
         :disabled="phase !== 'idle'"
         :title="snapshotLabels[1]"
-        @click="exportFolder(false)"
+        :onClick="folderActions.zip"
       >
         {{ snapshotLabels[0] }}
       </button>
@@ -1233,7 +1278,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         data-testid="dav-tree-export"
         :disabled="phase !== 'idle'"
         :title="treeSnapshotLabels[1]"
-        @click="exportFolder(true)"
+        :onClick="folderActions.tree"
       >
         {{ treeSnapshotLabels[0] }}
       </button>
@@ -1242,9 +1287,18 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         type="button"
         data-testid="dav-folder-parent"
         :disabled="phase !== 'idle'"
-        @click="navigate(folder.slice(0, -1), $event)"
+        :onClick="folderActions.parent"
       >
         {{ labels[9] }}
+      </button>
+      <button
+        v-if="folder.length && pathSource && mayDiscover"
+        type="button"
+        data-testid="dav-folder-root"
+        :disabled="phase !== 'idle'"
+        :onClick="folderActions.root"
+      >
+        {{ labels[10] }}
       </button>
       <button
         v-if="canMkdir && !mkdirID && mkdirError !== 'dav_mkdir_unconfirmed'"
@@ -1626,7 +1680,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
           data-testid="dav-folder-open"
           :disabled="phase !== 'idle'"
           :aria-label="labels[8] + ': ' + entry.name"
-          @click="navigate([...folder, entry.name], $event)"
+          @click="openFolder(entry, $event)"
         >
           {{ labels[8] }}
         </button>

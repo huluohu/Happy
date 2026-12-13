@@ -341,12 +341,21 @@ test("WebDAV offers exact listed child folders without leaving the file or dispa
   await press("rename-open");
   assert.ok(!node("rename-child"));
   assert.ok(!node("rename-confirm"));
+  const oldRename = node("rename-open")!.props.onClick;
   listing = "";
   await press("files-refresh");
-  await press("rename-open");
+  assert.ok(!node("rename-open"));
   assert.ok(!node("rename-child"));
   listing = writer;
   await press("files-refresh");
+  assert.ok(!node("rename-open"));
+  await press("folder-root");
+  await press("folder-open");
+  const beforeOldClick = calls.length;
+  await oldRename();
+  await flush();
+  assert.equal(calls.length, beforeOldClick);
+  assert.ok(!node("rename-child"));
   await press("rename-open");
   assert.ok(node("rename-child"));
   v.props.owner = "f".repeat(64);
@@ -384,6 +393,11 @@ test("WebDAV browses a sibling tree separately, then moves only the original rev
     const body = opts.body ? JSON.parse(String(opts.body)) : null;
     if (route === "" || route === "/browse") {
       const path: string[] = body?.folder ?? [];
+      if (path.join("/") === "草稿") {
+        assert.equal(headers.get("X-Happy-DAV-Source"), sourceId);
+        assert.equal(opts.method, "POST");
+        return reply([file]);
+      }
       if (headers.has("X-Happy-DAV-Source")) {
         assert.equal(headers.get("X-Happy-DAV-Source"), sourceId);
         browsed.push(path);
@@ -402,9 +416,8 @@ test("WebDAV browses a sibling tree separately, then moves only the original rev
         assert.equal(path.join("/"), "年度/二季度");
         return reply([]);
       }
-      if (!path.length) return reply([dir("草稿")]);
-      assert.deepEqual(path, ["草稿"]);
-      return reply([file]);
+      assert.deepEqual(path, []);
+      return reply([dir("草稿")]);
     }
     if (route === "/download") {
       assert.equal(headers.get("X-Happy-DAV-Source"), sourceId);
