@@ -1207,3 +1207,97 @@ for (const action of ["inspect", "stats"] as const) {
     },
   );
 }
+
+for (const outcome of ["confirmed", "malformed", "lost"] as const) {
+  test(
+    "Docker abandoned review cannot execute after cancellation is " + outcome,
+    async (t) => {
+      const former = "f".repeat(48);
+      assert.notEqual(former, golden.startReview.id);
+      const options = {
+        previewReply: { ...golden.startReview, id: former },
+        cancelReply:
+          outcome === "lost"
+            ? {
+                then(_: unknown, reject: (err: Error) => void) {
+                  reject(Error("lost"));
+                },
+              }
+            : { cancelled: outcome === "confirmed" },
+      };
+      const x = setup(options);
+      t.after(() => x.view.app.unmount());
+      await prepare(x);
+      const button = x.host
+        .nodes()
+        .find((n) => n.type === "button" && n.text === messages.en.cancel);
+      const approve = x.host
+        .nodes()
+        .find((n) => n.type === "button" && n.props.class === "primary");
+      assert.ok(button);
+      assert.ok(approve);
+      await button.props.onClick();
+      await flush();
+      assert.equal(x.calls.at(-1).body.planId, former);
+      await approve.props.onClick();
+      await flush();
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["status", "inspect", "preview", "cancel"],
+      );
+      assert.equal(x.dispatched, false);
+      assert.equal(x.events.length, 0);
+      assert.deepEqual(x.mutationStates.at(-1), [false, false, false]);
+      if (outcome === "confirmed") {
+        assert.ok(
+          !x.host.nodes().some((node) => node.props.id === "docker-review"),
+        );
+      } else {
+        assert.ok(x.host.id("docker-review"));
+        assert.ok(x.host.id("docker-error"));
+        assert.equal(approve.props.disabled, true);
+      }
+      options.previewReply = golden.startReview;
+      const refresh = x.host
+        .nodes()
+        .find(
+          (node) => node.type === "button" && node.text === "Refresh status",
+        );
+      assert.ok(refresh);
+      await refresh.props.onClick();
+      await prepare(x);
+      assert.equal(x.dispatched, false);
+      await execute(x);
+      assert.deepEqual(
+        x.calls.filter((c) => c.action === "execute").map((c) => c.body.planId),
+        [golden.startReview.id],
+      );
+      assert.equal(x.settled.length, 1);
+    },
+  );
+}
+
+test("Docker local abandonment during a read hold does not queue cancellation or revive approval", async (t) => {
+  const x = setup({ authority: true });
+  t.after(() => x.view.app.unmount());
+  await prepare(x);
+  const cancel = x.host
+    .nodes()
+    .find((node) => node.type === "button" && node.text === messages.en.cancel);
+  assert.ok(cancel);
+  x.view.props.authorityContext = () => ({ ...x.context });
+  await flush();
+  assert.equal(cancel.props.disabled, false);
+  // Hold begins before the click reaches the still-enabled control.
+  x.setCurrent(null);
+  await cancel.props.onClick();
+  x.setCurrent(x.context);
+  await flush();
+  await execute(x);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["status", "inspect", "preview"],
+  );
+  assert.equal(x.events.length, 0);
+  assert.equal(x.dispatched, false);
+});

@@ -210,7 +210,7 @@ watch(
     [
       busy.value,
       pending.value.length > 0,
-      !!review.value && pending.value.length === 0,
+      !!review.value && !!reviewContext.value && pending.value.length === 0,
     ] as const,
   (v) => emit("mutation-state", ...v),
   { immediate: true },
@@ -541,7 +541,14 @@ async function cancel() {
     reviewContext.value = null;
     return;
   }
-  if (!review.value || !live(snapshot())) return;
+  if (!review.value) return;
+  // Abandoning a plan is final locally even if cancellation is not
+  // confirmed. Retain the review for reconciliation, not for execution.
+  reviewContext.value = null;
+  if (!live(snapshot())) {
+    if (visibleAuthority.value) error.value = "failed";
+    return;
+  }
   const r = review.value,
     a = start();
   try {
@@ -751,6 +758,7 @@ onUnmounted(() => {
       review-id="docker-review"
       :locale="locale"
       :busy="busy || !writable"
+      :execute-blocked="!reviewContext"
       :uncertain="pending.length > 0"
       :expires="review.expires"
       :version="review.configVersion"
