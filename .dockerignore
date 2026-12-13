@@ -22,6 +22,7 @@
 !.github/workflows/**
 
 !docker/install-pinned-frp.sh
+!docker/source-evidence.cjs
 !docker/happy-native/amd64/happy
 !docker/happy-native/arm64/happy
 !docker/happy-native/amd64/frp.tar.gz

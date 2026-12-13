@@ -62,6 +62,28 @@ RUN mkdir -p /out/runtime/happy /out/runtime/happy-storage \
     && chmod 0700 /out/runtime/happy /out/runtime/happy-storage \
     && chown 10001:10001 /out/runtime/happy /out/runtime/happy-storage
 
+# Explicit BuildKit export only. The normal image never depends on this branch.
+# docker buildx build --platform linux/amd64,linux/arm64 --target source-evidence --output type=local,dest=./evidence .
+FROM core AS source-inspect
+ARG HAPPY_PRODUCT_STAGE
+ARG TARGETOS
+ARG TARGETARCH
+COPY go.mod go.sum /original/
+RUN --network=none test "$HAPPY_PRODUCT_STAGE:$TARGETOS" = source-product:linux \
+    && cmp /original/go.mod go.mod && cmp /original/go.sum go.sum \
+    && go version -m -json /out/happy > /build/happy.modules
+
+FROM frontend AS source-report
+ARG TARGETARCH
+COPY docker/source-evidence.cjs /source-evidence.cjs
+RUN --network=none --mount=type=bind,from=source-inspect,source=/build,target=/inputs \
+    --mount=type=bind,from=source-inspect,source=/out,target=/products \
+    node /source-evidence.cjs "$TARGETARCH" > /report.json
+
+FROM scratch AS source-evidence
+ARG TARGETARCH
+COPY --from=source-report /report.json /linux-${TARGETARCH}.json
+
 FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 COPY --from=core /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=core /usr/share/doc/ca-certificates/copyright /usr/share/doc/happy/licenses/ca-certificates-copyright.txt
