@@ -159,6 +159,28 @@ stock_rc_start_shape() {
     [ -z "$TEST_EXPECTED_CHECKS" ] || [ "$TEST_EXPECTED_CHECKS" = "$checks" ] || return 91
     return "$result"
 }
+start() {
+    [ "$TEST_HEALTH_MODE" != registration-drift ] || TEST_FILES_MOUNT_ID=35
+    stock_rc_start_shape "$@"
+}
+stop() {
+    echo stop
+    case "$TEST_HEALTH_MODE" in
+        stop-failed) return 1;;
+        stop-disabled) TEST_ENABLED=0;;
+        stop-enabled) TEST_ENABLED=1;;
+        stop-port) TEST_PORT=18008;;
+        stop-transport) TEST_TRANSPORT=http;;
+        stop-files) TEST_FILES_UUID=aceeae14-5755-42ed-8874-abf44d347250;;
+        stop-app) TEST_UUID=aceeae14-5755-42ed-8874-abf44d347250;;
+        stop-app-remount) TEST_APP_MOUNT_ID=33;;
+        stop-files-remount) TEST_FILES_MOUNT_ID=34;;
+        stop-legacy) TEST_FILES_UUID=;;
+        stop-overlay) TEST_FILES_UUID= TEST_STORAGE=overlay;;
+        stop-pending) TEST_SPLIT_PROJECTION=REFUSE;;
+    esac
+    return 0
+}
 shift
 if [ "$TEST_ACTION" = check_https ]; then
     case " $EXTRA_COMMANDS " in *" check_https "*) ;; *) exit 127 ;; esac
@@ -190,6 +212,7 @@ restart() {
 initscript=/etc/init.d/happy
 action=$1
 shift
+happy_service_context() { happy_plan=stable; }
 procd_lock() { :; }
 stop_service() { :; }
 procd_kill() { echo "delete $*"; return 1; }
@@ -257,6 +280,49 @@ fi
         self.assertEqual(result.returncode, 9, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
             "delete happy instance1", "wait 1", "wait 1", "start instance1"])
+
+    def test_restart_keeps_the_pre_stop_plan_or_refuses_without_replacement(self):
+        self.assertLessEqual(SCRIPT.stat().st_size, 16384)
+        def restart(mode="", **overrides):
+            options = dict(enabled="1", port="17007", storage="mounted", transport="https",
+                           files_uuid="cce37de5-d7af-43c4-a847-bd50537e242d")
+            options.update(overrides)
+            return invoke(action="restart", health_mode=mode, **options)
+
+        for options in (dict(mounted="1"), dict(files_disk="1"), dict(typed_activation="0"),
+                        dict(split_projection="REFUSE"), dict(identity_clear="1")):
+            with self.subTest(before=options):
+                rejected = restart(**options)
+                self.assertEqual((rejected.returncode, rejected.stdout), (1, ""), rejected.stderr)
+        for mode in ("stop-failed", "stop-disabled", "stop-port", "stop-transport", "stop-files",
+                     "stop-app", "stop-app-remount", "stop-files-remount", "stop-legacy",
+                     "stop-overlay", "stop-pending", "stop-enabled"):
+            with self.subTest(during=mode):
+                rejected = restart(mode, enabled="0" if mode == "stop-enabled" else "1")
+                self.assertEqual((rejected.returncode, rejected.stdout), (1, "stop\n"), rejected.stderr)
+                if mode != "stop-failed":
+                    self.assertIn("stop", rejected.stderr)
+        drift = restart("registration-drift")
+        self.assertEqual((drift.returncode, drift.stdout), (1, "stop\n"))
+        disabled = restart(enabled="0")
+        self.assertEqual((disabled.returncode, disabled.stdout), (0, "stop\n"))
+        for options in ({}, dict(files_uuid=""), dict(storage="overlay", files_uuid="", transport="http")):
+            with self.subTest(stable=options):
+                good = restart(**options)
+                self.assertEqual(good.returncode, 0, good.stderr)
+                self.assertEqual(good.stdout.splitlines().count("open"), 1)
+                self.assertTrue(good.stdout.startswith("stop\nopen\n"))
+                self.assertEqual(good.stdout.count("--require-enrolled-media-root=/mnt/happy-user-files"),
+                                 int(not options))
+
+    def test_restart_uuid_shape_stays_strict(self):
+        for value, expected in ((UUID, 0), (UUID.upper(), 0), ("0"*8 + "-0000-0000-0000-" + "0"*12, 1),
+                                (UUID[1:] + "\n", 1), ("-" + UUID[1:], 1), ("g" + UUID[1:], 1),
+                                (UUID.replace("-", "a"), 1), (UUID + "\n", 1)):
+            with self.subTest(value=value):
+                got = subprocess.run(["sh", "-c", '. "$1"; happy_valid_uuid "$2"',
+                                      "fixture", str(SCRIPT), value], capture_output=True)
+                self.assertEqual(got.returncode, expected)
 
     def test_default_status_requires_the_named_instance(self):
         # OpenWrt v24.10.8 and v25.12.6 package/base-files/files/etc/rc.common:168-174.

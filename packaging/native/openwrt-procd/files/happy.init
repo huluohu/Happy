@@ -3,15 +3,18 @@
 START=95
 STOP=10
 USE_PROCD=1
+unset happy_restart
 EXTRA_COMMANDS='health check_storage check_https'
 EXTRA_HELP='        health
         Disabled only; LAYOUT = overlay | APP_UUID [FILES_UUID]
         check_storage LAYOUT
         check_https LAYOUT PORT'
 
+happy_mode() { stat -c '%u:%g:%a' "$1" 2>/dev/null; }
+
 happy_config_custody() {
 	[ -f /etc/config/happy ] && [ ! -L /etc/config/happy ] || return 1
-	case "$(stat -c '%u:%g:%a' /etc/config/happy 2>/dev/null)" in
+	case "$(happy_mode /etc/config/happy)" in
 		0:0:600|0:0:644) ;;
 		*) return 1 ;;
 	esac
@@ -69,22 +72,16 @@ happy_mounted_rw_ext4() {
 
 happy_root_directory() {
 	[ -d "$1" ] && [ ! -L "$1" ] || return 1
-	case "$(stat -c '%u:%g:%a' "$1" 2>/dev/null)" in
+	case "$(happy_mode "$1")" in
 		0:0:755|0:0:711) return 0 ;;
 		*) return 1 ;;
 	esac
 }
 
 happy_valid_uuid() {
-	[ "${#1}" -eq 36 ] || return 1
-	case "$1" in
-		00000000-0000-0000-0000-000000000000|*[!0-9a-fA-F-]*) return 1 ;;
-	esac
-	printf '%s\n' "$1" | awk -F- '
-		NF == 5 && length($1) == 8 && length($2) == 4 && length($3) == 4 &&
-		length($4) == 4 && length($5) == 12 { ok++ }
-		END { exit !(NR == 1 && ok == 1) }
-	'
+	local zero=00000000-0000-0000-0000-000000000000
+	[ "${#1}" = 36 ] && [ "$1" != "$zero" ] &&
+		[ "$(printf %s "$1" | LC_ALL=C tr '1-9a-fA-F' 000000000000000000000)" = "$zero" ]
 }
 
 happy_block_reports_uuid() {
@@ -144,6 +141,10 @@ happy_mounted_custody() {
 	printf '%s\n' "$mounted"
 }
 
+happy_ids() {
+	uid="$(id -u happy 2>/dev/null)" && gid="$(id -g happy 2>/dev/null)"
+}
+
 happy_user_disk_custody() {
 	local app="$1" files="$2" umount app_dev files_dev uid gid
 	umount="$(happy_mounted_custody "$files" /mnt/happy-user-files)" || return 1
@@ -151,8 +152,8 @@ happy_user_disk_custody() {
 	files_dev="${umount#* }"; files_dev="${files_dev% *}"
 	[ -n "$app_dev" ] && [ -n "$files_dev" ] && [ "$app_dev" != "$files_dev" ] &&
 		[ "${app##* }" != "${umount##* }" ] || return 1
-	uid="$(id -u happy 2>/dev/null)" && gid="$(id -g happy 2>/dev/null)" || return 1
-	[ "$(stat -c '%u:%g:%a' /mnt/happy-user-files 2>/dev/null)" = "$uid:$gid:700" ] || return 1
+	happy_ids || return 1
+	[ "$(happy_mode /mnt/happy-user-files)" = "$uid:$gid:700" ] || return 1
 	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo /mnt/happy-data /mnt/happy-data/state)" = "$app" ] &&
 		[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo /mnt/happy-user-files /mnt/happy-user-files)" = "$umount" ] || return 1
 	printf '%s\n' "$umount"
@@ -180,7 +181,6 @@ happy_account_ids_are_dedicated() {
 		END {exit !(names==1 && good==1 && uids==1 && gids==1)}
 	' "$3" || return 1
 	awk -F: -v gid="$gid" '
-		# procd uses initgroups().
 		$1 != "happy" && NF==4 && ("," $4 ",") ~ /,happy,/ { extras++ }
 		$3 ~ /^[0-9]+$/ && $3+0 == gid+0 { gids++ }
 		$1 == "happy" {
@@ -195,12 +195,11 @@ happy_service_custody() {
 	local data="$1" uid gid group file mark
 
 	[ -f /usr/sbin/happy ] && [ ! -L /usr/sbin/happy ] && [ -x /usr/sbin/happy ] || return 1
-	case "$(stat -c '%u:%g:%a' /usr/sbin/happy 2>/dev/null)" in
+	case "$(happy_mode /usr/sbin/happy)" in
 		0:0:755) ;;
 		*) return 1 ;;
 	esac
-	uid="$(id -u happy 2>/dev/null)" || return 1
-	gid="$(id -g happy 2>/dev/null)" || return 1
+	happy_ids || return 1
 	group="$(id -gn happy 2>/dev/null)" || return 1
 	case "$uid:$gid" in
 		0:*|*:0|:*|*:) return 1 ;;
@@ -209,7 +208,7 @@ happy_service_custody() {
 	happy_account_ids_are_dedicated "$uid" "$gid" /etc/passwd /etc/group || return 1
 	happy_root_directory "${data%/state}" || return 1
 	[ -d "$data" ] && [ ! -L "$data" ] || return 1
-	[ "$(stat -c '%u:%g:%a' "$data" 2>/dev/null)" = "$uid:$gid:700" ] || return 1
+	[ "$(happy_mode "$data")" = "$uid:$gid:700" ] || return 1
 
 	mark="$data/state.json.identity-required"
 	for file in "$data/state.json" "$mark" "$data/password-policy.json"; do
@@ -221,7 +220,7 @@ happy_service_custody() {
 
 happy_https_custody() {
 	local uid gid
-	uid="$(id -u happy 2>/dev/null)" && gid="$(id -g happy 2>/dev/null)" || return 1
+	happy_ids || return 1
 	happy_private_regular "$1/management-tls.json" "$uid" "$gid" &&
 		happy_private_regular "$1/management-ca.pem" "$uid" "$gid"
 }
@@ -239,16 +238,20 @@ happy_https_preflight() (
 )
 
 happy_identity_transition_clear() {
-	[ ! -e "$1/state.json.identity-pending" ] &&
-		[ ! -L "$1/state.json.identity-pending" ]
+	local f="$1/state.json.identity-pending"
+	[ ! -e "$f" ] && [ ! -L "$f" ]
 }
 
 happy_probe() { /usr/sbin/happy "$@"; }
 
 restart() {
+	local happy_restart
+	happy_restart=$(happy_service_context && echo "$happy_plan") || return 1
 	trap '' TERM
 	stop "$@" || { trap - TERM; return 1; }
 	trap - TERM
+	local happy_plan=$happy_restart
+	happy_same_plan || { echo 'Happy: stop checked; changed plan, no start' >&2; return 1; }
 	start "$@"
 }
 
@@ -426,6 +429,7 @@ start_service() {
 	local enabled port storage data mount_uuid management_transport files_uuid app_mount files_mount
 	happy_start=refused
 	happy_service_context || return 1
+	[ "${happy_restart-$happy_plan}" = "$happy_plan" ] || return 1
 	if [ "$enabled" != 1 ]; then
 		happy_start=disabled
 		return 0
