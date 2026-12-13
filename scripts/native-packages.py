@@ -103,17 +103,34 @@ def package_request(args):
     return version, linux_only
 
 
-def checksum_name(linux_only):
-    require(type(linux_only) is bool, 'Invalid package mode')
+def package_selection(args):
+    if len(args) == 2 and args[0] == '--linux-amd64':
+        version, _ = package_request(args[1:])
+        return version, {'linux_only': False, 'amd64_only': True}
+    version, linux_only = package_request(args)
+    return version, {'linux_only': linux_only, 'amd64_only': False}
+
+
+def check_mode(linux_only, amd64_only):
+    require(type(linux_only) is bool and type(amd64_only) is bool and not (linux_only and amd64_only),
+            'Invalid package mode')
+
+
+def checksum_name(linux_only=False, *, amd64_only=False):
+    check_mode(linux_only, amd64_only)
+    if amd64_only:
+        return 'SHA256SUMS.linux-amd64'
     return 'SHA256SUMS.linux' if linux_only else 'SHA256SUMS'
 
 
-def archive_names(version, *, linux_only=False):
-    require(type(linux_only) is bool, 'Invalid package mode')
+def archive_names(version, *, linux_only=False, amd64_only=False):
+    check_mode(linux_only, amd64_only)
     require(bool(re.fullmatch(r'[A-Za-z0-9._-]+', version)), 'Invalid package version')
     legacy = ['happy-' + version + '-' + system + '-' + arch + '.tar.gz' for system, arch in TARGETS
-              if not linux_only or system == 'linux']
-    native = ['happy-native-' + version + '-linux-' + arch + '.tar.gz' for arch in ['amd64', 'arm64']]
+              if (not linux_only or system == 'linux') and
+              (not amd64_only or (system, arch) == ('linux', 'amd64'))]
+    native = ['happy-native-' + version + '-linux-' + arch + '.tar.gz' for arch in ['amd64', 'arm64']
+              if not amd64_only or arch == 'amd64']
     return legacy, native
 
 
@@ -549,22 +566,25 @@ def archive_observation(path):
         return stamp(info), h.hexdigest()
 
 
-def native_bundles(version, *, approved_amd64=None):
-    before = source_identity()
-    _, native = archive_names(version)
-    packages = ROOT / 'bin/packages'
-    first, second = (packages / name for name in native)
+def native_bundles(version, *, approved_amd64=None, amd64_only=False):
     completing = approved_amd64 is not None
+    require(not (amd64_only and completing), 'Recovery requires a dual-architecture release')
+    _, native = archive_names(version, amd64_only=amd64_only)
+    arches = ('amd64',) if amd64_only else ('amd64', 'arm64')
+    before = source_identity()
+    packages = ROOT / 'bin/packages'
+    outputs = tuple(packages / name for name in native)
     if completing:
+        first, second = outputs
+        outputs = (second,)
         require(re.fullmatch('[a-f0-9]{64}', approved_amd64), 'Expected independent amd64 archive SHA-256')
         original = archive_observation(first)
         require(original[1] == approved_amd64, 'Existing amd64 archive differs from approval')
-    outputs = (second,) if completing else (first, second)
     for output in outputs:
         require(not os.path.lexists(output), 'Native artifact name already occupied')
-    # Both product builds must exist and be tied to this exact clean source
+    # All selected product builds must exist and be tied to this exact clean source
     # before compiling any helper or leaving the first archive behind.
-    for arch in ('amd64', 'arm64'):
+    for arch in arches:
         try:
             verified_program(ROOT, version, arch, 'product', before)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
@@ -572,7 +592,7 @@ def native_bundles(version, *, approved_amd64=None):
                              f'from this exact commit before packaging: {error}') from error
     with tempfile.TemporaryDirectory(prefix='.native-build-', dir=packages) as temporary:
         ready = {}
-        for arch, name in zip(('amd64', 'arm64'), native):
+        for arch, name in zip(arches, native, strict=True):
             if not completing:
                 helper = ROOT / 'bin/native-helper' / ('happy-native-' + version + '-linux-' + arch)
                 helper.parent.mkdir(parents=True, exist_ok=True)
@@ -603,12 +623,12 @@ def native_bundles(version, *, approved_amd64=None):
     require(source_identity() == before, 'Source changed during native packaging')
 
 
-def write_checksums(root, version, *, linux_only=False):
-    legacy, native = archive_names(version, linux_only=linux_only)
+def write_checksums(root, version, *, linux_only=False, amd64_only=False):
+    legacy, native = archive_names(version, linux_only=linux_only, amd64_only=amd64_only)
     packages = root / 'bin/packages'
-    out = packages / checksum_name(linux_only)
+    out = packages / checksum_name(linux_only, amd64_only=amd64_only)
     text = ''.join(digest(packages / name) + '  ' + name + '\n' for name in sorted(legacy + native))
-    # Keep the two manifests independent even if the old name is a link.
+    # Keep the manifests independent even if the old name is a link.
     with tempfile.TemporaryDirectory(prefix='.checksums-', dir=packages) as temp:
         staged = pathlib.Path(temp) / out.name
         staged.write_text(text)
@@ -623,7 +643,9 @@ def main():
     elif operation == 'operator-guides':
         copy_operator_guides(pathlib.Path(sys.argv[2]))
     elif operation == 'native':
-        native_bundles(sys.argv[2])
+        version, mode = package_selection(sys.argv[2:])
+        require(not mode['linux_only'], 'Expected native [--linux-amd64] VERSION')
+        native_bundles(version, amd64_only=mode['amd64_only'])
     elif operation == 'native-complete':
         require(len(sys.argv) == 5 and sys.argv[3] == '--amd64-sha256',
                 'Expected native-complete VERSION --amd64-sha256 APPROVED_SHA256')
@@ -632,8 +654,8 @@ def main():
     elif operation == 'native-restart-v2':
         restart_bundle_v2(sys.argv[2:])
     elif operation == 'checksums':
-        version, linux_only = package_request(sys.argv[2:])
-        write_checksums(ROOT, version, linux_only=linux_only)
+        version, mode = package_selection(sys.argv[2:])
+        write_checksums(ROOT, version, **mode)
     else:
         raise ValueError('Unknown build operation')
 

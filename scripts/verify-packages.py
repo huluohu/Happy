@@ -44,9 +44,9 @@ def native_archive_digest(path):
         os.close(fd)
 
 
-def verify_checksums(packages, names, native_names=(), *, linux_only=False):
+def verify_checksums(packages, names, native_names=(), *, linux_only=False, amd64_only=False):
     entries = {}
-    manifest = packages / build.checksum_name(linux_only)
+    manifest = packages / build.checksum_name(linux_only, amd64_only=amd64_only)
     require(manifest.is_file() and not manifest.is_symlink(), 'Expected regular checksum manifest')
     for line in manifest.read_text().splitlines():
         parts = line.split('  ')
@@ -239,14 +239,16 @@ def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum
 
 
 def main():
-    version, linux_only = build.package_request(sys.argv[1:])
+    version, mode = build.package_selection(sys.argv[1:])
     root = pathlib.Path.cwd()
-    legacy, native = build.archive_names(version, linux_only=linux_only)
+    legacy, native = build.archive_names(version, **mode)
     packages = root / 'bin/packages'
-    expected = 'two Linux' if linux_only else 'four'
+    single = mode['amd64_only']
+    expected = 'one Linux amd64 archive and native bundle' if single else (
+        ('two Linux' if mode['linux_only'] else 'four') + ' legacy archives and two native bundles')
     require(all((packages / name).is_file() and not (packages / name).is_symlink() for name in legacy + native),
-            f'Expected {expected} legacy archives and two native bundles')
-    checksums = verify_checksums(packages, legacy + native, native, linux_only=linux_only)
+            f'Expected {expected}')
+    checksums = verify_checksums(packages, legacy + native, native, **mode)
     source = build.source_identity(root)
     for name in legacy:
         hashes = verify_legacy(packages / name, checksums[name])
@@ -255,8 +257,9 @@ def main():
             native_name = 'happy-native-' + version + '-linux-' + arch + '.tar.gz'
             verify_native(root, version, arch, source, hashes, checksums[native_name])
     require(build.source_identity(root) == source, 'Source changed during package verification')
-    scope = 'Two Linux legacy layouts' if linux_only else 'Four unchanged legacy layouts'
-    print(f'{scope} plus two native bundles: exact current checksums, inventory/build evidence, shared product bytes and deterministic strict bundles verified. Native lifecycle NOT RUN.')
+    scope = 'One Linux amd64 legacy layout plus one native bundle' if single else (
+        ('Two Linux legacy layouts' if mode['linux_only'] else 'Four unchanged legacy layouts') + ' plus two native bundles')
+    print(f'{scope}: exact current checksums, inventory/build evidence, shared product bytes and deterministic strict bundles verified. Native lifecycle NOT RUN.')
 
 
 if __name__ == '__main__':

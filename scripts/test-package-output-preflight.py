@@ -242,10 +242,11 @@ exec(sys.stdin.read())
             path = self.tools / tool
             path.write_text("#!/bin/sh\nexit 0\n")
             path.chmod(0o700)
-        for flag, targets in (([], TARGETS[:4]), (["--linux-only"], TARGETS[:2])):
+        for flag, targets in (([], TARGETS[:4]), (["--linux-only"], TARGETS[:2]),
+                              (["--linux-amd64"], TARGETS[:1])):
             with self.subTest(flag=flag):
                 self.marker.write_text("")
-                version = "fresh" if flag else "fixture"
+                version = "single" if flag == ["--linux-amd64"] else ("fresh" if flag else "fixture")
                 result = self.invoke(*flag, version)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 lines = self.marker.read_text().splitlines()
@@ -256,9 +257,29 @@ exec(sys.stdin.read())
                     expected.append(f"scripts/native-packages.py product {version} bin/packages/{directory}/happy {system} {arch}")
                 self.assertEqual([line for line in lines if " product " in line], expected)
                 self.assertEqual(lines[-2:], [
-                    f"scripts/native-packages.py native {version}",
+                    " ".join(["scripts/native-packages.py", "native",
+                              *(flag if flag == ["--linux-amd64"] else []), version]),
                     " ".join(["scripts/native-packages.py", "checksums", *flag, version]),
                 ])
+
+    def test_amd64_only_reserves_exact_pair_before_build(self):
+        for name in (LINUX[1], LINUX[3]):
+            (self.packages / name).write_bytes(b"unrelated")
+        self.assertEqual(self.invoke("--linux-amd64", "fixture").returncode, 17)
+        self.marker.unlink()
+        for name in (LINUX[0], LINUX[2]):
+            path = self.packages / name
+            path.write_bytes(b"occupied")
+            self.assertEqual(self.invoke("--linux-amd64", "fixture").returncode, 1)
+            self.assertFalse(self.marker.exists())
+            self.assertEqual(path.read_bytes(), b"occupied")
+            path.unlink()
+        for args in (("--linux-amd64",), ("--linux-amd64", "--linux-only"),
+                     ("--linux-amd64", "fixture", "extra"), ("--linux-arm64", "fixture")):
+            self.assertNotEqual(self.invoke(*args).returncode, 0)
+            self.assertFalse(self.marker.exists())
+            with self.assertRaises(ValueError):
+                build.package_selection(list(args))
 
     def test_mode_is_explicit_and_closed_before_build_or_verification(self):
         for args in (("-l",), ("--linux-only",), ("--linux", "fixture"), ("--linux",),
@@ -299,6 +320,79 @@ class LinuxPackageRoster(unittest.TestCase):
         for name in LINUX:
             (self.packages / name).write_bytes(name.encode())
         self.linux_sums = self.packages / "SHA256SUMS.linux"
+
+    def test_amd64_only_operator_checks_exact_native_and_portable_pair(self):
+        build.write_checksums(self.root, "fixture", linux_only=True)
+        previous = self.linux_sums.read_bytes()
+        for name in (LINUX[1], LINUX[3]):
+            (self.packages / name).unlink()
+        with patch.object(build, "ROOT", self.root), patch.object(
+                sys, "argv", ["native-packages.py", "checksums", "--linux-amd64", "fixture"]):
+            build.main()
+        self.assertEqual(self.linux_sums.read_bytes(), previous)
+        sums = self.packages / "SHA256SUMS.linux-amd64"
+        self.assertEqual(sorted(line.split("  ")[1] for line in sums.read_text().splitlines()),
+                         sorted([LINUX[0], LINUX[2]]))
+        source = {"sourceCommit": "1" * 40}
+        with patch.object(sys, "argv", ["verify-packages.py", "--linux-amd64", "fixture"]), \
+             patch.object(Path, "cwd", return_value=self.root), \
+             patch.object(build, "source_identity", return_value=source), \
+             patch.object(verify, "verify_legacy", side_effect=lambda path, checksum: {"happy": checksum}), \
+             patch.object(verify, "verify_native") as check, patch("builtins.print"):
+            verify.main()
+            check.assert_called_once_with(self.root, "fixture", "amd64", source,
+                                          {"happy": hashlib.sha256(LINUX[0].encode()).hexdigest()},
+                                          hashlib.sha256(LINUX[2].encode()).hexdigest())
+            with patch.object(sys, "argv", ["verify-packages.py", "--linux-only", "fixture"]), \
+                    self.assertRaises(ValueError):
+                verify.main()
+            sums.write_bytes(previous)
+            with self.assertRaises(ValueError):
+                verify.main()
+            check.assert_called_once()
+        with self.assertRaises(ValueError):
+            build.archive_names("fixture", linux_only=True, amd64_only=True)
+
+    def test_amd64_only_keeps_real_program_records_without_an_arm_build(self):
+        version = "fixture"
+        source = dict(sourceCommit="1" * 40, sourceTree="2" * 40, sourceDateEpoch=123)
+        product = self.packages / "happy-fixture-linux-amd64/happy"
+        product.parent.mkdir()
+        (self.packages / LINUX[2]).unlink()
+        arm = self.packages / LINUX[3]
+        before = arm.read_bytes()
+
+        # Stub compiler, metadata extraction, payload assembly and archive
+        # writer; keep real on-disk program records, rechecks and publication.
+        def compile_program(command, *, cwd, env, check):
+            self.assertEqual((env["GOOS"], env["GOARCH"]), ("linux", "amd64"))
+            Path(command[command.index("-o") + 1]).write_bytes(command[-1].encode())
+
+        def records(root, label, arch, expected):
+            self.assertEqual((root, label, arch, expected), (self.root, version, "amd64", source))
+            return {k: build.verified_program(root, label, arch, k, expected) for k in ("product", "helper")}
+
+        def bundle(path, expected, output):
+            self.assertEqual(build.closed_json(path), records(self.root, version, "amd64", expected))
+            output.write_bytes(b"controlled writer")
+
+        with patch.object(build, "ROOT", self.root), patch.object(build, "source_identity", return_value=source), \
+             patch.object(build, "build_metadata", return_value=("go-fixture", {})), \
+             patch.object(subprocess, "run", side_effect=compile_program) as compiler, \
+             patch.object(build, "inventory", side_effect=records), patch.object(build, "build_bundle", side_effect=bundle), \
+             patch.object(sys, "argv", ["native-packages.py", "native", "--linux-amd64", version]):
+            build.build_program(product, "linux", "amd64", "product", version)
+            with patch.object(build, "source_identity", return_value=dict(source, sourceTree="3" * 40)), \
+                    self.assertRaisesRegex(ValueError, "source/epoch differs"):
+                build.main()
+            self.assertEqual(compiler.call_count, 1)
+            build.main()
+            self.assertEqual(compiler.call_count, 2)
+            self.assertEqual((self.packages / LINUX[2]).read_bytes(), b"controlled writer")
+            self.assertEqual(arm.read_bytes(), before)
+            self.assertFalse(build.record_path(self.root, version, "arm64", "helper").exists())
+            with self.assertRaises(ValueError):
+                build.native_bundles(version, approved_amd64="4" * 64, amd64_only=True)
 
     def test_linux_checksums_are_exact_separate_and_preserve_six_archive_default(self):
         self.assertEqual(sum(build.archive_names("fixture"), []), list(TARGETS))

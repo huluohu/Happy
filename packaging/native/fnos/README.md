@@ -1,5 +1,23 @@
 # Happy native package for fnOS (x86-64)
 
+## Prepare just the x86-64 Linux inputs
+
+If you do not already have the native Linux archives, use a clean, private
+checkout with the repository's pinned tools. Set a fresh `NATIVE_VERSION`
+and run from its root:
+
+```sh
+(cd web && npm ci --ignore-scripts && npm run build)
+sh scripts/package.sh --linux-amd64 "$NATIVE_VERSION"
+python3 -B scripts/verify-packages.py --linux-amd64 "$NATIVE_VERSION"
+```
+
+This selects only the Linux amd64 portable and native archives, with a
+separate `bin/packages/SHA256SUMS.linux-amd64`. Keep the build records and
+archives in place for the next step. For a dual-architecture distribution
+use `--linux-only` instead on both commands, starting in a clean checkout.
+Neither mode installs or starts Happy.
+
 ## One-command unsigned FPK build
 
 Use the same clean checkout and the existing Linux amd64 build record,
