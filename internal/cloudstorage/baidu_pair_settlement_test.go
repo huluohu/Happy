@@ -100,7 +100,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 			var stagedProviderBytes []byte
 			var revokeAfterPrecreate func()
 			visible := ""
-			var dropAfterBody, droppedFromRoster bool
+			var dropAfterBody, droppedFromRoster, switchAfterBody bool
 			local := map[string]string{lostName: original}
 			transport := verifyGrantFixtureTransport(func(req *http.Request) (*http.Response, error) {
 				if replay && (req.Method != http.MethodGet || req.URL.Path == "/file/"+incomingName) {
@@ -222,6 +222,9 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 						t.Fatal("invalid same-name body request")
 					}
 					namesakeBodies++
+					if switchAfterBody {
+						accountUK = 762
+					}
 					if dropAfterBody {
 						droppedFromRoster = true
 					}
@@ -736,6 +739,22 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				func(f, a string) bool { return f == folder && a == account })
 			if err != nil || !slices.Equal(verdict, []string{tc.comparison}) || writes != wantWrites || saved != 0 || incomingBodies != 0 {
 				t.Fatalf("read-only comparison did not preserve stopped state: verdict=%v err=%v writes=%d imported=%d", verdict, err, writes, saved)
+			}
+			if tc.wantStopped && tc.comparison == "conflict" {
+				t.Run("account changes during prior body", func(t *testing.T) {
+					before := namesakeBodies
+					switchAfterBody = true
+					defer func() { switchAfterBody, accountUK = false, 761 }()
+					// The file has the same name and length, but the
+					// result must not be attributed to the pinned account.
+					out, err := source.RunPair(ctx, work())
+					if namesakeBodies != before+1 || accountUK != 762 || !errors.Is(err, ErrBaiduPairAccountChanged) ||
+						out.CheckUpload != (BaiduFileDigest{}) || len(out.Steps) != 0 || out.Uploaded != 0 || out.Imported != 0 ||
+						writes != wantWrites || saved != 0 || incomingBodies != 0 || local[lostName] != original ||
+						!fence.priorExactBaidu(app, folder, lostName, digest, len(original)) {
+						t.Fatalf("account drift published stale recovery or altered the reservation: %+v err=%v", out, err)
+					}
+				})
 			}
 			dropAfterBody = tc.wantDrift
 			out, err := source.RunPair(ctx, work()) // Separate explicit operator action.

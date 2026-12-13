@@ -272,6 +272,14 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 			if err := check(call); err != nil {
 				return out, err
 			}
+			// Equal reads are pinned again below before any transfer. A
+			// conflicting or unreadable result returns early, so recheck the
+			// same account here before exposing a recovery proof.
+			if verdict != "equal" {
+				if err := s.checkTransfer(call, check); err != nil {
+					return out, err
+				}
+			}
 			if fence.lookupPriorBaidu(app, remote, f.name, f.sum, f.size) != baiduPriorExact {
 				return unsettled(f, false)
 			}
