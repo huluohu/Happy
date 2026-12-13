@@ -1260,3 +1260,157 @@ else:
         blob.chmod(0o600)
         self.journal_call(ticket, code=1)
         self.assertFalse((app/"happy-app.inactive").exists())
+
+    def inactive_catalog_fixture(self, legacy=False, *, simulated=True):
+        # Only this owned fixture substitutes read-only mount, fs-verity
+        # and ELF observations. The approved bytes and IDs are real.
+        binary = self.f.worker.read_bytes()
+        def fixture(text):
+            return text.replace("need_catalog_medium(exe.fileno())\n",
+                                '(b"fixture", b"measure")\n') if simulated else text
+        self.cold_destinations(fixture, legacy=legacy)
+        if legacy:
+            self.cold_v1(ok=True)
+        else:
+            self.cold_prepare(ok=True)
+        self.product = self.f.base/"retained"/"happy"
+        self.product.parent.mkdir(mode=0o700)
+        self.product.write_bytes(binary)
+        self.product.chmod(0o755)
+        st = self.product.stat()
+        self.identify = ["--catalog-product", str(self.product), "--catalog-product-id", f"{st.st_dev}:{st.st_ino}"]
+
+    def inactive_catalog(self, *, legacy=False, ok=False, product=None, extra=()):
+        mode = "verify-inactive-v1" if legacy else "verify-inactive-v2"
+        got = subprocess.run([sys.executable, "-IBS", str(self.offline), mode, *self.cold_args,
+                              *self.target_args, *(self.identify if product is None else product), *extra],
+                             env={}, capture_output=True, timeout=10)
+        self.assertEqual(got.returncode, 0 if ok else 1, got.stderr)
+        self.assertEqual(got.stdout, b"inactive-content-matched\n" if ok else b"")
+        for item in (DATA, BLOB.encode(), self.registration["owner"].encode(), str(self.f.base).encode()):
+            self.assertNotIn(item, got.stdout+got.stderr)
+
+    def test_inactive_catalog_v1_readback_requires_complete_original_pair(self):
+        self.inactive_catalog_fixture(legacy=True)
+        def snapshot():
+            return {p:(p.stat().st_ino,p.stat().st_ctime_ns,p.stat().st_size)
+                    for root in (*self.targets,self.dest,self.product.parent) for p in root.rglob("*")}
+        original = snapshot()
+        self.inactive_catalog(legacy=True, ok=True)
+        self.inactive_catalog()
+        self.inactive_catalog(legacy=True, extra=["--confirm","prepare-inactive-cold-v1"])
+        self.assertEqual(snapshot(), original)
+        app = self.targets[0]/"happy-app.inactive"
+        stage = app.rename(self.targets[0]/".happy-app.incomplete")
+        self.inactive_catalog(legacy=True)
+        self.assertFalse(app.exists())
+        stage.rename(app)
+        (app/"state.json.inactive").write_bytes(b"[]")
+        self.inactive_catalog(legacy=True)
+
+    def test_inactive_catalog_v2_semantics_not_just_matching_archives(self):
+        self.inactive_catalog_fixture()
+        self.inactive_catalog(ok=True)
+        path = self.pair/"media.tar"
+        receipt = self.pair/"receipt.json"
+        blob = self.targets[1]/"happy-store.inactive"/(BLOB+".inactive")
+        changed = b"x"*len(DATA)
+        blob.write_bytes(changed)
+        self.inactive_catalog()
+        # Even if all file and archive hashes match a newly approved fixture,
+        # the product's checked index still names the original blob digest.
+        path.write_bytes(path.read_bytes().replace(DATA, changed))
+        doc = json.loads(receipt.read_bytes())
+        doc["members"]["media"][BLOB]["sha256"] = sha(changed)
+        doc["archives"]["media"] = sha(path.read_bytes())
+        receipt.write_bytes(json.dumps(doc, separators=(",", ":"), sort_keys=True).encode()+b"\n")
+        self.cold_args[-1] = sha(receipt.read_bytes())
+        self.pin = self.cold_args[-1]
+        self.cold(ok=True)
+        self.inactive_catalog()
+        self.assertEqual(blob.read_bytes(), changed)
+
+    def test_inactive_catalog_requires_original_product_and_both_target_ids(self):
+        self.inactive_catalog_fixture()
+        self.inactive_catalog(product=[])
+        self.inactive_catalog(product=self.identify*2)
+        self.inactive_catalog(product=self.identify[:-1]+["1:1"])
+        for field in ("--candidate-app-id", "--candidate-store-id"):
+            i = self.target_args.index(field)+1
+            saved, self.target_args[i] = self.target_args[i], "1:1"
+            self.inactive_catalog()
+            self.target_args[i] = saved
+        self.inactive_catalog(ok=True)
+        copy = self.f.base/"copy"
+        copy.write_bytes(self.product.read_bytes())
+        copy.chmod(0o755)
+        copy.replace(self.product)
+        self.inactive_catalog()
+        st = self.product.stat()
+        self.identify[-1] = f"{st.st_dev}:{st.st_ino}"
+        self.product.write_bytes(b"not an executable")
+        self.inactive_catalog()
+
+    def test_inactive_catalog_requires_readonly_approved_release_medium(self):
+        self.inactive_catalog_fixture(simulated=False)
+        self.inactive_catalog()
+
+
+    def test_inactive_catalog_readonly_alias_alone_is_insufficient(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import io
+        check = runpy.run_path(str(COMMAND))["need_catalog_medium"]
+        fd = 301
+        def read(path, mode):
+            self.assertEqual(mode, "rb")
+            return io.BytesIO({"/proc/self/fdinfo/301":b"pos:\t0\nmnt_id:\t12\n",
+                               "/proc/self/mountinfo":b"12 11 8:0 / /fixture ro - ext4 /dev/example rw\n"}[path])
+        with patch("builtins.open", read), patch.object(os, "fstatvfs", return_value=SimpleNamespace(f_flag=os.ST_RDONLY)), \
+                patch.object(os, "pread", return_value=b"\x7fELF\x02\x01"), \
+                patch.object(fcntl, "ioctl", side_effect=OSError("not a verity file")) as measure:
+            with self.assertRaises(OSError):
+                check(fd)
+            measure.assert_called_once()
+
+    def test_inactive_catalog_verity_uapi_and_native_filesystem_only(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import io
+        check = runpy.run_path(str(COMMAND))["need_catalog_medium"]
+        kind, algorithm, length = b"btrfs", 1, 32
+        def read(path, mode):
+            self.assertEqual(mode, "rb")
+            return io.BytesIO({"/proc/self/fdinfo/302":b"mnt_id:\t12\n",
+                               "/proc/self/mountinfo":b"112 1 0:0 / /old ro - ext4 /other ro\n"
+                                  b"12 11 8:0 / /fixture ro - "+kind+b" /example ro\n"}[path])
+        def measure(fd, op, buf, mutable):
+            self.assertEqual((fd, op, mutable), (302, 0xC0046686, True))
+            self.assertEqual(buf, b"\x00\x00\x40\x00"+bytes(64))
+            buf[:4] = bytes((algorithm, 0, length, 0))
+            buf[4:4+length] = b"a"*length
+            return 0
+        with patch("builtins.open", read), patch.object(os, "fstatvfs", return_value=SimpleNamespace(f_flag=os.ST_RDONLY)), \
+                patch.object(os, "pread", return_value=b"\x7fELF\x02\x01"), patch.object(fcntl, "ioctl", measure):
+            self.assertEqual(check(302), (b"12", bytes((1,0,32,0))+b"a"*32))
+            algorithm, length = 2, 64
+            self.assertEqual(check(302), (b"12", bytes((2,0,64,0))+b"a"*64))
+            for kind, algorithm, length in ((b"fuse", 1, 32), (b"overlay", 1, 32),
+                                            (b"ext4", 1, 64), (b"f2fs", 0, 0)):
+                with self.assertRaises(ValueError):
+                    check(302)
+
+    def test_inactive_catalog_changed_measurement_cannot_run_product(self):
+        self.inactive_catalog_fixture()
+        text = self.offline.read_text()
+        marker = '            return (b"fixture", b"measure")\n'
+        self.assertEqual(text.count(marker), 1)
+        sentinel = self.f.base/"called"
+        text = text.replace(marker, '            return object()\n')
+        text = text.replace("        need(catalog(exe, binding, index) == members)",
+                            "        Path("+repr(str(sentinel))+").touch()\n"
+                            "        need(catalog(exe, binding, index) == members)")
+        self.offline.write_text(text)
+        self.cold_args[self.cold_args.index("--tool-sha256")+1] = sha(self.offline.read_bytes())
+        self.inactive_catalog()
+        self.assertFalse(sentinel.exists())

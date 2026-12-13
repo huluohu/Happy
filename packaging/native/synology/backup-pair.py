@@ -43,6 +43,10 @@ DEV:INO and --pending-review-sha256 PIN from that independently retained
 token. It publishes only the checkpoint. Never infer approval from a file.
 inspect-inactive-v2 uses the finish arguments except --confirm. It only
 reports which inactive names exist, not durability or activation.
+verify-inactive-v1 and verify-inactive-v2 take the corresponding prepare-cold
+inputs without --confirm. Also supply --catalog-product /private/release/happy
+--catalog-product-id DEV:INO for the original approved product on independent
+read-only native media with fs-verity already enforced. Checks final inactive content only; no checkpoint operations.
 This does not migrate data, transfer authority, approve an upgrade or restore.
 """
 import argparse
@@ -271,8 +275,9 @@ def v1_members(stream, role, expected):
     return entries
 
 
-def verify_cold(args, candidates=None, journal=None):
-    legacy = args.mode == "prepare-cold-v1"
+def verify_cold(args, candidates=None, journal=None, *, product=None):
+    legacy = args.mode in ("prepare-cold-v1", "verify-inactive-v1")
+    need((product is not None) == (args.mode in ("verify-inactive-v1", "verify-inactive-v2")))
     need(not legacy or (candidates is not None and journal is None))
     # Neither the original installation nor its registration path is opened.
     # Trust comes from the independently reviewed tool and retained pins.
@@ -349,7 +354,7 @@ def verify_cold(args, candidates=None, journal=None):
                                          pair=seen[output][:2], files={n:seen[output/n] for n in names})))
             journal = (*journal, custody)
         return prepare_cold(record, sha(raw), candidates, original, output, base, seen, device, check, stack, journal,
-                            inspect=args.mode == "inspect-inactive-v2", emit=bool(args.emit_pending_review),
+                            product=product, inspect=args.mode == "inspect-inactive-v2", emit=bool(args.emit_pending_review),
                             review=(args.pending_id[0], args.pending_review_sha256[0]) if args.pending_id else None)
 
 
@@ -361,7 +366,80 @@ def require_candidate_path(path):
          and path != Path("/var/packages") and not str(path).startswith("/var/packages/"))
 
 
-def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False, emit=False, review=None):
+def catalog_filesystem(fd):
+    # A mountpoint path alone cannot distinguish a different mount under
+    # the same name. Identify the held executable's mount in our namespace.
+    with open(f"/proc/self/fdinfo/{fd}", "rb") as stream:
+        mount, = [line.split()[1] for line in stream if re.fullmatch(rb"mnt_id:\s+[0-9]+\n", line)]
+    with open("/proc/self/mountinfo", "rb") as stream:
+        row, = [line for line in stream if line.startswith(mount+b" ")]
+    _, separator, fs = row.partition(b" - ")
+    need(separator and fs.split() and fs.split()[0] in (b"ext4", b"f2fs", b"btrfs"))
+    return mount
+
+
+def need_catalog_medium(fd):
+    # A read-only bind mount may still have a writable alias. Require
+    # pre-existing, inode-level fs-verity on a supported native filesystem.
+    # FS_IOC_MEASURE_VERITY only reads the kernel's enforced Merkle digest;
+    # it does not enable verity or replace our separately approved file hash.
+    flags = os.fstatvfs(fd).f_flag
+    need(os.uname().machine in ("x86_64", "aarch64") and sys.byteorder == "little"
+         and flags & os.ST_RDONLY and not flags & os.ST_NOEXEC)
+    mount = catalog_filesystem(fd)
+    # Linux UAPI _IOWR('f', 134, struct fsverity_digest), header u16,u16.
+    measurement = bytearray(4+64)
+    measurement[2:4] = (64).to_bytes(2, "little")
+    need(fcntl.ioctl(fd, 0xC0046686, measurement, True) == 0)
+    algorithm = int.from_bytes(measurement[:2], "little")
+    length = int.from_bytes(measurement[2:4], "little")
+    need((algorithm, length) in ((1, 32), (2, 64)) and os.pread(fd, 6, 0) == b"\x7fELF\x02\x01")
+    return mount, bytes(measurement[:4+length])
+
+
+def verify_inactive_catalog(product, excluded, binding, record, store, members, stable):
+    path, identity = product
+    root = path.parent
+    require_candidate_path(path)
+    need(path.name == "happy" and root != Path("/"))
+    for other in excluded:
+        need(root != other and other not in root.parents and root not in other.parents)
+    need(root.resolve(strict=True) == root)
+    with ExitStack() as scope:
+        directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        scope.callback(os.close, directory)
+        folder = os.fstat(directory)
+        need(folder.st_uid == os.getuid() and stat.S_IMODE(folder.st_mode) == 0o700
+             and os.listdir(directory) == ["happy"])
+        original = os.stat("happy", dir_fd=directory, follow_symlinks=False)
+        need(stat.S_ISREG(original.st_mode) and original.st_nlink == 1 and original.st_uid == os.getuid()
+             and stat.S_IMODE(original.st_mode) == 0o755 and 0 < original.st_size <= 64 << 20
+             and f"{original.st_dev}:{original.st_ino}" == identity)
+        exe = scope.enter_context(os.fdopen(os.open("happy", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
+                                                     dir_fd=directory), "rb"))
+
+        def check():
+            stable()
+            need(path.resolve(strict=True) == path and stamp(root.lstat()) == stamp(folder) == stamp(os.fstat(directory))
+                 and stamp(original) == stamp(os.fstat(exe.fileno())) == stamp(path.lstat()))
+            return need_catalog_medium(exe.fileno())
+
+        measured = check()
+        product_hash = hashlib.sha256()
+        for block in iter(lambda: exe.read(1 << 20), b""):
+            product_hash.update(block)
+        need(product_hash.hexdigest() == record["binary"])
+        exe.seek(0)
+        index = read(store, inactive_name(INDEX), 2 << 20)
+        need((len(index), sha(index)) == members[INDEX])
+        need(check() == measured)
+        # Only the original product's bounded stdin catalog reader. It sees
+        # neither a data path nor account files, and receives no write action.
+        need(catalog(exe, binding, index) == members)
+        need(check() == measured)
+
+
+def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False, emit=False, review=None, product=None):
     # Read only the original media name, never inspect or follow it.
     binding = json.loads(original)
     need(type(binding) is dict and binding.get("largeMediaProfile") == "mounted-media-v1")
@@ -405,10 +483,15 @@ def prepare_cold(record, pin, candidates, original, output, base, seen, device, 
             raise ValueError("cold input changed")
         return stream
 
+    def check_catalog(store, stable_copy):
+        verify_inactive_catalog(product, (output.parent, old, *(p for p,_ in locations)),
+                                binding, record, store, profiles["store"][1], stable_copy)
+
     verify, result = prepare_inactive(candidates, base, (output.parent, old), profiles,
                                       {"folder": folder, "regular": regular}, hold, stack,
                                       check, pin, cold_device=device, journal=journal, inspect=inspect,
-                                      emit=emit, review=review, legacy=record["format"] != V2)
+                                      emit=emit, review=review, legacy=record["format"] != V2,
+                                      audit=check_catalog if product is not None else None)
     verify()
     return result
 
@@ -594,13 +677,15 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id, *, emit=Fal
 
 
 def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest, *,
-                     cold_device=None, journal=None, inspect=False, emit=False, review=None, legacy=False):
+                     cold_device=None, journal=None, inspect=False, emit=False, review=None, legacy=False, audit=None):
+    need(audit is None or (cold_device is not None and journal is None))
     need(not legacy or (cold_device is not None and journal is None))
     # The two volumes have no shared transaction. Neither pending nor final
     # names are install paths; no callback consumes them. Never remove either.
     parents = {}
     owners = {os.getuid()}
     resuming = journal is not None and (journal[2] is not None or review is not None)
+    existing = resuming or audit is not None
     need(not emit or journal is not None and not resuming)
     need(review is None or resuming and journal[2] is None and not inspect)
     need(not inspect or (resuming and cold_device is not None))
@@ -629,8 +714,8 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         hooks["folder"](parent, owners, 0o700)
         fd = hold(parent)
         st = os.fstat(fd)
-        need(identity == f"{st.st_dev}:{st.st_ino}" and (resuming or not os.listdir(fd))
-             and (inspect or not os.fstatvfs(fd).f_flag & os.ST_RDONLY))
+        need(identity == f"{st.st_dev}:{st.st_ino}" and (existing or not os.listdir(fd))
+             and (inspect or audit is not None or not os.fstatvfs(fd).f_flag & os.ST_RDONLY))
         devices.add(st.st_dev)
         parents[role] = parent, fd
     if cold_device is None:
@@ -644,7 +729,10 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
     staged = {}
     for role, (parent, parent_fd) in parents.items():
         name = ".happy-"+role+".incomplete"
-        if resuming:
+        if audit is not None:
+            name = "happy-"+role+".inactive"
+            need(os.listdir(parent_fd) == [name])
+        elif resuming:
             names = os.listdir(parent_fd)
             need(len(names) == 1 and names[0] in (name, "happy-"+role+".inactive"))
             need(review is None or names[0] == name)
@@ -659,9 +747,9 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         st = os.fstat(fd)
         need(st.st_dev == os.fstat(parent_fd).st_dev and st.st_uid == os.getuid()
-             and stat.S_IMODE(st.st_mode) == 0o700 and (resuming or not os.listdir(fd)))
+             and stat.S_IMODE(st.st_mode) == 0o700 and (existing or not os.listdir(fd)))
         source, members, _ = profiles[role]
-        if resuming:
+        if existing:
             root = Path(f"/proc/self/fd/{fd}")
             created = {inactive_name(n):stamp((root/inactive_name(n)).lstat()) for n in members}
         else:
@@ -688,6 +776,9 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
             need(all(stamp((root/n).lstat()) == s for n, s in created.items()))
 
     verify(True)
+    if audit is not None:
+        audit(Path(f"/proc/self/fd/{staged['store'][1]}"), lambda: verify(False))
+        return lambda: verify(False), None
     if journal is not None:
         ticket, verify_log = checkpoint(log_fd, ticket, digest, parents, staged, custody,
                                         emit=emit, review=review)
@@ -942,7 +1033,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore",
-                                         "seal-upgrade-v2", "compare-upgrade-v2",
+                                         "seal-upgrade-v2", "compare-upgrade-v2", "verify-inactive-v1", "verify-inactive-v2",
                                          "create-v2", "compare-v2", "verify-cold-v2", "prepare-cold-v2", "prepare-cold-v1",
                                          "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2",
                                          "finish-staged-checkpoint-v2"])
@@ -950,7 +1041,7 @@ def main():
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
                  "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
                  "candidate-app", "candidate-store", "candidate-app-id", "candidate-store-id",
-                 "prior-binary-sha256", "next-binary-sha256", "upgrade-sha256",
+                 "catalog-product", "catalog-product-id", "prior-binary-sha256", "next-binary-sha256", "upgrade-sha256",
                  "journal-dir", "journal-id", "journal-sha256", "pending-id", "pending-review-sha256"):
         parser.add_argument("--"+name, action="append", default=[])
     args = parser.parse_args()
@@ -963,7 +1054,9 @@ def main():
         resume = finishing or inspecting
         legacy = args.mode == "prepare-cold-v1"
         offline = legacy or args.mode == "prepare-cold-v2" or staging or resume or recovery
-        preparing = args.mode == "prepare-restore" or offline
+        auditing = args.mode in ("verify-inactive-v1", "verify-inactive-v2")
+        preparing = args.mode == "prepare-restore" or offline or auditing
+        need(len(args.catalog_product) == len(args.catalog_product_id) == int(auditing))
         transition = args.mode in ("seal-upgrade-v2", "compare-upgrade-v2")
         need(len(args.prior_binary_sha256) == len(args.next_binary_sha256) == int(transition)
              and len(args.upgrade_sha256) == int(args.mode == "compare-upgrade-v2"))
@@ -989,7 +1082,7 @@ def main():
         confirmation = ["prepare-inactive-cold-v2"] if offline else ["prepare-private-plaintext"]
         if legacy:
             confirmation = ["prepare-inactive-cold-v1"]
-        elif inspecting:
+        elif inspecting or auditing:
             confirmation = []
         elif recovery:
             confirmation = ["publish-checkpoint-only"]
@@ -1005,6 +1098,10 @@ def main():
             recipients = (args.app_id[0], args.store_id[0])
         else:
             need(not args.app_id and not args.store_id)
+        if auditing:
+            verify_cold(args, candidates, product=(Path(args.catalog_product[0]), args.catalog_product_id[0]))
+            print("inactive-content-matched")
+            return
         if inspecting:
             print("inactive-v2", verify_cold(args, candidates, journal))
             return
@@ -1026,6 +1123,8 @@ def main():
     except RecipientDiffers:
         parser.exit(2, "Pinned archive hashes match; recipient differs. No restore performed.\n")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):
+        if auditing:
+            parser.exit(1, "Inactive content not verified. No activation or ownership decision was made.\n")
         if inspecting:
             parser.exit(1, "Inactive layout not verified. Preserve the checkpoint and both copies.\n")
         if recovery:

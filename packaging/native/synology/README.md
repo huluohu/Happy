@@ -540,6 +540,41 @@ There is no transaction across filesystems. A failed operation may leave
 `.happy-store.incomplete` or `happy-store.inactive`. Preserve them
 privately for inspection. No cleanup, replacement or startup is attempted.
 
+### Recheck the contents of both inactive copies
+
+Keep Happy stopped. Use the original independent pins and a separately
+approved offline tool, under the package account as above. Supply the exact
+original Happy executable from your independently reviewed release, not a
+file extracted from the backup. It must run natively on this machine. Use
+a separate read-only, execution-permitted release medium. The private 0700
+directory must contain only the regular 0755 file `happy`, both owned by
+the package account. This optional check requires x86-64 or ARM64 Linux
+and an original executable **already protected by [fs-verity](https://docs.kernel.org/filesystems/fsverity.html)**
+on ext4, f2fs or btrfs. A read-only bind mount alone is insufficient.
+Ordinary copies without fs-verity, including those on unsupported DSM
+systems, cannot run this check. The tool neither enables protection nor
+changes mounts. Use the original full-file SHA-256, not a Merkle digest.
+Record the file's decimal device and inode independently
+(`stat -c '%d:%i' "$RELEASE/happy"`). Do not grant additional privileges.
+
+```sh
+/usr/bin/python3 -IBS "$REVIEWED_TOOL_COPY" verify-inactive-v1 \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$RECEIPT_SHA256" \
+  --candidate-app "$APP_PARENT" --candidate-app-id "$APP_PARENT_ID" \
+  --candidate-store "$STORE_PARENT" --candidate-store-id "$STORE_PARENT_ID" \
+  --catalog-product "$RELEASE/happy" --catalog-product-id "$PRODUCT_ID"
+```
+
+Use the original candidate parent directories and IDs. For V2, select
+`verify-inactive-v2` and the corresponding V2 receipt digest instead.
+Only the two final `.inactive` directories are accepted. The tool checks the
+backup and each copy, then passes only the folder binding and index to the
+pinned product's `folders-cold-catalog-check` and compares every returned blob
+ID, size and digest. `inactive-content-matched` is a read-only content result,
+not a journal acknowledgment, owner authentication, restore or start permission.
+
 ### Resume interrupted publication of inactive V2 copies
 
 For a new offline pair, use these two steps **instead of** `prepare-cold-v2`
