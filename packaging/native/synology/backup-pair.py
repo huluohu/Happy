@@ -1,33 +1,22 @@
 #!/usr/bin/env python3
 """Private stopped DSM pair: create or compare with the same stopped sources.
 
-For the installed tool, independently verify both scripts before execution.
-Supply --tool-sha256 PIN --lifecycle-sha256 PIN without SYNOPKG_* variables
-as the existing Happy user. Use an encrypted private 0700 backup parent
-on a separate filesystem; parent IDs are decimal DEV:INO. App state and
-TLS keys are confidential. Retain receipt pins independently.
-For create, compare, restore-preflight and prepare-restore see README.md.
-V1 inactive preparation requires both original healthy disks and is not
-disaster recovery. No inactive copy authorizes a launch.
-Use create-v2 instead of create for independent offline integrity checks.
-With both original sources still present, compare-v2 takes the installed
-compare arguments and verifies the V2 pair against the stopped installation.
-seal-upgrade-v2 and compare-upgrade-v2 add --prior-binary-sha256 and
---next-binary-sha256 to compare-v2. Withdraw manual launch first and
-retain the pre-change digest independently for --upgrade-sha256 on the
-second command. This read-only check does not authorize a version change.
-verify-cold-v2 uses compare arguments with an independently approved retained
-copy of the tool and --tool-sha256 only (no --lifecycle-sha256).
-To recheck both final inactive copies byte-for-byte without a journal, add
+As Happy, check installed tools independently, omit SYNOPKG_* and pin
+--tool-sha256 PIN --lifecycle-sha256 PIN. Use a separate private encrypted
+0700 backup parent (IDs: decimal DEV:INO). Keep app state and TLS keys secret,
+receipt pins independent. See README.md for installed actions. V1 prepare-restore
+needs healthy originals. No copy allows launch.
+create-v2 and compare-v2 use stopped originals. Before replacement, withdraw
+manual launch. For seal-upgrade-v2 then compare-upgrade-v2 add to compare-v2:
+--prior-binary-sha256 PIN --next-binary-sha256 PIN. Retain the seal separately
+for --upgrade-sha256 PIN on compare. Not upgrade consent.
+verify-cold-v2: use compare arguments with separately approved retained tool,
+no --lifecycle-sha256. To recheck final inactive bytes only (not catalog,
+owner or readiness), add both originally approved private parents and IDs:
 --candidate-app DIR --candidate-app-id DEV:INO --candidate-store DIR
---candidate-store-id DEV:INO to verify-cold-v2. Supply both original private
-parent directories and independently retained IDs. This does not run Happy
-or verify the catalog, ownership authority, upgrade suitability or readiness.
-prepare-cold-v2 adds both candidate paths and IDs to verify-cold-v2 and
-requires --confirm prepare-inactive-cold-v2. No live directory is switched.
-For original V1 pairs only, prepare-cold-v1 uses the same independent pins and
-destinations with --confirm prepare-inactive-cold-v1. It cannot resume, issue
-V2 evidence, authorize a replacement, restore or activate.
+--candidate-store-id DEV:INO. prepare-cold-v2 adds --confirm prepare-inactive-cold-v2.
+For original V1 pairs, prepare-cold-v1 uses the same pins and destinations with
+--confirm prepare-inactive-cold-v1. No resume, V2 proof, activation or restore.
 For resumable publication, stage-cold-v2 then finish-inactive-v2 each
 require --journal-dir DIR --journal-id DEV:INO. Finish additionally
 requires the separately retained --journal-sha256 PIN.
@@ -37,8 +26,9 @@ separately. For finish-staged-checkpoint-v2 omit emit flags and confirm
 --confirm publish-checkpoint-only. For pending only use --pending-id DEV:INO
 --pending-review-sha256 PIN. For a lost reply after publication use only
 --final-review-sha256 PIN from final-review-v1. Neither moves candidates.
-inspect-inactive-v2 uses the finish arguments except --confirm. It only
-reports which inactive names exist, not durability or activation.
+inspect-inactive-v2: finish arguments except --confirm. Reports names, not
+durability. Optionally add ALL three catalog flags below for both readers
+under the checkpoint locks, including interrupted and returned copies.
 To return only these offline copies to staged names, use return-inactive-v2
 with finish inputs and --confirm return-inactive-to-staged-only. Keep the
 same tool, paths, checkpoint and independent pins. Inspect after interruption.
@@ -46,8 +36,8 @@ Neither direction activates data. A past finish digest is not current status.
 verify-inactive-v1 and verify-inactive-v2 take the corresponding prepare-cold
 inputs without --confirm. Also supply --catalog-product /private/release/happy
 --catalog-product-id DEV:INO for the original approved product on independent
-read-only native media with fs-verity already enforced. For verify-inactive-v2
-only, optionally add --next-catalog-product PATH DEV:INO SHA256 for another
+read-only native media with fs-verity already enforced. For both V2
+checks optionally add --next-catalog-product PATH DEV:INO SHA256 for another
 independently approved Happy release on equivalent media. Both catalog readers
 receive the same binding and index, never application state or filesystem paths.
 This does not migrate data, transfer authority, approve an upgrade or restore.
@@ -282,10 +272,10 @@ def v1_members(stream, role, expected):
 
 def verify_cold(args, candidates=None, journal=None, *, product=None, export_media=None):
     legacy = args.mode in ("prepare-cold-v1", "verify-inactive-v1")
-    need((product is not None) == (args.mode in ("verify-inactive-v1", "verify-inactive-v2")))
+    need((product is not None) == (args.mode in ("verify-inactive-v1", "verify-inactive-v2")
+                                  or args.mode == "inspect-inactive-v2" and bool(args.next_catalog_product)))
     need(not legacy or (candidates is not None and journal is None))
-    # Neither the original installation nor its registration path is opened.
-    # Trust comes from the independently reviewed tool and retained pins.
+    # Retained pins only. Never open the old installation or registration path.
     need(not any(k.startswith("SYNOPKG_") for k in os.environ)
          and not args.lifecycle_sha256 and len(args.tool_sha256) == 1)
     actor = pwd.getpwnam("Happy")
@@ -414,7 +404,7 @@ def need_catalog_medium(fd):
     return mount, bytes(measurement[:4+length])
 
 
-def verify_inactive_catalog(product, excluded, binding, pin, store, members, stable):
+def verify_inactive_catalog(product, excluded, binding, pin, store, members, stable, hold=None):
     path, identity = product
     root = path.parent
     require_candidate_path(path)
@@ -454,6 +444,9 @@ def verify_inactive_catalog(product, excluded, binding, pin, store, members, sta
         # neither a data path nor account files, and receives no write action.
         need(catalog(exe, binding, index) == members)
         need(check() == measured)
+        if hold:
+            hold.callback(scope.pop_all().close)
+            hold.callback(lambda: need(check() == measured))
 
 
 def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False, emit=False, review=None, product=None, bytes_only=False, returning=False):
@@ -504,13 +497,14 @@ def prepare_cold(record, pin, candidates, original, output, base, seen, device, 
         location, identity, extra = product
         excluded = (output.parent, old, *(p for p, _ in locations))
         members = profiles["store"][1]
-        verify_inactive_catalog((location, identity), excluded, binding, record["binary"], store, members, stable_copy)
+        verify_inactive_catalog((location, identity), excluded, binding, record["binary"], store, members, stable_copy,
+                                stack if inspect else None)
         if extra:
             need(re.fullmatch(r"fs-[0-9a-f]{32}", binding["store"])
                  and all(re.fullmatch(HEX, binding[k]) for k in ("owner", "epoch")))
             path, device_id, digest = extra[0]
             verify_inactive_catalog((Path(path), device_id), (*excluded, location.parent),
-                                    binding, digest, store, members, stable_copy)
+                                    binding, digest, store, members, stable_copy, stack if inspect else None)
 
     verify, result = prepare_inactive(candidates, base, (output.parent, old), profiles,
                                       {"folder": folder, "regular": regular}, hold, stack,
@@ -645,9 +639,7 @@ def materialize(pair, role, source, members, fd, hooks):
 
 
 def checkpoint(log_fd, expected, digest, parents, staged, source_id, *, emit=False, review=None):
-    # Only this exact completed pair can resume. Directory ctime changes on
-    # rename; member identity and timestamps must not. The independent pin
-    # authenticates the evidence, not the mere presence of a marker.
+    # Independently pin both copies. Rename changes directory ctime, not members.
     root = Path(f"/proc/self/fd/{log_fd}")
     name = "inactive-v2.json"
 
@@ -715,11 +707,10 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id, *, emit=Fal
 def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest, *,
                      cold_device=None, journal=None, inspect=False, emit=False, review=None, legacy=False, audit=None, bytes_only=False, returning=False):
     need(not bytes_only or (cold_device is not None and journal is None and audit is None and not legacy))
-    reviewing = audit is not None or bytes_only
-    need(audit is None or (cold_device is not None and journal is None))
+    reviewing = (audit is not None and not inspect) or bytes_only
+    need(audit is None or (cold_device is not None and (inspect or journal is None)))
     need(not legacy or (cold_device is not None and journal is None))
-    # The two volumes have no shared transaction. Neither pending nor final
-    # names are install paths; no callback consumes them. Never remove either.
+    # No shared transaction. Both names are inert. Never remove either.
     parents = {}
     owners = {os.getuid()}
     resuming = journal is not None and (journal[2] is not None or review is not None)
@@ -818,13 +809,15 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
     verify(True)
     if bytes_only:
         return lambda: verify(False), None
-    if audit is not None:
-        audit(Path(f"/proc/self/fd/{staged['store'][1]}"), lambda: verify(False))
-        return lambda: verify(False), None
     if journal is not None:
         ticket, verify_log = checkpoint(log_fd, ticket, digest, parents, staged, custody,
                                         emit=emit, review=review)
         verify(False)
+    if audit is not None:
+        audit(Path(f"/proc/self/fd/{staged['store'][1]}"), lambda: verify(False))
+        if not inspect:
+            return lambda: verify(False), None
+    if journal is not None:
         if isinstance(review, str):
             os.fsync(log_fd)
             return lambda: verify(False), ticket
@@ -844,8 +837,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
                 verify(False)
             return lambda: verify(False), ticket
         if inspect:
-            # The full byte readback and pinned checkpoint above must match.
-            # Do not enter either the fsync retry or the rename loop.
+            # Never sync or rename during inspection.
             names = (staged["app"][0], staged["store"][0])
             layout = {(".happy-app.incomplete", ".happy-store.incomplete"): "both-staged",
                       ("happy-app.inactive", ".happy-store.incomplete"): "app-renamed",
@@ -1147,10 +1139,11 @@ def main():
         offline = legacy or args.mode == "prepare-cold-v2" or staging or resume or recovery
         auditing = args.mode in ("verify-inactive-v1", "verify-inactive-v2")
         preparing = args.mode == "prepare-restore" or offline or auditing
-        need(len(args.catalog_product) == len(args.catalog_product_id) == int(auditing))
         extra = args.next_catalog_product
+        dual = inspecting and bool(extra)
+        need(len(args.catalog_product) == len(args.catalog_product_id) == int(auditing or dual))
         if extra:
-            need(args.mode == "verify-inactive-v2" and len(extra) == 1 and re.fullmatch(HEX, extra[0][2])
+            need((dual or args.mode == "verify-inactive-v2") and len(extra) == 1 and re.fullmatch(HEX, extra[0][2])
                  and args.binary_sha256 != [extra[0][2]] and args.catalog_product_id != [extra[0][1]])
         transition = args.mode in ("seal-upgrade-v2", "compare-upgrade-v2")
         need(len(args.prior_binary_sha256) == len(args.next_binary_sha256) == int(transition)
@@ -1196,8 +1189,11 @@ def main():
             recipients = (args.app_id[0], args.store_id[0])
         else:
             need(not args.app_id and not args.store_id)
-        if auditing:
-            verify_cold(args, candidates, product=(Path(args.catalog_product[0]), args.catalog_product_id[0], extra))
+        if auditing or dual:
+            result = verify_cold(args, candidates, journal, product=(Path(args.catalog_product[0]), args.catalog_product_id[0], extra))
+            if dual:
+                print("inactive-v2", result, "both-catalogs-matched")
+                return
             print("inactive-both-catalogs-matched" if extra else "inactive-content-matched")
             return
         if inspecting:

@@ -1555,18 +1555,21 @@ else:
         self.journal_call(ticket, code=1)
         self.assertFalse((app/"happy-app.inactive").exists())
 
-    def inactive_catalog_fixture(self, legacy=False, *, simulated=True):
+    def inactive_catalog_fixture(self, legacy=False, *, simulated=True, journal=False):
         # Only this owned fixture substitutes read-only mount, fs-verity
         # and ELF observations. The approved bytes and IDs are real.
         binary = self.f.worker.read_bytes()
         def fixture(text):
             return text.replace("need_catalog_medium(exe.fileno())\n",
                                 '(b"fixture", b"measure")\n') if simulated else text
-        self.cold_destinations(fixture, legacy=legacy)
-        if legacy:
-            self.cold_v1(ok=True)
+        if journal:
+            self.journal_fixture(fixture)
         else:
-            self.cold_prepare(ok=True)
+            self.cold_destinations(fixture, legacy=legacy)
+            if legacy:
+                self.cold_v1(ok=True)
+            else:
+                self.cold_prepare(ok=True)
         self.product = self.f.base/"retained"/"happy"
         self.product.parent.mkdir(mode=0o700)
         self.product.write_bytes(binary)
@@ -1619,6 +1622,60 @@ else:
         path.chmod(0o755)
         st = path.stat()
         return ["--next-catalog-product", str(path), f"{st.st_dev}:{st.st_ino}", sha(path.read_bytes())]
+
+    def test_checkpoint_catalog_inspection_in_both_directions(self):
+        self.inactive_catalog_fixture(journal=True)
+        ticket = self.journal_call()
+        readers = self.identify+self.next_reader()
+        def inspect(layout):
+            self.inspect_journal(ticket, layout+" both-catalogs-matched", extra=readers)
+        inspect("both-staged")
+        self.break_at.write_text("app")
+        self.journal_call(ticket, code=79)
+        inspect("app-renamed")
+        self.break_at.unlink()
+        self.journal_call(ticket)
+        inspect("both-renamed")
+        self.return_inactive(ticket)
+        inspect("both-staged")
+        self.inspect_journal(ticket, "both-staged")
+
+    def test_checkpoint_catalog_inspection_requires_original_inputs_and_no_consent(self):
+        self.inactive_catalog_fixture(journal=True)
+        ticket = self.journal_call()
+        next_args = self.next_reader()
+        readers = self.identify+next_args
+        self.inspect_journal("0"*64, extra=readers)
+        for invalid in (self.identify, next_args, readers+next_args, readers[:-1]+["0"*64],
+                        self.identify[:-1]+["1:1"]+next_args, readers+["--confirm","finish-inactive-only"]):
+            self.inspect_journal(ticket, extra=invalid)
+        self.return_inactive(ticket, 1, targets=self.target_args+readers)
+        self.inspect_journal(ticket, "both-staged", extra=())
+        self.journal_call(ticket)
+        blob = self.targets[1]/"happy-store.inactive"/(BLOB+".inactive")
+        saved = blob.rename(self.f.base/"original-blob")
+        blob.write_bytes(saved.read_bytes())
+        blob.chmod(0o600)
+        self.inactive_catalog(ok=True, extra=next_args)  # bytes alone match
+        self.inspect_journal(ticket, extra=readers)
+
+    def test_checkpoint_catalog_inspection_rejects_disagreement_or_reader_exchange(self):
+        self.inactive_catalog_fixture(journal=True)
+        ticket = self.journal_call()
+        next_args = self.next_reader()
+        path = Path(next_args[1])
+        src = path.read_bytes()
+        path.write_bytes(src.replace(sha(DATA).encode(), b"0"*64))
+        self.inspect_journal(ticket, extra=self.identify+next_args[:-1]+[sha(path.read_bytes())])
+        # Owned wire witness only. A same-byte reader exchange during the
+        # second check cannot be reported as a jointly held observation.
+        swap = self.f.base/"replacement"
+        swap.write_bytes(self.product.read_bytes())
+        swap.chmod(0o755)
+        path.write_bytes(src+f"import os; os.replace({str(swap)!r}, {str(self.product)!r})\n".encode())
+        self.inspect_journal(ticket, extra=self.identify+next_args[:-1]+[sha(path.read_bytes())])
+        self.assertFalse(swap.exists())
+        self.inspect_journal(ticket, "both-staged")
 
     def test_two_catalog_products_share_only_the_bound_index(self):
         self.inactive_catalog_fixture()
