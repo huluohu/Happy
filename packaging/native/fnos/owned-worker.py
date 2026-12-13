@@ -284,13 +284,15 @@ def lifetime_request(directory_fd, action, expected_pid=None):
             current = os.stat("worker.sock", dir_fd=directory_fd, follow_symlinks=False)
             if (current.st_dev, current.st_ino) != (endpoint.st_dev, endpoint.st_ino):
                 return 1
-            if action in ("status", "ready", "bound"):
-                try:
-                    active = active_transition(held, directory_fd, pid, endpoint)
-                except ValueError:
-                    return 1
-                if not active():
-                    return 1
+            # Require the same live supervisor and journal before any request,
+            # including stop. A successful stop then consumes these live names;
+            # its reply is confirmed against the stopped marker instead.
+            try:
+                active = active_transition(held, directory_fd, pid, endpoint)
+            except ValueError:
+                return 1
+            if not active():
+                return 1
             client.sendall(action.encode("ascii"))
             raw, _, flags, _ = client.recvmsg(1)
             permitted = (b"\x00", b"\x01", b"\x03") if action == "status" else (b"\x00", b"\x01")

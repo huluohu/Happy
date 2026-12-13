@@ -199,7 +199,11 @@ class ActiveReceiptTest(unittest.TestCase):
         own = (os.geteuid(), os.getegid())
         marker = b"happy-fnos-owned-worker-v1\n"
         for verb in ("ready", "status", "stop"):
-            for change in ("none", "socket", "journal", "permissions", "record", "exit"):
+            changes = ("none", "socket", "journal", "permissions", "record", "exit")
+            refused = ("missing", "bad-record", "other-marker", "peer-gone", "journal-moved")
+            if verb == "stop":
+                changes += (*refused, "already-stopped", "manual")
+            for change in changes:
                 with self.subTest(verb=verb, change=change), contextlib.ExitStack() as stack:
                     client, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                     stack.enter_context(client)
@@ -227,6 +231,8 @@ class ActiveReceiptTest(unittest.TestCase):
                             if name == f"/proc/self/fd/{journal}":
                                 return journal
                             assert dir_fd == directory and flags & os.O_NOFOLLOW
+                            if change == "missing" and name == "launch.pending":
+                                raise FileNotFoundError(name)
                             return names[name]
 
                         def close(self, fd):
@@ -240,7 +246,7 @@ class ActiveReceiptTest(unittest.TestCase):
                             assert dir_fd == directory and not follow_symlinks
                             if received and change == "socket" and name == "worker.sock":
                                 return attrs(4, 0o140600)
-                            if received and change == "journal" and name == "launch.pending":
+                            if name == "launch.pending" and ((received and change == "journal") or change == "journal-moved"):
                                 return attrs(5, 0o100600)
                             if received and change == "permissions" and name == "worker.sock":
                                 return attrs(2, 0o140666)
@@ -248,11 +254,11 @@ class ActiveReceiptTest(unittest.TestCase):
 
                         def listdir(self, fd):
                             assert fd == directory
-                            return list(names)
+                            return [*names, "worker.stopped"] if change == "other-marker" else list(names)
 
                         def pread(self, fd, n, offset):
                             assert fd == journal and offset == 0
-                            return b"invalid" if received and change == "record" else marker
+                            return b"invalid" if change == "bad-record" or (received and change == "record") else marker
 
                     class Channel:
                         def __getattr__(self, name):
@@ -270,12 +276,19 @@ class ActiveReceiptTest(unittest.TestCase):
                     poll = ns["exited"]
 
                     def observed(fd):
-                        return poll(fd) or (received and change == "exit")
+                        return poll(fd) or change == "peer-gone" or (received and change == "exit")
 
                     with patch.dict(ns, os=Files(), exited=observed,
                                     private_socket=lambda: contextlib.nullcontext(Channel()),
-                                    confirmed_stopped=lambda _: received and verb == "stop"):
-                        code = lifetime_request(directory, verb, expected_pid=os.getpid())
+                                    confirmed_stopped=lambda _: change == "already-stopped" or (received and verb == "stop")):
+                        pinned = None if change in (*refused, "manual", "already-stopped") else os.getpid()
+                        code = lifetime_request(directory, verb, expected_pid=pinned)
+                    if change in (*refused, "already-stopped"):
+                        peer.setblocking(False)
+                        with self.assertRaises(BlockingIOError):
+                            peer.recv(8)
+                        self.assertEqual(code, 0 if change == "already-stopped" else 1)
+                        continue
                     self.assertEqual(peer.recv(8), verb.encode("ascii"))
                     self.assertEqual(code, 0 if change == "none" or verb == "stop" else 1)
 
