@@ -559,6 +559,41 @@ class Review(unittest.TestCase):
         lock.chmod(0o600)
         return ledger, raw
 
+    def test_initial_clients_require_a_fresh_or_exact_unretired_profile(self):
+        for arch in ('amd64', 'arm64'):
+            self.build(arch)
+            for target in (0, 1):
+                body = self.client_fixture()
+                body['Retire']['Service'] = body['Routes'][target]['Service']
+                args = self.plan_args(body)
+                first = self.run_review(args, True)
+                self.assertEqual([row['slot'] for row in first['clients']], ['a', 'b'])
+                ledger, raw = self.ledger_fixture(None)
+                self.assertEqual(self.run_review(args, True), first)
+                lock = ledger.with_suffix('.lock')
+                pending = ledger.with_suffix('.pending')
+                pending.touch()
+                self.run_review(args)
+                pending.unlink()
+                changed = json.loads(raw)
+                changed['binding'] = 'c'*64
+                for other in (raw + b' ', json.dumps(changed, separators=(',', ':')).encode()):
+                    ledger.write_bytes(other)
+                    self.run_review(args)
+                ledger, retired = self.ledger_fixture(target)
+                self.run_review(args)
+                self.assertEqual(ledger.read_bytes(), retired)
+                ledger.write_bytes(raw)
+                lock.unlink()
+                self.run_review(args)
+                ledger.unlink()
+                lock.touch(mode=0o600)
+                self.run_review(args)
+                lock.unlink()
+                pending.touch()
+                self.run_review(args)
+                pending.unlink()
+
     def test_review_supplies_both_pins_only_for_exact_cold_resume(self):
         for arch in ('amd64', 'arm64'):
             self.build(arch)

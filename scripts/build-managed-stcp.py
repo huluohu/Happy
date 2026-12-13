@@ -177,6 +177,15 @@ def checked_bundle(bundle, arch, pin):
         return files
 
 
+def retirement_digest(approved, services, version, retired):
+    binding = hashlib.sha256(b'happy:frp:ordinary-stcp-retirement:v1\x00' +
+                             bytes(approved['Owner']) + bytes(approved['Manifest']) +
+                             bytes(approved['Helper']) + b''.join(services)).hexdigest()
+    exact = json.dumps({'format': 1, 'binding': binding, 'version': version, 'retired': retired},
+                       separators=(',', ':')).encode('ascii')
+    return hashlib.sha256(exact).hexdigest()
+
+
 def reviewed_routes(approved, leaf_pins, resume_pin=None):
     # Activation accepts the native v1 roster, including manual names and opaque
     # IDs. Only a client plan needs the stricter prepare() derivation and pins.
@@ -255,14 +264,9 @@ def reviewed_routes(approved, leaf_pins, resume_pin=None):
         # Never derive a trusted pin from a restored ledger or emit its content.
         if retire['Version'] != 1:
             raise ValueError
-        binding = hashlib.sha256(b'happy:frp:ordinary-stcp-retirement:v1\x00' +
-                                 field(approved['Owner']) + field(approved['Manifest']) +
-                                 field(approved['Helper']) + b''.join(ordered_services)).hexdigest()
         retired = [field(retire['Request']).hex() if service == target else ''
                    for service in ordered_services]
-        exact = json.dumps({'format': 1, 'binding': binding, 'version': 2, 'retired': retired},
-                           separators=(',', ':')).encode('ascii')
-        if hashlib.sha256(exact).hexdigest() != reviewed_pin(resume_pin):
+        if retirement_digest(approved, ordered_services, 2, retired) != reviewed_pin(resume_pin):
             raise ValueError
     if leaves is not None and resume_pin is not None:
         # Keep the original slot. Never remap the survivor into the retired role.
@@ -332,9 +336,31 @@ def select_bundle(args):
         return bundles[args.arch]
 
 
+def initial_clients(fd, arch, approved, before):
+    # A reviewed, not-yet-initialized profile has neither file. Once initialized,
+    # export both slots only against the exact empty v1 ledger of this approval.
+    present = set()
+    for name in (LEDGER, LEDGER_LOCK, LEDGER_BASE + '.pending'):
+        try:
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        present.add(name)
+    if present:
+        if present != {LEDGER, LEDGER_LOCK}:
+            raise ValueError
+        services = [bytes(row['Service']) for row in approved['Routes']]
+        check_file(fd, LEDGER_LOCK, hashlib.sha256(b'').hexdigest(), arch)
+        check_file(fd, LEDGER, retirement_digest(approved, services, 1, ['', '']), arch)
+    if os.fstat(fd).st_ctime_ns != before:
+        raise ValueError
+
+
 def activation(profile, arch, pin, files, client_plan=None, resume_pin=None):
     reviewed_pin(pin)
     with reviewed_directory(profile, private=True) as fd:
+        if client_plan is not None and resume_pin is None:
+            before = os.fstat(fd).st_ctime_ns
         approved = check_file(fd, 'approved.json', pin, arch)
         # Runtime still verifies the live owner, credentials and ledger under lock.
         helper = approved.get('Helper')
@@ -345,6 +371,8 @@ def activation(profile, arch, pin, files, client_plan=None, resume_pin=None):
                 any(type(b) is not int for b in helper) or bytes(helper).hex() != files[HELPER]):
             raise ValueError
         plan = reviewed_routes(approved, client_plan, resume_pin)
+        if client_plan is not None and resume_pin is None:
+            initial_clients(fd, arch, approved, before)
         if resume_pin is not None:
             check_file(fd, LEDGER, resume_pin, arch)
             check_file(fd, LEDGER_LOCK, hashlib.sha256(b'').hexdigest(), arch)
@@ -407,6 +435,9 @@ def review(argv):
             argument = '--frp-managed-stcp-sha256=' + args.approved_sha256
     except (ValueError, OSError, RuntimeError, OverflowError, KeyError, IndexError, TypeError,
             AttributeError, EOFError, tarfile.TarError, zlib.error):
+        if args.client_plan is not None:
+            parser.error('cannot verify both initial roles; check the original profile. For a reviewed '
+                         'dedicated cold resume use service-client-plan instead. Do not delete the ledger.')
         parser.error('local managed STCP review failed; no argument generated')
     if args.resume_ledger_sha256 is not None:
         print(json.dumps({'arguments': [argument, '--frp-managed-stcp-resume-sha256=' + args.resume_ledger_sha256]}))

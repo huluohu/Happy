@@ -128,6 +128,9 @@ python3 scripts/build-managed-stcp.py review --bundle /opt/happy-kit-amd64 \
 ```
 
 此模式只输出本机端口与两组建议配置，不输出启动参数、令牌或私钥。
+请使用原私有目录：仅适用于尚未初始化或撤销记录仍为原始空白的两组配置。
+若已撤销一项，不要删除撤销记录或改用旧副本；已固定本机客户端和恢复摘要的专用
+服务请用下文的 `service-client-plan`，只导出保留项。
 `retirementTarget` 表示允许撤销的目标，不是当前撤销状态。登录后按 `roles`
 在 FRP 的两个连接器和两个访客中分别设置 A、B；带 `-secondary` 的是第二组。
 对照表不读取现有客户端设置，也不能证明客户端已安装或可用。
