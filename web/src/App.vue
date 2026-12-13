@@ -1470,6 +1470,9 @@ watch(
     assistantOpen,
     assistantStatusStateCurrent,
     sessionStamp,
+    () => state.value.identityVersion,
+    () => state.value.version,
+    () => state.value.canManageMCPGrants,
     () => state.value,
     () => prefs.locale,
     () => prefs.orb,
@@ -7419,6 +7422,39 @@ function openAssistantBulkStop() {
       document.getElementById("bulk-stop-title")?.focus();
   });
 }
+const serviceGrantHandoff = computed<(() => void) | null>(() => {
+  const answer = assistantStatusAnswer.value;
+  if (
+    !answer ||
+    answer === "unavailable" ||
+    !assistantStatusStateCurrent.value ||
+    !localAILiveActive() ||
+    !localAICurrent() ||
+    !installedManagementSchema() ||
+    state.value.canManageMCPGrants !== true ||
+    assistantExternalMCP.value ||
+    mcpBlocked.value ||
+    !mcpManagementView.value?.canFilterService?.(answer.name, mcpViewContext.value)
+  )
+    return null;
+  const context = mcpViewContext.value;
+  return () => {
+    if (
+      !serviceGrantHandoff.value ||
+      answer !== assistantStatusAnswer.value ||
+      !sameMCPContext(context, mcpViewContext.value) ||
+      !mcpManagementView.value?.canFilterService(answer.name, context) ||
+      (tab.value !== "mcp" && !navigate("mcp"))
+    )
+      return;
+    mcpManagementView.value?.filterService(answer.name, context);
+    assistantOpen.value = false;
+    void nextTick(() => {
+      if (sameMCPContext(context, mcpCurrent()) && !assistantOpen.value)
+        document.getElementById("mcp-service-grants")?.focus();
+    });
+  };
+});
 function openAssistantExternalMCP(mode: AssistantExternalMode) {
   const context = localAICurrent();
   if (
@@ -11915,6 +11951,14 @@ onUnmounted(() => {
             <span class="caption">{{ operationText.serviceStatusScope }}</span>
           </template>
         </p>
+        <button
+          v-if="serviceGrantHandoff"
+          id="assistant-service-grants"
+          type="button"
+          :onClick="serviceGrantHandoff"
+        >
+          {{ mcpMessages[prefs.locale].inspectService }}
+        </button>
         <RunningBuildView
           v-if="assistantReviewedBuildScope()"
           assistant

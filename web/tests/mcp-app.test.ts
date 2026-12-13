@@ -60,15 +60,16 @@ function setup(t: test.TestContext, opts: any = {}) {
     assert.equal((init?.headers as any)["X-Happy-Session"], state.sessionStamp);
     assert.equal((init?.headers as any)["X-Happy-Owner"], state.ownerStamp);
     let value: any;
-    if (action === "list")
+    if (action === "list") {
+      if (opts.waitList) await new Promise((r) => (release = r));
       value = {
         processId: pid,
         observedAt: "2026-11-18T00:00:00Z",
         available: true,
-        configVersion: 0,
-        items: [],
+        configVersion: opts.version ?? 0,
+        items: opts.items ?? [],
       };
-    else if (action === "preview") value = plan;
+    } else if (action === "preview") value = plan;
     else if (action === "execute") {
       if (opts.wait) await new Promise((r) => (release = r));
       if (opts.lose) throw Error("network");
@@ -111,6 +112,9 @@ function setup(t: test.TestContext, opts: any = {}) {
         "publishState",
         "mcpTransport",
         "mcpCurrent",
+        "assistantOpen",
+        "ask",
+        "stateReadStatus",
         "authenticated",
       ],
       randomUUID: () => "12345678-1234-1234-1234-123456789012",
@@ -245,4 +249,176 @@ test("late MCP 401 cannot log out a newer identity context or lose original unkn
   assert.equal(x.root().authenticated.value, true);
   assert.ok(x.root().mcpRecovery.value.pending);
   assert.ok(!x.h.nodes().some((n) => n.text?.includes(credential.token)));
+});
+
+const accessRow = (i: number, names: string[], status = "active") => ({
+  id: i.toString(16).padStart(48, "0"),
+  planId: (i + 1000).toString(16).padStart(48, "0"),
+  configVersion: 0,
+  expires,
+  names,
+  status,
+});
+async function serviceStatus(x: ReturnType<typeof setup>) {
+  await flush();
+  x.root().prefs.locale = "en";
+  x.root().prefs.orb = true;
+  x.root().assistantOpen.value = true;
+  await flush();
+  await click(x.h.id("assistant-service-status-command"));
+  await x.root().ask();
+  await flush();
+  x.h.id("assistant-service-status-result");
+}
+function inventoryIds(x: ReturnType<typeof setup>) {
+  return x.h
+    .nodes()
+    .map((n) => n.props.id as string | undefined)
+    .filter((id) => id?.startsWith("mcp-revoke-") && id !== "mcp-revoke-check");
+}
+
+test("RuiShou shows only active owner grants for this exact service before pagination, retaining full revoke review", async (t) => {
+  const matching = accessRow(16, ["alpha", "beta"]);
+  const items = [
+    ...Array.from({ length: 12 }, (_, i) => accessRow(i + 1, ["alpha-other"])),
+    accessRow(13, ["alpha"], "revoked"),
+    accessRow(14, ["alpha"], "expired"),
+    accessRow(15, ["alpha"], "invalidated"),
+    matching,
+  ];
+  const x = setup(t, { items });
+  x.state.services.push({ name: "beta", kind: "tcp", enabled: true });
+  await serviceStatus(x);
+  assert.deepEqual(x.calls, []);
+  await click(x.h.id("assistant-service-grants"));
+  assert.equal(x.root().tab.value, "mcp");
+  assert.equal(x.root().assistantOpen.value, false);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list"],
+  );
+  assert.deepEqual(inventoryIds(x), ["mcp-revoke-" + matching.id]);
+  assert.equal(
+    x.h.nodes().some((n) => n.props.class === "inventory-pagination"),
+    false,
+  );
+  await click(x.h.id("mcp-revoke-" + matching.id));
+  const review = x.h.id("mcp-review");
+  assert.ok(
+    x.h
+      .nodes()
+      .some((n) => review.contains(n) && n.text?.includes("alpha, beta")),
+  );
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list"],
+  );
+});
+
+test("a filtered observation with no matches is distinct from an unavailable read; no extra request to clear it", async (t) => {
+  const x = setup(t, { items: [accessRow(1, ["alpha-other"])] });
+  await serviceStatus(x);
+  await click(x.h.id("assistant-service-grants"));
+  assert.deepEqual(inventoryIds(x), []);
+  x.h.id("mcp-grants-empty-service");
+  await click(x.h.id("mcp-grants-clear-service"));
+  assert.deepEqual(inventoryIds(x), ["mcp-revoke-" + accessRow(1, []).id]);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list"],
+  );
+});
+
+test("a viewer's local service answer has no MCP grant handoff", async (t) => {
+  const x = setup(t, { viewer: true });
+  await serviceStatus(x);
+  assert.ok(
+    !x.h.nodes().some((n) => n.props.id === "assistant-service-grants"),
+  );
+  assert.deepEqual(x.calls, []);
+});
+
+for (const change of [
+  "withdraw",
+  "identity",
+  "config",
+  "changed-list",
+  "read-lost",
+]) {
+  test(
+    "an old grant observation never answers this service after " + change,
+    async (t) => {
+      const x = setup(t, {
+        waitList: true,
+        items: [
+          {
+            ...accessRow(8, ["alpha"]),
+            configVersion: change === "changed-list" ? 1 : 0,
+          },
+        ],
+        version: change === "changed-list" ? 1 : 0,
+      });
+      await serviceStatus(x);
+      await click(x.h.id("assistant-service-grants"));
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list"],
+      );
+      if (change === "withdraw")
+        x.root().state.value.canManageMCPGrants = false;
+      if (change === "identity") x.root().state.value.identityVersion++;
+      if (change === "config") x.root().state.value.version++;
+      if (change === "read-lost") x.root().stateReadStatus.value = "failed";
+      x.release();
+      await flush();
+      assert.deepEqual(inventoryIds(x), []);
+      assert.ok(
+        !x.h.nodes().some((n) => n.props.id === "mcp-grants-empty-service"),
+      );
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list"],
+      );
+    },
+  );
+}
+
+test("a fresh explicit lookup in MCP never uses the previous grant after a failed read", async (t) => {
+  const opts = { items: [accessRow(1, ["alpha"])], waitList: false };
+  const x = setup(t, opts);
+  await flush();
+  x.root().navigate("mcp");
+  await flush();
+  assert.equal(inventoryIds(x).length, 1);
+  await serviceStatus(x);
+  opts.waitList = true;
+  await click(x.h.id("assistant-service-grants"));
+  assert.deepEqual(inventoryIds(x), []);
+  x.root().stateReadStatus.value = "failed";
+  x.release();
+  await flush();
+  x.root().stateReadStatus.value = "current";
+  await flush();
+  assert.deepEqual(inventoryIds(x), []);
+  assert.ok(
+    !x.h.nodes().some((n) => n.props.id === "mcp-grants-empty-service"),
+  );
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "list"],
+  );
+});
+
+test("a service answer from before an identity change cannot navigate to another owner's grants", async (t) => {
+  const x = setup(t);
+  await serviceStatus(x);
+  const old = x.h.id("assistant-service-grants");
+  x.root().state.value.identityVersion++;
+  await flush();
+  assert.ok(
+    !x.h.nodes().some((n) => n.props.id === "assistant-service-grants"),
+  );
+  await click(old);
+  assert.deepEqual(x.calls, []);
+  assert.notEqual(x.root().tab.value, "mcp");
 });

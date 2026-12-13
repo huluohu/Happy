@@ -122,7 +122,39 @@ function prepareAssistantRead() {
     externalPanel.value?.prepareAssistantRead() === true
   );
 }
-defineExpose({ prepareAssistantRead });
+const serviceFilter = ref("");
+function canFilterService(name: string, context: MCPContext) {
+  return (
+    alive &&
+    owner.value &&
+    sameMCPContext(context, props.context) &&
+    (!props.active || current()) &&
+    !props.blocked &&
+    !props.assistantExternal &&
+    !reading.value &&
+    !busy.value &&
+    !copying.value &&
+    !secret.value &&
+    !approval.unknown &&
+    !reduction.unknown &&
+    !reviewer.value.canExecute &&
+    props.state.services.filter((s) => s.name === name).length === 1
+  );
+}
+function filterService(name: string, context: MCPContext) {
+  if (!canFilterService(name, context)) return;
+  serviceFilter.value = name;
+  page.value = 1;
+  // Entering the MCP tab already reads the entire owner inventory once.
+  // If it is open, request a fresh observation, not its cached last page.
+  if (props.active) void read();
+}
+function clearFilter() {
+  if (serviceFilter.value && !observedService.value) list.value = null;
+  serviceFilter.value = "";
+  page.value = 1;
+}
+defineExpose({ prepareAssistantRead, canFilterService, filterService });
 const current = () =>
   alive &&
   props.active &&
@@ -184,7 +216,26 @@ const invalid = computed(
     Number(ttl.value) < 60 ||
     Number(ttl.value) > 600,
 );
-const rows = computed(() => pageSlice(list.value?.items ?? [], page.value, 10));
+const observedService = computed(
+  () =>
+    !!serviceFilter.value &&
+    current() &&
+    !reading.value &&
+    list.value?.available === true &&
+    list.value.configVersion === props.context.configVersion &&
+    names.value.filter((name) => name === serviceFilter.value).length === 1,
+);
+const inventory = computed(() => {
+  const items = list.value?.items ?? [];
+  if (!serviceFilter.value) return items;
+  return observedService.value
+    ? items.filter(
+        (item) =>
+          item.status === "active" && item.names.includes(serviceFilter.value),
+      )
+    : [];
+});
+const rows = computed(() => pageSlice(inventory.value, page.value, 10));
 const date = (value: string) =>
   new Intl.DateTimeFormat(formatLocale(props.locale), {
     dateStyle: "medium",
@@ -344,7 +395,7 @@ function applyList(value: MCPList, s: ReturnType<typeof capture>) {
   list.value = value;
   page.value = Math.min(
     page.value,
-    Math.max(1, Math.ceil(value.items.length / 10)),
+    Math.max(1, Math.ceil(inventory.value.length / 10)),
   );
 }
 function deliveredCredentialRetired(value: MCPList): boolean {
@@ -369,6 +420,7 @@ function deliveredCredentialRetired(value: MCPList): boolean {
 async function read() {
   if (!current() || reading.value || busy.value) return;
   const s = capture();
+  if (serviceFilter.value) list.value = null;
   approval.invalidate();
   reduction.invalidate();
   reading.value = true;
@@ -470,6 +522,7 @@ function canRevoke(item: MCPGrant) {
   return (
     current() &&
     item.status === "active" &&
+    (!serviceFilter.value || inventory.value.includes(item)) &&
     list.value?.available === true &&
     list.value.configVersion === props.context.configVersion &&
     !busy.value &&
@@ -823,7 +876,9 @@ const draftContext = computed(() =>
 );
 watch(
   [() => props.active, draftContext],
-  ([, context], [, before]) => {
+  ([active, context], [, before]) => {
+    const changedScope = !!serviceFilter.value && context !== before;
+    if (!active || changedScope) clearFilter();
     if (context !== before) {
       // Matching labels need not identify the same service in a new scope.
       selected.value = [];
@@ -842,7 +897,8 @@ watch(
     inventoryError.value = false;
     notice.value = "";
     emit("pending", false);
-    if (current()) void read();
+    // Never carry an assistant's service lookup into another grant scope.
+    if (current() && !changedScope) void read();
   },
   { flush: "sync" },
 );
@@ -1113,7 +1169,29 @@ onUnmounted(() => {
           </button>
         </div>
       </section>
-      <h3>{{ copy.list }}</h3>
+      <h3 id="mcp-service-grants" tabindex="-1">{{ copy.list }}</h3>
+      <div v-if="serviceFilter && current()" class="actions">
+        <strong>{{ serviceFilter }}</strong>
+        <button
+          id="mcp-grants-clear-service"
+          type="button"
+          :disabled="reading || busy"
+          @click="clearFilter"
+        >
+          {{ copy.allGrants }}
+        </button>
+      </div>
+      <p v-if="observedService && list" role="status">
+        {{ copy.activeAtObservation }} ·
+        <time :datetime="list.observedAt">{{ date(list.observedAt) }}</time>
+        <span v-if="!inventory.length" id="mcp-grants-empty-service">
+          {{ copy.noneForService }}
+        </span>
+        <span v-else>{{ copy.wholeGrant }}</span>
+      </p>
+      <p v-else-if="serviceFilter && !reading && !inventoryError" role="status">
+        {{ copy.notCurrent }}
+      </p>
       <details
         v-if="
           list?.available &&
@@ -1140,8 +1218,8 @@ onUnmounted(() => {
       <p v-if="inventoryError" class="danger" role="alert">
         {{ copy.inventoryFailed }}
       </p>
-      <p v-if="list && !list.items.length">{{ copy.empty }}</p>
-      <div v-if="list?.items.length" class="table-scroll">
+      <p v-if="!serviceFilter && list && !list.items.length">{{ copy.empty }}</p>
+      <div v-if="inventory.length" class="table-scroll">
         <table>
           <thead>
             <tr>
@@ -1182,7 +1260,7 @@ onUnmounted(() => {
         </table>
       </div>
       <nav
-        v-if="list && list.items.length > 10"
+        v-if="inventory.length > 10"
         class="inventory-pagination"
         :aria-label="copy.list"
       >
