@@ -1,5 +1,6 @@
 """Only the package checker and an isolated synthetic OpenWrt layout are executed."""
 import hashlib
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,7 +14,7 @@ PROFILES = (("linux-amd64", "x86/64", "x86_64", "x86_64"),
 
 
 class InstalledIPK(unittest.TestCase):
-    def check(self, profile, fault=""):
+    def check(self, profile, fault="", layout=""):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         target, board, arch, machine = profile
 
@@ -28,8 +29,49 @@ class InstalledIPK(unittest.TestCase):
         argv = [target, version]
         for i, name in enumerate(FILES):
             raw = ("not executable: " + name).encode()
+            if layout and i == 2 and fault != "old-reader":
+                raw = (ROOT / "files/openwrt-split-uci.uc").read_bytes()
             put(name, raw, 0o755 if i < 2 else 0o644)
             argv.append(hashlib.sha256(raw).hexdigest())
+        if layout:
+            app = "817ca8ef-eda8-490f-98ef-24c7906bdcf0"
+            files = "c734bdae-6161-4859-bfe6-0e67f9460e26"
+            roles = {"overlay": ["overlay"], "mounted": [app], "split": [app, files]}[layout]
+            projection = ("" if layout == "split" else "legacy ") + layout
+            if layout != "overlay":
+                projection += " " + " ".join(roles)
+            backup = ("\nconfig happy 'main'\n\toption enabled '1'\n\toption port '17007'\n"
+                      "\toption management_transport 'https'\n"
+                      f"\toption storage '{'overlay' if layout == 'overlay' else 'mounted'}'\n")
+            options = ["--legacy-layout", layout] if layout != "split" else []
+            if layout != "overlay":
+                backup += f"\toption mount_uuid '{app}'\n"
+                options.extend(["--approved-app-uuid", app])
+            if layout == "split":
+                backup += f"\toption user_files_uuid '{files}'\n"
+                options.extend(["--approved-files-uuid", files])
+            backup = (backup + "\n").encode()
+            result = subprocess.run([sys.executable, "-IB", str(ROOT / "prepare-disabled-restore.py"),
+                                     "--backup-sha256", hashlib.sha256(backup).hexdigest(),
+                                     "--approved-port", "17007", *options], input=backup, check=True,
+                                    capture_output=True, timeout=3)
+            config = result.stdout
+            put("etc/config/happy", backup if fault == "enabled" else config, 0o600)
+            if fault == "changed-view":
+                projection = "legacy overlay"
+            if fault == "same-disk":
+                roles[1] = app.upper()
+            argv.extend(["--disabled-https", hashlib.sha256(config).hexdigest(),
+                         "65536" if fault == "bad-port" else "17007", *roles])
+            # Controlled ucode boundary only: verify both actual descriptors.
+            put("reader.sh", (f"""
+[ "$1" = - ] && [ "$HAPPY_OPENWRT_REQUIRE_ENABLED" = plan ] || exit 21
+[ "$HAPPY_OPENWRT_ENDPOINT" = 17007:https ] || exit 22
+[ "$(sha256sum <&3 | cut -d ' ' -f 1)" = {hashlib.sha256(config).hexdigest()} ] || exit 23
+[ "$(sha256sum | cut -d ' ' -f 1)" = {argv[4]} ] || exit 24
+echo '{projection}'
+exit {1 if fault == "pending" else 0}
+""").encode())
         put("bin/opkg", b"inert", 0o755)
         put("etc/opkg.conf", b"dest root /\ndest ram /tmp\nlists_dir ext /var/opkg-lists\n"
             b"option overlay_root /overlay\noption check_signature\n")
@@ -110,10 +152,12 @@ sleep() {
     case "$FAULT" in
         late) printf changed >"$FIXTURE/usr/sbin/happy";;
         late-manager) printf changed >"$FIXTURE/usr/lib/opkg/status";;
+        late-config) printf changed >"$FIXTURE/etc/config/happy";;
         late-lock) touch "$FIXTURE/var/lock/opkg.lock";;
     esac
 }
 ''')
+        script = script.replace("/usr/bin/ucode -", '/bin/sh "$FIXTURE/reader.sh" -')
         got = subprocess.run(["/bin/sh", "-c", script, "fixture", *argv], capture_output=True,
                              env={"FIXTURE": str(root), "MACHINE": machine, "FAULT": fault}, timeout=8)
         self.assertNotIn(b"private-value", got.stdout + got.stderr)
@@ -124,6 +168,7 @@ sleep() {
             self.assertEqual(got.returncode, 0, got)
             self.assertIn(arch.encode(), got.stdout)
             self.assertIn(version.encode(), got.stdout)
+            self.assertEqual(b"disabled HTTPS" in got.stdout, bool(layout))
 
     def test_both_stock_targets(self):
         for profile in PROFILES:
@@ -137,3 +182,13 @@ sleep() {
                       "registered", "late", "late-manager", "late-lock", *FILES):
             with self.subTest(fault=fault):
                 self.check(PROFILES[1], fault)
+
+    def test_disabled_https_from_retained_approvals(self):
+        for profile in PROFILES:
+            for layout in ("overlay", "mounted", "split"):
+                with self.subTest(profile=profile, layout=layout):
+                    self.check(profile, layout=layout)
+        for fault in ("old-reader", "changed-view", "enabled", "pending", "same-disk",
+                      "late-config", "bad-port", "registered"):
+            with self.subTest(fault=fault):
+                self.check(PROFILES[1], fault, "split")

@@ -8,6 +8,35 @@ export PATH LC_ALL
 base=/
 
 refuse() { printf 'Happy installed IPK check refused: %s\n' "$1" >&2; exit 1; }
+uuid() {
+    case "$1" in 00000000-0000-0000-0000-000000000000|*[!0-9a-fA-F-]*) return 1 ;; esac
+    printf '%s\n' "$1" | awk -F- '
+        NF==5 && length($1)==8 && length($2)==4 && length($3)==4 && length($4)==4 && length($5)==12 {
+            print tolower($0); ok=1
+        }
+        END {exit !(NR==1 && ok)}'
+}
+plan=
+if [ "$#" = 10 ] || [ "$#" = 11 ]; then
+    [ "$7" = --disabled-https ] || refuse 'expected --disabled-https after the package approvals'
+    config_pin=$8
+    port=$9
+    case "$config_pin" in *[!0-9a-f]*) refuse 'invalid disabled copy digest' ;; esac
+    case "$port" in ''|0*|*[!0-9]*) refuse 'invalid port' ;; esac
+    [ "${#config_pin}" = 64 ] && [ "${#port}" -le 5 ] &&
+        [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || refuse 'invalid disabled HTTPS approvals'
+    if [ "$#" = 11 ]; then
+        app=$(uuid "${10}") && files=$(uuid "${11}") && [ "$app" != "$files" ] ||
+            refuse 'expected distinct application and user-files UUIDs'
+        plan="split $app $files"
+    elif [ "${10}" = overlay ]; then
+        plan='legacy overlay'
+    else
+        app=$(uuid "${10}") || refuse 'expected overlay or original application UUID'
+        plan="legacy mounted $app"
+    fi
+    set -- "$1" "$2" "$3" "$4" "$5" "$6"
+fi
 [ "$#" -eq 6 ] || refuse 'expected TARGET VERSION ELF_SHA256 INIT_SHA256 READER_SHA256 MANIFEST_SHA256'
 [ "$(id -u)" = 0 ] || refuse 'run as the authorized administrator'
 target=$1
@@ -107,6 +136,35 @@ inspect() (
     printf '%s\n' "$before"
 )
 
+# Only the separately approved committed copy and this exact plan-aware
+# reader may participate. Never evaluate paths, config or shell from a receipt.
+disabled_view() (
+    helper="${base}usr/libexec/happy/openwrt-split-uci.uc"
+    config="${base}etc/config/happy"
+    [ -d "${base}etc/config" ] && [ ! -L "${base}etc/config" ] || exit 1
+    case "$(stat -c "$fmt" "${base}etc/config")" in 0:0:755:*|0:0:750:*|0:0:700:*) ;; *) exit 1 ;; esac
+    for file in "$config" "$helper"; do
+        [ -f "$file" ] && [ ! -L "$file" ] || exit 1
+    done
+    c=$(stat -c "$fmt" "$config") && h=$(stat -c "$fmt" "$helper") || exit 1
+    case "$c" in 0:0:600:1:*|0:0:644:1:*) ;; *) exit 1 ;; esac
+    case "$h" in 0:0:644:1:*) ;; *) exit 1 ;; esac
+    [ "${c##*:}" -gt 0 ] && [ "${c##*:}" -le 1024 ] && [ "${h##*:}" -le 8192 ] || exit 1
+    exec 3<"$config" 4<"$helper"
+    stable() {
+        [ "$(stat -Lc "$fmt" /proc/self/fd/3)" = "$c" ] && [ "$(stat -Lc "$fmt" /proc/self/fd/4)" = "$h" ] &&
+            [ "$(stat -c "$fmt" "$config")" = "$c" ] && [ "$(stat -c "$fmt" "$helper")" = "$h" ]
+    }
+    stable || exit 1
+    data=$(sha256sum /proc/self/fd/3) && code=$(sha256sum /proc/self/fd/4) || exit 1
+    [ "${data%% *}" = "$config_pin" ] && [ "${code%% *}" = "$1" ] &&
+        [ "$1" = 096d0a52cdcbd70367c2c94836b7b62a06ac563e13f9f427490fc2e337e0dcdc ] || exit 1
+    view=$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HAPPY_OPENWRT_REQUIRE_ENABLED=plan \
+        HAPPY_OPENWRT_ENDPOINT="$port:https" /usr/bin/ucode - <&4 2>/dev/null) || exit 1
+    [ "$view" = "$plan" ] && stable || exit 1
+    printf '%s\n' "$c" "$h"
+)
+
 idle() {
     [ -d "${base}var/lock" ] && [ -x "${base}var/lock" ] &&
         [ ! -e "${base}var/lock/opkg.lock" ] && [ ! -L "${base}var/lock/opkg.lock" ]
@@ -128,6 +186,7 @@ snapshot() (
     inspect etc/init.d/happy 755 16384 "$2" || exit 1
     inspect usr/libexec/happy/openwrt-split-uci.uc 644 8192 "$3" || exit 1
     inspect usr/share/doc/happy/manifest.json 644 4096 "$4" || exit 1
+    if [ -n "$plan" ]; then disabled_view "$3" || exit 1; fi
     reply=$(timeout -k 1 3 ubus call service list '{"name":"happy"}') || exit 1
     [ "$(printf '%s' "$reply" | tr -d ' \t\r\n')" = '{}' ] && idle
 )
@@ -135,4 +194,7 @@ snapshot() (
 first=$(snapshot "$@") || refuse 'check firmware, installed opkg state, maintenance and approved files'
 sleep 1 || refuse 'observation interrupted'
 last=$(snapshot "$@") && [ "$first" = "$last" ] || refuse 'installation changed or unavailable'
+if [ -n "$plan" ]; then
+    printf '%s\n' 'Approved disabled HTTPS copy and UCI layout match; no disk, TLS or state compatibility check.'
+fi
 printf 'OpenWrt 24.10.8 %s happy %s: opkg record and four files match; no process exit or rollback authorization implied.\n' "$arch" "$version"

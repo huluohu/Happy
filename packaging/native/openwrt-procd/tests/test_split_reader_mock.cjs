@@ -138,6 +138,15 @@ check(parked, { ...parked, user_files_uuid: "" }, refused, true, "plan", "17007:
 check(parked, parked, refused, true, "plan", "17007:http");
 check(disabled, disabled, legacy, true, "plan");
 check(main, main, refused, true, "plan");
+for (const [layout, result] of [[overlay, legacy], [mounted, [0, "legacy mounted " + A + "\n"]]]) {
+    const saved = { ...layout, enabled: "0", management_transport: "https", port: "17007" };
+    check(saved, saved, result, true, "plan", "17007:https");
+    for (const change of [{ enabled: "1" }, { port: "17008" }, { management_transport: "http" },
+        { user_files_uuid: B }]) {
+        check(saved, { ...saved, ...change }, refused, true, "plan", "17007:https");
+        check({ ...saved, ...change }, saved, refused, true, "plan", "17007:https");
+    }
+}
 console.log(cases + " mocked typed UCI cases passed (not native ucode)");
 if (process.argv[2] === "--prepared") {
     const staged = { ...main };

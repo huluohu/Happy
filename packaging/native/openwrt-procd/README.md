@@ -356,9 +356,28 @@ sh ./check-installed-ipk.sh "$TARGET" "$OLD_PACKAGE_VERSION" \
 
 脚本只读比对固件、内核架构、根 opkg 库中 opkg 与 Happy 的已安装记录，以及程序、启动脚本、
 双盘读取器和包内清单。两次观察之间相隔一秒，遇到包管理器锁、procd 登记或无法核实时拒绝。
-不读取现场 UCI 设置或两块数据盘，不执行包管理器，不判断安装来源和可变配置是否仍然相同。
+默认不读取现场 UCI 设置或两块数据盘，不执行包管理器，不判断安装来源和可变配置是否仍然相同。
 不持有维护锁，不证明进程退出；仍需单独执行 `check-boot-registration.sh --maintenance`
 并确认冷备份。通过也不能作为恢复、降级或启动授权。
+
+**24.10.8 恢复停用的 HTTPS 配置后**，若已装包包含与本版完全相同的 UCI 读取器，
+可在同一条六参数命令后追加下列三种参数之一。按原布局使用前文 `prepare-disabled-restore.py`
+生成并独立核准的**停用副本**摘要和原端口，不能用设备上的文件反算。这里不调用
+25.12 专用的 APK 检查器。
+
+```sh
+# 内置存储
+--disabled-https "$DISABLED_SHA256" "$PORT" overlay
+# 单应用盘
+--disabled-https "$DISABLED_SHA256" "$PORT" "$APPROVED_APP_UUID"
+# 双盘
+--disabled-https "$DISABLED_SHA256" "$PORT" "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID"
+```
+
+此模式额外比对已提交的配置文件字节，并用已核准的只读读取器检查已提交和生效的 UCI
+均停用、端口与 HTTPS 一致且存储布局匹配。旧读取器不兼容或核对失败时保留现场；
+不要改用其他布局或将默认六参数检查当作配置核验。此处不检查实际挂载、TLS 材料或
+应用状态格式。启动前仍须核准目标版本的状态兼容性，并使用对应的存储与 HTTPS 检查。
 
 ## 生成候选
 
