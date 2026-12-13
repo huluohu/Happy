@@ -77,7 +77,7 @@ def parse_closed_json(data):
     return json.loads(data, object_pairs_hook=pairs)
 
 
-def closed_json(path):
+def read_build_metadata(path):
     flags = ('O_NOFOLLOW', 'O_NONBLOCK', 'O_CLOEXEC')
     require(os.name == 'posix' and all(hasattr(os, name) for name in flags),
             'Native build metadata requires a supported POSIX build host')
@@ -93,7 +93,11 @@ def closed_json(path):
                 (before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
                 (after.st_size, after.st_mtime_ns, after.st_ctime_ns),
                 'Build metadata changed during read')
-    return parse_closed_json(raw)
+    return raw
+
+
+def closed_json(path):
+    return parse_closed_json(read_build_metadata(path))
 
 
 def package_request(args):
@@ -251,7 +255,8 @@ def build_program(program, system, arch, kind, version):
 
 def verified_program(root, version, arch, kind, source):
     path = record_path(root, version, arch, kind)
-    record = closed_json(path)
+    raw = read_build_metadata(path)
+    record = parse_closed_json(raw)
     fields = {'format', 'kind', 'scope', 'sourceCommit', 'sourceTree', 'sourceDateEpoch', 'command', 'environment', 'exit', 'path', 'sha256', 'size', 'goVersion', 'buildSettings'}
     require(set(record) == fields and record['format'] == 'happy-native-build-verification-v1', 'Closed build evidence required')
     require(record['kind'] == kind and record['scope'] == 'compile-and-metadata-only' and type(record['exit']) is int and record['exit'] == 0, 'Build evidence does not record compile/metadata success')
@@ -264,8 +269,11 @@ def verified_program(root, version, arch, kind, source):
     require(record['goVersion'] == compiler and record['buildSettings'] == settings, 'Build evidence metadata differs')
     require(record['environment'] == target_environment('linux', arch), 'Build evidence environment differs')
     require(isinstance(record['command'], list) and all(isinstance(v, str) for v in record['command']) and record['command'], 'Build command record required')
+    # Metadata inspection can outlast an independent build. Never attach
+    # another writer's receipt digest to the program verified above.
+    require(read_build_metadata(path) == raw, 'Build evidence changed during verification')
     return {'path': str(program), 'sha256': record['sha256'], 'sourceCommit': source['sourceCommit'], 'sourceTree': source['sourceTree'],
-            'goVersion': compiler, 'os': 'linux', 'arch': arch, 'isa': 'v1' if arch == 'amd64' else 'v8.0', 'cgoEnabled': False, 'verificationSHA256': digest(path)}
+            'goVersion': compiler, 'os': 'linux', 'arch': arch, 'isa': 'v1' if arch == 'amd64' else 'v8.0', 'cgoEnabled': False, 'verificationSHA256': hashlib.sha256(raw).hexdigest()}
 
 
 # Pack only these exact maintained documents, not the entire repo docs tree.

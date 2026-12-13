@@ -353,6 +353,42 @@ class LinuxPackageRoster(unittest.TestCase):
         with self.assertRaises(ValueError):
             build.archive_names("fixture", linux_only=True, amd64_only=True)
 
+    def test_native_evidence_replacement_during_metadata_readback(self):
+        source = dict(sourceCommit="1" * 40, sourceTree="2" * 40, sourceDateEpoch=123)
+        metadata = ("go-fixture", {})
+        for arch in ("amd64", "arm64"):
+            for kind in ("product", "helper"):
+                with self.subTest(arch=arch, kind=kind):
+                    program = (self.packages / f"happy-fixture-linux-{arch}/happy" if kind == "product"
+                               else self.root / f"bin/native-helper/happy-native-fixture-linux-{arch}")
+                    program.parent.mkdir(parents=True, exist_ok=True)
+                    program.write_bytes(f"{arch}-{kind}".encode())
+                    with patch.object(build, "ROOT", self.root), \
+                         patch.object(build, "source_identity", return_value=source), \
+                         patch.object(subprocess, "run"), patch.object(build, "build_metadata", return_value=metadata):
+                        build.build_program(program, "linux", arch, kind, "fixture")
+
+                    path = build.record_path(self.root, "fixture", arch, kind)
+                    raw = path.read_bytes() + b"\n"
+                    path.write_bytes(raw)  # The digest must bind raw bytes, not re-encoded JSON.
+                    args = self.root, "fixture", arch, kind, source
+                    with patch.object(build, "build_metadata", return_value=metadata):
+                        item = build.verified_program(*args)
+                    self.assertEqual(item["verificationSHA256"], hashlib.sha256(raw).hexdigest())
+
+                    replacement = path.with_suffix(".next")
+                    other = build.json_bytes(dict(build.closed_json(path), sourceTree="3" * 40))
+                    replacement.write_bytes(other)
+
+                    def publish_other_record(*_):
+                        os.replace(replacement, path)
+                        return metadata
+
+                    with patch.object(build, "build_metadata", side_effect=publish_other_record), \
+                            self.assertRaisesRegex(ValueError, "Build evidence changed during verification"):
+                        build.verified_program(*args)
+                    self.assertEqual(path.read_bytes(), other)
+
     def test_amd64_only_keeps_real_program_records_without_an_arm_build(self):
         version = "fixture"
         source = dict(sourceCommit="1" * 40, sourceTree="2" * 40, sourceDateEpoch=123)
