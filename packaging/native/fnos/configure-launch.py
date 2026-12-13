@@ -760,22 +760,22 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
             p.need(stopped_in_app(edges, state), "package status changed")
             p.need(proposal(files, lock, pin) == draft, "folder registration or release changed")
+            # Creating REVIEW changes only the configuration directory's
+            # own timestamps/size. Reopen that directory through its path
+            # with the new review held; keep every other original edge.
+            seen = []
+            current_cfg = p.held_path(stack, p.components(cfg["path"]), uid, seen)
+            lifecycle["private_dir"](current_cfg, uid, gid)
+            p.need(os.path.samestat(os.fstat(fd), os.fstat(current_cfg)), "configuration root changed")
+            p.read_review(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], uid, gid, stack, seen)
             if upgrade:
-                # Creating REVIEW changes only the configuration directory's
-                # own timestamps/size. Reopen that directory through its path
-                # with the new review held; keep every other original edge.
-                seen = []
-                current_cfg = p.held_path(stack, p.components(cfg["path"]), uid, seen)
-                lifecycle["private_dir"](current_cfg, uid, gid)
-                p.need(os.path.samestat(os.fstat(fd), os.fstat(current_cfg)), "configuration root changed")
-                p.read_review(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], uid, gid, stack, seen)
                 p.need(retained_mounts(stack, seen, review["roots"], uid) == original,
                        "retained storage mounts changed")
-                p.need(stopped_in_app(edges, state), "package status changed")
-                if creating_review:
-                    edges = [edge for edge in edges if not os.path.samestat(st, os.fstat(edge[2]))]
-                p.unchanged(edges)
-                p.unchanged(seen)
+            p.need(stopped_in_app(edges, state), "package status changed")
+            if creating_review:
+                edges = [edge for edge in edges if not os.path.samestat(st, os.fstat(edge[2]))]
+            p.unchanged(edges)
+            p.unchanged(seen)
             write_new(fd, APPROVAL, encode(approved))
         if action in ("verify", "check-ready", "check-owner-status"):
             # Verification may run while the supervisor owns the lifecycle

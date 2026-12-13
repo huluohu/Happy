@@ -941,6 +941,85 @@ class Project(unittest.TestCase):
                 self.assertEqual(directory.stat().st_uid, os.getuid())
             process.assert_not_called()
 
+    def test_recheck_stopped_marker_before_first_approval(self):
+        self.check_interrupted_approval(False)
+
+    def test_recheck_locked_lifecycle_before_first_approval(self):
+        self.check_interrupted_approval(True)
+
+    def check_interrupted_approval(self, replace_directory):
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        lock = self.out / "Happy.lock.json"
+        digest = sha(lock.read_bytes())
+        app, cfg, files = (self.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        args = (str(files), str(lock), digest)
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            # A release readback can be slow. Change the stopped evidence
+            # only after the review exists, just before committing approval.
+            lifecycle = app / "happy-lifecycle"
+            marker = lifecycle / "worker.stopped"
+            review = cfg / "launch-review.json"
+            approval = cfg / "launch-approval.json"
+            proposal = setup.__globals__["proposal"]
+            expected = setup("preview", *args)["reviewSHA256"]
+
+            def interrupted(*a, **kw):
+                nonlocal calls
+                result = proposal(*a, **kw)
+                calls += 1
+                if calls == 3:
+                    self.assertEqual(sha(review.read_bytes()), expected)
+                    source.rename(saved)
+                    if source == lifecycle:
+                        # The old descriptor still owns its lock. The new
+                        # directory has a valid marker but is not that lock.
+                        lifecycle.mkdir(mode=0o700)
+                        marker.write_bytes((saved / marker.name).read_bytes())
+                        marker.chmod(0o600)
+                return result
+
+            source = lifecycle if replace_directory else marker
+            calls = 0
+            saved = self.root / ("saved-" + source.name)
+            before = source.stat()
+            with patch.dict(setup.__globals__, proposal=interrupted, confirm=lambda _: True):
+                with self.assertRaisesRegex(ValueError, "package status changed"):
+                    setup("approve", *args)
+                self.assertEqual(calls, 3)
+                self.assertEqual(set(cfg.iterdir()), {review})
+                self.assertFalse(approval.exists())
+                self.assertEqual(sha(review.read_bytes()), expected)
+                self.assertTrue(os.path.samestat(saved.stat(), before))
+            if source == lifecycle:
+                self.assertEqual(marker.read_bytes(), (saved / marker.name).read_bytes())
+                lifecycle.rename(self.root / "replacement")
+            saved.rename(source)
+            # Restoring the original objects does not enable launch. Even a
+            # matching retained review needs a new terminal confirmation.
+            with patch.dict(setup.__globals__, confirm=lambda _: False):
+                with self.assertRaisesRegex(ValueError, "approval cancelled"):
+                    setup("approve", *args)
+            self.assertEqual(set(cfg.iterdir()), {review})
+            with patch.dict(setup.__globals__, confirm=lambda _: True):
+                receipt = setup("approve", *args)
+                self.assertTrue(receipt["enabled"])
+                self.assertEqual(receipt, setup("verify", *args))
+            process.assert_not_called()
+
     def test_private_setup_requires_explicit_grant_release_pin_and_fresh_confirmation(self):
         self.stage(*self.args)
         target = self.out / "Happy/app"
