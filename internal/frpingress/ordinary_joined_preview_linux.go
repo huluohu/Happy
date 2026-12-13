@@ -102,7 +102,7 @@ func serveManagedReviewPipe(ctx context.Context, m *ordinaryManager, s ordinaryS
 	var review *ordinaryGenerationReview
 	var expiry time.Time
 	var sequence uint64
-	for ctx.Err() == nil {
+	for {
 		if review != nil && !time.Now().Before(expiry) {
 			review = nil
 		}
@@ -112,8 +112,18 @@ func serveManagedReviewPipe(ctx context.Context, m *ordinaryManager, s ordinaryS
 		}
 		var frame [32]byte
 		n, err := io.ReadFull(in, frame[:])
+		// Even if cancellation preceded the read, consume no command after
+		// cancellation and distinguish a quiet pipe from a buffered frame.
+		// A closed pipe, a partial frame or any other error is not idle.
 		if n == 0 && errors.Is(err, os.ErrDeadlineExceeded) {
-			continue
+			switch ctx.Err() {
+			case nil:
+				continue
+			case context.Canceled:
+				return errManagedReviewIdleStop
+			default:
+				return ErrRetirementUnavailable
+			}
 		}
 		if err != nil || ctx.Err() != nil {
 			return ErrRetirementUnavailable
@@ -161,5 +171,4 @@ func serveManagedReviewPipe(ctx context.Context, m *ordinaryManager, s ordinaryS
 		}
 		return completeOrdinaryPipe(one, m, s, service, version, request, review, frame, out)
 	}
-	return ErrRetirementUnavailable
 }

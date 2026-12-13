@@ -19,7 +19,7 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := frpingress.RunManagedFRPHelper(ctx); err != nil && ctx.Err() == nil {
+	if err := frpingress.RunManagedFRPHelper(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "managed FRP helper unavailable")
 		os.Exit(1)
 	}

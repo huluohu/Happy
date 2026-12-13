@@ -5,7 +5,6 @@ package frpingress
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -167,8 +166,14 @@ func RunManagedFRPHelper(ctx context.Context) error {
 		select {
 		case <-bound:
 		case <-live.Done():
-			actionDone <- ErrRetirementUnavailable
-			return
+			// A completed bound notice can race the signal before this
+			// goroutine is scheduled. A failed bind never counts as idle.
+			select {
+			case <-bound:
+			default:
+				actionDone <- ErrRetirementUnavailable
+				return
+			}
 		}
 		if mode == startResume {
 			_ = out.Close()
@@ -179,10 +184,12 @@ func RunManagedFRPHelper(ctx context.Context) error {
 		actionDone <- serveManagedReviewPipe(live, manager, scope, ordinaryService(b.Retire.Service), b.Retire.Version, b.Retire.Request, in, out)
 	}()
 	runErr := runOrdinaryManagedHelper(live, cfg, manager, pins, pins, manifest, sendBound)
+	ownerErr := ctx.Err()
 	cancel()
-	_ = in.Close() // Also wake a reader if startup failed or service ended.
+	// Leave the input open until the bounded reader has classified any
+	// outstanding bytes. Closing it here could hide a partial confirmation.
 	actionErr := <-actionDone
 	shutdownCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
-	return errors.Join(runErr, actionErr, manager.close(shutdownCtx))
+	return managedHelperExit(ownerErr, runErr, actionErr, manager.close(shutdownCtx))
 }
