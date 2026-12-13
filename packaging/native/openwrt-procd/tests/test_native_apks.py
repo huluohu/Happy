@@ -29,6 +29,52 @@ class APKPairCLI(unittest.TestCase):
         return [str(path)] + ["--" + key.replace("_", "-") + "=" + str(value)
                               for key, value in options.items()]
 
+    def test_opkg_rebuild_does_not_nest_in_a_retained_pair_or_single_feed(self):
+        script = pair.load("openwrt_ipks", path.with_name("build-native-ipks.py"))
+
+        class Admitted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(script.native, "package_request", side_effect=Admitted), \
+                patch.object(script.ipk, "build", side_effect=AssertionError("no signing")):
+            root = Path(tmp)
+            old = root / "retained"
+            old.mkdir(mode=0o700)
+            for label in ("x86_64", "aarch64_generic"):
+                (old / label).mkdir(mode=0o700)
+            (old / "openwrt-ipk-pair.json").touch()
+            deep = old / "x86_64" / "other"
+            deep.mkdir(mode=0o700)
+            single = root / "single"
+            single.mkdir(mode=0o700)
+            for name in ("Packages.gz", "Packages.sig", "happy_1.2.3-r1_aarch64_generic.ipk"):
+                (single / name).touch()
+
+            def dispatch(output):
+                argv = [script.__file__, *self.argv(dict(self.required, output=output))[1:]]
+                with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=io.StringIO):
+                    script.main()
+
+            def snapshot():
+                return {p.relative_to(root): (p.stat().st_ino, p.stat().st_ctime_ns) for p in root.rglob("*")}
+
+            original = snapshot()
+            for parent in (old, old / "x86_64", old / "aarch64_generic", deep, single):
+                with self.subTest(parent=parent):
+                    with self.assertRaises(SystemExit) as error:
+                        dispatch(parent / "rebuilt")
+                    self.assertEqual(error.exception.code, 1)
+            self.assertEqual(snapshot(), original)
+            # A sibling root and an incomplete, unrelated directory remain eligible.
+            partial = root / "other"
+            partial.mkdir(mode=0o700)
+            (partial / "openwrt-ipk-pair.json").touch()
+            (partial / "Packages.gz").touch()
+            for parent in (root, partial):
+                with self.assertRaises(Admitted):
+                    dispatch(parent / "rebuilt")
+
     def test_dispatch_preserves_reviewed_inputs(self):
         for extra in ({}, self.feed, dict(self.feed, ipk_target="linux-arm64")):
             options = dict(self.required, **extra)

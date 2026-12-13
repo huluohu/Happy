@@ -275,6 +275,33 @@ def verify(feed, host, pub, public_digest, *, target=TARGET, retained=None, rest
     return receipt
 
 
+def retained_root(parent):
+    # The pair receiver requires exactly two feeds and the receipt. Adding a
+    # fresh directory inside either footprint would invalidate that release.
+    # Recognize the layout by names/types only, not as evidence of approval.
+    def matches(name, kind):
+        try:
+            return kind((parent / name).lstat().st_mode)
+        except FileNotFoundError:
+            return False
+
+    if matches("openwrt-ipk-pair.json", stat.S_ISREG) and all(
+            matches(label, stat.S_ISDIR) for label in IPK_ARCH.values()):
+        return True
+    if not all(matches(name, stat.S_ISREG) for name in ("Packages.gz", "Packages.sig")):
+        return False
+    # Restored standalone feeds can omit manifest.json.
+    with os.scandir(parent) as entries:
+        for entry in entries:
+            for label in IPK_ARCH.values():
+                suffix = f"_{label}.ipk"
+                if (entry.name.startswith("happy_") and entry.name.endswith(suffix)
+                        and APK.VERSION.fullmatch(entry.name[6:-len(suffix)])
+                        and entry.is_file(follow_symlinks=False)):
+                    return True
+    return False
+
+
 def publication_target(output):
     parent = output.parent
     if (sys.platform != "linux" or not output.is_absolute() or output.name in ("", ".", "..")
@@ -284,6 +311,8 @@ def publication_target(output):
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
             or stat.S_IMODE(info.st_mode) != 0o700):
         raise ValueError("private output parent required")
+    if any(retained_root(parent) for parent in output.parents):
+        raise ValueError("choose an output outside existing Happy IPK feeds and pairs")
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     if rename is None:
         raise ValueError("atomic no-replace rename unavailable")
@@ -334,7 +363,8 @@ def publish_feed(output, artifacts, receipt, observed, host, pub, public_digest,
             os.close(fd)
         fd = os.open(parent, directory)
         try:
-            if (not os.path.samestat(info, os.fstat(fd))
+            current, _ = publication_target(output)
+            if (not os.path.samestat(info, current) or not os.path.samestat(info, os.fstat(fd))
                     or stat.S_IMODE(os.fstat(fd).st_mode) != 0o700
                     or any(STAGE.input_stamp(path.lstat()) != stamp for path, stamp in pins)):
                 raise ValueError("source or staged feed changed")
