@@ -350,6 +350,11 @@ func (c *alipanReadContract) downloadChecked(ctx context.Context, id string, exp
 	req.Header.Set("Accept-Encoding", "identity")
 	bodyClient := c.http
 	if c.pinnedBody != nil {
+		// The account, directory and exact file checks above may outlive
+		// the signed URL. Never dispatch it or refresh it implicitly.
+		if !c.clock().Before(expires) {
+			return Download{}, ErrScope
+		}
 		bodyClient = c.pinnedBody
 	}
 	resp, e := bodyClient.Do(req)

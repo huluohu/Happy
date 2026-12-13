@@ -22,12 +22,15 @@ func (tr alipanReviewedTransport) RoundTrip(r *http.Request) (*http.Response, er
 // when changing bytes. A second metadata call alone cannot pin the old row.
 func TestOfficialAlipanReviewedSelection(t *testing.T) {
 	for _, route := range []string{"import", "download"} {
-		for _, change := range []string{"stable", "renamed", "replaced", "between-pages", "after-list", "after-link", "after-body", "no-hash", "no-time", "wrong-account", "wrong-scope", "missing-review", "disconnected"} {
+		for _, change := range []string{"stable", "renamed", "replaced", "between-pages", "after-list", "after-link", "link-valid", "link-at-expiry", "link-expired", "after-body", "no-hash", "no-time", "wrong-account", "wrong-scope", "missing-review", "disconnected"} {
 			t.Run(route+"/"+change, func(t *testing.T) {
 				const owner = "operator"
 				const content = "https://approved.example/bytes?sig=owned"
 				var pages, links, reads, saves, calls int
 				selected := false
+				now := time.Now().UTC()
+				expires := now.Add(time.Minute)
+				rechecked := false
 				body := "first"
 				tr := alipanReviewedTransport(func(r *http.Request) (*http.Response, error) {
 					calls++
@@ -118,10 +121,23 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 						if args["file_id"] != "sample" {
 							t.Fatal("wrong file")
 						}
+						// Advance only the signed-link clock during the last
+						// metadata recheck, not the longer-lived account grant.
+						if links == 1 && reads == 0 {
+							rechecked = true
+							switch change {
+							case "link-valid":
+								now = expires.Add(-time.Nanosecond)
+							case "link-at-expiry":
+								now = expires
+							case "link-expired":
+								now = expires.Add(time.Nanosecond)
+							}
+						}
 						return reply(file(false))
 					case "/adrive/v1.0/openFile/getDownloadUrl":
 						links++
-						return reply(map[string]any{"url": content, "method": "GET", "expiration": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)})
+						return reply(map[string]any{"url": content, "method": "GET", "expiration": expires.Format(time.RFC3339Nano)})
 					default:
 						t.Fatal("unexpected action", r.URL.Path)
 						return nil, ErrScope
@@ -144,6 +160,9 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 					t.Fatal(e)
 				}
 				defer c.Disconnect(owner)
+				c.mu.Lock()
+				c.lease.reader.(*alipanReadContract).clock = func() time.Time { return now }
+				c.mu.Unlock()
 				cat, e := c.List(ctx, owner)
 				if change == "between-pages" {
 					if e == nil || cat.Entries != nil || links != 0 || reads != 0 {
@@ -198,9 +217,9 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 				}
 				wantLinks, wantReads, wantSaves := 0, 0, 0
 				switch change {
-				case "stable":
+				case "stable", "link-valid":
 					wantLinks, wantReads, wantSaves = 1, 1, 1
-				case "after-link":
+				case "after-link", "link-at-expiry", "link-expired":
 					wantLinks = 1
 				case "after-body":
 					wantLinks, wantReads = 1, 1
@@ -209,7 +228,10 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 						t.Fatal("unreviewed selection made a request")
 					}
 				}
-				if (e == nil) != (change == "stable") || links != wantLinks || reads != wantReads || saves != wantSaves {
+				if strings.HasPrefix(change, "link-") && (!rechecked || !c.Status(owner).Connected || (change != "link-valid" && e != ErrScope)) {
+					t.Fatal("wrong signed-link boundary", change, rechecked, e)
+				}
+				if (e == nil) != (change == "stable" || change == "link-valid") || links != wantLinks || reads != wantReads || saves != wantSaves {
 					t.Fatalf("err=%v links=%d bytes=%d saves=%d", e, links, reads, saves)
 				}
 			})
