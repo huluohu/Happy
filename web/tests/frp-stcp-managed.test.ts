@@ -91,14 +91,23 @@ function setup(
       },
     },
   );
-  const mounted = h.mount("FRPManagedSTCPPanel.vue", {
+  let mounted = h.mount("FRPManagedSTCPPanel.vue", {
     locale: "en",
     owner,
     session,
   });
   t.after(() => mounted.app.unmount());
   const has = (id: string) => h.nodes().some((n) => n.props.id === id);
-  return { h, calls, has, props: mounted.props };
+  function remount() {
+    mounted.app.unmount();
+    mounted = h.mount("FRPManagedSTCPPanel.vue", {
+      locale: "en",
+      owner,
+      session,
+    });
+    return mounted.props;
+  }
+  return { h, calls, has, props: mounted.props, remount };
 }
 
 test("a bound listener only allows the approved target after a separate review", async (t) => {
@@ -934,4 +943,155 @@ test("initialization never enables start before the foreground read has resolved
   await flush();
   assert.match(h.id("stcp-review").text!, /start local listener/i);
   assert.equal(calls.length, 4);
+});
+
+for (const first of [
+  "bound",
+  "offline",
+  "ledger",
+  "conflict",
+  "wrong pair",
+  "wrong version",
+] as const) {
+  test(
+    "reopening FRP after a dispatched retirement is read-only: " + first,
+    async (t) => {
+      const reads: (Response | Error)[] = [];
+      const pending = Promise.withResolvers<Response>();
+      const { h, calls, has, remount } = setup(
+        t,
+        "bound",
+        undefined,
+        undefined,
+        {},
+        pending.promise,
+        reads,
+      );
+      await flush();
+      await click(h.id("stcp-review"));
+      const done = click(h.id("stcp-confirm"));
+      await flush();
+      const receipt = JSON.parse(exact);
+      const ledger = { ...receipt, status: "recorded" };
+      if (first === "offline") reads.push(Error("offline"));
+      if (first === "ledger") reads.push(reply(JSON.stringify(ledger)));
+      if (first === "conflict") reads.push(refusedRead());
+      if (first === "wrong pair" || first === "wrong version") {
+        const other = {
+          ...receipt,
+          ...(first === "wrong pair"
+            ? { otherService: "third" }
+            : { version: 3 }),
+        };
+        reads.push(
+          reply(
+            JSON.stringify({ ...other, status: "recorded", receipt: other }),
+          ),
+        );
+      }
+      remount();
+      await flush();
+      pending.resolve(reply(exact));
+      await done;
+      assert.equal(has("stcp-read"), true);
+      assert.equal(has("stcp-review"), false);
+      assert.equal(has("stcp-confirm"), false);
+      assert.doesNotMatch(h.id("stcp-result").text!, /^Service retired/);
+      await click(h.id("stcp-read"));
+      assert.equal(has("stcp-review"), false);
+      assert.match(h.id("stcp-result").text!, /unconfirmed/i);
+      reads.push(reply(JSON.stringify({ ...ledger, receipt })));
+      await click(h.id("stcp-read"));
+      assert.match(h.id("stcp-result").text!, /^Service retired/);
+      assert.deepEqual(
+        calls.map((call) => call.method),
+        ["GET", "POST", "POST", "GET", "GET", "GET"],
+      );
+    },
+  );
+}
+
+for (const change of ["owner", "session"] as const) {
+  test(
+    "a retired-service intent cannot follow a different " + change,
+    async (t) => {
+      const pending = Promise.withResolvers<Response>();
+      const { h, calls, has, remount } = setup(
+        t,
+        "bound",
+        undefined,
+        undefined,
+        {},
+        pending.promise,
+      );
+      await flush();
+      await click(h.id("stcp-review"));
+      const done = click(h.id("stcp-confirm"));
+      await flush();
+      const props = remount();
+      await flush();
+      assert.equal(has("stcp-review"), false);
+      props[change] = "f".repeat(64);
+      await flush();
+      pending.resolve(reply(exact));
+      await done;
+      assert.equal(has("stcp-target"), false);
+      assert.equal(has("stcp-read"), false);
+      assert.equal(has("stcp-review"), false);
+      assert.deepEqual(
+        calls.map((call) => call.method),
+        ["GET", "POST", "POST", "GET"],
+      );
+    },
+  );
+}
+
+test("only a definite refusal of that retirement releases a new review", async (t) => {
+  const pending = Promise.withResolvers<Response>();
+  const { h, calls, has, remount } = setup(
+    t,
+    "bound",
+    undefined,
+    undefined,
+    {},
+    pending.promise,
+  );
+  await flush();
+  await click(h.id("stcp-review"));
+  const done = click(h.id("stcp-confirm"));
+  pending.resolve(refusedRead());
+  await done;
+  remount();
+  await flush();
+  assert.equal(has("stcp-review"), true);
+  assert.equal(has("stcp-confirm"), false);
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ["GET", "POST", "POST", "GET"],
+  );
+});
+
+test("an unrelated 409 after dispatch cannot release a second review", async (t) => {
+  const pending = Promise.withResolvers<Response>();
+  const { h, calls, has, remount } = setup(
+    t,
+    "bound",
+    undefined,
+    undefined,
+    {},
+    pending.promise,
+  );
+  await flush();
+  await click(h.id("stcp-review"));
+  const done = click(h.id("stcp-confirm"));
+  pending.resolve(refusedRead(409, "other"));
+  await done;
+  remount();
+  await flush();
+  assert.equal(has("stcp-review"), false);
+  assert.match(h.id("stcp-result").text!, /unconfirmed/i);
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ["GET", "POST", "POST", "GET"],
+  );
 });

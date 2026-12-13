@@ -1,3 +1,18 @@
+<script lang="ts">
+// The same app can unmount the whole dashboard between dispatch and receipt.
+// Retain one non-replayable intent, never the preview, body or a success view.
+let unresolvedRetirement:
+  | {
+      owner: string;
+      session: string;
+      digest: string;
+      service: string;
+      otherService: string;
+      port: number;
+      version: number;
+    }
+  | undefined;
+</script>
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import FRPManagedSTCPSetup from "./FRPManagedSTCPSetup.vue";
@@ -239,7 +254,7 @@ function shape(s: State) {
     s.version > 0
   );
 }
-function sameScope(result: State, before: State) {
+function sameScope(result: State, before: Omit<State, "status">) {
   return (
     shape(result) &&
     result.service === before.service &&
@@ -326,7 +341,7 @@ async function send(kind: "read" | "review" | "confirm") {
     selected = action.value,
     plan = review.value;
   if (busy.value || !valid(c)) return;
-  if (kind !== "read" && (!before || !selected)) return;
+  if (kind !== "read" && (!before || !selected || unresolvedRetirement)) return;
   if (
     kind === "confirm" &&
     (!plan || plan.action !== selected || !fresh(plan))
@@ -359,6 +374,18 @@ async function send(kind: "read" | "review" | "confirm") {
       AbortSignal.timeout(kind === "confirm" ? 48000 : 10000),
     ]);
     if (enrolling) pendingEnrollment = before!.digest;
+    if (retiring) {
+      const { service, otherService, port, digest, version } = before!;
+      unresolvedRetirement = {
+        owner: props.owner,
+        session: props.session,
+        service,
+        otherService,
+        port,
+        digest,
+        version,
+      };
+    }
     const response = await fetch("/api/" + route, {
       method: body ? "POST" : "GET",
       body,
@@ -390,6 +417,7 @@ async function send(kind: "read" | "review" | "confirm") {
           valid(c)
         ) {
           if (enrolling) pendingEnrollment = "";
+          if (retiring) unresolvedRetirement = undefined;
           observedOwner = true;
           retryRead.value = true;
         }
@@ -403,10 +431,29 @@ async function send(kind: "read" | "review" | "confirm") {
         ? await readManagedState(response)
         : await response.json();
     if (signal.aborted) throw Error();
-    if (retiring && sameOwner(c)) retired = result;
+    if (retiring && sameOwner(c)) {
+      retired = result;
+      unresolvedRetirement = undefined;
+    }
     if (kind === "confirm" && refreshAfterReceipt) return;
     if (!valid(c)) return;
     if (kind === "read") {
+      const intent = unresolvedRetirement;
+      if (intent) {
+        // A read can overtake a lost POST. Even "bound" must not reopen
+        // retirement. Match the full receipt already checked by readManagedState.
+        if (
+          result.status !== "recorded" ||
+          !sameScope(result, intent) ||
+          result.version !== intent.version + 1
+        ) {
+          state.value = undefined;
+          message.value = undefined;
+          retryRead.value = true;
+          return;
+        }
+        if (result.receipt) unresolvedRetirement = undefined;
+      }
       if (result.status === "prepare" || result.status === "prepared") {
         if (
           !Array.isArray(result.pins) ||
@@ -523,7 +570,11 @@ async function send(kind: "read" | "review" | "confirm") {
             : undefined;
     }
   } catch {
-    if (valid(c) && kind === "read" && observedOwner) {
+    if (
+      valid(c) &&
+      kind === "read" &&
+      (observedOwner || unresolvedRetirement)
+    ) {
       state.value = undefined;
       message.value = undefined;
       retryRead.value = true;
@@ -543,6 +594,12 @@ async function send(kind: "read" | "review" | "confirm") {
   }
 }
 function reset() {
+  if (unresolvedRetirement?.session !== props.session) {
+    unresolvedRetirement = undefined;
+  } else if (unresolvedRetirement.owner !== props.owner) {
+    detachedSession = props.session;
+    unresolvedRetirement = undefined;
+  }
   scope.abort();
   scope = new AbortController();
   dismiss();
