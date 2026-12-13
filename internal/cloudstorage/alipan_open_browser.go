@@ -122,6 +122,16 @@ func (c *BrowserConnection) readOfficialAlipanSelection(ctx context.Context, own
 		if !ok || reader.pinnedBody == nil {
 			return ErrScope
 		}
+		var original *browserLease
+		if save != nil {
+			c.mu.Lock()
+			original = c.lease
+			ok := original.owned(owner) && original.reader == reader && original.ctx.Err() == nil && c.clock().Before(original.expires)
+			c.mu.Unlock()
+			if !ok {
+				return ErrScope
+			}
+		}
 		current, err := reader.List(call)
 		if err != nil {
 			return err
@@ -137,6 +147,17 @@ func (c *BrowserConnection) readOfficialAlipanSelection(ctx context.Context, own
 			return ErrIncomplete
 		}
 		if save != nil {
+			// Admit this local save against the exact original lease, even
+			// if expiry or disconnect has not yet reached the call context.
+			// Never hold the lock across local I/O. A later revocation can
+			// still make the result uncertain; run checks again on return.
+			c.mu.Lock()
+			admit := c.lease == original && original.owned(owner) && original.reader == reader &&
+				original.ctx.Err() == nil && call.Err() == nil && c.clock().Before(original.expires)
+			c.mu.Unlock()
+			if !admit {
+				return ErrScope
+			}
 			return save(call, out)
 		}
 		return nil

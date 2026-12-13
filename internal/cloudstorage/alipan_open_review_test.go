@@ -22,7 +22,11 @@ func (tr alipanReviewedTransport) RoundTrip(r *http.Request) (*http.Response, er
 // when changing bytes. A second metadata call alone cannot pin the old row.
 func TestOfficialAlipanReviewedSelection(t *testing.T) {
 	for _, route := range []string{"import", "download"} {
-		for _, change := range []string{"stable", "renamed", "replaced", "between-pages", "after-list", "after-link", "link-valid", "link-at-expiry", "link-expired", "after-body", "no-hash", "no-time", "wrong-account", "wrong-scope", "missing-review", "disconnected"} {
+		changes := []string{"stable", "renamed", "replaced", "between-pages", "after-list", "after-link", "link-valid", "link-at-expiry", "link-expired", "after-body", "no-hash", "no-time", "wrong-account", "wrong-scope", "missing-review", "disconnected"}
+		if route == "import" {
+			changes = append(changes, "grant-valid", "grant-at-expiry", "grant-expired", "grant-after-save", "reauthorized")
+		}
+		for _, change := range changes {
 			t.Run(route+"/"+change, func(t *testing.T) {
 				const owner = "operator"
 				const content = "https://approved.example/bytes?sig=owned"
@@ -31,6 +35,9 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 				now := time.Now().UTC()
 				expires := now.Add(time.Minute)
 				rechecked := false
+				var grantNow, grantEnd time.Time
+				checkedGrant := false
+				var reconnect func()
 				body := "first"
 				tr := alipanReviewedTransport(func(r *http.Request) (*http.Response, error) {
 					calls++
@@ -116,6 +123,24 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 							t.Fatal("wrong drive")
 						}
 						if args["file_id"] == "folder" {
+							// The final grant response arrives before the asynchronous
+							// expiry timer runs. The signed URL was valid at dispatch.
+							if reads == 1 && reconnect != nil {
+								run := reconnect
+								reconnect = nil
+								run()
+							}
+							if reads == 1 && strings.HasPrefix(change, "grant-") {
+								checkedGrant = true
+								switch change {
+								case "grant-valid":
+									grantNow = grantEnd.Add(-time.Nanosecond)
+								case "grant-at-expiry":
+									grantNow = grantEnd
+								case "grant-expired":
+									grantNow = grantEnd.Add(time.Nanosecond)
+								}
+							}
 							return respond(`{"drive_id":"drive","file_id":"folder","parent_file_id":"root","type":"folder"}`)
 						}
 						if args["file_id"] != "sample" {
@@ -161,6 +186,10 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 				}
 				defer c.Disconnect(owner)
 				c.mu.Lock()
+				if strings.HasPrefix(change, "grant-") {
+					grantNow, grantEnd = c.clock(), c.lease.expires
+					c.clock = func() time.Time { return grantNow }
+				}
 				c.lease.reader.(*alipanReadContract).clock = func() time.Time { return now }
 				c.mu.Unlock()
 				cat, e := c.List(ctx, owner)
@@ -186,12 +215,28 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 				if change == "disconnected" {
 					c.Disconnect(owner)
 				}
+				if change == "reauthorized" {
+					reconnect = func() {
+						c.Disconnect(owner)
+						next, err := c.Begin(owner)
+						if err != nil {
+							t.Fatal(err)
+						}
+						redirect, err := url.Parse(next.URL)
+						if err != nil || c.Complete(ctx, owner, redirect.Query().Get("state"), "second-owned-code") != nil {
+							t.Fatal("same-account replacement grant failed")
+						}
+					}
+				}
 				before := calls
 				save := func(_ context.Context, d Download) error {
 					if d.Entry != row || string(d.Data) != "first" || d.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte("first"))) {
 						t.Fatal("unreviewed data delivered")
 					}
 					saves++
+					if change == "grant-after-save" {
+						grantNow = grantEnd
+					}
 					return nil
 				}
 				if route == "import" {
@@ -217,11 +262,11 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 				}
 				wantLinks, wantReads, wantSaves := 0, 0, 0
 				switch change {
-				case "stable", "link-valid":
+				case "stable", "link-valid", "grant-valid", "grant-after-save":
 					wantLinks, wantReads, wantSaves = 1, 1, 1
 				case "after-link", "link-at-expiry", "link-expired":
 					wantLinks = 1
-				case "after-body":
+				case "after-body", "grant-expired", "grant-at-expiry", "reauthorized":
 					wantLinks, wantReads = 1, 1
 				case "missing-review", "disconnected", "no-time", "no-hash":
 					if calls != before {
@@ -231,7 +276,13 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 				if strings.HasPrefix(change, "link-") && (!rechecked || !c.Status(owner).Connected || (change != "link-valid" && e != ErrScope)) {
 					t.Fatal("wrong signed-link boundary", change, rechecked, e)
 				}
-				if (e == nil) != (change == "stable" || change == "link-valid") || links != wantLinks || reads != wantReads || saves != wantSaves {
+				if change == "reauthorized" && (reconnect != nil || !c.Status(owner).Connected) {
+					t.Fatal("old import affected the replacement approval")
+				}
+				if strings.HasPrefix(change, "grant-") && (!checkedGrant || (change != "grant-valid" && e != ErrScope)) {
+					t.Fatal("wrong local import boundary", change, checkedGrant, e)
+				}
+				if (e == nil) != (change == "stable" || change == "link-valid" || change == "grant-valid") || links != wantLinks || reads != wantReads || saves != wantSaves {
 					t.Fatalf("err=%v links=%d bytes=%d saves=%d", e, links, reads, saves)
 				}
 			})
