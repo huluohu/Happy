@@ -175,6 +175,14 @@ the reviewed project. It does not execute package hooks or install the
 QPKG. This is an **unsigned fresh-install candidate**, not evidence of QTS
 acceptance, registration, process supervision or working upgrades.
 
+During a fresh install, the guarded installer reads back Happy's name,
+version, install path, service path and priority before the post-install
+hook and again before setting the enabled flag. Startup also requires a
+matching enabled record. If the final readback fails, the service may
+already be running. Review App Center and the service state before any
+retry; do not reinstall over a partial registration. These field checks
+do not lock App Center or confirm HTTPS readiness.
+
 ## Persistent roots and removal
 
 QDK removes the installed package tree during uninstall. Keep immutable

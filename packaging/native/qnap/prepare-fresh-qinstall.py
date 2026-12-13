@@ -180,19 +180,42 @@ start_service(){
     $CMD_SYNC || return 1
 }
 """
+# register_qpkg returns the last optional setter's result, not evidence
+# that the required App Center fields were actually persisted.
+REGISTRY = rb"""
+happy_qdk_field() (
+    actual=$("$CMD_GETCFG" Happy "$1" -f "$SYS_QPKG_CONFIG_FILE") || exit 1
+    [ -n "$actual" ] && [ "$actual" = "$2" ]
+)
+
+happy_qdk_registry() (
+    [ "$QPKG_NAME" = Happy ] && [ "$QPKG_SERVICE_PROGRAM" = Happy.sh ] &&
+    [ "$QPKG_RC_NUM" = 101 ] && [ "$SYS_QPKG_DIR" = "$SYS_QPKG_INSTALL_PATH/Happy" ] &&
+    happy_qdk_field Name Happy &&
+    happy_qdk_field Version "$QPKG_VER" &&
+    happy_qdk_field Install_Path "$SYS_QPKG_DIR" &&
+    happy_qdk_field Shell "$SYS_QPKG_DIR/Happy.sh" &&
+    happy_qdk_field RC_Number 101 &&
+    { [ "$#" = 0 ] || happy_qdk_field Enable "$1"; } && exit 0
+    printf '%s\n' 'Happy registration not confirmed. Check App Center and service state before retrying.' >&2
+    exit 1
+)
+"""
 CHECK_STATUS = rb"""
 set_qpkg_status(){
+    happy_qdk_registry || return 1
     case "$SYS_QPKG_SERVICE_ENABLED" in
         TRUE)
-            enable_qpkg || return 1
+            enable_qpkg && happy_qdk_registry TRUE || return 1
             if ! start_service; then
-                disable_qpkg
+                happy_qdk_registry && disable_qpkg
                 return 1
             fi
             ;;
         FALSE) disable_qpkg || return 1 ;;
         *) return 1 ;;
     esac
+    happy_qdk_registry "$SYS_QPKG_SERVICE_ENABLED"
 }
 """
 
@@ -201,7 +224,7 @@ def guard_callback_results(vendor):
     for function, replacement in (
         (b"call_defined_routine", CHECK_ROUTINE),
         (b"start_service", START_HOOK + CHECK_START),
-        (b"set_qpkg_status", CHECK_STATUS),
+        (b"set_qpkg_status", REGISTRY + CHECK_STATUS),
     ):
         header = b"\n" + function + b"(){\n"
         QDK.need(vendor.count(header) == 1, "unexpected vendor callback header")
@@ -210,6 +233,7 @@ def guard_callback_results(vendor):
         QDK.need(end >= 0, "missing vendor callback end")
         vendor = vendor[:start] + replacement + vendor[end + 3:]
     pairs = (
+        (b"\n\tregister_qpkg\n", b"\n\tregister_qpkg\n\thappy_qdk_registry || exit 1\n"),
         (STATUS_CALL, b"\n"),
         (INSTALL_LOG, b"\n\tset_qpkg_status || exit 1\n" + INSTALL_LOG),
     )

@@ -29,7 +29,8 @@ class Callbacks(unittest.TestCase):
     def test_failed_start_is_not_success_after_sleep_or_disable(self):
         for rc in (0, 19):
             # Only the service implementation and registry are stubs.
-            code = (b"enable_qpkg(){ echo enable; }\n"
+            code = (b"happy_qdk_registry(){ :; }\n"
+                    b"enable_qpkg(){ echo enable; }\n"
                     b"disable_qpkg(){ echo disable; }\n"
                     b"happy_qdk_start_hook(){ echo start; return %d; }\n" % rc
                     + b"CMD_SLEEP=:\nCMD_SYNC=:\nSYS_QPKG_SERVICE_ENABLED=TRUE\n"
@@ -41,7 +42,8 @@ class Callbacks(unittest.TestCase):
             self.assertEqual(result.returncode, int(bool(rc)))
 
     def test_refuse_unknown_enable_and_missing_start_hook(self):
-        stubs = (b"enable_qpkg(){ :; }\ndisable_qpkg(){ :; }\n"
+        stubs = (b"happy_qdk_registry(){ :; }\n"
+                 b"enable_qpkg(){ :; }\ndisable_qpkg(){ :; }\n"
                  b"SYS_INIT_DIR=/nonexistent\nSYS_QPKG_DIR=/nonexistent\n"
                  b"QPKG_SERVICE_PROGRAM=Happy.sh\n")
         for enabled in (b"TRUE", b"unknown", b""):
@@ -54,7 +56,7 @@ class Callbacks(unittest.TestCase):
     def test_success_message_only_after_status_in_generated_main(self):
         routine = b"\ncall_defined_routine(){\n\t:\n}\n"
         source = (routine + b"\nstart_service(){\n\t:\n}\n\nset_qpkg_status(){\n\t:\n}\n"
-                  + guard.INSTALL_LOG + b"\techo installed\n" + guard.STATUS_CALL)
+                  + b"\n\tregister_qpkg\n" + guard.INSTALL_LOG + b"\techo installed\n" + guard.STATUS_CALL)
         checked = guard.guard_callback_results(source)
         self.assertLess(checked.index(b"\n\tset_qpkg_status || exit 1\n"),
                         checked.index(b"\techo installed\n"))
@@ -89,3 +91,67 @@ class Callbacks(unittest.TestCase):
                      b"pre_install\necho installed\n")
         self.assertEqual(result.returncode, 17)
         self.assertEqual(result.stdout, b"")
+
+    def test_readback_surrounds_post_install_enable_and_start(self):
+        template = (b"\ncall_defined_routine(){\n\t:\n}\n"
+                    b"\nstart_service(){\n\t:\n}\n\nset_qpkg_status(){\n\t:\n}\n"
+                    b"\npost_install(){\n\tregister_qpkg\n\tcall_defined_routine pkg_post_install\n}\n"
+                    b"\npost_install\n" + guard.INSTALL_LOG + b"\techo installed\n" + guard.STATUS_CALL)
+        fixture = rb"""
+QPKG_NAME=Happy
+QPKG_VER=1.2.3
+QPKG_RC_NUM=101
+QPKG_SERVICE_PROGRAM=Happy.sh
+SYS_EXTRACT_DIR=/
+SYS_QPKG_INSTALL_PATH=/fixture
+SYS_QPKG_DIR=/fixture/Happy
+SYS_QPKG_CONFIG_FILE=/fixture/qpkg.conf
+CMD_GETCFG=read_field
+CMD_SLEEP=:
+CMD_SYNC=:
+register_qpkg(){ echo registered; phase=registered; }
+pkg_post_install(){ echo post; phase=post; }
+enable_qpkg(){ echo enable; phase=enable; }
+disable_qpkg(){ echo disable; phase=disable; }
+read_field(){
+    [ "$#" = 4 ] && [ "$1" = Happy ] && [ "$3" = -f ] && [ "$4" = /fixture/qpkg.conf ] || return 1
+    case "$2" in
+        Version) value=1.2.3 ;;
+        Name) value=Happy ;;
+        Install_Path) value=/fixture/Happy ;;
+        Shell) value=/fixture/Happy/Happy.sh ;;
+        RC_Number) value=101 ;;
+        Enable) value=$SYS_QPKG_SERVICE_ENABLED ;;
+        *) return 1 ;;
+    esac
+    case "$phase:$2" in
+        "$fail_phase:$fail_field")
+            case "$fault" in
+                missing) return 0 ;;
+                error) echo "$value"; return 1 ;;
+                wrong) echo other; return 0 ;;
+            esac ;;
+    esac
+    echo "$value"
+}
+"""
+        # Override only the actual service invocation, not the dispatch or its checks.
+        fragment = guard.guard_callback_results(template).replace(
+            b"\npost_install\n", b"\nhappy_qdk_start_hook(){ echo start; phase=start; }\npost_install\n")
+        def check(enabled, phase, field, fault, expected, rc):
+            args = f"SYS_QPKG_SERVICE_ENABLED={enabled}\nfail_phase={phase}\nfail_field={field}\nfault={fault}\n"
+            got = run(args.encode() + fixture + fragment)
+            self.assertEqual((got.stdout.split(), got.returncode), (expected.encode().split(), rc), got.stderr)
+        for enabled, action, ok in (("TRUE", "enable", "enable start"), ("FALSE", "disable", "disable")):
+            check(enabled, "-", "-", "-", "registered post " + ok + " installed", 0)
+            for phase, expected in (("registered", "registered"), ("post", "registered post"),
+                                    (action, "registered post " + action)):
+                fields = ["Name", "Version", "Install_Path", "Shell", "RC_Number"]
+                if phase == action:
+                    fields.append("Enable")
+                for field in fields:
+                    with self.subTest(phase=phase, field=field, enabled=enabled):
+                        check(enabled, phase, field, "wrong", expected, 1)
+            for fault in ("missing", "error"):
+                check(enabled, action, "Enable", fault, "registered post " + action, 1)
+        check("TRUE", "start", "Shell", "wrong", "registered post enable start", 1)
