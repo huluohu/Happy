@@ -343,3 +343,181 @@ for (const mode of [
     },
   );
 }
+
+test("loaded directory search and ordering preserve canonical rows and the selected restore revision", async (t) => {
+  const host = harness(async () => {
+    throw Error("unexpected transport");
+  });
+  const reads: string[] = [];
+  const writes: folder.FolderTrashFile[] = [];
+  const root = { id: "root", parent: "", name: "root", revision: 8 };
+  const child = {
+    id: "d-" + "1".repeat(32),
+    parent: "root",
+    name: "Café 10",
+    revision: 2,
+  };
+  const peer = { ...child, id: "d-" + "2".repeat(32), name: "Café 2" };
+  const file = {
+    id: "f-" + "a".repeat(32),
+    name: "Café 10.txt",
+    revision: 1,
+    bytes: 15,
+    sha256: "a".repeat(64),
+    trashed: false,
+  };
+  const small = {
+    ...file,
+    id: "f-" + "b".repeat(32),
+    name: "Café 2.txt",
+    bytes: 1,
+  };
+  const removed = {
+    ...file,
+    id: "f-" + "c".repeat(32),
+    name: "Café 4.txt",
+    revision: 3,
+    trashed: true,
+  };
+  const restored = { ...removed, revision: 4, trashed: false };
+  const original = folder.ownedFolderView(
+    {
+      version: 8,
+      generation: 11,
+      current: root,
+      children: [child, peer],
+      items: [file, small],
+      trash: [removed],
+    },
+    "root",
+  );
+  const forbidden = () => assert.fail("unexpected action");
+  const mount = host.mount("OwnedFoldersPane.vue", {
+    locale: "en",
+    scope: "owner",
+    canCreate: true,
+    list: async (id: string) => {
+      reads.push(id);
+      if (id === child.id)
+        return folder.ownedFolderView(
+          {
+            version: 9,
+            generation: 12,
+            current: child,
+            children: [],
+            items: [{ ...small, id: "f-" + "d".repeat(32) }],
+          },
+          id,
+        );
+      if (!writes.length) return original;
+      return folder.ownedFolderView(
+        {
+          version: 9,
+          generation: 12,
+          current: { ...root, revision: 9 },
+          children: [child, peer],
+          items: [file, small, restored],
+        },
+        id,
+      );
+    },
+    create: forbidden,
+    move: forbidden,
+    moveFile: forbidden,
+    renameFolder: forbidden,
+    renameFile: forbidden,
+    download: forbidden,
+    upload: forbidden,
+    setFileTrashed: async (
+      input: folder.FolderTrashFile,
+      item: typeof file,
+      toTrash: boolean,
+      scope: string,
+    ) => {
+      writes.push({ ...input });
+      assert.equal(scope, "owner");
+      assert.equal(item.id, removed.id);
+      assert.equal(toTrash, false);
+      return restored;
+    },
+  });
+  t.after(() => mount.app.unmount());
+  const names = () =>
+    host
+      .nodes()
+      .filter(
+        (n) =>
+          n.type === "bdi" &&
+          (n.parent?.type === "li" || n.parent?.parent?.type === "li"),
+      )
+      .map((n) => n.text);
+  const search = (query: string) => set(host.id("owned-folder-search"), query);
+  const sort = (order: string) => set(host.id("owned-folder-sort"), order);
+  await click(host.id("owned-folders-toggle"));
+  const all = [child.name, peer.name, file.name, small.name, removed.name];
+  assert.deepEqual(names(), all);
+  await search("café");
+  assert.deepEqual(names(), []);
+  assert.ok(host.id("owned-folder-no-matches"));
+  await search("Cafe\u0301");
+  assert.deepEqual(names(), all);
+  await sort("name");
+  assert.deepEqual(names(), [
+    peer.name,
+    child.name,
+    small.name,
+    file.name,
+    removed.name,
+  ]);
+  await sort("smallest");
+  assert.deepEqual(names(), [
+    child.name,
+    peer.name,
+    small.name,
+    file.name,
+    removed.name,
+  ]);
+  await sort("largest");
+  assert.deepEqual(names(), all);
+  await sort("smallest");
+  await search("4.txt");
+  assert.deepEqual(names(), [removed.name]);
+  await click(host.id("owned-folder-restore-file-" + removed.id));
+  assert.equal(host.id("owned-folder-search").props.disabled, true);
+  assert.equal(host.id("owned-folder-sort").props.disabled, true);
+  assert.deepEqual(reads, ["root"]);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(original.items, [file, small]);
+  assert.deepEqual(original.children, [child, peer]);
+  await host
+    .id("owned-folder-trash-confirm")
+    .props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.deepEqual(writes, [
+    {
+      parent: "root",
+      parentRevision: 8,
+      fileId: removed.id,
+      fileRevision: 3,
+      version: 8,
+      generation: 11,
+    },
+  ]);
+  assert.deepEqual(reads, ["root", "root"]);
+  assert.deepEqual(names(), all);
+  await search("10");
+  await sort("smallest");
+  await click(host.nodes().find((n) => n.text === child.name)!.parent!);
+  assert.deepEqual(reads, ["root", "root", child.id]);
+  assert.deepEqual(names(), [small.name]);
+  await search("missing");
+  await click(host.id("owned-folder-search-clear"));
+  assert.deepEqual(names(), [small.name]);
+  await search("missing");
+  mount.props.scope = "owner-next";
+  await flush();
+  assert.deepEqual(names(), []);
+  await click(host.id("owned-folders-toggle"));
+  assert.deepEqual(names(), all);
+  assert.equal(writes.length, 1);
+});

@@ -4,6 +4,9 @@ import type { Locale } from "./preferences.ts";
 import { fileMessages } from "./file-browser-locales.ts";
 import {
   fileSHA256,
+  filterFiles,
+  sortVisibleFiles,
+  type FileSortOrder,
   validFileName,
   type FileItem,
 } from "./file-browser-model.ts";
@@ -135,6 +138,49 @@ function returnToParent(event: Event) {
 }
 const view = ref<FolderView | null>(null),
   name = ref("");
+// Presentation only: keep the original rows and order for every decision,
+// receipt check and request. A new listing always starts unfiltered.
+const query = ref("");
+const order = ref<FileSortOrder>("catalog");
+const searchInput = ref<HTMLInputElement>();
+const labels = computed(() => fileMessages[props.locale]);
+const folderNames = new Intl.Collator(undefined, { numeric: true });
+watch(
+  view,
+  () => {
+    query.value = "";
+    order.value = "catalog";
+  },
+  { flush: "sync" },
+);
+const visible = computed(() => {
+  const listing = view.value;
+  if (!listing) return null;
+  const term = query.value.normalize("NFC");
+  const children = listing.children.filter((row) => row.name.includes(term));
+  if (order.value === "name")
+    children.sort((a, b) => folderNames.compare(a.name, b.name));
+  const items = sortVisibleFiles(
+    filterFiles(listing.items, term, false),
+    order.value,
+  );
+  const trash = props.setFileTrashed
+    ? sortVisibleFiles(
+        filterFiles(listing.trash ?? [], term, true),
+        order.value,
+      )
+    : [];
+  return {
+    children,
+    items,
+    trash,
+    empty: !children.length && !items.length && !trash.length,
+  };
+});
+function clearQuery() {
+  query.value = "";
+  searchInput.value?.focus();
+}
 const working = ref<"read" | "write" | "">("");
 const status = ref<keyof typeof copy.value | "">("");
 const needsRead = ref(false);
@@ -462,6 +508,14 @@ const mountedMoveReview = shallowRef<{
 function largerMove(choice: MoveChoice | null) {
   return choice?.kind === "file" && choice.row.bytes > MAX_FOLDER_UPLOAD_BYTES;
 }
+const sortLocked = computed(
+  () =>
+    !!working.value ||
+    reviewing.value ||
+    !!renameItem.value ||
+    !!trashItem.value ||
+    !!catalogCopy.value,
+);
 const moveSubject = ref<HTMLElement>();
 const destinationSummary = ref<HTMLElement>();
 const reviewButton = ref<HTMLButtonElement>();
@@ -1554,7 +1608,7 @@ async function prepareDownload(item: FileItem) {
           </button>
         </template>
       </div>
-      <template v-if="view">
+      <template v-if="view && visible">
         <h3 ref="heading" tabindex="-1">
           <bdi>{{
             view.current.id === "root" ? copy.root : view.current.name
@@ -1568,8 +1622,63 @@ async function prepareDownload(item: FileItem) {
         >
           {{ copy.up }}
         </button>
-        <ul v-if="view.children.length" class="owned-folder-list">
-          <li v-for="row in view.children" :key="row.id">
+        <div
+          v-if="
+            view.children.length ||
+            view.items.length ||
+            (setFileTrashed && view.trash?.length)
+          "
+          class="owned-directory-filters"
+        >
+          <label for="owned-folder-search"
+            >{{ labels.search }}
+            <input
+              id="owned-folder-search"
+              ref="searchInput"
+              type="search"
+              v-model="query"
+              maxlength="480"
+              autocomplete="off"
+              spellcheck="false"
+              :disabled="sortLocked"
+              aria-describedby="owned-folder-search-help"
+            />
+          </label>
+          <button
+            v-if="query"
+            type="button"
+            id="owned-folder-search-clear"
+            :disabled="sortLocked"
+            @click="clearQuery"
+          >
+            {{ labels.clear }}
+          </button>
+          <label for="owned-folder-sort"
+            >{{ labels.sort }}
+            <select
+              id="owned-folder-sort"
+              v-model="order"
+              :disabled="sortLocked"
+            >
+              <option value="catalog">{{ labels.sortCatalog }}</option>
+              <option value="name">{{ labels.sortName }}</option>
+              <option value="largest">{{ labels.sortLargest }}</option>
+              <option value="smallest">{{ labels.sortSmallest }}</option>
+            </select>
+          </label>
+          <p id="owned-folder-search-help" class="caption">
+            {{ labels.searchHelp }}
+          </p>
+          <p
+            v-if="query && visible.empty"
+            id="owned-folder-no-matches"
+            role="status"
+          >
+            {{ labels.noMatches }}
+          </p>
+        </div>
+        <ul v-if="visible.children.length" class="owned-folder-list">
+          <li v-for="row in visible.children" :key="row.id">
             <button
               type="button"
               :disabled="!!working || picked?.row.id === row.id"
@@ -1611,8 +1720,8 @@ async function prepareDownload(item: FileItem) {
             </button>
           </li>
         </ul>
-        <ul v-if="view.items.length" class="owned-folder-list">
-          <li v-for="file in view.items" :key="file.id">
+        <ul v-if="visible.items.length" class="owned-folder-list">
+          <li v-for="file in visible.items" :key="file.id">
             <bdi>{{ file.name }}</bdi>
             <span v-if="file.bytes > MAX_FOLDER_UPLOAD_BYTES">
               · DLNA · {{ file.bytes }} B</span
@@ -1702,10 +1811,10 @@ async function prepareDownload(item: FileItem) {
             </button>
           </li>
         </ul>
-        <details v-if="setFileTrashed && view.trash?.length" open>
-          <summary>{{ copy.trashTitle }} ({{ view.trash.length }})</summary>
+        <details v-if="setFileTrashed && visible.trash.length" open>
+          <summary>{{ copy.trashTitle }} ({{ visible.trash.length }})</summary>
           <ul class="owned-folder-list">
-            <li v-for="file in view.trash" :key="file.id">
+            <li v-for="file in visible.trash" :key="file.id">
               <bdi>{{ file.name }}</bdi>
               <button
                 :id="'owned-folder-restore-file-' + file.id"
@@ -2031,6 +2140,28 @@ async function prepareDownload(item: FileItem) {
   inline-size: 20px;
   min-block-size: 20px;
   padding: 0;
+  margin: 0;
+}
+.owned-directory-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+}
+.owned-directory-filters label {
+  display: grid;
+  flex: 1 1 12rem;
+  min-inline-size: 0;
+  gap: 0.25rem;
+}
+.owned-directory-filters input,
+.owned-directory-filters select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.owned-directory-filters p {
+  flex-basis: 100%;
   margin: 0;
 }
 .owned-folder-list {
