@@ -70,7 +70,7 @@ async function scenario(kind){
   const guardedRoute=mode==="pair"?"pair-schedule":mode==="outbound"?"upload-schedule":"schedule";
   const observed="1".repeat(64), replacement="2".repeat(64), stopBodies=[];
   let currentStop={active:true,state:"scanning",stopJob:observed,source:"root",destination:"/approved",rounds:2,totalUploaded:2,totalImported:1};
-  let delayStopPoll=false, releaseStopPoll;
+  let delayStopPoll=false, releaseStopPoll, stopReadOffline=false, releaseStop;
   const disconnecting=typeof kind==="string"&&kind.startsWith("disconnect-");
   let finishDisconnect, invalidGrant=false;
   const revisionA="1".repeat(64), revisionB="2".repeat(64);
@@ -303,7 +303,9 @@ async function scenario(kind){
     }
     const route=url.slice(prefix.length);
     if(guarded&&route===guardedRoute+"/status"&&method==="GET"){
+      if(stopReadOffline)throw Error("owned local status unavailable");
       const reply=result(currentStop);
+      if(stopBodies.length&&outcome==="offlineMalformed")return {...reply,status:202};
       if(delayStopPoll){
         delayStopPoll=false;
         return new Promise(resolve=>{releaseStopPoll=()=>resolve(reply);});
@@ -313,6 +315,13 @@ async function scenario(kind){
     if(guarded&&route===guardedRoute+"/stop"&&method==="POST"){
       stopBodies.push(JSON.parse(init.body));
       if(outcome==="changed")return result({code:"cloud_storage_busy"},409);
+      if(outcome.startsWith("leave"))return new Promise((resolve,reject)=>{
+        releaseStop=()=>outcome==="leaveAck"?resolve(result({stopped:true})):reject(Error("lost after navigation"));
+      });
+      if(outcome.startsWith("offline")){
+        stopReadOffline=true;
+        throw Error("stop reply unavailable");
+      }
       if(outcome==="lost")throw Error("response lost");
       if(outcome==="malformed")return result({stopped:false});
       currentStop={...currentStop,active:false,state:"stopped",stopJob:undefined};
@@ -462,6 +471,14 @@ async function scenario(kind){
       return response;
     }
     case "list":
+      if(guarded&&outcome.startsWith("leave")){
+        if(outcome==="leaveGrant"||outcome==="leaveFolder"){
+          grant=grantB;
+          if(outcome==="leaveFolder")setupFolder="/changed";
+          return result({code:"cloud_storage_grant_expired"},410);
+        }
+        return result({coverage:"authorized-subset",entries:[]});
+      }
       if(revisit)return result({coverage:"authorized-subset",entries:[]});
       if(navigation)return navigation==="refused"?result({code:"cloud_storage_operation_refused"},409):result({coverage:"authorized-subset",entries:[]});
       if(kind==="preset-read-navigation")return result({coverage:"authorized-subset",entries:[]});
@@ -1136,7 +1153,83 @@ async function scenario(kind){
     const poll=async()=>{await Promise.all(intervals.map(fn=>fn()));await tick();};
     const old=stop();
     assert.equal(old.hidden,false);
-    if(outcome==="observed"||outcome==="missing"){
+    if(outcome.startsWith("leave")){
+      const pane=root.children.find(x=>x.id==="provider-baidu");
+      const receipt=zone.querySelector("[data-schedule-receipt]");
+      const pending=old.click();
+      await tick();
+      assert.equal(typeof releaseStop,"function");
+      await pane.querySelector("[data-action=baidu-browse]").click();
+      await tick();
+      const next=zone.querySelector("[data-schedule-receipt]");
+      assert.equal(receipt===next,outcome==="leave"||outcome==="leaveAck");
+      const count=traces.length;
+      currentStop={...currentStop,state:"waiting",stopJob:replacement};
+      stopReadOffline=outcome==="leave";
+      releaseStop();
+      await pending;
+      assert.ok(!next.hidden,"late Stop must not hide the current page");
+      assert.ok(!notice().textContent,"late Stop does not own the new notice");
+      assert.equal(zone.querySelector("[data-baidu-stop-refresh]"),null);
+      assert.equal(traces.length,count,"old completion must not fetch in the new view");
+      stopReadOffline=false;
+      await poll();
+      assert.equal(state(),"waiting","independent polling remains available");
+      assert.equal(stop().hidden,false);
+      await old.listeners.click();
+      assert.deepEqual(stopBodies,[{job:observed}]);
+    }else if(outcome.startsWith("offline")){
+      const receipt=zone.querySelector("[data-schedule-receipt]");
+      const retry=()=>zone.querySelector("[data-baidu-stop-refresh]");
+      await old.click();
+      assert.equal(receipt.hidden,true,"pre-stop scanning is not the current state after a lost stop and status outage");
+      assert.match(notice().textContent,/未确认/);
+      assert.equal(stop().hidden,true);
+      const recheck=retry();
+      assert.ok(recheck?.isConnected);
+      await recheck.click();
+      assert.equal(receipt.hidden,true);
+      assert.ok(retry()?.isConnected);
+      stopReadOffline=false;
+      currentStop={...currentStop,active:false,state:"stopped",stopJob:undefined};
+      const before=traces.length;
+      if(outcome==="offlinePoll")await poll();
+      else{
+        if(outcome==="offlineCurrent")currentStop={...currentStop,active:true,state:"scanning",stopJob:observed};
+        if(outcome==="offlineChanged")currentStop={...currentStop,active:true,state:"waiting",stopJob:replacement};
+        if(outcome==="offlineGrant")grant=grantB;
+        if(outcome==="offlineOwner")failStatus=true;
+        await retry().click();
+        if(["offlineGrant","offlineOwner","offlineChanged","offlineMalformed"].includes(outcome)){
+          assert.equal(receipt.hidden,true,"old review cannot adopt a different task or changed authority");
+          assert.equal(stop().hidden,true);
+          assert.match(notice().textContent,/未确认/);
+        }
+        assert.ok(traces.slice(before).some(([path,method])=>method==="GET"&&path.endsWith("/"+guardedRoute+"/status")));
+      }
+      if(["offline","offlinePoll","offlineCurrent"].includes(outcome)){
+        assert.equal(receipt.hidden,false);
+        assert.equal(state(),outcome==="offlineCurrent"?"scanning":"stopped");
+        assert.equal(stop().hidden,outcome!=="offlineCurrent");
+        assert.match(notice().textContent,/未确认/,"a later terminal read is not the original stop acknowledgement");
+        assert.equal(retry(),null);
+        const count=traces.length;
+        await recheck.listeners.click();
+        assert.equal(traces.length,count,"late click is inert after a fresh status");
+      }
+      if(outcome==="offlineChanged"){
+        await poll();
+        assert.equal(receipt.hidden,false);
+        assert.equal(state(),"waiting","a normal poll can still show the independently observed replacement");
+        assert.match(notice().textContent,/未确认/);
+        assert.notEqual(stop(),old);
+        assert.equal(retry(),null);
+      }
+      await old.listeners.click();
+      assert.deepEqual(stopBodies,[{job:observed}]);
+      assert.ok(traces.slice(before).every(([path,method])=>method==="GET"&&
+        (path.endsWith("/status")||path.endsWith("/pair-preset"))));
+    }else if(outcome==="observed"||outcome==="missing"){
       currentStop={...currentStop,stopJob:outcome==="missing"?undefined:replacement};
       await poll();
       await old.listeners.click();
@@ -4262,7 +4355,7 @@ test("Every scheduled Baidu limit receipt explains both count and byte budgets",
 });
 
 for(const mode of ["inbound","outbound","pair"])
-  for(const action of ["observed","missing","changed","lost","malformed","drained"])
+  for(const action of ["observed","missing","changed","lost","malformed","drained","offline","offlinePoll","offlineGrant","offlineOwner","offlineChanged","offlineMalformed","offlineCurrent","leave","leaveAck","leaveGrant","leaveFolder"])
     test("Baidu explicit stop "+mode+" "+action,()=>scenario("guard-stop-"+mode+"-"+action));
 
 test("Baidu stopping a pair retires an in-flight active poll before reading the stopped receipt",()=>scenario({

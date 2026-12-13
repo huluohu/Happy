@@ -667,6 +667,8 @@
           scheduleStatusRead=null;
           scheduleMutation=true;
           const notice=schedulePanel.querySelector("[data-baidu-stop-unknown]");
+          const receipt=schedulePanel.querySelector("[data-schedule-receipt]");
+          const page=pageGeneration, grant=scheduleGrant, folder=scheduleFolder;
           showBaiduStop(null);
           let drained=false;
           try{
@@ -675,13 +677,31 @@
             drained=r.status===200&&!r.redirected&&ack?.stopped===true&&Object.keys(ack).length===1;
           }catch{ /* A delayed stop may already have completed. Never replay it. */ }
           finally{scheduleMutation=false;}
-          if(notice?.isConnected)notice.textContent=drained?"":t("baiduStopUnconfirmed");
-          await showScheduledImport();
+          // Browse can advance the page while retaining both DOM nodes.
+          // Only the regular poll may populate a replacement view.
+          if(page!==pageGeneration||grant!==scheduleGrant||folder!==scheduleFolder||baiduDisconnect||localPairOnly||
+             !notice?.isConnected||!receipt?.isConnected||notice!==schedulePanel.querySelector("[data-baidu-stop-unknown]")||
+             receipt!==schedulePanel.querySelector("[data-schedule-receipt]"))return;
+          notice.textContent=drained?"":t("baiduStopUnconfirmed");
+          if(!drained){
+            // The earlier live state is not a post-Stop observation. Keep
+            // its counts/rows intact until the ordinary poll or a local GET.
+            receipt.hidden=true;
+            const retry=button(schedulePanel,t("baiduScheduledRefreshStatus"),async()=>{
+              if(!retry.isConnected||retry.hidden||page!==pageGeneration||baiduDisconnect||localPairOnly||
+                 grant!==scheduleGrant||folder!==scheduleFolder||scheduleMutation||stopJob)return;
+              await showScheduledImport(null,{job,grant,folder,retry}).catch(()=>{});
+            });
+            retry.dataset.baiduStopRefresh="";
+            retry.hidden=!scheduleConnected||!grant;
+          }
+          if(drained)await showScheduledImport();
+          else await showScheduledImport().catch(()=>{});
         });
         stop.dataset.scheduleStop="";
         stop.hidden=!job;
       }
-      async function showScheduledImport(refreshBinding=null) {
+      async function showScheduledImport(refreshBinding=null,stopRead=null) {
         if(!scheduleEnabled||scheduleStatusRead||scheduleMutation||document.hidden||(baiduPair&&pendingLocalStop))return;
         // An explicit schedule change can retire a pending read. Its late response
         // must neither restore old controls nor release a newer read's slot.
@@ -716,12 +736,36 @@
                 const old=schedulePanel.querySelector(selector);
                 if(old)old.hidden=true;
               }
+              const stopRefresh=schedulePanel.querySelector("[data-baidu-stop-refresh]");
+              if(stopRefresh)stopRefresh.hidden=true;
               if(!localPair.children.length)await readLocalPair(setupRequest);
             }
             throw error;
           }
           if(!currentRead()||baiduEditReceipt!==pendingEdit||(baiduPair||alipanPair)&&scheduleMutation)return;
           if(provider==="baidu"){
+            const retry=schedulePanel.querySelector("[data-baidu-stop-refresh]");
+            if(stopRead&&!retry)return;
+            if(retry){
+              if(statusReply.status!==200||statusReply.redirected||typeof result?.active!=="boolean"||
+                 typeof result.state!=="string"||!result.state||
+                 (result.presetLocked!==undefined&&typeof result.presetLocked!=="boolean"))return;
+              if(stopRead){
+                // An inactive read may have no job token. It describes the
+                // current slot only and never settles the lost Stop receipt.
+                if(stopRead.retry!==retry||!scheduleConnected||!stopRead.grant||
+                   (result.stopJob!==undefined&&result.stopJob!==stopRead.job)||
+                   ((result.active||result.presetLocked)&&result.stopJob!==stopRead.job))return;
+                const authority=await terminalAuthority();
+                if(!currentRead()||!retry.isConnected||scheduleMutation||baiduDisconnect||localPairOnly||
+                   authority?.available!==true||authority.directory!==true||authority.authorized!==true||
+                   authority.connected!==true||authority.folder!==stopRead.folder||
+                   authority.baiduDirectoryGrant!==stopRead.grant||scheduleGrant!==stopRead.grant)return;
+              }
+              retry.remove();
+              const receipt=schedulePanel.querySelector("[data-schedule-receipt]");
+              if(receipt)receipt.hidden=false;
+            }
             const bound=statusReply.status===200&&!statusReply.redirected&&
               (result?.active===true||(baiduPair&&result?.presetLocked===true))&&
               typeof result.stopJob==="string"&&/^[0-9a-f]{64}$/.test(result.stopJob);
@@ -1359,6 +1403,8 @@
         // A new cloud listing invalidates the folder review, even if the
         // listing fails. Leave a dispatched mutation and its receipt alone.
         if(provider!=="baidu"||scheduleMutation||baiduEditFenced())return;
+        const stopRefresh=schedulePanel.querySelector("[data-baidu-stop-refresh]");
+        if(stopRefresh)stopRefresh.hidden=true;
         // Browsing also retires the page-bound scheduled verifier. Keep a
         // completed verdict visible but never carry over a selected file.
         const binding=scheduledCheck, opener=openBaiduScheduleCheck;
