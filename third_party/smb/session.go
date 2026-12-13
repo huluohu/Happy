@@ -292,32 +292,46 @@ func (c *conn) claimSessionWaitsLocked(sid uint64) []*pendingOp {
 	return ended
 }
 
+// sessionDrain describes attempted asynchronous final writes only.
+// It is not proof of peer delivery or durable storage.
+type sessionDrain uint8
+
+const (
+	drainUnconfirmed sessionDrain = iota
+	drainJoined
+)
+
 // stopAndJoinSessionWork runs outside the map locks. Signal every wait
 // before joining: a final reply may still be in progress even after the
 // operation left waiting. Joining does not prove delivery.
-func stopAndJoinSessionWork(sess *session, ended []*pendingOp) {
+func stopAndJoinSessionWork(sess *session, ended []*pendingOp) sessionDrain {
 	for _, op := range ended {
 		op.stop()
 	}
 	// Join after cancellation, without holding either map lock. A lock
 	// waiter must not take a range after the handle has released its locks.
-	if sess != nil {
-		sess.workers.Wait()
+	if sess == nil {
+		return drainUnconfirmed
 	}
+	sess.workers.Wait()
+	if sess.failedAsyncWrite.Load() {
+		return drainUnconfirmed
+	}
+	return drainJoined
 }
 
 // endSession releases resources belonging to one session. The serialized
 // connection dispatcher must own the connection state; this is not a callable
 // server-side administrative entry point. The reply owner must wipe keys only
 // after any last reply has been protected with them.
-func (c *conn) endSession(sid uint64) {
+func (c *conn) endSession(sid uint64) sessionDrain {
 	c.mu.Lock()
 	ended := c.claimSessionWaitsLocked(sid)
 	sess := c.sessions[sid]
 	delete(c.sessions, sid)
 	last := len(c.sessions) == 0
 	c.mu.Unlock()
-	stopAndJoinSessionWork(sess, ended)
+	outcome := stopAndJoinSessionWork(sess, ended)
 	for _, of := range c.files {
 		if of.session == sid {
 			c.closeOpen(of)
@@ -334,6 +348,7 @@ func (c *conn) endSession(sid uint64) {
 		// unauthenticated again, with the clock started over.
 		c.markUnauthenticated()
 	}
+	return outcome
 }
 
 // wipe clears the key material this session owns. The AEADs of an encrypted

@@ -11,15 +11,15 @@ type localRetirement struct {
 }
 
 // Record and ticket fields are guarded by Server.mu. A record never holds
-// a connection open. An owner disappearing without an acknowledgement
-// leaves the request pending rather than minting a false receipt.
+// a connection open. A missing acknowledgement cannot be replaced by a
+// later owner, or inferred from a disconnected transport.
 type retirementRecord struct{ remaining int }
 type localTicket struct {
 	record *retirementRecord
 	queued bool
 }
 
-func (c *conn) acknowledgeRetirement(r localRetirement) {
+func (c *conn) completeRetirementTicket(r localRetirement, outcome sessionDrain) {
 	if r.ticket == nil {
 		return
 	}
@@ -27,7 +27,12 @@ func (c *conn) acknowledgeRetirement(r localRetirement) {
 	defer c.srv.mu.Unlock()
 	if c.retirementTickets[r.user] == r.ticket {
 		delete(c.retirementTickets, r.user)
-		r.ticket.record.remaining--
+		// Consume the ticket even on failure: retrying after teardown
+		// would find no sessions and mint a false acknowledgement.
+		// The outstanding deficit uses the existing lost-owner result.
+		if outcome == drainJoined {
+			r.ticket.record.remaining--
+		}
 	}
 }
 
@@ -73,14 +78,17 @@ func (c *conn) applyLocalRetirements(next localRetirement, waitFrames func()) {
 			}
 		}
 		c.mu.Unlock()
+		outcome := drainJoined
 		for _, id := range ids {
 			sess := c.sessions[id]
-			c.endSession(id)
+			if c.endSession(id) != drainJoined {
+				outcome = drainUnconfirmed
+			}
 			// No protocol response is owed for an administrative retirement.
 			// endSession joined this session's final protected writes.
 			sess.wipe()
 		}
-		c.acknowledgeRetirement(next)
+		c.completeRetirementTicket(next, outcome)
 		if i+1 == maxLocalRetirementPending {
 			return
 		}

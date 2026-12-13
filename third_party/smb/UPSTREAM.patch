@@ -1,8 +1,8 @@
 diff --git a/async.go b/async.go
-index 7f5c5565a..6f0207e98 100644
+index 7f5c5565a..4254ad4ec 100644
 --- a/async.go
 +++ b/async.go
-@@ -66,0 +67,16 @@ func (c *conn) beginAsync(h header, file [16]byte) (*pendingOp, []byte) {
+@@ -66,0 +67,16 @@
 +// runAsync accounts for work past removal from waiting: in particular a
 +// final protected response can still be in Write. The ordinary frame
 +// barrier precedes retirement, so Go never races a first Wait on a session.
@@ -19,6 +19,22 @@ index 7f5c5565a..6f0207e98 100644
 +	sess.workers.Go(f)
 +}
 +
+@@ -91 +107,11 @@
+-	c.send(c.finalReply(op, sess, op.session, reply))
++	c.sendAsyncFinal(op, sess, op.session, reply)
++}
++
++// A completed worker does not imply a successful local write. Record the
++// failure before returning to the worker or the ordinary CANCEL caller.
++func (c *conn) sendAsyncFinal(op *pendingOp, sess *session, sid uint64, reply []byte) error {
++	err := c.send(c.finalReply(op, sess, sid, reply))
++	if err != nil && sess != nil {
++		sess.failedAsyncWrite.Store(true)
++	}
++	return err
+@@ -159 +185 @@
+-	return nil, c.send(c.finalReply(found, sess, h.sessionID, reply))
++	return nil, c.sendAsyncFinal(found, sess, h.sessionID, reply)
 diff --git a/frame_reader.go b/frame_reader.go
 new file mode 100644
 index 000000000..53923824a
@@ -104,10 +120,10 @@ index 000000000..53923824a
 +}
 diff --git a/local_retirement.go b/local_retirement.go
 new file mode 100644
-index 000000000..de2c907ce
+index 000000000..0219d731a
 --- /dev/null
 +++ b/local_retirement.go
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,101 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +
 +package smb
@@ -121,15 +137,15 @@ index 000000000..de2c907ce
 +}
 +
 +// Record and ticket fields are guarded by Server.mu. A record never holds
-+// a connection open. An owner disappearing without an acknowledgement
-+// leaves the request pending rather than minting a false receipt.
++// a connection open. A missing acknowledgement cannot be replaced by a
++// later owner, or inferred from a disconnected transport.
 +type retirementRecord struct{ remaining int }
 +type localTicket struct {
 +	record *retirementRecord
 +	queued bool
 +}
 +
-+func (c *conn) acknowledgeRetirement(r localRetirement) {
++func (c *conn) completeRetirementTicket(r localRetirement, outcome sessionDrain) {
 +	if r.ticket == nil {
 +		return
 +	}
@@ -137,7 +153,12 @@ index 000000000..de2c907ce
 +	defer c.srv.mu.Unlock()
 +	if c.retirementTickets[r.user] == r.ticket {
 +		delete(c.retirementTickets, r.user)
-+		r.ticket.record.remaining--
++		// Consume the ticket even on failure: retrying after teardown
++		// would find no sessions and mint a false acknowledgement.
++		// The outstanding deficit uses the existing lost-owner result.
++		if outcome == drainJoined {
++			r.ticket.record.remaining--
++		}
 +	}
 +}
 +
@@ -183,14 +204,17 @@ index 000000000..de2c907ce
 +			}
 +		}
 +		c.mu.Unlock()
++		outcome := drainJoined
 +		for _, id := range ids {
 +			sess := c.sessions[id]
-+			c.endSession(id)
++			if c.endSession(id) != drainJoined {
++				outcome = drainUnconfirmed
++			}
 +			// No protocol response is owed for an administrative retirement.
 +			// endSession joined this session's final protected writes.
 +			sess.wipe()
 +		}
-+		c.acknowledgeRetirement(next)
++		c.completeRetirementTicket(next, outcome)
 +		if i+1 == maxLocalRetirementPending {
 +			return
 +		}
@@ -341,12 +365,14 @@ index 000000000..bf0b6caa0
 +	return LocalAccountRetirementPending, nil
 +}
 diff --git a/server.go b/server.go
-index e816c6428..882187631 100644
+index e816c6428..5c9f87576 100644
 --- a/server.go
 +++ b/server.go
-@@ -10 +9,0 @@ import (
+@@ -10 +9,0 @@
 -	"io"
-@@ -35,8 +34,9 @@ type Server struct {
+@@ -14,0 +14 @@
++	"sync/atomic"
+@@ -35,8 +35,9 @@
 -	mu     sync.Mutex
 -	shares map[string]*share
 -	users  map[string]credential // user name (as sent) -> what proves them
@@ -364,11 +390,11 @@ index e816c6428..882187631 100644
 +	lns          []net.Listener
 +	conns        map[*conn]struct{}
 +	closed       bool
-@@ -378,0 +379,3 @@ func (s *Server) credentialFor(user string) (credential, bool) {
+@@ -378,0 +380,3 @@
 +	if _, retired := s.retiredLocal[user]; retired {
 +		return credential{}, false
 +	}
-@@ -535,4 +538,6 @@ type conn struct {
+@@ -535,4 +539,6 @@
 -	wmu       sync.Mutex // one writer at a time
 -	mu        sync.Mutex // guards waiting and nextAsync
 -	waiting   map[uint64]*pendingOp
@@ -379,7 +405,7 @@ index e816c6428..882187631 100644
 +	nextAsync         uint64
 +	retirementTickets map[string]*localTicket // guarded by srv.mu
 +	localRetirements  chan localRetirement    // writes enqueue only; connection reader owns cleanup
-@@ -548,5 +553,6 @@ func newConn(s *Server, nc net.Conn) *conn {
+@@ -548,5 +554,6 @@
 -		sessions: map[uint64]*session{},
 -		trees:    map[uint32]*treeConn{},
 -		files:    map[[16]byte]*openFile{},
@@ -391,19 +417,21 @@ index e816c6428..882187631 100644
 +		searches:         map[[16]byte]*search{},
 +		waiting:          map[uint64]*pendingOp{},
 +		localRetirements: make(chan localRetirement, maxLocalRetirementPending),
-@@ -557,0 +564,3 @@ type session struct {
+@@ -557,0 +565,5 @@
++	// Sticky for this session only. Never retain errors or reply contents.
++	failedAsyncWrite atomic.Bool
 +	// Registered by the ordinary request owner, joined only after that
 +	// session can no longer submit work. Other sessions keep their workers.
 +	workers    sync.WaitGroup
-@@ -625,2 +634,3 @@ func (c *conn) serve() {
+@@ -625,2 +637,3 @@
 -	// Registered last so that it runs first: requests in flight are answered
 -	// (or fail on the closing stream) before the handles they use are closed.
 +	reads := startFrameReader(c.nc, c.srv.recordTimeout())
 +	defer reads.close(c.nc)
 +	// Before releasing the socket reader or any owned state, join submitted frames.
-@@ -628 +637,0 @@ func (c *conn) serve() {
+@@ -628 +640,0 @@
 -	pr := &prefixed{}
-@@ -633,5 +642,8 @@ func (c *conn) serve() {
+@@ -633,5 +645,8 @@
 -		// Wait for the next frame to begin BEFORE taking a slot and a token: a
 -		// connection with nothing to say holds nothing of the server's budget.
 -		var first [1]byte
@@ -417,7 +445,7 @@ index e816c6428..882187631 100644
 +			if err != nil {
 +				return
 +			}
-@@ -643,13 +655,5 @@ func (c *conn) serve() {
+@@ -643,13 +658,5 @@
 -		// The slot and the token are held while the rest of the frame arrives,
 -		// so the time that takes is bounded: a client that sends half a frame
 -		// and stops must not hold the server's budget. The deadline is lifted
@@ -436,10 +464,10 @@ index e816c6428..882187631 100644
 +		reads.grant <- struct{}{}
 +		result := <-reads.frame
 +		msg, err := result.msg, result.err
-@@ -659,0 +664 @@ func (c *conn) serve() {
+@@ -659,0 +667 @@
 +		c.drainLocalRetirements(cn.Wait)
 diff --git a/session.go b/session.go
-index a948c9b0c..8d5e73a61 100644
+index a948c9b0c..5855c0d81 100644
 --- a/session.go
 +++ b/session.go
 @@ -210,0 +211,8 @@
@@ -474,36 +502,50 @@ index a948c9b0c..8d5e73a61 100644
 +// session's opens. The serialized dispatcher holds c.mu and has stopped
 +// admitting work for this session. Claiming is not completion.
 +func (c *conn) claimSessionWaitsLocked(sid uint64) []*pendingOp {
-@@ -286,0 +292,25 @@
+@@ -286,0 +292,39 @@
 +	return ended
 +}
++
++// sessionDrain describes attempted asynchronous final writes only.
++// It is not proof of peer delivery or durable storage.
++type sessionDrain uint8
++
++const (
++	drainUnconfirmed sessionDrain = iota
++	drainJoined
++)
 +
 +// stopAndJoinSessionWork runs outside the map locks. Signal every wait
 +// before joining: a final reply may still be in progress even after the
 +// operation left waiting. Joining does not prove delivery.
-+func stopAndJoinSessionWork(sess *session, ended []*pendingOp) {
++func stopAndJoinSessionWork(sess *session, ended []*pendingOp) sessionDrain {
 +	for _, op := range ended {
 +		op.stop()
 +	}
 +	// Join after cancellation, without holding either map lock. A lock
 +	// waiter must not take a range after the handle has released its locks.
-+	if sess != nil {
-+		sess.workers.Wait()
++	if sess == nil {
++		return drainUnconfirmed
 +	}
++	sess.workers.Wait()
++	if sess.failedAsyncWrite.Load() {
++		return drainUnconfirmed
++	}
++	return drainJoined
 +}
 +
 +// endSession releases resources belonging to one session. The serialized
 +// connection dispatcher must own the connection state; this is not a callable
 +// server-side administrative entry point. The reply owner must wipe keys only
 +// after any last reply has been protected with them.
-+func (c *conn) endSession(sid uint64) {
++func (c *conn) endSession(sid uint64) sessionDrain {
 +	c.mu.Lock()
 +	ended := c.claimSessionWaitsLocked(sid)
 +	sess := c.sessions[sid]
-@@ -290,2 +320,10 @@
+@@ -290,2 +334,10 @@
 -	for _, op := range ended {
 -		op.stop()
-+	stopAndJoinSessionWork(sess, ended)
++	outcome := stopAndJoinSessionWork(sess, ended)
 +	for _, of := range c.files {
 +		if of.session == sid {
 +			c.closeOpen(of)
@@ -513,5 +555,6 @@ index a948c9b0c..8d5e73a61 100644
 +		if t.session == sid {
 +			delete(c.trees, id)
 +		}
-@@ -299 +336,0 @@
+@@ -299 +351 @@
 -	return simpleResponse(h, statusSuccess, 4)
++	return outcome

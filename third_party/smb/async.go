@@ -104,7 +104,17 @@ func (c *conn) finishAsync(op *pendingOp, reply []byte) {
 	// extended by the interim's already.
 	binary.LittleEndian.PutUint16(reply[offCredits:], 0)
 	c.noteReply(reply)
-	c.send(c.finalReply(op, sess, op.session, reply))
+	c.sendAsyncFinal(op, sess, op.session, reply)
+}
+
+// A completed worker does not imply a successful local write. Record the
+// failure before returning to the worker or the ordinary CANCEL caller.
+func (c *conn) sendAsyncFinal(op *pendingOp, sess *session, sid uint64, reply []byte) error {
+	err := c.send(c.finalReply(op, sess, sid, reply))
+	if err != nil && sess != nil {
+		sess.failedAsyncWrite.Store(true)
+	}
+	return err
 }
 
 // finalReply prepares the answer an operation sends later: encrypted when its
@@ -172,7 +182,7 @@ func (c *conn) cancel(h header) ([]byte, error) {
 	binary.LittleEndian.PutUint16(reply[headerLen:], 9)
 	binary.LittleEndian.PutUint16(reply[offCredits:], 0) // see finishAsync
 	c.noteReply(reply)
-	return nil, c.send(c.finalReply(found, sess, h.sessionID, reply))
+	return nil, c.sendAsyncFinal(found, sess, h.sessionID, reply)
 }
 
 // commandOf is what the cancelled operation was. It is kept on the operation

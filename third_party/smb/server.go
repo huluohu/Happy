@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-filesystems/inflight"
@@ -561,6 +562,8 @@ func newConn(s *Server, nc net.Conn) *conn {
 
 // A session is one authenticated user on one connection.
 type session struct {
+	// Sticky for this session only. Never retain errors or reply contents.
+	failedAsyncWrite atomic.Bool
 	// Registered by the ordinary request owner, joined only after that
 	// session can no longer submit work. Other sessions keep their workers.
 	workers    sync.WaitGroup
