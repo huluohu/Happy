@@ -278,12 +278,10 @@ func (c *conn) logoff(h header) []byte {
 	return simpleResponse(h, statusSuccess, 4)
 }
 
-// endSession releases resources belonging to one session. The serialized
-// connection dispatcher must own the connection state; this is not a callable
-// server-side administrative entry point. The reply owner must wipe keys only
-// after any last reply has been protected with them.
-func (c *conn) endSession(sid uint64) {
-	c.mu.Lock()
+// claimSessionWaitsLocked detaches all outstanding waits across this
+// session's opens. The serialized dispatcher holds c.mu and has stopped
+// admitting work for this session. Claiming is not completion.
+func (c *conn) claimSessionWaitsLocked(sid uint64) []*pendingOp {
 	var ended []*pendingOp
 	for key, op := range c.waiting {
 		if op.session == sid {
@@ -291,10 +289,13 @@ func (c *conn) endSession(sid uint64) {
 			delete(c.waiting, key)
 		}
 	}
-	sess := c.sessions[sid]
-	delete(c.sessions, sid)
-	last := len(c.sessions) == 0
-	c.mu.Unlock()
+	return ended
+}
+
+// stopAndJoinSessionWork runs outside the map locks. Signal every wait
+// before joining: a final reply may still be in progress even after the
+// operation left waiting. Joining does not prove delivery.
+func stopAndJoinSessionWork(sess *session, ended []*pendingOp) {
 	for _, op := range ended {
 		op.stop()
 	}
@@ -303,6 +304,20 @@ func (c *conn) endSession(sid uint64) {
 	if sess != nil {
 		sess.workers.Wait()
 	}
+}
+
+// endSession releases resources belonging to one session. The serialized
+// connection dispatcher must own the connection state; this is not a callable
+// server-side administrative entry point. The reply owner must wipe keys only
+// after any last reply has been protected with them.
+func (c *conn) endSession(sid uint64) {
+	c.mu.Lock()
+	ended := c.claimSessionWaitsLocked(sid)
+	sess := c.sessions[sid]
+	delete(c.sessions, sid)
+	last := len(c.sessions) == 0
+	c.mu.Unlock()
+	stopAndJoinSessionWork(sess, ended)
 	for _, of := range c.files {
 		if of.session == sid {
 			c.closeOpen(of)

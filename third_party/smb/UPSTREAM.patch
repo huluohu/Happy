@@ -439,10 +439,10 @@ index e816c6428..882187631 100644
 @@ -659,0 +664 @@ func (c *conn) serve() {
 +		c.drainLocalRetirements(cn.Wait)
 diff --git a/session.go b/session.go
-index a948c9b0c..9528a8206 100644
+index a948c9b0c..8d5e73a61 100644
 --- a/session.go
 +++ b/session.go
-@@ -210,0 +211,8 @@ func (c *conn) establishSession(h header, user string, key, fullKey, preauth []b
+@@ -210,0 +211,8 @@
 +	// Hold the retirement admission lock through session attachment. An auth
 +	// exchange may have obtained its credential before the account was fenced.
 +	c.srv.mu.Lock()
@@ -451,9 +451,9 @@ index a948c9b0c..9528a8206 100644
 +		sess.wipe()
 +		return errorResponse(h, statusLogonFailure), nil
 +	}
-@@ -213,0 +222 @@ func (c *conn) establishSession(h header, user string, key, fullKey, preauth []b
+@@ -213,0 +222 @@
 +	c.srv.mu.Unlock()
-@@ -268,11 +277,9 @@ func (c *conn) logoff(h header) []byte {
+@@ -268,12 +277,8 @@
 -	sid := h.sessionID
 -	for _, of := range c.files {
 -		if of.session == sid {
@@ -465,8 +465,31 @@ index a948c9b0c..9528a8206 100644
 -			delete(c.trees, id)
 -		}
 -	}
+-	c.mu.Lock()
 +	c.endSession(h.sessionID)
 +	return simpleResponse(h, statusSuccess, 4)
++}
++
++// claimSessionWaitsLocked detaches all outstanding waits across this
++// session's opens. The serialized dispatcher holds c.mu and has stopped
++// admitting work for this session. Claiming is not completion.
++func (c *conn) claimSessionWaitsLocked(sid uint64) []*pendingOp {
+@@ -286,0 +292,25 @@
++	return ended
++}
++
++// stopAndJoinSessionWork runs outside the map locks. Signal every wait
++// before joining: a final reply may still be in progress even after the
++// operation left waiting. Joining does not prove delivery.
++func stopAndJoinSessionWork(sess *session, ended []*pendingOp) {
++	for _, op := range ended {
++		op.stop()
++	}
++	// Join after cancellation, without holding either map lock. A lock
++	// waiter must not take a range after the handle has released its locks.
++	if sess != nil {
++		sess.workers.Wait()
++	}
 +}
 +
 +// endSession releases resources belonging to one session. The serialized
@@ -474,14 +497,13 @@ index a948c9b0c..9528a8206 100644
 +// server-side administrative entry point. The reply owner must wipe keys only
 +// after any last reply has been protected with them.
 +func (c *conn) endSession(sid uint64) {
-@@ -286,0 +294 @@ func (c *conn) logoff(h header) []byte {
++	c.mu.Lock()
++	ended := c.claimSessionWaitsLocked(sid)
 +	sess := c.sessions[sid]
-@@ -292,0 +301,15 @@ func (c *conn) logoff(h header) []byte {
-+	// Join after cancellation, without holding either map lock. A lock
-+	// waiter must not take a range after the handle has released its locks.
-+	if sess != nil {
-+		sess.workers.Wait()
-+	}
+@@ -290,2 +320,10 @@
+-	for _, op := range ended {
+-		op.stop()
++	stopAndJoinSessionWork(sess, ended)
 +	for _, of := range c.files {
 +		if of.session == sid {
 +			c.closeOpen(of)
@@ -491,6 +513,5 @@ index a948c9b0c..9528a8206 100644
 +		if t.session == sid {
 +			delete(c.trees, id)
 +		}
-+	}
-@@ -299 +321,0 @@ func (c *conn) logoff(h header) []byte {
+@@ -299 +336,0 @@
 -	return simpleResponse(h, statusSuccess, 4)
