@@ -246,3 +246,140 @@ for (const mode of [
     },
   );
 }
+
+for (const mode of [
+  "restore",
+  "trash",
+  "changed mount profile",
+  "stale parent",
+  "later generation",
+  "later version",
+]) {
+  test(
+    "Recycle-bin success requires the original folder transition: " + mode,
+    async (t) => {
+      const folder = {
+        id: "d-" + "2".repeat(32),
+        name: "Work",
+        parent: "root",
+        revision: 3,
+      };
+      const item = {
+        id: "f-" + "3".repeat(32),
+        name: "invoice.txt",
+        bytes: 3,
+        sha256: "a".repeat(64),
+        revision: 2,
+        trashed: mode !== "trash",
+      };
+      const changed = { ...item, revision: 3, trashed: !item.trashed };
+      let writes = 0,
+        reads = 0;
+      const deny = () => assert.fail("no transfer or other mutation");
+      const host = harness(deny, undefined, {
+        imports: {
+          "./file-browser-model.ts": fileModel,
+          "./owned-folders-model.ts": folderModel,
+          "./owned-folders-locales.ts": folderCopy,
+          "./owned-mounted-media-locales.ts": mediaCopy,
+          "./download-artifact.ts": artifact,
+        },
+      });
+      const mounted = host.mount("OwnedFoldersPane.vue", {
+        locale: "en",
+        scope: "owner",
+        canCreate: true,
+        list: async (id: string) => {
+          if (id === "root")
+            return ownedFolderView(
+              {
+                current: { id, parent: "", name: "root", revision: 2 },
+                children: [folder],
+                version: 4,
+                generation: 6,
+              },
+              id,
+            );
+          assert.equal(id, folder.id);
+          const firstReadback = ++reads === 2;
+          const row = reads === 1 ? item : changed;
+          return ownedFolderView(
+            {
+              current: {
+                ...folder,
+                revision:
+                  reads === 1 || (firstReadback && mode === "stale parent")
+                    ? 3
+                    : 4,
+              },
+              children: [],
+              version:
+                reads === 1
+                  ? 4
+                  : firstReadback && mode === "later version"
+                    ? 6
+                    : 5,
+              generation:
+                reads === 1
+                  ? 6
+                  : firstReadback && mode === "later generation"
+                    ? 8
+                    : 7,
+              ...(firstReadback && mode === "changed mount profile"
+                ? {}
+                : { mountedMedia: "mounted-media-v1" }),
+              [row.trashed ? "trash" : "items"]: [row],
+            },
+            id,
+          );
+        },
+        create: deny,
+        move: deny,
+        moveFile: deny,
+        renameFolder: deny,
+        renameFile: deny,
+        upload: deny,
+        download: deny,
+        setFileTrashed: async () => {
+          writes++;
+          return changed;
+        },
+      });
+      t.after(() => mounted.app.unmount());
+      const status = () =>
+        host.nodes().find((n) => n.props.role === "status")?.text;
+      const copy = folderCopy.ownedTrashCopy.en;
+      await click(host.id("owned-folders-toggle"));
+      await click(
+        host.nodes().find((n) => n.type === "bdi" && n.text === folder.name)!
+          .parent!,
+      );
+      await click(
+        host.id(
+          (item.trashed
+            ? "owned-folder-restore-file-"
+            : "owned-folder-trash-file-") + item.id,
+        ),
+      );
+      await host
+        .id("owned-folder-trash-confirm")
+        .props.onSubmit({ preventDefault() {} });
+      await flush();
+      assert.equal(reads, 2);
+      assert.equal(writes, 1);
+      if (mode === "restore" || mode === "trash") {
+        assert.equal(status(), item.trashed ? copy.restored : copy.trashed);
+        return;
+      }
+      assert.equal(status(), copy.trashUnknown);
+      await click(
+        host
+          .nodes()
+          .find((n) => n.type === "button" && n.text === "Refresh folder")!,
+      );
+      assert.equal(status(), copy.foundInFolder);
+      assert.equal(reads, 3);
+      assert.equal(writes, 1);
+    },
+  );
+}

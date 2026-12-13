@@ -225,13 +225,12 @@ let pendingTrashRead: {
   mountedMedia: FolderView["mountedMedia"];
   item: FileItem;
 } | null = null;
-function reconcileTrash(next: FolderView) {
+function matchesTrash(next: FolderView) {
   const prior = pendingTrashRead;
-  pendingTrashRead = null;
-  if (!prior) return;
+  if (!prior) return false;
   const { folder, item } = prior;
   const rows = item.trashed ? next.items : (next.trash ?? []);
-  const matched =
+  return (
     next.current.id === folder.id &&
     next.current.name === folder.name &&
     next.current.parent === folder.parent &&
@@ -247,7 +246,14 @@ function reconcileTrash(next: FolderView) {
         row.name === item.name &&
         row.bytes === item.bytes &&
         row.sha256 === item.sha256,
-    );
+    )
+  );
+}
+function reconcileTrash(next: FolderView) {
+  if (!pendingTrashRead) return;
+  const { item } = pendingTrashRead;
+  const matched = matchesTrash(next);
+  pendingTrashRead = null;
   status.value = !matched
     ? "trashMismatch"
     : item.trashed
@@ -788,22 +794,23 @@ async function load(
       saved || (next.children.length || next.items.length ? "" : "empty");
     if (
       expected &&
-      !("parent" in expected
-        ? next.children.some(
-            (folder) =>
-              folder.id === expected.id &&
-              folder.parent === expected.parent &&
-              folder.name === expected.name &&
-              folder.revision === expected.revision,
-          )
-        : (expected.trashed ? (next.trash ?? []) : next.items).some(
-            (item) =>
-              item.id === expected.id &&
-              item.name === expected.name &&
-              item.bytes === expected.bytes &&
-              item.sha256 === expected.sha256 &&
-              item.revision === expected.revision,
-          ))
+      (((saved === "trashed" || saved === "restored") && !matchesTrash(next)) ||
+        !("parent" in expected
+          ? next.children.some(
+              (folder) =>
+                folder.id === expected.id &&
+                folder.parent === expected.parent &&
+                folder.name === expected.name &&
+                folder.revision === expected.revision,
+            )
+          : (expected.trashed ? (next.trash ?? []) : next.items).some(
+              (item) =>
+                item.id === expected.id &&
+                item.name === expected.name &&
+                item.bytes === expected.bytes &&
+                item.sha256 === expected.sha256 &&
+                item.revision === expected.revision,
+            )))
     ) {
       status.value =
         saved === "created"
