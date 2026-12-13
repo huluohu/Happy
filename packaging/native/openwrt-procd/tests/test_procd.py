@@ -66,6 +66,7 @@ if [ "$TEST_HEALTH_MODE" = check-cli ]; then
     command() { [ "$*" = "-v start-stop-daemon" ] || [ "$*" = "-v timeout" ]; }
 else
 happy_https_preflight() {
+    [ "$TEST_HEALTH_MODE" != restart-trace ] || echo tls >&9
     [ "$1" = "/etc/happy/state" ] || [ "$1" = "/mnt/happy-data/state" ] || return 29
     [ "$2" = "127.0.0.1:$TEST_PORT" ] || return 30
     case "$TEST_PLAN_DRIFT" in
@@ -164,9 +165,11 @@ start() {
     stock_rc_start_shape "$@"
 }
 stop() {
+    [ "$TEST_HEALTH_MODE" != restart-trace ] || echo stop >&9
     echo stop
     case "$TEST_HEALTH_MODE" in
         stop-failed) return 1;;
+        stop-tls) TEST_TLS_PREFLIGHT=1;;
         stop-disabled) TEST_ENABLED=0;;
         stop-enabled) TEST_ENABLED=1;;
         stop-port) TEST_PORT=18008;;
@@ -182,6 +185,7 @@ stop() {
     return 0
 }
 shift
+[ "$TEST_HEALTH_MODE" != restart-trace ] || exec 9>&2
 if [ "$TEST_ACTION" = check_https ]; then
     case " $EXTRA_COMMANDS " in *" check_https "*) ;; *) exit 127 ;; esac
 fi
@@ -314,6 +318,33 @@ fi
                 self.assertTrue(good.stdout.startswith("stop\nopen\n"))
                 self.assertEqual(good.stdout.count("--require-enrolled-media-root=/mnt/happy-user-files"),
                                  int(not options))
+
+    def test_restart_checks_tls_before_stop_and_again_before_registration(self):
+        for layout in (dict(storage="overlay"), dict(storage="mounted"),
+                       dict(storage="mounted", files_uuid="cce37de5-d7af-43c4-a847-bd50537e242d")):
+            def restart(mode="restart-trace", **options):
+                return invoke("1", "17007", action="restart", transport="https",
+                              health_mode=mode, **layout, **options)
+
+            for refusal in (dict(tls_preflight="1"), dict(tls_preflight="124"), dict(plan_drift="port")):
+                with self.subTest(layout=layout, before_stop=refusal):
+                    bad = restart(**refusal)
+                    self.assertEqual((bad.returncode, bad.stdout), (1, ""), bad.stderr)
+                    self.assertTrue(bad.stderr.startswith("tls\n"), bad.stderr)
+            with self.subTest(layout=layout):
+                good = restart()
+                self.assertEqual(good.returncode, 0, good.stderr)
+                self.assertEqual(good.stderr.splitlines(), ["tls", "stop", "tls", "tls"])
+                self.assertEqual(good.stdout.splitlines().count("open"), 1)
+                late = restart("stop-tls")
+                self.assertEqual((late.returncode, late.stdout), (1, "stop\n"), late.stderr)
+                self.assertIn("failed verification", late.stderr)
+
+            if layout.get("files_uuid"):
+                for disk in ("app-remounted", "files-remounted"):
+                    refused = restart(plan_drift=disk)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""), refused.stderr)
+                    self.assertIn("HTTPS restart plan changed", refused.stderr)
 
     def test_restart_uuid_shape_stays_strict(self):
         for value, expected in ((UUID, 0), (UUID.upper(), 0), ("0"*8 + "-0000-0000-0000-" + "0"*12, 1),

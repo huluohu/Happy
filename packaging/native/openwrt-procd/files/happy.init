@@ -242,7 +242,9 @@ happy_probe() { /usr/sbin/happy "$@"; }
 
 restart() {
 	local happy_restart
-	happy_restart=$(happy_service_context && echo "$happy_plan") || return 1
+	happy_restart=$(happy_service_context &&
+		{ [ "$enabled:$management_transport" != 1:https ] || happy_https_plan restart; } &&
+		echo "$happy_plan") || return 1
 	trap '' TERM
 	stop "$@" || { trap - TERM; return 1; }
 	trap - TERM
@@ -314,16 +316,16 @@ happy_service_context() {
 	[ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || {
 		echo 'Happy: invalid port' >&2; return 1
 	}
-	local storage_view expected_storage
+	local view need
 	mount_uuid= files_uuid= app_mount= files_mount=
 	config_get storage main storage overlay
 	config_get files_uuid main user_files_uuid ''
 	case "$storage" in
-		overlay) expected_storage='legacy overlay' ;;
+		overlay) need='legacy overlay' ;;
 		mounted)
 			config_get mount_uuid main mount_uuid ''
 			happy_valid_uuid "$mount_uuid" || { echo 'Happy: expected ext4 UUID' >&2; return 1; }
-			expected_storage="$(printf 'legacy mounted %s' "$mount_uuid" | tr 'A-F' 'a-f')"
+			need="$(printf 'legacy mounted %s' "$mount_uuid" | tr 'A-F' 'a-f')"
 			;;
 		*) echo 'Happy: storage must be overlay or mounted' >&2; return 1 ;;
 	esac
@@ -332,18 +334,18 @@ happy_service_context() {
 			echo 'Happy: user-files need mounted storage and UUID' >&2
 			return 1
 		}
-		expected_storage="$(printf 'split %s %s' "$mount_uuid" "$files_uuid" | tr 'A-F' 'a-f')"
+		need="$(printf 'split %s %s' "$mount_uuid" "$files_uuid" | tr 'A-F' 'a-f')"
 	fi
 	config_get management_transport main management_transport http
-	storage_view="$(happy_split_uci "${1:-1}" "$port:$management_transport")" || {
+	view="$(happy_split_uci "${1:-1}" "$port:$management_transport")" || {
 		echo 'Happy: cannot verify UCI activation, endpoint or storage; check pending edits' >&2
 		return 1
 	}
-	[ "$storage_view" = "$expected_storage" ] || {
+	[ "$view" = "$need" ] || {
 		echo 'Happy: storage binding changed' >&2
 		return 1
 	}
-	if [ "${1-}" = plan ] && [ "$storage_view" != "$(printf '%s' "$2" | tr 'A-F' 'a-f')" ]; then
+	if [ "${1-}" = plan ] && [ "$view" != "$(printf '%s' "$2" | tr 'A-F' 'a-f')" ]; then
 		echo 'Happy: check storage, mount_uuid and user_files_uuid' >&2
 		return 1
 	fi
