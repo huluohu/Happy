@@ -16,8 +16,9 @@ import (
 	"time"
 )
 
-// ManagedSTCPOwner is a one-launch, one-retirement capability. No paths,
-// executable bytes or roster come from an HTTP request.
+// ManagedSTCPOwner allows one retirement. Once the original helper has
+// exited cleanly with that exact receipt, one new login can separately
+// approve a resume-only successor. No paths or roster come from HTTP.
 type ManagedSTCPOwner struct {
 	mu                         sync.Mutex
 	ctx                        context.Context
@@ -30,6 +31,9 @@ type ManagedSTCPOwner struct {
 	request                    [32]byte
 	challenge, action, session string
 	reviewedState              string
+	reviewSession              string
+	launchAuthVersion          uint64
+	reapedAt                   time.Time
 	expires                    time.Time
 	run                        *OwnerManagedFRPRun
 	cancel                     context.CancelFunc
@@ -168,6 +172,11 @@ func (m *ManagedSTCPOwner) Close() {
 }
 
 func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, action, preview string, confirm bool, live func() bool) ManagedSTCPResult {
+	return m.ControlLogin(ctx, actor, epoch, session, action, preview, confirm, live, 0, nil)
+}
+
+// ControlLogin receives a server-side login-age check, never a browser timestamp.
+func (m *ManagedSTCPOwner) ControlLogin(ctx context.Context, actor, epoch, session, action, preview string, confirm bool, live func() bool, authVersion uint64, fresh func(time.Time) bool) ManagedSTCPResult {
 	bad := ManagedSTCPResult{Status: "refused"}
 	if actor == "" || epoch == "" || session == "" || live == nil || ctx == nil {
 		return bad
@@ -177,9 +186,12 @@ func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, a
 	if !m.authorized(ctx, actor, epoch, session, live) {
 		return bad
 	}
-	v := m.viewLocked(session)
+	v := m.viewLocked(session, authVersion, fresh)
 	allowed := (action == "enroll" && v.Status == "new") || (action == "start" && (v.Status == "enrolled" || v.Status == "resume")) || (action == "retire" && v.Status == "bound")
 	if !allowed {
+		if confirm && preview != "" && preview == m.challenge && m.reviewSession == session && m.action == action && m.run != nil && m.reviewedState == "resume" {
+			m.challenge = ""
+		}
 		return bad
 	}
 	if !confirm {
@@ -194,11 +206,11 @@ func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, a
 			return bad
 		}
 		m.reviewedState = v.Status
-		m.session, m.action, m.challenge, m.expires = session, action, rand.Text(), expiry
+		m.reviewSession, m.action, m.challenge, m.expires = session, action, rand.Text(), expiry
 		v.Status, v.Preview = "preview", m.challenge
 		return v
 	}
-	if m.reviewedState != v.Status || preview == "" || m.challenge != preview || m.session != session || m.action != action || !time.Now().Before(m.expires) {
+	if m.reviewedState != v.Status || preview == "" || m.challenge != preview || m.reviewSession != session || m.action != action || !time.Now().Before(m.expires) {
 		return bad
 	}
 	m.challenge = ""
@@ -235,8 +247,26 @@ func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, a
 		if e != nil || !mode.accepts(m.profile, record, m.targetID, m.request, m.version) || !ordinaryPendingAbsent(root) {
 			return bad
 		}
-		life, cancel := context.WithCancel(m.ctx)
 		approval := m.approval
+		if m.run != nil {
+			// Re-open the operator-pinned directory, signed-off bytes and
+			// sibling executable. Do not launch from a detached old directory.
+			if mode != startResume || fresh == nil || !fresh(m.reapedAt) {
+				return bad
+			}
+			next, err := OpenManagedSTCPOwner(m.ctx, m.approval.Policy.Name(), v.Digest)
+			if err != nil {
+				return bad
+			}
+			defer next.Close()
+			previous, err1 := m.approval.Policy.Stat()
+			current, err2 := next.approval.Policy.Stat()
+			if err1 != nil || err2 != nil || !os.SameFile(previous, current) || !bytes.Equal(next.approval.Bootstrap, m.approval.Bootstrap) || ctx.Err() != nil || !time.Now().Before(m.expires) || !fresh(m.reapedAt) {
+				return bad
+			}
+			approval = next.approval
+		}
+		life, cancel := context.WithCancel(m.ctx)
 		approval.mode = mode
 		run, e := StartReviewedOwnerManagedFRP(life, live, approval)
 		if e != nil {
@@ -244,6 +274,18 @@ func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, a
 			return bad
 		}
 		m.run, m.cancel, m.used = run, cancel, mode == startResume
+		m.session, m.confirmed, m.reapedAt, m.launchAuthVersion = session, nil, time.Time{}, authVersion
+		if mode == startEnrolled {
+			go func() {
+				<-run.done
+				ended := time.Now()
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if m.run == run && !m.closed && run.waitErr == nil {
+					m.reapedAt = ended
+				}
+			}()
+		}
 		go func() {
 			defer cancel()
 			ticker := time.NewTicker(time.Second)
@@ -278,15 +320,20 @@ func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, a
 // View is side-effect free. It cannot create a ledger or start a process.
 // A surviving ledger reports only persistence, never live stream closure.
 func (m *ManagedSTCPOwner) View(ctx context.Context, actor, epoch, session string, live func() bool) ManagedSTCPResult {
+	return m.ViewLogin(ctx, actor, epoch, session, live, 0, nil)
+}
+
+// ViewLogin receives a server-side login-age check, never a browser timestamp.
+func (m *ManagedSTCPOwner) ViewLogin(ctx context.Context, actor, epoch, session string, live func() bool, authVersion uint64, fresh func(time.Time) bool) ManagedSTCPResult {
 	bad := ManagedSTCPResult{Status: "refused"}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.authorized(ctx, actor, epoch, session, live) {
 		return bad
 	}
-	return m.viewLocked(session)
+	return m.viewLocked(session, authVersion, fresh)
 }
-func (m *ManagedSTCPOwner) viewLocked(session string) ManagedSTCPResult {
+func (m *ManagedSTCPOwner) viewLocked(session string, authVersion uint64, fresh func(time.Time) bool) ManagedSTCPResult {
 	bad := ManagedSTCPResult{Status: "refused"}
 	// Scope is fixed by the reviewed bootstrap, never inferred from live
 	// proxy names. It does not attest to either service's reachability.
@@ -294,15 +341,21 @@ func (m *ManagedSTCPOwner) viewLocked(session string) ManagedSTCPResult {
 		Service: m.target, OtherService: m.other, Port: m.port, Version: m.version,
 		Digest: hex.EncodeToString(m.approval.Digest[:]),
 	}
+	recovering := m.run != nil && m.session != session
 	if m.run != nil {
-		if m.session != session {
-			return bad
-		}
 		select {
 		case <-m.run.done:
-			v.Status = "stopped"
-			return v
+			if !recovering {
+				v.Status = "stopped"
+				return v
+			}
+			if authVersion == 0 || authVersion != m.launchAuthVersion || !m.used || m.version != 1 || m.run.waitErr != nil || m.reapedAt.IsZero() || fresh == nil || !fresh(m.reapedAt) {
+				return bad
+			}
 		default:
+			if recovering {
+				return bad
+			}
 		}
 		if !m.used {
 			v.Status = "bound"
@@ -344,6 +397,18 @@ func (m *ManagedSTCPOwner) viewLocked(session string) ManagedSTCPResult {
 	used, ok := approvedStartRecord(m.profile, record, m.targetID, m.request, m.version)
 	if !ok {
 		return bad
+	}
+	if recovering {
+		// A persisted version alone is not an in-process handoff witness.
+		exact := v
+		exact.Status, exact.Version = "retired", record.Version
+		c := m.confirmed
+		if !used || c == nil || c.run != m.run || c.session != m.session || c.request != m.request || c.result != exact ||
+			m.run.request != m.request || m.run.service != m.targetID || m.run.version != m.version || m.run.scope.owner != m.profile.owner {
+			return bad
+		}
+		v.Status, v.Version = "resume", record.Version
+		return v
 	}
 	if m.run == nil {
 		v.Status = "enrolled"

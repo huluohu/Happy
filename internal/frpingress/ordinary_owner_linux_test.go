@@ -135,3 +135,120 @@ func TestManagedOwnerResumeCannotFollowRestoredEnrolledState(t *testing.T) {
 		t.Fatal("resume did not stop after the ledger changed")
 	}
 }
+
+// Only the state transition is exercised here; no helper is installed or launched.
+// The recorded ledger is produced by the real manager, not fabricated.
+func TestManagedOwnerReapedHandoffRequiresExactWitnessAndFreshLogin(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	policy, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := sha256.Sum256([]byte("happy:frp:owner:v1\x00alice\x00epoch"))
+	a, b := ordinaryService{1}, ordinaryService{2}
+	p := ordinaryProfile{owner: owner, manifest: [32]byte{3}, helper: [32]byte{4}, services: []ordinaryService{a, b}}
+	m := &ManagedSTCPOwner{ctx: ctx, profile: p, approval: OwnerManagedFRPApproval{Policy: policy, Digest: [32]byte{1}},
+		target: "A", other: "B", targetID: a, port: 18001, version: 1, request: [32]byte{5}}
+	defer m.Close()
+	if err := initOrdinary(root, p); err != nil {
+		t.Fatal(err)
+	}
+	enrolled, err := root.ReadFile(ordinaryFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := ordinaryScope{owner: owner, boot: [32]byte{8}, uid: os.Geteuid()}
+	manager, err := openOrdinary(ctx, root, p, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = manager.retire(ctx, scope, a, 1, m.request)
+	if closeErr := manager.close(ctx); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+
+	done := make(chan struct{})
+	run := &OwnerManagedFRPRun{scope: scope, service: a, request: m.request, version: 1, done: done}
+	m.run, m.session, m.used = run, "original", true
+	// The fixture has no subprocess or pipes.
+	defer func() { m.run = nil }()
+	result := ManagedSTCPResult{Status: "retired", Service: "A", OtherService: "B", Port: 18001, Version: 2, Digest: hex.EncodeToString(m.approval.Digest[:])}
+	witness := &managedDrainReceipt{run, "original", m.request, result}
+	m.confirmed = witness
+	ended := time.Now()
+	live := func() bool { return true }
+	fresh := func(t time.Time) bool { return t == ended }
+	view := func(session string, check func(time.Time) bool) ManagedSTCPResult {
+		return m.ViewLogin(ctx, "alice", "epoch", session, live, 7, check)
+	}
+	refused := func() {
+		t.Helper()
+		if got := view("new", fresh); got != (ManagedSTCPResult{Status: "refused"}) {
+			t.Fatal("unwitnessed resume", got.Status)
+		}
+	}
+	refused()
+	close(done)
+	refused()
+	m.reapedAt = ended
+	m.launchAuthVersion = 8
+	refused()
+	m.launchAuthVersion = 7
+	if view("original", fresh).Status != "stopped" || view("new", nil).Status != "refused" || view("new", func(time.Time) bool { return false }).Status != "refused" {
+		t.Fatal("stale login admitted")
+	}
+	run.waitErr = ErrRetirementUnavailable
+	refused()
+	run.waitErr = nil
+	m.confirmed = nil
+	refused()
+	m.confirmed = witness
+	witness.result.OtherService = "C"
+	refused()
+	witness.result = result
+	if err := root.WriteFile(ordinaryPending, []byte("pending"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	refused()
+	if err := root.Remove(ordinaryPending); err != nil {
+		t.Fatal(err)
+	}
+	expected := result
+	expected.Status = "resume"
+	if got := view("new", fresh); got != expected {
+		t.Fatal("missing direct resume without previous receipt", got.Status)
+	}
+	act := func(session, token string) ManagedSTCPResult {
+		return m.ControlLogin(ctx, "alice", "epoch", session, "start", token, token != "", live, 7, fresh)
+	}
+	preview := act("new", "")
+	if preview.Status != "preview" || preview.Preview == "" || preview.Version != 2 || preview.Receipt != nil || m.session != "original" {
+		t.Fatal("recovery preview relabeled old launch")
+	}
+	if act("different", preview.Preview).Status != "refused" || act("original", preview.Preview).Status != "refused" {
+		t.Fatal("cross-session approval")
+	}
+	if act("new", preview.Preview).Status != "refused" || m.challenge != "" || m.run != run {
+		t.Fatal("launched without rechecking current approved.json")
+	}
+	preview = act("new", "")
+	if preview.Status != "preview" || preview.Preview == "" {
+		t.Fatal("new decision missing")
+	}
+	if err := root.WriteFile(ordinaryFile, enrolled, 0600); err != nil {
+		t.Fatal(err)
+	}
+	refused()
+	if act("new", preview.Preview).Status != "refused" || m.run != run || m.challenge != "" {
+		t.Fatal("fell back to enrolled or retained the stale confirmation")
+	}
+}

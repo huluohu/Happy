@@ -4,6 +4,7 @@ package frpingress
 
 import (
 	"context"
+	"io"
 	"net"
 	"os"
 	"testing"
@@ -113,5 +114,167 @@ func TestManagedStartPinsReviewedDecisionThroughLockedOpen(t *testing.T) {
 	if reviewedStartMode("resume") != startResume || reviewedStartMode("enrolled") != startEnrolled ||
 		reviewedStartMode("bound").valid() || reviewedStartMode("").valid() {
 		t.Fatal("a start requires an explicit review state")
+	}
+}
+
+// The retained control and the stock join are local fixtures. The manager,
+// ledger, route approvals, stream admission and work phases are production.
+func TestManagedResumeRebindsOnlyTheSurvivingDataPath(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	scope := ordinaryScope{owner: [32]byte{1}, boot: [32]byte{2}, uid: os.Geteuid()}
+	a, b := ordinaryService{1}, ordinaryService{2}
+	profile := ordinaryProfile{owner: scope.owner, manifest: [32]byte{3}, helper: [32]byte{4}, services: []ordinaryService{a, b}}
+	request := [32]byte{5}
+	if err := initOrdinary(root, profile); err != nil {
+		t.Fatal(err)
+	}
+	first, err := openOrdinary(ctx, root, profile, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []ordinaryAuthorityRoute{{[32]byte{6}, a, [32]byte{7}}, {[32]byte{8}, b, [32]byte{9}}}
+	roster, err := ordinaryAuthorityRoutesSeal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := func(m *ordinaryManager, generation byte) (*ordinaryAuthority, *ordinaryControlEvidence, *ordinaryControlEvidence) {
+		t.Helper()
+		pins := ordinaryAuthorityPins{scope, [32]byte{10}, profile.manifest, profile.helper, roster}
+		ca := &ordinaryControlEvidence{rows[0].principal, [32]byte{generation, 1}, ctx}
+		cb := &ordinaryControlEvidence{rows[1].principal, [32]byte{generation, 2}, ctx}
+		auth, err := newOrdinaryAuthority(m, pins, pins, rows, func(c *ordinaryControlEvidence) bool { return c == ca || c == cb })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return auth, ca, cb
+	}
+	pair := func() (net.Conn, net.Conn) {
+		left, right := net.Pipe()
+		end, _ := ctx.Deadline()
+		left.SetDeadline(end)
+		right.SetDeadline(end)
+		t.Cleanup(func() { left.Close(); right.Close() })
+		return left, right
+	}
+	old, prevA, prevB := bind(first, 1)
+	if _, err := old.bindStock(rows[0].route, prevA); err != nil {
+		t.Fatal(err)
+	}
+	previous, err := old.approveStockBinding(rows[1].route, prevB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitPrevious, err := old.resolveStockBinding(previous, prevB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevFront, _ := pair()
+	prevWork, _ := pair()
+	original, err := admitPrevious(prevFront)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = original.StartWork(prevWork, func() error { return nil }); err != nil || !original.ConfirmWorkStarted() {
+		t.Fatalf("missing original B: %v", err)
+	}
+	review, err := old.reviewPipeTarget(a, 1, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, done, err := first.beginReviewedRetire(ctx, scope, a, 1, request, review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete, err := first.completeRetire(ctx, scope, pending, done)
+	if err != nil || !complete.drained || !complete.siblingObserved || !complete.durable {
+		t.Fatalf("unconfirmed original retirement: %v", err)
+	}
+	original.Finish()
+	if err = first.close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The pinned bootstrap is byte-identical, including its Boot value.
+	// Only the manager, registry and verified control instances are new.
+	resumed, err := openOrdinary(ctx, root, profile, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumed.close(ctx)
+	if !startResume.accepts(profile, resumed.current, a, request, 1) || startEnrolled.accepts(profile, resumed.current, a, request, 1) {
+		t.Fatal("reopened ledger did not require the reviewed resume decision")
+	}
+	auth, ca, cb := bind(resumed, 2)
+	if _, err := auth.resolveStockBinding(previous, prevB); err == nil {
+		t.Fatal("old registration survived helper replacement")
+	}
+	oldFront, _ := pair()
+	if stale, err := admitPrevious(oldFront); err == nil || stale != nil {
+		if stale != nil {
+			stale.Finish()
+		}
+		t.Fatal("closed manager retained B admission")
+	}
+	register := func(i int, ev *ordinaryControlEvidence) func(net.Conn) (*ordinaryStockStream, error) {
+		t.Helper()
+		approved, err := auth.approveStockBinding(rows[i].route, ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admit, err := auth.resolveStockBinding(approved, ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return admit
+	}
+	admitA, admitB := register(0, ca), register(1, cb)
+	denied := func() {
+		t.Helper()
+		aFront, _ := pair()
+		stream, err := admitA(aFront)
+		if stream != nil {
+			stream.Finish()
+			t.Fatal("a retired route admitted a visitor after resume")
+		}
+		if err != ErrRetirementUnavailable {
+			t.Fatalf("unexpected retired result: %v", err)
+		}
+	}
+	denied()
+	front, visitor := pair()
+	work, backend := pair()
+	stream, err := admitB(front)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Finish()
+	started := 0
+	if err := stream.StartWork(work, func() error { started++; return nil }); err != nil || started != 1 || !stream.ConfirmWorkStarted() {
+		t.Fatalf("B did not start: %v", err)
+	}
+	go io.Copy(work, front)
+	go io.Copy(front, work)
+	send := func(out, in net.Conn, payload string) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { _, err := io.WriteString(out, payload); done <- err }()
+		got := make([]byte, len(payload))
+		if _, err := io.ReadFull(in, got); err != nil || string(got) != payload {
+			t.Fatalf("B payload %q: %v", got, err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(visitor, backend, "B after resume")
+	denied()
+	send(backend, visitor, "B response")
+	if !stream.Current() {
+		t.Fatal("sibling lost after refused A")
 	}
 }

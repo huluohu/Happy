@@ -5,6 +5,7 @@ package server
 import (
 	"happy.local/happy/internal/frpingress"
 	"net/http"
+	"time"
 )
 
 // The main server's Host, TLS and same-origin checks run before dispatch.
@@ -35,6 +36,7 @@ func (s *Server) configureSTCP(m *frpingress.ManagedSTCPOwner, prepare *frpingre
 			fileServerProblem(w, 403, "frp_visitor_forbidden")
 			return
 		}
+		fresh := func(ended time.Time) bool { return s.gateway.ManagedSTCPLoginAfter(p, ended) }
 		if r.Method == http.MethodGet {
 			if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 				fileServerProblem(w, 400, "frp_visitor_invalid")
@@ -49,7 +51,7 @@ func (s *Server) configureSTCP(m *frpingress.ManagedSTCPOwner, prepare *frpingre
 				fileServerJSON(w, 200, result)
 				return
 			}
-			state := m.View(r.Context(), p.Actor, p.IdentityEpoch, p.Session, live)
+			state := m.ViewLogin(r.Context(), p.Actor, p.IdentityEpoch, p.Session, live, p.AuthVersion, fresh)
 			if state.Status == "refused" || !live() {
 				fileServerProblem(w, 409, "frp_managed_control_refused")
 				return
@@ -78,7 +80,7 @@ func (s *Server) configureSTCP(m *frpingress.ManagedSTCPOwner, prepare *frpingre
 		if !decodeFrontendTLS(w, r, &req) {
 			return
 		}
-		result := m.Control(r.Context(), p.Actor, p.IdentityEpoch, p.Session, req.Action, req.Preview, req.Confirm, live)
+		result := m.ControlLogin(r.Context(), p.Actor, p.IdentityEpoch, p.Session, req.Action, req.Preview, req.Confirm, live, p.AuthVersion, fresh)
 		if result.Status == "refused" {
 			fileServerProblem(w, 409, "frp_managed_control_refused")
 			return
