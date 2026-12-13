@@ -261,6 +261,9 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None)
 
 
 def export_pair(output, revision, source, products, plan, *, publish=None, archives=None, oci_layout=False):
+    # Publish only Docker-save pairs that the local pre-load review accepts.
+    # Never strip names from an export or retag a host image.
+    require_untagged = runpy.run_path(str(Path(__file__).with_name('pin-docker-native.py')))['require_untagged']
     output.mkdir(mode=0o700)
     rows = []
     for arch, product in products.items():
@@ -276,6 +279,7 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
                                cwd=ROOT, stdin=context, stdout=dest, check=True)
         row = dict(platform='docker', architecture=arch, path=str(path), sha256=COHORT['sha'](path))
         COHORT['artifact'](row, revision, source['sourceTree'], product['sha256'], None)
+        require_untagged(path)
         rows.append(row)
     require(NATIVE['source_identity'](ROOT) == source, 'source changed during distribution build')
     for row in rows:

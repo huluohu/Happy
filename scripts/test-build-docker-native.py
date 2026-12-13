@@ -116,7 +116,7 @@ class NativeDistribution(unittest.TestCase):
 
     def export(self, source='https://github.com/example/happy', *, replace_amd64=False, oci=False,
                damage=None, wrong_arch=False, scratch_on_output=False, omit_on_arm=False, frp_dir=None, bundled=None,
-               cross_layers=False, late_damage=None, on_arm=None):
+               cross_layers=False, late_damage=None, on_arm=None, alias=None):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
         build.__globals__['ROOT'] = self.root
@@ -229,8 +229,13 @@ class NativeDistribution(unittest.TestCase):
                 if wrong_arch and arch == 'arm64':
                     config['architecture'] = 'amd64'
             manifest = [dict(Config='config.json', Layers=list(layers))]
+            extra = {}
+            if alias == (arch, 'tags'):
+                manifest[0]['RepoTags'] = ['example/happy:latest']
+            if alias == (arch, 'legacy'):
+                extra['repositories'] = b'{"example/happy":{"latest":"alias"}}'
             tar(kwargs['stdout'], {'manifest.json': json.dumps(manifest).encode(),
-                                   'config.json': json.dumps(config).encode(), **layers})
+                                   'config.json': json.dumps(config).encode(), **layers, **extra})
 
         def product(root, version, arch, kind, source):
             self.assertEqual((root, version, kind, source['sourceCommit']), (self.root, 'v1', 'product', self.rev))
@@ -390,6 +395,19 @@ class NativeDistribution(unittest.TestCase):
             with (self.subTest(change=change), patch.object(subprocess, 'run', altered),
                   self.assertRaises(ValueError)):
                 tool['write_context'](self.root, self.rev, 'amd64', self.products['amd64'], io.BytesIO())
+
+    @linux_oci
+    def test_unloadable_named_archives_never_publish_the_pair(self):
+        for oci in (False, True):
+            for arch in ('amd64', 'arm64'):
+                for key, error in (('tags', 'Docker save carries a tag'), ('legacy', 'legacy Docker tags')):
+                    with self.subTest(oci=oci, arch=arch, key=key):
+                        fixture = NativeDistribution()
+                        fixture.setUp()
+                        self.addCleanup(fixture.doCleanups)
+                        with self.assertRaisesRegex(ValueError, error):
+                            fixture.export(oci=oci, alias=(arch, key))
+                        self.assertFalse((fixture.root / 'bin/packages/happy-docker-v1').exists())
 
     def test_inspect_before_loading_untagged_pair(self):
         pair, _ = self.export()
