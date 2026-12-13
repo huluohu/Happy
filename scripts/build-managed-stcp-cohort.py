@@ -91,6 +91,58 @@ def inspect_helper_modules(info):
     need(sha256(raw).hexdigest() == HELPER_DEPS_SHA256, 'wrong managed helper dependencies')
 
 
+def inspect_owner_modules(info, commit):
+    # Compare linked records only. A local replacement has no Go checksum;
+    # this checks its identity, not the contents of the replacement directory.
+    need(re.fullmatch('[0-9a-f]{40}', commit), 'invalid owner source commit')
+
+    def tracked(name):
+        return subprocess.check_output(
+            ['git', '--no-optional-locks', '--no-replace-objects', 'cat-file', 'blob', commit + ':' + name],
+            cwd=ROOT, env={**os.environ, 'GIT_NO_LAZY_FETCH': '1'}).decode('utf-8').splitlines()
+
+    # Read Happy's checked-in require blocks and single-line replacements.
+    required, replaces = {}, {}
+    block = False
+    for line in tracked('go.mod'):
+        words = line.partition('//')[0].split()
+        if not words:
+            continue
+        if words == ['require', '(']:
+            block = True
+        elif block and words == [')']:
+            block = False
+        elif block or words[0] == 'require':
+            fields = words if block else words[1:]
+            need(len(fields) == 2 and fields[0] not in required, 'ambiguous owner requirement')
+            required[fields[0]] = fields[1]
+        elif words[0] == 'replace':
+            need(len(words) in (4, 5) and words[-2] == '=>' and words[1] not in replaces,
+                 'unexpected owner replacement')
+            replaces[words[1]] = (words[2] if len(words) == 5 else None, words[-1])
+    need(not block and replaces == {
+        'github.com/fclairamb/ftpserverlib': (None, './third_party/ftpserverlib'),
+        'github.com/go-filesystems/smb': ('v0.22.0', './third_party/smb'),
+    }, 'unreviewed owner replacement policy')
+    sums = {tuple(line.split()) for line in tracked('go.sum')}
+    deps = info.get('Deps')
+    need(isinstance(deps, list) and deps, 'missing owner dependencies')
+    seen = set()
+    for dep in deps:
+        need(isinstance(dep, dict) and isinstance(dep.get('Path'), str), 'invalid owner dependency')
+        path = dep['Path']
+        version = required.get(path)
+        need(path not in seen and version and dep.get('Version') == version, 'wrong owner dependency')
+        seen.add(path)
+        if path in replaces:
+            pinned, local = replaces[path]
+            need((pinned is None or pinned == version) and set(dep) == {'Path', 'Version', 'Replace'} and
+                 dep['Replace'] == {'Path': local, 'Version': '(devel)'}, 'wrong local owner dependency')
+        else:
+            need(set(dep) == {'Path', 'Version', 'Sum'} and isinstance(dep['Sum'], str) and
+                 (path, version, dep['Sum']) in sums, 'wrong owner dependency checksum')
+
+
 def inspect(program, arch, commit):
     env = dict(os.environ, GOENV='off', GOFLAGS='', GOWORK='off', GOTOOLCHAIN='local',
                GOTELEMETRY='off', GOPROXY='off')
@@ -105,6 +157,7 @@ def inspect(program, arch, commit):
                 '-tags': 'happy_managed_stcp_' + ('owner' if owner else 'helper')}
     expected.update({'GOAMD64': 'v1'} if arch == 'amd64' else {'GOARM64': 'v8.0'})
     if owner:
+        inspect_owner_modules(info, commit)
         expected.update({'vcs': 'git', 'vcs.revision': commit, 'vcs.modified': 'false'})
     else:
         inspect_helper_modules(info)

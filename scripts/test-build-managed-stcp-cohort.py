@@ -94,6 +94,16 @@ class Cohort(unittest.TestCase):
 
     def git(self, args, **kwargs):
         if args[0] == 'git':
+            if 'cat-file' in args and args[-1] in (self.commit+':go.mod', self.commit+':go.sum'):
+                self.assertIn('--no-replace-objects', args)
+                self.assertEqual(kwargs['env']['GIT_NO_LAZY_FETCH'], '1')
+                if args[-1].endswith(':go.mod'):
+                    return (b'module happy.local/happy\nrequire (\n\texample.invalid/lib v1.0.0 // indirect\n'
+                            b'\tgithub.com/go-filesystems/smb v0.22.0\n\tgithub.com/fclairamb/ftpserverlib v0.33.2\n)\n'
+                            b'replace github.com/go-filesystems/smb v0.22.0 => ./third_party/smb\n'
+                            b'replace github.com/fclairamb/ftpserverlib => ./third_party/ftpserverlib\n')
+                return (b'example.invalid/lib v1.0.0 h1:original\nexample.invalid/lib v0.9.0 h1:old\n'
+                        b'github.com/go-filesystems/smb v0.22.0 h1:stock\n')
             if 'cat-file' in args:
                 self.assertEqual(args[-2:], ['blob', self.commit + ':scripts/build-managed-stcp.py'])
                 return (self.checkout/'scripts/build-managed-stcp.py').read_bytes() + (
@@ -126,7 +136,31 @@ class Cohort(unittest.TestCase):
                 settings['GOARM64'] = 'v8.2'
         info = {'Path':'happy.local/happy/cmd/'+path.name, 'GoVersion':'go1.27.4',
                 'Settings':[{'Key': k, 'Value': v} for k,v in settings.items()]}
-        if not owner:
+        if owner:
+            dep = dict(zip(('Path', 'Version', 'Sum'), FIXTURE_DEPS[0]))
+            smb = dict(Path='github.com/go-filesystems/smb', Version='v0.22.0',
+                       Replace=dict(Path='./third_party/smb', Version='(devel)'))
+            ftp = dict(Path='github.com/fclairamb/ftpserverlib', Version='v0.33.2',
+                       Replace=dict(Path='./third_party/ftpserverlib', Version='(devel)'))
+            info['Deps'] = [ftp, dep, smb] if arch == 'amd64' else [smb, dep, ftp]
+            if arch == 'arm64':
+                if self.bad == 'owner-sum':
+                    dep['Sum'] = 'h1:wrong'
+                if self.bad == 'owner-old':
+                    dep.update(Version='v0.9.0', Sum='h1:old')
+                if self.bad == 'owner-stock':
+                    del smb['Replace']
+                    smb['Sum'] = 'h1:stock'
+                if self.bad == 'owner-local':
+                    ftp['Replace']['Path'] = '../other'
+                if self.bad == 'owner-other':
+                    del dep['Sum']
+                    dep['Replace'] = smb['Replace']
+                if self.bad == 'owner-duplicate':
+                    info['Deps'].append(ftp)
+                if self.bad == 'owner-no-deps':
+                    del info['Deps']
+        else:
             mod, version = cohort.pair['MODULE'], cohort.pair['VERSION']
             frp = {'Path': mod, 'Version': version,
                    'Replace': {'Path': f'../{mod}@{version}', 'Version': '(devel)'}}
@@ -756,7 +790,8 @@ class Cohort(unittest.TestCase):
 
 for case in ('dirty','revision','tag','isa','web','pair','wrong-source','during-inspect',
              'frp-version', 'unpatched', 'different-tree', 'dep-drift', 'extra-replace',
-             'duplicate-frp', 'missing-deps'):
+             'duplicate-frp', 'missing-deps', 'owner-sum', 'owner-old', 'owner-stock', 'owner-local',
+             'owner-other', 'owner-duplicate', 'owner-no-deps'):
     def check(self, case=case):
         self.bad = case
         with self.assertRaises(ValueError):
