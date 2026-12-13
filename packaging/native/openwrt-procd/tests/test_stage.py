@@ -1,3 +1,5 @@
+from functools import partial
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -58,6 +60,33 @@ class Artifacts(unittest.TestCase):
                     self.assertEqual(member.uid, 0)
                     self.assertEqual(format(member.mode, "04o"), row["mode"])
                     self.assertEqual(hashlib.sha256(bundle.extractfile(member).read()).hexdigest(), row["sha256"])
+
+    def test_archive_pins_survive_gzip_default_change(self):
+        gzip_file = gzip.GzipFile
+        for target, machine in (("linux-amd64", 62), ("linux-arm64", 183)):
+            for upgrade in (False, True):
+                with self.subTest(target=target, upgrade=upgrade), tempfile.TemporaryDirectory() as work:
+                    root = Path(work)
+                    binary, installed = root / "candidate", root / "installed"
+                    installed.write_bytes(executable(machine))
+                    binary.write_bytes(executable(machine) + b"new")
+                    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+                    old = hashlib.sha256(installed.read_bytes()).hexdigest() if upgrade else None
+                    # Python 3.15 changed the gzip default from 9 to 6.
+                    def historical_writer(**kwargs):
+                        return gzip_file(**{**kwargs, "compresslevel": 9})
+
+                    with mock.patch.object(gzip, "GzipFile", historical_writer):
+                        stage.build(binary, digest, target, root / "9", upgrade_from=old)
+                    with mock.patch.object(gzip, "GzipFile", partial(gzip_file, compresslevel=6)):
+                        stage.build(binary, digest, target, root / "6", upgrade_from=old)
+                    approved = hashlib.sha256((root / "9").read_bytes()).hexdigest()
+                    rebuilt = root / "6"
+                    if upgrade:
+                        receipt = stage.verify_upgrade(rebuilt, approved, target, installed,
+                                                       stage.ROOT / "files/happy.init", stage.UCI_HELPER_SOURCE)
+                        self.assertEqual(receipt["replacementBinarySha256"], digest)
+                    self.assertEqual(hashlib.sha256(rebuilt.read_bytes()).hexdigest(), approved)
 
     def test_upgrade_package_cannot_overwrite_live_router_paths(self):
         with tempfile.TemporaryDirectory() as work:

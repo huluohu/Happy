@@ -349,7 +349,7 @@ def build(binary, approved, target, output, *, upgrade_from=None):
     rows.append(("manifest.json", 0o644, manifest_bytes(kind, target, rows)))
     parent = output.parent
     with tempfile.NamedTemporaryFile(dir=parent, prefix=".happy-openwrt-", mode="w+b") as tmp:
-        with gzip.GzipFile(fileobj=tmp.file, filename="", mode="wb", mtime=0) as zipped:
+        with gzip.GzipFile(fileobj=tmp.file, filename="", mode="wb", compresslevel=9, mtime=0) as zipped:
             with tarfile.open(fileobj=zipped, mode="w|", format=tarfile.USTAR_FORMAT) as tar:
                 for path, mode, data in rows:
                     tar.addfile(archive_member(path, mode, len(data)), io.BytesIO(data))
