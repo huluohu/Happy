@@ -80,3 +80,42 @@ func TestCLIValueAndSeparator(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIEmptySelectionCannotFallBackToFreshOrStaged(t *testing.T) {
+	refuse := func(args []string) {
+		t.Helper()
+		// Never let a parser regression exercise a real controller.
+		if _, err := parseCommand(args); err == nil {
+			t.Errorf("empty selection accepted: %q", args)
+			return
+		}
+		var out bytes.Buffer
+		if code := run(args, &out); code != 2 || out.Len() != 0 {
+			t.Errorf("expected usage refusal before controller access: %q exit=%d", args, code)
+		}
+	}
+	refuse([]string{"preflight", "--operation=upgrade", "--bundle=b", "--bundle-sha256=h", "--reuse-retained="})
+	for _, base := range [][]string{
+		{"install", "--bundle=b", "--bundle-sha256=h", "--service-user=happy"},
+		{"preflight", "--operation=install", "--bundle=b", "--bundle-sha256=h", "--service-user=happy"},
+	} {
+		if c, err := parseCommand(base); err != nil || c.ReuseRetained != "" {
+			t.Fatal("ordinary installation changed")
+		}
+		if c, err := parseCommand(append(base, "--reuse-retained=original")); err != nil || c.ReuseRetained != "original" {
+			t.Fatal("explicit retained selection lost")
+		}
+		for _, extra := range [][]string{{"--reuse-retained="}, {"--reuse-retained", ""}, {"-reuse-retained="}} {
+			refuse(append(base, extra...))
+		}
+	}
+	for _, action := range []string{"finish-install", "restore-old-selection"} {
+		base := []string{"settle", "--transaction=tx-1", "--action=" + action}
+		if _, err := parseCommand(base); err != nil {
+			t.Fatal("settlement without optional bundle changed")
+		}
+		for _, extra := range [][]string{{"--bundle="}, {"--bundle-sha256", ""}, {"--bundle=", "--bundle-sha256="}} {
+			refuse(append(base, extra...))
+		}
+	}
+}

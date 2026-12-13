@@ -8,7 +8,7 @@ import (
 )
 
 // Let flag parse values (including flag-looking filenames and boolean forms)
-// before enforcing that each declared option can be set at most once.
+// before enforcing a single nonempty value for each supplied option.
 type singleOption struct {
 	flag.Value
 	seen bool
@@ -17,6 +17,11 @@ type singleOption struct {
 func (v *singleOption) Set(value string) error {
 	if v.seen {
 		return errors.New("duplicate option")
+	}
+	// An empty expansion is not an omitted option: it must not turn
+	// retained reuse into a fresh install or discard settlement pins.
+	if value == "" {
+		return errors.New("empty option")
 	}
 	v.seen = true
 	return v.Value.Set(value)
