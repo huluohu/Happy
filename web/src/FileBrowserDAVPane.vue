@@ -556,6 +556,13 @@ function withdrawDeniedView(code: string) {
   withdrawDirectory();
   return true;
 }
+function withdrawInvalidDownload(code: string) {
+  // A changed validator invalidates the listing and its unsent reviews,
+  // not the selected source or the evidence of an earlier dispatch.
+  if (code !== "dav_source_revision_changed") return withdrawDeniedView(code);
+  withdrawDirectory();
+  return true;
+}
 function withdrawDirectory() {
   if (listedSource.value) needsCreateListing.value = true;
   entries.value = null;
@@ -1238,7 +1245,7 @@ async function exportFolder(tree = false) {
     if (!live(request)) return;
     const code = errorCode(error);
     if (code === "dav_source_changed") retireDirectory();
-    else withdrawDeniedView(code);
+    else withdrawInvalidDownload(code);
     downloadError.value = code;
   } finally {
     finish(request);
@@ -1272,9 +1279,8 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         return;
       }
       downloadError.value = code;
-      if (withdrawDeniedView(code) || code === "dav_source_revision_changed") {
+      if (withdrawInvalidDownload(code)) {
         const restoreFocus = opener && document.activeElement === opener;
-        entries.value = null;
         if (restoreFocus)
           void nextTick(() => {
             if (

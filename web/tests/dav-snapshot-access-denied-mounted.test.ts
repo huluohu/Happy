@@ -131,7 +131,7 @@ test("WebDAV definitive denial withdraws the listing and unsubmitted write revie
       assert.equal(new Headers(init.headers).get("X-Happy-Owner"), owner);
       return json({ sourceId: source });
     }
-    if (path === "/quota" && refusal === 0)
+    if ((path === "/quota" || path === "/snapshot") && refusal === 0)
       return new Promise<Response>((resolve) => {
         release = resolve;
       });
@@ -232,14 +232,174 @@ test("WebDAV definitive denial withdraws the listing and unsubmitted write revie
     "a retired request cannot clear the new view",
   );
 
+  // A previous session's late archive refusal must not close this
+  // owner's newly reviewed draft, nor may an ineligible ZIP do so.
+  const resolvedQuota = release;
+  const delayed = row("tree-export")!.props.onClick();
+  const resolveArchive = release!;
+  assert.notEqual(resolveArchive, resolvedQuota);
+  view.props.session = "e".repeat(64);
+  await flush();
+  view.props.session = session;
+  await flush();
+  await click("files-refresh");
+  await click("mkdir-open");
+  resolveArchive(new Response(null, { status: 412 }));
+  await delayed;
+  await flush();
+  assert.ok(visible() && row("mkdir-confirm"));
+  refusal = 422;
+  await click("folder-export");
+  assert.ok(visible() && row("mkdir-confirm"));
+
   // A dispatched write without a receipt must not be offered again.
   row("mkdir-name")!.props["onUpdate:modelValue"]("uncertain");
   await flush();
   refusal = 503;
   await click("mkdir-confirm");
   assert.ok(!row("mkdir-open"));
+  refusal = 412;
+  await click("tree-export");
+  assert.ok(!visible() && row("mkdir-unconfirmed") && !row("mkdir-open"));
+  assert.deepEqual(calls.slice(-2), ["POST /write/mkdir", "POST /snapshot"]);
   refusal = 424;
   await click("files-quota");
   assert.ok(!visible() && !row("mkdir-open"));
-  assert.deepEqual(calls.slice(-2), ["POST /write/mkdir", "POST /quota"]);
+  assert.deepEqual(calls.slice(-3), [
+    "POST /write/mkdir",
+    "POST /snapshot",
+    "POST /quota",
+  ]);
 });
+
+for (const action of ["folder-export", "tree-export", "download"] as const) {
+  test(
+    action +
+      " version change retires the listing and old review before manual refresh",
+    async (t) => {
+      const session = "a".repeat(64),
+        owner = "b".repeat(64),
+        source = "dav-" + "1".repeat(32);
+      setExpectedSession(session);
+      const base = "/api/files/dav-source";
+      const calls: string[] = [];
+      let version = 1;
+      const name = () => "report-" + version + ".txt";
+      const json = (value: unknown) => {
+        const raw = JSON.stringify(value);
+        return new Response(raw, {
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(raw.length),
+            "X-Happy-DAV-Source": source,
+          },
+        });
+      };
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init: RequestInit) => {
+          const path = url.slice(base.length);
+          const headers = new Headers(init.headers);
+          calls.push(init.method + " " + (path || "/"));
+          assert.equal(headers.get("X-Happy-Session"), session);
+          if (url === base)
+            return json([
+              { name: name(), directory: false, etag: '"v' + version + '"' },
+            ]);
+          if (path === "/write") {
+            assert.equal(headers.get("X-Happy-Owner"), owner);
+            return json({ sourceId: source });
+          }
+          assert.equal(headers.get("X-Happy-DAV-Source"), source);
+          assert.deepEqual(
+            JSON.parse(String(init.body)),
+            action === "download"
+              ? { name: name(), ifMatch: '"v1"' }
+              : action === "tree-export"
+                ? { tree: true }
+                : {},
+          );
+          return Response.json(
+            { code: "dav_source_revision_changed" },
+            { status: 412 },
+          );
+        },
+      );
+      const host = harness(
+        async () => assert.fail("unexpected API"),
+        undefined,
+        {
+          imports: {
+            "./files-dav-api": davAPI,
+            "./files-dav-write-api": writeAPI,
+          },
+        },
+      );
+      const panel = host.mount("FileBrowserDAVPane.vue", {
+        active: true,
+        authorized: true,
+        locale: "en",
+        session,
+        owner,
+      });
+      t.after(() => {
+        panel.app.unmount();
+        setExpectedSession("");
+      });
+      const node = (id: string) =>
+        host.nodes().find((n) => n.props["data-testid"] === "dav-" + id);
+      const click = async (id: string) => {
+        const n = node(id);
+        assert.ok(n && !n.props.disabled, id);
+        await n.props.onClick();
+        await flush();
+      };
+      await click("files-refresh");
+      await click("mkdir-open");
+      node("mkdir-name")!.props["onUpdate:modelValue"]("draft");
+      await flush();
+      const old = node("mkdir-confirm")!,
+        archive = node("tree-export")!;
+      assert.ok(!old.props.disabled);
+      if (action === "download") {
+        const file = host
+          .nodes()
+          .find(
+            (n) =>
+              n.type === "button" &&
+              n.props["aria-label"]?.endsWith(": " + name()),
+          );
+        assert.ok(file);
+        await file.props.onClick();
+        await flush();
+      } else await click(action);
+      assert.deepEqual(calls, [
+        "GET /",
+        "GET /write",
+        action === "download" ? "POST /download" : "POST /snapshot",
+      ]);
+      assert.ok(host.nodes().some((n) => n.props.role === "alert"));
+      assert.ok(!host.nodes().some((n) => n.text === name()));
+      assert.ok(!node("folder-export") && !node("tree-export"));
+      assert.ok(
+        !node("mkdir-confirm"),
+        "old approval must not remain actionable",
+      );
+      assert.ok(node("mkdir-open")?.props.disabled);
+      await old.props.onClick();
+      await archive.props.onClick();
+      await flush();
+      assert.equal(calls.length, 3);
+      version++;
+      await click("files-refresh");
+      assert.ok(host.nodes().some((n) => n.text === name()));
+      assert.ok(node("folder-export") && node("tree-export"));
+      assert.ok(!node("mkdir-open")?.props.disabled);
+      await old.props.onClick();
+      await archive.props.onClick();
+      await flush();
+      assert.deepEqual(calls.slice(3), ["GET /"]);
+    },
+  );
+}
