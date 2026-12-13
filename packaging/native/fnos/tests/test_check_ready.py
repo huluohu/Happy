@@ -6,6 +6,7 @@ import fcntl
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -99,9 +100,77 @@ class CheckReady(unittest.TestCase):
                     self.assertIs(result["workerReportedReady"], True)
                     self.assertIs(result["enabled"], True)
                     ipc.assert_called_once()
+                    # This is a separate explicit operation. No health HTTP
+                    # probe, no owner credentials, and no retry on uncertainty.
+                    process.assert_not_called()
+                    command[0] = "check-owner-status"
+                    data = app / "state"
+                    data.mkdir(mode=0o700)
+                    ca = data / "management-ca.pem"
+                    ipc.reset_mock()
+                    refused()
+                    ipc.assert_not_called()
+                    ca.write_bytes(b"fixture public CA")
+                    ca.chmod(0o600)
+
+                    def probe(argv, **kw):
+                        self.assertEqual(argv, [str(target / "bin/happy"), "owner-enrollment-status",
+                                               "--listen", "127.0.0.1:16666",
+                                               "--management-origin", "https://127.0.0.1:16666",
+                                               "--management-ca", str(ca)])
+                        self.assertEqual(kw["executable"], "/proc/self/fd/" + str(kw["pass_fds"][0]))
+                        self.assertTrue(os.path.samestat(os.stat(kw["executable"]), (target / "bin/happy").stat()))
+                        self.assertEqual(kw["env"], {"PATH": "/usr/bin:/bin", "LANG": "C"})
+                        self.assertEqual(kw["timeout"], 3)
+                        return subprocess.CompletedProcess(argv, 0, b"owner_enrolled_login_not_checked\n")
+
+                    process.side_effect = probe
+                    ipc.side_effect = [1]
+                    refused()
+                    process.assert_not_called()
+                    for line in ("owner_enrolled_login_not_checked", "owner_enrollment_required",
+                                 "owner_recovery_required"):
+                        ipc.reset_mock()
+                        ipc.side_effect = [0, 0]
+                        process.reset_mock()
+                        process.side_effect = lambda argv, **kw: subprocess.CompletedProcess(
+                            probe(argv, **kw).args, 0, line.encode() + b"\n")
+                        output = io.StringIO()
+                        with contextlib.redirect_stdout(output):
+                            cli(command)
+                        self.assertEqual(json.loads(output.getvalue()), {"ownerStatus": line})
+                        process.assert_called_once()
+                        self.assertEqual([c.args[1] for c in ipc.call_args_list], ["bound", "bound"])
+                    for changed in (ca, marker, cfg / "launch-approval.json", state / "worker.sock"):
+                        def late(argv, **kw):
+                            replace(changed)
+                            return probe(argv, **kw)
+                        process.reset_mock()
+                        process.side_effect = late
+                        ipc.side_effect = [0, 0]
+                        refused()
+                        process.assert_called_once()
+                    for failure in (subprocess.TimeoutExpired("test", 3),
+                                    subprocess.CompletedProcess([], 1, b"owner_recovery_required\n"),
+                                    subprocess.CompletedProcess([], 0, b"owner_recovery_required\nextra")):
+                        process.reset_mock()
+                        process.side_effect = [failure]
+                        ipc.side_effect = [0, 0]
+                        refused()
+                        process.assert_called_once()
+                    process.reset_mock()
+                    process.side_effect = probe
+                    ipc.side_effect = [0, 1]
+                    refused()
+                    process.assert_called_once()
+                    process.reset_mock()
+                    ipc.reset_mock()
                     (cfg / "launch-approval.json").unlink()
                     refused()
-                    ipc.assert_called_once()
+                    ipc.assert_not_called()
+                    command[0] = "check-ready"
+                    refused()
+                    ipc.assert_not_called()
                 finally:
                     os.close(peer)
             process.assert_not_called()

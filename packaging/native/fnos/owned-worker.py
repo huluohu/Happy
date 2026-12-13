@@ -113,6 +113,9 @@ def serve_one(conn, worker, ready=None):
             code = worker.status()
         elif command == b"ready" and ready is not None:
             code = 0 if ready(worker) else 1
+        elif command == b"bound":
+            # Check only this owned child. No HTTP request, PID or address input.
+            code = 0 if owns_management_listener(worker) else 1
         elif command == b"stop":
             code = worker.stop()
         else:
@@ -246,7 +249,7 @@ def active_transition(stack, directory, supervisor, endpoint):
 
 
 def lifetime_request(directory_fd, action, expected_pid=None):
-    if action not in ("status", "stop", "ready"):
+    if action not in ("status", "stop", "ready", "bound"):
         return 1
     state = os.fstat(directory_fd)
     own = (os.geteuid(), os.getegid())
@@ -269,7 +272,7 @@ def lifetime_request(directory_fd, action, expected_pid=None):
             current = os.stat("worker.sock", dir_fd=directory_fd, follow_symlinks=False)
             if (current.st_dev, current.st_ino) != (endpoint.st_dev, endpoint.st_ino):
                 return 1
-            if action in ("status", "ready"):
+            if action in ("status", "ready", "bound"):
                 try:
                     active = active_transition(held, directory_fd, pid, endpoint)
                 except ValueError:
@@ -281,7 +284,7 @@ def lifetime_request(directory_fd, action, expected_pid=None):
             permitted = (b"\x00", b"\x01", b"\x03") if action == "status" else (b"\x00", b"\x01")
             if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or raw not in permitted:
                 return 1
-            if action in ("status", "ready") and raw == b"\x00" and not active():
+            if action in ("status", "ready", "bound") and raw == b"\x00" and not active():
                 return 1
             if action == "stop" and raw == b"\x00":
                 # Do not let a subsequent upgrade race the owner's durable

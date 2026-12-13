@@ -10,6 +10,7 @@ import re
 import runpy
 import secrets
 import stat
+import subprocess
 
 lifecycle = runpy.run_path(str(Path(__file__).with_name("happy-fnos-lifecycle.py")))
 p = lifecycle["load"]("installer-input-preflight")
@@ -17,7 +18,7 @@ worker = lifecycle["load"]("owned-worker")
 REVIEW = "launch-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories")
-ACTIONS = ("preview", "approve", "verify", "check-ready", "revoke", "finish-revoke", "check-upgrade",
+ACTIONS = ("preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
            "approve-upgrade", *DIRECTORY_ACTIONS)
 
 
@@ -114,11 +115,11 @@ def proposal(files, lock, pin, *, revoking=False, preparing=False, verification=
         if verification is not None:
             # Keep the installed release under observation until the launch
             # records are read. Do not extend custody of live app/file trees.
-            held, observed = verification
+            held, observed, launch = verification
             parts = p.components(review["roots"]["target"]["path"])
             installed = p.held_path(held, parts, uid, observed)
             p.need(os.path.samestat(os.fstat(target), os.fstat(installed)), "target changed")
-            p.held_path(held, parts + ("bin", "happy"), uid, observed, regular=True)
+            launch["binary"] = p.held_path(held, parts + ("bin", "happy"), uid, observed, regular=True)
         p.check_preview(raw, env, (digest, size, "x86_64"))
         if verification is not None:
             installed_helpers(held, observed, installed, members, uid, gid)
@@ -418,6 +419,50 @@ def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin,
     return dict(draft, archive=archive, priorApprovalSHA256=approval_pin)
 
 
+def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid, gid):
+    # Observe the same private worker and fixed public CA across one bounded
+    # request. No health request, private TLS input, password or state read.
+    inputs = []
+    data = os.open("state", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=app_fd)
+    stack.callback(os.close, data)
+    lifecycle["private_dir"](data, uid, gid)
+    edges.append((app_fd, "state", data, p.stamp(os.fstat(data))))
+    lifecycle["private_mount"](p, edges[-1], inputs)
+
+    def hold(parent, name):
+        child = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+        stack.callback(os.close, child)
+        info = os.fstat(child)
+        edges.append((parent, name, child, p.stamp(info)))
+        lifecycle["private_mount"](p, edges[-1], inputs)
+        return info
+
+    hold(state, "worker.sock")
+    info = hold(data, "management-ca.pem")
+    p.need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= 1 << 20
+           and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, 0o600),
+           "expected private management CA")
+    message = "owner status unconfirmed"
+    # lifetime_request also checks the socket type, peer and active lease.
+    p.need(worker.lifetime_request(state, "bound") == 0, message)
+    p.unchanged(edges)
+    lifecycle["recheck_mounts"](p, inputs)
+    argv = [target_path + "/bin/happy", "owner-enrollment-status", "--listen", lifecycle["LISTEN"],
+            "--management-origin", lifecycle["ORIGIN"], "--management-ca", app_path + "/state/management-ca.pem"]
+    try:
+        result = subprocess.run(argv, executable=f"/proc/self/fd/{binary}", pass_fds=(binary,),
+                                cwd="/", timeout=3, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+    except subprocess.SubprocessError:
+        raise ValueError(message) from None
+    p.need(result.returncode == 0 and result.stdout in (b"owner_enrolled_login_not_checked\n",
+           b"owner_enrollment_required\n", b"owner_recovery_required\n"), message)
+    p.unchanged(edges)
+    p.need(worker.lifetime_request(state, "bound") == 0, message)
+    lifecycle["recheck_mounts"](p, inputs)
+    return result.stdout[:-1].decode("ascii")
+
+
 def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None):
     p.need(action in ACTIONS, "unknown setup command")
     if action in ("finish-revoke", "approve-upgrade") or (action == "check-upgrade" and approval_pin is not None):
@@ -433,8 +478,10 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         p.need(archive is None and prior_pin is None, "archive options are only for check-upgrade, approve-upgrade or finish-revoke")
     with ExitStack() as stack:
         edges = []
+        launch = {}
         draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS,
-                         verification=(stack, edges) if action in ("verify", "check-ready", "finish-revoke") else None)
+                         verification=(stack, edges, launch) if action in
+                         ("verify", "check-ready", "check-owner-status", "finish-revoke") else None)
         if action == "preview":
             return draft
         if action == "approve":
@@ -541,7 +588,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.unchanged(edges)
                 p.unchanged(seen)
             write_new(fd, APPROVAL, encode(approved))
-        if action in ("verify", "check-ready"):
+        if action in ("verify", "check-ready", "check-owner-status"):
             # Verification may run while the supervisor owns the lifecycle
             # lease. Observe both names without blocking a concurrent revoke.
             for name in (APPROVAL, REVIEW):
@@ -554,9 +601,9 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         current, digest = lifecycle["approval"](fd, p, uid, gid, with_digest=True)
         p.need(current == approved, "approval readback mismatch")
         p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
-        if action in ("verify", "check-ready"):
+        if action in ("verify", "check-ready", "check-owner-status"):
             p.unchanged(edges)
-        if action == "check-ready":
+        if action in ("check-ready", "check-owner-status"):
             # Never take the supervisor's lock. Keep both the original
             # private transition and the approved inputs under observation.
             app = review["roots"]["app"]
@@ -576,6 +623,12 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             p.need(p.read_review(root + "/launch.pending", hashlib.sha256(marker).hexdigest(),
                                  uid, gid, stack, edges) == marker, "invalid launch record")
             p.unchanged(edges)
+            if action == "check-owner-status":
+                mode = owner_status(stack, edges, app_fd, state, launch["binary"], app["path"],
+                                    review["roots"]["target"]["path"], uid, gid)
+                p.need(proposal(files, lock, pin) == draft, "approved inputs changed")
+                p.unchanged(edges)
+                return {"ownerStatus": mode}
             # Same bounded, same-actor request used by launch_and_wait.
             # A positive reply is a point-in-time report, not a login.
             p.need(worker.lifetime_request(state, "ready") == 0, "worker readiness unconfirmed")

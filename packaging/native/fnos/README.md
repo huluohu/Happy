@@ -288,6 +288,16 @@ not an owner login, independent proof of the running build, or continued
 availability. A failure means readiness is unconfirmed; no start, stop,
 repair or retry is performed. `cmd/main status` retains its process semantics.
 
+To check the running package's authentication mode, use
+`setup_happy check-owner-status` in that same approved context. It checks
+the supervisor's listener ownership before and after one HTTPS request
+to the fixed loopback origin with the private installation's public CA.
+`ownerStatus` is `owner_enrolled_login_not_checked`, `owner_enrollment_required`
+or `owner_recovery_required`. The latter two are unexpected for an approved
+launch: reconcile the installation before doing anything else. This does
+not authenticate, initialize or recover an account. A failed check or an
+older supervisor without this operation leaves the mode unknown.
+
 ## Disable future starts before changing a grant, upgrading or uninstalling
 
 Stop Happy with the package manager and check for confirmed stopped status.

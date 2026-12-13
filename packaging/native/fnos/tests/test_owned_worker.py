@@ -294,6 +294,9 @@ class OwnedWorkerTest(unittest.TestCase):
                     serve_one(b, worker)
                     return a.recv(1)
             self.assertEqual(request(b"status"), b"\x00")
+            for bound, reply in ((False, b"\x01"), (True, b"\x00")):
+                with patch.dict(serve_one.__globals__, owns_management_listener=lambda w: w is worker and bound):
+                    self.assertEqual(request(b"bound"), reply)
             self.assertEqual(request(b"bogus"), b"\x01")
             self.assertEqual(request(b"stop"), b"\x00")
             self.assertEqual(request(b"status"), b"\x03")
