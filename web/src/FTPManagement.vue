@@ -267,8 +267,12 @@ const bindings = computed(() =>
       }) ?? []),
 );
 type Binding = (typeof bindings.value)[number];
+// One inventory, one selected username, at most one observation per listener.
+// Only explicit state reads can use this correlation; never restore a review.
+const accountReads = new Map<Binding, FTPAccountResult>();
 let accountController: AbortController | null = null;
 function clearAccount() {
+  accountReads.clear();
   accountController?.abort();
   accountController = null;
   accountBusy.value = false;
@@ -283,7 +287,12 @@ async function accountCall(
   expected?: FTPAccountResult,
 ) {
   const origin = { ...props.currentContext() };
-  const prior = account.value?.subjectId === row.subject ? account.value : null;
+  const prior =
+    account.value?.subjectId === row.subject
+      ? account.value
+      : action === "state"
+        ? (accountReads.get(row) ?? null)
+        : null;
   if (
     !row.live ||
     !bindings.value.includes(row) ||
@@ -333,10 +342,20 @@ async function accountCall(
       result.state === "pending" && prior?.reviewId
         ? { ...result, reviewId: prior.reviewId }
         : result;
+    if (account.value.state !== "review")
+      accountReads.set(row, account.value);
     accountUnknown.value = "";
   } catch (e) {
     if (!valid()) return;
     // Preserve original receipt identity, never the ability to repeat an uncertain action.
+    if (prior?.state === "review") {
+      accountReads.set(row, {
+        ...row.target,
+        runId: prior.runId,
+        reviewId: prior.reviewId,
+        state: "pending",
+      });
+    }
     account.value = prior;
     accountUnknown.value = row.subject;
     if (e instanceof APIError) report(e, origin);

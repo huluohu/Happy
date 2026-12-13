@@ -2183,7 +2183,7 @@ test("FTPS reload retires even an unsubmitted selected key on relock", async (t)
   assert.ok(x.calls.every((c) => c.path === "ftp/status"));
 });
 
-async function subjectFixture(t: import("node:test").TestContext) {
+async function subjectFixture(t: import("node:test").TestContext, sibling = false) {
   const record = await savedFixture();
   const target = {
     name: record.name,
@@ -2205,10 +2205,13 @@ async function subjectFixture(t: import("node:test").TestContext) {
       if (current && !current()) throw Error("stale");
       return action();
     },
-    request: async (path: string) => {
+    request: async (path: string, body: any) => {
       if (path === "ftp/account-state") {
+        if (sibling && body.name === "second")
+          return { ...body, runId: "3".repeat(48), state: "available" };
         const snapshot = { ...status };
-        if (snapshot.state === "pending") delete snapshot.reviewId;
+        if (snapshot.state === "pending" || snapshot.state === "available")
+          delete snapshot.reviewId;
         return snapshot;
       }
       if (path === "ftp/account-preview")
@@ -2230,18 +2233,36 @@ async function subjectFixture(t: import("node:test").TestContext) {
   });
   t.after(() => x.view.app.unmount());
   await flush();
-  x.setModule(
-    savedStatus({
-      ...record,
-      enabled: true,
-      runtime: "listening",
-      address: record.config.ControlListen,
-      subjects: [
-        ...record.subjects,
-        { username: "bob", subjectId: "ftpsub-" + "7".repeat(32) },
-      ],
-    }),
-  );
+  const inventory = savedStatus({
+    ...record,
+    enabled: true,
+    runtime: "listening",
+    address: record.config.ControlListen,
+    subjects: [
+      ...record.subjects,
+      { username: "bob", subjectId: "ftpsub-" + "7".repeat(32) },
+    ],
+  });
+  if (sibling) {
+    const resourceId = "ftp-" + "8".repeat(32);
+    const address = "127.0.0.1:24100";
+    inventory.services.push({
+      ...inventory.services[0],
+      name: "second",
+      resourceId,
+      digest: "8".repeat(64),
+      address,
+      config: {
+        ...record.config,
+        ServiceID: resourceId,
+        ControlListen: address,
+        PassiveFirst: 24101,
+        PassiveLast: 24108,
+      },
+      subjects: [{ username: "alice", subjectId: "ftpsub-" + "8".repeat(32) }],
+    });
+  }
+  x.setModule(inventory);
   await click(x.host.id("ftp-refresh"));
   await set(x.host.id("ftp-subject-scope"), "alice");
   const step = (action: string) =>
@@ -2350,3 +2371,44 @@ test("FTPS account approval expiration is checked at dispatch", async (t) => {
   assert.equal(calls().length, 2);
   assert.ok(!present("suspend"));
 });
+
+for (const first of ["lost", "draining", "suspended"]) {
+  test("FTPS sibling read retains only original suspension evidence: " + first, async (t) => {
+    const { x, step, calls, present, update, lose, runId, reviewId, target } =
+      await subjectFixture(t, true);
+    const confirm = x.host.id("ftp-account-suspend-" + target.name).props.onClick;
+    if (first === "lost") lose();
+    await step("suspend");
+    if (first === "suspended") {
+      update({ state: "suspended" });
+      await step("state");
+    }
+    assert.ok(present(first === "lost" ? "unknown" : first));
+    const other = async () => {
+      await click(x.host.id("ftp-account-state-second"));
+      assert.equal(x.host.id("ftp-account-preview-second").props.disabled, false);
+      assert.ok(!present("suspend") && !present("suspended"));
+    };
+    await other();
+    update({ state: "suspended", runId: "4".repeat(48) });
+    await step("state");
+    assert.ok(present("unknown") && !present("suspended"));
+    await other();
+    update({ runId, reviewId: "5".repeat(48) });
+    await step("state");
+    assert.ok(present("unknown") && !present("suspended"));
+    await other();
+    update({ reviewId });
+    await step("state");
+    assert.ok(present("suspended") && !present("preview"));
+    await confirm();
+    await flush();
+    assert.equal(calls().filter((c) => c.path !== "ftp/account-state").length, 2);
+    // An explicit inventory refresh starts a new observation, never a replay.
+    await click(x.host.id("ftp-refresh"));
+    await set(x.host.id("ftp-subject-scope"), "alice");
+    update({ state: "available", runId: "4".repeat(48) });
+    await step("state");
+    assert.ok(present("preview") && !present("suspend"));
+  });
+}
