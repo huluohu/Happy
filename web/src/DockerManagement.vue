@@ -66,7 +66,7 @@ const status = ref<DockerStatus | null>(null),
   review = ref<DockerReview | null>(null),
   selected = ref(""),
   busy = ref(false),
-  error = ref<"invalid" | "failed" | null>(null),
+  error = ref<"invalid" | "failed" | "expired" | null>(null),
   invalidRecovery = ref(false),
   checkedDurable = ref(""),
   evidence = ref<DockerEvidence[]>([]),
@@ -213,6 +213,35 @@ function clearObservation() {
   resources.value = null;
   resourceError.value = false;
 }
+// Only an undispatched approval owns a live reviewContext. Once the
+// dispatch hook runs, expiry must not touch its evidence or receipt read.
+function expireUnsent(r: DockerReview) {
+  if (review.value !== r || !reviewContext.value) return;
+  epoch++;
+  controller?.abort();
+  controller = null;
+  busy.value = false;
+  reviewContext.value = null;
+  review.value = null;
+  clearObservation();
+  error.value = "expired";
+}
+watch(
+  [review, reviewContext],
+  ([r, context], _previous, onCleanup) => {
+    if (!r || !context) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const checkDeadline = () => {
+      if (review.value !== r || reviewContext.value !== context) return;
+      const left = Date.parse(r.expires) - Date.now();
+      if (left <= 0) expireUnsent(r);
+      else timer = setTimeout(checkDeadline, Math.min(left, 120000));
+    };
+    onCleanup(() => clearTimeout(timer));
+    checkDeadline();
+  },
+  { flush: "sync" },
+);
 function invalidate() {
   epoch++;
   controller?.abort();
@@ -554,12 +583,12 @@ async function execute() {
     !writable.value ||
     !review.value ||
     !reviewContext.value ||
-    !sameDockerContext(reviewContext.value, snapshot()) ||
-    Date.parse(review.value.expires) <= Date.now()
+    !sameDockerContext(reviewContext.value, snapshot())
   )
     return;
-  const r = review.value,
-    e = dockerEvidence(r, snapshot()),
+  const r = review.value;
+  if (Date.parse(r.expires) <= Date.now()) return expireUnsent(r);
+  const e = dockerEvidence(r, snapshot()),
     a = start();
   let sent = false,
     original: DockerEvidence = e;
@@ -572,7 +601,10 @@ async function execute() {
   try {
     const raw = await props.request("execute", body, a.c, a.signal, () => {
       check(a, true);
-      if (Date.parse(r.expires) <= Date.now()) throw Error("docker_expired");
+      if (Date.parse(r.expires) <= Date.now()) {
+        expireUnsent(r);
+        throw Error("docker_expired");
+      }
       evidence.value = mergeDockerRecovery(evidence.value, [e]);
       sent = true;
       // A lost response cannot prove that the engine stayed in its old state.

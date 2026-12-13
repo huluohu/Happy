@@ -67,6 +67,7 @@ function setup(options: any = {}) {
     {
       randomUUID: () => "12345678-1234-4234-8234-123456789abc",
       components: ["./ApprovalReview.vue"],
+      globals: options.clock,
     },
   );
   const view = host.mount("DockerManagement.vue", {
@@ -1301,3 +1302,81 @@ test("Docker local abandonment during a read hold does not queue cancellation or
   assert.equal(x.events.length, 0);
   assert.equal(x.dispatched, false);
 });
+
+for (const stage of [
+  "idle",
+  "late click",
+  "queued",
+  "late dispatch",
+  "dispatched",
+]) {
+  test("Docker expires only unsent approvals: " + stage, async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let timer: (() => void) | undefined;
+    const x = setup({
+      clock: {
+        setTimeout(fn: () => void) {
+          timer = fn;
+          return fn;
+        },
+        clearTimeout(fn: () => void) {
+          if (timer === fn) timer = undefined;
+        },
+      },
+      beforeDispatch: ["queued", "late dispatch"].includes(stage)
+        ? () => hold
+        : undefined,
+      afterDispatch: stage === "dispatched" ? () => hold : undefined,
+      receiptFail: stage === "dispatched",
+    });
+    t.after(() => {
+      release();
+      x.view.app.unmount();
+    });
+    await prepare(x);
+    const original = timer;
+    const pending = ["queued", "late dispatch", "dispatched"].includes(stage)
+      ? execute(x)
+      : undefined;
+    await flush();
+    now += 60000;
+    if (stage === "late click") await execute(x);
+    else if (stage !== "late dispatch") original?.();
+    release();
+    await pending;
+    await flush();
+    if (stage === "dispatched") {
+      assert.equal(x.dispatched, true);
+      assert.deepEqual(x.mutationStates.at(-1), [false, true, false]);
+      assert.ok(x.host.id("docker-review"));
+      assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+      assert.equal(x.calls.at(-1).action, "receipt");
+      return;
+    }
+    assert.deepEqual(x.mutationStates.at(-1), [false, false, false]);
+    assert.equal(x.events.length, 0);
+    assert.equal(x.dispatched, false);
+    assert.equal(
+      x.calls.some((c) => c.action === "cancel" || c.action === "receipt"),
+      false,
+    );
+    assert.equal(
+      x.host.nodes().some((n) => n.props.id === "docker-review"),
+      false,
+    );
+    assert.ok(x.host.id("docker-error"));
+    assert.equal(x.host.id("docker-preview").props.disabled, true);
+    assert.equal(x.host.id("docker-inspect").props.disabled, false);
+    await prepare(x);
+    original?.();
+    await flush();
+    assert.ok(x.host.id("docker-review"));
+    await execute(x);
+    assert.equal(x.settled.length, 1);
+  });
+}

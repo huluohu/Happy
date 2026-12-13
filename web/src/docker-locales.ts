@@ -41,6 +41,8 @@ const en = {
   verify: "Check original receipt",
   failed:
     "This step could not be verified. Preserve the original receipt and check again.",
+  expired:
+    "Review expired without sending the action. Inspect the container again.",
   invalid: "Select an approved target and inspect it first.",
   impact:
     "This changes the exact approved container. Stop uses a three-second grace period.",
@@ -89,6 +91,7 @@ export const dockerMessages: Record<Locale, Copy> = {
     unknownChecked: "已核查原始回执，结果仍未知。",
     verify: "核查原始回执",
     failed: "本步骤未能核实。保留原回执后再次核查。",
+    expired: "确认已过期，操作未发送。请重新检查容器。",
     invalid: "请选择批准的目标并先检查。",
     impact: "将改变已批准的精确容器。停止使用三秒宽限期。",
     cancel: "取消等待步骤",
@@ -133,6 +136,7 @@ export const dockerMessages: Record<Locale, Copy> = {
     unknownChecked: "已核查原始回執，結果仍未知。",
     verify: "核查原始回執",
     failed: "本步驟未能核實。保留原回執後再次核查。",
+    expired: "確認已過期，操作未送出。請重新檢查容器。",
     invalid: "請選擇批准的目標並先檢查。",
     impact: "將改變已批准的精確容器。停止使用三秒寬限期。",
     cancel: "取消等待步驟",
@@ -177,6 +181,7 @@ export const dockerMessages: Record<Locale, Copy> = {
     unknownChecked: "原執已核，結果猶未明。",
     verify: "核原回執",
     failed: "此步未核實。留原回執，再核之。",
+    expired: "所核已逾期，令未發。請再察容器。",
     invalid: "擇已准目標，先察之。",
     impact: "將變更已准容器。停止寬限三秒。",
     cancel: "撤待行步驟",
@@ -223,6 +228,8 @@ export const dockerMessages: Record<Locale, Copy> = {
     verify: "Vérifier le reçu original",
     failed:
       "Cette étape n’a pas pu être vérifiée. Conservez le reçu original et vérifiez à nouveau.",
+    expired:
+      "La confirmation a expiré sans envoi de la commande. Inspectez à nouveau le conteneur.",
     invalid: "Sélectionnez une cible approuvée et inspectez-la.",
     impact:
       "Modifie le conteneur approuvé. Le délai d’arrêt est de trois secondes.",
@@ -272,6 +279,8 @@ export const dockerMessages: Record<Locale, Copy> = {
     verify: "Kontroli originalan kvitancon",
     failed:
       "La paŝo ne estis konfirmita. Konservu la originalan kvitancon kaj rekontrolu.",
+    expired:
+      "La konfirmo eksvalidiĝis. Neniu komando estis sendita. Reinspektu la ujon.",
     invalid: "Elektu aprobitan celon kaj unue kontrolu ĝin.",
     impact: "Ŝanĝos la aprobitan ujon. Halto havas tri-sekundan prokraston.",
     cancel: "Nuligi atendantan paŝon",
