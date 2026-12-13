@@ -447,6 +447,67 @@ class NativeDistribution(unittest.TestCase):
                             fixture.export(oci=oci, alias=(arch, key))
                         self.assertFalse((fixture.root / 'bin/packages/happy-docker-v1').exists())
 
+    def check_private_transfer(self, *, oci, mask):
+        import shutil
+        previous = os.umask(mask)
+        try:
+            pair, _ = self.export(oci=oci)
+        finally:
+            self.assertEqual(os.umask(previous), mask)
+        source = self.root / 'bin/packages/happy-docker-v1'
+        self.assertEqual(source.stat().st_mode & 0o777, 0o700)
+        receipt = source / 'docker-pair.json'
+        pin = hashlib.sha256(receipt.read_bytes()).hexdigest()
+        # Copy precisely the supported trio with modes intact. OCI extras
+        # stay on the producer, and the producer paths become unavailable.
+        folder = self.root / 'received'
+        folder.mkdir(mode=0o700)
+        for name in (receipt.name, 'happy-linux-amd64.tar', 'happy-linux-arm64.tar'):
+            shutil.copy2(source / name, folder / name)
+        source.rename(source.with_name('offline'))
+        receive = runpy.run_path(str(ROOT / 'scripts/verify-platform-cohort.py'))['received_docker']
+        local = folder / receipt.name
+        trust = (pin, 'example/happy')
+        rows, identity, _ = receive(local, trust, pair)
+        self.assertEqual(identity['binaries'], pair['binaries'])
+        for row in rows:
+            result = subprocess.run([
+                sys.executable, '-IB', str(ROOT / 'scripts/pin-docker-native.py'),
+                '--pair', str(local), '--pair-sha256', pin, '--repository', trust[1],
+                '--revision', self.rev, '--arch', row['architecture'], '--inspect-before-load',
+            ], capture_output=True, timeout=8)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['archiveSHA256'], row['sha256'])
+        local.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, 'private Docker handoff'):
+            receive(local, trust, pair)
+
+    @linux_oci
+    def test_private_transfer_classic(self):
+        self.check_private_transfer(oci=False, mask=0o022)
+
+    @linux_oci
+    def test_private_transfer_oci(self):
+        self.check_private_transfer(oci=True, mask=0o002)
+
+    @linux_oci
+    def test_private_transfer_never_replaces_existing_receipt(self):
+        held = []
+
+        def occupy(first):
+            receipt = first.with_name('docker-pair.json')
+            receipt.write_bytes(b'occupied')
+            receipt.chmod(0o644)
+            stream = receipt.open('rb')
+            self.addCleanup(stream.close)
+            held.append(stream)
+
+        with self.assertRaises(FileExistsError):
+            self.export(on_arm=occupy)
+        self.assertEqual(held[0].read(), b'occupied')
+        self.assertEqual(os.fstat(held[0].fileno()).st_mode & 0o777, 0o644)
+        self.assertFalse((self.root / 'bin/packages/happy-docker-v1').exists())
+
     def test_inspect_before_loading_untagged_pair(self):
         pair, _ = self.export()
         directory = self.root / "bin/packages/happy-docker-v1"

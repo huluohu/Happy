@@ -296,6 +296,11 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
     # Publish only Docker-save pairs that the local pre-load review accepts.
     # Never strip names from an export or retag a host image.
     require_untagged = runpy.run_path(str(Path(__file__).with_name('pin-docker-native.py')))['require_untagged']
+    # Preserve the receiver's private trio across a mode-preserving copy,
+    # regardless of the producer's group-sharing defaults. Keep O_EXCL.
+    def private_member(path, flags):
+        return os.open(path, flags, 0o600)
+
     output.mkdir(mode=0o700)
     rows = []
     for arch, product in products.items():
@@ -305,7 +310,7 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
         with tempfile.TemporaryFile(dir=output) as context:
             write_context(ROOT, revision, arch, product, context,
                           frp=archives[arch] if archives is not None else None)
-            with path.open('xb') as dest:
+            with open(path, 'xb', opener=private_member) as dest:
                 subprocess.run(build_argv(revision, plan['source'], arch, product,
                                           source_epoch=source['sourceDateEpoch'], bundled=archives is not None),
                                cwd=ROOT, stdin=context, stdout=dest, check=True)
@@ -326,7 +331,7 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
             row['path'] = str(publish / Path(row['path']).name)
     result = dict(source=revision, tree=source['sourceTree'], artifacts=rows,
                   binaries={arch: p['sha256'] for arch, p in products.items()})
-    with (output / 'docker-pair.json').open('x') as receipt:
+    with open(output / 'docker-pair.json', 'x', opener=private_member) as receipt:
         json.dump(result, receipt, sort_keys=True)
     if publish is not None:
         # Last readback in the private stage, before the no-replace rename.
