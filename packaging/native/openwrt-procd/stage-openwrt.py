@@ -154,7 +154,7 @@ def upgrade_kind(prior, init_digest, helper_digest):
 
 def verify_upgrade(archive, approved_archive, target, installed_binary, installed_init, installed_split_reader):
     """Check copied, explicitly supplied artifacts. Never extract or write them."""
-    receipt, _, _ = _checked_upgrade(archive, approved_archive, target, installed_binary,
+    receipt, _, _, _ = _checked_upgrade(archive, approved_archive, target, installed_binary,
                                      installed_init, installed_split_reader)
     return receipt
 
@@ -232,12 +232,12 @@ def _checked_upgrade(archive, approved_archive, target, installed_binary, instal
     receipt = {"archiveSha256": approved_archive, "target": target, "installedBinarySha256": old,
                "installedInitSha256": init, "installedSplitReaderSha256": helper,
                "replacementBinarySha256": new, "deviceQualification": "not-run"}
-    return receipt, payload, observed
+    return receipt, payload, observed, installed
 
 
 def prepare_upgrade(archive, approved_archive, target, installed_binary, installed_init,
-                    installed_split_reader, replacement, output):
-    """Publish only the already-checked in-memory ELF, never tar-supplied paths."""
+                    installed_split_reader, replacement, output, *, retain_previous=None):
+    """Publish only the already-checked in-memory programs, never tar-supplied paths."""
     import ctypes
     import sys
     if (sys.platform != "linux" or os.geteuid() == 0 or not SHA256.fullmatch(replacement)
@@ -259,37 +259,45 @@ def prepare_upgrade(archive, approved_archive, target, installed_binary, install
         info = os.fstat(parent)
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
             raise ValueError("expected private 0700 output parent")
-        receipt, payload, observed = _checked_upgrade(*args)
+        receipt, payload, observed, installed = _checked_upgrade(*args)
         if receipt["replacementBinarySha256"] != replacement:
             raise ValueError("replacement ELF differs from independent approval")
+        programs = {"payload": payload}
+        if retain_previous is not None:
+            if receipt["installedBinarySha256"] != retain_previous:
+                raise ValueError("previous ELF differs from independent approval")
+            programs["previous"] = installed
+            receipt["retainedPreviousSha256"] = retain_previous
         with tempfile.TemporaryDirectory(prefix=".happy-upgrade-", dir=output.parent) as tmp:
             ready = Path(tmp) / "ready"
-            folder = ready / "payload"
             ready.mkdir(mode=0o700)
-            folder.mkdir(mode=0o700)
-            candidate = folder / "happy"
-            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-            try:
-                os.fchmod(fd, 0o600)
-                if os.write(fd, payload) != len(payload):
-                    raise ValueError("incomplete staged ELF")
-                os.fsync(fd)
-                held = os.fstat(fd)
-                if held.st_nlink != 1 or stat.S_IMODE(held.st_mode) != 0o600 or held.st_size != len(payload):
-                    raise ValueError("unsafe or incomplete staged ELF")
-                observed.append((candidate, input_stamp(held)))
-                os.lseek(fd, 0, os.SEEK_SET)
-                for offset in range(0, len(payload), 65536):
-                    if os.read(fd, 65536) != payload[offset:offset + 65536]:
-                        raise ValueError("staged ELF readback differs")
-            finally:
-                os.close(fd)
-            for directory, member in ((folder, candidate), (ready, folder)):
+            for name, content in programs.items():
+                folder = ready / name
+                folder.mkdir(mode=0o700)
+                candidate = folder / "happy"
+                fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+                try:
+                    os.fchmod(fd, 0o600)
+                    if os.write(fd, content) != len(content):
+                        raise ValueError("incomplete staged ELF")
+                    os.fsync(fd)
+                    held = os.fstat(fd)
+                    if held.st_nlink != 1 or stat.S_IMODE(held.st_mode) != 0o600 or held.st_size != len(content):
+                        raise ValueError("unsafe or incomplete staged ELF")
+                    observed.append((candidate, input_stamp(held)))
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    for offset in range(0, len(content), 65536):
+                        if os.read(fd, 65536) != content[offset:offset + 65536]:
+                            raise ValueError("staged ELF readback differs")
+                finally:
+                    os.close(fd)
+            directories = [(ready / name, {"happy"}) for name in programs]
+            for directory, members in [*directories, (ready, set(programs))]:
                 fd = os.open(directory, flags)
                 try:
                     held = os.fstat(fd)
                     if (stat.S_IMODE(held.st_mode) != 0o700 or held.st_uid != os.geteuid()
-                            or os.listdir(fd) != [member.name]):
+                            or set(os.listdir(fd)) != members):
                         raise ValueError("unexpected staged layout")
                     observed.append((directory, input_stamp(held)))
                     os.fsync(fd)
@@ -363,11 +371,13 @@ class SingleInput(argparse.Action):
 
 def verify_main(argv, *, prepare=False):
     option = "--prepare-upgrade" if prepare else "--verify-upgrade"
-    description = ("Stage only the verified replacement in a new private directory; never install it."
+    description = ("Stage the verified replacement and optionally the previous program; never install either."
                    if prepare else "Verify an OpenWrt upgrade and copied installed files without extracting.")
     parser = argparse.ArgumentParser(description=description, prog="stage-openwrt.py " + option, allow_abbrev=False)
     if prepare:
         parser.add_argument("--replacement-sha256", action=SingleInput, required=True)
+        parser.add_argument("--retain-previous-sha256", action=SingleInput,
+                            help="Also keep previous/happy using a separately approved predecessor digest")
         parser.add_argument("--output", action=SingleInput, required=True, type=Path)
     parser.add_argument("--archive", action=SingleInput, required=True, type=Path)
     parser.add_argument("--archive-sha256", action=SingleInput, required=True)
@@ -379,7 +389,8 @@ def verify_main(argv, *, prepare=False):
     try:
         inputs = (args.archive, args.archive_sha256, args.target, args.installed_binary,
                   args.installed_init, args.installed_split_reader)
-        result = (prepare_upgrade(*inputs, args.replacement_sha256, args.output)
+        result = (prepare_upgrade(*inputs, args.replacement_sha256, args.output,
+                                  retain_previous=args.retain_previous_sha256)
                   if prepare else verify_upgrade(*inputs))
     except (OSError, ValueError) as error:
         parser.exit(1, f"OpenWrt upgrade verification rejected: {error}\n")

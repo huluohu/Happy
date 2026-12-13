@@ -650,8 +650,14 @@ python3 packaging/native/openwrt-procd/stage-openwrt.py --verify-upgrade \
 新程序的 SHA-256 必须来自独立核准的构建记录，不能从待验归档自行取值。
 归档及三份现场副本须为无链接的绝对路径；目标须为本人所有、权限 0700 的目录中的
 新绝对路径，文件系统支持 `renameat2(RENAME_NOREPLACE)`。工具从同一次核验的内存数据
-只写入固定的 `payload/happy`，回读字节后整目录发布。文件权限为 0600，不可直接执行；
+默认只写入固定的 `payload/happy`，回读字节后整目录发布。文件权限为 0600，不可直接执行；
 不会安装、停服、启动或变更原件。仅使用成功返回的候选，失败时先核对现有目录，不要覆盖重试。
+如需留存原程序，给 `--prepare-upgrade` 另加
+`--retain-previous-sha256 "$APPROVED_INSTALLED_SHA256"`。必须使用独立批准的原程序摘要。
+工具将同一次读取核验过的原程序副本写入 `previous/happy`（0600），和新程序一起回读、
+同步并整目录发布。成功时输出 `retainedPreviousSha256`。这只保留程序，不备份配置、
+状态或用户文件，不保证旧程序能读取更新后的数据，也不提供自动降级。由 opkg 或 apk
+管理的安装应使用原包管理流程，不要用这两个文件覆盖。
 原 `--verify-upgrade` 仍只读。
 
 更新前，仍需在目标只读核对 `sha256sum /usr/sbin/happy /etc/init.d/happy /usr/libexec/happy/openwrt-split-uci.uc`，

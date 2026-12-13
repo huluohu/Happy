@@ -225,6 +225,74 @@ class UpgradeVerification(unittest.TestCase):
                                  [0o700, 0o700, 0o600])
                 self.assertEqual(self.archive.read_bytes(), before)
 
+    def test_optional_previous_is_the_same_verified_copy_for_both_targets(self):
+        import json
+        for target, machine in stage.MACHINES.items():
+            old = executable(machine)
+            new = old + b"next"
+            self.installed.write_bytes(old)
+            self.candidate.write_bytes(new)
+            self.archive = self.root / (target + ".tar.gz")
+            stage.build(self.candidate, digest(new), target, self.archive, upgrade_from=digest(old))
+            out = self.root / target
+            with self.subTest(target=target), mock.patch.object(stage, "read_input", wraps=stage.read_input) as reads:
+                receipt = json.loads(self.prepare(target=target, approved=digest(self.archive.read_bytes()),
+                                                  output=out, extra=["--retain-previous-sha256", digest(old)]))
+                self.assertEqual(sum(c.args[0] == self.installed for c in reads.call_args_list), 1)
+                self.assertEqual(receipt["retainedPreviousSha256"], digest(old))
+                self.assertEqual(set(out.iterdir()), {out / "payload", out / "previous"})
+                for name, raw in (("payload", new), ("previous", old)):
+                    folder = out / name
+                    item = folder / "happy"
+                    self.assertEqual(list(folder.iterdir()), [item])
+                    self.assertEqual(item.read_bytes(), raw)
+                    self.assertEqual(folder.stat().st_mode & 0o7777, 0o700)
+                    self.assertEqual(item.stat().st_mode & 0o7777, 0o600)
+                    self.assertFalse(item.samefile(self.installed))
+                self.assertEqual(self.installed.read_bytes(), old)
+
+    def test_optional_previous_must_be_independently_approved(self):
+        flag = "--retain-previous-sha256"
+        pin = digest(self.installed.read_bytes())
+        for extra, rc in (([flag, ""], 1), ([flag, digest(self.candidate.read_bytes())], 1),
+                          ([flag, pin, flag+"="+pin], 2)):
+            with self.subTest(extra=extra), mock.patch.object(stage.os, "write") as writer, self.assertRaises(SystemExit) as refused:
+                self.prepare(extra=extra)
+            self.assertEqual(refused.exception.code, rc)
+            writer.assert_not_called()
+            self.assertFalse((self.root / "ready").exists())
+
+    def test_previous_failure_never_publishes_a_partial_pair(self):
+        old = self.installed.read_bytes()
+        write = os.write
+        for event in ("short", "changed", "source", "race"):
+            out = self.root / event
+
+            def change(fd, raw):
+                if raw == old:
+                    if event == "short":
+                        return write(fd, raw[:-1])
+                    if event == "changed":
+                        return write(fd, b"x" * len(raw))
+                    if event == "source":
+                        newer = self.root / "different"
+                        newer.write_bytes(old)
+                        newer.replace(self.installed)
+                    if event == "race":
+                        out.mkdir(mode=0o700)
+                        self.existing = out.stat()
+                return write(fd, raw)
+
+            with self.subTest(event=event), mock.patch.object(stage.os, "write", side_effect=change) as calls:
+                with self.assertRaises(SystemExit):
+                    self.prepare(output=out, extra=["--retain-previous-sha256", digest(old)])
+                self.assertEqual(calls.call_count, 2)
+                if event == "race":
+                    self.assertTrue(os.path.samestat(self.existing, out.stat()))
+                    self.assertEqual(list(out.iterdir()), [])
+                else:
+                    self.assertFalse(out.exists())
+
     def test_prepare_refuses_wrong_pins_target_duplicate_and_unapproved_layout(self):
         for options in (dict(approved="a"*64), dict(replacement="b"*64), dict(target="linux-arm64"),
                         dict(extra=["--replacement-sha256", "a"*64]), dict(extra=["--out", "alias"])):
