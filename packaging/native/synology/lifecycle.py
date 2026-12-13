@@ -466,7 +466,7 @@ def version_parts(text):
     return features + [0]*(3-len(features)), build
 
 
-def removal_grant(app, lock, hook, pin, check_upgrade=None):
+def removal_grant(app, lock, hook, pin, check_lease=None):
     # DSM calls preupgrade from the incoming package. Only the outgoing
     # package can identify which grant it is entitled to withdraw.
     directory = os.open("happy", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=lock)
@@ -489,8 +489,8 @@ def removal_grant(app, lock, hook, pin, check_upgrade=None):
             current = os.stat("enable", dir_fd=directory, follow_symlinks=False)
             require(os.path.samestat(seen, current) and current.st_ctime_ns == seen.st_ctime_ns)
             if hook == "postuninst":
-                if check_upgrade is not None:
-                    check_upgrade()
+                if check_lease is not None:
+                    check_lease()
                 os.unlink("enable", dir_fd=directory)
                 os.fsync(directory)
     finally:
@@ -529,7 +529,7 @@ def check_outgoing_media(app, target, pin, state):
         require(os.path.samestat(initial, final) and initial.st_ctime_ns == final.st_ctime_ns)
 
 
-def upgrade_removal_grant(app, lock, hook, pin, target):
+def locked_removal_grant(app, lock, hook, pin, target, *, upgrading):
     # A stopped monitor does not exclude a local owner-maintenance command.
     # Match core.lockState, but do not create locks for old installations.
     # DSM runs separate callbacks. This lease only covers the current hook;
@@ -551,7 +551,8 @@ def upgrade_removal_grant(app, lock, hook, pin, target):
             try:
                 fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                print("Happy upgrade refused: application state is busy; finish local maintenance and retry.",
+                action = "upgrade" if upgrading else "uninstall"
+                print(f"Happy {action} refused: application state is busy; finish local maintenance and retry.",
                       file=sys.stderr)
                 raise
 
@@ -565,7 +566,7 @@ def upgrade_removal_grant(app, lock, hook, pin, target):
             # A staged grant belongs to the installed binary. Once replaced,
             # it cannot be finished, and the new package cannot grant afresh.
             # Match check_fresh_slot without treating any name as approval.
-            if hook in ("preupgrade", "preuninst") and any(
+            if upgrading and hook in ("preupgrade", "preuninst") and any(
                     n.startswith(".launch-") for n in os.listdir(directory)):
                 print("Happy upgrade refused: review the pending manual launch with the installed package "
                       "before upgrading. Keep Happy stopped.", file=sys.stderr)
@@ -573,7 +574,7 @@ def upgrade_removal_grant(app, lock, hook, pin, target):
 
         check()
         removal_grant(app, lock, hook, pin, check)
-        if hook == "preuninst":
+        if upgrading and hook == "preuninst":
             try:
                 check_outgoing_media(app, target, pin, state)
             except Exception:
@@ -688,10 +689,8 @@ def main(hook, pin, version, args):
         # DSM pre-hooks are checks only. Never enqueue a status request
         # against a live monitor; still test the lease if no marker exists.
         require(service(app, "check-stopped") == 3)
-        if phase == "UPGRADE" and hook in ("preupgrade", "preuninst", "postuninst"):
-            upgrade_removal_grant(app, lock, hook, pin, target)
-        elif hook in ("preuninst", "postuninst"):
-            removal_grant(app, lock, hook, pin)
+        if hook in ("preupgrade", "preuninst", "postuninst"):
+            locked_removal_grant(app, lock, hook, pin, target, upgrading=phase == "UPGRADE")
         elif hook in ("postinst", "postupgrade"):
             product(target, pin).close()
             require(not os.path.lexists(app/"enable"))

@@ -319,6 +319,37 @@ exec /bin/sleep 40
             self.assertEqual(self.invoke("preupgrade"), 0, old)
         self.assertEqual({p.name:p.read_bytes() for p in self.app.iterdir()}, before)
 
+    def test_uninstall_refuses_busy_local_maintenance_and_preserves_files(self):
+        self.install()
+        self.enroll()
+        disk = self.base/"user disk"
+        disk.mkdir()
+        sentinel = disk/"keep"
+        sentinel.write_bytes(b"unchanged")
+        self.registration(disk)
+        lock = self.app/"state.json.lock"
+        self.assertEqual(self.invoke("preuninst"), 0)
+        self.assertFalse(lock.exists())
+        lock.touch(mode=0o600)
+
+        def snapshot():
+            return {p: (p.stat().st_ino, p.stat().st_ctime_ns, p.read_bytes())
+                    for p in [*self.app.iterdir(), sentinel]}
+
+        before = snapshot()
+        with lock.open("r+b") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for hook in ("preuninst", "postuninst"):
+                with self.subTest(hook=hook):
+                    self.assertEqual(self.invoke(hook), 4)
+                    self.assertEqual(snapshot(), before)
+        # No mounted media is required for ordinary uninstallation.
+        self.assertEqual(self.invoke("preuninst"), 0)
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(self.invoke("postuninst"), 0)
+        del before[self.app/"enable"]
+        self.assertEqual(snapshot(), before)
+
     def test_upgrade_waits_for_local_maintenance_without_touching_owner_state(self):
         self.install()
         path = self.app/"state.json.lock"
@@ -344,6 +375,12 @@ exec /bin/sleep 40
         self.assertEqual({p.name:p.read_bytes() for p in self.app.iterdir()}, before)
 
     def test_upgrade_holds_local_maintenance_lock_through_grant_withdrawal(self):
+        self.check_withdrawal_lease("UPGRADE")
+
+    def test_uninstall_holds_local_maintenance_lock_through_grant_withdrawal(self):
+        self.check_withdrawal_lease("UNINSTALL")
+
+    def check_withdrawal_lease(self, phase):
         self.install()
         self.enroll()
         path = self.app/"state.json.lock"
@@ -360,10 +397,21 @@ exec /bin/sleep 40
                         raise AssertionError("lock released before grant withdrawal")
 """
         script.write_text(script.read_text().replace(original, probe+original))
-        self.assertEqual(self.invoke("postuninst", "UPGRADE"), 0)
+        self.assertEqual(self.invoke("postuninst", phase), 0)
         self.assertFalse((self.app/"enable").exists())
         with path.open("r+b") as observer:
             fcntl.flock(observer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_uninstall_rejects_ambiguous_existing_lock(self):
+        self.install()
+        self.enroll()
+        grant = self.app/"enable"
+        lock = self.app/"state.json.lock"
+        lock.symlink_to(grant)
+        for hook in ("preuninst", "postuninst"):
+            self.assertEqual(self.invoke(hook), 4)
+            self.assertEqual(grant.read_text(), self.digest+"\n")
+            self.assertTrue(lock.is_symlink())
 
     def test_upgrade_rejects_unverified_maintenance_lock(self):
         self.install()
