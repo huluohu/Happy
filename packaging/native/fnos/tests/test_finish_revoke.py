@@ -117,6 +117,77 @@ class FinishRevocation(unittest.TestCase):
             self.assertEqual((archive / records[0].name).read_bytes(), b"competing record")
             self.assertEqual(pins, {record.name: module["p"].stamp(record.stat()) for record in records})
 
+    def test_finish_revoke_after_approved_upgrade_on_distinct_mounts(self):
+        parent = os.environ.get("HAPPY_FNOS_TEST_FILES_PARENT")
+        if not parent:
+            self.skipTest("set HAPPY_FNOS_TEST_FILES_PARENT to a second owned test mount")
+        with tempfile.TemporaryDirectory(dir=parent) as medium, self.installed() as (setup, main, args, cfg, _):
+            files = Path(medium) / "files"
+            files.mkdir(mode=0o700)
+            os.environ["TRIM_DATA_ACCESSIBLE_PATHS"] = str(files)
+            lock = Path(args[1])
+            args = (str(files), *args[1:])
+            setup("prepare-directories", *args)
+            registration = cfg.parent / "app/state/file-folders-enrolled-v1.json"
+            reg = dict(store="fs-" + "a"*32, owner="a"*64, epoch="b"*64,
+                       largeMediaProfile="mounted-media-v1", mediaRoot=str(files))
+            registration.write_bytes(json.dumps(reg, separators=(",", ":")).encode())
+            registration.chmod(0o600)
+            sentinel = files / "sample"
+            sentinel.write_bytes(b"preserved")
+            previous = setup("approve", *args)
+            first = setup("revoke", *args)["archive"]
+            self.assertEqual(main("upgrade_init"), 0)
+            exe = Path(os.environ["TRIM_APPDEST"]) / "bin/happy"
+            data = exe.read_bytes() + b"next-fixture"
+            exe.unlink()
+            exe.write_bytes(data)
+            exe.chmod(0o755)
+            package = json.loads(lock.read_bytes())
+            package["version"] = "1.2.4"
+            package["members"]["app/bin/happy"].update(bytes=len(data), sha256=fixture["sha"](data))
+            lock.write_text(json.dumps(package))
+            args = (*args[:2], fixture["sha"](lock.read_bytes()))
+            self.assertEqual(main("upgrade_callback"), 0)
+            pins = (first, previous["reviewSHA256"], previous["approvalSHA256"])
+            active = setup("approve-upgrade", *args, *pins)
+            self.assertNotEqual(active["approvalSHA256"], previous["approvalSHA256"])
+            ns = setup.__globals__
+            with patch.dict(ns, move_record=self.interrupt_review(ns["move_record"])), self.assertRaises(InterruptedError):
+                setup("revoke", *args)
+            [other] = [x for x in cfg.glob("revoked-*") if x.name != first]
+            before = [*list((cfg / first).iterdir()), registration, sentinel, other / ns["APPROVAL"]]
+            saved = [(path.stat().st_ino, path.read_bytes()) for path in before]
+            review = cfg / ns["REVIEW"]
+            original = review.stat()
+            argv = ["finish-revoke", "--files", args[0], "--lock", args[1], "--lock-sha256", args[2],
+                    "--archive", other.name, "--prior-review-sha256", active["reviewSHA256"],
+                    "--prior-approval-sha256", active["approvalSHA256"]]
+            extra = ["--retained-pair", ":".join(pins)]
+            self.assertEqual(main("upgrade_init"), 1)
+            for more in ([], extra * 2, ["--retained-pair", ":".join((*pins[:2], "0"*64))],
+                         ["--retained-pair", ":".join((other.name, *pins[1:]))]):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    ns["cli"](argv + more)
+                self.assertTrue(os.path.samestat(review.stat(), original))
+            shown = []
+            with patch.dict(ns, confirm=lambda prompt: shown.append(prompt) or True), contextlib.redirect_stdout(io.StringIO()):
+                ns["cli"](argv + extra)
+            self.assertEqual(shown[0]["retainedPairs"], [extra[1]])
+            self.assertTrue(os.path.samestat((other / ns["REVIEW"]).stat(), original))
+            self.assertEqual(saved, [(path.stat().st_ino, path.read_bytes()) for path in before])
+            self.assertFalse((cfg / ns["APPROVAL"]).exists())
+            self.assertEqual(main("upgrade_init"), 0)
+            self.assertEqual(main("status"), 3)
+
+    @staticmethod
+    def interrupt_review(move):
+        def interrupt(directory, archive, member):
+            if member == "launch-review.json":
+                raise InterruptedError
+            move(directory, archive, member)
+        return interrupt
+
     def test_finish_only_the_stable_gap_with_both_original_pins(self):
         self.exercise_interruption(after_sync=True)
 

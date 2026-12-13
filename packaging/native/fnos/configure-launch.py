@@ -532,7 +532,7 @@ def move_review(directory, archive):
     move_record(directory, archive, REVIEW)
 
 
-def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin, approval_pin, inputs):
+def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin, approval_pin, inputs, retained_pairs):
     # Only the stable gap after archiving the approval and before linking
     # the review is eligible. Never discover a grant or move one back.
     review = draft["review"]
@@ -545,9 +545,35 @@ def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin,
            hashlib.sha256(encode(approved)).hexdigest() == approval_pin,
            "original approval or review does not match current inputs")
 
+    # An earlier completed revocation is never a source of authority.
+    # Require a closed inventory, with each pair independently pinned.
+    history = {}
+    for item in retained_pairs:
+        p.need(isinstance(item, str) and re.fullmatch(r"revoked-[a-f0-9]{32}:[a-f0-9]{64}:[a-f0-9]{64}", item),
+               "expected retained archive:reviewSHA256:approvalSHA256")
+        name, old_review, old_approval = item.split(":")
+        p.need(name != archive and name not in history and old_approval != approval_pin and
+               (old_review, old_approval) not in history.values(), "ambiguous retained archive")
+        history[name] = old_review, old_approval
+
+    def retained():
+        snapshots = {}
+        for name, (old_review, old_approval) in history.items():
+            first = len(edges)
+            mounts = retained_storage(stack, edges, review, name, old_review, uid, gid,
+                                      draft.get("mediaRegistrationSHA256"), old_approval)
+            records = []
+            for _, role, held, stamp in edges[first:]:
+                if role in (name, APPROVAL, REVIEW):
+                    p.need(p.fd_mount_id(held) == p.fd_mount_id(cfg), "unexpected retained mount")
+                    records.append((role, stamp))
+            snapshots[name] = mounts, records
+        return snapshots
+
     def check(directory, moved):
         names = set(os.listdir(cfg))
         expected = {archive} if moved else {archive, REVIEW}
+        expected.update(history)
         retained = {APPROVAL, REVIEW} if moved else {APPROVAL}
         p.need(names in (expected, expected | {"happy"}) and set(os.listdir(folder)) == retained,
                "ambiguous revocation records")
@@ -559,10 +585,14 @@ def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin,
                          stack, edges) == encode(approved), "archived approval changed")
     p.need(p.read_review(base + "/" + REVIEW, prior_pin, uid, gid, stack, edges) == encode(review),
            "review changed")
+    previous = retained()
     p.unchanged(edges)
-    p.need(confirm(dict(draft, action="finish-revoke", archive=archive, priorApprovalSHA256=approval_pin)),
-           "revocation completion cancelled")
+    request = dict(draft, action="finish-revoke", archive=archive, priorApprovalSHA256=approval_pin)
+    if history:
+        request["retainedPairs"] = list(retained_pairs)
+    p.need(confirm(request), "revocation completion cancelled")
     p.need(proposal(*inputs) == draft, "installed inputs changed")
+    p.need(retained() == previous, "retained history changed")
     check(cfg, False)
     p.unchanged(edges)
     move_review(cfg, folder)
@@ -639,8 +669,11 @@ def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid
     return result.stdout[:-1].decode("ascii")
 
 
-def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None, state_id=None, proof=None):
+def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None, state_id=None, proof=None,
+          retained_pairs=()):
     p.need(action in ACTIONS, "unknown setup command")
+    p.need(not retained_pairs or (action == "finish-revoke" and len(retained_pairs) <= 8),
+           "up to eight --retained-pair records only for finish-revoke")
     if action in ("finish-revoke", "approve-upgrade") or (action == "check-upgrade" and approval_pin is not None):
         p.need(isinstance(approval_pin, str) and re.fullmatch("[a-f0-9]{64}", approval_pin),
                "original --prior-approval-sha256 required")
@@ -700,7 +733,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 return withdraw_review(stack, edges, state, fd, draft, prior_pin, (files, lock, pin))
             if action == "finish-revoke":
                 return finish_revoke(stack, edges, state, fd, draft, approved, archive, prior_pin,
-                                     approval_pin, (files, lock, pin))
+                                     approval_pin, (files, lock, pin), retained_pairs)
             upgrade = action == "approve-upgrade"
             if upgrade:
                 # Confirm the actual archive and retained mounts, not merely
@@ -843,13 +876,15 @@ def cli(argv):
                         help="independently retained reviewSHA256 from the original preview or revocation")
     parser.add_argument("--prior-approval-sha256", action=p.StoreOnce,
                         help="independently retained approval SHA-256 for finish-revoke, approve-upgrade or registered media check-upgrade")
+    parser.add_argument("--retained-pair", action="append", default=[],
+                        help="finish-revoke only: earlier complete archive:reviewSHA256:approvalSHA256 (repeat per archive)")
     parser.add_argument("--state-id", action=p.StoreOnce, help="original interrupted setup DEV:INO")
     parser.add_argument("--preparation-sha256", action=p.StoreOnce, help="original interrupted setup digest")
     args = parser.parse_args(argv)
     try:
         result = setup(args.action, args.files, args.lock, args.lock_sha256,
                        args.archive, args.prior_review_sha256, args.prior_approval_sha256,
-                       args.state_id, args.preparation_sha256)
+                       args.state_id, args.preparation_sha256, args.retained_pair)
     except OSError:
         parser.exit(1, "fnOS setup refused: check installed files and private record access.\n")
     except (ValueError, KeyError, TypeError, RecursionError) as exc:

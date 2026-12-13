@@ -398,9 +398,14 @@ Keep the package stopped for independent reconciliation.
 
 Only if the selected private archive contains just that approval and the
 original review alone remains active, use the same installed version, actor,
-lock and grant. This narrow recovery requires a single revocation archive
-and no additional configuration-root entries except the optional `happy`
-directory. A second copy or hard link does not qualify.
+lock and grant. By default the only other configuration-root entry allowed
+is the optional `happy` directory. A second copy or hard link does not qualify.
+For an upgraded installation with separate writable app and user-file mounts,
+append `--retained-pair "$EARLIER_ARCHIVE:$EARLIER_REVIEW_SHA256:$EARLIER_APPROVAL_SHA256"`
+once for **each** earlier complete revocation (at most eight). Use only the
+independently retained name and digests from that version. The prior pairs
+must be distinct, with the same actor, storage and registration. Missing pins,
+another incomplete archive or ambiguous copies require manual reconciliation.
 
 ```sh
 /usr/bin/python3 -IB "$TRIM_APPDEST/libexec/installer-input-preflight.py" \
