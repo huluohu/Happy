@@ -111,6 +111,15 @@ python3 -IB packaging/native/synology/prepare-pair.py \
   --output "$REVIEW_DIR"
 ```
 
+For the same two DSM targets, you can replace `--version "$PACKAGE_VERSION"`
+above with `--next-after "$PREVIOUS_DSM_PAIR_JSON" "$APPROVED_PAIR_SHA256"`.
+Use the independently approved SHA-256 of the previous `dsm-pair.json`
+(0600) and retain both original SPKs beside it at their recorded absolute
+paths. This keeps the feature version and increments the common build
+number by one. Optionally add `--next-feature "$FEATURE_VERSION"` to raise
+the feature version. Compare the selected predecessor with what is actually
+installed: this does not inspect a device, approve a release or run an upgrade.
+
 Review both `stage/` directories, including callbacks, and independently
 approve each `review.json`. The ELF pins are not review approvals.
 Use `$REVIEW_DIR/amd64/review.json` as `AMD64_REVIEW` and

@@ -80,16 +80,26 @@ def file_profile(name):
 
 def read_retained(path, pin, arch, r):
     need(valid(DIGEST, pin) and arch == r["dsmArch"], "independent retained digest and exact DSM target required")
+    content = read_pinned_archive(path, pin)
+    for name, (_, data) in content.items():
+        need(pinned(data) == r["files"][name], "retained bytes differ from reviewed roster: "+name)
+    return content
+
+
+def read_pinned_archive(path, pin, *, generated=False):
+    need(valid(DIGEST, pin), "independent retained digest required")
     need(path.is_absolute() and path.suffix == ".spk" and path.resolve(strict=True) == path,
          "expected canonical retained SPK")
     raw = regular_at(path, None, MAX_TGZ + (4 << 20))
     need(pinned(raw) == pin, "retained SPK differs from approved digest")
-    content = {}
+    content, directories = {}, set()
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
         for member in archive:
             name = member.name
             if name in ("conf", "scripts"):
                 need(member.isdir() and member.mode == 0o755 and member.size == 0, "invalid retained directory")
+                need(not generated or name not in directories, "duplicate pair directory")
+                directories.add(name)
                 continue
             need(name in FILES and name not in content and member.type == tarfile.REGTYPE
                  and not member.issparse() and not member.pax_headers, "unexpected retained SPK member")
@@ -97,9 +107,9 @@ def read_retained(path, pin, arch, r):
             need(member.mode == mode and 0 < member.size <= limit, "invalid retained metadata: "+name)
             with archive.extractfile(member) as stream:
                 data = stream.read(member.size)
-            need(len(data) == member.size and pinned(data) == r["files"][name],
-                 "retained bytes differ from reviewed roster: "+name)
+            need(len(data) == member.size, "incomplete retained member: "+name)
             content[name] = (mode, data)
+    need(not generated or directories == {"conf", "scripts"}, "incomplete pair directories")
     need(content.keys() == FILES, "incomplete retained SPK")
     return content
 

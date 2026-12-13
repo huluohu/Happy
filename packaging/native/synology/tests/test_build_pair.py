@@ -309,3 +309,125 @@ class Pair(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare.prepare(args)
         self.assertFalse(args.output.exists())
+
+    def predecessor(self):
+        pair.build(self.args)
+        receipt = self.args.output/"dsm-pair.json"
+        prepare, args = self.prepare_inputs()
+        args.version = None
+        args.next_after = [str(receipt), self.native.digest(receipt)]
+        return prepare, args, receipt
+
+    def test_next_serial_pair_reaches_distinct_review_and_real_assembly(self):
+        prepare, args, receipt = self.predecessor()
+        before = {p.name:p.read_bytes() for p in receipt.parent.iterdir()}
+        cli = ["--native-version", args.native_version, "--icons", str(args.icons),
+               "--output", str(args.output), "--amd64", *args.amd64, "--arm64", *args.arm64,
+               "--next-after", *args.next_after]
+        with contextlib.redirect_stdout(io.StringIO()):
+            prepare.main(cli)
+        candidate = argparse.Namespace(native_version="v1", icons=args.icons, output=self.f.base/"assembled")
+        for arch in ("amd64", "arm64"):
+            review = args.output/arch/"review.json"
+            amd = json.loads(review.read_bytes())
+            self.assertEqual(amd["version"], "1.2-8")
+            self.assertEqual(amd["dsmArch"], getattr(args, arch)[0])
+            self.assertEqual(amd["binarySHA256"], getattr(args, arch)[2])
+            previous_pin = getattr(self.args, arch)[1]
+            with self.assertRaises(ValueError):
+                pair.builder.spk.review_input(review, previous_pin)
+            # Reproduce the expected review independently from the known ELF and inputs.
+            expected = self.f.base/("reviewed-"+arch)
+            pair.builder.stage.prepare(argparse.Namespace(
+                binary=self.root/"bin/packages"/("happy-v1-linux-"+arch)/"happy",
+                binary_sha256=getattr(args, arch)[2], icons=args.icons, version="1.2-8",
+                minimum_dsm=getattr(args, arch)[1], dsm_arch=getattr(args, arch)[0],
+                revision=fixture.REV, tree=fixture.TREE, output=expected))
+            setattr(candidate, arch, [str(review), self.native.digest(expected/"review.json")])
+        pair.build(candidate)
+        self.assertEqual({p.name:p.read_bytes() for p in receipt.parent.iterdir()}, before)
+        self.assertEqual({p.name for p in candidate.output.glob("*.spk")},
+                         {"Happy-1.2-8-geminilake.spk", "Happy-1.2-8-rtd1619b.spk"})
+
+    def test_next_approved_feature_or_reject_downgrade_and_serial_overflow(self):
+        prepare, args, _ = self.predecessor()
+        for feature in ("1.1.99", "1.1", "2.0-8", "", "2147483648.0"):
+            args.next_feature = feature
+            with self.assertRaises(ValueError):
+                prepare.prepare(args)
+            self.assertFalse(args.output.exists())
+        with self.assertRaises(ValueError):
+            prepare.next_release("1.2-2147483647", "3")
+        args.next_feature = "1.3.1"
+        prepare.prepare(args)
+        for arch in ("amd64", "arm64"):
+            self.assertEqual(json.loads((args.output/arch/"review.json").read_bytes())["version"], "1.3.1-8")
+
+    def test_next_pair_rejects_inconsistent_receipt_and_changed_spk(self):
+        prepare, args, receipt = self.predecessor()
+        original = receipt.read_bytes()
+        args.next_after[1] = "0"*64
+        with self.assertRaises(ValueError):
+            prepare.prepare(args)
+        for change in ("duplicate", "source", "pins", "same-elf", "swap"):
+            doc = json.loads(original)
+            a, b = doc["artifacts"]
+            if change == "duplicate":
+                doc["artifacts"] = [a, a]
+            elif change == "source":
+                doc["tree"] = "0"*40
+            elif change == "pins":
+                b["sha256"] = a["sha256"]
+            elif change == "same-elf":
+                doc["binaries"]["arm64"] = doc["binaries"]["amd64"]
+            else:
+                a["path"], b["path"] = b["path"], a["path"]
+                a["sha256"], b["sha256"] = b["sha256"], a["sha256"]
+            receipt.write_bytes(self.native.json_bytes(doc))
+            args.next_after[1] = self.native.digest(receipt)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                prepare.prepare(args)
+            self.assertFalse(args.output.exists())
+        receipt.write_bytes(original)
+        args.next_after[1] = self.native.digest(receipt)
+        args.amd64[0] = "x86_64"
+        with self.assertRaises(ValueError):
+            prepare.prepare(args)
+        args.amd64[0] = "geminilake"
+        Path(json.loads(original)["artifacts"][1]["path"]).write_bytes(b"truncated")
+        with self.assertRaises(ValueError):
+            prepare.prepare(args)
+        self.assertFalse(args.output.exists())
+
+    def test_next_rejects_ambiguous_cli_before_build(self):
+        prepare, args, receipt = self.predecessor()
+        command = ["--native-version", args.native_version, "--icons", str(args.icons),
+                   "--output", str(args.output), "--amd64", *args.amd64, "--arm64", *args.arm64]
+        old = ["--next-after", *args.next_after]
+        for options in (old+old, old+["--version","1.2-8"], ["--version","1.2-8","--next-feature","1.3"],
+                        old+["--next-feature","1.3","--next-feature","1.4"]):
+            with self.assertRaises(SystemExit) as err, contextlib.redirect_stderr(io.StringIO()):
+                prepare.main(command+options)
+            self.assertEqual(err.exception.code, 2)
+            self.assertFalse(args.output.exists())
+
+    def test_next_rejects_two_complete_archives_from_different_releases(self):
+        prepare, args, receipt = self.predecessor()
+        name = "Happy-1.2-9-rtd1619b.spk"
+        folder = self.f.base/"another-review"
+        pair.builder.stage.prepare(argparse.Namespace(
+            binary=self.root/"bin/packages/happy-v1-linux-arm64/happy", binary_sha256=args.arm64[2],
+            icons=args.icons, version="1.2-9", minimum_dsm=args.arm64[1], dsm_arch=args.arm64[0],
+            revision=fixture.REV, tree=fixture.TREE, output=folder))
+        review = folder/"review.json"
+        output = receipt.parent/name
+        pin = pair.builder.build(argparse.Namespace(review=review, review_sha256=self.native.digest(review),
+            dsm_arch=args.arm64[0], icons=args.icons,
+            binary=self.root/"bin/packages/happy-v1-linux-arm64/happy", output=output))
+        old = json.loads(receipt.read_bytes())
+        old["artifacts"][1].update(path=str(output), sha256=pin)
+        receipt.write_bytes(self.native.json_bytes(old))
+        args.next_after[1] = self.native.digest(receipt)
+        with self.assertRaisesRegex(ValueError, "versions differ"):
+            prepare.prepare(args)
+        self.assertFalse(args.output.exists())
