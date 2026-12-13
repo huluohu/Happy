@@ -109,7 +109,7 @@ def main():
         "Provide independently approved SHA-256 values for the fresh archive and ELF. "
         "Choose a new absolute output in a private 0700 directory. On success, use it as "
         "--binary with the same approved --sha256 and target in build-signed-apk.py "
-        "(25.12), or build-signed-ipk-feed.py (24.10 amd64 only). "
+        "(25.12), or build-signed-ipk-feed.py (24.10 x86-64 or ARM64 generic). "
         "This neither signs a package nor authorizes installation."))
     parser.add_argument("--archive", type=Path, action="append", required=True)
     parser.add_argument("--archive-sha256", action="append", required=True)

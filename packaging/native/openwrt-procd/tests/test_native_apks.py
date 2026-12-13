@@ -32,7 +32,7 @@ class NativeAPKs(unittest.TestCase):
         self.patch(pair, "ROOT", new=self.root)
         self.identity = self.patch(pair.native, "source_identity", return_value=self.source)
         compiler = "go" + (pair.native.ROOT/".go-version").read_text().strip()
-        metadata = {}
+        metadata = self.metadata = {}
         self.records = {}
         for arch, machine in (("amd64", 62), ("arm64", 183)):
             for name in ("bin/apk", "bin/fakeroot", "bin/faked", "lib/libfakeroot.so"):
@@ -269,7 +269,41 @@ class NativeAPKs(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_feed_reuses_exact_native_amd64_and_checks_final_signed_selection(self):
+        self.check_feed("amd64", "x86_64")
+
+    def test_explicit_arm64_feed(self):
+        self.check_feed("arm64", "aarch64_generic")
+
+    def test_no_target_only_or_unrecognized_feed_before_signing(self):
+        with self.assertRaises(ValueError):
+            pair.build(**self.options, ipk_target="linux-arm64")
+        with self.assertRaises(ValueError):
+            pair.build(**self.options, **self.feed_options(), ipk_target="aarch64_generic")
+        self.builder.assert_not_called()
+
+    def test_reject_different_native_isa_before_signing(self):
         options = self.feed_options()
+        for arch, key, bad in (("amd64", "GOAMD64", "v3"), ("arm64", "GOARM64", "v8.2")):
+            record = self.records[arch]
+            original = record.read_bytes()
+            data = json.loads(original)
+            program = data["path"]
+            before = self.metadata[program]
+            self.metadata[program] = before.replace(key + "=" + data["environment"][key], key + "=" + bad)
+            data["environment"][key] = bad
+            data["buildSettings"][key] = bad
+            record.write_text(json.dumps(data))
+            with self.subTest(arch=arch), self.assertRaises(ValueError):
+                pair.build(**self.options, ipk_target="linux-" + arch, **options)
+            record.write_bytes(original)
+            self.metadata[program] = before
+        self.builder.assert_not_called()
+
+    def check_feed(self, arch, label):
+        options = self.feed_options()
+        target = "linux-" + arch
+        if arch == "arm64":
+            options["ipk_target"] = target
         feed = pair.load("fixture_ipk", path.with_name("build-signed-ipk-feed.py"))
         self.patch(pair, "load", return_value=feed)
         self.patch(feed.APK, "read_signing_key", return_value=b"not a key")
@@ -290,16 +324,23 @@ class NativeAPKs(unittest.TestCase):
                 pair.build(**self.options, **options)
         self.assertFalse(self.output.exists())
         tool.reset_mock()
-        receipt = pair.build(**self.options, **options)
+        argv = [str(path)]
+        for key, value in {**self.options, **options}.items():
+            argv.extend(["--" + key.replace("_", "-"), str(value)])
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdout", new_callable=io.StringIO):
+            pair.main()
+        receipt = json.loads((self.output / "openwrt-pair.json").read_bytes())
         out = self.output / "opkg-24.10"
-        name = "happy_1.2.3-r1_x86_64.ipk"
+        name = f"happy_1.2.3-r1_{label}.ipk"
+        manifest = json.loads((out / "manifest.json").read_bytes())
+        self.assertEqual(manifest["architecture"], label)
+        self.assertEqual(manifest["binarySha256"], self.options[arch + "_sha256"])
         self.assertEqual({p.name for p in out.iterdir()}, {name, "Packages.gz", "Packages.sig", "manifest.json"})
         # Sign, verify, reread the private feed, then check again at the pair boundary.
         self.assertEqual([call.args[0][1] for call in tool.call_args_list], ["-S", "-V", "-V", "-V"])
-        verified = original(out, options["ipk_host"], options["ipk_public_key"], options["ipk_public_key_sha256"])
-        self.assertEqual(verified["binarySha256"], self.options["amd64_sha256"])
-        self.assertEqual(verified["binarySha256"], receipt["binaries"]["amd64"])
-        self.assertNotEqual(verified["binarySha256"], receipt["binaries"]["arm64"])
+        verified = original(out, options["ipk_host"], options["ipk_public_key"], options["ipk_public_key_sha256"], target=target)
+        self.assertEqual(verified["binarySha256"], self.options[arch + "_sha256"])
+        self.assertEqual(verified["binarySha256"], receipt["binaries"][arch])
+        self.assertNotEqual(verified["binarySha256"], receipt["binaries"]["amd64" if arch == "arm64" else "arm64"])
         self.assertEqual(verified["packageSha256"], pair.native.digest(out / name))
-        self.assertEqual(receipt, json.loads((self.output / "openwrt-pair.json").read_bytes()))
         self.assertEqual(len(receipt["artifacts"]), 2)

@@ -15,7 +15,7 @@ from test_signed_ipk import ipk, executable
 
 
 class RetainedIPK(unittest.TestCase):
-    def check(self, fault=None, restore=False):
+    def check(self, fault=None, restore=False, target='linux-amd64'):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             feed = root / "archive"
@@ -26,18 +26,19 @@ class RetainedIPK(unittest.TestCase):
             tool.write_bytes(b"mock, never launched")
             tool.chmod(0o700)
             program, public, retained = (root / name for name in ("happy", "operator.pub", "prior.ipk"))
-            program.write_bytes(executable(62))
+            arm = target == "linux-arm64"
+            program.write_bytes(executable(183 if arm else 62))
             public.write_bytes(b"non-key fixture")
             digest = lambda data: hashlib.sha256(data).hexdigest()
             native = digest(program.read_bytes())
             version = "1.0.0-r3"
-            raw, index = ipk.make_ipk(program, native, version)
+            raw, index = ipk.make_ipk(program, native, version, target)
             (feed / "Packages.gz").write_bytes(gzip.compress(index))
             (feed / "Packages.sig").write_bytes(b"test signature")
             if fault == "different-copy":
                 # Even a matching package next to the index must not substitute
                 # for the specifically selected offline copy.
-                (feed / ipk.index_selection(index)[0]).write_bytes(raw)
+                (feed / ipk.index_selection(index, target)[0]).write_bytes(raw)
                 raw += b"changed copy"
             retained.write_bytes(raw)
             retained.chmod(0o400)
@@ -84,6 +85,12 @@ class RetainedIPK(unittest.TestCase):
                 argv.extend(("--output", str(output)))
                 if fault == "repeat":
                     argv.append("--version=" + version)
+            targets = ["--target", target] if arm else []
+            if fault == "wrong-target":
+                targets = ["--target", "linux-amd64" if arm else "linux-arm64"]
+            if fault == "repeat-target":
+                targets = ["--target", target] * 2
+            argv.extend(targets)
             out = io.StringIO()
             with patch.object(sys, "argv", argv), patch.object(ipk.subprocess, "run", side_effect=usign) as run, \
                  patch.object(ipk.APK, "read_signing_key", side_effect=AssertionError("no signing")), \
@@ -91,7 +98,7 @@ class RetainedIPK(unittest.TestCase):
                 if fault:
                     with self.assertRaises(SystemExit) as error:
                         ipk.main()
-                    self.assertEqual(error.exception.code, 2 if fault == 'repeat' else 1)
+                    self.assertEqual(error.exception.code, 2 if fault in ('repeat', 'repeat-target') else 1)
                     self.assertEqual(out.getvalue(), "")
                     if restore:
                         if fault in ("occupied", "raced"):
@@ -105,20 +112,22 @@ class RetainedIPK(unittest.TestCase):
                 self.assertEqual(run.call_count, 2 if restore else 1)
                 if restore:
                     expected = {"Packages.gz": (feed / "Packages.gz").read_bytes(),
-                                "Packages.sig": b"test signature", ipk.index_selection(index)[0]: raw}
+                                "Packages.sig": b"test signature", ipk.index_selection(index, target)[0]: raw}
                     self.assertEqual({p.name: p.read_bytes() for p in output.iterdir()}, expected)
                     self.assertEqual(output.stat().st_mode & 0o777, 0o700)
                     for path in output.iterdir():
                         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                         self.assertEqual(path.stat().st_nlink, 1)
                     replay = io.StringIO()
-                    with patch.object(sys, "argv", [argv[0], "--verify", "--feed", str(output), *argv[4:10]]), \
+                    with patch.object(sys, "argv", [argv[0], "--verify", "--feed", str(output), *argv[4:10], *targets]), \
                          contextlib.redirect_stdout(replay):
                         ipk.main()
                     self.assertEqual(json.loads(replay.getvalue())["packageSha256"], approved)
                     self.assertEqual(run.call_count, 3)
             receipt = json.loads(out.getvalue())
-            self.assertEqual(receipt["package"], "happy_1.0.0-r3_x86_64.ipk")
+            arch = "aarch64_generic" if arm else "x86_64"
+            self.assertEqual(receipt["target"], target)
+            self.assertEqual(receipt["package"], f"happy_1.0.0-r3_{arch}.ipk")
             self.assertEqual(receipt["packageSha256"], approved)
             self.assertEqual(receipt["binarySha256"], native)
             self.assertEqual(receipt["signedIndexSha256"], digest(index))
@@ -144,3 +153,11 @@ class RetainedIPK(unittest.TestCase):
         for fault in ("key", "package", "native", "version", "signature", "different-copy", "replaced-index"):
             with self.subTest(fault=fault):
                 self.check(fault)
+
+    def test_arm64_retained_feed_and_target_refusals(self):
+        for restore in (False, True):
+            self.check(target="linux-arm64", restore=restore)
+            for target in ("linux-amd64", "linux-arm64"):
+                for fault in ("wrong-target", "repeat-target", "native", "package", "key"):
+                    with self.subTest(restore=restore, target=target, fault=fault):
+                        self.check(fault, restore=restore, target=target)

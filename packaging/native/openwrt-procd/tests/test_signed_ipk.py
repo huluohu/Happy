@@ -196,3 +196,27 @@ class SignedIPKFeed(unittest.TestCase):
             for d2, version in ((digest, "1.0.0-r1"), ("0"*64, "1.0.0-r1"), (digest, "../fake")):
                 with self.assertRaises(ValueError):
                     ipk.make_ipk(b, d2, version)
+
+    def test_cross_target_elf_and_manifest_are_not_interchangeable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "happy"
+            material = {}
+            for target, machine in (("linux-amd64", 62), ("linux-arm64", 183)):
+                path.write_bytes(executable(machine))
+                raw, index = ipk.make_ipk(path, hashlib.sha256(path.read_bytes()).hexdigest(), "1.2.3-r1", target)
+                outer = members(raw)
+                payload = members(outer["data.tar.gz"][0])
+                manifest = json.loads(payload["usr/share/doc/happy/manifest.json"][0])
+                self.assertEqual(manifest["target"], target)
+                label = b"x86_64" if machine == 62 else b"aarch64_generic"
+                self.assertIn(b"Architecture: " + label + b"\n", members(outer["control.tar.gz"][0])["control"][0])
+                material[target] = outer, payload, index
+            for target, (outer, payload, index) in material.items():
+                other = next(value for key, value in material.items() if key != target)
+                for name in ("usr/sbin/happy", "usr/share/doc/happy/manifest.json"):
+                    rows = [(item, entry.mode, other[1][item][0] if item == name else data)
+                            for item, (data, entry) in payload.items()]
+                    bad = ipk.tar_bytes([(item, entry.mode, ipk.tar_bytes(rows) if item == "data.tar.gz" else data)
+                                         for item, (data, entry) in outer.items()])
+                    with self.subTest(target=target, name=name), self.assertRaises(ValueError):
+                        ipk.verified_payload(bad, index, target)

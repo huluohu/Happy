@@ -2,7 +2,7 @@
 
 Set the example variables to your own reviewed inputs or output locations before running a command.
 
-此目录提供手动暂存器、OpenWrt 25.12 x86-64 / ARM64 签名 APK 构建器，以及 OpenWrt 24.10 x86-64 签名 opkg 源构建器；打包时不会修改本机系统或路由器。
+此目录提供手动暂存器、OpenWrt 25.12 x86-64 / ARM64 签名 APK 构建器，以及 OpenWrt 24.10 x86-64 / ARM64 签名 opkg 源构建器；打包时不会修改本机系统或路由器。
 仅准备静态 Linux amd64（x86-64 v1）与 arm64（ARMv8.0）两个候选。支持情况仍需在
 指定固件和设备上验证。旧 32 位设备不在本候选范围内。
 
@@ -66,7 +66,9 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py \
 ```
 
 使用独立核验的 24.10 ImageBuilder 和 usign 密钥，不能拿 APK 密钥代替。
-`opkg-24.10/` 子目录内的签名源复用 x86-64 APK 的同一份原生程序及其已批准的 `--amd64-sha256`；
+`opkg-24.10/` 子目录内的签名源复用 x86-64 APK 的同一份原生程序及其已批准的 `--amd64-sha256`。
+改为生成 ARM64 的源时，再加 `--ipk-target linux-arm64` 并指定对应的 24.10 ImageBuilder；
+这会改用 ARM64 APK 的原生程序和 `--arm64-sha256`。每次只输出一个架构的源，两套源请分目录构建。
 工具先回读签名索引和包内程序，再输出原有双 APK 回执。IPK 的独立清单是
 `opkg-24.10/manifest.json`，不增加第三条 APK 记录。若命令失败或缺少最终回执，
 不要使用残留文件。设备安装仍按下文 24.10 离线签名源步骤执行。
@@ -264,11 +266,19 @@ python3 "$TRUSTED_DIR/prepare-disabled-restore.py" --legacy-layout mounted \
 保持停服和禁止自启，再按原布局执行后文的 `check_storage` 和 `check_https`。
 双盘专用的 `--verify-disabled-restore` 不适用于旧布局。
 
-## OpenWrt 24.10 x86-64：离线 IPK 源
+## OpenWrt 24.10 x86-64 / ARM64：离线 IPK 源
 
 OpenWrt 24.10.8 x86-64 已在官方固件虚拟机验证签名离线安装；未验证实体路由器。
 
-在运行 opkg 的 24.10 x86-64 上，不要安装 25.12 的 APK。用经过 OpenWrt 官方签名清单和
+下列命令默认 `--target linux-amd64`（`x86/64`、`GOAMD64=v1`、`x86_64`）。
+[24.10.8 armsr/armv8](https://downloads.openwrt.org/releases/24.10.8/targets/armsr/armv8/packages/)
+的包架构是 `aarch64_generic`。该目标仅提供构建与离线核对，未验证设备安装。
+使用对应的 ARM64 静态程序（`GOARM64=v8.0`）、摘要和 ImageBuilder，在构建、`--verify`、
+`--verify-retained-ipk`、`--restore-retained-feed` 命令中均追加 `--target linux-arm64`。
+每次核对目标机 `opkg print-architecture` 确实包含该包架构，不可用其他 ARM 架构或强行安装。
+单包工具只核对静态 ELF 和批准摘要；Go 指令集基线由原生构建记录核验，不从 ELF 机器号推断。
+
+在运行 opkg 的 24.10 上，不要安装 25.12 的 APK。用经过 OpenWrt 官方签名清单和
 SHA-256 验证的对应 24.10 ImageBuilder，取其 `staging_dir/host`，准备运营方独立保管
 的 `usign` 签名密钥及公钥。私钥必须是 0600 的普通单链接文件。构建示例：
 
@@ -308,7 +318,7 @@ Happy 源显示 `Signature check passed.`；部分 opkg 即使某个源签名验
 首装默认关闭；必须由专用非 root 账号完成本机登记并通过下述目录校验后再启动。
 更新已安装版本前停止服务和冷备份，再确认 opkg 选中准确的新版和正确来源。
 `/etc/config/happy` 作为配置文件由 opkg 保护，并保留独立状态目录；升级不可直接覆盖
-现场配置、删除卷或重新登记。24.10 的候选只针对 x86-64，不涵盖 ARM、旧 32 位或第三方固件。
+现场配置、删除卷或重新登记。不涵盖其他 ARM 目标、旧 32 位或第三方固件。
 
 ### 升级或恢复前，核对单独留存的旧 IPK
 

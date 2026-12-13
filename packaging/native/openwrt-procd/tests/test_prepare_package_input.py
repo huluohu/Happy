@@ -58,17 +58,23 @@ class Handoff(unittest.TestCase):
         ipk.APK.stage_payload(self.output, self.approved, apkroot, target)
         self.assertEqual((apkroot / "usr/sbin/happy").read_bytes(), self.elf.read_bytes())
         self.assertEqual((apkroot / "etc/config/happy").read_bytes(), (ROOT / "files/happy.config").read_bytes())
-        if target == "linux-amd64":
-            package, index = ipk.make_ipk(self.output, self.approved, "1.0.0-r0")
-            self.assertEqual(ipk.verified_payload(package, index)["usr/sbin/happy"][2], self.approved)
-        else:
-            with self.assertRaises(ValueError):
-                ipk.make_ipk(self.output, self.approved, "1.0.0-r0")
+        package, index = ipk.make_ipk(self.output, self.approved, "1.0.0-r0", target)
+        arch = "x86_64" if target == "linux-amd64" else "aarch64_generic"
+        self.assertIn(f"Architecture: {arch}\n".encode(), index)
+        self.assertEqual(ipk.index_selection(index, target)[0], f"happy_1.0.0-r0_{arch}.ipk")
+        self.assertEqual(ipk.verified_payload(package, index, target)["usr/sbin/happy"][2], self.approved)
+        other = "linux-arm64" if target == "linux-amd64" else "linux-amd64"
+        with self.assertRaises(ValueError):
+            ipk.make_ipk(self.output, self.approved, "1.0.0-r0", other)
+        with self.assertRaises(ValueError):
+            ipk.index_selection(index, other)
+        with self.assertRaises(ValueError):
+            ipk.verified_payload(package, index, other)
 
     def test_amd64_to_apk_and_ipk_inputs(self):
         self.consume("linux-amd64")
 
-    def test_arm64_to_apk_input_only(self):
+    def test_arm64_to_apk_and_ipk_inputs(self):
         self.consume("linux-arm64")
 
     def reject(self, **args):

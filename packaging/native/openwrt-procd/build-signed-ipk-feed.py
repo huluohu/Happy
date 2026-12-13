@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build one offline, signed OpenWrt 24.10 x86-64 opkg feed. Never installs."""
+"""Build one offline, signed OpenWrt 24.10 x86-64 or ARM64 opkg feed. Never installs."""
 import argparse
 import ctypes
 import gzip
@@ -23,7 +23,7 @@ APK = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(APK)
 STAGE = APK.STAGE
 TARGET = "linux-amd64"
-ARCH = "x86_64"
+IPK_ARCH = {"linux-amd64": "x86_64", "linux-arm64": "aarch64_generic"}
 PAYLOAD_FORMAT = "happy-openwrt-24.10-ipk-payload-v1"
 
 
@@ -36,21 +36,28 @@ def tar_bytes(rows):
     return result.getvalue()
 
 
-def make_ipk(binary, approved, version):
+def opkg_arch(target):
+    if target not in IPK_ARCH:
+        raise ValueError("unsupported OpenWrt 24.10 target")
+    return IPK_ARCH[target]
+
+
+def make_ipk(binary, approved, version, target=TARGET):
+    arch = opkg_arch(target)
     if not APK.VERSION.fullmatch(version) or not STAGE.SHA256.fullmatch(approved):
         raise ValueError("invalid version or independently approved digest")
     executable = STAGE.read_input(binary, STAGE.MAX_BINARY)
     if hashlib.sha256(executable).hexdigest() != approved:
         raise ValueError("binary SHA-256 does not match")
-    STAGE.check_elf(executable, TARGET)
-    rows = APK.package_rows(executable, TARGET, PAYLOAD_FORMAT)
+    STAGE.check_elf(executable, target)
+    rows = APK.package_rows(executable, target, PAYLOAD_FORMAT)
     data_archive = tar_bytes(sorted(rows))
     size = sum(len(data) for _, _, data in rows)
     control = (
         "Package: happy\n"
         f"Version: {version}\n"
         f"Depends: {', '.join(STAGE.RUNTIME_DEPENDS)}\n"
-        f"Architecture: {ARCH}\n"
+        f"Architecture: {arch}\n"
         "License: LicenseRef-Happy\n"
         "Section: net\n"
         f"Installed-Size: {size}\n"
@@ -60,7 +67,7 @@ def make_ipk(binary, approved, version):
     package = tar_bytes([("debian-binary", 0o644, b"2.0\n"), ("control.tar.gz", 0o644, metadata),
                          ("data.tar.gz", 0o644, data_archive)])
     index = control + (
-        f"Filename: happy_{version}_{ARCH}.ipk\n"
+        f"Filename: happy_{version}_{arch}.ipk\n"
         f"Size: {len(package)}\n"
         f"SHA256sum: {hashlib.sha256(package).hexdigest()}\n\n"
     ).encode()
@@ -76,7 +83,8 @@ def host_usign(host):
     return usign
 
 
-def index_selection(index):
+def index_selection(index, target=TARGET):
+    arch = opkg_arch(target)
     keys = ("Package", "Version", "Depends", "Architecture", "License", "Section",
             "Installed-Size", "Description", "Filename", "Size", "SHA256sum")
     if len(index) > 8192 or not index.endswith(b"\n\n"):
@@ -88,10 +96,10 @@ def index_selection(index):
     f = {k: v for k, _, v in records}
     version = f["Version"]
     if (f["Package"] != "happy" or not APK.VERSION.fullmatch(version)
-            or f["Depends"] != ", ".join(STAGE.RUNTIME_DEPENDS) or f["Architecture"] != ARCH
+            or f["Depends"] != ", ".join(STAGE.RUNTIME_DEPENDS) or f["Architecture"] != arch
             or f["License"] != "LicenseRef-Happy" or f["Section"] != "net"
             or f["Description"] != "Happy native private network management"
-            or f["Filename"] != f"happy_{version}_{ARCH}.ipk"
+            or f["Filename"] != f"happy_{version}_{arch}.ipk"
             or not STAGE.SHA256.fullmatch(f["SHA256sum"])):
         raise ValueError("feed index does not match the supported package")
     for key in ("Installed-Size", "Size"):
@@ -117,8 +125,9 @@ def verify_control_archive(compressed, index):
         raise ValueError("IPK control archive differs from the signed index or canonical layout")
 
 
-def verified_payload(package, index):
+def verified_payload(package, index, target=TARGET):
     """Bind the index to the installed native files and their manifest without extracting."""
+    index_selection(index, target)
     data_name = "./data.tar.gz"
     installed = {}
     executable = None
@@ -160,9 +169,9 @@ def verified_payload(package, index):
                             executable = raw
         if len(seen) != 3 or not installed_init or not executable:
             raise ValueError("missing IPK native files")
-        STAGE.check_elf(executable, TARGET)
+        STAGE.check_elf(executable, target)
         expected = {name: (mode, len(raw), hashlib.sha256(raw).hexdigest())
-                    for name, mode, raw in APK.package_rows(executable, TARGET, PAYLOAD_FORMAT)}
+                    for name, mode, raw in APK.package_rows(executable, target, PAYLOAD_FORMAT)}
         helper = expected[STAGE.UCI_HELPER]
         if installed.get(STAGE.UCI_HELPER) != helper:
             raise ValueError("missing or invalid package-owned UCI helper")
@@ -177,11 +186,12 @@ def verified_payload(package, index):
         raise ValueError("invalid IPK archive") from error
 
 
-def verify_split_reader_member(package, index):
-    return verified_payload(package, index)["usr/sbin/happy"][2]
+def verify_split_reader_member(package, index, target=TARGET):
+    return verified_payload(package, index, target)["usr/sbin/happy"][2]
 
 
-def verify(feed, host, pub, public_digest, *, retained=None, restore_to=None):
+def verify(feed, host, pub, public_digest, *, target=TARGET, retained=None, restore_to=None):
+    arch = opkg_arch(target)
     if restore_to is not None and retained is None:
         raise ValueError("approved original required")
     usign = host_usign(host)
@@ -204,7 +214,7 @@ def verify(feed, host, pub, public_digest, *, retained=None, restore_to=None):
     with gzip.GzipFile(fileobj=io.BytesIO(compressed), mode="rb") as reader:
         index = reader.read(8193)
     signed = STAGE.read_input(feed / "Packages.sig", 4096, observed=observed)
-    filename, size, digest = index_selection(index)
+    filename, size, digest = index_selection(index, target)
     with tempfile.TemporaryDirectory(prefix="happy-opkg-verify-") as name:
         scratch = Path(name)
         index_file, key_file, signature = (scratch / x for x in ("Packages", "operator.pub", "Packages.sig"))
@@ -214,7 +224,7 @@ def verify(feed, host, pub, public_digest, *, retained=None, restore_to=None):
                        env={"PATH": str(host / "bin") + ":/usr/bin:/bin", "HOME": name, "LANG": "C"},
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=25, check=True)
-    if retained is not None and (filename != f"happy_{retained.version}_{ARCH}.ipk"
+    if retained is not None and (filename != f"happy_{retained.version}_{arch}.ipk"
                                  or digest != retained.ipk_sha256):
         raise ValueError("signed selection differs from the approved prior release")
     # The original copy can live away from its index and have a different name.
@@ -223,7 +233,7 @@ def verify(feed, host, pub, public_digest, *, retained=None, restore_to=None):
     package = STAGE.read_input(selected, 80 << 20, observed=observed)
     if len(package) != size or hashlib.sha256(package).hexdigest() != digest:
         raise ValueError("package disagrees with the signed index")
-    installed = verified_payload(package, index)
+    installed = verified_payload(package, index, target)
     binary_digest = installed["usr/sbin/happy"][2]
     receipt = {"package": filename, "packageSha256": digest, "operatorPublicKeySha256": public_digest,
                "binarySha256": binary_digest}
@@ -232,14 +242,14 @@ def verify(feed, host, pub, public_digest, *, retained=None, restore_to=None):
             raise ValueError("retained native binary does not match the approved program")
         receipt.update(signedIndexSha256=hashlib.sha256(index).hexdigest(),
                        initSha256=installed["etc/init.d/happy"][2], version=retained.version,
-                       target=TARGET)
+                       target=target)
     if any(STAGE.input_stamp(path.lstat()) != stamp for path, stamp in observed):
         raise ValueError("IPK verification material changed during readback")
     if restore_to is not None:
         if feed in restore_to.parents or host in restore_to.parents:
             raise ValueError("use an output area outside the source feed and ImageBuilder")
         publish_feed(restore_to, {filename: package, "Packages.gz": compressed, "Packages.sig": signed},
-                     receipt, observed, host, pub, public_digest)
+                     receipt, observed, host, pub, public_digest, target=target)
     return receipt
 
 
@@ -260,7 +270,7 @@ def publication_target(output):
     return info, rename
 
 
-def publish_feed(output, artifacts, receipt, observed, host, pub, public_digest, *, original_parent=None):
+def publish_feed(output, artifacts, receipt, observed, host, pub, public_digest, *, target, original_parent=None):
     """Publish a checked new or retained feed without replacing any existing directory."""
     parent = output.parent
     info, rename = publication_target(output)
@@ -290,7 +300,7 @@ def publish_feed(output, artifacts, receipt, observed, host, pub, public_digest,
         for name, data in artifacts.items():
             if name != receipt["package"] and STAGE.read_input(staged/name, len(data)) != data:
                 raise ValueError("staged feed metadata differs")
-        checked = verify(staged, host, pub, public_digest)
+        checked = verify(staged, host, pub, public_digest, target=target)
         if checked != {key: receipt[key] for key in
                        ("package", "packageSha256", "operatorPublicKeySha256", "binarySha256")}:
             raise ValueError("staged feed does not match the approved package")
@@ -314,16 +324,17 @@ def publish_feed(output, artifacts, receipt, observed, host, pub, public_digest,
             os.close(fd)
 
 
-def build(binary, approved, version, host, key, pub, output):
+def build(binary, approved, version, host, key, pub, output, target=TARGET):
+    arch = opkg_arch(target)
     usign = host_usign(host)
     parent = output.parent
     info, _ = publication_target(output)
-    package, index = make_ipk(binary, approved, version)
-    if verify_split_reader_member(package, index) != approved:
+    package, index = make_ipk(binary, approved, version, target)
+    if verify_split_reader_member(package, index, target) != approved:
         raise ValueError("IPK embedded binary differs from the approved input")
     observed = []
     public = STAGE.read_input(pub, 4096, observed=observed)
-    filename = f"happy_{version}_{ARCH}.ipk"
+    filename = f"happy_{version}_{arch}.ipk"
     with tempfile.TemporaryDirectory(prefix=".happy-ipk-", dir=parent) as scratch_name:
         scratch = Path(scratch_name)
         private, approved_public = scratch / "signing.sec", scratch / "operator.pub"
@@ -352,15 +363,23 @@ def build(binary, approved, version, host, key, pub, output):
         }
         digests = {name: hashlib.sha256(data).hexdigest() for name, data in artifacts.items()}
         artifacts["manifest.json"] = (json.dumps({
-            "format": "happy-openwrt-24.10-signed-opkg-feed-v1", "architecture": ARCH, "version": version,
+            "format": "happy-openwrt-24.10-signed-opkg-feed-v1", "architecture": arch, "version": version,
             "binarySha256": approved, "operatorPublicKeySha256": hashlib.sha256(public).hexdigest(),
             "deviceQualification": "not-run", "artifacts": digests,
         }, sort_keys=True, indent=2) + "\n").encode()
     public_digest = hashlib.sha256(public).hexdigest()
     receipt = {"package": filename, "packageSha256": digests[filename],
                "operatorPublicKeySha256": public_digest, "binarySha256": approved}
-    publish_feed(output, artifacts, receipt, observed, host, pub, public_digest, original_parent=info)
+    publish_feed(output, artifacts, receipt, observed, host, pub, public_digest, target=target, original_parent=info)
     return digests[filename]
+
+
+def selected_target(parser, opts):
+    if opts.target is None:
+        return TARGET
+    if len(opts.target) != 1:
+        parser.error("provide --target only once")
+    return opts.target[0]
 
 
 def verify_main(argv, *, retained=False, restore=False):
@@ -380,7 +399,11 @@ def verify_main(argv, *, retained=False, restore=False):
     for name in ("feed", "imagebuilder-host", "public-key"):
         parser.add_argument("--" + name, required=True, type=Path, **single)
     parser.add_argument("--public-key-sha256", required=True, **single)
+    parser.add_argument("--target", choices=sorted(IPK_ARCH), action="append",
+                        help="OpenWrt package target (default linux-amd64)")
     opts = parser.parse_args(argv)
+    target = selected_target(parser, opts)
+    del opts.target
     if restore:
         for name, values in vars(opts).items():
             if len(values) != 1:
@@ -388,7 +411,7 @@ def verify_main(argv, *, retained=False, restore=False):
             setattr(opts, name, values[0])
     try:
         result = verify(opts.feed, opts.imagebuilder_host, opts.public_key, opts.public_key_sha256,
-                        retained=opts if retained else None, restore_to=opts.output if restore else None)
+                        target=target, retained=opts if retained else None, restore_to=opts.output if restore else None)
     except (OSError, ValueError, EOFError, zlib.error, subprocess.SubprocessError) as error:
         if restore:
             parser.exit(1, f"Restoration refused or unconfirmed ({type(error).__name__}); verify output separately.\n")
@@ -403,7 +426,9 @@ def main():
         return verify_main(sys.argv[2:], retained=True)
     if sys.argv[1:2] == ["--verify"]:
         return verify_main(sys.argv[2:])
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--target", choices=sorted(IPK_ARCH), action="append",
+                        help="OpenWrt package target (default linux-amd64)")
     for name in ("binary", "imagebuilder-host", "signing-key", "public-key", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--sha256", required=True)
@@ -411,7 +436,7 @@ def main():
     args = parser.parse_args()
     try:
         digest = build(args.binary, args.sha256, args.version, args.imagebuilder_host,
-                       args.signing_key, args.public_key, args.output)
+                       args.signing_key, args.public_key, args.output, selected_target(parser, args))
     except (OSError, ValueError, EOFError, zlib.error, subprocess.SubprocessError) as error:
         parser.exit(1, f"OpenWrt IPK feed build refused or unconfirmed ({type(error).__name__}); verify output.\n")
     print(f"verified_ipk_sha256 {digest}")
