@@ -1154,3 +1154,52 @@ for (const outcome of [
     );
   });
 }
+
+for (const change of ["new token", "replacement pair"]) {
+  for (const stale of ["confirm", "cancel"]) {
+    test("retired STCP " + stale + " cannot act on " + change, async (t) => {
+      const next = "Q".repeat(26);
+      const GET = { ...approved };
+      const preview = { ...approved, preview: token };
+      const receipt = { ...approved, version: 2 };
+      const { h, calls, has } = setup(t, "bound", undefined, undefined, {
+        GET,
+        preview,
+        receipt,
+      });
+      await flush();
+      await click(h.id("stcp-review"));
+      const old = h.id("stcp-" + stale);
+      await click(h.id("stcp-cancel"));
+      if (change === "replacement pair") {
+        const replacement = {
+          service: "service-C",
+          otherService: "service-D",
+          digest: "e".repeat(64),
+        };
+        for (const row of [GET, preview, receipt]) Object.assign(row, replacement);
+        await click(h.id("stcp-read"));
+      }
+      preview.preview = next;
+      await click(h.id("stcp-review"));
+      assert.equal(h.id("stcp-target").text, GET.service);
+      assert.equal(h.id("stcp-other").text, GET.otherService);
+      assert.equal(h.id("stcp-digest").text, GET.digest);
+      assert.ok(has("stcp-confirm"));
+      const posts = () =>
+        calls.filter((r) => r.method === "POST").map((r) => JSON.parse(String(r.body)));
+      await click(old);
+      assert.deepEqual(posts(), [{ action: "retire" }, { action: "retire" }]);
+      assert.ok(has("stcp-confirm"));
+      await click(h.id("stcp-confirm"));
+      assert.deepEqual(posts(), [
+        { action: "retire" },
+        { action: "retire" },
+        { action: "retire", confirm: true, preview: next },
+      ]);
+      assert.match(h.id("stcp-result").text ?? "", /old connections closed/);
+      assert.equal(h.id("stcp-target").text, GET.service);
+      assert.equal(h.id("stcp-other").text, GET.otherService);
+    });
+  }
+}

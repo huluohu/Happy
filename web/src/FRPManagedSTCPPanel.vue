@@ -207,6 +207,19 @@ const title = computed(
 );
 let scope = new AbortController();
 let timer: ReturnType<typeof setTimeout> | undefined;
+// A detached button must not consume or dismiss a replacement review,
+// even when the action and both service names are unchanged.
+const reviewActions = computed(() => {
+  const shown = review.value;
+  return {
+    confirm: () => {
+      if (shown && review.value === shown) return send("confirm");
+    },
+    cancel: () => {
+      if (shown && review.value === shown) dismiss();
+    },
+  };
+});
 function dismiss() {
   clearTimeout(timer);
   review.value = undefined;
@@ -773,11 +786,15 @@ defineExpose({ retirements });
           id="stcp-confirm"
           type="button"
           :disabled="busy"
-          @click="send('confirm')"
+          v-on="{ click: reviewActions.confirm }"
         >
           {{ t[6] }}
         </button>
-        <button id="stcp-cancel" type="button" @click="dismiss">
+        <button
+          id="stcp-cancel"
+          type="button"
+          v-on="{ click: reviewActions.cancel }"
+        >
           {{ t[7] }}
         </button>
       </template>
