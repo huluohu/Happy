@@ -845,3 +845,181 @@ for (const op of ["start", "stop"] as const) {
     },
   );
 }
+
+async function readDockerHistory(x: ReturnType<typeof setup>) {
+  const refresh = x.h
+    .nodes()
+    .find((n) => n.type === "button" && text(n) === "Refresh status");
+  assert.ok(refresh);
+  await click(refresh);
+  await flush();
+}
+
+function runningStartStatus() {
+  const before = copy(wire.startReceipt);
+  before.job.status = "running";
+  delete before.after;
+  return { ...copy(wire.configured), version: 1, receipts: [before] };
+}
+
+test("Docker reload while a job runs blocks duplicate preview until fresh status confirms the original", async (t) => {
+  const options = { status: runningStartStatus() };
+  const x = setup(t, options);
+  await flush();
+  x.root().prefs.locale = "en";
+  await click(x.h.id("nav-docker"));
+  await readDockerHistory(x);
+  await click(x.h.id("docker-inspect"));
+  assert.equal(
+    x.h.id("docker-preview").props.disabled,
+    true,
+    "running receipt did not fence duplicate action",
+  );
+  await x.h.id("docker-preview").props.onClick();
+  const row = "docker-history-" + wire.startReceipt.job.id;
+  assert.ok(text(x.h.id(row)).includes(messages.en.running));
+  assert.ok(text(x.h.id(row)).includes(wire.startReceipt.before.containerId));
+  assert.equal(x.root().dockerRecoveries.value.length, 0);
+  options.status.receipts = [wire.startReceipt];
+  await readDockerHistory(x);
+  assert.ok(text(x.h.id(row)).includes(messages.en.succeeded));
+  assert.ok(x.h.id("docker-preview").props.disabled);
+  assert.equal(
+    x.h.nodes().some((n) => n.props.id === "docker-observation"),
+    false,
+  );
+  assert.deepEqual(
+    x.calls.filter((c) => c.path.startsWith("docker/")).map((c) => c.path),
+    ["docker/status", "docker/inspect", "docker/status"],
+  );
+});
+
+test("Docker reloaded running job cannot be replaced by a changed container or missing receipt", async (t) => {
+  const options = { status: runningStartStatus() };
+  const x = setup(t, options);
+  await flush();
+  x.root().prefs.locale = "en";
+  await click(x.h.id("nav-docker"));
+  await readDockerHistory(x);
+  const changed = copy(wire.startReceipt);
+  changed.before.containerId = changed.after.containerId = "9".repeat(64);
+  for (const receipts of [[changed], []]) {
+    options.status.receipts = receipts;
+    await readDockerHistory(x);
+    assert.ok(x.h.id("docker-error"));
+    assert.ok(x.h.id("docker-inspect").props.disabled);
+    assert.ok(
+      !x.h
+        .nodes()
+        .some(
+          (n) => n.props.id === "docker-history-" + wire.startReceipt.job.id,
+        ),
+    );
+  }
+  options.status.receipts = [wire.startReceipt];
+  await readDockerHistory(x);
+  assert.ok(
+    text(x.h.id("docker-history-" + wire.startReceipt.job.id)).includes(
+      messages.en.succeeded,
+    ),
+  );
+  assert.equal(
+    x.calls.filter(
+      (c) => c.path.startsWith("docker/") && c.path !== "docker/status",
+    ).length,
+    0,
+  );
+});
+
+test("Docker restart-locked owner can read completed history, but replacement session cannot inherit it", async (t) => {
+  const options = { status: wire.restartLocked };
+  const x = setup(t, options);
+  await flush();
+  x.root().prefs.locale = "en";
+  await click(x.h.id("nav-docker"));
+  await readDockerHistory(x);
+  const row = "docker-history-" + wire.stopReceipt.job.id;
+  assert.ok(text(x.h.id(row)).includes(messages.en.succeeded));
+  assert.ok(x.h.id("docker-durable-unknown-" + wire.unknownReceipt.job.id));
+  assert.equal(x.root().dockerRecoveries.value.length, 0);
+  options.status = wire.defaultOff;
+  x.state.sessionStamp = "9".repeat(64);
+  x.state.ownerStamp = "c".repeat(64);
+  x.root().publishState(copy(x.state));
+  await flush();
+  assert.ok(!x.h.nodes().some((n) => n.props.id === row));
+  assert.equal(
+    x.calls.filter(
+      (c) => c.path.startsWith("docker/") && c.path !== "docker/status",
+    ).length,
+    0,
+  );
+});
+
+test("Docker running history hands off to exact unknown without creating browser evidence", async (t) => {
+  const running = copy(wire.blocked);
+  running.blocked = false;
+  const job = running.receipts.find(
+    (r: any) => r.job.id === wire.unknownReceipt.job.id,
+  ).job;
+  job.status = "running";
+  delete job.code;
+  const options = { status: running };
+  const x = setup(t, options);
+  await flush();
+  x.root().prefs.locale = "en";
+  await click(x.h.id("nav-docker"));
+  await readDockerHistory(x);
+  assert.ok(
+    text(x.h.id("docker-history-" + job.id)).includes(messages.en.running),
+  );
+  options.status = wire.blocked;
+  await readDockerHistory(x);
+  assert.ok(x.h.id("docker-durable-unknown-" + job.id));
+  assert.ok(
+    !x.h.nodes().some((n) => n.props.id === "docker-history-" + job.id),
+  );
+  assert.equal(x.root().dockerRecoveries.value.length, 0);
+  assert.equal(
+    x.calls.filter(
+      (c) => c.path.startsWith("docker/") && c.path !== "docker/status",
+    ).length,
+    0,
+  );
+});
+
+test("Docker fresh history rejects another actor and future configuration evidence", async (t) => {
+  const options = { status: runningStartStatus() };
+  const x = setup(t, options);
+  await flush();
+  x.root().prefs.locale = "en";
+  await click(x.h.id("nav-docker"));
+  for (const change of [
+    { actor: "e".repeat(64) },
+    { version: x.state.version + 1 },
+  ]) {
+    options.status = runningStartStatus();
+    Object.assign(options.status.receipts[0].job, change);
+    await readDockerHistory(x);
+    assert.ok(x.h.id("docker-error"));
+    assert.ok(
+      !x.h
+        .nodes()
+        .some(
+          (n) => n.props.id === "docker-history-" + wire.startReceipt.job.id,
+        ),
+    );
+  }
+  options.status = {
+    ...wire.defaultOff,
+    version: 1,
+    receipts: [wire.failedReceipt],
+  };
+  await readDockerHistory(x);
+  assert.ok(
+    text(x.h.id("docker-history-" + wire.failedReceipt.job.id)).includes(
+      messages.en.failed,
+    ),
+  );
+  assert.equal(x.root().dockerRecoveries.value.length, 0);
+});

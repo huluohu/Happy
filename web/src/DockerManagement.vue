@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import ApprovalReview from "./ApprovalReview.vue";
 import { formatLocale, type Locale } from "./preferences";
+import { messages } from "./locales";
 import { dockerMessages } from "./docker-locales";
 import {
   decodeDockerStatus,
@@ -125,6 +126,37 @@ const durableUnknown = computed(() =>
       )
     : [],
 );
+// A browser reload loses the in-memory capsule. A server-side job can
+// still be running even when the daemon's "blocked" (unknown) bit is false.
+// Only a fresh, owner-scoped status may show this read-only history.
+const historyRows = computed(() =>
+  visibleAuthority.value && statusFresh.value && live(snapshot())
+    ? (status.value?.receipts ?? [])
+        .filter(
+          (r) =>
+            r.job.status !== "unknown" &&
+            !pending.value.some((e) => e.planId === r.job.planId),
+        )
+        .reverse()
+    : [],
+);
+const serverRunning = computed(() =>
+  status.value?.receipts.some((r) => r.job.status === "running"),
+);
+
+// Only the job outcome, optional code and verified after-image can change.
+// Compare closed, normalized DTOs, never a name or a mutable descriptor.
+function continuesRun(previous: DockerReceipt, next: DockerReceipt) {
+  return (
+    JSON.stringify(previous) ===
+    JSON.stringify({
+      ...next,
+      job: { ...next.job, status: "running", code: undefined },
+      after: undefined,
+    })
+  );
+}
+
 // A pinned observation can help the owner diagnose an unresolved change.
 // It never replaces the original receipt and cannot unlock a mutation.
 function observationAllowed() {
@@ -154,7 +186,11 @@ const canInspect = computed(() => {
   );
 });
 const writable = computed(
-  () => observable.value && !pending.value.length && !status.value?.blocked,
+  () =>
+    observable.value &&
+    !pending.value.length &&
+    !status.value?.blocked &&
+    !serverRunning.value,
 );
 function merge(v: unknown) {
   if (v === null || v === undefined) return;
@@ -253,7 +289,8 @@ function check(a: ReturnType<typeof start>, write = false) {
       (props.externallyBlocked ||
         invalidRecovery.value ||
         pending.value.length > 0 ||
-        status.value?.blocked))
+        status.value?.blocked ||
+        serverRunning.value))
   )
     throw Error("docker_context_changed");
 }
@@ -280,7 +317,23 @@ async function refresh() {
   try {
     const v = await props.request("status", {}, a.c, a.signal, () => check(a));
     if (!current(a)) return;
-    status.value = decodeDockerStatus(v);
+    const next = decodeDockerStatus(v);
+    if (
+      next.receipts.some(
+        (r) =>
+          r.job.version > a.c.configVersion ||
+          (next.descriptor && r.job.actor !== next.descriptor.ownerId),
+      ) ||
+      status.value?.receipts.some(
+        (old) =>
+          old.job.status === "running" &&
+          !next.receipts.some(
+            (r) => r.job.id === old.job.id && continuesRun(old, r),
+          ),
+      )
+    )
+      throw Error("docker_response_invalid");
+    status.value = next;
     statusFresh.value = true;
     // Preserve the operator's target label, not its previous observation.
     const targets = status.value.descriptor?.targets ?? [];
@@ -767,6 +820,26 @@ onUnmounted(() => {
         {{ t("unknownChecked") }}
       </p>
     </div>
+    <section v-if="historyRows.length" aria-labelledby="docker-history-title">
+      <h3 id="docker-history-title">{{ messages[locale].history }}</h3>
+      <div
+        v-for="entry in historyRows"
+        :key="entry.job.id"
+        :id="'docker-history-' + entry.job.id"
+      >
+        <span
+          >{{ entry.target }} ·
+          {{ t(entry.job.operation === "docker.start" ? "start" : "stop") }} ·
+          {{ messages[locale][entry.job.status] }} ·
+          <time :datetime="entry.job.at">{{ entry.job.at }}</time>
+        </span>
+        <code>{{ entry.job.id }}</code>
+        <p>
+          {{ t("observationContainer") }}:
+          <code>{{ entry.before.containerId }}</code>
+        </p>
+      </div>
+    </section>
     <ApprovalReview
       v-if="review"
       review-id="docker-review"
@@ -795,6 +868,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+[id^="docker-history-"] code,
 #docker-observation dd {
   margin-inline-start: 0;
   margin-block-end: 0.5rem;
