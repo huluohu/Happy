@@ -24,6 +24,28 @@ class Build(unittest.TestCase):
                                        output=f.root/"Happy.qpkg")
         self.args.qdk_deb.write_bytes(b"not the approved vendor package")
 
+    def test_inner_payload_repack_is_independent_of_build_time(self):
+        import json
+
+        f = self.f
+        for arch, machine in (("x86_64", 62), ("arm_64", 183)):
+            f.elf(machine)
+            project = f.root/arch
+            result = f.call(f.pin(arch), project=project)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            roster = json.loads(result.stdout)["files"]
+            payloads = []
+            for clock in (1700000000, 1800000000):
+                target = f.root/f"{arch}-{clock}.tar.gz"
+                with patch("time.time", return_value=clock):
+                    builder.pack_data(project, roster, arch, target)
+                data = target.read_bytes()
+                builder.verify_payload(data, roster)
+                payloads.append(data)
+            with self.subTest(arch=arch):
+                self.assertEqual(fixture.digest(payloads[0]), fixture.digest(payloads[1]))
+                self.assertEqual(payloads[0][:9], bytes.fromhex("1f8b08000000000002"))
+
     def test_private_builds_under_host_umasks(self):
         import json
         import os
