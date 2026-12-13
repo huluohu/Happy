@@ -2703,7 +2703,10 @@ test("history reviews and restores the current recycled ID, never the reused his
   assert.equal(edits().length, 2);
 });
 
-for (const mode of ["ack", "stop", "lost", "queued", "owner", "sync"]) {
+for (const mode of [
+  "ack", "stop", "lost", "queued", "owner", "sync",
+  "queued stop", "sync reject", "queued role", "queued target",
+]) {
   test(
     "App keeps dispatched mounted media in its reviewed directory: " + mode,
     async (t) => {
@@ -2720,7 +2723,9 @@ for (const mode of ["ack", "stop", "lost", "queued", "owner", "sync"]) {
       let queue = false,
         reads = 0,
         writes = 0,
-        digest = "";
+        digest = "",
+        elsewhere = false;
+      const released: string[] = [];
       const item = () => ({
         id: "f-" + "3".repeat(32),
         revision: 1,
@@ -2741,7 +2746,7 @@ for (const mode of ["ack", "stop", "lost", "queued", "owner", "sync"]) {
       };
       const h = setup(
         t,
-        (path, body) => {
+        (path, body, init) => {
           if (path === "/api/files/folders?parent=root")
             return {
               version: 3,
@@ -2751,12 +2756,13 @@ for (const mode of ["ack", "stop", "lost", "queued", "owner", "sync"]) {
             };
           if (path === "/api/files/folders?parent=" + folder.id) {
             reads++;
+            const published = elsewhere ? 1 : writes;
             return {
-              version: 3 + writes,
-              generation: 4 + 2 * writes,
-              current: { ...folder, revision: 2 + writes },
+              version: 3 + published,
+              generation: 4 + 2 * published,
+              current: { ...folder, revision: 2 + published },
               children: [],
-              items: writes ? [item()] : [],
+              items: published ? [item()] : [],
               mountedMedia: "mounted-media-v1",
             };
           }
@@ -2768,6 +2774,10 @@ for (const mode of ["ack", "stop", "lost", "queued", "owner", "sync"]) {
               destination: folder,
               proposal: body,
             });
+          }
+          if (path === "/api/files/folders/media-intake/cancel") {
+            released.push(new Headers(init.headers).get("X-Happy-Media-Review")!);
+            return json({ cancelled: true });
           }
           if (path === "/api/files/folders/media-intake/write") {
             writes++;
@@ -2794,8 +2804,8 @@ for (const mode of ["ack", "stop", "lost", "queued", "owner", "sync"]) {
         h.id("owned-folders-toggle"),
       ];
       const prior = controls();
-      queue = mode === "queued";
-      if (mode === "sync") {
+      queue = mode.startsWith("queued");
+      if (mode.startsWith("sync")) {
         const send = globalThis.fetch;
         globalThis.fetch = (input, init) => {
           if (String(input).endsWith("/media-intake/write"))
@@ -2805,6 +2815,44 @@ for (const mode of ["ack", "stop", "lost", "queued", "owner", "sync"]) {
       }
       const done = click(h.id("owned-media-confirm"));
       await flush();
+      if (["queued stop", "sync reject", "queued role", "queued target"].includes(mode)) {
+        if (queue) await click(h.id("owned-media-stop"));
+        queue = false;
+        auth.resolve();
+        await done;
+        await flush();
+        assert.equal(writes, 0);
+        assert.equal(reads, 1);
+        assert.deepEqual(released, []);
+        assert.ok(!h.nodes().some((n) =>
+          n.text === "上传结果未确认。请先刷新目录，不要直接重试。" ||
+          n.text === "无法确认上传结果。请先刷新并检查此目录。" ||
+          n.props.id === "owned-media-confirm" || n.text === file.name));
+        const cancel = h.id("owned-media-cancel");
+        if (mode === "queued role" || mode === "queued target") {
+          if (mode === "queued role") {
+            h.current.canWrite = false;
+            await h.refresh();
+          } else await click(h.button("上一级"));
+          await cancel.props.onClick();
+          await flush();
+          assert.deepEqual(released, []);
+          assert.equal(writes, 0);
+          return;
+        }
+        await click(cancel);
+        assert.deepEqual(released, [review]);
+        // Another page can legitimately add the very same bytes. A read
+        // cannot be a follow-up for a write that never left this page.
+        elsewhere = true;
+        await click(h.button("刷新目录"));
+        await flush();
+        assert.equal(reads, 2);
+        assert.ok(h.id("owned-folder-download-" + item().id));
+        assert.ok(!h.nodes().some((n) => n.props.id === "owned-media-readback"));
+        assert.equal(writes, 0);
+        return;
+      }
       if (mode === "queued" || mode === "sync") {
         assert.equal(writes, 0);
         assert.ok(controls().every((c) => !c.props.disabled));

@@ -33,7 +33,8 @@ test("a placement hold cannot revive a mounted media upload approval", async (t)
             proposal: { upload, bytes: file.size, sha256: "e".repeat(64) },
           };
         },
-        write: async (plan: { id: string }, _file: unknown, scope: string, abort: AbortSignal) => {
+        write: async (plan: { id: string }, _file: unknown, scope: string, abort: AbortSignal, dispatch: { sent: () => void }) => {
+          dispatch.sent();
           calls.push("write:" + scope + ":" + plan.id);
           signal = abort;
           await wait.promise;
@@ -264,7 +265,9 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
               proposal: { upload, bytes: file.size, sha256: "e".repeat(64) },
             };
           },
-          write: async () => {
+          write: async (_plan: unknown, _body: unknown, _scope: string, _signal: AbortSignal,
+            dispatch: { dispatched: () => void }) => {
+            dispatch.dispatched();
             calls.push("write");
             await pending.promise;
             throw Error("reply unavailable");
@@ -387,7 +390,12 @@ test("mounted review deadline uses elapsed request time even if the tab timer ha
           return { id, requestedAt, destination: folder, expires,
             proposal: { upload, bytes: file.size, sha256: "e".repeat(64) } };
         },
-        write: async () => { calls.push("write"); return { name: file.name }; },
+        write: async (_plan: unknown, _body: unknown, _scope: string, _signal: AbortSignal,
+          dispatch: { sent: () => void }) => {
+          dispatch.sent();
+          calls.push("write");
+          return { name: file.name };
+        },
         cancel: async () => calls.push("cancel"),
         onUploaded: () => calls.push("uploaded"),
         onUncertain: () => calls.push("uncertain"),
@@ -418,4 +426,53 @@ test("mounted review deadline uses elapsed request time even if the tab timer ha
       assert.equal(delay, 0);
     });
   }
+});
+
+test("a withdrawn unsent upload cannot extend or release another review", async (t) => {
+  let elapsed = 0;
+  let token = id;
+  const releases: string[] = [];
+  const host = harness(async () => assert.fail("unexpected request"), undefined, {
+    globals: {
+      performance: { now: () => elapsed },
+      Date: class extends Date { static now() { return 1000; } },
+    },
+  });
+  const mounted = host.mount("OwnedMountedMediaIntake.vue", {
+    locale: "en", scope: "owner-a", disabled: false,
+    view: { current: folder, version: 4, generation: 6, mountedMedia: "mounted-media-v1" },
+    preview: async (upload: unknown) => ({
+      id: token, requestedAt: { wall: 1000, mono: elapsed }, destination: folder,
+      proposal: { upload, bytes: file.size, sha256: "e".repeat(64) },
+    }),
+    write: async (_plan: unknown, _body: unknown, _scope: string, _signal: AbortSignal,
+      dispatch: { current: () => boolean }) => {
+      assert.ok(dispatch.current());
+      elapsed += 70_000;
+      throw Error("never sent");
+    },
+    cancel: async (ref: string) => releases.push(ref),
+    onUncertain: () => releases.push("unexpected unknown"),
+    onUploaded: () => releases.push("unexpected success"),
+  });
+  t.after(() => mounted.app.unmount());
+  async function stage() {
+    host.id("owned-media-file").props.onChange({ target: { files: [file], value: "" } });
+    await flush();
+    await click(host.id("owned-media-preview"));
+    await click(host.id("owned-media-confirm"));
+    return host.id("owned-media-cancel").props.onClick;
+  }
+  const prior = await stage();
+  elapsed += 5_000;
+  await prior();
+  await flush();
+  assert.deepEqual(releases, []);
+  assert.ok(!host.nodes().some((n) => n.props.id === "owned-media-cancel"));
+  token = "d".repeat(32);
+  const current = await stage();
+  await prior();
+  assert.deepEqual(releases, []);
+  await current();
+  assert.deepEqual(releases, [token]);
 });

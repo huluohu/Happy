@@ -26,6 +26,7 @@ const props = defineProps<{
     file: File,
     scope: string,
     signal: AbortSignal,
+    dispatch: { current: () => boolean; sent: () => void },
   ) => Promise<FileItem>;
   cancel: (id: string, scope: string, signal: AbortSignal) => Promise<void>;
 }>();
@@ -33,7 +34,9 @@ const emit = defineEmits<{ uploaded: [item: FileItem]; uncertain: [] }>();
 const copy = computed(() => mountedMediaCopy[props.locale]);
 const file = shallowRef<File | null>(null);
 const review = shallowRef<MountedMediaReview | null>(null);
-const cancelOnly = ref("");
+type ReleaseRef = Pick<MountedMediaReview, "id" | "requestedAt">;
+const cancelOnly = shallowRef<ReleaseRef | null>(null);
+let queued: ReleaseRef | null = null;
 const phase = ref<"" | "hashing" | "writing" | "canceling">("");
 const message = ref<"" | "invalid" | "unavailable" | "unknown" | "expired">("");
 let active: AbortController | null = null;
@@ -50,7 +53,8 @@ function reset() {
   phase.value = "";
   file.value = null;
   review.value = null;
-  cancelOnly.value = "";
+  cancelOnly.value = null;
+  queued = null;
 }
 watch(
   () => props.disabled,
@@ -61,7 +65,7 @@ watch(
     if (review.value) {
       // The server has one short-lived slot. Keep only the option to
       // release that exact review, not the file, target or write authority.
-      cancelOnly.value = review.value.id;
+      cancelOnly.value = { id: review.value.id, requestedAt: review.value.requestedAt };
       review.value = null;
       file.value = null;
     } else if (file.value) reset();
@@ -100,7 +104,7 @@ function choose(event: Event) {
 
 // Match mountedMediaReviewLifetime. The host enforces the actual expiry;
 // use elapsed time, not the difference between two machines’ wall clocks.
-function remainingReviewTime(plan: MountedMediaReview) {
+function remainingReviewTime(plan: ReleaseRef) {
   const elapsed = Math.max(
     Date.now() - plan.requestedAt.wall,
     performance.now() - plan.requestedAt.mono,
@@ -109,7 +113,8 @@ function remainingReviewTime(plan: MountedMediaReview) {
 }
 function expireReview() {
   clearTimer();
-  cancelOnly.value = "";
+  cancelOnly.value = null;
+  queued = null;
   review.value = null;
   file.value = null;
   message.value = "expired";
@@ -146,7 +151,7 @@ async function preview() {
     review.value = planned;
     const id = planned.id;
     timer = setTimeout(() => {
-      if (review.value?.id !== id && cancelOnly.value !== id) return;
+      if (review.value?.id !== id && cancelOnly.value?.id !== id) return;
       expireReview();
     }, Math.ceil(remaining));
   } catch {
@@ -157,6 +162,24 @@ async function preview() {
       phase.value = "";
     }
   }
+}
+
+function endWaiting() {
+  const unsent = queued;
+  reset();
+  if (unsent) {
+    // The server may still be holding this exact preview. Keep only its
+    // release reference, never the original File or the right to submit.
+    const left = remainingReviewTime(unsent);
+    if (left <= 0) return expireReview();
+    cancelOnly.value = unsent;
+    timer = setTimeout(() => {
+      if (cancelOnly.value === unsent) expireReview();
+    }, Math.ceil(left));
+    return;
+  }
+  message.value = "unknown";
+  emit("uncertain");
 }
 
 async function write() {
@@ -173,25 +196,31 @@ async function write() {
   active = work;
   clearTimer();
   review.value = null;
+  queued = { id: plan.id, requestedAt: plan.requestedAt };
   phase.value = "writing";
   message.value = "";
   try {
-    const item = await props.write(plan, f, scope, work.signal);
+    const item = await props.write(plan, f, scope, work.signal, {
+      current: () =>
+        active === work && !work.signal.aborted && !!queued &&
+        remainingReviewTime(queued) > 0,
+      sent: () => {
+        if (active === work) queued = null;
+      },
+    });
     if (active !== work || work.signal.aborted) return;
+    if (queued) return endWaiting();
     reset();
     emit("uploaded", item);
   } catch {
-    if (active === work) {
-      reset();
-      message.value = "unknown";
-      emit("uncertain");
-    }
+    if (active === work) endWaiting();
   }
 }
 
-async function discard() {
-  const id = review.value?.id || cancelOnly.value;
-  if (!id || props.disabled || phase.value) return;
+async function discard(original: ReleaseRef) {
+  if (original !== (review.value ?? cancelOnly.value) || props.disabled || phase.value) return;
+  if (remainingReviewTime(original) <= 0) return expireReview();
+  const id = original.id;
   const scope = props.scope;
   const work = new AbortController();
   active = work;
@@ -207,10 +236,7 @@ async function discard() {
 }
 
 function stop() {
-  if (phase.value !== "writing") return;
-  reset();
-  message.value = "unknown";
-  emit("uncertain");
+  if (phase.value === "writing") endWaiting();
 }
 </script>
 
@@ -258,11 +284,12 @@ function stop() {
     </div>
     <p v-if="cancelOnly" role="status">{{ copy.cancelOnly }}</p>
     <button
-      v-if="review || cancelOnly"
+      v-for="original in review ? [review] : cancelOnly ? [cancelOnly] : []"
+      :key="original.id"
       id="owned-media-cancel"
       type="button"
       :disabled="disabled || !!phase"
-      @click="discard"
+      @click="discard(original)"
     >
       {{ copy.cancel }}
     </button>

@@ -1251,6 +1251,7 @@ function writeReviewedMedia(
   file: File,
   scope: string,
   signal: AbortSignal,
+  dispatch: { current: () => boolean; sent: () => void },
 ) {
   const before = view.value;
   const { upload, bytes, sha256 } = review.proposal;
@@ -1293,11 +1294,16 @@ function writeReviewedMedia(
     uncertain: false,
   };
   const original = pendingMedia;
+  let sent = false;
+  signal.addEventListener("abort", () => {
+    if (!sent && pendingMedia === original) pendingMedia = null;
+  }, { once: true });
   // The browser may queue the request behind another authentication action.
   // Only a dispatched write owns the directory until a reply or explicit stop.
   return props.mediaIntake.write(review, file, scope, signal, {
     current: () =>
       pendingMedia === original &&
+      dispatch.current() &&
       opened.value &&
       !working.value &&
       !signal.aborted &&
@@ -1305,6 +1311,8 @@ function writeReviewedMedia(
       view.value === before &&
       props.trashReadback !== "held",
     dispatched: () => {
+      sent = true;
+      dispatch.sent();
       if (pendingMedia === original && !signal.aborted) working.value = "media";
     },
   });
