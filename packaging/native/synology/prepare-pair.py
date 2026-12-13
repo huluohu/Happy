@@ -40,12 +40,38 @@ def next_release(previous, feature):
 
 def previous_release(args):
     spk = builder.spk
-    path, pin = args.next_after
+    moved = getattr(args, "relocated_predecessor", None)
+    spk.need(moved is None or args.next_after is None, "choose one predecessor")
+    path, pin = args.next_after if moved is None else moved
     receipt = Path(path)
     spk.need(spk.valid(spk.DIGEST, pin) and receipt.name == "dsm-pair.json"
              and receipt.is_absolute() and str(receipt) == path and receipt.resolve(strict=True) == receipt,
              "canonical predecessor pair and independent digest required")
-    raw = spk.regular_at(receipt, None, spk.META.MAX_INPUT, 0o600)
+    if moved is None:
+        return read_previous(args, receipt, pin)
+    # Use only the local siblings of the approved receipt. The recorded
+    # absolute paths are metadata, never lookup targets on this build host.
+    fd = os.open(receipt.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        before = spk.META.stamp(os.fstat(fd))
+        stamps = {}
+        previous = read_previous(args, receipt, pin, fd, stamps)
+        spk.need(receipt.parent.resolve(strict=True) == receipt.parent
+                 and before == spk.META.stamp(receipt.parent.lstat()) == spk.META.stamp(os.fstat(fd))
+                 and all(spk.META.stamp(os.stat(k, dir_fd=fd, follow_symlinks=False)) == v
+                         for k, v in stamps.items()), "relocated predecessor changed")
+        return previous
+    finally:
+        os.close(fd)
+
+
+def read_previous(args, receipt, pin, fd=None, stamps=None):
+    spk = builder.spk
+    if fd is None:
+        raw = spk.regular_at(receipt, None, spk.META.MAX_INPUT, 0o600)
+    else:
+        raw, stamps[receipt.name] = spk.META.read_bounded(fd, receipt.name, mode=0o600)
+    original = None
     spk.need(spk.pinned(raw) == pin, "DSM predecessor receipt differs")
     pair_doc = json.loads(raw, object_pairs_hook=spk.object_pairs)
     spk.need(type(pair_doc) is dict and set(pair_doc) == {"source", "tree", "binaries", "artifacts"}
@@ -63,11 +89,26 @@ def previous_release(args):
                  and isinstance(row["path"], str), "invalid predecessor artifact")
         digests.add(row["sha256"])
         path = Path(row["path"])
-        spk.need(path.parent == receipt.parent and str(path) == row["path"],
-                 "predecessor SPKs must be beside the receipt")
-        content = spk.read_pinned_archive(path, row["sha256"], generated=True)
-        info = spk.META.decode_info(content["INFO"][1])
         target = getattr(args, arch)[0]
+        if fd is None:
+            spk.need(path.parent == receipt.parent and str(path) == row["path"],
+                     "predecessor SPKs must be beside the receipt")
+            content = spk.read_pinned_archive(path, row["sha256"], generated=True)
+        else:
+            if original is None:
+                original = path.parent
+            suffix = "-"+target+".spk"
+            version = path.name[6:-len(suffix)]
+            spk.need(path.anchor == "/" and ".." not in path.parts and str(path) == row["path"]
+                     and not any(ord(c) < 32 for c in row["path"])
+                     and path.parent == original and original != receipt.parent
+                     and spk.META.PAYLOAD_MACHINE.get(target) == spk.MACHINES[arch]
+                     and path.name == "Happy-"+version+suffix and spk.valid(spk.META.VERSION, version)
+                     and (not versions or version in versions), "invalid relocated predecessor name")
+            archive, stamps[path.name] = spk.META.read_bounded(fd, path.name, maximum=spk.MAX_TGZ+(4 << 20))
+            content = spk.decode_pinned_archive(archive, row["sha256"], generated=True)
+            del archive
+        info = spk.META.decode_info(content["INFO"][1])
         spk.need(info["arch"] == target and spk.META.PAYLOAD_MACHINE.get(target) == spk.MACHINES[arch]
                  and path.name == f'Happy-{info["version"]}-{target}.spk', "predecessor DSM target differs")
         prior = dict(package="Happy", version=info["version"], dsmArch=target, minimumDSM=info["os_min_ver"],
@@ -90,7 +131,7 @@ def prepare(args):
              and not output.is_relative_to(builder.ROOT), "new private directory outside the checkout required")
     version = args.version
     feature = getattr(args, "next_feature", None)
-    if getattr(args, "next_after", None) is not None:
+    if getattr(args, "next_after", None) is not None or getattr(args, "relocated_predecessor", None) is not None:
         spk.need(version is None, "conflicting version inputs")
         version = next_release(previous_release(args), feature)
     else:
@@ -140,15 +181,18 @@ def main(argv=None):
     group.add_argument("--version", action=builder.PairInput, help="common DSM package version")
     group.add_argument("--next-after", nargs=2, action=builder.PairInput, metavar=("DSM_PAIR_JSON", "REVIEWED_SHA256"),
                        help="same two DSM targets, previous approved pair build number plus one")
-    parser.add_argument("--next-feature", action=builder.PairInput, help="optional nondecreasing feature for --next-after")
+    group.add_argument("--relocated-predecessor", nargs=2, action=builder.PairInput,
+                       metavar=("MOVED_PAIR_JSON", "REVIEWED_SHA256"),
+                       help="use both original SPKs moved beside the intact approved receipt")
+    parser.add_argument("--next-feature", action=builder.PairInput, help="optional nondecreasing feature for a predecessor")
     for arch in ARCHES:
         parser.add_argument("--"+arch, nargs=3, action=builder.PairInput, required=True,
                             metavar=("DSM_ARCH", "MINIMUM_DSM", "APPROVED_ELF_SHA256"))
     for name in ("icons", "output"):
         parser.add_argument("--"+name, type=Path, action=builder.PairInput, required=True)
     args = parser.parse_args(argv)
-    if args.next_feature is not None and not args.next_after:
-        parser.error("--next-feature requires --next-after")
+    if args.next_feature is not None and not (args.next_after or args.relocated_predecessor):
+        parser.error("--next-feature requires a predecessor")
     try:
         prepare(args)
     except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, RecursionError,

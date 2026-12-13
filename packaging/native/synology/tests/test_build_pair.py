@@ -401,6 +401,82 @@ class Pair(unittest.TestCase):
         args.next_after = [str(receipt), self.native.digest(receipt)]
         return prepare, args, receipt
 
+    def relocated_pair(self):
+        prepare, args, old = self.predecessor()
+        moved = self.f.base/"portable"
+        old.parent.rename(moved)
+        receipt = moved/old.name
+        args.relocated_predecessor = [str(receipt), args.next_after[1]]
+        args.next_after = None
+        return prepare, args, receipt
+
+    def test_relocated_predecessor_new_host_reaches_both_reviewed_stages(self):
+        prepare, args, receipt = self.relocated_pair()
+        before = {p.name:p.read_bytes() for p in receipt.parent.iterdir()}
+        cli = ["--native-version", args.native_version, "--icons", str(args.icons),
+               "--output", str(args.output), "--amd64", *args.amd64, "--arm64", *args.arm64]
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
+            prepare.main(cli+["--next-after", *args.relocated_predecessor])
+        self.assertEqual(refused.exception.code, 1)
+        self.assertFalse(args.output.exists())
+        with contextlib.redirect_stdout(io.StringIO()):
+            prepare.main(cli+["--relocated-predecessor", *args.relocated_predecessor,
+                              "--next-feature", "1.3"])
+        for arch in ("amd64","arm64"):
+            review = json.loads((args.output/arch/"review.json").read_bytes())
+            self.assertEqual(review["version"], "1.3-8")
+            self.assertEqual(review["dsmArch"], getattr(args, arch)[0])
+        self.assertEqual(before, {p.name:p.read_bytes() for p in receipt.parent.iterdir()})
+
+    def test_relocated_refuses_changed_parent_or_noncanonical_prior_names(self):
+        prepare, args, receipt = self.relocated_pair()
+        original = receipt.read_bytes()
+        for bad in ("relative", "other-parent", "traversal", "swapped", "wrong-version", "duplicate"):
+            doc = json.loads(original)
+            first, second = doc["artifacts"]
+            path = Path(second["path"])
+            second["path"] = {"relative": path.name, "other-parent": str(path.parent/"other"/path.name),
+                              "traversal": str(path.parent/"other"/".."/path.name),
+                              "swapped": first["path"], "wrong-version": str(path).replace("1.2-7", "1.2-6"),
+                              "duplicate": str(path)}[bad]
+            if bad == "duplicate":
+                second["architecture"] = first["architecture"]
+            receipt.write_bytes(self.native.json_bytes(doc))
+            args.relocated_predecessor[1] = self.native.digest(receipt)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                prepare.prepare(args)
+            self.assertFalse(args.output.exists())
+
+    def test_relocated_never_uses_original_path_or_replacement(self):
+        prepare, args, receipt = self.relocated_pair()
+        prior = Path(json.loads(receipt.read_bytes())["artifacts"][0]["path"])
+        prior.parent.mkdir()
+        local = receipt.parent/prior.name
+        local.rename(prior)
+        for mode in ("missing", "symlink", "damaged"):
+            if mode == "symlink":
+                local.symlink_to(prior)
+            if mode == "damaged":
+                local.unlink()
+                local.write_bytes(prior.read_bytes()[:-1])
+            with self.subTest(mode=mode), self.assertRaises((OSError, ValueError)):
+                prepare.prepare(args)
+            self.assertFalse(args.output.exists())
+        local.write_bytes(prior.read_bytes())
+        args.relocated_predecessor[1] = "0"*64
+        with self.assertRaises(ValueError):
+            prepare.prepare(args)
+        args.relocated_predecessor[1] = self.native.digest(receipt)
+        validate = prepare.builder.spk.validate_payload
+        def change(*values):
+            validate(*values)
+            if local.exists() and not (self.f.base/"saved").exists():
+                local.rename(self.f.base/"saved")
+                local.write_bytes(prior.read_bytes())
+        with patch.object(prepare.builder.spk, "validate_payload", side_effect=change), self.assertRaises(ValueError):
+            prepare.prepare(args)
+        self.assertFalse(args.output.exists())
+
     def test_next_serial_pair_reaches_distinct_review_and_real_assembly(self):
         prepare, args, receipt = self.predecessor()
         before = {p.name:p.read_bytes() for p in receipt.parent.iterdir()}
@@ -487,7 +563,8 @@ class Pair(unittest.TestCase):
         command = ["--native-version", args.native_version, "--icons", str(args.icons),
                    "--output", str(args.output), "--amd64", *args.amd64, "--arm64", *args.arm64]
         old = ["--next-after", *args.next_after]
-        for options in (old+old, old+["--version","1.2-8"], ["--version","1.2-8","--next-feature","1.3"],
+        moved = ["--relocated-predecessor", *args.next_after]
+        for options in (old+moved, moved+moved, moved+["--version", "1.2-8"], old+old, old+["--version","1.2-8"], ["--version","1.2-8","--next-feature","1.3"],
                         old+["--next-feature","1.3","--next-feature","1.4"]):
             with self.assertRaises(SystemExit) as err, contextlib.redirect_stderr(io.StringIO()):
                 prepare.main(command+options)

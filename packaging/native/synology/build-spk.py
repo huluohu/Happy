@@ -91,7 +91,12 @@ def read_pinned_archive(path, pin, *, generated=False):
     need(path.is_absolute() and path.suffix == ".spk" and path.resolve(strict=True) == path,
          "expected canonical retained SPK")
     raw = regular_at(path, None, MAX_TGZ + (4 << 20))
-    need(pinned(raw) == pin, "retained SPK differs from approved digest")
+    return decode_pinned_archive(raw, pin, generated=generated)
+
+
+def decode_pinned_archive(raw, pin, *, generated=False):
+    need(valid(DIGEST, pin) and 0 < len(raw) <= MAX_TGZ + (4 << 20)
+         and pinned(raw) == pin, "retained SPK differs from approved digest")
     content, directories = {}, set()
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
         for member in archive:

@@ -120,6 +120,16 @@ number by one. Optionally add `--next-feature "$FEATURE_VERSION"` to raise
 the feature version. Compare the selected predecessor with what is actually
 installed: this does not inspect a device, approve a release or run an upgrade.
 
+If the original build directory is unavailable, copy the intact
+`dsm-pair.json` (0600) and both original, unrenamed SPKs together into
+a different private directory. Replace `--next-after` and its arguments
+with `--relocated-predecessor "$MOVED_PAIR_JSON" "$APPROVED_PAIR_SHA256"`.
+Use the absolute path of the copied receipt and its independently retained
+original digest. Do not edit paths or reissue the receipt. Both recorded
+paths must share the original directory. This mode reads only the two
+local SPK siblings, checks both contents and retains the same version
+rules, including optional `--next-feature`. It does not install an upgrade.
+
 Review both `stage/` directories, including callbacks, and independently
 approve each `review.json`. The ELF pins are not review approvals.
 Use `$REVIEW_DIR/amd64/review.json` as `AMD64_REVIEW` and
