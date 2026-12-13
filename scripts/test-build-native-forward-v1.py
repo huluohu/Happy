@@ -270,6 +270,104 @@ class Forward(unittest.TestCase):
                 cli(self.opts)
         self.assertFalse(list(self.output.iterdir()))
 
+    def export(self, *, scope="application-only-v1", changed=None, old=None):
+        identity = "d" * 32
+        folder = self.root / identity
+        folder.mkdir(mode=0o700)
+        own = dict(format="happy-ownership-v1", installID="a"*32,
+                   owner=dict(name="sample", UID=400, GID=401),
+                   paths=dict(releases="/opt/happy/releases", activation="/opt/happy/activation.json",
+                              data="/var/lib/happy", control="/var/lib/happy-native",
+                              unit="/etc/systemd/system/happy.service"), resources=[])
+        unit = b"synthetic unit"
+        manifest = self.path.read_bytes()
+        if old:
+            manifest = build.json_bytes(old)
+        release = dict(releaseID="previous", directory="/opt/happy/releases/previous-" + digest(b"happy")[:16],
+                       binarySHA256=digest(b"happy"), helperSHA256=digest(b"happy-native"),
+                       manifestSHA256=digest(manifest))
+        install = dict(format="happy-installation-v1", installID=own["installID"], owner=own["owner"],
+                       release=release, unitSHA256=digest(unit), retainedData=False)
+        if changed:
+            changed(own, install)
+        data = {"receipt.json": build.json_bytes(install), "happy.service": unit,
+                "manifest.json": manifest, "ownership.json": build.json_bytes(own)}
+        receipt = dict(scope=scope, content=dict(ID=identity, inventorySHA256="b"*64, bytes=12345,
+                       entryCount=20, metadataSHA256=digest(b"".join(data.values()))))
+        data["verified.json"] = build.json_bytes(receipt)
+        for name, raw in data.items():
+            (folder / name).write_bytes(raw)
+            (folder / name).chmod(0o600)
+        i = self.opts.index("--manifest")
+        self.opts[i:i+2] = ["--backup-metadata", str(folder), "--receipt-sha256", digest(data["verified.json"])]
+        self.opts[self.opts.index("--manifest-sha256")+1] = digest(manifest)
+        return folder
+
+    def test_offline_predecessor_same_as_direct_and_reproducible(self):
+        direct = cli(self.opts)
+        self.export()
+        checked = cli(self.opts + ["--verify-archive-sha256", direct["archiveSHA256"]])
+        self.assertEqual(checked["releaseId"], direct["releaseId"])
+        self.assertEqual(checked["status"], "abi1-forward-reproduced")
+        self.assertNotIn("sample", json.dumps(checked))
+        self.assertEqual(self.called, 2)
+
+    def test_offline_predecessor_rejects_wrong_owner(self):
+        self.export(changed=lambda own, inst: own.update(installID="f"*32))
+        self.reject()
+
+    def test_offline_predecessor_rejects_wrong_helper(self):
+        self.export(changed=lambda own, inst: inst["release"].update(helperSHA256="f"*64))
+        self.reject()
+
+    def test_offline_predecessor_rejects_other_scope(self):
+        self.export(scope="upgrade")
+        self.reject()
+
+    def test_offline_predecessor_rejects_other_source(self):
+        self.export(old=dict(self.old, sourceTree="e"*40))
+        self.reject()
+
+    def test_offline_predecessor_binds_id_pins_and_closed_private_set(self):
+        folder = self.export()
+        options = self.opts[:]
+        for flag in ("--manifest-sha256", "--receipt-sha256"):
+            self.opts = options[:]
+            self.opts[self.opts.index(flag)+1] = "1"*64
+            self.reject()
+        self.opts = options[:]
+        other = folder.rename(self.root / ("f"*32))
+        self.opts[self.opts.index("--backup-metadata")+1] = str(other)
+        self.reject()
+        other.rename(folder)
+        self.opts = options
+        stray = folder / "data"
+        stray.mkdir()
+        self.reject()
+        stray.rmdir()
+        member = folder / "ownership.json"
+        member.chmod(0o644)
+        self.reject()
+        member.chmod(0o600)
+        external = member.rename(self.root / "other-owner")
+        member.symlink_to(external)
+        self.reject()
+        member.unlink()
+        member.write_bytes(external.read_bytes().replace(b"sample", b"second"))
+        member.chmod(0o600)
+        self.reject()
+
+    def test_offline_predecessor_requires_explicit_scope(self):
+        with self.assertRaises(SystemExit):
+            cli(self.opts + ["--receipt-sha256", "a"*64])
+        self.export()
+        i = self.opts.index("--receipt-sha256")
+        for opts in (self.opts[:i] + self.opts[i+2:], self.opts + ["--manifest", str(self.path)],
+                     self.opts + self.opts[i:i+2]):
+            with self.assertRaises(SystemExit):
+                cli(opts)
+        self.assertEqual(self.called, 0)
+
     def test_symlink_trace(self):
         trace = next(self.log.iterdir())
         trace.rename(self.root / "outside")

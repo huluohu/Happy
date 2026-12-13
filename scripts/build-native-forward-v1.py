@@ -9,6 +9,15 @@ members: use only public, release-approved records. Do not include secrets.
 The sequence must be exactly the prior sequence plus one. The output is under
 bin/native-forward/, separate from default archives. No ABI2 or rollback.
 
+Instead of --manifest, pass --backup-metadata /private/BACKUP_ID and
+--receipt-sha256 APPROVED_SHA256 plus the independent --manifest-sha256.
+Use only an authorized offline metadata export named for the backup ID:
+a private (0700) builder-owned directory with verified.json and the four
+unchanged metadata files receipt.json, ownership.json, manifest.json and
+happy.service, all flat, builder-owned and 0600. Never grant build access
+to the backup root or export application data. This selects a predecessor;
+it does not validate data, authorize restoration or publish private metadata.
+
 To verify an existing candidate, repeat the same command with the independently
 approved --verify-archive-sha256 SHA256. This requires the original clean build
 inputs and Go toolchain. It reassembles a temporary bundle and compares its
@@ -51,6 +60,74 @@ def pinned(path, pin, limit):
                     and before.st_size == after.st_size == len(raw), "Reviewed input changed")
     require(hashlib.sha256(raw).hexdigest() == pin, "Reviewed hash mismatch")
     return raw
+
+
+def reviewed_predecessor(folder, receipt_pin, manifest_pin):
+    """Read only the five-file offline export; no backup data or installed tree."""
+    require(folder.is_absolute() and folder.resolve() == folder
+            and re.fullmatch("[a-f0-9]{32}", folder.name) and build.HASH.fullmatch(receipt_pin),
+            "Expected an approved offline application metadata export")
+    limits = {"verified.json": 16 << 10, "receipt.json": 64 << 10, "happy.service": 64 << 10,
+              "manifest.json": 256 << 10, "ownership.json": 16 << 10}
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(folder, flags | os.O_DIRECTORY)
+    raw = {}
+    try:
+        directory = os.fstat(fd)
+        require(directory.st_uid == os.geteuid() and stat.S_IMODE(directory.st_mode) == 0o700
+                and set(os.listdir(fd)) == set(limits), "Expected only private metadata")
+        for name, limit in limits.items():
+            with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as f:
+                st = os.fstat(f.fileno())
+                require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_dev == directory.st_dev
+                        and st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o600
+                        and 0 < st.st_size <= limit, "Expected a private metadata member")
+                data = f.read(limit + 1)
+                after = os.fstat(f.fileno())
+                require(len(data) == st.st_size == after.st_size and st.st_ctime_ns == after.st_ctime_ns,
+                        "Metadata changed")
+                raw[name] = data
+        final = folder.lstat()
+        require(os.path.samestat(directory, final) and directory.st_ctime_ns == final.st_ctime_ns
+                and folder.resolve() == folder, "Metadata directory changed")
+    finally:
+        os.close(fd)
+
+    def sha(data):
+        return hashlib.sha256(data).hexdigest()
+
+    require(sha(raw["verified.json"]) == receipt_pin and sha(raw["manifest.json"]) == manifest_pin,
+            "Reviewed offline pins differ")
+    receipt = build.parse_closed_json(raw["verified.json"])
+    require(set(receipt) == {"scope", "content"} and receipt["scope"] == "application-only-v1",
+            "Expected an application-only receipt")
+    content = receipt["content"]
+    # Same concatenation order as native.copyBackup; the inventory and data
+    # themselves are intentionally not inputs or verified by this command.
+    require(set(content) == {"ID", "metadataSHA256", "inventorySHA256", "bytes", "entryCount"}
+            and content["ID"] == folder.name and build.HASH.fullmatch(content["inventorySHA256"])
+            and type(content["bytes"]) is int and 0 < content["bytes"] <= 16 << 30
+            and type(content["entryCount"]) is int and 0 < content["entryCount"] <= 100000
+            and content["metadataSHA256"] == sha(raw["receipt.json"] + raw["happy.service"]
+                                                 + raw["manifest.json"] + raw["ownership.json"]),
+            "Unmatched application backup metadata")
+    installed, owner, old = (build.parse_closed_json(raw[name])
+                             for name in ("receipt.json", "ownership.json", "manifest.json"))
+    account = owner["owner"]
+    require(owner["format"] == "happy-ownership-v1" and installed["format"] == "happy-installation-v1"
+            and owner["installID"] == installed["installID"] and re.fullmatch("[0-9a-f]{32}", installed["installID"])
+            and installed["retainedData"] is False and account == installed["owner"]
+            and set(account) == {"name", "UID", "GID"} and isinstance(account["name"], str)
+            and all(type(installed["owner"][k]) is int for k in ("UID", "GID"))
+            and account["name"] and all(type(account[k]) is int and 0 < account[k] < 1 << 32 for k in ("UID", "GID"))
+            and installed["unitSHA256"] == sha(raw["happy.service"]), "Installation identity differs")
+    binary, = (f["sha256"] for f in old["files"] if f["path"] == "happy")
+    helper, = (f["sha256"] for f in old["files"] if f["path"] == "happy-native")
+    require(installed["release"] == dict(releaseID=old["releaseId"], manifestSHA256=manifest_pin,
+                                         binarySHA256=binary, helperSHA256=helper,
+                                         directory="/opt/happy/releases/" + old["releaseId"] + "-" + binary[:16]),
+            "Installation release differs")
+    return old
 
 
 def bind(args, source, old, inventory, proof):
@@ -157,13 +234,19 @@ def cli(argv=None):
     parser.add_argument("arch", choices=("amd64", "arm64"))
     parser.add_argument("--source", action=Once, required=True, help="reviewed full Git commit of the new build")
     parser.add_argument("--sequence", type=int, action=Once, required=True)
-    for name in ("manifest", "evidence", "traces"):
+    previous = parser.add_mutually_exclusive_group(required=True)
+    previous.add_argument("--manifest", action=Once, type=Path)
+    previous.add_argument("--backup-metadata", action=Once, type=Path)
+    parser.add_argument("--receipt-sha256", action=Once)
+    for name in ("evidence", "traces"):
         parser.add_argument("--" + name, action=Once, required=True, type=Path)
     for name in ("manifest", "evidence", "inventory"):
         parser.add_argument("--" + name + "-sha256", action=Once, required=True)
     parser.add_argument("--verify-archive-sha256", action=Once,
                         help="reassemble and compare an existing pinned candidate without publishing")
     args = parser.parse_args(argv)
+    if (args.backup_metadata is None) != (args.receipt_sha256 is None):
+        parser.error("--backup-metadata and --receipt-sha256 must be supplied together")
     verify = args.verify_archive_sha256 is not None
     build.package_request([args.version])
     source = build.source_identity()
@@ -176,7 +259,10 @@ def cli(argv=None):
     inventory = original if verify else build.inventory(root, args.version, args.arch, source)
     require(inventory["format"] == "happy-native-inventory-v1" and not inventory["predecessors"]
             and not inventory["compatibilityFiles"] and build.json_bytes(original) == build.json_bytes(inventory), "Native inventory differs")
-    old = build.parse_closed_json(pinned(args.manifest, args.manifest_sha256, 256 << 10))
+    if args.backup_metadata is not None:
+        old = reviewed_predecessor(args.backup_metadata, args.receipt_sha256, args.manifest_sha256)
+    else:
+        old = build.parse_closed_json(pinned(args.manifest, args.manifest_sha256, 256 << 10))
     raw = pinned(args.evidence, args.evidence_sha256, 128 << 10)
     proof = build.parse_closed_json(raw)
     evidence_path = bind(args, source, old, inventory, proof)
