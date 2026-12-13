@@ -893,6 +893,9 @@
               }
             }
           }
+          const drainedEmpty=baiduPair&&before&&!scheduleActive&&presetLoaded&&!preset&&
+            !restorePending&&!baiduEditFenced()&&result.active===false&&
+            (result.presetLocked===undefined||result.presetLocked===false);
           if(baiduEditFenced())await reconcileBaiduEdit(result);
           else if(restorePending){
             // Read local owner data once at the first unlocked poll. A failed
@@ -907,6 +910,11 @@
           if(baiduPair&&statusReply.status===200&&!statusReply.redirected&&
              (result.state==="complete"||result.state==="stopped")){
             await checkTerminalWindow(result,statusReply.headers?.get("Date"),currentRead);
+            // A different page can save and run the owner's first pair
+            // after we saw an empty preset. Read back once on drain and
+            // check the original grant again before offering manual Use.
+            if(drainedEmpty&&currentRead()&&scheduleConnected&&!scheduleMutation&&!baiduEditFenced()&&!baiduDisconnect)
+              await paintPreset(0,null,true);
             return;
           }
           const mayHaveLostBaiduGrant=provider==="baidu"&&(outbound||pair)&&result.state==="check-remote";

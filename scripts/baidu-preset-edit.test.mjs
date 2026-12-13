@@ -338,7 +338,7 @@ async function scenario(kind){
       return result({active:true,state:"waiting"});
     }
     if(method!==((disconnecting&&route==="disconnect"||route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
-      journalReceipt?.partialRestart&&route==="pair-schedule/start"||
+      (journalReceipt?.partialRestart||journalReceipt?.afterEmpty)&&route==="pair-schedule/start"||
       inbound&&route==="schedule/start"||
       localJob&&route==="pair-schedule/local-stop"||
       coldConsent&&["begin","directory/finish","directory/cancel"].includes(route)||
@@ -407,7 +407,7 @@ async function scenario(kind){
         delayedOriginal=()=>resolve(response);
       });
       if(kind.refreshOriginal==="redirected authority"&&refusedAdmission)response.redirected=true;
-      if(terminal){
+      if(terminal||journalReceipt?.afterEmpty){
         const exact=await response.json();
         exact.baiduUpload=!!grant;
         response.json=async()=>structuredClone(exact);
@@ -738,7 +738,7 @@ async function scenario(kind){
       record=null;
       return result({preset:null});
     case "pair-schedule/start":{
-      assert.ok((verification==="equal"||savedRestart||journalReceipt?.partialRestart)&&permitStart,"receipt alone must not start a round");
+      assert.ok((verification==="equal"||savedRestart||journalReceipt?.partialRestart||journalReceipt?.afterEmpty)&&permitStart,"receipt alone must not start a round");
       if(terminal.startsWith("post-window-")&&JSON.parse(init.body).reviewedGrant!==reviewFingerprint(grant))
         return result({code:"baidu_preset_unavailable"},409);
       assert.deepEqual(JSON.parse(init.body),{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},presetId:a,reviewedGrant:reviewFingerprint(grant)});
@@ -758,6 +758,7 @@ async function scenario(kind){
       return result(pairReceipt);
     }
     case "pair-preset":
+      if(journalReceipt?.afterEmpty==="late-grant"&&pairReceipt===journalReceipt.after)grant=grantB;
       if(localProbe&&folderReads===1){
         if(localProbe==="saved-partial")return {...result({preset:record}),status:206};
         if(localProbe==="saved-redirect")return {...result({preset:record}),redirected:true};
@@ -3336,6 +3337,58 @@ async function scenario(kind){
     assert.equal(receipt().dataset.state,journalReceipt.initial.state);
     const stale=check();
     assert.equal(!!stale,journalReceipt.initial.state==="check-remote","only a genuinely confirmable exact receipt offers a check");
+    if(journalReceipt.afterEmpty){
+      const mode=journalReceipt.afterEmpty;
+      const poll=async()=>{for(const fn of intervals)await fn();await tick();};
+      const presetReads=()=>traces.filter(([path])=>path.endsWith("/baidu/pair-preset")).length;
+      const posts=()=>traces.filter(([,method])=>method==="POST").map(([url])=>url.split("/baidu/")[1]);
+      assert.equal(button("use"),null);
+      // A second page under the same owner can first save and start this
+      // pair after this page already read a confirmed empty preset.
+      if(mode!=="empty")record=original;
+      pairReceipt={...completedPair,state:"waiting",active:true,presetLocked:true,windowEnds:journalReceipt.after.windowEnds};
+      await poll();
+      assert.equal(button("paused"),null);
+      assert.equal(stop().hidden,false);
+      if(mode==="grant")grant=grantB;
+      if(mode==="offline")presetReadIssue="unavailable";
+      const before=presetReads();
+      if(mode==="complete"){pairReceipt=journalReceipt.after;await poll();}
+      else await stop().click();
+      await poll();await poll();
+      assert.equal(receipt().dataset.state,journalReceipt.after.state);
+      assert.equal(stop().hidden,true);
+      const stopped=mode==="complete"?[]:["pair-schedule/stop"];
+      assert.deepEqual(posts(),stopped);
+      assert.equal(button("start"),null);
+      const observedReads=presetReads()-before;
+      if(mode==="empty"){
+        assert.equal(button("use"),null);
+        assert.equal(button("choose").hidden,false);
+      }else if(mode==="grant"||mode==="late-grant"){
+        assert.equal(button("use"),null);
+        assert.ok(panel.querySelector("[data-baidu-preset-reload]"));
+      }else{
+        if(mode==="offline"){
+          const retry=panel.querySelector("[data-baidu-preset-recheck]");
+          assert.ok(retry,"failed lookup retains a local retry");
+          presetReadIssue="";
+          await retry.click();
+        }
+        assert.ok(button("use")?.isConnected,"the paused pair must be available without a page reload");
+        assert.equal(button("start"),null);
+        await button("use").click();
+        assert.ok(button("start")?.isConnected);
+        assert.deepEqual(posts(),stopped);
+        permitStart=true;
+        await button("start").click();
+        assert.equal(receipt().dataset.state,"waiting");
+        assert.deepEqual(posts(),[...stopped,"pair-schedule/start"]);
+      }
+      if(mode!=="grant")assert.equal(observedReads,1,"read a confirmed empty preset once on drain, not every poll");
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(journalReceipt.changedJob){
       await button("use").click();
       const old=button("start");
@@ -3907,6 +3960,13 @@ for(const state of ["delayed-revision","delayed-name","delayed-state","delayed-s
 for(const phase of ["idle","hashing","running","remote","remote-hashing","remote-unnamed","prior","prior-hashing","mount","mount-hashing","account","account-hashing","remote-expired","auth-expired"]){
   test("Baidu upload retires a prior local review after another job or media stop: "+phase,()=>scenario("direct-outbound-retire-"+phase));
 }
+
+for(const afterEmpty of ["stop","complete","offline","grant","late-grant","empty"])
+  test("Baidu saved pair: restore a previously empty view after "+afterEmpty,()=>scenario({
+    afterEmpty,receiptWithoutPreset:"empty",stopWhileReading:true,
+    initial:{active:false,state:"idle",rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0},
+    after:{...completedPair,state:afterEmpty==="complete"?"complete":"stopped",windowEnds:"2026-12-13T21:59:00Z"},
+  }));
 
 for(const hashing of [false,true])for(const state of ["pair-stopped","pair-round-limit"])
   test(`Baidu saved pair: ${state} retires ${hashing?"pending digest":"old Start"} before explicit restart`,()=>scenario({
