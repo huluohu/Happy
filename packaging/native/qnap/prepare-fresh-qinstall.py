@@ -137,9 +137,80 @@ def guard_registration(vendor):
     return vendor
 
 
+# The stock dispatcher returns cd's result, and service callbacks can be
+# masked by sleep/sync. Only patch the byte-pinned fresh installer.
+INSTALL_LOG = b"\n\t##system pop up log when QPKG has installed\n"
+STATUS_CALL = b"\n\t# This also starts the service program if the QPKG is enabled.\n\tset_qpkg_status\n"
+CHECK_ROUTINE = rb"""
+call_defined_routine(){
+    if command -v "$1" >/dev/null 2>&1; then
+        "$1" || exit "$?"
+    else
+        case "$1" in pkg_pre_install|pkg_post_install) exit 1 ;; esac
+    fi
+    cd "$SYS_EXTRACT_DIR" || exit 1
+}
+"""
+START_HOOK = rb"""
+happy_qdk_start_hook() (
+    [ "$QPKG_SERVICE_PROGRAM" = Happy.sh ] || exit 1
+    hook="$SYS_QPKG_DIR/Happy.sh"
+    alias_path="$SYS_INIT_DIR/Happy.sh"
+    [ -L "$alias_path" ] && [ -f "$hook" ] && [ ! -L "$hook" ] && [ -x "$hook" ] || exit 1
+    resolved=$(PATH=/bin:/usr/bin readlink -f "$alias_path") || exit 1
+    [ "$resolved" = "$hook" ] || exit 1
+    "$hook" start
+)
+"""
+CHECK_START = rb"""
+start_service(){
+    happy_qdk_start_hook || return 1
+    $CMD_SLEEP 5 || return 1
+    $CMD_SYNC || return 1
+}
+"""
+CHECK_STATUS = rb"""
+set_qpkg_status(){
+    case "$SYS_QPKG_SERVICE_ENABLED" in
+        TRUE)
+            enable_qpkg || return 1
+            if ! start_service; then
+                disable_qpkg
+                return 1
+            fi
+            ;;
+        FALSE) disable_qpkg || return 1 ;;
+        *) return 1 ;;
+    esac
+}
+"""
+
+
+def guard_callback_results(vendor):
+    for function, replacement in (
+        (b"call_defined_routine", CHECK_ROUTINE),
+        (b"start_service", START_HOOK + CHECK_START),
+        (b"set_qpkg_status", CHECK_STATUS),
+    ):
+        header = b"\n" + function + b"(){\n"
+        QDK.need(vendor.count(header) == 1, "unexpected vendor callback header")
+        start = vendor.index(header)
+        end = vendor.find(b"\n}\n", start + len(header))
+        QDK.need(end >= 0, "missing vendor callback end")
+        vendor = vendor[:start] + replacement + vendor[end + 3:]
+    pairs = (
+        (STATUS_CALL, b"\n"),
+        (INSTALL_LOG, b"\n\tset_qpkg_status || exit 1\n" + INSTALL_LOG),
+    )
+    for old, new in pairs:
+        QDK.need(vendor.count(old) == 1, "unexpected vendor callback structure")
+        vendor = vendor.replace(old, new, 1)
+    return vendor
+
+
 def patch_approved(vendor, guard):
     QDK.need(QDK.digest(vendor) == INSTALLER_SHA256, "vendor installer is not the exact QDK 2.5.4 input")
-    return guard_registration(insert_guard(vendor, guard))
+    return guard_callback_results(guard_registration(insert_guard(vendor, guard)))
 
 
 def write_output(output, raw):
