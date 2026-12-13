@@ -159,7 +159,10 @@ def join(args):
             local, _, apk_initial = check["received_openwrt"](path, openwrt, cohort)
             rows.extend(local)
             cohort["openwrtHandoffSHA256"] = openwrt[0]
-            if len(openwrt) == 4:
+            if check["has_indexes"](openwrt):
+                need(not out.is_relative_to(openwrt[3]["repositories"]), "write outside the APK repositories")
+                cohort["openwrtAPKIndexSHA256"] = check["index_pins"](openwrt)
+            elif len(openwrt) == 4:
                 need(not out.is_relative_to(path.parent), "write outside the signed OpenWrt feeds")
                 cohort["openwrtIPKHandoffSHA256"] = openwrt[3]["pair-sha256"]
             continue

@@ -258,6 +258,24 @@ class Parallel(unittest.TestCase):
         self.assertEqual(before,self.record.read_bytes())
         self.assertFalse((self.out/"candidate.json").exists())
 
+    def test_reviewed_indexes_before_dispatch_and_in_join(self):
+        self.products = {arch:(self.packages/f"happy-v1-linux-{arch}/happy").read_bytes()
+                         for arch in ("amd64","arm64")}
+        base = runpy.run_path(str(HERE/"test-join-platform-cohort.py"))["Join"]
+        indexes = base.received_indexes(self)
+        for option in ("amd64-apk-sha256", "arm64-sha256", "key-sha256"):
+            wrong = indexes.copy()
+            wrong[wrong.index("--openwrt-index-"+option)+1] = "0"*64
+            with self.assertRaises(SystemExit):
+                self.main(self.args+wrong)
+            self.assertFalse(self.calls)
+            self.assertFalse(self.out.exists())
+        self.index_calls.clear()
+        self.main(self.args+indexes)
+        doc = json.loads((self.out/"candidate.json").read_bytes())
+        self.assertEqual(doc["openwrtAPKIndexSHA256"]["arm64"], indexes[-1])
+        self.assertEqual(self.index_calls, ["linux-amd64", "linux-arm64"]*2)
+
     def test_concurrent_then_real_join(self):
         self.main(self.args)
         doc = json.loads((self.out/"candidate.json").read_bytes())

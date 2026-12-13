@@ -628,7 +628,48 @@ class IPKPath(argparse.Action):
         setattr(namespace, self.dest, value)
 
 
+INDEX_OPTIONS = ("repositories", "key", "key-sha256", "amd64-host", "arm64-host",
+                 "amd64-apk-sha256", "arm64-apk-sha256", "amd64-binary", "arm64-binary",
+                 "amd64-sha256", "arm64-sha256")
+
+
+def has_indexes(trust):
+    return len(trust) == 4 and "repositories" in trust[3]
+
+
+def index_pins(trust):
+    opts = trust[3]
+    return {k:opts[k+"-sha256"] for k in ("key", "amd64", "arm64")}
+
+
+def verify_indexes(sidecar, trust, cohort, version, stamps):
+    """Only CLI approvals select the local verifier, index key, repositories and native files."""
+    opts = trust[3]
+    pair = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                              "packaging/native/openwrt-procd/build-native-apks.py"))
+    need(received_openwrt(sidecar, trust, cohort)[2] == stamps, "OpenWrt inputs changed before verification")
+    pin, key, key_pin = trust[:3]
+    args = argparse.Namespace(
+        pair=sidecar.parent, receipt_sha256=pin, revision=cohort["source"], tree=cohort["tree"],
+        version=version, public_key=key, public_key_sha256=key_pin,
+        repositories=opts["repositories"], index_public_key=opts["key"],
+        index_public_key_sha256=opts["key-sha256"])
+    for arch in ("amd64", "arm64"):
+        setattr(args, arch+"_host", opts[arch+"-host"])
+        setattr(args, arch+"_binary", opts[arch+"-binary"])
+        setattr(args, arch+"_sha256", cohort["binaries"][arch])
+        setattr(args, arch+"_index_sha256", opts[arch+"-sha256"])
+    result = pair["verify_indexes"](args)
+    need(result == (pin, {"x86_64":opts["amd64-sha256"], "aarch64_generic":opts["arm64-sha256"]})
+         and received_openwrt(sidecar, trust, cohort)[2] == stamps, "OpenWrt repositories differ")
+
+
 def openwrt_options(parser):
+    for name in INDEX_OPTIONS:
+        option = {"action":HandoffPin} if name.endswith("sha256") else {"type":Path, "action":IPKPath}
+        parser.add_argument("--openwrt-index-"+name, **option, default=argparse.SUPPRESS,
+                            help="25.12 only: supply all eleven with APK pins and no 24.10 subtree; "
+                                 "ARCH-sha256 pins packages.adb; ARCH-apk-sha256 pins HOST/bin/apk")
     for name in IPK_OPTIONS:
         option = {"action":HandoffPin} if name.endswith("sha256") else {"type":Path,"action":IPKPath}
         parser.add_argument("--openwrt-ipk-"+name, **option, default=argparse.SUPPRESS,
@@ -643,9 +684,17 @@ def openwrt_trust(args):
     pin, keys, digest = (getattr(args, name, None) for name in
                          ("openwrt_pair_sha256", "openwrt_key", "openwrt_key_sha256"))
     companion = {k:getattr(args, "openwrt_ipk_"+k.replace("-", "_"), None) for k in IPK_OPTIONS}
-    if pin is keys is digest is None and not any(companion.values()):
+    indexes = {k:getattr(args, "openwrt_index_"+k.replace("-", "_"), None) for k in INDEX_OPTIONS}
+    if pin is keys is digest is None and not any(companion.values()) and not any(indexes.values()):
         return None
     need(pin and keys and len(keys) == 1 and digest, "provide all three OpenWrt handoff inputs once")
+    if any(indexes.values()):
+        # This verifier consumes the exact three-file 25.12 pair, not
+        # the distinct archival handoff with an extra 24.10 subtree.
+        need(not any(companion.values()) and all(indexes.values()) and indexes["key-sha256"] != digest and
+             indexes["amd64-sha256"] != indexes["arm64-sha256"] and indexes["amd64-host"] != indexes["arm64-host"],
+             "require both independent 25.12 indexes without IPK options")
+        return pin, keys[0], digest, indexes
     if not any(companion.values()):
         return pin, keys[0], digest
     need(all(companion.values()) and companion["key-sha256"] != digest and
@@ -725,7 +774,29 @@ def received_openwrt(sidecar, trust, cohort):
     need(len(origins) == len(versions) == 1, "mixed APK versions or origins")
     version = versions.pop()
     expected = {sidecar, *(Path(row["path"]) for row in rows)}
-    if len(trust) == 4:
+    if has_indexes(trust):
+        opts = trust[3]
+        repos = opts["repositories"]
+        need(repos.is_absolute() and not repos.is_relative_to(root) and not root.is_relative_to(repos),
+             "provide the dual repositories separately")
+        observe(repos, True, external=True)
+        index_key = opts["key"]
+        need(index_key.is_absolute() and not index_key.is_relative_to(repos)
+             and 0 < observe(index_key, external=True) <= 65536 and sha(index_key) == opts["key-sha256"],
+             "independent repository key differs")
+        for arch, cpu in labels:
+            folder = repos/cpu
+            observe(folder, True, external=True)
+            observe(folder/"packages.adb", external=True)
+            observe(folder/f"happy-{version}-{cpu}.apk", external=True)
+            host = opts[arch+"-host"]
+            tool = host/"bin/apk"
+            need(host.is_absolute() and all(not host.is_relative_to(p) and not p.is_relative_to(host)
+                                           for p in (repos, root))
+                 and 0 < observe(tool, external=True) <= 16 << 20 and sha(tool) == opts[arch+"-apk-sha256"],
+                 "require separately reviewed 25.12 ImageBuilders and host apk digests")
+            observe(opts[arch+"-binary"], external=True)
+    elif len(trust) == 4:
         opts = trust[3]
         feed = root/"opkg-24.10"
         expected.add(feed)
@@ -932,7 +1003,10 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
     if openwrt is not None:
         need(c.get("openwrtHandoffSHA256") == openwrt[0], "received OpenWrt pin differs")
         fields.add("openwrtHandoffSHA256")
-        if len(openwrt) == 4:
+        if has_indexes(openwrt):
+            need(c.get("openwrtAPKIndexSHA256") == index_pins(openwrt), "APK repository pins differ")
+            fields.add("openwrtAPKIndexSHA256")
+        elif len(openwrt) == 4:
             need(c.get("openwrtIPKHandoffSHA256") == openwrt[3]["pair-sha256"], "IPK handoff pin differs")
             fields.add("openwrtIPKHandoffSHA256")
     if dsm_pin is not None:
@@ -990,7 +1064,12 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
     need(len(versions) == 2 and all(versions) and versions[0] == versions[1], "OpenWrt package versions differ")
     if openwrt is not None:
         need(versions[0] == apk_version, "signed APK version differs from received names")
-        if len(openwrt) == 4:
+        if has_indexes(openwrt):
+            verify_indexes(apk_receipt, openwrt, c, apk_version, apk_snapshot)
+            for item in proof:
+                if item["platform"] == "openwrt":
+                    item["indexSHA256"] = index_pins(openwrt)[item["architecture"]]
+        elif len(openwrt) == 4:
             feeds = verify_ipks(apk_receipt, openwrt, c, apk_version, apk_snapshot)
             for item in proof:
                 if item["platform"] == "openwrt":

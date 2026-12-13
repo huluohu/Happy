@@ -332,6 +332,100 @@ class Join(unittest.TestCase):
         self.addCleanup(ctx.stop)
         return directory, (self.a.openwrt_pair_sha256, key, self.a.openwrt_key_sha256)
 
+    def received_indexes(self):
+        # Real native pair+repository reader; replace only the two ImageBuilder
+        # calls. Never generate a signature or execute a received tool.
+        base = self.a.output.parent
+        source = self.a.openwrt.parent
+        repositories = base/"retained-25"
+        repositories.mkdir()
+        key = base/"index.pem"
+        key.write_bytes(b"independent index key")
+        opts = {"repositories":repositories, "key":key, "key-sha256":digest(key.read_bytes())}
+        self.index_calls = []
+        for arch, label in (("amd64","x86_64"), ("arm64","aarch64_generic")):
+            host = base/("tools-"+arch)
+            tool = host/"bin/apk"
+            tool.parent.mkdir(parents=True)
+            tool.write_bytes(("fixture only "+arch).encode())
+            binary = base/("index-happy-"+arch)
+            binary.write_bytes(self.products[arch])
+            folder = repositories/label
+            folder.mkdir()
+            name = f"happy-1.2.3-r1-{label}.apk"
+            (folder/name).write_bytes((source/name).read_bytes())
+            index = folder/"packages.adb"
+            index.write_bytes(("fixture repository "+label).encode())
+            opts[arch+"-host"] = host
+            opts[arch+"-apk-sha256"] = digest(tool.read_bytes())
+            opts[arch+"-binary"] = binary
+            opts[arch+"-sha256"] = digest(index.read_bytes())
+
+        def local(args):
+            arch = args.target.removeprefix("linux-")
+            self.assertEqual(args.imagebuilder_host, opts[arch+"-host"])
+            self.assertEqual(args.public_key, self.a.openwrt_key[0])
+            if digest(args.binary.read_bytes()) != args.sha256 or digest(args.apk.read_bytes()) != args.apk_sha256:
+                raise ValueError("fixture program or APK differs")
+
+        def retained(args, *, exact_spec):
+            local(args)
+            self.assertEqual(exact_spec, "${name}-${version}-${arch}.apk")
+            self.assertEqual(args.index_public_key, key)
+            if digest(args.index.read_bytes()) != args.index_sha256:
+                raise ValueError("fixture index differs")
+            self.index_calls.append(args.target)
+
+        def load(path, *args, **kwargs):
+            module = runpy.run_path(path, *args, **kwargs)
+            if Path(path).name == "build-native-apks.py":
+                module["apk"].verify_local_apk = local
+                module["apk"].verify_repository_apk = retained
+            return module
+
+        self.enterContext(patch.dict(self.check["verify_candidate"].__globals__,
+                                     runpy=argparse.Namespace(run_path=load)))
+        return [v for k, value in opts.items() for v in ("--openwrt-index-"+k, str(value))]
+
+    def test_received_indexes_cli_join_and_independent_verification(self):
+        _, (pin, key, public) = self.received_apks()
+        approvals = ["--openwrt-pair-sha256", pin, "--openwrt-key", str(key), "--openwrt-key-sha256", public]
+        indexes = self.received_indexes()
+        inputs = [*approvals]
+        for label in ("version", "docker", "native_checksums", "openwrt", "fnos", "apk_root", "output",
+                      "qnap_amd64", "qnap_arm64", "dsm_amd64", "dsm_arm64"):
+            v = getattr(self.a, label)
+            inputs.extend(["--"+label.replace("_", "-"), *map(str, v if type(v) is list else [v])])
+        main = self.join.__globals__["main"]
+        for bad in (indexes[:-2], indexes + indexes[:2], indexes+["--openwrt-ipk-key", str(key)],
+                    indexes[:-1]+["d"*64]):
+            with patch("sys.stderr",new_callable=io.StringIO), self.assertRaises(SystemExit):
+                main(inputs+bad)
+            self.assertFalse(self.a.output.exists())
+        self.index_calls.clear()
+        with patch("sys.stdout", new_callable=io.StringIO):
+            main(inputs+indexes)
+        self.assertEqual(self.index_calls, ["linux-amd64", "linux-arm64"])
+        doc = json.loads(self.a.output.read_bytes())
+        pins = doc["openwrtAPKIndexSHA256"]
+        self.assertEqual(pins, {k:indexes[indexes.index("--openwrt-index-"+k+"-sha256")+1]
+                                for k in ("amd64", "arm64", "key")})
+        verify = ["verify", "--receipt", str(self.a.output), "--receipt-sha256", digest(self.a.output.read_bytes()),
+                  "--apk-root", str(self.a.apk_root), *approvals]
+        with patch("sys.argv", verify+indexes), patch("sys.stdout", new_callable=io.StringIO) as status:
+            self.check["main"]()
+        proof = json.loads(status.getvalue())
+        self.assertFalse(proof["release"])
+        self.assertEqual({r["architecture"]:r["indexSHA256"] for r in proof["artifacts"]
+                          if r["platform"] == "openwrt"}, {a:pins[a] for a in ("amd64", "arm64")})
+        self.assertEqual(self.index_calls, ["linux-amd64", "linux-arm64"]*2)
+        for bad in ([], indexes[:-1]+["e"*64]):
+            with patch("sys.argv",verify+bad), patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+                self.check["main"]()
+        (Path(indexes[1])/"aarch64_generic/packages.adb").write_bytes(b"changed")
+        with patch("sys.argv",verify+indexes), patch("sys.stderr",new_callable=io.StringIO), self.assertRaises(SystemExit):
+            self.check["main"]()
+
     def test_relocated_apks_join_and_detached_require_the_same_independent_pins(self):
         directory, trust = self.received_apks()
         self.received_pair()

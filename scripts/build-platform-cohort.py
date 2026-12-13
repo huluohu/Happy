@@ -80,7 +80,10 @@ def commands(a):
         proof = check["artifact"](item, a.revision, cohort["tree"], hashes[item["architecture"]], a.apk_root)
         need(proof["apkVersion"] == version, "signed APK version differs from receipt")
 
-    if len(trust) == 4:
+    if check["has_indexes"](trust):
+        need(not out.is_relative_to(trust[3]["repositories"]), "write outside the APK repositories")
+        check["verify_indexes"](a.openwrt, trust, cohort, version, stamps)
+    elif len(trust) == 4:
         check["verify_ipks"](a.openwrt, trust, cohort, version, stamps)
     dsm = ["--reviewed-stages",a.dsm_stages,"--output",out/"dsm"]
     qnap = ["--native-version",a.version,"--review-dir",a.qnap_reviews,
@@ -132,8 +135,9 @@ def commands(a):
             "--openwrt",a.openwrt,"--apk-root",a.apk_root,"--openwrt-pair-sha256",trust[0],
             "--openwrt-key",trust[1],"--openwrt-key-sha256",trust[2],"--output",out/"candidate.json"]
     if len(trust) == 4:
+        prefix = "--openwrt-index-" if check["has_indexes"](trust) else "--openwrt-ipk-"
         for key, value in trust[3].items():
-            args.extend(["--openwrt-ipk-"+key, value])
+            args.extend([prefix+key, value])
     paths = dict(docker=docker/"docker-pair.json", fnos=fnos/"fnos.json",
                  dsm=out/"dsm/dsm-pair.json", qnap=out/"qnap/qnap-pair.json")
     if a.record_on_failure or a.resume_sha256:
