@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -77,6 +78,81 @@ class Review(unittest.TestCase):
             pins = [self.files[self.helper.name], *self.certs]
             self.assertEqual(result, {'argument': '--frp-managed-stcp-prepare-pins=' + ','.join(pins)})
             self.assertEqual(list(self.profile.iterdir()), [])
+
+    def test_review_matches_both_native_kits_and_offline_docker_pair(self):
+        # Reuse the native exporter fixture: local temporary Git and synthetic
+        # Buildx output; actual Docker-save, ELF and source-label readers.
+        donor = runpy.run_path(str(SCRIPT.with_name('test-build-docker-native.py')))['NativeDistribution']()
+        self.addCleanup(donor.doCleanups)
+        donor.setUp()
+        # Model a loadable header in the ordinary donor for the role swap below.
+        native = Path(donor.products['amd64']['path'])
+        native.write_bytes(self.owner.read_bytes() + b'ordinary')
+        donor.products['amd64']['sha256'] = sha(native.read_bytes())
+        donor.export()
+        pair = (donor.root / 'bin/packages/happy-docker-v1/docker-pair.json').resolve()
+        pair.chmod(0o644)
+        payload = json.loads(pair.read_bytes())
+        report = self.base / 'cohort.json'
+        kits = {}
+        for arch in ('amd64', 'arm64'):
+            self.bundle = self.base / arch
+            self.bundle.mkdir(mode=0o755)
+            self.owner = self.bundle / 'happy'
+            self.helper = self.bundle / managed.HELPER
+            self.build(arch)
+            kits[arch] = self.pin
+        doc = dict(format='happy-managed-stcp-cohort-v1', sourceCommit=payload['source'],
+                   sourceTree=payload['tree'], frontend={'node':'24.24.0','npm':'11.19.1',
+                   'lockSHA256':'d'*64}, webSHA256='e'*64, bundles=kits)
+
+        def options(data, repo='example/happy'):
+            report.write_text(json.dumps(data))
+            report.chmod(0o644)
+            return ['--cohort-sha256', sha(report.read_bytes()), '--docker-pair', str(pair),
+                    '--docker-pair-sha256', sha(pair.read_bytes()), '--repository', repo]
+
+        for arch in kits:
+            self.arch, self.bundle, self.pin = arch, self.base / arch, kits[arch]
+            args = self.prepare + options(doc)
+            self.assertEqual(self.run_review(args, True), self.run_review(self.prepare, True))
+            self.run_review(args[:-2])
+            self.run_review(args + ['--cohort-sha256', sha(report.read_bytes())])
+        approval = self.plan_args(self.client_fixture())[:-2]
+        v2 = dict(doc, format='happy-managed-stcp-cohort-v2', clientSupplements={
+            a: {'file': 'frpc-' + a + '.tar', 'version': '0.72.0', 'sha256': '1'*64,
+                'frpcSHA256': '2'*64} for a in kits})
+        self.assertEqual(self.run_review(approval + options(v2), True), self.run_review(approval, True))
+        self.run_review(approval[:-1] + ['f'*64] + options(v2))
+        self.run_review(self.prepare + options(doc, 'example/wrong'))
+        for change in (dict(sourceCommit='1'*40), dict(sourceTree='2'*40),
+                       dict(bundles=dict(kits, arm64='f'*64)), dict(bundles={'arm64': self.pin})):
+            self.run_review(self.prepare + options(dict(doc, **change)))
+        args = self.prepare + options(doc)
+        report.write_bytes(report.read_bytes() + b' ')
+        self.run_review(args)
+        args = self.prepare + options(doc)
+        other = self.base / 'amd64/happy-frp-managed-helper'
+        original = other.read_bytes()
+        other.write_bytes(original + b'changed')
+        self.run_review(args)
+        other.write_bytes(original)
+        # Even with an updated manifest pin the ordinary binary is not a helper.
+        manifest = other.parent / 'managed-stcp.json'
+        raw = manifest.read_bytes()
+        wrong = json.loads(raw)
+        other.write_bytes(native.read_bytes())
+        wrong['files'][other.name] = sha(other.read_bytes())
+        manifest.write_text(json.dumps(wrong))
+        swapped = dict(doc, bundles=dict(kits, amd64=sha(manifest.read_bytes())))
+        self.run_review(self.prepare + options(swapped))
+        manifest.write_bytes(raw)
+        other.write_bytes(original)
+        args = self.prepare + options(doc)
+        self.run_review(args, True)
+        pair.with_name('happy-linux-amd64.tar').write_bytes(b'changed')
+        self.run_review(args)
+        self.run_review(self.prepare, True)  # independent native-only mode remains available
 
     def test_owner_cannot_double_as_helper_even_with_matching_pins(self):
         for arch in ('amd64', 'arm64'):

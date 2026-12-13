@@ -11,11 +11,14 @@ import json
 import os
 import re
 from pathlib import Path
+import runpy
 import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
+import zlib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,7 +103,8 @@ def check_file(directory, name, pin, arch):
     private = name == 'approved.json'
     binary = name in ('happy', HELPER)
     limit = {'happy': 128 << 20, HELPER: 96 << 20, 'FRP-LICENSE': 1 << 20,
-             'managed-stcp.json': 4096, 'approved.json': 96 << 10}[name]
+             'managed-stcp.json': 4096, 'approved.json': 96 << 10,
+             'cohort.json': 8192, 'docker-pair.json': 64 << 10}[name]
     original = os.stat(name, dir_fd=directory, follow_symlinks=False)
     if not stat.S_ISREG(original.st_mode):
         raise ValueError
@@ -237,13 +241,62 @@ def reviewed_routes(approved, leaf_pins):
                 'namedTLSHost': '', 'clients': clients}
 
 
+def select_bundle(args):
+    # Compare the reviewed receipts, not VCS stamps inside the native
+    # binaries. No Docker payload is loaded or used as a native owner/helper.
+    options = (args.cohort_sha256, args.docker_pair, args.docker_pair_sha256, args.repository)
+    if all(value is None for value in options):
+        return checked_bundle(args.bundle, args.arch, args.bundle_sha256)
+    if (not all(options) or args.bundle.name != args.arch or
+            args.docker_pair.name != 'docker-pair.json'):
+        raise ValueError
+    docker = runpy.run_path(str(ROOT / 'scripts/pin-docker-native.py'))
+    kits = args.bundle.parent
+    with reviewed_directory(kits) as fd, reviewed_directory(args.docker_pair.parent) as release:
+        report = check_file(fd, 'cohort.json', args.cohort_sha256, args.arch)
+        pair = check_file(release, 'docker-pair.json', args.docker_pair_sha256, args.arch)
+        fields = {'format', 'sourceCommit', 'sourceTree', 'frontend', 'webSHA256', 'bundles'}
+        if report['format'] == 'happy-managed-stcp-cohort-v2':
+            # Client supplements are not selected by this review.
+            fields.add('clientSupplements')
+        elif report['format'] != 'happy-managed-stcp-cohort-v1':
+            raise ValueError
+        pins = report['bundles']
+        if (set(report) != fields or not isinstance(pins, dict) or set(pins) != set(docker['ARCHES']) or
+                pins[args.arch] != args.bundle_sha256 or report['sourceTree'] != pair['tree'] or
+                report['sourceCommit'] != pair['source']):
+            raise ValueError
+        # The existing importer checks the revision, repository, both binary
+        # hashes and both untagged archives using fixed local sibling paths.
+        donor = argparse.Namespace(pair=args.docker_pair, pair_sha256=args.docker_pair_sha256,
+                                   revision=report['sourceCommit'], repository=args.repository, arch=args.arch)
+        docker['verified_pair'](donor, before_load=True)
+        ordinary = set(pair['binaries'].values())
+        # Read the requested native kit last; keep its separate manifest pin.
+        bundles = {}
+        for arch in sorted(docker['ARCHES'], key=lambda a: a == args.arch):
+            files = checked_bundle(kits / arch, arch, pins[arch])
+            if ordinary.intersection((files['happy'], files[HELPER])):
+                raise ValueError
+            bundles[arch] = files
+        return bundles[args.arch]
+
+
 def review(argv):
     parser = argparse.ArgumentParser(
         prog='build-managed-stcp.py review', allow_abbrev=False,
-        description='Check local pins; print one argument or a client plan. Never start Happy.')
+        description='Check local pins; print one argument or a client plan. Never start Happy.',
+        epilog='Optional Docker comparison: match the commit and tree stated in both independently '
+               'approved receipts, verify both native kits against pinned manifests, and check both '
+               'Docker archives. This does not inspect native binary VCS metadata. The manifest '
+               'sourceSHA256 identifies the FRP zip, not the Happy commit. No Docker image is loaded.')
     parser.add_argument('--arch', choices=('amd64', 'arm64'), required=True)
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--bundle-sha256', required=True, help='trusted SHA-256 of managed-stcp.json')
+    parser.add_argument('--cohort-sha256', help='independently approved cohort.json pin above both native kits')
+    parser.add_argument('--docker-pair', type=Path, help='match docker-pair.json and both adjacent archives to the approved cohort receipt')
+    parser.add_argument('--docker-pair-sha256', help='independent Docker pair receipt pin')
+    parser.add_argument('--repository', help='expected Docker source owner/repository; use all four options together')
     parser.add_argument('--profile', type=Path, help='private directory containing the reviewed approved.json')
     parser.add_argument('--client-plan', metavar='A_SHA,B_SHA',
                         help='with approved SHA only: show client roles instead of a startup argument')
@@ -255,7 +308,7 @@ def review(argv):
         parser.error('each review option must appear only once')
     args = parser.parse_args(argv)
     try:
-        files = checked_bundle(args.bundle, args.arch, args.bundle_sha256)
+        files = select_bundle(args)
         if args.certificate_pins is not None:
             pins = [files[HELPER], *(reviewed_pin(p) for p in args.certificate_pins.split(','))]
             if args.client_plan is not None or args.profile is not None or len(pins) != 5 or len(set(pins)) != 5:
@@ -280,7 +333,8 @@ def review(argv):
                 print(json.dumps(plan, sort_keys=True))
                 return
             argument = '--frp-managed-stcp-sha256=' + args.approved_sha256
-    except (ValueError, OSError, RuntimeError, OverflowError):
+    except (ValueError, OSError, RuntimeError, OverflowError, KeyError, IndexError, TypeError,
+            AttributeError, EOFError, tarfile.TarError, zlib.error):
         parser.error('local managed STCP review failed; no argument generated')
     print(json.dumps({'argument': argument}, sort_keys=True))
 
