@@ -75,6 +75,10 @@ def commands(a):
     hashes = cohort["binaries"]
     trust = check["openwrt_trust"](a)
     need(trust is not None and not out.is_relative_to(a.openwrt.parent), "separate signed APK pair required")
+    reports = check["docker_source_trust"](a)
+    if reports is not None:
+        need(not out.is_relative_to(reports[0]), "write outside Docker source reports")
+        check["source_appendix"](reports, cohort)
     apks, version, stamps = check["received_openwrt"](a.openwrt, trust, cohort)
     for item in apks:
         proof = check["artifact"](item, a.revision, cohort["tree"], hashes[item["architecture"]], a.apk_root)
@@ -134,6 +138,9 @@ def commands(a):
             "--dsm-pair",out/"dsm/dsm-pair.json","--qnap-pair",out/"qnap/qnap-pair.json",
             "--openwrt",a.openwrt,"--apk-root",a.apk_root,"--openwrt-pair-sha256",trust[0],
             "--openwrt-key",trust[1],"--openwrt-key-sha256",trust[2],"--output",out/"candidate.json"]
+    if reports is not None:
+        args.extend(["--docker-source-reports",reports[0],"--docker-source-revision",reports[1],
+                     "--docker-source-amd64-sha256",reports[2],"--docker-source-arm64-sha256",reports[3]])
     if len(trust) == 4:
         prefix = "--openwrt-index-" if check["has_indexes"](trust) else "--openwrt-ipk-"
         for key, value in trust[3].items():
@@ -297,7 +304,8 @@ def check_draft(a, paths, initial, draft, proof):
                  and check["sha"](member) == row["sha256"], "local artifact differs from draft")
             files.add(member)
         need(set(receipt.parent.iterdir()) == files, "unexpected local artifacts")
-    check["verify_candidate"](draft,a.apk_root,openwrt=check["openwrt_trust"](a))
+    check["verify_candidate"](draft,a.apk_root,openwrt=check["openwrt_trust"](a),
+                              source_trust=check["docker_source_trust"](a))
     need(branch_stamps(paths) == initial, "producer changed during final verification")
 
 
@@ -306,6 +314,9 @@ def checked_join(a, args, paths, doc):
     # all products first; do not expose a draft before the final recheck.
     with tempfile.TemporaryDirectory(dir=a.output) as temp:
         candidate = Path(temp)/"draft"
+        reports = JOIN["check"]["docker_source_trust"](a)
+        if reports is not None:
+            initial_reports = JOIN["check"]["source_snapshot"](reports)
         initial = branch_stamps(paths)
         redirected = args.copy()
         redirected[args.index("--output")+1] = str(candidate)
@@ -322,6 +333,9 @@ def checked_join(a, args, paths, doc):
         check_draft(a,paths,initial,draft,proof)
         JOIN["need"](JOIN["read"](candidate) == raw and binding(a,*proof) == doc["binding"]
                      and review(a.output/"partial.json",a.resume_sha256) == doc, "draft or binding changed")
+        if reports is not None:
+            JOIN["need"](JOIN["check"]["source_snapshot"](reports) == initial_reports,
+                         "Docker source reports changed during resumed assembly")
         os.link(candidate,a.output/"candidate.json",follow_symlinks=False)
     print("Candidate written for independent review only. No release or runtime approval.")
 
@@ -410,6 +424,7 @@ def main(argv=None):
                       help="one retry with separately approved partial.json SHA-256, same owner, paths, "
                            "checkout and approvals; run missing branches only. A further interruption requires manual join.")
     JOIN["check"]["openwrt_options"](p)
+    JOIN["check"]["docker_source_options"](p)
     try:
         args = p.parse_args(argv)
         pins = [getattr(args,"qnap_"+arch+"_project_sha256",None) for arch in ("amd64","arm64")]

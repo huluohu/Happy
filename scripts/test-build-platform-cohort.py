@@ -258,6 +258,25 @@ class Parallel(unittest.TestCase):
         self.assertEqual(before,self.record.read_bytes())
         self.assertFalse((self.out/"candidate.json").exists())
 
+    def test_source_comparison_precedes_dispatch_and_survives_resume(self):
+        fixture = runpy.run_path(str(HERE/"test-join-platform-cohort.py"))["Join"]
+        source = fixture.docker_source_fixture(self)
+        for bad in (source[:-2], source[:-1]+["6"*64], source+source[2:4]):
+            with self.assertRaises(SystemExit):
+                self.main(self.args+bad)
+            self.assertFalse(self.calls)
+            self.assertFalse(self.out.exists())
+        self.args.extend(source)
+        self.interrupt()
+        with self.assertRaises(SystemExit):
+            self.main(self.args[:self.args.index("--docker-source-reports")]+self.args[-2:])
+        self.assertFalse(self.calls)
+        self.main(self.args)
+        doc = json.loads((self.out/"candidate.json").read_bytes())
+        self.assertEqual(doc["dockerSourceEvidence"]["selectionSHA256"], "3"*64)
+        self.assertEqual(doc["binaries"], self.cohort["binaries"])
+        self.assertEqual(set(self.calls), {"qnap","fnos"})
+
     def test_reviewed_indexes_before_dispatch_and_in_join(self):
         self.products = {arch:(self.packages/f"happy-v1-linux-{arch}/happy").read_bytes()
                          for arch in ("amd64","arm64")}

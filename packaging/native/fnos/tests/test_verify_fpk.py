@@ -274,6 +274,37 @@ class Receive(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         join(args + flags)
                     self.assertFalse(output.exists())
+                initial_check = namespace["check"]["verify_candidate"]
+                def exchange(*args, **kwargs):
+                    if changed == "early":
+                        new = root / "early"
+                        new.write_bytes(original["fnos.json"])
+                        new.chmod(0o600)
+                        new.replace(sidecar)
+                        return initial_check(*args, **kwargs)
+                    proof = initial_check(*args, **kwargs)
+                    if changed == "directory":
+                        saved = received.rename(root / "saved")
+                        received.mkdir(mode=0o700)
+                        for member in original:
+                            (saved / member).rename(received / member)
+                    elif changed == "rewrite":
+                        sidecar.write_bytes(original["fnos.json"] + b" ")
+                    else:
+                        new = root / "replacement"
+                        new.write_bytes(original[changed])
+                        new.chmod(0o600)
+                        new.replace(received / changed)
+                    return proof
+
+                for changed in (*original, "directory", "rewrite", "early"):
+                    with self.subTest(changed=changed), patch.dict(namespace["check"], verify_candidate=exchange), \
+                            self.assertRaises(SystemExit) as refused:
+                        join(args + approved)
+                    self.assertEqual(refused.exception.code, 1)
+                    self.assertFalse(output.exists())
+                    if changed == "rewrite":
+                        sidecar.write_bytes(original["fnos.json"])
                 join(args + approved)
                 candidate = json.loads(output.read_bytes())
                 self.assertEqual(candidate["fnosHandoffSHA256"], pin)

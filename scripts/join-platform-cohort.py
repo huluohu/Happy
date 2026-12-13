@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Join local producer receipts into a new unapproved candidate. No build, signing or installation."""
 import argparse
+from contextlib import ExitStack
 from hashlib import sha256
 import json
 import os
@@ -131,6 +132,11 @@ def linux_build(version, commit, output):
 
 
 def join(args):
+    with ExitStack() as held:
+        _join(args, held)
+
+
+def _join(args, held):
     out = args.output
     need(out.is_absolute() and out.parent.resolve(strict=True) == out.parent
          and not out.parent.stat().st_mode & 0o022, "private absolute destination required")
@@ -143,6 +149,9 @@ def join(args):
         cohort = {}
     docker = check["docker_trust"](args)
     openwrt = check["openwrt_trust"](args)
+    source_trust = check["docker_source_trust"](args)
+    if source_trust is not None:
+        need(not out.is_relative_to(source_trust[0]), "write outside Docker source reports")
     fnos_pin = getattr(args, "fnos_receipt_sha256", None)
     if fnos_pin is not None:
         need(out.parent != args.fnos.parent, "write the draft outside the received fnOS trio")
@@ -167,7 +176,8 @@ def join(args):
                 cohort["openwrtIPKHandoffSHA256"] = openwrt[3]["pair-sha256"]
             continue
         if platform == "fnos" and fnos_pin is not None:
-            rows.append(check["received_fnos"](path, fnos_pin, cohort, rows))
+            received, fnos_check = check["received_fnos"](path, fnos_pin, cohort, rows, held)
+            rows.append(received)
             cohort["fnosHandoffSHA256"] = fnos_pin
             continue
         raw = read(path)
@@ -213,6 +223,10 @@ def join(args):
     pins = {}
     if docker is not None:
         pins["docker"] = docker
+    if source_trust is not None:
+        initial_reports = check["source_snapshot"](source_trust)
+        cohort["dockerSourceEvidence"] = check["source_appendix"](source_trust, cohort)
+        pins["source_trust"] = source_trust
     if openwrt is not None:
         pins["openwrt"] = openwrt
     if dsm_pin is not None:
@@ -244,6 +258,11 @@ def join(args):
         if docker is not None:
             need(check["received_docker"](args.docker, docker, cohort)[2] == docker_initial,
                  "Docker handoff changed before draft publication")
+        if source_trust is not None:
+            need(check["source_snapshot"](source_trust) == initial_reports,
+                 "Docker source reports changed before publication")
+        if fnos_pin is not None:
+            fnos_check()
         os.link(candidate, out, follow_symlinks=False)
 
 

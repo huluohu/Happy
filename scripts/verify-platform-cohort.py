@@ -553,7 +553,85 @@ class HandoffPin(argparse.Action):
         setattr(namespace, self.dest, value)
 
 
+def docker_source_options(parser):
+    parser.add_argument("--docker-source-reports", type=Path, action="append", default=argparse.SUPPRESS,
+                        help="optional v2 source reports (not image evidence): canonical absolute directory; "
+                             "supply all four --docker-source-* options again on resume and verification; "
+                             "requires trusted node and git in PATH and this clean checkout")
+    parser.add_argument("--docker-source-revision", action="append", default=argparse.SUPPRESS,
+                        help="independently approved full Git commit of both reports and native cohort")
+    for arch in ("amd64","arm64"):
+        parser.add_argument("--docker-source-"+arch+"-sha256", action=HandoffPin, default=argparse.SUPPRESS,
+                            help="independent SHA-256 of the "+arch+" v2 report, not a binary or image hash")
+
+
+def docker_source_trust(a):
+    dirs = getattr(a,"docker_source_reports",None)
+    revs = getattr(a,"docker_source_revision",None)
+    amd = getattr(a,"docker_source_amd64_sha256",None)
+    arm = getattr(a,"docker_source_arm64_sha256",None)
+    if dirs is revs is amd is arm is None:
+        return None
+    need(dirs and len(dirs) == 1 and revs and len(revs) == 1 and REV.fullmatch(revs[0])
+         and amd and arm and amd != arm and dirs[0].is_absolute()
+         and dirs[0].resolve(strict=True) == dirs[0] and dirs[0].is_dir(),
+         "supply one canonical source report pair, commit and both independent report pins")
+    return dirs[0], revs[0], amd, arm
+
+
+def source_snapshot(trust):
+    # The Node verifier pins the actual bytes. Observe the five exact entries
+    # across that check and up to the final synchronous publication boundary.
+    import stat
+    root = trust[0]
+    def stamp(path, directory):
+        item = path.lstat()
+        need((stat.S_ISDIR(item.st_mode) if directory else
+              stat.S_ISREG(item.st_mode) and item.st_nlink == 1 and 0 < item.st_size < 1 << 20)
+             and path.resolve(strict=True) == path, "unexpected Docker source report layout")
+        return (item.st_dev, item.st_ino, item.st_mode, item.st_nlink,
+                item.st_size, item.st_mtime_ns, item.st_ctime_ns)
+    entries = [(root,True)]
+    for arch in ("amd64","arm64"):
+        leg = root/("linux_"+arch)
+        entries.extend(((leg,True),(leg/("linux-"+arch+".json"),False)))
+    return tuple(stamp(path,directory) for path,directory in entries)
+
+
+def _source_comparison(directory, revision, amd, arm):
+    import os
+    base = Path(__file__).resolve().parents[1]
+    def read(cmd):
+        return subprocess.check_output(cmd, cwd=base, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=120, env={"PATH":os.environ["PATH"], "GIT_NO_LAZY_FETCH":"1", "GIT_OPTIONAL_LOCKS":"0"})
+    tree = read(["git","--no-replace-objects","-c","protocol.allow=never","rev-parse",
+                 "--verify",revision+"^{tree}"]).decode("ascii").rstrip("\n")
+    comparison = obj(read(["node",str(base/"scripts/docker-source-pair.cjs"),"verify",revision,
+                           str(directory),amd,arm]))
+    return tree, comparison
+
+
+def source_appendix(trust, c):
+    # The source-product build is independent of the native ELF embedded in
+    # the Docker saves. Only Git identity is common, not necessarily ELF bytes.
+    directory, rev, amd, arm = trust
+    need(rev == c["source"], "Docker source revision differs from the cohort")
+    tree, result = _source_comparison(directory, rev, amd, arm)
+    reported = result["reportedHappySHA256"]
+    selection = result["selectionSHA256"]
+    need(tree == c["tree"] and REV.fullmatch(tree) and H.fullmatch(selection)
+         and set(reported) == {"amd64","arm64"} and all(H.fullmatch(v) for v in reported.values())
+         and reported["amd64"] != reported["arm64"]
+         and result["imageVerified"] is False and result["builderAttested"] is False
+         and result == dict(status="source-report-comparison-only", commit=rev, selectionSHA256=selection,
+                            reportSHA256=dict(amd64=amd,arm64=arm), reportedHappySHA256=reported,
+                            recipeIdentity="git-only", imageVerified=False, builderAttested=False),
+         "Docker source comparison differs from the reviewed inputs")
+    return result
+
+
 def docker_options(parser):
+    docker_source_options(parser)
     parser.add_argument("--docker-pair-sha256", action=HandoffPin,
                         help="independent docker-pair.json SHA-256; place only it and both untagged "
                              "happy-linux-ARCH.tar saves (0600) in a private 0700 directory")
@@ -940,7 +1018,7 @@ def received_qnap(sidecar, pin, cohort, *, verify=False):
         os.close(fd)
 
 
-def received_fnos(sidecar, pin, cohort, rows):
+def received_fnos(sidecar, pin, cohort, rows, retain=None):
     # Never follow the producer's original path. The three local files are
     # read together by the same held-directory verifier as the receiver CLI.
     need(sidecar.is_absolute() and sidecar.name == "fnos.json" and H.fullmatch(pin),
@@ -948,7 +1026,9 @@ def received_fnos(sidecar, pin, cohort, rows):
     verifier = Path(__file__).resolve().parents[1] / "packaging/native/fnos/verify-fpk.py"
     try:
         report = runpy.run_path(str(verifier))["verify_received"](
-            str(sidecar.parent), pin, include_native_archive=True)
+            str(sidecar.parent), pin, include_native_archive=True, retain=retain)
+        if retain is not None:
+            report, before_publish = report
     except (zlib.error, OverflowError, RecursionError, EOFError, tarfile.TarError) as error:
         raise ValueError("invalid received fnOS archive") from error
     linux, = [row for row in rows if (row["platform"], row["architecture"]) == ("linux", "amd64")]
@@ -956,8 +1036,9 @@ def received_fnos(sidecar, pin, cohort, rows):
          and report["source"] == cohort["source"] and report["tree"] == cohort["tree"]
          and report["happySHA256"] == cohort["binaries"]["amd64"]
          and report["nativeArchiveSHA256"] == linux["sha256"], "fnOS handoff differs from cohort")
-    return dict(platform="fnos", architecture="amd64", path=str(sidecar.with_name(report["filename"])),
-                sha256=report["sha256"])
+    row = dict(platform="fnos", architecture="amd64", path=str(sidecar.with_name(report["filename"])),
+               sha256=report["sha256"])
+    return row if retain is None else (row, before_publish)
 
 
 def verify_fnos_receipt(cohort, pin):
@@ -994,8 +1075,10 @@ def verify_fnos_receipt(cohort, pin):
     need(builder["verify"](package, lock) == fpk["sha256"], "fnOS package differs from build receipt")
 
 
-def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None, openwrt=None, docker=None):
+def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None, openwrt=None, docker=None, source_trust=None):
     fields = {"source","tree","binaries","artifacts"}
+    if source_trust is not None:
+        fields.add("dockerSourceEvidence")
     if docker is not None:
         need(c.get("dockerHandoffSHA256") == docker[0] and c.get("dockerRepository") == docker[1],
              "received Docker pin or repository differs")
@@ -1024,6 +1107,10 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
          and REV.fullmatch(c["tree"]), "invalid source pins")
     need(set(c["binaries"]) == {"amd64","arm64"} and all(H.fullmatch(x) for x in c["binaries"].values()),
          "wrong native binary pins")
+    if source_trust is not None:
+        initial_reports = source_snapshot(source_trust)
+        need(json.dumps(c["dockerSourceEvidence"],sort_keys=True) ==
+             json.dumps(source_appendix(source_trust,c),sort_keys=True), "Docker source evidence changed")
     rows=c["artifacts"]
     roles = {(r["platform"],r["architecture"]) for r in rows}
     need(len(rows) == len(roles) and roles in (ROLES, ROLES | {("dsm","arm64")}),
@@ -1121,6 +1208,8 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
         need(received_openwrt(apk_receipt, openwrt, c)[2] == apk_snapshot, "OpenWrt handoff changed")
     if docker is not None:
         need(received_docker(receipt, docker, c)[2] == snapshot, "Docker handoff changed")
+    if source_trust is not None:
+        need(source_snapshot(source_trust) == initial_reports, "Docker source reports changed during verification")
     return proof
 
 
@@ -1160,9 +1249,11 @@ def main():
              "detached trusted receipt differs")
         c=obj(raw)
         proof=verify_candidate(c, a.apk_root, fnos_pin=a.fnos_receipt_sha256, qnap_pin=a.qnap_pair_sha256,
-                               dsm_pin=a.dsm_pair_sha256, openwrt=openwrt_trust(a), docker=docker_trust(a))
+                               dsm_pin=a.dsm_pair_sha256, openwrt=openwrt_trust(a), docker=docker_trust(a),
+                               source_trust=docker_source_trust(a))
+        extra = {"dockerSourceEvidence":c["dockerSourceEvidence"]} if "dockerSourceEvidence" in c else {}
         print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
-                          "release":False,"runtimeVerified":False},sort_keys=True))
+                          "release":False,"runtimeVerified":False, **extra},sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, EOFError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as e:
         p.exit(1,"REFUSED: " + str(e) + "\n")
 

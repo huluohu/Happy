@@ -20,13 +20,14 @@ custody = project["custody"]
 need = project["need"]
 
 
-def verify_received(directory, pin, *, include_native_archive=False):
+def verify_received(directory, pin, *, include_native_archive=False, retain=None):
     # The independently approved receipt is the sole trust input. Its old
     # absolute artifact path is metadata, never a path to resolve or open.
     need(cohort["H"].fullmatch(pin), "expected an independently reviewed receipt digest")
     with ExitStack() as stack:
         uid, edges = os.geteuid(), []
         root = custody["held_path"](stack, custody["components"](directory), uid, edges)
+        top = len(edges) - 1
         info = os.fstat(root)
         need(info.st_uid == uid and not info.st_mode & 0o022, "use an owned private handoff directory")
 
@@ -85,6 +86,21 @@ def verify_received(directory, pin, *, include_native_archive=False):
                       happySHA256=wanted, lockSHA256=receipt["lockSHA256"], receiptSHA256=pin)
         if include_native_archive:
             result["nativeArchiveSHA256"] = receipt["nativeArchiveSHA256"]
+        if retain is not None:
+            def before_publish():
+                # Sibling drafts can change ancestor times/link counts. Bind
+                # their identities and permissions; require exact stamps for
+                # the received root and all three open files, including ctime.
+                for parent, name, child, original in edges[:top]:
+                    need(custody["stamp"](os.fstat(child))[:5] == original[:5]
+                         == custody["stamp"](os.stat(name, dir_fd=parent, follow_symlinks=False))[:5],
+                         "fnOS handoff ancestor changed before publication")
+                custody["unchanged"](edges[top:])
+                need(set(os.listdir(root)) == {"fnos.json", "Happy.lock.json", result["filename"]},
+                     "fnOS handoff contents changed before publication")
+
+            retain.callback(stack.pop_all().close)
+            return result, before_publish
         return result
 
 

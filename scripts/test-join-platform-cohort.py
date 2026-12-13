@@ -279,6 +279,106 @@ class Join(unittest.TestCase):
             self.join(self.a)
         self.assertFalse(self.a.output.exists())
 
+    def docker_source_fixture(self):
+        root = self.a.output.parent/"source-reports"
+        root.mkdir()
+        for arch in ("amd64","arm64"):
+            leg = root/("linux_"+arch)
+            leg.mkdir()
+            (leg/("linux-"+arch+".json")).write_bytes(arch.encode())
+        def compare(directory, revision, amd, arm):
+            self.assertEqual(directory, root)
+            return "b"*40, dict(status="source-report-comparison-only", commit=revision,
+                selectionSHA256="3"*64, reportSHA256=dict(amd64="1"*64, arm64="2"*64),
+                reportedHappySHA256=dict(amd64="4"*64, arm64="5"*64), recipeIdentity="git-only",
+                imageVerified=False, builderAttested=False)
+        # Only the external reader is substituted here; the Git + Node fixture
+        # in test-docker-source-evidence.cjs exercises the real report verifier.
+        self.enterContext(patch.dict(self.check["verify_candidate"].__globals__,
+                                       _source_comparison=compare))
+        return ["--docker-source-reports", str(root), "--docker-source-revision", "a"*40,
+                "--docker-source-amd64-sha256", "1"*64, "--docker-source-arm64-sha256", "2"*64]
+
+    def attach_source_reports(self):
+        flags = self.docker_source_fixture()
+        options = argparse.ArgumentParser(allow_abbrev=False)
+        self.check["docker_source_options"](options)
+        options.parse_args(flags, namespace=self.a)
+        return Path(flags[1])
+
+    def test_source_comparison_cannot_hide_a_changed_native_archive(self):
+        self.attach_source_reports()
+        reader = self.check["source_appendix"].__globals__
+        original = reader["_source_comparison"]
+        archive = self.a.output.parent/"happy-native-v1-linux-arm64.tar.gz"
+        seen = []
+        def replace(*args):
+            result = original(*args)
+            seen.append(args[0])
+            if len(seen) == 2:
+                archive.write_bytes(b"other generation")
+            return result
+        with patch.dict(reader, _source_comparison=replace), self.assertRaises(ValueError):
+            self.join(self.a)
+        self.assertEqual(len(seen), 2)
+        self.assertFalse(self.a.output.exists())
+
+    def test_source_snapshot_holds_through_last_pair_check(self):
+        root = self.attach_source_reports()
+        self.docker_delivery()
+        original = self.check["received_docker"]
+        seen = []
+        def change(*args, **kw):
+            rows = original(*args, **kw)
+            seen.append(args[0])
+            if len(seen) == 2:
+                old = root/"linux_arm64/linux-arm64.json"
+                new = root/"linux_arm64/replacement"
+                new.write_bytes(old.read_bytes())
+                new.replace(old)
+            return rows
+        with patch.dict(self.check, received_docker=change), self.assertRaisesRegex(ValueError, "source reports changed"):
+            self.join(self.a)
+        self.assertEqual(len(seen), 2)
+        self.assertFalse(self.a.output.exists())
+
+    def test_docker_source_appendix_never_substitutes_for_received_images(self):
+        root = self.docker_delivery()
+        source = self.docker_source_fixture()
+        pair = ["--docker-pair-sha256", self.a.docker_pair_sha256, "--docker-repository", "example/Happy"]
+        inputs = [*pair]
+        for label in ("version", "docker", "native_checksums", "openwrt", "fnos", "apk_root", "output",
+                      "qnap_amd64", "qnap_arm64", "dsm_amd64", "dsm_arm64"):
+            v = getattr(self.a, label)
+            inputs.extend(["--"+label.replace("_", "-"), *map(str, v if type(v) is list else [v])])
+        main = self.join.__globals__["main"]
+        for bad in (source[:-2], source+source[:2], source[:-1]+["1"*64],
+                    source[:-1]+["6"*64], source[:3]+["0"*40]+source[4:]):
+            with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+                main(inputs+bad)
+            self.assertFalse(self.a.output.exists())
+        with patch("sys.stdout", new_callable=io.StringIO):
+            main(inputs+source)
+        doc = json.loads(self.a.output.read_bytes())
+        appendix = doc["dockerSourceEvidence"]
+        self.assertFalse(appendix["imageVerified"])
+        self.assertFalse(appendix["builderAttested"])
+        self.assertNotEqual(doc["binaries"], appendix["reportedHappySHA256"])
+        verify = ["verify", "--receipt", str(self.a.output), "--receipt-sha256", digest(self.a.output.read_bytes())]
+        with patch("sys.argv", verify+pair+source), patch("sys.stdout",new_callable=io.StringIO) as status:
+            self.check["main"]()
+        observed = json.loads(status.getvalue())
+        self.assertFalse(observed["release"])
+        self.assertEqual(observed["dockerSourceEvidence"], appendix)
+        self.assertEqual({r["architecture"]:r["happySHA256"] for r in observed["artifacts"]
+                          if r["platform"] == "docker"}, doc["binaries"])
+        for bad in (pair, source, pair+source[:-1]+["0"*64]):
+            with patch("sys.argv", verify+bad), patch("sys.stderr",new_callable=io.StringIO), self.assertRaises(SystemExit):
+                self.check["main"]()
+        (root/"happy-linux-arm64.tar").write_bytes(b"changed")
+        with patch("sys.argv", verify+pair+source), patch("sys.stderr",new_callable=io.StringIO), self.assertRaises(SystemExit):
+            self.check["main"]()
+
     def test_docker_receipt_cli_requires_exact_independent_pair_and_repository(self):
         self.docker_delivery()
         options = ["--docker-pair-sha256", self.a.docker_pair_sha256, "--docker-repository", "example/Happy"]
@@ -775,7 +875,7 @@ class Join(unittest.TestCase):
         check = self.check["verify_candidate"]
         # Other platform's held reader is tested independently. Exercise dispatch
         # and ensure neither pin can stand in for the other.
-        with patch.dict(self.check, received_fnos=lambda *args: fnos_row), \
+        with patch.dict(self.check, received_fnos=lambda *args: (fnos_row, lambda: None)), \
                 patch.dict(check.__globals__, received_fnos=lambda *args: fnos_row):
             original = self.check["verify_candidate"]
             def replaced_after_check(*args, **kwargs):
@@ -1038,7 +1138,7 @@ class ReceivedDSM(unittest.TestCase):
             self.join(argparse.Namespace(**dict(vars(self.a), output=received/"draft")))
         self.assertFalse((received/"draft").exists())
         verify = self.check["verify_candidate"]
-        with patch.dict(self.check, received_fnos=lambda *args: fnos), \
+        with patch.dict(self.check, received_fnos=lambda *args: (fnos, lambda: None)), \
                 patch.dict(verify.__globals__, received_fnos=lambda *args: fnos):
             self.join(self.a)
             c = json.loads(self.a.output.read_bytes())

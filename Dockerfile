@@ -63,6 +63,8 @@ RUN mkdir -p /out/runtime/happy /out/runtime/happy-storage \
     && chown 10001:10001 /out/runtime/happy /out/runtime/happy-storage
 
 # Explicit BuildKit export only. The normal image never depends on this branch.
+# Unpinned example: v1 diagnostics only, rejected by the v2 pair verifier.
+# For v2, see scripts/docker-source-pair.cjs for the pinned selection and Git tar context.
 # docker buildx build --platform linux/amd64,linux/arm64 --target source-evidence --output type=local,dest=./evidence .
 FROM core AS source-inspect
 ARG HAPPY_PRODUCT_STAGE
