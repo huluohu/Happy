@@ -14,8 +14,12 @@ import (
 
 func TestOfficial115PrivateOneTimeConsentAndExpiry(t *testing.T) {
 	const callback = "https://happy.example/api/cloud-storage/115-open/oauth/callback"
-	calls := 0
+	calls, scans := 0, 0
 	tr := official115TestTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "GET" && r.URL.Scheme+"://"+r.URL.Host+r.URL.Path == official115ListURL && r.URL.Query().Get("cid") == "21" && r.Header.Get("Authorization") == "Bearer owned-token" {
+			scans++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"state":true,"code":0,"data":[],"cid":21,"offset":0,"limit":1,"count":0,"cur":1}`))}, nil
+		}
 		calls++
 		if r.Method != http.MethodPost || r.URL.String() != official115CodeToToken || r.Header.Get("Authorization") != "" {
 			t.Fatal("unsafe OAuth request")
@@ -47,7 +51,7 @@ func TestOfficial115PrivateOneTimeConsentAndExpiry(t *testing.T) {
 	if e := c.Complete(ctx, "owner", strings.Repeat("x", 43), "owned-code"); !errors.Is(e, ErrScope) || calls != 0 {
 		t.Fatal("wrong state was exchanged")
 	}
-	if e := c.Complete(ctx, "owner", state, "owned-code"); e != nil || calls != 1 || !c.Status("owner").Connected {
+	if e := c.Complete(ctx, "owner", state, "owned-code"); e != nil || calls != 1 || scans != 2 || !c.Status("owner").Connected {
 		t.Fatal("one valid grant not established", e, calls)
 	}
 	if e := c.Complete(ctx, "owner", state, "owned-code"); e == nil || calls != 1 {

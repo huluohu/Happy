@@ -91,6 +91,10 @@ func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 				if err = c.Complete(ctx, "owner", u.Query().Get("state"), "owned-code"); err != nil {
 					t.Fatal(err)
 				}
+				if scans != 2 || links != 0 || reads != 0 {
+					t.Fatal("callback did not verify just the configured folder", scans, links, reads)
+				}
+				scans = 0
 				defer c.Disconnect("owner")
 				job, err := c.BindOfficial115ScheduledRead("owner", "21")
 				if err != nil {

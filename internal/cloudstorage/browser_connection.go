@@ -324,6 +324,35 @@ func (c *BrowserConnection) Complete(ctx context.Context, owner, state, code str
 	var reader BinaryReader
 	if c.picker == nil {
 		reader, e = c.reader(grant.token)
+		if c.provider == Official115Provider {
+			// As for device approval, the callback only grants access after
+			// two stable scans of the configured directory. Never hold the
+			// connection lock across upstream I/O.
+			deadline := grant.expires
+			if l.expires.Before(deadline) {
+				deadline = l.expires
+			}
+			probe, stop := context.WithTimeout(ctx, deadline.Sub(c.clock()))
+			probe = context.WithValue(probe, official115ReadGuardKey{}, func() bool {
+				return l.ctx.Err() == nil && c.clock().Before(deadline)
+			})
+			if e == nil {
+				_, e = reader.List(probe)
+			}
+			if !official115ReadAllowed(probe) {
+				e = ErrScope
+			}
+			stop()
+			if e != nil {
+				c.mu.Lock()
+				if c.lease == l {
+					c.clear()
+				} else {
+					e = ErrScope
+				}
+				c.mu.Unlock()
+			}
+		}
 		if e != nil {
 			return e
 		}
