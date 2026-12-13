@@ -580,3 +580,257 @@ for (const { mode, refusal } of [
     },
   );
 }
+
+async function trashComparison(t: test.TestContext) {
+  const bytes = "alpha";
+  const row = (id: string, name: string, body: string) => ({
+    id: "f-" + id.repeat(32),
+    name,
+    bytes: body.length,
+    revision: 2,
+    trashed: true,
+    sha256: createHash("sha256").update(body).digest("hex"),
+  });
+  const a = row("a", "a.txt", bytes),
+    b = row("b", "b.txt", "bravo");
+  const child = {
+    id: "d-" + "3".repeat(32),
+    name: "Child folder",
+    revision: 1,
+    parent: "root",
+  };
+  let latest = folderModel.ownedFolderView(
+    {
+      version: 8,
+      generation: 9,
+      current: { id: "root", name: "root", parent: "", revision: 7 },
+      children: [child],
+      trash: [a, b],
+    },
+    "root",
+  );
+  const reads: string[] = [];
+  const attempted: string[] = [];
+  const forbidden = () => {
+    attempted.push("unexpected transport or write");
+    throw Error("Unexpected transport or write");
+  };
+  t.mock.method(globalThis, "fetch", forbidden);
+  const host = harness(forbidden, undefined, {
+    imports: {
+      "./file-browser-model.ts": fileModel,
+      "./owned-folders-model.ts": folderModel,
+    },
+    globals: { fetch: forbidden },
+  });
+  const mount = host.mount("OwnedFoldersPane.vue", {
+    locale: "en",
+    scope: "owned",
+    canCreate: true,
+    list: async (id: string) => {
+      reads.push(id);
+      return id === "root"
+        ? latest
+        : folderModel.ownedFolderView(
+            { version: 8, generation: 9, current: child, children: [] },
+            id,
+          );
+    },
+    download: forbidden,
+    move: forbidden,
+    moveFile: forbidden,
+    create: forbidden,
+    renameFolder: forbidden,
+    renameFile: forbidden,
+    upload: forbidden,
+    setFileTrashed: forbidden,
+  });
+  t.after(() => {
+    mount.app.unmount();
+    assert.deepEqual(attempted, []);
+  });
+  await click(host.id("owned-folders-toggle"));
+  const find = (id: string) => host.nodes().find((n) => n.props.id === id);
+  const compare = (item: typeof a) =>
+    host.id("owned-folder-compare-" + item.id);
+  const picker = () => host.id("owned-folder-verify-copy");
+  const result = () => find("owned-folder-copy-result")?.text;
+  const choose = async (file: unknown, input = picker()) => {
+    Object.assign(input, { files: [file], value: "synthetic.txt" });
+    await input.props.onChange({ target: input });
+    await flush();
+    assert.equal(input.value, "");
+  };
+  const hold = () => {
+    let release!: (buffer: ArrayBuffer) => void;
+    const done = choose({
+      size: 5,
+      arrayBuffer: () => new Promise<ArrayBuffer>((r) => (release = r)),
+    });
+    return async () => {
+      const copy = new TextEncoder().encode(bytes);
+      release(copy.buffer);
+      await done;
+      assert.ok(copy.every((n) => n === 0));
+    };
+  };
+  const refresh = async (next: typeof a) => {
+    latest = { ...latest, version: 9, generation: 10, trash: [next, b] };
+    await click(
+      host
+        .nodes()
+        .find((n) => n.text === folderCopy.ownedFolderCopy.en.refresh)!,
+    );
+  };
+  return {
+    host,
+    mount,
+    a,
+    b,
+    child,
+    reads,
+    find,
+    compare,
+    picker,
+    result,
+    choose,
+    hold,
+    refresh,
+  };
+}
+test("trash compares a local copy without fetching, restoring, or reading an oversized selection", async (t) => {
+  const x = await trashComparison(t);
+  assert.equal(x.find("owned-folder-download-" + x.a.id), undefined);
+  await click(x.compare(x.a));
+  assert.equal(x.host.id("owned-folder-copy-sha").text, x.a.sha256);
+  let reads = 0;
+  await x.choose({
+    size: folderModel.MAX_FOLDER_UPLOAD_BYTES + 1,
+    arrayBuffer() {
+      reads++;
+    },
+  });
+  assert.equal(reads, 0);
+  assert.equal(x.result(), fileMessages.en.localSelectionTooLarge);
+  await x.choose(new File(["other"], x.a.name));
+  assert.equal(x.result(), fileMessages.en.localCopyMismatch);
+  await x.choose(new File(["alpha"], "renamed.txt"));
+  assert.equal(x.result(), fileMessages.en.localCopyMatch);
+  assert.equal(x.find("owned-folder-trash-confirm"), undefined);
+  await click(x.host.id("owned-folder-restore-file-" + x.a.id));
+  assert.ok(x.host.id("owned-folder-trash-confirm"));
+  assert.equal(x.result(), undefined);
+  assert.deepEqual(x.reads, ["root"]);
+});
+test("late trash reads cannot replace the next selected record or read from a stale picker", async (t) => {
+  const x = await trashComparison(t);
+  await click(x.compare(x.a));
+  const old = x.picker();
+  const release = x.hold();
+  await flush();
+  await click(x.compare(x.b));
+  assert.equal(x.picker().props.disabled, false);
+  await x.choose(new File(["alpha"], x.b.name));
+  assert.equal(x.result(), fileMessages.en.localCopyMismatch);
+  let reads = 0;
+  await x.choose(
+    {
+      size: 5,
+      arrayBuffer() {
+        reads++;
+      },
+    },
+    old,
+  );
+  assert.equal(reads, 0);
+  await release();
+  assert.equal(x.result(), fileMessages.en.localCopyMismatch);
+  assert.equal(x.host.id("owned-folder-copy-sha").text, x.b.sha256);
+  assert.deepEqual(x.reads, ["root"]);
+});
+for (const mode of [
+  "owner",
+  "folder",
+  "revision",
+  "hash",
+  "unavailable",
+  "oversize",
+  "permissions",
+]) {
+  test("trash comparison retires stale results on " + mode, async (t) => {
+    const x = await trashComparison(t);
+    const old = x.compare(x.a);
+    await click(old);
+    const release = x.hold();
+    await flush();
+    if (mode === "owner") x.mount.props.scope = "different owner";
+    else if (mode === "folder")
+      await click(x.host.nodes().find((n) => n.text === x.child.name)!.parent!);
+    else if (mode === "permissions") x.mount.props.setFileTrashed = undefined;
+    else
+      await x.refresh({
+        ...x.a,
+        ...(mode === "revision"
+          ? { revision: 3 }
+          : mode === "hash"
+            ? { sha256: x.b.sha256 }
+            : mode === "oversize"
+              ? { bytes: folderModel.MAX_FOLDER_UPLOAD_BYTES + 1 }
+              : { sha256: "unknown" }),
+      });
+    await flush();
+    await release();
+    await click(old);
+    assert.equal(x.result(), undefined);
+    assert.equal(x.find("owned-folder-verify-copy"), undefined);
+    if (mode === "unavailable" || mode === "oversize")
+      assert.equal(x.find("owned-folder-compare-" + x.a.id), undefined);
+    assert.equal(
+      x.reads.length,
+      mode === "owner" || mode === "permissions" ? 1 : 2,
+    );
+  });
+}
+
+test("trash comparisons cap outstanding buffers and do not infer a match if SHA-256 fails", async (t) => {
+  const x = await trashComparison(t);
+  await click(x.compare(x.a));
+  const releaseA = x.hold();
+  await flush();
+  await click(x.compare(x.b));
+  const releaseB = x.hold();
+  await flush();
+  await click(x.compare(x.a));
+  assert.equal(x.picker().props.disabled, true);
+  let reads = 0;
+  await x.choose({
+    size: 5,
+    arrayBuffer() {
+      reads++;
+    },
+  });
+  assert.equal(reads, 0);
+  await releaseB();
+  assert.equal(x.picker().props.disabled, false);
+  t.mock.method(globalThis.crypto.subtle, "digest", async () => {
+    throw Error("unavailable");
+  });
+  await x.choose(new File(["alpha"], x.a.name));
+  assert.equal(x.result(), fileMessages.en.localCopyUnavailable);
+  await releaseA();
+  assert.equal(x.result(), fileMessages.en.localCopyUnavailable);
+  assert.deepEqual(x.reads, ["root"]);
+});
+
+test("trash offers comparison at exactly 16 MiB but not one byte above it", async (t) => {
+  const x = await trashComparison(t);
+  const limit = folderModel.MAX_FOLDER_UPLOAD_BYTES;
+  await x.refresh({ ...x.a, bytes: limit });
+  await click(x.compare(x.a));
+  assert.equal(x.picker().props.disabled, false);
+  await x.refresh({ ...x.a, bytes: limit + 1 });
+  assert.equal(x.find("owned-folder-compare-" + x.a.id), undefined);
+  assert.equal(x.find("owned-folder-verify-copy"), undefined);
+  assert.ok(x.find("owned-folder-restore-file-" + x.a.id));
+  assert.deepEqual(x.reads, ["root", "root", "root"]);
+});

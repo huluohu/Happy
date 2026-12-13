@@ -15,6 +15,7 @@ import type { FolderUploadControls, MountedMediaReview } from "./api.ts";
 import OwnedMountedMediaIntake from "./OwnedMountedMediaIntake.vue";
 import {
   isSameMountedMediaKind,
+  ownedFolderTrashItem,
   MAX_FOLDER_UPLOAD_BYTES,
 } from "./owned-folders-model.ts";
 import { mountedMediaCopy } from "./owned-mounted-media-locales.ts";
@@ -335,10 +336,17 @@ const save = shallowRef<{
 } | null>(null);
 const copyPanel = ref<HTMLDetailsElement>();
 const copyPicker = ref<HTMLInputElement>();
-const copyChecking = ref(false);
+// File.arrayBuffer cannot be cancelled. Allow one successor to proceed
+// while a retired read drains, without queuing an unbounded set of copies.
+const pendingCopies = ref(0);
+const currentCopyBusy = ref(false);
+const copyChecking = computed(
+  () => currentCopyBusy.value || pendingCopies.value >= 2,
+);
 const copyResult = ref<
   | "localCopyMatch"
   | "mismatch"
+  | "localSelectionTooLarge"
   | "localCopyUnavailable"
   | "localCopyChecking"
   | ""
@@ -362,6 +370,7 @@ watch(
   copySource,
   () => {
     copyEpoch++;
+    currentCopyBusy.value = false;
     copyResult.value = "";
     if (copyPicker.value) copyPicker.value.value = "";
   },
@@ -375,13 +384,18 @@ async function verifySavedCopy(event: Event) {
   if (input !== copyPicker.value || !source || copyChecking.value) return;
   copyResult.value = "";
   if (!file) return;
+  if (file.size > MAX_FOLDER_UPLOAD_BYTES) {
+    copyResult.value = "localSelectionTooLarge";
+    return;
+  }
   if (file.size !== source.bytes) {
     copyResult.value = "mismatch";
     return;
   }
   const epoch = copyEpoch;
   const live = () => epoch === copyEpoch && source === copySource.value;
-  copyChecking.value = true;
+  currentCopyBusy.value = true;
+  pendingCopies.value++;
   copyResult.value = "localCopyChecking";
   let bytes: Uint8Array | undefined;
   try {
@@ -396,7 +410,8 @@ async function verifySavedCopy(event: Event) {
     if (live()) copyResult.value = "localCopyUnavailable";
   } finally {
     bytes?.fill(0);
-    copyChecking.value = false;
+    pendingCopies.value--;
+    if (live()) currentCopyBusy.value = false;
   }
 }
 const mountedSaveLifetime = 60_000;
@@ -468,19 +483,35 @@ const canCompare = computed(
     !renameItem.value &&
     !trashItem.value,
 );
+// A trash row authorizes no download. Compare only against metadata in
+// this owner's current listing; the restore workflow remains independent.
+function comparableTrash(row: FileItem) {
+  if (
+    !props.setFileTrashed ||
+    row.bytes > MAX_FOLDER_UPLOAD_BYTES ||
+    !view.value?.trash?.includes(row)
+  )
+    return false;
+  try {
+    ownedFolderTrashItem(row);
+    return true;
+  } catch {
+    return false;
+  }
+}
+// Invalidate even if a changed revision or digest reuses the same file ID.
 watch(
-  [view, canCompare],
+  [view, canCompare, () => props.setFileTrashed],
   () => {
     catalogCopy.value = null;
   },
-  { flush: "sync" },
+  { flush: "sync", deep: true },
 );
 async function compareCatalogCopy(row: FileItem) {
   if (
     !canCompare.value ||
-    row.trashed ||
     row.bytes > MAX_FOLDER_UPLOAD_BYTES ||
-    !view.value?.items.includes(row)
+    (row.trashed ? !comparableTrash(row) : !view.value?.items.includes(row))
   )
     return;
   catalogCopy.value = row;
@@ -495,7 +526,11 @@ async function endComparison() {
   if (!row) return;
   catalogCopy.value = null;
   await nextTick();
-  if (!catalogCopy.value && canCompare.value && view.value?.items.includes(row))
+  if (
+    !catalogCopy.value &&
+    canCompare.value &&
+    (row.trashed ? comparableTrash(row) : view.value?.items.includes(row))
+  )
     document.getElementById("owned-folder-compare-" + row.id)?.focus();
 }
 const reviewing = ref(false);
@@ -1817,6 +1852,21 @@ async function prepareDownload(item: FileItem) {
             <li v-for="file in visible.trash" :key="file.id">
               <bdi>{{ file.name }}</bdi>
               <button
+                v-if="canCompare && comparableTrash(file)"
+                :id="'owned-folder-compare-' + file.id"
+                type="button"
+                :aria-label="
+                  labels.localCopyAction +
+                  ': ' +
+                  copy.trashTitle +
+                  ': ' +
+                  file.name
+                "
+                @click="compareCatalogCopy(file)"
+              >
+                {{ labels.localCopyAction }}
+              </button>
+              <button
                 :id="'owned-folder-restore-file-' + file.id"
                 type="button"
                 :aria-label="copy.restoreFile + ': ' + file.name"
@@ -1946,6 +1996,9 @@ async function prepareDownload(item: FileItem) {
           :open="!!catalogCopy"
         >
           <summary>
+            <template v-if="catalogCopy?.trashed"
+              >{{ copy.trashTitle }} ·
+            </template>
             {{ fileMessages[locale].localCopyAction }}:
             <bdi>{{ copySource.name }}</bdi>
           </summary>
