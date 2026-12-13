@@ -223,6 +223,22 @@ owner enrollment and `import-management-tls.py --help` immediately after
 enrollment, before configuring services. Invoke each with `/usr/bin/python3
 -IBS`, using independently approved input hashes. Neither grants launch.
 
+After importing the first password policy, **before importing TLS**, use
+a private foreground terminal owned by the Happy package account. Reuse
+the two approved hashes, without `--policy`:
+
+```sh
+/usr/bin/python3 -IBS /var/packages/Happy/target/share/happy/maintenance/import-password-policy.py \
+  --binary-sha256 "$APPROVED_ELF_SHA256" --policy-sha256 "$APPROVED_POLICY_SHA256" \
+  --confirm enroll-first-owner
+```
+
+This opens Happy's own first-owner prompt. Enter account details only
+there. Review the plan before confirming its exact ID. The command does
+not recover an existing account or start Happy. If enrollment is uncertain,
+keep Happy stopped; do not delete state or retry as another user. Continue
+with the initial TLS import only after Happy confirms enrollment.
+
 If the first `import-management-tls.py` was interrupted, keep Happy stopped
 and **do not grant launch**. Use the same package user, original private
 input directory and independently approved binary, CA and TLS SHA-256 values.

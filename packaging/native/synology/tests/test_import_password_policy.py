@@ -121,3 +121,102 @@ class FirstPolicy(unittest.TestCase):
         self.assertFalse(self.destination.exists())
         preserved, = self.app.iterdir()
         self.assertEqual(preserved.read_text(), "unrelated\n")
+
+    def interactive(self, status=73):
+        self.assertEqual(self.call().returncode, 0)
+        # This executable examines only its argv, I/O, and inherited locks.
+        # It never prompts, opens an account, or writes to the fixture.
+        self.exe.write_text(f"""#!{sys.executable} -IBS
+import fcntl, os, sys
+app = {str(self.app)!r}
+assert sys.argv[1:] == ["-identity-action=initialize-interactive", "-data="+app,
+                        "-password-policy="+app+"/password-policy.json"]
+assert os.getcwd() == "/" and "SYNOPKG_PKGVAR" not in os.environ
+assert os.getpgrp() == os.tcgetpgrp(0) and all(os.isatty(fd) for fd in range(3))
+for path in (app, os.path.dirname(app)):
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass
+    else:
+        raise AssertionError("missing package lease")
+    finally:
+        os.close(fd)
+lock = app+"/state.json.lock"
+if os.path.exists(lock):
+    with open(lock, "rb") as state:
+        fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+sys.exit({status})
+""")
+        return ["--binary-sha256", digest(self.exe.read_bytes()),
+                "--policy-sha256", digest(POLICY), "--confirm", "enroll-first-owner"]
+
+    def terminal(self, argv, *, redirect=False, **env):
+        # Only a fresh disposable PTY. No input is written, no terminal
+        # output is read, and no user's terminal or Happy binary is used.
+        import pty
+        import signal
+        import time
+        pid, master = pty.fork()
+        if pid == 0:
+            try:
+                if redirect:
+                    os.dup2(os.open("/dev/null", os.O_WRONLY), 1)
+                os.execve(sys.executable, [sys.executable, "-IBS", str(self.command), *argv],
+                          dict(self.env, **env))
+            finally:
+                os._exit(120)
+        try:
+            end = time.monotonic() + 5
+            while time.monotonic() < end:
+                seen, status = os.waitpid(pid, os.WNOHANG)
+                if seen:
+                    return os.waitstatus_to_exitcode(status)
+                time.sleep(.01)
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            self.fail("fixture did not exit")
+        finally:
+            os.close(master)
+
+    def test_enroll_hands_off_only_fixed_interactive_argv_and_propagates_exit(self):
+        argv = self.interactive()
+        self.assertEqual(self.terminal(argv), 73)
+        self.assertEqual(list(self.app.iterdir()), [self.destination])
+        (self.app/"state.json.lock").touch(mode=0o600)
+        self.assertEqual(self.terminal(argv), 73)
+        self.assertEqual(self.destination.read_bytes(), POLICY)
+        self.assertFalse((self.app/"enable").exists())
+
+    def test_enroll_requires_terminal_and_exact_arguments(self):
+        argv = self.interactive()
+        self.assertEqual(self.call(*argv).returncode, 1)
+        self.assertEqual(self.terminal(argv, redirect=True), 1)
+        for args in (argv*2, [*argv, "--policy", str(self.source)], [*argv, "--identity-input", "other"]):
+            self.assertEqual(self.terminal(args), 2)
+        for i in (1, 3):
+            self.assertEqual(self.terminal([*argv[:i], "0"*64, *argv[i+1:]]), 1)
+        self.assertEqual(self.terminal(argv, SYNOPKG_PKG_STATUS="INSTALL"), 1)
+        self.destination.chmod(0o644)
+        self.assertEqual(self.terminal(argv), 1)
+        self.assertEqual(self.destination.read_bytes(), POLICY)
+
+    def test_enroll_never_adopts_existing_state_or_pending_recovery(self):
+        argv = self.interactive()
+        for name in ("enable", "active", "state.json", "state.json.identity-pending",
+                     "state.json.identity-required", "state.json.lock", "access-token", "other"):
+            present = self.app/name
+            present.write_bytes(b"preserve")
+            present.chmod(0o600)
+            self.assertEqual(self.terminal(argv), 1)
+            self.assertEqual(present.read_bytes(), b"preserve")
+            present.unlink()
+        for path in (self.app, self.var):
+            fd = os.open(path, os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.assertEqual(self.terminal(argv), 1)
+            finally:
+                os.close(fd)
+        self.assertEqual(list(self.app.iterdir()), [self.destination])
