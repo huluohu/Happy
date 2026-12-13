@@ -1830,6 +1830,9 @@
             confirm:true,
           });
           if(open115&&(response.status!==201||response.redirected))throw Error();
+          // A successful fetch is not necessarily this import's creation receipt.
+          if(openAli&&(response.status!==201||response.redirected!==false||
+             response.url!==window.location.origin+"/api/cloud-storage/alipan-open/import"))throw Error();
           const item=await response.json();
           if (item.name!==file.name || item.bytes!==file.bytes || !/^[a-f0-9]{64}$/.test(item.sha256)) throw Error();
           if(open115){

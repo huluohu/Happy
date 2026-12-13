@@ -6,6 +6,10 @@ import test from "node:test";
 import vm from "node:vm";
 
 // Exercise the shipping script with in-memory responses. No provider or socket.
+const origin="https://happy.example";
+const imported=(data,status=201,redirected=false,url=origin+"/api/cloud-storage/alipan-open/import")=>({
+  ok:status>=200&&status<300,status,redirected,url,json:async()=>structuredClone(data)
+});
 const source=fs.readFileSync(new URL("../internal/server/regional_assets/workspace.js",import.meta.url),"utf8");
 class Element {
   constructor(tag){ this.tag=tag; this.children=[]; this.dataset={}; this.listeners={}; }
@@ -42,7 +46,7 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
       if(url===prefix+"list")return reply({coverage:"authorized-subset",entries:[mode==="empty"?{...file,bytes:undefined}:file]});
       if(init.method!=="POST")return reply({available:false,active:false,state:"idle"});
       sent.push([url,JSON.parse(init.body),init.headers["X-Happy-Session"]]);
-      if(url===prefix+"import")return reply({name:file.name,bytes:file.bytes,sha256:digest});
+      if(url===prefix+"import")return imported({name:file.name,bytes:file.bytes,sha256:digest});
       const headers={
         "X-Happy-Alipan-ID":mode==="wrong-id"?"other":file.id,
         "X-Happy-Alipan-Version":mode==="wrong-version"?"ali-v1."+"b".repeat(64):file.version,
@@ -57,7 +61,7 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
         }};
     };
     await vm.runInNewContext(source,{fetch,crypto:webcrypto,queueMicrotask,URL,Blob,structuredClone,setTimeout:fn=>queueMicrotask(fn),
-      window:{setInterval(){}},document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>{
+      window:{location:{origin},setInterval(){}},document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>{
         const node=new Element(tag);
         if(tag==="a")node.click=()=>saved.push(node.download);
         return node;
@@ -88,7 +92,8 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
 for(const mode of ["list","download","connected","other-folder","pending","authorized","no-status","redirect",
   "other-conflict","forbidden","superseded","new-picker","new-list","prior-picker","prior-receipt",
   "import-expired","import-pending","import-changed","import-retarget","import-rebrowse","import-denied","import-conflict",
-  "import-unreadable","import-detached","import-repeat","import-lost","import-redirect","import-extra","import-success"]) {
+  "import-unreadable","import-detached","import-repeat","import-lost","import-redirect","import-extra","import-success",
+  "import-200","import-202","import-forwarded","import-foreign","import-wrong-target","import-no-url"]) {
   test("Alipan official recovery: "+mode,async()=>{
     const root=new Element("main"),body=new Element("body"),notice=new Element("p");
     body.append(root);body.append(notice);
@@ -124,16 +129,23 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
       }
       if(op==="list"&&mode!=="list")return reply({coverage:"authorized-subset",entries:[file]});
       if(op==="import"&&mode.startsWith("import-")&&mode!=="import-success"){
+        const item={name:file.name,bytes:file.bytes,sha256:"b".repeat(64)};
+        if(mode==="import-200")return imported(item,200);
+        if(mode==="import-202")return imported(item,202);
+        if(mode==="import-forwarded")return imported(item,201,true);
+        if(mode==="import-foreign")return imported(item,201,false,"https://other.example"+prefix+"import");
+        if(mode==="import-wrong-target")return imported(item,201,false,origin+prefix+"list");
+        if(mode==="import-no-url")return imported(item,201,false,"");
         if(mode==="import-lost")throw Error();
         if(mode==="import-conflict")return reply({code:"files_conflict"},409);
         if(mode==="import-extra")return reply({code:"cloud_storage_operation_refused",error:"other"},409);
         return reply({code:"cloud_storage_operation_refused"},mode==="import-denied"?403:409,mode==="import-redirect");
       }
-      if(op==="import")return reply({name:file.name,bytes:file.bytes,sha256:"b".repeat(64)});
+      if(op==="import")return imported({name:file.name,bytes:file.bytes,sha256:"b".repeat(64)});
       if(op==="download"&&mode==="new-list")await action("browse").click();
       return reply({code:mode==="other-conflict"?"other":"cloud_storage_operation_refused"},mode==="forbidden"?403:409);
     };
-    await vm.runInNewContext(source,{fetch,queueMicrotask,URL,structuredClone,window:{setInterval(){}},
+    await vm.runInNewContext(source,{fetch,queueMicrotask,URL,structuredClone,window:{location:{origin},setInterval(){}},
       document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)}});
     assert.equal(authorize(),undefined);
     await action("browse").click();
@@ -142,7 +154,8 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
       const confirm=action("import-confirm");
       if(mode==="import-detached")confirm.remove();
       await confirm.click();
-      if(["import-repeat","import-success","import-lost"].includes(mode))await confirm.click();
+      if(mode!=="import-detached")await confirm.click();
+      if(mode!=="import-success")assert.equal(pane().all().some(n=>n.textContent?.startsWith("importSuccess")),false);
       const expected=["status","list"];
       if(mode!=="import-detached")expected.push("import");
       if(["import-expired","import-repeat","import-retarget","import-rebrowse","import-pending","import-changed","import-unreadable"].includes(mode))expected.push("status");
@@ -244,7 +257,7 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
    if(op==="import"){
     assert.deepEqual(data,{selected:row,destination:{parent:"root",name:row.name,parentRevision:3,version:2,generation:1},confirm:true});
     if(mode==="conflict")return reply({code:"files_conflict"},409);
-    return reply({name:row.name,bytes:5,sha256:createHash("sha256").update("first").digest("hex")});
+    return imported({name:row.name,bytes:5,sha256:createHash("sha256").update("first").digest("hex")});
    }
    if(op==="disconnect"){ connected=false;return reply({}); }
    throw Error(op);
@@ -253,7 +266,7 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
    root=new Element("main");notice=new Element("p");
    const body=new Element("body");body.append(root);body.append(notice);
    await vm.runInNewContext(source,{fetch,location:{assign:x=>nav.push(x)},crypto:webcrypto,queueMicrotask,URL,Blob,structuredClone,setTimeout:fn=>queueMicrotask(fn),
-      window:{setInterval(){}},document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>{
+      window:{location:{origin},setInterval(){}},document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>{
         const node=new Element(tag);
         if(tag==="a")node.click=()=>saved.push(node.download);
         return node;
@@ -325,7 +338,7 @@ for(const mode of ["ack","invalid-folder","missing-grant","lost","still-connecte
    if(op==="import"){
     if(mode==="lost-import")throw Error();
     if(mode==="pending-import")await pause();
-    return reply({name:file.name,bytes:file.bytes,sha256:"b".repeat(64)});
+    return imported({name:file.name,bytes:file.bytes,sha256:"b".repeat(64)});
    }
    if(op==="disconnect"){
     if(mode==="during")await pause();
@@ -347,7 +360,7 @@ for(const mode of ["ack","invalid-folder","missing-grant","lost","still-connecte
    }
    return reply(off);
   };
-  await vm.runInNewContext(source,{fetch,URL,structuredClone,window:{setInterval(){}},
+  await vm.runInNewContext(source,{fetch,URL,structuredClone,window:{location:{origin},setInterval(){}},
    document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)}});
   const disconnect=button("disconnect"),browse=button("browse");
   const expected=["status"];
@@ -389,6 +402,7 @@ for(const mode of ["ack","invalid-folder","missing-grant","lost","still-connecte
   }
   if(mode==="verified-import")assert.ok(pane().all().some(n=>n.textContent==="SHA-256 "+"b".repeat(64)));
   if(["lost-import","pending-import"].includes(mode)){
+   assert.equal(pane().all().some(n=>n.textContent?.startsWith("importSuccess")),false);
    assert.ok(pane().all().some(n=>n.textContent==="importCheck"));
    assert.ok(pane().all().some(n=>n.textContent==="one.txt → root"));
   }
