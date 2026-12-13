@@ -344,3 +344,104 @@ class NativeAPKs(unittest.TestCase):
         self.assertNotEqual(verified["binarySha256"], receipt["binaries"]["amd64" if arch == "arm64" else "arm64"])
         self.assertEqual(verified["packageSha256"], pair.native.digest(out / name))
         self.assertEqual(len(receipt["artifacts"]), 2)
+
+    def opkg_pair(self):
+        script = pair.load("native_ipks", path.with_name("build-native-ipks.py"))
+        self.patch(script, "ROOT", new=self.root)
+        self.patch(script, "native", new=pair.native)
+        self.options["signing_key"].touch(mode=0o600)
+        self.options["signing_key"].write_bytes(b"not a key")
+        for arch in ("amd64", "arm64"):
+            host = self.options[arch + "_host"]
+            (host/"bin/usign").touch(mode=0o700)
+            (host/"bin/apk").unlink()
+
+        def fake_usign(args, **kwargs):
+            index = Path(args[args.index("-m")+1]).read_bytes()
+            host = "arm64_host" if b"Architecture: aarch64_generic\n" in index else "amd64_host"
+            self.assertEqual(args[0], str(self.options[host]/"bin/usign"))
+            sig = Path(args[args.index("-x")+1])
+            if args[1] == "-S":
+                sig.write_bytes(b"fixture:" + index)
+            else:
+                self.assertEqual(args[1], "-V")
+                self.assertEqual(sig.read_bytes(), b"fixture:" + index)
+                self.assertEqual(Path(args[args.index("-p")+1]).read_bytes(), self.public.read_bytes())
+
+        tool = self.patch(script.ipk.subprocess, "run", side_effect=fake_usign)
+        return script, tool
+
+    def test_opkg_pair_cli_without_apk_or_separate_signing_requests_for_apk(self):
+        script, tool = self.opkg_pair()
+        argv = [script.__file__]
+        for key, value in self.options.items():
+            argv.extend(["--"+key.replace("_", "-"), str(value)])
+        with patch.object(sys, "argv", argv + ["--version", "1.2.3-r2"]), \
+                patch.object(sys, "stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+            script.main()
+        tool.assert_not_called()
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+            script.main()
+        self.builder.assert_not_called()
+        record = self.output/"openwrt-ipk-pair.json"
+        self.assertEqual(out.getvalue().split(), ["openwrt_ipk_pair_sha256", pair.native.digest(record)])
+        receipt = json.loads(record.read_bytes())
+        self.assertEqual(set(p.name for p in self.output.iterdir()), {"x86_64","aarch64_generic",record.name})
+        self.assertEqual((receipt["source"], receipt["tree"]), ("a"*40, "b"*40))
+        self.assertNotIn(str(self.root), record.read_text())
+        for arch, label in (("amd64", "x86_64"), ("arm64", "aarch64_generic")):
+            feed = self.output/label
+            row = receipt["feeds"][arch]
+            self.assertEqual(row["architecture"], label)
+            self.assertEqual(row["binarySha256"], self.options[arch+"_sha256"])
+            self.assertEqual(row["manifestSha256"], pair.native.digest(feed/"manifest.json"))
+            self.assertEqual(row["packageSha256"], pair.native.digest(feed/f"happy_1.2.3-r1_{label}.ipk"))
+        self.assertEqual([c.args[0][1] for c in tool.call_args_list].count("-S"), 2)
+        tool.reset_mock()
+        with self.assertRaises(ValueError):
+            script.build(**self.options)
+        tool.assert_not_called()
+
+    def test_opkg_pair_rejects_second_leg_or_wrong_trust_before_signing(self):
+        script, tool = self.opkg_pair()
+        for key, value in (("arm64_sha256", "c"*64), ("public_key_sha256", "c"*64),
+                           ("revision", "d"*40), ("arm64_host", self.root/"missing")):
+            with self.subTest(key=key), self.assertRaises((ValueError, OSError)):
+                script.build(**{**self.options, key:value})
+        tool.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_opkg_pair_late_failure_never_exposes_partial_feed(self):
+        script, tool = self.opkg_pair()
+        sign = script.ipk.build
+        for fault in ("failure", "manifest", "extra", "source", "substitute", "concurrent"):
+            def change(*args, **kwargs):
+                digest = sign(*args, **kwargs)
+                if args[7] == "linux-arm64":
+                    first = args[6].parent/"x86_64"
+                    if fault == "failure":
+                        raise ValueError("stopped before publication")
+                    if fault == "manifest":
+                        (first/"manifest.json").write_bytes(b"{}")
+                    if fault == "extra":
+                        (first/"extra").touch()
+                    if fault == "source":
+                        self.identity.return_value = dict(self.source, sourceTree="e"*40)
+                    if fault == "substitute":
+                        before = first/"Packages.gz"
+                        other = first/"copy"
+                        other.write_bytes(before.read_bytes())
+                        other.chmod(0o600)
+                        other.replace(before)
+                    if fault == "concurrent":
+                        self.output.mkdir()
+                        (self.output/"keep").touch()
+                return digest
+            self.identity.return_value = self.source
+            with self.subTest(fault=fault), patch.object(script.ipk, "build", side_effect=change):
+                with self.assertRaises((ValueError, OSError)):
+                    script.build(**self.options)
+                if fault == "concurrent":
+                    self.assertEqual(list(self.output.iterdir()), [self.output/"keep"])
+                else:
+                    self.assertFalse(self.output.exists())
