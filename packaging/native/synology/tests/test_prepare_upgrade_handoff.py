@@ -259,6 +259,71 @@ class Handoff(unittest.TestCase):
             job["spk"].main()
         self.assertEqual(recovered.read_bytes(), original)
 
+    def check_retention_writer_failure(self, old):
+        saved, args = self.retention()
+        spk = job["spk"]
+        publish = spk.publish_spk
+        displaced = self.base/"displaced"
+        mine = []
+        def interrupt(candidate, target):
+            if (target.name == "prior.spk" if old else target == Path(self.args[-1])):
+                # Swap the disposable name, not the containing vault or
+                # transfer directory. A failure must leave both untouched.
+                slot = candidate if candidate.parent == target.parent else candidate.parent
+                slot.rename(displaced)
+                slot.mkdir(mode=0o700)
+                other = slot/"mine"
+                other.write_bytes(b"unrelated")
+                mine.append(other)
+                raise OSError("lost publication")
+            publish(candidate, target)
+        with patch.object(spk, "publish_spk", side_effect=interrupt):
+            self.run_cli(args)
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0].read_bytes(), b"unrelated")
+        held = displaced if displaced.is_file() else displaced/"candidate"
+        self.assertEqual(held.read_bytes(), Path((self.old if old else self.new)[2]).read_bytes())
+        self.assertEqual(held.stat().st_mode & 0o7777, 0o600)
+        self.assertEqual(saved.exists(), not old)
+        self.assertFalse(Path(self.args[-1]).exists())
+
+    def test_retention_prior_writer_preserves_displaced_names(self):
+        self.check_retention_writer_failure(True)
+
+    def test_retention_forward_writer_preserves_displaced_names(self):
+        self.check_retention_writer_failure(False)
+
+    def test_retention_rejects_nonprivate_forward_parent_before_staging(self):
+        saved, args = self.retention()
+        self.out.chmod(0o755)
+        self.run_cli(args)
+        self.assertFalse(saved.exists())
+        self.assertEqual(list(saved.parent.iterdir()), [])
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_retention_no_unpublished_next_directory(self):
+        saved, args = self.retention()
+        spk = job["spk"]
+        publish = spk.publish_spk
+        seen = []
+        def observe(candidate, target):
+            seen.append(target.name)
+            publish(candidate, target)
+        with patch.object(spk, "publish_spk", side_effect=observe):
+            self.run_cli(args, True)
+        self.assertEqual(seen, ["prior.spk", Path(self.args[-1]).name])
+        self.assertEqual((saved/"prior.spk").read_bytes(), Path(self.old[2]).read_bytes())
+        self.assertEqual(list(self.out.iterdir()), [Path(self.args[-1])])
+
+    def test_retention_rejects_noncanonical_next_before_prior_commit(self):
+        saved, args = self.retention()
+        raw = Path(self.new[2]).read_bytes()+bytes(512)
+        Path(self.new[2]).write_bytes(raw)
+        args[9] = sha(raw)
+        self.run_cli(args)
+        self.assertFalse(saved.exists())
+        self.assertEqual(list(self.out.iterdir()), [])
+
     def test_retention_survives_forward_publication_failure(self):
         saved, args = self.retention()
         publish = job["spk"].publish_spk

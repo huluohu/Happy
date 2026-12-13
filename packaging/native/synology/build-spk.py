@@ -254,7 +254,40 @@ def publish_spk(candidate, output):
         raise OSError(ctypes.get_errno(), "could not publish SPK without replacement")
 
 
-def assemble(output, content, *, expected=None):
+def write_envelope(product, content):
+    with tarfile.open(fileobj=product, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for name in ("conf", "scripts"):
+            info = tarfile.TarInfo(name)
+            info.type, info.mode = tarfile.DIRTYPE, 0o755
+            archive.addfile(info)
+        for name, (mode, raw) in sorted(content.items()):
+            info = tarfile.TarInfo(name)
+            info.mode, info.size = mode, len(raw)
+            archive.addfile(info, io.BytesIO(raw))
+
+
+def envelope_digest(content):
+    # The handoff already decoded and verified the complete source members.
+    # Hash their exact canonical outer encoding, including tar padding.
+    class Sink:
+        def __init__(self):
+            self.digest = hashlib.sha256()
+            self.size = 0
+
+        def tell(self):
+            return self.size
+
+        def write(self, data):
+            self.digest.update(data)
+            self.size += len(data)
+            return len(data)
+
+    product = Sink()
+    write_envelope(product, content)
+    return product.digest.hexdigest()
+
+
+def assemble(output, content, *, expected=None, preserve_failed=False):
     need(output.is_absolute() and output.suffix == ".spk" and output.parent.resolve(strict=True) == output.parent,
          "output must be an absolute .spk path in a canonical directory")
     need(not output.exists() and not output.is_symlink(), "output already exists")
@@ -262,20 +295,22 @@ def assemble(output, content, *, expected=None):
     with ExitStack() as stack:
         parent = META.open_directory(output.parent)
         stack.callback(os.close, parent)
-        work = stack.enter_context(tempfile.TemporaryDirectory(prefix=".happy-spk-", dir=output.parent))
-        candidate = Path(work) / "candidate"
-        product = stack.enter_context(candidate.open("x+b"))
+        if preserve_failed:
+            import secrets
+            info = os.fstat(parent)
+            need(expected is not None and info.st_uid == os.geteuid()
+                 and stat.S_IMODE(info.st_mode) == 0o700 and os.path.samestat(info, output.parent.lstat()),
+                 "private retained handoff required")
+            candidate = output.parent/(".happy-spk-"+secrets.token_hex(16))
+            flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            product = stack.enter_context(os.fdopen(os.open(candidate.name, flags, 0o600, dir_fd=parent), "w+b"))
+        else:
+            work = stack.enter_context(tempfile.TemporaryDirectory(prefix=".happy-spk-", dir=output.parent))
+            candidate = Path(work) / "candidate"
+            product = stack.enter_context(candidate.open("x+b"))
         fd = product.fileno()
         os.fchmod(fd, 0o600)
-        with tarfile.open(fileobj=product, mode="w", format=tarfile.USTAR_FORMAT) as archive:
-            for name in ("conf", "scripts"):
-                info = tarfile.TarInfo(name)
-                info.type, info.mode = tarfile.DIRTYPE, 0o755
-                archive.addfile(info)
-            for name, (mode, raw) in sorted(content.items()):
-                info = tarfile.TarInfo(name)
-                info.mode, info.size = mode, len(raw)
-                archive.addfile(info, io.BytesIO(raw))
+        write_envelope(product, content)
         product.flush()
         os.fsync(fd)
         original = os.fstat(fd)

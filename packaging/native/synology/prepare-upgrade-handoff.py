@@ -8,10 +8,11 @@ version, exact DSM architecture label and DSM version from the operator.
 Use the numeric DSM version, e.g. 7.2-72806, 7.2.2-72806 or
 "7.2.2-72806 Update 3". The update suffix never increases the build.
 Optional --retain-prior DIR: save prior.spk and review.json in a new directory
-under a separate private 0700 parent before releasing the new SPK. Keep both
-original review and SPK approvals separately. A later failure can leave the
-retained directory or a .happy-prior-* staging directory in place. Preserve
-both and check both original hashes;
+under a separate private 0700 parent before releasing the new SPK. The new
+SPK destination also needs an owned private 0700 parent. Keep both original
+review and SPK approvals separately. A later failure can leave the
+retained directory, a .happy-prior-* directory or private .happy-spk-* files.
+Preserve these and check both original hashes;
 never treat it as a data backup, downgrade approval or completed install.
 These statements are not device attestations. Never provide application or
 media archives. Does not install, sign, contact DSM or establish compatibility.
@@ -121,6 +122,9 @@ def vault_parent(args, retained):
          and parent.resolve(strict=True) == parent and not os.path.lexists(retained)
          and parent.stat().st_uid == os.geteuid() and stat.S_IMODE(parent.stat().st_mode) == 0o700,
          "new private retention directory required")
+    destination = args.output.parent.stat()
+    need(destination.st_uid == os.geteuid() and stat.S_IMODE(destination.st_mode) == 0o700,
+         "private forward-package directory required for prior retention")
     for path in (args.output, args.receipt, args.comparison, *(Path(item)
                  for spec in (args.prior, args.next) for item in spec[::2])):
         area = path.parent.resolve(strict=True)
@@ -201,7 +205,7 @@ def handoff(args):
             os.fsync(fd)
         else:
             staged = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=parent)))
-        spk.assemble(staged/"prior.spk", content, expected=args.prior[3])
+        spk.assemble(staged/"prior.spk", content, expected=args.prior[3], preserve_failed=retained is not None)
         del content
         if retained is None:
             stack.close()
@@ -216,10 +220,9 @@ def handoff(args):
              and out.name == f'Happy-{new["version"]}-{new["dsmArch"]}.spk', "expected forward package")
         if retained is not None:
             # Confirm the next envelope before committing the old pair.
-            with tempfile.TemporaryDirectory(dir=out.parent) as check:
-                spk.assemble(Path(check)/"next.spk", content, expected=args.next[3])
+            need(spk.envelope_digest(content) == args.next[3], "reconstructed next SPK differs")
             stack.enter_context(retain(args, staged, fd, directory, prior_stamp))
-        digest = spk.assemble(out, content, expected=args.next[3])
+        digest = spk.assemble(out, content, expected=args.next[3], preserve_failed=retained is not None)
     return dict(status="unsigned-handoff-copied", archiveSHA256=digest,
                 comparisonSource="operator-supplied", liveStateVerified=False,
                 installationAuthorized=False, compatibilityVerified=False)
