@@ -2212,3 +2212,117 @@ test("imported service B saves acknowledge only the reviewed client endpoint", a
     }
   }
 });
+
+test("a confirmed empty visitor after an outage retires only the old saved route and reopens import", async (t) => {
+  installModelRoots(t);
+  for (const cancel of [false, true]) {
+    await t.test(cancel ? "cancelled editor" : "open editor", async () => {
+      const timers = captureTimers();
+      const methods: string[] = [];
+      const old = { state: "stopped", revision: rev1, relayIP: "127.0.0.1",
+        relayPort: 19440, visitorPort: 19441, serviceName: "old", namedTLSHost: "old.test",
+        probeSHA256: "c".repeat(64) };
+      let status: "old" | "offline" | "stale" | "empty" = "old";
+      const ui = mount("visitor-secondary", async (_, init) => {
+        methods.push(init!.method!);
+        if (status === "offline") throw Error("offline");
+        return Response.json(status === "old" ? old :
+          { state: "unconfigured", revision: status === "empty" ? rev2 : rev1 });
+      }, "ab".repeat(32), performance, undefined, timers.timers);
+      try {
+        await flush();
+        await ui.click("edit");
+        assert.equal(ui.get("service")?.value, "old");
+        if (cancel) {
+          const button = ui.get("save")?.parent?.children.find(
+            (n) => n.props.type === "button" && n.props.onClick,
+          );
+          assert.ok(button);
+          (button.props.onClick as () => void)();
+          await flush();
+        }
+        status = "offline";
+        timers.expire(1400);
+        await flush();
+        assert.ok(!ui.get("plan"));
+        if (cancel) {
+          status = "stale";
+          await ui.click("retry-state");
+          assert.ok(!ui.get("plan"));
+          assert.ok(!ui.get("save"));
+        }
+        status = "empty";
+        await ui.click("retry-state");
+        pastePlan(ui.get("plan"), JSON.stringify(clientPlan()));
+        await flush();
+        assert.equal(ui.get("service")?.value, "photos");
+        assert.equal(Number(ui.get("local-port")?.value), 17447);
+        assert.equal(ui.get("named-tls-host")?.value, "");
+        assert.equal(ui.get("probe-sha256")?.value, "");
+        assert.equal(ui.get("save")?.props.disabled, true);
+        assert.deepEqual(methods, Array(cancel ? 4 : 3).fill("GET"));
+      } finally { ui.app.unmount(); }
+    });
+  }
+});
+
+test("an outage does not discard a draft created in a truly empty visitor", async (t) => {
+  installModelRoots(t);
+  const timers = captureTimers();
+  let offline = false;
+  const ui = mount("visitor", async (_, init) => {
+    assert.equal(init?.method, "GET");
+    if (offline) throw Error("offline");
+    return Response.json({ state: "unconfigured", revision: rev1 });
+  }, "ba".repeat(32), performance, undefined, timers.timers);
+  try {
+    await flush();
+    const field = ui.get("service");
+    assert.ok(field);
+    (field.props["onUpdate:modelValue"] as (v: unknown) => void)("fresh");
+    (field.props.onInput as () => void)();
+    await flush();
+    offline = true;
+    timers.expire(1400);
+    await flush();
+    offline = false;
+    await ui.click("retry-state");
+    assert.equal(ui.get("service")?.value, "fresh");
+    assert.equal(ui.get("save")?.props.disabled, true);
+  } finally { ui.app.unmount(); }
+});
+
+test("an empty visitor after an uncertain start still needs manual readback before import", async () => {
+  const methods: string[] = [];
+  let cleared = false;
+  const ui = mount("visitor-secondary", async (_, init) => {
+    methods.push(init!.method!);
+    if (init?.method === "POST") {
+      cleared = true;
+      throw Error("reply lost");
+    }
+    return Response.json(cleared ? { state: "unconfigured", revision: rev2 } :
+      { state: "stopped", revision: rev1, relayIP: "127.0.0.1",
+        relayPort: 19440, visitorPort: 19441, serviceName: "old" });
+  }, "de".repeat(32));
+  try {
+    await flush();
+    await ui.click("edit");
+    const button = ui.get("save")?.parent?.children.find(
+      (n) => n.props.type === "button" && n.props.onClick,
+    );
+    assert.ok(button);
+    (button.props.onClick as () => void)();
+    await flush();
+    await ui.click("start");
+    await ui.click("confirm");
+    assert.equal(ui.get("outcome")?.props["data-action"], "start");
+    assert.ok(!ui.get("plan"));
+    assert.equal(ui.get("review-outcome")?.props.disabled, true);
+    await ui.click("retry-state");
+    assert.ok(!ui.get("plan"));
+    await ui.click("review-outcome");
+    assert.ok(ui.get("plan"));
+    assert.deepEqual(methods, ["GET", "GET", "POST", "GET", "GET"]);
+  } finally { ui.app.unmount(); }
+});

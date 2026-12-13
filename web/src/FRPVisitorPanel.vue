@@ -952,7 +952,11 @@ function resetProfileDraft() {
   secondServiceName.value = "";
   resetSecrets();
 }
+// Keep only the current client profile's opaque revision across a failed
+// read. Losing the snapshot alone does not turn an edited route into a new one.
+let savedClientRevision: string | undefined;
 function reset() {
+  savedClientRevision = undefined;
   life?.abort();
   life = undefined;
   outstanding = undefined;
@@ -1091,15 +1095,22 @@ async function request(
       result.stoppedFromRevision !== command.revision)
   )
     throw Error("frp_stop_receipt_unconfirmed");
+  if (!isRelay.value && result.state === "unconfigured" &&
+      result.revision === savedClientRevision)
+    throw Error("frp_client_scope_unconfirmed");
   if (view.value && !sameDecision(view.value, result)) invalidateDecision();
   if (imported.value && (result.state !== "unconfigured" || result.revision !== imported.value.revision))
     resetProfileDraft();
   if (
     !outcome.value &&
     clearedRole(result) &&
-    (command?.action === "clear" || (reviewed && !clearedRole(reviewed)))
+    (command?.action === "clear" || savedClientRevision || (reviewed && !clearedRole(reviewed)))
   )
     resetProfileDraft();
+  if (!isRelay.value && result.state !== "unconfigured")
+    savedClientRevision = result.revision;
+  else if (!outcome.value)
+    savedClientRevision = undefined;
   if (reviewedView.value && !sameDecision(reviewedView.value, result))
     clearManualReview();
   unavailable.value = false;
@@ -1222,8 +1233,10 @@ function acknowledgeOutcome() {
     !sameDecision(view.value, reviewedView.value)
   )
     return;
-  if (outcome.value === "clear" && clearedRole(view.value))
+  if ((outcome.value === "clear" || savedClientRevision) && clearedRole(view.value)) {
     resetProfileDraft();
+    savedClientRevision = undefined;
+  }
   outstanding?.delete(role.value);
   outcome.value = undefined;
   clearManualReview();
