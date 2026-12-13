@@ -2380,6 +2380,52 @@ test("FTPS account approval expiration is checked at dispatch", async (t) => {
 });
 
 for (const first of ["lost", "draining", "suspended"]) {
+  test("FTPS user reselection keeps only exact suspension evidence: " + first, async (t) => {
+    const { x, step, calls, present, update, lose, runId, reviewId } =
+      await subjectFixture(t);
+    const select = (name: string) => set(x.host.id("ftp-subject-scope"), name);
+    if (first === "lost") lose();
+    await step("suspend");
+    if (first === "suspended") {
+      update({ state: "suspended" });
+      await step("state");
+    }
+    assert.ok(present(first === "lost" ? "unknown" : first));
+    for (const result of [
+      { runId: "4".repeat(48), reviewId },
+      { runId, reviewId: "5".repeat(48) },
+      { runId, reviewId },
+    ]) {
+      const count = calls().length;
+      await select("bob");
+      assert.ok(!present("unknown") && !present("suspended"));
+      await step("state");
+      assert.ok(present("preview") && !present("suspend"));
+      await select("alice");
+      assert.equal(calls().length, count + 1);
+      assert.ok(!present("preview") && !present("suspend") && !present("suspended"));
+      update({ ...result, state: "suspended" });
+      await step("state");
+      const matches = result.runId === runId && result.reviewId === reviewId;
+      assert.equal(present("suspended"), matches);
+      assert.equal(present("unknown"), !matches);
+    }
+    assert.equal(calls().filter((c) => c.path !== "ftp/account-state").length, 2);
+    if (first === "lost") {
+      x.context.allowed = false;
+      await flush();
+      assert.ok(!present("state") && !present("suspended"));
+      x.context.allowed = true;
+      await flush();
+    } else await click(x.host.id("ftp-refresh"));
+    await select("alice");
+    update({ state: "available", runId: "4".repeat(48) });
+    await step("state");
+    assert.ok(present("preview") && !present("suspend"));
+  });
+}
+
+for (const first of ["lost", "draining", "suspended"]) {
   test("FTPS sibling read retains only original suspension evidence: " + first, async (t) => {
     const { x, step, calls, present, update, lose, runId, reviewId, target } =
       await subjectFixture(t, true);
