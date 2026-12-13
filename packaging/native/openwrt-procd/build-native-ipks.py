@@ -53,6 +53,14 @@ def checked_feed(feed, host, public_key, pin, target, version, approved, digest,
     return dict(architecture=label, manifestSha256=hashlib.sha256(manifest).hexdigest(), **checked)
 
 
+def independent_hosts(amd64, arm64):
+    # The same host build may produce byte-identical tools. Compare the
+    # selected trees and actual file identities, not executable hashes.
+    native.require(not amd64.samefile(arm64) and
+                   not ipk.host_usign(amd64).samefile(ipk.host_usign(arm64)),
+                   "Use separate 24.10 ImageBuilder hosts and usign files")
+
+
 def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sha256, arm64_sha256,
           signing_key, public_key, public_key_sha256, output):
     parent, rename = ipk.publication_target(output)
@@ -60,7 +68,12 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     source = native.source_identity(ROOT)
     native.require(source["sourceCommit"] == revision and ipk.APK.VERSION.fullmatch(version)
                    and amd64_sha256 != arm64_sha256, "Invalid version, revision or product pair")
+    independent_hosts(amd64_host, arm64_host)
     pins = [(signing_key, stage.input_stamp(signing_key.lstat()))]
+    info = public_key.lstat()
+    native.require(public_key.resolve(strict=True) == public_key and stat.S_ISREG(info.st_mode)
+                   and info.st_nlink == 1, "Expected a canonical single-link operator public key")
+    pins.append((public_key, stage.input_stamp(info)))
     public = stage.read_input(public_key, 4096, observed=pins)
     native.require(hashlib.sha256(public).hexdigest() == public_key_sha256, "Public key differs")
     hosts = {"amd64": amd64_host, "arm64": arm64_host}
@@ -68,9 +81,10 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     programs = {}
     for arch, host in hosts.items():
         tool = ipk.host_usign(host)
-        native.require(output.parent != host and host not in output.parents and tool.resolve(strict=True) == tool,
-                       "Use a separate output area and canonical usign")
-        pins.append((tool, stage.input_stamp(tool.lstat())))
+        info = tool.lstat()
+        native.require(output.parent != host and host not in output.parents and tool.resolve(strict=True) == tool
+                       and info.st_nlink == 1, "Use a separate output area and canonical single-link usign")
+        pins.append((tool, stage.input_stamp(info)))
         product = native.verified_program(ROOT, native_version, arch, "product", source)
         native.require(product["sha256"] == approved[arch], "Unapproved native product")
         ipk.APK.approved_payload(Path(product["path"]), approved[arch], "linux-" + arch)
@@ -174,6 +188,7 @@ def verify(*, pair, receipt_sha256, revision, tree, version, amd64_host, arm64_h
     public = stage.read_input(public_key, 4096, observed=pins)
     native.require(hashlib.sha256(public).hexdigest() == public_key_sha256, "Public key differs")
 
+    independent_hosts(amd64_host, arm64_host)
     # Use no path or command from the receipt. Pin both complete feeds
     # before running either verifier, including the compressed index bytes.
     feeds = {}

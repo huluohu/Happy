@@ -1493,6 +1493,26 @@ class NativeAPKs(unittest.TestCase):
             script.build(**self.options)
         tool.assert_not_called()
 
+    def test_opkg_pair_requires_independent_hosts_before_either_signature(self):
+        script, tool = self.opkg_pair()
+        opts = self.options
+        with self.assertRaises(ValueError):
+            script.build(**dict(opts, arm64_host=opts["amd64_host"]))
+        for source in (opts["public_key"], opts["arm64_host"]/"bin/usign"):
+            alias = self.root/"extra-name"
+            alias.hardlink_to(source)
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                script.build(**opts)
+            alias.unlink()
+        tool.assert_not_called()
+        self.assertFalse(self.output.exists())
+        # Same bytes in two separate ImageBuilder trees are legitimate.
+        a, b = (opts[key]/"bin/usign" for key in ("amd64_host", "arm64_host"))
+        self.assertEqual(a.read_bytes(), b.read_bytes())
+        self.assertFalse(a.samefile(b))
+        script.build(**opts)
+        self.assertEqual([c.args[0][0] for c in tool.call_args_list if c.args[0][1] == "-S"], [str(a), str(b)])
+
     def test_opkg_pair_rejects_second_leg_or_wrong_trust_before_signing(self):
         script, tool = self.opkg_pair()
         for key, value in (("arm64_sha256", "c"*64), ("public_key_sha256", "c"*64),
@@ -1575,6 +1595,15 @@ class NativeAPKs(unittest.TestCase):
         self.assertEqual(denied.exception.code, 1)
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(snapshot(), before)
+
+    def test_retained_ipks_refuse_reused_host_before_either_verification(self):
+        script, tool, args = self.retained_pair()
+        with self.assertRaises(ValueError):
+            script.verify(**dict(args, arm64_host=args["amd64_host"]))
+        tool.assert_not_called()
+        self.assertEqual(script.verify(**args), args["receipt_sha256"])
+        self.assertEqual([c.args[0][0] for c in tool.call_args_list],
+                         [str(args[key]/"bin/usign") for key in ("amd64_host", "arm64_host")])
 
     def test_retained_ipks_require_independent_source_trust_and_exact_layout(self):
         script, tool, args = self.retained_pair()
