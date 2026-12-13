@@ -82,6 +82,7 @@ function setup(
   t: any,
   override?: (path: string, body: any, init: RequestInit) => any,
   components: string[] = [],
+  beforeAuth?: () => Promise<void> | undefined,
 ) {
   const current: any = mainState(),
     calls: any[] = [];
@@ -115,8 +116,11 @@ function setup(
     accountActions: ["profile", "sessions", "accounts", "preferences"],
     api: {
       ...shared,
-      authenticationTransaction: (f: any, current?: any) =>
-        !current || current() ? f() : undefined,
+      authenticationTransaction: (f: any, current?: any) => {
+        const wait = beforeAuth?.();
+        const run = () => (!current || current() ? f() : undefined);
+        return wait ? wait.then(run) : run();
+      },
     },
   });
   const mounted = h.mount("App.vue");
@@ -2698,3 +2702,164 @@ test("history reviews and restores the current recycled ID, never the reused his
   assert.ok(!review());
   assert.equal(edits().length, 2);
 });
+
+for (const mode of ["ack", "stop", "lost", "queued", "owner", "sync"]) {
+  test(
+    "App keeps dispatched mounted media in its reviewed directory: " + mode,
+    async (t) => {
+      const folder = {
+        id: "d-" + "1".repeat(32),
+        name: "Audio",
+        parent: "root",
+        revision: 2,
+      };
+      const file = new File([new Uint8Array(16 * 1024 * 1024 + 1)], "clip.wav");
+      const review = "c".repeat(32);
+      const reply = deferred(),
+        auth = deferred();
+      let queue = false,
+        reads = 0,
+        writes = 0,
+        digest = "";
+      const item = () => ({
+        id: "f-" + "3".repeat(32),
+        revision: 1,
+        name: file.name,
+        bytes: file.size,
+        sha256: digest,
+        trashed: false,
+      });
+      const json = (value: unknown, status = 200) => {
+        const text = JSON.stringify(value);
+        return new Response(text, {
+          status,
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(text.length),
+          },
+        });
+      };
+      const h = setup(
+        t,
+        (path, body) => {
+          if (path === "/api/files/folders?parent=root")
+            return {
+              version: 3,
+              generation: 4,
+              current: { id: "root", name: "root", parent: "", revision: 2 },
+              children: [folder],
+            };
+          if (path === "/api/files/folders?parent=" + folder.id) {
+            reads++;
+            return {
+              version: 3 + writes,
+              generation: 4 + 2 * writes,
+              current: { ...folder, revision: 2 + writes },
+              children: [],
+              items: writes ? [item()] : [],
+              mountedMedia: "mounted-media-v1",
+            };
+          }
+          if (path === "/api/files/folders/media-intake/preview") {
+            digest = body.sha256;
+            return json({
+              id: review,
+              expires: new Date(Date.now() + 75000).toISOString(),
+              destination: folder,
+              proposal: body,
+            });
+          }
+          if (path === "/api/files/folders/media-intake/write") {
+            writes++;
+            assert.equal(body, file);
+            return reply.promise;
+          }
+        },
+        ["./OwnedFoldersPane.vue", "./OwnedMountedMediaIntake.vue"],
+        () => (queue ? auth.promise : undefined),
+      );
+      await flush();
+      await click(h.id("nav-files"));
+      await click(h.id("owned-folders-toggle"));
+      await click(h.button("Audio"));
+      h.id("owned-media-file").props.onChange({
+        target: { files: [file], value: "" },
+      });
+      await flush();
+      await click(h.id("owned-media-preview"));
+      assert.equal(digest.length, 64);
+      const controls = () => [
+        h.button("刷新目录"),
+        h.button("上一级"),
+        h.id("owned-folders-toggle"),
+      ];
+      const prior = controls();
+      queue = mode === "queued";
+      if (mode === "sync") {
+        const send = globalThis.fetch;
+        globalThis.fetch = (input, init) => {
+          if (String(input).endsWith("/media-intake/write"))
+            throw new TypeError("not started");
+          return send(input, init);
+        };
+      }
+      const done = click(h.id("owned-media-confirm"));
+      await flush();
+      if (mode === "queued" || mode === "sync") {
+        assert.equal(writes, 0);
+        assert.ok(controls().every((c) => !c.props.disabled));
+        await click(h.id("owned-folders-toggle"));
+        queue = false;
+        auth.resolve();
+        await done;
+        assert.equal(writes, 0);
+        return;
+      }
+      assert.equal(writes, 1);
+      const signal = h.calls.find((c) =>
+        c.path.endsWith("/media-intake/write"),
+      ).signal;
+      if (mode === "owner") {
+        h.current.ownerStamp = "d".repeat(64);
+        await h.refresh();
+        assert.equal(signal.aborted, true);
+        reply.resolve(json(item(), 201));
+        await done;
+        assert.equal(reads, 1);
+        assert.equal(
+          h
+            .nodes()
+            .some(
+              (n) =>
+                n.props.id === "owned-media-readback" || n.text === file.name,
+            ),
+          false,
+        );
+        return;
+      }
+      for (const c of prior) await click(c);
+      assert.equal(reads, 1);
+      assert.equal(signal.aborted, false);
+      assert.ok(controls().every((c) => c.props.disabled));
+      if (mode === "stop") {
+        await click(h.id("owned-media-stop"));
+        assert.equal(signal.aborted, true);
+      }
+      if (mode === "lost") reply.reject(new Error("reply lost"));
+      else reply.resolve(json(item(), 201));
+      await done;
+      if (mode !== "ack") {
+        assert.equal(reads, 1);
+        assert.ok(!h.button("刷新目录").props.disabled);
+        await click(h.button("刷新目录"));
+        assert.equal(
+          h.id("owned-media-readback").props["data-result"],
+          "matches",
+        );
+      } else assert.ok(h.id("owned-folder-download-" + item().id));
+      assert.equal(reads, 2);
+      assert.equal(writes, 1);
+      assert.ok(controls().every((c) => !c.props.disabled));
+    },
+  );
+}

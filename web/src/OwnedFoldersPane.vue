@@ -104,6 +104,7 @@ const props = defineProps<{
       file: File,
       scope: string,
       signal: AbortSignal,
+      controls: { current: () => boolean; dispatched: () => void },
     ) => Promise<FileItem>;
     cancel: (id: string, scope: string, signal: AbortSignal) => Promise<void>;
   };
@@ -184,7 +185,7 @@ function clearQuery() {
   query.value = "";
   searchInput.value?.focus();
 }
-const working = ref<"read" | "write" | "">("");
+const working = ref<"read" | "write" | "media" | "">("");
 const status = ref<keyof typeof copy.value | "">("");
 // Missing storage cannot distinguish first use from a disconnected library.
 // A successful listing in this authority rules out first use even after close.
@@ -896,6 +897,7 @@ async function load(
   }
 }
 async function toggle() {
+  if (working.value === "media") return;
   if (opened.value) {
     opened.value = false;
     reset();
@@ -1258,7 +1260,22 @@ function writeReviewedMedia(
     sha256,
     uncertain: false,
   };
-  return props.mediaIntake.write(review, file, scope, signal);
+  const original = pendingMedia;
+  // The browser may queue the request behind another authentication action.
+  // Only a dispatched write owns the directory until a reply or explicit stop.
+  return props.mediaIntake.write(review, file, scope, signal, {
+    current: () =>
+      pendingMedia === original &&
+      opened.value &&
+      !working.value &&
+      !signal.aborted &&
+      scope === props.scope &&
+      view.value === before &&
+      props.trashReadback !== "held",
+    dispatched: () => {
+      if (pendingMedia === original && !signal.aborted) working.value = "media";
+    },
+  });
 }
 function observeMedia(next: FolderView) {
   const prior = pendingMedia;
@@ -1300,12 +1317,14 @@ function observeMedia(next: FolderView) {
   mediaObservation.value = { name: prior.name, matches };
 }
 function mountedAdded(item: FileItem) {
+  if (working.value === "media") working.value = "";
   clearMediaObservation();
   const live = view.value;
   if (live && opened.value && live.mountedMedia === "mounted-media-v1")
     void load(live.current.id, false, "uploaded", item);
 }
 function mountedUncertain() {
+  if (working.value === "media") working.value = "";
   if (!opened.value) return;
   if (pendingMedia) pendingMedia.uncertain = true;
   needsRead.value = true;
@@ -1692,6 +1711,7 @@ async function prepareDownload(item: FileItem) {
     <button
       id="owned-folders-toggle"
       ref="toggleButton"
+      :disabled="working === 'media'"
       type="button"
       :aria-expanded="opened"
       aria-controls="owned-folders-content"

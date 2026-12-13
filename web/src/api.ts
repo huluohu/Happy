@@ -950,6 +950,7 @@ async function mountedMediaRequest(
   signal: AbortSignal,
   body?: string | File,
   token?: string,
+  onDispatch?: () => void,
 ): Promise<unknown> {
   if (
     !/^[a-f0-9]{64}$/.test(session) ||
@@ -963,7 +964,7 @@ async function mountedMediaRequest(
   if (token) headers["X-Happy-Media-Review"] = token;
   if (action === "preview") headers["Content-Type"] = "application/json";
   if (action === "write") headers["Content-Type"] = "application/octet-stream";
-  const response = await fetch("/api/" + path, {
+  const request = fetch("/api/" + path, {
     method: "POST",
     credentials: "same-origin",
     redirect: "error",
@@ -975,6 +976,8 @@ async function mountedMediaRequest(
       AbortSignal.timeout(action === "write" ? 123_000 : 12_000),
     ]),
   });
+  if (action === "write") onDispatch?.();
+  const response = await request;
   const size = response.headers.get("Content-Length");
   const at = /^\d{1,4}$/.test(size ?? "") ? Number(size) : 0;
   if (
@@ -1092,6 +1095,7 @@ export async function writeMountedMedia(
   file: File,
   session: string,
   signal: AbortSignal,
+  onDispatch?: () => void,
 ): Promise<FileItem> {
   if (
     review.proposal.bytes !== file.size ||
@@ -1100,7 +1104,14 @@ export async function writeMountedMedia(
   )
     throw new APIError("files_invalid");
   const item = ownedMountedMediaItem(
-    await mountedMediaRequest("write", session, signal, file, review.id),
+    await mountedMediaRequest(
+      "write",
+      session,
+      signal,
+      file,
+      review.id,
+      onDispatch,
+    ),
   );
   if (
     item.name !== file.name ||

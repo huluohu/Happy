@@ -2633,10 +2633,17 @@ const ownedMediaIntake = {
     file: File,
     scope: string,
     signal: AbortSignal,
+    controls: { current: () => boolean; dispatched: () => void },
   ) {
-    return mutateOwnedFolder(scope, signal, (stamp) =>
-      writeMountedMedia(review, file, stamp, signal),
-    );
+    return mutateOwnedFolder(scope, signal, (stamp) => {
+      if (
+        otherMutationBlocked.value ||
+        serviceReplacement.value ||
+        !controls.current()
+      )
+        throw Error("cancelled");
+      return writeMountedMedia(review, file, stamp, signal, controls.dispatched);
+    });
   },
   cancel(id: string, scope: string, signal: AbortSignal) {
     return ownedFolderOperation(scope, signal, (stamp) =>
