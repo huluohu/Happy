@@ -424,10 +424,28 @@ package identity and both reviews; a named socket is not supported.
 
 Keep the client end private. Pass it as descriptor 3 to each serial
 `$PACKAGE_ROOT/Happy-local-actor.sh` invocation with one of `start`, `status`,
-`restart`, `stop`, `remove`, or `quiesce`. Supply the same four arguments above, in order,
+`restart`, `stop`, `remove`, `quiesce`, or `check-owner`. Supply the same four arguments above, in order,
 as `HAPPY_QDK_ACTOR_FILE`, `HAPPY_QDK_ACTOR_SHA256`, `HAPPY_QDK_OWNER_REVIEW`,
 `HAPPY_QDK_OWNER_REVIEW_SHA256` in the callback environment. Wait for each
 exit status before the next call.
+
+To recheck a stopped session, use the approved installed hook from this
+source, with the same private manager channel and review arguments:
+
+```sh
+"$PACKAGE_ROOT/Happy-local-actor.sh" check-owner
+```
+
+Require exit 0 and exactly `owner-checked` followed by LF. The hook requires
+manager status 3 before and after the offline `--check-start-as` inspection.
+That inspection receives no manager socket. It checks the approved package,
+application-state and user-file root identities and the reviewed executable,
+owner state, identity marker and policy. It requires a matching inspection
+receipt and `sha256sum` on the fixed system path. Missing evidence or a
+changed review means **do not start**; review the current installation and
+obtain fresh approvals as necessary. Do not replace a reviewed hook in place.
+This check neither changes service state nor grants access. It is not a login,
+file-content audit, TLS probe, exclusive hold or permission to replace files.
 
 For an explicit maintenance stop, only a manager retaining the original
 private channel may call `"$PACKAGE_ROOT/Happy-local-actor.sh" quiesce`.
