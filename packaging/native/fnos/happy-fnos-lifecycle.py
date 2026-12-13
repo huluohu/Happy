@@ -368,7 +368,24 @@ def main(action):
         private_dir(conf, uid, gid)
         if not lifetime.confirmed_stopped(state_dir):
             return 1
+        inputs = []
+
+        def require_files(directory, members):
+            for member in members:
+                f = os.open(member, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+                held.callback(os.close, f)
+                st = os.fstat(f)
+                if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not st.st_size
+                        or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, 0o600)):
+                    raise ValueError("unsafe private input")
+                edges.append((directory, member, f, preflight.stamp(st)))
+                private_mount(preflight, edges[-1], inputs)
+
         try:
+            # Keep the exact private authorization records through all three
+            # probes. Re-parsing equivalent JSON cannot detect an intervening
+            # withdrawal or a same-inode bind on a different mount.
+            require_files(conf, ("launch-approval.json", "launch-review.json"))
             pin = approval(conf, preflight, uid, gid)
         except FileNotFoundError:
             return 1
@@ -402,8 +419,6 @@ def main(action):
             print(f"Happy {action} refused: {step}.", file=sys.stderr)
             return 1
 
-        inputs = []
-
         def private_inputs(parent, name, members):
             directory = os.open(name, flags, dir_fd=parent)
             held.callback(os.close, directory)
@@ -412,17 +427,6 @@ def main(action):
             private_mount(preflight, edges[-1], inputs)
             require_files(directory, members)
             return directory
-
-        def require_files(directory, members):
-            for member in members:
-                f = os.open(member, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
-                held.callback(os.close, f)
-                st = os.fstat(f)
-                if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not st.st_size
-                        or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, 0o600)):
-                    raise ValueError("unsafe private input")
-                edges.append((directory, member, f, preflight.stamp(st)))
-                private_mount(preflight, edges[-1], inputs)
 
         try:
             data_fd = private_inputs(app_fd, "state", ("state.json.identity-required", "state.json"))

@@ -323,15 +323,15 @@ class Project(unittest.TestCase):
             preflight = modules["installer-input-preflight"]
             mount_id = preflight.fd_mount_id
             probe.return_value.stdout = json.dumps(report).encode()
+            def nested(fd):
+                return b"other-mount" if os.path.samestat(os.fstat(fd), member.stat()) else mount_id(fd)
+
             for member, reason in ((state, "owner-state"), (cfg / "happy", "password-policy"),
                                    (state / "state.json.identity-required", "owner-state"),
                                    (state / "state.json", "owner-state"),
                                    (state / "management-tls.json", "management-tls"),
                                    (state / "management-ca.pem", "management-tls"),
                                    (cfg / "happy/password-policy.json", "password-policy")):
-                def nested(fd):
-                    return b"other-mount" if os.path.samestat(os.fstat(fd), member.stat()) else mount_id(fd)
-
                 with self.subTest(mount=member.name), patch.object(preflight, "fd_mount_id", nested), \
                         patch("sys.stderr", new_callable=io.StringIO) as stream:
                     self.assertEqual(main("start"), 1)
@@ -341,11 +341,11 @@ class Project(unittest.TestCase):
 
             # The named file may be overmounted after its initial descriptor
             # was checked. The old descriptor still belongs to the right mount.
-            policy = cfg / "happy/password-policy.json"
+            mount_target = cfg / "happy/password-policy.json"
             before = set()
 
             def late_mount(fd):
-                if os.path.samestat(os.fstat(fd), policy.stat()):
+                if os.path.samestat(os.fstat(fd), mount_target.stat()):
                     if probe.call_count == 0:
                         before.add(fd)
                     elif fd not in before:
@@ -358,6 +358,48 @@ class Project(unittest.TestCase):
             self.assertEqual(probe.call_count, 3)
             probe.reset_mock()
             launch.assert_not_called()
+
+            # Neither readback nor actual start may accept a different mount
+            # for the private launch pair, even if all file bytes are identical.
+            for member in (cfg / "launch-approval.json", cfg / "launch-review.json"):
+                for action in ("check-config", "start"):
+                    with self.subTest(record=member.name, action=action), \
+                            patch.object(preflight, "fd_mount_id", nested):
+                        with self.assertRaisesRegex(ValueError, "private input mount"):
+                            main(action)
+                    probe.assert_not_called()
+                    launch.assert_not_called()
+                    before = set()
+                    mount_target = member
+                    with self.subTest(late=member.name, action=action), \
+                            patch.object(preflight, "fd_mount_id", late_mount):
+                        with self.assertRaisesRegex(ValueError, "private input mount"):
+                            main(action)
+                    self.assertEqual(probe.call_count, 3)
+                    probe.reset_mock()
+                    launch.assert_not_called()
+
+            grant = cfg / "launch-approval.json"
+            original_grant = grant.read_bytes()
+
+            def withdraw_restore(*_, **kwargs):
+                if probe.call_count == 2:
+                    prior = grant.stat()
+                    grant.write_bytes(json.dumps(dict(approval, enabled=False)).encode())
+                    grant.write_bytes(original_grant)
+                    # Keep the test deterministic even on a coarse filesystem.
+                    os.utime(grant, ns=(prior.st_atime_ns, prior.st_mtime_ns - 2_000_000_000))
+                    self.assertTrue(os.path.samestat(prior, grant.stat()))
+                return probe.return_value
+
+            for action in ("check-config", "start"):
+                probe.side_effect = withdraw_restore
+                with self.subTest(changed=action), self.assertRaisesRegex(ValueError, "path identity"):
+                    main(action)
+                self.assertEqual(probe.call_count, 3)
+                probe.reset_mock(side_effect=True)
+                launch.assert_not_called()
+                self.assertEqual(grant.read_bytes(), original_grant)
 
             # The explicit manual check runs exactly the approved inspection
             # argv. Never dispatch a launch, health request, or control action.
