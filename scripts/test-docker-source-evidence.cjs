@@ -114,6 +114,50 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
     git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture");
     const rev = git("rev-parse","HEAD");
     const {bytes} = selection(src,rev), pin = digest(bytes);
+    const inputs = (platform, ref=rev) => {
+      const args = [path.join(__dirname,"docker-source-pair.cjs"),"dependency-inputs",ref,platform];
+      return JSON.parse(require("node:child_process").execFileSync(process.execPath,args,
+        {cwd:src,timeout:30000,stdio:["ignore","pipe","pipe"]}));
+    };
+    for (const platform of ["linux/amd64","linux/arm64"]) {
+      const plan = inputs(platform);
+      assert.equal(plan.status,"source-lock-inputs-only");
+      assert.equal(plan.commit,rev);
+      assert.equal(plan.selectionSHA256,pin);
+      assert.equal(plan.buildPlatform,platform);
+      assert.equal(plan.cacheVerified,false);
+      assert.equal(plan.imageVerified,false);
+      assert.equal(plan.frontend.lockSHA256,digest(read("web/package-lock.json")));
+      for (const ref of Object.values(plan.bases)) {
+        assert.match(ref,/@sha256:[a-f0-9]{64}$/);
+        assert.ok(read("Dockerfile").includes(ref));
+      }
+      const cpu = platform === "linux/amd64" ? "x64" : "arm64";
+      const expected = Object.keys(installed).filter(name => {
+        const p = installed[name];
+        return (!p.cpu || p.cpu.includes(cpu)) && (!p.os || p.os.includes("linux"));
+      }).sort();
+      assert.deepEqual(plan.frontend.candidates,expected.map(path => {
+        const {version,integrity,optional} = installed[path];
+        return {path,version,integrity,optional:optional === true};
+      }));
+      assert.ok(expected.includes("node_modules/@esbuild/linux-"+cpu));
+      assert.equal(plan.go.local.length,2);
+      for (const row of plan.go.local)
+        assert.equal(row.localTreeSHA256,tree(path.join(src,row.directory)));
+      assert.equal(plan.go.modules.length + 2,[...mod.matchAll(/^\t(\S+) (v\S+)/gm)].length);
+      for (const row of plan.go.modules) {
+        assert.ok(sum.split("\n").includes(row.name+" "+row.version+" "+row.h1));
+        assert.ok(sum.split("\n").includes(row.name+" "+row.version+"/go.mod "+row.modH1));
+      }
+      assert.deepEqual(plan.targets.map(t=>t.platform),["linux/amd64","linux/arm64"]);
+      for (const target of plan.targets) {
+        const arch = target.platform.split("/")[1];
+        assert.equal(target.frpArchiveSHA256,fixture(arch).collect().frp.archivePinSHA256);
+      }
+      assert.equal(JSON.stringify(plan).includes("https://"),false);
+    }
+    assert.throws(()=>inputs("linux/x64"));
     put("happy-source-selection.json",bytes);
     const pins = [], files = [], results = [];
     for (const arch of ["amd64","arm64"]) {
@@ -168,7 +212,18 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
     fs.unlinkSync(path.join(src,"internal/extra.go"));
     put("cmd/happy/main.go","different");
     assert.throws(()=>bindSource({},src,pin));
+    assert.throws(()=>inputs("linux/amd64"));
     git("add","cmd/happy/main.go");
     assert.throws(current);
+    const damaged = structuredClone(lock);
+    delete damaged.packages["node_modules/vue"].integrity;
+    const missing = sum.split("\n").filter(l=>!l.startsWith("golang.org/x/crypto ")).join("\n");
+    for (const [file,body] of [["web/package-lock.json",JSON.stringify(damaged)],["go.sum",missing]]) {
+      put("web/package-lock.json",read("web/package-lock.json"));
+      put(file,body);
+      git("add","web/package-lock.json","go.sum");
+      git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","missing pin");
+      assert.throws(()=>inputs("linux/amd64",git("rev-parse","HEAD")));
+    }
   } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
 });

@@ -3,6 +3,8 @@
 // Read-only; no build commands. Use a clean, approved checkout and a trusted
 // Git binary. No report supplies paths, Git arguments or executable names.
 // node scripts/docker-source-pair.cjs manifest REV > "$OUT/happy-source-selection.json"
+// Optional, separate lock inventory for the builder, not the target:
+// node scripts/docker-source-pair.cjs dependency-inputs REV linux/amd64  # or linux/arm64
 // pin=$(sha256sum "$OUT/happy-source-selection.json" | cut -d' ' -f1)
 // git --no-replace-objects -c tar.umask=0022 archive --format=tar --add-file="$OUT/happy-source-selection.json" REV |
 //   docker buildx build --target source-evidence --platform linux/amd64,linux/arm64 \
@@ -50,6 +52,98 @@ function approved(input) {
   return {trees, versions, lock:digest(lock), packages:JSON.parse(lock).packages, mod:digest(mod),
     sum:digest(sum), sums:new Set(sum.toString().split("\n")), installer:digest(input.blob("docker/install-pinned-frp.sh"))};
 }
+// Read only the selected Git blobs, never a host package cache. This is
+// specific to the Linux, glibc BUILDPLATFORM stages of the source recipe.
+// Optional lock candidates need not actually be installed or linked.
+function dependencyInputs(cwd, commit, buildPlatform) {
+  check(["linux/amd64","linux/arm64"].includes(buildPlatform));
+  const cpu = buildPlatform === "linux/amd64" ? "x64" : "arm64";
+  const input = selection(cwd,commit), expected = approved(input);
+  const recipe = input.blob("Dockerfile").toString();
+  const image = pattern => {
+    const matches = [...recipe.matchAll(pattern)];
+    check(matches.length === 1);
+    return matches[0][1];
+  };
+  const bases = {
+    frontend:image(/^FROM --platform=\$BUILDPLATFORM (node:24-bookworm-slim@sha256:[a-f0-9]{64}) AS frontend$/gm),
+    toolchain:image(/^FROM --platform=\$BUILDPLATFORM (golang:1\.27\.4-bookworm@sha256:[a-f0-9]{64}) AS toolchain$/gm),
+    runtime:image(/^FROM (debian:trixie-slim@sha256:[a-f0-9]{64})$/gm),
+  };
+  check(recipe.startsWith("ARG HAPPY_PRODUCT_STAGE=source-product\n"));
+  const candidates = [];
+  function compatible(values, value) {
+    if (values === undefined) return true;
+    check(Array.isArray(values) && values.length && values.every(v=>typeof v==="string" && /^[a-z0-9_]+$/.test(v)));
+    return values.includes(value);
+  }
+  const packages = expected.packages;
+  for (const p of Object.keys(packages).sort()) {
+    if (!p) continue;
+    const row = packages[p];
+    const os = compatible(row.os,"linux"), arch = compatible(row.cpu,cpu), libc = compatible(row.libc,"glibc");
+    if (!(os && arch && libc)) {
+      check(row.optional === true);
+      continue;
+    }
+    const {version,integrity,resolved} = row, name = p.split("node_modules/").at(-1);
+    check(/^(?:node_modules\/(?:@[a-zA-Z0-9_-]+\/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/?)+$/.test(p)
+      && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/.test(version)
+      && /^sha512-[a-zA-Z0-9+/]{86}==$/.test(integrity)
+      && resolved === "https://registry.npmjs.org/"+name+"/-/"+name.split("/").at(-1)+"-"+version+".tgz"
+      && !row.link && (row.optional === undefined || typeof row.optional === "boolean"));
+    candidates.push({path:p,version,integrity,optional:row.optional === true});
+  }
+  const root = packages[""];
+  for (const name of Object.keys({...root.dependencies,...root.devDependencies}))
+    check(candidates.some(c=>c.path==="node_modules/"+name));
+
+  // Select the explicit require blocks only. Historical sums and a stale
+  // upstream sum for a local replace are not build-input declarations.
+  const mod = input.blob("go.mod").toString();
+  const local = [], modules = [], replacements = new Set();
+  let block = false;
+  for (const line of mod.split("\n")) {
+    if (!line || line === "module happy.local/happy" || line === "go 1.27.4") continue;
+    if (line === "require (") { check(!block); block=true; continue; }
+    if (line === ")") { check(block); block=false; continue; }
+    if (!block) {
+      const [,name,version,dir] = /^replace (\S+)(?: (v\S+))? => \.\/(\S+)$/.exec(line);
+      check(forks.get(name)===dir && (!version || expected.versions.get(name)===version) && !replacements.has(name));
+      replacements.add(name);
+      continue;
+    }
+    const [,name,version] = /^\t([a-zA-Z0-9_./-]+) (v[a-zA-Z0-9.+-]+)(?: \/\/ indirect)?$/.exec(line);
+    check(expected.versions.get(name)===version);
+    if (forks.has(name)) {
+      local.push({name,version,directory:forks.get(name),localTreeSHA256:expected.trees.get(name)});
+    } else {
+      const sum = suffix => {
+        const prefix = name+" "+version+suffix+" ";
+        const matches = [...expected.sums].filter(line=>line.startsWith(prefix));
+        check(matches.length === 1);
+        const value = matches[0].slice(prefix.length);
+        check(/^h1:[A-Za-z0-9+/]{43}=$/.test(value));
+        return value;
+      };
+      modules.push({name,version,h1:sum(""),modH1:sum("/go.mod")});
+    }
+  }
+  check(!block && replacements.size===forks.size && local.length===forks.size
+    && modules.length && local.length+modules.length===expected.versions.size);
+  const installer = input.blob("docker/install-pinned-frp.sh").toString();
+  check(installer.includes("\nversion=0.72.0\n"));
+  const targets = ["amd64","arm64"].map(arch=>{
+    const frpArchiveSHA256 = pins[arch].archive;
+    check(installer.includes("\n  "+arch+":*) sum="+frpArchiveSHA256+" ;;\n"));
+    return {platform:"linux/"+arch,frpArchiveSHA256};
+  });
+  check(selection(cwd,commit).bytes===input.bytes);
+  return {status:"source-lock-inputs-only",commit,selectionSHA256:digest(input.bytes),buildPlatform,bases,
+    frontend:{lockSHA256:expected.lock,candidates},go:{modSHA256:expected.mod,sumSHA256:expected.sum,modules,local},
+    frpInstallerSHA256:expected.installer,targets,cacheVerified:false,imageVerified:false};
+}
+
 function verifyReport(raw, arch, commit, selectionSHA256, expected) {
   const data = JSON.parse(raw);
   const {happySHA256,frontend,go} = data;
@@ -128,6 +222,8 @@ if (require.main === module) {
   try {
     const [cmd,...args] = process.argv.slice(2);
     if (cmd === "manifest" && args.length === 1) process.stdout.write(selection(process.cwd(),args[0]).bytes);
+    else if (cmd === "dependency-inputs" && args.length === 2)
+      console.log(JSON.stringify(dependencyInputs(process.cwd(),...args)));
     else if (cmd === "verify" && args.length === 4) console.log(JSON.stringify(verify(process.cwd(),...args)));
     else throw new Error();
   } catch { console.error("refused source reports: check reviewed revision, archive selection and independent report pins"); process.exitCode = 1; }
