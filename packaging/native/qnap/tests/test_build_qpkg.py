@@ -24,6 +24,56 @@ class Build(unittest.TestCase):
                                        output=f.root/"Happy.qpkg")
         self.args.qdk_deb.write_bytes(b"not the approved vendor package")
 
+    def test_private_builds_under_host_umasks(self):
+        import json
+        import os
+
+        class DataReady(Exception):
+            pass
+
+        def inspect(work, project, out, arch):
+            data = work/"data.tar.gz"
+            self.assertFalse(data.stat().st_mode & 0o022)
+            builder.verify_payload(data.read_bytes(), roster)
+            raise DataReady
+
+        f = self.f
+        for arch, machine in (("x86_64", 62), ("arm_64", 183)):
+            f.elf(machine)
+            pin = f.pin(arch)
+            for mask in (0o022, 0o077, 0o002):
+                project = f.root/f"{arch}-{mask}"
+                previous = os.umask(mask)
+                try:
+                    result = f.call(pin, project=project)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    roster = json.loads(result.stdout)["files"]
+                    for prepared in (None, project):
+                        args = argparse.Namespace(**(vars(self.args) | dict(
+                            review_sha256=pin, qdk_arch=arch, prepared_project=prepared,
+                            input=None if prepared else f.stage)))
+                        with self.subTest(arch=arch, mask=oct(mask), archive=bool(prepared)), \
+                                patch.object(builder, "vendor", return_value=b""), \
+                                patch.object(builder, "invoke", side_effect=inspect), \
+                                self.assertRaises(DataReady):
+                            builder.build(args)
+                finally:
+                    self.assertEqual(os.umask(previous), mask)
+        self.assertFalse(self.args.output.exists())
+
+    def test_external_project_group_write_is_still_refused(self):
+        f = self.f
+        result = f.call(self.args.review_sha256)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shared = f.project/"shared"
+        shared.chmod(0o775)
+        self.args.input = None
+        self.args.prepared_project = f.project
+        with patch.object(builder, "vendor") as vendor, self.assertRaisesRegex(ValueError, "directory"):
+            builder.build(self.args)
+        vendor.assert_not_called()
+        self.assertEqual(shared.stat().st_mode & 0o777, 0o775)
+
     def test_target_review_and_tool_pins(self):
         with patch.object(self.args, "qdk_arch", "arm_64"), self.assertRaisesRegex(ValueError, "target"):
             builder.build(self.args)

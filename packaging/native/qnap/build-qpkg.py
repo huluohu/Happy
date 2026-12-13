@@ -61,7 +61,9 @@ def vendor(deb, work):
 def pack_data(project, roster, arch, target):
     # QDK's supported pre-packaged data path; avoid ambient rsync overrides.
     dirs = set()
-    with tarfile.open(target, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
+    # Private archive from creation, even on group-sharing build hosts.
+    with open(target, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as output, \
+            tarfile.open(fileobj=output, mode="w:gz", format=tarfile.USTAR_FORMAT) as tar:
         for path, pin in sorted(roster.items()):
             if "/" not in path:
                 continue

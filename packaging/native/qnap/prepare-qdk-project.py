@@ -209,7 +209,11 @@ def write_project(project, qbuild_output, stage, files, r):
     try:
         for name,(mode,raw) in sorted(roster.items()):
             item = project/name
-            item.parent.mkdir(parents=True,exist_ok=True)
+            # mkdir(parents=True) applies mode only to the last component.
+            # Every directory must also pass the archived project reader.
+            for parent in reversed(Path(name).parents):
+                if parent != Path("."):
+                    (project/parent).mkdir(mode=0o755, exist_ok=True)
             with item.open("xb") as f:
                 f.write(raw)
                 os.fchmod(f.fileno(),mode)
