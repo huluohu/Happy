@@ -169,18 +169,33 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 		return 1
 	}
 	sc := bufio.NewScanner(input)
-	sc.Buffer(make([]byte, 32), 32)
-	sc.Split(func(b []byte, eof bool) (int, []byte, error) {
-		if i := bytes.IndexByte(b, '\n'); i >= 0 {
-			return i + 1, b[:i], nil
-		}
-		if eof && len(b) != 0 {
-			return 0, nil, errors.New("incomplete QDK launcher action")
-		}
-		return 0, nil, nil
-	})
+	sc.Buffer(make([]byte, 64), 64)
+	sc.Split(qdkLauncherLines)
 	for sc.Scan() {
 		action := sc.Text()
+		if action == "backup-begin" {
+			if call("status") != 3 {
+				if err := emit("backup-refused\n"); err != nil {
+					return err
+				}
+				continue
+			}
+			p, err := selectSupervisorPlan(args, checkStart)
+			if err != nil || p.Identity.Roots[0].Path != pkg {
+				if err := emit("backup-refused\n"); err != nil {
+					return err
+				}
+				continue
+			}
+			current := func() bool {
+				now, err := selectSupervisorPlan(args, func(plan) error { return nil })
+				return err == nil && now == p
+			}
+			if err := qdkBackupSession(worker, p, sc, emit, current); err != nil {
+				return err
+			}
+			continue
+		}
 		if action == "quit" {
 			if client.call("quit", args[1], args[3]) != 0 {
 				return errors.New("explicit confirmed stop required before QDK launcher quit")
@@ -265,4 +280,14 @@ func qdkLauncherMaintenance(action string, call func(string) int, inspect func(i
 		return 1
 	}
 	return 0
+}
+
+func qdkLauncherLines(b []byte, eof bool) (int, []byte, error) {
+	if i := bytes.IndexByte(b, '\n'); i >= 0 {
+		return i + 1, b[:i], nil
+	}
+	if eof && len(b) != 0 {
+		return 0, nil, errors.New("incomplete QDK launcher action")
+	}
+	return 0, nil, nil
 }

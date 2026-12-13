@@ -23,6 +23,8 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 		clean         bool
 	}{
 		{"normal", "start\nstatus\nstop\nstatus\nquit\n", "ready\n0\n0\n0\n3\n", true},
+		{"running backup refused", "start\nbackup-begin\nstatus\nstop\nstatus\nquit\n", "ready\n0\nbackup-refused\n0\n0\n3\n", true},
+		{"invalid backup review", "start\nstop\nbackup-begin\nstatus\nquit\n", "ready\n0\n0\nbackup-refused\n3\n", true},
 		{"duplicate start", "start\nstart\nstatus\nstop\nstatus\nquit\n", "ready\n0\n1\n0\n0\n3\n", true},
 		{"unknown before start", "start\n", "ready\n1\n", false},
 		{"maintenance", "start\ncheck-owner\nstatus\nquiesce\nstatus\nquiesce\nquit\n", "ready\n0\n1\n0\n0\n3\n0\n", true},
@@ -100,7 +102,7 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 }
 
 func TestQDKLauncherMaintenance(t *testing.T) {
-	if qdkAction("quiesce") || qdkAction("check-owner") {
+	if qdkAction("backup-begin") || qdkAction("backup-end") || qdkAction("quiesce") || qdkAction("check-owner") {
 		t.Fatal("compound actions must not be accepted on the control wire")
 	}
 	for _, tc := range []struct {

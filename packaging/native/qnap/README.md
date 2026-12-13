@@ -456,7 +456,7 @@ stopping anything. The original session stays open; use `status` to check
 the child. Only confirmed stopped permits a start attempt. Unknown status
 ends the session with the usual disconnect handling; do not retry blindly.
 
-This foreground launcher also accepts two local commands without adding
+This foreground launcher also accepts the following local commands without adding
 any vendor or wire actions. Send one line at a time and wait for its reply:
 
 - `quiesce` checks status, requests stop once only if running and requires
@@ -470,7 +470,30 @@ A refusal leaves the foreground session available for a manual status
 check. Do not retry an uncertain stop, assume a backup exists, or treat
 these replies as an exclusive hold or an upgrade approval. End the session
 with `quit` only after confirmed stop and require a successful launcher exit.
-Older launchers do not recognize these two commands; check the approved
+For a separately approved cold copy in the **same foreground session**,
+confirm the launcher version supports `backup-begin` before using it.
+First obtain stopped status 3, exclude all external writers and arrange
+a private, independent destination. Send `backup-begin` and wait for
+`backup-held NONCE` (32 lowercase hexadecimal digits). On `backup-refused`
+no window opened. A changed state needs fresh independent review; do not
+edit approvals in place. The command never stops or starts a worker.
+
+Keep this session open throughout your separately authorized read-only
+copy of both approved roots. The launcher holds the existing
+`state.json.lock` exclusively and blocks its own lifecycle dispatch.
+This is advisory: other writers that ignore the lock are **not** excluded,
+and changes inside arbitrary subdirectories are not tracked. Do not
+restore the live worker-slot marker as application state. After the copy,
+send exactly `backup-end NONCE` with the same nonce and LF. Require
+`backup-released NONCE`, then recheck status before `quit`. Any other
+input, lost channel or missing final receipt after a hold invalidates
+the copy; preserve the slot for review and do not restart automatically.
+
+The launcher rechecks owner files, roots, lock and approvals. It does not
+create or verify a backup, authorize restore, or provide a QTS upgrade
+handoff. Independently verify the copied data and destination.
+
+Older launchers may not recognize these commands; check the approved
 helper version before use. Do not probe support on a running session.
 
 EOF, a broken receipt pipe or a failed ordinary lifecycle callback is not
