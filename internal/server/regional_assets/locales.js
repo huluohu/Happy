@@ -639,6 +639,13 @@ translations["lzh-Hant"].push("阿里雲藏斷否未明，請復查。","惟查�
 translations.en.push("Could not confirm whether Alipan is disconnected. Check the connection again.","Check connection only","This session is still connected to Alipan. Review the connection before deciding whether to disconnect.");
 translations.fr.push("Impossible de confirmer la déconnexion d’Alipan. Vérifiez à nouveau la connexion.","Vérifier la connexion uniquement","Cette session est toujours connectée à Alipan. Vérifiez la connexion avant de décider de la couper.");
 translations.eo.push("Ne eblis konfirmi la malkonekton de Alipan. Kontrolu la konekton denove.","Nur kontroli la konekton","Ĉi tiu seanco ankoraŭ estas konektita al Alipan. Kontrolu la konekton antaŭ ol decidi ĉu malkonekti.");
+keys.push("alipanOpenPending");
+translations["zh-Hans"].push("授权正在进行。请在原页面完成。若已取消，请在发起授权 5 分钟后核对状态，再重新授权。");
+translations["zh-Hant"].push("授權進行中。請在原頁面完成。若已取消，請在發起授權 5 分鐘後核對狀態，再重新授權。");
+translations["lzh-Hant"].push("授權未畢，請返原頁以竟其事。若已罷，俟發起後五分鐘復查，乃可再授。");
+translations.en.push("Finish authorization on the original page. If you canceled, check the connection five minutes after starting, then authorize again.");
+translations.fr.push("Terminez l’autorisation sur la page initiale. Si vous avez annulé, vérifiez la connexion cinq minutes après le début, puis autorisez à nouveau.");
+translations.eo.push("Finu la rajtigon en la origina paĝo. Se vi nuligis ĝin, kontrolu la konekton kvin minutojn post la komenco, poste rajtigu denove.");
 let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";

@@ -171,7 +171,9 @@ func (c *BrowserConnection) Begin(owner string) (BrowserStart, error) {
 	defer c.mu.Unlock()
 	now := c.clock()
 	c.prune(now)
-	if c.lease != nil && !c.lease.owned(owner) {
+	// Official Alipan has no refresh-by-Begin. While a challenge, its
+	// exchange or a reader is live even the same owner must not replace it.
+	if c.lease != nil && (c.provider == OfficialAlipanProvider || !c.lease.owned(owner)) {
 		return BrowserStart{}, ErrScope
 	}
 	if c.openDirectory != nil {
@@ -238,6 +240,9 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 			slices.Sort(s.GoogleImportIDs)
 		}
 		s.Awaiting = l.directoryPending != nil || ((c.alipanQR != nil || c.official115Device != nil) && l.reader == nil)
+		if c.provider == OfficialAlipanProvider {
+			s.Awaiting = l.pending != nil && l.reader == nil
+		}
 		s.Ready = l.directoryPending != nil && !l.directoryBusy && len(l.directoryPending.codes) == 1
 		if l.directoryPending != nil {
 			s.BaiduReviewID = l.directoryPending.reviewID

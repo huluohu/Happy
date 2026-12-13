@@ -1597,12 +1597,16 @@
       preview.dataset.action=write?"baidu-fill-preview":"baidu-compare";
     };
     let alipanImportReceipt;
-    const readAlipanGrant = async (folder, includeConnected=false) => {
+    const alipanPending = status => status?.available===true&&status.connected===false&&status.awaiting===true&&
+      typeof status.folder==="string"&&/^[A-Za-z0-9_-]{1,192}$/.test(status.folder)&&status.folder!=="root"&&
+      Object.keys(status).every(key=>["available","connected","folder","awaiting"].includes(key));
+    const readAlipanGrant = async (folder, includeConnected=false, includePending=false) => {
       try {
         const response=await req(provider,"status");
         if(response.status!==200||response.redirected)return;
         const now=await response.json();
         if(now?.available!==true||typeof folder!=="string"||!folder||now.folder!==folder)return;
+        if(includePending&&alipanPending(now))return now;
         if(now.connected===false&&Object.keys(now).every(key=>["available","connected","folder"].includes(key)))return now;
         if(includeConnected&&now.connected===true&&now.authorized===true&&
            Object.keys(now).every(key=>["available","connected","folder","authorized"].includes(key)))return now;
@@ -2162,6 +2166,19 @@
             return;
           }
         }
+        if(openAli&&s.awaiting){
+          if(!alipanPending(s))throw Error();
+          add(context,"span",t("alipanOpenPending"));
+          const check=button(actions,t("alipanOpenRecheck"),async()=>{
+            if(!check.isConnected||document.hidden)return;
+            const now=await readAlipanGrant(s.folder,true,true);
+            if(!check.isConnected||document.hidden)return;
+            if(!now)throw Error();
+            await paint(null,now);
+            report("");
+          });
+          return;
+        }
         if (!s.connected) {
           const authorize=button(actions, t(ref115?"reference115Consent":provider==="alipan-reference"?"alipanReferenceConsent":"authorize"), async () => {
             const current=()=>authorize.isConnected&&!document.hidden;
@@ -2170,12 +2187,12 @@
               if(s.available!==true||s.connected!==false||typeof s.folder!=="string"||
                  !/^[A-Za-z0-9_-]{1,192}$/.test(s.folder)||s.folder==="root"||
                  Object.keys(s).some(key=>!["available","connected","folder"].includes(key)))throw Error();
-              // Begin replaces this owner's lease. Another tab may already
-              // have connected while this page was showing an old prompt.
-              const now=await readAlipanGrant(s.folder,true);
+              // Another tab may have started or completed authorization.
+              // Begin also checks the lease under the connection lock.
+              const now=await readAlipanGrant(s.folder,true,true);
               if(!current())return;
               if(!now)throw Error();
-              if(now.connected){
+              if(now.connected||now.awaiting){
                 await paint(null,now);
                 report("");
                 return;

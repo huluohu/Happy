@@ -398,7 +398,7 @@ for(const mode of ["ack","invalid-folder","missing-grant","lost","still-connecte
 
 test("Alipan connection checks are localized",()=>{
  const translations=fs.readFileSync(new URL("../internal/server/regional_assets/locales.js",import.meta.url),"utf8");
- for(const key of ["alipanOpenDisconnectUnknown","alipanOpenRecheck","alipanOpenStillConnected"]){
+ for(const key of ["alipanOpenDisconnectUnknown","alipanOpenRecheck","alipanOpenStillConnected","alipanOpenPending"]){
   const labels=new Set();
   for(const locale of ["zh-Hans","zh-Hant","lzh-Hant","en","fr","eo"]){
    const window={};
@@ -460,10 +460,69 @@ for(const mode of ["authorized-elsewhere","current","unreadable","pending","othe
    assert.ok(button("browse"));assert.ok(button("disconnect"));assert.equal(button("authorize"),undefined);
    await original.click();
   }
+  if(mode==="pending")assert.ok(button("alipanOpenRecheck"));
   const expected=["status"];
   if(mode!=="retired")expected.push("status");
   if(["current","renamed","no-folder","retired-after-begin","extra"].includes(mode))expected.push("begin");
   assert.deepEqual(calls,expected);
   assert.deepEqual(nav,mode==="current"?[url]:[]);
+ });
+}
+
+for(const mode of ["authorized","expired","still-pending","other-folder","displaced","lost","changed","hidden","retired","malformed"]){
+ test("Alipan pending approval: "+mode,async()=>{
+  const root=new Element("main"),body=new Element("body"),notice=new Element("p");
+  body.append(root);body.append(notice);
+  const pane=()=>root.all().find(n=>n.id==="provider-alipan-open");
+  const button=name=>pane().all().find(n=>n.tag==="button"&&n.textContent===name);
+  const prefix="/api/cloud-storage/alipan-open/",calls=[],nav=[];
+  const off={available:true,connected:false,folder:"approved"},pending={...off,awaiting:true};
+  const reply=data=>({ok:true,status:200,redirected:false,json:async()=>data});
+  const url="https://openapi.alipan.com/oauth/authorize?state="+"a".repeat(43);
+  const doc={body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)};
+  const fetch=async(path,init)=>{
+   if(path==="/api/state")return reply({sessionStamp:"owned"});
+   if(!path.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
+   const op=path.slice(prefix.length);
+   calls.push(op);
+   if(op==="begin")return reply({url,folder:off.folder});
+   if(op!=="status"||init.method)throw Error();
+   if(calls.length===1)return reply(mode==="malformed"?{...pending,unexpected:"other"}:pending);
+   if(mode==="authorized")return reply({...off,connected:true,authorized:true});
+   if(mode==="other-folder")return reply({...off,folder:"other"});
+   if(mode==="lost")throw Error();
+   if(mode==="changed")return reply({...off,authorized:true});
+   if(mode==="displaced")button("alipanOpenRecheck").remove();
+   if(mode==="hidden")doc.hidden=true;
+   if(mode==="still-pending")return reply(pending);
+   return reply(off);
+  };
+  await vm.runInNewContext(source,{fetch,URL,location:{assign:v=>nav.push(v)},structuredClone,
+   window:{setInterval(){}},document:doc});
+  assert.equal(button("authorize"),undefined);
+  assert.equal(button("disconnect"),undefined);
+  assert.deepEqual(calls,["status"]);
+  if(mode==="malformed"){assert.equal(button("alipanOpenRecheck"),undefined);return;}
+  const check=button("alipanOpenRecheck");
+  assert.ok(check);
+  assert.ok(pane().all().some(n=>n.textContent==="alipanOpenPending"));
+  if(mode==="retired")check.remove();
+  await check.click();
+  assert.deepEqual(calls,mode==="retired"?["status"]:["status","status"]);
+  assert.deepEqual(nav,[]);
+  if(mode==="authorized"){
+   assert.ok(button("browse"));assert.ok(button("disconnect"));
+   await check.click();
+   assert.deepEqual(calls,["status","status"]);
+  }else if(mode==="expired"){
+   assert.ok(button("authorize"));
+   await button("authorize").click();
+   assert.deepEqual(calls,["status","status","status","begin"]);
+   assert.deepEqual(nav,[url]);
+  }else{
+   assert.equal(button("authorize"),undefined);
+   assert.equal(button("disconnect"),undefined);
+   if(!["displaced","retired"].includes(mode))assert.ok(button("alipanOpenRecheck"));
+  }
  });
 }
