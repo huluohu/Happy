@@ -270,6 +270,34 @@ class NativeHandoff(unittest.TestCase):
             self.assertEqual(result["deviceQualification"], "not-run")
         self.run.assert_not_called()
 
+    def test_reuse_rejects_rebuild_during_final_source_check(self):
+        for arch in ("amd64", "arm64"):
+            for upgrade in (False, True):
+                for change in ("program", "record", "same-program", "same-record"):
+                    binary = self.product(arch)
+                    old = self.predecessor(arch) if upgrade else {}
+                    output = self.output.with_name(f"{arch}-{upgrade}-{change}.tar.gz")
+                    observed = []
+
+                    def rebuild():
+                        if observed:
+                            target = self.record if change.endswith("record") else binary
+                            replacement = target.with_name("other")
+                            data = target.read_bytes()
+                            replacement.write_bytes(data if change.startswith("same-") else data + b" ")
+                            replacement.chmod(target.stat().st_mode & 0o777)
+                            replacement.replace(target)
+                        observed.append(True)
+                        return self.source
+
+                    self.read.side_effect = rebuild
+                    with self.subTest(arch=arch, upgrade=upgrade, change=change):
+                        with self.assertRaises(ValueError):
+                            entry.build("linux-" + arch, output, **self.options, **old)
+                        self.assertEqual(len(observed), 2)
+                        self.assertFalse(output.exists())
+        self.run.assert_not_called()
+
     def test_upgrade_cannot_fall_back_or_stage_against_wrong_predecessor(self):
         self.product("amd64")
         old = self.predecessor("amd64")

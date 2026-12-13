@@ -88,11 +88,19 @@ def build(target, output, *, native_version=None, revision=None, sha256=None,
     environment = {**os.environ, **native.target_environment("linux", arch)}
     with tempfile.TemporaryDirectory(prefix=".happy-openwrt-build-", dir=output.parent) as tmp:
         archive = Path(tmp) / "stage.tar.gz"
+        pins = []
         if reuse:
             native.require(source["sourceCommit"] == revision, "Checkout differs from approved revision")
+            # Ignored bin/ outputs can turn over without changing the Git tree.
+            record = native.record_path(ROOT, native_version, arch, "product")
+            binary = ROOT / "bin/packages" / f"happy-{native_version}-linux-{arch}" / "happy"
+            for path in (record, binary):
+                native.require(path.resolve(strict=True) == path, "Expected canonical native inputs")
+                pins.append((path, stage.input_stamp(path.lstat())))
             product = native.verified_program(ROOT, native_version, arch, "product", source)
             native.require(product["sha256"] == sha256, "Native product differs from approved digest")
-            binary, approved = Path(product["path"]), sha256
+            native.require(Path(product["path"]) == binary, "Native product path changed")
+            approved = sha256
         else:
             binary = Path(tmp) / "happy"
             subprocess.run(["npm", "ci", "--ignore-scripts"], cwd=web, check=True)
@@ -102,7 +110,6 @@ def build(target, output, *, native_version=None, revision=None, sha256=None,
                            cwd=ROOT, env=environment, check=True)
             approved = native.digest(binary)
             native.build_metadata(binary, "linux", arch, source, "product")
-        pins = []
         if upgrade:
             check_predecessor(target, upgrade_from, copies, pins)
             expected = stage.build(binary, approved, target, archive, upgrade_from=upgrade_from)
@@ -116,6 +123,10 @@ def build(target, output, *, native_version=None, revision=None, sha256=None,
             expected = stage.build(binary, approved, target, archive)
             verify_fresh(archive, expected, target, approved, pins)
         native.require(native.source_identity() == source, "Source changed during OpenWrt build")
+        if reuse:
+            native.require(native.digest(binary) == approved and
+                           hashlib.sha256(native.read_build_metadata(record)).hexdigest() == product["verificationSHA256"],
+                           "Native product or build verification changed during staging")
         native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == pin
                            for path, pin in pins), "Staging material changed during verification")
         # The staging command already flushed the archive; never replace a
