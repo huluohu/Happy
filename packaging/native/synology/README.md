@@ -133,6 +133,16 @@ python3 -IB packaging/native/synology/build-pair.py \
   --output "$NEW_PRIVATE_DIRECTORY"
 ```
 
+For offline assembly after both native products and both full stages have
+been independently reviewed, replace `--native-version "$NATIVE_VERSION"
+--icons "$ICON_DIR"` above with `--reviewed-stages "$REVIEW_DIR"`. Keep
+the same two review files under their original architecture directories
+and use independently approved digests. Run from the same clean Git source
+with the same Python and compression environment. This mode reproduces the
+package layout and hooks from that source and the pinned staged payloads;
+it neither needs the original build directory nor rechecks Go provenance.
+Do not use it to skip product or source approval.
+
 The output directory must be new, absolute and outside the checkout. Use
 only the two unsigned SPKs recorded in the final `dsm-pair.json`. If the
 receipt is absent, the pair is incomplete. For the six-platform draft,

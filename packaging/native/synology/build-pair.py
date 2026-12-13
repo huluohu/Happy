@@ -2,6 +2,7 @@
 """Package both verified native Linux products as independently reviewed unsigned DSM SPKs."""
 import argparse
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -19,23 +20,65 @@ need = builder.spk.need
 publish = builder.stage.publish
 
 
+def assemble_stage(path, review, output):
+    # No hook input is executed. Compare the entire generated package, not
+    # only the ELF and source marker accepted by the generic SPK reader.
+    spk = builder.spk
+    content = spk.read_stage(path, review)
+    spk.validate_stage(content, review)
+    spk.validate_payload(content["package.tgz"][1], review)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".replay-") as tmp:
+        root = Path(tmp)
+        binary = root/"happy"
+        with tarfile.open(fileobj=io.BytesIO(content["package.tgz"][1]), mode="r|gz") as payload:
+            member = payload.next()
+            need(member and member.name == "bin/happy" and member.isreg()
+                 and 0 < member.size <= 64 << 20, "expected the generated product first")
+            with payload.extractfile(member) as stream:
+                binary.write_bytes(stream.read(member.size))
+        binary.chmod(0o755)
+        for name in spk.ICONS:
+            (root/name).write_bytes(content[name][1])
+        generated = builder.stage.prepare(argparse.Namespace(
+            binary=binary, binary_sha256=review["binarySHA256"], icons=root,
+            version=review["version"], minimum_dsm=review["minimumDSM"], dsm_arch=review["dsmArch"],
+            revision=review["revision"], tree=review["tree"], output=root/"check"))
+        need(generated == review, "approved stage differs from the current Happy DSM profile")
+    return spk.assemble(output, content)
+
+
 def build(args):
     native = builder.native
     output = args.output
     need(output.is_absolute() and not os.path.lexists(output)
          and output.parent.resolve(strict=True) == output.parent and not output.parent.stat().st_mode & 0o022
          and not output.is_relative_to(builder.ROOT), "new private output outside checkout required")
+    stages = getattr(args, "reviewed_stages", None)
+    if stages is not None:
+        need(args.native_version is None and args.icons is None and stages.is_absolute()
+             and stages.resolve(strict=True) == stages and not output.is_relative_to(stages),
+             "expected only the reviewed input directory and a separate output")
     source = native.source_identity()
     revision, tree = source["sourceCommit"], source["sourceTree"]
     inputs, hashes = {}, {}
     version = None
     for arch in ("amd64", "arm64"):
         path, pin = getattr(args, arch)
+        if stages is not None:
+            need(Path(path) == stages/arch/"review.json" and Path(path).resolve(strict=True) == Path(path),
+                 "expected review from its original architecture directory")
         review = builder.spk.review_input(path, pin)
         need(review["elfArch"] == arch and (review["revision"],review["tree"]) == (revision,tree),
              "review source or architecture differs")
         need(version is None or version == review["version"], "DSM package versions differ")
         version = review["version"]
+        if stages is not None:
+            if inputs:
+                need(all(review["files"][name] == inputs["amd64"].record["files"][name]
+                         for name in builder.spk.ICONS), "DSM pair icons differ")
+            hashes[arch] = review["binarySHA256"]
+            inputs[arch] = argparse.Namespace(dsm_arch=review["dsmArch"], record=review)
+            continue
         product = native.verified_program(builder.ROOT, args.native_version, arch, "product", source)
         need(product["sha256"] == review["binarySHA256"], "native product differs from approved review")
         hashes[arch] = product["sha256"]
@@ -48,7 +91,10 @@ def build(args):
         for arch, request in inputs.items():
             name = f"Happy-{version}-{request.dsm_arch}.spk"
             request.output = stage/name
-            digest = builder.build(request)
+            if stages is None:
+                digest = builder.build(request)
+            else:
+                digest = assemble_stage(stages/arch/"stage", request.record, request.output)
             row = dict(platform="dsm", architecture=arch, path=str(request.output), sha256=digest)
             check["artifact"](row, revision, tree, hashes[arch], None)
             row["path"] = str(output/name)
@@ -65,12 +111,17 @@ def build(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--native-version", action=builder.PairInput, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--native-version", action=builder.PairInput)
+    mode.add_argument("--reviewed-stages", type=Path, action=builder.PairInput,
+                      help="assemble from both reviewed prepare-pair directories without rechecking Go provenance")
     for arch in ("amd64","arm64"):
         parser.add_argument("--"+arch, nargs=2, action=builder.PairInput, required=True, metavar=("REVIEW_JSON","APPROVED_SHA256"))
-    for name in ("icons","output"):
-        parser.add_argument("--"+name, type=Path, action=builder.PairInput, required=True)
+    parser.add_argument("--icons", type=Path, action=builder.PairInput)
+    parser.add_argument("--output", type=Path, action=builder.PairInput, required=True)
     args = parser.parse_args(argv)
+    if (args.icons is None) != (args.native_version is None):
+        parser.error("--icons is required only with --native-version")
     try:
         build(args)
         print("dsm_pair_sha256", check["sha"](args.output/"dsm-pair.json"))

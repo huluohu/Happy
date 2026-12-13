@@ -310,6 +310,89 @@ class Pair(unittest.TestCase):
             prepare.prepare(args)
         self.assertFalse(args.output.exists())
 
+    def stages(self):
+        prepare, args = self.prepare_inputs()
+        prepare.prepare(args)
+        cli = ["--reviewed-stages", str(args.output), "--output", str(self.args.output)]
+        for arch in ("amd64", "arm64"):
+            cli.extend(["--"+arch, str(args.output/arch/"review.json"), getattr(self.args, arch)[1]])
+        return args.output, cli
+
+    def test_offline_assembly_matches_pair_and_joins_without_native_build_inputs(self):
+        root, cli = self.stages()
+        other = self.f.base/"reference"
+        pair.build(argparse.Namespace(**{**vars(self.args), "output":other}))
+        (self.root/"bin").rename(self.root/"unavailable")
+        self.f.stage.rename(self.f.stage.with_name("original-icons-unavailable"))
+        with patch.object(self.native, "verified_program", side_effect=AssertionError("unexpected Go input")), \
+                patch.object(self.native, "build_metadata", side_effect=AssertionError("unexpected tool")), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            pair.main(cli)
+        receipt = self.args.output/"dsm-pair.json"
+        self.assertEqual(log.getvalue().strip(), "dsm_pair_sha256 "+self.native.digest(receipt))
+        doc = json.loads(receipt.read_bytes())
+        args = argparse.Namespace(dsm_pair=receipt,dsm_amd64=None,dsm_arm64=None)
+        rows = join["dsm_rows"](args, doc)
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            package = Path(row["path"])
+            self.assertEqual(package.read_bytes(), (other/package.name).read_bytes())
+            self.assertEqual(row["sha256"], self.native.digest(package))
+            pin = doc["binaries"][row["architecture"]]
+            self.assertEqual(join["check"]["artifact"](row, fixture.REV, fixture.TREE, pin, None)["happySHA256"], pin)
+        self.assertFalse(any(root.rglob("*.spk")))
+
+    def test_offline_assembly_rejects_mixed_approvals_and_output_inside_inputs(self):
+        root, cli = self.stages()
+        def reject(command):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                pair.main(command)
+            self.assertFalse(self.args.output.exists())
+        for conflict in (["--native-version", "v1"], ["--icons", str(self.f.stage)], cli[:2]):
+            reject(cli+conflict)
+        reject(cli[:-1]+["0"*64])
+        reject(cli[:3]+[str(root/"results")]+cli[4:])
+        self.assertFalse((root/"results").exists())
+        reject(cli[:5]+[self.args.amd64[0]]+cli[6:])
+        review = root/"arm64/review.json"
+        original = json.loads(review.read_bytes())
+        for change in (dict(tree="f"*40), dict(version="1.2-11")):
+            review.write_text(json.dumps(dict(original, **change)))
+            reject(cli[:-1]+[self.native.digest(review)])
+
+    def test_offline_assembly_refuses_changed_or_reapproved_nonrepository_hooks(self):
+        root, cli = self.stages()
+        review = root/"arm64/review.json"
+        name = "scripts/postinst"
+        hook = review.parent/"stage"/name
+        hook.write_bytes(hook.read_bytes()+b"# changed\n")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            pair.main(cli)
+        self.assertFalse(self.args.output.exists())
+        record = json.loads(review.read_bytes())
+        record["files"][name] = self.native.digest(hook)
+        review.write_text(json.dumps(record))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            pair.main(cli[:-1]+[self.native.digest(review)])
+        self.assertFalse(self.args.output.exists())
+
+    def test_offline_assembly_rejects_inconsistent_reviewed_icons(self):
+        root, cli = self.stages()
+        name = "PACKAGE_ICON.PNG"
+        icon = root/"arm64"/"stage"/name
+        compress = fixture.zlib.compress
+        with patch.object(fixture.zlib, "compress", lambda data: compress(data, 1)):
+            alternate = fixture.image(64)
+        self.assertNotEqual(icon.read_bytes(), alternate)
+        icon.write_bytes(alternate)
+        review = root/"arm64/review.json"
+        record = json.loads(review.read_bytes())
+        record["files"][name] = self.native.digest(icon)
+        review.write_text(json.dumps(record))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            pair.main(cli[:-1]+[self.native.digest(review)])
+        self.assertFalse(self.args.output.exists())
+
     def predecessor(self):
         pair.build(self.args)
         receipt = self.args.output/"dsm-pair.json"
