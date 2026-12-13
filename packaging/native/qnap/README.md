@@ -120,6 +120,28 @@ outside the archive. Both projects are reconstructed and checked before
 the first vendor build; a missing or altered project never falls back to
 a flat input.
 
+On a second clean checkout of that same commit you can instead use the
+two archived projects without recovering the original build machine's
+`bin/` tree. Copy only `amd64-product.json` and `arm64-product.json` from
+`bin/packages/native-evidence/happy-$NATIVE_VERSION/` into a separate
+private directory. Add the following options together to the build command
+above, keeping both original review digests. Obtain both original project
+digests and both record digests independently of the received copies.
+
+```sh
+  --prepared-projects "$ARCHIVED_PROJECTS" \
+  --x86_64-project-sha256 "$APPROVED_X86_PROJECT_SHA256" \
+  --arm_64-project-sha256 "$APPROVED_ARM_PROJECT_SHA256" \
+  --received-evidence "$PRODUCT_RECORDS" \
+  --x86_64-product-record-sha256 "$APPROVED_AMD64_RECORD_SHA256" \
+  --arm_64-product-record-sha256 "$APPROVED_ARM64_RECORD_SHA256"
+```
+
+Use absolute paths and a new output outside all inputs. The pinned Go
+toolchain must be locally available for metadata inspection. The old
+build paths are labels only. No received executable is run. The output
+is still two unsigned fresh-install packages, not an in-place upgrade.
+
 For a local-actor pair, both input forms require the pinned Go toolchain
 to read each reviewed helper's embedded build information from a private
 staged copy. Neither helper is executed. Before the first vendor build,

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build two independently reviewed unsigned fresh-only native QPKGs on Linux amd64."""
 import argparse
+from contextlib import ExitStack
+import stat
 import ctypes
 import json
 import os
@@ -19,7 +21,101 @@ qdk, need = builder.qdk, builder.need
 check = runpy.run_path(str(prepare["ROOT"]/"scripts/verify-platform-cohort.py"))
 
 
+class Received:
+    """Keep the transferred evidence and both projects fixed through publication."""
+
+    def __init__(self, args, stack):
+        self.stack, self.handles = stack, {}
+        root = args.received_evidence
+        need(args.prepared_projects is not None and all(
+             qdk.match(qdk.HASH, getattr(args, t+suffix, None))
+             for t in prepare["TARGETS"] for suffix in ("_project_sha256", "_product_record_sha256")),
+             "both reviewed projects and product records required")
+        need(not any(key in os.environ for key in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")),
+             "expected ordinary source checkout")
+        for directory in (args.review_dir, args.prepared_projects, root):
+            need(directory.is_absolute() and directory.resolve(strict=True) == directory
+                 and not args.output.is_relative_to(directory), "separate canonical transfer inputs required")
+            self.hold(directory, True)
+        need(set(os.listdir(root)) == {"amd64-product.json", "arm64-product.json"},
+             "supply only the two original product records")
+        self.records = {}
+        for target, arch in prepare["TARGETS"].items():
+            self.hold(args.review_dir/target, True)
+            self.hold(args.review_dir/target/"review.json")
+            self.hold(args.prepared_projects/target, True)
+            path = root/(arch+"-product.json")
+            self.hold(path)
+            raw = qdk.read_regular(path, None, 16 << 20)
+            need(qdk.digest(raw) == getattr(args, target+"_product_record_sha256"),
+                 "original product record digest differs")
+            self.records[arch] = native.parse_closed_json(raw)
+        self.check()
+
+    def hold(self, path, directory=False):
+        if path in self.handles:
+            return
+        need(path.resolve(strict=True) == path, "expected canonical transferred path")
+        fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        self.stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        need(not info.st_mode & 0o022 and (stat.S_ISDIR(info.st_mode) if directory else
+             stat.S_ISREG(info.st_mode) and info.st_nlink == 1), "invalid transferred input")
+        self.handles[path] = fd, qdk.stamp(info)
+
+    def check(self):
+        for path, (fd, before) in self.handles.items():
+            need(qdk.stamp(os.fstat(fd)) == before == qdk.stamp(path.lstat())
+                 and path.resolve(strict=True) == path, "transferred input changed")
+
+    def verify(self, request, project, roster, source, arch, version, review):
+        for name in roster:
+            path = request.prepared_project/name
+            for parent in path.parents:
+                if parent == request.prepared_project:
+                    break
+                self.hold(parent, True)
+            self.hold(path)
+        path = project/request.qdk_arch/"bin/happy"
+        pin = review["files"]["happy"]
+        evidence = self.records[arch]
+        # Producer paths are labels only. Reconstruct the exact original
+        # scripts/package.sh build command without opening those locations.
+        relative = f"bin/packages/happy-{version}-linux-{arch}/happy"
+        label = evidence["path"]
+        need(isinstance(label, str) and Path(label).is_absolute() and label.endswith("/"+relative)
+             and str(Path(label)) == label and ".." not in Path(label).parts and "\0" not in label,
+             "unexpected original product path")
+        need(isinstance(evidence["command"], list) and len(evidence["command"]) == 10, "invalid build record")
+        output = evidence["command"][-2]
+        need(output in (relative, label), "unexpected original output")
+        command = ["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true",
+                   "-ldflags", "-s -w", "-o", output, "./cmd/happy"]
+        compiler, settings = native.build_metadata(path, "linux", arch, source, "product")
+        expected = dict(format="happy-native-build-verification-v1", kind="product",
+                        scope="compile-and-metadata-only", **source, command=command,
+                        environment=native.target_environment("linux", arch), exit=0, path=label,
+                        sha256=pin, size=path.stat().st_size, goVersion=compiler, buildSettings=settings)
+        need(native.digest(path) == pin and json.dumps(expected, sort_keys=True) ==
+             json.dumps(evidence, sort_keys=True), "transferred native build record differs")
+
+
 def build(args):
+    if getattr(args, "received_evidence", None) is None:
+        return build_pair(args, None)
+    with ExitStack() as stack:
+        received = Received(args, stack)
+        offline = dict(GOPROXY="off", GONOPROXY="none", GOENV="off", GOFLAGS="", GOWORK="off", GOTELEMETRY="off")
+        for key, value in offline.items():
+            if key in os.environ:
+                stack.callback(os.environ.__setitem__, key, os.environ[key])
+            else:
+                stack.callback(os.environ.pop, key, None)
+            os.environ[key] = value
+        return build_pair(args, received)
+
+
+def build_pair(args, received):
     output, reviews = args.output, args.review_dir
     qdk.output_path(output)
     need(reviews.is_absolute() and reviews.resolve(strict=True) == reviews and
@@ -48,8 +144,9 @@ def build(args):
         profile = (review["version"],review["minimumQTS"],review["format"],shared)
         need(common is None or common == profile, "package versions, profiles or shared files differ")
         common = profile
-        product = native.verified_program(prepare["ROOT"], args.native_version, arch, "product", source)
-        need(product["sha256"] == review["files"]["happy"], "review differs from native product")
+        if received is None:
+            product = native.verified_program(prepare["ROOT"], args.native_version, arch, "product", source)
+            need(product["sha256"] == review["files"]["happy"], "review differs from native product")
         # Check both complete rosters before qbuild. The single-package builder
         # repeats each approved snapshot check immediately before use.
         actor = review["format"] == qdk.ACTOR_FORMAT
@@ -57,16 +154,20 @@ def build(args):
             qdk.approved_inputs(request.input, review)
         else:
             with tempfile.TemporaryDirectory(prefix=".qnap-project-", dir=output.parent) as tmp:
-                project, _, _ = builder.stage_project(request.input, request.prepared_project, review, Path(tmp),
+                project, _, roster = builder.stage_project(request.input, request.prepared_project, review, Path(tmp),
                                                       project_pin=request.project_pin)
+                if received is not None:
+                    received.verify(request, project, roster, source, arch, args.native_version, review)
                 if actor:
                     # A reviewed ELF can still be a stale or fixture launcher.
                     # Inspect the private reviewed copy, never invoke it.
                     prepare["verify_helper"](project/target/"bin"/qdk.ACTOR_HELPER, arch, source,
                                              native.read_go_metadata, review["files"][qdk.ACTOR_HELPER])
         inputs[arch] = request
-        hashes[arch] = product["sha256"]
+        hashes[arch] = review["files"]["happy"]
     need(native.source_identity() == source, "source changed before QDK build")
+    if received is not None:
+        received.check()
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
@@ -90,6 +191,8 @@ def build(args):
         receipt.chmod(0o600)
         for row in rows:
             need(check["sha"](stage/Path(row["path"]).name) == row["sha256"], "package changed before publication")
+        if received is not None:
+            received.check()
         # One publication; never replace a competing output, even an empty directory.
         if rename(-100, os.fsencode(stage), -100, os.fsencode(output), 1) != 0:
             raise OSError(ctypes.get_errno(), "QNAP pair requires renameat2(RENAME_NOREPLACE)")
@@ -99,7 +202,7 @@ class StoreOnce(argparse.Action):
     """A second option must not replace a reviewed input or destination."""
 
     def __call__(self, parser, namespace, values, option_string=None):
-        if getattr(namespace, self.dest) is not None:
+        if getattr(namespace, self.dest, None) is not None:
             parser.error(option_string+" supplied more than once")
         setattr(namespace, self.dest, values)
 
@@ -141,11 +244,19 @@ def parse(argv=None):
     for target in prepare["TARGETS"]:
         parser.add_argument("--"+target+"-project-sha256", action=StoreOnce,
                             help="both original preparation report projectSHA256 pins, only with --prepared-projects")
+    parser.add_argument("--received-evidence", type=Path, action=StoreOnce, default=argparse.SUPPRESS,
+                        help="separate directory of two independently approved native product records")
+    for target in prepare["TARGETS"]:
+        parser.add_argument("--"+target+"-product-record-sha256", action=StoreOnce, default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     pins = [getattr(args, target+"_project_sha256", None) for target in prepare["TARGETS"]]
     if any(pin is not None for pin in pins) and (
             args.prepared_projects is None or not all(qdk.match(qdk.HASH, pin) for pin in pins)):
         parser.error("supply both archived project digests with --prepared-projects")
+    records = [getattr(args, t+"_product_record_sha256", None) for t in prepare["TARGETS"]]
+    if hasattr(args, "received_evidence") or any(value is not None for value in records):
+        if not hasattr(args, "received_evidence") or not all(qdk.match(qdk.HASH, v) for v in pins + records):
+            parser.error("supply the transferred evidence directory and both project and product record digests")
     return args
 
 

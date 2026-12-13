@@ -27,6 +27,7 @@ class PairArguments(unittest.TestCase):
         argv = [arg for key, value in fields.items() for arg in ("--"+key, value)]
         approved = parse(argv)
         self.assertEqual(approved, argparse.Namespace(native_version="v1", review_dir=Path("/reviews"), prepared_projects=None,
+                         x86_64_project_sha256=None, arm_64_project_sha256=None,
                          output=Path("/packages"), qdk_deb=Path("/input.deb"), x86_64="a"*64, arm_64="b"*64))
         self.assertEqual(parse(["--"+k+"="+v for k, v in fields.items()]), approved)
         flags = ["--prepared-projects", "/projects"]
@@ -289,6 +290,96 @@ class NativePair(unittest.TestCase):
                         vendor.assert_not_called()
                     self.assertEqual(seen, [62,183])
                     self.assertFalse(args.output.exists())
+
+    def transferred(self):
+        tool, args = self.fixture_pair()
+        projects, records = self.f.root/"archived", self.f.root/"records"
+        projects.mkdir(mode=0o700)
+        records.mkdir(mode=0o700)
+        cli = ["--native-version", "v1", "--review-dir", str(args.review_dir),
+               "--qdk-deb", str(args.qdk_deb), "--output", str(args.output),
+               "--prepared-projects", str(projects), "--received-evidence", str(records)]
+        for target, arch in pair.TARGETS.items():
+            base = args.review_dir/target
+            pin = getattr(args, target)
+            review = pair.qdk.review(base/"review.json", pin)
+            files = pair.qdk.approved_inputs(base/"input", review)
+            roster = pair.qdk.write_project(projects/target, self.f.root/("future-"+target), base/"input", files, review)
+            original = pair.native.record_path(self.root, "v1", arch, "product")
+            obj = json.loads(original.read_bytes())
+            obj["command"] = ["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true",
+                              "-ldflags", "-s -w", "-o", f"bin/packages/happy-v1-linux-{arch}/happy", "./cmd/happy"]
+            raw = pair.native.json_bytes(obj)
+            (records/original.name).write_bytes(raw)
+            cli.extend(["--"+target+"-review-sha256", pin,
+                        "--"+target+"-project-sha256", pair.qdk.project_digest(roster),
+                        "--"+target+"-product-record-sha256", fixture.digest(raw)])
+            (base/"input").rename(self.f.root/("offline-"+target))
+        (self.root/"bin").rename(self.f.root/"offline-build")
+        return tool, cli
+
+    def test_transferred_project_rebuilds_both_without_old_build_host(self):
+        tool, cli = self.transferred()
+        args = tool["parse"](cli)
+        with patch.object(pair.native, "verified_program", side_effect=AssertionError("old host")), \
+                patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture) as pack:
+            tool["build"](args)
+        self.assertEqual([call.args[-1] for call in pack.call_args_list], list(pair.TARGETS))
+        receipt = args.output/"qnap-pair.json"
+        result = tool["verify_received"](tool["parse"]([
+            "--verify", "--pair", str(receipt), "--receipt-sha256", fixture.digest(receipt.read_bytes()),
+            "--revision", fixture.REV, "--tree", fixture.TREE, "--version", "1.0.0",
+            "--minimum-qts", "5.2.0", "--amd64-sha256", self.args.x86_64, "--arm64-sha256", self.args.arm_64]))
+        self.assertFalse(result["installed"] or result["signatureVerified"])
+        self.assertEqual(set(result["packagesSHA256"]), {"amd64", "arm64"})
+
+    def test_transferred_requires_both_reviews_projects_and_build_records_before_qdk(self):
+        tool, cli = self.transferred()
+        with patch("sys.stderr", new=io.StringIO()):
+            for key in ("--prepared-projects", "--received-evidence", "--x86_64-project-sha256",
+                        "--arm_64-product-record-sha256", "--x86_64-review-sha256"):
+                pos = cli.index(key)
+                with self.assertRaises(SystemExit):
+                    tool["parse"](cli[:pos]+cli[pos+2:])
+                with self.assertRaises(SystemExit):
+                    tool["parse"](cli+cli[pos:pos+2])
+        for suffix in ("-review-sha256", "-project-sha256", "-product-record-sha256"):
+            other = cli.copy()
+            other[cli.index("--arm_64"+suffix)+1] = cli[cli.index("--x86_64"+suffix)+1]
+            with self.assertRaises(ValueError):
+                tool["build"](tool["parse"](other))
+        args = tool["parse"](cli)
+        path = args.received_evidence/"arm64-product.json"
+        original = path.read_bytes()
+        for changes in (dict(sourceDateEpoch=2), dict(kind="helper"), dict(command=["unreviewed"]),
+                        dict(path="/unrelated/happy"), dict(buildSettings={}), dict(sourceTree="e"*40)):
+            raw = pair.native.json_bytes(dict(json.loads(original), **changes))
+            path.write_bytes(raw)
+            with patch.object(args, "arm_64_product_record_sha256", fixture.digest(raw)), self.assertRaises(ValueError):
+                tool["build"](args)
+        path.write_bytes(original)
+        self.extra = "\tbuild\t-tags=fixture\n"
+        with self.assertRaises(ValueError):
+            tool["build"](args)
+        tool["builder"].vendor.assert_not_called()
+        self.assertFalse(args.output.exists())
+
+    def test_transferred_late_identical_replacements_never_publish(self):
+        tool, cli = self.transferred()
+        args = tool["parse"](cli)
+        for path in (args.received_evidence/"amd64-product.json", args.review_dir/"arm_64/review.json",
+                     args.prepared_projects/"x86_64/x86_64/bin/happy"):
+            def replace(work, project, out, target):
+                self.wrap_fixture(work, project, out, target)
+                if target == "arm_64":
+                    old = path.rename(self.f.root/("retained-"+path.name))
+                    path.write_bytes(old.read_bytes())
+                    path.chmod(old.stat().st_mode & 0o777)
+            with patch.object(tool["builder"], "invoke", side_effect=replace) as pack, \
+                    self.assertRaisesRegex(ValueError, "transferred input changed"):
+                tool["build"](args)
+            self.assertEqual(pack.call_count, 2)
+            self.assertFalse(args.output.exists())
 
     def test_rebuild_archived_pair_checks_both_before_vendor_and_never_falls_back(self):
         tool, args = self.fixture_pair()
