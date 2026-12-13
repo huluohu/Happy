@@ -149,6 +149,39 @@ accessed. This option does not accept two separate single-package receipts.
 The pair is unsigned and fresh-only. A reviewed optional local actor is
 not a QTS service integration. Nothing is installed or started.
 
+## Compare externally signed offline packages to the fresh pair
+
+Use this optional Linux command **only** for the [QDK 2.5.4 offline
+`--add-code-signing` format](https://github.com/qnap-dev/QDK/blob/b4defae2a49fb61a1d2eb8705114e65694281ef5/shared/bin/qbuild#L1705-L1848).
+Keep the complete original unsigned pair in its private directory as described above.
+In a second directory put only the two signed files, with unchanged basenames.
+Supply absolute paths and independent approvals for the original receipt, the
+source, both Happy executables, both complete signed packages, version and
+minimum QTS. Supply the independently approved **public** root and publisher
+certificates in separate canonical PEM files, each with the SHA-256 of its DER.
+Do not supply a private key. This narrowly supports a directly issued single
+code-signing certificate, attached S/MIME, no extra certificates or signers,
+and a trusted `/usr/bin/openssl` with the [`codesign` verification
+purpose](https://docs.openssl.org/3.5/man1/openssl-verification-options/).
+
+```sh
+python3 -IBS packaging/native/qnap/verify-offline-pair.py \
+  --pair "$RECEIVED/qnap-pair.json" --receipt-sha256 "$APPROVED_QNAP_PAIR_SHA256" \
+  --signed-dir "$SIGNED_PAIR" --revision "$APPROVED_COMMIT" --tree "$APPROVED_TREE" \
+  --version "$QPKG_VERSION" --minimum-qts "$MINIMUM_QTS" \
+  --amd64-sha256 "$APPROVED_AMD64_ELF_SHA256" --arm64-sha256 "$APPROVED_ARM64_ELF_SHA256" \
+  --amd64-signed-sha256 "$APPROVED_X86_QPKG_SHA256" --arm64-signed-sha256 "$APPROVED_ARM_QPKG_SHA256" \
+  --root-ca "$PUBLIC_ROOT_PEM" --root-ca-der-sha256 "$APPROVED_ROOT_DER_SHA256" \
+  --signer "$PUBLIC_PUBLISHER_PEM" --signer-der-sha256 "$APPROVED_PUBLISHER_DER_SHA256"
+```
+
+The legacy CMS covers a **SHA-1** digest, not a SHA-256 package binding.
+The separate whole-file SHA-256 approvals and byte comparison are mandatory.
+The JSON is an offline comparison only. It does not validate QNAP's proprietary
+trailer checksum, revocation status, QNAP endorsement, release authorization,
+App Center installation or upgrades. It is not a replacement for unsigned cohort inputs.
+This command never runs QDK, a package script or an installer.
+
 ## Build one fresh-only native QPKG
 
 On a non-root Linux x86-64 build host with Python 3.11+, Debian
