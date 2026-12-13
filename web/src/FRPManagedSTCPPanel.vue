@@ -199,6 +199,10 @@ function dismiss() {
 // Keep the exact POST response for this mounted owner session. After a
 // lost reply only a full, same-run receipt can supplement the ledger.
 let retired: State | undefined;
+// A lost enroll reply and a read still showing "new" cannot establish
+// that the original initialization never reached the owner controller.
+let pendingEnrollment = "";
+let detachedSession = "";
 let receiving = false;
 let refreshAfterReceipt = false;
 function valid(c: AbortController) {
@@ -207,6 +211,7 @@ function valid(c: AbortController) {
 function sameOwner(c: AbortController) {
   return (
     c === scope &&
+    props.session !== detachedSession &&
     !c.signal.aborted &&
     /^https:\/\/127\.0\.0\.1:\d+$/.test(window.location.origin) &&
     /^[a-f0-9]{64}$/.test(props.owner) &&
@@ -344,15 +349,16 @@ async function send(kind: "read" | "review" | "confirm") {
               : {}),
           });
     const retiring = kind === "confirm" && selected === "retire";
-    // A start includes a reviewed resume. Do not abort it on backgrounding
-    // or race an in-flight launch with a foreground snapshot of the old ledger.
-    const launching = kind === "confirm" && selected === "start";
-    if (launching || retiring) receiving = true;
+    // All three owner mutations can outlive a background transition.
+    // Wait for the dispatched request before a foreground ledger read.
+    const enrolling = kind === "confirm" && selected === "enroll";
+    if (kind === "confirm") receiving = true;
     if (retiring) retired = undefined;
     const signal = AbortSignal.any([
       c.signal,
       AbortSignal.timeout(kind === "confirm" ? 48000 : 10000),
     ]);
+    if (enrolling) pendingEnrollment = before!.digest;
     const response = await fetch("/api/" + route, {
       method: body ? "POST" : "GET",
       body,
@@ -368,7 +374,8 @@ async function send(kind: "read" | "review" | "confirm") {
     });
     if ([401, 403, 404, 409].includes(response.status)) {
       if (c !== scope) return;
-      if (launching) refreshAfterReceipt = false;
+      if (!retiring) refreshAfterReceipt = false;
+      if (response.status !== 409) pendingEnrollment = "";
       dropPair();
       if (!sameOwner(c)) return;
       // The native owner route may be temporarily unavailable after a
@@ -382,6 +389,7 @@ async function send(kind: "read" | "review" | "confirm") {
           !signal.aborted &&
           valid(c)
         ) {
+          if (enrolling) pendingEnrollment = "";
           observedOwner = true;
           retryRead.value = true;
         }
@@ -396,7 +404,7 @@ async function send(kind: "read" | "review" | "confirm") {
         : await response.json();
     if (signal.aborted) throw Error();
     if (retiring && sameOwner(c)) retired = result;
-    if ((launching || retiring) && refreshAfterReceipt) return;
+    if (kind === "confirm" && refreshAfterReceipt) return;
     if (!valid(c)) return;
     if (kind === "read") {
       if (result.status === "prepare" || result.status === "prepared") {
@@ -438,6 +446,15 @@ async function send(kind: "read" | "review" | "confirm") {
         ].includes(result.status)
       )
         throw Error();
+      if (pendingEnrollment && result.digest === pendingEnrollment) {
+        if (result.status === "new") {
+          state.value = undefined;
+          message.value = undefined;
+          retryRead.value = true;
+          return;
+        }
+        if (result.status !== "unconfirmed") pendingEnrollment = "";
+      }
       if (
         retired &&
         (result.status !== "recorded" ||
@@ -490,6 +507,7 @@ async function send(kind: "read" | "review" | "confirm") {
         result.version !== before!.version + (selected === "retire" ? 1 : 0)
       )
         throw Error();
+      if (enrolling) pendingEnrollment = "";
       const resumed = before!.status === "resume";
       state.value = {
         ...before!,
@@ -546,7 +564,15 @@ function visibilityChanged() {
 }
 watch(
   () => [props.owner, props.session],
-  () => {
+  ([owner, session], [previousOwner, previousSession]) => {
+    if (
+      pendingEnrollment &&
+      owner !== previousOwner &&
+      session === previousSession
+    )
+      detachedSession = props.session;
+    if (props.session !== detachedSession) detachedSession = "";
+    pendingEnrollment = "";
     receiving = refreshAfterReceipt = false;
     dropPair();
     reset();
@@ -561,6 +587,7 @@ onUnmounted(() => {
   document.removeEventListener("visibilitychange", visibilityChanged);
   receiving = refreshAfterReceipt = false;
   retired = undefined;
+  pendingEnrollment = detachedSession = "";
   scope.abort();
   dismiss();
 });
@@ -642,15 +669,21 @@ defineExpose({ retirements });
           <dl class="fields">
             <div>
               <dt id="stcp-resume-retired-label">{{ t[17] }}</dt>
-              <dd><bdi id="stcp-resume-retired">{{ state.service }}</bdi></dd>
+              <dd>
+                <bdi id="stcp-resume-retired">{{ state.service }}</bdi>
+              </dd>
             </div>
             <div v-if="state.version === 2">
               <dt id="stcp-resume-eligible-label">{{ t[18] }}</dt>
-              <dd><bdi id="stcp-resume-eligible">{{ state.otherService }}</bdi></dd>
+              <dd>
+                <bdi id="stcp-resume-eligible">{{ state.otherService }}</bdi>
+              </dd>
             </div>
           </dl>
         </div>
-        <strong v-else>{{ title }}: <bdi>{{ state.service }}</bdi></strong>
+        <strong v-else
+          >{{ title }}: <bdi>{{ state.service }}</bdi></strong
+        >
         <button
           id="stcp-confirm"
           type="button"
