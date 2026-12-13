@@ -391,7 +391,7 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
    每次限时 12 秒，超时再给一秒结束检查；探测本机管理端点前后都要求 procd 的
    `happy instance1` 报告正在运行。未就绪会返回非零，但不会自动停服、重启或回滚；
    先检查 `status` 和 `health`，不要把失败当作已停机。禁用时仍不启动、不探测。
-   检查通过不证明是本次新建的进程，也不证明后续持续可用。启动后，由获准管理员在设备上
+   启用时检查通过仅说明按相同配置和挂载计划探测到服务可用。原实例也可能继续应答；这不证明本次注册成功、进程已替换、监听归属或持续可用。启动后，由获准管理员在设备上
    分别读取两次 `ubus call service list '{"name":"happy"}'` 的成功结果，保存为私有采集文件。
    可在 Linux 管理工作站用 [注册核对工具](verify-mounted-procd-registration.py)
    `python3 verify-mounted-procd-registration.py --split --port "$APPROVED_PORT" "$FIRST_CAPTURE" "$SECOND_CAPTURE"`

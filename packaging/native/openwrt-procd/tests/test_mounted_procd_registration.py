@@ -65,6 +65,14 @@ start_service
                 refused = self.invoke(before, after, split=requested)
                 self.assertEqual((refused.returncode, refused.stdout), (1, ""))
 
+    def test_existing_same_endpoint_without_enrollment_flag_is_not_split_registration(self):
+        # Both samples report the same running PID, matching endpoint and
+        # daemon command except for the required enrolled-media argument.
+        prior = scope(running=True, pid=177)
+        del prior["happy"]["instances"]["instance1"]["exit_code"]
+        result = self.invoke(prior, prior, split=True)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+
     def test_exact_registered_stopped_has_no_readiness_receipt(self):
         result = self.invoke(scope(), scope())
         self.assertEqual(result.returncode, 0, result.stderr)

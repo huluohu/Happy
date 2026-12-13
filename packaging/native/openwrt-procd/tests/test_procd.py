@@ -104,21 +104,44 @@ timeout() {
         [ "$TEST_HEALTH_MODE" != no-timeout ]
         return
     fi
-    [ "$*" = "-k 1 12 /etc/init.d/happy health" ] || return 125
+    [ "$1 $2 $3 $4 $5" = "-k 1 12 /etc/init.d/happy health" ] || return 125
+    shift 5
+    case "$#" in
+        0) ;; # Earlier init: no plan binding. Still exercise actual old behavior.
+        1) [ "${#1}" = 64 ] || return 125; case "$1" in *[!0-9a-f]*) return 125;; esac ;;
+        *) return 125 ;;
+    esac
     checks=$((checks + 1))
     case "$TEST_HEALTH_MODE" in
         delayed) [ "$checks" -gt 1 ] || return 124;;
         timeout) return 124;;
         health-drift) TEST_PLAN_DRIFT=disabled;;
+        handoff-port) TEST_PORT=18008;;
+        handoff-protocol) TEST_TRANSPORT=http;;
+        handoff-files) TEST_FILES_UUID=aceeae14-5755-42ed-8874-abf44d347250;;
+        handoff-app-remount) TEST_APP_MOUNT_ID=37;;
+        handoff-files-remount) TEST_FILES_MOUNT_ID=38;;
+        retry-port) [ "$checks" -gt 1 ] || return 124; TEST_PORT=18008;;
         empty) TEST_MANAGER_STATE='active with no instances';;
     esac
-    (health)
+    (health "$@")
 }
 sleep() { [ "$*" = 1 ]; }
 stock_rc_start_shape() {
     # rc.common dispatches start_service before closing its procd request,
     # then uses service_started for the visible exit status.
     start_service "$@"
+    case "$TEST_HEALTH_MODE" in
+        prior-running|prior-rebound)
+            # A prior instance still answers at the same endpoint. Model an
+            # unsuccessful service set masked by the stock JSON cleanup.
+            TEST_MANAGER_STATE=running
+            if [ "$TEST_HEALTH_MODE" = prior-rebound ]; then
+                TEST_FILES_UUID=aceeae14-5755-42ed-8874-abf44d347250
+            fi
+            false
+            ;;
+    esac
     :
     if command -v service_started >/dev/null; then service_started; else return 90; fi
     result=$?
@@ -287,30 +310,58 @@ status "$@"
                     if status:
                         self.assertIn("readiness not confirmed", result.stderr)
 
+    def test_start_does_not_confirm_a_different_valid_plan(self):
+        for case in ("handoff-port", "handoff-protocol", "handoff-files", "handoff-app-remount",
+                     "handoff-files-remount", "retry-port"):
+            with self.subTest(case=case):
+                result = invoke("1", "17007", storage="mounted", transport="https",
+                                files_uuid="31cc1034-7667-4a23-81e6-cd8fbbd36510",
+                                action="stock_rc_start_shape", health_mode=case, expected_checks=2)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("readiness not confirmed", result.stderr)
+                self.assertEqual(result.stdout.splitlines().count("open"), 1)
+                self.assertEqual(result.stdout.splitlines().count("close"), 1)
+
+    def test_existing_endpoint_availability_is_not_a_new_registration_ack(self):
+        # The same running status and successful listener can outlive a failed
+        # manager request. Accept availability for an unchanged plan, but not
+        # after a different, otherwise valid files disk is now selected.
+        for case, code, checks in (("prior-running", 0, 1), ("prior-rebound", 1, 2)):
+            with self.subTest(case=case):
+                got = invoke("1", "17007", storage="mounted", transport="https",
+                             files_uuid="31cc1034-7667-4a23-81e6-cd8fbbd36510",
+                             action="stock_rc_start_shape", health_mode=case, expected_checks=checks)
+                self.assertEqual(got.returncode, code, got.stderr)
+                self.assertEqual(got.stdout.splitlines().count("open"), 1)
+                self.assertEqual(got.stdout.splitlines().count("close"), 1)
+                self.assertIn("--listen|127.0.0.1:17007|", got.stdout)
+                if code:
+                    self.assertIn("readiness not confirmed", got.stderr)
+
     def test_start_timeout_executes_health_only_and_rechecks_named_instance(self):
         with tempfile.TemporaryDirectory() as tmp:
             trace = Path(tmp) / "trace"
             child = Path(tmp) / "health.sh"
             child.write_text(r"""
 . "$HAPPY_INIT"
-[ "$#" = 1 ] && [ "$1" = health ] || exit 2
-happy_service_context() { enabled=1 port=16666 management_transport=http; }
+[ "$#" = 2 ] && [ "$1" = health ] && [ "$2" = "$PIN" ] || exit 2
+happy_service_context() { enabled=1 port=16666 management_transport=http happy_plan="$PIN"; }
 _procd_status() { echo "status $*" >> "$TRACE"; echo running; }
 happy_probe() { echo "probe $*" >> "$TRACE"; }
-health
+health "$2"
 """)
             script = r"""
 . "$HAPPY_INIT"
-happy_start=requested
+happy_start=p:$PIN
 timeout() {
-    [ "$#" = 5 ] && [ "$4" = /etc/init.d/happy ] || return 1
-    command timeout "$1" "$2" "$3" sh "$CHILD" "$5"
+    [ "$#" = 6 ] && [ "$4" = /etc/init.d/happy ] || return 1
+    command timeout "$1" "$2" "$3" sh "$CHILD" "$5" "$6"
 }
 service_started
 """
             result = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
                                     env={**os.environ, "HAPPY_INIT": str(SCRIPT), "CHILD": str(child),
-                                         "TRACE": str(trace)}, timeout=5)
+                                         "TRACE": str(trace), "PIN": "a" * 64}, timeout=5)
             self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
             self.assertEqual(trace.read_text().splitlines(), [
                 "status happy instance1", "probe --healthcheck --listen 127.0.0.1:16666",
