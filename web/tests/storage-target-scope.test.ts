@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { harness, flush } from "./auth-static-harness.ts";
+import { harness, flush, type N } from "./auth-static-harness.ts";
 import { storageCapacityMessages } from "../src/storage-capacity-locales.ts";
 
+const text = (n: N): string => (n.text ?? "") + n.children.map(text).join("");
 const sample = {
   schema: 1,
   target: "management_data",
@@ -57,11 +58,61 @@ for (const [locale, warning] of [
     const announce = h.id("storage-preflight-result");
     // Accessibility path: the live result itself must retain target context,
     // even without having heard the names of the preceding headings.
-    assert.match(announce.text ?? "", new RegExp(target.text ?? "missing"));
+    assert.match(text(announce), new RegExp(target.text ?? "missing"));
     assert.match(
       h.id("storage-preflight-help").text ?? "",
       new RegExp(warning),
     );
     assert.equal(count, 1);
   });
+}
+
+for (const transition of ["refresh", "owner", "permission"]) {
+  test(
+    "storage file picker cannot overwrite a newer sample after " + transition,
+    async (t) => {
+      const h = harness(async () => assert.fail("local estimate only"));
+      let reads = 0;
+      const m = h.mount("StorageCapacityView.vue", {
+        sessionStamp: "a".repeat(64),
+        ownerStamp: "b".repeat(64),
+        identityVersion: 2,
+        canRead: true,
+        locale: "en",
+        request: async () => {
+          reads++;
+          return sample;
+        },
+      });
+      t.after(() => m.app.unmount());
+      await flush();
+      const previous = h.id("storage-preflight-file").props.onChange;
+      if (transition === "owner") m.props.ownerStamp = "c".repeat(64);
+      else if (transition === "permission") {
+        m.props.canRead = false;
+        await flush();
+        m.props.canRead = true;
+      } else await h.id("storage-refresh").props.onClick();
+      await flush();
+      assert.equal(reads, 2);
+      const current = h.id("storage-preflight-file").props.onChange;
+      current({ currentTarget: { files: [{ size: 2049 }], value: "new" } });
+      await flush();
+      assert.equal(h.id("storage-capacity-shortfall").text, "1 B");
+      let touched = false;
+      const old = {
+        get files() {
+          touched = true;
+          return [{ size: 8 }];
+        },
+        value: "old",
+      };
+      previous({ currentTarget: old });
+      await flush();
+      assert.equal(old.value, "");
+      assert.equal(touched, false, "never inspect a previous selection");
+      assert.equal(h.id("storage-capacity-shortfall").text, "1 B");
+      assert.equal(reads, 2);
+    },
+  );
 }

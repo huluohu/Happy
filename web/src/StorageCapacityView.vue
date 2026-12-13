@@ -46,18 +46,25 @@ const allowed = computed(
     Number.isSafeInteger(props.identityVersion) &&
     props.identityVersion >= 0,
 );
-function estimateFileCapacity(event: Event) {
-  selection.value = null;
+// A native picker can finish after a refresh or an identity change. Bind
+// its result to the exact observation, even if the next sample is identical.
+const estimateFileCapacity = computed(() => {
+  const observed = report.value;
+  return (event: Event) => estimate(event, observed);
+});
+function estimate(event: Event, observed: StorageCapacityReport | null) {
   const input = event.currentTarget as HTMLInputElement;
   if (
     !mounted ||
     !allowed.value ||
     reading.value ||
-    report.value?.status !== "observed"
+    report.value?.status !== "observed" ||
+    report.value !== observed
   ) {
     input.value = "";
     return;
   }
+  selection.value = null;
   try {
     const files = input.files;
     if (!files?.length) return;
@@ -326,7 +333,7 @@ const occupancy = computed(() =>
           type="file"
           multiple
           aria-describedby="storage-preflight-help"
-          @change="estimateFileCapacity"
+          v-on="{ change: estimateFileCapacity }"
         />
         <p role="status" class="technical-wrap">
           <span v-if="preflight" id="storage-preflight-result">
