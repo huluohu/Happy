@@ -13,10 +13,14 @@ type localRetirement struct {
 // Record and ticket fields are guarded by Server.mu. A record never holds
 // a connection open. A missing acknowledgement cannot be replaced by a
 // later owner, or inferred from a disconnected transport.
-type retirementRecord struct{ remaining int }
+type retirementRecord struct {
+	remaining int
+	dataOnly  bool
+}
 type localTicket struct {
-	record *retirementRecord
-	queued bool
+	record   *retirementRecord
+	expected int
+	queued   bool
 }
 
 func (c *conn) completeRetirementTicket(r localRetirement, outcome sessionDrain) {
@@ -79,14 +83,18 @@ func (c *conn) applyLocalRetirements(next localRetirement, waitFrames func()) {
 		}
 		c.mu.Unlock()
 		outcome := drainJoined
-		for _, id := range ids {
-			sess := c.sessions[id]
-			if c.endSession(id) != drainJoined {
-				outcome = drainUnconfirmed
+		if next.ticket != nil && next.ticket.record.dataOnly {
+			outcome = c.drainAccountData(ids, next.ticket.expected)
+		} else {
+			for _, id := range ids {
+				sess := c.sessions[id]
+				if c.endSession(id) != drainJoined {
+					outcome = drainUnconfirmed
+				}
+				// No protocol response is owed for an administrative retirement.
+				// endSession joined this session's final protected writes.
+				sess.wipe()
 			}
-			// No protocol response is owed for an administrative retirement.
-			// endSession joined this session's final protected writes.
-			sess.wipe()
 		}
 		c.completeRetirementTicket(next, outcome)
 		if i+1 == maxLocalRetirementPending {

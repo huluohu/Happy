@@ -328,6 +328,12 @@ func (c *conn) endSession(sid uint64) sessionDrain {
 	c.mu.Lock()
 	ended := c.claimSessionWaitsLocked(sid)
 	sess := c.sessions[sid]
+	// Only the serialized owner ends sessions. Do not retain a session or
+	// keys; account for the interval in which it is no longer registered
+	// but earlier work and backend Close may still be in progress.
+	if sess != nil {
+		c.endingUser = sess.user
+	}
 	delete(c.sessions, sid)
 	last := len(c.sessions) == 0
 	c.mu.Unlock()
@@ -348,6 +354,9 @@ func (c *conn) endSession(sid uint64) sessionDrain {
 		// unauthenticated again, with the clock started over.
 		c.markUnauthenticated()
 	}
+	c.mu.Lock()
+	c.endingUser = ""
+	c.mu.Unlock()
 	return outcome
 }
 

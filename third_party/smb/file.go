@@ -318,7 +318,11 @@ func (c *conn) closeFile(h header, body []byte) ([]byte, error) {
 	if of == nil {
 		return errorResponse(h, statusFileClosed), nil
 	}
-	c.closeOpen(of)
+	if !c.closeOpen(of) {
+		if se := c.sessions[h.sessionID]; se != nil {
+			se.incompleteClose = true
+		}
+	}
 
 	b := append(responseTo(h, statusSuccess), make([]byte, 60)...)
 	rb := b[headerLen:]
@@ -330,16 +334,21 @@ func (c *conn) closeFile(h header, body []byte) ([]byte, error) {
 
 // closeOpen is everything that closing a handle does: CLOSE, and a LOGOFF that
 // takes the session's handles with it.
-func (c *conn) closeOpen(of *openFile) {
+func (c *conn) closeOpen(of *openFile) bool {
+	ok := true
 	if of.f != nil {
-		of.f.Close()
+		if of.f.Close() != nil {
+			ok = false
+		}
 	}
 	if _, held := c.files[of.id]; held {
 		c.nOpen.Add(-1)
 	}
 	delete(c.files, of.id)
 	of.share.locks.releaseAll(of.id)
-	c.cancelForFile(of.id)
+	if c.cancelForFile(of.id) {
+		ok = false
+	}
 	defer of.share.changing()() // the file may go with the handle
 	// The listing this handle was paging through goes with it. It holds a Stat
 	// for every entry in the directory, and a client that opens and closes
@@ -347,16 +356,23 @@ func (c *conn) closeOpen(of *openFile) {
 	// otherwise leave one behind each time.
 	delete(c.searches, of.id)
 	if !of.deleteOnClose {
-		c.restorePinned(of) // a time the client froze survives the close
+		if !c.restorePinned(of) {
+			ok = false
+		} // a time the client froze survives the close
 	}
 	if of.deleteOnClose && !of.ro {
 		if of.dir {
-			of.share.fsys.DeleteDir(of.path)
+			if of.share.fsys.DeleteDir(of.path) != nil {
+				ok = false
+			}
 		} else {
-			of.share.fsys.DeleteFile(of.path)
+			if of.share.fsys.DeleteFile(of.path) != nil {
+				ok = false
+			}
 		}
 		of.share.notify(of.path, actionRemoved)
 	}
+	return ok
 }
 
 func (c *conn) read(h header, body []byte) ([]byte, error) {

@@ -176,3 +176,42 @@ test("SMB receipt requests send only the exact account, never confirm or retry a
     "/api/smb-local/retire/receipt",
   ]);
 });
+
+test("SMB data-only access requires an explicit live capability and a distinct exact receipt", async () => {
+  const { decodeSMBDataAccess, decodeSMBRetirement } = await import(
+    "../src/smb-native-api.ts"
+  );
+  const status = {
+    enabled: true,
+    listening: true,
+    readOnly: true,
+    signingRequired: true,
+    share: "happy",
+    address: "127.0.0.1:1445",
+    revokeDataAccess: true,
+  };
+  assert.deepEqual(decodeNativeSMBStatus(status), status);
+  for (const bad of [
+    { ...status, listening: false },
+    { ...status, revokeDataAccess: false },
+    { ...status, revokeDataAccess: 1 },
+    { ...status, revocationAffectedAccounts: 1 },
+  ])
+    assert.throws(() => decodeNativeSMBStatus(bad));
+  for (const state of ["pending", "retry", "settled"]) {
+    const code = state === "settled" ? 200 : 202;
+    const hard = { state, untilRestart: true };
+    const data = { ...hard, operation: "revoke-data-access" };
+    assert.equal(decodeSMBDataAccess(code, data), state);
+    assert.throws(() => decodeSMBRetirement(code, data));
+    for (const bad of [
+      hard,
+      { ...data, operation: "retire" },
+      { ...data, untilRestart: false },
+      { ...data, account: "alice" },
+      { ...data, state: "unknown" },
+    ])
+      assert.throws(() => decodeSMBDataAccess(code, bad));
+    assert.throws(() => decodeSMBDataAccess(code === 200 ? 202 : 200, data));
+  }
+});

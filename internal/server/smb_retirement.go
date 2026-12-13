@@ -23,7 +23,33 @@ const (
 	smbRetireExecute = "/api/smb-local/retire/execute"
 )
 
+const (
+	smbDataReceipt = "/api/smb-local/revoke-data-access/receipt"
+	smbDataPreview = "/api/smb-local/revoke-data-access/preview"
+	smbDataExecute = "/api/smb-local/revoke-data-access/execute"
+)
+
+func smbDataFreezePath(path string) bool {
+	return path == smbDataPreview || path == smbDataExecute || path == smbDataReceipt
+}
+
+type nativeSMBDataFreeze struct {
+	freeze, observe func(string) (smb.LocalDataFreezeState, error)
+	owner           map[string]string
+}
+
+// Optional. Only the enrolled TLS management server can attach the matching
+// data controls before serving. Never substitute a transport shutdown.
+func (s *Server) ConfigureNativeSMBDataFreeze(freeze, observe func(string) (smb.LocalDataFreezeState, error)) error {
+	if !s.requireTLS || s.smbControl == nil || s.smbControl.data != nil || freeze == nil || observe == nil {
+		return errors.New("smb_native_profile_invalid")
+	}
+	s.smbControl.data = &nativeSMBDataFreeze{freeze: freeze, observe: observe, owner: make(map[string]string)}
+	return nil
+}
+
 type nativeSMBControl struct {
+	data    *nativeSMBDataFreeze
 	retire  func(string) (smb.LocalAccountRetirementState, error)
 	observe func(string) (smb.LocalAccountRetirementState, error)
 	mu      sync.Mutex
@@ -50,16 +76,21 @@ func (s *Server) smbRetirementOwner(r *http.Request) (core.Principal, bool) {
 
 // No account registry or credentials are returned. A review is scoped to a
 // single running management instance, enrolled owner, login and exact name.
-func (s *Server) smbReview(p core.Principal, account, expiry string) string {
+func (s *Server) smbReview(p core.Principal, account, expiry string, dataOnly bool) string {
 	mac := hmac.New(sha256.New, s.stampKey[:])
-	io.WriteString(mac, "smb-retire-until-restart-v1:"+s.ownerStamp(p)+":"+s.sessionStamp(p)+":"+account+":"+expiry)
+	scope := "smb-retire-until-restart-v1:"
+	if dataOnly {
+		scope = "smb-revoke-data-until-restart-v1:"
+	}
+	io.WriteString(mac, scope+s.ownerStamp(p)+":"+s.sessionStamp(p)+":"+account+":"+expiry)
 	return expiry + "." + hex.EncodeToString(mac.Sum(nil))
 }
 
 func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 	reject := func(code int) { fileServerProblem(w, code, "smb_retirement_unavailable") }
 	c := s.smbControl
-	if c == nil || !s.requireTLS || r.TLS == nil {
+	dataOnly := smbDataFreezePath(r.URL.Path)
+	if c == nil || (dataOnly && c.data == nil) || !s.requireTLS || r.TLS == nil {
 		reject(404)
 		return
 	}
@@ -117,12 +148,16 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().Unix()
-	if r.URL.Path == smbRetirePreview || r.URL.Path == smbRetireReceipt {
+	if r.URL.Path == smbRetirePreview || r.URL.Path == smbRetireReceipt || r.URL.Path == smbDataPreview || r.URL.Path == smbDataReceipt {
 		var input struct {
 			Account string `json:"account"`
 		}
 		if !decodeWebDAVControl(raw, &input) || !core.ValidNativeSMBAccount(input.Account) {
 			reject(400)
+			return
+		}
+		if r.URL.Path == smbDataReceipt {
+			c.dataResult(w, input.Account, s.ownerStamp(p), false)
 			return
 		}
 		if r.URL.Path == smbRetireReceipt {
@@ -135,7 +170,7 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 			writeRetirementState(w, state, false)
 			return
 		}
-		fileServerJSON(w, 200, map[string]string{"review": s.smbReview(p, input.Account, strconv.FormatInt(now+60, 10))})
+		fileServerJSON(w, 200, map[string]string{"review": s.smbReview(p, input.Account, strconv.FormatInt(now+60, 10), dataOnly)})
 		return
 	}
 	var input struct {
@@ -143,18 +178,33 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 		Review              string `json:"review"`
 		ConfirmUntilRestart bool   `json:"confirmUntilRestart"`
 	}
-	if r.URL.Path != smbRetireExecute || !decodeWebDAVControl(raw, &input) || !input.ConfirmUntilRestart || !core.ValidNativeSMBAccount(input.Account) {
+	if dataOnly {
+		var selected struct {
+			Account                     string `json:"account"`
+			Review                      string `json:"review"`
+			ConfirmDataOnlyUntilRestart bool   `json:"confirmDataOnlyUntilRestart"`
+		}
+		if r.URL.Path != smbDataExecute || !decodeWebDAVControl(raw, &selected) || !selected.ConfirmDataOnlyUntilRestart || !core.ValidNativeSMBAccount(selected.Account) {
+			reject(400)
+			return
+		}
+		input.Account, input.Review = selected.Account, selected.Review
+	} else if r.URL.Path != smbRetireExecute || !decodeWebDAVControl(raw, &input) || !input.ConfirmUntilRestart || !core.ValidNativeSMBAccount(input.Account) {
 		reject(400)
 		return
 	}
 	expiry, _, found := strings.Cut(input.Review, ".")
 	until, err := strconv.ParseInt(expiry, 10, 64)
-	if !found || err != nil || until <= now || until > now+60 || !hmac.Equal([]byte(input.Review), []byte(s.smbReview(p, input.Account, expiry))) {
+	if !found || err != nil || until <= now || until > now+60 || !hmac.Equal([]byte(input.Review), []byte(s.smbReview(p, input.Account, expiry, dataOnly))) {
 		reject(400)
 		return
 	}
 	if r.Context().Err() != nil {
 		reject(409)
+		return
+	}
+	if dataOnly {
+		c.dataResult(w, input.Account, s.ownerStamp(p), true)
 		return
 	}
 	state, err := c.submit(input.Account, s.ownerStamp(p))
@@ -205,4 +255,47 @@ func writeRetirementState(w http.ResponseWriter, state smb.LocalAccountRetiremen
 		State        string `json:"state"`
 		UntilRestart bool   `json:"untilRestart"`
 	}{word, true})
+}
+
+// Keep admissions and observations serialized with hard retirement, but
+// never share receipt ownership or interpret a freeze as transport closure.
+func (c *nativeSMBControl) dataResult(w http.ResponseWriter, account, owner string, submit bool) {
+	c.mu.Lock()
+	d := c.data
+	var state smb.LocalDataFreezeState
+	var err error
+	if submit {
+		state, err = d.freeze(account)
+		if err == nil {
+			d.owner[account] = owner
+		}
+	} else if owner != "" && d.owner[account] == owner {
+		state, err = d.observe(account)
+	} else {
+		err = smb.ErrLocalRetirementUnavailable
+	}
+	c.mu.Unlock()
+	if err != nil {
+		fileServerProblem(w, 409, "smb_data_freeze_unavailable")
+		return
+	}
+	code, word := 202, "pending"
+	switch state {
+	case smb.LocalDataFreezePending:
+	case smb.LocalDataFreezeRetryRequired:
+		word = "retry"
+	case smb.LocalDataFreezeSettled:
+		code, word = 200, "settled"
+	default:
+		fileServerProblem(w, 503, "smb_data_freeze_unavailable")
+		return
+	}
+	if submit {
+		slog.Info("smb.account.data-freeze", "state", word, "scope", "until-restart")
+	}
+	fileServerJSON(w, code, struct {
+		State        string `json:"state"`
+		UntilRestart bool   `json:"untilRestart"`
+		Operation    string `json:"operation"`
+	}{word, true, "revoke-data-access"})
 }

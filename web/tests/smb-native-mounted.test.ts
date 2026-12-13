@@ -1445,3 +1445,254 @@ test("SMB remembers only each target’s last explicit receipt, never a retry pe
     "bob",
   ]);
 });
+
+test("SMB data pause uses its own review, confirm and receipts, never a hard disconnect", async (t) => {
+  const session = "a".repeat(64),
+    owner = "b".repeat(64);
+  const review = "1900000000." + "1".repeat(64);
+  const calls: {
+    url: string;
+    body: unknown;
+    session: string | null;
+    owner: string | null;
+  }[] = [];
+  let available = false,
+    state = "pending",
+    lost = false,
+    wrong = false;
+  const host = harness(async () => assert.fail("unexpected ambient request"));
+  const mounted = host.mount("SMBNativePanel.vue", {
+    active: true,
+    session,
+    owner,
+    locale: "en",
+  });
+  const original = globalThis.fetch;
+  t.after(() => {
+    mounted.app.unmount();
+    globalThis.fetch = original;
+    setExpectedSession("");
+  });
+  setExpectedSession(session);
+  const node = (key: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + key);
+  const page = () =>
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  const click = async (key: string) => {
+    const el = node(key);
+    assert.ok(el, key);
+    await el.props.onClick();
+    await flush();
+  };
+  const type = async (name: string) => {
+    node("data-account")!.props.onInput({ target: { value: name } });
+    await flush();
+  };
+  const json = (value: unknown, status = 200) => {
+    const body = JSON.stringify(value);
+    return new Response(body, {
+      status,
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": String(Buffer.byteLength(body)),
+      },
+    });
+  };
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    if (path === "/api/smb-local/status")
+      return json({
+        enabled: true,
+        listening: true,
+        readOnly: true,
+        signingRequired: true,
+        address: "192.168.1.4:1445",
+        share: "happy",
+        encryptionRequired: true,
+        ...(available ? { revokeDataAccess: true } : {}),
+      });
+    const headers = new Headers(init?.headers);
+    calls.push({
+      url: path,
+      body: JSON.parse(String(init?.body)),
+      owner: headers.get("X-Happy-Owner"),
+      session: headers.get("X-Happy-Session"),
+    });
+    if (path.endsWith("/preview")) return json({ review });
+    if (path.endsWith("/execute") && lost) throw Error("reply lost");
+    return json(
+      {
+        state,
+        untilRestart: true,
+        ...(wrong ? {} : { operation: "revoke-data-access" }),
+      },
+      state === "settled" ? 200 : 202,
+    );
+  };
+  await click("read");
+  assert.ok(node("retire"));
+  assert.equal(node("data-open"), undefined);
+  available = true;
+  await click("read");
+  const oldOpen = node("data-open")!.props.onClick;
+  await click("data-open");
+  assert.match(page(), /new SMB data operations/);
+  assert.match(page(), /already allowed may finish/);
+  assert.doesNotMatch(page(), /End all SMB sessions/);
+  await type("alice");
+  await click("data-review");
+  const oldConfirm = node("data-confirm")!.props.onClick;
+  const oldReceipt = node("data-receipt")!.props.onClick;
+  await type("bob");
+  await oldConfirm();
+  assert.equal(calls.length, 1);
+  await click("data-review");
+  await click("data-confirm");
+  await oldConfirm();
+  assert.match(page(), /Still pending/);
+  assert.equal(node("data-review"), undefined);
+  state = "settled";
+  wrong = true;
+  await click("data-receipt");
+  assert.match(page(), /pause is unverified/);
+  assert.equal(node("data-review"), undefined);
+  wrong = false;
+  state = "retry";
+  await click("data-receipt");
+  assert.ok(node("data-review"));
+  await click("data-review");
+  lost = true;
+  await click("data-confirm");
+  assert.equal(node("data-review"), undefined);
+  state = "settled";
+  await click("data-receipt");
+  assert.match(page(), /new data operations and logins were blocked/);
+  assert.doesNotMatch(page(), /Sessions ended|all sessions .* had ended/);
+  const staleRecheck = node("data-recheck")!.props.onClick;
+  await click("data-close");
+  await click("retire");
+  assert.equal(node("account")!.props.value, "");
+  node("account")!.props.onInput({ target: { value: "bob" } });
+  await flush();
+  await oldConfirm();
+  await oldReceipt();
+  await staleRecheck();
+  assert.equal(node("recheck"), undefined);
+  await click("close");
+  await click("data-open");
+  await type("alice");
+  await click("data-review");
+  const stale = node("data-confirm")!.props.onClick;
+  available = false;
+  await click("read");
+  await oldOpen();
+  await stale();
+  await flush();
+  assert.equal(node("data-account"), undefined);
+  assert.equal(node("data-open"), undefined);
+  assert.doesNotMatch(page(), /alice|bob/);
+  const expected = [
+    "preview",
+    "preview",
+    "execute",
+    "receipt",
+    "receipt",
+    "preview",
+    "execute",
+    "receipt",
+    "preview",
+  ];
+  assert.deepEqual(
+    calls,
+    expected.map((route, i) => {
+      const account = i === 0 || i === 8 ? "alice" : "bob";
+      return {
+        url: "/api/smb-local/revoke-data-access/" + route,
+        owner,
+        session,
+        body:
+          route === "execute"
+            ? { account, review, confirmDataOnlyUntilRestart: true }
+            : { account },
+      };
+    }),
+  );
+});
+
+test("SMB data-only pending receipt cannot enter a new owner or the hard dialog", async (t) => {
+  let settle: (s: string) => void = () => {};
+  let observed: AbortSignal | undefined;
+  const host = harness(
+    async () => assert.fail("unexpected request"),
+    undefined,
+    {
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async () => ({
+            enabled: true,
+            listening: true,
+            revokeDataAccess: true,
+          }),
+          readNativeSMBDataAccess: async (
+            _: unknown,
+            _name: string,
+            signal: AbortSignal,
+          ) => {
+            observed = signal;
+            return new Promise<string>((ok) => {
+              settle = ok;
+            });
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("SMBNativePanel.vue", {
+    active: true,
+    session: "b".repeat(64),
+    owner: "c".repeat(64),
+    locale: "zh-Hans",
+  });
+  t.after(() => mounted.app.unmount());
+  const row = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id)!;
+  for (const change of ["close", "owner"]) {
+    await row("read").props.onClick();
+    await flush();
+    await row("data-open").props.onClick();
+    await flush();
+    row("data-account").props.onInput({ target: { value: "alice" } });
+    await flush();
+    const pending = row("data-receipt").props.onClick();
+    await flush();
+    assert.equal(row("data-account").props.disabled, true);
+    if (change === "close") await row("data-close").props.onClick();
+    else mounted.props.owner = "d".repeat(64);
+    await flush();
+    assert.equal(observed?.aborted, true);
+    if (change === "close") {
+      await row("retire").props.onClick();
+      await flush();
+    }
+    settle("settled");
+    await pending;
+    await flush();
+    assert.equal(row("data-account"), undefined);
+    assert.equal(row("data-recheck"), undefined);
+    assert.doesNotMatch(
+      host
+        .nodes()
+        .map((n) => n.text ?? "")
+        .join(" "),
+      /alice|核对时已阻止/,
+    );
+    if (change === "close") {
+      assert.equal(row("account").props.value, "");
+      await row("close").props.onClick();
+      await flush();
+    }
+  }
+});

@@ -1,5 +1,5 @@
 diff --git a/async.go b/async.go
-index 7f5c5565a..4254ad4ec 100644
+index 7f5c5565a..787f28e37 100644
 --- a/async.go
 +++ b/async.go
 @@ -66,0 +67,16 @@
@@ -19,7 +19,17 @@ index 7f5c5565a..4254ad4ec 100644
 +	sess.workers.Go(f)
 +}
 +
-@@ -91 +107,11 @@
+@@ -70,0 +87,7 @@
++	sess := c.sessions[op.session]
++	if live && sess != nil && sess.dataFrozen {
++		// The owner will claim this wait and send its protected terminal
++		// cancellation. Do not release fresh notification data instead.
++		c.mu.Unlock()
++		return
++	}
+@@ -72 +94,0 @@
+-	sess := c.sessions[op.session]
+@@ -91 +113,11 @@
 -	c.send(c.finalReply(op, sess, op.session, reply))
 +	c.sendAsyncFinal(op, sess, op.session, reply)
 +}
@@ -32,9 +42,16 @@ index 7f5c5565a..4254ad4ec 100644
 +		sess.failedAsyncWrite.Store(true)
 +	}
 +	return err
-@@ -159 +185 @@
+@@ -159 +191 @@
 -	return nil, c.send(c.finalReply(found, sess, h.sessionID, reply))
 +	return nil, c.sendAsyncFinal(found, sess, h.sessionID, reply)
+@@ -169 +201 @@
+-func (c *conn) cancelForFile(id [16]byte) {
++func (c *conn) cancelForFile(id [16]byte) bool {
+@@ -182 +214,2 @@
+-}
++	return len(ended) != 0
++}
 diff --git a/frame_reader.go b/frame_reader.go
 new file mode 100644
 index 000000000..53923824a
@@ -120,10 +137,10 @@ index 000000000..53923824a
 +}
 diff --git a/local_retirement.go b/local_retirement.go
 new file mode 100644
-index 000000000..0219d731a
+index 000000000..7af86f620
 --- /dev/null
 +++ b/local_retirement.go
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,109 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +
 +package smb
@@ -139,10 +156,14 @@ index 000000000..0219d731a
 +// Record and ticket fields are guarded by Server.mu. A record never holds
 +// a connection open. A missing acknowledgement cannot be replaced by a
 +// later owner, or inferred from a disconnected transport.
-+type retirementRecord struct{ remaining int }
++type retirementRecord struct {
++	remaining int
++	dataOnly  bool
++}
 +type localTicket struct {
-+	record *retirementRecord
-+	queued bool
++	record   *retirementRecord
++	expected int
++	queued   bool
 +}
 +
 +func (c *conn) completeRetirementTicket(r localRetirement, outcome sessionDrain) {
@@ -205,14 +226,18 @@ index 000000000..0219d731a
 +		}
 +		c.mu.Unlock()
 +		outcome := drainJoined
-+		for _, id := range ids {
-+			sess := c.sessions[id]
-+			if c.endSession(id) != drainJoined {
-+				outcome = drainUnconfirmed
++		if next.ticket != nil && next.ticket.record.dataOnly {
++			outcome = c.drainAccountData(ids, next.ticket.expected)
++		} else {
++			for _, id := range ids {
++				sess := c.sessions[id]
++				if c.endSession(id) != drainJoined {
++					outcome = drainUnconfirmed
++				}
++				// No protocol response is owed for an administrative retirement.
++				// endSession joined this session's final protected writes.
++				sess.wipe()
 +			}
-+			// No protocol response is owed for an administrative retirement.
-+			// endSession joined this session's final protected writes.
-+			sess.wipe()
 +		}
 +		c.completeRetirementTicket(next, outcome)
 +		if i+1 == maxLocalRetirementPending {
@@ -247,10 +272,10 @@ index 357666836..490a39e37 100644
 +	})
 diff --git a/retire_local.go b/retire_local.go
 new file mode 100644
-index 000000000..bf0b6caa0
+index 000000000..9db67646e
 --- /dev/null
 +++ b/retire_local.go
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,132 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +
 +package smb
@@ -287,6 +312,10 @@ index 000000000..bf0b6caa0
 +// disconnects a transport, or persists a retirement across process restart.
 +// The earliest result is pending, and is not a session settlement receipt.
 +func (s *Server) RetireLocalAccount(user string) (LocalAccountRetirementState, error) {
++	return s.submitLocalRetirement(user, false)
++}
++
++func (s *Server) submitLocalRetirement(user string, dataOnly bool) (LocalAccountRetirementState, error) {
 +	s.mu.Lock()
 +	defer s.mu.Unlock()
 +	if s.closed {
@@ -296,6 +325,9 @@ index 000000000..bf0b6caa0
 +		return 0, ErrLocalRetirementUnavailable
 +	}
 +	record, retired := s.retiredLocal[user]
++	if retired && record.dataOnly != dataOnly {
++		return 0, ErrLocalRetirementUnavailable
++	}
 +	if !retired {
 +		if _, registered := s.users[user]; !registered {
 +			return 0, ErrLocalRetirementNotRegistered
@@ -303,14 +335,22 @@ index 000000000..bf0b6caa0
 +		if s.retiredLocal == nil {
 +			s.retiredLocal = make(map[string]*retirementRecord)
 +		}
-+		record = &retirementRecord{remaining: len(s.conns)}
++		record = &retirementRecord{dataOnly: dataOnly}
 +		s.retiredLocal[user] = record
 +		delete(s.users, user)
 +		for c := range s.conns {
++			expected := 0
++			if dataOnly {
++				expected = c.freezeAccountLocked(user)
++				if expected == 0 {
++					continue
++				}
++			}
++			record.remaining++
 +			if c.retirementTickets == nil {
 +				c.retirementTickets = make(map[string]*localTicket)
 +			}
-+			c.retirementTickets[user] = &localTicket{record: record}
++			c.retirementTickets[user] = &localTicket{record: record, expected: expected}
 +		}
 +		// A first call always returns a submission, not a settlement.
 +		if record.remaining == 0 {
@@ -331,10 +371,14 @@ index 000000000..bf0b6caa0
 +// It never fences a login, dispatches an owner ticket, or retries a mailbox.
 +// Unregistered and unretired accounts have the same unavailable response.
 +func (s *Server) LocalAccountRetirementStatus(user string) (LocalAccountRetirementState, error) {
++	return s.localRetirementStatus(user, false)
++}
++
++func (s *Server) localRetirementStatus(user string, dataOnly bool) (LocalAccountRetirementState, error) {
 +	s.mu.Lock()
 +	defer s.mu.Unlock()
 +	record := s.retiredLocal[user]
-+	if s.closed || record == nil || s.Kerberos != nil || s.DisableNTLM {
++	if s.closed || record == nil || record.dataOnly != dataOnly || s.Kerberos != nil || s.DisableNTLM {
 +		return 0, ErrLocalRetirementUnavailable
 +	}
 +	return s.localRetirementProgressLocked(user, record)
@@ -365,7 +409,7 @@ index 000000000..bf0b6caa0
 +	return LocalAccountRetirementPending, nil
 +}
 diff --git a/server.go b/server.go
-index e816c6428..5c9f87576 100644
+index e816c6428..bfde018fc 100644
 --- a/server.go
 +++ b/server.go
 @@ -10 +9,0 @@
@@ -394,7 +438,7 @@ index e816c6428..5c9f87576 100644
 +	if _, retired := s.retiredLocal[user]; retired {
 +		return credential{}, false
 +	}
-@@ -535,4 +539,6 @@
+@@ -535,4 +539,8 @@
 -	wmu       sync.Mutex // one writer at a time
 -	mu        sync.Mutex // guards waiting and nextAsync
 -	waiting   map[uint64]*pendingOp
@@ -403,9 +447,11 @@ index e816c6428..5c9f87576 100644
 +	mu                sync.Mutex // guards waiting and nextAsync
 +	waiting           map[uint64]*pendingOp
 +	nextAsync         uint64
++	endingUser        string                  // c.mu: removed from sessions but still in endSession
++	frameFailed       bool                    // connection owner, after the ordinary frame barrier
 +	retirementTickets map[string]*localTicket // guarded by srv.mu
 +	localRetirements  chan localRetirement    // writes enqueue only; connection reader owns cleanup
-@@ -548,5 +554,6 @@
+@@ -548,5 +556,6 @@
 -		sessions: map[uint64]*session{},
 -		trees:    map[uint32]*treeConn{},
 -		files:    map[[16]byte]*openFile{},
@@ -417,21 +463,27 @@ index e816c6428..5c9f87576 100644
 +		searches:         map[[16]byte]*search{},
 +		waiting:          map[uint64]*pendingOp{},
 +		localRetirements: make(chan localRetirement, maxLocalRetirementPending),
-@@ -557,0 +565,5 @@
+@@ -557,0 +567,7 @@
++	incompleteClose bool // connection owner: cannot certify all close effects
++	dataFrozen      bool // protected by the owning conn.mu; never reset in place
 +	// Sticky for this session only. Never retain errors or reply contents.
 +	failedAsyncWrite atomic.Bool
 +	// Registered by the ordinary request owner, joined only after that
 +	// session can no longer submit work. Other sessions keep their workers.
 +	workers    sync.WaitGroup
-@@ -625,2 +637,3 @@
+@@ -625,2 +641,3 @@
 -	// Registered last so that it runs first: requests in flight are answered
 -	// (or fail on the closing stream) before the handles they use are closed.
 +	reads := startFrameReader(c.nc, c.srv.recordTimeout())
 +	defer reads.close(c.nc)
 +	// Before releasing the socket reader or any owned state, join submitted frames.
-@@ -628 +640,0 @@
+@@ -628 +645,4 @@
 -	pr := &prefixed{}
-@@ -633,5 +645,8 @@
++	waitFrames := func() {
++		cn.Wait()
++		c.frameFailed = cn.Err() != nil
++	}
+@@ -633,5 +653,8 @@
 -		// Wait for the next frame to begin BEFORE taking a slot and a token: a
 -		// connection with nothing to say holds nothing of the server's budget.
 -		var first [1]byte
@@ -439,13 +491,13 @@ index e816c6428..5c9f87576 100644
 -			return
 +		select {
 +		case retirement := <-c.localRetirements:
-+			c.applyLocalRetirements(retirement, cn.Wait)
++			c.applyLocalRetirements(retirement, waitFrames)
 +			continue
 +		case err := <-reads.first:
 +			if err != nil {
 +				return
 +			}
-@@ -643,13 +658,5 @@
+@@ -643,13 +666,5 @@
 -		// The slot and the token are held while the rest of the frame arrives,
 -		// so the time that takes is bounded: a client that sends half a frame
 -		// and stops must not hold the server's budget. The deadline is lifted
@@ -464,10 +516,38 @@ index e816c6428..5c9f87576 100644
 +		reads.grant <- struct{}{}
 +		result := <-reads.frame
 +		msg, err := result.msg, result.err
-@@ -659,0 +667 @@
-+		c.drainLocalRetirements(cn.Wait)
+@@ -659,0 +675 @@
++		c.drainLocalRetirements(waitFrames)
+@@ -1075,0 +1092,23 @@
++// Each dispatched command already owns a frame slot. This check and the
++// freeze serialize on c.mu, after compound inheritance and protection checks.
++// If the command wins, the owner must still wait for the frame barrier and
++// async work before cleanup. Neither lock is held over storage or I/O.
++func (c *conn) sessionDataFrozen(h header) bool {
++	switch h.command {
++	case cmdLogoff, cmdClose, cmdTreeDisconnect, cmdCancel, cmdEcho:
++		// Existing release actions (including previously requested close
++		// effects) and keepalives must still follow their ordinary handlers.
++		return false
++	}
++	// The frame slot already exists; selection under the registration
++	// lock cannot fall into a gap between two connections' cutoffs.
++	if c.srv != nil {
++		c.srv.mu.Lock()
++		defer c.srv.mu.Unlock()
++	}
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	sess := c.sessions[h.sessionID]
++	return sess != nil && sess.dataFrozen
++}
++
+@@ -1099,0 +1139,3 @@
++	}
++	if c.sessionDataFrozen(h) {
++		return errorResponse(h, statusAccessDenied), nil
 diff --git a/session.go b/session.go
-index a948c9b0c..5855c0d81 100644
+index a948c9b0c..eb62f3272 100644
 --- a/session.go
 +++ b/session.go
 @@ -210,0 +211,8 @@
@@ -502,7 +582,7 @@ index a948c9b0c..5855c0d81 100644
 +// session's opens. The serialized dispatcher holds c.mu and has stopped
 +// admitting work for this session. Claiming is not completion.
 +func (c *conn) claimSessionWaitsLocked(sid uint64) []*pendingOp {
-@@ -286,0 +292,39 @@
+@@ -286,0 +292,45 @@
 +	return ended
 +}
 +
@@ -542,7 +622,13 @@ index a948c9b0c..5855c0d81 100644
 +	c.mu.Lock()
 +	ended := c.claimSessionWaitsLocked(sid)
 +	sess := c.sessions[sid]
-@@ -290,2 +334,10 @@
++	// Only the serialized owner ends sessions. Do not retain a session or
++	// keys; account for the interval in which it is no longer registered
++	// but earlier work and backend Close may still be in progress.
++	if sess != nil {
++		c.endingUser = sess.user
++	}
+@@ -290,2 +340,10 @@
 -	for _, op := range ended {
 -		op.stop()
 +	outcome := stopAndJoinSessionWork(sess, ended)
@@ -555,6 +641,225 @@ index a948c9b0c..5855c0d81 100644
 +		if t.session == sid {
 +			delete(c.trees, id)
 +		}
-@@ -299 +351 @@
+@@ -299 +357,4 @@
 -	return simpleResponse(h, statusSuccess, 4)
++	c.mu.Lock()
++	c.endingUser = ""
++	c.mu.Unlock()
 +	return outcome
+diff --git a/freeze_local.go b/freeze_local.go
+new file mode 100644
+index 000000000..9fb48f63d
+--- /dev/null
++++ b/freeze_local.go
+@@ -0,0 +1,143 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++package smb
++
++import (
++	"encoding/binary"
++	"regexp"
++)
++
++// LocalDataFreezeState is distinct from hard retirement: the original
++// transport sessions remain alive for protected refusals and ordinary logoff.
++type LocalDataFreezeState uint8
++
++const (
++	// Original data operations or their final responses may still be draining.
++	LocalDataFreezePending LocalDataFreezeState = iota + 1
++	// Admission is closed. Only explicit resubmission can retry a full mailbox.
++	LocalDataFreezeRetryRequired
++	// Original owners confirmed local cleanup. Not delivery, durability,
++	// rollback, logout or a ban surviving a server restart.
++	LocalDataFreezeSettled
++)
++
++var localDataAccount = regexp.MustCompile("^[a-z_][a-z0-9_-]{0,31}$")
++
++func validDataAccount(user string) bool {
++	return localDataAccount.MatchString(user) && user != "root" && user != "guest" && user != "nobody"
++}
++
++// FreezeLocalAccountData is for a trusted owner after separate review.
++// It does not authenticate or normalize its caller's selection. It blocks
++// new local logins and data commands, not transport cleanup, until restart.
++// Previously admitted work and normal close effects can still complete.
++func (s *Server) FreezeLocalAccountData(user string) (LocalDataFreezeState, error) {
++	if !validDataAccount(user) {
++		return 0, ErrLocalRetirementUnavailable
++	}
++	return localDataResult(s.submitLocalRetirement(user, true))
++}
++
++// LocalAccountDataFreezeStatus never submits, retries or substitutes a hard
++// retirement receipt for an access freeze.
++func (s *Server) LocalAccountDataFreezeStatus(user string) (LocalDataFreezeState, error) {
++	if !validDataAccount(user) {
++		return 0, ErrLocalRetirementUnavailable
++	}
++	return localDataResult(s.localRetirementStatus(user, true))
++}
++
++func localDataResult(state LocalAccountRetirementState, err error) (LocalDataFreezeState, error) {
++	if err != nil {
++		return 0, err
++	}
++	switch state {
++	case LocalAccountRetirementPending:
++		return LocalDataFreezePending, nil
++	case LocalAccountRetirementRetryRequired:
++		return LocalDataFreezeRetryRequired, nil
++	case LocalAccountRetirementSettled:
++		return LocalDataFreezeSettled, nil
++	default:
++		return 0, ErrLocalRetirementUnavailable
++	}
++}
++
++// Server.mu is held across registration and the complete admission cutoff.
++// Retain counts only: tickets never own a session, handle, or key.
++func (c *conn) freezeAccountLocked(user string) int {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	n := 0
++	// A LOGOFF owns this cleanup, not the new data request. Wait for
++	// its barrier, then treat a missing original owner as unconfirmed.
++	if c.endingUser == user {
++		n++
++	}
++	for _, se := range c.sessions {
++		if se.user == user {
++			se.dataFrozen = true
++			n++
++		}
++	}
++	return n
++}
++
++// The connection owner already joined all ordinary frames. Claim every
++// selected wait before closing any files; otherwise closing one file might
++// deliver a change to another frozen session. Never touch another account.
++func (c *conn) drainAccountData(ids []uint64, expected int) sessionDrain {
++	result := drainJoined
++	if len(ids) != expected || c.frameFailed {
++		result = drainUnconfirmed
++	}
++	waits := make(map[uint64][]*pendingOp, len(ids))
++	c.mu.Lock()
++	for _, sid := range ids {
++		if !c.sessions[sid].dataFrozen {
++			result = drainUnconfirmed
++			continue
++		}
++		waits[sid] = c.claimSessionWaitsLocked(sid)
++	}
++	c.mu.Unlock()
++	for _, ops := range waits {
++		for _, op := range ops {
++			op.stop()
++		}
++	}
++	for sid, ops := range waits {
++		se := c.sessions[sid]
++		if stopAndJoinSessionWork(se, ops) != drainJoined || se.incompleteClose {
++			result = drainUnconfirmed
++		}
++	}
++	for sid, ops := range waits {
++		se := c.sessions[sid]
++		for _, op := range ops {
++			// The original live session protects exactly one terminal
++			// cancellation. Never send plaintext in place of encryption.
++			if op.encrypted && se.crypto == nil || !op.encrypted && len(se.signingKey) == 0 {
++				result = drainUnconfirmed
++				continue
++			}
++			h := header{command: op.command, messageID: op.messageID, sessionID: sid}
++			reply := asyncResponse(h, statusCancelled, op.asyncID, 9)
++			binary.LittleEndian.PutUint16(reply[headerLen:], 9)
++			binary.LittleEndian.PutUint16(reply[offCredits:], 0)
++			c.noteReply(reply)
++			if c.sendAsyncFinal(op, se, sid, reply) != nil {
++				result = drainUnconfirmed
++			}
++		}
++		c.endExchange(sid)
++	}
++	for _, of := range c.files {
++		if _, ok := waits[of.session]; ok {
++			if !c.closeOpen(of) {
++				result = drainUnconfirmed
++			}
++		}
++	}
++	return result
++}
+diff --git a/file.go b/file.go
+index 8009d9995..47b042d5e 100644
+--- a/file.go
++++ b/file.go
+@@ -321 +321,5 @@
+-	c.closeOpen(of)
++	if !c.closeOpen(of) {
++		if se := c.sessions[h.sessionID]; se != nil {
++			se.incompleteClose = true
++		}
++	}
+@@ -333 +337,2 @@
+-func (c *conn) closeOpen(of *openFile) {
++func (c *conn) closeOpen(of *openFile) bool {
++	ok := true
+@@ -335 +340,3 @@
+-		of.f.Close()
++		if of.f.Close() != nil {
++			ok = false
++		}
+@@ -342 +349,3 @@
+-	c.cancelForFile(of.id)
++	if c.cancelForFile(of.id) {
++		ok = false
++	}
+@@ -350 +359,3 @@
+-		c.restorePinned(of) // a time the client froze survives the close
++		if !c.restorePinned(of) {
++			ok = false
++		} // a time the client froze survives the close
+@@ -354 +365,3 @@
+-			of.share.fsys.DeleteDir(of.path)
++			if of.share.fsys.DeleteDir(of.path) != nil {
++				ok = false
++			}
+@@ -356 +369,3 @@
+-			of.share.fsys.DeleteFile(of.path)
++			if of.share.fsys.DeleteFile(of.path) != nil {
++				ok = false
++			}
+@@ -359,0 +375 @@
++	return ok
+diff --git a/settimes.go b/settimes.go
+index 1dc36e3cb..130f5455f 100644
+--- a/settimes.go
++++ b/settimes.go
+@@ -299,3 +299,6 @@
+-func (c *conn) restorePinned(of *openFile) {
+-	if of == nil || (!of.pinAccess.on && !of.pinWrite.on) || of.share == nil || of.share.fsys == nil {
+-		return
++func (c *conn) restorePinned(of *openFile) bool {
++	if of == nil || (!of.pinAccess.on && !of.pinWrite.on) {
++		return true
++	}
++	if of.share == nil || of.share.fsys == nil {
++		return false
+@@ -305 +308 @@
+-		return
++		return false
+@@ -328,3 +331,4 @@
+-		_ = setter.Chtimes(of.path, t[0], t[1])
+-	}
+-}
++		return setter.Chtimes(of.path, t[0], t[1]) == nil
++	}
++	return true
++}

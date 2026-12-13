@@ -34,6 +34,10 @@ var (
 // disconnects a transport, or persists a retirement across process restart.
 // The earliest result is pending, and is not a session settlement receipt.
 func (s *Server) RetireLocalAccount(user string) (LocalAccountRetirementState, error) {
+	return s.submitLocalRetirement(user, false)
+}
+
+func (s *Server) submitLocalRetirement(user string, dataOnly bool) (LocalAccountRetirementState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -43,6 +47,9 @@ func (s *Server) RetireLocalAccount(user string) (LocalAccountRetirementState, e
 		return 0, ErrLocalRetirementUnavailable
 	}
 	record, retired := s.retiredLocal[user]
+	if retired && record.dataOnly != dataOnly {
+		return 0, ErrLocalRetirementUnavailable
+	}
 	if !retired {
 		if _, registered := s.users[user]; !registered {
 			return 0, ErrLocalRetirementNotRegistered
@@ -50,14 +57,22 @@ func (s *Server) RetireLocalAccount(user string) (LocalAccountRetirementState, e
 		if s.retiredLocal == nil {
 			s.retiredLocal = make(map[string]*retirementRecord)
 		}
-		record = &retirementRecord{remaining: len(s.conns)}
+		record = &retirementRecord{dataOnly: dataOnly}
 		s.retiredLocal[user] = record
 		delete(s.users, user)
 		for c := range s.conns {
+			expected := 0
+			if dataOnly {
+				expected = c.freezeAccountLocked(user)
+				if expected == 0 {
+					continue
+				}
+			}
+			record.remaining++
 			if c.retirementTickets == nil {
 				c.retirementTickets = make(map[string]*localTicket)
 			}
-			c.retirementTickets[user] = &localTicket{record: record}
+			c.retirementTickets[user] = &localTicket{record: record, expected: expected}
 		}
 		// A first call always returns a submission, not a settlement.
 		if record.remaining == 0 {
@@ -78,10 +93,14 @@ func (s *Server) RetireLocalAccount(user string) (LocalAccountRetirementState, e
 // It never fences a login, dispatches an owner ticket, or retries a mailbox.
 // Unregistered and unretired accounts have the same unavailable response.
 func (s *Server) LocalAccountRetirementStatus(user string) (LocalAccountRetirementState, error) {
+	return s.localRetirementStatus(user, false)
+}
+
+func (s *Server) localRetirementStatus(user string, dataOnly bool) (LocalAccountRetirementState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record := s.retiredLocal[user]
-	if s.closed || record == nil || s.Kerberos != nil || s.DisableNTLM {
+	if s.closed || record == nil || record.dataOnly != dataOnly || s.Kerberos != nil || s.DisableNTLM {
 		return 0, ErrLocalRetirementUnavailable
 	}
 	return s.localRetirementProgressLocked(user, record)

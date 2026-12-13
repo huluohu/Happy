@@ -540,6 +540,8 @@ type conn struct {
 	mu                sync.Mutex // guards waiting and nextAsync
 	waiting           map[uint64]*pendingOp
 	nextAsync         uint64
+	endingUser        string                  // c.mu: removed from sessions but still in endSession
+	frameFailed       bool                    // connection owner, after the ordinary frame barrier
 	retirementTickets map[string]*localTicket // guarded by srv.mu
 	localRetirements  chan localRetirement    // writes enqueue only; connection reader owns cleanup
 }
@@ -562,6 +564,8 @@ func newConn(s *Server, nc net.Conn) *conn {
 
 // A session is one authenticated user on one connection.
 type session struct {
+	incompleteClose bool // connection owner: cannot certify all close effects
+	dataFrozen      bool // protected by the owning conn.mu; never reset in place
 	// Sticky for this session only. Never retain errors or reply contents.
 	failedAsyncWrite atomic.Bool
 	// Registered by the ordinary request owner, joined only after that
@@ -638,13 +642,17 @@ func (c *conn) serve() {
 	defer reads.close(c.nc)
 	// Before releasing the socket reader or any owned state, join submitted frames.
 	defer cn.Wait()
+	waitFrames := func() {
+		cn.Wait()
+		c.frameFailed = cn.Err() != nil
+	}
 	for {
 		if cn.Err() != nil {
 			return
 		}
 		select {
 		case retirement := <-c.localRetirements:
-			c.applyLocalRetirements(retirement, cn.Wait)
+			c.applyLocalRetirements(retirement, waitFrames)
 			continue
 		case err := <-reads.first:
 			if err != nil {
@@ -664,7 +672,7 @@ func (c *conn) serve() {
 			cn.Abandon(sl)
 			return
 		}
-		c.drainLocalRetirements(cn.Wait)
+		c.drainLocalRetirements(waitFrames)
 		c.touch() // the idle clock counts from the last request
 		if span, ok := c.readSpan(msg); ok {
 			cn.Go(sl, span, c.runner(msg))
@@ -1081,6 +1089,29 @@ func (c *conn) dispatch(msg []byte) ([]byte, error) {
 	return c.dispatchEnc(msg, false, 0)
 }
 
+// Each dispatched command already owns a frame slot. This check and the
+// freeze serialize on c.mu, after compound inheritance and protection checks.
+// If the command wins, the owner must still wait for the frame barrier and
+// async work before cleanup. Neither lock is held over storage or I/O.
+func (c *conn) sessionDataFrozen(h header) bool {
+	switch h.command {
+	case cmdLogoff, cmdClose, cmdTreeDisconnect, cmdCancel, cmdEcho:
+		// Existing release actions (including previously requested close
+		// effects) and keepalives must still follow their ordinary handlers.
+		return false
+	}
+	// The frame slot already exists; selection under the registration
+	// lock cannot fall into a gap between two connections' cutoffs.
+	if c.srv != nil {
+		c.srv.mu.Lock()
+		defer c.srv.mu.Unlock()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sess := c.sessions[h.sessionID]
+	return sess != nil && sess.dataFrozen
+}
+
 // dispatchEnc is dispatch for a message that did, or did not, arrive encrypted:
 // an operation that answers later must answer encrypted too.
 //
@@ -1105,6 +1136,9 @@ func (c *conn) dispatchEnc(msg []byte, encrypted bool, credits uint16) ([]byte, 
 	body := msg[headerLen:]
 	if c.dialect != 0 && h.command != cmdNegotiate && creditChargeTooLow(h, body) {
 		return errorResponse(h, statusInvalidParameter), nil
+	}
+	if c.sessionDataFrozen(h) {
+		return errorResponse(h, statusAccessDenied), nil
 	}
 	switch h.command {
 	case cmdNegotiate:

@@ -84,8 +84,14 @@ func (c *conn) runAsync(op *pendingOp, f func()) {
 func (c *conn) finishAsync(op *pendingOp, reply []byte) {
 	c.mu.Lock()
 	_, live := c.waiting[op.asyncID]
-	delete(c.waiting, op.asyncID)
 	sess := c.sessions[op.session]
+	if live && sess != nil && sess.dataFrozen {
+		// The owner will claim this wait and send its protected terminal
+		// cancellation. Do not release fresh notification data instead.
+		c.mu.Unlock()
+		return
+	}
+	delete(c.waiting, op.asyncID)
 	c.mu.Unlock()
 	if !live {
 		// Cancelled, and already answered by whoever cancelled it.
@@ -192,7 +198,7 @@ func (p *pendingOp) commandOf() command { return p.command }
 // cancelForFile ends every operation waiting on one handle. It runs when the
 // handle closes and when the connection drops: an operation waiting on a file
 // nobody has open any more will never complete on its own.
-func (c *conn) cancelForFile(id [16]byte) {
+func (c *conn) cancelForFile(id [16]byte) bool {
 	c.mu.Lock()
 	var ended []*pendingOp
 	for key, op := range c.waiting {
@@ -205,4 +211,5 @@ func (c *conn) cancelForFile(id [16]byte) {
 	for _, op := range ended {
 		op.stop()
 	}
+	return len(ended) != 0
 }

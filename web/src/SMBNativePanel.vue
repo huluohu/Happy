@@ -5,6 +5,8 @@ import {
   smbNativeCopy,
   smbNativeRecovery,
   smbRetirementCopy,
+  smbDataAccessCopy,
+  smbDataAccessImpact,
   smbReceiptHistory,
   smbAccountFormat,
   smbLastCheck,
@@ -12,6 +14,9 @@ import {
 import { messages } from "./locales";
 import {
   readNativeSMBStatus,
+  readNativeSMBDataAccess,
+  reviewNativeSMBDataAccess,
+  executeNativeSMBDataAccess,
   reviewNativeSMBRetirement,
   readNativeSMBRetirement,
   executeNativeSMBRetirement,
@@ -138,12 +143,17 @@ async function read() {
     if (active()) {
       const remaining = OBSERVATION_MS - elapsed(started);
       if (remaining <= 0 || isHidden()) {
+        if (dataOnly.value) dismiss();
         expireObservation();
         return;
       }
       observedAt = started;
       current.value = status;
-      if (!status.listening) dismiss();
+      if (
+        !status.listening ||
+        (dataOnly.value && status.revokeDataAccess !== true)
+      )
+        dismiss();
       lastObservedAt.value = started.wall;
       showRecoveryGuide.value = status.enabled && !status.listening;
       expiryTimer = setTimeout(() => {
@@ -152,6 +162,7 @@ async function read() {
     }
   } catch (error) {
     if (active()) {
+      if (dataOnly.value) dismiss();
       unavailable.value =
         typeof error === "object" && error && "message" in error
           ? String(error.message)
@@ -175,6 +186,53 @@ async function read() {
   }
 }
 const dialog = ref(false);
+const dataOnly = ref(false);
+const dialogGeneration = ref(0);
+function openDialog(data: boolean) {
+  const status = current.value;
+  if (
+    !eligible.value ||
+    dialog.value ||
+    pending.value ||
+    action ||
+    isHidden() ||
+    !status?.listening ||
+    !observedAt ||
+    elapsed(observedAt) >= OBSERVATION_MS ||
+    (data && status.revokeDataAccess !== true)
+  )
+    return;
+  dataOnly.value = data;
+  dialog.value = true;
+}
+// Do not let a detached handler address a replacement dialog or a different operation.
+const dialogActions = computed(() => {
+  const generation = dialogGeneration.value;
+  const valid = () => generation === dialogGeneration.value && dialog.value;
+  return {
+    edit: (e: Event) => {
+      if (valid()) edit(e);
+    },
+    paste: (e: ClipboardEvent) => {
+      if (valid()) pasteAccount(e);
+    },
+    review: () => {
+      if (valid()) return act("review");
+    },
+    receipt: () => {
+      if (valid()) return act("receipt");
+    },
+    dismiss: () => {
+      if (valid()) dismiss();
+    },
+    recheck: (name: string) => () => {
+      if (valid()) return recheck(name);
+    },
+  };
+});
+const fieldID = (key: string) =>
+  "native-smb-" + (dataOnly.value ? "data-" : "") + key;
+
 const account = ref("");
 // Match core.ValidNativeSMBAccount without normalizing the target. A
 // maxlength could silently turn a longer paste into another valid name.
@@ -196,6 +254,8 @@ type Receipt = Awaited<ReturnType<typeof readNativeSMBRetirement>> | "unknown";
 const checked = reactive(new Map<string, Receipt>());
 function lastCheck(name: string) {
   const state = checked.get(name);
+  if (dataOnly.value && state === "settled")
+    return smbDataAccessCopy[props.locale][8];
   return state ? smbLastCheck[props.locale][state] : "";
 }
 const reviewNumber = ref(0);
@@ -217,7 +277,11 @@ const receiptOnly = computed(
     outcome.value === "unknown",
 );
 const running = ref(false);
-const retirementCopy = computed(() => smbRetirementCopy[props.locale]);
+const retirementCopy = computed(() =>
+  dataOnly.value
+    ? smbDataAccessCopy[props.locale]
+    : smbRetirementCopy[props.locale],
+);
 const resultCopy = computed(() =>
   outcome.value
     ? retirementCopy.value[
@@ -257,6 +321,8 @@ function clearReview() {
   running.value = false;
 }
 function dismiss() {
+  dialogGeneration.value++;
+  dataOnly.value = false;
   clearReview();
   account.value = "";
   checked.clear();
@@ -312,22 +378,28 @@ async function act(mode: "review" | "confirm" | "receipt") {
     expireUnsent();
     return;
   }
+  const data = dataOnly.value;
+  const target = account.value;
   const identity = { owner: props.owner, session: props.session };
   const op = new AbortController();
   action = op;
   running.value = true;
   outcome.value = "";
   const currentAction = () =>
-    action === op && !op.signal.aborted && !isHidden() && eligible.value;
+    action === op &&
+    !op.signal.aborted &&
+    !isHidden() &&
+    eligible.value &&
+    dialog.value &&
+    data === dataOnly.value &&
+    target === account.value;
   try {
     if (mode === "receipt") {
       dropToken();
       checked.delete(account.value);
-      const state = await readNativeSMBRetirement(
-        identity,
-        account.value,
-        op.signal,
-      );
+      const state = await (
+        data ? readNativeSMBDataAccess : readNativeSMBRetirement
+      )(identity, account.value, op.signal);
       if (currentAction()) {
         targets.value.add(account.value);
         checked.set(account.value, state);
@@ -336,11 +408,9 @@ async function act(mode: "review" | "confirm" | "receipt") {
     } else if (mode === "review") {
       checked.clear();
       const started = readTime();
-      const token = await reviewNativeSMBRetirement(
-        identity,
-        account.value,
-        op.signal,
-      );
+      const token = await (
+        data ? reviewNativeSMBDataAccess : reviewNativeSMBRetirement
+      )(identity, account.value, op.signal);
       if (currentAction()) {
         const remaining = REVIEW_MS - elapsed(started);
         if (remaining <= 0) {
@@ -359,12 +429,9 @@ async function act(mode: "review" | "confirm" | "receipt") {
       const token = review.value;
       dropToken();
       targets.value.add(account.value);
-      const state = await executeNativeSMBRetirement(
-        identity,
-        account.value,
-        token,
-        op.signal,
-      );
+      const state = await (
+        data ? executeNativeSMBDataAccess : executeNativeSMBRetirement
+      )(identity, account.value, token, op.signal);
       if (currentAction()) outcome.value = state;
     }
   } catch (error) {
@@ -465,29 +532,36 @@ async function act(mode: "review" | "confirm" | "receipt") {
       v-if="current?.listening && !dialog"
       type="button"
       data-testid="native-smb-retire"
-      @click="dialog = true"
+      @click="openDialog(false)"
     >
       {{ retirementCopy[0] }}
     </button>
-    <fieldset v-if="dialog">
+    <button
+      v-if="current?.listening && current.revokeDataAccess === true && !dialog"
+      type="button"
+      data-testid="native-smb-data-open"
+      @click="openDialog(true)"
+    >
+      {{ smbDataAccessCopy[locale][0] }}
+    </button>
+    <fieldset v-if="dialog" :key="dialogGeneration">
       <legend>{{ retirementCopy[0] }}</legend>
       <p>{{ retirementCopy[1] }}</p>
       <p id="native-smb-shared-impact" class="caption">
-        {{ recovery.sharedConnection }}
+        {{ dataOnly ? smbDataAccessImpact[locale] : recovery.sharedConnection }}
       </p>
       <label
         >{{ retirementCopy[2] }}
         <input
-          data-testid="native-smb-account"
+          :data-testid="fieldID('account')"
           :value="account"
           :aria-invalid="invalidAccount"
           :aria-describedby="invalidAccount ? 'native-smb-format' : undefined"
-          @paste="pasteAccount"
           :disabled="running || pending"
           autocomplete="off"
           spellcheck="false"
           autocapitalize="none"
-          @input="edit"
+          v-on="{ input: dialogActions.edit, paste: dialogActions.paste }"
         />
       </label>
       <p v-if="invalidAccount" id="native-smb-format" role="status">
@@ -496,16 +570,16 @@ async function act(mode: "review" | "confirm" | "receipt") {
       <button
         v-if="!review && !receiptOnly && !running"
         type="button"
-        data-testid="native-smb-review"
+        :data-testid="fieldID('review')"
         :disabled="pending || running || !accountValid"
-        @click="act('review')"
+        v-on="{ click: dialogActions.review }"
       >
         {{ retirementCopy[3] }}
       </button>
       <button
         v-if="review"
         type="button"
-        data-testid="native-smb-confirm"
+        :data-testid="fieldID('confirm')"
         aria-describedby="native-smb-shared-impact"
         :disabled="running"
         v-on="{ click: confirmReviewed }"
@@ -514,13 +588,19 @@ async function act(mode: "review" | "confirm" | "receipt") {
       </button>
       <button
         type="button"
-        data-testid="native-smb-receipt"
+        :data-testid="fieldID('receipt')"
         :disabled="pending || running || !accountValid"
-        @click="act('receipt')"
+        v-on="{ click: dialogActions.receipt }"
       >
         {{ retirementCopy[10] }}
       </button>
-      <button type="button" @click="dismiss">{{ retirementCopy[5] }}</button>
+      <button
+        type="button"
+        :data-testid="fieldID('close')"
+        v-on="{ click: dialogActions.dismiss }"
+      >
+        {{ retirementCopy[5] }}
+      </button>
       <p v-if="running" role="status">{{ common.pending }}</p>
       <p
         v-if="resultCopy"
@@ -530,20 +610,23 @@ async function act(mode: "review" | "confirm" | "receipt") {
         <bdi>{{ account }}</bdi> · {{ resultCopy }}
       </p>
       <div v-if="targets.size">
-        <p>{{ smbReceiptHistory[locale] }}</p>
+        <p v-if="!dataOnly">{{ smbReceiptHistory[locale] }}</p>
         <p v-if="checked.size">{{ smbLastCheck[locale].heading }}</p>
         <div class="actions">
           <button
             v-for="target in targets"
             :key="target"
             type="button"
-            data-testid="native-smb-recheck"
+            :data-testid="fieldID('recheck')"
             :disabled="pending || running"
-            @click="recheck(target)"
+            v-on="{ click: dialogActions.recheck(target) }"
           >
             {{ retirementCopy[10] }} · <bdi>{{ target }}</bdi>
             <template v-if="checked.has(target)">
-              · <span data-testid="native-smb-last-check">{{ lastCheck(target) }}</span>
+              ·
+              <span :data-testid="fieldID('last-check')">{{
+                lastCheck(target)
+              }}</span>
             </template>
           </button>
         </div>

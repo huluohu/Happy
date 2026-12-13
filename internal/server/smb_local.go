@@ -39,5 +39,12 @@ func (s *Server) serveNativeSMBStatus(w http.ResponseWriter, r *http.Request) {
 	if s.nativeSMBStatus != nil {
 		status = s.nativeSMBStatus()
 	}
+	if status.Enabled && status.Listening && s.smbControl != nil && s.smbControl.data != nil && writeCapability(p) && r.TLS != nil {
+		fileServerJSON(w, 200, struct {
+			core.NativeSMBStatus
+			RevokeDataAccess bool `json:"revokeDataAccess"`
+		}{status, true})
+		return
+	}
 	fileServerJSON(w, 200, status)
 }

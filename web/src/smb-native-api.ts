@@ -12,6 +12,7 @@ export type NativeSMBStatus = {
   additionalShares?: string[];
   writableWorkspace?: string;
   revocationAffectedAccounts?: number;
+  revokeDataAccess?: true;
 };
 
 const stamp = /^[a-f0-9]{64}$/;
@@ -48,6 +49,16 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     row.enabled === true && Object.hasOwn(row, "writableWorkspace");
   const hasRevocation =
     row.enabled === true && Object.hasOwn(row, "revocationAffectedAccounts");
+  const hasDataAccess = Object.hasOwn(row, "revokeDataAccess");
+  if (hasDataAccess) {
+    if (
+      row.enabled !== true ||
+      row.listening !== true ||
+      row.revokeDataAccess !== true
+    )
+      throw unusable();
+    keys.push("revokeDataAccess");
+  }
   if (hasRevocation) keys.push("revocationAffectedAccounts");
   if (hasWorkspace) keys.push("writableWorkspace");
   if (hasExtras) keys.push("additionalShares");
@@ -134,6 +145,7 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     signingRequired: true,
     address: row.address,
     share: "happy",
+    ...(hasDataAccess ? { revokeDataAccess: true as const } : {}),
     ...(hasRevocation && typeof affected === "number"
       ? { revocationAffectedAccounts: affected }
       : {}),
@@ -180,6 +192,9 @@ export async function reviewNativeSMBRetirement(
     "smb-local/retire/preview",
     { account },
   );
+  return decodeReview(data);
+}
+function decodeReview(data: unknown) {
   if (
     !data ||
     typeof data !== "object" ||
@@ -218,6 +233,66 @@ export async function executeNativeSMBRetirement(
   );
   return decodeSMBRetirement(code, data);
 }
+// Never treat a hard disconnect receipt as a data-only result or vice versa.
+export function decodeSMBDataAccess(code: number, value: unknown): State {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).length !== 3 ||
+    !Object.hasOwn(value, "operation") ||
+    !Object.hasOwn(value, "state") ||
+    !Object.hasOwn(value, "untilRestart")
+  )
+    throw unusable();
+  const { operation, state, untilRestart } = value as Record<string, unknown>;
+  if (operation !== "revoke-data-access") throw unusable();
+  return decodeSMBRetirement(code, { state, untilRestart });
+}
+
+export async function reviewNativeSMBDataAccess(
+  identity: Authority,
+  account: string,
+  lifetime: AbortSignal,
+) {
+  const { data } = await requestSMB(
+    identity,
+    lifetime,
+    "smb-local/revoke-data-access/preview",
+    { account },
+  );
+  return decodeReview(data);
+}
+
+export async function readNativeSMBDataAccess(
+  identity: Authority,
+  account: string,
+  lifetime: AbortSignal,
+) {
+  const { code, data } = await requestSMB(
+    identity,
+    lifetime,
+    "smb-local/revoke-data-access/receipt",
+    { account },
+  );
+  return decodeSMBDataAccess(code, data);
+}
+
+export async function executeNativeSMBDataAccess(
+  identity: Authority,
+  account: string,
+  review: string,
+  lifetime: AbortSignal,
+) {
+  const { code, data } = await requestSMB(
+    identity,
+    lifetime,
+    "smb-local/revoke-data-access/execute",
+    { account, review, confirmDataOnlyUntilRestart: true },
+  );
+  return decodeSMBDataAccess(code, data);
+}
+
 async function requestSMB(
   identity: Authority,
   lifetime: AbortSignal,
@@ -225,7 +300,10 @@ async function requestSMB(
     | "smb-local/status"
     | "smb-local/retire/preview"
     | "smb-local/retire/receipt"
-    | "smb-local/retire/execute",
+    | "smb-local/retire/execute"
+    | "smb-local/revoke-data-access/preview"
+    | "smb-local/revoke-data-access/execute"
+    | "smb-local/revoke-data-access/receipt",
   body?: Record<string, unknown>,
 ) {
   const headers = managementHeaders(route);
@@ -262,11 +340,14 @@ async function requestSMB(
     if (res.status === 404) throw Error("smb_native_not_enabled");
     const raw = res.headers.get("Content-Length") ?? "";
     if (
+      res.redirected ||
       (res.status !== 200 &&
         !(
           res.status === 202 &&
           (route === "smb-local/retire/execute" ||
-            route === "smb-local/retire/receipt")
+            route === "smb-local/retire/receipt" ||
+            route === "smb-local/revoke-data-access/execute" ||
+            route === "smb-local/revoke-data-access/receipt")
         )) ||
       res.headers.get("Content-Type") !== "application/json" ||
       !/^[1-9][0-9]{0,2}$/.test(raw) ||

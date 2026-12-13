@@ -296,13 +296,16 @@ func (c *conn) logDropped(of *openFile, fields []string) {
 // [MS-FSCC] 2.4.7 "MUST NOT change this attribute for all subsequent operations
 // on the same file handle". A failure is ignored: the data is already written
 // and the client was not promised more than "the server tried".
-func (c *conn) restorePinned(of *openFile) {
-	if of == nil || (!of.pinAccess.on && !of.pinWrite.on) || of.share == nil || of.share.fsys == nil {
-		return
+func (c *conn) restorePinned(of *openFile) bool {
+	if of == nil || (!of.pinAccess.on && !of.pinWrite.on) {
+		return true
+	}
+	if of.share == nil || of.share.fsys == nil {
+		return false
 	}
 	setter, ok := of.share.fsys.(filesystem.MetadataSetter)
 	if !ok {
-		return
+		return false
 	}
 	cur := timesOf(of.share.fsys, of.path)
 	var t [2]time.Time
@@ -325,6 +328,7 @@ func (c *conn) restorePinned(of *openFile) {
 		}
 	}
 	if differs {
-		_ = setter.Chtimes(of.path, t[0], t[1])
+		return setter.Chtimes(of.path, t[0], t[1]) == nil
 	}
+	return true
 }
