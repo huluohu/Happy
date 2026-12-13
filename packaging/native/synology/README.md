@@ -196,7 +196,8 @@ python3 -IB packaging/native/synology/prepare-stage.py \
 ```
 
 Review `stage/` and `review.json` under the new directory independently,
-including all seven generated callbacks. The generated review **is not
+including all seven generated callbacks and both maintenance scripts in
+`package.tgz`. The generated review **is not
 approval**. Use the assembler above only after obtaining its approved digest.
 The stage contains no credentials, launch grant, owner state or user share.
 
@@ -250,6 +251,63 @@ binary before starting. A missing disk or invalid catalog refuses launch
 instead of creating a local replacement. Existing app-only registrations
 and installations without folder enrollment need no extra mount. The
 launcher neither mounts nor imports, moves or deletes user files.
+
+### Create and compare a private stopped backup
+
+Stop Happy first. Use a separately authorized maintenance session as the
+existing non-root Happy package user, outside any callback, with **no**
+`SYNOPKG_*` environment variables. Do not switch identities, change file
+permissions or manufacture a callback. If no such session is available,
+this command is not available. The installed tool resolves the DSM
+[package links](https://help.synology.com/developer-guide/integrate_dsm/fhs.html)
+`/var/packages/Happy/target` and `/var/packages/Happy/var` and requires the
+volume-installed layout above.
+
+During independent package review, retain SHA-256 pins for
+`share/happy/maintenance/backup-pair.py` and its sibling `lifecycle.py`.
+Before execution, independently check both installed files against the
+reviewed bytes. The program's own checks cannot establish initial trust.
+
+The supported source is the flat private app profile with
+a registered `mounted-media-v1` library on a different filesystem. This
+does not back up a whole NAS share, other service directories, a launch grant
+or a live lock. Unknown entries and pending operations are refused.
+
+The archives contain **plaintext secrets, including TLS private material**.
+Choose a separate encrypted backup filesystem yourself. The helper checks
+that its pre-existing destination parent is private (0700), belongs to the
+package user and is on neither source filesystem. It cannot check encryption.
+Verify the mounted destination before recording its decimal device and inode
+(`stat -c '%d:%i' "$VAULT"`). Set `PAIR` to a new absolute directory name
+immediately below that parent. Use the independently approved installed ELF
+digest and the original approved SHA-256 of `file-folders-enrolled-v1.json`.
+Do not infer approval from the current files.
+
+```sh
+tool=/var/packages/Happy/target/share/happy/maintenance/backup-pair.py
+/usr/bin/python3 -IBS "$tool" create --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --lifecycle-sha256 "$APPROVED_LIFECYCLE_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --confirm private-plaintext
+```
+
+Keep the printed receipt digest separately as `RECEIPT_SHA256`. Before
+changing versions or mounts, compare the two archives and receipt with the
+same unchanged, stopped sources:
+
+```sh
+/usr/bin/python3 -IBS "$tool" compare --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --lifecycle-sha256 "$APPROVED_LIFECYCLE_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$RECEIPT_SHA256"
+```
+
+Creation uses Linux `renameat2(RENAME_NOREPLACE)` for `app.tar`,
+`media.tar` and `receipt.json` as one directory. On an uncertain result,
+keep Happy stopped and preserve the destination for inspection. A match
+does not authorize restoration, downgrade or an upgrade.
+
+### Service and upgrade behavior
 
 The service callback accepts `start`, `status` and `stop`. Status 0 requires
 both a live retained child and the reviewed Happy binary's HTTPS

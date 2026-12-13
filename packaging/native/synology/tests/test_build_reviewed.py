@@ -1,8 +1,12 @@
 """Offline build orchestration: synthetic ELF and Go metadata, no device."""
 import argparse
 import importlib.util
+import io
 import json
 from pathlib import Path
+import subprocess
+import sys
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -63,6 +67,36 @@ class ReviewedBuild(unittest.TestCase):
         with patch.object(BUILD.subprocess, "run", side_effect=run) as calls:
             self.assertEqual(BUILD.build(self.args), first)
             self.assertEqual(calls.call_count, 3)
+
+    def test_installed_backup_entry_is_pinned_with_its_lifecycle(self):
+        BUILD.build(self.args)
+        maintenance = self.args.output.parent/"maintenance"
+        maintenance.mkdir()
+        with tarfile.open(self.args.output, "r:") as outer:
+            hook = outer.extractfile("scripts/preupgrade").read()
+            with tarfile.open(fileobj=io.BytesIO(outer.extractfile("package.tgz").read()), mode="r:gz") as payload:
+                for name in ("lifecycle.py", "backup-pair.py"):
+                    member = payload.getmember("share/happy/maintenance/"+name)
+                    self.assertTrue(member.isfile())
+                    self.assertEqual(member.mode, 0o644)
+                    raw = payload.extractfile(member).read()
+                    self.assertEqual(raw, (HERE/name).read_bytes())
+                    (maintenance/name).write_bytes(raw)
+        self.assertIn((maintenance/"lifecycle.py").read_bytes(), hook)
+        # Only invoke help; the build host is not a NAS or a package user.
+        result = subprocess.run([sys.executable, "-IBS", str(maintenance/"backup-pair.py"), "--help"],
+                                capture_output=True, timeout=5, check=True)
+        self.assertIn(b"--receipt-sha256", result.stdout)
+        original = BUILD.spk.regular_at
+
+        def drift(path, *args, **kwargs):
+            raw = original(path, *args, **kwargs)
+            return raw+b"# different release\n" if path == HERE/"backup-pair.py" else raw
+
+        self.args.output = self.args.output.with_name("drift.spk")
+        with patch.object(BUILD.spk, "regular_at", side_effect=drift), self.assertRaisesRegex(ValueError, "package.tgz"):
+            BUILD.build(self.args)
+        self.assertFalse(self.args.output.exists())
 
     def test_independent_pin_target_and_product_required(self):
         with patch.object(self.args, "review_sha256", "0"*64), self.assertRaises(ValueError):

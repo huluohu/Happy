@@ -33,12 +33,15 @@ def encode(obj):
     return (json.dumps(obj, sort_keys=True, separators=(",", ":"))+"\n").encode()
 
 
-def payload(product, review):
+def payload(product, review, code, backup):
     source = encode(dict(revision=review["revision"], tree=review["tree"], sha256=review["binarySHA256"]))
     output = io.BytesIO()
     with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
-            for name, mode, data in (("bin/happy", 0o755, product), ("share/source.json", 0o644, source)):
+            for name, mode, data in (("bin/happy", 0o755, product),
+                                     ("share/source.json", 0o644, source),
+                                     ("share/happy/maintenance/lifecycle.py", 0o644, code),
+                                     ("share/happy/maintenance/backup-pair.py", 0o644, backup)):
                 entry = tarfile.TarInfo(name)
                 entry.mode, entry.size = mode, len(data)
                 archive.addfile(entry, io.BytesIO(data))
@@ -63,13 +66,14 @@ def prepare(args):
                   revision=args.revision, tree=args.tree, binarySHA256=args.binary_sha256)
     info = (f'package="Happy"\nversion="{args.version}"\narch="{args.dsm_arch}"\n'
             f'os_min_ver="{args.minimum_dsm}"\nmaintainer="Happy Team"\ndescription="Happy native service"\n')
-    content = {"INFO": (0o644, info.encode()),
-               "conf/privilege": (0o644, encode({"defaults": {"run-as": "package"}})),
-               "package.tgz": (0o644, payload(binary, review))}
-    for name in SPK.ICONS:
-        content[name] = (0o644, SPK.regular_at(args.icons/name, None, SPK.CHUNK))
     code = SPK.regular_at(Path(__file__).with_name("lifecycle.py"), None, SPK.META.MAX_INPUT)
     need(b"\nHAPPY_PY\n" not in code and code.endswith(b"\n"), "invalid embedded callback")
+    backup = SPK.regular_at(Path(__file__).with_name("backup-pair.py"), None, SPK.META.MAX_INPUT)
+    content = {"INFO": (0o644, info.encode()),
+               "conf/privilege": (0o644, encode({"defaults": {"run-as": "package"}})),
+               "package.tgz": (0o644, payload(binary, review, code, backup))}
+    for name in SPK.ICONS:
+        content[name] = (0o644, SPK.regular_at(args.icons/name, None, SPK.CHUNK))
     for hook in SPK.HOOKS:
         prefix = ('#!/bin/sh\n[ -x /usr/bin/python3 ] || exit 4\n'
                   f'exec /usr/bin/python3 -IBS - {hook} {args.binary_sha256} {args.version} "$@" <<\'HAPPY_PY\'\n')
