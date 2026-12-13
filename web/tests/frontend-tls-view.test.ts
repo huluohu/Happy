@@ -494,6 +494,113 @@ test("TLS original-result reads cannot publish after config, navigation or block
     );
     failedApp.unmount();
   }
+  // A later policy has already superseded the successful activation.
+  for (const mode of ["receipt", "lookup", "offline", "ahead"]) {
+    const known = mode === "receipt";
+    const ahead = mode === "ahead";
+    const offline = mode === "offline";
+    let refreshes = 0;
+    const recovered = structuredClone(plan);
+    recovered.tls.httpHosts = ["business.test"];
+    const current = {
+      listen: plan.tls.listen,
+      certificate: "public",
+      fingerprint: "c".repeat(64),
+      revision: 9,
+      hosts: ["business.test"],
+      httpHosts: [],
+      redirectHosts: ["business.test"],
+      materialAvailable: true,
+      enabled: true,
+      status: "active",
+    };
+    const job = {
+      id: "accepted",
+      planId: recovered.id,
+      operation: recovered.operation,
+      digest: recovered.digest,
+      service: "web",
+      version: 8,
+      status: "succeeded",
+    };
+    const paths: string[] = [];
+    requestHandler = async (route, body) => {
+      paths.push(route);
+      if (route === "state") return { version: 9, jobs: [job] };
+      if (route === "http/tls/receipt") {
+        assert.equal((body as { jobId: string }).jobId, job.id);
+        return job;
+      }
+      assert.equal(route, "http/tls");
+      if (offline && paths.length === 1) throw Error("inventory offline");
+      return {
+        canManage: true,
+        version: ahead ? 7 : 9,
+        mode: "short-term-sealed-memory",
+        privateKeyMaxBytes: 4096,
+        items: [current],
+      };
+    };
+    const receipts: string[] = [];
+    const root = make("root"),
+      app = renderer.createApp(view, {
+        locale: "en",
+        active: true,
+        blocked: false,
+        recovery: {
+          plan: recovered,
+          key: "original-key",
+          jobId: known ? job.id : "",
+        },
+        state: {
+          version: ahead ? 7 : 9,
+          identityVersion: 2,
+          sessionStamp: "original-session",
+          ownerStamp: "original-owner",
+          canManageAccounts: true,
+          writeBlocked: false,
+          services: [{ ...plan.after, kind: "http", httpHost: "business.test" }],
+          jobs: [job],
+        },
+        onReceipt: (id: string) => receipts.push(id),
+        onRefresh: () => {
+          refreshes++;
+        },
+      });
+    const find = (n: N, id: string): N | undefined =>
+      n.props.id === id ? n : n.children.map((c) => find(c, id)).find(Boolean);
+    app.mount(root);
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 0));
+    await (
+      find(root, "frontend-tls-check")!.props.onClick as () => Promise<void>
+    )();
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(paths, [
+      "http/tls",
+      ...(known ? [] : ["state"]),
+      "http/tls/receipt",
+    ]);
+    assert.ok(receipts.includes(""), "original activation is settled");
+    assert.equal(
+      find(root, "frontend-tls-mixed")?.checked,
+      false,
+      "historic activation must not replace a newer redirect on this listener",
+    );
+    assert.equal(refreshes, 1);
+    if (offline || ahead) {
+      assert.ok(find(root, "frontend-tls-current-required"));
+      assert.equal(find(root, "frontend-tls-redirect")?.checked, false);
+      await (
+        find(root, "frontend-tls-refresh")!.props.onClick as () => Promise<void>
+      )();
+      await nextTick();
+      assert.equal(!!find(root, "frontend-tls-current-required"), ahead);
+    }
+    assert.equal(find(root, "frontend-tls-redirect")?.checked, !ahead);
+    app.unmount();
+  }
   // A recovered receipt belongs to its original listener, never the first list item.
   for (const removed of [false, true]) {
     const recovered = structuredClone(plan);

@@ -537,6 +537,16 @@ async function restore(l: ReturnType<typeof lease>) {
   )
     document.getElementById("frontend-tls-preview")?.focus();
 }
+let receiptFloor = 0;
+function loadCurrentDraft() {
+  certificate.value =
+    bound.value?.certificate ?? certificates.value[0]?.name ?? "";
+  sni.value = (bound.value?.certificates?.length ?? 0) > 1;
+  sniRows.value = [];
+  if (sni.value) fillSNI();
+  loadHTTP();
+  needsActualReload.value = false;
+}
 async function read(explicit = false) {
   if (!props.active) return;
   const epoch = gate.begin(),
@@ -557,7 +567,7 @@ async function read(explicit = false) {
       return;
     if (value.mode !== "short-term-sealed-memory")
       throw new Error("config_conflict");
-    if (value.version !== props.state.version) {
+    if (value.version !== props.state.version || value.version < receiptFloor) {
       // A lost import reply can leave the parent one revision behind.
       // Only an explicit read may request a new parent snapshot. Its
       // version watcher will re-read TLS; never adopt this mismatched leaf.
@@ -581,15 +591,7 @@ async function read(explicit = false) {
     if (!groups.value.some((g) => g.listen === listen.value))
       listen.value = groups.value[0]?.listen ?? "";
     if (!approval.plan && transportListener !== listen.value) loadHTTP();
-    if (needsActualReload.value) {
-      certificate.value =
-        bound.value?.certificate ?? certificates.value[0]?.name ?? "";
-      sni.value = (bound.value?.certificates?.length ?? 0) > 1;
-      sniRows.value = [];
-      if (sni.value) fillSNI();
-      loadHTTP();
-      needsActualReload.value = false;
-    }
+    if (needsActualReload.value) loadCurrentDraft();
     if (!certificate.value)
       certificate.value =
         bound.value?.certificate ?? certificates.value[0]?.name ?? "";
@@ -861,7 +863,7 @@ function knownRejection(code: string) {
     "frontend_tls_state_invalid",
   ].includes(code);
 }
-function accept(j: Job) {
+function accept(j: Job, knownVersion = props.state.version) {
   const confirmed = approval.plan?.tls.certificates;
   const confirmedListen = approval.plan?.tls.listen;
   const confirmedHTTP = [...(approval.plan?.tls.httpHosts ?? [])];
@@ -869,7 +871,21 @@ function accept(j: Job) {
   if (!approval.resolve(j)) return false;
   clearApproval();
   clearStage();
-  if (j.status === "succeeded" && confirmedListen === listen.value) {
+  const sameListener = j.status === "succeeded" && confirmedListen === listen.value;
+  // A valid receipt settles its own change, not the current listener draft.
+  const historical = sameListener && knownVersion > j.version;
+  if (historical) {
+    receiptFloor = Math.max(receiptFloor, knownVersion);
+    if (observed.value && status.value?.canManage && props.state.version >= receiptFloor) {
+      loadCurrentDraft();
+    } else {
+      needsActualReload.value = true;
+      statusAuthority.value = undefined;
+      certificate.value = httpHostText.value = redirectHostText.value = "";
+      mixed.value = redirectHTTP.value = sni.value = false;
+      sniRows.value = [];
+    }
+  } else if (sameListener) {
     mixed.value = confirmedHTTP.length > 0;
     httpHostText.value = confirmedHTTP.join(", ");
     redirectHTTP.value = confirmedRedirect.length > 0;
@@ -877,8 +893,8 @@ function accept(j: Job) {
     transportListener = listen.value;
   }
   if (
-    j.status === "succeeded" &&
-    confirmedListen === listen.value &&
+    sameListener &&
+    !historical &&
     confirmed &&
     confirmed.length > 1
   ) {
@@ -967,9 +983,12 @@ async function check() {
   let done = false;
   try {
     let id = approval.jobId;
+    let knownVersion = props.state.version;
     if (!id) {
       const state = await api<State>("state");
       if (!alive || !props.active || !gate.accepts(epoch)) return;
+      if (Number.isSafeInteger(state.version))
+        knownVersion = Math.max(knownVersion, state.version);
       const candidates = state.jobs.filter(
         (j) =>
           j.planId === approval.plan?.id && j.operation === "http.frontend_tls",
@@ -979,7 +998,7 @@ async function check() {
     if (!id) throw new Error("frontendTLSReceiptMissing");
     const j = await request<Job>("receipt", { jobId: id });
     if (!alive || !props.active || !gate.accepts(epoch)) return;
-    if (!accept(j)) {
+    if (!accept(j, knownVersion)) {
       error.value = "frontendTLSReceiptMissing";
     } else done = true;
   } catch (e) {
@@ -1052,6 +1071,7 @@ watch([() => props.state.version, operatorAuthority], ([, owner], [, priorOwner]
   gate.invalidate();
   if (owner !== priorOwner) {
     status.value = null;
+    receiptFloor = 0;
     pairUncertain.value = false;
   }
   clearStage();
