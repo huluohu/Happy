@@ -34,4 +34,15 @@ python3 scripts/acme-frontend-compose.py outcome "${opt[@]}" --policy /srv/happy
 python3 scripts/acme-frontend-compose.py down "${opt[@]}"
 ```
 
+如果前端配置或服务数据已移走，仍可用原专用根和原批准策略离线查回执：
+
+```bash
+python3 scripts/acme-frontend-compose.py outcome --image "${HAPPY_IMAGE_ID:?}" \
+  --root /srv/happy/acme --policy /srv/happy/acme/a-renewal.json
+```
+
+仅 `outcome` 允许同时省略 `--namespace`、`--data`、`--profile`、`--listen`。
+如原来指定了 `--project`，沿用原值。根目录、标记、策略及其引用的私有记录仍须有效。
+查询容器禁用网络并只读挂载原根，既不会重启站点，也不证明在线证书已经切换。
+
 `down` 保留目录和续签记录。先停 Happy，再停网络空间。另一个部署要用独立资料、网络空间和 `--project happy-acme-…`。不支持公网 CA、宿主机端口发布或生产 NAS 验收。

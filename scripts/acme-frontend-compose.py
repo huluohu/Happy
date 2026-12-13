@@ -26,21 +26,31 @@ def args(argv=None):
     p.add_argument("action", choices=("check", "up", "ps", "down", "outcome"))
     p.add_argument("--project", default="happy-acme-frontend")
     p.add_argument("--image", required=True, help="pinned local Happy sha256 image ID")
-    p.add_argument("--namespace", required=True, help="existing network-none container name or ID")
+    p.add_argument("--namespace", help="existing network-none container name or ID")
     p.add_argument("--root", required=True, type=normalized, help="dedicated private custody directory")
-    p.add_argument("--data", required=True, type=normalized)
-    p.add_argument("--profile", required=True, type=normalized)
-    p.add_argument("--listen", required=True)
+    p.add_argument("--data", type=normalized)
+    p.add_argument("--profile", type=normalized)
+    p.add_argument("--listen")
     p.add_argument("--policy", type=normalized)
     a = p.parse_args(argv)
     if not re.fullmatch(r"happy-acme(?:-[a-z0-9][a-z0-9-]{0,38})?", a.project):
         raise ValueError("project must use the independent happy-acme prefix")
-    if not re.fullmatch(r"sha256:[a-f0-9]{64}", a.image) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}", a.namespace):
-        raise ValueError("a local image ID and a single namespace container are required")
-    m = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{3,4})", a.listen)
-    if not m or not 1024 <= int(m[1]) <= 65535:
-        raise ValueError("management must use IPv4 loopback on a high port")
-    if len(a.root.parts) < 3 or any(a.root not in x.parents for x in (a.data, a.profile, *( [a.policy] if a.policy else []))):
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", a.image):
+        raise ValueError("a pinned local image ID is required")
+    # An offline outcome does not enter the frontend or open its state.
+    # Keep the original full invocation strict, including for outcome.
+    frontend = (a.namespace, a.data, a.profile, a.listen)
+    cold = a.action == "outcome" and all(v is None for v in frontend)
+    if not cold:
+        if any(v is None for v in frontend):
+            raise ValueError("namespace, data, profile and listen must be provided together")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}", a.namespace):
+            raise ValueError("a single namespace container is required")
+        m = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{3,4})", a.listen)
+        if not m or not 1024 <= int(m[1]) <= 65535:
+            raise ValueError("management must use IPv4 loopback on a high port")
+    paths = (a.data, a.profile, a.policy)
+    if len(a.root.parts) < 3 or any(a.root not in x.parents for x in paths if x is not None):
         raise ValueError("data and approval paths must be below the dedicated root")
     if (a.action == "outcome") != (a.policy is not None):
         raise ValueError("only outcome requires --policy")
@@ -64,6 +74,9 @@ def verify_custody(a):
     with marker.open("rb") as f:
         if f.read(len(MARKER) + 1) != MARKER:
             raise ValueError("the marker does not identify this dedicated custody directory")
+    if a.action == "outcome" and a.data is None:
+        private(a.policy, 0o600, stat.S_ISREG)
+        return
     if a.action not in ("ps", "down"):
         private(a.data, 0o700, stat.S_ISDIR)
         private(a.data / "state.json", 0o600, stat.S_ISREG)
@@ -112,10 +125,12 @@ def verify_project(a):
 
 
 def payload(a, ns):
-    cmd = ["--data="+str(a.data), "--listen="+a.listen, "--frontend-acme-profile="+str(a.profile)]
     if a.action == "outcome":
         cmd = ["acme-renewal-outcome", "--policy", str(a.policy)]
-    network_mode = "none" if a.action == "outcome" else "container:"+ns
+        network_mode = "none"
+    else:
+        cmd = ["--data="+str(a.data), "--listen="+a.listen, "--frontend-acme-profile="+str(a.profile)]
+        network_mode = "container:"+ns
     root = str(a.root)
     return {"services": {"happy": {
         "image": a.image, "pull_policy": "never", "entrypoint": ["/usr/local/bin/happy"], "command": cmd,

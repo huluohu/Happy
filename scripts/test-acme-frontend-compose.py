@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import os
+import stat
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -78,6 +81,82 @@ class ACMEOperator(unittest.TestCase):
             custody.assert_called_once()
             project.assert_called_once()
             self.assertEqual(run.call_count, 2)
+
+    def test_cold_outcome_does_not_need_frontend_files_or_namespace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            root.chmod(0o700)
+            policy = root / "renew.json"
+            policy.touch(mode=0o600)
+            marker = root / ".happy-acme-root"
+            marker.write_bytes(acme.MARKER)
+            marker.chmod(0o600)
+            argv = ["outcome", "--image", "sha256:" + "a"*64,
+                    "--root", str(root), "--policy", str(policy)]
+            calls = []
+
+            def fixture_run(command, doc=None, *, capture=False):
+                if command[-1] == "{{.Server.Version}}":
+                    return "29.0.0"
+                if command[3] == "ps":
+                    return ""
+                self.assertEqual(command[-5:], ("run", "--rm", "--no-deps", "-T", "happy"))
+                calls.append(json.loads(doc)["services"]["happy"])
+                return ""
+
+            original = Path.lstat
+            owner = 10001
+
+            def ownership(path):
+                # Preserve real fixture paths, file types, modes and link counts.
+                # The test runner need not have UID:GID 10001:10001.
+                values = list(original(path))
+                values[stat.ST_UID] = owner
+                values[stat.ST_GID] = 10001
+                return os.stat_result(values)
+
+            with patch.object(Path, "lstat", ownership), patch.object(acme, "run", side_effect=fixture_run):
+                acme.main(argv)
+                self.assertEqual(len(calls), 1)
+                service = calls.pop()
+                full = acme.args([*argv, "--namespace", "owned", "--listen", "127.0.0.1:16666",
+                                  "--profile", str(root / "front.json"), "--data", str(root / "data")])
+                self.assertEqual(service, acme.payload(full, full.namespace)["services"]["happy"])
+                with self.assertRaises(FileNotFoundError):
+                    acme.verify_custody(full)
+                self.assertEqual(service["command"], ["acme-renewal-outcome", "--policy", str(policy)])
+                self.assertEqual(service["network_mode"], "none")
+                self.assertEqual(service["pull_policy"], "never")
+                self.assertTrue(service["read_only"])
+                self.assertEqual(service["volumes"], [{"source": str(root), "target": str(root),
+                                 "type": "bind", "read_only": True, "bind": {"create_host_path": False}}])
+                self.assertNotIn("ports", service)
+                for path, mode in ((root, 0o700), (marker, 0o600), (policy, 0o600)):
+                    path.chmod(mode | 0o040)
+                    with self.assertRaises(ValueError):
+                        acme.main(argv)
+                    path.chmod(mode)
+                owner = 10002
+                with self.assertRaises(ValueError):
+                    acme.main(argv)
+                owner = 10001
+                marker.write_bytes(b"another-root\n")
+                with self.assertRaises(ValueError):
+                    acme.main(argv)
+                marker.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    acme.main(argv)
+                self.assertFalse(calls)
+
+    def test_cold_options_do_not_authorize_frontend_actions_or_partial_profiles(self):
+        base = ["--image", "sha256:" + "a"*64, "--root", "/srv/acme"]
+        for action in ("check", "up", "ps", "down"):
+            with self.assertRaises(ValueError):
+                acme.args([action, *base])
+        for extras in ([], ["--policy", "/other/renew.json"],
+                       ["--policy", "/srv/acme/renew.json", "--listen", "127.0.0.1:16666"]):
+            with self.assertRaises(ValueError):
+                acme.args(["outcome", *base, *extras])
 
 
 if __name__=="__main__":
