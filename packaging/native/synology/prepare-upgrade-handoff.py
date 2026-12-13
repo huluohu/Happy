@@ -7,10 +7,16 @@ digest, and the private one-line stdout of compare-v2. Get the installed
 version, exact DSM architecture label and DSM version from the operator.
 Use the numeric DSM version, e.g. 7.2-72806, 7.2.2-72806 or
 "7.2.2-72806 Update 3". The update suffix never increases the build.
+Optional --retain-prior DIR: save prior.spk and review.json in a new directory
+under a separate private 0700 parent before releasing the new SPK. Keep both
+original review and SPK approvals separately. A later failure can leave the
+retained directory in place. Preserve it and check both original hashes;
+never treat it as a data backup, downgrade approval or completed install.
 These statements are not device attestations. Never provide application or
 media archives. Does not install, sign, contact DSM or establish compatibility.
 """
 import argparse
+from contextlib import contextmanager, ExitStack
 import importlib.util
 import json
 import os
@@ -107,6 +113,61 @@ def package(specification, args):
     return r, content
 
 
+def vault_parent(args, retained):
+    parent = retained.parent
+    need(retained.is_absolute() and retained.name not in ("", ".", "..")
+         and parent.resolve(strict=True) == parent and not os.path.lexists(retained)
+         and parent.stat().st_uid == os.geteuid() and stat.S_IMODE(parent.stat().st_mode) == 0o700,
+         "new private retention directory required")
+    for path in (args.output, args.receipt, args.comparison, *(Path(item)
+                 for spec in (args.prior, args.next) for item in spec[::2])):
+        area = path.parent.resolve(strict=True)
+        need(not os.path.samefile(parent, area), "separate retention parent required")
+    return parent
+
+
+@contextmanager
+def retain(args, staged, parent):
+    retained = args.retain_prior
+    review, review_pin, _, archive_pin = args.prior
+    raw = spk.regular_at(Path(review), None, spk.META.MAX_INPUT)
+    need(spk.pinned(raw) == review_pin, "old review changed")
+    directory = spk.META.open_directory(staged)
+    try:
+        with (staged/"review.json").open("xb") as record:
+            os.fchmod(record.fileno(), 0o600)
+            need(record.write(raw) == len(raw), "incomplete old review")
+            record.flush()
+            os.fsync(record.fileno())
+        os.fsync(directory)
+        files = {"review.json": (spk.META.MAX_INPUT, review_pin),
+                 "prior.spk": (spk.MAX_TGZ + (4 << 20), archive_pin)}
+        stamps = {name: spk.META.stamp((staged/name).lstat()) for name in files}
+
+        def check(path):
+            for fd in (parent, directory):
+                info = os.fstat(fd)
+                need(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+                     "private owned directory required")
+            need(os.path.samestat(os.fstat(parent), retained.parent.lstat())
+                 and retained.parent.resolve(strict=True) == retained.parent
+                 and os.path.samestat(os.fstat(directory), path.lstat())
+                 and set(os.listdir(directory)) == set(files), "retention directory changed")
+            for name, (limit, digest) in files.items():
+                data, stamp = spk.META.read_bounded(directory, name, maximum=limit, mode=0o600)
+                need(stamp == stamps[name] and spk.pinned(data) == digest, "retained file changed")
+                del data
+
+        check(staged)
+        stage.publish(staged, retained)
+        os.fsync(parent)
+        check(retained)
+        yield
+        check(retained)
+    finally:
+        os.close(directory)
+
+
 def handoff(args):
     out = args.output
     need(out.is_absolute() and out.parent.resolve(strict=True) == out.parent
@@ -117,16 +178,32 @@ def handoff(args):
     compare(args, old["binarySHA256"])
     # Reject noncanonical headers, padding or a signed envelope. Never run
     # any code from the retained archive, including installation hooks.
-    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
-        spk.assemble(Path(tmp)/"prior.spk", content, expected=args.prior[3])
-    del content
-    new, content = package(args.next, args)
-    old_features, old_number = parts(old["version"])
-    new_features, new_number = parts(new["version"])
-    need(new_features >= old_features and new_number > old_number
-         and new["elfArch"] == old["elfArch"]
-         and out.name == f'Happy-{new["version"]}-{new["dsmArch"]}.spk', "expected forward package")
-    digest = spk.assemble(out, content, expected=args.next[3])
+    retained = getattr(args, "retain_prior", None)
+    parent = vault_parent(args, retained) if retained is not None else out.parent
+    with ExitStack() as stack:
+        if retained is not None:
+            fd = spk.META.open_directory(parent)
+            stack.callback(os.close, fd)
+        staged = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=parent)))
+        if retained is not None:
+            staged = staged/"original"
+            staged.mkdir(mode=0o700)
+        spk.assemble(staged/"prior.spk", content, expected=args.prior[3])
+        del content
+        if retained is None:
+            stack.close()
+        new, content = package(args.next, args)
+        old_features, old_number = parts(old["version"])
+        new_features, new_number = parts(new["version"])
+        need(new_features >= old_features and new_number > old_number
+             and new["elfArch"] == old["elfArch"]
+             and out.name == f'Happy-{new["version"]}-{new["dsmArch"]}.spk', "expected forward package")
+        if retained is not None:
+            # Confirm the next envelope before committing the old pair.
+            with tempfile.TemporaryDirectory(dir=out.parent) as check:
+                spk.assemble(Path(check)/"next.spk", content, expected=args.next[3])
+            stack.enter_context(retain(args, staged, fd))
+        digest = spk.assemble(out, content, expected=args.next[3])
     return dict(status="unsigned-handoff-copied", archiveSHA256=digest,
                 comparisonSource="operator-supplied", liveStateVerified=False,
                 installationAuthorized=False, compatibilityVerified=False)
@@ -141,6 +218,7 @@ def main(argv=None):
                  "installed-version", "dsm-version", "dsm-arch"):
         parser.add_argument("--"+flag, action=spk.META.StoreOnce, required=True,
                             type=Path if flag in ("receipt","comparison","output") else str)
+    parser.add_argument("--retain-prior", action=spk.META.StoreOnce, type=Path)
     args = parser.parse_args(argv)
     try:
         print(json.dumps(handoff(args), sort_keys=True))

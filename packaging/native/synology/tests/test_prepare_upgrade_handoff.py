@@ -6,6 +6,7 @@ import json
 import runpy
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import test_build_spk as fixture
 
@@ -127,6 +128,84 @@ class Handoff(unittest.TestCase):
         self.assertEqual(Path(self.args[-1]).read_bytes(), Path(self.new[2]).read_bytes())
         self.assertFalse(result["installationAuthorized"])
         self.assertFalse(result["compatibilityVerified"])
+
+    def retention(self):
+        vault = self.base/"vault"
+        vault.mkdir(mode=0o700)
+        saved = vault/"retained"
+        return saved, self.args+["--retain-prior", str(saved)]
+
+    def test_retained_inputs_rebuild_original_without_source_or_data(self):
+        saved, args = self.retention()
+        original = Path(self.old[2]).read_bytes()
+        review = Path(self.old[0]).read_bytes()
+        result = self.run_cli(args, True)
+        self.assertFalse(result["installationAuthorized"])
+        self.assertEqual(Path(self.args[-1]).read_bytes(), Path(self.new[2]).read_bytes())
+        self.assertEqual({p.name for p in saved.iterdir()}, {"prior.spk", "review.json"})
+        self.assertEqual(saved.stat().st_mode & 0o7777, 0o700)
+        for path, data in ((saved/"prior.spk", original), (saved/"review.json", review)):
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(path.stat().st_mode & 0o7777, 0o600)
+            self.assertEqual(path.stat().st_nlink, 1)
+        Path(self.old[2]).rename(self.base/"hold-original")
+        Path(self.old[0]).rename(self.base/"hold-review")
+        recovered = self.out/"recreated.spk"
+        cli = ["build-spk.py", "--retained-spk", str(saved/"prior.spk"),
+               "--retained-sha256", self.old[3], "--retained-dsm-arch", "geminilake",
+               "--review", str(saved/"review.json"), "--review-sha256", self.old[1],
+               "--output", str(recovered)]
+        with patch("sys.argv", cli), contextlib.redirect_stdout(io.StringIO()):
+            job["spk"].main()
+        self.assertEqual(recovered.read_bytes(), original)
+
+    def test_retention_refuses_bad_input_and_competing_directory(self):
+        saved, args = self.retention()
+        for index in (2, 4, 7, 9):
+            changed = args.copy()
+            changed[index] = "0"*64
+            self.run_cli(changed)
+            self.assertFalse(saved.exists())
+        self.run_cli(args+["--retain-prior", str(saved)])
+        self.run_cli(self.args+["--retain-prior", str(self.out/"old")])
+        self.assertFalse(saved.exists())
+        publish = job["stage"].publish
+        def occupied(source, target):
+            target.mkdir()
+            (target/"mine").write_bytes(b"keep")
+            publish(source, target)
+        with patch.object(job["stage"], "publish", side_effect=occupied):
+            self.run_cli(args)
+        self.assertEqual((saved/"mine").read_bytes(), b"keep")
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_retention_rechecks_old_review_and_both_files_after_publication(self):
+        saved, args = self.retention()
+        publish = job["stage"].publish
+        def change(source, target):
+            publish(source, target)
+            member = target/"review.json"
+            original = member.rename(self.base/"held-review")
+            member.write_bytes(original.read_bytes())
+            member.chmod(0o600)
+        with patch.object(job["stage"], "publish", side_effect=change):
+            self.run_cli(args)
+        self.assertEqual((saved/"prior.spk").read_bytes(), Path(self.old[2]).read_bytes())
+        self.assertFalse((saved/"review.json").samefile(self.base/"held-review"))
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_retention_survives_forward_publication_failure(self):
+        saved, args = self.retention()
+        publish = job["spk"].publish_spk
+        def fail(source, target):
+            if target == Path(self.args[-1]):
+                raise OSError("late failure")
+            publish(source, target)
+        with patch.object(job["spk"], "publish_spk", side_effect=fail):
+            self.run_cli(args)
+        for name, index in (("prior.spk", 2), ("review.json", 0)):
+            self.assertEqual((saved/name).read_bytes(), Path(self.old[index]).read_bytes())
+        self.assertFalse(Path(self.args[-1]).exists())
 
     def test_reported_dsm_micro_version_keeps_original_spk(self):
         self.args[self.args.index("--dsm-version")+1] = "7.2.2-72806"
