@@ -77,7 +77,7 @@ function setup(options: any = {}) {
         const denial = options.previewDenial?.();
         if (denial) throw new APIError(denial);
         if (options.delayPreview) return options.delayPreview(body);
-        const id = "e".repeat(48);
+        const id = options.nextPlanId?.() ?? "e".repeat(48);
         review = {
           id,
           name: body.name,
@@ -121,7 +121,7 @@ function setup(options: any = {}) {
       if (path === "dlna/stop-preview") {
         review = {
           ...review,
-          id: "2".repeat(48),
+          id: options.nextPlanId?.() ?? "2".repeat(48),
           operation: "dlna.stop",
           version: module.version,
           digest: "3".repeat(64),
@@ -3436,3 +3436,78 @@ test("DLNA lost stop hides the old address until its receipt and a newer status 
     [{ planId: review.id, digest: review.digest }],
   );
 });
+
+for (const stop of [false, true]) {
+  test(`queued DLNA ${stop ? "stop" : "share"} cannot dispatch after its approval expires`, async (t) => {
+    let hold = false,
+      release!: () => void;
+    let sequence = 0;
+    const x = setup({
+      nextPlanId: () => String(++sequence).repeat(48),
+      transaction: async (
+        action: () => Promise<unknown>,
+        current: () => boolean,
+      ) => {
+        if (hold) {
+          hold = false;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        if (current && !current()) throw Error("cancelled");
+        return action();
+      },
+    });
+    t.after(() => x.view.app.unmount());
+    const execute = () =>
+      click(
+        x.host
+          .nodes()
+          .find(
+            (n) =>
+              n.type === "button" && n.text?.trim() === messages.en.execute,
+          )!,
+      );
+    await fill(x);
+    if (stop) {
+      await execute();
+      await click(x.host.id("dlna-stop-media"));
+    }
+    const original = x.review();
+    const before = x.calls.length;
+    const events = x.events.length;
+    hold = true;
+    const pending = execute();
+    await flush();
+    assert.ok(release);
+    // Simulate a throttled tab: the timestamp has passed but the expiry
+    // callback has not run. Unblock only the queued transaction.
+    const now = Date.now;
+    try {
+      Date.now = () => Date.parse(original.expires);
+      release();
+      await pending;
+      await flush();
+    } finally {
+      Date.now = now;
+    }
+    assert.deepEqual(x.calls.slice(before), []);
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "dlna-review"));
+    assert.ok(
+      x.events.slice(events).every((event) => !event?.receipts?.length),
+    );
+    if (stop) await click(x.host.id("dlna-stop-media"));
+    else await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.ok(x.host.id("dlna-review"));
+    assert.notEqual(x.review().id, original.id);
+    await execute();
+    assert.deepEqual(
+      x.calls
+        .slice(before)
+        .filter((c) => c.path === "dlna/execute")
+        .map((c) => c.body.planId),
+      [x.review().id],
+    );
+  });
+}

@@ -1188,6 +1188,15 @@ async function execute() {
   try {
     const value = await authenticationTransaction(
       () => {
+        // A suspended tab may resume the lock callback before the expiry
+        // timer. Do not turn an expired approval into a write or a receipt.
+        if (!plan.value || plan.value.id !== bound.planId || !current(origin))
+          return Promise.resolve(undefined);
+        if (!(Date.parse(plan.value.expires) > Date.now())) {
+          invalidate(false);
+          if (focusLease) focusLease.ready = true;
+          return Promise.resolve(undefined);
+        }
         // Admission and evidence publication belong to the actual bounded API
         // dispatch, not to time spent waiting for the shared management lock.
         submitted = true;
