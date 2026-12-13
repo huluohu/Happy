@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onUnmounted } from "vue";
 import { managementHeaders } from "./api";
+import { selectClientPlan } from "./frp-client-plan";
 import type { Locale } from "./preferences";
 const props = defineProps<{
   pins: string[];
@@ -107,6 +108,14 @@ const copy: Record<Locale, readonly string[]> = {
     "Neniu kongrua kvitanco konfirmita. La peto ne estis resendita.",
   ],
 };
+const planLabels: Record<Locale, readonly string[]> = {
+  "zh-Hans": ["核对并显示客户端填表资料", "隐藏资料", "复制下方 JSON，在本机连接器或访客的空白表单中粘贴。只填入服务名、证书指纹和中继地址，不含凭据，也不会启动服务。"],
+  "zh-Hant": ["核對並顯示用戶端填表資料", "隱藏資料", "複製下方 JSON，貼到本機連接器或訪客的空白表單。僅填入服務名、憑證指紋和中繼位址，不含憑證密鑰，也不啟動服務。"],
+  "lzh-Hant": ["核而示客端之表", "隱表", "複下方 JSON，貼於本機接者或訪者空表。惟錄役名、憑書指紋、中繼位址，無密鑰，亦不啟役。"],
+  en: ["Check and show client settings", "Hide settings", "Copy the JSON into a blank local connector or visitor form. It supplies only the service name, certificate fingerprint and relay address. No credentials or automatic start."],
+  fr: ["Vérifier et afficher les réglages client", "Masquer", "Copiez le JSON dans un formulaire local vierge de connecteur ou de visiteur. Seuls le nom du service, l’empreinte du certificat et le relais sont fournis. Aucun secret ni démarrage automatique."],
+  eo: ["Kontroli kaj montri klientajn agordojn", "Kaŝi", "Kopiu la JSON en malplenan lokan formularon de konektilo aŭ vizitanto. Nur servonomo, atestila fingrospuro kaj relajsa adreso estas inkluzivitaj. Sen sekretoj aŭ aŭtomata lanĉo."],
+};
 const t = computed(() => copy[props.locale]);
 const first = ref(""),
   second = ref(""),
@@ -123,7 +132,36 @@ const review = ref<{
 }>();
 // Keep no replay token after an uncertain save. The server retains the
 // published receipt only for this preparation process and owner session.
-const pending = ref<{ wire: string; digest: string }>();
+type SavedReview = { wire: string; digest: string };
+const pending = ref<SavedReview>();
+// Only an exact receipt for the review just confirmed by this session may
+// supply a transcription. A digest alone after a remount is insufficient.
+const savedReview = ref<SavedReview>();
+const plan = ref("");
+function clientDefaults(wire: string) {
+  const result = JSON.parse(wire);
+  if (
+    result.status !== "prepared" ||
+    !["a", "b"].includes(result.target) ||
+    result.digest !== digest.value ||
+    JSON.stringify(result.pins) !== JSON.stringify(props.pins)
+  ) return "";
+  const text = JSON.stringify({
+    format: "happy-managed-stcp-client-plan-v1",
+    relayIP: "127.0.0.1",
+    relayPort: result.port,
+    namedTLSHost: "",
+    clients: ["a", "b"].map((slot, i) => ({
+      slot,
+      roles: i ? ["connector-secondary", "visitor-secondary"] : ["connector", "visitor"],
+      serviceName: i ? result.second : result.first,
+      certificateSHA256: result.pins[3 + i],
+      retirementTarget: slot === result.target,
+    })),
+  });
+  return selectClientPlan(text, "connector") && selectClientPlan(text, "visitor-secondary")
+    ? text : "";
+}
 const busy = ref(false),
   notice = ref<number>(),
   digest = ref(props.saved);
@@ -171,9 +209,15 @@ function elapsed(at: number, mono: number) {
     b = performance.now() - mono;
   return a < 0 || b < 0 ? Infinity : Math.max(a, b);
 }
-async function checkReceipt() {
-  const expected = pending.value;
-  if (!expected || !current() || busy.value || digest.value) return;
+async function checkReceipt(showPlan = false) {
+  if (showPlan && plan.value) {
+    plan.value = "";
+    return;
+  }
+  const source = showPlan ? savedReview : pending;
+  const expected = source.value;
+  if (!expected || !current() || busy.value ||
+      (showPlan ? digest.value !== expected.digest : !!digest.value)) return;
   busy.value = true;
   const signal = AbortSignal.any([
     controller.signal,
@@ -198,9 +242,15 @@ async function checkReceipt() {
       signal.aborted
     )
       throw Error();
-    if (!current() || pending.value !== expected) return;
-    digest.value = expected.digest;
-    pending.value = undefined;
+    if (!current() || source.value !== expected) return;
+    if (showPlan) {
+      plan.value = clientDefaults(expected.wire);
+      if (!plan.value) throw Error();
+    } else {
+      digest.value = expected.digest;
+      savedReview.value = expected;
+      pending.value = undefined;
+    }
     notice.value = undefined;
   } catch {
     if (current()) notice.value = 13;
@@ -288,6 +338,7 @@ async function submit(confirm: boolean) {
       )
         throw Error();
       digest.value = x.digest;
+      savedReview.value = { digest: old.digest, wire: old.wire };
       edit();
     } else {
       if (
@@ -329,8 +380,23 @@ onUnmounted(() => {
       ><p role="status">{{ t[8] }}</p>
       <code id="stcp-prepare-digest"
         >--frp-managed-stcp-sha256={{ digest }}</code
-      ></template
-    >
+      >
+      <template v-if="savedReview">
+        <button
+          id="stcp-plan-show"
+          type="button"
+          :disabled="busy"
+          :aria-expanded="!!plan"
+          @click="checkReceipt(true)"
+        >{{ planLabels[locale][plan ? 1 : 0] }}</button>
+        <p v-if="notice" role="status">{{ t[notice] }}</p>
+        <template v-if="plan">
+          <p>{{ planLabels[locale][2] }}</p>
+          <textarea id="stcp-plan-json" readonly rows="7"
+            :aria-label="planLabels[locale][0]" :value="plan" />
+        </template>
+      </template>
+    </template>
     <template v-else>
       <p>{{ t[1] }}</p>
       <dl class="fields">
@@ -400,7 +466,7 @@ onUnmounted(() => {
         id="stcp-prepare-check"
         type="button"
         :disabled="busy"
-        @click="checkReceipt"
+        @click="checkReceipt()"
       >
         {{ t[12] }}
       </button>

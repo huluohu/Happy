@@ -8,6 +8,8 @@ function fixture(
   t: TestContext,
   wrongTarget = false,
   recover?: () => Promise<Response>,
+  savedRead?: () => Promise<Response>,
+  initiallySaved = false,
 ) {
   const reads: RequestInit[] = [];
   const calls: Record<string, unknown>[] = [];
@@ -30,6 +32,8 @@ function fixture(
           );
           if (r.method === "GET") {
             reads.push(r);
+            if (initiallySaved) return receipt();
+            if (reads.length > 1 && savedRead) return savedRead();
             if (recover && reads.length > 1) return recover();
             return Response.json({ status: "prepare", pins });
           }
@@ -56,7 +60,7 @@ function fixture(
       },
     },
   );
-  const { app } = h.mount("FRPManagedSTCPPanel.vue", {
+  const { app, props } = h.mount("FRPManagedSTCPPanel.vue", {
     owner,
     session,
     locale: "en",
@@ -72,7 +76,7 @@ function fixture(
     await click(h.id("stcp-choose-b"));
     await click(h.id("stcp-prepare-review"));
   };
-  return { h, calls, fill, exists, reads };
+  return { h, calls, fill, exists, reads, props };
 }
 test("prepare B requires review of both mappings and never enrolls or starts", async (t) => {
   const { h, calls, fill, exists } = fixture(t);
@@ -154,6 +158,7 @@ test("lost preparation receipt is checked in place by a bodyless GET, never by r
     { preview: "N".repeat(26) },
   ]) {
     await click(f.h.id("stcp-prepare-check"));
+    assert.equal(f.exists("stcp-plan-show"), false);
     assert.equal(f.exists("stcp-prepare-digest"), false);
     assert.equal(f.exists("stcp-prepare-confirm"), false);
     assert.equal(f.exists("stcp-prepare-review"), false);
@@ -165,6 +170,8 @@ test("lost preparation receipt is checked in place by a bodyless GET, never by r
     /--frp-managed-stcp-sha256=c{64}/,
   );
   assert.equal(f.exists("stcp-prepare-check"), false);
+  await click(f.h.id("stcp-plan-show"));
+  assert.ok(f.exists("stcp-plan-json"));
   assert.equal(f.calls.length, 2);
   for (const r of f.reads.slice(1)) {
     assert.equal(r.body, undefined);
@@ -210,4 +217,71 @@ test("a changed mapping invalidates confirmation before it can be sent", async (
   assert.equal(f.calls.length, 1);
   assert.equal(f.exists("stcp-prepare-confirm"), false);
   assert.equal(f.exists("stcp-prepare-digest"), false);
+});
+
+test("a saved digest after remount cannot recreate a client plan", async (t) => {
+  const f = fixture(t, false, undefined, undefined, true);
+  await flush();
+  assert.ok(f.exists("stcp-prepare-digest"));
+  assert.equal(f.exists("stcp-plan-show"), false);
+  assert.equal(f.exists("stcp-plan-json"), false);
+  assert.equal(f.calls.length, 0);
+});
+
+test("recheck the exact saved plan before showing only the four local role defaults", async (t) => {
+  let changes: Record<string, unknown> = {};
+  const f = fixture(t, false, undefined, async () => receipt(changes));
+  await f.fill();
+  assert.equal(f.exists("stcp-plan-show"), false);
+  await click(f.h.id("stcp-prepare-confirm"));
+  assert.equal(f.exists("stcp-plan-json"), false);
+  for (changes of [
+    { first: "other" }, { target: "a" }, { port: 18444 },
+    { pins: [...pins].reverse() }, { digest: "e".repeat(64) },
+    { manifest: "f".repeat(64) }, { status: "prepare" }, { token: "private" },
+  ]) {
+    await click(f.h.id("stcp-plan-show"));
+    assert.equal(f.exists("stcp-plan-json"), false);
+  }
+  changes = {};
+  await click(f.h.id("stcp-plan-show"));
+  const raw = f.h.id("stcp-plan-json").props.value ?? "";
+  assert.deepEqual(JSON.parse(raw), {
+    format: "happy-managed-stcp-client-plan-v1", relayIP: "127.0.0.1",
+    relayPort: 18443, namedTLSHost: "", clients: [
+      { slot: "a", roles: ["connector", "visitor"], serviceName: "alpha",
+        certificateSHA256: pins[3], retirementTarget: false },
+      { slot: "b", roles: ["connector-secondary", "visitor-secondary"], serviceName: "beta",
+        certificateSHA256: pins[4], retirementTarget: true },
+    ],
+  });
+  assert.equal(f.calls.length, 2);
+  assert.ok(f.reads.every((r) => r.method === "GET" && r.body === undefined));
+  const before = f.reads.length;
+  await click(f.h.id("stcp-plan-show"));
+  assert.equal(f.exists("stcp-plan-json"), false);
+  assert.equal(f.reads.length, before);
+  await click(f.h.id("stcp-plan-show"));
+  f.props.session = "f".repeat(64);
+  await flush();
+  assert.equal(f.exists("stcp-plan-json"), false);
+  assert.equal(f.calls.length, 2);
+});
+
+test("a late plan cannot cross a hidden page or owner change", async (t) => {
+  for (const hidden of [true, false]) {
+    let resolve!: (r: Response) => void;
+    const f = fixture(t, false, undefined, () => new Promise<Response>((r) => { resolve = r; }));
+    await f.fill();
+    await click(f.h.id("stcp-prepare-confirm"));
+    const opening = click(f.h.id("stcp-plan-show"));
+    await flush();
+    if (hidden) f.h.setVisibility("hidden");
+    else f.props.owner = "f".repeat(64);
+    await flush();
+    resolve(receipt());
+    await opening;
+    assert.equal(f.exists("stcp-plan-json"), false);
+    assert.equal(f.calls.length, 2);
+  }
 });
