@@ -1045,3 +1045,91 @@ test("source search is forgotten when the exact selection or owner authority cha
   assert.equal(field().value, "");
   assert.ok(x.calls.every((c) => c.action === "capability"));
 });
+
+test("a late Rclone receipt cannot qualify a replacement under the same plan key", async (t) => {
+  const plan = await fixture();
+  const original = {
+    ...recoveryFromReview(plan, "b".repeat(64)),
+    jobId: "4".repeat(48),
+  };
+  for (const [kind, replacement] of Object.entries({
+    identity: { ...original, identityVersion: 2 },
+    job: { ...original, jobId: "8".repeat(48) },
+    actor: { ...original, actor: "actor-" + "7".repeat(24) },
+  })) {
+    await t.test(kind, async (t) => {
+      const response = Promise.withResolvers<unknown>();
+      const x = setup(t, { recoveries: [original] });
+      x.respond(async (action) =>
+        action === "capability"
+          ? structuredClone(capability)
+          : response.promise,
+      );
+      await until(
+        () => x.has("rclone-result") && !x.h.id("rclone-result").props.disabled,
+      );
+      const request = click(x.h.id("rclone-result"));
+      await until(() => x.calls.at(-1)?.action === "receipt");
+      x.v.props.recoveries = [replacement];
+      await flush();
+      response.resolve(receipt(plan));
+      await request;
+      await flush();
+      assert.equal(x.settled.length, 0);
+      assert.deepEqual(x.events.at(-1), [replacement]);
+      assert.equal(x.h.id("rclone-result").props.disabled, true);
+      assert.equal(x.calls.at(-1)?.signal?.aborted, true);
+      assert.equal(x.has("rclone-download"), false);
+      x.v.props.sessionStamp = "c".repeat(64);
+      x.v.props.identityVersion = 4;
+      x.v.props.recoveries = [original];
+      await until(
+        () => x.has("rclone-result") && !x.h.id("rclone-result").props.disabled,
+      );
+      assert.equal(x.calls.filter((v) => v.action === "receipt").length, 1);
+      await click(x.h.id("rclone-result"));
+      await until(() => x.settled.length === 1);
+      assert.equal(x.settled[0]!.e.identityVersion, original.identityVersion);
+      assert.equal(x.calls.filter((v) => v.action === "receipt").length, 2);
+      assert.ok(
+        x.calls.every(({ action }) =>
+          ["receipt", "capability"].includes(action),
+        ),
+      );
+    });
+  }
+});
+
+test("an Rclone receipt retired by a different source stays retired on return", async (t) => {
+  const a = await fixture();
+  const b = await fixture("b");
+  const owner = "b".repeat(64);
+  const first = { ...recoveryFromReview(a, owner), jobId: receipt(a).id };
+  const next = { ...recoveryFromReview(b, owner), jobId: receipt(b).id };
+  const response = Promise.withResolvers<unknown>();
+  const x = setup(t, { recoveries: [first] });
+  x.respond(async (action) =>
+    action === "capability" ? structuredClone(capability) : response.promise,
+  );
+  await until(
+    () => x.has("rclone-result") && !x.h.id("rclone-result").props.disabled,
+  );
+  const request = click(x.h.id("rclone-result"));
+  await until(() => x.calls.at(-1)?.action === "receipt");
+  x.v.props.recoveries = [next];
+  await flush();
+  x.v.props.recoveries = [first];
+  await flush();
+  response.resolve(receipt(a));
+  await request;
+  await flush();
+  assert.equal(x.settled.length, 0);
+  assert.deepEqual(x.events.at(-1), [first]);
+  assert.equal(x.calls.at(-1)?.signal?.aborted, true);
+  assert.equal(x.h.id("rclone-result").props.disabled, false);
+  await click(x.h.id("rclone-result"));
+  assert.equal(x.settled.length, 1);
+  assert.ok(
+    x.calls.every(({ action }) => ["receipt", "capability"].includes(action)),
+  );
+});

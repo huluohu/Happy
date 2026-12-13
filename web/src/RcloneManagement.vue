@@ -104,6 +104,25 @@ const readable = computed(
 const ownRecovery = computed(
   () => !!recovery.value && recovery.value.ownerStamp === props.ownerStamp,
 );
+// A plan key alone is not a receipt binding. Only the same historical
+// grant, exact job and actor may reuse an observation across queue edits.
+function sameReceiptRow(a: RcloneRecordContext, b: RcloneRecordContext) {
+  return (
+    rcloneRecoveryKey(a) === rcloneRecoveryKey(b) &&
+    a.jobId === b.jobId &&
+    a.actor === b.actor &&
+    ("identityVersion" in a ? a.identityVersion : null) ===
+      ("identityVersion" in b ? b.identityVersion : null)
+  );
+}
+const selectionMatches = computed(() => {
+  const selected = recovery.value;
+  if (!selected) return false;
+  const row = records.value.find(
+    (item) => rcloneRecoveryKey(item) === rcloneRecoveryKey(selected),
+  );
+  return !row || sameReceiptRow(row, selected);
+});
 const running = computed(
   () =>
     ownRecovery.value && job.value?.status === "running" && !uncertain.value,
@@ -534,7 +553,7 @@ function adoptJobs() {
       const found = decodeRcloneJob(candidates[0], record);
       const discovered = { ...record, jobId: found.id };
       updateRecord(discovered);
-      if (recovery.value && rcloneRecoveryKey(recovery.value) === key)
+      if (recovery.value && sameReceiptRow(recovery.value, record))
         recovery.value = { ...recovery.value, jobId: found.id };
     } catch {
       ambiguousKeys.add(key);
@@ -651,6 +670,7 @@ function schedule() {
 async function readOriginal() {
   if (
     !readable.value ||
+    !selectionMatches.value ||
     !ownRecovery.value ||
     !recovery.value ||
     busy.value ||
@@ -675,6 +695,7 @@ async function readOriginal() {
     return (
       current(epoch, c) &&
       !!selected &&
+      selectionMatches.value &&
       rcloneRecoveryKey(selected) === rcloneRecoveryKey(expected) &&
       selected.jobId === expected.jobId &&
       (!expected.actor || selected.actor === expected.actor)
@@ -764,16 +785,8 @@ async function downloadCopy() {
 // unresolved queue may change selection without a page or account change.
 const comparisonKey = computed(() => {
   const r = recovery.value;
-  if (!r?.jobId || !ownRecovery.value) return null;
+  if (!r?.jobId || !ownRecovery.value || !selectionMatches.value) return null;
   const key = rcloneRecoveryKey(r);
-  const row = records.value.find((item) => rcloneRecoveryKey(item) === key);
-  if (
-    row &&
-    (row.jobId !== r.jobId ||
-      (row.actor && row.actor !== r.actor) ||
-      ("identityVersion" in r && row.identityVersion !== r.identityVersion))
-  )
-    return null;
   return JSON.stringify([
     key,
     r.jobId,
@@ -902,6 +915,7 @@ function inspectRecovery(value: RcloneRecovery) {
   if (
     !readable.value ||
     value.ownerStamp !== props.ownerStamp ||
+    !records.value.some((row) => sameReceiptRow(row, value)) ||
     busy.value ||
     reading.value ||
     review.value
@@ -924,7 +938,24 @@ watch(
       if (new Set(parsed.map(rcloneRecoveryKey)).size !== parsed.length)
         throw Error("duplicate");
       if (JSON.stringify(parsed) !== JSON.stringify(records.value)) {
+        const selected = recovery.value;
+        const retired =
+          selected &&
+          records.value.some((old) => sameReceiptRow(old, selected)) &&
+          !parsed.some((row) => sameReceiptRow(row, selected));
+        const next = { ...observed.value };
+        for (const old of records.value)
+          if (!parsed.some((row) => sameReceiptRow(row, old)))
+            delete next[rcloneRecoveryKey(old)];
+        observed.value = next;
         records.value = parsed;
+        if (retired || (selected && !selectionMatches.value)) {
+          stop();
+          job.value = progress.value = observation.value = null;
+          notice.value = null;
+          uncertain.value = true;
+          error.value = "readFailed";
+        }
         if (
           !recovery.value ||
           !parsed.some(
@@ -1236,7 +1267,7 @@ onUnmounted(() => {
           </button>
           <button
             id="rclone-result"
-            :disabled="busy || reading || !readable"
+            :disabled="busy || reading || !readable || !selectionMatches"
             @click="readOriginal"
           >
             {{ t("readResult") }}</button
