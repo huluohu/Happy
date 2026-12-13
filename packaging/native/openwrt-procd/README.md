@@ -248,7 +248,7 @@ sh ./check-first-install.sh --verify-disabled-restore "$APPROVED_APP_UUID" "$APP
 端口和 HTTPS 模式与批准值一致。失败时不要启动或重新初始化。检查不还原、不写盘，
 不代表 TLS 可用或用户文件内容完整；仍需按前述步骤检查存储并在获准启动后核对文件。
 
-### 旧版内置或单应用盘 HTTPS：制作停用副本
+### 旧版内置或单应用盘：制作停用副本
 
 仅用于原来就没有用户文件盘绑定的实例。核准原版 `/etc/config/happy` 已提交文件的完整
 SHA-256、端口和原布局，单应用盘还要核准原 UUID。在离线工作站的私有空目录按原布局选一条：
@@ -265,10 +265,15 @@ python3 "$TRUSTED_DIR/prepare-disabled-restore.py" --legacy-layout mounted \
   --approved-app-uuid "$APPROVED_APP_UUID" < saved-happy > disabled-mounted
 ```
 
+上述命令默认要求原配置为 HTTPS。仅当原已提交配置明确写有 `management_transport 'http'`，
+且已核对原生启动脚本固定监听 IPv4 回环地址时，在相应命令的输入重定向前追加
+`--legacy-http-origin "http://127.0.0.1:$PORT"`。端口必须和独立批准值、原配置一致。
+此选项不改协议，不能用于 HTTPS 或双盘，也不适用于省略协议的旧文件。
+
 只接受成功输出。仅将明确启用的 `enabled` 从 1 改为 0，不改变文件中的其他字节。
 任何 `user_files_uuid` 字段（即使为空）均拒绝；不要删字段或改用其他布局重试。
 此命令不操作路由器。核准副本后由管理员另行恢复；仍须核对软件包、账号、数据和原挂载，
-保持停服和禁止自启，再按原布局执行后文的 `check_storage` 和 `check_https`。
+保持停服和禁止自启，再按原布局执行后文的 `check_storage`；HTTPS 还须执行 `check_https`。
 双盘专用的 `--verify-disabled-restore` 不适用于旧布局。
 
 ## OpenWrt 24.10 x86-64 / ARM64：离线 IPK 源

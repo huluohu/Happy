@@ -1,4 +1,4 @@
-"""Prepare a disabled copy of an approved, previously committed HTTPS Happy UCI file."""
+"""Prepare a disabled copy of an approved, previously committed Happy UCI file."""
 import argparse
 import hashlib
 import re
@@ -20,14 +20,18 @@ Default: six-option dual-mount HTTPS, both UUIDs mandatory.
 For an existing single app mount, use --legacy-layout mounted with only
 --approved-app-uuid. For internal storage use --legacy-layout overlay with
 neither UUID. Never remove a user-files binding to fit a legacy layout.
+Legacy layouts also default to HTTPS. Only for an existing explicit http
+setting with this version's fixed loopback listener, add
+--legacy-http-origin "http://127.0.0.1:$PORT". This never converts HTTPS.
 Review as data, never shell. This does not install, stop or disable a service.
 Keep boot registration off and verify the original accounts, package and disks
-before restoring. After a separately authorized restore, check_storage and
-check_https while disabled. For dual mounts also run check-first-install.sh
+before restoring. After a separately authorized restore, check_storage and,
+for HTTPS, check_https while disabled. For dual mounts also run check-first-install.sh
 --verify-split-recovery with both original UUIDs.
 This copy proves neither a successful restore nor working TLS.""",
     )
     parser.add_argument("--legacy-layout", choices=("overlay", "mounted"), action="append")
+    parser.add_argument("--legacy-http-origin", action="append")
     for flag in ("backup-sha256", "approved-app-uuid", "approved-files-uuid", "approved-port"):
         parser.add_argument("--" + flag, required=flag in ("backup-sha256", "approved-port"), action="append")
     args = parser.parse_args()
@@ -51,6 +55,11 @@ This copy proves neither a successful restore nor working TLS.""",
         parser.error("expected distinct app and file disks")
     if not re.fullmatch("[1-9][0-9]{3,4}", port) or not 1024 <= int(port) <= 65535:
         parser.error("expected a port from 1024 to 65535")
+    transport = b"https"
+    if args.legacy_http_origin is not None:
+        if layout == "split" or args.legacy_http_origin[0] != f"http://127.0.0.1:{port}":
+            parser.error("legacy HTTP requires the fixed IPv4 loopback origin and approved port")
+        transport = b"http"
     data = sys.stdin.buffer.read(1025)
     if len(data) > 1024 or hashlib.sha256(data).hexdigest() != args.backup_sha256[0]:
         parser.error("backup size or digest mismatch")
@@ -68,7 +77,7 @@ This copy proves neither a successful restore nor working TLS.""",
         options[field[1]] = field[2]
     expected = {
         b"storage": b"overlay" if layout == "overlay" else b"mounted",
-        b"management_transport": b"https", b"port": port.encode(),
+        b"management_transport": transport, b"port": port.encode(),
     }
     if options.pop(b"enabled", None) not in (b"0", b"1"):
         parser.error("explicit enabled state required")
@@ -81,7 +90,7 @@ This copy proves neither a successful restore nor working TLS.""",
         if key in options:
             options[key] = options[key].lower()
     if options != expected:
-        parser.error("expected the approved HTTPS storage layout")
+        parser.error("expected the approved storage layout and transport")
     disabled = data.replace(b"\toption enabled '1'\n", b"\toption enabled '0'\n")
     try:
         if sys.stdout.buffer.write(disabled) != len(disabled):

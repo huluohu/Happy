@@ -1,4 +1,4 @@
-"""Offline copy of committed HTTPS settings; no router or UCI writes."""
+"""Offline copy of approved committed settings; no router or UCI writes."""
 import hashlib
 import os
 from pathlib import Path
@@ -114,6 +114,48 @@ class DisabledRestore(unittest.TestCase):
                                args=(app or "overlay", "17007"))
                 self.assertEqual((check.returncode, check.stdout),
                                  (0, "Happy: HTTPS plan matches; no start requested.\n"), check.stderr)
+
+    def test_committed_loopback_http_only_hands_off_disabled_legacy_storage(self):
+        from test_procd import invoke
+
+        single = ORIGINAL.replace(f"\toption user_files_uuid '{FILES}'\n".encode(), b"")
+        internal = single.replace(b"mounted", b"overlay").replace(APP.encode(), b"")
+        flag = "--legacy-http-origin", "http://127.0.0.1:17007"
+        for saved, layout, app in ((single, "mounted", APP), (internal, "overlay", None)):
+            with self.subTest(layout=layout):
+                data = saved.replace(b"https", b"http")
+                layout_args = ("--legacy-layout", layout)
+                args = dict(app=app, files=None, extra=layout_args + flag)
+                result = run(data, **args)
+                disabled = data.replace(b"enabled '1'", b"enabled '0'")
+                self.assertEqual((result.returncode, result.stdout), (0, disabled), result.stderr)
+                self.assertEqual(run(disabled, **args).stdout, disabled)
+                fields = dict(re.findall(r"\toption ([a-z_]+) '([^']*)'\n", result.stdout.decode()))
+                check = invoke(fields["enabled"], fields["port"], storage=fields["storage"],
+                               transport=fields["management_transport"], uuid=fields["mount_uuid"],
+                               action="check_storage", typed_activation=fields["enabled"], args=(app or "overlay",))
+                self.assertEqual((check.returncode, check.stdout),
+                                 (0, "Happy: storage plan matches; no start requested.\n"), check.stderr)
+                self.reject(saved, **args)
+                self.reject(data, app=app, files=None, extra=layout_args)
+                self.reject(data.replace(b"\toption management_transport 'http'\n", b""), **args)
+                self.reject(data[:-1]+b"\toption listen 'any'\n\n", **args)
+                self.reject(data, app=app, files=None, extra=layout_args+flag+flag)
+                self.reject(data, app=app, files=None, extra=layout_args+flag, digest="0"*64)
+
+    def test_http_origin_cannot_change_binding_or_admit_a_user_disk(self):
+        dual = ORIGINAL.replace(b"https", b"http")
+        single = dual.replace(f"\toption user_files_uuid '{FILES}'\n".encode(), b"")
+        flag = "--legacy-http-origin", "http://127.0.0.1:17007"
+        args = ("--legacy-layout", "mounted")
+        self.reject(dual, extra=flag)
+        self.reject(dual, files=None, extra=args+flag)
+        self.reject(dual.replace(FILES.encode(), b""), files=None, extra=args+flag)
+        self.reject(single, app=None, files=None, extra=args+flag)
+        self.reject(single, app=FILES, files=None, extra=args+flag)
+        for origin in ("", "http://0.0.0.0:17007", "http://[::]:17007", "http://[2001:db8::1]:17007",
+                       "http://localhost:17007", "http://127.0.0.1:17008", "https://127.0.0.1:17007"):
+            self.reject(single, files=None, extra=args+(flag[0], origin))
 
     def test_legacy_mode_never_infers_or_drops_a_disk(self):
         single = ORIGINAL.replace(f"\toption user_files_uuid '{FILES}'\n".encode(), b"")
