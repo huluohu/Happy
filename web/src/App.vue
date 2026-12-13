@@ -6157,6 +6157,24 @@ async function preview(event?: Event) {
         await retireReturnedAssistantPreview(loaded, conversation);
       return;
     }
+    // The server may already have moved past our editor without a local refresh.
+    if (!conversation && isHTTPProxy(payload)) {
+      const privateReview =
+        payload.network?.mode === "private-v1" ||
+        loaded.before?.network?.mode === "private-v1";
+      if (
+        loaded.version !== context.version ||
+        (Object.hasOwn(loaded, "identityVersion") &&
+          loaded.identityVersion !== context.identityVersion) ||
+        (privateReview &&
+          (!Number.isSafeInteger(context.identityVersion) ||
+            context.identityVersion < 1 ||
+            !Object.hasOwn(loaded, "identityVersion")))
+      ) {
+        errorCode.value = "config_conflict";
+        return;
+      }
+    }
     // Generic preview is an upsert. A create/copy must never silently become an update.
     if (!editingName.value && loaded.before !== null) {
       businessAuthEditor.value?.reset();

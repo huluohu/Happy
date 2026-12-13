@@ -63,6 +63,7 @@ function setup(
           id: "service-plan",
           actor: "owner",
           version: current.version,
+          identityVersion: current.identityVersion,
           before:
             current.services.find((s: any) => s.name === body.name) ?? null,
           after: structuredClone(body),

@@ -326,3 +326,84 @@ test("a stale undo click cannot invalidate live review or restart a pending stop
   assert.deepEqual(x.previews[0]?.httpPlaintext, { mode: "deny", query: "" });
   assert.deepEqual(x.calls, ["preview"]);
 });
+
+for (const [label, version, identityVersion, privateRule, allowed] of [
+  ["newer allowlist", 4, 2, true, false],
+  ["different owner generation", 3, 3, true, false],
+  ["missing owner generation", 3, undefined, true, false],
+  ["matching review", 3, 2, true, true],
+  ["loopback version moved", 4, 2, false, false],
+  ["loopback owner moved", 3, 3, false, false],
+  ["loopback legacy review", 3, undefined, false, true],
+] as const) {
+  test(`manual reverse proxy only reviews the displayed network revision: ${label}`, async (t) => {
+    const current = status(true);
+    current.canConfigurePrivateNetwork = true;
+    current.httpDiagnostics = {};
+    const rule = {
+      ...hostless,
+      listen: "10.77.0.2:18080",
+      network: {
+        mode: "private-v1" as const,
+        sourceCIDRs: ["10.77.0.0/24"],
+        targetCIDR: "127.0.0.1/32",
+        httpAuthority: "10.77.0.2:18080",
+      },
+    };
+    current.services = [privateRule ? rule : hostless];
+    const calls: string[] = [];
+    const host = harness(
+      async (path, body) => {
+        if (path === "auth/mode") return { kind: "local-account" };
+        if (path === "state") return structuredClone(current);
+        calls.push(path);
+        if (path !== "preview") return {};
+        const before = structuredClone(rule);
+        if (version === 4) before.network.sourceCIDRs = ["10.77.0.4/32"];
+        return {
+          id: "review-route",
+          actor: "owner",
+          before: privateRule ? before : hostless,
+          after: JSON.parse(JSON.stringify(body)),
+          version,
+          ...(identityVersion === undefined ? {} : { identityVersion }),
+          digest: "d".repeat(64),
+          expires: "2099-01-01T00:00:00Z",
+          cancelled: false,
+        };
+      },
+      undefined,
+      { expose: ["plan", "key", "network", "errorCode"] },
+    );
+    const view = host.mount("App.vue");
+    t.after(() => view.app.unmount());
+    await flush();
+    await click(host.id("nav-web"));
+    await click(host.id("service-toggle-owned-proxy"));
+    await host
+      .id("service-editor-form")
+      .props.onSubmit({ preventDefault() {} });
+    await flush();
+    const state = view.exposed.value.testState;
+    assert.deepEqual(calls, ["preview"]);
+    assert.equal(state.network.sources, privateRule ? "10.77.0.0/24" : "");
+    assert.equal(
+      host
+        .nodes()
+        .some(
+          (n) =>
+            n.type === "button" &&
+            n.text?.trim() === messages["zh-Hans"].execute,
+        ),
+      allowed,
+    );
+    if (allowed) {
+      assert.equal(state.plan.value.id, "review-route");
+      assert.ok(state.key.value);
+    } else {
+      assert.equal(state.plan.value, null);
+      assert.equal(state.key.value, "");
+      assert.equal(state.errorCode.value, "config_conflict");
+    }
+  });
+}
