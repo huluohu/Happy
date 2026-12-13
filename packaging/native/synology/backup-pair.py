@@ -19,6 +19,8 @@ still be healthy. This is NOT disaster recovery. Use restore-preflight pins plus
 --candidate-app DIR --candidate-app-id DEV:INO --candidate-store DIR
 --candidate-store-id DEV:INO --confirm prepare-private-plaintext.
 Use create-v2 instead of create for independent offline integrity checks.
+With both original sources still present, compare-v2 takes the installed
+compare arguments and verifies the V2 pair against the stopped installation.
 verify-cold-v2 uses compare arguments with an independently approved retained
 copy of the tool and --tool-sha256 only (no --lifecycle-sha256).
 prepare-cold-v2 adds both candidate paths and IDs to verify-cold-v2 and
@@ -604,7 +606,8 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
 def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins, lifecycle_pins,
            recipients=None, candidates=None, *, v2=False):
     if v2:
-        need(previous is None and not any(k.startswith("SYNOPKG_") for k in os.environ))
+        need(recipients is None and candidates is None
+             and not any(k.startswith("SYNOPKG_") for k in os.environ))
     need(candidates is None or (recipients is not None and set(candidates) == {"app", "store"}))
     create = previous is None
     need(re.fullmatch(HEX, binary_pin) and re.fullmatch(HEX, registration_pin)
@@ -761,7 +764,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore",
-                                         "create-v2", "verify-cold-v2", "prepare-cold-v2",
+                                         "create-v2", "compare-v2", "verify-cold-v2", "prepare-cold-v2",
                                          "stage-cold-v2", "finish-inactive-v2"])
     for name in ("output", "parent-id", "binary-sha256", "registration-sha256", "confirm", "receipt-sha256",
                  "tool-sha256", "lifecycle-sha256", "app-id", "store-id",
@@ -811,7 +814,7 @@ def main():
         digest = backup(Path(args.output[0]), args.parent_id[0], args.binary_sha256[0],
                         args.registration_sha256[0], None if create else args.receipt_sha256[0],
                         args.tool_sha256, args.lifecycle_sha256, recipients, candidates,
-                        v2=args.mode == "create-v2")
+                        v2=args.mode in ("create-v2", "compare-v2"))
     except RecipientDiffers:
         parser.exit(2, "Pinned archive hashes match; recipient differs. No restore performed.\n")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):
@@ -827,8 +830,8 @@ def main():
     if preparing:
         print("prepared-inactive-same-source", digest)
         return
-    if args.mode == "create-v2":
-        print("created-v2", digest)
+    if args.mode in ("create-v2", "compare-v2"):
+        print("created-v2" if create else "matched-v2", digest)
         return
     print("preflight-matched" if recipients else ("created" if create else "matched"), digest)
 

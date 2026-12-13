@@ -389,6 +389,14 @@ and fresh output rules, adding a private per-file inventory to the receipt.
 V1 and V2 are separate: `compare`, `restore-preflight` and
 `prepare-restore` above or below use only V1. Do not relabel old backups.
 
+While both original disks and the same installation are available, stop
+Happy and use the installed tool with the `compare` command above, changing
+the operation to `compare-v2` and supplying the independent V2 receipt
+digest. `matched-v2` verifies both archives and the per-file inventory
+against the current stopped sources and original mount observation. It
+does not approve an upgrade. After a remount the observation can differ
+even if the bytes match; `verify-cold-v2` checks only the retained backup.
+
 Before losing access to the installation, retain a separately reviewed
 0644 copy of `backup-pair.py` (outside the backup directory), its approved
 SHA-256, the original approved product and registration digests, the

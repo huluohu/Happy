@@ -416,7 +416,67 @@ else:
         self.assertEqual(list(self.app_out.iterdir()), [])
         self.assertEqual(list(self.media_out.iterdir()), [])
 
-    def cold_fixture(self, transform=lambda s: s):
+    def compare_v2(self, *, ok=False, args=None, env=None, mode="compare-v2"):
+        got = subprocess.run([sys.executable, "-IBS", str(self.command), mode,
+                              *(self.compare_args if args is None else args)],
+                             env={} if env is None else env, capture_output=True, timeout=10)
+        self.assertEqual(got.returncode == 0, ok, (got.stdout, got.stderr))
+        self.assertEqual(got.stdout, ("matched-v2 "+self.pin+"\n").encode() if ok else b"")
+        for token in (DATA, b"private index", str(self.f.base).encode(),
+                      self.args[-1].encode(), self.registration["owner"].encode()):
+            self.assertNotIn(token, got.stdout+got.stderr)
+
+    def test_compare_v2_held_live_pair_read_only(self):
+        self.cold_fixture(keep_installed=True)
+        def snapshot():
+            return {p: (p.stat().st_ino, p.stat().st_size, p.stat().st_ctime_ns)
+                    for root in (self.f.app, self.store, self.dest) for p in root.rglob("*")}
+        before = snapshot()
+        self.compare_v2(ok=True)
+        self.compare_v2(mode="compare")
+        self.compare_v2(env={"SYNOPKG_PKGNAME":"Happy"})
+        self.compare_v2(args=self.compare_args+["--confirm", "private-plaintext"])
+        for flag in ("--receipt-sha256", "--binary-sha256", "--registration-sha256",
+                     "--parent-id", "--tool-sha256", "--lifecycle-sha256"):
+            bad = self.compare_args.copy()
+            bad[bad.index(flag)+1] = "0"*64
+            self.compare_v2(args=bad)
+        with (self.f.app/"state.json.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.compare_v2()
+        self.assertEqual(before, snapshot())
+        self.compare_v2(ok=True)
+
+    def test_compare_v2_rejects_changed_live_or_cold_members(self):
+        self.cold_fixture(keep_installed=True)
+        for member in (self.f.app/"state.json", self.store/BLOB,
+                       self.pair/"app.tar", self.pair/"media.tar", self.pair/"receipt.json"):
+            with self.subTest(name=member.name):
+                content = member.read_bytes()
+                modified = content[:-1] + bytes([content[-1] ^ 1])
+                member.write_bytes(modified)
+                self.compare_v2()
+                self.assertEqual(member.read_bytes(), modified)
+                member.write_bytes(content)
+        self.compare_v2(ok=True)
+
+    def test_compare_v2_refuses_late_live_change(self):
+        def inject(source):
+            step = '\n        need(observe() == witness and snapshot() == initial)\n'
+            self.assertEqual(source.count(step), 1)
+            return source.replace(step, '\n        if v2 and not create:\n'
+                                        '            (app/"state.json").write_bytes(b"later")'+step)
+        self.cold_fixture(transform=inject, keep_installed=True)
+        self.compare_v2()
+        self.assertEqual((self.f.app/"state.json").read_bytes(), b"later")
+
+    def test_compare_v2_refuses_pinned_v1_backup(self):
+        install, source, _ = self.installed_fixture()
+        approval = install(source)
+        pin = self.run_tool(ok=True, env={}, extra=approval)
+        self.compare_v2(args=[*self.args, *approval, "--receipt-sha256", pin])
+
+    def cold_fixture(self, transform=lambda s: s, *, keep_installed=False):
         install, source, _ = self.installed_fixture(transform(self.fixture))
         approval = install(source)
         result = subprocess.run([sys.executable, "-IBS", str(self.command), "create-v2",
@@ -425,6 +485,9 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(result.stdout, rb"^created-v2 [a-f0-9]{64}\n$")
         self.pin = result.stdout.split()[1].decode()
+        if keep_installed:
+            self.compare_args = [*self.args, *approval, "--receipt-sha256", self.pin]
+            return
         self.offline = self.f.base/"offline-copy.py"
         self.offline.write_bytes(self.command.read_bytes())
         self.offline.chmod(0o644)
