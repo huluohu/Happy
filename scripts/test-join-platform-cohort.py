@@ -148,6 +148,8 @@ class Join(unittest.TestCase):
         self.qpkg_versions = {"amd64":"1.0","arm64":"1.0"}
         def read(row, *args):
             self.seen.append(row["platform"])
+            if row["platform"] == "docker" and getattr(self, "require_docker_reader", False):
+                return verify(row,*args)
             if row["platform"] in ("linux","dsm") or (row["platform"] == "qnap" and self.a.qnap_pair
                                                     and getattr(self, "native_products", None)):
                 return verify(row,*args)
@@ -167,6 +169,132 @@ class Join(unittest.TestCase):
                                   p, digest(self.a.fnos.read_bytes())))
         override.start()
         self.addCleanup(override.stop)
+
+    def docker_delivery(self, *, change=None):
+        root = self.a.output.parent/"received"
+        root.mkdir(mode=0o700, exist_ok=True)
+        pair = json.loads(self.a.docker.read_bytes())
+        for row in pair["artifacts"]:
+            arch = row["architecture"]
+            layer = archive({"usr/local/bin/happy": self.products[arch]}, mode="w:",
+                            modes={"usr/local/bin/happy":0o755})
+            labels = {"org.opencontainers.image.revision": pair["source"],
+                      "org.opencontainers.image.source": "https://github.com/example/Happy"}
+            runtime = dict(Labels=labels, Entrypoint=["/usr/local/bin/happy"],
+                           Cmd=["-data", "/var/lib/happy", "-listen", "127.0.0.1:16666",
+                                "-container-bind", "0.0.0.0:16666", "-password-policy",
+                                "/var/lib/happy/password-policy.json"],
+                           User="10001:10001", WorkingDir="/var/lib/happy", StopSignal="SIGTERM",
+                           Healthcheck={"Test":["CMD","/usr/local/bin/happy","-healthcheck"]})
+            cfg = dict(architecture=arch, os="linux", config=runtime, created="1970-01-01T00:00:10Z",
+                       rootfs={"type":"layers", "diff_ids":["sha256:"+digest(layer)]})
+            manifest = dict(Config="image.json", Layers=["top.tar"])
+            if arch == "arm64" and change:
+                change(cfg, manifest)
+            image = archive({"manifest.json":json.dumps([manifest]).encode(),
+                             "image.json":json.dumps(cfg).encode(), "top.tar":layer}, mode="w:")
+            path = root/f"happy-linux-{arch}.tar"
+            path.write_bytes(image)
+            path.chmod(0o600)
+            row.update(path="/absent-producer/"+path.name, sha256=digest(image))
+        self.require_docker_reader = True
+        self.a.docker = root/"docker-pair.json"
+        self.a.docker.write_text(json.dumps(pair, sort_keys=True))
+        self.a.docker.chmod(0o600)
+        self.a.docker_pair_sha256 = digest(self.a.docker.read_bytes())
+        self.a.docker_repository = ["example/Happy"]
+        return root
+
+    def test_docker_receives_only_fixed_local_archives_and_rechecks_pins(self):
+        root = self.docker_delivery()
+        original = Path.stat
+        def check(path,*args,**kw):
+            self.assertFalse(str(path).startswith("/absent-producer"))
+            return original(path,*args,**kw)
+        with patch.object(Path, "stat", check):
+            self.join(self.a)
+            draft = json.loads(self.a.output.read_bytes())
+            rows = [r for r in draft["artifacts"] if r["platform"] == "docker"]
+            self.assertEqual([Path(r["path"]).parent for r in rows], [root,root])
+            verify = self.check["verify_candidate"]
+            trust = self.a.docker_pair_sha256, "example/Happy"
+            self.assertEqual(len(verify(draft, None, docker=trust)),11)
+            for pins in (None, ("0"*64,trust[1]), (trust[0],"example/Other")):
+                with self.assertRaises(ValueError):
+                    verify(draft, None, docker=pins)
+            rows[1]["path"] = rows[0]["path"]
+            with self.assertRaises(ValueError):
+                verify(draft, None, docker=trust)
+
+    def test_docker_received_pair_checks_real_second_image_and_native_epoch(self):
+        for change in (lambda c,m: c.update(created="1970-01-01T00:00:11Z"),
+                       lambda c,m: c["config"]["Labels"].update({"org.opencontainers.image.source":
+                                                                "https://github.com/other/Happy"}),
+                       lambda c,m: c.update(architecture="amd64"),
+                       lambda c,m: m.update(RepoTags=["happy:test"]),
+                       lambda c,m: c["config"].update(User="0:0")):
+            self.docker_delivery(change=change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.join(self.a)
+            self.assertFalse(self.a.output.exists())
+
+    def test_received_docker_refuses_changed_bytes_mixed_sources_and_substitution(self):
+        root = self.docker_delivery()
+        for file in list(root.iterdir()):
+            file.chmod(0o644)
+            with self.assertRaises(ValueError):
+                self.join(self.a)
+            file.chmod(0o600)
+            data = file.read_bytes()
+            file.write_bytes(data+b"changed")
+            with self.subTest(file=file.name), self.assertRaises(ValueError):
+                self.join(self.a)
+            file.write_bytes(data)
+        extra = root/"extra"
+        extra.touch()
+        with self.assertRaises(ValueError):
+            self.join(self.a)
+        extra.unlink()
+        raw = self.a.docker.read_bytes()
+        for edit in (lambda d:d.update(tree="c"*40), lambda d:d["binaries"].update(arm64="e"*64),
+                     lambda d:d["artifacts"][1].update(architecture="amd64")):
+            doc = json.loads(raw)
+            edit(doc)
+            self.a.docker.write_text(json.dumps(doc))
+            self.a.docker_pair_sha256 = digest(self.a.docker.read_bytes())
+            with self.assertRaises(ValueError):
+                self.join(self.a)
+        self.a.docker.write_bytes(raw)
+        self.a.docker_pair_sha256 = digest(raw)
+        verify = self.check["verify_candidate"]
+        def switched(*args, **kwargs):
+            proof = verify(*args, **kwargs)
+            path = root/"happy-linux-amd64.tar"
+            old = path.rename(root.parent/"old")
+            path.write_bytes(old.read_bytes())
+            path.chmod(0o600)
+            return proof
+        with patch.dict(self.check,verify_candidate=switched), self.assertRaisesRegex(ValueError,"changed before draft"):
+            self.join(self.a)
+        self.assertFalse(self.a.output.exists())
+
+    def test_docker_receipt_cli_requires_exact_independent_pair_and_repository(self):
+        self.docker_delivery()
+        options = ["--docker-pair-sha256", self.a.docker_pair_sha256, "--docker-repository", "example/Happy"]
+        inputs = [*options]
+        for label in ("version", "docker", "native_checksums", "openwrt", "fnos", "apk_root", "output",
+                      "qnap_amd64", "qnap_arm64", "dsm_amd64", "dsm_arm64"):
+            v = getattr(self.a, label)
+            inputs.extend(["--"+label.replace("_", "-"), *map(str, v if type(v) is list else [v])])
+        with patch("sys.stdout", new_callable=io.StringIO):
+            self.join.__globals__["main"](inputs)
+        base = ["verify", "--receipt", str(self.a.output), "--receipt-sha256", digest(self.a.output.read_bytes())]
+        with patch("sys.argv", base+options), patch("sys.stdout", new_callable=io.StringIO) as status:
+            self.check["main"]()
+        self.assertFalse(json.loads(status.getvalue())["release"])
+        for flags in (options[:2], options[2:], options+options[:2], options+options[2:], options[:-1]+["example/../Happy"]):
+            with patch("sys.argv", base+flags), patch("sys.stderr",new_callable=io.StringIO), self.assertRaises(SystemExit):
+                self.check["main"]()
 
     def received_apks(self):
         self.use_received_apks = True

@@ -547,6 +547,70 @@ class HandoffPin(argparse.Action):
         setattr(namespace, self.dest, value)
 
 
+def docker_options(parser):
+    parser.add_argument("--docker-pair-sha256", action=HandoffPin,
+                        help="independent docker-pair.json SHA-256; place only it and both untagged "
+                             "happy-linux-ARCH.tar saves (0600) in a private 0700 directory")
+    parser.add_argument("--docker-repository", action="append",
+                        help="expected GitHub owner/repository, exact case; supply with the Docker pin at both steps")
+
+
+def docker_trust(args):
+    pin, repos = getattr(args, "docker_pair_sha256", None), getattr(args, "docker_repository", None)
+    if pin is repos is None:
+        return None
+    need(pin and repos and len(repos) == 1, "provide the Docker pin and expected repository once")
+    return pin, repos[0]
+
+
+def received_docker(sidecar, trust, cohort):
+    """Read fixed adjacent files only, never the recorded producer paths."""
+    import os
+    import stat
+
+    pin, repo = trust
+    root = sidecar.parent
+    need(H.fullmatch(pin) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", repo)
+         and root.is_absolute() and sidecar.name == "docker-pair.json", "invalid Docker handoff")
+    stamps = {}
+    def observe(path, directory=False):
+        info = path.lstat()
+        need((stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+             and path.resolve(strict=True) == path and info.st_uid == os.geteuid()
+             and stat.S_IMODE(info.st_mode) == (0o700 if directory else 0o600), "private Docker handoff required")
+        stamps[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return info.st_size
+
+    observe(root, True)
+    need(0 < observe(sidecar) <= 64 << 10, "unexpected Docker receipt size")
+    with sidecar.open("rb") as stream:
+        raw = stream.read((64 << 10)+1)
+    need(len(raw) <= 64 << 10 and sha256(raw).hexdigest() == pin, "Docker pair digest differs")
+    doc = obj(raw)
+    identity = {key:doc[key] for key in ("source","tree","binaries")}
+    need(set(doc) == set(identity) | {"artifacts"} and type(doc["artifacts"]) is list
+         and len(doc["artifacts"]) == 2 and REV.fullmatch(doc["source"]) and REV.fullmatch(doc["tree"])
+         and type(doc["binaries"]) is dict and set(doc["binaries"]) == {"amd64","arm64"}
+         and all(H.fullmatch(v) for v in doc["binaries"].values())
+         and (not cohort or all(cohort[k] == v for k,v in identity.items())),
+         "mixed Docker source or binaries")
+    rows, origins = [], set()
+    for row, arch in zip(doc["artifacts"], ("amd64","arm64")):
+        original = Path(row["path"])
+        name = "happy-linux-"+arch+".tar"
+        need(set(row) == {"platform","architecture","path","sha256"} and row["architecture"] == arch
+             and row["platform"] == "docker" and H.fullmatch(row["sha256"]) and original.name == name
+             and original.is_absolute() and ".." not in original.parts and str(original) == row["path"],
+             "unexpected Docker release labels")
+        origins.add(original.parent)
+        local = root/name
+        need(0 < observe(local) <= 384 << 20, "unexpected Docker save size")
+        rows.append(dict(row,path=str(local)))
+    need(len(origins) == 1 and set(root.iterdir()) == {sidecar, *(Path(r["path"]) for r in rows)},
+         "unexpected Docker pair layout")
+    return rows, identity, stamps
+
+
 def openwrt_options(parser):
     parser.add_argument("--openwrt-pair-sha256", action=HandoffPin,
                         help="digest of the received openwrt-pair.json; requires both OpenWrt key options")
@@ -791,8 +855,12 @@ def verify_fnos_receipt(cohort, pin):
     need(builder["verify"](package, lock) == fpk["sha256"], "fnOS package differs from build receipt")
 
 
-def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None, openwrt=None):
+def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None, openwrt=None, docker=None):
     fields = {"source","tree","binaries","artifacts"}
+    if docker is not None:
+        need(c.get("dockerHandoffSHA256") == docker[0] and c.get("dockerRepository") == docker[1],
+             "received Docker pin or repository differs")
+        fields.update(("dockerHandoffSHA256", "dockerRepository"))
     if openwrt is not None:
         need(c.get("openwrtHandoffSHA256") == openwrt[0], "received OpenWrt pin differs")
         fields.add("openwrtHandoffSHA256")
@@ -821,10 +889,17 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
         local, apk_version, apk_snapshot = received_openwrt(apk_receipt, openwrt, c)
         need({r["architecture"]:r for r in packages} == {r["architecture"]:r for r in local},
              "OpenWrt candidate differs from received pair")
+    if docker is not None:
+        saves = [r for r in rows if r["platform"] == "docker"]
+        receipt = Path(saves[0]["path"]).with_name("docker-pair.json")
+        local, _, snapshot = received_docker(receipt, docker, c)
+        need({r["architecture"]:r for r in saves} == {r["architecture"]:r for r in local},
+             "Docker candidate differs from received pair")
     proof = [artifact(r, c["source"], c["tree"], c["binaries"][r["architecture"]], apk_root)
              for r in rows if (fnos_pin is None or r["platform"] != "fnos")
              and (qnap_pin is None or r["platform"] != "qnap")
-             and (dsm_pin is None or r["platform"] != "dsm")]
+             and (dsm_pin is None or r["platform"] != "dsm")
+             and (docker is None or r["platform"] != "docker")]
     if dsm_pin is not None:
         packages = [r for r in rows if r["platform"] == "dsm"]
         sidecar = Path(packages[0]["path"]).with_name("dsm-pair.json")
@@ -862,6 +937,19 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
         shared = [p.pop("_linuxShared") for p in proof if p["platform"] == "linux"]
         need(len(shared) == 2 and shared[0] == shared[1],
              "Linux native pair differs in source epoch or service template")
+    if docker is not None:
+        need(True in inventories, "received Docker saves require Linux inventory evidence")
+        # Reuse both the read-only pre-load checks and the builder's epoch bound.
+        inspect = runpy.run_path(str(Path(__file__).with_name("pin-docker-native.py")))["verified_pair"]
+        # The reader always verifies both architectures. The selector only chooses its return value.
+        inspect(argparse.Namespace(pair=receipt, pair_sha256=docker[0], revision=c["source"],
+                                   repository=docker[1], arch="amd64"), before_load=True)
+        verify_member = runpy.run_path(str(Path(__file__).with_name("build-docker-native.py")))["verify_pair_member"]
+        for row in saves:
+            verify_member(row, "https://github.com/"+docker[1], shared[0][0])
+            arch = row["architecture"]
+            proof.append(dict(platform="docker", architecture=arch, artifactSHA256=row["sha256"],
+                              happySHA256=c["binaries"][arch]))
     if fnos_pin is not None:
         index, = [i for i, r in enumerate(rows) if r["platform"] == "fnos"]
         fpk = rows[index]
@@ -876,6 +964,8 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
         verify_fnos_receipt(c, c["fnosReceiptSHA256"])
     if openwrt is not None:
         need(received_openwrt(apk_receipt, openwrt, c)[2] == apk_snapshot, "OpenWrt handoff changed")
+    if docker is not None:
+        need(received_docker(receipt, docker, c)[2] == snapshot, "Docker handoff changed")
     return proof
 
 
@@ -903,6 +993,7 @@ def main():
                    help="require the same independently reviewed dsm-pair.json digest for a relocated pair")
     p.add_argument("--qnap-pair-sha256", action=HandoffPin,
                    help="require the same independently reviewed qnap-pair.json digest for a received pair")
+    docker_options(p)
     openwrt_options(p)
     a=p.parse_args()
     try:
@@ -914,7 +1005,7 @@ def main():
              "detached trusted receipt differs")
         c=obj(raw)
         proof=verify_candidate(c, a.apk_root, fnos_pin=a.fnos_receipt_sha256, qnap_pin=a.qnap_pair_sha256,
-                               dsm_pin=a.dsm_pair_sha256, openwrt=openwrt_trust(a))
+                               dsm_pin=a.dsm_pair_sha256, openwrt=openwrt_trust(a), docker=docker_trust(a))
         print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
                           "release":False,"runtimeVerified":False},sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, EOFError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as e:
