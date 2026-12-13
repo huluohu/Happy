@@ -162,6 +162,15 @@ export const davQuotaCopy: Record<Locale, QuotaCopy> = {
   },
 };
 
+export const davRefreshCreateSource: Record<Locale, string> = {
+  "zh-Hans": "请先刷新目录，核对当前 WebDAV 来源，再上传或新建目录。",
+  "zh-Hant": "請先重新整理目錄，核對目前的 WebDAV 來源，再上傳或新增目錄。",
+  "lzh-Hant": "請先重閱其目，核今 WebDAV 之源，乃可上傳、立目。",
+  en: "Refresh the folder to check the active WebDAV source before uploading or creating a folder.",
+  fr: "Actualisez le dossier pour vérifier la source WebDAV active avant d’envoyer un fichier ou de créer un dossier.",
+  eo: "Aktualigu la dosierujon por kontroli la aktivan WebDAV-fonton antaŭ ol alŝuti aŭ krei dosierujon.",
+};
+
 export const davVersionChangedCopy: Record<Locale, string> = {
   "zh-Hans": "文件版本已变化或无法确认。请刷新目录后重试。",
   "zh-Hant": "檔案版本已變更或無法確認。請重新整理目錄後再試。",

@@ -69,6 +69,7 @@ test("owner switches one reviewed WebDAV source, drops an in-flight old list and
             signal: AbortSignal,
             _folder: string[],
             source?: string,
+            observe?: (id: string | undefined) => void,
           ) => {
             sources.push(source);
             if (source === one.id) {
@@ -77,6 +78,7 @@ test("owner switches one reviewed WebDAV source, drops an in-flight old list and
                 settle = ok;
               });
             }
+            observe?.(source);
             return Promise.resolve([
               { name: "Source B audit", directory: false },
             ]);
@@ -124,8 +126,13 @@ test("owner switches one reviewed WebDAV source, drops an in-flight old list and
     assert.equal(old?.aborted, true);
     settle([{ name: "stale source A", directory: false }]);
     await oldRead;
+    await flush();
+    for (const action of ["dav-upload-open", "dav-mkdir-open"])
+      assert.equal(button(action)?.props.disabled, true);
     await button("dav-files-refresh")?.props.onClick();
     await flush();
+    for (const action of ["dav-upload-open", "dav-mkdir-open"])
+      assert.equal(button(action)?.props.disabled, false);
     const text = host
       .nodes()
       .map((n) => n.text ?? "")

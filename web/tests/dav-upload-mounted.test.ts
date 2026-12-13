@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { flush, harness } from "./auth-static-harness.ts";
+import { setExpectedSession } from "../src/api.ts";
+import * as dav from "../src/files-dav-api.ts";
+import * as writes from "../src/files-dav-write-api.ts";
 
 test("WebDAV file upload requires a single local selection and explicit confirmation, then refreshes", async () => {
   const events: string[] = [];
@@ -136,3 +139,130 @@ test("an unconfirmed upload stays locked through refresh failure; success reconc
     m.app.unmount();
   }
 });
+
+for (const action of ["mkdir", "upload"]) {
+  test(
+    "WebDAV " +
+      action +
+      " requires a new folder view after the active source changes",
+    async (t) => {
+      const a = "dav-" + "a".repeat(32),
+        b = "dav-" + "b".repeat(32),
+        session = "d".repeat(64);
+      const h = harness(
+        async () => {
+          throw Error("unexpected");
+        },
+        undefined,
+        {
+          imports: { "./files-dav-api": dav, "./files-dav-write-api": writes },
+        },
+      );
+      const m = h.mount("FileBrowserDAVPane.vue", {
+        active: true,
+        authorized: true,
+        owner: "c".repeat(64),
+        session,
+        locale: "en",
+      });
+      const node = (id: string) =>
+        h.nodes().find((n) => n.props["data-testid"] === id);
+      const click = async (id: string) => {
+        const control = node(id);
+        assert.ok(control, id);
+        await control.props.onClick();
+        await flush();
+      };
+      const before = globalThis.fetch;
+      t.after(() => {
+        m.app.unmount();
+        globalThis.fetch = before;
+        setExpectedSession("");
+      });
+      setExpectedSession(session);
+      let stamp = a,
+        failed = false;
+      const calls: string[] = [];
+      const writesTo: string[] = [];
+      const reply = (data: unknown, status = 200) => {
+        const raw = JSON.stringify(data);
+        return new Response(raw, {
+          status,
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(Buffer.byteLength(raw)),
+            "X-Happy-DAV-Source": stamp,
+          },
+        });
+      };
+      globalThis.fetch = async (url, init) => {
+        const endpoint = String(url).replace("/api/files/dav-source", "");
+        calls.push(init?.method + " " + endpoint);
+        if (!endpoint) return reply([{ directory: true, name: "same" }]);
+        if (endpoint === "/browse") return failed ? reply({}, 503) : reply([]);
+        if (init?.method === "GET")
+          return reply(
+            action === "mkdir"
+              ? { sourceId: b }
+              : { sourceId: b, maxBytes: 32 },
+          );
+        const metadata =
+          action === "mkdir"
+            ? JSON.parse(String(init?.body))
+            : JSON.parse(
+                Buffer.from(
+                  new Headers(init?.headers).get("X-Happy-DAV-Create")!,
+                  "base64url",
+                ).toString(),
+              );
+        writesTo.push(
+          [
+            metadata.sourceId,
+            ...metadata.folder,
+            metadata.name,
+            metadata.confirm,
+          ].join("/"),
+        );
+        return reply({ created: true, sha256: metadata.sha256 }, 201);
+      };
+      await click("dav-files-refresh");
+      await click("dav-folder-open");
+      const open = "dav-" + action + "-open",
+        confirm = "dav-" + action + "-confirm";
+      const old = node(open)!;
+      await click(open);
+      assert.equal(!!node(confirm), false, "do not offer B inside A's folder");
+      assert.equal(writesTo.length, 0);
+      assert.deepEqual(calls, [
+        "GET ",
+        "POST /browse",
+        action === "mkdir" ? "GET /write" : "GET /write/create",
+      ]);
+      for (const mode of ["failed", "missing"]) {
+        failed = mode === "failed";
+        stamp = "";
+        await click("dav-files-refresh");
+        const n = calls.length;
+        await old.props.onClick();
+        await flush();
+        assert.equal(calls.length, n);
+        assert.equal(!!node(confirm), false);
+      }
+      stamp = b;
+      await click("dav-files-refresh");
+      await click(open);
+      assert.equal(node(confirm)?.props.disabled, true);
+      if (action === "mkdir")
+        node("dav-mkdir-name")!.props["onUpdate:modelValue"]("new");
+      else
+        node("dav-upload-file")!.props.onChange({
+          target: { files: [new File(["fixture"], "new")] },
+        });
+      await flush();
+      assert.equal(writesTo.length, 0);
+      await click(confirm);
+      assert.deepEqual(writesTo, [b + "/same/new/true"]);
+      assert.ok(node("dav-" + action + "-created"));
+    },
+  );
+}

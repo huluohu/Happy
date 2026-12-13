@@ -4,6 +4,7 @@ import type { Locale } from "./preferences";
 import {
   davCopy,
   davQuotaCopy,
+  davRefreshCreateSource,
   davVersionChangedCopy,
   davSnapshotCopy,
   davTreeSnapshotCopy,
@@ -72,6 +73,17 @@ const entries = ref<DAVFile[] | null>(null);
 const folder = ref<string[]>([]);
 const source = ref<string | null | undefined>();
 const listedSource = ref<string>();
+// A listing can identify the active source before the catalog is opened.
+// Do not fall back to an unbound create after losing that view.
+const needsCreateListing = ref(false);
+function acceptsCreateSource(id: string) {
+  if (
+    (source.value && source.value !== id) ||
+    (listedSource.value && listedSource.value !== id)
+  )
+    needsCreateListing.value = true;
+  return !needsCreateListing.value;
+}
 const snapshotLabels = computed(() => davSnapshotCopy[props.locale]);
 const treeSnapshotLabels = computed(() => davTreeSnapshotCopy[props.locale]);
 const phase = ref<
@@ -248,6 +260,7 @@ watch(
 let pending: AbortController | null = null;
 const links = new Map<string, ReturnType<typeof setTimeout>>();
 function reset() {
+  needsCreateListing.value = false;
   clearMkdir();
   clearUpload();
   clearRename();
@@ -281,6 +294,7 @@ function setSource(id: string | null) {
   if (source.value === next) return;
   reset();
   source.value = next;
+  needsCreateListing.value = !!next;
 }
 watch(
   () => [props.active, props.authorized, props.session, props.owner],
@@ -366,6 +380,7 @@ async function refresh(to: string[] = folder.value) {
   clearUpload();
   clearRename();
   clearDelete();
+  if (listedSource.value) needsCreateListing.value = true;
   folder.value = [...to];
   entries.value = null;
   listedSource.value = undefined;
@@ -385,6 +400,7 @@ async function refresh(to: string[] = folder.value) {
     );
     if (live(request)) {
       listedSource.value = observed;
+      if (observed) needsCreateListing.value = false;
       entries.value = items;
       if (
         mkdirUnconfirmed.value &&
@@ -421,6 +437,7 @@ async function refresh(to: string[] = folder.value) {
 function withdrawDeniedView(code: string) {
   if (code !== "files_forbidden" && code !== "dav_source_access_denied")
     return false;
+  if (listedSource.value) needsCreateListing.value = true;
   entries.value = null;
   listedSource.value = undefined;
   quota.value = null;
@@ -465,7 +482,7 @@ function mkdirMessage(code: string) {
   return message(code);
 }
 async function openMkdir() {
-  if (!canMkdir.value || !props.owner) return;
+  if (!canMkdir.value || !props.owner || needsCreateListing.value) return;
   const req = begin("mkdir");
   if (!req) return;
   clearMkdir();
@@ -478,10 +495,7 @@ async function openMkdir() {
       req.signal,
     );
     if (!live(req) || !canMkdir.value) return;
-    if (source.value && id !== source.value) {
-      mkdirError.value = "dav_mkdir_changed";
-      return;
-    }
+    if (!acceptsCreateSource(id)) return;
     mkdirID.value = id;
     void nextTick(() => {
       if (canMkdir.value && mkdirID.value === id) mkdirInput.value?.focus();
@@ -559,7 +573,13 @@ function uploadMessage(code: string) {
   return message(code);
 }
 async function openUpload() {
-  if (!canUpload.value || !props.owner || uploadUnconfirmed.value) return;
+  if (
+    !canUpload.value ||
+    !props.owner ||
+    uploadUnconfirmed.value ||
+    needsCreateListing.value
+  )
+    return;
   const req = begin("upload");
   if (!req) return;
   clearUpload();
@@ -572,10 +592,7 @@ async function openUpload() {
       req.signal,
     );
     if (!live(req) || !canUpload.value) return;
-    if (source.value && source.value !== status.sourceId) {
-      uploadError.value = "dav_upload_changed";
-      return;
-    }
+    if (!acceptsCreateSource(status.sourceId)) return;
     uploadTarget.value = status;
     void nextTick(() => uploadInput.value?.focus());
   } catch (error) {
@@ -1221,7 +1238,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         ref="mkdirOpen"
         data-testid="dav-mkdir-open"
         type="button"
-        :disabled="phase !== 'idle'"
+        :disabled="phase !== 'idle' || needsCreateListing"
         @click="openMkdir"
       >
         {{ mkdirLabels[0] }}
@@ -1231,12 +1248,15 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         ref="uploadOpen"
         data-testid="dav-upload-open"
         type="button"
-        :disabled="phase !== 'idle'"
+        :disabled="phase !== 'idle' || needsCreateListing"
         @click="openUpload"
       >
         {{ uploadLabels[0] }}
       </button>
     </div>
+    <p v-if="needsCreateListing && owner && phase === 'idle'" role="status">
+      {{ davRefreshCreateSource[locale] }}
+    </p>
     <p v-if="folder.length" class="technical-wrap">
       <bdi>{{ folder.join(" / ") }}</bdi>
     </p>
