@@ -131,6 +131,46 @@ class ConfigureLaunch(unittest.TestCase):
             self.assertEqual(self.grant.read_bytes(), raw)
             self.assertTrue(os.path.samestat(before, self.grant.stat()))
 
+    def test_abrupt_exit_after_publish_leaves_only_reviewed_grant_for_backup(self):
+        f = self.f
+        (f.app/"state.json.lock").touch(mode=0o600)
+        original = {p.name: (p.stat().st_ino, p.read_bytes()) for p in f.app.iterdir()}
+        source = self.command.read_text()
+        marker = "                publish(pending, directory)\n"
+        self.assertEqual(source.count(marker), 1)
+        # No unwind: neither context managers nor atexit handlers run.
+        self.command.write_text(source.replace(marker,
+            '                prior = pending.stat()\n'
+            '                print(f"{prior.st_dev}:{prior.st_ino}", flush=True)\n' +
+            marker + '                os._exit(79)\n'))
+        result = self.call(*self.args)
+        self.assertEqual(result.returncode, 79, result.stderr)
+        self.command.write_text(source)
+        grant = self.grant.lstat()
+        key = f"{grant.st_dev}:{grant.st_ino}"
+        self.assertEqual(result.stdout, (key+"\n").encode())
+        self.assertEqual((grant.st_mode & 0o7777, grant.st_nlink, grant.st_uid), (0o600, 1, os.getuid()))
+        self.assertEqual(self.grant.read_bytes(), (f.digest+"\n").encode())
+        finish = [*self.args[:-1], "finish-manual-start", "--grant-id", key]
+        self.assertEqual(self.call(*finish).returncode, 0)
+        self.assertTrue(os.path.samestat(grant, self.grant.lstat()))
+        self.assertEqual(set(os.listdir(f.app)), set(original) | {"enable"})
+        self.assertEqual(self.call(*self.args[:-1], "revoke-manual-start").returncode, 0)
+        self.assertEqual({p.name: (p.stat().st_ino, p.read_bytes()) for p in f.app.iterdir()}, original)
+        self.assertEqual(f.invoke("status"), 3)
+
+    def test_grant_replaced_during_checks_is_not_published_or_removed(self):
+        source = self.command.read_text()
+        marker = '                hooks["check_start_inputs"](app, exe)\n'
+        self.assertEqual(source.count(marker), 1)
+        self.command.write_text(source.replace(marker, marker +
+            '                pending.unlink()\n'
+            '                pending.write_bytes(b"unrelated")\n'))
+        self.assertEqual(self.call(*self.args).returncode, 1)
+        self.assertFalse(os.path.lexists(self.grant))
+        pending, = self.f.app.glob(".launch-*")
+        self.assertEqual(pending.read_bytes(), b"unrelated")
+
     def test_finish_existing_grant_after_late_sync_failure(self):
         f = self.f
         finish = [*self.args[:-1], "finish-manual-start"]

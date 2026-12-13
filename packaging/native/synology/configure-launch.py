@@ -144,14 +144,27 @@ def configure(pin, *, revoke=False, grant_id=None):
                     require(grant.read(66) == (pin+"\n").encode("ascii"))
                     inputs = app
                 else:
-                    tmp = scope.enter_context(tempfile.TemporaryDirectory(
-                        prefix=".launch-", dir=f"/proc/self/fd/{directory}"))
-                    pending = Path(tmp)/"grant"
-                    with pending.open("xb") as out:
-                        os.fchmod(out.fileno(), 0o600)
-                        out.write((pin+"\n").encode("ascii"))
-                        out.flush()
-                        os.fsync(out.fileno())
+                    # Publish from the same locked directory: if the process
+                    # exits after rename, no empty staging directory can remain
+                    # alongside enable and block the strict backup roster.
+                    grant_fd, name = tempfile.mkstemp(prefix=".launch-", dir=f"/proc/self/fd/{directory}")
+                    scope.callback(os.close, grant_fd)
+                    pending = Path(name)
+
+                    def discard_own_pending():
+                        try:
+                            current = pending.lstat()
+                        except FileNotFoundError:
+                            return
+                        require(os.path.samestat(current, os.fstat(grant_fd)) and current.st_nlink == 1)
+                        pending.unlink()
+
+                    scope.callback(discard_own_pending)
+                    os.fchmod(grant_fd, 0o600)
+                    content = (pin+"\n").encode("ascii")
+                    require(os.write(grant_fd, content) == len(content))
+                    os.fsync(grant_fd)
+                    staged = stamp(os.fstat(grant_fd))
                     inputs = PendingInputs(app, pending)
                 snapshot = hooks["private_inputs"](inputs, pin)
                 hooks["check_start_inputs"](app, exe)
@@ -172,8 +185,10 @@ def configure(pin, *, revoke=False, grant_id=None):
                     os.fsync(directory)
                     reviewed()
                     return
+                require(stamp(pending.lstat()) == staged)
                 publish(pending, directory)
                 os.fsync(directory)
+                require(os.path.samestat((app/"enable").lstat(), os.fstat(grant_fd)))
         finally:
             os.close(directory)
     finally:
