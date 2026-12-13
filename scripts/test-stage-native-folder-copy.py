@@ -121,12 +121,67 @@ class StageCopy(unittest.TestCase):
             self.receive(raw, retained=True)
         self.assertEqual((self.directory / "private-files-v1" / self.copy.blob).read_bytes(), b"other")
 
+    def test_direct_pins_do_not_accept_changed_published_media(self):
+        original = stage["publish"]
+        originals = {p: p.read_bytes() for p in self.copy.root.iterdir()}
+        blob = self.directory / "private-files-v1" / self.copy.blob
+
+        def changed(*args):
+            original(*args)
+            blob.write_bytes(b"other")
+
+        with patch.dict(stage["main"].__globals__, publish=changed):
+            self.invoke()
+        self.assertEqual(blob.read_bytes(), b"other")
+        self.assertEqual(originals, {p: p.read_bytes() for p in self.copy.root.iterdir()})
+
+    def swapped_published_member(self, manifest):
+        original = stage["publish"]
+        index = self.directory / "private-files-v1" / "index.json"
+        retained = self.copy.box / "saved-index"
+        replacement = []
+
+        def swap(*args):
+            original(*args)
+            index.rename(retained)
+            index.write_bytes(retained.read_bytes())
+            index.chmod(0o600)
+            replacement.append(index.stat())
+
+        with patch.dict(stage["main"].__globals__, publish=swap):
+            if manifest:
+                self.receive(self.emit(), retained=True)
+            else:
+                self.invoke()
+        self.assertTrue(os.path.samestat(replacement[0], index.stat()))
+        self.assertFalse(os.path.samestat(retained.stat(), index.stat()))
+        self.assertEqual(index.read_bytes(), self.copy.index)
+
+    def test_manifest_refuses_equal_bytes_on_replaced_published_inode(self):
+        self.swapped_published_member(True)
+
+    def test_direct_pins_refuse_equal_bytes_on_replaced_published_inode(self):
+        self.swapped_published_member(False)
+
+    def test_uncertain_rename_preserves_published_files(self):
+        original = stage["publish"]
+
+        def interrupted(*args):
+            original(*args)
+            raise OSError("publication result lost")
+
+        with patch.dict(stage["main"].__globals__, publish=interrupted):
+            self.invoke()
+        store = self.directory / "private-files-v1"
+        self.assertEqual((store / self.copy.blob).read_bytes(), self.copy.content)
+        self.assertEqual((store / "index.json").read_bytes(), self.copy.index)
+
     def test_complete_readback_and_no_overwrite(self):
         originals = {p: p.read_bytes() for p in self.copy.root.iterdir()}
         result = self.invoke("offline_media_staged")
         self.assertEqual(result, dict(status="offline_media_staged", directory="staged-media",
                                       stagedMediaId=stage["identity"](self.directory.stat()), files=1, bytes=5))
-        self.assertEqual(self.copy.run_reader.call_count, 2)
+        self.assertEqual(self.copy.run_reader.call_count, 3)
         store = self.directory / "private-files-v1"
         self.assertEqual({p.name: p.read_bytes() for p in store.iterdir()},
                          {"index.json": self.copy.index, self.copy.blob: self.copy.content})

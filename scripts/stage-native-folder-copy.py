@@ -163,28 +163,40 @@ def stage(args, *, before_publish=None, manifest=None):
             need(actual == dict(report, status="staged_media_matches_copy"))
             if before_publish is not None:
                 before_publish()
-            recheck({name})
-            copy.exact_names(child, {STORE})
-            copy.exact_names(store, records)
-            for base, entry, fd, is_dir in owned:
-                need(same(base, entry, fd) and copy.mount_id(fd) == mount)
-                expected = directories[fd] if is_dir else records[entry]
-                need(verify.fingerprint(os.fstat(fd)) == expected)
+
+            def verify_owned(entry, root_stamp):
+                recheck({entry})
+                copy.exact_names(child, {STORE})
+                copy.exact_names(store, records)
+                for base, leaf, fd, is_dir in owned:
+                    if fd == child:
+                        leaf = entry
+                    need(same(base, leaf, fd) and copy.mount_id(fd) == mount)
+                    expected = directories[fd] if is_dir else records[leaf]
+                    if fd == child:
+                        expected = root_stamp
+                    need(verify.fingerprint(os.fstat(fd)) == expected)
+
+            verify_owned(name, directories[child])
             publish(parent, name)
             committed = True
             os.fsync(parent)
-            recheck({FINAL})
-            need(same(parent, FINAL, child))
+            # Only the top directory was renamed: its ctime may change.
+            # Keep the original identities for the store and every file,
+            # even if a replacement contains the exact same bytes.
+            published = verify.fingerprint(os.fstat(child))
+            need(published[:-1] == directories[child][:-1])
+            verify_owned(FINAL, published)
+            args.staged_media = str(path / FINAL)
+            need(copy.check(args) == actual)
+            verify_owned(FINAL, published)
             if manifest is not None:
-                args.staged_media = str(path / FINAL)
-                need(copy.check(args) == actual)
-                recheck({FINAL})
-                need(same(parent, FINAL, child))
                 report["manifestSHA256"] = hashlib.sha256(manifest).hexdigest()
             return dict(report, status="offline_media_staged", directory=FINAL, stagedMediaId=args.staged_media_id)
         finally:
-            if not committed:
-                # Never recurse through an unknown name or a substituted child.
+            # A failed return does not prove rename failed. Only clean up
+            # while the original private staging name still holds our child.
+            if not committed and owned and same(parent, name, owned[0][2]):
                 for base, entry, fd, is_dir in reversed(owned):
                     if same(base, entry, fd):
                         try:
