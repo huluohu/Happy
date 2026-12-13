@@ -18,6 +18,12 @@ happy.service, all flat, builder-owned and 0600. Never grant build access
 to the backup root or export application data. This selects a predecessor;
 it does not validate data, authorize restoration or publish private metadata.
 
+Alternatively pass --previous-bundle /absolute/old.tar.gz with the original
+independently approved --previous-bundle-sha256, --previous-helper-sha256
+and --manifest-sha256. This accepts the ABI1 helper receiver's USTAR limits;
+no extraction or access to the installed state is needed. This selects only
+a build predecessor, not an installed version, volume or backup receipt.
+
 To verify an existing candidate, repeat the same command with the independently
 approved --verify-archive-sha256 SHA256. This requires the original clean build
 inputs and Go toolchain. It reassembles a temporary bundle and compares its
@@ -31,7 +37,7 @@ trusted channel for scripts/receive-native-helper.py. This does not approve
 execution, compatibility, installation or rollback.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import importlib.util
 import json
@@ -282,6 +288,45 @@ def forward_handoff(args, built, output, inventory, old, source, receipt):
                                  manifestSHA256=args.manifest_sha256))
 
 
+def bundled_predecessor(args, stack):
+    """Retain the original archive through assembly. Never extract paths."""
+    receiver = runpy.run_path(str(Path(__file__).with_name("receive-native-helper.py")))
+    held, identity = receiver["held"], receiver["identity"]
+    fd = held(stack, args.previous_bundle, False)
+    initial = identity(fd)
+    stream = stack.enter_context(os.fdopen(fd, "rb", closefd=False))
+
+    def unchanged():
+        stream.seek(0)
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == args.previous_bundle_sha256,
+                "Previous archive bytes changed")
+        with ExitStack() as current:
+            require(identity(fd) == initial == identity(held(current, args.previous_bundle, False)),
+                    "Previous archive changed")
+
+    # The shared receiver checks the independent archive and helper digests,
+    # both executable byte streams and the complete physical member roster.
+    receiver["read_helper"](stream, args.arch, args.previous_bundle_sha256, args.previous_helper_sha256)
+    stream.seek(0)
+    with tarfile.open(fileobj=stream, mode="r:gz", tarinfo=receiver["Regular"]) as archive:
+        with receiver["check"]["select"](archive, "manifest.json", 256 << 10) as part:
+            raw = part.read()
+        require(hashlib.sha256(raw).hexdigest() == args.manifest_sha256, "Previous manifest differs")
+        old = build.parse_closed_json(raw)
+        rows = receiver["check"]["unique"]([(item["path"], item) for item in old["files"]])
+        for item in archive:
+            if item.name in ("happy", "happy-native", "manifest.json"):
+                continue
+            row = rows[item.name]
+            with archive.extractfile(item) as payload:
+                actual = hashlib.file_digest(payload, "sha256").hexdigest()
+            require(type(row["size"]) is int and type(row["mode"]) is int and item.mode == 0o644
+                    and row == dict(path=item.name, mode=item.mode, size=item.size, sha256=actual),
+                    "Previous payload differs")
+    unchanged()
+    return old, unchanged
+
+
 class Once(argparse.Action):
     def __call__(self, parser, namespace, value, option_string=None):
         if getattr(namespace, self.dest, None) is not None:
@@ -298,6 +343,9 @@ def cli(argv=None):
     previous = parser.add_mutually_exclusive_group(required=True)
     previous.add_argument("--manifest", action=Once, type=Path)
     previous.add_argument("--backup-metadata", action=Once, type=Path)
+    previous.add_argument("--previous-bundle", action=Once, type=Path)
+    parser.add_argument("--previous-bundle-sha256", action=Once)
+    parser.add_argument("--previous-helper-sha256", action=Once)
     parser.add_argument("--receipt-sha256", action=Once)
     for name in ("evidence", "traces"):
         parser.add_argument("--" + name, action=Once, required=True, type=Path)
@@ -312,6 +360,19 @@ def cli(argv=None):
         parser.error("supply --native-handoff once with --verify-archive-sha256")
     if (args.backup_metadata is None) != (args.receipt_sha256 is None):
         parser.error("--backup-metadata and --receipt-sha256 must be supplied together")
+    pins = (args.previous_bundle_sha256, args.previous_helper_sha256)
+    if args.previous_bundle is None:
+        if any(pin is not None for pin in pins):
+            parser.error("previous bundle pins require --previous-bundle")
+        return forward_build(args)
+    if not all(pin and build.HASH.fullmatch(pin) for pin in (*pins, args.manifest_sha256)):
+        parser.error("supply the approved previous bundle, helper and manifest SHA-256 pins")
+    with ExitStack() as stack:
+        old, unchanged = bundled_predecessor(args, stack)
+        return forward_build(args, old, unchanged)
+
+
+def forward_build(args, old=None, unchanged=None):
     verify = args.verify_archive_sha256 is not None
     build.package_request([args.version])
     source = build.source_identity()
@@ -327,7 +388,7 @@ def cli(argv=None):
     if args.backup_metadata is not None:
         old = reviewed_predecessor(args.backup_metadata, args.receipt_sha256, args.manifest_sha256,
                                    forward_source=source)
-    else:
+    elif args.manifest is not None:
         old = build.parse_closed_json(pinned(args.manifest, args.manifest_sha256, 256 << 10))
     raw = pinned(args.evidence, args.evidence_sha256, 128 << 10)
     proof = build.parse_closed_json(raw)
@@ -373,7 +434,11 @@ def cli(argv=None):
                     "Verified rebuild differs from reviewed forward archive")
             if args.native_handoff:
                 receipt.update(forward_handoff(args, built, output, inventory, old, source, receipt))
+            if unchanged is not None:
+                unchanged()
             return dict(receipt, status="abi1-forward-reproduced", archive=output.name)
+        if unchanged is not None:
+            unchanged()
         build.publish_native_bundle(built, output)
         return dict(receipt, archive=output.name)
 

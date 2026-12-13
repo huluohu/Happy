@@ -121,7 +121,7 @@ class Forward(unittest.TestCase):
             self.assertEqual(record["mode"], 0o644)
             if record["path"].endswith(".json"):
                 self.assertEqual(data, self.evidence.read_bytes())
-                self.assertEqual(record["path"], "compatibility/" + digest(b"happy") + "/" + "2"*64 + ".json")
+                self.assertEqual(record["path"], "compatibility/" + self.proof["old"]["binarySHA256"] + "/" + "2"*64 + ".json")
         self.called += 1
         Path(opts["--out"]).write_bytes(b"test fixture")
         receipt = dict(operation="bundle", status="built", code="", archiveSHA256=digest(b"test fixture"),
@@ -214,6 +214,105 @@ class Forward(unittest.TestCase):
         self.assertEqual(checked["upgradeFrom"]["releaseId"], "previous")
         self.assertEqual(checked["upgradeFrom"]["releaseSequence"], 3)
         self.assertNotIn(str(self.root), json.dumps(checked))
+
+    def previous_fixture(self, arch="amd64", fault=None):
+        self.args[1] = self.old["arch"] = self.proof["arch"] = self.proof["execution"]["arch"] = arch
+        self.old["isa"] = "v1" if arch == "amd64" else "v8.0"
+        self.retained = self.retained.with_name(arch + "-inventory.json")
+        for role in ("product", "helper"):
+            self.inventory[role].update(arch=arch, isa=self.old["isa"])
+        machine = 62 if arch == "amd64" else 183
+        elf = b"\x7fELF\x02\x01\x01" + bytes(11) + machine.to_bytes(2, "little") + bytes(44)
+        files = {"happy":elf+b"old program", "happy-native":elf+b"old helper", "happy.service.in":self.template}
+        for name in ("README.md", "THIRD_PARTY_NOTICES.md", "docs/rollback.md", "docs/local-identity.md",
+                     "docs/password-policy.md", "core.cdx.json", "web.cdx.json"):
+            files[name] = b"fixture"
+        self.proof["old"]["binarySHA256"] = digest(files["happy"])
+        self.old["files"] = [dict(path=k, sha256=digest(v), size=len(v),
+                                  mode=0o755 if k in ("happy", "happy-native") else 0o644)
+                             for k, v in sorted(files.items())]
+        if fault == "mixed":
+            self.proof["old"]["binarySHA256"] = "9"*64
+        self.seal()
+        files["manifest.json"] = self.path.read_bytes()
+        helper = digest(files["happy-native"])
+        if fault == "extra":
+            files["not-reviewed"] = b"extra"
+        if fault in ("happy", "happy-native", "happy.service.in"):
+            files[fault] += b"other"
+        previous = self.root / ("previous-" + arch + ".tar.gz")
+        with tarfile.open(previous, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
+            for name, raw in sorted(files.items()):
+                item = tarfile.TarInfo(name)
+                item.size, item.mode = len(raw), 0o755 if name in ("happy", "happy-native") else 0o644
+                tar.addfile(item, io.BytesIO(raw))
+        opts = list(self.opts)
+        i = opts.index("--manifest")
+        opts[i:i+2] = ["--previous-bundle", str(previous), "--previous-bundle-sha256",
+                       digest(previous.read_bytes()), "--previous-helper-sha256", helper]
+        return previous, opts
+
+    def test_previous_bundle_same_release_no_extracted_manifest(self):
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch):
+                previous, opts = self.previous_fixture(arch)
+                before = previous.stat()
+                direct = cli(self.opts)
+                self.path.unlink()
+                checked = cli(opts + ["--verify-archive-sha256", direct["archiveSHA256"]])
+                self.assertEqual(checked, dict(direct, status="abi1-forward-reproduced"))
+                self.assertFalse(checked["upgradeAuthorized"] or checked["runtimeVerified"])
+                self.assertEqual(previous.stat().st_ctime_ns, before.st_ctime_ns)
+                self.assertFalse(self.path.exists())
+                (self.output / direct["archive"]).unlink()
+                self.assertEqual(cli(opts), direct)
+
+    def test_previous_bundle_pins_and_exclusion(self):
+        previous, opts = self.previous_fixture()
+        for flag in ("--manifest-sha256", "--previous-bundle-sha256", "--previous-helper-sha256"):
+            i = opts.index(flag)
+            wrong = list(opts)
+            wrong[i+1] = "8"*64
+            with self.assertRaises(ValueError):
+                cli(wrong)
+            with patch("sys.stderr", io.StringIO()):
+                for invalid in (opts[:i]+opts[i+2:], opts+opts[i:i+2]):
+                    with self.assertRaises(SystemExit):
+                        cli(invalid)
+        with patch("sys.stderr", io.StringIO()):
+            for invalid in (opts+["--manifest",str(self.path)], opts+["--backup-metadata",str(self.root)],
+                            opts+["--receipt-sha256","a"*64], self.opts+["--previous-helper-sha256","b"*64]):
+                with self.assertRaises(SystemExit):
+                    cli(invalid)
+        previous.write_bytes(previous.read_bytes()+b"changed")
+        with self.assertRaises(ValueError):
+            cli(opts)
+        self.assertEqual(self.called, 0)
+
+    def test_previous_bundle_wrong_contents_and_sequence(self):
+        for fault in ("extra", "happy", "happy-native", "happy.service.in", "mixed", "sequence", "architecture"):
+            with self.subTest(fault=fault):
+                _, opts = self.previous_fixture(fault=fault)
+                if fault == "sequence":
+                    opts[opts.index("--sequence")+1] = "5"
+                if fault == "architecture":
+                    opts[1] = "arm64"
+                with self.assertRaises(ValueError):
+                    cli(opts)
+        self.assertEqual(self.called, 0)
+
+    def test_previous_bundle_replaced_during_assembly(self):
+        previous, opts = self.previous_fixture()
+        def swap(cmd, **kwargs):
+            result = self.command(cmd, **kwargs)
+            other = self.root / "copy"
+            other.write_bytes(previous.read_bytes())
+            other.replace(previous)
+            return result
+        with patch.object(build.subprocess, "run", swap), self.assertRaises(ValueError):
+            cli(opts)
+        self.assertEqual(self.called, 1)
+        self.assertFalse(list(self.output.glob("*.tar.gz")))
 
     def test_forward_handoff_both_architectures(self):
         for arch in ("amd64", "arm64"):
