@@ -168,6 +168,49 @@ class Export(unittest.TestCase):
         with patch.dict(entry["forward"], reviewed_predecessor=replace):
             self.reject()
 
+    def refused_after_sync(self, change):
+        sync = os.fsync
+        changed = []
+        def late(fd):
+            sync(fd)
+            if not changed and self.dest.exists() and os.path.samestat(os.fstat(fd), self.out.stat()):
+                changed.append(True)
+                change()
+        with patch.object(os, "fsync", late), self.assertRaises((ValueError, OSError)):
+            cli(self.args)
+        self.assertTrue(changed)
+
+    def test_changed_published_directory_is_not_success_or_cleaned(self):
+        original = self.base / "original"
+        def change():
+            self.dest.rename(original)
+            self.dest.mkdir(mode=0o700)
+            (self.dest / "other").write_bytes(b"keep")
+        self.refused_after_sync(change)
+        self.assertEqual((self.dest / "other").read_bytes(), b"keep")
+        self.assertEqual((original / "happy.service").read_bytes(), self.members["happy.service"])
+
+    def test_equal_bytes_in_different_published_inode_are_refused(self):
+        member = self.dest / "ownership.json"
+        old = self.base / "previous"
+        def change():
+            member.rename(old)
+            member.write_bytes(old.read_bytes())
+            member.chmod(0o600)
+        self.refused_after_sync(change)
+        self.assertEqual(member.read_bytes(), self.members["ownership.json"])
+        self.assertFalse(member.samefile(old))
+
+    def test_changed_final_bytes_refused_but_preserved(self):
+        member = self.dest / "happy.service"
+        self.refused_after_sync(lambda: member.write_bytes(b"other service"))
+        self.assertEqual(member.read_bytes(), b"other service")
+
+    def test_renamed_destination_parent_refuses_after_publication(self):
+        other = self.base / "elsewhere"
+        self.refused_after_sync(lambda: self.out.rename(other))
+        self.assertEqual((other/self.id/"happy.service").read_bytes(), self.members["happy.service"])
+
     def test_duplicate_option(self):
         with self.assertRaises(SystemExit):
             cli(self.args + self.args[:2])

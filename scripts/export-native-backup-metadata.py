@@ -155,6 +155,24 @@ def publish(args, rename):
                     os.rmdir(key, dir_fd=tmp)
             if os.path.samestat(os.fstat(tmp), os.stat(pending, dir_fd=out, follow_symlinks=False)):
                 os.rmdir(pending, dir_fd=out)
+        # The rename changes the directory ctime. Keep the original directory
+        # open and recheck through that descriptor, never through a replacement.
+        private(os.fstat(out), 0o700)
+        published_root = os.fstat(stage)
+        private(published_root, 0o700)
+        final = [(out, key, stamp(published_root))]
+        final.extend((stage, name, stamp(s)) for name, s in created.items())
+        check(final)
+        require(set(os.listdir(stage)) == set(raw), "Published metadata roster differs")
+        for name, expected in raw.items():
+            with os.fdopen(os.open(name, FLAGS, dir_fd=stage), "rb") as f:
+                original = stamp(created[name])
+                require(stamp(os.fstat(f.fileno())) == original and f.read(len(expected)+1) == expected
+                        and stamp(os.fstat(f.fileno())) == original, "Published metadata differs")
+        check(roots + inputs + final)
+        require(os.path.samestat(os.fstat(out), dest.lstat()) and dest.resolve() == dest
+                and source.resolve() == source, "Metadata handoff directory changed")
+        private(os.fstat(out), 0o700)
         return dict(status="metadata-exported", backupID=key,
                     receiptSHA256=args.receipt_sha256, manifestSHA256=args.manifest_sha256)
 
