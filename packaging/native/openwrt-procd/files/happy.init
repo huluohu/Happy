@@ -145,22 +145,28 @@ happy_ids() {
 }
 
 happy_user_disk_custody() {
-	local app="$1" files="$2" umount app_dev files_dev uid gid
-	umount="$(happy_mounted_custody "$files" /mnt/happy-user-files)" || return 1
-	app_dev="${app#* }"; app_dev="${app_dev% *}"
-	files_dev="${umount#* }"; files_dev="${files_dev% *}"
-	[ -n "$app_dev" ] && [ -n "$files_dev" ] && [ "$app_dev" != "$files_dev" ] &&
-		[ "${app##* }" != "${umount##* }" ] || return 1
+	local ad fd vol uid gid uf=/mnt/happy-user-files
+	vol="$(happy_mounted_custody "$2" "$uf")" || return 1
+	ad="${1#* }"; ad="${ad% *}"
+	fd="${vol#* }"; fd="${fd% *}"
+	[ -n "$ad" ] && [ -n "$fd" ] && [ "$ad" != "$fd" ] &&
+		[ "${1##* }" != "${vol##* }" ] || return 1
 	happy_ids || return 1
-	[ "$(happy_mode /mnt/happy-user-files)" = "$uid:$gid:700" ] || return 1
-	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo /mnt/happy-data /mnt/happy-data/state)" = "$app" ] &&
-		[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo /mnt/happy-user-files /mnt/happy-user-files)" = "$umount" ] || return 1
-	printf '%s\n' "$umount"
+	[ "$(happy_mode "$uf")" = "$uid:$gid:700" ] || return 1
+	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo /mnt/happy-data /mnt/happy-data/state)" = "$1" ] &&
+		[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo "$uf" "$uf")" = "$vol" ] || return 1
+	printf '%s\n' "$vol"
 }
 
 happy_private_regular() {
 	[ -f "$1" ] && [ ! -L "$1" ] || return 1
-	[ "$(stat -c '%u:%g:%a:%h' "$1" 2>/dev/null)" = "$2:$3:600:1" ]
+	[ "$(stat -c '%u:%g:%a:%h' "$1" 2>/dev/null)" = "$2:$3:600:1" ] || return 1
+	case "$1" in
+		*/file-folders-enrolled-v1.json)
+			local n
+			n=$(stat -c %s "$1") || return 1
+			[ "$n" -gt 0 ] && [ "$n" -le 4096 ] ;;
+	esac
 }
 
 happy_account_ids_are_dedicated() {

@@ -502,6 +502,12 @@ restart
                 check(False)
             registration.chmod(0o600)
             check(True)
+            # Only the envelope is checked here. Happy decodes the record.
+            for size in (0, 1, 4096, 4097):
+                with self.subTest(registration_bytes=size):
+                    registration.write_bytes(b"x"*size)
+                    check(1 <= size <= 4096)
+                    check(True, "")  # Single-disk startup does not use this file.
 
     def test_restart_uuid_shape_stays_strict(self):
         for value, expected in ((UUID, 0), (UUID.upper(), 0), ("0"*8 + "-0000-0000-0000-" + "0"*12, 1),
