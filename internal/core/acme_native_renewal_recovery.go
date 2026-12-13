@@ -214,7 +214,7 @@ func loadNativeManagementTLSWithRecovery(ctx context.Context, path, origin, mani
 	}
 	m, startupErr = LoadReloadableManagementTLS(path, origin)
 	if startupErr == nil {
-		applied, recoveryErr = withNativeRenewalProof(ctx, manifest, m.host, pinned, m.activateSealedNativeRecovery)
+		applied, recoveryErr = readNativeRenewalProof(ctx, manifest, m.host, pinned, pinned == nil, m.activateSealedNativeRecovery)
 		return
 	}
 	// A failed normal open is not an approval to overwrite a later input.
@@ -226,7 +226,7 @@ func loadNativeManagementTLSWithRecovery(ctx context.Context, path, origin, mani
 	}
 	var next string
 	var stillApproved func() bool
-	applied, recoveryErr = withNativeRenewalProof(ctx, manifest, u.Hostname(), pinned, func(previous string, proof acmeissuer.VerifiedRenewal, allowed func() bool) (bool, error) {
+	applied, recoveryErr = readNativeRenewalProof(ctx, manifest, u.Hostname(), pinned, pinned == nil, func(previous string, proof acmeissuer.VerifiedRenewal, allowed func() bool) (bool, error) {
 		result, ok := proof.ReplacementFor(previous)
 		if !ok {
 			return false, fail("acme_native_recovery_denied")
@@ -279,6 +279,12 @@ func activateNativeProof(ctx context.Context, approval nativeACMERecoveryApprova
 }
 
 func withNativeRenewalProof(ctx context.Context, manifestPath, host string, pinned *NativeACMERenewalWatch, activate nativeRecoveryActivation) (bool, error) {
+	return readNativeRenewalProof(ctx, manifestPath, host, pinned, false, activate)
+}
+
+// Only an explicit startup recovery may select a two-window policy. The
+// runtime watcher and manual hot recovery remain single-policy operations.
+func readNativeRenewalProof(ctx context.Context, manifestPath, host string, pinned *NativeACMERenewalWatch, startup bool, activate nativeRecoveryActivation) (bool, error) {
 	denied := func() (bool, error) { return false, fail("acme_native_recovery_denied") }
 	if runtime.GOOS != "linux" || !filepath.IsAbs(manifestPath) || filepath.Clean(manifestPath) != manifestPath ||
 		ctx == nil || ctx.Err() != nil || host == "" {
@@ -297,6 +303,52 @@ func withNativeRenewalProof(ctx context.Context, manifestPath, host string, pinn
 	}
 	if e != nil {
 		return denied()
+	}
+	if startup && pinned == nil && nativeACMERecoveryVersion(raw) == 3 {
+		p, second, ok := decodeNativeAutoRenewalPolicy(raw, now)
+		if !ok || second == "" || p.Intent.Names[0] != host {
+			return denied()
+		}
+		intent, err := json.Marshal(p.Intent)
+		if err != nil {
+			return denied()
+		}
+		// This value is only a reader for the sealed generation chain. It has
+		// no HTTP-01 address. Do not call Load/Run or admit a journal writer.
+		a := NativeAutoACMERenewal{policy: p, secondID: second, authority: nativeACMERecoveryApproval{
+			path: manifestPath, binding: fingerprint, intent: intent, expires: p.ExpiresAt,
+		}}
+		if a.authority.Check(ctx, p.Intent) != nil {
+			return denied()
+		}
+		prior, next, closeStores, err := openNativeResumedRenewalOutcomeStores(ctx, p)
+		if err != nil {
+			return denied()
+		}
+		defer closeStores()
+		st, err := a.rollingState(ctx, prior, next, host)
+		if err != nil || st.second == nil {
+			return denied()
+		}
+		approval, selected, proof := a.authority, p.Intent, st.firstProof
+		if st.hasSecondResult {
+			approval, selected, proof = st.secondAuthority, st.secondIntent, st.secondProof
+		}
+		// Recheck the sealed head of each generation while holding both stores.
+		if _, err := st.view.Load(ctx, p.Approval.PreviousID); err != nil {
+			return denied()
+		}
+		if _, err := st.first.Load(ctx); err != nil {
+			return denied()
+		}
+		if rows, err := st.second.Load(ctx); err != nil || (!st.hasSecondResult && len(rows) != 0) {
+			// No fallback to an older leaf after an interrupted second attempt.
+			return denied()
+		}
+		if _, ok := proof.ReplacementFor(selected.PreviousFingerprint); !ok || approval.Check(ctx, selected) != nil {
+			return denied()
+		}
+		return activateNativeProof(ctx, approval, selected, proof, activate)
 	}
 	if nativeACMERecoveryVersion(raw) == 2 {
 		p, ok := decodeNativeResumedACMERecovery(raw, now)

@@ -239,7 +239,19 @@ func TestNativeResumedACMEProofReopensWithoutKeysOrTraffic(t *testing.T) {
 	}
 }
 
+// These cases use only generated certificates and local encrypted records.
+// Return before the separate v2 listener/packaged-process checks below.
+func TestNativeV3RecoveryWithoutRenewal(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("native Linux recovery")
+	}
+	for _, mode := range []string{"rolling-first", "rolling-second", "rolling-incomplete"} {
+		t.Run(mode, func(t *testing.T) { testNativeResumedACMEProof(t, mode) })
+	}
+}
+
 func testNativeResumedACMEProof(t *testing.T, mode string) {
+	rolling := strings.HasPrefix(mode, "rolling-")
 	t.Helper()
 	ctx := t.Context()
 	f := nativeIssueFixtureAtAge(t, -4*time.Hour)
@@ -346,6 +358,162 @@ func testNativeResumedACMEProof(t *testing.T, mode string) {
 	done.Phase, done.Fingerprint, done.RenewalChain = "issued", certificateHash(der), string(chain)
 	if e = j.Save(ctx, done); e != nil {
 		t.Fatal(e)
+	}
+	if rolling {
+		// Do not start a CA or a listener. Seed the normal first/second journal
+		// while the synthetic enrollment still owns its initial writer.
+		const origin = "https://owned.test:18443"
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		policyFile := filepath.Join(dir, "recovery.json")
+		active := filepath.Join(dir, "management-tls.json")
+		put := func(file string, value any) []byte {
+			t.Helper()
+			body, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(file, body, 0600); err != nil {
+				t.Fatal(err)
+			}
+			return body
+		}
+		plan := nativeRollingACMEPolicy{Version: 3, SecondID: "offline-second", First: NativeResumedACMERenewalRecovery{
+			Version: 2, Binding: f.b, Intent: expected, Approval: a, ExpiresAt: time.Now().UTC().Add(time.Hour),
+			Predecessor: NativeACMERenewalStoreRef{Vault: f.path, Master: f.master, Installation: f.o.Owner.Installation},
+			Renewal:     NativeACMERenewalStoreRef{Vault: p, Master: master, Installation: "next-owner-ledger"},
+		}}
+		policyBytes := put(policyFile, plan)
+		previous, want := f.result.Chain[0], der
+		if mode != "rolling-first" {
+			body, err := json.Marshal(expected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := NativeAutoACMERenewal{policy: plan.First, secondID: plan.SecondID, authority: nativeACMERecoveryApproval{
+				path: policyFile, binding: sha256.Sum256(policyBytes), intent: body, expires: plan.First.ExpiresAt,
+			}}
+			state, err := reader.rollingState(ctx, prior, s, "owned.test")
+			if err != nil || state.second == nil {
+				t.Fatal("missing second branch", err)
+			}
+			row := acmeissuer.Record{ID: plan.SecondID, IntentSHA256: acmeManagementHash(state.secondIntent), Binding: state.secondIntent.Binding, Phase: "intent"}
+			if err = state.second.Save(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "rolling-second" {
+				previous = der
+				leaf.SerialNumber = big.NewInt(4)
+				leaf.NotAfter = leaf.NotAfter.Add(20 * time.Minute)
+				want, err = x509.CreateCertificate(rand.Reader, leaf, ca, leaf.PublicKey, caKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := json.Marshal(acmeissuer.ResumedOrderBinding{AccountURL: "https://issuer.test:18443/account/1", FinalizeURL: "https://issuer.test:18443/finalize/3", AuthorizationURL: "https://issuer.test:18443/auth/3"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				row.Phase, row.OrderURL, row.OrderBinding = "order-observed", "https://issuer.test:18443/order/3", string(b)
+				if err = state.second.Save(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+				chain, err := json.Marshal([][]byte{want, ca.Raw})
+				if err != nil {
+					t.Fatal(err)
+				}
+				row.Phase, row.OrderBinding, row.Fingerprint, row.RenewalChain = "issued", "", certificateHash(want), string(chain)
+				if err = state.second.Save(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		v.Close()
+		private, err := f.v.decrypt()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var key []byte
+		for _, item := range private.Items {
+			if item.Ref.ID == f.o.LeafRef {
+				key = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: item.PKCS8})
+			}
+		}
+		clearACMEPayload(&private)
+		defer clear(key)
+		f.v.Close()
+		if len(key) == 0 {
+			t.Fatal("missing synthetic leaf key")
+		}
+		writeLeaf := func(cert []byte) []byte {
+			chain := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})...)
+			return put(active, map[string]string{"certificatePEM": string(chain), "privateKeyPEM": string(key)})
+		}
+		read := func(name string) []byte {
+			t.Helper()
+			data, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return data
+		}
+		for _, store := range []string{f.path, p} {
+			file := filepath.Join(store, "recovery.json")
+			before := read(file)
+			defer func() {
+				if !bytes.Equal(before, read(file)) {
+					t.Error("recovery mutated a sealed store")
+				}
+			}()
+		}
+		refuse := func(in nativeRollingACMEPolicy, cert []byte) {
+			t.Helper()
+			put(policyFile, in)
+			original := writeLeaf(cert)
+			m, applied, re, fatal := LoadNativeManagementTLSWithRecovery(ctx, active, origin, policyFile)
+			if m != nil {
+				defer m.Close()
+			}
+			if applied || re == nil || fatal != nil || m == nil || m.leaf != sha256.Sum256(cert) || !bytes.Equal(original, read(active)) {
+				t.Fatal("unverified recovery changed original TLS", applied, re, fatal)
+			}
+		}
+		if mode == "rolling-incomplete" {
+			refuse(plan, previous)
+			return
+		}
+		expired := plan
+		expired.First.ExpiresAt = time.Now().UTC().Add(-time.Second)
+		refuse(expired, previous)
+		other := plan
+		other.First.Binding.Epoch++
+		refuse(other, previous)
+		other = plan
+		other.First.Intent.AccountSPKI = strings.Repeat("e", 64)
+		refuse(other, previous)
+		other = plan
+		other.First.Intent.ID = "other-review"
+		other.First.Approval.ID = other.First.Intent.ID
+		refuse(other, previous)
+		leaf.SerialNumber = big.NewInt(7)
+		different, err := x509.CreateCertificate(rand.Reader, leaf, ca, leaf.PublicKey, caKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refuse(plan, different)
+		if _, err = PinNativeACMERenewalWatch(policyFile); err == nil {
+			t.Fatal("v3 became a watch grant")
+		}
+		writeLeaf(previous)
+		for _, change := range []bool{true, false} {
+			m, applied, re, fatal := LoadNativeManagementTLSWithRecovery(ctx, active, origin, policyFile)
+			if m == nil || re != nil || fatal != nil || applied != change || m.leaf != sha256.Sum256(want) {
+				t.Fatal("v3 local activation or exact replay failed", applied, re, fatal)
+			}
+			m.Close()
+		}
+		return
 	}
 	v.Close()
 	vr, e := OpenACMEVault(p, master, f.b)
