@@ -85,6 +85,14 @@ python3 -IB packaging/native/qnap/prepare-native-pair.py \
   --arm_64-sha256 "$APPROVED_ARM64_ELF_SHA256" --output "$REVIEW_DIR"
 ```
 
+To append the tracked Vue and ip2region texts and all retained Go runtime
+notices to your supplied `THIRD_PARTY_NOTICES.md`, add
+`--include-runtime-notices` during preparation. This checks the selected
+products and any local actors against the source inventory and leaves the
+vendor directory unchanged. Review the combined document (1 MiB maximum)
+and approve the new input digests separately. Without this option, supply
+the complete document yourself as before.
+
 Only add `--with-local-actor` for the separate foreground launcher below.
 This needs the pinned Go toolchain and cached dependencies of the
 `owned-start` module. Include its notices. The option never switches the

@@ -63,6 +63,43 @@ def publish_pair(staged, output):
         raise OSError(ctypes.get_errno(), "QDK review pair requires a new destination and renameat2(RENAME_NOREPLACE)")
 
 
+NOTICE = "THIRD_PARTY_NOTICES.md"
+
+
+def reviewed_notices(source, original, product, actor):
+    """Append the same retained text for both targets; never grant approval."""
+    limit = qdk.LIMITS[NOTICE]
+    out = bytearray(original)
+
+    def append(name, raw):
+        need(raw and b"\0" not in raw, "invalid notice text")
+        raw.decode("utf-8")
+        out.extend(b"\n\n## " + name.encode("ascii") + b"\n\n" + raw)
+        need(len(out) <= limit, "combined notices exceed QDK limit")
+
+    for name in ("web/public/licenses/Vue-MIT.txt", "web/public/licenses/ip2region-MIT.md"):
+        ref = source["sourceCommit"] + ":" + name
+        git = ["git", "--no-optional-locks", "--no-replace-objects", "cat-file"]
+        env = {**os.environ, "GIT_NO_LAZY_FETCH":"1"}
+        size = int(native.metadata_output(git+["-s",ref], cwd=ROOT, env=env))
+        need(0 < size <= limit, "invalid frontend notice size")
+        raw = native.metadata_output(git+["blob",ref], cwd=ROOT, env=env)
+        need(len(raw) == size, "frontend notice changed")
+        append(name, raw)
+    need(native.linked_modules(product), "missing product module evidence")
+    if actor:
+        need("golang.org/x/sys" in native.linked_modules(actor), "missing actor module evidence")
+    records = native.native_runtime_notices(ROOT, source, product, actor or product)
+    for item in sorted(records, key=lambda r:r["path"]):
+        name = item["path"].removeprefix(native.RUNTIME_NOTICE_PREFIX)
+        if name == "inventory.json":
+            continue
+        raw = native.runtime_notice_bytes(ROOT, name)
+        need(len(raw) == item["size"] and qdk.digest(raw) == item["sha256"], "runtime notice changed")
+        append(name, raw)
+    return bytes(out)
+
+
 def prepare(args):
     selected = getattr(args, "target", None)
     need(selected is None or selected in TARGETS, "unknown QDK target")
@@ -90,23 +127,36 @@ def prepare(args):
     for target, arch in targets.items():
         product = native.verified_program(ROOT, args.native_version, arch, "product", source)
         need(product["sha256"] == getattr(args, target), "native product differs from approved pin")
-        products[target] = Path(product["path"])
+        products[target] = product
     with tempfile.TemporaryDirectory(dir=args.output.parent, prefix=".happy-qdk-input-") as tmp:
         ready = Path(tmp)/"pair"
         ready.mkdir(mode=0o700)
         proposals = {}
+        combined = None
         for target, arch in targets.items():
             directory = ready/target
             stage = directory/"input"
             stage.mkdir(parents=True, mode=0o700)
-            for name, raw in shared.items():
-                (stage/name).write_bytes(raw)
-            product = qdk.read_regular(products[target], None, qdk.LIMITS["happy"])
+            product = qdk.read_regular(Path(products[target]["path"]), None, qdk.LIMITS["happy"])
             need(qdk.digest(product) == getattr(args, target), "product changed after review")
             (stage/"happy").write_bytes(product)
             del product
             if args.with_local_actor:
                 helper(stage/qdk.ACTOR_HELPER, arch, source)
+            inputs = shared.copy()
+            actor_record = None
+            if getattr(args, "include_runtime_notices", False):
+                staged = dict(products[target], path=str(stage/"happy"))
+                if args.with_local_actor:
+                    path = stage/qdk.ACTOR_HELPER
+                    path.chmod(0o755)
+                    pin = qdk.digest(qdk.read_regular(path, None, qdk.member_limits(profile)[qdk.ACTOR_HELPER]))
+                    actor_record = dict(path=str(path), sha256=pin, goVersion=staged["goVersion"])
+                data = reviewed_notices(source, shared[NOTICE], staged, actor_record)
+                need(combined is None or combined == data, "notices differ between targets")
+                combined = inputs[NOTICE] = data
+            for name, raw in inputs.items():
+                (stage/name).write_bytes(raw)
             for name in qdk.member_limits(profile):
                 (stage/name).chmod(0o755 if name in ("happy", qdk.ACTOR_HELPER, "Happy.sh", qdk.ACTOR_HOOK) else 0o644)
             review = dict(format=profile, revision=source["sourceCommit"], tree=source["sourceTree"],
@@ -116,7 +166,8 @@ def prepare(args):
             # Validate the roster, but never turn a locally computed digest
             # into approval or submit either package for building.
             need(review["files"]["happy"] == getattr(args, target)
-                 and all(review["files"][name] == qdk.digest(raw) for name, raw in shared.items()),
+                 and (not actor_record or review["files"][qdk.ACTOR_HELPER] == actor_record["sha256"])
+                 and all(review["files"][name] == qdk.digest(raw) for name, raw in inputs.items()),
                  "staged product or shared input differs")
             proposals[target] = review
             proposal = directory/"review.json"
@@ -147,6 +198,8 @@ def main(argv=None):
         parser.add_argument("--"+target+"-sha256", dest=target, action=Once, help="approved native Happy ELF SHA-256")
     for name in ("vendor-dir","output"):
         parser.add_argument("--"+name, type=Path, required=True, action=Once)
+    parser.add_argument("--include-runtime-notices", action=Once, nargs=0, default=False,
+                        help="append tracked frontend and linked-runtime notice evidence for separate review")
     parser.add_argument("--with-local-actor", action=Once, nargs=0, default=False, help="also build the separate local actor; not a QTS bridge")
     try:
         args = parser.parse_args(argv)

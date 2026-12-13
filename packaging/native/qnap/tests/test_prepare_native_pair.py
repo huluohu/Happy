@@ -29,7 +29,7 @@ class PairArguments(unittest.TestCase):
             pair.main(argv)
             expected = argparse.Namespace(version="1.0.0", native_version="v1", minimum_qts="5.1.0",
                 vendor_dir=Path("/vendor"), output=Path("/proposal"), target=None,
-                x86_64="a"*64, arm_64="b"*64, with_local_actor=False)
+                x86_64="a"*64, arm_64="b"*64, with_local_actor=False, include_runtime_notices=False)
             stage.assert_called_once_with(expected)
             stage.reset_mock()
             pair.main(["--"+k+"="+v for k,v in fields.items()]+["--with-local-actor"])
@@ -50,6 +50,11 @@ class PairArguments(unittest.TestCase):
                 pair.main(argv+["--with-local-actor"]*2)
             self.assertEqual(refused.exception.code, 2)
             self.assertIn("--with-local-actor supplied more than once", err.getvalue())
+            stage.assert_not_called()
+
+            with patch("sys.stderr", new=io.StringIO()) as err, self.assertRaises(SystemExit):
+                pair.main(argv+["--include-runtime-notices"]*2)
+            self.assertIn("--include-runtime-notices supplied more than once", err.getvalue())
             stage.assert_not_called()
 
     def test_pins_and_paths_must_each_be_supplied_once(self):
@@ -572,6 +577,111 @@ class NativePair(unittest.TestCase):
             pair.prepare(self.args)
         self.assertFalse(self.args.output.exists())
 
+    def notice_inputs(self):
+        module = "golang.org/x/sys"
+        filename = "golang.org__x__sys@v0.50.0/LICENSE"
+        text = b"retained fixture\n"
+        base = self.root/pair.native.RUNTIME_NOTICE_ROOT
+        path = base/filename
+        path.parent.mkdir(parents=True)
+        path.write_bytes(text)
+        index = json.dumps(dict(qualification="fixture", modules={module:dict(
+            version="v0.50.0", source="fixture", files={filename:fixture.digest(text)})})).encode()
+        (base/"inventory.json").write_bytes(index)
+        tracked = {"web/public/licenses/Vue-MIT.txt":b"vue fixture\n",
+                   "web/public/licenses/ip2region-MIT.md":b"region fixture",
+                   str(pair.native.RUNTIME_NOTICE_ROOT/"inventory.json"):index}
+        default = pair.native.metadata_output.side_effect
+        compiler = "go"+(HERE.parents[2]/".go-version").read_text().strip()
+        self.missing = None
+        self.observed = set()
+
+        def metadata(cmd, **kw):
+            if cmd[0] == "git":
+                self.assertEqual(kw["env"]["GIT_NO_LAZY_FETCH"], "1")
+                revision, name = cmd[-1].split(":")
+                self.assertEqual(revision, fixture.REV)
+                data = tracked[name]
+                return (str(len(data))+"\n").encode() if cmd[-2] == "-s" else data
+            if not cmd[-1].startswith("/dev/fd/"):
+                return default(cmd, **kw)
+            self.assertEqual(kw["pass_fds"], (int(Path(cmd[-1]).name),))
+            raw = Path(cmd[-1]).read_bytes()
+            role = "actor" if raw.endswith(b"helper") else "product"
+            key = raw[18], role
+            self.observed.add(key)
+            dep = "" if self.missing == key and role == "actor" else (
+                "\tdep\tgolang.org/x/sys\t" + ("v0.51.0" if self.missing == key else "v0.50.0") + "\n")
+            return f"{cmd[-1]}: {compiler}\n\tpath\tfixture/{role}\n" + dep
+
+        self.enterContext(patch.object(pair.native, "metadata_output", new=metadata))
+        return path, tracked
+
+    def test_runtime_notices_enter_original_review_and_project(self):
+        license_file, tracked = self.notice_inputs()
+        name = "THIRD_PARTY_NOTICES.md"
+        original = (self.f.stage/name).read_bytes()
+        for actor in (False, True):
+            out = self.f.root/("actor-notices" if actor else "standard-notices")
+            argv = ["--version","1.0.0","--native-version","v1","--minimum-qts","5.2.0",
+                    "--vendor-dir",str(self.f.stage),"--output",str(out),"--include-runtime-notices",
+                    "--x86_64-sha256",self.args.x86_64,"--arm_64-sha256",self.args.arm_64]
+            with patch("sys.stdout", new=io.StringIO()):
+                pair.main(argv + (["--with-local-actor"] if actor else []))
+            expected = original
+            for key in ("web/public/licenses/Vue-MIT.txt", "web/public/licenses/ip2region-MIT.md"):
+                expected += b"\n\n## "+key.encode()+b"\n\n"+tracked[key]
+            expected += b"\n\n## golang.org__x__sys@v0.50.0/LICENSE\n\n"+license_file.read_bytes()
+            for target in pair.TARGETS:
+                proposal = out/target/"review.json"
+                review = pair.qdk.review(proposal, fixture.digest(proposal.read_bytes()))
+                self.assertEqual(review["files"][name], fixture.digest(expected))
+                stage = out/target/"input"
+                files = pair.qdk.approved_inputs(stage, review)
+                project = out/("project-"+target)
+                pair.qdk.write_project(project, out/("future-"+target), stage, files, review)
+                notice = project/"shared/share/happy"/name
+                self.assertEqual(notice.read_bytes(), expected)
+                self.assertEqual(notice.stat().st_mode & 0o7777, 0o644)
+            self.assertEqual(self.observed, {(machine, role) for machine in (62,183)
+                                            for role in (["product","actor"] if actor else ["product"])})
+            self.assertEqual((self.f.stage/name).read_bytes(), original)
+
+    def test_runtime_notices_reject_missing_inputs_before_pair_publish(self):
+        path, tracked = self.notice_inputs()
+        self.args.include_runtime_notices = True
+        self.args.with_local_actor = True
+        for key in ((183,"actor"), (183,"product"), (62,"product")):
+            self.missing = key
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                pair.prepare(self.args)
+            self.assertFalse(self.args.output.exists())
+        self.missing = None
+        path.write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "digest differs"):
+            pair.prepare(self.args)
+        self.assertFalse(self.args.output.exists())
+        path.write_bytes(b"retained fixture\n")
+        tracked["web/public/licenses/Vue-MIT.txt"] = b""
+        with self.assertRaisesRegex(ValueError, "frontend notice"):
+            pair.prepare(self.args)
+        self.assertFalse(self.args.output.exists())
+
+    def test_runtime_notice_second_target_text_drift_never_publishes(self):
+        _, tracked = self.notice_inputs()
+        self.args.include_runtime_notices = True
+        original = pair.reviewed_notices
+
+        def alter_between_targets(*args):
+            out = original(*args)
+            tracked["web/public/licenses/Vue-MIT.txt"] = b"different text"
+            return out
+
+        with patch.object(pair, "reviewed_notices", side_effect=alter_between_targets):
+            with self.assertRaisesRegex(ValueError, "notices differ between targets"):
+                pair.prepare(self.args)
+        self.assertFalse(self.args.output.exists())
+
     def test_explicit_actor_and_default_enter_real_project_tool(self):
         for actor in (False, True):
             self.args.with_local_actor = actor
@@ -592,6 +702,7 @@ class NativePair(unittest.TestCase):
                 self.assertEqual(set(expected),fixture.REQUIRED | extra)
                 self.assertEqual(expected["happy"],getattr(self.args,target))
                 self.assertEqual((files/"Happy.sh").read_bytes(),self.f.service)
+                self.assertEqual((files/"THIRD_PARTY_NOTICES.md").read_bytes(),b"review fixture only\n")
                 raw = proposed.read_bytes()
                 self.assertEqual(json.loads(raw)["files"],expected)
                 project = out/(target+"-project")
