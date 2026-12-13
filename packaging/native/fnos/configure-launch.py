@@ -252,7 +252,8 @@ def archive_pair(directory, uid, gid, pins):
     return name
 
 
-def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registration, approval_pin):
+def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registration, approval_pin,
+                     *, distinct_from=None):
     # Only a reviewed release target may have changed. The application,
     # configuration and user-files directories must still be the same objects.
     roots = review["roots"]
@@ -272,6 +273,8 @@ def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registr
         p.need(approval_pin is not None, "registered media requires original --prior-approval-sha256")
     if approval_pin is not None:
         p.need(approval_pin == digest, "different archived approval")
+    # The pinned approval may have been encoded by a different JSON writer.
+    p.need(previous != distinct_from, "ambiguous prior approval")
     p.need(previous["reviewSHA256"] == prior_pin, "different archived review")
     p.need(previous.get("mediaRegistrationSHA256") == registration, "retained folder registration changed")
     raw = p.read_review(path + "/" + REVIEW, prior_pin, uid, gid, stack, edges)
@@ -497,7 +500,7 @@ def withdraw_review(stack, edges, state, cfg, draft, prior_pin, inputs, *, upgra
     request = dict(draft, action="withdraw-review", withdrawnReview=WITHDRAWN)
     allowed = set()
     if upgrade:
-        archive, previous_review, previous_approval = upgrade
+        archive, previous_review, previous_approval, current = upgrade
         allowed.add(archive)
         request.update(action="withdraw-upgrade-review", archive=archive,
                        priorReviewSHA256=previous_review, priorApprovalSHA256=previous_approval)
@@ -513,7 +516,8 @@ def withdraw_review(stack, edges, state, cfg, draft, prior_pin, inputs, *, upgra
         def history():
             first = len(edges)
             mounts = retained_storage(stack, edges, review, archive, previous_review, uid, gid,
-                                      draft.get("mediaRegistrationSHA256"), previous_approval)
+                                      draft.get("mediaRegistrationSHA256"), previous_approval,
+                                      distinct_from=current)
             for _, role, held, _ in edges[first:]:
                 if role in (archive, APPROVAL, REVIEW):
                     p.need(p.fd_mount_id(held) == p.fd_mount_id(cfg), "unexpected archive mount")
@@ -763,7 +767,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.need(hashlib.sha256(encode(approved)).hexdigest() != approval_pin,
                        "previous approval matches current release; ambiguous upgrade")
                 return withdraw_review(stack, edges, state, fd, draft, new_review, (files, lock, pin),
-                                       upgrade=(archive, prior_pin, approval_pin))
+                                       upgrade=(archive, prior_pin, approval_pin, approved))
             if action == "withdraw-review":
                 return withdraw_review(stack, edges, state, fd, draft, prior_pin, (files, lock, pin))
             if action == "finish-revoke":
@@ -910,7 +914,7 @@ def cli(argv):
     parser.add_argument("--prior-review-sha256", action=p.StoreOnce,
                         help="independently retained reviewSHA256 from the original preview or revocation")
     parser.add_argument("--prior-approval-sha256", action=p.StoreOnce,
-                        help="independently retained approval SHA-256 for finish-revoke, approve-upgrade or registered media check-upgrade")
+                        help="independently retained approval SHA-256 for finish-revoke, approve-upgrade, withdraw-upgrade-review or registered media check-upgrade")
     parser.add_argument("--new-review-sha256", dest="new_review", action=p.StoreOnce,
                         help="withdraw-upgrade-review only: retained check-upgrade reviewSHA256")
     parser.add_argument("--retained-pair", action="append", default=[],

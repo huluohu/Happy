@@ -123,6 +123,47 @@ class FinishRevocation(unittest.TestCase):
     def test_withdraw_only_interrupted_upgrade_review(self):
         self.exercise_retained_upgrade(True)
 
+    def test_withdraw_upgrade_refuses_identical_approval_with_different_encoding(self):
+        parent = os.environ.get("HAPPY_FNOS_TEST_FILES_PARENT")
+        if not parent:
+            self.skipTest("set HAPPY_FNOS_TEST_FILES_PARENT to a second owned test mount")
+        with tempfile.TemporaryDirectory(dir=parent) as medium, self.installed() as (setup, main, args, cfg, _):
+            files = Path(medium) / "files"
+            files.mkdir(mode=0o700)
+            os.environ["TRIM_DATA_ACCESSIBLE_PATHS"] = str(files)
+            args = (str(files), *args[1:])
+            ns = setup.__globals__
+            grant = cfg / ns["APPROVAL"]
+            review = cfg / ns["REVIEW"]
+            canonical = setup("approve", *args)
+            equivalent = json.dumps(json.loads(grant.read_bytes()), indent=2).encode()
+            grant.write_bytes(equivalent)
+            digest = fixture["sha"](equivalent)
+            self.assertNotEqual(canonical["approvalSHA256"], digest)
+            self.assertEqual(setup("verify", *args)["approvalSHA256"], digest)
+            archive = setup("revoke", *args)["archive"]
+            pins = (archive, canonical["reviewSHA256"], digest)
+            checked = setup("check-upgrade", *args, *pins)
+            publish = ns["write_new"]
+
+            def interrupt(fd, name, data):
+                if name == grant.name:
+                    self.assertEqual(json.loads(data), json.loads(equivalent))
+                    raise InterruptedError
+                publish(fd, name, data)
+
+            with patch.dict(ns, write_new=interrupt), self.assertRaises(InterruptedError):
+                setup("approve-upgrade", *args, *pins)
+            original = review.stat()
+            with patch.dict(ns, confirm=lambda _: self.fail("must reject before confirmation")), \
+                    self.assertRaisesRegex(ValueError, "ambiguous prior approval"):
+                setup("withdraw-upgrade-review", *args, *pins, new_review=checked["reviewSHA256"])
+            self.assertTrue(os.path.samestat(original, review.stat()))
+            self.assertEqual((cfg / archive / grant.name).read_bytes(), equivalent)
+            self.assertFalse(grant.exists() or (cfg / ns["WITHDRAWN"]).exists())
+            self.assertEqual(main("upgrade_init"), 1)
+            self.assertEqual(main("status"), 3)
+
     def exercise_retained_upgrade(self, withdraw):
         parent = os.environ.get("HAPPY_FNOS_TEST_FILES_PARENT")
         if not parent:
