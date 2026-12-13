@@ -184,6 +184,63 @@ else:
         self.run_tool()
         self.assertEqual(list(self.pair.iterdir()), [])
 
+    def interrupt_fresh(self, action, *, before=False, v2=False):
+        call = "            publish(dest, pair, output.name)\n"
+        self.assertEqual(self.fixture.count(call), 1)
+        code = "".join("            "+line+"\n" for line in action.splitlines())
+        source = self.fixture.replace(call, code+call if before else call+code)
+        compile(source, str(self.command), "exec")
+        if v2:
+            install, source, _ = self.installed_fixture(source)
+            args = install(source)
+            got = subprocess.run([sys.executable, "-IBS", str(self.command), "create-v2",
+                                  "--confirm", "private-plaintext", *self.args, *args],
+                                 env={}, capture_output=True, timeout=10)
+            self.assertEqual((got.returncode, got.stdout), (1, b""))
+            error = got.stderr
+        else:
+            self.command.write_text(source)
+            error = self.run_tool()
+        self.assertIn(b"DSM pair not confirmed", error)
+
+    def test_fresh_pair_replaced_after_rename_is_not_success(self):
+        self.interrupt_fresh('output.rename(parent/"retained")\noutput.mkdir(mode=0o700)\n'
+                             '(output/"foreign").write_bytes(b"keep")')
+        self.assertEqual((self.pair/"foreign").read_bytes(), b"keep")
+        self.assertEqual({p.name for p in (self.dest/"retained").iterdir()},
+                         {"app.tar", "media.tar", "receipt.json"})
+
+    def test_fresh_pair_v2_equal_bytes_other_inode_refused(self):
+        self.interrupt_fresh('leaf = output/"media.tar"\noriginal = leaf.rename(parent/"retained")\n'
+                             'leaf.write_bytes(original.read_bytes())', v2=True)
+        self.assertEqual((self.pair/"media.tar").read_bytes(), (self.dest/"retained").read_bytes())
+        self.assertFalse((self.pair/"media.tar").samefile(self.dest/"retained"))
+
+    def test_fresh_pair_truncated_after_rename_is_not_success(self):
+        self.interrupt_fresh('(output/"app.tar").write_bytes(b"truncated")')
+        self.assertEqual((self.pair/"app.tar").read_bytes(), b"truncated")
+
+    def test_fresh_pair_unrelated_member_survives_failure(self):
+        self.interrupt_fresh('(pair/"foreign").write_bytes(b"keep")\nraise InterruptedError()', before=True)
+        self.assertFalse(self.pair.exists())
+        retained, = self.dest.rglob("foreign")
+        self.assertEqual(retained.read_bytes(), b"keep")
+
+    def test_fresh_pair_replaced_stage_preserves_both_directories(self):
+        self.interrupt_fresh('pair.rename(parent/"retained")\npair.mkdir(mode=0o700)\n'
+                             '(pair/"foreign").write_bytes(b"keep")\nraise InterruptedError()', before=True)
+        self.assertFalse(self.pair.exists())
+        retained, = self.dest.rglob("foreign")
+        self.assertEqual(retained.read_bytes(), b"keep")
+        self.assertEqual({p.name for p in (self.dest/"retained").iterdir()},
+                         {"app.tar", "media.tar", "receipt.json"})
+
+    def test_fresh_pair_lost_publication_reply_keeps_three_members(self):
+        self.interrupt_fresh('raise InterruptedError()')
+        raw = (self.pair/"receipt.json").read_bytes()
+        self.command.write_text(self.fixture)
+        self.assertEqual(self.run_tool(sha(raw), ok=True), sha(raw))
+
     def installed_fixture(self, source_override=None):
         f = self.f
         target = f.worker.parents[1]

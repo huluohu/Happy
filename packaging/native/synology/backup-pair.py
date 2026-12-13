@@ -141,7 +141,7 @@ def inactive_name(name):
     return name if name == MARKER else name+".inactive"
 
 
-def archive(pair, role, root, entries, create, *, inactive=False, inventory=None):
+def archive(pair, role, root, entries, create, *, inactive=False, inventory=None, capture=None):
     # Encode the same deterministic USTAR stream on compare; never parse or
     # extract an untrusted archive. Compare the whole on-disk file, padding too.
     path = pair/(role+".tar")
@@ -150,6 +150,8 @@ def archive(pair, role, root, entries, create, *, inactive=False, inventory=None
     with ExitStack() as stack:
         if create:
             out = stack.enter_context(path.open("xb"))
+            if capture is not None:
+                capture(path.name, out)
 
         def emit(data):
             digest.update(data)
@@ -523,8 +525,8 @@ def readback(pair, record, hooks):
                     digest.update(block)
                 need(digest.hexdigest() == expected)
             stamps[name] = before
-    def stable():
-        need(names == set(os.listdir(pair)) and all(stamp((pair/n).lstat()) == s for n, s in stamps.items()))
+    def stable(current=pair):
+        need(names == set(os.listdir(current)) and all(stamp((current/n).lstat()) == s for n, s in stamps.items()))
     stable()
     return stable
 
@@ -923,13 +925,43 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
         need(f"{st.st_dev}:{st.st_ino}" == parent_id and st.st_dev not in (app.stat().st_dev, media.stat().st_dev))
         need(os.path.lexists(output) != create)
         if create:
-            tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix=".happy-pair-", dir=f"/proc/self/fd/{dest}"))
-            pair = Path(tmp)/"pair"
-            pair.mkdir(mode=0o700)
+            pair = Path(tempfile.mkdtemp(prefix=".happy-pair-", dir=f"/proc/self/fd/{dest}"))
         else:
             pair = output
         hooks["folder"](pair, owners, 0o700)
         pair_fd = hold(pair)
+        source_pair, capture = pair, None
+        if create:
+            source_pair = Path(f"/proc/self/fd/{pair_fd}")
+            retained = stack.enter_context(ExitStack())
+            originals = {}
+            dispatched = False
+
+            def capture(name, stream):
+                fd = os.dup(stream.fileno())
+                retained.callback(os.close, fd)
+                originals[name] = fd
+
+            def ours(name):
+                return os.path.samestat(os.fstat(originals[name]), (source_pair/name).lstat())
+
+            def private_stage():
+                return (parent.resolve(strict=True) == parent and os.path.samestat(os.fstat(dest), parent.lstat())
+                        and os.path.samestat(os.fstat(pair_fd), pair.lstat()))
+
+            def cleanup():
+                # Never recurse into a replaced or mixed directory. After
+                # dispatch the held fd may already be the published pair.
+                if (dispatched or not private_stage() or set(os.listdir(pair_fd)) != set(originals)
+                        or not all(ours(n) for n in originals)):
+                    return
+                for name in originals:
+                    if not private_stage() or not ours(name):
+                        return
+                    os.unlink(name, dir_fd=pair_fd)
+                if private_stage() and not os.listdir(pair_fd):
+                    os.rmdir(pair.name, dir_fd=dest)
+            stack.callback(cleanup)
 
         def snapshot():
             check_layout()
@@ -980,8 +1012,10 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
         app_files = {k: (v, None) for k,v in APP.items()}
         app_files[REG] = len(raw), registration_pin
         members = {"app": {}, "media": {}} if v2 else {}
-        archives = {"app": archive(pair, "app", app, app_files, create, inventory=members.get("app")),
-                    "media": archive(pair, "media", store, blobs, create, inventory=members.get("media"))}
+        archives = {"app": archive(source_pair, "app", app, app_files, create,
+                                   inventory=members.get("app"), capture=capture),
+                    "media": archive(source_pair, "media", store, blobs, create,
+                                     inventory=members.get("media"), capture=capture)}
         record = dict(format="happy-dsm-stopped-pair-v1", binary=binary_pin, registration=registration_pin,
                       observation=witness, archives=archives)
         if v2:
@@ -994,7 +1028,8 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
             record["binary"] = prior
         digest = sha(canonical(record))
         if create:
-            with (pair/"receipt.json").open("xb") as out:
+            with (source_pair/"receipt.json").open("xb") as out:
+                capture("receipt.json", out)
                 out.write(canonical(record))
                 out.flush()
                 os.fsync(out.fileno())
@@ -1034,7 +1069,14 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
             verify_prepared()
             return prepared
         if create:
+            need(private_stage() and all(ours(n) for n in originals))
+            dispatched = True
             publish(dest, pair, output.name)
+            held[output] = held.pop(pair)
+            pair = output
+            need(snapshot() == initial)
+            stable(output)
+            need(private_stage() and all(ours(n) for n in originals))
         return digest
 
 
