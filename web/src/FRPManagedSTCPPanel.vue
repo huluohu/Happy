@@ -143,6 +143,16 @@ const review = ref<{
 }>();
 const message = ref<number>();
 const busy = ref(false);
+const retryRead = ref(false);
+let observedOwner = false;
+function dropPair() {
+  state.value = undefined;
+  setup.value = undefined;
+  message.value = undefined;
+  retryRead.value = false;
+  observedOwner = false;
+  retired = undefined;
+}
 const action = computed<Action | undefined>(() => {
   switch (state.value?.status) {
     case "new":
@@ -333,6 +343,27 @@ async function send(kind: "read" | "review" | "confirm") {
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
     });
+    if ([401, 403, 404, 409].includes(response.status)) {
+      if (c !== scope) return;
+      dropPair();
+      if (!sameOwner(c)) return;
+      // The native owner route may be temporarily unavailable after a
+      // session handoff. Only its own conflict permits a manual reread.
+      if (response.status === 409) {
+        const wire = '{"code":"frp_managed_control_refused"}';
+        if (
+          response.headers.get("Content-Type") === "application/json" &&
+          response.headers.get("Content-Length") === String(wire.length) &&
+          (await response.text()) === wire &&
+          !signal.aborted &&
+          valid(c)
+        ) {
+          observedOwner = true;
+          retryRead.value = true;
+        }
+      }
+      return;
+    }
     if (!response.ok) throw Error();
     const result = retiring
       ? await retirementReceipt(response, before!)
@@ -363,8 +394,7 @@ async function send(kind: "read" | "review" | "confirm") {
           )
         )
           throw Error();
-        state.value = undefined;
-        retired = undefined;
+        dropPair();
         setup.value = {
           pins: result.pins,
           saved: result.status === "prepared" ? result.digest : undefined,
@@ -391,6 +421,8 @@ async function send(kind: "read" | "review" | "confirm") {
           !sameScope(result, retired))
       )
         retired = undefined;
+      observedOwner = true;
+      retryRead.value = false;
       state.value = result;
       message.value =
         retired || result.receipt
@@ -448,7 +480,11 @@ async function send(kind: "read" | "review" | "confirm") {
             : undefined;
     }
   } catch {
-    if (valid(c) && state.value) {
+    if (valid(c) && kind === "read" && observedOwner) {
+      state.value = undefined;
+      message.value = undefined;
+      retryRead.value = true;
+    } else if (valid(c) && state.value) {
       state.value = { ...state.value, status: "unconfirmed" };
       message.value = 12;
     }
@@ -468,6 +504,7 @@ function reset() {
   scope = new AbortController();
   dismiss();
   busy.value = false;
+  retryRead.value = false;
   state.value = undefined;
   setup.value = undefined;
   message.value = undefined;
@@ -486,7 +523,7 @@ watch(
   () => [props.owner, props.session],
   () => {
     receiving = refreshAfterReceipt = false;
-    retired = undefined;
+    dropPair();
     reset();
   },
   { flush: "sync" },
@@ -540,6 +577,13 @@ defineExpose({ retirements });
     :owner="owner"
     :locale="locale"
   />
+  <section v-else-if="retryRead" class="surface" aria-labelledby="stcp-heading">
+    <h2 id="stcp-heading">{{ t[0] }}</h2>
+    <p id="stcp-result" role="status">{{ t[12] }}</p>
+    <button id="stcp-read" type="button" :disabled="busy" @click="send('read')">
+      {{ t[8] }}
+    </button>
+  </section>
   <section v-else-if="state" class="surface" aria-labelledby="stcp-heading">
     <h2 id="stcp-heading">{{ t[0] }}</h2>
     <p>{{ t[1] }}</p>

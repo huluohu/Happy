@@ -31,6 +31,7 @@ function setup(
     Record<"GET" | "preview" | "receipt", Record<string, unknown>>
   > = {},
   pending?: Promise<Response>,
+  reads: (Response | Error)[] = [],
 ) {
   const calls: RequestInit[] = [];
   const h = harness(
@@ -51,6 +52,11 @@ function setup(
             owner,
           );
           calls.push(r);
+          if (r.method === "GET" && reads.length) {
+            const read = reads.shift()!;
+            if (read instanceof Error) throw read;
+            return read;
+          }
           const body = JSON.parse(String(r.body ?? "{}"));
           const value =
             r.method === "GET"
@@ -412,3 +418,163 @@ for (const scenario of [
     );
   });
 }
+
+function refusedRead(status = 409, code = "frp_managed_control_refused") {
+  const raw = JSON.stringify({ code });
+  return new Response(raw, {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Length": String(Buffer.byteLength(raw)),
+    },
+  });
+}
+
+test("a managed owner conflict can be reread but cannot authorize a restart", async (t) => {
+  const reads = [
+    refusedRead(),
+    reply(JSON.stringify({ ...approved, status: "stopped" })),
+  ];
+  const { h, calls, has } = setup(
+    t,
+    "resume",
+    undefined,
+    undefined,
+    {
+      GET: { version: 2 },
+      preview: { version: 2 },
+    },
+    undefined,
+    reads,
+  );
+  await flush();
+  assert.equal(has("stcp-read"), true);
+  assert.equal(has("stcp-review"), false);
+  assert.equal(has("stcp-target"), false);
+  await click(h.id("stcp-read"));
+  assert.match(h.id("stcp-result").text!, /stopped/i);
+  assert.equal(has("stcp-review"), false);
+  await click(h.id("stcp-read"));
+  assert.match(h.id("stcp-review").text!, /resume/i);
+  assert.equal(has("stcp-confirm"), false);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["GET", "GET", "GET"],
+  );
+  await click(h.id("stcp-review"));
+  assert.deepEqual(JSON.parse(String(calls[3]?.body)), { action: "start" });
+  assert.equal(has("stcp-confirm"), true);
+  await click(h.id("stcp-cancel"));
+  assert.equal(calls.length, 4);
+});
+
+test("lost foreground read leaves only a manual GET after a dispatched retirement", async (t) => {
+  const reads: (Response | Error)[] = [];
+  const pending = Promise.withResolvers<Response>();
+  const { h, has, calls } = setup(
+    t,
+    "bound",
+    undefined,
+    undefined,
+    {},
+    pending.promise,
+    reads,
+  );
+  await flush();
+  await click(h.id("stcp-review"));
+  const done = click(h.id("stcp-confirm"));
+  await flush();
+  h.setVisibility("hidden");
+  reads.push(new Error("offline"));
+  h.setVisibility("visible");
+  pending.resolve(reply(exact));
+  await done;
+  await flush();
+  assert.equal(has("stcp-read"), true);
+  assert.equal(has("stcp-review"), false);
+  assert.equal(has("stcp-confirm"), false);
+  assert.equal(has("stcp-target"), false);
+  reads.push(
+    reply(JSON.stringify({ ...approved, status: "recorded", version: 2 })),
+  );
+  await click(h.id("stcp-read"));
+  assert.match(h.id("stcp-result").text!, /^Service retired/);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["GET", "POST", "POST", "GET", "GET"],
+  );
+});
+
+for (const status of [401, 403, 404, 409]) {
+  test(
+    "do not expose the last pair after a refused read " + status,
+    async (t) => {
+      const reads: Response[] = [];
+      const { h, has, calls } = setup(
+        t,
+        "bound",
+        undefined,
+        undefined,
+        {},
+        undefined,
+        reads,
+      );
+      await flush();
+      reads.push(refusedRead(status, "other"));
+      await click(h.id("stcp-read"));
+      assert.equal(has("stcp-target"), false);
+      assert.equal(has("stcp-read"), false);
+      assert.equal(has("stcp-review"), false);
+      assert.equal(calls.length, 2);
+    },
+  );
+}
+test("the recovery control does not follow the previous login", async (t) => {
+  const { props, has, calls } = setup(
+    t,
+    "bound",
+    undefined,
+    undefined,
+    {},
+    undefined,
+    [refusedRead()],
+  );
+  await flush();
+  assert.equal(has("stcp-read"), true);
+  props.session = "e".repeat(64);
+  await flush();
+  assert.equal(has("stcp-read"), false);
+  assert.equal(calls.length, 1);
+});
+
+test("a denied retry forgets a successful receipt and never replays the POST", async (t) => {
+  const reads: (Response | Error)[] = [];
+  const read: Record<string, unknown> = {};
+  const { h, has, calls } = setup(
+    t,
+    "bound",
+    undefined,
+    undefined,
+    { GET: read },
+    undefined,
+    reads,
+  );
+  await flush();
+  await click(h.id("stcp-review"));
+  await click(h.id("stcp-confirm"));
+  assert.match(h.id("stcp-result").text!, /^Service retired/);
+  reads.push(new Error("offline"), refusedRead(403, "frp_visitor_forbidden"));
+  await click(h.id("stcp-read"));
+  assert.equal(has("stcp-digest"), false);
+  await click(h.id("stcp-read"));
+  assert.equal(has("stcp-read"), false);
+  Object.assign(read, { status: "recorded", version: 2 });
+  h.setVisibility("hidden");
+  h.setVisibility("visible");
+  await flush();
+  assert.match(h.id("stcp-result").text!, /recorded/i);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["GET", "POST", "POST", "GET", "GET", "GET"],
+  );
+});
