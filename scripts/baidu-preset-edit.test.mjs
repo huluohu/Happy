@@ -118,7 +118,9 @@ async function scenario(kind){
   const liveLoss=kind==="setup-job-live";
   const initialLoss=kind==="setup-job-initial";
   const restored=custody&&kind.startsWith("setup-restore-")?kind.slice("setup-restore-".length):"";
-  const staleIdle=kind==="setup-job-idle"||!!restored;
+  const delayedLocal=kind==="setup-job-returned"||kind==="setup-job-returned-terminal";
+  let holdLocal=false, releaseLocal;
+  const staleIdle=kind==="setup-job-idle"||delayedLocal||!!restored;
   if(restored==="unavailable")presetReadIssue="unavailable";
   let ready=kind==="setup-cold-loss"||initialLoss||staleIdle||liveLoss||kind==="setup-loss", failStatus=false;
   const manualReselect=kind==="manual-upload-reselect";
@@ -349,6 +351,11 @@ async function scenario(kind){
       };});
     case "pair-schedule/local-status":
       if(!custody||manualOnly||ready)return reject("unexpected local job read");
+      if(holdLocal){
+        holdLocal=false;
+        const old=result(kind==="setup-job-returned-terminal"?{running:false,state:"check-remote",rounds:1,totalUploaded:3,totalImported:2}:{running:true,job,state:"waiting",rounds:1,totalUploaded:3,totalImported:2});
+        return new Promise(resolve=>{releaseLocal=()=>resolve(old);});
+      }
       return result(localJob?{running:!!job,job,state:job?"waiting":"check-remote",rounds:1,totalUploaded:3,totalImported:2}:
         {running:false,rounds:0,totalUploaded:0,totalImported:0});
     case "pair-schedule/local-stop":
@@ -1410,6 +1417,36 @@ async function scenario(kind){
       }
       const old=stop();
       assert.ok(old,"owner can reach an existing job without upload storage");
+      if(delayedLocal){
+        holdLocal=true;
+        const pending=refresh.click();
+        await tick();
+        assert.equal(typeof releaseLocal,"function");
+        // The journal returns and a newer normal poll has already observed
+        // that the old job is gone, before its last local GET arrives.
+        ready=true;
+        job="";
+        pairReceipt={...completedPair,state:"stopped",totalUploaded:3,totalImported:2};
+        for(const fn of intervals)await fn();
+        assert.equal(view(),null);
+        releaseLocal();
+        await pending;
+        assert.equal(!!stop(),false,"do not resurrect a retired worker's stop control");
+        assert.equal(!!view(),false,"do not put the stale worker totals back");
+        assert.equal(panel.querySelector("[data-schedule-choose]").hidden,false);
+        await old.listeners.click();
+        // Losing custody again must still offer the current worker, never
+        // the retired one. No new action or automatic retry is requested.
+        job="f".repeat(64);
+        ready=false;
+        for(const fn of intervals)await fn();
+        assert.ok(stop()?.isConnected);
+        assert.equal(view().dataset.baiduLocalPairState,"waiting");
+        assert.equal(traces.filter(([path])=>path.endsWith("/pair-schedule/local-status")).length,3);
+        assert.deepEqual(posts(),[]);
+        assert.deepEqual(unexpected,[]);
+        return;
+      }
       assert.match(view().textContent,/3.*2/);
       assert.equal(!!panel.querySelector("[data-schedule-choose]")?.hidden,liveLoss||initialLoss||staleIdle);
       job="e".repeat(64);
@@ -3353,7 +3390,7 @@ for(const localProbe of ["available","readonly","mounted","folder-unknown-profil
 for(const change of ["sync","manual","loss","flap","retry"])
   test("Baidu setup reload uses current session capabilities after custody change: "+change,()=>scenario("setup-"+change));
 
-for(const mode of ["drained","replaced","live","initial","idle","refresh"])
+for(const mode of ["drained","replaced","live","initial","idle","refresh","returned","returned-terminal"])
   test("Baidu lost custody allows only an explicit generation-bound local stop: "+mode,()=>scenario("setup-job-"+mode));
 
 for(const mode of ["fresh","replaced","hidden","media","unknown","expired","interrupted"])

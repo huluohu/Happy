@@ -739,6 +739,9 @@
               typeof result?.active!=="boolean"||!(result.presetLocked===undefined||typeof result.presetLocked==="boolean")))return;
           if(localPairOnly){
             localPairOnly=false;
+            // The normal receipt supersedes an in-flight local fallback,
+            // even when the operator has not changed the setup view.
+            localPairEpoch++;
             localPair.replaceChildren();
           }
           const info=schedulePanel.querySelector("[data-schedule-receipt]");
@@ -1959,10 +1962,11 @@
       (s.baiduScheduleUpload===undefined||typeof s.baiduScheduleUpload==="boolean")?
       {folder:s.folder,enabled:s.baiduScheduleUpload===true}:null;
     const localPair=setupArea?add(setupArea,"div"):null;
-    let pendingLocalStop=false, localStops=0;
+    let pendingLocalStop=false, localStops=0, localPairEpoch=0;
     const readLocalPair=async ticket=>{
       if(pendingLocalStop)return;
-      const current=()=>ticket===setupRequest&&localPair.isConnected;
+      const epoch=localPairEpoch;
+      const current=()=>ticket===setupRequest&&epoch===localPairEpoch&&localPair.isConnected;
       try{
         const view=await(await req(provider,"pair-schedule/local-status")).json();
         if(!current())return;
