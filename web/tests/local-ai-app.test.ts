@@ -331,6 +331,92 @@ test("actual floating App sends unsupported user question to real local review a
     false,
   );
 });
+test("locale changes never turn an exact local selection into AI preparation", async (t) => {
+  const x = setup(t);
+  await flush();
+  const app = x.root();
+  app.prefs.locale = "en";
+  app.assistantOpen.value = true;
+  await flush();
+  assert.equal(app.localAIReady.value, true);
+  const prepared = () => x.calls.filter((c) => c.action === "preview");
+  const shown = () =>
+    x.h.nodes().some((n) => n.props.id === "assistant-other-language");
+  const languages = ["en", "zh-Hans", "zh-Hant", "lzh-Hant", "fr", "eo"];
+  for (const [index, lang] of languages.entries()) {
+    app.prefs.locale = lang;
+    await flush();
+    await click(x.h.id("assistant-command-theme"));
+    const local = app.query.value;
+    assert.ok(local);
+    app.prefs.locale = languages[(index + 1) % languages.length];
+    await flush();
+    assert.equal(app.query.value, local);
+    await app.ask();
+    await flush();
+    assert.equal(prepared().length, 0, lang);
+    assert.equal(shown(), true, lang);
+    assert.ok(x.h.id("assistant-other-language").text?.trim());
+    assert.equal(x.h.nodes().some((n) => n.props.id === "assistant-preference-review"), false);
+  }
+  app.prefs.locale = "eo";
+  await flush();
+  assert.equal(shown(), false);
+  assert.equal(x.h.nodes().some((n) => n.props.id === "assistant-preference-review"), false);
+  await app.ask();
+  await flush();
+  assert.ok(x.h.id("assistant-preference-review"));
+  assert.equal(prepared().length, 0);
+  assert.equal(x.calls.some((c) => c.action === "execute"), false);
+});
+
+test("old service and navigation commands stay local, but a similar question still prepares normally", async (t) => {
+  const x = setup(t);
+  await flush();
+  const app = x.root();
+  app.prefs.locale = "en";
+  app.assistantOpen.value = true;
+  await flush();
+  app.state.value.canManageMCPGrants = true;
+  app.state.value.canManageAccounts = true;
+  await flush();
+  for (const id of [
+    "assistant-service-enable-command",
+    "assistant-service-status-command",
+    "assistant-command-bulk-stop",
+    "assistant-command-build",
+    "assistant-command-external-mcp",
+    "assistant-command-external-resource",
+    "assistant-command-external-disconnect",
+  ]) {
+    app.prefs.locale = "en";
+    await flush();
+    await click(x.h.id(id));
+    const selected = app.query.value;
+    assert.ok(selected, id);
+    app.prefs.locale = "fr";
+    await flush();
+    await app.ask();
+    await flush();
+    assert.equal(x.calls.some((c) => c.action !== "descriptor"), false, id);
+    assert.equal(app.query.value, selected);
+  }
+  app.query.value = "Set TCP idle timeout alpha 30";
+  await app.ask();
+  await flush();
+  assert.equal(x.calls.some((c) => c.action !== "descriptor"), false);
+  const question = "Enable service alpha or leave it stopped?";
+  app.query.value = question;
+  app.prefs.locale = "eo";
+  await flush();
+  assert.equal(app.query.value, question);
+  await app.ask();
+  await flush();
+  assert.deepEqual(x.calls.filter((c) => c.action === "preview").map((c) => c.body.question), [question]);
+  assert.ok(x.h.id("local-ai-review"));
+  assert.equal(x.calls.some((c) => c.action === "execute"), false);
+});
+
 test("actual floating App keeps deterministic preference commands separate from inference", async (t) => {
   const x = setup(t);
   await flush();

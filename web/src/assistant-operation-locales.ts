@@ -30,6 +30,8 @@ const en = {
   storageChanged:
     "Stored preferences changed in another page. Reload before reviewing; nothing was applied.",
   storageUnreadable: "Stored preferences cannot be read. Nothing was applied.",
+  otherLanguage:
+    "This local command is in another language. Switch back or select a command in the current language. Nothing was sent.",
   commands: "Supported commands (fill the input only)",
   local: "Local assistant settings, not your account identity.",
   review: "Review local preference change",
@@ -72,6 +74,8 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     serviceListenerUnavailable: "暂无记录",
     storageChanged: "另一页面已更改本机偏好，请重新载入后审阅；未应用变更。",
     storageUnreadable: "无法读取本机偏好，未应用变更。",
+    otherLanguage:
+      "这是其他语言的本机指令，未发送。请切回原语言，或在当前语言下重新选择指令。",
     commands: "支持的指令（仅填入输入框）",
     local: "仅修改本机助手偏好，不修改账户身份。",
     review: "审阅本机偏好变更",
@@ -110,6 +114,8 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     serviceListenerUnavailable: "暫無記錄",
     storageChanged: "另一頁面已更改本機偏好，請重新載入後審閱；未套用變更。",
     storageUnreadable: "無法讀取本機偏好，未套用變更。",
+    otherLanguage:
+      "這是其他語言的本機指令，未傳送。請切回原語言，或以目前語言重新選擇指令。",
     commands: "支援的指令（僅填入輸入框）",
     local: "僅修改本機助手偏好，不修改帳戶身分。",
     review: "審閱本機偏好變更",
@@ -148,6 +154,8 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     serviceListenerUnavailable: "未得其記",
     storageChanged: "他頁已易本機偏好，請重載後審；未施此變。",
     storageUnreadable: "未能讀本機偏好，未施此變。",
+    otherLanguage:
+      "此乃他語之本機令，未發。請復原語，或以今語另擇其令。",
     commands: "可用之令（唯填輸入欄）",
     local: "唯易本機助手之偏好，不易帳戶身分。",
     review: "審本機偏好之變",
@@ -196,6 +204,8 @@ export const assistantOperationText: Record<Locale, typeof en> = {
       "Les préférences enregistrées ont changé dans une autre page. Rechargez avant de vérifier ; rien n’a été appliqué.",
     storageUnreadable:
       "Impossible de lire les préférences enregistrées. Rien n’a été appliqué.",
+    otherLanguage:
+      "Cette commande locale est dans une autre langue. Revenez à la langue initiale ou choisissez une commande dans la langue actuelle. Rien n’a été envoyé.",
     commands: "Commandes disponibles (remplir le champ seulement)",
     local:
       "Préférences locales de l’assistant, sans modifier votre identité de compte.",
@@ -248,6 +258,8 @@ export const assistantOperationText: Record<Locale, typeof en> = {
       "Konservitaj preferoj ŝanĝiĝis en alia paĝo. Reŝargu antaŭ revizio; nenio estis aplikita.",
     storageUnreadable:
       "La konservitaj preferoj ne legeblas. Nenio estis aplikita.",
+    otherLanguage:
+      "Ĉi tiu loka komando estas en alia lingvo. Revenu al la antaŭa lingvo aŭ elektu komandon en la nuna lingvo. Nenio estis sendita.",
     commands: "Subtenataj komandoj (nur plenigi la kampon)",
     local: "Lokaj agordoj de la asistanto, ne via konta identeco.",
     review: "Reviziu la lokan preferŝanĝon",

@@ -7403,6 +7403,24 @@ function openAssistantExternalMCP(mode: AssistantExternalMode) {
       document.getElementById("mcp-external-title")?.focus();
   });
 }
+// A local command remains local across language changes. Never reinterpret
+// it in another locale to authorize an action or prepare a model question.
+const assistantOtherLanguage = ref(false);
+watch(
+  [query, () => prefs.locale, assistantOpen],
+  () => { assistantOtherLanguage.value = false; },
+  { flush: "sync" },
+);
+function isLocalAssistantCommand(text: string, locale: Locale) {
+  return (
+    parseAssistantCommand({ source: "user", text }, locale).kind === "intent" ||
+    text === mcpAssistantCopy[locale][0] ||
+    text === mcpAssistantResourceCopy[locale][0] ||
+    text === mcpAssistantDisconnectCopy[locale][0] ||
+    text === bulkStopText(locale, "assistantCommand") ||
+    text === runningBuildCommands[locale]
+  );
+}
 async function ask() {
   if (!authenticated.value || !assistantOpen.value) return;
   if (query.value === assistantExternalMCPText.value[0]) {
@@ -7474,6 +7492,14 @@ async function ask() {
     );
     preferenceStorageBaseline.set(review, raw);
     assistantPreference.value = review;
+    return;
+  }
+  if (
+    locales.some(
+      (locale) => locale !== prefs.locale && isLocalAssistantCommand(query.value, locale),
+    )
+  ) {
+    assistantOtherLanguage.value = true;
     return;
   }
   if (localAIPending.value || !localAIReady.value) return;
@@ -11771,6 +11797,9 @@ onUnmounted(() => {
             {{ assistantBuildText }}
           </button>
         </details>
+        <p v-if="assistantOtherLanguage" id="assistant-other-language" role="status">
+          {{ operationText.otherLanguage }}
+        </p>
         <form novalidate @submit.prevent="ask">
           <label for="query">{{ t("message") }}</label
           ><textarea
