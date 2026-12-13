@@ -537,7 +537,7 @@ async function restore(l: ReturnType<typeof lease>) {
   )
     document.getElementById("frontend-tls-preview")?.focus();
 }
-async function read() {
+async function read(explicit = false) {
   if (!props.active) return;
   const epoch = gate.begin(),
     authority = operatorAuthority.value;
@@ -555,11 +555,26 @@ async function read() {
       authority !== operatorAuthority.value
     )
       return;
-    if (
-      value.mode !== "short-term-sealed-memory" ||
-      value.version !== props.state.version
-    )
+    if (value.mode !== "short-term-sealed-memory")
       throw new Error("config_conflict");
+    if (value.version !== props.state.version) {
+      // A lost import reply can leave the parent one revision behind.
+      // Only an explicit read may request a new parent snapshot. Its
+      // version watcher will re-read TLS; never adopt this mismatched leaf.
+      if (
+        explicit &&
+        !props.blocked &&
+        props.state.canManageAccounts === true &&
+        props.state.sessionStamp &&
+        props.state.ownerStamp &&
+        props.state.identityVersion &&
+        value.canManage === true &&
+        Number.isSafeInteger(value.version) &&
+        value.version > props.state.version
+      )
+        emit("refresh");
+      throw new Error("config_conflict");
+    }
     status.value = value;
     pairUncertain.value = value.pairRenewal?.phase === "unknown";
     pairReview.value = undefined;
@@ -1085,7 +1100,7 @@ onUnmounted(() => {
       <button
         id="frontend-tls-refresh"
         :disabled="reading || busy || !active"
-        @click="read"
+        @click="read(true)"
       >
         {{ t("refresh") }}
       </button>

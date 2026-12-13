@@ -359,3 +359,126 @@ test("switching listeners cannot clear an outstanding read or retarget a prior c
   assert.ok(h.id("frontend-file-source-refresh"));
   assert.deepEqual(writes, ["main"]);
 });
+
+for (const result of [
+  "changed",
+  "offline",
+  "older",
+  "denied",
+  "other owner",
+  "inactive",
+  "bad version",
+]) {
+  test("explicit site TLS read after lost import: " + result, async (t) => {
+    const writes: string[] = [];
+    let reads = 0,
+      refreshes = 0;
+    const pending = Promise.withResolvers<void>();
+    const h = harness(
+      async (path, body) => {
+        if (path === "http/tls") {
+          const i = ++reads;
+          if (i === 2) await pending.promise;
+          if (i === 2 && result === "offline") throw Error("offline");
+
+          let version = 9;
+          if (i !== 1)
+            version =
+              result === "older" ? 8 : result === "bad version" ? 9.5 : 10;
+          const fingerprint =
+            i === 1
+              ? review.previousLeaf
+              : i === 2
+                ? "f".repeat(64)
+                : review.nextLeaf;
+          return {
+            version,
+            mode: "short-term-sealed-memory",
+            canManage: i === 1 || result !== "denied",
+            privateKeyMaxBytes: 4096,
+            items: [
+              {
+                ...item(),
+                certificates: [
+                  {
+                    certificate: "first",
+                    fingerprint: "1".repeat(64),
+                    hosts: ["one.test"],
+                  },
+                  {
+                    certificate: "second",
+                    fingerprint,
+                    hosts: ["two.test"],
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        assert.equal(path, "http/tls/file-source");
+        assert.equal(body.host, "two.test");
+        writes.push(body.action);
+        if (body.action === "preview") return { review };
+        assert.equal(body.action, "install");
+        assert.equal(body.review, review.token);
+        throw Error("lost reply");
+      },
+      undefined,
+      { ...options, components: ["./FrontendFileSource.vue"] },
+    );
+    const v = h.mount("FrontendTLSView.vue", {
+      state: {
+        version: 9,
+        identityVersion: 4,
+        sessionStamp: "session",
+        ownerStamp: "owner",
+        canManageAccounts: true,
+        writeBlocked: false,
+        jobs: [],
+        services: [],
+      },
+      locale: "en",
+      active: true,
+      blocked: false,
+      recovery: null,
+      onRefresh: () => {
+        // First parent inventory was offline. Only the subsequent explicit
+        // request may advance the parent; do not trust the child version.
+        if (++refreshes === 2 && result === "changed")
+          v.props.state = { ...v.props.state, version: 10 };
+      },
+    });
+    t.after(() => v.app.unmount());
+    await flush();
+    await set(h.id("frontend-file-source-host"), "two.test");
+    await submit(h, "frontend-file-source-preview");
+    await submit(h, "frontend-file-source-confirm");
+    assert.equal(refreshes, 1);
+    const check = click(h.id("frontend-tls-refresh"));
+    await flush();
+    assert.equal(reads, 2);
+    if (result === "other owner")
+      v.props.state = { ...v.props.state, ownerStamp: "other" };
+    if (result === "inactive") v.props.active = false;
+    await flush();
+    pending.resolve();
+    await check;
+    await flush();
+    assert.deepEqual(writes, ["preview", "install"]);
+    assert.ok(!h.nodes().some((n) => n.text?.includes("f".repeat(64))));
+    assert.equal(refreshes, result === "changed" ? 2 : 1);
+    if (result === "changed") {
+      assert.equal(reads, 3);
+      assert.ok(
+        h
+          .nodes()
+          .some(
+            (n) =>
+              n.text?.includes(review.nextLeaf) &&
+              n.parent?.children.some((c) => c.text?.includes("two.test")),
+          ),
+      );
+      assert.ok(!h.nodes().some((n) => n.text?.includes(review.previousLeaf)));
+    }
+  });
+}
