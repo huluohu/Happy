@@ -35,7 +35,7 @@ OPERATOR_GUIDES = ('docs/native-operator-guide.md', 'docs/mcp/external-managemen
                    'docs/cloud-storage/alipan-official-qualification.md')
 
 
-def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644):
+def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644, *, happy_mode=0o755):
     packages = root / 'bin/packages'
     packages.mkdir(parents=True)
     (root / '.go-version').write_text(GO_VERSION + '\n')
@@ -57,7 +57,7 @@ def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644):
         members.update({'licenses/'+name:b'license' for name in ['Vue-MIT.txt','ip2region-MIT.md','go-x-crypto-LICENSE.md','go-x-text-LICENSE.md','go-x-sys-LICENSE.md']})
         with tarfile.open(packages/archive_name,'w:gz') as archive:
             for name,data in members.items():
-                member=tarfile.TarInfo(prefix+'/'+name);member.size=len(data);member.mode=0o755 if name=='happy' else 0o644
+                member=tarfile.TarInfo(prefix+'/'+name);member.size=len(data);member.mode=happy_mode if name=='happy' else 0o644
                 if name == 'scripts/check-native-storage-layout.py':
                     member.mode = layout_mode
                 archive.addfile(member,io.BytesIO(data))
@@ -66,6 +66,21 @@ def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644):
 
 
 class LegacyArchiveIdentity(unittest.TestCase):
+    def test_linux_portable_requires_owner_executable_after_unpacking(self):
+        expected = hashlib.sha256(b'compile fixture only').hexdigest()
+        for mode in (0o755, 0o700, 0o644, 0o655):
+            with self.subTest(mode=oct(mode)), tempfile.TemporaryDirectory() as tmp:
+                packages = make_legacy(pathlib.Path(tmp), happy_mode=mode)
+                for name in LEGACY:
+                    path = packages / name
+                    approved = hashlib.sha256(path.read_bytes()).hexdigest()
+                    with self.subTest(archive=name):
+                        if '-linux-' in name and mode in (0o644, 0o655):
+                            with self.assertRaisesRegex(ValueError, 'Linux portable executable'):
+                                verify.verify_legacy(path, approved)
+                        else:
+                            self.assertEqual(verify.verify_legacy(path, approved)['happy'], expected)
+
     def test_reviewed_legacy_bytes_are_bound_to_the_parser(self):
         with tempfile.TemporaryDirectory() as tmp:
             packages = make_legacy(pathlib.Path(tmp))

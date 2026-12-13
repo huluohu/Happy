@@ -137,6 +137,10 @@ def verify_legacy(path, candidate_checksum=None):
             require(name in hashes, 'Missing operator guide: ' + name)
             require(hashes[name] == build.digest(build.ROOT / name), 'Stale operator guide: ' + name)
         if path.name.endswith(('-linux-amd64.tar.gz', '-linux-arm64.tar.gz')):
+            # Equal file hashes do not preserve permission to run ./happy.
+            # Linux selects the owner's bits even if group or other has x.
+            require(files['happy'].mode & stat.S_IXUSR,
+                    'Linux portable executable lacks owner execute permission')
             name = build.MCP_CHECKER
             raw = build.tracked_mcp_checker()
             require(name in files and files[name].mode == 0o644 and files[name].size == len(raw)
