@@ -242,11 +242,11 @@ def verify_apk_dump(dump, architecture, wanted):
     return versions[0].strip()
 
 
-def qdk_native(path, arch, rev, tree, wanted, *, paired=False):
+def qdk_native(path, arch, rev, tree, wanted, *, paired=False, received=None):
     # The whole artifact is independently pinned. Derive the payload span
     # from qbuild's header, never a caller-selected offset into the wrapper.
     # This checks native bytes, not installer behavior or release approval.
-    with path.open("rb") as stream:
+    with (path.open("rb") if received is None else io.BytesIO(received)) as stream:
         prefix = stream.read(64 << 10)
         lengths = re.search(rb"\nscript_len=([0-9]{1,5})\n", prefix)
         need(lengths is not None, "missing native QDK header")
@@ -262,7 +262,7 @@ def qdk_native(path, arch, rev, tree, wanted, *, paired=False):
         need([name for name, _ in sizes] == [b"script_len", b"offset"], "invalid native QDK offsets")
         control, data = (int(size) for _, size in sizes)
         need(0 < control <= 1 << 20 and control % 512 == 0 and 0 < data <= 140 << 20
-             and header_size + control + data + 100 == path.stat().st_size, "invalid native QDK span")
+             and header_size + control + data + 100 == (path.stat().st_size if received is None else len(received)), "invalid native QDK span")
         if paired:
             stream.seek(header_size)
             wrapper = stream.read(control)
@@ -543,8 +543,69 @@ def artifact(row, rev, tree, wanted, apk_root, *, docker_source=None):
 class HandoffPin(argparse.Action):
     def __call__(self, parser, namespace, value, option_string=None):
         if getattr(namespace, self.dest, None) is not None or not H.fullmatch(value):
-            parser.error("provide one independent lowercase SHA-256 for the fnOS handoff")
+            parser.error("provide one independent lowercase SHA-256 for the handoff")
         setattr(namespace, self.dest, value)
+
+
+def received_qnap(sidecar, pin, cohort, *, verify=False):
+    """Rebase only a complete reviewed native pair. Producer paths are labels, never opened."""
+    import os
+    import stat
+
+    project = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/qnap/prepare-qdk-project.py"))
+    stamp, read = project["stamp"], project["read_regular"]
+    root = sidecar.parent
+    need(H.fullmatch(pin) and sidecar.name == "qnap-pair.json" and sidecar.is_absolute()
+         and root.resolve(strict=True) == root, "expected canonical QNAP handoff and independent digest")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        directory = os.fstat(fd)
+        need(directory.st_uid == os.geteuid() and stat.S_IMODE(directory.st_mode) == 0o700,
+             "use a private QNAP handoff directory")
+        names = os.listdir(fd)
+        need(len(names) == 3 and sidecar.name in names, "expected only a QNAP pair and its receipt")
+
+        def snapshot():
+            return {n:stamp(os.stat(n, dir_fd=fd, follow_symlinks=False)) for n in names}
+
+        before = snapshot()
+        raw = read(sidecar.name, fd, 65536)
+        need(sha256(raw).hexdigest() == pin, "received QNAP receipt digest differs")
+        doc = obj(raw)
+        need(set(doc) == {"source","tree","binaries","artifacts"}
+             and all(doc[k] == cohort[k] for k in ("source","tree","binaries")), "QNAP pair differs from cohort")
+        items = doc["artifacts"]
+        targets = {"amd64":"x86_64", "arm64":"arm_64"}
+        need(type(items) is list and len(items) == 2 and {r["architecture"] for r in items} == set(targets),
+             "received QNAP architectures differ")
+        rows, evidence, origins = [], [], set()
+        for row in items:
+            arch, path = row["architecture"], Path(row["path"])
+            need(set(row) == {"platform","architecture","qdkFormat","path","sha256"}
+                 and row["platform"] == "qnap" and row["qdkFormat"] == "native-fresh-pair-v1"
+                 and H.fullmatch(row["sha256"]) and re.fullmatch(project["PATH"], row["path"])
+                 and str(path) == row["path"] and ".." not in path.parts, "invalid QNAP pair row")
+            match = re.fullmatch(r"Happy_([0-9.]{3,10})_" + targets[arch] + r"\.qpkg", path.name)
+            need(match and path.name in names, "incorrect QNAP handoff name or architecture")
+            origins.add((path.parent, match[1]))
+            local = root/path.name
+            rows.append(dict(row, path=str(local)))
+            if verify:
+                payload = read(path.name, fd, 142 << 20)
+                need(sha256(payload).hexdigest() == row["sha256"], "received QNAP package digest differs")
+                wanted = cohort["binaries"][arch]
+                meta = qdk_native(local, arch, cohort["source"], cohort["tree"], wanted,
+                                  paired=True, received=payload)
+                del payload
+                need(meta["qpkgVersion"] == match[1], "received QNAP package version differs")
+                evidence.append(dict(platform="qnap", architecture=arch, artifactSHA256=row["sha256"],
+                                     happySHA256=wanted, **meta))
+        need(len(origins) == 1 and before == snapshot() and set(os.listdir(fd)) == set(names)
+             and stamp(directory) == stamp(os.fstat(fd)) == stamp(root.lstat())
+             and root.resolve(strict=True) == root, "mixed or changed QNAP handoff")
+        return rows, evidence, (stamp(directory), before)
+    finally:
+        os.close(fd)
 
 
 def received_fnos(sidecar, pin, cohort, rows):
@@ -601,13 +662,16 @@ def verify_fnos_receipt(cohort, pin):
     need(builder["verify"](package, lock) == fpk["sha256"], "fnOS package differs from build receipt")
 
 
-def verify_candidate(c, apk_root, *, fnos_pin=None):
+def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None):
     fields = {"source","tree","binaries","artifacts"}
+    if qnap_pin is not None:
+        need(H.fullmatch(qnap_pin) and c.get("qnapHandoffSHA256") == qnap_pin, "received QNAP receipt pin differs")
+        fields.add("qnapHandoffSHA256")
     if fnos_pin is not None:
         need(set(c) == fields | {"fnosHandoffSHA256"} and H.fullmatch(fnos_pin)
              and c["fnosHandoffSHA256"] == fnos_pin, "received fnOS receipt pin differs")
     else:
-        need(set(c) in (fields, fields | {"fnosReceiptSHA256"}), "invalid cohort or missing fnOS handoff pin")
+        need(set(c) in (fields, fields | {"fnosReceiptSHA256"}), "invalid cohort or missing handoff pin")
     need(REV.fullmatch(c["source"])
          and REV.fullmatch(c["tree"]), "invalid source pins")
     need(set(c["binaries"]) == {"amd64","arm64"} and all(H.fullmatch(x) for x in c["binaries"].values()),
@@ -617,7 +681,15 @@ def verify_candidate(c, apk_root, *, fnos_pin=None):
     need(len(rows) == len(roles) and roles in (ROLES, ROLES | {("dsm","arm64")}),
          "incomplete, duplicate, or unsupported platform cohort")
     proof = [artifact(r, c["source"], c["tree"], c["binaries"][r["architecture"]], apk_root)
-             for r in rows if fnos_pin is None or r["platform"] != "fnos"]
+             for r in rows if (fnos_pin is None or r["platform"] != "fnos")
+             and (qnap_pin is None or r["platform"] != "qnap")]
+    if qnap_pin is not None:
+        packages = [r for r in rows if r["platform"] == "qnap"]
+        sidecar = Path(packages[0]["path"]).with_name("qnap-pair.json")
+        actual, evidence, _ = received_qnap(sidecar, qnap_pin, c, verify=True)
+        need({r["architecture"]:r for r in packages} == {r["architecture"]:r for r in actual},
+             "QNAP candidate rows differ from received pair")
+        proof.extend(evidence)
     # Compare verified package metadata, never a filename or caller-supplied version.
     versions = [item.pop("apkVersion", None) for item in proof if item["platform"] == "openwrt"]
     need(len(versions) == 2 and all(versions) and versions[0] == versions[1], "OpenWrt package versions differ")
@@ -674,6 +746,8 @@ def main():
     p.add_argument("--apk-root", type=Path, help="reviewed OpenWrt x86 verifier runtime root")
     p.add_argument("--fnos-receipt-sha256", action=HandoffPin,
                    help="also require the independently reviewed fnos.json digest for a received trio")
+    p.add_argument("--qnap-pair-sha256", action=HandoffPin,
+                   help="require the same independently reviewed qnap-pair.json digest for a received pair")
     a=p.parse_args()
     try:
         need(a.receipt.is_absolute() and a.receipt == a.receipt.resolve(strict=True)
@@ -683,7 +757,7 @@ def main():
         need(0 < len(raw) <= 64 << 10 and sha256(raw).hexdigest() == a.receipt_sha256,
              "detached trusted receipt differs")
         c=obj(raw)
-        proof=verify_candidate(c, a.apk_root, fnos_pin=a.fnos_receipt_sha256)
+        proof=verify_candidate(c, a.apk_root, fnos_pin=a.fnos_receipt_sha256, qnap_pin=a.qnap_pair_sha256)
         print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
                           "release":False,"runtimeVerified":False},sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, EOFError, tarfile.TarError, subprocess.SubprocessError) as e:

@@ -171,12 +171,23 @@ def join(args):
                  "OpenWrt pair must use one reviewed key")
         rows.extend(items)
     rows.extend(dsm_rows(args,cohort))
-    rows.extend(qnap_rows(args, cohort))
-    cohort["artifacts"] = sorted(rows, key=lambda r:(r["platform"],r["architecture"]))
-    if fnos_pin is None:
-        check["verify_candidate"](cohort, args.apk_root)
+    qnap_pin = getattr(args, "qnap_pair_sha256", None)
+    if qnap_pin is None:
+        rows.extend(qnap_rows(args, cohort))
     else:
-        check["verify_candidate"](cohort, args.apk_root, fnos_pin=fnos_pin)
+        need(args.qnap_pair and not args.qnap_amd64 and not args.qnap_arm64
+             and not out.parent.samefile(args.qnap_pair.parent), "use only the received QNAP pair; write outside it")
+        local, _, initial = check["received_qnap"](args.qnap_pair, qnap_pin, cohort)
+        rows.extend(local)
+        cohort["qnapHandoffSHA256"] = qnap_pin
+    cohort["artifacts"] = sorted(rows, key=lambda r:(r["platform"],r["architecture"]))
+    pins = {}
+    if qnap_pin is not None:
+        pins["qnap_pin"] = qnap_pin
+    if fnos_pin is not None:
+        pins["fnos_pin"] = fnos_pin
+    check["verify_candidate"](cohort, args.apk_root, **pins)
+    if fnos_pin is not None:
         need(not out.parent.samefile(args.fnos.parent), "draft location aliases received directory")
     data = (json.dumps(cohort, sort_keys=True, indent=2)+"\n").encode()
     need(len(data) <= 64 << 10, "cohort too large")
@@ -186,6 +197,9 @@ def join(args):
         candidate.chmod(0o600)
         if commits is not None:
             need(native["source_identity"](native["ROOT"]) == source, "source changed during cohort verification")
+        if qnap_pin is not None:
+            need(check["received_qnap"](args.qnap_pair, qnap_pin, cohort)[2] == initial,
+                 "QNAP handoff changed before draft publication")
         os.link(candidate, out, follow_symlinks=False)
 
 
@@ -206,6 +220,8 @@ def main(argv=None):
     parser.add_argument("--fnos-receipt-sha256", action=check["HandoffPin"],
                         help="for a received trio: supply the independently approved fnos.json digest "
                              "here and again to verify-platform-cohort.py; output outside the trio")
+    parser.add_argument("--qnap-pair-sha256", action=check["HandoffPin"],
+                        help="for a received QNAP pair, pin qnap-pair.json here and in verify-platform-cohort.py")
     parser.add_argument("--dsm-pair", type=Path, help="dsm-pair.json instead of separate DSM rows")
     parser.add_argument("--qnap-pair", type=Path, help="qnap-pair.json instead of separate QNAP rows")
     for name in ("dsm-amd64", "dsm-arm64", "qnap-amd64", "qnap-arm64"):

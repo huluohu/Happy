@@ -134,6 +134,18 @@ Pass `--qnap-pair "$QNAP_OUTPUT/qnap-pair.json"` to
 Both rows use `native-fresh-pair-v1`: join and detached verification
 compare the actual package version, minimum QTS, installer, routines,
 service script, notices and optional local actor hook across architectures.
+To assemble the cohort on another Linux workstation, copy the original
+`qnap-pair.json` and both unchanged QPKGs into an otherwise empty directory
+you own (0700). Do not rewrite the original paths or rename the packages.
+Pass `--qnap-pair "$RECEIVED/qnap-pair.json"` and
+`--qnap-pair-sha256 "$APPROVED_QNAP_PAIR_SHA256"` to the join command.
+Use the independently reviewed digest from the producer, not a value
+computed from the received copy. Write the draft outside this directory.
+Keep all three files together and repeat the same `--qnap-pair-sha256`
+option when independently verifying the draft with
+`scripts/verify-platform-cohort.py`. The original machine paths are not
+accessed. This option does not accept two separate single-package receipts.
+
 The pair is unsigned and fresh-only. A reviewed optional local actor is
 not a QTS service integration. Nothing is installed or started.
 

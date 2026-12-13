@@ -363,6 +363,138 @@ class Join(unittest.TestCase):
             row["qdkFormat"] = "native-fresh-v1"
         self.check["verify_candidate"](draft, None)  # previously retained independent profile
 
+    def received_pair(self, *, changed=None, version="1.0"):
+        root = self.a.output.parent / "received"
+        root.mkdir(mode=0o700, exist_ok=True)
+        self.a.qnap_pair = root / "qnap-pair.json"
+        self.a.qnap_amd64 = self.a.qnap_arm64 = None
+        doc = json.loads(self.a.docker.read_bytes())
+        for row in doc["artifacts"]:
+            arch = row["architecture"]
+            target = {"amd64": "x86_64", "arm64": "arm_64"}[arch]
+            name = f"Happy_{version}_{target}.qpkg"
+            raw = single_qpkg(arch, self.products[arch], changed=changed if arch == "arm64" else None)
+            (root/name).write_bytes(raw)
+            row.update(platform="qnap", qdkFormat="native-fresh-pair-v1", sha256=digest(raw),
+                       path="/absent-producer/approved/"+name)
+        self.a.qnap_pair.write_text(json.dumps(doc))
+        self.a.qnap_pair_sha256 = digest(self.a.qnap_pair.read_bytes())
+        return root
+
+    def test_received_qnap_rebases_only_pinned_pair_and_rechecks_detached(self):
+        directory = self.received_pair()
+        pin = self.a.qnap_pair_sha256
+        for wrong in (None, "0"*64):
+            self.a.qnap_pair_sha256 = wrong
+            with self.assertRaises(ValueError):
+                self.join(self.a)
+            self.assertFalse(self.a.output.exists())
+        self.a.qnap_pair_sha256 = pin
+        original = Path.resolve
+        def local_only(path, *args, **kwargs):
+            self.assertNotIn("absent-producer", path.parts)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "resolve", local_only):
+            self.join(self.a)
+        raw = self.a.output.read_bytes()
+        self.assertNotIn(b"absent-producer", raw)
+        c = json.loads(raw)
+        self.assertEqual(c["qnapHandoffSHA256"], pin)
+        qrows = [r for r in c["artifacts"] if r["platform"] == "qnap"]
+        self.assertEqual({Path(r["path"]) for r in qrows}, set(directory.glob("*.qpkg")))
+        verify = self.check["verify_candidate"]
+        verify(c, None, qnap_pin=pin)
+        for options in ({}, {"qnap_pin": "f"*64}, {"qnap_pin": pin, "fnos_pin": pin}):
+            with self.assertRaises(ValueError):
+                verify(c, None, **options)
+        old = qrows[0]["path"]
+        qrows[0]["path"] = qrows[1]["path"]
+        with self.assertRaises(ValueError):
+            verify(c, None, qnap_pin=pin)
+        qrows[0]["path"] = old
+        for outsider in ("other", "old.qpkg"):
+            extra = directory / outsider
+            extra.write_bytes(b"extra")
+            with self.assertRaises(ValueError):
+                verify(c, None, qnap_pin=pin)
+            extra.unlink()
+        Path(old).write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            verify(c, None, qnap_pin=pin)
+
+    def test_received_qnap_rechecks_snapshot_and_independent_fnos_pin(self):
+        directory = self.received_pair()
+        self.a.output = directory.parent / "drafts" / "candidate"
+        self.a.output.parent.mkdir(mode=0o700)
+        self.a.fnos_receipt_sha256 = "a"*64
+        fnos_row = json.loads(self.a.fnos.read_bytes())["artifacts"][0]
+        check = self.check["verify_candidate"]
+        # Other platform's held reader is tested independently. Exercise dispatch
+        # and ensure neither pin can stand in for the other.
+        with patch.dict(self.check, received_fnos=lambda *args: fnos_row), \
+                patch.dict(check.__globals__, received_fnos=lambda *args: fnos_row):
+            original = self.check["verify_candidate"]
+            def replaced_after_check(*args, **kwargs):
+                proof = original(*args, **kwargs)
+                old = next(directory.glob("*.qpkg"))
+                copy = directory.parent / "staged"
+                copy.write_bytes(old.read_bytes())
+                copy.replace(old)
+                return proof
+            with patch.dict(self.check, verify_candidate=replaced_after_check), self.assertRaisesRegex(ValueError, "changed before draft"):
+                self.join(self.a)
+            self.assertFalse(self.a.output.exists())
+            self.join(self.a)
+            c = json.loads(self.a.output.read_bytes())
+            pins = dict(fnos_pin=self.a.fnos_receipt_sha256, qnap_pin=self.a.qnap_pair_sha256)
+            self.assertEqual(len(check(c, None, **pins)), len(c["artifacts"]))
+            for key in pins:
+                with self.assertRaises(ValueError):
+                    check(c, None, **dict(pins, **{key:None}))
+                with self.assertRaises(ValueError):
+                    check(c, None, **dict(pins, **{key:"9"*64}))
+
+    def test_received_pair_requires_exact_architecture_controls_and_release(self):
+        for changed in ("minimum", "package_routines", "qinstall.sh", "./Happy.sh"):
+            self.received_pair(changed=changed)
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.join(self.a)
+        root = self.received_pair()
+        original = json.loads(self.a.qnap_pair.read_bytes())
+        for key in ("tree", "source", "binary", "directory", "cross", "wrong_arch", "link"):
+            doc = json.loads(json.dumps(original))
+            row, other = doc["artifacts"]
+            path = root/Path(row["path"]).name
+            if key in ("tree", "source"):
+                doc[key] = "d"*40
+            elif key == "binary":
+                doc["binaries"]["amd64"] = "f"*64
+            elif key == "directory":
+                row["path"] = row["path"].replace("approved", "new")
+            elif key == "cross":
+                row["path"] = other["path"]
+            elif key == "wrong_arch":
+                path.write_bytes((root/Path(other["path"]).name).read_bytes())
+                row["sha256"] = other["sha256"]
+            else:
+                old = root.parent/"saved"
+                path.rename(old)
+                path.symlink_to(old)
+            self.a.qnap_pair.write_text(json.dumps(doc))
+            self.a.qnap_pair_sha256 = digest(self.a.qnap_pair.read_bytes())
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.join(self.a)
+            self.assertFalse(self.a.output.exists())
+            if key == "link":
+                path.unlink()
+            self.received_pair()
+        for path in root.glob("*.qpkg"):
+            path.unlink()
+        self.received_pair(version="1.1")
+        with self.assertRaises(ValueError):
+            self.join(self.a)
+        self.assertFalse(self.a.output.exists())
+
     def test_pair_or_two_single_qpkgs_not_both(self):
         root = self.a.output.parent
         self.a.qnap_pair = root/"qnap-pair.json"
