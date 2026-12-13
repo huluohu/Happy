@@ -127,7 +127,7 @@ the pair builder requires the exact owned-start main package, clean Git
 revision matching both native products, matching compiler, target and ISA,
 CGO disabled and no custom build tags. An independently approved digest
 does not replace this source check. This does not verify a running manager
-or extend the single-package builder's guarantees.
+or apply automatically to a single-package build.
 
 Pass `--qnap-pair "$QNAP_OUTPUT/qnap-pair.json"` to
 `scripts/join-platform-cohort.py` instead of both single-package options.
@@ -151,6 +151,16 @@ python3 -IB packaging/native/qnap/build-qpkg.py \
   --review-sha256 "$APPROVED_REVIEW_SHA256" --qdk-arch "$QDK_ARCH" \
   --qdk-deb "$QDK_AMD64_DEB" --output "$NEW_ABSOLUTE_QPKG"
 ```
+
+For a single source-checked build, add `--native-version "$NATIVE_VERSION"`
+to either command. Use the clean checkout and native Linux build records
+from `scripts/package.sh`, with the pinned Go toolchain already installed.
+Keep the output outside that checkout. The builder verifies the reviewed
+commit, tree and selected architecture's native product. A local actor also
+requires its exact production package and matching build metadata. It
+repeats those checks before publishing. It does not run either program,
+build the other architecture, or issue a pair receipt. If omitted, only
+the reviewed QDK inputs are required; no native build provenance is implied.
 
 If the flat input directory is offline, use the intact project directory
 written by `prepare-qdk-project.py` instead. Keep the original independent

@@ -185,6 +185,56 @@ class NativePair(unittest.TestCase):
         }))
         return tool, args
 
+    def test_checked_single_uses_current_product_and_actor_even_from_archived_project(self):
+        tool, args = self.fixture_pair()
+        builder = tool["builder"]
+        tools = self.enterContext(patch.object(builder, "native_tools", create=True, return_value=pair))
+        invoke = self.enterContext(patch.object(builder, "invoke", side_effect=self.wrap_fixture))
+        for target, arch in pair.TARGETS.items():
+            base = args.review_dir/target
+            pin = getattr(args, target)
+            request = argparse.Namespace(qdk_arch=target, input=base/"input", review=base/"review.json",
+                                         review_sha256=pin, qdk_deb=args.qdk_deb, native_version="v1")
+            review = pair.qdk.review(request.review, pin)
+            project = self.f.root/target
+            files = pair.qdk.approved_inputs(request.input, review)
+            pair.qdk.write_project(project, self.f.root/("future-"+target), request.input, files, review)
+            for mode in ("input", "prepared"):
+                request.prepared_project = project if mode == "prepared" else None
+                request.input = None if request.prepared_project else base/"input"
+                for fault in ("source", "product", "actor", "late", "record", "valid", "offline"):
+                    with self.subTest(target=target, mode=mode, fault=fault):
+                        request.output = self.f.root/f"{target}-{mode}-{fault}.qpkg"
+                        request.native_version = None if fault == "offline" else "v1"
+                        tools.reset_mock()
+                        invoke.reset_mock()
+                        self.extra = "\tbuild\t-tags=fixture\n" if fault == "actor" else ""
+                        changed = dict(self.source, sourceTree="c"*40)
+                        self.identity.return_value = changed if fault == "source" else self.source
+                        self.identity.side_effect = [self.source, changed] if fault == "late" else None
+                        product = pair.native.verified_program
+                        with patch.object(pair.native, "verified_program", wraps=product) as read:
+                            if fault == "product":
+                                read.return_value = {"sha256": "c"*64}
+                            if fault == "record":
+                                pin = review["files"]["happy"]
+                                read.side_effect = [{"sha256": pin, "verificationSHA256": letter*64}
+                                                    for letter in ("a", "b")]
+                            if fault in ("valid", "offline"):
+                                self.assertEqual(builder.build(request), fixture.digest(request.output.read_bytes()))
+                                invoke.assert_called_once()
+                                if fault == "offline":
+                                    tools.assert_not_called()
+                                    read.assert_not_called()
+                                else:
+                                    self.assertEqual(read.call_count, 2)
+                                    read.assert_called_with(self.root, "v1", arch, "product", self.source)
+                            else:
+                                with self.assertRaises(ValueError):
+                                    builder.build(request)
+                                self.assertFalse(request.output.exists())
+                                self.assertEqual(invoke.call_count, int(fault in ("late", "record")))
+
     def test_reviewed_actor_must_match_source_before_either_qbuild(self):
         tool, args = self.fixture_pair()
         projects = self.f.root/"projects"

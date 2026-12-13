@@ -149,6 +149,40 @@ def stage_project(flat, prepared, review, work):
     return project, out, roster
 
 
+def native_tools():
+    # The offline reviewed-input path has no checkout or Go dependency.
+    spec = importlib.util.spec_from_file_location("native_pair", HERE/"prepare-native-pair.py")
+    tools = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tools)
+    return tools
+
+
+def native_snapshot(tools, version, project, review):
+    native = tools.native
+    native.package_request([version])
+    target = review["qdkArch"]
+    arch = tools.TARGETS[target]
+    source = native.source_identity()
+    need((source["sourceCommit"], source["sourceTree"]) == (review["revision"], review["tree"]),
+         "native checkout differs from approved QDK review")
+    offline = dict(GOPROXY="off", GONOPROXY="none", GOENV="off", GOFLAGS="", GOWORK="off", GOTELEMETRY="off")
+    saved = {key: os.environ.get(key) for key in offline}
+    try:
+        os.environ.update(offline)
+        product = native.verified_program(tools.ROOT, version, arch, "product", source)
+        need(product["sha256"] == review["files"]["happy"], "native product differs from approved QDK review")
+        if review["format"] == qdk.ACTOR_FORMAT:
+            tools.verify_helper(project/target/"bin"/qdk.ACTOR_HELPER, arch, source,
+                                native.read_go_metadata, review["files"][qdk.ACTOR_HELPER])
+        return source, product
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def build(args):
     qdk.output_path(args.output)
     prepared = getattr(args, "prepared_project", None)
@@ -156,9 +190,17 @@ def build(args):
     need(args.output.suffix == ".qpkg" and not args.output.is_relative_to(prepared or args.input), "invalid QPKG path")
     review = qdk.review(args.review, args.review_sha256)
     need(review["qdkArch"] == args.qdk_arch, "target differs from review")
+    version = getattr(args, "native_version", None)
+    tools = native_tools() if version is not None else None
+    if tools is not None:
+        need(not args.output.is_relative_to(tools.ROOT), "native output must be outside the checkout")
+        need(not any(key in os.environ for key in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")),
+             "use an ordinary clean checkout without Git path overrides")
     with tempfile.TemporaryDirectory(prefix=".happy-qdk-", dir=args.output.parent) as tmp:
         work = Path(tmp)
         project, out, roster = stage_project(args.input, prepared, review, work)
+        if tools is not None:
+            initial = native_snapshot(tools, version, project, review)
         guarded = vendor(args.qdk_deb, work)
         pack_data(project, roster, args.qdk_arch, work/"data.tar.gz")
         data = qdk.read_regular(work/"data.tar.gz", None, 140 << 20)
@@ -174,6 +216,9 @@ def build(args):
         digest = qdk.digest(raw)
         with candidate.open("rb") as stream:
             need(hashlib.file_digest(stream, "sha256").hexdigest() == digest, "QPKG disk readback differs")
+        if tools is not None:
+            need(native_snapshot(tools, version, project, review) == initial,
+                 "native build evidence changed during QDK build")
         os.link(candidate, args.output)
         return digest
 
@@ -331,10 +376,13 @@ if __name__ == "__main__":
         parser.add_argument("--"+option, type=Path, required=True, action=StoreOnce)
     parser.add_argument("--review-sha256", required=True, action=StoreOnce)
     parser.add_argument("--qdk-arch", required=True, choices=sorted(qdk.MACHINES), action=StoreOnce)
+    parser.add_argument("--native-version", action=StoreOnce,
+                        help="also check this clean checkout for the matching Linux product and any local actor")
     args = parser.parse_args()
     try:
         digest = build(args)
-    except (OSError, ValueError, EOFError, tarfile.TarError, RecursionError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, EOFError, tarfile.TarError, RecursionError, subprocess.SubprocessError,
+            KeyError, TypeError, AttributeError) as error:
         parser.exit(1, f"QPKG build refused: {error}\n")
     print(json.dumps({"status": "unsigned-fresh-qpkg-read-back", "sha256": digest, "qdkVersion": "2.5.4",
                       "qdkArch": args.qdk_arch, "signed": False, "installed": False, "runtimeVerified": False}))
