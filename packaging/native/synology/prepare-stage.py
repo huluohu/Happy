@@ -35,13 +35,18 @@ def encode(obj):
 
 def payload(product, review, code, backup):
     source = encode(dict(revision=review["revision"], tree=review["tree"], sha256=review["binarySHA256"]))
+    # These manual commands use the same sibling lifecycle.py as the backup
+    # tool. They are ordinary payload files, never DSM lifecycle callbacks.
+    setup = tuple(("share/happy/maintenance/"+name, 0o644,
+                   SPK.regular_at(Path(__file__).with_name(name), None, SPK.META.MAX_INPUT))
+                  for name in ("import-password-policy.py", "import-management-tls.py", "configure-launch.py"))
     output = io.BytesIO()
     with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
             for name, mode, data in (("bin/happy", 0o755, product),
                                      ("share/source.json", 0o644, source),
                                      ("share/happy/maintenance/lifecycle.py", 0o644, code),
-                                     ("share/happy/maintenance/backup-pair.py", 0o644, backup)):
+                                     ("share/happy/maintenance/backup-pair.py", 0o644, backup), *setup):
                 entry = tarfile.TarInfo(name)
                 entry.mode, entry.size = mode, len(data)
                 archive.addfile(entry, io.BytesIO(data))

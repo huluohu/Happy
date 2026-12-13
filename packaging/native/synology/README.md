@@ -211,14 +211,22 @@ in `happy/enable` (package-owned, 0600). The service uses HTTPS on
 keep user files outside the package target and application data.
 
 For a fresh install or a completed upgrade, use the following alternative
-to writing `enable` by hand. With Happy stopped, run the matching reviewed
-source scripts as the existing Happy package user in the package environment
-described above, outside any DSM install, upgrade or start callback.
+to writing `enable` by hand. The reviewed package includes the setup commands
+beside their matching `lifecycle.py` in
+`/var/packages/Happy/target/share/happy/maintenance`. With Happy stopped, use
+only a separately authorized Happy package-user session with the package
+environment described above, outside all callbacks. If unavailable, do not
+substitute root or simulate a callback. These commands never run automatically.
+
+On a fresh install, use `import-password-policy.py --help` before first
+owner enrollment and `import-management-tls.py --help` immediately after
+enrollment, before configuring services. Invoke each with `/usr/bin/python3
+-IBS`, using independently approved input hashes. Neither grants launch.
 Supply the independently approved **installed binary** digest, not the SPK
 digest. The host must support Linux `renameat2(RENAME_NOREPLACE)`.
 
 ```sh
-/usr/bin/python3 -IBS packaging/native/synology/configure-launch.py \
+/usr/bin/python3 -IBS /var/packages/Happy/target/share/happy/maintenance/configure-launch.py \
   --binary-sha256 "$APPROVED_ELF_SHA256" --confirm allow-manual-start
 ```
 
@@ -232,7 +240,7 @@ To withdraw that permission without uninstalling Happy, stop the package
 first. As the same package user, outside any callback, run:
 
 ```sh
-/usr/bin/python3 -IBS packaging/native/synology/configure-launch.py \
+/usr/bin/python3 -IBS /var/packages/Happy/target/share/happy/maintenance/configure-launch.py \
   --binary-sha256 "$APPROVED_ELF_SHA256" --confirm revoke-manual-start
 ```
 

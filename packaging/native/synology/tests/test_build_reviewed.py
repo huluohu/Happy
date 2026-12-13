@@ -98,6 +98,39 @@ class ReviewedBuild(unittest.TestCase):
             BUILD.build(self.args)
         self.assertFalse(self.args.output.exists())
 
+    def test_installed_setup_commands_share_reviewed_hooks_and_approval(self):
+        commands = {"import-password-policy.py": b"import-first-policy",
+                    "import-management-tls.py": b"import-initial-tls",
+                    "configure-launch.py": b"revoke-manual-start"}
+        BUILD.build(self.args)
+        folder = self.args.output.parent/"setup"
+        folder.mkdir()
+        with tarfile.open(self.args.output, "r:") as outer:
+            with tarfile.open(fileobj=io.BytesIO(outer.extractfile("package.tgz").read()), mode="r:gz") as payload:
+                for name in ("lifecycle.py", *commands):
+                    member = payload.getmember("share/happy/maintenance/"+name)
+                    self.assertTrue(member.isfile())
+                    self.assertEqual(member.mode, 0o644)
+                    raw = payload.extractfile(member).read()
+                    self.assertEqual(raw, (HERE/name).read_bytes())
+                    (folder/name).write_bytes(raw)
+        original = BUILD.spk.regular_at
+        for name, option in commands.items():
+            with self.subTest(command=name):
+                result = subprocess.run([sys.executable, "-IBS", str(folder/name), "--help"],
+                                        capture_output=True, timeout=5, check=True)
+                self.assertIn(option, result.stdout)
+
+                def drift(path, *args, **kwargs):
+                    raw = original(path, *args, **kwargs)
+                    return raw+b"# changed setup\n" if path == HERE/name else raw
+
+                self.args.output = folder/(name+".spk")
+                with patch.object(BUILD.spk, "regular_at", side_effect=drift), self.assertRaisesRegex(
+                        ValueError, "package.tgz"):
+                    BUILD.build(self.args)
+                self.assertFalse(self.args.output.exists())
+
     def test_independent_pin_target_and_product_required(self):
         with patch.object(self.args, "review_sha256", "0"*64), self.assertRaises(ValueError):
             BUILD.build(self.args)
