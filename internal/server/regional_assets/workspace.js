@@ -2059,12 +2059,40 @@
       choices.className="actions";
       if(folder!=="root")button(choices,t("rootCompare"),()=>reviewing(choices)&&renderCloudBatch("root",[],selected,listed));
       for(const child of dir.children) button(choices,child.name,()=>reviewing(choices)&&renderCloudBatch(child.id,folderPath,selected,listed,baiduImportChild(dir,child)));
-      const table=(payload,title)=>{
+      // Validate the entire reply before painting even one stored row.
+      // A check-destination or not-run ends the writable suffix; existing
+      // names are skipped independently, including after a partial failure.
+      const baiduRows=async(reply,review)=>{
+        const action=review?"commit":"preview";
+        if(reply.status!==200||reply.redirected!==false||
+           reply.url!==window.location.origin+"/api/cloud-storage/baidu/batch/"+action)throw Error();
+        const payload=await reply.json();
+        if(payload?.destination!==dir.current.name||Object.keys(payload).length!==2||
+           !Array.isArray(payload.rows)||payload.rows.length!==selected.length)throw Error();
+        let ended=false;
+        for(const [i,row] of payload.rows.entries()){
+          if(row?.name!==selected[i].name||row.bytes!==selected[i].bytes)throw Error();
+          const stored=row.status==="stored";
+          if(Object.keys(row).length!==(stored?4:3)||
+             (stored&&(typeof row.sha256!=="string"||!/^[0-9a-f]{64}$/.test(row.sha256))))throw Error();
+          if(!review){
+            if(!["available","exists"].includes(row.status))throw Error();
+            continue;
+          }
+          if((review.rows[i].status==="exists")!==(row.status==="exists"))throw Error();
+          if(row.status==="exists")continue;
+          if(!["stored","source-unavailable","check-destination","not-run"].includes(row.status)||
+             (ended&&row.status!=="not-run"))throw Error();
+          if(row.status==="check-destination"||row.status==="not-run")ended=true;
+        }
+        return payload;
+      };
+      const table=(payload,title,at=importPanel)=>{
         if (!Array.isArray(payload.rows) || payload.rows.length!==selected.length) throw Error();
-        importPanel.replaceChildren();
-        add(importPanel,"h3",title);
-        add(importPanel,"p",folderPath.join(" / "));
-        const ul=add(importPanel,"ul");
+        at.replaceChildren();
+        add(at,"h3",title);
+        add(at,"p",folderPath.join(" / "));
+        const ul=add(at,"ul");
         payload.rows.forEach((row,i)=>{
           if (row.name!==selected[i].name || row.bytes!==selected[i].bytes || !["available","exists","stored","source-unavailable","source-conflict","check-destination","not-run"].includes(row.status)) throw Error();
           const item=add(ul,"li",row.name+" · "+t("batch-"+row.status)+(row.sha256 ? " · SHA-256 "+row.sha256 : ""));
@@ -2074,7 +2102,8 @@
       button(choices,t("cancelFill"),()=>cancel(choices));
       button(choices,t("batchPreview"),async()=>{
         if (!reviewing(choices))return;
-        const preview=await(await req(provider,"batch/preview",{selected,destination,confirm:false})).json();
+        const response=await req(provider,"batch/preview",{selected,destination,confirm:false});
+        const preview=baiduImports?await baiduRows(response,null):await response.json();
         if(!reviewing(choices))return;
         table(preview,t("batchPreview"));
         add(importPanel,"p",t("batchBoundary"));
@@ -2083,7 +2112,38 @@
         if(preview.rows.some(r=>r.status==="available")){
           button(controls,t("batchCommit"),async()=>{
             if (!reviewing(controls))return;
-            if(provider==="baidu")pendingBaiduBatch=null;
+            if(baiduImports){
+              pendingBaiduBatch=null;
+              importPanel.replaceChildren();
+              const held=[...baiduImports.querySelectorAll("[data-baidu-batch-receipt]")];
+              if(held.length>=16){
+                const oldest=held.find(x=>x.dataset.baiduBatchReceipt==="settled");
+                if(!oldest){add(importPanel,"p",t("baiduBatchReceiptsFull"));return;}
+                oldest.remove();
+              }
+              // A later choice may reuse the picker. Only the original
+              // receipt section can receive this answer, until disconnect.
+              const save=add(baiduImports,"section");
+              save.dataset.baiduBatchReceipt="pending";
+              save.setAttribute("role","status");
+              add(save,"h3",t("batchReceipt"));
+              add(save,"p",folderPath.join(" / "));
+              const pending=add(save,"ul");
+              for(const file of selected)add(pending,"li",file.name);
+              const notice=add(save,"p",t("checking"));
+              try{
+                const reply=await req(provider,"batch/commit",{selected,destination,confirm:true});
+                const result=await baiduRows(reply,preview);
+                if(!save.isConnected)return;
+                table(result,t("batchReceipt"),save);
+                save.dataset.baiduBatchReceipt=result.rows.some(row=>row.status==="check-destination")?"unconfirmed":"settled";
+              }catch{
+                if(!save.isConnected)return;
+                save.dataset.baiduBatchReceipt="unconfirmed";
+                notice.textContent=t("importCheck");
+              }
+              return;
+            }
             controls.replaceChildren();
             add(importPanel,"p",t("checking"));
             try{

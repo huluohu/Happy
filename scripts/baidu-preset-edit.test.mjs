@@ -84,8 +84,10 @@ async function scenario(kind){
   const expectedTree=["mounted","ordinary"].includes(target)?{version:5,generation:8}:{version:7,generation:10};
   const save=kind?.save||(target&&!kind.multi?"target":"");
   let finishSave;
-  const batch=!!target||!!save||typeof kind==="string"&&kind.startsWith("baidu-batch-");
+  const batchAck=kind?.batchAck, deliver=[];
+  const batch=!!batchAck||!!target||!!save||typeof kind==="string"&&kind.startsWith("baidu-batch-");
   const entries=[{id:"71",name:"keep.txt",bytes:4,kind:"binary"},{id:"72",name:"remove.txt",bytes:6,kind:"binary"}];
+  if(batchAck)entries.push({id:"73",name:"last.txt",bytes:2,kind:"binary"});
   let finishBatch;
   const commits=[];
   const direct=typeof kind==="string"&&kind.startsWith("direct-verify-")?kind.slice("direct-verify-".length):"";
@@ -506,16 +508,58 @@ async function scenario(kind){
       const payload=JSON.parse(init.body);
       const committing=route==="batch/commit";
       assert.equal(payload.confirm,committing);
+      const respond=data=>({...result(data),url:"https://happy.test/api/cloud-storage/baidu/"+route,redirected:false});
+      const row=({name,bytes})=>committing?{name,bytes,status:"stored",sha256:createHash("sha256").update(name).digest("hex")}:{name,bytes,status:"available"};
+      if(batchAck){
+        const local=payload.destination.parent===d;
+        assert.deepEqual(payload.destination,{parent:local?d:"root",parentRevision:local?2:1,version:3,generation:1});
+        const rows=payload.selected.map(row), data={destination:local?child.name:"root",rows};
+        if(batchAck==="skipped"||batchAck==="changed-review"&&!committing){
+          rows[2].status="exists";
+          delete rows[2].sha256;
+        }
+        if(!committing){
+          if(batchAck==="fake-stored")rows[0].status="stored";
+          if(batchAck==="fake-dir")data.destination="another";
+          return respond(data);
+        }
+        const index=commits.length, reply=respond(data);
+        commits.push(payload.selected);
+        return new Promise((resolve,reject)=>{deliver.push(()=>{
+          if(batchAck==="lost"||batchAck==="reverse-lost"&&index===0||batchAck==="capacity"||batchAck==="recycle"&&index===0)return reject(Error("unconfirmed"));
+          const mark=(i,status)=>{rows[i].status=status;delete rows[i].sha256;};
+          if(batchAck==="partial"||batchAck==="reverse"&&index===0){
+            mark(1,"check-destination");mark(2,"not-run");
+          }
+          if(batchAck==="skipped")mark(1,"check-destination");
+          if(batchAck==="read-lost")reply.json=async()=>{throw Error("partial body");};
+          if(batchAck==="unavailable")mark(0,"source-unavailable");
+          if(batchAck==="revoked"){reply.ok=false;reply.status=403;}
+          if(batchAck==="202")reply.status=202;
+          if(batchAck==="redirect")reply.redirected=true;
+          if(batchAck==="url")reply.url+="2";
+          if(batchAck==="destination")data.destination="another";
+          if(batchAck==="short")rows.pop();
+          if(batchAck==="order")rows.reverse();
+          if(batchAck==="repeat")rows[1]=rows[0];
+          if(batchAck==="size")rows[1].bytes++;
+          if(batchAck==="missing")delete rows[1].sha256;
+          if(batchAck==="hash")rows[1].sha256="A".repeat(64);
+          if(batchAck==="unexpected")rows[1].status="source-unavailable";
+          if(batchAck==="exists")mark(1,"exists");
+          if(batchAck==="preview")mark(1,"available");
+          if(batchAck==="after-break")mark(1,"check-destination");
+          resolve(reply);
+        });});
+      }
       if(target){
         assert.deepEqual(payload.destination,{parent:leaf.id,parentRevision:3,...expectedTree});
         assert.deepEqual(payload.selected,entries);
-        return result({destination:leaf.name,rows:entries.map(({name,bytes})=>({name,bytes,status:committing?"stored":"available"}))});
+        return respond({destination:leaf.name,rows:entries.map(row)});
       }
       assert.deepEqual(payload.destination,{parent:"root",parentRevision:1,version:3,generation:1});
       if(committing)commits.push(payload.selected);
-      const reply=result({destination:"root",rows:payload.selected.map(({name,bytes})=>({
-        name,bytes,status:committing?"stored":"available",
-      }))});
+      const reply=respond({destination:"root",rows:payload.selected.map(row)});
       if(!finishBatch&&(committing||kind==="baidu-batch-delayed"))
         return new Promise(resolve=>{finishBatch=()=>resolve(reply);});
       return reply;
@@ -2058,6 +2102,91 @@ async function scenario(kind){
     const all=node=>[node,...node.children.flatMap(all)];
     const control=key=>all(pane).find(x=>x.tag==="button"&&x.textContent.startsWith(env.window.happyRegionalTranslate(key)));
     await pane.querySelector("[data-action=baidu-browse]").click();
+    if(batchAck){
+      const boxes=all(pane).filter(x=>x.type==="checkbox");
+      for(const box of boxes){box.checked=true;box.listeners.change();}
+      const stage=async local=>{
+        await control("batchOpen").click();
+        if(local)await all(pane).find(x=>x.tag==="button"&&x.textContent===child.name).click();
+        await control("batchPreview").click();
+        return control("batchCommit");
+      };
+      const rows=node=>all(node).filter(x=>x.dataset.batchStatus).map(x=>x.dataset.batchStatus);
+      const receipts=()=>pane.querySelectorAll("[data-baidu-batch-receipt]");
+      const lines=node=>all(node).map(x=>x.textContent||"").join(" ");
+      const first=await stage(true);
+      if(batchAck.startsWith("fake-")){
+        assert.ok(!first);
+        assert.deepEqual(rows(pane),[]);
+        assert.equal(commits.length,0);
+        return;
+      }
+      const pending=first.click();
+      await first.listeners.click();
+      assert.equal(commits.length,1);
+      if(batchAck.startsWith("reverse")){
+        boxes[2].checked=false;boxes[2].listeners.change();
+        const other=await stage(false);
+        const second=other.click();
+        deliver[1]();
+        await second;
+        assert.deepEqual(rows(pane),["stored","stored"]);
+      }
+      if(batchAck==="detach")await pane.querySelector("[data-baidu-directory-disconnect]").click();
+      if(batchAck==="cap-pending"){
+        const waiting=[pending];
+        for(let i=1;i<17;i++)waiting.push((await stage(true)).click());
+        assert.equal(commits.length,16);
+        assert.equal(receipts().length,16);
+        assert.ok(lines(pane).includes(env.window.happyRegionalTranslate("baiduBatchReceiptsFull")));
+        for(const settle of deliver.reverse())settle();
+        await Promise.all(waiting);
+        assert.equal(receipts().length,16);
+        assert.equal(rows(pane).length,48);
+        return;
+      }
+      deliver[0]();
+      await pending;
+      await first.listeners.click();
+      if(batchAck==="detach"){
+        assert.equal(receipts().length,0);
+        assert.deepEqual(rows(pane),[]);
+        assert.ok(!lines(pane).includes("keep.txt"));
+        return;
+      }
+      if(batchAck==="capacity"||batchAck==="recycle"){
+        for(let i=1;i<17;i++){
+          const next=await stage(true);
+          const done=next.click();
+          deliver[i]?.();
+          await done;
+        }
+        assert.equal(commits.length,batchAck==="capacity"?16:17);
+        assert.equal(receipts().length,16);
+        assert.equal(receipts()[0].dataset.baiduBatchReceipt,"unconfirmed");
+        return;
+      }
+      const partial=["reverse","partial"].includes(batchAck);
+      const want=batchAck==="skipped"?["stored","check-destination","exists"]:partial?["stored","check-destination","not-run"]:
+        batchAck==="ok"?["stored","stored","stored"]:batchAck==="unavailable"?["source-unavailable","stored","stored"]:[];
+      assert.deepEqual(rows(pane),batchAck.startsWith("reverse")?[...want,"stored","stored"]:want);
+      const saved=receipts()[0];
+      assert.ok(saved?.isConnected);
+      assert.ok(lines(saved).includes("root / new folder"));
+      for(const entry of entries)assert.ok(lines(saved).includes(entry.name));
+      if(!want.length){
+        assert.equal(saved.dataset.baiduBatchReceipt,"unconfirmed");
+        assert.ok(lines(saved).includes(env.window.happyRegionalTranslate("importCheck")));
+        assert.ok(!lines(saved).includes("SHA-256"));
+      }else if(partial)assert.ok(lines(saved).includes(createHash("sha256").update("keep.txt").digest("hex")));
+      if(batchAck.startsWith("reverse")){
+        assert.deepEqual(rows(receipts()[1]),["stored","stored"]);
+        assert.ok(!lines(receipts()[1]).includes(child.name));
+      }
+      assert.equal(commits.length,batchAck.startsWith("reverse")?2:1);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(target){
       const open=async()=>{
         if(kind.multi){
@@ -4083,3 +4212,6 @@ for(const save of ["stored","next-stored","next-lost","lost","generic","accepted
 
 for(const multi of [false,true])for(const target of ["mounted","ordinary","moved","ancestor","renamed","revision","generation","profile","unsupported","partial","redirect"])
   test("Baidu import destination lineage "+(multi?"batch":"single")+": "+target,()=>scenario({target,multi}));
+
+for(const batchAck of ["reverse","ok","partial","unavailable","lost","202","redirect","url","destination","short","order","repeat","size","missing","hash","unexpected","exists","preview","after-break","fake-stored","fake-dir","detach","capacity","recycle","skipped","changed-review","read-lost","reverse-lost","cap-pending","revoked"])
+  test("Baidu exact local batch receipt: "+batchAck,()=>scenario({batchAck}));

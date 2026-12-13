@@ -688,6 +688,13 @@ translations["lzh-Hant"].push("授權未畢，請返原頁以竟其事。若已�
 translations.en.push("Finish authorization on the original page. If you canceled, check the connection five minutes after starting, then authorize again.");
 translations.fr.push("Terminez l’autorisation sur la page initiale. Si vous avez annulé, vérifiez la connexion cinq minutes après le début, puis autorisez à nouveau.");
 translations.eo.push("Finu la rajtigon en la origina paĝo. Se vi nuligis ĝin, kontrolu la konekton kvin minutojn post la komenco, poste rajtigu denove.");
+keys.push("baiduBatchReceiptsFull");
+translations["zh-Hans"].push("本页有 16 批导入仍在处理或待核对，本批未提交。请先等候回执，核对并记录未确认的文件，再刷新页面。");
+translations["zh-Hant"].push("本頁有 16 批匯入仍在處理或待核對，本批未提交。請先等候回執，核對並記錄未確認的檔案，再重新整理頁面。");
+translations["lzh-Hant"].push("此頁十六批尚待覆核，本批未送。請俟回報，核記未定之檔，再載此頁。");
+translations.en.push("16 imports on this page are pending or unconfirmed. This batch was not sent. Wait for replies, then check and record unresolved files before reloading.");
+translations.fr.push("16 imports sont en cours ou à vérifier sur cette page. Ce lot n’a pas été envoyé. Attendez les réponses, puis vérifiez et notez les fichiers non confirmés avant de recharger la page.");
+translations.eo.push("16 importoj en ĉi tiu paĝo ankoraŭ atendas respondon aŭ konfirmon. Ĉi tiu aro ne estis sendita. Atendu la respondojn, poste kontrolu kaj notu la nekonfirmitajn dosierojn antaŭ ol reŝargi la paĝon.");
 let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";
