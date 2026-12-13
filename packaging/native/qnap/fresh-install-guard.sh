@@ -15,7 +15,11 @@ happy_qdk_check_fresh_target() (
     # Refuse retained registry entries even with no Install_Path and even
     # when the selected destination is absent. An unreadable/missing or empty
     # registry is not evidence of a fresh NAS. Use the same stock awk as QDK.
-    LC_ALL=C /bin/awk '
+    LC_ALL=C HAPPY_FRESH_TARGET="$target" /bin/awk '
+        BEGIN {
+            target = ENVIRON["HAPPY_FRESH_TARGET"]
+            if (substr(target, 1, 1) != "/") { found = 1; exit }
+        }
         # A byte-order mark can hide the first section from the anchored
         # check. Do not assume the package manager interprets it as we do.
         NR == 1 && /^\357\273\277/ {
@@ -25,6 +29,20 @@ happy_qdk_check_fresh_target() (
         }
         /^[[:space:]]*\[[[:space:]]*[Hh][Aa][Pp][Pp][Yy][[:space:]]*\]/ { found = 1 }
         /^[[:space:]]*\[[^]]+\][[:space:]]*$/ { sections++ }
+        # QDK writes these paths even when a package is disabled. A
+        # different section retaining them must not gain the new files.
+        /^[[:space:]]*[[:alpha:]_]+[[:space:]]*=/ {
+            pos = index($0, "=")
+            key = tolower(substr($0, 1, pos - 1))
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+            if (key != "install_path" && key != "shell" && key != "alt_shell") next
+            value = substr($0, pos + 1)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+            if (key == "install_path") {
+                sub(/\/+$/, "", value)
+                if (value == target) found = 1
+            } else if (value == (target "/Happy.sh")) found = 1
+        }
         END { exit (!sections || found) }
     ' "$registry" >&2 || exit 1
     [ ! -e "$target" ] && [ ! -L "$target" ]

@@ -37,6 +37,40 @@ class FreshGuard(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(result.stderr, b"")
 
+    def test_other_package_registration_cannot_reserve_the_fresh_target(self):
+        # No installed tree or service link remains. A different section may
+        # still name exactly the install path or callback QDK would publish.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            base = root/"vol.1=old"
+            base.mkdir()
+            target = base/"Happy"
+            registry = root/"qpkg.conf"
+            env = dict(QPKG_NAME="Happy", SYS_QPKG_INSTALL_PATH=str(base),
+                       SYS_QPKG_DIR=str(target), SYS_QPKG_CONFIG_FILE=str(registry))
+            def check(fields, allowed):
+                raw = ("[OldPackage]\r\nEnable = FALSE\r\n"+fields+"\r\n[Other]\r\n").encode()
+                registry.write_bytes(raw)
+                before = registry.stat()
+                result = subprocess.run(
+                    ["/bin/sh", "-c", '. "$1"; happy_qdk_require_fresh_target; printf admitted',
+                     "test", str(QNAP/"fresh-install-guard.sh")],
+                    env=env, capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, 0 if allowed else 1, result.stderr)
+                self.assertEqual(result.stdout, b"admitted" if allowed else b"")
+                self.assertNotIn(str(target).encode(), result.stderr)
+                self.assertEqual(registry.read_bytes(), raw)
+                self.assertEqual(registry.stat().st_ctime_ns, before.st_ctime_ns)
+                self.assertEqual(list(base.iterdir()), [])
+            for fields in (f"Install_Path = {target}", f"\tinstall_path={target}/  ",
+                           f"Shell = {target}/Happy.sh", f" Alt_Shell\t= {target}/Happy.sh\t",
+                           f"Shell={target}/Happy.sh\r\nShell=/unrelated/Other.sh"):
+                with self.subTest(fields=fields):
+                    check(fields, False)
+            check(f"Install_Path = {target}Tools\r\nShell = {target}/Happy.sh.old\r\n"
+                  f"Alt_Shell = {root}/volX1=old/Happy/Happy.sh\r\n"
+                  f"Description = {target}\r\n# Shell = {target}/Happy.sh", True)
+
     def test_only_unregistered_absent_target_is_admissible(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
