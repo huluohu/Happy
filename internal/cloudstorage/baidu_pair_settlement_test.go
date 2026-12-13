@@ -35,6 +35,13 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 		seedLost, wantStopped, wantDrift bool
 		journalEdge, earlier             string
 	}{
+		{"outbound prior absent blocks earlier new file", "", "", true, true, false, "", "outbound"},
+		{"outbound prior namesake differs", changed, "", true, true, false, "", "outbound"},
+		{"outbound prior local bytes changed", "", "", true, true, false, "different-local", "outbound"},
+		{"outbound prior record malformed", "", "", true, true, false, "malformed", "outbound"},
+		{"outbound prior disappears after exact read", original, "", true, true, true, "", "outbound"},
+		{"outbound exact prior permits only the new file", original, "", true, false, false, "", "outbound"},
+		{"outbound ordinary namesake stays untouched", changed, "", false, false, false, "", "outbound"},
 		{"wrong same-name bytes", changed, "conflict", true, true, false, "", ""},
 		{"exact remote bytes", original, "equal", true, false, false, "", ""},
 		{"ordinary namesake without reservation", changed, "conflict", false, false, false, "", ""},
@@ -43,6 +50,9 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 		{"cold journal has prior same name but local bytes changed", original, "", true, false, false, "different-local", ""},
 		{"cold absent original must fence a newly earlier local upload", "", "", true, false, false, "", "fenced"},
 		{"earlier local upload without prior uncertainty can proceed", original, "", false, false, false, "", "normal"},
+		{"account changes during pair precreate", original, "", false, false, false, "", "account-precreate"},
+		{"account changes during scheduled upload precreate", original, "", false, false, false, "", "single-precreate"},
+		{"account changes while downloading after a verified upload", original, "", false, false, false, "", "account-download"},
 		{"retiring the grant at precreate preserves the cold write fence", original, "", false, false, false, "", "revoked-precreate"},
 		{"cold local copy requires fresh matching account and moves each direction once", original, "", false, false, false, "", "copied"},
 		{"protected remote-absent old name is not a pending upload", "", "", true, false, false, "", "protected"},
@@ -226,6 +236,9 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 						t.Fatal("invalid pending body request")
 					}
 					incomingBodies++
+					if tc.earlier == "account-download" {
+						accountUK = 762
+					}
 					return deviceBatchResponse(incoming)
 				}
 				t.Fatalf("unplanned synthetic provider endpoint %q", req.URL.Path)
@@ -372,11 +385,19 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 			if tc.seedLost {
 				prior := reopenFence()
 				before, closeBefore := connect(prior, strings.Repeat("a", 43))
-				seed, err := bind(before).RunPair(ctx, work())
-				if !errors.Is(err, ErrBaiduUploadUncertain) || !seed.Stopped || seed.CheckUpload != proof ||
-					!slices.Equal(seed.Steps, []baiduPairStep{{lostName, "upload", "unknown"}, {incomingName, "import", "not-started"}}) ||
-					writes != 1 || saved != 0 || incomingBodies != 0 {
-					t.Fatalf("real scheduled seed did not persist a lost upload and stop before pending import: %+v, %v", seed, err)
+				if tc.earlier == "outbound" {
+					seed, err := bind(before).UploadMissing(ctx, []BaiduCompareFile{{Name: lostName, Data: []byte(original)}},
+						func() bool { return true }, func(context.Context) error { return nil })
+					if !errors.Is(err, ErrBaiduScheduledWrite) || seed.Added != 0 || seed.CheckName != lostName || writes != 1 {
+						t.Fatalf("missing one-way lost receipt: %+v, %v", seed, err)
+					}
+				} else {
+					seed, err := bind(before).RunPair(ctx, work())
+					if !errors.Is(err, ErrBaiduUploadUncertain) || !seed.Stopped || seed.CheckUpload != proof ||
+						!slices.Equal(seed.Steps, []baiduPairStep{{lostName, "upload", "unknown"}, {incomingName, "import", "not-started"}}) ||
+						writes != 1 || saved != 0 || incomingBodies != 0 {
+						t.Fatalf("real scheduled seed did not persist a lost upload and stop before pending import: %+v, %v", seed, err)
+					}
 				}
 				closeBefore()
 				if err := prior.(*baiduFileFence).root.Close(); err != nil {
@@ -486,16 +507,81 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 			}
 			wantWrites := writes
 			visible = tc.remote
+			if tc.earlier == "outbound" {
+				dropAfterBody = tc.wantDrift
+				files := []BaiduCompareFile{{Name: earlierName, Data: []byte(earlier)}, {Name: lostName, Data: []byte(local[lostName])}}
+				if tc.seedLost {
+					retained, err = os.ReadFile(attempt)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				out, err := source.UploadMissing(ctx, files, func() bool { return true }, func(context.Context) error { return nil })
+				if tc.seedLost {
+					if after, readErr := os.ReadFile(attempt); readErr != nil || !bytes.Equal(after, retained) {
+						t.Fatal("verification changed the old attempt")
+					}
+				}
+				if writes != wantWrites || saved != 0 || incomingBodies != 0 || !source.Active() {
+					t.Fatal("replayed the prior write, imported files or revoked the original fresh grant")
+				}
+				if !tc.wantStopped {
+					wantBodies := 0
+					if tc.seedLost {
+						wantBodies = 1
+					}
+					if err != nil || out.Added != 1 || out.Kept != 1 || out.CheckName != "" ||
+						earlierCalls != 3 || !earlierCreated || namesakeBodies != wantBodies {
+						t.Fatalf("unexpected new transfer or unnecessary namesake read: %+v err=%v reads=%d", out, err, namesakeBodies)
+					}
+					return
+				}
+				wantErr, wantName := ErrBaiduScheduledPrior, lostName
+				if tc.journalEdge != "" {
+					wantErr, wantName = ErrBaiduScheduledWrite, ""
+				} else if tc.wantDrift {
+					wantErr, wantName = ErrBaiduRosterChanged, ""
+				}
+				if !errors.Is(err, wantErr) || out.CheckName != wantName || out.Added != 0 || earlierCalls != 0 || earlierCreated ||
+					earlierStaged || droppedFromRoster != tc.wantDrift {
+					t.Fatalf("outbound advanced before reconciling the complete journal: %+v err=%v calls=%d", out, err, earlierCalls)
+				}
+				if _, err := os.Stat(filepath.Join(journal, baiduAttemptEntry(app, folder, earlierName))); !os.IsNotExist(err) {
+					t.Fatal("new upload was already reserved")
+				}
+				return
+			}
 			if tc.earlier != "" {
 				local[earlierName] = earlier
 				protected = tc.earlier == "protected"
 				if tc.earlier == "revoked-precreate" {
 					revokeAfterPrecreate = source.Revoke
 				}
+				if tc.earlier == "account-precreate" || tc.earlier == "single-precreate" {
+					revokeAfterPrecreate = func() { accountUK = 762 }
+				}
+				if tc.earlier == "single-precreate" {
+					input := []BaiduCompareFile{{Name: earlierName, Data: []byte(earlier)}}
+					out, err := source.UploadMissing(ctx, input, func() bool { return true }, func(context.Context) error { return nil })
+					if !errors.Is(err, ErrBaiduScheduledWrite) || out.Added != 0 || out.CheckName != earlierName ||
+						accountUK != 762 || !source.Active() || earlierCalls != 1 || earlierStaged || earlierCreated || writes != wantWrites {
+						t.Fatalf("scheduled upload continued after account change: %+v %v calls=%d", out, err, earlierCalls)
+					}
+					return
+				}
 				out, err := source.RunPair(ctx, work())
 				earlierProof := fmt.Sprintf("%x", sha256.Sum256([]byte(earlier)))
 				durableEarlier := fence.priorExactBaidu(app, folder, earlierName, earlierProof, len(earlier))
-				if tc.earlier == "revoked-precreate" {
+				if tc.earlier == "account-download" {
+					wantSteps := []baiduPairStep{{earlierName, "upload", "verified"}, {incomingName, "import", "not-started"}}
+					if !errors.Is(err, ErrBaiduPairAccountChanged) || !source.Active() || !out.Stopped || out.Uploaded != 1 ||
+						out.Imported != 0 || !slices.Equal(out.Steps, wantSteps) || !earlierCreated || earlierCalls != 3 ||
+						incomingBodies != 1 || saved != 0 || local[incomingName] != "" || writes != wantWrites {
+						t.Fatalf("changed account reached local save or lost earlier receipt: %+v %v saved=%d", out, err, saved)
+					}
+					return
+				}
+				if tc.earlier == "revoked-precreate" || tc.earlier == "account-precreate" {
 					wantProof := BaiduFileDigest{Name: earlierName, SHA256: earlierProof, Size: len(earlier)}
 					wantSteps := []baiduPairStep{
 						{earlierName, "upload", "unknown"},
@@ -509,7 +595,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 							t.Fatalf("retired consent started another transfer or lost its unsettled record: %+v", view)
 						}
 					}
-					if !errors.Is(err, ErrBaiduUploadUncertain) || source.Active() || !durableEarlier {
+					if !errors.Is(err, ErrBaiduUploadUncertain) || source.Active() != (tc.earlier == "account-precreate") || !durableEarlier {
 						t.Fatalf("in-flight mutation lost its conservative durable fence: %+v %v", out, err)
 					}
 					verifyStopped(out)
@@ -517,6 +603,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 					if !freshFence.priorExactBaidu(app, folder, earlierName, earlierProof, len(earlier)) {
 						t.Fatal("reopening original journal lost the exact attempt")
 					}
+					accountUK = 761
 					fresh, _ := connect(freshFence, strings.Repeat("c", 43))
 					after, runErr := bind(fresh).RunPair(ctx, work())
 					if !errors.Is(runErr, ErrBaiduScheduledWrite) {

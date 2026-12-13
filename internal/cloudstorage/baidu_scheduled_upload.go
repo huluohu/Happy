@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 )
 
 // ErrBaiduScheduledWrite stops the schedule. Transient replay is unsafe after
@@ -90,9 +91,76 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 	if !baiduScheduledAllowed(call) || s.verifyWriteAccount(call) != nil || check(call) != nil {
 		return out, ErrScope
 	}
+	transfer := func(ctx context.Context) error { return s.checkTransfer(ctx, check) }
 	kept := map[string]bool{}
 	for _, row := range view.Entries {
-		kept[baiduCompareKey(row.Name)] = true
+		if key := baiduCompareKey(row.Name); names[key] {
+			kept[key] = true
+		}
+	}
+	// Before reserving even the first missing file, reconcile the entire
+	// selected batch. An earlier filename must not jump a lost receipt on
+	// cold restart. An all-kept round has no writes to admit.
+	if len(kept) < len(list) {
+		fence, app := c.baiduUpload.fence, c.baiduUpload.app
+		var prior []exactFile
+		for _, f := range list {
+			switch fence.lookupPriorBaidu(app, s.folder, f.Name, f.sum, len(f.Data)) {
+			case baiduPriorAbsent:
+				continue
+			case baiduPriorExact:
+				prior = append(prior, f)
+			default:
+				return out, ErrBaiduScheduledWrite
+			}
+		}
+		for _, f := range prior {
+			if !baiduScheduledAllowed(call) || s.verifyWriteAccount(call) != nil || check(call) != nil {
+				return out, ErrScope
+			}
+			proof := BaiduFileDigest{Name: f.Name, SHA256: f.sum, Size: len(f.Data)}
+			var hits []Entry
+			key := baiduCompareKey(f.Name)
+			for _, entry := range view.Entries {
+				if baiduCompareKey(entry.Name) == key {
+					hits = append(hits, entry)
+				}
+			}
+			verdict, err := baiduVerifyOne(call, cat, hits, proof)
+			if err != nil {
+				return out, err
+			}
+			if !baiduScheduledAllowed(call) || s.verifyWriteAccount(call) != nil || check(call) != nil {
+				return out, ErrScope
+			}
+			if fence.lookupPriorBaidu(app, s.folder, f.Name, f.sum, len(f.Data)) != baiduPriorExact {
+				return out, ErrBaiduScheduledWrite
+			}
+			if verdict != "equal" {
+				out.CheckName = f.Name
+				return out, ErrBaiduScheduledPrior
+			}
+		}
+		if len(prior) != 0 {
+			latest, err := stableBaiduRoster(call, cat)
+			if err != nil {
+				if errors.Is(err, ErrBaiduGrant) || errors.Is(err, ErrBaiduRosterChanged) {
+					return out, err
+				}
+				return out, ErrBaiduScheduledWrite
+			}
+			if !slices.Equal(view.Entries, latest.Entries) {
+				return out, ErrBaiduRosterChanged
+			}
+			if !baiduScheduledAllowed(call) || s.verifyWriteAccount(call) != nil || check(call) != nil {
+				return out, ErrScope
+			}
+			for _, f := range prior {
+				if fence.lookupPriorBaidu(app, s.folder, f.Name, f.sum, len(f.Data)) != baiduPriorExact {
+					return out, ErrBaiduScheduledWrite
+				}
+			}
+		}
 	}
 	// Evaluate the original immutable local selection before each possible
 	// mutation. A complete target list is not an atomic remote absence proof;
@@ -115,7 +183,7 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 		if err := c.baiduUpload.fence.reserveBaidu(c.baiduUpload.app, s.folder, f.Name, f.sum, len(f.Data)); err != nil {
 			return out, ErrBaiduScheduledWrite
 		}
-		receipt, err := cat.sendBaiduUpload(call, f.Name, f.Data, f.sum, true, check)
+		receipt, err := cat.sendBaiduUpload(call, f.Name, f.Data, f.sum, true, transfer)
 		if errors.Is(err, ErrBaiduUploadUncertain) {
 			out.CheckName = f.Name
 		}

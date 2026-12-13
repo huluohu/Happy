@@ -64,6 +64,21 @@ func (s *BaiduScheduledSource) verifyWriteAccount(ctx context.Context) error {
 	return err
 }
 
+// checkTransfer rechecks the account pinned to a scheduled write, not
+// merely the still-live local lease. Keep the final local check after the
+// account round trip. Manual and unbound native actions add no remote reads.
+func (s *BaiduScheduledSource) checkTransfer(ctx context.Context, local func(context.Context) error) error {
+	if s.writeAccount != "" {
+		if !baiduScheduledAllowed(ctx) || !s.c.baiduUploadReady() {
+			return ErrScope
+		}
+		if err := s.verifyWriteAccount(ctx); err != nil {
+			return err
+		}
+	}
+	return local(ctx)
+}
+
 // PresetAccount is called for an explicit save, resume or account-bound write job. The numeric
 // identifier is minimized to a hash scoped to this app and configured path.
 func (s *BaiduScheduledSource) PresetAccount(ctx context.Context) (string, error) {

@@ -307,6 +307,7 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 			}
 		}
 	}
+	transfer := func(ctx context.Context) error { return s.checkTransfer(ctx, check) }
 	upload := func(ctx context.Context, f baiduPairLocal) (string, error) {
 		data, e := in.Read(ctx, BaiduPairLocal{Name: f.name, SHA256: f.sum, Bytes: f.size})
 		if e != nil {
@@ -337,7 +338,7 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 			}
 			return "unknown", ErrBaiduScheduledWrite
 		}
-		r, e := cat.sendBaiduUpload(ctx, f.name, data, f.sum, true, check)
+		r, e := cat.sendBaiduUpload(ctx, f.name, data, f.sum, true, transfer)
 		if e != nil {
 			saveProof()
 			return "unknown", e
@@ -361,7 +362,7 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 		if data.Entry != f || int64(len(data.Data)) != f.Bytes || hex.EncodeToString(sum[:]) != data.SHA256 {
 			return "not-started", ErrIncomplete
 		}
-		if e = check(ctx); e != nil {
+		if e = transfer(ctx); e != nil {
 			return "not-started", e
 		}
 		return in.Save(ctx, data)
