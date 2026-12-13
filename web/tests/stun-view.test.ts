@@ -2240,3 +2240,82 @@ for (const mode of ["timeout", "cancelled", "direct", "other", "success", "late 
     }
     assert.equal(calls.length, mode === "direct" ? 6 : 9);
   });
+
+for (const mode of ["missing", "late prefix", "history caught up", "other service", "fresh"])
+  test("STUN expired successful observation cannot be skipped in a comparison: " + mode, async (t) => {
+    const a = structuredClone(config);
+    const b = { ...a, name: "other", stun: { ...a.stun, server: "127.0.0.1:16676" } };
+    const attempts = [a, mode === "other service" ? b : a, b, a, a, a];
+    let index = 0;
+    const terminal = (n: number) => {
+      const service = attempts[n]!;
+      return { ...job, id: (n + 5).toString(16).repeat(48), planId: String(n + 1).repeat(48),
+        version: 2, service: service.name, digest: (service === a ? "a" : "b").repeat(64),
+        stun: { ...job.stun, server: service.stun.server, mapped: "127.0.0.1:" + (24600 + n),
+          observedAt: "2026-11-01T00:00:0" + n + "Z" } };
+    };
+    const calls: string[] = [];
+    const host = harness(async (path, body) => {
+      calls.push(path);
+      if (path === "stun/probe-preview") {
+        const j = terminal(++index), service = attempts[index]!;
+        assert.equal((body as { name: string }).name, service.name);
+        return { version: 2, identityVersion: 1, actor: "owner", operation: j.operation,
+          id: j.planId, digest: j.digest, before: service, after: service, expires: "2099-01-01T00:00:00Z" };
+      }
+      if (path === "stun/probe-execute")
+        return { ...terminal(index), status: "running", stun: undefined };
+      assert.equal(path, "stun/probe-result");
+      assert.equal((body as { jobId: string }).jobId, terminal(index).id);
+      return terminal(index);
+    }, undefined, { components: ["./ConfigurationReview.vue"] });
+    const m = host.mount("StunView.vue", {
+      locale: "en", active: true, blocked: false, recovery: null,
+      state: { version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+        sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64), services: [a, b], jobs: [terminal(0)] },
+    });
+    t.after(() => m.app.unmount());
+    const probe = async () => {
+      await click(host.id("stun-probe-" + attempts[index + 1]!.name));
+      await click(host.nodes().find((n) => n.type === "button" && n.text?.trim() === messages.en.execute)!);
+      await click(host.id("stun-receipt"));
+    };
+    const panel = () => host.nodes().filter((n) => host.id("stun-comparison").contains(n))
+      .map((n) => n.text ?? "").join(" ");
+    await click(host.id("stun-compare-" + a.name));
+    await probe();
+    await probe();
+    if (mode !== "fresh") {
+      const now = Date.now();
+      t.mock.method(Date, "now", () => now + 121000);
+    }
+    if (mode === "history caught up") {
+      m.props.state.jobs = [terminal(0), terminal(1), terminal(2)];
+      await flush();
+    }
+    await probe();
+    assert.ok(panel().includes(terminal(3).stun.mapped));
+    assert.equal(panel().includes(terminal(0).stun.mapped), mode === "other service");
+    assert.equal(panel().includes(terminal(1).stun.mapped), mode === "history caught up" || mode === "fresh");
+    assert.equal(panel().includes(messages.en.stunCompareOne), mode === "missing" || mode === "late prefix");
+    if (mode === "late prefix") {
+      m.props.state.jobs = [terminal(0), terminal(1), terminal(2)];
+      await flush();
+      assert.ok(panel().includes(terminal(1).stun.mapped) && panel().includes(terminal(3).stun.mapped));
+      assert.ok(panel().includes(messages.en.stunCompareChanged));
+    }
+    await probe();
+    if (mode === "late prefix") {
+      // The partial refresh retired the local pair. A3 cannot pair with
+      // the dashboard's A1 while A2 is missing. Two fresh probes recover.
+      assert.ok(panel().includes(messages.en.stunCompareOne));
+      assert.ok(panel().includes(terminal(4).stun.mapped));
+      assert.ok(!panel().includes(terminal(1).stun.mapped));
+      await probe();
+      assert.ok(panel().includes(terminal(4).stun.mapped) && panel().includes(terminal(5).stun.mapped));
+    } else {
+      assert.ok(panel().includes(terminal(3).stun.mapped) && panel().includes(terminal(4).stun.mapped));
+    }
+    assert.ok(panel().includes(messages.en.stunCompareChanged));
+    assert.deepEqual(calls, Array(attempts.length - (mode === "late prefix" ? 1 : 2)).fill(["stun/probe-preview", "stun/probe-execute", "stun/probe-result"]).flat());
+  });

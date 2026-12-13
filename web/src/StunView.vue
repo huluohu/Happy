@@ -381,22 +381,22 @@ const comparison = computed(() => {
     const prior = start && freshGap(start) && verifiedTerminals.value.get(start.key);
     if (prior) return stunComparison(s, props.state.version, [prior, last]);
   }
-  // A failed result can reach this tab before the dashboard. A later
-  // success replaces earlyTerminal, not the fact that the older dashboard
-  // observation is no longer adjacent. A fresh adjacent pair above still
-  // stands on its own. Do not infer order from timestamps or other services.
+  // A delayed history can omit a failed probe or a success whose short
+  // comparison window elapsed. Its absence is not evidence of adjacency.
+  // Exclude only the exact success we are already appending as the latest.
+  const latest = last || earlyTerminal.value;
   const missing = new Set<string>();
   for (const [key, row] of verifiedTerminals.value)
     if (row.service === s.name && row.version === props.state.version &&
-        row.status === "failed") missing.add(key);
+        (row.status === "failed" ||
+          (row.status === "succeeded" && (!latest || !sameBinding(row, latest)))))
+      missing.add(key);
   if (missing.size) {
     for (const row of props.state.jobs)
       if (row.service === s.name && row.version === props.state.version)
         missing.delete(bindingKey(row));
-    if (missing.size) {
-      const latest = last || earlyTerminal.value;
+    if (missing.size)
       return stunComparison(s, props.state.version, latest ? [latest] : []);
-    }
   }
   if (last && last.service === s.name && earlyTerminal.value?.id !== last.id)
     return stunComparison(s, props.state.version, [...observedJobs.value, last]);
