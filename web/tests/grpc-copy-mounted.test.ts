@@ -120,6 +120,8 @@ test("owner can check the configured upstream and never sees a result from a sta
     },
   );
   const state = {
+    sessionStamp: "owned",
+    ownerStamp: "manager",
     version: 2,
     identityVersion: 3,
     canWrite: true,
@@ -240,3 +242,159 @@ test("named route editor reviews both upstreams without mutating the gateway fir
     },
   ]);
 });
+
+for (const scenario of [
+  "same revision",
+  "new revision",
+  "new account",
+  "new session",
+  "new identity",
+  "probe revoked",
+  "route replaced",
+] as const) {
+  test(
+    "gRPC health binds the selected saved route across a refresh: " + scenario,
+    async (t) => {
+      const calls: unknown[] = [];
+      const h = harness(
+        async () => {
+          throw Error("unexpected API");
+        },
+        undefined,
+        {
+          imports: {
+            "./grpc-health-api": {
+              checkGRPCUpstream: async (
+                name: string,
+                context: { version: number },
+                _signal: AbortSignal,
+                route?: string,
+              ) => {
+                calls.push([name, context.version, route]);
+                return "serving";
+              },
+            },
+          },
+        },
+      );
+      const context = {
+        session: "a".repeat(64),
+        owner: "b".repeat(64),
+        version: 2,
+        identity: 3,
+        active: true,
+        current: true,
+        allowed: true,
+        blocked: false,
+      };
+      const state = {
+        sessionStamp: context.session,
+        ownerStamp: context.owner,
+        version: context.version,
+        identityVersion: context.identity,
+        canWrite: true,
+        snapshots: [],
+        jobs: [],
+        runtime: { existing: "listening" },
+        canProbeGRPCUpstream: true,
+        services: [
+          grpcPayload({
+            ...grpcDraft(service),
+            primaryService: "corp.Primary",
+            serviceRoutes: [
+              {
+                service: "corp.Other",
+                target: "127.0.0.1:24403",
+                serverName: "other.local",
+              },
+            ],
+          }),
+        ],
+      };
+      const v = h.mount("GrpcView.vue", {
+        state,
+        locale: "en",
+        active: true,
+        blocked: false,
+        enrolled: true,
+        readStatus: "current",
+        recovery: null,
+        currentContext: () => ({ ...context }),
+      });
+      t.after(() => v.app.unmount());
+      await flush();
+      h.id("grpc-health-service-existing").props.onChange({
+        target: { value: "corp.Other" },
+      });
+      await flush();
+      const button = () => h.id("grpc-health-existing");
+      if (scenario === "same revision") {
+        await click(button());
+        assert.deepEqual(calls, [["existing", 2, "corp.Other"]]);
+        assert.match(
+          h.id("grpc-health-result-existing").text ?? "",
+          /corp\.Other/,
+        );
+        v.props.readStatus = "reading";
+        await flush();
+        v.props.state = structuredClone(state);
+        v.props.readStatus = "current";
+        await flush();
+        assert.ok(
+          !h.nodes().some((n) => n.props.id === "grpc-health-result-existing"),
+        );
+        await click(button());
+        assert.deepEqual(calls, [
+          ["existing", 2, "corp.Other"],
+          ["existing", 2, "corp.Other"],
+        ]);
+      } else if (scenario === "route replaced") {
+        const changed = structuredClone(state);
+        changed.services[0]!.grpc.serviceRoutes![0]!.target = "127.0.0.1:24404";
+        v.props.state = changed;
+        await flush();
+        assert.equal(
+          h.id("grpc-health-service-existing").props.value,
+          "corp.Primary",
+        );
+        assert.deepEqual(calls, []);
+        h.id("grpc-health-service-existing").props.onChange({
+          target: { value: "corp.Other" },
+        });
+        await flush();
+        await click(button());
+        assert.deepEqual(calls, [["existing", 2, "corp.Other"]]);
+      } else if (scenario === "probe revoked") {
+        v.props.state = { ...state, canProbeGRPCUpstream: false };
+        await flush();
+        assert.ok(
+          !h.nodes().some((n) => n.props.id === "grpc-health-existing"),
+        );
+        v.props.state = structuredClone(state);
+        await flush();
+        assert.deepEqual(calls, []);
+        await click(button());
+        assert.deepEqual(calls, [["existing", 2, "corp.Primary"]]);
+      } else {
+        if (scenario === "new revision") context.version++;
+        else if (scenario === "new session") context.session = "d".repeat(64);
+        else if (scenario === "new identity") context.identity++;
+        else context.owner = "c".repeat(64);
+        await click(button());
+        assert.deepEqual(calls, []);
+        v.props.state = {
+          ...state,
+          version: context.version,
+          ownerStamp: context.owner,
+          identityVersion: context.identity,
+          sessionStamp: context.session,
+        };
+        await flush();
+        await click(button());
+        assert.deepEqual(calls, [
+          ["existing", context.version, "corp.Primary"],
+        ]);
+      }
+    },
+  );
+}

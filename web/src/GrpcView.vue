@@ -582,14 +582,33 @@ function removeServiceRoute(index: number) {
 const healthCopy = computed(() => grpcHealthCopy[props.locale]);
 const selectedHealth = reactive<Record<string, string>>(Object.create(null));
 watch(
-  () => [
-    props.active,
-    props.state.sessionStamp,
-    props.state.ownerStamp,
-    props.state.identityVersion,
+  [
+    () => props.active,
+    () => props.enrolled,
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
+    () => props.state.identityVersion,
+    () => props.state.version,
+    () => props.state.canProbeGRPCUpstream,
+    () => props.state.canWrite,
+    () => props.state.writeBlocked,
   ],
   () => {
     for (const name of Object.keys(selectedHealth)) delete selectedHealth[name];
+  },
+  { flush: "sync" },
+);
+// A fresh state object is not itself a new route. Preserve an explicit
+// selection only for the identical saved service, never a reused name.
+watch(
+  () => props.state.services,
+  (rows, previous) => {
+    for (const name of Object.keys(selectedHealth)) {
+      const row = rows.find((s) => s.name === name);
+      const old = previous.find((s) => s.name === name);
+      if (!row || JSON.stringify(row) !== JSON.stringify(old))
+        delete selectedHealth[name];
+    }
   },
   { flush: "sync" },
 );
@@ -646,8 +665,12 @@ watch(
   },
   { flush: "sync" },
 );
-async function probeUpstream(name: string) {
+async function probeUpstream(row: State["services"][number]) {
+  const name = row.name;
   if (
+    row.kind !== "grpc" ||
+    !row.enabled ||
+    props.state.services.find((s) => s.name === name) !== row ||
     healthController ||
     held.value ||
     props.state.canProbeGRPCUpstream !== true ||
@@ -655,7 +678,12 @@ async function probeUpstream(name: string) {
   )
     return;
   const origin = props.currentContext();
-  if (!grpcContextSame(origin, origin)) return;
+  if (
+    !live(origin) ||
+    origin.session !== props.state.sessionStamp ||
+    origin.owner !== props.state.ownerStamp
+  )
+    return;
   const controller = new AbortController();
   healthController = controller;
   const service = healthService(name);
@@ -784,7 +812,7 @@ onUnmounted(() => {
           :aria-describedby="
             health?.name === s.name ? 'grpc-health-result-' + s.name : undefined
           "
-          @click="probeUpstream(s.name)"
+          @click="probeUpstream(s)"
         >
           {{ healthCopy.check }}
         </button>
