@@ -159,7 +159,7 @@ func (c *LocalIdentity) enrollOwnedFoldersOnce(ctx context.Context, ownerInput, 
 	if err == nil {
 		c.spent = true
 	}
-	if err == nil && receipt != nil {
+	if err == nil && (receipt != nil || retainRegistrationStage) {
 		// Keep Close from releasing the state lease before the one-shot
 		// publication and readback. No terminal or output under the mutex.
 		defer g.mu.Unlock()
@@ -271,9 +271,8 @@ func (c *LocalIdentity) folderRegistrationLeaseHeld() bool {
 		os.SameFile(held, named) && localPrivateFile(c.g.lock, held)
 }
 
-// A temporary single-link file is synced before publishing. Link refuses a
-// pre-existing destination. Readers require exactly one link, so interruption
-// between link and remove never creates usable registration.
+// Sync the private staging file before no-replace publication. A failed
+// publication never authorizes a retry over an existing registration.
 func (c *LocalIdentity) publishFolderRegistration(raw []byte, receipt *string) error {
 	tmp := ".folders-enrollment-" + NewID()
 	f, err := c.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -281,13 +280,15 @@ func (c *LocalIdentity) publishFolderRegistration(raw []byte, receipt *string) e
 		return err
 	}
 	defer f.Close()
-	linked := false
+	published := false
+	info, err := f.Stat()
 	defer func() {
-		if !linked {
-			_ = c.root.Remove(tmp)
+		if !published && info != nil {
+			if staged, e := c.root.Lstat(tmp); e == nil && os.SameFile(info, staged) && singleLink(staged) {
+				_ = c.root.Remove(tmp)
+			}
 		}
 	}()
-	info, err := f.Stat()
 	if err != nil || !localPrivateFile(f, info) {
 		return fail("local_file_unsafe")
 	}
@@ -299,7 +300,7 @@ func (c *LocalIdentity) publishFolderRegistration(raw []byte, receipt *string) e
 		return err
 	}
 	var retained *os.File
-	if receipt != nil {
+	if receipt != nil || retainRegistrationStage {
 		retained, err = siteOpen(c.root, tmp)
 		if err != nil {
 			return err
@@ -312,11 +313,8 @@ func (c *LocalIdentity) publishFolderRegistration(raw []byte, receipt *string) e
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = c.root.Link(tmp, ownedFolderRegistrationName); err != nil {
-		return err
-	}
-	linked = true
-	if err = c.root.Remove(tmp); err != nil {
+	published, err = c.placeFolderRegistration(tmp, retained)
+	if err != nil {
 		return err
 	}
 	if err = c.syncDirectory(); err != nil {
@@ -332,7 +330,7 @@ func (c *LocalIdentity) publishFolderRegistration(raw []byte, receipt *string) e
 	if err != nil || !bytes.Equal(now, raw) {
 		return fail("local_file_unsafe")
 	}
-	if receipt != nil {
+	if retained != nil {
 		// Bind this answer to the exact inode created above, its original
 		// bytes, and the still-held lock, not a later observation by path.
 		committed := make([]byte, len(raw))
@@ -346,8 +344,10 @@ func (c *LocalIdentity) publishFolderRegistration(raw []byte, receipt *string) e
 			!os.SameFile(info, published) || !c.folderRegistrationLeaseHeld() {
 			return fail("local_custody_changed")
 		}
-		sum := sha256.Sum256(raw)
-		*receipt = hex.EncodeToString(sum[:])
+		if receipt != nil {
+			sum := sha256.Sum256(raw)
+			*receipt = hex.EncodeToString(sum[:])
+		}
 	}
 	return nil
 }
