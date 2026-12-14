@@ -236,6 +236,14 @@ python3 -IB scripts/build-docker-native.py --version "$VERSION" \
   --transferred-products "$AMD64_RECORD_SHA256,$ARM64_RECORD_SHA256"
 ```
 
+只检查移机输入时，在上面的命令末尾加 `--preflight-only`，不要加 `--oci-layout`。
+此时无需 Docker 或 Buildx，也不生成镜像、输出目录或发布清单。要同时核对 FRP，
+可再加 `--frp-archives /绝对路径`，目录中应有只读的官方
+`frp_0.72.0_linux_amd64.tar.gz` 和 `frp_0.72.0_linux_arm64.tar.gz`。
+`transferred-inputs-only` 只表示本次输入核对通过；`frpChecked: false` 表示没有检查 FRP。
+预检不确认基础镜像或构建机可用。实际封装时移除 `--preflight-only`，保留相同的输入参数；
+脚本会重新核对，不接受预检结果代替原件。
+
 两份记录必须携带相同的前端输入摘要，旧版无该字段的记录不能跨机使用。脚本只读取本机的
 程序和记录，重新核对二进制内容、架构、构建元数据和源码身份，不重新编译 Happy。
 核对失败不发布本次目录。生成归档后仍需按下节检查；不会自动加载、启动或推送镜像。

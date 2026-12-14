@@ -311,7 +311,10 @@ def exclusive_publisher():
     return publish
 
 
-def build(version, revision, repository, *, oci_layout=False, frp_archives=None, transferred_products=None):
+def build(version, revision, repository, *, oci_layout=False, frp_archives=None, transferred_products=None,
+          preflight_only=False):
+    if preflight_only:
+        require(transferred_products is not None and not oci_layout, 'Expected transfer pins without OCI export')
     source = NATIVE['source_identity'](ROOT)
     require(source['sourceCommit'] == revision, 'checkout must match the requested revision')
     plan = PLANNER['plan'](ROOT, revision, repository)
@@ -341,6 +344,15 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None,
         products = {arch: transfer.product(arch, offline_metadata=True) for arch in PLANNER['ARCHES']}
         require(None not in transfer.web_pins, 'Expected both transferred web input digests')
     archives = reviewed_frp(frp_archives) if frp_archives is not None else None
+    if preflight_only:
+        # Check custody again after the potentially slow FRP read. This is
+        # not a transferable release receipt; the build repeats every check.
+        require(NATIVE['source_identity'](ROOT) == source and PLANNER['plan'](ROOT, revision, repository) == plan,
+                'Docker source changed during input verification')
+        transfer.check()
+        return dict(status='transferred-inputs-only', source=revision, tree=tree,
+                    webDistSHA256=next(iter(transfer.web_pins)), frpChecked=archives is not None,
+                    binaries={arch: product['sha256'] for arch, product in products.items()})
     output = ROOT / 'bin/packages' / ('happy-docker-' + version)
     if oci_layout or sys.platform == 'linux':
         require(not output.exists() and not output.is_symlink(), 'output already exists')
@@ -444,6 +456,8 @@ if __name__ == '__main__':
     p.add_argument('--version', required=True, action=Once)
     p.add_argument('--revision', required=True, action=Once)
     p.add_argument('--repository', required=True, action=Once)
+    p.add_argument('--preflight-only', action='store_true',
+                   help='check transferred native inputs and optional FRP only; no Buildx, image or release receipt')
     p.add_argument('--oci-layout', action='store_true',
                    help='also stage one local multi-platform OCI image layout without pushing or loading')
     p.add_argument('--frp-archives', type=Path, action=Once, metavar='DIR',
@@ -452,10 +466,16 @@ if __name__ == '__main__':
     p.add_argument('--transferred-products', action=Once, metavar='AMD64_SHA256,ARM64_SHA256',
                    help='Linux: independent pins of the two original product JSON records copied with the programs')
     args = p.parse_args()
+    if sys.argv[1:].count('--preflight-only') > 1:
+        p.error('supply --preflight-only only once')
+    if args.preflight_only and (args.transferred_products is None or args.oci_layout):
+        p.error('--preflight-only requires --transferred-products and excludes --oci-layout')
     try:
         pair = build(args.version, args.revision, args.repository, oci_layout=args.oci_layout,
                      frp_archives=args.frp_archives,
-                     transferred_products=args.transferred_products)
+                     transferred_products=args.transferred_products, preflight_only=args.preflight_only)
         print(json.dumps(pair, sort_keys=True))
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, EOFError, subprocess.SubprocessError, tarfile.TarError) as e:
+        if args.preflight_only:
+            p.exit(1, 'Native Docker input preflight failed; no image built.\n')
         p.exit(1, f'Native Docker export failed: {e}\n')

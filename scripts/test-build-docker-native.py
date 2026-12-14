@@ -507,6 +507,80 @@ class NativeDistribution(unittest.TestCase):
                                  (['env', 'GOVERSION'], ['version', '-m', str(path)])])
         self.assertFalse((self.root / 'bin/packages/happy-docker-v1').exists())
 
+    @unittest.skipUnless(sys.platform == 'linux', 'transferred programs require Linux')
+    def test_transferred_preflight_cli_never_exports(self):
+        # Real clean Git checkout, planner and CLI. Only the installed Go
+        # reader is replaced; no image, context file or export is permitted.
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        for name in (TOOL.name, 'native-packages.py', 'plan-docker-release.py',
+                     'verify-platform-cohort.py', 'frp-native-supplement.py'):
+            shutil.copyfile(ROOT / 'scripts' / name, scripts / name)
+        shutil.copyfile(ROOT / '.go-version', self.root / '.go-version')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'receiver')
+        self.rev = self.git('rev-parse', 'HEAD')
+        _, source, pins, records = self.make_product_records(transferred=True)
+        command = [str(scripts / TOOL.name), '--preflight-only', '--version', 'v1',
+                   '--revision', self.rev, '--repository', 'example/happy']
+        approved = ['--transferred-products', ','.join(pins)]
+        go, run = str(Path(sys.executable).resolve()), subprocess.run
+
+        def reader(argv, **kwargs):
+            if argv[0] == 'git':
+                if 'status' in argv and late_change:
+                    if late_change.pop():
+                        arm = records['arm64']
+                        replacement = arm.with_suffix('.new')
+                        replacement.write_bytes(arm.read_bytes())
+                        replacement.replace(arm)
+                return run(argv, **kwargs)
+            self.assertEqual(argv[0], go)
+            if argv[1:] == ['env', 'GOVERSION']:
+                return subprocess.CompletedProcess(argv, 0, b'go' + (ROOT / '.go-version').read_bytes())
+            self.assertEqual(argv[1:3], ['version', '-m'])
+            return subprocess.CompletedProcess(argv, 0, self.metadata[Path(argv[3])])
+
+        def invoke(flags, code=0):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (patch.object(sys, 'argv', command + flags), patch.object(sys, 'stdout', stdout),
+                  patch.object(sys, 'stderr', stderr), patch.object(subprocess, 'run', reader),
+                  patch.object(shutil, 'which', return_value=go),
+                  patch.object(tempfile, 'TemporaryDirectory', side_effect=AssertionError('created stage'))):
+                try:
+                    runpy.run_path(command[0], run_name='__main__')
+                except SystemExit as error:
+                    self.assertEqual(error.code, code, stderr.getvalue())
+                    self.assertEqual(stdout.getvalue(), '')
+                    return
+            self.assertEqual(code, 0)
+            return json.loads(stdout.getvalue())
+
+        late_change = []
+        result = invoke(approved)
+        self.assertEqual(result, dict(status='transferred-inputs-only', source=self.rev,
+                                     tree=source['sourceTree'], webDistSHA256='1'*64, frpChecked=False,
+                                     binaries={a: p['sha256'] for a, p in self.products.items()}))
+        invoke([], 2)
+        invoke(approved + ['--oci-layout'], 2)
+        invoke(approved + ['--preflight-only'], 2)
+        invoke(approved + approved, 2)
+        invoke(['--transferred-products', ','.join(reversed(pins))], 1)
+        invoke(approved + ['--frp-archives', str(self.root / 'missing')], 1)
+        # Replace the record with identical bytes after both inputs were
+        # read. The last custody check must refuse even this replacement.
+        late_change.extend([True, False])
+        invoke(approved, 1)
+        self.assertEqual(late_change, [])
+        arm = records['arm64']
+        original = arm.read_bytes()
+        arm.write_text(json.dumps(dict(json.loads(original), webDistSHA256='d'*64)))
+        invoke(['--transferred-products', pins[0] + ',' + hashlib.sha256(arm.read_bytes()).hexdigest()], 1)
+        arm.write_bytes(original)
+        Path(self.products['amd64']['path']).write_bytes(b'changed')
+        invoke(approved, 1)
+        self.assertFalse((self.root / 'bin/packages/happy-docker-v1').exists())
+
     @linux_oci
     def test_transfer_from_another_checkout(self):
         native, source, pins, records = self.make_product_records(transferred=True)
