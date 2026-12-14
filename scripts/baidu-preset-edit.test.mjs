@@ -1565,19 +1565,21 @@ async function scenario(kind){
     }
     assert.ok(start?.isConnected);
     if(kind.startsWith("direct-outbound-retire-")){
+      const reconnected=kind.endsWith("-reconnected");
       const poll=async(state,name="local.txt",revision="c".repeat(48))=>{
         uploadReceipt={active:state==="waiting",state,source:"root",destination:"/approved",rounds:1,copied:0,kept:0,
-          ...(["check-remote","check-prior"].includes(state)&&!kind.endsWith("-unnamed")&&!kind.endsWith("-expired")?{checkUploadName:name,checkUploadReceiptRevision:revision}:{})};
+          ...(["check-remote","check-prior"].includes(state)&&!kind.endsWith("-unnamed")&&!kind.endsWith("-expired")&&!reconnected?{checkUploadName:name,checkUploadReceiptRevision:revision}:{})};
         for(const refresh of intervals)await refresh();
         await tick();
         assert.equal(section.querySelector("[data-schedule-receipt]").dataset.state,state);
       };
-      if(kind.endsWith("-expired")){
+      if(kind.endsWith("-expired")||reconnected){
         // The task receipt arrives before the separate directory status.
         // The server already withdrew the grant and withheld the filename.
-        grant=null;
+        const original=section.querySelector("[data-schedule-choose]");
+        grant=reconnected?grantB:null;
         holdFinishStatus=true;
-        const terminal=kind.includes("-remote")?"check-remote":"auth-failed";
+        const terminal=kind.includes("-remote")?"check-remote":kind.includes("-prior")?"check-prior":"auth-failed";
         const refreshing=poll(terminal);
         await tick();
         assert.equal(typeof releaseFinishStatus,"function");
@@ -1588,8 +1590,10 @@ async function scenario(kind){
         await refreshing;
         await tick();
         assert.equal(section.querySelector("[data-baidu-scheduled-check]"),null);
-        assert.equal(section.querySelector("[data-schedule-choose]").hidden,true);
-        assert.ok(pane.querySelector("[data-baidu-directory-begin]"));
+        assert.equal(original.isConnected,false,"the old directory controls must be retired");
+        assert.equal(section.querySelector("[data-schedule-choose]").hidden,!reconnected);
+        assert.equal(!!pane.querySelector("[data-baidu-directory-begin]"),!reconnected);
+        assert.equal(submit(),null);
         assert.deepEqual(traces.filter(([,method])=>method==="POST").map(([path])=>path.split("/baidu/")[1]),["upload-schedule/review"]);
         assert.deepEqual(unexpected,[]);
         return;
@@ -4724,7 +4728,7 @@ for(const state of ["delayed-revision","delayed-name","delayed-state","delayed-s
   test("Baidu stopped upload: read-only comparison and separate restart decision "+state,()=>scenario("direct-outbound-recovery-"+state));
 }
 
-for(const phase of ["idle","hashing","running","remote","remote-hashing","remote-unnamed","prior","prior-hashing","mount","mount-hashing","account","account-hashing","remote-expired","auth-expired"]){
+for(const phase of ["idle","hashing","running","remote","remote-hashing","remote-unnamed","prior","prior-hashing","mount","mount-hashing","account","account-hashing","remote-expired","prior-expired","auth-expired","remote-reconnected","prior-reconnected"]){
   test("Baidu upload retires a prior local review after another job or media stop: "+phase,()=>scenario("direct-outbound-retire-"+phase));
 }
 

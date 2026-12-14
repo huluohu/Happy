@@ -1072,7 +1072,10 @@
               await paintPreset(0,null,true);
             return;
           }
-          const mayHaveLostBaiduGrant=provider==="baidu"&&(outbound||pair)&&result.state==="check-remote";
+          // Both upload outcomes can lose their original grant. The server
+          // then withholds the pending name even if the folder still matches.
+          const mayHaveLostBaiduGrant=(provider==="baidu"&&(outbound||pair)&&result.state==="check-remote")||
+            (baiduOutbound&&result.state==="check-prior"&&!result.checkUploadName);
           if((result.state==="auth-failed"||mayHaveLostBaiduGrant||restoreCheck)&&scheduleConnected) {
             const view=paintRequest;
             const authorityReply=await req(provider,"status");
@@ -1104,7 +1107,14 @@
             }
             const reviewedLeaseChanged=baiduPair&&!!preset&&authority.connected&&
               (typeof authority.baiduDirectoryGrant==="string"?authority.baiduDirectoryGrant:null)!==scheduleGrant;
-            if(currentRead()&&(!authority.connected||reviewedLeaseChanged)){
+            // Explicit comparison refreshes have their own narrow receipt
+            // scope. Only an ordinary poll may replace the directory view.
+            const uploadLeaseChanged=baiduOutbound&&!refreshBinding&&!stopRead&&view===paintRequest&&
+              !scheduleMutation&&!baiduDisconnect&&authorityReply.status===200&&!authorityReply.redirected&&
+              authority?.available===true&&authority.connected===true&&authority.authorized===true&&authority.directory===true&&
+              typeof authority.baiduDirectoryGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(authority.baiduDirectoryGrant)&&
+              (authority.folder!==scheduleFolder||authority.baiduDirectoryGrant!==scheduleGrant);
+            if(currentRead()&&(!authority.connected||reviewedLeaseChanged||uploadLeaseChanged)){
               if(baiduPair)clearBaiduScheduleCheck();
               scheduleConnected=false;
               await paint();
