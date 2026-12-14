@@ -404,3 +404,96 @@ test("actual App WAF uses canonical strict streamed Response adapter without a p
     setExpectedSession("");
   }
 });
+
+test("actual App accepts WAF on installed AutoDNS schema 36, not reserved or proof-only numbers", async (t) => {
+  const x = setup(t, { scoped: true, realTransport: true });
+  t.after(() => setExpectedSession(""));
+  t.mock.method(globalThis, "fetch", async (url: string, opts: RequestInit) => {
+    assert.ok(url.startsWith("/api/http/waf"));
+    assert.equal(
+      new Headers(opts.headers).get("X-Happy-Session"),
+      x.state.sessionStamp,
+    );
+    return Response.json(
+      await x.request(
+        url.slice(5),
+        opts.body ? JSON.parse(String(opts.body)) : undefined,
+      ),
+    );
+  });
+  await flush();
+  const root = x.root();
+  x.state.canManageMCPGrants = false;
+  x.state.schema = 36;
+  root.publishState(copy(x.state));
+  await read(x);
+  assert.ok(x.h.id("waf-form"));
+  await prepare(x);
+  assert.ok(x.h.id("waf-review"));
+  assert.equal(x.calls.filter((c) => c.path === "http/waf/execute").length, 0);
+  await apply(x);
+  await flush();
+  const paths = () =>
+    x.calls.filter((c) => c.path.startsWith("http/waf")).map((c) => c.path);
+  assert.deepEqual(paths(), [
+    "http/waf?service=protected-http",
+    "http/waf/stage",
+    "http/waf/preview",
+    "http/waf/execute",
+    "http/waf/receipt",
+  ]);
+  assert.equal(root.mutations.unknown, false);
+  for (const schema of [29, 30]) {
+    delete x.state.canManageMCPGrants;
+    x.state.schema = schema;
+    root.publishState(copy(x.state));
+    await flush();
+    assert.equal(x.h.id("waf-read").props.disabled, true);
+    await click(x.h.id("waf-read"));
+    assert.equal(paths().length, 5);
+  }
+  assert.throws(
+    () => root.publishState({ ...copy(x.state), schema: 37 }),
+    /mcp_invalid_response/,
+  );
+});
+test("actual App checks an existing WAF receipt after the AutoDNS schema transition without replay", async (t) => {
+  let original: unknown;
+  const x = setup(t, {
+    expose: ["wafRecovery"],
+    receipt: () => {
+      if (!original) throw Error("lost");
+      return original;
+    },
+  });
+  await flush();
+  const root = x.root();
+  x.state.canManageMCPGrants = false;
+  x.state.schema = 35;
+  root.publishState(copy(x.state));
+  await read(x);
+  await prepare(x);
+  await apply(x);
+  await flush();
+  const saved = copy(root.wafRecovery.value.receipts);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].jobId, x.job().id);
+  original = x.job();
+  x.state.jobs = [original];
+  x.state.version = x.state.appliedVersion = saved[0].version;
+  x.state.schema = 36;
+  root.publishState(copy(x.state));
+  await flush();
+  assert.deepEqual(copy(root.wafRecovery.value.receipts), saved);
+  const check = x.h.id("waf-check-" + saved[0].planId);
+  assert.equal(check.props.disabled, false);
+  await click(check);
+  await flush();
+  assert.equal(root.mutations.unknown, false);
+  assert.equal(root.wafRecovery.value.receipts.length, 0);
+  assert.equal(x.calls.filter((c) => c.path === "http/waf/execute").length, 1);
+  assert.deepEqual(
+    x.calls.filter((c) => c.path === "http/waf/receipt").map((c) => c.body),
+    [{ jobId: saved[0].jobId }, { jobId: saved[0].jobId }],
+  );
+});
