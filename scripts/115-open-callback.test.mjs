@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { createHash, webcrypto } from "node:crypto";
 import fs from "node:fs";
@@ -157,7 +158,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       const action=url.slice(prefix.length);
       if(action==="schedule/status"&&init.method!=="POST")return result({active:false,state:"idle"});
       actions.push(action);
-      if(action==="status")return status===null?hold():result(status);
+      if(action==="status")return status===null?hold():{...result(status),url:origin+prefix+"status"};
       if(action==="list"&&mode==="list-expired")return denied();
       if(action==="disconnect")return result({disconnected:true});
       if(action==="list"&&parallel)return result({coverage:"authorized-subset",entries:[file,another]});
@@ -180,6 +181,9 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       }
       if(action!=="download-reviewed")throw Error();
       review=JSON.parse(init.body);
+      if(mode.endsWith("expired")||mode==="import-late")status=disconnected;
+      if(mode==="wrong-folder")status={...disconnected,folder:"12"};
+      if(mode==="late-status")status=null;
       if(mode==="timeout")throw Error();
       if(mode==="unrelated")return result({code:"unrelated"},409);
       if(mode==="late-list")return hold();
@@ -188,7 +192,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       const headers=new Map([["X-Happy-115-ID",file.id],["X-Happy-115-Version",mode==="version"?"bad":file.version],
         ["X-Happy-115-Name",mode==="name"?"other.txt":file.name],["Content-Length","3"],
         ["X-Happy-SHA256",mode==="sha256"?"a".repeat(64):createHash("sha256").update(bytes).digest("hex")]]);
-      return {...result(null),headers,arrayBuffer:async()=>Uint8Array.from(bytes).buffer};
+      return {...result(null),url:origin+prefix+"download-reviewed",headers,arrayBuffer:async()=>Uint8Array.from(bytes).buffer};
     };
     await vm.runInNewContext(source,{
       document:{body,hidden:false,createElement:create,getElementById:id=>id==="workspace"?root:feedback},
@@ -242,9 +246,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       assert.deepEqual(actions,["parent","target","import"]);
       return;
     }
-    if(mode.endsWith("expired")||mode==="import-refused")status=disconnected;
-    if(mode==="wrong-folder")status={...disconnected,folder:"12"};
-    if(mode==="late-status")status=null;
+    if(mode==="import-refused")status=disconnected;
     if(parallel){
       const saving=confirm.click();
       await waiting;
@@ -294,13 +296,12 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
     if(mode==="import-late"){
       const saving=confirm.click();
       await waiting;
-      status=disconnected;
       await download.click();
       assert.ok(show("authorize")&&!download.isConnected);
       release(created());
       await saving;
       assert.ok(show("SHA-256 "+sha("sha256"))&&show("authorize"));
-      assert.deepEqual(actions,["import","download-reviewed","status"]);
+      assert.deepEqual(actions,["import","status","download-reviewed","status"]);
       return;
     }
     if(mode.startsWith("import-")){
@@ -334,7 +335,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
     assert.deepEqual(review,file);
     if(mode==="fresh"){
       assert.deepEqual(saved,[file.name]);
-      assert.deepEqual(actions,["download-reviewed"]);
+      assert.deepEqual(actions,["status","download-reviewed","status"]);
       return;
     }
     assert.deepEqual(saved,[]);
@@ -343,7 +344,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
     await choose.click();
     if(confirm)await confirm.click();
     const probe=["changed","expired","device-expired","wrong-folder","old-target","import-done"].includes(mode);
-    assert.deepEqual(actions,probe?["download-reviewed","status"]:["download-reviewed"]);
+    assert.deepEqual(actions,probe?["status","download-reviewed","status"]:["status","download-reviewed"]);
     if(mode==="import-done")assert.ok(show("SHA-256 "+sha("sha256")));
     if(mode.endsWith("expired"))assert.ok(show(mode==="expired"?"authorize":"official115DeviceStart"));
     else {
@@ -541,5 +542,107 @@ for(const mode of ["start","stop","lost-start","lost-stop","expired-poll","hidde
     assert.equal(stop.hidden,!starting);
     assert.equal(choose.hidden,starting);
     assert.deepEqual(calls,["status","schedule/status","schedule/status",...(starting?["status","schedule/start"]:["schedule/stop"]),"schedule/status"]);
+  });
+}
+
+// Real loopback HTTP for the displayed folder, status and bytes. The owner
+// stays the same across a replacement grant. No real 115 account or host.
+for (const mode of ["valid","device","pre-replaced","post-replaced","post-folder","post-device",
+  "post-expired","post-missing","post-lost","post-late","post-hidden","pre-missing","pre-wrong-mode","pre-late","pre-lost","post-wrong-url","post-unknown","post-device-lost"]) {
+  test("115 retained download: "+mode, {timeout:8000}, async t=>{
+    const folder="9007199254740993",prefix="/api/cloud-storage/115-open/";
+    const status={available:true,authorized:true,connected:true,folder,official115ReadRevision:"a".repeat(64),
+      ...(["device","post-device-lost"].includes(mode)?{official115Device:true}:{})};
+    const bytes=Buffer.from("same bytes");
+    const digest=alg=>createHash(alg).update(bytes).digest("hex");
+    const file={id:"99",name:"review.txt",bytes:bytes.length,kind:"binary",version:digest("sha1")+":23"};
+    const calls=[],saved=[],posted=[];
+    const page={hidden:false,body:new Element("body")},root=new Element("main"),feedback=new Element("p");
+    page.body.append(root);page.body.append(feedback);
+    page.createElement=tag=>{
+      const el=new Element(tag);
+      if(tag==="a")el.click=()=>saved.push(el.download);
+      return el;
+    };
+    page.getElementById=id=>id==="workspace"?root:feedback;
+    const server=createServer(async(req,res)=>{
+      const send=data=>{res.setHeader("Content-Type","application/json");res.end(JSON.stringify(data));};
+      if(req.headers["x-happy-session"]!=="fixture-owner"||!req.url.startsWith(prefix)){
+        res.writeHead(403);res.end();return;
+      }
+      const action=req.url.slice(prefix.length);
+      calls.push(action);
+      if(req.method==="GET"&&action==="status")return send(status);
+      if(req.method==="GET"&&action==="list")return send({coverage:"authorized-subset",entries:[file]});
+      if(req.method!=="POST"||action!=="download-reviewed"){res.writeHead(400);res.end();return;}
+      let body="";
+      for await(const chunk of req)body+=chunk;
+      posted.push(JSON.parse(body));
+      // An independent tab changes the local lease after the file was read.
+      if(mode==="post-replaced")status.official115ReadRevision="b".repeat(64);
+      if(mode==="post-folder")status.folder="19";
+      if(mode==="post-device")status.official115Device=true;
+      if(mode==="post-expired"){
+        status.connected=false;
+        delete status.authorized;
+        delete status.official115ReadRevision;
+      }
+      if(mode==="post-device-lost")delete status.official115Device;
+      if(mode==="post-unknown")status.extra=true;
+      if(mode==="post-missing")delete status.official115ReadRevision;
+      res.writeHead(200,{"X-Happy-115-ID":file.id,"X-Happy-115-Version":file.version,
+        "X-Happy-115-Name":file.name,"Content-Length":bytes.length,"X-Happy-SHA256":digest("sha256")});
+      res.end(bytes);
+    });
+    await new Promise((resolve,reject)=>server.once("error",reject).listen(0,"127.0.0.1",resolve));
+    t.after(()=>{server.close();server.closeAllConnections();});
+    const origin="http://127.0.0.1:"+server.address().port;
+    let browse;
+    const localFetch=async(path,init)=>{
+      if(path==="/api/state")return result({sessionStamp:"fixture-owner"});
+      if(!path.startsWith(prefix))return result({available:false});
+      if(path===prefix+"schedule/status")return result({active:false,state:"idle"});
+      const r=await fetch(origin+path,init);
+      if(path===prefix+"status"&&browse&&!posted.length){
+        if(mode==="pre-late")await browse.click();
+        if(mode==="pre-lost")throw Error("lost preflight status");
+      }
+      if(path===prefix+"status"&&posted.length){
+        if(mode==="post-wrong-url")return {...result(status),url:origin+"/api/state"};
+        if(mode==="post-lost")throw Error("lost Happy status");
+        if(mode==="post-late")await browse.click();
+        if(mode==="post-hidden")page.hidden=true;
+      }
+      return r;
+    };
+    await vm.runInNewContext(source,{document:page,window:{location:{origin},setInterval(){}},
+      crypto:webcrypto,fetch:localFetch,queueMicrotask,setTimeout:fn=>queueMicrotask(fn),URL,Blob},
+      {contextCodeGeneration:{strings:false,wasm:false}});
+    const pane=root.all().find(node=>node.id==="provider-115-open");
+    const control=key=>pane.all().find(n=>n.dataset.action==="115-open-"+key);
+    browse=control("browse");
+    await browse.click();
+    const download=control("download");
+    if(mode==="pre-replaced")status.official115ReadRevision="b".repeat(64);
+    if(mode==="pre-missing")delete status.official115ReadRevision;
+    if(mode==="pre-wrong-mode")status.official115Device="false";
+    await download.click();
+    const valid=mode==="valid"||mode==="device", pre=mode.startsWith("pre-");
+    assert.deepEqual(saved,valid?[file.name]:[]);
+    assert.deepEqual(posted,pre?[]:[file]);
+    const late=mode==="post-late"||mode==="pre-late";
+    assert.deepEqual(calls,["status","list","status",...(pre?[]:["download-reviewed","status"]),
+      ...(late?["list"]:[])]);
+    if(late)assert.ok(!download.isConnected&&control("download")?.isConnected);
+    if(mode==="post-expired")assert.ok(pane.all().some(n=>n.textContent==="authorize"));
+    if(mode==="pre-replaced"||mode==="post-replaced"){
+      assert.ok(!download.isConnected);
+      await download.click();
+      assert.equal(posted.length,pre?0:1);
+      await control("browse").click();
+      await control("download").click();
+      assert.deepEqual(saved,[file.name]);
+      assert.equal(posted.length,pre?1:2);
+    }
   });
 }

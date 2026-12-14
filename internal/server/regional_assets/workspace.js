@@ -1559,9 +1559,13 @@
       }catch{ /* Keep the selection retired. No automatic retry or authorization. */ }
     };
     let official115Device=null;
-    const callback115Status=(s,folder)=>{
+    const callback115Status=(s,folder,device=false)=>{
       if(s?.available!==true||typeof folder!=="string"||!/^(0|[1-9][0-9]{0,19})$/.test(folder)||s.folder!==folder)return false;
       const allowed=["available","connected","folder"];
+      if(device){
+        if(s.official115Device!==true)return false;
+        allowed.push("official115Device");
+      }
       if(s.connected===true&&s.authorized===true){
         allowed.push("authorized");
         if(typeof s.official115ReadRevision==="string"&&/^[0-9a-f]{64}$/.test(s.official115ReadRevision))
@@ -1570,6 +1574,33 @@
       else if(s.connected!==false)return false;
       else if(s.awaiting===true)allowed.push("awaiting");
       return Object.keys(s).every(k=>allowed.includes(k));
+    };
+    // Recheck only Happy's live owner status. A matching object digest is
+    // not evidence that this tab still has its original 115 authorization.
+    const check115Download=async(listed,generation,current)=>{
+      if(!current()||document.hidden)return false;
+      const revision=listed.official115ReadRevision;
+      const device=listed.official115Device===true;
+      const valid=s=>callback115Status(s,listed.folder,device);
+      let now;
+      try{
+        if(!valid(listed)||!listed.connected||typeof revision!=="string"||!/^[0-9a-f]{64}$/.test(revision))throw Error();
+        const r=await req(provider,"status");
+        if(r.status!==200||r.redirected!==false||r.url!==window.location.origin+"/api/cloud-storage/115-open/status")throw Error();
+        now=await r.json();
+      }catch{ /* Unverified responses cannot release a retained download. */ }
+      if(!current()||document.hidden)return false;
+      if(valid(now)){
+        if(now.connected&&now.official115ReadRevision===revision)return true;
+        if(!now.connected||now.official115ReadRevision){
+          // A replacement may be displayed, never used for the old click.
+          await paint(null,now);
+          if(generation+1===pageGeneration)report(t(!now.connected&&!now.awaiting?"official115ReadReconnect":"baiduDownloadRebrowse"));
+          return false;
+        }
+      }
+      await retire115(generation,listed.folder,null,"baiduDownloadRebrowse");
+      return false;
     };
     const read115CallbackStatus=async folder=>{
       const r=await req(provider,"status");
@@ -3765,13 +3796,17 @@
                   }
                   if(open115){
                     const selected={id:file.id,name:file.name,kind:file.kind,bytes:size,version:file.version};
+                    const current=()=>attachmentCurrent()&&row.isConnected;
+                    const check=()=>check115Download(s,generation,current);
+                    if(!await check()||!current()||document.hidden)return;
                     const response=await req(provider,"download-reviewed",selected);
-                    if(response.status!==200 || response.redirected ||
+                    if(response.status!==200 || response.redirected!==false ||
+                      response.url!==window.location.origin+"/api/cloud-storage/115-open/download-reviewed" ||
                       response.headers.get("X-Happy-115-ID")!==selected.id ||
                       response.headers.get("X-Happy-115-Version")!==selected.version ||
                       decodeURIComponent(response.headers.get("X-Happy-115-Name")||"")!==selected.name ||
                       response.headers.get("Content-Length")!==String(selected.bytes)) throw Error();
-                    await saveVerified(response,selected.name,"application/octet-stream",attachmentCurrent,null,selected);
+                    await saveVerified(response,selected.name,"application/octet-stream",()=>current()&&!document.hidden,check,selected);
                     return;
                   }
                   const selected = provider === "baidu"
