@@ -362,6 +362,31 @@ ARM64 请用 `--target linux-arm64`。工具仅在临时目录重建预期文件
 模拟通过仍不代表安装成功。
 随后停止服务并冷备份，核对可信新旧版本再执行 APK 升级。复用原账号登录并核对旧配置，不重新初始化。
 
+### 离线制作未签名 APK 供内部核对
+
+若只需查看拟打包的文件，使用独立的 `stage-unsigned-apks.py`，不要向正式命令传空密钥。
+在非 root Linux x86-64 上使用干净的批准提交、项目指定版本的本地 Go、带
+`compression.zstd` 的 Python 3.14+ 和上文两份独立验签的原名 25.12.6 ImageBuilder。
+按上文异机转移两份原始 v2 记录及首装归档，不混入裸程序。两组摘要均为 amd64 在前。
+
+```sh
+python3 -IB packaging/native/openwrt-procd/stage-unsigned-apks.py \
+  --native-version "$NATIVE_VERSION" --version "$APK_VERSION" \
+  --revision "$APPROVED_COMMIT" --tree "$APPROVED_TREE" \
+  --amd64-sha256 "$APPROVED_AMD64_ELF_SHA256" --arm64-sha256 "$APPROVED_ARM64_ELF_SHA256" \
+  --fresh-root "$FRESH_ROOT" --fresh-pins "$AMD64_ARCHIVE_SHA,$ARM64_ARCHIVE_SHA" \
+  --relocated-product-pins "$AMD64_RECORD_SHA,$ARM64_RECORD_SHA" \
+  --imagebuilder-release 25.12.6 --amd64-imagebuilder "$X86_IMAGEBUILDER" \
+  --arm64-imagebuilder "$ARM_IMAGEBUILDER" --output "$NEW_PRIVATE_PREVIEW"
+```
+
+两个 ImageBuilder 都通过固定摘要后，逐份流式计量到末尾（每份解压不超过 512 MiB），
+回到开头按正式规则筛选打包工具和依赖库。不落完整 tar，但仍需可执行的私有临时空间存放
+两份程序、工具库和当前架构打包材料。输出须为工作树外本人独占的 0700 目录下的新绝对路径。
+仅生成两架构目录各一份未签名 APK 及 `review/UNSIGNED.json`，输出后者摘要。
+`adbdump` 用于比对包元数据，不是验签或实机验收。失败时不要使用残留目录；
+即使成功也不能据此安装或交给正式软件源流程。
+
 ## 升级或回滚前核对停服登记
 
 24.10 IPK 和 25.12 APK 不会替管理员停服。进入维护窗口后，先记录原开机设置，

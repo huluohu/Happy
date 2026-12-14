@@ -558,6 +558,114 @@ class NativeAPKs(unittest.TestCase):
         self.options["fresh_pins"] = pins[:65]+pair.native.digest(bad)
         refuse()
 
+    def test_unsigned_apk_stream_projection_and_preview(self):
+        from test_current_apk_readback import shape
+        preview = pair.load("private_apks", path.with_name("stage-unsigned-apks.py"))
+        self.patch(preview, "ROOT", new=self.root)
+        self.patch(preview, "native", new=pair.native)
+        self.patch(preview.apk, "read_signing_key", side_effect=AssertionError("no signing inputs"))
+        self.patch(preview.apk, "verify_signed_fd", side_effect=AssertionError("no trusted verification"))
+        self.patch(pair.native, "offline_go_metadata", side_effect=lambda p:
+                   self.metadata[str(self.root/"bin/packages"/p.parent.name/"happy")])
+        self.fresh_archives()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.output = Path(temp.name).resolve()/"preview"
+        self.options.update(tree="b"*40, output=self.output, imagebuilder_release="25.12.6")
+        for key in ("amd64_host","arm64_host","signing_key","public_key","public_key_sha256"):
+            del self.options[key]
+        pins = {}
+        for arch, (name, _) in preview.pair.OFFICIAL.items():
+            archive = self.root/name
+            archive.write_bytes(APKPairCLI().image_tar(arch))
+            pins[arch] = name, pair.native.digest(archive)
+            self.options[arch+"_imagebuilder"] = archive
+        calls = []
+        fault = None
+        def run(argv, **kwargs):
+            self.assertNotIn("--sign-key", argv)
+            self.assertIn("mkpkg", argv)
+            self.assertNotIn("--allow-untrusted", argv)
+            root = Path(argv[argv.index("--files")+1])
+            target = "linux-" + root.parent.name
+            calls.append(target)
+            output = Path(argv[argv.index("--output")+1])
+            if fault == "alias":
+                output.symlink_to(root/"etc/config/happy")
+            else:
+                output.write_bytes(b"" if fault == "empty" else b"simulated opaque package")
+        def dump(argv, env, fd):
+            self.assertEqual(argv, [str(Path(env["STAGING_DIR_HOST"])/"bin/apk"), "--no-network",
+                                    "--no-cache", "--no-logfile", "--repositories-file", "/dev/null",
+                                    "--keys-dir", str(Path(env["HOME"])/"empty"), "adbdump", "--format",
+                                    "json", f"/proc/self/fd/{fd}"])
+            self.assertEqual(list((Path(env["HOME"])/"empty").iterdir()), [])
+            root = Path(env["HOME"])/"root"
+            docs = {p.relative_to(root).as_posix():p.read_bytes() for p in (root/"usr/share/doc").rglob("*")
+                    if p.is_file()}
+            if fault == "changed":
+                original = Path(argv[-1]).resolve()
+                original.write_bytes(b"changed")
+            raw = shape(calls[-1], self.options["version"], fault, staged_docs=docs,
+                        package_list=(root/"lib/apk/packages/happy.list").read_bytes())
+            if fault == "large-metadata":
+                return raw.ljust(preview.apk.MAX_ADBDUMP+1, b" ")
+            return raw
+        self.patch(preview.subprocess, "run", side_effect=run)
+        reader = self.patch(preview.apk, "bounded_adbdump", side_effect=dump)
+        decoder = self.patch(preview.pair, "_zstd_reader", side_effect=io.BytesIO)
+        def refused():
+            with patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                self.transferred_cli(preview)
+            self.assertFalse(self.output.exists())
+        refused()
+        decoder.assert_not_called()
+        with patch.dict(preview.pair.OFFICIAL, pins):
+            with patch.object(preview, "MAX_TAR", 100):
+                refused()
+            class NotSeekable(io.BytesIO):
+                def seekable(self):
+                    return False
+            with patch.object(preview.pair, "_zstd_reader", side_effect=NotSeekable):
+                refused()
+            with patch.dict(preview.pair.OFFICIAL, arm64=(pins["arm64"][0], "0"*64)):
+                decoder.reset_mock()
+                refused()
+                decoder.assert_not_called()
+            with patch.dict(self.options, signing_key="not-accepted"):
+                refused()
+            with patch.dict(self.options, amd64_host="not-accepted"):
+                refused()
+            with patch.dict(self.options, arm64_imagebuilder=self.options["amd64_imagebuilder"]):
+                refused()
+            bad = self.options["arm64_imagebuilder"]
+            original = bad.read_bytes()
+            bad.write_bytes(APKPairCLI().image_tar("arm64", link="../bin/unrelated"))
+            with patch.dict(preview.pair.OFFICIAL, arm64=(bad.name, pair.native.digest(bad))):
+                refused()
+            bad.write_bytes(original)
+            self.assertFalse(calls)
+            for fault in ("empty", "alias"):
+                refused()
+            fault = None
+            with patch.object(preview.apk, "MAX_APK", len(b"simulated opaque package")):
+                refused()
+            reader.assert_not_called()
+            for fault in ("changed", "wrong-size-init", "missing-doc", "wrong-mode-init",
+                          "traversal", "large-metadata"):
+                with self.subTest(fault=fault):
+                    refused()
+            fault = None
+            calls.clear()
+            text = self.transferred_cli(preview)
+            self.assertEqual(calls, ["linux-amd64", "linux-arm64"])
+            receipt = self.output/"review/UNSIGNED.json"
+            self.assertEqual(text.split(), ["unsigned_openwrt_apks_sha256", pair.native.digest(receipt)])
+            self.assertFalse(json.loads(receipt.read_bytes())["signed"])
+            self.assertTrue(all(p.stat().st_mode & 0o777 == 0o600 for p in self.output.rglob("*") if p.is_file()))
+            files = {p.name for p in self.output.rglob("*") if p.is_file()}
+            self.assertEqual(files, {"happy-1.2.3-r1-x86_64.apk","happy-1.2.3-r1-aarch64_generic.apk","UNSIGNED.json"})
+
     def test_fresh_pair_input_turnover_blocks_publication(self):
         root = self.fresh_archives()
         archive = root/"linux-amd64/happy.tar.gz"
