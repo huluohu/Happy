@@ -90,12 +90,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("version")
     parser.add_argument("architecture", choices=("amd64", "arm64"))
-    parser.add_argument("--sha256", required=True, help="independently reviewed SHA-256 of this ABI2 archive")
+    parser.add_argument("--sha256", required=True, action="append", help="independently reviewed SHA-256 of this ABI2 archive")
     parser.add_argument("--https", action="store_true", help="require the separate loopback HTTPS profile")
     args = parser.parse_args()
+    if len(args.sha256) != 1:
+        parser.error("repeated --sha256")
     build.PRIVATE_METADATA = True
     try:
-        print(json.dumps(verify(args.version, args.architecture, args.sha256, https=args.https), sort_keys=True))
+        print(json.dumps(verify(args.version, args.architecture, args.sha256[0], https=args.https), sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, EOFError, RecursionError, tarfile.TarError,
             subprocess.CalledProcessError):
         parser.exit(1, "Restart verification refused: check the candidate pin, source and build evidence\n")

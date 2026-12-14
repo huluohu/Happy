@@ -99,10 +99,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("version")
     parser.add_argument("architecture", choices=("amd64", "arm64"))
-    parser.add_argument("--source", required=True, help="reviewed full Git commit SHA")
+    parser.add_argument("--source", required=True, action="append", help="reviewed full Git commit SHA")
     args = parser.parse_args()
+    if len(args.source) != 1:
+        parser.error("repeated --source")
     build.PRIVATE_METADATA = True
     try:
-        print(json.dumps(prepare(args.version, args.architecture, args.source), sort_keys=True))
+        print(json.dumps(prepare(args.version, args.architecture, args.source[0]), sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
         parser.exit(1, "Preparation refused: check source, toolchain, fresh outputs and build evidence\n")
