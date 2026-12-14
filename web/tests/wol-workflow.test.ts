@@ -1577,3 +1577,168 @@ for (const stage of [
     },
   );
 }
+
+for (const mismatch of [
+  "offline",
+  "id",
+  "time",
+  "actor",
+  "session",
+  "owner",
+  "identity",
+  "write-blocked",
+  "authority",
+  "late",
+] as const) {
+  test(
+    "lost WoL reply: temporary discovery cannot seal a job on " + mismatch,
+    async () => {
+      let retry = false;
+      const late = Promise.withResolvers<any>();
+      const candidate = { ...job(), id: "7".repeat(48), actor: "public-actor" };
+      const original = { ...job(), actor: "public-actor" };
+      const typed = {
+        ...candidate,
+        status: "succeeded",
+        code: "wol_socket_accepted",
+      };
+      const x = await uncertainSend((path) => {
+        if (path === "state") {
+          const state = {
+            ...x.v.props.state,
+            jobs: [retry ? original : candidate],
+          };
+          if (!retry) {
+            if (mismatch === "session") state.sessionStamp = "4".repeat(64);
+            if (mismatch === "owner") state.ownerStamp = "5".repeat(64);
+            if (mismatch === "identity") state.identityVersion++;
+            if (mismatch === "write-blocked") state.writeBlocked = true;
+            if (mismatch === "authority") state.canManageAccounts = false;
+          }
+          return state;
+        }
+        if (path === "wol/send-result") {
+          if (retry)
+            return {
+              job: {
+                ...original,
+                status: "succeeded",
+                code: "wol_socket_accepted",
+              },
+              deviceState: "unverified",
+            };
+          if (mismatch === "offline")
+            return Promise.reject(Error("interrupted"));
+          if (mismatch === "late") return late.promise;
+          if (mismatch === "id") typed.id = original.id;
+          if (mismatch === "time") typed.at = "2026-11-10T00:00:00Z";
+          if (mismatch === "actor") typed.actor = "other-public-actor";
+          return { job: typed, deviceState: "unverified" };
+        }
+      });
+      const { h, v, calls } = x;
+      const recoveries: any[] = [];
+      v.props.onRecovery = (r: any) => recoveries.push(r);
+      await flush();
+      const check = h.id("wol-check-original").props.onClick();
+      if (mismatch === "late") {
+        await flush();
+        v.props.active = false;
+        await flush();
+        late.resolve({ job: typed, deviceState: "unverified" });
+      }
+      await check;
+      v.props.active = true;
+      await flush();
+      assert.ok(
+        recoveries.every((r) => r?.send?.jobId === "" && r.send.at === ""),
+      );
+      assert.ok(h.id("wol-cancel-check"));
+      assert.equal(h.id("wol-send-synthetic").props.disabled, true);
+      if (
+        ["session", "owner", "identity", "write-blocked", "authority"].includes(
+          mismatch,
+        )
+      )
+        assert.equal(
+          calls.some((c) => c.path === "wol/send-result"),
+          false,
+        );
+      retry = true;
+      await h.id("wol-check-original").props.onClick();
+      await flush();
+      assert.equal(calls.at(-1)?.body.jobId, original.id);
+      assert.equal(h.id("wol-send-synthetic").props.disabled, false);
+      assert.equal(
+        calls.filter((c) => c.path === "wol/send-execute").length,
+        1,
+      );
+      assert.ok(
+        !calls.some((c) => c.path === "cancel" || c.path === "wol/send-cancel"),
+      );
+    },
+  );
+}
+
+test("an observed WoL job cannot later become absence proof when the typed lookup failed", async () => {
+  let seen = false;
+  const x = await uncertainSend((path) => {
+    if (path === "state") {
+      const jobs = seen ? [] : [job()];
+      seen = true;
+      return { ...x.v.props.state, jobs };
+    }
+    if (path === "wol/send-result") return Promise.reject(Error("offline"));
+  });
+  await x.h.id("wol-check-original").props.onClick();
+  await flush();
+  await x.h.id("wol-cancel-check").props.onClick();
+  await flush();
+  assert.ok(x.h.id("wol-check-original"));
+  assert.equal(x.h.id("wol-send-synthetic").props.disabled, true);
+  assert.ok(!x.h.nodes().some((n) => n.text === messages.en.wolNotAdmitted));
+});
+
+test("WoL cancellation cannot seal a typed result with a different public actor", async () => {
+  const { h, v, calls } = await uncertainSend((path) =>
+    path === "wol/send-result"
+      ? {
+          job: {
+            ...job("succeeded", "wol_socket_accepted"),
+            actor: "different",
+          },
+          deviceState: "unverified",
+        }
+      : undefined,
+  );
+  v.props.state.jobs = [job()];
+  await flush();
+  await h.id("wol-cancel-check").props.onClick();
+  await flush();
+  assert.ok(h.id("wol-cancel-check"));
+  assert.equal(h.id("wol-send-synthetic").props.disabled, true);
+  assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 1);
+});
+
+test("WoL: a running typed result cannot move to a different public actor", async () => {
+  const { h, calls } = setup((path) =>
+    path === "wol/send-result"
+      ? {
+          job: { ...job("succeeded", "wol_socket_accepted"), actor: "other" },
+          deviceState: "unverified",
+        }
+      : undefined,
+  );
+  await h.id("wol-send-synthetic").props.onClick();
+  await flush();
+  await h
+    .nodes()
+    .find((n) => n.type === "button" && n.text === messages.en.execute)!
+    .props.onClick();
+  await flush();
+  await h.id("wol-check-original").props.onClick();
+  await flush();
+  assert.equal(h.id("wol-send-synthetic").props.disabled, true);
+  assert.ok(h.nodes().some((n) => n.text === messages.en.wolSending));
+  assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 1);
+});

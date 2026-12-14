@@ -95,6 +95,7 @@ const configPlan = ref<Plan | null>(null),
 const cancelOrigin = ref<{
   owner: WOLCancellationOwner;
   context: WOLReadContext;
+  observed?: boolean;
 } | null>(null);
 const canCancelCheck = computed(
   () =>
@@ -599,6 +600,23 @@ async function cancel() {
     }
   }
 }
+// State and the typed result use the same public actor, not the private
+// actor from preview. A state candidate is never itself a receipt.
+async function readSendResult(c: WOLReadContext, candidate?: Job) {
+  const lookup = !c.jobId && candidate
+    ? { ...c, jobId: candidate.id, at: candidate.at }
+    : c;
+  const actor = candidate?.actor;
+  if (candidate && (!actor || candidate.id !== lookup.jobId || candidate.at !== lookup.at))
+    throw new APIError("wol_receipt_invalid");
+  const receipt = wolReceipt(
+    lookup,
+    await api<unknown>("wol/send-result", { jobId: lookup.jobId }),
+  );
+  if (!receipt || (candidate && receipt.job.actor !== actor))
+    throw new APIError("wol_receipt_invalid");
+  return receipt;
+}
 async function cancelAndCheck() {
   if (
     !canCancelCheck.value ||
@@ -648,18 +666,16 @@ async function cancelAndCheck() {
     const found = wolDiscover(c, jobs);
     if (found) {
       // A retained intent must use the original sealed typed read, not absence proof.
-      const r = wolReceipt(
-        c,
-        await api<unknown>("wol/send-result", { jobId: found.id }),
-      );
+      origin.observed = true;
+      const r = await readSendResult(c, found);
       if (!current()) return;
-      if (!r || r.job.id !== found.id || r.job.at !== found.at)
-        throw new APIError("wol_receipt_invalid");
-      approval.accept(r.job);
+      if (!approval.accept(r.job)) throw new APIError("wol_receipt_invalid");
       result.value = r.job;
       review.value = r.unknownReview ?? null;
       if (r.job.code === "persistence_uncertain") fenced.value = true;
     } else {
+      // Missing after a previously observed admission is conflicting evidence.
+      if (origin.observed) throw new APIError("wol_receipt_invalid");
       approval.clear();
       cancelOrigin.value = null;
       review.value = null;
@@ -698,13 +714,8 @@ async function checkOriginal(j?: Job) {
       const c = wolHistoricalContext(j);
       if (!c) throw new APIError("wol_receipt_invalid");
       inspected.value = null;
-      const r = wolReceipt(
-        c,
-        await api<unknown>("wol/send-result", { jobId: c.jobId }),
-      );
+      const r = await readSendResult(c, j);
       if (!alive || g !== generation || !props.active) return;
-      if (!r || r.job.actor !== j.actor)
-        throw new APIError("wol_receipt_invalid");
       if (
         !configuration.value &&
         !unresolved.value &&
@@ -732,27 +743,41 @@ async function checkOriginal(j?: Job) {
       return;
     }
     if (j && j.planId === approval.context?.planId) {
-      if (!wolDiscover(approval.context, props.state.jobs))
+      if (wolDiscover(approval.context, props.state.jobs) !== j)
         throw new APIError("wol_receipt_invalid");
     }
     const c = approval.context;
     if (!c) return;
+    let candidate: Job | undefined;
     if (!c.jobId) {
-      const state = await api<State>("state");
+      const state = await api<State>("state", undefined, undefined, "wol-state");
       if (!alive || g !== generation) return;
+      const current = props.state;
+      if (
+        !/^[0-9a-f]{64}$/.test(current.sessionStamp ?? "") ||
+        state.sessionStamp !== current.sessionStamp ||
+        !/^[0-9a-f]{64}$/.test(current.ownerStamp ?? "") ||
+        state.ownerStamp !== current.ownerStamp ||
+        !Number.isSafeInteger(current.identityVersion) ||
+        (current.identityVersion ?? 0) < 1 ||
+        state.identityVersion !== current.identityVersion ||
+        state.canManageAccounts !== current.canManageAccounts ||
+        state.canWrite !== current.canWrite ||
+        state.writeBlocked !== false
+      )
+        throw new APIError("wol_receipt_invalid");
       const found = wolDiscover(c, state.jobs);
       if (!found) throw new APIError("wol_receipt_invalid");
-      c.jobId = found.id;
-      c.at = found.at;
-      publish();
+      if (cancelOrigin.value) cancelOrigin.value.observed = true;
+      if (j && (found.id !== j.id || found.at !== j.at || found.actor !== j.actor))
+        throw new APIError("wol_receipt_invalid");
+      candidate = found;
     }
-    const r = wolReceipt(
-      c,
-      await api<unknown>("wol/send-result", { jobId: c.jobId }),
-    );
-    if (!r) throw new APIError("wol_receipt_invalid");
+    if (j && result.value && j.actor !== result.value.actor)
+      throw new APIError("wol_receipt_invalid");
+    const r = await readSendResult(c, candidate ?? j ?? result.value ?? undefined);
     if (alive && g === generation) {
-      approval.accept(r.job);
+      if (!approval.accept(r.job)) throw new APIError("wol_receipt_invalid");
       result.value = r.job;
       review.value = writable.value ? (r.unknownReview ?? null) : null;
       if (r.job.code === "persistence_uncertain") fenced.value = true;
