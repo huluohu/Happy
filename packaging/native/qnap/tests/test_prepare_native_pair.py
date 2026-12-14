@@ -1,5 +1,6 @@
 """Synthetic Go records and helper compile; real QDK project generation only."""
 import argparse
+import ctypes
 import importlib.util
 import io
 import json
@@ -458,6 +459,134 @@ class NativePair(unittest.TestCase):
         self.assertEqual({row["architecture"] for row in receipt["artifacts"]}, set(pair.TARGETS.values()))
         for row in receipt["artifacts"]:
             self.assertEqual(row["sha256"], fixture.digest(Path(row["path"]).read_bytes()))
+
+    def test_pair_receipt_preserves_replaced_work_before_publish(self):
+        tool, args = self.fixture_pair()
+        original = tool["check"]["qdk_pair"]
+        saved = self.f.root/"retained-before"
+        markers = []
+        def change(proof):
+            original(proof)
+            work, = self.f.root.glob(".qnap-pair-*")
+            work.rename(saved)
+            work.mkdir(mode=0o700)
+            markers.append(work/"keep")
+            markers[0].write_bytes(b"other")
+        with patch.dict(tool["check"], qdk_pair=change), \
+             patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture), \
+             self.assertRaises((ValueError, OSError)):
+            tool["build"](args)
+        self.assertFalse(args.output.exists())
+        self.assertEqual(len(list((saved/"pair").glob("*.qpkg"))), 2)
+        self.assertTrue(markers[0].exists())
+        self.assertEqual(markers[0].read_bytes(), b"other")
+
+    def test_pair_receipt_preserves_replaced_work_after_publish(self):
+        tool, args = self.fixture_pair()
+        saved = self.f.root/"retained-after"
+        real = pair.os.fsync
+        markers = []
+        def change(fd):
+            if args.output.exists() and not markers:
+                work, = self.f.root.glob(".qnap-pair-*")
+                work.rename(saved)
+                work.mkdir(mode=0o700)
+                markers.append(work/"keep")
+                markers[0].write_bytes(b"other")
+            return real(fd)
+        with patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture), \
+             patch.object(pair.os, "fsync", side_effect=change), self.assertRaises((ValueError, OSError)):
+            tool["build"](args)
+        self.assertEqual(len(list(args.output.iterdir())), 3)
+        self.assertEqual(list(saved.iterdir()), [])
+        self.assertTrue(markers[0].exists())
+        self.assertEqual(markers[0].read_bytes(), b"other")
+
+    def test_pair_receipt_retains_verified_publication(self):
+        tool, args = self.fixture_pair()
+        with patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture):
+            pin = tool["build"](args)
+        self.assertEqual(pin, fixture.digest((args.output/"qnap-pair.json").read_bytes()))
+        self.assertEqual(args.output.stat().st_mode & 0o7777, 0o700)
+        self.assertEqual(list(self.f.root.glob(".qnap-pair-*")), [])
+        self.assertEqual(len(list(args.output.iterdir())), 3)
+        self.assertTrue(all(p.stat().st_mode & 0o7777 == 0o600 for p in args.output.iterdir()))
+        verified = tool["verify_received"](argparse.Namespace(
+            pair=args.output/"qnap-pair.json", receipt_sha256=pin, revision=fixture.REV, tree=fixture.TREE,
+            amd64_sha256=self.args.x86_64, arm64_sha256=self.args.arm_64, version="1.0.0", minimum_qts="5.2.0",
+            review_dir=args.review_dir, x86_64=args.x86_64, arm_64=args.arm_64))
+        self.assertEqual(verified["status"], "unsigned-pair-reviewed-inputs-only")
+        self.assertFalse(verified["releaseApproved"])
+
+    def test_pair_receipt_refuses_identical_prepublication_replacement(self):
+        tool, args = self.fixture_pair()
+        original = tool["check"]["qdk_pair"]
+        def change(proof):
+            original(proof)
+            first, = self.f.root.glob(".qnap-pair-*/pair/Happy_1.0.0_x86_64.qpkg")
+            moved = first.rename(self.f.root/"first.qpkg")
+            first.write_bytes(moved.read_bytes())
+            first.chmod(0o600)
+        with patch.dict(tool["check"], qdk_pair=change), \
+             patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture), self.assertRaises(ValueError):
+            tool["build"](args)
+        self.assertFalse(args.output.exists())
+
+    def test_pair_receipt_failed_sync_does_not_confirm(self):
+        tool, args = self.fixture_pair()
+        real = pair.os.fsync
+        for late in (False, True):
+            args.output = self.f.root/("sync-"+str(late))
+            def sync(fd):
+                if late and args.output.exists():
+                    raise OSError("parent sync failed")
+                if not late and Path("/proc/self/fd",str(fd)).readlink().name == "qnap-pair.json":
+                    raise OSError("receipt sync failed")
+                return real(fd)
+            with self.subTest(late=late), patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture), \
+                 patch.object(pair.os, "fsync", side_effect=sync):
+                with self.assertRaisesRegex(OSError, "sync failed"):
+                    tool["build"](args)
+                self.assertEqual(args.output.exists(), late)
+                if late:
+                    self.assertEqual(len(list(args.output.iterdir())), 3)
+
+    def test_pair_receipt_unconfirmed_late_changes_preserve_output(self):
+        tool, args = self.fixture_pair()
+        real = ctypes.CDLL(None, use_errno=True).renameat2
+        real.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        real.restype = ctypes.c_int
+        for case in ("receipt", "amd64", "arm64", "other", "directory"):
+            args.output = self.f.root/("late-"+case)
+            def change(*argv):
+                self.assertEqual(real(*argv), 0)
+                if case == "directory":
+                    args.output.rename(self.f.root/"original-pair")
+                    args.output.mkdir(mode=0o700)
+                    (args.output/"keep").write_bytes(b"other")
+                elif case == "receipt":
+                    (args.output/"qnap-pair.json").write_bytes(b"{}")
+                elif case == "other":
+                    (args.output/"keep").write_bytes(b"other")
+                elif case == "amd64":
+                    (args.output/"Happy_1.0.0_x86_64.qpkg").chmod(0o644)
+                else:
+                    path = args.output/"Happy_1.0.0_arm_64.qpkg"
+                    prior = path.rename(self.f.root/"kept-arm64")
+                    path.write_bytes(prior.read_bytes())
+                    path.chmod(0o600)
+                return 0
+            with self.subTest(case=case), patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture), \
+                 patch.object(ctypes, "CDLL") as lib:
+                lib.return_value.renameat2.side_effect = change
+                with self.assertRaises((ValueError, OSError)):
+                    tool["build"](args)
+                lib.return_value.renameat2.assert_called_once()
+                self.assertTrue(args.output.is_dir())
+                if case in ("directory", "other"):
+                    self.assertEqual((args.output/"keep").read_bytes(), b"other")
+                if case == "receipt":
+                    self.assertEqual((args.output/"qnap-pair.json").read_bytes(), b"{}")
 
     def test_review_to_pair_to_join_with_fixture_vendor(self):
         tool, args = self.fixture_pair()

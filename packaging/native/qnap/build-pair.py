@@ -4,10 +4,12 @@ import argparse
 from contextlib import ExitStack
 import stat
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
+import secrets
 import subprocess
 import sys
 import tarfile
@@ -115,6 +117,87 @@ def build(args):
         return build_pair(args, received)
 
 
+class PairPublication:
+    """Keep the two verified QPKGs and their original receipt through rename."""
+
+    def __init__(self, output, stack):
+        self.output, self.stack = output, stack
+        flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+        self.parent = self.open(output.parent, flags)
+        self.work_name = ".qnap-pair-" + secrets.token_hex(4)
+        self.stage = output.parent/self.work_name/"pair"
+        self.check_parent()
+        os.mkdir(self.work_name, 0o700, dir_fd=self.parent)
+        self.work = self.open(self.work_name, flags, self.parent)
+        self.check_work()
+        os.mkdir(self.stage.name, 0o700, dir_fd=self.work)
+        self.directory = self.open(self.stage.name, flags, self.work)
+        self.files = {}
+
+    def check_parent(self):
+        info = os.fstat(self.parent)
+        path = self.output.parent
+        need(not info.st_mode & 0o022 and path.resolve(strict=True) == path
+             and os.path.samestat(info, path.lstat()), "QNAP pair parent changed")
+
+    def check_work(self):
+        self.check_parent()
+        info = os.fstat(self.work)
+        need(stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.geteuid()
+             and os.path.samestat(info, os.stat(self.work_name, dir_fd=self.parent, follow_symlinks=False)),
+             "QNAP pair work directory changed")
+
+    def finish(self):
+        # Never recursively clean a private staging path, even on failure.
+        # Only discard the original, now-empty shell after positive readback.
+        need(not os.listdir(self.work), "unexpected QNAP pair work files")
+        self.check_work()
+        os.rmdir(self.work_name, dir_fd=self.parent)
+
+    def open(self, path, flags, parent=None):
+        fd = os.open(path, flags | os.O_CLOEXEC, dir_fd=parent)
+        self.stack.callback(os.close, fd)
+        return fd
+
+    def retain(self, name, pin, limit):
+        fd = self.open(name, os.O_PATH | os.O_NOFOLLOW, self.directory)
+        info = os.fstat(fd)
+        need(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+             and info.st_uid == os.geteuid() and info.st_nlink == 1 and 0 < info.st_size <= limit,
+             "unexpected QNAP pair member")
+        self.files[name] = fd, qdk.stamp(info), pin
+
+    def current(self, path):
+        for name, (fd, before, _) in self.files.items():
+            need(qdk.stamp(os.fstat(fd)) == before ==
+                 qdk.stamp(os.stat(name, dir_fd=self.directory, follow_symlinks=False)),
+                 "QNAP pair member changed")
+        info = os.fstat(self.directory)
+        need(set(os.listdir(self.directory)) == set(self.files) and len(self.files) == 3
+             and stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.geteuid()
+             and path.resolve(strict=True) == path and os.path.samestat(info, path.lstat()),
+             "QNAP pair directory changed")
+        self.check_work()
+
+    def verify(self, path):
+        self.current(path)
+        for fd, before, pin in self.files.values():
+            # Read only the held inode. Never derive a fresh approval from
+            # a replacement under the public output path.
+            with open(f"/proc/self/fd/{fd}", "rb") as stream:
+                info = os.fstat(stream.fileno())
+                need(qdk.stamp(info) == before, "QNAP pair member changed")
+                remaining = info.st_size
+                digest = hashlib.sha256()
+                while remaining:
+                    chunk = stream.read(min(remaining, 1 << 20))
+                    need(chunk, "incomplete QNAP pair member")
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                need(not stream.read(1) and digest.hexdigest() == pin, "QNAP pair content differs")
+        self.current(path)
+
+
 def build_pair(args, received):
     output, reviews = args.output, args.review_dir
     qdk.output_path(output)
@@ -171,14 +254,15 @@ def build_pair(args, received):
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
-    with tempfile.TemporaryDirectory(prefix=".qnap-pair-", dir=output.parent) as tmp:
-        stage = Path(tmp)/"pair"
-        stage.mkdir(mode=0o700)
+    with ExitStack() as held:
+        pair = PairPublication(output, held)
+        stage = pair.stage
         rows, proof = [], []
         for arch, request in inputs.items():
             name = f"Happy_{common[0]}_{request.qdk_arch}.qpkg"
             request.output = stage/name
             pin = builder.build(request)
+            pair.retain(name, pin, 142 << 20)
             row = dict(platform="qnap", architecture=arch, qdkFormat="native-fresh-pair-v1",
                        path=str(request.output), sha256=pin)
             proof.append(check["artifact"](row, revision, tree, hashes[arch], None))
@@ -186,16 +270,32 @@ def build_pair(args, received):
             rows.append(row)
         check["qdk_pair"](proof)
         need(native.source_identity() == source, "source changed during QDK build")
-        receipt = stage/"qnap-pair.json"
-        receipt.write_bytes(native.json_bytes(dict(source=revision, tree=tree, binaries=hashes, artifacts=rows)))
-        receipt.chmod(0o600)
-        for row in rows:
-            need(check["sha"](stage/Path(row["path"]).name) == row["sha256"], "package changed before publication")
+        receipt = "qnap-pair.json"
+        raw = native.json_bytes(dict(source=revision, tree=tree, binaries=hashes, artifacts=rows))
+        pin = qdk.digest(raw)
+        fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=pair.directory)
+        with os.fdopen(fd, "wb") as stream:
+            need(stream.write(raw) == len(raw), "incomplete QNAP receipt")
+            stream.flush()
+            os.fchmod(fd, 0o600)
+            pair.retain(receipt, pin, 65536)
+            need(os.path.samestat(os.fstat(fd), os.fstat(pair.files[receipt][0])), "receipt replaced")
+            os.fsync(fd)
+        os.fsync(pair.directory)
+        pair.verify(stage)
         if received is not None:
             received.check()
+        pair.current(stage)
         # One publication; never replace a competing output, even an empty directory.
-        if rename(-100, os.fsencode(stage), -100, os.fsencode(output), 1) != 0:
+        if rename(pair.work, os.fsencode(stage.name), pair.parent, os.fsencode(output.name), 1) != 0:
             raise OSError(ctypes.get_errno(), "QNAP pair requires renameat2(RENAME_NOREPLACE)")
+        os.fsync(pair.parent)
+        pair.verify(output)
+        if received is not None:
+            received.check()
+        pair.current(output)
+        pair.finish()
+        return pin
 
 
 class StoreOnce(argparse.Action):
@@ -314,8 +414,7 @@ if __name__ == "__main__":
         print(json.dumps(report, sort_keys=True))
         raise SystemExit(0)
     try:
-        build(args)
-        print("qnap_pair_sha256", check["sha"](args.output/"qnap-pair.json"))
+        print("qnap_pair_sha256", build(args))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, EOFError, RecursionError,
             tarfile.TarError, subprocess.SubprocessError) as error:
-        raise SystemExit(f"QNAP pair refused: {error}") from None
+        raise SystemExit(f"QNAP pair refused or output unconfirmed ({type(error).__name__}); preserve any output for review.") from None
