@@ -57,6 +57,22 @@ class RestoreStatePreflightTests(unittest.TestCase):
                 index.write_bytes(b"opaque fixture index")
                 registration.chmod(0o600)
                 index.chmod(0o600)
+            if fault == "old-registration":
+                registration.touch()
+            if fault == "old-local-library":
+                (state / "private-folders-v1").mkdir()
+            if fault == "old-media-library":
+                media.mkdir()
+            if fault == "registration-link":
+                registration.symlink_to(root / "absent")
+            if fault == "local-link":
+                (state / "private-folders-v1").symlink_to(root / "absent")
+            if fault == "media-link":
+                media.symlink_to(root / "absent")
+            if fault == "unrelated":
+                (media.parent / "lost+found").mkdir()
+                (media.parent / "notes.txt").write_text("retained")
+                (state / "password-policy.json").touch()
             if fault == "folder-registration-missing":
                 registration.unlink()
             if fault == "folder-index-missing":
@@ -116,6 +132,9 @@ verify_stock_package_arch() {
     fi
     if [ "${QA_PENDING_LATE:-}" = yes ] && [ -e "$QA_MOUNT_CALLS" ]; then
         printf '%s' 'synthetic never read' > "$QA_PENDING_PATH"
+    fi
+    if [ "$QA_ACTIVATION" = media-late ] && [ -e "$QA_MOUNT_CALLS" ]; then
+        mkdir "${QA_INDEX_PATH%/*}"
     fi
     if [ "${QA_INDEX_REPLACE_LATE:-}" = yes ] && [ -e "$QA_MOUNT_CALLS" ]; then
         cp -p "$QA_INDEX_PATH" "$QA_INDEX_PATH-new"
@@ -318,6 +337,19 @@ stat() {
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("restored file library", result.stderr)
+
+    def test_first_install_rejects_preexisting_library_paths_before_enrollment(self):
+        for arch in ("x86_64", "aarch64"):
+            for pin in (None, "exact"):
+                for fault in ("old-registration", "old-local-library", "old-media-library",
+                              "registration-link", "local-link", "media-link", "media-late"):
+                    with self.subTest(arch=arch, pin=pin, fault=fault):
+                        result = self.invoke(fault, recover=False, arch=arch, elf=pin)
+                        self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                        self.assertIn("file library", result.stderr)
+                allowed = self.invoke("unrelated", recover=False, arch=arch, elf=pin)
+                self.assertEqual(allowed.returncode, 0, allowed.stderr)
+                self.assertIn("first-install preflight passed", allowed.stdout)
 
     def test_first_install_refuses_an_unfinished_enrollment_even_without_a_marker(self):
         for fault in ("pending", "pending-alias", "pending-late"):

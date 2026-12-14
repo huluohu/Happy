@@ -201,13 +201,12 @@ receipt() (
 	[ "${pin:-$sum}" = "$sum" ] && echo "$sum"
 )
 
-first_enrollment_clear() {
-	path=$1/state.json.identity-pending
-	[ ! -e "$path" ] && [ ! -L "$path" ] ||
-		refuse 'unfinished local identity enrollment; do not initialize again'
-	path=$1/state.json.identity-required
-	[ ! -e "$path" ] && [ ! -L "$path" ] ||
-		refuse 'already enrolled; do not run first initialization again'
+absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+fresh() {
+	absent "$1/state.json.identity-pending" || refuse 'unfinished enrollment'
+	absent "$1/state.json.identity-required" || refuse 'already enrolled'
+	absent "$1/file-folders-enrolled-v1.json" && absent "$1/private-folders-v1" &&
+		absent "$2/private-files-v1" || refuse 'old file library'
 }
 
 restored_enrollment_custody() (
@@ -329,7 +328,7 @@ if [ "$check_mode" = split-recovery ]; then
 	lib_id="$(restored_files "$state" "$files" "$uid" "$gid")" ||
 		refuse 'restored file library is missing or unsafe'
 else
-	first_enrollment_clear "$state"
+	fresh "$state" "$files"
 fi
 verify_stock_package_arch "$abi" || refuse 'stock APK package architecture changed during inspection'
 recheck() {
@@ -359,7 +358,7 @@ if [ "$check_mode" = split-recovery ]; then
 	fi
 	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"
 else
-	first_enrollment_clear "$state"
+	fresh "$state" "$files"
 	[ "$(happy_split_uci disabled)" = disabled ] ||
 		refuse 'committed or effective activation changed during inspection'
 	mounts_ok
