@@ -213,6 +213,86 @@ class NativeHandoff(unittest.TestCase):
         self.options = dict(native_version="v1", revision=self.source["sourceCommit"], sha256=digest)
         return binary
 
+    def transferred(self, arch):
+        binary = self.product(arch)
+        row = json.loads(self.record.read_text())
+        old = self.root.parent/"absent"/binary.relative_to(self.root)
+        self.assertFalse(old.exists())
+        row.update(path=str(old), command=["sh", "scripts/go.sh", "build", "-trimpath",
+                   "-buildvcs=true", "-ldflags", "-s -w", "-o", str(old), "./cmd/happy"],
+                   format="happy-native-build-verification-v2", webDistSHA256="c"*64)
+        self.record.write_text(json.dumps(row))
+        return binary, entry.native.digest(self.record)
+
+    def test_transferred_single_product_cli_fresh_and_upgrade(self):
+        for arch, upgrade in (("amd64", False), ("arm64", True)):
+            with self.subTest(arch=arch):
+                binary, pin = self.transferred(arch)
+                options = dict(self.options, transferred_product_sha256=pin)
+                if upgrade:
+                    options.update(self.predecessor(arch))
+                args = [str(entry_path), "--target", "linux-"+arch, "--output", str(self.output)]
+                for key, value in options.items():
+                    args.extend(("--" + key.replace("_", "-"), str(value)))
+                with mock.patch.object(sys, "argv", args):
+                    entry.main()
+                self.metadata.assert_called_with(["sh", "scripts/go.sh", "version", "-m", str(binary)],
+                                                 cwd=entry.native.ROOT, text=True)
+                with tarfile.open(self.output) as tar:
+                    name = "payload/happy" if upgrade else "usr/sbin/happy"
+                    self.assertEqual(tar.extractfile(name).read(), binary.read_bytes())
+                    self.assertEqual(json.load(tar.extractfile("manifest.json"))["deviceQualification"], "not-run")
+                self.output.unlink()
+        self.run.assert_not_called()
+
+    def test_transferred_record_cannot_replace_approval_or_source(self):
+        binary, pin = self.transferred("amd64")
+        def refuse(**opts):
+            with self.assertRaises(ValueError):
+                entry.build("linux-amd64", self.output, **opts)
+            self.assertFalse(self.output.exists())
+        refuse(**self.options)
+        refuse(transferred_product_sha256=pin)
+        refuse(**self.options, transferred_product_sha256=self.options["sha256"])
+        refuse(**dict(self.options, sha256="f"*64), transferred_product_sha256=pin)
+        alias = binary.with_name("linked")
+        alias.hardlink_to(binary)
+        refuse(**self.options, transferred_product_sha256=pin)
+        alias.unlink()
+        row = json.loads(self.record.read_text())
+        for key, wrong in (("sourceTree","d"*40), ("sourceCommit","e"*40), ("sourceDateEpoch", 124),
+                           ("command", ["fixture"]), ("path", row["path"].replace("amd64", "arm64")),
+                           ("path", row["path"].replace("-v1-", "-v2-"))):
+            altered = dict(row, **{key: wrong})
+            if key == "path":
+                altered["command"] = [wrong if x == row["path"] else x for x in row["command"]]
+            self.record.write_text(json.dumps(altered))
+            refuse(**self.options, transferred_product_sha256=entry.native.digest(self.record))
+        self.record.write_text(json.dumps(row))
+        self.assertEqual(entry.native.digest(self.record), pin)
+        def swap():
+            if self.read.call_count == 2:
+                other = binary.with_name("replacement")
+                other.write_bytes(binary.read_bytes())
+                other.replace(binary)
+            return self.source
+        self.read.reset_mock()
+        self.read.side_effect = swap
+        refuse(**self.options, transferred_product_sha256=pin)
+        self.assertEqual(self.read.call_count, 2)
+        self.run.assert_not_called()
+
+    def test_transferred_upgrade_requires_distinct_predecessor_approval(self):
+        _, pin = self.transferred("arm64")
+        old = self.predecessor("arm64")
+        for case in (dict(old, upgrade_from=pin), dict(old, upgrade_from="0"*64),
+                     dict(old, installed_init=None)):
+            with self.assertRaises(ValueError):
+                entry.build("linux-arm64", self.output, transferred_product_sha256=pin,
+                            **self.options, **case)
+            self.assertFalse(self.output.exists())
+        self.run.assert_not_called()
+
     def test_reuse_cli_reads_real_archive_for_each_target_without_recompiling(self):
         for arch in ("amd64", "arm64"):
             binary = self.product(arch)

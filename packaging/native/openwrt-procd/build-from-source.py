@@ -95,14 +95,18 @@ def build_frontend(web):
 
 
 def build(target, output, *, native_version=None, revision=None, sha256=None,
-          upgrade_from=None, installed_binary=None, installed_init=None, installed_split_reader=None):
+          transferred_product_sha256=None, upgrade_from=None, installed_binary=None, installed_init=None, installed_split_reader=None):
     copies = installed_binary, installed_init, installed_split_reader
     upgrade = any(value is not None for value in (upgrade_from, *copies))
     if upgrade:
         native.require(native_version and revision and sha256 and all(copies) and upgrade_from
                        and stage.SHA256.fullmatch(upgrade_from) and upgrade_from != sha256,
                        "An upgrade requires the verified native build, distinct old ELF SHA-256 and all three copies")
-    reuse = any(value is not None for value in (native_version, revision, sha256))
+    pin = transferred_product_sha256
+    if pin is not None:
+        native.require(stage.SHA256.fullmatch(pin) and pin not in ("0"*64, sha256, upgrade_from),
+                       "Expected a separate approved SHA-256 of the transferred product record")
+    reuse = any(value is not None for value in (native_version, revision, sha256, pin))
     if reuse:
         native.require(native_version and revision and sha256,
                        "Supply --native-version, --revision and --sha256 together")
@@ -127,7 +131,14 @@ def build(target, output, *, native_version=None, revision=None, sha256=None,
             for path in (record, binary):
                 native.require(path.resolve(strict=True) == path, "Expected canonical native inputs")
                 pins.append((path, stage.input_stamp(path.lstat())))
-            product = native.verified_program(ROOT, native_version, arch, "product", source)
+            if pin is None:
+                product = native.verified_program(ROOT, native_version, arch, "product", source)
+            else:
+                # As in OpenWrt pair packaging, authenticate the producer's
+                # original record but never dereference its historical path.
+                for path in (record, binary):
+                    native.OpenWrtProducts.stamp(path)
+                product = native._verified_program(ROOT, native_version, arch, "product", source, pin)
             native.require(product["sha256"] == sha256, "Native product differs from approved digest")
             native.require(Path(product["path"]) == binary, "Native product path changed")
             approved = sha256
@@ -180,6 +191,9 @@ def main():
     group.add_argument("--native-version", action=NativeInput, help="Version label passed to scripts/package.sh")
     group.add_argument("--revision", action=NativeInput, help="Independently reviewed full Git commit")
     group.add_argument("--sha256", action=NativeInput, help="Approved SHA-256 of the selected architecture's Happy ELF")
+    parser.add_argument("--transferred-product-sha256", action=NativeInput,
+                        help="Reuse from another checkout: approved SHA-256 of this target's original product JSON; "
+                             "requires --native-version, --revision and --sha256")
     upgrade = parser.add_argument_group(
         "Unsigned program-only upgrade (requires all native options and all four inputs; does not install)")
     upgrade.add_argument("--upgrade-from", action=NativeInput, help="Independently approved installed Happy ELF SHA-256")

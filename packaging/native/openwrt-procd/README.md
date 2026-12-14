@@ -650,6 +650,23 @@ python3 packaging/native/openwrt-procd/build-from-source.py \
 读取编译信息，不执行目标程序、不重编、不调用签名工具。记录缺失或不匹配时直接失败，
 不会改用源码重建。输出仍是未签名的暂存归档，不是 APK 或 IPK。
 
+**在另一台工作站复用单个架构**：检出同一笔提交，在空的原生输出目录下原样放入
+`bin/packages/happy-$NATIVE_VERSION-linux-arm64/happy` 和
+`bin/packages/native-evidence/happy-$NATIVE_VERSION/arm64-product.json`。
+两者都用普通文件，不要链接、编辑记录或重建原机路径。除以上三项外，另从独立核准渠道取得
+**该 JSON 原始文件**的 SHA-256；不要从待核验副本自行生成批准值。
+
+```sh
+python3 packaging/native/openwrt-procd/build-from-source.py \
+  --target linux-arm64 --output "$ARM64_STAGING_ARCHIVE" \
+  --native-version "$NATIVE_VERSION" --revision "$APPROVED_COMMIT" \
+  --sha256 "$APPROVED_ARM64_ELF_SHA256" \
+  --transferred-product-sha256 "$APPROVED_ARM64_PRODUCT_JSON_SHA256"
+```
+
+单架构程序升级也可加此选项，仍须另行提供原安装程序摘要及三个旧文件副本。
+切换到 amd64 时须一起换用其程序、记录、核准值和输出路径。这不是双架构一致性证明。
+
 已有独立核准的目标二进制时，可以直接使用原暂存入口：
 
 ```sh
