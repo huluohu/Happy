@@ -611,14 +611,21 @@ def upgrade(args, *, execute=run):
                          and any(overlap(os.path.realpath(where), Path(x["Source"])) for x in (app, media))),
                          "deployment_mount_used_elsewhere")
 
+    live_roots = None
+
     def check(cid, image_id, status, *, require_healthy=True):
+        nonlocal live_roots
         live = inspect(cid)
         need(live["Image"] == image_id and topology(live, cid, status, require_healthy=require_healthy) == expected
              and host_identity(media_path) == host_stamp
              and (not pinned or (live["Config"]["Image"] == image_id and live["Config"]["Cmd"] == old["Config"]["Cmd"]))
              and selected(image_id) == cid, "deployment_changed")
         if status == "running":
-            observe_live_bind(call, cid, media_path, host_stamp)
+            roots = observe_live_bind(call, cid, media_path, host_stamp)
+            # The same volume name and mountpoint can resolve to a new root.
+            if live_roots is None:
+                live_roots = roots
+            need(roots == live_roots, "application_volume_identity_changed")
         return live
 
     def wait_healthy(cid, expected_image, deployment_network):

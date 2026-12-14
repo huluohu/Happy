@@ -349,6 +349,12 @@ class UpgradePinnedStorage(unittest.TestCase):
                 with self.subTest(mode=mode, fault=fault):
                     self.exercise(mode, phase="roots", fault=fault)
 
+    def test_upgrade_retains_both_live_roots(self):
+        for mode in ("standard", "apply"):
+            for fault in ("source_root_changed", "target_root_changed"):
+                with self.subTest(mode=mode, fault=fault):
+                    self.exercise(mode, phase="roots", fault=fault)
+
     def test_upgrade_requires_startable_management_endpoint_before_stop(self):
         for mode in ("standard", "apply"):
             for port, subnet, reason in (
@@ -493,6 +499,7 @@ class UpgradePinnedStorage(unittest.TestCase):
         ports = {port + "/tcp": [{"HostIp": "127.0.0.1", "HostPort": port}]}
         current, status, tagged = source, "running", old
         changes, rendered = [], []
+        live_checks = []
         validate_original = t.PAIR.validate_pair
         private_parent = t.PAIR.private_parent
 
@@ -623,6 +630,10 @@ class UpgradePinnedStorage(unittest.TestCase):
             if op == ["container", "ls", "-aq", "--no-trunc"]:
                 return current.encode()
             if op == ["container", "exec", current, "/usr/bin/stat", "-c", "%d:%i", "--", t.STATE, t.MEDIA]:
+                live_checks.append(current)
+                if ((fault == "source_root_changed" and current == source and len(live_checks) > 1)
+                        or (fault == "target_root_changed" and current == target)):
+                    return b"10:99\n10:20\n"
                 return b"10:21\n10:20\n"
             if op == ["container", "stop", "--time", "15", source]:
                 changes.append("stop")
@@ -708,7 +719,13 @@ class UpgradePinnedStorage(unittest.TestCase):
                 if phase == "roots" and fault:
                     if endpoint:
                         self.assertIn("storage_upgrade_refused_or_unverified: " + fault, error.getvalue())
-                    if fault == "created_subpath":
+                    if fault in ("source_root_changed", "target_root_changed"):
+                        self.assertIn("application_volume_identity_changed", error.getvalue())
+                    if fault == "target_root_changed":
+                        self.assertEqual(changes, ["stop", "backup", "verified"] + (["tag"] if standard else []) + ["create", "start"])
+                        self.assertEqual((current, status), (target, "running"))
+                        self.assertEqual([r.args[1] for r in save.call_args_list], ["intent.json", "start-pending.json"])
+                    elif fault == "created_subpath":
                         self.assertEqual(changes, ["stop", "backup", "verified"] + (["tag"] if standard else []) + ["create"])
                         self.assertEqual(status, "created")
                     else:
