@@ -172,7 +172,10 @@ def stage(args, *, before_publish=None, manifest=None, emit_id=False):
                 line = "staged-media-id " + args.staged_media_id + "\n"
                 need(sys.stderr.write(line) == len(line))
                 sys.stderr.flush()
-                # Output can block. Check the original target and members again.
+                # Output can block. Do not publish a staged copy if its
+                # registration or media changed while waiting for delivery.
+                verify_owned(name, directories[child])
+                need(copy.check(args) == actual)
                 verify_owned(name, directories[child])
             publish(parent, name)
             committed = True

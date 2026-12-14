@@ -238,6 +238,9 @@ class StageCopy(unittest.TestCase):
         with contextlib.redirect_stderr(review), patch.dict(stage["main"].__globals__, publish=interrupted):
             self.receive(manifest, retained=True, emit_staged_id=True)
         saved = review.getvalue().split()[1]
+        # A second attempt cannot remove an unconfirmed earlier publication.
+        self.receive(manifest, retained=True, emit_staged_id=True)
+        self.assertEqual(saved, stage["identity"](self.directory.stat()))
         self.approved_readback(manifest, valid=True, staged_media_id=saved)
         self.approved_readback(manifest, staged_media_id="1:1")
         (self.directory/"private-files-v1"/self.copy.blob).write_bytes(b"other")
@@ -265,6 +268,37 @@ class StageCopy(unittest.TestCase):
             self.assertEqual(stage["main"]([*argv, "--emit-staged-id"]), 1)
         self.assertEqual(os.listdir(self.parent), ["unrelated"])
         self.assertEqual(other.read_bytes(), b"keep")
+
+    def test_emitted_id_and_normal_receipt_agree_without_changing_source(self):
+        manifest = self.emit()
+        before = {p: p.read_bytes() for p in self.copy.root.iterdir()}
+        review = io.StringIO()
+        with contextlib.redirect_stderr(review):
+            self.receive(manifest, ok=True, emit_staged_id=True)
+        self.assertEqual(review.getvalue(), "staged-media-id " + stage["identity"](self.directory.stat()) + "\n")
+        self.approved_readback(manifest, valid=True)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.copy.root.iterdir()})
+
+    def test_review_delay_changed_copy_does_not_publish_direct_pins(self):
+        archive = self.copy.archive
+        class Delayed(io.StringIO):
+            def flush(self):
+                archive.write_bytes(b"new archive pending review")
+        argv = [part for k, v in self.args.items() for part in ("--"+k.replace("_", "-"), v)]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(Delayed()):
+            self.assertEqual(stage["main"]([*argv, "--emit-staged-id"]), 1)
+        self.assertEqual(archive.read_bytes(), b"new archive pending review")
+        self.assertEqual(os.listdir(self.parent), [])
+
+    def test_review_delay_changed_registration_does_not_publish_manifest(self):
+        manifest = self.emit()
+        marker = self.copy.registration
+        class Delayed(io.StringIO):
+            def flush(self):
+                marker.write_bytes(b"new registration pending review")
+        with contextlib.redirect_stderr(Delayed()):
+            self.receive(manifest, emit_staged_id=True)
+        self.assertEqual(marker.read_bytes(), b"new registration pending review")
 
     def test_uncertain_rename_preserves_published_files(self):
         original = stage["publish"]
