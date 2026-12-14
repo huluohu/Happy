@@ -1057,6 +1057,69 @@ class NativeRuntimeNotices(unittest.TestCase):
 
 
 
+class SingleLinuxTarget(unittest.TestCase):
+    def test_arm64_build_checksums_and_handoff_are_separate(self):
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        packages = root/'bin/packages'
+        packages.mkdir(parents=True)
+        build.evidence_dir(root, VERSION).mkdir(parents=True)
+        for other in ('SHA256SUMS', 'SHA256SUMS.linux', 'SHA256SUMS.linux-amd64', LEGACY[0]):
+            (packages/other).write_bytes(b'preserve')
+        mode_args = ['--linux-arm64', VERSION]
+        version, mode = build.package_selection(mode_args)
+        legacy, native = build.archive_names(version, **mode)
+        self.assertEqual((legacy, native), ([LEGACY[1]], [f'happy-native-{VERSION}-linux-arm64.tar.gz']))
+        (packages/legacy[0]).write_bytes(b'portable fixture')
+        for key, value in dict(ROOT=root, source_identity=lambda *args:NOTICE_SOURCE,
+                               verified_program=lambda *args: 'product', product_web_pin=lambda *args:'pin',
+                               inventory=lambda *args:dict(product='product'),
+                               build_bundle=lambda path, source, out:out.write_bytes(b'bundle fixture')).items():
+            self.enterContext(patch.object(build, key, value))
+        helper = self.enterContext(patch.object(build, 'build_program'))
+        for operation in ('native', 'checksums'):
+            with patch.object(sys, 'argv', ['native-packages.py', operation, *mode_args]):
+                build.main()
+        helper.assert_called_once_with(root/f'bin/native-helper/happy-native-{VERSION}-linux-arm64',
+                                       'linux', 'arm64', 'helper', VERSION)
+        self.assertFalse((packages/f'happy-native-{VERSION}-linux-amd64.tar.gz').exists())
+        self.assertEqual(build.checksum_name(**mode), 'SHA256SUMS.linux-arm64')
+        for other in ('SHA256SUMS', 'SHA256SUMS.linux', 'SHA256SUMS.linux-amd64', LEGACY[0]):
+            self.assertEqual((packages/other).read_bytes(), b'preserve')
+        digest = build.digest(packages/native[0])
+        with (patch.object(pathlib.Path, 'cwd', return_value=root),
+              patch.object(verify, 'verify_legacy', return_value={'happy':'fixture'}) as portable,
+              patch.object(verify, 'verify_native', return_value=dict(bundle=native[0], bundleSHA256=digest)) as bundle,
+              patch.object(sys, 'argv', ['verify-packages.py', '--native-handoff', *mode_args]),
+              patch('sys.stdout', new=io.StringIO()) as stdout):
+            verify.main()
+            self.assertEqual(portable.call_args.args[0], packages/legacy[0])
+            self.assertEqual(bundle.call_args.args[2], 'arm64')
+            self.assertEqual(json.loads(stdout.getvalue())['artifacts'], [bundle.return_value])
+            (packages/native[0]).write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'checksum differs'):
+                verify.main()
+            bundle.assert_called_once()
+        for conflicting in ({'linux_only':True}, {'amd64_only':True}):
+            with self.assertRaises(ValueError):
+                build.archive_names(VERSION, arm64_only=True, **conflicting)
+        with self.assertRaises(ValueError):
+            build.native_bundles(VERSION, arm64_only=True, approved_amd64='a'*64)
+
+    def test_shell_refuses_only_selected_occupied_target_before_build(self):
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        packages = root/'bin/packages'
+        packages.mkdir(parents=True)
+        for name in LEGACY[:2]:
+            (packages/name).write_bytes(b'preserve')
+        for option, expected in (('--linux-arm64', LEGACY[1]), ('--linux-amd64', LEGACY[0]),
+                                 ('--linux-only', LEGACY[0])):
+            result = subprocess.run(['sh', REPO/'scripts/package.sh', option, VERSION],
+                                    cwd=root, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Package artifact name already occupied: bin/packages/'+expected, result.stderr)
+            self.assertEqual((packages/expected).read_bytes(), b'preserve')
+
+
 class NativeProductCohortPreflight(unittest.TestCase):
     def test_missing_or_stale_product_refuses_before_any_output_or_helper_build(self):
         source = {"sourceCommit": "1" * 40, "sourceTree": "2" * 40, "sourceDateEpoch": 1}

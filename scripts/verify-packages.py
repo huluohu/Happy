@@ -45,9 +45,9 @@ def native_archive_digest(path):
         os.close(fd)
 
 
-def verify_checksums(packages, names, native_names=(), *, linux_only=False, amd64_only=False):
+def verify_checksums(packages, names, native_names=(), *, linux_only=False, amd64_only=False, arm64_only=False):
     entries = {}
-    manifest = packages / build.checksum_name(linux_only, amd64_only=amd64_only)
+    manifest = packages / build.checksum_name(linux_only, amd64_only=amd64_only, arm64_only=arm64_only)
     require(manifest.is_file() and not manifest.is_symlink(), 'Expected regular checksum manifest')
     for line in manifest.read_text().splitlines():
         parts = line.split('  ')
@@ -274,16 +274,16 @@ def main():
     args = sys.argv[1:]
     handoff = args[:1] == ['--native-handoff']
     if handoff:
-        require(len(args) == 3 and args[1] in ('--linux-only', '--linux-amd64'),
-                'Expected --native-handoff (--linux-only | --linux-amd64) VERSION')
+        require(len(args) == 3 and args[1] in ('--linux-only', '--linux-amd64', '--linux-arm64'),
+                'Expected --native-handoff (--linux-only | --linux-amd64 | --linux-arm64) VERSION')
         args = args[1:]
     version, mode = build.package_selection(args)
     rows = []
     root = pathlib.Path.cwd()
     legacy, native = build.archive_names(version, **mode)
     packages = root / 'bin/packages'
-    single = mode['amd64_only']
-    expected = 'one Linux amd64 archive and native bundle' if single else (
+    single = 'arm64' if mode.get('arm64_only') else 'amd64' if mode['amd64_only'] else None
+    expected = f'one Linux {single} archive and native bundle' if single else (
         ('two Linux' if mode['linux_only'] else 'four') + ' legacy archives and two native bundles')
     require(all((packages / name).is_file() and not (packages / name).is_symlink() for name in legacy + native),
             f'Expected {expected}')
@@ -308,7 +308,7 @@ def main():
         print(json.dumps(dict(format='happy-native-review-v1', approved=False, sourceCommit=source['sourceCommit'],
                               sourceTree=source['sourceTree'], artifacts=rows), sort_keys=True))
         return
-    scope = 'One Linux amd64 legacy layout plus one native bundle' if single else (
+    scope = f'One Linux {single} legacy layout plus one native bundle' if single else (
         ('Two Linux legacy layouts' if mode['linux_only'] else 'Four unchanged legacy layouts') + ' plus two native bundles')
     print(f'{scope}: exact current checksums, inventory/build evidence, shared product bytes and deterministic strict bundles verified. Native lifecycle NOT RUN.')
 

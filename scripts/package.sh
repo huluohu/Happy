@@ -1,13 +1,13 @@
 #!/bin/sh
 set -eu
 usage() {
-  printf '%s\n' 'Usage: sh scripts/package.sh [VERSION] | --linux-only VERSION | --linux-amd64 VERSION' >&2
+  printf '%s\n' 'Usage: sh scripts/package.sh [VERSION] | --linux-only VERSION | --linux-amd64 VERSION | --linux-arm64 VERSION' >&2
   exit 1
 }
 linux_only=no
-amd64_only=no
-if [ "${1-}" = --linux-only ] || [ "${1-}" = --linux-amd64 ]; then
-  if [ "$1" = --linux-amd64 ]; then amd64_only=yes; fi
+single=
+if [ "${1-}" = --linux-only ] || [ "${1-}" = --linux-amd64 ] || [ "${1-}" = --linux-arm64 ]; then
+  if [ "$1" != --linux-only ]; then single=${1#--linux-}; fi
   [ "$#" -eq 2 ] || usage
   linux_only=yes
   # The Linux handoff refuses writable-by-others stages and evidence.
@@ -22,9 +22,10 @@ fi
 version=${1:-candidate-local}
 case "$version" in *[!A-Za-z0-9._-]*|'') printf '%s\n' 'Invalid package version'; exit 1;; esac
 # One closed target list drives both collision checks and the actual builds.
-set -- linux/amd64
-if [ "$amd64_only" = no ]; then
-  set -- "$@" linux/arm64
+if [ -n "$single" ]; then
+  set -- "linux/$single"
+else
+  set -- linux/amd64 linux/arm64
 fi
 if [ "$linux_only" = no ]; then
   set -- "$@" darwin/amd64 darwin/arm64
@@ -160,9 +161,9 @@ for target in "$@"; do
   COPYFILE_DISABLE=1 tar --no-xattrs -czf "bin/packages/$name.tar.gz" -C bin/packages "$name"
 done
 # The native bundles read these exact Linux product binaries, never rebuild them.
-if [ "$amd64_only" = yes ]; then
-  python3 scripts/native-packages.py native --linux-amd64 "$version"
-  python3 scripts/native-packages.py checksums --linux-amd64 "$version"
+if [ -n "$single" ]; then
+  python3 scripts/native-packages.py native "--linux-$single" "$version"
+  python3 scripts/native-packages.py checksums "--linux-$single" "$version"
 else
   python3 scripts/native-packages.py native "$version"
   if [ "$linux_only" = yes ]; then

@@ -112,6 +112,9 @@ def package_request(args):
 
 
 def package_selection(args):
+    if len(args) == 2 and args[0] == '--linux-arm64':
+        version, _ = package_request(args[1:])
+        return version, {'linux_only': False, 'amd64_only': False, 'arm64_only': True}
     if len(args) == 2 and args[0] == '--linux-amd64':
         version, _ = package_request(args[1:])
         return version, {'linux_only': False, 'amd64_only': True}
@@ -119,26 +122,30 @@ def package_selection(args):
     return version, {'linux_only': linux_only, 'amd64_only': False}
 
 
-def check_mode(linux_only, amd64_only):
-    require(type(linux_only) is bool and type(amd64_only) is bool and not (linux_only and amd64_only),
+def check_mode(linux_only, amd64_only, arm64_only=False):
+    modes = (linux_only, amd64_only, arm64_only)
+    require(all(type(flag) is bool for flag in modes) and sum(modes) <= 1,
             'Invalid package mode')
 
 
-def checksum_name(linux_only=False, *, amd64_only=False):
-    check_mode(linux_only, amd64_only)
+def checksum_name(linux_only=False, *, amd64_only=False, arm64_only=False):
+    check_mode(linux_only, amd64_only, arm64_only)
+    if arm64_only:
+        return 'SHA256SUMS.linux-arm64'
     if amd64_only:
         return 'SHA256SUMS.linux-amd64'
     return 'SHA256SUMS.linux' if linux_only else 'SHA256SUMS'
 
 
-def archive_names(version, *, linux_only=False, amd64_only=False):
-    check_mode(linux_only, amd64_only)
+def archive_names(version, *, linux_only=False, amd64_only=False, arm64_only=False):
+    check_mode(linux_only, amd64_only, arm64_only)
     require(bool(re.fullmatch(r'[A-Za-z0-9._-]+', version)), 'Invalid package version')
+    single = 'arm64' if arm64_only else 'amd64' if amd64_only else None
     legacy = ['happy-' + version + '-' + system + '-' + arch + '.tar.gz' for system, arch in TARGETS
               if (not linux_only or system == 'linux') and
-              (not amd64_only or (system, arch) == ('linux', 'amd64'))]
+              (single is None or (system, arch) == ('linux', single))]
     native = ['happy-native-' + version + '-linux-' + arch + '.tar.gz' for arch in ['amd64', 'arm64']
-              if not amd64_only or arch == 'amd64']
+              if single is None or arch == single]
     return legacy, native
 
 
@@ -760,11 +767,11 @@ def archive_observation(path):
         return stamp(info), h.hexdigest()
 
 
-def native_bundles(version, *, approved_amd64=None, amd64_only=False):
+def native_bundles(version, *, approved_amd64=None, amd64_only=False, arm64_only=False):
     completing = approved_amd64 is not None
-    require(not (amd64_only and completing), 'Recovery requires a dual-architecture release')
-    _, native = archive_names(version, amd64_only=amd64_only)
-    arches = ('amd64',) if amd64_only else ('amd64', 'arm64')
+    require(not ((amd64_only or arm64_only) and completing), 'Recovery requires a dual-architecture release')
+    _, native = archive_names(version, amd64_only=amd64_only, arm64_only=arm64_only)
+    arches = ('arm64',) if arm64_only else ('amd64',) if amd64_only else ('amd64', 'arm64')
     before = source_identity()
     packages = ROOT / 'bin/packages'
     outputs = tuple(packages / name for name in native)
@@ -821,10 +828,10 @@ def native_bundles(version, *, approved_amd64=None, amd64_only=False):
     require(source_identity() == before, 'Source changed during native packaging')
 
 
-def write_checksums(root, version, *, linux_only=False, amd64_only=False):
-    legacy, native = archive_names(version, linux_only=linux_only, amd64_only=amd64_only)
+def write_checksums(root, version, *, linux_only=False, amd64_only=False, arm64_only=False):
+    legacy, native = archive_names(version, linux_only=linux_only, amd64_only=amd64_only, arm64_only=arm64_only)
     packages = root / 'bin/packages'
-    out = packages / checksum_name(linux_only, amd64_only=amd64_only)
+    out = packages / checksum_name(linux_only, amd64_only=amd64_only, arm64_only=arm64_only)
     text = ''.join(digest(packages / name) + '  ' + name + '\n' for name in sorted(legacy + native))
     # Keep the manifests independent even if the old name is a link.
     with tempfile.TemporaryDirectory(prefix='.checksums-', dir=packages) as temp:
@@ -842,8 +849,11 @@ def main():
         copy_operator_guides(pathlib.Path(sys.argv[2]))
     elif operation == 'native':
         version, mode = package_selection(sys.argv[2:])
-        require(not mode['linux_only'], 'Expected native [--linux-amd64] VERSION')
-        native_bundles(version, amd64_only=mode['amd64_only'])
+        require(not mode['linux_only'], 'Expected native [--linux-amd64 | --linux-arm64] VERSION')
+        if mode.get('arm64_only'):
+            native_bundles(version, arm64_only=True)
+        else:
+            native_bundles(version, amd64_only=mode['amd64_only'])
     elif operation == 'native-complete':
         require(len(sys.argv) == 5 and sys.argv[3] == '--amd64-sha256',
                 'Expected native-complete VERSION --amd64-sha256 APPROVED_SHA256')
