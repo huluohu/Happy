@@ -752,14 +752,35 @@ async function readOriginal() {
     if (!sameOriginal()) return;
     const j = decodeRcloneJob(value, expected);
     adopt(j);
-    if (j.status === "running") {
+    if (j.status === "running" && running.value) {
       const p = decodeRcloneProgress(
         await props.request("progress", { jobId: j.id }, aborter?.signal),
         j.id,
       );
       if (!sameOriginal()) return;
-      progress.value = p;
-      schedule();
+      if (p.status === "running" || p.status === "pending") {
+        progress.value = p;
+        schedule();
+        return;
+      }
+      // The worker finished between reads. Progress retires the stop
+      // target but only the same owner's exact receipt can settle a copy.
+      retireRunning(expected);
+      uncertain.value = true;
+      const final = await props.request(
+        "receipt",
+        { jobId: j.id },
+        aborter?.signal,
+      );
+      if (!sameOriginal()) return;
+      const terminal = decodeRcloneJob(final, { ...expected, actor: j.actor });
+      if (
+        terminal.status === "running" ||
+        terminal.at !== j.at ||
+        terminal.rclone.componentJobId !== j.rclone.componentJobId
+      )
+        throw Error("rclone_receipt_inconsistent");
+      adopt(terminal);
     }
   } catch (e) {
     if (sameOriginal()) {

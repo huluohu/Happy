@@ -1635,3 +1635,114 @@ for (const other of [false, true]) {
     },
   );
 }
+
+for (const outcome of [
+  "succeeded",
+  "unknown",
+  "running",
+  "outage",
+  "other run",
+  "other actor",
+  "other time",
+  "other job",
+  "session",
+]) {
+  test(
+    "Rclone completion between receipt and progress: " + outcome,
+    async (t) => {
+      const plan = await fixture(),
+        first = receipt(plan, "running");
+      const owner = "b".repeat(64),
+        session = "a".repeat(64);
+      const original = { ...recoveryFromReview(plan, owner), jobId: first.id };
+      const progress = Promise.withResolvers<Response>(),
+        final = Promise.withResolvers<Response>();
+      const reads: string[] = [];
+      setExpectedSession(session);
+      t.after(() => setExpectedSession(""));
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init: RequestInit) => {
+          const action = url.slice("/api/rclone/".length);
+          if (action === "capability") return Response.json(capability);
+          const body = JSON.parse(String(init.body));
+          reads.push(action);
+          assert.deepEqual(body, { jobId: first.id });
+          assert.equal(
+            new Headers(init.headers).get("X-Happy-Session"),
+            session,
+          );
+          if (action === "progress") return progress.promise;
+          assert.equal(action, "receipt");
+          if (reads.length === 4 && outcome === "outage")
+            return Response.json({ ...receipt(plan), at: first.at });
+          return reads.length === 1 ? Response.json(first) : final.promise;
+        },
+      );
+      const x = setup(t, {
+        request: rcloneRequest,
+        recoveries: [original],
+        download: async () => {
+          throw Error("no download");
+        },
+      });
+      await until(() => !x.h.id("rclone-result").props.disabled);
+      const pending = click(x.h.id("rclone-result"));
+      await until(() => reads.length === 2 && x.has("rclone-cancel-job"));
+      const stale = x.h.id("rclone-cancel-job").props.onClick;
+      progress.resolve(
+        Response.json({
+          jobId: first.id,
+          status: outcome === "succeeded" ? "unknown" : "succeeded",
+          bytes: file.bytes,
+          transfers: 1,
+          checks: 0,
+          errors: 0,
+          events: 1,
+        }),
+      );
+      await flush();
+      assert.equal(x.has("rclone-cancel-job"), false);
+      assert.equal(x.has("rclone-download"), false);
+      await stale();
+      assert.deepEqual(reads, ["receipt", "progress", "receipt"]);
+      assert.equal(x.settled.length, 0);
+      if (outcome === "session") {
+        x.v.props.sessionStamp = "d".repeat(64);
+        await flush();
+      }
+      const terminal = receipt(
+        plan,
+        outcome === "running" || outcome === "unknown" ? outcome : "succeeded",
+      );
+      terminal.at = first.at;
+      if (outcome === "other run")
+        terminal.rclone.componentJobId = "1".repeat(32);
+      if (outcome === "other time")
+        terminal.at = new Date(Date.parse(first.at) + 5000).toISOString();
+      if (outcome === "other actor") terminal.actor = "actor-" + "1".repeat(24);
+      if (outcome === "other job") terminal.id = "3".repeat(48);
+      final.resolve(
+        outcome === "outage"
+          ? Response.json({ code: "rclone_unavailable" }, { status: 503 })
+          : Response.json(terminal),
+      );
+      await pending;
+      await flush();
+      await stale();
+      assert.equal(x.has("rclone-cancel-job"), false);
+      assert.equal(x.has("rclone-download"), outcome === "succeeded");
+      assert.equal(x.settled.length, outcome === "succeeded" ? 1 : 0);
+      if (outcome !== "succeeded")
+        assert.equal(x.h.id("rclone-result").props.disabled, false);
+      assert.deepEqual(reads, ["receipt", "progress", "receipt"]);
+      if (outcome === "outage") {
+        await click(x.h.id("rclone-result"));
+        assert.deepEqual(reads, ["receipt", "progress", "receipt", "receipt"]);
+        assert.equal(x.settled.length, 1);
+        assert.ok(x.has("rclone-download"));
+      }
+    },
+  );
+}
