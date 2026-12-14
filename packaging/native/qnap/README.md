@@ -93,6 +93,14 @@ vendor directory unchanged. Review the combined document (1 MiB maximum)
 and approve the new input digests separately. Without this option, supply
 the complete document yourself as before.
 
+For two local targets, use the same reviewed web build for both products.
+Preparation and pair packaging compare the two product records' web input
+hashes. Mixed v1/v2 records or differing hashes are refused. Two historical
+v1 records remain usable without proof of common web inputs. Keep the
+original products, records and approved review inputs in place until the
+operation returns. After an unconfirmed publication, preserve any output
+for independent inspection; do not treat its presence as success.
+
 Only add `--with-local-actor` for the separate foreground launcher below.
 This needs the pinned Go toolchain and cached dependencies of the
 `owned-start` module. Include its notices. The option never switches the

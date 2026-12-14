@@ -3,6 +3,7 @@
 
 No qbuild, installation, secrets or actor invocation."""
 import argparse
+from contextlib import ExitStack
 import ctypes
 import importlib.util
 import os
@@ -140,7 +141,48 @@ def reviewed_notices(source, original, product, actor):
     return bytes(out)
 
 
+class LocalProducts:
+    """Keep the original local products and their evidence through one publication."""
+
+    def __init__(self, build, root, stack):
+        self.build, self.root, self.stack = build, root, stack
+        self.inputs, self.web = {}, set()
+
+    def hold(self, path, directory=False):
+        if path in self.inputs:
+            return
+        need(path.resolve(strict=True) == path, "noncanonical local QNAP input")
+        fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        self.stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        need(stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+             "invalid local QNAP input")
+        self.inputs[path] = fd, qdk.stamp(info)
+
+    def check(self):
+        for path, (fd, original) in self.inputs.items():
+            need(path.resolve(strict=True) == path and
+                 qdk.stamp(os.fstat(fd)) == original == qdk.stamp(path.lstat()), "local QNAP input changed")
+
+    def product(self, version, arch, source):
+        path = self.root/"bin/packages"/f"happy-{version}-linux-{arch}"/"happy"
+        self.hold(path)
+        self.hold(self.build.record_path(self.root, version, arch, "product"))
+        product = self.build.verified_program(self.root, version, arch, "product", source)
+        need(Path(product["path"]) == path, "local QNAP product path differs")
+        self.web.add(self.build.product_web_pin(self.root, version, arch, product))
+        # Two historical v1 records are still supported without a Web claim.
+        need(len(self.web) == 1, "local QNAP product web input evidence differs")
+        self.check()
+        return product
+
+
 def prepare(args):
+    with ExitStack() as stack:
+        prepare_local(args, LocalProducts(native, ROOT, stack))
+
+
+def prepare_local(args, local):
     with_tools = getattr(args, "with_start_tools", False)
     media = getattr(args, "with_media_tools", False)
     need(not media or with_tools, "media tools require start tools")
@@ -169,7 +211,7 @@ def prepare(args):
     source = native.source_identity()
     products = {}
     for target, arch in targets.items():
-        product = native.verified_program(ROOT, args.native_version, arch, "product", source)
+        product = local.product(args.native_version, arch, source)
         need(product["sha256"] == getattr(args, target), "native product differs from approved pin")
         products[target] = product
     with tempfile.TemporaryDirectory(dir=args.output.parent, prefix=".happy-qdk-input-") as tmp:
@@ -230,7 +272,9 @@ def prepare(args):
                  "staged review differs")
             qdk.approved_inputs(directory/"input", review)
         need(native.source_identity() == source, "source changed during staging")
+        local.check()
         publish_pair(ready, args.output)
+        local.check()
 
 
 Once = qdk.Once

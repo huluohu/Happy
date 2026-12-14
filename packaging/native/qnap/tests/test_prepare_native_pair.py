@@ -521,6 +521,77 @@ class NativePair(unittest.TestCase):
             finally:
                 directory.chmod(0o700)
 
+    def local_web(self, arch, pin):
+        path = pair.native.record_path(self.root, "v1", arch, "product")
+        record = json.loads(path.read_bytes())
+        record.update(format="happy-native-build-verification-v2", webDistSHA256=pin)
+        path.write_bytes(pair.native.json_bytes(record))
+
+    def test_local_review_needs_matching_web_inputs(self):
+        self.local_web("amd64", "1"*64)
+        for arm in (None, "2"*64):
+            if arm:
+                self.local_web("arm64", arm)
+            with self.assertRaisesRegex(ValueError, "web input evidence differs"):
+                pair.prepare(self.args)
+            self.assertFalse(self.args.output.exists())
+        self.local_web("arm64", "1"*64)
+        pair.prepare(self.args)
+        self.assertTrue((self.args.output/"arm_64/review.json").is_file())
+
+    def test_local_pair_checks_both_web_inputs_before_pack(self):
+        tool, args = self.fixture_pair(False)
+        with patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture) as pack:
+            self.local_web("amd64", "1"*64)
+            for arm in (None, "2"*64):
+                if arm:
+                    self.local_web("arm64", arm)
+                with self.assertRaisesRegex(ValueError, "web input evidence differs"):
+                    tool["build"](args)
+                self.assertFalse(args.output.exists())
+            pack.assert_not_called()
+            self.local_web("arm64", "1"*64)
+            pin = tool["build"](args)
+            self.assertEqual(pin, fixture.digest((args.output/"qnap-pair.json").read_bytes()))
+            self.assertEqual([call.args[-1] for call in pack.call_args_list], list(pair.TARGETS))
+
+    def test_local_pair_retains_original_inputs_through_second_build(self):
+        tool, args = self.fixture_pair(False)
+        paths = (self.root/"bin/packages/happy-v1-linux-amd64/happy",
+                 pair.native.record_path(self.root, "v1", "amd64", "product"),
+                 args.review_dir/"x86_64/review.json", args.review_dir/"x86_64/input/happy")
+        for index, path in enumerate(paths):
+            args.output = self.f.root/f"local-{index}"
+
+            def replace(work, project, out, target):
+                self.wrap_fixture(work, project, out, target)
+                if target == "arm_64":
+                    other = path.with_name("incoming")
+                    other.write_bytes(path.read_bytes())
+                    other.chmod(path.stat().st_mode & 0o777)
+                    other.replace(path)
+
+            with self.subTest(name=path.name), patch.object(tool["builder"], "invoke", side_effect=replace):
+                with self.assertRaisesRegex(ValueError, "local QNAP input changed"):
+                    tool["build"](args)
+                self.assertFalse(args.output.exists())
+
+    def test_local_evidence_changed_after_pair_readback_is_not_published(self):
+        tool, args = self.fixture_pair(False)
+        original = tool["check"]["qdk_pair"]
+
+        def change(proof):
+            original(proof)
+            for arch in pair.TARGETS.values():
+                self.local_web(arch, "3"*64)
+
+        with patch.dict(tool["check"], qdk_pair=change), \
+                patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture) as pack:
+            with self.assertRaisesRegex(ValueError, "local QNAP input changed"):
+                tool["build"](args)
+            self.assertEqual(pack.call_count, 2)
+            self.assertFalse(args.output.exists())
+
     def test_transferred_projects_need_matching_web_inputs_for_v2(self):
         tool, cli = self.transferred()
         args = tool["parse"](cli)

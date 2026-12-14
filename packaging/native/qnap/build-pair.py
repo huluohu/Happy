@@ -55,7 +55,9 @@ class Received(builder.ProductTransfer):
 
 def build(args):
     if getattr(args, "received_evidence", None) is None:
-        return build_pair(args, None)
+        with ExitStack() as stack:
+            local = prepare["LocalProducts"](native, prepare["ROOT"], stack)
+            return build_pair(args, None, local)
     with ExitStack() as stack:
         received = Received(args, stack)
         offline = dict(GOPROXY="off", GONOPROXY="none", GOENV="off", GOFLAGS="", GOWORK="off", GOTELEMETRY="off")
@@ -149,7 +151,8 @@ class PairPublication:
         self.current(path)
 
 
-def build_pair(args, received):
+def build_pair(args, received, local=None):
+    custody = received if received is not None else local
     output, reviews = args.output, args.review_dir
     qdk.output_path(output)
     need(reviews.is_absolute() and reviews.resolve(strict=True) == reviews and
@@ -171,6 +174,8 @@ def build_pair(args, received):
                                      project_pin=getattr(args, target+"_project_sha256", None),
                                      review=base/"review.json",
                                      review_sha256=getattr(args, target), qdk_arch=target, qdk_deb=args.qdk_deb)
+        if local is not None:
+            local.hold(request.review)
         review = qdk.review(request.review, request.review_sha256)
         need((review["revision"],review["tree"],review["qdkArch"]) == (revision,tree,target),
              "review source or architecture differs")
@@ -179,7 +184,11 @@ def build_pair(args, received):
         need(common is None or common == profile, "package versions, profiles or shared files differ")
         common = profile
         if received is None:
-            product = native.verified_program(prepare["ROOT"], args.native_version, arch, "product", source)
+            product = local.product(args.native_version, arch, source)
+            if projects is None:
+                local.hold(request.input, True)
+                for name in review["files"]:
+                    local.hold(request.input/name)
             need(product["sha256"] == review["files"]["happy"], "review differs from native product")
         # Check both complete rosters before qbuild. The single-package builder
         # repeats each approved snapshot check immediately before use.
@@ -192,6 +201,10 @@ def build_pair(args, received):
                                                       project_pin=request.project_pin)
                 if received is not None:
                     received.verify(request, project, roster, source, arch, args.native_version, review)
+                elif projects is not None:
+                    local.hold(request.prepared_project, True)
+                    for name in roster:
+                        local.hold(request.prepared_project/name)
                 if actor:
                     # A reviewed ELF can still be a stale or fixture launcher.
                     # Inspect the private reviewed copy, never invoke it.
@@ -200,8 +213,7 @@ def build_pair(args, received):
         inputs[arch] = request
         hashes[arch] = review["files"]["happy"]
     need(native.source_identity() == source, "source changed before QDK build")
-    if received is not None:
-        received.check()
+    custody.check()
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
@@ -212,7 +224,9 @@ def build_pair(args, received):
         for arch, request in inputs.items():
             name = f"Happy_{common[0]}_{request.qdk_arch}.qpkg"
             request.output = stage/name
+            custody.check()
             pin = builder.build(request)
+            custody.check()
             pair.retain(name, pin, 142 << 20)
             row = dict(platform="qnap", architecture=arch, qdkFormat="native-fresh-pair-v1",
                        path=str(request.output), sha256=pin)
@@ -234,16 +248,14 @@ def build_pair(args, received):
             os.fsync(fd)
         os.fsync(pair.directory)
         pair.verify(stage)
-        if received is not None:
-            received.check()
+        custody.check()
         pair.current(stage)
         # One publication; never replace a competing output, even an empty directory.
         if rename(pair.work, os.fsencode(stage.name), pair.parent, os.fsencode(output.name), 1) != 0:
             raise OSError(ctypes.get_errno(), "QNAP pair requires renameat2(RENAME_NOREPLACE)")
         os.fsync(pair.parent)
         pair.verify(output)
-        if received is not None:
-            received.check()
+        custody.check()
         pair.current(output)
         pair.finish()
         return pin
