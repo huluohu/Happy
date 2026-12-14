@@ -521,6 +521,79 @@ class NativePair(unittest.TestCase):
             finally:
                 directory.chmod(0o700)
 
+    def data_pins(self, tool, group):
+        # Use the single-target operator entry, not the pair's own output.
+        pins = []
+        for target in pair.TARGETS:
+            base = group.review_dir/target
+            out = self.f.root/f"Happy_1.0.0_{target}.data.tar.gz"
+            cli = ["--stage-data-only", "--qdk-arch", target, "--review", str(base/"review.json"),
+                   "--review-sha256", getattr(group, target), "--output", str(out)]
+            if group.prepared_projects is None:
+                cli += ["--input", str(base/"input")]
+            else:
+                cli += ["--prepared-project", str(group.prepared_projects/target),
+                        "--project-sha256", getattr(group, target+"_project_sha256")]
+            builder = tool["builder"]
+            pin = builder.build(builder.parse(cli))
+            self.assertEqual(pin, fixture.digest(out.read_bytes()))
+            pins.extend(["--"+target+"-data-sha256", pin])
+        return pins
+
+    def test_data_pins_local_before_qdk(self):
+        tool, group = self.fixture_pair(actor=False)
+        pins = self.data_pins(tool, group)
+        cli = ["--native-version", "v1", "--review-dir", str(group.review_dir),
+               "--qdk-deb", str(group.qdk_deb), "--output", str(group.output),
+               "--x86_64-review-sha256", group.x86_64, "--arm_64-review-sha256", group.arm_64]
+        parse = tool["parse"]
+        args = parse(cli + pins)
+        with patch("sys.stderr", new=io.StringIO()):
+            for bad in (pins[:2], pins[2:], pins + pins[:2], pins[:-1]+["bad"], pins[:-1]+[pins[1]]):
+                with self.assertRaises(SystemExit):
+                    parse(cli + bad)
+        with patch.object(tool["builder"], "vendor", return_value=b"inert") as vendor, \
+                patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture) as pack:
+            for altered in ([pins[0],pins[3],pins[2],pins[1]], pins[:-1]+["0"*64]):
+                with self.assertRaises(ValueError):
+                    tool["build"](parse(cli + altered))
+                self.assertFalse(group.output.exists())
+                vendor.assert_not_called()
+                pack.assert_not_called()
+            self.assertEqual(tool["build"](args), fixture.digest((args.output/"qnap-pair.json").read_bytes()))
+            self.assertEqual(pack.call_count, 2)
+
+    def test_data_pins_received(self):
+        tool, cli = self.transferred()
+        args = tool["parse"](cli + self.data_pins(tool, tool["parse"](cli)))
+        with patch.object(pair.native, "verified_program", side_effect=AssertionError("producer")), \
+                patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture) as pack:
+            self.assertEqual(tool["build"](args), fixture.digest((args.output/"qnap-pair.json").read_bytes()))
+            self.assertEqual(pack.call_count, 2)
+
+    def test_data_pins_repeated_before_each_qdk(self):
+        tool, cli = self.transferred()
+        args = tool["parse"](cli + self.data_pins(tool, tool["parse"](cli)))
+        builder = tool["builder"]
+        original = builder.pack_data
+        calls = []
+
+        def drift(project, roster, arch, path):
+            original(project, roster, arch, path)
+            calls.append(arch)
+            if calls.count(arch) == 2 and arch == "arm_64":
+                raw = bytearray(path.read_bytes())
+                raw[4] ^= 1  # gzip mtime only; all members still identical
+                path.write_bytes(raw)
+
+        with patch.object(builder, "pack_data", side_effect=drift), \
+                patch.object(builder, "invoke", side_effect=self.wrap_fixture) as pack:
+            with self.assertRaises(ValueError):
+                tool["build"](args)
+            self.assertEqual(calls, list(pair.TARGETS)*2)
+            self.assertEqual(pack.call_count, 1)
+            self.assertFalse(args.output.exists())
+
     def local_web(self, arch, pin):
         path = pair.native.record_path(self.root, "v1", arch, "product")
         record = json.loads(path.read_bytes())

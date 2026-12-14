@@ -151,7 +151,16 @@ class PairPublication:
         self.current(path)
 
 
+def reviewed_data(args):
+    pins = {target:getattr(args, target+"_data_sha256", None) for target in prepare["TARGETS"]}
+    if any(pin is not None for pin in pins.values()):
+        need(all(qdk.match(qdk.HASH, pin) for pin in pins.values()) and len(set(pins.values())) == 2,
+             "supply both distinct approved data archive digests")
+    return pins
+
+
 def build_pair(args, received, local=None):
+    data_pins = reviewed_data(args)
     custody = received if received is not None else local
     output, reviews = args.output, args.review_dir
     qdk.output_path(output)
@@ -172,6 +181,7 @@ def build_pair(args, received, local=None):
         request = argparse.Namespace(input=base/"input" if projects is None else None,
                                      prepared_project=None if projects is None else projects/target,
                                      project_pin=getattr(args, target+"_project_sha256", None),
+                                     data_sha256=data_pins[target],
                                      review=base/"review.json",
                                      review_sha256=getattr(args, target), qdk_arch=target, qdk_deb=args.qdk_deb)
         if local is not None:
@@ -193,7 +203,7 @@ def build_pair(args, received, local=None):
         # Check both complete rosters before qbuild. The single-package builder
         # repeats each approved snapshot check immediately before use.
         actor = review["format"] == qdk.ACTOR_FORMAT
-        if projects is None and not actor:
+        if projects is None and not actor and request.data_sha256 is None:
             qdk.approved_inputs(request.input, review)
         else:
             with tempfile.TemporaryDirectory(prefix=".qnap-project-", dir=output.parent) as tmp:
@@ -210,6 +220,8 @@ def build_pair(args, received, local=None):
                     # Inspect the private reviewed copy, never invoke it.
                     prepare["verify_helper"](project/target/"bin"/qdk.ACTOR_HELPER, arch, source,
                                              native.read_go_metadata, review["files"][qdk.ACTOR_HELPER])
+                if request.data_sha256 is not None:
+                    builder.checked_data(project, roster, target, Path(tmp)/"data.tar.gz", request.data_sha256)
         inputs[arch] = request
         hashes[arch] = review["files"]["happy"]
     need(native.source_identity() == source, "source changed before QDK build")
@@ -343,6 +355,8 @@ def parse(argv=None):
     parser.add_argument("--native-version", required=True, action=StoreOnce)
     for target in prepare["TARGETS"]:
         parser.add_argument("--"+target+"-review-sha256", dest=target, required=True, action=StoreOnce)
+        parser.add_argument("--"+target+"-data-sha256", action=StoreOnce,
+                            help="independently approved inner archive digest; both architectures required")
     for name in ("review-dir","qdk-deb","output"):
         parser.add_argument("--"+name, type=Path, required=True, action=StoreOnce)
     parser.add_argument("--prepared-projects", type=Path, action=StoreOnce,
@@ -355,6 +369,10 @@ def parse(argv=None):
     for target in prepare["TARGETS"]:
         parser.add_argument("--"+target+"-product-record-sha256", action=StoreOnce, default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    try:
+        reviewed_data(args)
+    except ValueError as error:
+        parser.error(str(error))
     pins = [getattr(args, target+"_project_sha256", None) for target in prepare["TARGETS"]]
     if any(pin is not None for pin in pins) and (
             args.prepared_projects is None or not all(qdk.match(qdk.HASH, pin) for pin in pins)):

@@ -311,6 +311,21 @@ inputs and add `--data-sha256 "$APPROVED_DATA_SHA256"` to the ordinary
 before invoking QDK. It never trusts a supplied tar file. A compression
 difference also requires a fresh review.
 
+For an atomic pair, run the data-only command separately for each target.
+After independent review, append both options to the `build-pair.py` build
+command (local inputs or transferred projects):
+
+```sh
+--x86_64-data-sha256 "$APPROVED_X86_64_DATA_SHA256" \
+--arm_64-data-sha256 "$APPROVED_ARM_64_DATA_SHA256"
+```
+
+Both inner archives must match before the first vendor invocation, then
+each must match again on the actual build. No partial pair is published
+on a mismatch. These pins supplement, not replace, the reviews and any
+required project and native build records. Omitting both retains the
+original build without independent inner archive approval.
+
 ## Build one fresh-only native QPKG
 
 On a non-root Linux x86-64 build host with Python 3.11+, Debian

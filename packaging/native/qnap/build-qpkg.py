@@ -283,6 +283,16 @@ def build(args):
         return build_single(args, stack)
 
 
+def checked_data(project, roster, arch, destination, pin=None, data_only=False):
+    """Use the same deterministic rebuild for pair preflight and actual QDK input."""
+    pack_data(project, roster, arch, destination)
+    data = qdk.read_regular(destination, None, 140 << 20)
+    if data_only or pin is not None:
+        verify_payload(data, roster)
+        need(pin is None or qdk.digest(data) == pin, "QDK data differs from independent approval")
+    return data
+
+
 def build_single(args, stack):
     qdk.output_path(args.output)
     prepared = getattr(args, "prepared_project", None)
@@ -330,11 +340,7 @@ def build_single(args, stack):
             initial = native_snapshot(tools, version, project, review, transfer=transfer)
             if transfer is not None:
                 received.check()
-        pack_data(project, roster, args.qdk_arch, work/"data.tar.gz")
-        data = qdk.read_regular(work/"data.tar.gz", None, 140 << 20)
-        if data_only or data_pin is not None:
-            verify_payload(data, roster)
-            need(data_pin is None or qdk.digest(data) == data_pin, "QDK data differs from independent approval")
+        data = checked_data(project, roster, args.qdk_arch, work/"data.tar.gz", data_pin, data_only)
         if data_only:
             raw = data
         else:
