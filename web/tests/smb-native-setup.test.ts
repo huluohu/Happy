@@ -384,3 +384,288 @@ for (const mode of [
     assert.deepEqual(host.storage, []);
   });
 }
+
+for (const scenario of [
+  "match",
+  "expiry",
+  "normal-read",
+  "denied",
+  "wrong-share",
+  "missing-read",
+  "writable-primary",
+  "unsigned",
+  "loopback-encryption",
+  "wrong-port",
+  "shared",
+  "stopped",
+  "disabled",
+  "workspace",
+  "extra",
+  "private",
+  "unknown",
+  "stale",
+  "changed-owner",
+  "changed-session",
+  "edited",
+  "hidden",
+  "origin",
+  "insecure",
+  "invalid",
+]) {
+  test(
+    "Check the reported SMB listener against the first-install template: " +
+      scenario,
+    async (t) => {
+      const session = "1".repeat(64),
+        owner = "2".repeat(64);
+      const location = {
+        origin:
+          scenario === "insecure"
+            ? "http://management.test"
+            : "https://management.test",
+      };
+      let elapsed = 0;
+      let expiry: (() => void) | undefined;
+      const host = harness(
+        async () => {
+          throw Error("unexpected request");
+        },
+        undefined,
+        {
+          globals: {
+            setTimeout(callback: () => void) {
+              expiry = callback;
+              return 1;
+            },
+            clearTimeout() {
+              expiry = undefined;
+            },
+            Date: class extends Date {
+              static now() {
+                return Date.now() + elapsed;
+              }
+            },
+            window: {
+              location,
+              addEventListener() {},
+              removeEventListener() {},
+            },
+          },
+        },
+      );
+      const mounted = host.mount("SMBNativePanel.vue", {
+        active: true,
+        owner,
+        session,
+        locale: "en",
+      });
+      const before = globalThis.fetch;
+      setExpectedSession(session);
+      const calls: string[] = [];
+      const held = Promise.withResolvers<void>();
+      t.after(() => {
+        held.resolve();
+        mounted.app.unmount();
+        setExpectedSession("");
+        globalThis.fetch = before;
+      });
+      globalThis.fetch = async (url, init) => {
+        calls.push(init?.method + " " + url);
+        const headers = new Headers(init?.headers);
+        assert.equal(headers.get("X-Happy-Owner"), owner);
+        assert.equal(headers.get("X-Happy-Session"), session);
+        assert.equal(init?.body, undefined);
+        await held.promise;
+        if (scenario === "denied" && calls.length === 2)
+          return new Response(null, { status: 403 });
+        const body = JSON.stringify(
+          scenario === "disabled"
+            ? {
+                enabled: false,
+                listening: false,
+                readOnly: false,
+                signingRequired: false,
+              }
+            : {
+                enabled: true,
+                listening: scenario !== "stopped",
+                readOnly:
+                  scenario === "missing-read"
+                    ? undefined
+                    : scenario !== "writable-primary",
+                signingRequired: scenario !== "unsigned",
+                share: scenario === "wrong-share" ? "other" : "happy",
+                address:
+                  scenario === "private"
+                    ? "192.168.1.5:14445"
+                    : scenario === "wrong-port"
+                      ? "127.0.0.1:14446"
+                      : "127.0.0.1:14445",
+                ...(scenario === "shared" || scenario === "stopped"
+                  ? {}
+                  : { dedicatedAccountTransports: true }),
+                ...(scenario === "private" || scenario === "loopback-encryption"
+                  ? { encryptionRequired: true }
+                  : {}),
+                ...(scenario === "workspace"
+                  ? { writableWorkspace: "work" }
+                  : {}),
+                ...(scenario === "extra"
+                  ? { additionalShares: ["media"] }
+                  : {}),
+                ...(scenario === "unknown" ? { other: "unrecognized" } : {}),
+              },
+        );
+        return new Response(body, {
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(Buffer.byteLength(body)),
+          },
+        });
+      };
+      const node = (id: string) =>
+        host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+      const enter = async (value: string) => {
+        node("verify-port")!.props.onInput({ target: { value } });
+        await flush();
+      };
+      const verify = () => node("verify-read")!.props.onClick();
+      const result = () => node("verify-result");
+      await flush();
+      assert.equal(calls.length, 0);
+      if (scenario === "insecure") {
+        assert.ok(!node("verify-read"));
+        return;
+      }
+      assert.ok(node("verify-port"));
+      await enter("14445");
+      const oldVerify = node("verify-read")!.props.onClick;
+      if (scenario === "invalid") {
+        for (const bad of ["01445", "445", "65536", "14445\n", "14445 "]) {
+          await enter(bad);
+          await verify();
+          assert.equal(calls.length, 0);
+        }
+        for (const kind of ["onPaste", "onDrop"]) {
+          await enter("14445");
+          let blocked = false;
+          const transfer = { getData: () => "144\n45" };
+          node("verify-port")!.props[kind]({
+            clipboardData: transfer,
+            dataTransfer: transfer,
+            preventDefault() {
+              blocked = true;
+            },
+          });
+          await flush();
+          assert.ok(blocked);
+          await verify();
+        }
+        await enter("14445");
+        await oldVerify();
+        assert.equal(calls.length, 0);
+        return;
+      }
+      const pending = verify();
+      await flush();
+      assert.deepEqual(calls, ["GET /api/smb-local/status"]);
+      if (scenario === "changed-owner") mounted.props.owner = "4".repeat(64);
+      if (scenario === "changed-session")
+        mounted.props.session = "5".repeat(64);
+      if (scenario === "hidden") host.setVisibility("hidden");
+      if (scenario === "origin") location.origin = "https://elsewhere.test";
+      if (scenario === "edited") {
+        await enter("14446");
+        await enter("14445");
+      }
+      if (scenario === "stale") elapsed = 4000;
+      await flush();
+      held.resolve();
+      await pending;
+      await flush();
+      assert.deepEqual(host.storage, []);
+      if (
+        [
+          "wrong-share",
+          "missing-read",
+          "writable-primary",
+          "unsigned",
+          "loopback-encryption",
+        ].includes(scenario)
+      ) {
+        assert.ok(!result());
+        assert.ok(host.nodes().some((n) => n.props.role === "alert" && n.text));
+        assert.ok(
+          !host.nodes().some((n) => n.text?.includes("127.0.0.1:14445")),
+        );
+        return;
+      }
+      if (
+        [
+          "changed-owner",
+          "changed-session",
+          "hidden",
+          "origin",
+          "edited",
+          "unknown",
+          "stale",
+        ].includes(scenario)
+      ) {
+        assert.ok(!result());
+        if (scenario === "origin")
+          assert.ok(
+            !host.nodes().some((n) => n.text?.includes("127.0.0.1:14445")),
+          );
+        return;
+      }
+      assert.ok(result());
+      const outcome = ["match", "expiry", "normal-read", "denied"].includes(
+        scenario,
+      )
+        ? "match"
+        : scenario === "shared"
+          ? "dedicated"
+          : ["stopped", "disabled"].includes(scenario)
+            ? "offline"
+            : ["workspace", "extra"].includes(scenario)
+              ? "shares"
+              : scenario === "private"
+                ? "encrypted"
+                : "address";
+      assert.equal(result()!.props["data-outcome"], outcome);
+      if (scenario === "expiry") {
+        assert.ok(expiry);
+        elapsed = 3001;
+        expiry();
+        await flush();
+        assert.ok(!result());
+        assert.equal(calls.length, 1);
+      }
+      if (scenario === "normal-read" || scenario === "denied") {
+        if (scenario === "normal-read") await node("read")!.props.onClick();
+        else await verify();
+        await flush();
+        assert.ok(!result());
+        assert.deepEqual(calls, Array(2).fill("GET /api/smb-local/status"));
+      }
+      if (scenario === "match") {
+        for (const locale of [
+          "zh-Hans",
+          "zh-Hant",
+          "lzh-Hant",
+          "en",
+          "fr",
+          "eo",
+        ]) {
+          mounted.props.locale = locale;
+          await flush();
+          assert.ok(result()!.text?.includes("127.0.0.1:14445"));
+          assert.ok(node("verify-limit")!.text);
+        }
+        await enter("14446");
+        assert.ok(!result());
+        assert.deepEqual(calls, ["GET /api/smb-local/status"]);
+      }
+    },
+  );
+}

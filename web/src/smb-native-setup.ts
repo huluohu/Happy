@@ -1,6 +1,6 @@
 import type { Locale } from "./preferences.ts";
 
-function nativePort(value: string) {
+export function nativePort(value: string) {
   return (
     /^[1-9][0-9]{3,4}$/.test(value) &&
     Number(value) >= 1024 &&
@@ -201,4 +201,121 @@ export const smbSetup: Record<Locale, Copy> = {
     "Kontrolu la komunaĵojn, rajtojn kaj paŭzigitajn kontojn. Post kontrolo registru la novan haketon de la kopio, ne la originan. Ĉi tiu paĝo ne kontrolas dosierojn. Ne algluu vojojn aŭ atestilojn.",
     "Mi konfirmis la halton kaj kontrolis la kopion. Montri argumentojn por mana starto",
   ],
+};
+
+type ListenerCheck = {
+  encrypted: string;
+  policy: string;
+  port: string;
+  title: string;
+  action: string;
+  limit: string;
+  match: string;
+  offline: string;
+  address: string;
+  shares: string;
+  dedicated: string;
+};
+export const smbListenerCheck: Record<Locale, ListenerCheck> = {
+  "zh-Hans": {
+    port: "预期的 SMB 端口",
+    encrypted: "报告的是加密局域网监听，不是预期的本机监听 {address}。",
+    policy: "主共享、只读或强制签名与模板不符。",
+    title: "重启后核对新建的本机只读模板",
+    action: "按预期端口核对一次",
+    limit:
+      "只对照 Happy 报告的监听信息，不连接共享，也不验证配置文件、账号或访问权限。",
+    match:
+      "报告与模板的监听条件相符：{address}，仅 happy，只读、强制签名、账号独立连接。",
+    offline: "未报告正在监听的 SMB 服务。",
+    address: "监听地址不符，预期为 {address}。",
+    shares: "模板只有 happy，实际还报告了额外共享或可写工作区。",
+    dedicated: "未报告账号独立连接，不能确认已切换。",
+  },
+  "zh-Hant": {
+    port: "預期的 SMB 連接埠",
+    encrypted: "回報的是加密區域網路監聽，並非預期的本機監聽 {address}。",
+    policy: "主要共用資料夾、唯讀或強制簽署與範本不符。",
+    title: "重新啟動後核對新建的本機唯讀範本",
+    action: "依預期連接埠核對一次",
+    limit:
+      "只核對 Happy 回報的監聽資訊，不連線至共用資料夾，也不驗證設定檔、帳號或存取權限。",
+    match:
+      "回報符合範本的監聽條件：{address}，僅 happy，唯讀、強制簽署、帳號獨立連線。",
+    offline: "未回報監聽中的 SMB 服務。",
+    address: "監聽位址不符，預期為 {address}。",
+    shares: "範本只有 happy，實際還回報了額外共用資料夾或可寫入工作區。",
+    dedicated: "未回報帳號獨立連線，無法確認已切換。",
+  },
+  "lzh-Hant": {
+    port: "所期 SMB 埠",
+    encrypted: "所報乃內網加密之聽，非所期本機 {address}。",
+    policy: "主共享處、唯讀或必署之制與式異。",
+    title: "重啟後，核本機新立唯讀之式",
+    action: "依所期埠核一次",
+    limit: "惟核 Happy 所報，不連共享處，亦不驗設定檔、帳戶及其權。",
+    match: "所報合式：{address}，惟 happy，唯讀、必署、各戶分連。",
+    offline: "未報 SMB 方聽。",
+    address: "所聽異，所期乃 {address}。",
+    shares: "式惟 happy，今另報共享處或可寫之區。",
+    dedicated: "未報各戶分連，未可言已易。",
+  },
+  en: {
+    port: "Expected SMB port",
+    encrypted:
+      "An encrypted LAN listener was reported instead of the expected local {address}.",
+    policy:
+      "The primary share, read-only mode or signing requirement differs from the template.",
+    title: "Check the new local read-only template after restart",
+    action: "Check once against the expected port",
+    limit:
+      "Compares only what Happy reports. It does not connect to the share or verify the profile, accounts or access.",
+    match:
+      "Reported listener matches the template: {address}, happy only, read-only, signing required, separate connections per account.",
+    offline: "No listening SMB service reported.",
+    address: "Different listener address. Expected {address}.",
+    shares:
+      "The template has only happy. Another share or a writable workspace was reported.",
+    dedicated:
+      "Separate connections per account were not reported. The switch is unconfirmed.",
+  },
+  fr: {
+    port: "Port SMB attendu",
+    encrypted:
+      "Une écoute chiffrée sur le réseau local est signalée au lieu de la boucle locale {address}.",
+    policy:
+      "Le partage principal, la lecture seule ou la signature requise diffère du modèle.",
+    title:
+      "Vérifier le nouveau modèle local en lecture seule après redémarrage",
+    action: "Vérifier une fois le port attendu",
+    limit:
+      "Compare uniquement les informations de Happy, sans connexion au partage ni vérification du profil, des comptes ou des accès.",
+    match:
+      "Écoute conforme au modèle déclaré : {address}, happy uniquement, lecture seule, signature requise et connexions distinctes par compte.",
+    offline: "Aucun service SMB en écoute signalé.",
+    address: "Adresse d’écoute différente. Adresse attendue : {address}.",
+    shares:
+      "Le modèle ne prévoit que happy. Un autre partage ou un espace accessible en écriture est signalé.",
+    dedicated:
+      "Connexions distinctes par compte non signalées. Changement non confirmé.",
+  },
+  eo: {
+    port: "Atendata SMB-pordo",
+    encrypted:
+      "Raportiĝis ĉifrita aŭskultado en la loka reto anstataŭ la atendata loka adreso {address}.",
+    policy:
+      "La ĉefa komunaĵo, nurlega reĝimo aŭ deviga subskribo diferencas de la ŝablono.",
+    title: "Kontroli la novan lokan nurlegan ŝablonon post restartigo",
+    action: "Kontroli unufoje laŭ la atendata pordo",
+    limit:
+      "Komparu nur la raporton de Happy, sen konekti al la komunaĵo aŭ kontroli la profilon, kontojn aŭ alirrajtojn.",
+    match:
+      "Raportita aŭskultado kongruas kun la ŝablono: {address}, nur happy, nurlega, subskribo deviga, apartaj konektoj por ĉiu konto.",
+    offline: "Neniu aŭskultanta SMB-servo raportita.",
+    address: "Malsama aŭskulta adreso. Atendata: {address}.",
+    shares:
+      "La ŝablono enhavas nur happy. La raporto montras alian komunaĵon aŭ skribeblan laborspacon.",
+    dedicated:
+      "Apartaj konektoj por ĉiu konto ne estas raportitaj. Ŝanĝo ne konfirmita.",
+  },
 };

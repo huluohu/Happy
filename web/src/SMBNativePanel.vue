@@ -15,7 +15,12 @@ import {
   smbLastCheck,
   smbSuspensionHelp,
 } from "./smb-native-locales";
-import { dedicatedTemplate, smbSetup } from "./smb-native-setup";
+import {
+  dedicatedTemplate,
+  smbSetup,
+  nativePort,
+  smbListenerCheck,
+} from "./smb-native-setup";
 import { messages } from "./locales";
 import {
   readNativeSMBStatus,
@@ -74,6 +79,7 @@ function elapsed(start: ReadingTime) {
 }
 const isHidden = () => document.visibilityState === "hidden";
 function clearObservation() {
+  compared.value = undefined;
   clearTimeout(expiryTimer);
   observedAt = undefined;
   current.value = null;
@@ -120,6 +126,7 @@ const beginSetup = computed(() => {
     )
       return;
     clearObservation();
+    editExpected("");
     setup.value = { kind, port: "", management: "", accounts: 1, output: "" };
   };
   return { fresh: () => open("new"), edit: () => open("edit") };
@@ -223,7 +230,10 @@ function confirmPin(entry: PinEntry) {
   draft.pin = { digest: entry.digest, confirmed: true };
 }
 function checkObservation() {
-  if (isHidden()) setup.value = undefined;
+  if (isHidden()) {
+    setup.value = undefined;
+    editExpected("");
+  }
   if (isHidden()) dismiss();
   if (isHidden() && inFlight) {
     const old = inFlight;
@@ -236,6 +246,7 @@ function checkObservation() {
     expireObservation();
 }
 function reset() {
+  editExpected("");
   setup.value = undefined;
   dismiss();
   inFlight?.abort();
@@ -288,7 +299,12 @@ async function read() {
   unavailable.value = "";
   expired.value = false;
   const started = readTime();
-  const active = () => eligible.value && inFlight === op && !op.signal.aborted;
+  const origin = secureOrigin();
+  const active = () =>
+    origin === secureOrigin() &&
+    eligible.value &&
+    inFlight === op &&
+    !op.signal.aborted;
   try {
     const status = await readNativeSMBStatus(
       { owner: props.owner, session: props.session },
@@ -314,6 +330,7 @@ async function read() {
       expiryTimer = setTimeout(() => {
         if (observedAt === started) expireObservation();
       }, remaining);
+      return current.value;
     }
   } catch (error) {
     if (active()) {
@@ -339,6 +356,72 @@ async function read() {
     }
   }
 }
+// A separate, explicit read verifies only the public shape of the v1 local
+// template. Never carry the pre-restart setup, its pin or a previous observation.
+const expected = ref({ port: "" });
+const compared = ref<
+  | "match"
+  | "offline"
+  | "address"
+  | "shares"
+  | "dedicated"
+  | "encrypted"
+  | "policy"
+>();
+const listenerCopy = computed(() => smbListenerCheck[props.locale]);
+function secureOrigin() {
+  const origin = window.location?.origin;
+  return origin?.startsWith("https://") ? origin : "";
+}
+function editExpected(port: string) {
+  compared.value = undefined;
+  expected.value = { port: /^[0-9]{0,5}$/.test(port) ? port : "" };
+}
+function transferExpected(event: TextTransfer) {
+  if (rejectTransfer(event)) editExpected("");
+}
+const verifyListener = computed(() => {
+  const entry = expected.value;
+  const owner = props.owner,
+    session = props.session,
+    origin = secureOrigin();
+  const active = () =>
+    !!origin &&
+    origin === secureOrigin() &&
+    owner === props.owner &&
+    session === props.session &&
+    eligible.value &&
+    entry === expected.value &&
+    !isHidden() &&
+    !setup.value &&
+    !dialog.value;
+  return async () => {
+    if (!active() || !nativePort(entry.port)) return;
+    const status = await read();
+    if (
+      !active() ||
+      !status ||
+      status !== current.value ||
+      !observedAt ||
+      elapsed(observedAt) >= OBSERVATION_MS
+    )
+      return;
+    if (!status.enabled || !status.listening) compared.value = "offline";
+    else if (status.encryptionRequired) compared.value = "encrypted";
+    else if (status.address !== "127.0.0.1:" + entry.port)
+      compared.value = "address";
+    else if (status.additionalShares?.length || status.writableWorkspace)
+      compared.value = "shares";
+    else if (!status.dedicatedAccountTransports) compared.value = "dedicated";
+    else if (
+      status.share === "happy" &&
+      status.readOnly === true &&
+      status.signingRequired === true
+    )
+      compared.value = "match";
+    else compared.value = "policy";
+  };
+});
 const dialog = ref(false);
 const dataOnly = ref(false);
 const dialogGeneration = ref(0);
@@ -403,6 +486,7 @@ function openDialog(data: boolean) {
   allowUpgrade =
     !data && !!status.dedicatedAccountTransports && !!status.revokeDataAccess;
   dataOnly.value = data;
+  editExpected("");
   dialog.value = true;
 }
 // Do not let a detached handler address a replacement dialog or a different operation.
@@ -726,6 +810,43 @@ async function act(mode: "review" | "confirm" | "receipt") {
     >
       {{ expired || showRecoveryGuide ? recovery.recheck : copy[1] }}
     </button>
+    <details v-if="secureOrigin() && !setup && !dialog">
+      <summary>{{ listenerCopy.title }}</summary>
+      <p data-testid="native-smb-verify-limit">{{ listenerCopy.limit }}</p>
+      <label
+        >{{ listenerCopy.port }} (1024–65535)
+        <input
+          data-testid="native-smb-verify-port"
+          autocomplete="off"
+          inputmode="numeric"
+          :value="expected.port"
+          @input="editExpected(($event.target as HTMLInputElement).value)"
+          @paste="transferExpected"
+          @drop="transferExpected"
+        />
+      </label>
+      <button
+        type="button"
+        data-testid="native-smb-verify-read"
+        :disabled="pending || running || !nativePort(expected.port)"
+        v-on="{ click: verifyListener }"
+      >
+        {{ listenerCopy.action }}
+      </button>
+      <p
+        v-if="current && compared"
+        role="status"
+        data-testid="native-smb-verify-result"
+        :data-outcome="compared"
+      >
+        {{
+          listenerCopy[compared].replace(
+            "{address}",
+            "127.0.0.1:" + expected.port,
+          )
+        }}
+      </p>
+    </details>
     <p v-if="pending" role="status">{{ common.pending }}</p>
     <p v-if="unavailable" role="alert">
       {{ unavailable === "smb_native_not_enabled" ? copy[7] : copy[6] }}
