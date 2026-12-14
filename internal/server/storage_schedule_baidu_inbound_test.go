@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"happy.local/happy/internal/cloudstorage"
+	"happy.local/happy/internal/core"
 )
 
 type inboundReceiptSource struct {
@@ -19,7 +21,7 @@ func (f *inboundReceiptSource) Active() bool             { return !f.revoked && 
 func (f *inboundReceiptSource) Revoke()                  { f.revoked = true }
 
 func TestBaiduInboundTerminalReceipts(t *testing.T) {
-	for _, mode := range []string{"expired", "owner retired", "uncertain during stop", "partial during stop"} {
+	for _, mode := range []string{"expired", "owner retired", "media changed", "media unknown during stop", "uncertain during stop", "partial during stop"} {
 		t.Run(mode, func(t *testing.T) {
 			s := enrolledFixture(t)
 			intent := request(s, "GET", "/api/auth/mode", "", nil).Result().Cookies()[0]
@@ -53,6 +55,12 @@ func TestBaiduInboundTerminalReceipts(t *testing.T) {
 					delete(s.sessions, cookie.Value)
 					s.mu.Unlock()
 					return storageScheduleStatus{}, cloudstorage.ErrScope
+				case "media changed", "media unknown during stop":
+					if mode == "media unknown during stop" {
+						cancel()
+					}
+					want = "check-local"
+					return storageScheduleStatus{}, errBaiduPairMedia
 				case "uncertain during stop":
 					cancel()
 					want = "check-local"
@@ -67,6 +75,39 @@ func TestBaiduInboundTerminalReceipts(t *testing.T) {
 			if rounds != 2 || got.Active || got.Next != nil || got.State != want || got.TotalCopied != total ||
 				source.revoked != (mode == "expired") || job.source != nil {
 				t.Fatalf("terminal status lost confirmed copies or left a retry: %+v, calls=%d", got, rounds)
+			}
+		})
+	}
+}
+
+func TestBaiduInboundRequiresAdmittedMedia(t *testing.T) {
+	type scope = core.MountedFolderMediaReviewScope
+	original := scope{Store: "store", Session: "session", Epoch: "epoch", IdentityVersion: 1, MountID: 42, Inode: 77, DeviceMajor: 8, DeviceMinor: 2}
+	changedMount, changedRoot := original, original
+	changedMount.MountID++
+	changedRoot.Inode++
+	for _, tc := range []struct {
+		name              string
+		original, current scope
+		missing           bool
+		refusal           error
+		allow             bool
+	}{
+		{"unchanged", original, original, false, nil, true},
+		{"ordinary", scope{}, scope{}, false, nil, true},
+		{"not admitted", scope{}, scope{}, true, nil, false},
+		{"same catalog other mount", original, changedMount, false, nil, false},
+		{"same mount other root", original, changedRoot, false, nil, false},
+		{"mounted to ordinary", original, scope{}, false, nil, false},
+		{"ordinary to mounted", scope{}, original, false, nil, false},
+		{"unavailable", original, original, false, errors.New("missing mount evidence"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := baiduPairPlacement{observed: !tc.missing, scope: tc.original}
+			before := p
+			err := p.verifyInbound(tc.current, tc.refusal)
+			if (err == nil) != tc.allow || err != nil && !errors.Is(err, errBaiduPairMedia) || p != before {
+				t.Fatalf("unexpected inbound placement check: %v", err)
 			}
 		})
 	}

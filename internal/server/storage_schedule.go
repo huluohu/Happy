@@ -222,6 +222,15 @@ func (p *baiduPairPlacement) observe(current core.MountedFolderMediaReviewScope,
 	return nil
 }
 
+// Inbound scans and commits reopen the library independently. Neither
+// callback may adopt a new placement, even with identical catalog revisions.
+func (p baiduPairPlacement) verifyInbound(current core.MountedFolderMediaReviewScope, err error) error {
+	if !p.observed || p.observe(current, err) != nil {
+		return errBaiduPairMedia
+	}
+	return nil
+}
+
 func pairAdmissionProblem(w http.ResponseWriter, err error) {
 	if errors.Is(err, errBaiduPairMedia) {
 		problem(w, http.StatusServiceUnavailable, "baidu_pair_media_unavailable")
@@ -663,7 +672,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		var dest, parent string
 		e = s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
-			if provider == baiduPairSchedule || provider == baiduUploadSchedule {
+			if isBaiduSchedule(provider) {
 				if err := media.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
 					return err
 				}
@@ -750,10 +759,10 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			j.baiduPairPresetID = in.Preset
 		}
 		if provider == baiduPairSchedule || provider == baiduUploadSchedule {
-			j.baiduPairMedia = media
 			j.baiduPairReceiptAccount = receiptAccount
 		}
 		if isBaiduSchedule(provider) {
+			j.baiduPairMedia = media
 			j.baiduPairReceiptRevision = receiptRevision
 		}
 		s.baiduWriteReview = nil
@@ -942,7 +951,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 		}
 		// A local mutation can race a stop or owner retirement. Do not
 		// turn an uncertain write into an ordinary cancellation receipt.
-		if j.provider == "baidu" && errors.Is(e, errStorageScheduleWrite) {
+		if j.provider == "baidu" && (errors.Is(e, errStorageScheduleWrite) || errors.Is(e, errBaiduPairMedia)) {
 			set("check-local", false, nil, &result)
 			return
 		}
@@ -1143,6 +1152,14 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 	if !current() {
 		return out, cloudstorage.ErrScope
 	}
+	checkTarget := func(v *fb.FolderMedia, a fb.Access) (fb.FolderListing, error) {
+		if j.provider == "baidu" {
+			if err := j.baiduPairMedia.verifyInbound(s.gateway.PairedFolderMediaScope(a)); err != nil {
+				return fb.FolderListing{}, err
+			}
+		}
+		return loadCloudBatchTarget(v, a, j.target)
+	}
 	existing := map[string]bool{}
 	record := func(f fb.FolderListing) {
 		for _, row := range f.Items {
@@ -1156,7 +1173,7 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 		}
 	}
 	e := s.gateway.WithEnrolledFolderMedia(ctx, j.owner, func(v *fb.FolderMedia, a fb.Access) error {
-		f, e := loadCloudBatchTarget(v, a, j.target)
+		f, e := checkTarget(v, a)
 		if e == nil {
 			record(f)
 		}
@@ -1228,7 +1245,7 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 		return out, cloudstorage.ErrScope
 	}
 	e = s.gateway.WithEnrolledFolderMedia(ctx, j.owner, func(v *fb.FolderMedia, a fb.Access) error {
-		if _, e := loadCloudBatchTarget(v, a, j.target); e != nil {
+		if _, e := checkTarget(v, a); e != nil {
 			return e
 		}
 		for _, f := range files {
