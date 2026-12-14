@@ -1229,6 +1229,25 @@ class Project(unittest.TestCase):
                 self.assertIs(opts["stdin"], opts["stdout"])
                 self.assertIs(opts["stdin"], opts["stderr"])
                 calls.append("wizard")
+                if scenario.startswith("retry") and calls.count("wizard") == 1:
+                    write(native_lock, b"")
+                    if scenario == "retry media":
+                        write(data / "file-folders-enrolled-v1.json", b"retained")
+                    if scenario == "retry busy":
+                        guard = original_open(native_lock, "rb")
+                        guards.append(guard)
+                        fcntl.flock(guard, fcntl.LOCK_EX)
+                    if scenario == "retry interrupted":
+                        return subprocess.CompletedProcess(argv, -2)
+                    if scenario == "retry success exit":
+                        return subprocess.CompletedProcess(argv, 0)
+                    return subprocess.CompletedProcess(argv, 1)
+                if scenario.startswith("retry"):
+                    # The real native child must acquire its own flock.
+                    with original_open(native_lock, "rb") as child:
+                        fcntl.flock(child, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if scenario == "retry twice":
+                    return subprocess.CompletedProcess(argv, 1)
                 if scenario == "cancelled":
                     return subprocess.CompletedProcess(argv, 1)
                 if scenario == "missing output":
@@ -1293,6 +1312,55 @@ class Project(unittest.TestCase):
                     self.assertEqual(set(cfg.iterdir()), {policy.parent})
                     write(policy, b"private-fixture")
                     calls.clear()
+            # Never adopt a lock observed before the original wizard.
+            native_lock = data / "state.json.lock"
+            write(native_lock, b"")
+            invoke(extra=("--offer-owner-retry",))
+            self.assertFalse(calls)
+            native_lock.unlink()
+            guards = []
+            original_run = runpy.run_path
+
+            def retry(draft):
+                self.assertEqual(draft["action"], "retry-owner")
+                calls.append("retry")
+                with original_open(native_lock, "rb") as other, self.assertRaises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if scenario == "retry replaced":
+                    native_lock.rename(self.root / "old-lock")
+                    write(native_lock, b"")
+                return scenario != "retry declined"
+
+            def load(path):
+                mod = original_run(path)
+                if Path(path).name == "configure-launch.py":
+                    mod["cli"].__globals__["confirm"] = retry
+                return mod
+
+            with patch.object(runpy, "run_path", load):
+                no_retry = ("retry busy", "retry media", "retry interrupted", "retry default", "retry success exit")
+                for scenario in (*no_retry, "retry declined", "retry replaced", "retry twice", "retry ok"):
+                    with self.subTest(case=scenario):
+                        calls.clear()
+                        options = () if scenario == "retry default" else ("--offer-owner-retry",)
+                        invoke(success=scenario == "retry ok", extra=options)
+                        expected = ["policy", "wizard"]
+                        if scenario not in no_retry:
+                            expected.append("retry")
+                        if scenario in ("retry twice", "retry ok"):
+                            expected += ["policy", "wizard"]
+                        if scenario == "retry ok":
+                            expected.append("readback")
+                        self.assertEqual(calls, expected)
+                        self.assertTrue(native_lock.is_file())
+                        if scenario == "retry busy":
+                            guards.pop().close()
+                        if scenario == "retry media":
+                            (data / "file-folders-enrolled-v1.json").unlink()
+                        # Reset the private fixture for a separate fresh installation.
+                        for path in (native_lock, record, marker):
+                            path.unlink(missing_ok=True)
+            calls.clear()
             scenario = "normal"
             invoke(True)
             invoke()  # Never initialize twice.
@@ -2399,6 +2467,12 @@ class Project(unittest.TestCase):
             tty.readline.return_value = b"RESYNC TLS Happy " + suffix
             self.assertTrue(confirm(resync))
             self.assertFalse(confirm(dict(resync, caSHA256="c"*64)))
+            retry = dict(draft, action="retry-owner", lockID="1:2")
+            self.assertFalse(confirm(retry))
+            suffix = sha(confirm.__globals__["encode"](retry))[:10].encode() + b"\n"
+            tty.readline.return_value = b"RETRY OWNER Happy " + suffix
+            self.assertTrue(confirm(retry))
+            self.assertFalse(confirm(dict(retry, lockID="1:3")))
             opened.assert_called_with("/dev/tty", "r+b", buffering=0)
 
     def test_installed_setup_cli_requires_an_explicit_location(self):

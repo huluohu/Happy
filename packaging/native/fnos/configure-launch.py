@@ -187,6 +187,9 @@ def confirm(draft):
     if draft.get("action") == "resync-management-tls":
         code = "RESYNC TLS Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Recheck the existing pair and sync only its directory? No replacement or launch."
+    if draft.get("action") == "retry-owner":
+        code = "RETRY OWNER Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Repeat first-owner input once? A fresh native plan still requires confirmation."
     if draft.get("action") == "install-policy":
         code = "INSTALL POLICY Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Install only the reviewed password policy? No owner or launch approval will be created."
@@ -987,7 +990,7 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
     return dict(action=action, stopped=True, enabled=False)
 
 
-def enroll_owner(stack, edges, state, cfg, draft, binary, inputs, digest):
+def enroll_owner(stack, edges, state, cfg, draft, binary, inputs, digest, offer_retry):
     """Run the native first-owner ceremony only on an untouched, stopped installation."""
     roots = draft["review"]["roots"]
     uid, gid = p.actor()
@@ -1034,23 +1037,54 @@ def enroll_owner(stack, edges, state, cfg, draft, binary, inputs, digest):
                and hashlib.file_digest(product, "sha256").hexdigest() == draft["payloadSHA256"], message)
         options = dict(executable=f"/proc/self/fd/{fd}", pass_fds=(fd, state), cwd="/",
                        env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+        def check_policy():
+            try:
+                result = subprocess.run([program, "password-policy-check", "--file", policy], **options,
+                                        timeout=5, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL)
+                report = json.loads(result.stdout, object_pairs_hook=p.unique)
+                p.need(result.returncode == 0 and isinstance(report, dict) and set(report) == {"status", "entryCount"}
+                       and report["status"] == "valid" and type(report["entryCount"]) is int
+                       and 1 <= report["entryCount"] <= 50000, message)
+            except (subprocess.SubprocessError, ValueError, RecursionError):
+                raise ValueError("native policy check failed") from None
+
         unchanged()
-        try:
-            result = subprocess.run([program, "password-policy-check", "--file", policy], **options,
-                                    timeout=5, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL)
-            report = json.loads(result.stdout, object_pairs_hook=p.unique)
-            p.need(result.returncode == 0 and isinstance(report, dict) and set(report) == {"status", "entryCount"}
-                   and report["status"] == "valid" and type(report["entryCount"]) is int
-                   and 1 <= report["entryCount"] <= 50000, message)
-        except (subprocess.SubprocessError, ValueError, RecursionError):
-            raise ValueError("native policy check failed") from None
+        check_policy()
         unchanged()
         # The native process owns confirmation, terminal echo and its deadlines.
         # Never capture or relay the prompts, plan ID or entered values.
         try:
-            result = subprocess.run([program, "-data", directory, "-identity-action", "initialize-interactive",
-                                     "-password-policy", policy], **options, stdin=tty, stdout=tty, stderr=tty)
+            argv = [program, "-data", directory, "-identity-action", "initialize-interactive",
+                    "-password-policy", policy]
+            result = subprocess.run(argv, **options, stdin=tty, stdout=tty, stderr=tty)
+            if offer_retry and result.returncode == 1:
+                # Only this live invocation observed an empty directory before
+                # opening the wizard. Never infer that from a pre-existing lock.
+                unchanged(False)
+                name = "state.json.lock"
+                p.need(os.listdir(data) == [name], uncertain)
+                guard = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=data)
+                stack.callback(os.close, guard)
+                st = os.fstat(guard)
+                p.need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and not st.st_size
+                       and (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (uid, gid, 0o600), uncertain)
+                edges.append((data, name, guard, p.stamp(st)))
+                lifecycle["private_mount"](p, edges[-1], mounts)
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                snapshot = (*initial[:3], p.stamp(os.fstat(data)))
+                unchanged(False)
+                p.need(os.listdir(data) == [name] and confirm(dict(draft, action="retry-owner",
+                       policySHA256=digest, lockID=f"{st.st_dev}:{st.st_ino}")), uncertain)
+                unchanged(False)
+                p.unchanged([snapshot])
+                check_policy()
+                unchanged(False)
+                p.unchanged([snapshot])
+                # Go acquires this same lock itself. Retain its descriptor and
+                # the manager lease throughout, but not a conflicting flock.
+                fcntl.flock(guard, fcntl.LOCK_UN)
+                result = subprocess.run(argv, **options, stdin=tty, stdout=tty, stderr=tty)
             p.need(result.returncode == 0, uncertain)
             unchanged(False)
             observed = check_enrollment(stack, edges, state, cfg, draft, binary, inputs)
@@ -1164,7 +1198,8 @@ def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid
 
 
 def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None, state_id=None, proof=None,
-          retained_pairs=(), new_review=None, policy=None, policy_pin=None, tls_directory=None, ca_pin=None, tls_pin=None):
+          retained_pairs=(), new_review=None, policy=None, policy_pin=None, tls_directory=None, ca_pin=None, tls_pin=None, offer_retry=False):
+    p.need(not offer_retry or action == "enroll-owner", "retry option requires enroll-owner")
     p.need(action in ACTIONS, "unknown setup command")
     if action in TLS_SETUP:
         p.need(tls_directory and all(isinstance(pin_value, str) and re.fullmatch("[a-f0-9]{64}", pin_value)
@@ -1246,7 +1281,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 return install_management_tls(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin),
                                               tls_directory, ca_pin, tls_pin, action)
             if action == "enroll-owner":
-                return enroll_owner(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin), policy_pin)
+                return enroll_owner(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin), policy_pin, offer_retry)
             if action == "check-enrollment":
                 return check_enrollment(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin))
             if action == "install-policy":
@@ -1437,6 +1472,8 @@ def cli(argv):
                               ("lock", "absolute path to reviewed Happy.lock.json"),
                               ("lock-sha256", "independently approved release lock SHA-256")):
         parser.add_argument("--" + option, required=True, action=p.StoreOnce, help=help_text)
+    parser.add_argument("--offer-owner-retry", action="store_true",
+                        help="enroll-owner only: offer one explicitly confirmed in-process retry")
     parser.add_argument("--tls-directory", action=p.StoreOnce, help="separate private first-install TLS pair")
     parser.add_argument("--ca-sha256", action=p.StoreOnce, help="reviewed management-ca.pem SHA-256")
     parser.add_argument("--tls-sha256", action=p.StoreOnce, help="reviewed management-tls.json SHA-256")
@@ -1459,7 +1496,7 @@ def cli(argv):
         result = setup(args.action, args.files, args.lock, args.lock_sha256,
                        args.archive, args.prior_review_sha256, args.prior_approval_sha256,
                        args.state_id, args.preparation_sha256, args.retained_pair, args.new_review, args.policy, args.policy_sha256,
-                       args.tls_directory, args.ca_sha256, args.tls_sha256)
+                       args.tls_directory, args.ca_sha256, args.tls_sha256, args.offer_owner_retry)
     except OSError:
         parser.exit(1, "fnOS setup refused: check installed files and private record access.\n")
     except (ValueError, KeyError, TypeError, RecursionError) as exc:

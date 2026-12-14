@@ -471,6 +471,16 @@ full ID to confirm. No password file is needed for this step. This enrolls
 the owner only; it neither grants launch approval nor starts Happy.
 Never initialize an existing or uncertain installation.
 
+On a **fresh** installation only, append `--offer-owner-retry` to the first
+`setup enroll-owner` command if you want a chance to correct an input error
+without exiting setup. The default remains one attempt. If the wizard exits
+with code 1 and only its empty private lock remains, this same process can
+offer one retry on the controlling terminal. Only after a known input error,
+verify the paths and type the displayed `RETRY OWNER Happy …` phrase. Enter
+all values again and confirm the new plan's full ID. Press Enter to decline.
+No earlier input or confirmation is reused. The option does not accept a
+lock left by a previous invocation. Never delete the lock to force a retry.
+
 Setup rechecks the original installation with the offline enrollment reader.
 If the result is lost or the wizard is interrupted, **do not repeat enrollment**.
 Keep Happy stopped and check the original installation before granting launch
