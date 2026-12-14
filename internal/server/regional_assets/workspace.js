@@ -420,6 +420,16 @@
         const generation=presetGeneration,page=pageGeneration,pick=schedulePick;
         const unavailable=()=>{if(!recovered)offerPresetRead(box,generation);};
         const current=()=>box.isConnected&&generation===presetGeneration;
+        const reloadAuthority=()=>{
+          scheduleConnected=false;
+          box.replaceChildren();
+          const choose=schedulePanel.querySelector("[data-schedule-choose]");
+          if(choose)choose.hidden=true;
+          const reload=button(box,t("baiduSetupReload"),async()=>{
+            if(current()&&reload.isConnected&&!scheduleMutation&&!baiduEditFenced())await paint();
+          });
+          reload.dataset.baiduPresetReload="";
+        };
         for(let attempt=0;attempt<=retries && box.isConnected && generation===presetGeneration;attempt++) {
           try {
             const response=await req(provider,"pair-preset");
@@ -452,14 +462,7 @@
                authority.folder!==scheduleFolder||(authority.baiduScheduleUpload===true)!==scheduleEnabled||
                (scheduleConnected&&(authority.authorized!==true||typeof scheduleGrant!=="string"||
                  !/^[A-Za-z0-9_-]{43}$/.test(scheduleGrant)||authority.baiduDirectoryGrant!==scheduleGrant))){
-              scheduleConnected=false;
-              box.replaceChildren();
-              const choose=schedulePanel.querySelector("[data-schedule-choose]");
-              if(choose)choose.hidden=true;
-              const reload=button(box,t("baiduSetupReload"),async()=>{
-                if(current()&&reload.isConnected&&!scheduleMutation&&!baiduEditFenced())await paint();
-              });
-              reload.dataset.baiduPresetReload="";
+              reloadAuthority();
               return;
             }
           }
@@ -496,6 +499,13 @@
             const grant=scheduleGrant, view=pageGeneration;
             const live=()=>view===pageGeneration&&currentBaiduPreset()&&scheduleConnected&&
               scheduleGrant===grant&&scheduleFolder===p.remote&&generation===presetGeneration;
+            // History may run next to an open start or edit confirmation.
+            // A changed scope invalidates that selection, not just this verdict.
+            const retireSelection=()=>{
+              schedulePick++;
+              baiduEditing=false;
+              schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+            };
             const open=button(box,t("baiduHistoryCheck"),()=>{
               if(!live()||!open.isConnected)return;
               open.remove();
@@ -539,12 +549,20 @@
                   const saved=await req(provider,"pair-preset");
                   if(!current()||saved.status!==200||saved.redirected)return;
                   const read=await saved.json();
-                  if(!current()||!validBaiduPreset(read?.preset)||!sameBaiduPreset(read.preset,p))return;
+                  if(!current()||!read||Object.keys(read).length!==1||!(read.preset===null||validBaiduPreset(read.preset)))return;
+                  if(!sameBaiduPreset(read.preset,p)){
+                    retireSelection();
+                    return offerPresetRead(box,generation);
+                  }
                   const status=await req(provider,"status");
                   if(!current()||status.status!==200||status.redirected)return;
                   const state=await status.json();
-                  if(!current()||state?.available!==true||state.authorized!==true||state.connected!==true||state.directory!==true||
-                     state.baiduScheduleUpload!==true||state.folder!==p.remote||state.baiduDirectoryGrant!==grant)return;
+                  if(!current())return;
+                  if(state?.available!==true||state.authorized!==true||state.connected!==true||state.directory!==true||
+                     state.baiduScheduleUpload!==true||state.folder!==p.remote||state.baiduDirectoryGrant!==grant){
+                    retireSelection();
+                    return reloadAuthority();
+                  }
                   if(compare)comparison.textContent=t("baiduCompare-"+data.comparison);
                   else result.textContent=t("baiduHistoryStored")+" "+data.storedId+" · SHA-256 "+sha256;
                 }catch{ /* Unknown is not a reason to submit again. */ }

@@ -345,6 +345,7 @@ async function scenario(kind){
       case "wrong-preset":wire.preset=updated.id;break;
       case "changed-grant":grant=grantB;break;
       case "replaced":record=updated;break;
+      case "forgotten":record=null;break;
       }
       return result(wire);
     }
@@ -1200,7 +1201,14 @@ async function scenario(kind){
     const q=name=>panel.querySelector("[data-baidu-history-"+name+"]");
     assert.ok(q("open")?.isConnected,"paused saved pair needs explicit receipt lookup");
     await q("open").click();
-    const input=q("file"),run=q("read");
+    const changed=["changed-grant","replaced","forgotten","current-grant","current-moved","current-revision"].includes(kind.history);
+    let prior;
+    if(changed){
+      await button("use").click();
+      prior=button("start");
+      assert.ok(prior?.isConnected,"a saved start may be open alongside history");
+    }
+    const input=q("file"),run=q("read"),historical=q("result"),currentResult=q("current");
     input.files=[new File(["hello"],"original.txt")];
     input.listeners.change();
     const pending=run.click();
@@ -1214,7 +1222,7 @@ async function scenario(kind){
     const posts=traces.filter(([,m])=>m==="POST").map(([p])=>p);
     assert.equal(visibilityListeners.size,0,"no pending history visibility listener");
     assert.deepEqual(posts,["changed-input","hidden-input"].includes(kind.history)?[]:["/api/cloud-storage/baidu/pair-schedule/history"]);
-    const outcome=q("result").textContent||"";
+    const outcome=historical.textContent||"";
     if(["stored","double"].includes(kind.history))assert.match(outcome,/原.*78/);
     else assert.equal(outcome.includes("78"),false);
     if(kind.history.startsWith("current-")){
@@ -1228,17 +1236,33 @@ async function scenario(kind){
       assert.equal(visibilityListeners.size,0);
       assert.deepEqual(traces.filter(([,m])=>m==="POST").map(([p])=>p),[
         "/api/cloud-storage/baidu/pair-schedule/history","/api/cloud-storage/baidu/pair-schedule/compare-current"]);
-      const verdict=q("current").textContent||"";
+      const verdict=currentResult.textContent||"";
       if(["current-good","current-double"].includes(kind.history))assert.match(verdict,/内容相同/);
       else if(kind.history==="current-conflict")assert.match(verdict,/同名冲突/);
       else if(kind.history==="current-missing")assert.match(verdict,/授权范围内未看到/);
       else assert.doesNotMatch(verdict,/内容相同|同名冲突|授权范围内未看到/);
       assert.doesNotMatch(verdict,/原上传已核验|78\b/);
-      if(kind.history!=="current-changed")assert.equal(q("result").textContent,outcome);
+      if(kind.history!=="current-changed")assert.equal(historical.textContent,outcome);
       input.listeners.change();
-      assert.equal(q("current").textContent,"");
+      assert.equal(currentResult.textContent,"");
     }
-    assert.ok(button("use")?.isConnected);
+    if(changed){
+      assert.equal(prior.isConnected,false,"discard stale start after receipt scope change");
+      assert.equal(button("use"),null);
+      assert.equal(q("read"),null);
+      const retry=panel.querySelector(kind.history.includes("grant")?"[data-baidu-preset-reload]":"[data-baidu-preset-recheck]");
+      assert.ok(retry?.isConnected,"explicitly renew the observed scope");
+      const before=traces.length;
+      await prior.click();
+      assert.equal(traces.length,before,"stale click cannot send a request");
+      if(!kind.history.includes("grant")){
+        await retry.click();
+        assert.ok(traces.slice(before).every(([,method])=>method==="GET"));
+        assert.equal(button("start"),null,"a recheck cannot inherit launch approval");
+        if(kind.history==="forgotten")assert.equal(button("use"),null);
+        else assert.ok(button("use")?.isConnected,"the current pair can be reviewed afresh");
+      }
+    }else assert.ok(button("use")?.isConnected);
     assert.deepEqual(unexpected,[]);
     return;
   }
@@ -4736,6 +4760,6 @@ for(const multi of [false,true])for(const target of ["mounted","ordinary","moved
 for(const batchAck of ["reverse","ok","partial","unavailable","lost","202","redirect","url","destination","short","order","repeat","size","missing","hash","unexpected","exists","preview","after-break","fake-stored","fake-dir","detach","capacity","recycle","skipped","changed-review","read-lost","reverse-lost","cap-pending","revoked"])
   test("Baidu exact local batch receipt: "+batchAck,()=>scenario({batchAck}));
 
-for(const history of ["stored","missing","uncertain","redirect","wrong-file","wrong-id","wrong-preset","changed-input","changed-grant","replaced","offline","overflow","owner-gone","double","hidden-input","hidden-reply","current-good","current-double","current-conflict","current-missing","current-grant","current-moved","current-revision","current-stale-file","current-receipt","current-denied","current-redirect","current-hidden","current-changed"]){
+for(const history of ["stored","missing","uncertain","redirect","wrong-file","wrong-id","wrong-preset","changed-input","changed-grant","replaced","forgotten","offline","overflow","owner-gone","double","hidden-input","hidden-reply","current-good","current-double","current-conflict","current-missing","current-grant","current-moved","current-revision","current-stale-file","current-receipt","current-denied","current-redirect","current-hidden","current-changed"]){
   test("Baidu saved pair historical receipt: "+history,()=>scenario({history}));
 }
