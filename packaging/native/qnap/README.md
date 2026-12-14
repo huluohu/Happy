@@ -279,6 +279,30 @@ trailer checksum, revocation status, QNAP endorsement, release authorization,
 App Center installation or upgrades. It is not a replacement for unsigned cohort inputs.
 This command never runs QDK, a package script or an installer.
 
+## Export a single reviewed QDK data archive without QDK
+
+For a separate payload review before qbuild, use a new file under your
+own 0700 directory outside the inputs. Match the approved QPKG version and
+QDK architecture exactly. This produces the compressed inner data only,
+not an installer. Never unpack it over a live installation.
+
+```sh
+python3 -IB packaging/native/qnap/build-qpkg.py --stage-data-only \
+  --input "$ABSOLUTE_REVIEWED_INPUT" --review "$REVIEW_JSON" \
+  --review-sha256 "$APPROVED_REVIEW_SHA256" --qdk-arch "$QDK_ARCH" \
+  --output "$OUTPUT_DIR/Happy_${QPKG_VERSION}_${QDK_ARCH}.data.tar.gz"
+```
+
+You can use the archived project and native product options below instead,
+with their original pins. Require exit 0 and status `qdk-data-only`.
+Independently review this archive, its SHA-256 and the separate controls;
+the inner archive excludes installer scripts such as `qinstall.sh` and
+`package_routines`. For the subsequent single-package build, keep the same
+inputs and add `--data-sha256 "$APPROVED_DATA_SHA256"` to the ordinary
+`--qdk-deb` command. Happy rebuilds the archive and checks its exact bytes
+before invoking QDK. It never trusts a supplied tar file. A compression
+difference also requires a fresh review.
+
 ## Build one fresh-only native QPKG
 
 On a non-root Linux x86-64 build host with Python 3.11+, Debian

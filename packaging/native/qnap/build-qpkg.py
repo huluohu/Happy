@@ -287,7 +287,14 @@ def build_single(args, stack):
     qdk.output_path(args.output)
     prepared = getattr(args, "prepared_project", None)
     need((prepared is None) != (args.input is None), "choose one QDK project or flat input")
-    need(args.output.suffix == ".qpkg" and not args.output.is_relative_to(prepared or args.input), "invalid QPKG path")
+    data_only = getattr(args, "stage_data_only", False)
+    data_pin = getattr(args, "data_sha256", None)
+    need((data_only or args.output.suffix == ".qpkg") and not args.output.is_relative_to(prepared or args.input),
+         "invalid QPKG path")
+    if data_only:
+        parent = args.output.parent.stat()
+        need(args.qdk_deb is None and data_pin is None and parent.st_uid == os.geteuid()
+             and stat.S_IMODE(parent.st_mode) == 0o700, "expected a private data-only destination")
     record = transferred_record(args)
     version = getattr(args, "native_version", None)
     tools = native_tools() if version is not None else None
@@ -308,7 +315,10 @@ def build_single(args, stack):
         received.check()
     review = qdk.review(args.review, args.review_sha256)
     need(review["qdkArch"] == args.qdk_arch, "target differs from review")
-    if record is not None:
+    if data_only:
+        need(args.output.name == f'Happy_{review["version"]}_{args.qdk_arch}.data.tar.gz',
+             "use the exact reviewed version and architecture in the data file name")
+    elif record is not None:
         need(args.output.name == f'Happy_{review["version"]}_{args.qdk_arch}.qpkg',
              "use the exact received QPKG version and architecture in the output name")
     with tempfile.TemporaryDirectory(prefix=".happy-qdk-", dir=args.output.parent) as tmp:
@@ -320,13 +330,19 @@ def build_single(args, stack):
             initial = native_snapshot(tools, version, project, review, transfer=transfer)
             if transfer is not None:
                 received.check()
-        guarded = vendor(args.qdk_deb, work)
         pack_data(project, roster, args.qdk_arch, work/"data.tar.gz")
         data = qdk.read_regular(work/"data.tar.gz", None, 140 << 20)
-        invoke(work, project, out, args.qdk_arch)
-        name = f'Happy_{review["version"]}_{args.qdk_arch}.qpkg'
-        raw = qdk.read_regular(out/name, None, 144 << 20)
-        verify(raw, data, guarded, roster, review["version"])
+        if data_only or data_pin is not None:
+            verify_payload(data, roster)
+            need(data_pin is None or qdk.digest(data) == data_pin, "QDK data differs from independent approval")
+        if data_only:
+            raw = data
+        else:
+            guarded = vendor(args.qdk_deb, work)
+            invoke(work, project, out, args.qdk_arch)
+            name = f'Happy_{review["version"]}_{args.qdk_arch}.qpkg'
+            raw = qdk.read_regular(out/name, None, 144 << 20)
+            verify(raw, data, guarded, roster, review["version"])
         candidate = work/"verified"
         with candidate.open("xb") as stream:
             stream.write(raw)
@@ -493,7 +509,13 @@ def parse(argv=None):
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--input", type=Path, action=StoreOnce, help="reviewed flat input directory")
     inputs.add_argument("--prepared-project", type=Path, action=StoreOnce, help="prepare-qdk-project.py output")
-    for option in ("review", "qdk-deb", "output"):
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--qdk-deb", type=Path, action=StoreOnce)
+    mode.add_argument("--stage-data-only", action=qdk.Once, nargs=0, default=False,
+                      help="export a reviewed inner data archive, not a QPKG; no QDK required")
+    parser.add_argument("--data-sha256", action=StoreOnce,
+                        help="require the rebuilt inner archive to match this approved digest before qbuild")
+    for option in ("review", "output"):
         parser.add_argument("--"+option, type=Path, required=True, action=StoreOnce)
     parser.add_argument("--review-sha256", required=True, action=StoreOnce)
     parser.add_argument("--project-sha256", dest="project_pin", action=StoreOnce,
@@ -506,6 +528,8 @@ def parse(argv=None):
     parser.add_argument("--product-record-sha256", action=StoreOnce,
                         help="independently approved digest of --received-product-record")
     args = parser.parse_args(argv)
+    if args.data_sha256 is not None and (args.stage_data_only or not qdk.match(qdk.HASH, args.data_sha256)):
+        parser.error("--data-sha256 requires a full digest and --qdk-deb")
     if args.project_pin is not None and (
             args.prepared_project is None or not qdk.match(qdk.HASH, args.project_pin)):
         parser.error("supply a valid original project digest with --prepared-project")
@@ -522,6 +546,10 @@ if __name__ == "__main__":
         digest = build(args)
     except (OSError, ValueError, EOFError, tarfile.TarError, RecursionError, subprocess.SubprocessError,
             KeyError, TypeError, AttributeError) as error:
-        parser.exit(1, f"QPKG build refused: {error}\n")
+        raise SystemExit(f"QPKG build refused: {error}") from None
+    if args.stage_data_only:
+        print(json.dumps({"status": "qdk-data-only", "sha256": digest, "qdkArch": args.qdk_arch,
+                          "qpkgBuilt": False, "signed": False, "installed": False, "runtimeVerified": False}))
+        raise SystemExit(0)
     print(json.dumps({"status": "unsigned-fresh-qpkg-read-back", "sha256": digest, "qdkVersion": "2.5.4",
                       "qdkArch": args.qdk_arch, "signed": False, "installed": False, "runtimeVerified": False}))

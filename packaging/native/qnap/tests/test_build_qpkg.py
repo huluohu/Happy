@@ -46,6 +46,54 @@ class Build(unittest.TestCase):
                 self.assertEqual(fixture.digest(payloads[0]), fixture.digest(payloads[1]))
                 self.assertEqual(payloads[0][:9], bytes.fromhex("1f8b08000000000002"))
 
+    def test_standalone_data_and_independent_build_pin(self):
+        import json
+        import subprocess
+        import sys
+
+        f = self.f
+        for arch, machine in (("x86_64", 62), ("arm_64", 183)):
+            f.elf(machine)
+            pin = f.pin(arch)
+            project = f.root/arch
+            proof = json.loads(f.call(pin, project=project).stdout)
+            cmd = [sys.executable, "-IBS", HERE/"build-qpkg.py", "--review", f.review,
+                   "--review-sha256", pin, "--qdk-arch", arch]
+            flat = ["--input", f.stage]
+            archived = ["--prepared-project", project, "--project-sha256", proof["projectSHA256"]]
+
+            def run(args, error=None):
+                r = subprocess.run(cmd + args, capture_output=True, timeout=10)
+                if error is not None:
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertFalse(r.stdout)
+                    self.assertIn(error, r.stderr)
+                else:
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    return json.loads(r.stdout)
+
+            name = f"Happy_0.1.2_{arch}.data.tar.gz"
+            staged = []
+            for role, inputs in (("flat", flat), ("archived", archived)):
+                out = f.root/(arch+role)/name
+                out.parent.mkdir(mode=0o700)
+                flags = inputs+["--output", out, "--stage-data-only"]
+                run(flags+["--stage-data-only"], b"supplied more than once")
+                run(flags+["--qdk-deb", self.args.qdk_deb], b"not allowed")
+                run(flags+["--data-sha256", "1"*64], b"--data-sha256")
+                receipt = run(flags)
+                self.assertEqual(receipt["status"], "qdk-data-only")
+                self.assertEqual(receipt["sha256"], fixture.digest(out.read_bytes()))
+                self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+                builder.verify_payload(out.read_bytes(), proof["files"])
+                staged.append(out.read_bytes())
+                run(flags, b"output must be")
+            self.assertEqual(*staged)
+            build = flat+["--qdk-deb", self.args.qdk_deb, "--output", self.args.output, "--data-sha256"]
+            run(build+["0"*64], b"data differs")
+            run(build+[fixture.digest(staged[0])], b"not the pinned QDK")
+            self.assertFalse(self.args.output.exists())
+
     def test_private_builds_under_host_umasks(self):
         import json
         import os
