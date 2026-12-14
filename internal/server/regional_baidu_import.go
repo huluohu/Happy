@@ -74,7 +74,32 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 		problem(w, 415, "content_type")
 		return
 	}
-	if !decodeFrontendTLS(w, r, &in) {
+	var bound *cloudstorage.ReviewedBaiduImport
+	if providerName == "baidu" && r.URL.Path == regionalPrefix+"baidu/import-reviewed" {
+		// An old client uses the original strict /import schema. The reviewed
+		// route never accepts that body or falls back to the current lease.
+		var wire struct {
+			Selected    cloudstorage.Entry             `json:"selected"`
+			Destination fb.FolderUploadRequest         `json:"destination"`
+			Confirm     bool                           `json:"confirm"`
+			Review      cloudstorage.BaiduImportReview `json:"review"`
+		}
+		if !decodeFrontendTLS(w, r, &wire) {
+			return
+		}
+		c, ok := provider.(*cloudstorage.BrowserConnection)
+		if !ok {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		var err error
+		bound, err = c.BindBaiduImport(p.Session, wire.Review)
+		if err != nil {
+			problem(w, http.StatusPreconditionFailed, "baidu_import_review_changed")
+			return
+		}
+		in.Selected, in.Destination, in.Confirm = wire.Selected, wire.Destination, wire.Confirm
+	} else if !decodeFrontendTLS(w, r, &in) {
 		return
 	}
 	if !in.Confirm || !folderIDWire.MatchString(in.Destination.Parent) || in.Destination.Name != in.Selected.Name ||
@@ -118,20 +143,38 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 	}
 	var imported fb.Item
 	var localFailure error
-	e = source(ctx, p.Session, in.Selected, func(call context.Context, file cloudstorage.Download) error {
+	consume := func(call context.Context, file cloudstorage.Download, publish cloudstorage.BaiduImportPublish) error {
 		if s.runningBuildAuthority(r, p) != 200 || call.Err() != nil {
 			return cloudstorage.ErrScope
 		}
 		localFailure = s.gateway.WithEnrolledFolderMedia(call, p, func(v *fb.FolderMedia, a fb.Access) error {
-			var uploadErr error
-			imported, uploadErr = v.Upload(a, in.Destination, file.Data)
-			if uploadErr == nil && imported.SHA256 != file.SHA256 {
-				return &fb.Error{Code: "files_storage_uncertain"}
+			commit := func() error {
+				var uploadErr error
+				imported, uploadErr = v.Upload(a, in.Destination, file.Data)
+				if uploadErr == nil && imported.SHA256 != file.SHA256 {
+					return &fb.Error{Code: "files_storage_uncertain"}
+				}
+				return uploadErr
 			}
-			return uploadErr
+			if bound != nil {
+				if publish == nil {
+					return cloudstorage.ErrScope
+				}
+				return publish(commit)
+			}
+			return commit()
 		})
 		return localFailure
-	})
+	}
+	if bound != nil {
+		e = bound.Read(ctx, in.Selected, consume)
+		if errors.Is(e, cloudstorage.ErrScope) && s.runningBuildAuthority(r, p) == http.StatusOK {
+			problem(w, http.StatusPreconditionFailed, "baidu_import_review_changed")
+			return
+		}
+	} else {
+		e = source(ctx, p.Session, in.Selected, func(call context.Context, file cloudstorage.Download) error { return consume(call, file, nil) })
+	}
 	if localFailure != nil {
 		fileInitializationProblem(w, localFailure)
 		return

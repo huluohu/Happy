@@ -29,6 +29,7 @@ const baiduOwnedPairOutName = "local-出站.txt"
 const baiduOwnedPairOut = "local retained exact bytes 本地\n"
 
 type baiduOwnedPairProvider struct {
+	coldComparison                                                    bool
 	compareOnly                                                       bool
 	expireCompare                                                     atomic.Bool
 	outbound                                                          string
@@ -147,7 +148,7 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 		p.inboundBodies.Add(1)
 		response = p.inbound
 	case "d.pcs.baidu.com/file/mounted-out":
-		if r.Method != "GET" || !p.stored || gen != 3 {
+		if r.Method != "GET" || !p.stored || (gen != 3 && !(gen == 4 && p.coldComparison)) {
 			return nil, false
 		}
 		response = baiduOwnedPairOut

@@ -1130,6 +1130,23 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			out.alipanProof = proof
 			return out, err
 		}
+		if j.provider == baiduPairSchedule && j.baiduPairPresetID != "" {
+			source, ok := j.source.(*cloudstorage.BaiduScheduledSource)
+			if !ok {
+				return out, cloudstorage.ErrScope
+			}
+			s.storageScheduleMu.Lock()
+			round := j.status.Rounds + 1
+			s.storageScheduleMu.Unlock()
+			origin := func(call context.Context, remote, account string, file cloudstorage.BaiduFileDigest) ([32]byte, error) {
+				if !active() {
+					return [32]byte{}, cloudstorage.ErrScope
+				}
+				return s.gateway.BaiduPairFileOrigin(call, j.owner, j.baiduPairPresetID, remote, account, file.Name, file.SHA256, file.Size)
+			}
+			result, e := source.RunSavedBaiduPair(ctx, work, j.baiduPairReceiptRevision, round, origin)
+			return regionalScheduledPairStatus(j.provider, result), e
+		}
 		result, e := bound.RunPair(ctx, work)
 		return regionalScheduledPairStatus(j.provider, result), e
 	}

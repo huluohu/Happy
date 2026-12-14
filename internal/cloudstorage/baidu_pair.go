@@ -71,7 +71,11 @@ func (s *BaiduScheduledSource) RunPair(ctx context.Context, in BaiduPairWork) (B
 	return s.pair(ctx, "", in, true)
 }
 
-func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduPairWork, scheduled bool) (out BaiduPairView, err error) {
+func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduPairWork, scheduled bool) (BaiduPairView, error) {
+	return s.pairWithHistory(ctx, nonce, in, scheduled, nil)
+}
+
+func (s *BaiduScheduledSource) pairWithHistory(ctx context.Context, nonce string, in BaiduPairWork, scheduled bool, history *baiduPairHistoryRun) (out BaiduPairView, err error) {
 	c, remote := s.c, s.folder
 	if !c.baiduBatchWritable() || in.Active == nil || in.Check == nil || in.Read == nil || in.Save == nil || in.ValidateImport == nil || !c.archiveBusy.CompareAndSwap(false, true) {
 		return out, ErrScope
@@ -334,6 +338,18 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 				out.CheckUpload = BaiduFileDigest{Name: f.name, SHA256: f.sum, Size: f.size}
 			}
 		}
+		file := BaiduFileDigest{Name: f.name, SHA256: f.sum, Size: f.size}
+		var origin, slot [32]byte
+		var key string
+		if history != nil {
+			origin, e = history.origin(ctx, remote, s.writeAccount, file)
+			if e != nil || origin == [32]byte{} {
+				return "not-started", ErrScope
+			}
+			if e = transfer(ctx); e != nil {
+				return "not-started", e
+			}
+		}
 		if e = c.baiduUpload.fence.reserveBaidu(c.baiduUpload.app, remote, f.name, f.sum, f.size); e != nil {
 			// A name collision alone does not identify the bytes recorded in
 			// the durable fence. Never attribute a prior attempt to a new file.
@@ -346,12 +362,33 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 			}
 			return "unknown", ErrBaiduScheduledWrite
 		}
+		if history != nil {
+			var ok bool
+			key, slot, ok = history.journal.historySlot(c.baiduUpload.app, remote, file)
+			if !ok || !history.journal.historyCreate(key+".pair-intent", baiduHistoryIntent(slot, origin, history.event)) {
+				saveProof()
+				return "unknown", ErrBaiduScheduledWrite
+			}
+		}
 		r, e := cat.sendBaiduUpload(ctx, f.name, data, f.sum, true, transfer)
 		if e != nil {
 			saveProof()
 			return "unknown", e
 		}
 		if r.Status == "stored" && r.Name == f.name && r.SHA256 == f.sum {
+			if history != nil {
+				current, err := history.origin(ctx, remote, s.writeAccount, file)
+				latest, pinned, ok := history.journal.historySlot(c.baiduUpload.app, remote, file)
+				intent := baiduHistoryIntent(slot, origin, history.event)
+				if err != nil || current != origin || !ok || latest != key || pinned != slot ||
+					subtle.ConstantTimeCompare(intent, history.journal.historyRead(key+".pair-intent")) != 1 ||
+					check(ctx) != nil || !history.journal.historyCreate(key+".pair-stored", baiduHistoryStored(intent, r.ID)) ||
+					!history.journal.historyCreate(key+".pair-ready", baiduHistoryReady(baiduHistoryStored(intent, r.ID))) ||
+					baiduHistoryLookup(history.journal, key, slot, origin) != r.ID {
+					saveProof()
+					return "unknown", ErrBaiduScheduledWrite
+				}
+			}
 			return "verified", nil
 		}
 		if r.Status == "conflict" {

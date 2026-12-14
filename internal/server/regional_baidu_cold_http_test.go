@@ -41,6 +41,14 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 
 // The original app-local library is copied with its application snapshot.
 // Its successful recovery is NOT an independent-media result.
+func TestBaiduOwnedColdHTTPOriginalPairHistory(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost-provider-response=%t", lost), func(t *testing.T) {
+			testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, loseCreateReply: lost, history: true})
+		})
+	}
+}
+
 func TestBaiduOwnedColdHTTPAppLibraryPair(t *testing.T) {
 	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true})
 }
@@ -129,7 +137,12 @@ func testBaiduColdUploadMediaProof(t *testing.T, s *Server, p *baiduOwnedPairPro
 	}
 }
 
+func TestBaiduOwnedReviewedImportHTTP(t *testing.T) {
+	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, reviewImport: true})
+}
+
 type baiduColdLibrary struct {
+	reviewImport    bool
 	compareOnly     bool
 	outbound        string
 	createBarrier   *baiduCreateBarrier
@@ -137,6 +150,7 @@ type baiduColdLibrary struct {
 	appLocal        bool
 	mount           string
 	loseCreateReply bool
+	history         bool
 }
 
 func TestBaiduOwnedColdHTTPMountedPair(t *testing.T) {
@@ -163,6 +177,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		}
 		pairProvider = newBaiduOwnedPairProvider(folder, "明细.txt", payload)
 		pairProvider.loseCreateReply = library.loseCreateReply
+		pairProvider.coldComparison = library.history
 		pairProvider.unsavedPair = library.unsavedPair
 		pairProvider.outbound = library.outbound
 		pairProvider.compareOnly = library.compareOnly
@@ -462,6 +477,15 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		if pairProvider.operations.Load() != 0 || denied.Load() != 0 {
 			t.Fatal("initial consent touched provider data")
 		}
+		if library.reviewImport {
+			defer gateway.Close()
+			defer server.Close()
+			testBaiduOwnedReviewedImport(t, original, pairProvider, func() { authorizeFixture(original, callback, retiredReview) })
+			if exchanges.Load() != 2 || denied.Load() != 0 || pairProvider.writes() != ([3]int32{}) {
+				t.Fatal("unexpected transfer or authorization")
+			}
+			return
+		}
 		pair = saveOriginalBaiduHTTPPair(t, original, pairProvider, library.mount)
 	}
 	oldAuth := original.cookie(t)
@@ -520,7 +544,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		}
 	}
 	checkPrivateFile(secretPath, []byte(appSecret+"\n"))
-	cold, _, coldServer, callback, held := start(coldPath)
+	cold, coldGateway, coldServer, callback, held := start(coldPath)
 	if err := held.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -540,6 +564,172 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 	}
 	if before != ([3]int32{exchanges.Load(), lists.Load(), bodies.Load()}) {
 		t.Fatal("cold gateway contacted provider before fresh consent")
+	}
+	if library != nil && library.history {
+		wrong := authorizeFixture(cold, callback, retiredReview)
+		if w := cold.call(t, base+"disconnect", map[string]string{"revision": revisionOf(cold)}); w.status != 200 {
+			t.Fatal("disconnect wrong account", w.status)
+		}
+		review := authorizeFixture(cold, callback, wrong)
+		grant := grantOf(cold)
+		listing := listBaiduOwnedPairFolder(t, cold, pair.saved.Local.ID, "")
+		request := map[string]any{"remoteFolder": folder, "localSource": baiduHTTPPairTarget(listing),
+			"presetId": pair.saved.ID, "confirm": true, "reviewedGrant": baiduHTTPPairReview("happy:baidu:saved-pair-start:v1\x00", grant)}
+		if w := cold.call(t, base+"pair-schedule/start", request); w.status != 200 {
+			t.Fatal("could not start original saved pair", w.status)
+		}
+		// Observe the worker privately. No client has read its first result.
+		running := coldServer.Config.Handler.(*Server)
+		limit := time.Now().Add(5 * time.Second)
+		for {
+			running.storageScheduleMu.Lock()
+			j := running.storageSchedule
+			ready := j != nil && j.status.Rounds >= 1 && (library.loseCreateReply && j.status.State == "check-remote" ||
+				!library.loseCreateReply && j.status.State == "complete" && j.status.TotalUploaded == 1)
+			running.storageScheduleMu.Unlock()
+			if ready {
+				break
+			}
+			if time.Now().After(limit) {
+				t.Fatal("original round did not reach the expected receipt boundary")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// Drop the complete original status reply at the transport, before
+		// any browser consumer sees the body. Do not submit another Start.
+		req, err := http.NewRequest(http.MethodGet, cold.origin+base+"pair-schedule/status", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", cold.origin)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("X-Happy-Session", cold.stamp)
+		req.Header.Set("X-Happy-Owner", cold.owner)
+		resp, err := cold.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if err != nil || n == 0 || resp.StatusCode != http.StatusOK || resp.TLS == nil {
+			t.Fatal("no actual TLS response to discard")
+		}
+		coldServer.Close()
+		ctx, done := context.WithTimeout(t.Context(), 2*time.Second)
+		defer done()
+		if err := running.DrainStorageSchedules(ctx); err != nil {
+			t.Fatal(err)
+		}
+		coldGateway.Close()
+		ops, identities := pairProvider.operations.Load(), pairProvider.uinfo.Load()
+		if pairProvider.writes() != ([3]int32{1, 1, 1}) {
+			t.Fatal("expected exactly one original transfer")
+		}
+		fresh, _, _, nextCallback, port := start(coldPath)
+		if err := port.Close(); err != nil {
+			t.Fatal(err)
+		}
+		login(fresh)
+		unchanged := baiduOwnedPendingStage(t, coldPath)
+		defer unchanged()
+		file := cloudstorage.BaiduFileDigest{Name: baiduOwnedPairOutName, Size: len(baiduOwnedPairOut),
+			SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut)))}
+		check := func(preset, current string, f cloudstorage.BaiduFileDigest, confirmed bool) {
+			t.Helper()
+			w := fresh.call(t, base+"pair-schedule/history", map[string]any{"preset": preset, "grant": current, "file": f})
+			unchanged()
+			if !confirmed {
+				if w.status != 412 || strings.Contains(string(w.body), "storedId") {
+					t.Fatal("unproven historical result", w.status)
+				}
+				return
+			}
+			var got struct {
+				File     cloudstorage.BaiduFileDigest
+				Preset   string
+				StoredID string
+			}
+			var wire map[string]json.RawMessage
+			if w.status != 200 || w.tls == 0 || json.Unmarshal(w.body, &got) != nil || got.File != file ||
+				got.Preset != pair.saved.ID || got.StoredID != "75" || json.Unmarshal(w.body, &wire) != nil || len(wire) != 3 {
+				t.Fatal("missing or unexpected original provider evidence", w.status)
+			}
+		}
+		check(pair.saved.ID, grant, file, false)
+		authorizeFixture(fresh, nextCallback, review)
+		current := grantOf(fresh)
+		check(pair.saved.ID, grant, file, false)
+		check("other", current, file, false)
+		if current == grant || pairProvider.operations.Load() != ops {
+			t.Fatal("retired review or wrong preset reached provider")
+		}
+		pairProvider.changeUK.Store(true)
+		check(pair.saved.ID, current, file, false)
+		pairProvider.changeUK.Store(false)
+		other := file
+		other.SHA256 = strings.Repeat("b", 64)
+		check(pair.saved.ID, current, other, false)
+		check(pair.saved.ID, current, file, !library.loseCreateReply)
+		check(pair.saved.ID, current, file, !library.loseCreateReply)
+		if !library.loseCreateReply {
+			// Keep the original app root, registration and journal. A byte-for-byte
+			// replacement of only the enrolled file library is not the original.
+			replaced := baiduOwnedReplaceLibrary(t, coldPath)
+			w := fresh.call(t, base+"pair-schedule/history", map[string]any{"preset": pair.saved.ID, "grant": current, "file": file})
+			replaced()
+			unchanged()
+			if w.status != 412 || strings.Contains(string(w.body), "storedId") {
+				t.Fatal("replacement library inherited original result", w.status)
+			}
+			check(pair.saved.ID, current, file, true)
+		}
+		var idle storageScheduleStatus
+		if w := fresh.call(t, base+"pair-schedule/status", nil); w.status != 200 || json.Unmarshal(w.body, &idle) != nil ||
+			idle.Active || idle.State != "idle" || idle.Rounds != 0 || pairProvider.writes() != ([3]int32{1, 1, 1}) ||
+			pairProvider.operations.Load()-ops != pairProvider.uinfo.Load()-identities || pairProvider.uinfo.Load() <= identities ||
+			pairProvider.staleToken.Load() != 0 || denied.Load() != 0 {
+			t.Fatal("read restored a task, consumed stale authority or transferred data")
+		}
+		compare := func(preset, grant string, selected cloudstorage.BaiduFileDigest, want string) {
+			t.Helper()
+			w := fresh.call(t, base+"pair-schedule/compare-current", map[string]any{"preset": preset, "grant": grant, "file": selected})
+			unchanged()
+			if want == "" {
+				if w.status != 412 || strings.Contains(string(w.body), "comparison") {
+					t.Fatal("unapproved comparison", w.status)
+				}
+				return
+			}
+			var got struct {
+				Comparison string
+				File       cloudstorage.BaiduFileDigest
+				Preset     string
+			}
+			var raw map[string]json.RawMessage
+			if w.status != 200 || w.tls == 0 || json.Unmarshal(w.body, &got) != nil ||
+				got.Comparison != want || got.File != selected || got.Preset != preset ||
+				json.Unmarshal(w.body, &raw) != nil || len(raw) != 3 {
+				t.Fatal("current content confused with original receipt", w.status)
+			}
+		}
+		rosters, bodies := pairProvider.roster.Load(), pairProvider.inboundBodies.Load()
+		compare("other", current, file, "")
+		compare(pair.saved.ID, grant, file, "")
+		pairProvider.changeUK.Store(true)
+		compare(pair.saved.ID, current, file, "")
+		pairProvider.changeUK.Store(false)
+		if pairProvider.roster.Load() != rosters {
+			t.Fatal("wrong authority read current directory")
+		}
+		compare(pair.saved.ID, current, other, "conflict")
+		compare(pair.saved.ID, current, file, "equal")
+		check(pair.saved.ID, current, file, !library.loseCreateReply)
+		if w := fresh.call(t, base+"pair-schedule/status", nil); w.status != 200 || json.Unmarshal(w.body, &idle) != nil ||
+			idle.Active || idle.State != "idle" || idle.Rounds != 0 || pairProvider.writes() != ([3]int32{1, 1, 1}) ||
+			pairProvider.inboundBodies.Load() != bodies || pairProvider.staleToken.Load() != 0 || denied.Load() != 0 {
+			t.Fatal("comparison started another job, transferred another file or retried a write")
+		}
+		return
 	}
 	if pairProvider != nil {
 		testBaiduColdPairFinish(t, cold, pairProvider, pair, library.mount, originalGrant, func(retired string) string {
@@ -716,5 +906,190 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 	last, err := os.ReadFile(originalState)
 	if err != nil || sha256.Sum256(last) != sha256.Sum256(originalBytes) {
 		t.Fatal("cold gateway altered original app records")
+	}
+}
+
+func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider, reauthorize func()) {
+	t.Helper()
+	const base = "/api/cloud-storage/baidu/"
+	read := func() (cloudstorage.BaiduImportReview, cloudstorage.Entry) {
+		var status cloudstorage.BrowserStatus
+		w := c.call(t, base+"status", nil)
+		if w.status != 200 || json.Unmarshal(w.body, &status) != nil || !status.Connected || status.Folder != p.folder || len(status.BaiduGrantID) != 43 || len(status.BaiduDisconnectRevision) != 64 {
+			t.Fatal("directory status")
+		}
+		var list cloudstorage.Catalog
+		w = c.call(t, base+"list", nil)
+		if w.status != 200 || json.Unmarshal(w.body, &list) != nil || len(list.Entries) != 1 || list.Entries[0].Name != p.inboundName {
+			t.Fatal("listed selection")
+		}
+		return cloudstorage.BaiduImportReview{Folder: status.Folder, Revision: status.BaiduDisconnectRevision, Grant: status.BaiduGrantID}, list.Entries[0]
+	}
+	target := func(name string) fb.FolderUploadRequest {
+		root := listBaiduOwnedPairFolder(t, c, "root", "")
+		w := c.call(t, "/api/files/folders/create", fb.FolderCreateRequest{Parent: "root", ParentRevision: root.Current.Revision, Name: name, Version: root.Version, Generation: root.Generation})
+		var f fb.FolderRecord
+		if w.status != 201 || json.Unmarshal(w.body, &f) != nil || f.Parent != "root" {
+			t.Fatal("create import destination", w.status)
+		}
+		l := listBaiduOwnedPairFolder(t, c, f.ID, "")
+		return fb.FolderUploadRequest{Parent: f.ID, ParentRevision: l.Current.Revision, Name: p.inboundName, Version: l.Version, Generation: l.Generation}
+	}
+	dst := target("reviewed")
+	old, selected := read()
+	if w := c.call(t, base+"disconnect", map[string]string{"revision": old.Revision}); w.status != 200 {
+		t.Fatal("disconnect", w.status)
+	}
+	reauthorize()
+	fresh, same := read()
+	if old.Revision == fresh.Revision || old.Grant == fresh.Grant || selected != same {
+		t.Fatal("expected new lease for identical entry")
+	}
+	request := map[string]any{"selected": selected, "confirm": true, "destination": dst}
+	before := p.operations.Load()
+	for _, review := range []any{nil, old, cloudstorage.BaiduImportReview{Folder: fresh.Folder, Grant: old.Grant, Revision: fresh.Revision}} {
+		if review != nil {
+			request["review"] = review
+		}
+		if w := c.call(t, base+"import-reviewed", request); w.status != 412 || w.tls == 0 {
+			t.Fatal("unreviewed selection reached import", w.status)
+		}
+	}
+	if w := c.call(t, base+"import", request); w.status != 400 {
+		t.Fatal("legacy route ignored review", w.status)
+	}
+	if p.operations.Load() != before || len(listBaiduOwnedPairFolder(t, c, dst.Parent, "").Items) != 0 {
+		t.Fatal("stale review touched storage")
+	}
+	check := func(route string, want int32) {
+		w := c.call(t, base+route, request)
+		var item fb.Item
+		if w.status != 201 || w.tls == 0 || json.Unmarshal(w.body, &item) != nil || item.Name != p.inboundName || item.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(p.inbound))) || p.inboundBodies.Load() != want {
+			t.Fatal("missing exact imported item", w.status)
+		}
+		l := listBaiduOwnedPairFolder(t, c, dst.Parent, "")
+		if len(l.Items) != 1 || l.Items[0] != item {
+			t.Fatal("missing retained item")
+		}
+		before := p.operations.Load()
+		dst.Generation, dst.Version, dst.ParentRevision = l.Generation, l.Version, l.Current.Revision
+		request["destination"] = dst
+		if w := c.call(t, base+route, request); w.status < 400 || p.operations.Load() != before {
+			t.Fatal("duplicate reached provider", w.status)
+		}
+		l = listBaiduOwnedPairFolder(t, c, dst.Parent, "")
+		if len(l.Items) != 1 || l.Items[0] != item {
+			t.Fatal("duplicate changed destination")
+		}
+	}
+	request["review"] = fresh
+	check("import-reviewed", 1)
+	delete(request, "review")
+	dst = target("legacy")
+	request["destination"] = dst
+	check("import", 2)
+}
+
+// Only the owned app-local cold fixture calls this helper. Add an unrelated
+// interrupted upload before history reads; neither success nor refusal may
+// perform the normal writable reopen/discard path.
+func baiduOwnedPendingStage(t *testing.T, state string) func() {
+	t.Helper()
+	dir := filepath.Join(filepath.Dir(state), "private-folders-v1", "private-files-v1")
+	index := filepath.Join(dir, "index.json")
+	raw, err := os.ReadFile(index)
+	var frame struct {
+		Index struct {
+			Generation uint64
+			Records    []struct{ OwnerID, OwnerEpoch string }
+		}
+	}
+	if err != nil || json.Unmarshal(raw, &frame) != nil || len(frame.Index.Records) == 0 ||
+		strings.Count(string(raw), `"stages":[]`) != 1 {
+		t.Fatal("expected clean app-local file index", err)
+	}
+	owner := frame.Index.Records[0]
+	staged := "b-" + strings.Repeat("e", 32)
+	fragment := []byte("partial")
+	stage := fb.Stage{ID: "s-" + strings.Repeat("e", 32), Name: "other.txt", Bytes: 64,
+		Status: "uploading", ExpiresAt: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
+	wire, err := json.Marshal(stage)
+	if err != nil || owner.OwnerID == "" || owner.OwnerEpoch == "" {
+		t.Fatal("missing owner or staged payload", err)
+	}
+	row := fmt.Sprintf(`"stages":[{"ownerId":%q,"ownerEpoch":%q,"blobId":%q,"sessionHash":%q,"stage":%s}]`,
+		owner.OwnerID, owner.OwnerEpoch, staged, strings.Repeat("f", 64), wire)
+	generation := frame.Index.Generation
+	pending := strings.Replace(string(raw), fmt.Sprintf(`"generation":%d,`, generation),
+		fmt.Sprintf(`"generation":%d,`, generation+1), 1)
+	if pending == string(raw) {
+		t.Fatal("missing original generation")
+	}
+	pending = strings.Replace(pending, `"stages":[]`, row, 1)
+	path := filepath.Join(dir, staged)
+	fd, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fd.Write(fragment)
+	if end := fd.Close(); err != nil || end != nil {
+		t.Fatal(err, end)
+	}
+	if err := os.WriteFile(index, []byte(pending), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, e1 := os.Lstat(index)
+	held, e2 := os.Lstat(path)
+	if e1 != nil || e2 != nil {
+		t.Fatal(e1, e2)
+	}
+	return func() {
+		t.Helper()
+		after, e1 := os.Lstat(index)
+		remains, e2 := os.Lstat(path)
+		indexBytes, e3 := os.ReadFile(index)
+		partBytes, e4 := os.ReadFile(path)
+		if e1 != nil || e2 != nil || e3 != nil || e4 != nil || !os.SameFile(before, after) || !os.SameFile(held, remains) ||
+			!before.ModTime().Equal(after.ModTime()) || !held.ModTime().Equal(remains.ModTime()) ||
+			string(indexBytes) != pending || string(partBytes) != string(fragment) {
+			t.Fatal("read-only receipt lookup canceled or mutated another upload")
+		}
+	}
+}
+
+func baiduOwnedReplaceLibrary(t *testing.T, state string) func() {
+	t.Helper()
+	dir := filepath.Join(filepath.Dir(state), "private-folders-v1", "private-files-v1")
+	original := dir + ".held"
+	if err := os.Rename(dir, original); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			t.Fatal("unexpected library fixture entry")
+		}
+		body, err := os.ReadFile(filepath.Join(original, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, entry.Name()), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() {
+		t.Helper()
+		if err := os.Rename(dir, dir+".copy"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(original, dir); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

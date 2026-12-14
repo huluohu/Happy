@@ -3,6 +3,7 @@ package cloudstorage
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"time"
@@ -31,6 +32,9 @@ func (c *BrowserConnection) WithAlipanReferenceImportSource(ctx context.Context,
 }
 
 func (c *BrowserConnection) withRegionalImportSource(ctx context.Context, session string, selected Entry, use func(context.Context, Download) error) error {
+	return c.withPinnedRegionalImportSource(ctx, session, selected, nil, use)
+}
+func (c *BrowserConnection) withPinnedRegionalImportSource(ctx context.Context, session string, selected Entry, pin *ReviewedBaiduImport, use func(context.Context, Download) error) error {
 	if use == nil || selected.Kind != KindBinary ||
 		!safeName(selected.ID) || !safeName(selected.Name) || selected.Bytes < 0 || selected.Bytes > maxBinary {
 		return ErrInvalid
@@ -43,7 +47,7 @@ func (c *BrowserConnection) withRegionalImportSource(ctx context.Context, sessio
 	c.mu.Lock()
 	c.prune(c.clock())
 	l := c.lease
-	if !l.owned(session) || l.reader == nil {
+	if !l.owned(session) || l.reader == nil || (pin != nil && (pin.c != c || !pin.currentLocked())) {
 		c.mu.Unlock()
 		return ErrScope
 	}
@@ -118,4 +122,66 @@ func (c *BrowserConnection) withRegionalImportSource(ctx context.Context, sessio
 		}
 	}
 	return use(ctx, file)
+}
+
+// BaiduImportReview identifies a selection, not a credential. Only the
+// original owner and live reader on the server can authorize the read.
+type BaiduImportReview struct {
+	Folder   string `json:"folder"`
+	Revision string `json:"revision"`
+	Grant    string `json:"grant"`
+}
+
+type ReviewedBaiduImport struct {
+	c      *BrowserConnection
+	lease  *browserLease
+	owner  string
+	review BaiduImportReview
+}
+
+func (r *ReviewedBaiduImport) currentLocked() bool {
+	c, l := r.c, r.lease
+	if c.provider != "baidu" || l == nil || c.lease != l || r.owner == "" || !l.owned(r.owner) || l.reader == nil || l.ctx.Err() != nil ||
+		!c.clock().Before(l.expires) || r.review.Folder == "" || r.review.Folder != c.folder || (l.folder != "" && l.folder != r.review.Folder) ||
+		len(r.review.Revision) != 64 || subtle.ConstantTimeCompare([]byte(l.baiduDisconnectRevision), []byte(r.review.Revision)) != 1 {
+		return false
+	}
+	if c.openDirectory == nil {
+		return r.review.Grant == "" && l.baiduDirectoryGrant == ""
+	}
+	return len(r.review.Grant) == 43 && subtle.ConstantTimeCompare([]byte(l.baiduDirectoryGrant), []byte(r.review.Grant)) == 1
+}
+
+func (c *BrowserConnection) BindBaiduImport(owner string, review BaiduImportReview) (*ReviewedBaiduImport, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.prune(c.clock())
+	r := &ReviewedBaiduImport{c, c.lease, owner, review}
+	if !r.currentLocked() {
+		return nil, ErrScope
+	}
+	return r, nil
+}
+
+// BaiduImportPublish admits at most one bounded local upload. Never call
+// provider or session methods inside its commit callback.
+type BaiduImportPublish func(commit func() error) error
+
+func (r *ReviewedBaiduImport) Read(ctx context.Context, selected Entry, use func(context.Context, Download, BaiduImportPublish) error) error {
+	if r == nil || r.c == nil || use == nil || selected.Version != "" {
+		return ErrInvalid
+	}
+	return r.c.withPinnedRegionalImportSource(ctx, r.owner, selected, r, func(call context.Context, file Download) error {
+		active := true
+		defer func() { r.c.mu.Lock(); active = false; r.c.mu.Unlock() }()
+		return use(call, file, func(commit func() error) error {
+			r.c.mu.Lock()
+			defer r.c.mu.Unlock()
+			if !active || commit == nil || call.Err() != nil || !r.currentLocked() {
+				return ErrScope
+			}
+			active = false
+			return commit()
+		})
+	})
 }

@@ -381,6 +381,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.regionalBaiduFill(w, r, p, c, action == "fill/commit")
 		return
 	}
+	if provider == "baidu" && (action == "pair-schedule/history" || action == "pair-schedule/compare-current") {
+		s.baiduSavedPairHistory(w, r, p, c, action == "pair-schedule/compare-current")
+		return
+	}
 	if provider == "baidu" && (action == "verify-file" || action == "verify-files" || action == "verify-pair-receipt" || action == "verify-upload-receipt") {
 		s.regionalBaiduVerifyFiles(w, r, p, c, action)
 		return
@@ -399,6 +403,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if provider == "baidu" && (action == "upload/preview" || action == "upload/commit") {
 		s.regionalBaiduUpload(w, r, p, c, action == "upload/commit")
+		return
+	}
+	if provider == "baidu" && action == "import-reviewed" {
+		s.regionalSingleImport(w, r, p, provider, c)
 		return
 	}
 	if (provider == "baidu" || provider == "alipan-reference" || provider == cloudstorage.OfficialAlipanProvider || provider == cloudstorage.Reference115Provider || provider == cloudstorage.Official115Provider || provider == cloudstorage.QuarkOwnedProvider) && action == "import" {

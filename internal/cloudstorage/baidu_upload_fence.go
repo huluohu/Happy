@@ -252,3 +252,76 @@ func (f *baiduFileFence) reserveBaidu(app, folder, name, digest string, size int
 	}
 	return nil
 }
+
+func (f *pinnedBaiduFence) historySlot(app, folder string, file BaiduFileDigest) (string, [32]byte, bool) {
+	key := baiduAttemptEntry(app, folder, file.Name)
+	st, err := f.root.Lstat(key)
+	if err != nil || !f.priorExactBaidu(app, folder, file.Name, file.SHA256, file.Size) {
+		return "", [32]byte{}, false
+	}
+	latest, err := f.root.Lstat(key)
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || err != nil || !os.SameFile(st, latest) || !f.bound() {
+		return "", [32]byte{}, false
+	}
+	raw := fmt.Sprintf("happy:pair-slot:1:%s:%d:%d:%s:%d:%s:%s", f.fingerprint, sys.Dev, sys.Ino, key, file.Size, file.SHA256, file.Name)
+	return key, sha256.Sum256([]byte(raw)), true
+}
+
+func (f *pinnedBaiduFence) historyRead(name string) []byte {
+	if !f.bound() {
+		return nil
+	}
+	valid := func(info os.FileInfo) bool {
+		st, ok := info.Sys().(*syscall.Stat_t)
+		return ok && st.Nlink == 1 && st.Uid == uint32(os.Geteuid()) && info.Mode() == 0600 && info.Size() > 0 && info.Size() <= 160
+	}
+	before, err := f.root.Lstat(name)
+	if err != nil || !valid(before) {
+		return nil
+	}
+	h, err := f.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil
+	}
+	defer h.Close()
+	info, err := h.Stat()
+	if err != nil || !valid(info) || !os.SameFile(before, info) {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(h, 161))
+	after, statErr := f.root.Lstat(name)
+	if err != nil || statErr != nil || !valid(after) || !os.SameFile(info, after) ||
+		len(raw) != int(info.Size()) || info.Size() != after.Size() || !info.ModTime().Equal(after.ModTime()) || !f.bound() {
+		return nil
+	}
+	return raw
+}
+
+func (f *pinnedBaiduFence) historyCreate(name string, raw []byte) bool {
+	if !f.bound() || len(raw) == 0 || len(raw) > 160 {
+		return false
+	}
+	if key, ok := strings.CutSuffix(name, ".pair-intent"); ok {
+		for _, suffix := range []string{".pair-stored", ".pair-ready"} {
+			if _, err := f.root.Lstat(key + suffix); !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+		}
+	}
+	h, err := f.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return false
+	}
+	n, err := h.Write(raw)
+	se, ce := h.Sync(), h.Close()
+	if n != len(raw) || err != nil || se != nil || ce != nil {
+		return false
+	}
+	dir, err := f.root.Open(".")
+	if err != nil {
+		return false
+	}
+	se, ce = dir.Sync(), dir.Close()
+	return se == nil && ce == nil && subtle.ConstantTimeCompare(raw, f.historyRead(name)) == 1
+}

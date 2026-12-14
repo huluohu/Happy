@@ -485,6 +485,73 @@
         const currentBaiduPreset=()=>row.isConnected&&preset===p&&baiduScheduleKnown&&
           !scheduleActive&&!scheduleMutation&&!baiduEditFenced();
         if(scheduleEnabled && scheduleConnected && (!requireSavedResume||!scheduleActive) && (!ali||!!scheduleSelection) && p.remote===scheduleFolder) {
+          if(baiduPair&&validBaiduPreset(p)&&typeof scheduleGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(scheduleGrant)){
+            const grant=scheduleGrant, view=pageGeneration;
+            const live=()=>view===pageGeneration&&currentBaiduPreset()&&scheduleConnected&&
+              scheduleGrant===grant&&scheduleFolder===p.remote&&generation===presetGeneration;
+            const open=button(box,t("baiduHistoryCheck"),()=>{
+              if(!live()||!open.isConnected)return;
+              open.remove();
+              const group=add(box,"section");
+              const input=add(add(group,"label",t("baiduHistoryScope")),"input");
+              input.type="file";
+              input.dataset.baiduHistoryFile="";
+              const result=add(group,"p");
+              result.dataset.baiduHistoryResult="";
+              result.setAttribute("role","status");
+              let choice=0,busy=false;
+              input.addEventListener("change",()=>{choice++;result.textContent="";comparison.textContent=""});
+              const inspect=async compare=>{
+                if(busy||!live()||!input.isConnected||document.hidden)return;
+                const selected=choice, f=input.files?.[0];
+                const current=()=>live()&&input.isConnected&&choice===selected&&input.files?.[0]===f&&!document.hidden;
+                if(compare)comparison.textContent=t("baiduCompare-unverified");
+                else result.textContent=t("baiduHistoryUnknown");
+                if(!f||input.files.length!==1||f.size<1||f.size>16*1024*1024)return;
+                const invalidate=()=>{choice++;};
+                document.addEventListener("visibilitychange",invalidate);
+                busy=true;
+                try{
+                  const bytes=new Uint8Array(await f.arrayBuffer());
+                  let sha256;
+                  try{
+                    if(!current()||bytes.byteLength!==f.size)return;
+                    sha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+                  }finally{bytes.fill(0)}
+                  if(!current())return;
+                  const action=compare?"pair-schedule/compare-current":"pair-schedule/history";
+                  const reply=await req(provider,action,{preset:p.id,grant,file:{name:f.name,size:f.size,sha256}});
+                  if(!current()||reply.status!==200||reply.redirected)return;
+                  const data=await reply.json();
+                  if(!current()||data?.preset!==p.id||Object.keys(data).length!==3||
+                     data.file?.name!==f.name||data.file.size!==f.size||data.file.sha256!==sha256||Object.keys(data.file).length!==3)return;
+                  if(compare){
+                    if(!["equal","conflict","not-visible","unverified"].includes(data.comparison))return;
+                  }else if(typeof data.storedId!=="string"||!/^[1-9][0-9]{0,19}$/.test(data.storedId)||
+                           data.storedId.length===20&&data.storedId>"18446744073709551615")return;
+                  const saved=await req(provider,"pair-preset");
+                  if(!current()||saved.status!==200||saved.redirected)return;
+                  const read=await saved.json();
+                  if(!current()||!validBaiduPreset(read?.preset)||!sameBaiduPreset(read.preset,p))return;
+                  const status=await req(provider,"status");
+                  if(!current()||status.status!==200||status.redirected)return;
+                  const state=await status.json();
+                  if(!current()||state?.available!==true||state.authorized!==true||state.connected!==true||state.directory!==true||
+                     state.baiduScheduleUpload!==true||state.folder!==p.remote||state.baiduDirectoryGrant!==grant)return;
+                  if(compare)comparison.textContent=t("baiduCompare-"+data.comparison);
+                  else result.textContent=t("baiduHistoryStored")+" "+data.storedId+" · SHA-256 "+sha256;
+                }catch{ /* Unknown is not a reason to submit again. */ }
+                finally{document.removeEventListener("visibilitychange",invalidate);busy=false;}
+              };
+              button(group,t("baiduHistoryCheck"),()=>inspect(false)).dataset.baiduHistoryRead="";
+              add(group,"p",t("baiduCurrentComparisonScope")).dataset.baiduHistoryScope="";
+              const comparison=add(group,"p");
+              comparison.setAttribute("role","status");
+              comparison.dataset.baiduHistoryCurrent="";
+              button(group,t("baiduVerifyFileOpen"),()=>inspect(true)).dataset.baiduHistoryCompare="";
+            });
+            open.dataset.baiduHistoryOpen="";
+          }
           button(box,t("baiduPresetUse"),()=>{
             if(baiduPair&&!currentBaiduPreset())return;
             if(alipanPair&&(!alipanReady()||!row.isConnected||preset!==p))return;
@@ -2007,7 +2074,7 @@
           // A listed entry is not an authorization to import it under a new lease.
           // A delayed check belongs only to the picker that issued it.
           const live=()=>currentChoice()&&confirm.isConnected&&pendingBaiduSingle===generation;
-          if(!verifySource||!live()||!await verifySource(live)||!live())return;
+          if(!verifySource||!live()||!await verifySource.check(live)||!live())return;
           pendingBaiduSingle=null;
           save=add(baiduImports,"section");
           save.setAttribute("role","status");
@@ -2047,13 +2114,14 @@
           add(importPanel,"p",t("checking"));
         }
         try {
-          const response = await req(provider,"import",{
+          const response = await req(provider,save?"import-reviewed":"import",{
+            ...(save?{review:verifySource.review}:{}),
             selected:file,
             destination:{parent:folder,name:file.name,parentRevision:dir.current.revision,version:dir.version,generation:dir.generation},
             confirm:true,
           });
           if(save&&(response.status!==201||response.redirected!==false||
-             response.url!==window.location.origin+"/api/cloud-storage/baidu/import"))throw Error();
+             response.url!==window.location.origin+"/api/cloud-storage/baidu/import-reviewed"))throw Error();
           if(open115&&(response.status!==201||response.redirected!==false||
              response.url!==window.location.origin+"/api/cloud-storage/115-open/import"))throw Error();
           // A successful fetch is not necessarily this import's creation receipt.
@@ -3663,7 +3731,10 @@
                   else selected.delete(file.id);
                   updateSelection();
                 });
-                if (provider === "baidu") button(row,t("importChoose"),()=>attachmentCurrent()&&row.isConnected&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder,null,checkAttachment)).dataset.action="baidu-import-choose";
+                if (provider === "baidu") button(row,t("importChoose"),()=>attachmentCurrent()&&row.isConnected&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder,null,{
+                  check:checkAttachment,
+                  review:Object.freeze({folder:s.folder,revision:disconnectRevision(s),grant:s.baiduDirectoryGrant||""})
+                })).dataset.action="baidu-import-choose";
               } else add(row, "span", file.name);
               if(openAli && (typeof file.id!=="string" || !file.id || typeof file.name!=="string" || !file.name ||
                  typeof file.version!=="string" || !/^ali-v1\.[0-9a-f]{64}$/.test(file.version))) {

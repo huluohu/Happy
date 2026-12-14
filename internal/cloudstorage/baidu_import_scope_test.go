@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -173,6 +174,106 @@ func TestBaiduDownloadDoesNotFollowSameNameReplacement(t *testing.T) {
 			}
 			if !c.Status(owner).Connected {
 				t.Fatal("a roster replacement retired unrelated consent")
+			}
+		})
+	}
+}
+
+func TestReviewedBaiduImportPinsOriginalLease(t *testing.T) {
+	const owner = "owned"
+	row := Entry{ID: "42", Name: "sample.txt", Kind: KindBinary, Bytes: int64(len("owned fixture"))}
+	for _, mode := range []string{"directory", "plain", "wrong owner", "reconnected", "other folder", "changed grant", "missing grant", "extra grant", "changed after bind", "changed before publish", "expired before publish", "canceled before publish", "already published", "release ordering"} {
+		t.Run(mode, func(t *testing.T) {
+			f := &baiduImportScopeFixture{selected: row, after: Catalog{Coverage: AuthorizedSubset, Entries: []Entry{row}}}
+			now := time.Now()
+			c := &BrowserConnection{provider: "baidu", folder: "/owned", clock: func() time.Time { return now }}
+			directory := mode != "plain" && mode != "extra grant"
+			if directory {
+				c.openDirectory = func(context.Context, string) (*baiduDirectorySession, error) { panic("must not reauthorize") }
+			}
+			install := func() {
+				ctx, cancel := context.WithCancel(t.Context())
+				t.Cleanup(cancel)
+				c.lease = &browserLease{owner: owner, reader: f, expires: now.Add(time.Minute), ctx: ctx, cancel: cancel, baiduDisconnectRevision: newBaiduDisconnectRevision()}
+				if directory {
+					c.lease.baiduDirectoryGrant = strings.Repeat("a", 43)
+				}
+			}
+			install()
+			status := c.Status(owner)
+			review := BaiduImportReview{Folder: status.Folder, Revision: status.BaiduDisconnectRevision, Grant: status.BaiduGrantID}
+			session := owner
+			switch mode {
+			case "wrong owner":
+				session = "someone else"
+			case "reconnected":
+				c.Disconnect(owner)
+				install()
+			case "other folder":
+				review.Folder = "/another"
+			case "changed grant", "extra grant":
+				review.Grant = strings.Repeat("b", 43)
+			case "missing grant":
+				review.Grant = ""
+			}
+			bound, err := c.BindBaiduImport(session, review)
+			if mode == "wrong owner" || mode == "reconnected" || mode == "other folder" || strings.Contains(mode, "grant") {
+				if !errors.Is(err, ErrScope) || bound != nil || f.lists != 0 || f.bodies != 0 {
+					t.Fatal("changed authority reached a read", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "changed after bind" {
+				c.Disconnect(owner)
+				install()
+			}
+			published := 0
+			call, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var later BaiduImportPublish
+			err = bound.Read(call, row, func(_ context.Context, file Download, publish BaiduImportPublish) error {
+				if file.Entry != row || string(file.Data) != "owned fixture" {
+					t.Fatal("different file")
+				}
+				later = publish
+				switch mode {
+				case "changed before publish":
+					c.Disconnect(owner)
+					install()
+				case "expired before publish":
+					now = now.Add(2 * time.Minute)
+				case "canceled before publish":
+					cancel()
+				}
+				commit := func() error {
+					if mode == "release ordering" && c.mu.TryLock() {
+						c.mu.Unlock()
+						t.Fatal("lease unlocked inside local publication")
+					}
+					published++
+					return nil
+				}
+				e := publish(commit)
+				if mode == "already published" && (!errors.Is(publish(commit), ErrScope) || published != 1) {
+					t.Fatal("published twice")
+				}
+				return e
+			})
+			if mode == "changed after bind" {
+				if !errors.Is(err, ErrScope) || published != 0 || f.lists != 0 || f.bodies != 0 {
+					t.Fatal("replacement read", err)
+				}
+				return
+			}
+			denied := strings.HasSuffix(mode, "before publish")
+			if denied && (!errors.Is(err, ErrScope) || published != 0) || !denied && (err != nil || published != 1) || f.lists != 2 || f.bodies != 1 {
+				t.Fatal(mode, err, published, f.lists, f.bodies)
+			}
+			if later == nil || !errors.Is(later(func() error { t.Fatal("late publication"); return nil }), ErrScope) {
+				t.Fatal("callback escaped")
 			}
 		})
 	}

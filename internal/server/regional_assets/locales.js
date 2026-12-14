@@ -695,6 +695,20 @@ translations["lzh-Hant"].push("此頁十六批尚待覆核，本批未送。請�
 translations.en.push("16 imports on this page are pending or unconfirmed. This batch was not sent. Wait for replies, then check and record unresolved files before reloading.");
 translations.fr.push("16 imports sont en cours ou à vérifier sur cette page. Ce lot n’a pas été envoyé. Attendez les réponses, puis vérifiez et notez les fichiers non confirmés avant de recharger la page.");
 translations.eo.push("16 importoj en ĉi tiu paĝo ankoraŭ atendas respondon aŭ konfirmon. Ĉi tiu aro ne estis sendita. Atendu la respondojn, poste kontrolu kaj notu la nekonfirmitajn dosierojn antaŭ ol reŝargi la paĝon.");
+keys.push("baiduHistoryCheck","baiduHistoryScope","baiduHistoryStored","baiduHistoryUnknown");
+translations["zh-Hans"].push(...["查原上传回执","选择当时上传的原文件。只核对此配对的本机记录和当前账号，不上传，也不证明网盘文件现在仍在。","原上传已核验，文件 ID","未找到可确认的原回执。请勿据此重传。"]);
+translations["zh-Hant"].push(...["查原上傳回執","選取當時上傳的原檔。只核對此配對的本機紀錄和目前帳號，不上傳，也不證明雲端檔案仍在。","原上傳已核驗，檔案 ID","未找到可確認的原回執。請勿據此重傳。"]);
+translations["lzh-Hant"].push(...["查原傳檔回執","擇原檔。惟核此配對之本機錄及今帳，不上傳，亦非雲檔尚存之證。","原傳檔已驗，檔號","原回執未明，勿據此重傳。"]);
+translations["en"].push(...["Check original upload receipt","Choose the original file. This checks local records for this pair and the current account. It does not upload or confirm that the remote file still exists.","Original upload verified. File ID","Original receipt not confirmed. Do not resend based on this."]);
+translations["fr"].push(...["Vérifier le reçu initial","Choisissez le fichier initial. Seuls le journal local de cette paire et le compte actuel sont vérifiés. Aucun envoi ni confirmation de la présence actuelle du fichier distant.","Envoi initial vérifié. ID du fichier","Reçu initial non confirmé. Ne renvoyez pas le fichier sur cette base."]);
+translations["eo"].push(...["Kontroli la originan kvitancon","Elektu la originan dosieron. Nur la lokaj registroj de ĉi tiu paro kaj la nuna konto estos kontrolitaj. Neniu alŝuto aŭ konfirmo pri nuna ekzisto de la fora dosiero.","Origina alŝuto kontrolita. Dosiera ID","Origina kvitanco ne konfirmita. Ne realŝutu pro tio."]);
+keys.push("baiduCurrentComparisonScope");
+translations["zh-Hans"].push("只读核对当前授权目录中的同名文件。内容一致也不补发原回执，不启动计划，不重复上传。");
+translations["zh-Hant"].push("唯讀核對目前授權目錄中的同名檔案。內容相同也不補發原回執，不啟動排程，不重複上傳。");
+translations["lzh-Hant"].push("惟核今所許之同名檔。文雖同，不補舊據，不啟程，不再傳。");
+translations.en.push("Read-only comparison with the same name in the authorized folder now. A match does not restore the original receipt, start a schedule or upload again.");
+translations.fr.push("Comparaison en lecture seule avec le fichier homonyme du dossier autorisé. Même en cas de correspondance, aucun reçu initial ne sera rétabli, aucune tâche lancée ni aucun fichier renvoyé.");
+translations.eo.push("Nurlega komparo kun la samnoma dosiero en la nun rajtigita dosierujo. Eĉ kongruo ne restarigas la originan kvitancon, lanĉas planon aŭ realŝutas la dosieron.");
 let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";

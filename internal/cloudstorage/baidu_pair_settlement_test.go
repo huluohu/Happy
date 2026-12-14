@@ -23,6 +23,7 @@ import (
 
 func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 	const replayRootKey = "HAPPY_BAIDU_SETTLEMENT_REPLAY_ROOT"
+	const replayPinKey = "HAPPY_BAIDU_SETTLEMENT_PIN"
 	const replayAccountKey = "HAPPY_BAIDU_SETTLEMENT_REPLAY_ACCOUNT"
 	const owner, app, folder, token = "owner", "approved-app", "/approved", "only-owned-fixture"
 	const lostName, original, changed = "lost.txt", "exact original", "wrong namesake"
@@ -42,6 +43,8 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 		{"outbound prior disappears after exact read", original, "", true, true, true, "", "outbound"},
 		{"outbound exact prior permits only the new file", original, "", true, false, false, "", "outbound"},
 		{"outbound ordinary namesake stays untouched", changed, "", false, false, false, "", "outbound"},
+		{"history-confirmed", original, "", false, false, false, "", "history-confirmed"},
+		{"history-uncertain", original, "", false, false, false, "", "history-uncertain"},
 		{"wrong same-name bytes", changed, "conflict", true, true, false, "", ""},
 		{"exact remote bytes", original, "equal", true, false, false, "", ""},
 		{"ordinary namesake without reservation", changed, "conflict", false, false, false, "", ""},
@@ -60,7 +63,8 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := os.Getenv(replayRootKey)
 			replay := root != ""
-			if replay && (tc.earlier != "copied" || !filepath.IsAbs(root) || os.Getenv(replayAccountKey) == "") {
+			history := strings.HasPrefix(tc.earlier, "history-")
+			if replay && (!history && tc.earlier != "copied" || !filepath.IsAbs(root) || os.Getenv(replayAccountKey) == "") {
 				t.Fatal("invalid child fixture descriptor")
 			}
 			if !replay {
@@ -139,6 +143,14 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 								}
 							}
 							earlierCreated = true
+							if history {
+								if err := os.WriteFile(remoteOutput, stagedProviderBytes, 0600); err != nil {
+									t.Fatal(err)
+								}
+								if tc.earlier == "history-uncertain" {
+									return nil, errors.New("original create reply lost")
+								}
+							}
 							return deviceBatchResponse(fmt.Sprintf(`{"errno":0,"fs_id":78,"path":%q,"size":%d,"isdir":0}`, remote, len(earlier)))
 						}
 					case "upload":
@@ -338,6 +350,140 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 						local[incomingName] = string(data.Data)
 						return "verified", nil
 					}}
+			}
+			if history {
+				pin := os.Getenv(replayPinKey)
+				if !replay {
+					pin, err = BaiduUploadJournalFingerprint(journal)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				open := func() baiduUploadFence {
+					t.Helper()
+					f, err := openBaiduUploadFence(journal, identity, pin)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return f
+				}
+				grant := strings.Repeat("a", 43)
+				if replay {
+					grant = strings.Repeat("d", 43)
+				}
+				f := open()
+				if replay {
+					defer f.(*pinnedBaiduFence).root.Close()
+				}
+				c, _ := connect(f, grant)
+				source := bind(c)
+				visible = original
+				local[earlierName] = earlier
+				file := BaiduFileDigest{Name: earlierName, Size: len(earlier), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(earlier)))}
+				scope := [32]byte{3}
+				expected := source.writeAccount
+				if replay {
+					expected = os.Getenv(replayAccountKey)
+				}
+				origin := func(ctx context.Context, dir, account string, want BaiduFileDigest) ([32]byte, error) {
+					if ctx.Err() != nil || dir != folder || account != expected || want != file {
+						return [32]byte{}, ErrScope
+					}
+					return scope, nil
+				}
+				if replay {
+					body, err := os.ReadFile(remoteOutput)
+					if err != nil || string(body) != earlier {
+						t.Fatal("fixture has not retained the same remote bytes")
+					}
+					earlierCreated = true
+					read := func(grant string) string {
+						t.Helper()
+						id, err := c.BaiduPairHistory(ctx, owner, grant, file, origin, func() bool { return true })
+						if err != nil && id != "" {
+							t.Fatal("ambiguous read returned an ID")
+						}
+						return id
+					}
+					if read(strings.Repeat("a", 43)) != "" {
+						t.Fatal("old grant selected a receipt")
+					}
+					scope[0]++
+					if read(grant) != "" {
+						t.Fatal("another plan or source inherited history")
+					}
+					scope[0]--
+					accountUK++
+					if read(grant) != "" {
+						t.Fatal("another account inherited history")
+					}
+					accountUK--
+					want := "78"
+					if tc.earlier == "history-uncertain" {
+						want = ""
+					}
+					if read(grant) != want || read(grant) != want || earlierCalls != 0 || writes != 0 || listCalls != 0 || saved != 0 {
+						t.Fatal("recovery replayed a transfer or confused content with a receipt")
+					}
+					fmt.Println("BAIDU_ORIGINAL_HISTORY")
+					return
+				}
+				out, runErr := source.RunSavedBaiduPair(ctx, work(), strings.Repeat("b", 48), 1, origin)
+				if tc.earlier == "history-confirmed" {
+					if runErr != nil || out.Uploaded != 1 || out.Stopped {
+						t.Fatal("stored response not settled before return", runErr)
+					}
+				} else if runErr == nil || !out.Stopped || out.Uploaded != 0 || out.CheckUpload != file {
+					t.Fatal("lost provider response was reported as stored")
+				}
+				if earlierCalls != 3 || writes != 0 || !earlierCreated {
+					t.Fatal("expected one original provider write")
+				}
+				source.Revoke()
+				if err := f.(*pinnedBaiduFence).root.Close(); err != nil {
+					t.Fatal(err)
+				}
+				snapshot := func() map[string]string {
+					files, err := os.ReadDir(journal)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := map[string]string{}
+					for _, entry := range files {
+						b, err := os.ReadFile(filepath.Join(journal, entry.Name()))
+						if err != nil {
+							t.Fatal(err)
+						}
+						got[entry.Name()] = string(b)
+					}
+					return got
+				}
+				before := snapshot()
+				clone := filepath.Join(root, "clone")
+				if err := os.Mkdir(clone, 0700); err != nil {
+					t.Fatal(err)
+				}
+				for name, b := range before {
+					if err := os.WriteFile(filepath.Join(clone, name), []byte(b), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := openBaiduUploadFence(clone, identity, pin); err == nil {
+					t.Fatal("copied journal accepted")
+				}
+				exe, err := os.Executable()
+				if err != nil {
+					t.Fatal(err)
+				}
+				child, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				command := exec.CommandContext(child, exe, "-test.count=1", "-test.run=^TestBaiduColdPairSettlementRequiresExactBytes$/^"+tc.name+"$")
+				command.Env = []string{replayRootKey + "=" + root, replayAccountKey + "=" + expected, replayPinKey + "=" + pin}
+				log, err := command.CombinedOutput()
+				if err != nil || !bytes.Contains(log, []byte("BAIDU_ORIGINAL_HISTORY")) || !maps.Equal(before, snapshot()) {
+					t.Fatalf("historical lookup changed journal or failed: %v %s", err, log)
+				}
+				return
 			}
 			if replay {
 				copiedFiles = filepath.Join(root, "cold-data")

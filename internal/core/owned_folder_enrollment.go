@@ -85,6 +85,28 @@ func (g *Gateway) WithEnrolledFolderMedia(ctx context.Context, p Principal, acti
 // A local registration is read by this factory, never inferred from an
 // ordinary request or catalog bytes. There is no auto-enrollment or fallback.
 func (g *Gateway) openEnrolledFolderMedia(parent context.Context, p Principal) (*fb.FolderMedia, fb.Access, error) {
+	native, a, err := g.openEnrolledFolderInputs(parent, p)
+	if err != nil {
+		return nil, nil, err
+	}
+	volume, err := fb.OpenFolderMediaContext(a.ctx, native, a.binding.FolderBinding)
+	if err != nil {
+		_ = native.Close()
+		a.Close()
+		return nil, nil, fileError("files_storage_unavailable")
+	}
+	if err := a.Check(); err != nil {
+		_ = volume.Close()
+		a.Close()
+		return nil, nil, err
+	}
+	a.storage = native
+	return volume, a, nil
+}
+
+// Call only with enrolledFolderControl and a registered file-browser worker.
+// This opens the original registration and pinned handles, not a mutable Store.
+func (g *Gateway) openEnrolledFolderInputs(parent context.Context, p Principal) (*privateFileStorage, *enrolledFolderAccess, error) {
 	g.mu.Lock()
 	if g.fileInitializationAuthorityLocked(p) != nil || !p.authority.issued {
 		g.mu.Unlock()
@@ -101,7 +123,9 @@ func (g *Gateway) openEnrolledFolderMedia(parent context.Context, p Principal) (
 		}
 	}()
 
-	bad := func() (*fb.FolderMedia, fb.Access, error) { return nil, nil, fileError("files_storage_unavailable") }
+	bad := func() (*privateFileStorage, *enrolledFolderAccess, error) {
+		return nil, nil, fileError("files_storage_unavailable")
+	}
 	manifest := filepath.Join(directory, ownedFolderRegistrationName)
 	raw, err := readLocalPrivateInput(manifest, 4096)
 	if err != nil {
@@ -131,18 +155,8 @@ func (g *Gateway) openEnrolledFolderMedia(parent context.Context, p Principal) (
 	if err != nil {
 		return bad()
 	}
-	volume, err := fb.OpenFolderMediaContext(ctx, native, b.FolderBinding)
-	if err != nil {
-		_ = native.Close()
-		return bad()
-	}
-	if err := a.Check(); err != nil {
-		_ = volume.Close()
-		return nil, nil, err
-	}
-	a.storage = native
 	ok = true
-	return volume, a, nil
+	return native, a, nil
 }
 
 type enrolledFolderAccess struct {
