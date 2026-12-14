@@ -48,6 +48,9 @@ class UpgradeSpaceTests(unittest.TestCase):
                     "QA_CANDIDATE_PARENT": str(self.root),
                     "QA_MOUNTINFO": str(self.mountinfo), "QA_LATE_CAPACITY": str(self.late_capacity),
                     "QA_ARCH": "x86_64", "QA_PACKAGE": "happy",
+                    "QA_APK_IDENTITY": ("  hashes: " + "a" * 40 + "\n"
+                                        "  description: Happy native private network management\n"
+                                        "  license: LicenseRef-Happy\n  origin: happy"),
                     "QA_APK_PATHS": self.package_paths(),
                     "QA_APK_DEPS": "  depends: # 6 items\n" + "\n".join(
                         "    - " + name for name in (
@@ -179,6 +182,7 @@ case "$1" in
 info:
   name: $QA_PACKAGE
   version: $QA_NEXT_VERSION
+$QA_APK_IDENTITY
   arch: $QA_ARCH
   installed-size: ${QA_INSTALLED_SIZE:-41803636}
 ${QA_APK_DEPS}
@@ -351,6 +355,29 @@ esac
                     self.assertIn("unsupported signed Happy APK metadata", result.stderr)
                     for later in ("capacity", "add"):
                         self.assertNotIn(later, self.log.read_text().splitlines())
+
+    def test_stock_info_required_before_capacity_or_package_selection(self):
+        profile = self.env["QA_APK_IDENTITY"]
+        for identity in (
+                profile + "\n  provides: # 1 items\n    - another",
+                profile + "\n  install-if: # 1 items\n    - procd",
+                profile + "\n  provider-priority: 10",
+                profile + "\n  origin: happy",
+                profile.replace("origin: happy", "origin: other"),
+                profile.replace("LicenseRef-Happy", "MIT"),
+                profile.replace("private network management", "other"),
+                profile.replace("a" * 40, "a" * 39),
+                profile.replace("a" * 40, "g" * 40),
+                "",
+        ):
+            for flags in ({}, {"resolve_offline": True},
+                          {"prior_checksum": "Q167dpK29gm1eWn1TR2/37lRJZRqc="}):
+                with self.subTest(identity=identity, flags=flags):
+                    self.log.write_text("")
+                    result = self.invoke(QA_SPACE="100000", QA_APK_IDENTITY=identity, **flags)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    self.assertIn("unsupported signed Happy APK metadata", result.stderr)
+                    self.assertEqual(self.log.read_text().splitlines(), ["verify", "adbdump"])
 
     def test_upgrade_cannot_accept_a_matching_abi_on_unqualified_firmware(self):
         for fault in ({"release_version": "25.12.5"}, {"QA_MACHINE": "aarch64"}):

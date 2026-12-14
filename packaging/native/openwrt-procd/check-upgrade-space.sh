@@ -201,10 +201,19 @@ candidate_metadata="$(
 			deps++
 			next
 		}
-		section && /^  name:/ { names++; pkg = $2; name_fields = NF }
-		section && /^  version:/ { versions++; version = $2; version_fields = NF }
-		section && /^  arch:/ { arches++; actual = $2; arch_fields = NF }
-		section && /^  installed-size:/ { sizes++; size = $2; size_fields = NF }
+		# Match the complete mkpkg info profile in build-signed-apk.py. In
+		# particular, provides/install-if can affect package selection
+		# even if the runtime dependencies and payload look identical.
+		section && /^[[:space:]]*$/ { next }
+		section && /^  name:/ { names++; pkg = $2; name_fields = NF; next }
+		section && /^  version:/ { versions++; version = $2; version_fields = NF; next }
+		section && /^  arch:/ { arches++; actual = $2; arch_fields = NF; next }
+		section && /^  installed-size:/ { sizes++; size = $2; size_fields = NF; next }
+		section && /^  hashes: [0-9a-f]+$/ && length($2)==40 { hashes++; next }
+		section && $0=="  description: Happy native private network management" { descriptions++; next }
+		section && $0=="  license: LicenseRef-Happy" { licenses++; next }
+		section && $0=="  origin: happy" { origins++; next }
+		section { invalid = 1; next }
 		# Stock ADB3 YAML nests named protected files under their directory.
 		# Check only the incoming install entries, not the currently installed bytes.
 		paths && /^  - / {
@@ -251,6 +260,7 @@ candidate_metadata="$(
 			}
 			if (schema != 1 || info != 1 || paths != 1 || invalid ||
 			    need_size || total != size || dep_sections != 1 || deps != 6 ||
+			    hashes != 1 || descriptions != 1 || licenses != 1 || origins != 1 ||
 			    names != 1 || versions != 1 || arches != 1 || sizes != 1 || name_fields != 2 ||
 			    version_fields != 2 || version !~ /^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$/ || length(version)>32 ||
 			    arch_fields != 2 || size_fields != 2 ||
