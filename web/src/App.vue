@@ -1526,7 +1526,7 @@ const editingName = ref("");
 // explicitly load the saved service again after a conflicting preview.
 let staticDraftConflict = false;
 let proxyDraftConflict = false;
-function proxyUpstreamKey(row?: Spec) {
+function proxyRouteKey(row?: Spec) {
   if (!row || !isHTTPProxy(row)) return null;
   const dns = (d?: Spec["backendDNS"]) =>
     d && [
@@ -1537,7 +1537,16 @@ function proxyUpstreamKey(row?: Spec) {
       d.addresses,
     ];
   const pool = row.backendPool;
+  const policy = row.network;
   return JSON.stringify([
+    row.listen,
+    policy && [
+      policy.mode,
+      policy.sourceCIDRs,
+      policy.targetCIDR,
+      policy.targetIPv6CIDR ?? "",
+      policy.httpAuthority ?? "",
+    ],
     row.target,
     row.upstreamScheme ?? "http",
     row.tlsServerName ?? "",
@@ -2178,15 +2187,15 @@ function publishState(loaded: State) {
     serviceDraftSnapshot.value === null && loaded.version !== state.value.version
   ) {
     // A later refresh must not silently rebase an old stop/edit onto a
-    // different upstream. Keep the draft until its owner explicitly reloads.
+    // different upstream or access policy. Keep the draft until explicit reload.
     const name = editingName.value;
-    const previous = proxyUpstreamKey(serviceIntentSource(name));
+    const previous = proxyRouteKey(serviceIntentSource(name));
     const result = lastServiceResult.value;
     if (
       previous !== null &&
       !(result?.outcome === "succeeded" && result.receipt.service === name &&
         result.receipt.version === loaded.version) &&
-      previous !== proxyUpstreamKey(loaded.services.find((s) => s.name === name))
+      previous !== proxyRouteKey(loaded.services.find((s) => s.name === name))
     )
       proxyDraftConflict = true;
   }
