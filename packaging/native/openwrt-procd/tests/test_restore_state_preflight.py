@@ -195,6 +195,11 @@ timeout() {
                     app-open) chmod 0777 "${state_dir%/*}" ;;
                     state-open) chmod 0755 "$state_dir" ;;
                     files-open) chmod 0755 "${QA_INDEX_PATH%/*/*}" ;;
+                    state-root-swap)
+                        mv "$state_dir" "$state_dir.old" && mkdir -m 0700 "$state_dir" || return 1 ;;
+                    files-root-swap)
+                        uf=${QA_INDEX_PATH%/*/*}
+                        mv "$uf" "$uf.old" && mkdir -m 0700 "$uf" || return 1 ;;
                     state-swap|policy-swap|marker-swap)
                         case "$QA_ACTIVATION" in
                             state-swap) file=$state_dir/state.json ;;
@@ -331,6 +336,16 @@ stat() {
                 result = self.invoke(recover=mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(message, result.stdout)
+
+    def test_first_install_rechecks_private_roots_after_final_elf_hash(self):
+        for arch in ("x86_64", "aarch64"):
+            for fault, message in (("app-open", "mount parent"), ("state-open", "state and user-files"),
+                                   ("files-open", "state and user-files"), ("state-root-swap", "roots changed"),
+                                   ("files-root-swap", "roots changed")):
+                with self.subTest(arch=arch, fault=fault):
+                    got = self.invoke(fault, recover=False, elf="exact", arch=arch)
+                    self.assertEqual((got.returncode, got.stdout), (1, ""), got.stderr)
+                    self.assertIn(message, got.stderr)
 
     def test_first_install_pins_explicit_approved_elf_without_executing_it(self):
         for arch in ("x86_64", "aarch64"):

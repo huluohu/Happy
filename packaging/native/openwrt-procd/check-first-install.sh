@@ -107,6 +107,8 @@ parse_openwrt_release() {
 		}'
 }
 
+same_fd() { [ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ]; }
+
 stock_header() {
 	[ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || exit 1
 	shape='%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
@@ -125,9 +127,9 @@ read_stock_release() (
 	case "$bytes" in ''|*[!0-9]*) exit 1 ;; esac
 	[ "$bytes" -gt 0 ] && [ "$bytes" -le 4096 ] || exit 1
 	exec 3< "$file"
-	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] || exit 1
+	same_fd || exit 1
 	fields=$(parse_openwrt_release <&3) || exit 1
-	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] || exit 1
+	same_fd || exit 1
 	[ ! -L "$file" ] && [ "$(stat -c "$shape" "$file")" = "$before" ] || exit 1
 	printf '%s\n' "$fields"
 )
@@ -141,9 +143,9 @@ verify_stock_package_arch() (
 	stock_header || exit 1
 	[ "${before##*:}" = "$(( ${#1} + 1 ))" ] || exit 1
 	exec 3< "$file"
-	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] || exit 1
+	same_fd || exit 1
 	printf '%s\n' "$1" | cmp -s - /proc/self/fd/3 || exit 1
-	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] &&
+	same_fd &&
 		[ ! -L "$file" ] && [ "$(stat -c "$shape" "$file")" = "$before" ]
 )
 
@@ -191,9 +193,9 @@ receipt() (
 	file=/etc/config/happy
 	stock_header || exit 1
 	exec 3<"$file"
-	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] &&
+	same_fd &&
 	recovery_config "$1" "$2" && sum=$(sha256sum <&3) &&
-	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] &&
+	same_fd &&
 	[ "$(stat -c "$shape" "$file")" = "$before" ] || exit 1
 	sum=${sum%% *}
 	[ "${pin:-$sum}" = "$sum" ] && echo "$sum"
@@ -219,9 +221,9 @@ enrollment_ok() (
 	before=$(stat -c "$shape" "$marker") || exit 1
 	case "$before" in "regular file:$2:$3:600:1:"*':27') ;; *) exit 1 ;; esac
 	exec 3< "$marker"
-	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] || exit 1
+	same_fd || exit 1
 	printf 'happy-identity-required-v1\n' | cmp -s - /proc/self/fd/3 || exit 1
-	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] &&
+	same_fd &&
 		[ ! -L "$marker" ] && [ "$(stat -c "$shape" "$marker")" = "$before" ] &&
 		absent "$pending"
 )
@@ -323,6 +325,7 @@ roots() {
 		[ "$(stat -c '%u:%g:%a' "$p")" = "$uid:$gid:700" ] || refuse 'state and user-files roots must be private happy-owned directories'
 	done
 }
+root_ids() { stat -c '%d:%i:%f:%u:%g' /mnt "$app" "$state" "$files"; }
 roots
 if [ "$check_mode" = split-recovery ]; then
 	enrollment_ok "$state" "$uid" "$gid" ||
@@ -331,6 +334,8 @@ if [ "$check_mode" = split-recovery ]; then
 		refuse 'restored file library is missing or unsafe'
 	roots
 else
+	fresh_ids=$(root_ids) || refuse 'cannot identify roots'
+	roots
 	fresh "$state" "$files"
 fi
 verify_stock_package_arch "$abi" || refuse 'stock APK package architecture changed during inspection'
@@ -365,6 +370,8 @@ else
 	fresh "$state" "$files"
 	[ "$(happy_split_uci disabled)" = disabled ] ||
 		refuse 'committed or effective activation changed during inspection'
+	roots
+	ids=$(root_ids) && [ "$ids" = "$fresh_ids" ] || refuse 'first-install roots changed'
 	mounts_ok
 	if [ -n "$elf" ]; then
 		printf 'Installed Happy matches the independently approved ELF.\n'
