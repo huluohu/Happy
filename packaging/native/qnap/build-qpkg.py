@@ -2,6 +2,7 @@
 """Build an unsigned fresh-only Happy QPKG with pinned QDK 2.5.4 on Linux amd64."""
 import argparse
 from contextlib import ExitStack
+from functools import partial
 import gzip
 import importlib.util
 import hashlib
@@ -225,7 +226,7 @@ class ProductTransfer:
         need(output in (relative, label), "unexpected original output")
         command = ["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true",
                    "-ldflags", "-s -w", "-o", output, "./cmd/happy"]
-        compiler, settings = native.build_metadata(path, "linux", arch, source, "product")
+        compiler, settings = native.build_metadata(path, "linux", arch, source, "product", offline_metadata=True)
         expected = dict(format="happy-native-build-verification-v1", kind="product",
                         scope="compile-and-metadata-only", **source, command=command,
                         environment=native.target_environment("linux", arch), exit=0, path=label,
@@ -257,7 +258,8 @@ def native_snapshot(tools, version, project, review, *, transfer=None):
         need(product["sha256"] == review["files"]["happy"], "native product differs from approved QDK review")
         if review["format"] == qdk.ACTOR_FORMAT:
             tools.verify_helper(project/target/"bin"/qdk.ACTOR_HELPER, arch, source,
-                                native.read_go_metadata, review["files"][qdk.ACTOR_HELPER])
+                                partial(native.read_go_metadata, offline_metadata=transfer is not None),
+                                review["files"][qdk.ACTOR_HELPER])
         return source, product
     finally:
         for key, value in saved.items():

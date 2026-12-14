@@ -176,8 +176,10 @@ digests and both record digests independently of the received copies.
   --arm_64-product-record-sha256 "$APPROVED_ARM64_RECORD_SHA256"
 ```
 
-Use absolute paths and a new output outside all inputs. The pinned Go
-toolchain must be locally available for metadata inspection. The old
+Use absolute paths and a new output outside all inputs. For both single and paired transfers,
+put the exact Go version from `.go-version` first on PATH. The receiver
+inspects the product and any actor with this local Go binary only; it
+does not switch toolchains or download an alternative. The old
 build paths are labels only. No received executable is run. The output
 is still two unsigned fresh-install packages, not an in-place upgrade.
 

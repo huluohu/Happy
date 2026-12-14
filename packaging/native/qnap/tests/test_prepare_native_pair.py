@@ -72,6 +72,7 @@ class PairArguments(unittest.TestCase):
         approved = parse(argv)
         self.assertEqual(approved, argparse.Namespace(native_version="v1", review_dir=Path("/reviews"), prepared_projects=None,
                          x86_64_project_sha256=None, arm_64_project_sha256=None,
+                         x86_64_data_sha256=None, arm_64_data_sha256=None,
                          output=Path("/packages"), qdk_deb=Path("/input.deb"), x86_64="a"*64, arm_64="b"*64))
         self.assertEqual(parse(["--"+k+"="+v for k, v in fields.items()]), approved)
         flags = ["--prepared-projects", "/projects"]
@@ -105,15 +106,19 @@ class NativePair(unittest.TestCase):
         self.helper_role = "happy.local/happy/packaging/native/qnap/owned-start"
         self.extra = ""
 
-        def metadata(argv, **kwargs):
-            self.assertEqual(argv[:4], ["sh","scripts/go.sh","version","-m"])
-            exe = Path(argv[-1])
+        def fixture_metadata(exe):
             isa = "GOAMD64=v1" if exe.read_bytes()[18] == 62 else "GOARM64=v8.0"
             arch = "amd64" if isa.startswith("GOAMD64") else "arm64"
             role = "happy.local/happy/cmd/happy" if exe.name == "happy" else self.helper_role
             return (f"binary: {compiler}\n\tpath\t{role}\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH={arch}\n"
                     f"\tbuild\tCGO_ENABLED=0\n\tbuild\t{isa}\n\tbuild\tvcs=git\n\tbuild\tvcs.modified=false\n"
                     f"\tbuild\tvcs.revision={fixture.REV}\n"+(self.extra if exe.name != "happy" else ""))
+        self.fixture_metadata = fixture_metadata
+
+        def metadata(argv, **kwargs):
+            self.assertEqual(argv[:4], ["sh","scripts/go.sh","version","-m"])
+            return fixture_metadata(Path(argv[-1]))
+
         self.enterContext(patch.object(pair.native,"metadata_output",side_effect=metadata))
         for selector, arch, machine in (("x86_64","amd64",62),("arm_64","arm64",183)):
             f.elf(machine)
@@ -360,6 +365,11 @@ class NativePair(unittest.TestCase):
                         "--"+target+"-product-record-sha256", fixture.digest(raw)])
             (base/"input").rename(self.f.root/("offline-"+target))
         (self.root/"bin").rename(self.f.root/"offline-build")
+        # A receiver has no compiler selector or producer checkout. Only the
+        # pinned local metadata reader may inspect transferred executables.
+        self.reader = self.enterContext(patch.object(pair.native, "offline_go_metadata",
+                                                    side_effect=self.fixture_metadata))
+        self.enterContext(patch.object(pair.native, "metadata_output", side_effect=AssertionError("toolchain selector")))
         return tool, cli
 
     def single_transfer(self, target, actor=True):
@@ -390,6 +400,8 @@ class NativePair(unittest.TestCase):
             pin = builder.build(args)
         self.assertEqual(pin, fixture.digest(args.output.read_bytes()))
         self.assertEqual([call.args[-1] for call in pack.call_args_list], [target])
+        self.assertEqual([call.args[0].name for call in self.reader.call_args_list],
+                         ["happy", pair.qdk.ACTOR_HELPER] * 2)
         self.assertFalse((self.f.root/"qnap-pair.json").exists())
         self.assertEqual(list(self.f.root.glob("*.qpkg")), [args.output])
 
@@ -688,6 +700,22 @@ class NativePair(unittest.TestCase):
             replace("arm_64", "1"*64)
             tool["build"](args)
             self.assertEqual([call.args[-1] for call in pack.call_args_list], list(pair.TARGETS))
+
+    def test_transferred_actor_needs_local_reader_before_packaging(self):
+        tool, cli = self.transferred()
+        args = tool["parse"](cli)
+        original = self.reader.side_effect
+
+        def checked(path):
+            if path.name == pair.qdk.ACTOR_HELPER and path.parent.parent.name == "arm_64":
+                raise ValueError("Wrong local Go version")
+            return original(path)
+
+        self.reader.side_effect = checked
+        with patch.object(tool["builder"], "invoke") as pack, self.assertRaisesRegex(ValueError, "Wrong local Go"):
+            tool["build"](args)
+        pack.assert_not_called()
+        self.assertFalse(args.output.exists())
 
     def test_transferred_project_rebuilds_both_without_old_build_host(self):
         tool, cli = self.transferred()

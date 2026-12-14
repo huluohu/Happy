@@ -2,6 +2,7 @@
 """Build two independently reviewed unsigned fresh-only native QPKGs on Linux amd64."""
 import argparse
 from contextlib import ExitStack
+from functools import partial
 import stat
 import ctypes
 import hashlib
@@ -219,7 +220,8 @@ def build_pair(args, received, local=None):
                     # A reviewed ELF can still be a stale or fixture launcher.
                     # Inspect the private reviewed copy, never invoke it.
                     prepare["verify_helper"](project/target/"bin"/qdk.ACTOR_HELPER, arch, source,
-                                             native.read_go_metadata, review["files"][qdk.ACTOR_HELPER])
+                                             partial(native.read_go_metadata, offline_metadata=received is not None),
+                                             review["files"][qdk.ACTOR_HELPER])
                 if request.data_sha256 is not None:
                     builder.checked_data(project, roster, target, Path(tmp)/"data.tar.gz", request.data_sha256)
         inputs[arch] = request
