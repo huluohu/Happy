@@ -319,7 +319,7 @@ def check_upgrade_state(archive, approved_archive, target, installed_binary, ins
             raise ValueError("export requires the replacement, retained disabled UCI and a separate destination")
         copies = {"previous": ("happy", old), "disabled": ("disabled-happy", expected)}
         with private_output(export_previous) as destination:
-            publish_copies(export_previous, destination, copies, observed + directories, recheck=True)
+            publish_copies(export_previous, destination, copies, observed + directories)
         receipt["exportedPreviousSha256"] = previous
     return receipt
 
@@ -358,7 +358,7 @@ def prepare_upgrade(archive, approved_archive, target, installed_binary, install
             if observed[-1] != (retain_uci, input_stamp(original)):
                 raise ValueError("UCI snapshot changed")
             copies["disabled"] = ("disabled-happy", disabled_copy(config, previous_uci, approvals, receipt))
-        publish_copies(output, destination, copies, observed, recheck=retain_uci is not None)
+        publish_copies(output, destination, copies, observed)
         return receipt
 
 
@@ -386,9 +386,19 @@ def private_output(output):
         os.close(parent)
 
 
-def publish_copies(output, destination, copies, observed, *, recheck):
+def publish_copies(output, destination, copies, observed, *, recheck=True):
+    # Source, IPK and APK staging also call this with an explicit True.
+    if recheck is not True:
+        raise ValueError("published copies must be checked")
     import ctypes
     parent, info, flags, rename = destination
+
+    def same_parent():
+        # Publishing changes the parent timestamps, not its identity or custody.
+        now = output.parent.lstat()
+        return (output.parent.resolve(strict=True) == output.parent and os.path.samestat(info, now)
+                and (now.st_uid, now.st_gid, now.st_mode) == (info.st_uid, info.st_gid, info.st_mode))
+
     with tempfile.TemporaryDirectory(prefix=".happy-upgrade-", dir=output.parent) as tmp:
         ready = Path(tmp) / "ready"
         ready.mkdir(mode=0o700)
@@ -424,25 +434,22 @@ def publish_copies(output, destination, copies, observed, *, recheck):
                 os.fsync(fd)
             finally:
                 os.close(fd)
-        now = output.parent.lstat()
-        if (not os.path.samestat(info, now) or info.st_uid != now.st_uid or info.st_mode != now.st_mode
-                or any(path.resolve(strict=True) != path or input_stamp(path.lstat()) != pin
-                       for path, pin in observed)):
+        if not same_parent() or any(path.resolve(strict=True) != path or input_stamp(path.lstat()) != pin
+                                    for path, pin in observed):
             raise ValueError("handoff input or destination changed")
         if rename(parent, os.fsencode(ready.relative_to(output.parent)), parent, os.fsencode(output.name), 1):
             raise OSError(ctypes.get_errno(), "cannot publish new replacement directory")
         os.fsync(parent)
-        if recheck:
-            # No rollback on a late failure: the complete directory may already be visible.
-            if not os.path.samestat(info, output.parent.lstat()):
-                raise ValueError("publication parent changed")
-            for path, pin in observed:
-                current = output / path.relative_to(ready) if ready in path.parents or path == ready else path
-                stamp = input_stamp(current.lstat())
-                # The directory moved by renameat2 acquires a new ctime.
-                if (current.resolve(strict=True) != current
-                        or (stamp[:-1] != pin[:-1] if path == ready else stamp != pin)):
-                    raise ValueError("published batch or original inputs changed")
+        # No rollback on a late failure: the complete directory may already be visible.
+        if not same_parent():
+            raise ValueError("publication parent changed")
+        for path, pin in observed:
+            current = output / path.relative_to(ready) if ready in path.parents or path == ready else path
+            stamp = input_stamp(current.lstat())
+            # The directory moved by renameat2 acquires a new ctime.
+            if (current.resolve(strict=True) != current
+                    or (stamp[:-1] != pin[:-1] if path == ready else stamp != pin)):
+                raise ValueError("published batch or original inputs changed")
 
 
 def fresh_install_rows(payload):

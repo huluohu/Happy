@@ -150,6 +150,70 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             self.assertFalse(os.path.samestat(original, snap.stat()))
             self.assertEqual(output.exists(), bool(late))
 
+    def test_publish_copies_does_not_allow_disabling_final_readback(self):
+        import runpy
+        stage = runpy.run_path(str(ROOT / "stage-openwrt.py"))
+        before = set(self.root.iterdir())
+        with stage["private_output"](self.out) as destination:
+            for invalid in (False, None, 0, 1):
+                with self.assertRaisesRegex(ValueError, "must be checked"):
+                    stage["publish_copies"](self.out, destination, {"payload": ("happy", b"fixture")},
+                                            [], recheck=invalid)
+                self.assertEqual(set(self.root.iterdir()), before)
+            stage["publish_copies"](self.out, destination, {"payload": ("happy", b"fixture")},
+                                    [], recheck=True)
+        self.assertEqual((self.out / "payload/happy").read_bytes(), b"fixture")
+
+    def test_no_success_after_final_sync_changes_program_or_private_parent(self):
+        exercise = """
+import os, runpy, sys
+from pathlib import Path
+output, fault = Path(sys.argv[1]), sys.argv[2]
+sys.argv = sys.argv[3:]
+sync = os.fsync
+def change(fd):
+    sync(fd)
+    if not output.exists() or not os.path.samestat(os.fstat(fd), output.parent.stat()):
+        return
+    if fault == "parent":
+        output.parent.chmod(0o750)
+    else:
+        path = Path(fault)
+        copy = path.with_suffix(".new")
+        copy.write_bytes(path.read_bytes())
+        copy.chmod(0o600)
+        copy.replace(path)
+    sys.stderr.write("fixture switched")
+os.fsync = change
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        self.cli(*self.prepare, *self.retain)
+        for mode in ("single", "pair", "uci", "export"):
+            for fault in ("input", "output", "parent"):
+                with self.subTest(mode=mode, fault=fault):
+                    parent = self.root / (mode + "-" + fault)
+                    parent.mkdir(mode=0o700)
+                    out = parent / "handoff"
+                    if mode == "export":
+                        args = [*self.check, "--installed-binary", self.new, *APPROVALS, "--export-previous", out]
+                        original, target = self.new, out/"previous/happy"
+                    else:
+                        args = self.prepare[:self.prepare.index("--output")] + ["--output", out]
+                        if mode != "single":
+                            args.extend(self.prepare[-2:])
+                        if mode == "uci":
+                            args.extend(self.retain)
+                        original = self.old
+                        target = out/("payload/happy" if mode == "single" else "previous/happy")
+                    change = {"input": original, "output": target, "parent": "parent"}[fault]
+                    result = subprocess.run([sys.executable, "-IBS", "-c", exercise, out, change,
+                                             ROOT/"stage-openwrt.py", *args],
+                                            capture_output=True, timeout=10, cwd=self.root)
+                    self.assertIn(b"fixture switched", result.stderr)
+                    self.assertTrue(target.is_file())
+                    self.assertEqual((result.returncode, result.stdout), (1, b""), result.stderr)
+                    self.assertIn(b"OpenWrt upgrade verification rejected", result.stderr)
+
     def test_export_previous(self):
         self.cli(*self.prepare, *self.retain)
         dest = self.root / "review"
