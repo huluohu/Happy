@@ -48,6 +48,8 @@ const data = ref<AccountsState | null>(null),
   showPassword = ref(false),
   busy = ref(false),
   reading = ref(false),
+  listUnavailable = ref(false),
+  newerRows = ref<ProfileAccount[] | null>(null),
   error = ref(""),
   notice = ref(""),
   scopeRebased = ref(false),
@@ -105,7 +107,8 @@ let alive = true,
   submitted = false,
   key = "",
   focusEpoch = 0,
-  managementEpoch = 0;
+  managementEpoch = 0,
+  newestListVersion = 0;
 const draftKey = () =>
   JSON.stringify([
     selected.value,
@@ -123,6 +126,7 @@ const held = computed(
     credentialUnknown.value ||
     busy.value ||
     reading.value ||
+    listUnavailable.value ||
     !!uncertain.value ||
     props.state.writeBlocked ||
     props.state.canManageAccounts !== true ||
@@ -252,26 +256,39 @@ function choose(a: ProfileAccount) {
   error.value = notice.value = auditReceipt.value = "";
   invalidate();
 }
+function chooseVisible(a: ProfileAccount) {
+  if (held.value || !data.value?.accounts.includes(a)) return;
+  choose(a);
+}
 async function read() {
-  if (props.state.canManageAccounts !== true) return;
+  if (!props.active || props.state.canManageAccounts !== true) return;
   const request = readGate.begin();
   const session = props.state.sessionStamp;
   const owner = props.state.ownerStamp;
   const currentRead = () =>
     alive &&
+    props.active &&
     props.state.canManageAccounts === true &&
     session === props.state.sessionStamp &&
     owner === props.state.ownerStamp &&
     readGate.accepts(request);
   reading.value = true;
+  newerRows.value = null;
   if (!uncertain.value) error.value = "";
   try {
     const value = parseAccountsState(await api<unknown>("account/list"));
-    if (
-      !currentRead() ||
-      value.identityVersion < (props.state.identityVersion ?? 0)
-    )
-      return;
+    if (!currentRead()) return;
+    // A second old reply matching a lagging workspace is still stale.
+    if (!value.accounts.length || value.identityVersion < newestListVersion)
+      throw new Error("account_access_failed");
+    newestListVersion = value.identityVersion;
+    // A completed edit may return its newer list before the global refresh.
+    // Show it read-only, without replacing the draft's comparison baseline.
+    if (value.identityVersion > (props.state.identityVersion ?? 0))
+      newerRows.value = value.accounts;
+    if (value.identityVersion !== props.state.identityVersion)
+      throw new Error("account_access_failed");
+    listUnavailable.value = false;
     const previous = current.value;
     data.value = value;
     const chosen = value.accounts.find((a) => a.id === selected.value);
@@ -290,7 +307,15 @@ async function read() {
       invalidate();
     }
   } catch (e) {
-    if (currentRead()) report(e);
+    if (currentRead()) {
+      // Keep the non-secret draft for a matching reread, not as evidence
+      // that the old list or its pending approval is still current.
+      listUnavailable.value = true;
+      password.value = "";
+      showPassword.value = false;
+      invalidate();
+      report(e);
+    }
   } finally {
     if (alive && readGate.accepts(request)) reading.value = false;
   }
@@ -447,6 +472,7 @@ async function settleAccessEdit(
   if (
     alive &&
     a &&
+    !listUnavailable.value &&
     data.value?.identityVersion === props.state.identityVersion
   ) {
     syncAuthorityDraft(a);
@@ -589,10 +615,13 @@ watch(
   ],
   () => {
     managementEpoch++;
+    newestListVersion = 0;
     readGate.invalidate();
     previewGate.invalidate();
     if (submitted || uncertain.value) emit("receipt", "");
     data.value = null;
+    listUnavailable.value = false;
+    newerRows.value = null;
     selected.value = "";
     serviceNames.value = [];
     removedServices.value = [];
@@ -616,6 +645,8 @@ watch(
   () => props.active,
   (active) => {
     if (!active) {
+      readGate.invalidate();
+      reading.value = false;
       password.value = "";
       showPassword.value = false;
       invalidate();
@@ -721,7 +752,7 @@ onUnmounted(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="a in data?.accounts ?? []" :key="a.id">
+            <tr v-for="a in newerRows ?? data?.accounts ?? []" :key="a.id">
               <td>
                 <code>{{ a.username }}</code>
               </td>
@@ -741,15 +772,9 @@ onUnmounted(() => {
               </td>
               <td>
                 <button
-                  :disabled="
-                    reviewOpen ||
-                    busy ||
-                    !!uncertain ||
-                    credentialPending ||
-                    credentialUnknown
-                  "
+                  :disabled="reviewOpen || held"
                   :aria-pressed="selected === a.id"
-                  @click="choose(a)"
+                  @click="chooseVisible(a)"
                 >
                   {{ t("accountAccessEdit") }}
                 </button>
@@ -877,11 +902,11 @@ onUnmounted(() => {
       :active="active && (editMode === 'create' || editMode === 'password')"
       v-show="editMode === 'create' || editMode === 'password'"
       :mode="editMode === 'password' ? 'password' : 'create'"
-      :accounts="data"
+      :accounts="listUnavailable ? null : data"
       :target="current ?? null"
       :locale="locale"
       :state="state"
-      :blocked="blocked || busy || !!uncertain || reading"
+      :blocked="blocked || busy || !!uncertain || reading || listUnavailable"
       @mutation-state="credentialState"
       @receipt="emit('receipt', $event)"
       @refresh="refresh"

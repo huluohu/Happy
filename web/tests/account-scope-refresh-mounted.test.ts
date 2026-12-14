@@ -40,6 +40,7 @@ async function setup(
   const requestedRestrictions: boolean[] = [];
   let canonical = target;
   let revision = 3;
+  let listFault: (() => unknown) | undefined;
   let holding = false;
   let release!: () => void;
   let executionCount = 0;
@@ -49,6 +50,7 @@ async function setup(
   const host = harness(
     async (path, body) => {
       if (path === "account/list") {
+        if (listFault) return listFault();
         if (holding) await new Promise<void>((resolve) => (release = resolve));
         return {
           identityVersion: revision,
@@ -187,6 +189,15 @@ async function setup(
     host,
     view,
     cancellations,
+    list: (reply?: () => unknown) => {
+      listFault = reply;
+    },
+    reload: () =>
+      click(
+        host
+          .nodes()
+          .find((n) => n.type === "button" && n.text === messages.en.refresh)!,
+      ),
     requestedScopes,
     requestedRestrictions,
     chooseScope,
@@ -545,3 +556,207 @@ test("an old missing cancellation cannot update a replacement management context
   assert.equal(x.executions(), 0);
   assert.equal(x.cancellations.length, 1);
 });
+
+for (const fault of ["offline", "older", "newer", "empty", "broken"]) {
+  test(
+    "A failed account list pauses scope edits until a matching refresh: " +
+      fault,
+    async (t) => {
+      const x = await setup(t);
+      await x.chooseScope(["owned-new"]);
+      await set(x.host.id("access-password"), "discarded fixture proof");
+      const form = x.host.nodes().find((n) => n.type === "form")!;
+      x.list(() => {
+        if (fault === "offline") throw Error("offline");
+        return {
+          accounts:
+            fault === "empty"
+              ? []
+              : fault === "broken"
+                ? [owner, owner]
+                : [owner, target],
+          identityVersion: fault === "older" ? 2 : fault === "newer" ? 4 : 3,
+        };
+      });
+      await x.reload();
+      await form.props.onSubmit({ preventDefault() {} });
+      await flush();
+      assert.deepEqual(x.requestedScopes, []);
+      assert.ok(x.host.nodes().some((n) => n.props.role === "alert"));
+      assert.ok(
+        x.host
+          .nodes()
+          .filter(
+            (n) =>
+              n.type === "button" && n.text === messages.en.accountAccessEdit,
+          )
+          .every((n) => n.props.disabled),
+      );
+      x.list();
+      await x.reload();
+      if (fault === "newer") {
+        // A returning v3 list must not revive editing after we observed v4.
+        await form.props.onSubmit({ preventDefault() {} });
+        await flush();
+        assert.deepEqual(x.requestedScopes, []);
+        assert.ok(x.host.id("access-services").parent?.props.disabled);
+        await x.change(target);
+      }
+      assert.equal(x.host.id("access-password").value, "");
+      await x.submit();
+      assert.deepEqual(x.requestedScopes, [["owned-new"]]);
+      assert.equal(x.executions(), 0);
+    },
+  );
+}
+test("A failed list invalidates an unsubmitted scope confirmation, never replaying it after refresh", async (t) => {
+  const x = await setup(t);
+  await x.chooseScope(["owned-new"]);
+  await x.submit();
+  const old = x.host
+    .nodes()
+    .find((n) => n.type === "button" && n.text === messages.en.execute)!;
+  x.list(() => {
+    throw Error("offline");
+  });
+  await x.reload();
+  await click(old);
+  assert.equal(x.executions(), 0);
+  x.list();
+  await x.reload();
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "access-review"));
+  await click(old);
+  assert.equal(x.executions(), 0);
+});
+test("Account list failure retires unsubmitted reauthentication but preserves the selected target", async (t) => {
+  const x = await setup(t, async () => ({ ok: true }));
+  await click(
+    x.host
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" && n.text === messages.en.accountPasswordChange,
+      )!,
+  );
+  await set(x.host.id("credential-current-password"), "owned fixture proof");
+  x.list(() => {
+    throw Error("offline");
+  });
+  await x.reload();
+  assert.ok(
+    !x.host.nodes().some((n) => n.props.id === "credential-current-password"),
+  );
+  x.list();
+  await x.reload();
+  assert.equal(x.host.id("credential-current-password").value, "");
+  assert.ok(
+    x.host.nodes().some((n) => n.type === "code" && n.text === target.username),
+  );
+  assert.equal(x.executions(), 0);
+});
+test("A late failed list cannot suspend a fresh manager's account table", async (t) => {
+  const x = await setup(t);
+  const old = Promise.withResolvers<unknown>();
+  x.list(() => old.promise);
+  const pending = x.reload();
+  await flush();
+  x.list();
+  x.view.props.state = { ...x.view.props.state, ownerStamp: "new-manager" };
+  await flush();
+  old.reject(Error("offline"));
+  await pending;
+  assert.ok(!x.host.nodes().some((n) => n.props.role === "alert"));
+  assert.ok(
+    x.host
+      .nodes()
+      .some(
+        (n) =>
+          n.type === "button" &&
+          n.text === messages.en.accountAccessEdit &&
+          !n.props.disabled,
+      ),
+  );
+  assert.equal(x.executions(), 0);
+});
+
+test("An unavailable list cannot drop an already submitted scope receipt or replay it when the list recovers", async (t) => {
+  const x = await setup(t);
+  await x.chooseScope(["owned-new"]);
+  await x.submit();
+  const resolve = x.pauseExecution();
+  const sent = x.confirm();
+  await flush();
+  assert.equal(x.executions(), 1);
+  x.list(() => {
+    throw Error("offline");
+  });
+  x.view.props.state.version++;
+  await flush();
+  assert.ok(x.host.id("access-review"));
+  resolve();
+  await sent;
+  await flush();
+  assert.equal(x.host.id("access-audit-receipt").text, "2".repeat(48));
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "access-review"));
+  x.list();
+  x.view.props.state.identityVersion = 4;
+  await flush();
+  assert.equal(x.host.id("access-audit-receipt").text, "2".repeat(48));
+  assert.equal(x.executions(), 1);
+  assert.deepEqual(x.requestedScopes, [["owned-new"]]);
+});
+test("A newer read-only list must rebase a draft when its matching state arrives", async (t) => {
+  const x = await setup(t);
+  await x.chooseScope(["owned-new"]);
+  const changed = {
+    ...target,
+    serviceNames: ["owned-keep"],
+    revision: 2,
+    authVersion: 2,
+  };
+  x.list(() => ({ identityVersion: 4, accounts: [owner, changed] }));
+  await x.reload();
+  assert.ok(
+    x.host.nodes().some((n) => n.type === "td" && n.text === "owned-keep"),
+  );
+  assert.ok(x.host.id("access-services").parent?.props.disabled);
+  x.list();
+  await x.change(changed);
+  await x.submit();
+  assert.deepEqual(x.requestedScopes, []);
+  assert.equal(x.executions(), 0);
+});
+
+for (const field of ["ownerStamp", "sessionStamp"]) {
+  test(
+    "Highest seen account list revision is private to the current " + field,
+    async (t) => {
+      const x = await setup(t);
+      await x.chooseScope(["owned-new"]);
+      x.list(() => ({ identityVersion: 4, accounts: [owner, target] }));
+      await x.reload();
+      assert.ok(x.host.id("access-services").parent?.props.disabled);
+      const old = Promise.withResolvers<unknown>();
+      x.list(() => old.promise);
+      const late = x.reload();
+      await flush();
+      x.list();
+      x.view.props.state = { ...x.view.props.state, [field]: "b".repeat(64) };
+      await flush();
+      old.resolve({ identityVersion: 5, accounts: [owner, target] });
+      await late;
+      await x.reload();
+      assert.ok(!x.host.nodes().some((n) => n.props.role === "alert"));
+      const first = x.host
+        .nodes()
+        .find(
+          (n) =>
+            n.type === "button" && n.text === messages.en.accountAccessEdit,
+        )!;
+      assert.equal(first.props.disabled, false);
+      assert.equal(first.props["aria-pressed"], true);
+      assert.ok(!x.host.nodes().some((n) => n.props.id === "access-services"));
+      assert.deepEqual(x.requestedScopes, []);
+    },
+  );
+}
