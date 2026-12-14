@@ -725,3 +725,104 @@ for (const scenario of [
     }
   });
 }
+
+for (const action of ["status", "prepare"])
+  for (const change of [
+    "hidden",
+    "owner",
+    "record",
+    "provider",
+    "revision",
+    "unchanged",
+  ]) {
+    test(
+      "one DDNS " + action + " reply stays with its original row: " + change,
+      async (t) => {
+        const state = {
+          sessionStamp: "a".repeat(64),
+          ownerStamp: "b".repeat(64),
+          version: 4,
+          identityVersion: 2,
+          services: [cf],
+          jobs: [],
+          writeBlocked: false,
+          canWrite: true,
+          canManageAccounts: true,
+        };
+        let current: typeof state | null = structuredClone(state);
+        const address = "203.0.113.17",
+          dueUTC = "2026-12-11T05:10:00.000000000Z";
+        const result =
+          action === "prepare"
+            ? {
+                service: cf.name,
+                id: "a".repeat(48),
+                dueUTC,
+                recordName: cf.cloudflareDNS.recordName,
+                recordType: "A",
+              }
+            : {
+                service: cf.name,
+                state: "matches",
+                address,
+                recordContent: address,
+                dueUTC,
+                completedUTC: dueUTC,
+                scheduleId: "",
+              };
+        const pending = Promise.withResolvers<typeof result>();
+        const calls: string[] = [];
+        const h = harness(
+          async (path) => {
+            calls.push(path);
+            return pending.promise;
+          },
+          undefined,
+          { components: ["./DDNSReadCheck.vue"] },
+        );
+        const m = h.mount("DDNSView.vue", {
+          locale: "en",
+          blocked: false,
+          state,
+          currentState: () => current,
+        });
+        t.after(() => m.app.unmount());
+        await flush();
+        const label =
+          action === "status" ? "Check status" : "Schedule one read-only check";
+        const readButton = () =>
+          h.nodes().find((n) => n.type === "button" && n.text === label)!;
+        const observed = () =>
+          h
+            .nodes()
+            .some(
+              (n) =>
+                n.text ===
+                (action === "status" ? address : "Confirm read-only check"),
+            );
+        const read = click(readButton());
+        await flush();
+        assert.deepEqual(calls, ["ddns/read-check/" + action]);
+        if (change === "owner") current.ownerStamp = "f".repeat(64);
+        if (change === "record")
+          current.services[0]!.cloudflareDNS.recordId = "c".repeat(32);
+        if (change === "provider")
+          current.services[0]!.cloudflareDNS.provider = "fixture-v1";
+        if (change === "revision") current.version++;
+        if (change === "hidden") current = null;
+        pending.resolve(result);
+        await read;
+        current = state;
+        await flush();
+        assert.equal(observed(), change === "unchanged");
+        assert.equal(calls.length, 1);
+        if (change === "unchanged") return;
+        await click(readButton());
+        assert.ok(observed());
+        assert.deepEqual(calls, [
+          "ddns/read-check/" + action,
+          "ddns/read-check/" + action,
+        ]);
+      },
+    );
+  }

@@ -325,18 +325,19 @@ watch(
     () => props.state.writeBlocked,
     () => props.state.canManageAccounts,
   ],
-  () => {
-    // A configuration or permission refresh invalidates the view, but
-    // cannot tell us whether an already dispatched enable committed.
-    const attempted = unconfirmedEnable.value;
-    reset(true);
-    if (attempted) {
-      unconfirmedEnable.value = attempted;
-      unknown.value = true;
-    }
-  },
+  retireRead,
   { flush: "sync" },
 );
+function retireRead() {
+  // A configuration or permission refresh invalidates the view, but
+  // cannot tell us whether an already dispatched enable committed.
+  const attempted = unconfirmedEnable.value;
+  reset(true);
+  if (attempted) {
+    unconfirmedEnable.value = attempted;
+    unknown.value = true;
+  }
+}
 onBeforeUnmount(() => {
   reset();
   emit("check-state", props.name, false);
@@ -450,6 +451,25 @@ function currentActor() {
     current.identityVersion === identityVersion
   );
 }
+// A status reply carries only a service name. Bind it and the review to
+// the actual displayed record, even when the parent is ahead of this row.
+function readScope(state?: State | null) {
+  if (!state?.canManageAccounts || state.writeBlocked) return null;
+  const rows = state.services.filter((row) => row.name === props.name);
+  const row = rows[0];
+  const dns = row?.cloudflareDNS;
+  if (
+    rows.length !== 1 || !row?.enabled || row.kind !== "ddns" ||
+    dns?.provider !== "cloudflare-v1" ||
+    dns.recordName !== props.recordName || dns.recordType !== props.recordType
+  ) return null;
+  return JSON.stringify([
+    state.sessionStamp, state.ownerStamp, state.identityVersion,
+    state.version, state.appliedVersion, row.name, dns.provider,
+    dns.credentialRef, dns.zoneId, dns.recordId, dns.recordName,
+    dns.recordType, dns.content,
+  ]);
+}
 async function call(
   action: "prepare" | "enable" | "status" | "cancel" | "discard-review",
 ) {
@@ -478,6 +498,17 @@ async function call(
     if (!remaining || remaining() <= 0) return expireReview();
   }
   if (props.currentState && !currentActor()) return;
+  const scope = props.currentState && (action === "prepare" || action === "status")
+    ? readScope(props.state)
+    : undefined;
+  function acceptsRead() {
+    if (scope === undefined) return true;
+    if (scope && readScope(props.currentState?.()) === scope && readScope(props.state) === scope)
+      return true;
+    retireRead();
+    return false;
+  }
+  if (!acceptsRead()) return;
   emit("interacting");
   // A plain status request does not occupy the shared slot. A refresh of a
   // known timer keeps its reservation until the new status arrives.
@@ -507,7 +538,7 @@ async function call(
         { name: props.name },
         controller.signal,
       );
-      if (request !== controller) return;
+      if (request !== controller || !acceptsRead()) return;
       if (!exactReview(next)) throw new Error("invalid review");
       const delay = windowLeft();
       if (delay <= 0) return expireReview();
@@ -548,7 +579,7 @@ async function call(
         data,
         controller.signal,
       );
-      if (request !== controller) return;
+      if (request !== controller || !acceptsRead()) return;
       if (
         !exactStatus(next) ||
         (awaitingStatus.value && !completeStatus(next)) ||
