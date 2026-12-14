@@ -47,11 +47,19 @@ class ImagePlan(unittest.TestCase):
         def git(root, *args):
             if args == ('rev-parse', '--verify', 'HEAD^{commit}'):
                 return revision.encode()+b'\n'
+            if args == ('rev-parse', '--verify', revision + '^{tree}'):
+                return b'a'*40 + b'\n'
             self.assertEqual(args[:2], ('cat-file', 'blob'))
             return objects[args[2]]
 
         with patch.dict(tool['PLAN'], git=git, tracked=lambda root, rev: entries):
-            _, data, hashes = tool['prepare'](ROOT, revision)
+            result = tool['prepare'](ROOT, revision)
+            self.assertTrue(b'LABEL org.opencontainers.image.revision=' + revision.encode() + b'\n' in result[1])
+            _, data, hashes, labels = result
+            self.assertEqual(labels, {'org.opencontainers.image.revision': revision, 'happy.source.tree': 'a'*40,
+                                      'happy.source.unlabelled-recipe-sha256': hashlib.sha256(tool['recipe'](base, isolated)).hexdigest()})
+            for key, value in labels.items():
+                self.assertIn(f'LABEL {key}={value}\n'.encode(), data)
             self.assertEqual(hashes, [hashlib.sha256(files[k]).hexdigest() for k in ('go.mod', 'go.sum')])
             with self.assertRaises(ValueError):
                 tool['prepare'](ROOT, '2'*40)

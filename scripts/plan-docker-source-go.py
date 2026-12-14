@@ -8,6 +8,7 @@ and noclobber, using a new private directory outside the checkout:
 Check both exits. Use a trusted local Buildx builder; do not forward either
 input to a remote builder. Review and run the JSON argv separately with
 context.tar on stdin and stdout to a NEW pair.oci.tar. Discard failed outputs.
+See verify-docker-source-go.py for read-only intake of both platforms.
 Only Go is isolated. Base images, npm and pinned FRP keep their usual policy.
 """
 import hashlib
@@ -47,6 +48,15 @@ def recipe(base, isolated):
               b'FROM source-product AS core\n' + core + runtime)
 
 
+def declarations(root, revision, data):
+    # Bind the declarations to the archived context, not a second invocation
+    # that prints argv. They are NOT a Go VCS stamp or builder attestation.
+    tree = PLAN['git'](root, 'rev-parse', '--verify', revision + '^{tree}').strip().decode('ascii')
+    require(re.fullmatch('[0-9a-f]{40}', tree), 'expected source tree')
+    return {'org.opencontainers.image.revision': revision, 'happy.source.tree': tree,
+            'happy.source.unlabelled-recipe-sha256': hashlib.sha256(data).hexdigest()}
+
+
 def prepare(root, revision):
     require(re.fullmatch('[0-9a-f]{40}', revision) and
             PLAN['git'](root, 'rev-parse', '--verify', 'HEAD^{commit}') == revision.encode() + b'\n',
@@ -60,7 +70,9 @@ def prepare(root, revision):
 
     data = recipe(*(blob(name) for name in PINS))
     hashes = [hashlib.sha256(blob(name)).hexdigest() for name in ('go.mod', 'go.sum')]
-    return entries, data, hashes
+    labels = declarations(root, revision, data)
+    data += b'\n' + ''.join(f'LABEL {k}={v}\n' for k, v in labels.items()).encode('ascii')
+    return entries, data, hashes, labels
 
 
 def append_recipe(entries, data, stream):
@@ -93,7 +105,7 @@ def main(args):
     require((len(args) == 2 and args[0] == 'context') or
             (len(args) == 4 and args[0] == 'argv'), __doc__)
     revision = args[1]
-    entries, data, hashes = prepare(ROOT, revision)
+    entries, data, hashes, _ = prepare(ROOT, revision)
     if args[0] == 'argv':
         print(json.dumps(argv(hashes, *args[2:])))
         return
