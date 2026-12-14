@@ -7,10 +7,13 @@ checkout with the repository's pinned tools. Set a fresh `NATIVE_VERSION`
 and run from its root:
 
 ```sh
-(cd web && npm ci --ignore-scripts && npm run build)
+(cd web && npm ci --ignore-scripts --include=dev && npm run build)
 sh scripts/package.sh --linux-amd64 "$NATIVE_VERSION"
 python3 -B scripts/verify-packages.py --linux-amd64 "$NATIVE_VERSION"
 ```
+
+Keep `--include=dev` even on production build hosts. Vite and its Vue
+plugin are build dependencies, not runtime requirements of the FPK.
 
 This selects only the Linux amd64 portable and native archives, with a
 separate `bin/packages/SHA256SUMS.linux-amd64`. Keep the build records and
