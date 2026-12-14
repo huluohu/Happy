@@ -244,7 +244,12 @@ const disabled = computed(
 function indicatesActiveCheck(state?: string) {
   return state === "scheduled_read_only" || state === "reading_read_only";
 }
-const activeCheck = computed(() => indicatesActiveCheck(result.value?.state));
+// Keep only the shared-slot reservation when a known timer's outcome
+// becomes uncertain. Never keep an old cancel ID or address for this.
+const awaitingStatus = ref(false);
+const activeCheck = computed(
+  () => awaitingStatus.value || indicatesActiveCheck(result.value?.state),
+);
 watch(
   () =>
     reserving.value || !!review.value || !!unconfirmedEnable.value || activeCheck.value,
@@ -274,13 +279,14 @@ function expireReview() {
   reviewExpired.value = true;
 }
 let request: AbortController | null = null;
-function reset() {
+function reset(keepSlot = false) {
+  awaitingStatus.value = keepSlot && activeCheck.value;
   request?.abort();
   request = null;
   clearReview();
   reviewExpired.value = false;
   result.value = null;
-  unknown.value = false;
+  unknown.value = awaitingStatus.value;
   unconfirmedEnable.value = null;
   observedAfterEnable.value = false;
   late.value = false;
@@ -308,7 +314,7 @@ watch(
     () => props.recordType,
     () => props.enabled,
   ],
-  reset,
+  () => reset(),
   { flush: "sync" },
 );
 watch(
@@ -323,7 +329,7 @@ watch(
     // A configuration or permission refresh invalidates the view, but
     // cannot tell us whether an already dispatched enable committed.
     const attempted = unconfirmedEnable.value;
-    reset();
+    reset(true);
     if (attempted) {
       unconfirmedEnable.value = attempted;
       unknown.value = true;
@@ -370,6 +376,24 @@ function exactStatus(v: CheckStatus): boolean {
         (v.completedUTC ?? "") === "")
   );
 }
+function completeStatus(next: CheckStatus) {
+  return (
+    Object.keys(next).length === 7 &&
+    [
+      "service",
+      "state",
+      "dueUTC",
+      "completedUTC",
+      "address",
+      "recordContent",
+      "scheduleId",
+    ].every(
+      (key) =>
+        Object.hasOwn(next, key) &&
+        typeof next[key as keyof CheckStatus] === "string",
+    )
+  );
+}
 // Discovery is a separate local status read. Never assign result, show
 // addresses, or transfer cancellation rights into the per-service workflow.
 async function locate(signal: AbortSignal) {
@@ -383,20 +407,7 @@ async function locate(signal: AbortSignal) {
   if (
     signal.aborted ||
     !exactStatus(next) ||
-    Object.keys(next).length !== 7 ||
-    ![
-      "service",
-      "state",
-      "dueUTC",
-      "completedUTC",
-      "address",
-      "recordContent",
-      "scheduleId",
-    ].every(
-      (key) =>
-        Object.hasOwn(next, key) &&
-        typeof next[key as keyof CheckStatus] === "string",
-    )
+    !completeStatus(next)
   )
     throw Error("invalid check status");
   return indicatesActiveCheck(next.state);
@@ -474,6 +485,7 @@ async function call(
   if (action === "status") {
     // A failed refresh must not leave the previous address or cancel action
     // visible. Keep any unresolved enable fenced until an exact receipt.
+    awaitingStatus.value = activeCheck.value;
     result.value = null;
     observedAfterEnable.value = false;
   }
@@ -539,6 +551,7 @@ async function call(
       if (request !== controller) return;
       if (
         !exactStatus(next) ||
+        (awaitingStatus.value && !completeStatus(next)) ||
         (action === "enable" &&
           (next.state !== "scheduled_read_only" ||
             next.dueUTC !== held?.dueUTC ||
@@ -549,6 +562,7 @@ async function call(
       )
         throw new Error("invalid status");
       result.value = next;
+      awaitingStatus.value = false;
       // The single console review has already been consumed or superseded
       // when this service has an active check, even if its cancel ID is private.
       if (action === "status" && indicatesActiveCheck(next.state)) {
@@ -594,6 +608,8 @@ async function call(
       error instanceof APIError &&
       error.code === "auto_check_review_already_enabled"
     ) {
+      awaitingStatus.value = true;
+      result.value = null;
       reviewAlreadyScheduled.value = true;
       return;
     }
@@ -611,6 +627,7 @@ async function call(
         };
         return;
       }
+      awaitingStatus.value = true;
       if (error instanceof APIError && error.code === "auto_check_too_late") {
         late.value = true;
         return;

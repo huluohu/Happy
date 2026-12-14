@@ -647,3 +647,97 @@ test("a new DDNS enable retires an earlier idle or matched status even if its re
     });
   }
 });
+
+test("DDNS keeps the shared slot while a known check awaits status, without retaining cancel rights", async (t) => {
+  class Fault extends Error {
+    code: string;
+    constructor(code: string) { super(code); this.code = code; }
+  }
+  for (const mode of ["late", "enabled", "refresh", "lost cancel", "expired", "cancelled", "session", "owner", "hold"]) {
+    await t.test(mode, async (t) => {
+      const calls: string[] = [];
+      let read: unknown = scheduled, unavailable = false;
+      const h = harness(async (path, body) => {
+        const action = path.split("/").at(-1)!;
+        calls.push(action);
+        assert.equal(body.name, review.service);
+        if (action === "prepare") return review;
+        if (action === "discard-review") throw new Fault("auto_check_review_already_enabled");
+        if (action === "cancel") {
+          if (mode === "cancelled") return { ...scheduled, state: "cancelled_before_read", scheduleId: "" };
+          if (mode === "lost cancel") throw Error("lost");
+          throw new Fault(mode === "expired" ? "auto_check_expired" : "auto_check_too_late");
+        }
+        assert.equal(action, "status");
+        if (unavailable) throw Error("lost");
+        return read;
+      }, undefined, { components: ["./DDNSReadCheck.vue"], api: { APIError: Fault } });
+      const view = h.mount("DDNSView.vue", {
+        locale: "en", blocked: false,
+        state: {
+          version: 1, identityVersion: 1, canManageAccounts: true, jobs: [],
+          sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
+          services: [review.service, "cf-b"].map((name) => ({
+            name, enabled: true, kind: "ddns", cloudflareDNS: {
+              recordName: review.recordName, recordType: "A", content: history.address,
+            },
+          })),
+        },
+      });
+      t.after(() => view.app.unmount());
+      const buttons = (name: string) => h.nodes().filter((x) => x.type === "button" && x.text === name);
+      const blocked = (value: boolean) =>
+        assert.deepEqual(buttons(prepare).map((n) => n.props.disabled), [value, value]);
+      await flush();
+      blocked(false);
+      await click(buttons(mode === "enabled" ? prepare : status)[0]);
+      blocked(true);
+      const stale = buttons(mode === "enabled" ? "Cancel" : "Cancel scheduled check")[0];
+      if (mode === "refresh") {
+        unavailable = true;
+        await click(buttons(status)[0]);
+      } else {
+        await click(stale);
+      }
+      if (mode === "expired" || mode === "cancelled") {
+        blocked(false);
+        return;
+      }
+      const before = [...calls];
+      blocked(true);
+      assert.equal(buttons("Cancel scheduled check").length, 0);
+      assert.equal(buttons(confirm).length, 0);
+      await stale.props.onClick();
+      for (const n of buttons(prepare)) await n.props.onClick();
+      await flush();
+      assert.deepEqual(calls, before);
+      if (mode === "session" || mode === "owner") {
+        view.props.state = { ...view.props.state, [mode+"Stamp"]: "c".repeat(64) };
+        await flush();
+        blocked(false);
+        return;
+      }
+      if (mode === "hold") {
+        view.props.blocked = true;
+        await flush();
+        view.props.blocked = false;
+        await flush();
+        blocked(true);
+      }
+      unavailable = true;
+      await click(buttons(status)[0]);
+      blocked(true);
+      unavailable = false;
+      read = { ...scheduled, state: "idle", dueUTC: "", scheduleId: "", completedUTC: null };
+      await click(buttons(status)[0]);
+      blocked(true);
+      read = { ...scheduled, state: "reading_read_only", scheduleId: "" };
+      await click(buttons(status)[0]);
+      blocked(true);
+      read = { ...scheduled, state: "idle", dueUTC: "", scheduleId: "" };
+      await click(buttons(status)[0]);
+      blocked(false);
+      assert.deepEqual(calls, [...before, "status", "status", "status", "status"]);
+    });
+  }
+});
