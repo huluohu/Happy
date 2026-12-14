@@ -1,34 +1,27 @@
 #!/usr/bin/env python3
-"""Private stopped DSM pair: create or compare with the same stopped sources.
+"""DSM private plaintext backups. Run as stopped Happy outside callbacks; see README.md.
+Use a private encrypted 0700 parent. Pin --tool-sha256, binary, registration,
+receipt and (installed only) --lifecycle-sha256 independently. No restore or launch.
 
-As stopped Happy outside callbacks, pin --tool-sha256, --lifecycle-sha256,
-the binary, registration and original receipt separately. Keep both plaintext
-archives in a private encrypted 0700 parent. See README.md for argument sets.
-V1 prepare-restore requires healthy originals. restore-preflight-v2 checks
-both original DEV:INO IDs and both empty candidate DEV:INO:MOUNT_ID approvals
-without writing. Neither a match nor a copy authorizes recovery or launch.
+create-v2/compare-v2 require intact sources; restore-preflight-v2 checks original
+DEV:INO and empty candidate DEV:INO:MOUNT_ID pairs. Revoke launch before
+seal-upgrade-v2/compare-upgrade-v2; pin both binaries and --upgrade-sha256.
 
-create-v2 and compare-v2 use intact sources. Withdraw manual launch before
-seal-upgrade-v2 and compare-upgrade-v2; supply both prior and next binary pins,
-and retain the seal for --upgrade-sha256. No migration or rollback authority.
+verify-cold-v2 checks bytes. prepare-cold-v1/v2 requires --confirm
+prepare-inactive-cold-v1/v2. Only V2 supports resume:
+stage-cold-v2 with separate private journal; retain --journal-sha256.
+Save stderr privately: --emit-pending-review gives a pending token;
+--emit-final-review gives both tokens. finish-staged-checkpoint-v2 needs prior
+review and publishes only the checkpoint. With pending approval, add
+--emit-final-review to retain the final token before publication in case of
+a lost reply. inspect-inactive-v2 reports names, not durability.
+finish-inactive-v2 publishes inactive names; return-inactive-v2 reverses them.
+Keep pins, paths and journal. Inspect after interruption; no automatic cleanup.
 
-Cold commands use the reviewed tool without --lifecycle-sha256. verify-cold-v2
-with candidate paths and IDs compares bytes only. prepare-cold-v1/v2 require
---confirm prepare-inactive-cold-v1/v2. V1 cannot resume or issue V2 evidence.
-For resumable V2 copies, use stage-cold-v2 with a separate private journal
-and retain the digest independently for --journal-sha256. --emit-pending-review
-prints a pending token to stderr; --emit-final-review prints both tokens.
-With retained prior review only, finish-staged-checkpoint-v2 confirms the
-checkpoint, never moves a copy. inspect-inactive-v2 reports current names,
-not durability. Only finish-inactive-v2 publishes both inactive names;
-return-inactive-v2 moves copies back to staged names. Keep matching original
-pins, paths and journal. Inspect after interruption; no automatic cleanup.
-
-verify-inactive-v1/v2 require the approved original --catalog-product and
---catalog-product-id on independent read-only fs-verity media. For V2 supply
---next-catalog-product PATH DEV:INO SHA256 for a second reviewed reader.
-inspect-inactive-v2 optionally takes all three flags for both readers.
-Only the binding and index are sent, never private state or paths.
+verify-inactive-v1/v2 needs original --catalog-product and --catalog-product-id
+on separate read-only fs-verity media. For V2 add --next-catalog-product
+PATH DEV:INO SHA256 for a second reader. inspect-inactive-v2 accepts all three.
+Only the binding and index go to readers, never private state or paths.
 """
 import argparse
 from contextlib import ExitStack
@@ -672,10 +665,12 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id, *, emit=Fal
         expected = sha(raw)
     need(sha(raw) == expected)
 
-    def verify():
+    def verify(announce=False):
         need(not final or final_key(raw) == review)
         need(os.listdir(log_fd) == [name] and read(root, name, 4096) == raw
              and stamp((root/name).lstat()) == stamp(observed))
+        if announce:
+            print("final-review-v1", final_key(raw), file=sys.stderr, flush=True)
     verify()
     return expected, verify
 
@@ -694,7 +689,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
     resuming = journal is not None and (journal[2] is not None or review is not None)
     existing = resuming or reviewing
     need(not returning or (resuming and journal[2] is not None and not inspect and review is None))
-    need(not emit or journal is not None and not resuming)
+    need(not emit or journal is not None and (not resuming or emit == 2 and isinstance(review, tuple)))
     need(review is None or resuming and journal[2] is None and not inspect)
     need(not inspect or (resuming and cold_device is not None))
     if journal is not None:
@@ -815,6 +810,9 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
                 verify(False)
                 os.fsync(file.fileno())
                 verify(False)
+                if emit:
+                    verify_log(announce=True)
+                    verify(False)
                 publish(log_fd, pending, "inactive-v2.json")
                 ticket, verify_log = checkpoint(log_fd, ticket, digest, parents, staged, custody)
                 verify(False)
@@ -1153,7 +1151,8 @@ def main():
         if transition:
             upgrade = (args.prior_binary_sha256[0], args.next_binary_sha256[0],
                        args.upgrade_sha256[0] if args.upgrade_sha256 else None)
-        need(args.emit_pending_review + args.emit_final_review <= int(staging)
+        need(args.emit_pending_review <= int(staging)
+             and args.emit_pending_review + args.emit_final_review <= int(staging or (recovery and bool(args.pending_id)))
              and len(args.pending_id) == len(args.pending_review_sha256) == int(recovery)-len(args.final_review_sha256))
         need(len(args.journal_dir) == len(args.journal_id) == int(staging or resume or recovery)
              and len(args.journal_sha256) == int(resume))

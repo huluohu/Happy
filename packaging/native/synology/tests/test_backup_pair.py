@@ -1323,7 +1323,13 @@ else:
                 f"        flag = Path({str(self.break_at)!r})\n"
                 f"        if flag.exists() and flag.read_text() == role:\n"
                 f"            os._exit(79)")
-        self.cold_destinations(lambda source: inject(fault(source)))
+        # Fault injection and temporary paths must fit the same 64 KiB tool
+        # limit as the unmodified published script. Omit comment lines only.
+        self.assertLessEqual(COMMAND.stat().st_size, 65536)
+        def instrument(source):
+            return "".join(line for line in inject(fault(source)).splitlines(keepends=True)
+                           if not line.lstrip().startswith("# "))
+        self.cold_destinations(instrument)
         self.journal = self.f.base/"journal"
         self.journal.mkdir(mode=0o700)
         st = self.journal.stat()
@@ -1413,8 +1419,8 @@ else:
         self.checkpoint_call(args)
         self.assertTrue(final.is_file())
 
-    def pending_journal(self):
-        self.journal_fixture()
+    def pending_journal(self, inject=lambda s: s):
+        self.journal_fixture(inject)
         self.break_at.write_text("checkpoint")
         cmd = [sys.executable, "-IBS", str(self.offline), "stage-cold-v2",
                *self.cold_args, *self.target_args, *self.journal_args, "--confirm",
@@ -1448,6 +1454,49 @@ else:
             self.assertRegex(p.stdout, rb"^staged-inactive-v2 [a-f0-9]{64}\n$")
             return p.stdout.split()[1].decode()
         self.assertEqual(p.stdout, b"")
+        self.assertNotIn(b"final-review-v1", p.stderr)
+
+    def test_pending_publish_lost_reply_with_reviewed_final_retry(self):
+        def interrupt(source):
+            identity = "    actor = pwd.getpwuid(os.getuid())"
+            wrong = f"\n    if Path({str(self.break_at)!r}).read_text() == 'wrong-user': os.getuid = lambda: 0"
+            self.assertIn(identity, source)
+            source = source.replace(identity, identity + wrong, 1)
+            sync = "    os.fsync(parent)\n"
+            self.assertEqual(source.count(sync), 1)
+            return source.replace(sync, "    if name == 'inactive-v2.json': os._exit(74)\n"+sync)
+
+        pending, args = self.pending_journal(interrupt)
+        before = pending.lstat()
+        reviewed = [*args, "--emit-final-review"]
+        self.break_at.write_text("wrong-user")
+        self.checkpoint_call(reviewed)
+        self.break_at.write_text("publish")
+        self.checkpoint_call([*reviewed, "--emit-final-review"])
+        self.checkpoint_call([*reviewed, "--emit-pending-review"])
+        self.checkpoint_call([*args[:-1], "0"*64, "--emit-final-review"])
+        self.checkpoint_call([*args[:2], "--emit-final-review"])
+        self.assertTrue(os.path.samestat(pending.lstat(), before))
+        p = subprocess.run([sys.executable, "-IBS", str(self.offline), "finish-staged-checkpoint-v2",
+                            *self.cold_args, *self.target_args, *self.journal_args, *reviewed],
+                           env={}, capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 74, p.stderr)
+        self.assertEqual(p.stdout, b"")
+        self.assertRegex(p.stderr, rb"^final-review-v1 [a-f0-9]{64}\n$")
+        token = p.stderr.decode().split()[1]
+        final = self.journal/"inactive-v2.json"
+        self.assertTrue(os.path.samestat(final.lstat(), before))
+        self.assertNotIn(token, (args[-1], sha(final.read_bytes())))
+        options = [*args[:2], "--final-review-sha256", token]
+        self.checkpoint_call(args)
+        self.checkpoint_call([*options, "--emit-final-review"])
+        self.checkpoint_call([*options[:-1], args[-1]])
+        self.journal_call(token, code=1)
+        stamp = final.lstat().st_ctime_ns
+        ticket = self.checkpoint_call(options, ok=True)
+        self.assertEqual(ticket, sha(final.read_bytes()))
+        self.assertEqual(final.lstat().st_ctime_ns, stamp)
+        self.inspect_journal(ticket, "both-staged")
 
     def test_pending_checkpoint_only_then_independent_finish(self):
         pending, args = self.pending_journal()
