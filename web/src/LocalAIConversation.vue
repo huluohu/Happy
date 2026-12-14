@@ -238,6 +238,29 @@ function invalidateDraft() {
   reviewSuggestion = null;
   if (r && c) void discard(r, { ...c });
 }
+// Expiry withdraws only an unused local approval. It is not a reason to
+// issue cancellation or discard a previously dispatched request.
+function expireReview(r: LocalAIReview) {
+  if (review.value !== r) return;
+  const lease = focusLease();
+  review.value = null;
+  reviewContext = null;
+  reviewSuggestion = null;
+  notice.value = t.value.reviewStale;
+  void restoreFocus(lease);
+}
+watch(review, (r, _, cleanup) => {
+  if (!r) return;
+  let alarm: ReturnType<typeof setTimeout>;
+  const checkDeadline = () => {
+    if (review.value !== r) return;
+    const left = Date.parse(r.expires) - Date.now();
+    if (left <= 0) expireReview(r);
+    else alarm = setTimeout(checkDeadline, Math.min(left, 2_147_483_647));
+  };
+  cleanup(() => clearTimeout(alarm));
+  checkDeadline();
+});
 async function availability() {
   const c = props.context;
   if (!c || !props.active || pending.value) return;
@@ -286,6 +309,10 @@ async function prepare(question: string) {
       JSON.stringify(r.evidence.map((x) => x.name)) !== JSON.stringify(names)
     ) {
       void discard(r, c);
+      notice.value = t.value.reviewStale;
+      return;
+    }
+    if (Date.parse(r.expires) <= Date.now()) {
       notice.value = t.value.reviewStale;
       return;
     }
@@ -443,6 +470,7 @@ async function cancel(f = flow.value) {
 async function execute(recover = false) {
   if (pending.value) return;
   let f = flow.value;
+  let firstDeadline: number | undefined;
   const c = props.context,
     e = epoch;
   if (!currentState.value || !c || !valid(c, e)) return;
@@ -456,6 +484,11 @@ async function execute(recover = false) {
       r.identityVersion !== c.identityVersion
     )
       return;
+    firstDeadline = Date.parse(r.expires);
+    if (firstDeadline <= Date.now()) {
+      expireReview(r);
+      return;
+    }
     f = {
       context: { ...c },
       planId: r.id,
@@ -482,6 +515,7 @@ async function execute(recover = false) {
     polls = 0;
   }
   const original = f!;
+  let expiredBeforeDispatch = false;
   try {
     const s = decodeLocalAIStatus(
       await call(
@@ -491,6 +525,12 @@ async function execute(recover = false) {
         () => {
           if (!currentState.value || !valid(original.context, e) || !owned(original))
             throw Error("stale");
+          // Authentication can wait behind another tab. Only the very first
+          // send needs unused approval; recovery keeps the original key.
+          if (firstDeadline !== undefined && firstDeadline <= Date.now()) {
+            expiredBeforeDispatch = true;
+            throw Error("stale");
+          }
           original.dispatched = true;
           publish(original);
         },
@@ -518,7 +558,12 @@ async function execute(recover = false) {
         approvedInput.value = "";
       }
     }
-    error(original.context, e, err);
+    error(
+      original.context,
+      e,
+      err,
+      expiredBeforeDispatch ? t.value.reviewStale : t.value.requestFailed,
+    );
   }
 }
 function clear() {
