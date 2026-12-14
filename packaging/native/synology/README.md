@@ -945,6 +945,32 @@ the live data. This command neither extracts nor restores files, cannot be
 used for a different binary, missing directories or a changed registration,
 and does not reserve the installation after exit.
 
+### Check whether both original directories still match (V2)
+
+For an owner-approved check on the original installation, stop Happy and
+withdraw manual launch separately. Use the installed tool as the package
+user, outside DSM callbacks. Use the original independent app and store
+device/inode records described above, not IDs taken from a replacement.
+No spare destinations are required.
+
+```sh
+/usr/bin/python3 -IBS "$tool" check-retained-v2 --confirm check-original-roots-only \
+  --binary-sha256 "$APPROVED_ELF_SHA256" --tool-sha256 "$APPROVED_TOOL_SHA256" \
+  --lifecycle-sha256 "$APPROVED_LIFECYCLE_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$V2_RECEIPT_SHA256" \
+  --app-id "$APP_ID" --store-id "$STORE_ID"
+```
+
+Only exit 0 and `retained-match-v2 no-launch-or-restore-authority` with
+the approved V2 digest mean the original directories, active owner binding,
+mount observation and archived contents matched while locked and the launch
+grant was absent. Continue to a separate launch review without copying any
+files. On any other result keep Happy stopped and preserve both disks and
+the backup. The confirmation is not owner authentication. This check does
+not change grants, transfer a library, roll back data or reserve the roots
+after exit. It does not replace `compare-v2` in an upgrade handoff.
+
 ### Rehearse two empty destinations with a retained V2 backup
 
 Use the same installed package and both original disks. Stop Happy and withdraw

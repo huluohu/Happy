@@ -648,6 +648,69 @@ else:
         check(ok=True)
         self.assertFalse(list(left.iterdir()) or list(right.iterdir()) or grant.exists())
 
+    def test_retained_v2_requires_original_roots_and_withdrawn_grant(self):
+        self.cold_fixture(keep_installed=True)
+        app = self.f.app
+        def identity(path):
+            st = path.stat()
+            return f"{st.st_dev}:{st.st_ino}"
+
+        args = [*self.compare_args, "--app-id", identity(app), "--store-id", identity(self.store),
+                "--confirm", "check-original-roots-only"]
+
+        def check(options=args, *, ok=False, env=None):
+            result = subprocess.run([sys.executable, "-IBS", str(self.command), "check-retained-v2",
+                                     *options], env=env or {}, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
+            expected = f"retained-match-v2 no-launch-or-restore-authority {self.pin}\n"
+            self.assertEqual(result.stdout, expected.encode() if ok else b"")
+            for value in (DATA, str(self.f.base).encode(), self.registration["owner"].encode()):
+                self.assertNotIn(value, result.stderr + result.stdout)
+
+        self.compare_v2(ok=True)  # Matching bytes alone permit an existing grant.
+        grant = app/"enable"
+        original = grant.read_bytes()
+        check()
+        self.assertEqual(grant.read_bytes(), original)
+        grant.rename(self.f.base/"withdrawn")
+        before = {p: (p.stat().st_ino, p.stat().st_ctime_ns) for root in (app, self.store, self.dest)
+                  for p in (root, *root.rglob("*"))}
+        check(ok=True)
+        check(args[:-2])
+        check(args[:-1]+["prepare-private-plaintext"])
+        check(args+["--candidate-app", str(app)])
+        check(args+["--app-id", identity(app)])
+        check(env={"SYNOPKG_PKGNAME":"Happy"})
+        for flag in ("--app-id", "--store-id", "--registration-sha256", "--receipt-sha256"):
+            changed = args.copy()
+            changed[changed.index(flag)+1] = "0"*64
+            check(changed)
+        with (app/"state.json.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            check()
+        self.assertEqual(before, {p: (p.stat().st_ino, p.stat().st_ctime_ns)
+                                  for root in (app, self.store, self.dest) for p in (root, *root.rglob("*"))})
+        # Byte-identical store at the same path cannot inherit the old approval.
+        old = self.store.rename(self.media/"previous")
+        shutil.copytree(old, self.store)
+        check()
+        self.assertFalse(grant.exists())
+
+    def test_retained_v2_rejects_grant_returning_during_check(self):
+        def inject(source):
+            step = '\n        need(observe() == witness and snapshot() == initial)\n'
+            self.assertEqual(source.count(step), 1)
+            return source.replace(step, '\n        if not create:\n'
+                                        '            (app.parent/"held-enable").rename(app/"enable")'+step)
+        self.cold_fixture(transform=inject, keep_installed=True)
+        app = self.f.app
+        (app/"enable").rename(app.parent/"held-enable")
+        opts = [*self.compare_args, "--confirm", "check-original-roots-only"]
+        for flag, path in (("--app-id", app), ("--store-id", self.store)):
+            opts.extend([flag, f"{path.stat().st_dev}:{path.stat().st_ino}"])
+        self.compare_v2(args=opts, mode="check-retained-v2")
+        self.assertTrue((app/"enable").exists())
+
     def test_compare_v2_held_live_pair_read_only(self):
         self.cold_fixture(keep_installed=True)
         def snapshot():

@@ -849,8 +849,11 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
 
 
 def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins, lifecycle_pins,
-           recipients=None, candidates=None, *, v2=False, upgrade=None):
-    rehearsal = v2 and recipients is not None
+           recipients=None, candidates=None, *, v2=False, upgrade=None, check_original=False):
+    if check_original:
+        need(v2 and previous is not None and candidates is None and upgrade is None
+             and isinstance(recipients, tuple) and len(recipients) == 2)
+    rehearsal = v2 and recipients is not None and not check_original
     if v2:
         need(rehearsal == (candidates is not None) and not (rehearsal and upgrade is not None)
              and not any(k.startswith("SYNOPKG_") for k in os.environ))
@@ -975,8 +978,9 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
                     os.rmdir(pair.name, dir_fd=dest)
             stack.callback(cleanup)
 
-        if rehearsal:
+        if rehearsal or check_original:
             hooks["decode_enrollment"](raw)
+        if rehearsal:
             targets = hooks["empty_rehearsal_mounts"](candidates, hold, app, var, target, media, parent,
                                                       catalog_filesystem)
 
@@ -1018,7 +1022,7 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
             need(before == current[app] and all(stamp(p.lstat()) == value for p, value in evidence.items()))
             if rehearsal:
                 current.update(targets())
-            if upgrade is not None or rehearsal:
+            if upgrade is not None or rehearsal or check_original:
                 need(set(os.listdir(pair_fd)) == {"receipt.json", "app.tar", "media.tar"})
                 for path in (pair, pair/"receipt.json", pair/"app.tar", pair/"media.tar"):
                     current[path] = stamp(path.lstat())
@@ -1075,7 +1079,7 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
                          files={n: initial[pair/n] for n in ("receipt.json", "app.tar", "media.tar")})))
             need(seal is None or seal == proof)
             return proof
-        if rehearsal:
+        if rehearsal or check_original:
             need(snapshot() == initial)
             return digest  # No recovery action or write authority.
         if recipients is not None and digest != previous:
@@ -1107,7 +1111,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "restore-preflight-v2", "prepare-restore",
                                          "seal-upgrade-v2", "compare-upgrade-v2", "verify-inactive-v1", "verify-inactive-v2",
-                                         "create-v2", "compare-v2", "verify-cold-v2", "prepare-cold-v2", "prepare-cold-v1",
+                                         "create-v2", "compare-v2", "check-retained-v2", "verify-cold-v2", "prepare-cold-v2", "prepare-cold-v1",
                                          "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2",
                                          "finish-staged-checkpoint-v2", "return-inactive-v2"])
     parser.add_argument("--inspect-incomplete", nargs=3, action="append", default=[],
@@ -1162,6 +1166,7 @@ def main():
         partial = args.inspect_incomplete
         if partial:
             need(bytes_only and len(partial) == 1 and partial[0][0] in ("both-staged", "app-renamed"))
+        retained = args.mode == "check-retained-v2"
         rehearsal = args.mode == "restore-preflight-v2"
         if preparing or bytes_only or rehearsal:
             need(all(len(x) == 1 for x in options))
@@ -1180,12 +1185,14 @@ def main():
             confirmation = ["return-inactive-to-staged-only"]
         elif staging or finishing:
             confirmation = ["stage-private-plaintext" if staging else "finish-inactive-only"]
+        if retained:
+            confirmation = ["check-original-roots-only"]
         need(all(len(x) == 1 for x in (args.output, args.parent_id, args.binary_sha256, args.registration_sha256))
              and (args.confirm == ["private-plaintext"] and not args.receipt_sha256 if create else
-                  args.confirm == (confirmation if preparing else [])
+                  args.confirm == (confirmation if preparing or retained else [])
                   and len(args.receipt_sha256) == 1))
         recipients = None
-        if rehearsal or args.mode in ("restore-preflight", "prepare-restore"):
+        if retained or rehearsal or args.mode in ("restore-preflight", "prepare-restore"):
             need(len(args.app_id) == len(args.store_id) == 1)
             recipients = (args.app_id[0], args.store_id[0])
         else:
@@ -1222,10 +1229,13 @@ def main():
         digest = backup(Path(args.output[0]), args.parent_id[0], args.binary_sha256[0],
                         args.registration_sha256[0], None if create else args.receipt_sha256[0],
                         args.tool_sha256, args.lifecycle_sha256, recipients, candidates,
-                        v2=rehearsal or transition or args.mode in ("create-v2", "compare-v2"), upgrade=upgrade)
+                        v2=retained or rehearsal or transition or args.mode in ("create-v2", "compare-v2"),
+                        upgrade=upgrade, check_original=retained)
     except RecipientDiffers:
         parser.exit(2, "Pinned archive hashes match; recipient differs. No restore performed.\n")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):
+        if args.mode == "check-retained-v2":
+            parser.exit(1, "Original pair not confirmed. Keep Happy stopped; preserve both roots and backup.\n")
         if args.mode == "restore-preflight-v2":
             parser.exit(1, "V2 preflight not confirmed. No restore authorized.\n")
         if auditing:
@@ -1245,6 +1255,9 @@ def main():
         if args.mode == "verify-cold-v2":
             parser.exit(1, "Cold backup not verified. Keep both private archives and the independent receipt.\n")
         parser.exit(1, "DSM pair not confirmed. Keep Happy stopped and inspect the private destination.\n")
+    if retained:
+        print("retained-match-v2 no-launch-or-restore-authority", digest)
+        return
     if rehearsal:
         print("matched-v2 no-restore-needed no-restore-authority", digest)
         return
