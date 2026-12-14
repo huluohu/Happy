@@ -10,6 +10,7 @@ registration, write authorization or successful I/O. This tool never enrolls,
 mounts, starts Happy or opens any application or user file.
 """
 import argparse
+import errno
 from contextlib import contextmanager
 import json
 import os
@@ -104,13 +105,28 @@ def open_root(path):
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     fd = os.open("/", flags | os.O_PATH)
     try:
-        for name in path[1:].split("/"):
-            nxt = os.open(name, flags | os.O_PATH, dir_fd=fd)
+        # fgetxattr requires a readable leaf descriptor, not O_PATH.
+        names = path[1:].split("/")
+        for index, name in enumerate(names):
+            access = os.O_RDONLY if index == len(names) - 1 else os.O_PATH
+            nxt = os.open(name, flags | access, dir_fd=fd)
             os.close(fd)
             fd = nxt
         yield fd
     finally:
         os.close(fd)
+
+
+def check_private_acl(fd):
+    # Mirror Linux enrollment on durable roots. The product's special
+    # tmpfs exception cannot apply: check_storage already rejected tmpfs.
+    for key in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            os.getxattr(fd, key)
+        except OSError as exc:
+            if exc.errno == errno.ENODATA:
+                continue
+        raise Refused("private_acl_unverified")
 
 
 def observe(fd, row):
@@ -122,6 +138,7 @@ def observe(fd, row):
         numbers = [line.split()[1] for line in source if line.startswith("mnt_id:")]
     require(numbers == [str(row.number)], "mount_changed")
     require(not (os.fstatvfs(fd).f_flag & os.ST_RDONLY), "read_only")
+    check_private_acl(fd)
     return info
 
 

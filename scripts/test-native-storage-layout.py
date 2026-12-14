@@ -94,6 +94,7 @@ class Layout(unittest.TestCase):
             with self.subTest(number=number, expected=expected), \
                     patch.object(os, "fstat", return_value=record), \
                     patch.object(os, "geteuid", return_value=88), \
+                    patch.object(layout, "check_private_acl", create=True), \
                     patch.object(os, "fstatvfs", return_value=SimpleNamespace(f_flag=flags)), \
                     patch("builtins.open", mock_open(read_data="mnt_id:\t%d\n" % number)):
                 if expected:
@@ -136,6 +137,7 @@ class Layout(unittest.TestCase):
             with patch.object(sys, "argv", argv), patch.object(sys, "platform", "linux"), \
                     patch.object(layout, "open_root", side_effect=lambda path: nullcontext({app: 8, media: 2}[path])), \
                     patch.object(os, "geteuid", return_value=88), patch.object(os, "fstat", side_effect=info), \
+                    patch.object(layout, "check_private_acl", create=True), \
                     patch.object(os, "fstatvfs", return_value=SimpleNamespace(f_flag=0)), \
                     patch("builtins.open", side_effect=read), redirect_stdout(out):
                 code = layout.main()
@@ -179,6 +181,74 @@ class Layout(unittest.TestCase):
         ):
             with self.subTest(reason=reason):
                 self.assertEqual(run(live, replacement)["reason"], reason)
+
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() != 0, "Linux service account")
+    def test_private_mode_alone_does_not_allow_hidden_acl(self):
+        from contextlib import redirect_stdout
+        import errno
+        import fcntl
+        import io
+        import json
+
+        # Simulate mount records and ACL responses on real private roots.
+        # The descriptor used for each ACL query must support fgetxattr.
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [str(Path(tmp).resolve()/role) for role in ("state", "library")]
+            for name in paths:
+                os.mkdir(name, 0o700)
+            ids = [os.stat(name).st_ino for name in paths]
+            dev = os.stat(paths[0]).st_dev
+            records = "".join(
+                f"{n} 1 {os.major(dev)}:{os.minor(dev)} /{n} " +
+                name.replace(" ", r"\040") + " rw - ext4 /dev/fixture rw\n"
+                for n, name in enumerate(paths, 10))
+
+            def read(name, *args, **kw):
+                if name == "/proc/self/mountinfo":
+                    return io.StringIO(records)
+                fd = int(name.rsplit("/", 1)[1])
+                return io.StringIO("mnt_id:\t%d\n" % (10 + ids.index(os.fstat(fd).st_ino)))
+
+            def run(query):
+                out = io.StringIO()
+                argv = [str(entry), "--data", paths[0], "--media-root", paths[1],
+                        "--require-data-mount"]
+                with patch.object(sys, "argv", argv), patch("builtins.open", side_effect=read), \
+                        patch.object(os, "getxattr", side_effect=query), redirect_stdout(out):
+                    code = layout.main()
+                self.assertNotIn(str(tmp), out.getvalue())
+                self.assertTrue(all(not os.listdir(p) for p in paths))
+                return code, json.loads(out.getvalue())
+
+            def absent(fd, key):
+                self.assertFalse(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_PATH)
+                self.assertIn(os.fstat(fd).st_ino, ids)
+                raise OSError(errno.ENODATA, "absent")
+
+            self.assertEqual(run(absent)[0], 0)
+            for inode in ids:
+                for key in ("system.posix_acl_access", "system.posix_acl_default"):
+                    for fault in (b"", b"present", errno.EOPNOTSUPP, errno.EACCES):
+                        def query(fd, name):
+                            if os.fstat(fd).st_ino == inode and name == key:
+                                if isinstance(fault, int):
+                                    raise OSError(fault, "unavailable")
+                                return fault
+                            return absent(fd, name)
+                        with self.subTest(inode=inode, key=key, fault=fault):
+                            self.assertEqual(run(query), (1, {"status": "not_verified",
+                                                              "reason": "private_acl_unverified"}))
+
+            seen = []
+            def changed(fd, key):
+                pair = (os.fstat(fd).st_ino, key)
+                if pair in seen and pair == (ids[1], "system.posix_acl_default"):
+                    return b"appeared before reopen"
+                seen.append(pair)
+                return absent(fd, key)
+
+            self.assertEqual(run(changed), (1, {"status": "not_verified",
+                                                "reason": "private_acl_unverified"}))
 
     def test_path_rejection_before_inspection(self):
         for path in ["/", "local", "//a", "/a/", "/a/../b", "/opt", "/opt/happy/files", app]:
