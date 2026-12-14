@@ -1,5 +1,9 @@
 import { managementHeaders } from "./api.ts";
-import { parseFileJSON, validFileName } from "./file-browser-model.ts";
+import {
+  parseFileJSON,
+  validFileName,
+  validFileNameCharacters,
+} from "./file-browser-model.ts";
 
 export type DAVFile = { name: string; directory: boolean; etag?: string };
 export type DAVQuotaState = "uncomputed" | "unknown" | "unlimited";
@@ -78,8 +82,14 @@ async function read(
     folder.length > 8 ||
     folder.some((part) => !davFolderSegment(part)) ||
     (name !== undefined &&
-      (!validFileName(name) ||
-        (folder.length > 0 && ambiguousSegment.test(name))))
+      // Recovery hashes a reviewed remote sibling in memory. It does not
+      // hand its name to the browser as a local download.
+      (expectedBytes !== undefined
+        ? typeof name !== "string" ||
+          !davFolderSegment(name) ||
+          !validFileNameCharacters(name)
+        : !validFileName(name) ||
+          (folder.length > 0 && ambiguousSegment.test(name))))
   )
     throw Error("files_invalid");
   const local = new AbortController();

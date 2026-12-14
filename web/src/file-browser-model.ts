@@ -192,12 +192,19 @@ export function fileError(error: unknown): string {
 }
 const scalar = (s: string) => !/[\uD800-\uDFFF]/u.test(s);
 export function validFileName(name: unknown): name is string {
+  return (
+    typeof name === "string" &&
+    Array.from(name).length <= 120 &&
+    encoder.encode(name).length <= 240 &&
+    validFileNameCharacters(name)
+  );
+}
+
+// Callers must separately enforce the length budget of their destination.
+export function validFileNameCharacters(name: string): boolean {
   if (
-    typeof name !== "string" ||
     !scalar(name) ||
     name.length === 0 ||
-    Array.from(name).length > 120 ||
-    encoder.encode(name).length > 240 ||
     name.normalize("NFC") !== name ||
     /\.$|^[\p{White_Space}]|[\p{White_Space}]$/u.test(name) ||
     /[\p{Cc}\p{Cf}\p{Cs}/\\:<>"|?*\u2028\u2029]/u.test(name)
