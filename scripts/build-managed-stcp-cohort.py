@@ -4,6 +4,7 @@ Run in a fresh checkout with local dependencies, no web/dist and an output path
 outside the checkout. No package installation or changes to default releases.
 The amd64/ and arm64/ folders are separate review inputs. Their respective
 managed-stcp.json digests are listed in cohort.json for independent review.
+Use build-single / verify-single for a manual one-architecture kit only.
 This report is not a signature, approval or permission to run the programs.
 """
 import argparse
@@ -253,22 +254,33 @@ def verify_service(directory, commit, receipt, clients=None, pins=None):
 
 
 def approved_service(directory, commit, receipt, clients, pins):
+    return checked_delivery(directory, commit, receipt, clients, pins, single=None)
+
+
+def targets(single):
+    need(single is None or single in ARCHES, 'unsupported target')
+    return ARCHES if single is None else (single,)
+
+
+def checked_delivery(directory, commit, receipt, clients, pins, *, single):
+    arches = targets(single)
+    expected_format = 'happy-managed-stcp-cohort-v3' if single is None else 'happy-managed-stcp-single-v1'
     # Read only local delivery bytes. The pinned statement, not embedded
     # Git metadata or a live service, is the authority for the source commit.
     with pair['reviewed_directory'](directory) as fd:
         report = pair['check_file'](fd, 'cohort.json', receipt, None)
         fields = {'format', 'sourceCommit', 'sourceTree', 'frontend', 'webSHA256',
                   'bundles', 'systemdChecker'}
-        names = {'cohort.json', 'build-managed-stcp.py', *ARCHES}
+        names = {'cohort.json', 'build-managed-stcp.py', *arches}
         extras = 'clientSupplements' in report
         if extras:
             fields.add('clientSupplements')
-            names.update('frpc-' + arch + '.tar' for arch in ARCHES)
+            names.update('frpc-' + arch + '.tar' for arch in arches)
         need(set(report) == fields and set(os.listdir(fd)) == names and
-             report['format'] == 'happy-managed-stcp-cohort-v3' and
+             report['format'] == expected_format and
              re.fullmatch('[0-9a-f]{40}', commit) and commit != '0'*40 and
              report['sourceCommit'] == commit and re.fullmatch('[0-9a-f]{40}', report['sourceTree']) and
-             isinstance(report['bundles'], dict) and set(report['bundles']) == set(ARCHES),
+             isinstance(report['bundles'], dict) and set(report['bundles']) == set(arches),
              'wrong dedicated service cohort')
         web = report['frontend']
         need(report['sourceTree'] != '0'*40 and isinstance(web, dict) and
@@ -280,14 +292,14 @@ def approved_service(directory, commit, receipt, clients, pins):
             need(clients is None and pins is None, 'unexpected client inputs')
         else:
             rows = report['clientSupplements']
-            need(isinstance(rows, dict) and set(rows) == set(ARCHES) and clients and pins and
-                 len(clients) == len(pins) == len(ARCHES) and 'v'+supplement['VERSION'] == pair['VERSION'],
-                 'both client releases and pins required')
-            for arch, archive, pin in zip(ARCHES, clients, pins):
+            need(isinstance(rows, dict) and set(rows) == set(arches) and clients and pins and
+                 len(clients) == len(pins) == len(arches) and 'v'+supplement['VERSION'] == pair['VERSION'],
+                 'specified client releases and pins required')
+            for arch, archive, pin in zip(arches, clients, pins):
                 expected = client_receipt(arch, archive, pin)
                 need(rows[arch] == expected, 'unexpected client supplement')
                 pair['check_file'](fd, expected['file'], expected['sha256'], None)
-        for arch in ARCHES:
+        for arch in arches:
             pair['checked_bundle'](directory/arch, arch, report['bundles'][arch])
         pair['check_systemd_export'](fd, report['systemdChecker'])
         return report
@@ -448,13 +460,14 @@ def verify_cli(argv, *, staging=False):
     print('Dedicated service delivery matches the approved receipt; nothing installed or started.')
 
 
-def client_payloads(stage, clients, *, private=False):
+def client_payloads(stage, clients, *, private=False, single=None):
+    arches = targets(single)
     # Separate installation payloads: never place an extra binary or digest
-    # inside an approved owner directory. Both upstream archives are pinned.
-    need(len(clients) == len(ARCHES) and 'v' + supplement['VERSION'] == pair['VERSION'],
-         'matching amd64 and arm64 FRP release archives required')
+    # inside an approved owner directory. Verify every requested archive.
+    need(len(clients) == len(arches) and 'v' + supplement['VERSION'] == pair['VERSION'],
+         'matching FRP release archives required')
     receipts = {}
-    for arch, path in zip(ARCHES, clients):
+    for arch, path in zip(arches, clients):
         files = supplement['checked_members'](arch, supplement['read_archive'](path))
         output = stage / ('frpc-' + arch + '.tar')
         with output.open('xb') as stream:
@@ -480,7 +493,9 @@ def stage_checker(stage, commit):
     return {'file': name, 'sha256': pin}
 
 
-def assemble(archive, commit, dest, *, clients=None, systemd_checker=False):
+def assemble(archive, commit, dest, *, clients=None, systemd_checker=False, single=None):
+    arches = targets(single)
+    need(single is None or systemd_checker, 'manual kit requires the same source checker')
     dest = dest.absolute()
     need(dest.parent.resolve(strict=True) == dest.parent and not dest.is_relative_to(ROOT)
          and not dest.exists() and not dest.is_symlink(), 'fresh output outside checkout required')
@@ -493,10 +508,10 @@ def assemble(archive, commit, dest, *, clients=None, systemd_checker=False):
         stage = Path(tmp) / 'cohort'
         stage.mkdir(mode=0o700)
         checker = stage_checker(stage, commit) if systemd_checker else None
-        extras = client_payloads(stage, clients, private=systemd_checker) if clients is not None else {}
+        extras = client_payloads(stage, clients, private=systemd_checker, single=single) if clients is not None else {}
         inputs = frontend(ROOT / 'web')
         web = web_digest(dist)
-        for arch in ARCHES:
+        for arch in arches:
             need(source(commit) == tree and web_digest(dist) == web, 'build inputs changed')
             bundle = stage / arch
             build_pair(archive, arch, bundle, stamp_owner=True, source_commit=commit)
@@ -505,7 +520,7 @@ def assemble(archive, commit, dest, *, clients=None, systemd_checker=False):
                 inspect(bundle / name, arch, commit)
             need(bundle_pin(bundle, arch) == pins[arch], 'bundle changed during inspection')
         need(source(commit) == tree and web_digest(dist) == web, 'build inputs changed')
-        need(pins == {arch: bundle_pin(stage / arch, arch) for arch in ARCHES}, 'bundle drift')
+        need(pins == {arch: bundle_pin(stage / arch, arch) for arch in arches}, 'bundle drift')
         report = {'format': 'happy-managed-stcp-cohort-v1', 'sourceCommit': commit,
                   'sourceTree': tree, 'frontend': inputs, 'webSHA256': web, 'bundles': pins}
         if extras:
@@ -513,7 +528,8 @@ def assemble(archive, commit, dest, *, clients=None, systemd_checker=False):
                  'client supplement changed during build')
             report.update(format='happy-managed-stcp-cohort-v2', clientSupplements=extras)
         if checker:
-            report.update(format='happy-managed-stcp-cohort-v3', systemdChecker=checker)
+            report.update(format='happy-managed-stcp-cohort-v3' if single is None else
+                          'happy-managed-stcp-single-v1', systemdChecker=checker)
         raw = (json.dumps(report, sort_keys=True) + '\n').encode('utf-8')
         with (stage / 'cohort.json').open('xb') as output:
             output.write(raw)
@@ -523,8 +539,45 @@ def assemble(archive, commit, dest, *, clients=None, systemd_checker=False):
                  'cohort receipt changed')
             if checker:
                 pair['check_systemd_export'](fd, checker)
+        if single is not None:
+            # Re-read exactly what verify-single accepts before atomic publication.
+            checked_delivery(stage, commit, sha256(raw).hexdigest(), clients,
+                             [supplement['PINS'][single][0]] if clients else None, single=single)
         need(not dest.exists() and not dest.is_symlink(), 'output no longer fresh')
         publish(stage, dest)
+
+
+def single_cli(argv, *, verify=False):
+    parser = argparse.ArgumentParser(allow_abbrev=False,
+        description='Check an independently pinned single kit.' if verify else
+                    'Build one unsigned manual Linux kit from a fresh checkout; never install or start.')
+    parser.add_argument('--arch', choices=ARCHES, required=True)
+    parser.add_argument('--source-commit', required=True)
+    parser.add_argument('--frpc-archive', type=Path)
+    if verify:
+        parser.add_argument('--directory', type=Path, required=True)
+        parser.add_argument('--cohort-sha256', required=True)
+        parser.add_argument('--frpc-archive-sha256')
+    else:
+        parser.add_argument('--frp-zip', type=Path, required=True)
+        parser.add_argument('--output', type=Path, required=True)
+    options = [arg.partition('=')[0] for arg in argv if arg.startswith('--')]
+    if len(set(options)) != len(options):
+        parser.error('supply each option once')
+    args = parser.parse_args(argv)
+    clients = [args.frpc_archive] if args.frpc_archive is not None else None
+    try:
+        if verify:
+            pins = [args.frpc_archive_sha256] if args.frpc_archive_sha256 is not None else None
+            checked_delivery(args.directory, args.source_commit, args.cohort_sha256,
+                             clients, pins, single=args.arch)
+            print('Manual kit matches the approved receipt; nothing installed or started.')
+        else:
+            assemble(args.frp_zip, args.source_commit, args.output,
+                     clients=clients, systemd_checker=True, single=args.arch)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, OverflowError,
+            tarfile.TarError, subprocess.CalledProcessError):
+        parser.error('single kit verification failed' if verify else 'single kit build failed')
 
 
 def build_cli(argv):
@@ -550,6 +603,8 @@ def build_cli(argv):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] in (['build-single'], ['verify-single']):
+        sys.exit(single_cli(sys.argv[2:], verify=sys.argv[1] == 'verify-single'))
     if sys.argv[1:2] == ['stage-service']:
         sys.exit(verify_cli(sys.argv[2:], staging=True))
     if sys.argv[1:2] == ['verify-service']:

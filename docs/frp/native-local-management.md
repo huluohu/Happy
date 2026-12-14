@@ -36,6 +36,33 @@ python3 scripts/build-managed-stcp.py --frp-zip "$FRP_ZIP" --arch arm64 --output
 从可信交付记录单独取得已审核的 `managed-stcp.json` 文件 SHA-256，赋给
 `BUNDLE_SHA`。不要把收到的目录自带的摘要当作独立批准。下文用 amd64 举例。
 
+#### 可选：只为一台 Linux 主机构建和核对
+
+只需要一个架构时，可用以下步骤**替代**上面的前端及双程序构建。使用装好锁定依赖且尚无
+`web/dist` 的干净检出、独立审核的完整提交号及仓库外尚不存在的绝对输出路径。
+这里选择 amd64，并另带原版 FRP v0.72.0 的本机客户端。arm64 请同时替换架构和归档。
+
+```sh
+python3 scripts/build-managed-stcp-cohort.py build-single --arch amd64 \
+  --source-commit "$COMMIT" --frp-zip "$FRP_ZIP" --output "$OUT" \
+  --frpc-archive "$FRPC_AMD64_TAR_GZ"
+```
+
+收件人在同版本可信源码目录中复核。要求单独取得已审核的 `cohort.json` 及原版归档的
+SHA-256，不要用收到的文件自行生成批准值：
+
+```sh
+python3 scripts/build-managed-stcp-cohort.py verify-single --arch amd64 \
+  --source-commit "$COMMIT" --directory "$OUT" --cohort-sha256 "$COHORT_SHA" \
+  --frpc-archive "$FRPC_AMD64_TAR_GZ" --frpc-archive-sha256 "$FRPC_AMD64_SHA"
+```
+
+不打包客户端时，两条命令均省略最后一行和前一行末尾的反斜线。核对通过后，用
+`$OUT/amd64` 作为下文程序目录，按已审核清单的 `bundles.amd64` 核对 `BUNDLE_SHA`。
+同版检查脚本和可选的 `frpc-amd64.tar` 在程序目录之外，客户端部署要求与下文相同。
+单架构清单格式为 `happy-managed-stcp-single-v1`，不能用于双架构服务交接或 Docker
+配对。构建和核对不会安装、签名或启动服务。
+
 #### 可选：同时准备本机访客和连接器
 
 如果还需要在 Happy 中设置 A、B 各自的访客和连接器，可用以下命令**替代**上面的

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -312,14 +313,86 @@ class Cohort(unittest.TestCase):
                             listing.assert_not_called()
                         self.assertEqual(calls, [] if drift in ('extra', 'changed', 'missing') else ['copy'])
 
-    def invoke(self, clients=None, checker=False):
+    def invoke(self, clients=None, checker=False, single=None):
         def checked(*args, **kwargs):
             self.assertEqual(kwargs.get('source_commit'), self.commit)
             self.build(*args, **kwargs)
         with patch.object(cohort, 'HELPER_DEPS_SHA256', FIXTURE_PIN, create=True), \
              patch.object(cohort,'ROOT',self.checkout), patch.object(cohort,'build_pair',checked), \
              patch.object(cohort.subprocess, 'check_output', self.git), patch.object(cohort.subprocess, 'run', self.npm):
+            if single:
+                return cohort.single_cli(['--arch', single, '--source-commit', self.commit,
+                    '--frp-zip', str(self.root/'pinned.zip'), '--output', str(self.dest)] +
+                    (['--frpc-archive', str(clients[0])] if clients else []))
             cohort.assemble(self.root/'pinned.zip', self.commit, self.dest, clients=clients, systemd_checker=checker)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_single_manual_kit_is_not_a_service_cohort(self):
+        from io import StringIO
+        self.stage_script()
+        self.invoke(single='amd64')
+        self.assertEqual(self.calls, ['amd64'])
+        self.assertEqual(set(os.listdir(self.dest)), {'amd64', 'cohort.json', 'build-managed-stcp.py'})
+        pin = cohort.digest(self.dest/'cohort.json')
+        args = ['--directory', str(self.dest), '--source-commit', self.commit, '--cohort-sha256', pin]
+        cli = [sys.executable, '-I', '-B', '-S', str(SCRIPT), 'verify-single', *args, '--arch', 'amd64']
+        subprocess.run(cli, check=True, capture_output=True)
+        self.assertEqual(subprocess.run(cli[:-1] + ['arm64'], capture_output=True).returncode, 2)
+        manifest = self.dest/'amd64/managed-stcp.json'
+        pins = ','.join(c*64 for c in 'abcd')
+        review = subprocess.run([sys.executable, '-I', '-B', '-S', str(SCRIPT.with_name('build-managed-stcp.py')),
+                                 'review', '--bundle', str(manifest.parent), '--arch', 'amd64',
+                                 '--bundle-sha256', cohort.digest(manifest), '--certificate-pins', pins],
+                                check=True, capture_output=True)
+        helper = cohort.digest(manifest.parent/'happy-frp-managed-helper')
+        self.assertEqual(json.loads(review.stdout), {'argument': '--frp-managed-stcp-prepare-pins='+helper+','+pins})
+        with self.assertRaises(ValueError):
+            cohort.verify_service(self.dest, self.commit, pin)
+        for extra in (['--arch','arm64'], ['--arch','amd64','--arch','arm64'],
+                      ['--arch','amd64','--cohort-sha256','d'*64]):
+            with self.subTest(extra=extra), patch('sys.stderr', StringIO()), self.assertRaises(SystemExit):
+                cohort.single_cli(args + extra, verify=True)
+        args[-1] = 'e'*64
+        with patch('sys.stderr', StringIO()), self.assertRaises(SystemExit):
+            cohort.single_cli(args + ['--arch','amd64'], verify=True)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_single_client_requires_exact_release_and_matches_separate_tar(self):
+        from io import StringIO
+        self.stage_script()
+        path = self.root/'archive'
+        path.write_bytes(b'arm64')
+        def checked(arch, raw):
+            self.assertEqual(arch.encode(), raw)
+            return {'frpc': raw, 'frps': b'not included', 'LICENSE': b'notice'}
+        with patch.dict(cohort.supplement, {'checked_members': checked, 'PINS':{'arm64':(cohort.digest(path),)}}):
+            self.invoke([path], single='arm64')
+            self.assertEqual(self.calls, ['arm64'])
+            args = ['--directory', str(self.dest), '--source-commit', self.commit,
+                    '--cohort-sha256', cohort.digest(self.dest/'cohort.json'), '--arch','arm64']
+            client = ['--frpc-archive',str(path),'--frpc-archive-sha256',cohort.digest(path)]
+            cohort.single_cli(args + client, verify=True)
+            for bad in ([], client[:2], client[:-1]+['e'*64]):
+                with self.subTest(bad=bad), patch('sys.stderr', StringIO()), self.assertRaises(SystemExit):
+                    cohort.single_cli(args + bad, verify=True)
+            payload = self.dest/'frpc-arm64.tar'
+            with tarfile.open(payload) as tar:
+                self.assertFalse(any(e.name.endswith('/frps') for e in tar))
+            payload.write_bytes(b'changed')
+            with patch('sys.stderr', StringIO()), self.assertRaises(SystemExit):
+                cohort.single_cli(args + client, verify=True)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_single_preserves_all_build_gates(self):
+        from io import StringIO
+        self.stage_script()
+        for self.bad in ('dirty', 'revision', 'tag', 'isa', 'web', 'wrong-source', 'during-inspect',
+                         'unpatched', 'dep-drift', 'owner-sum', 'checker'):
+            with self.subTest(reason=self.bad), patch('sys.stderr', StringIO()), self.assertRaises(SystemExit):
+                self.invoke(single='arm64')
+            self.assertFalse(self.dest.exists())
+            if self.web.exists():
+                shutil.rmtree(self.web)
 
     def stage_script(self):
         (self.checkout/'scripts').mkdir()
