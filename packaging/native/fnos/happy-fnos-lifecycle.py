@@ -132,6 +132,18 @@ def check_library_mounts(preflight, state_path, state_fd, files_path, files_fd):
 def media_registration(held, edges, preflight, review, uid, gid, *, inputs=None, mounts=None):
     """Bind external folders to the precise reviewed grant, not an observed mount."""
     app, files = (review["roots"][role] for role in ("app", "files"))
+    selected = read_media_selection(held, edges, preflight, app, uid, gid, inputs)
+    if selected is None:
+        return None
+    path, state, digest = selected
+    preflight.need(path == files["path"], "registered folder differs from selected grant")
+    media = registered_media(held, edges, preflight, files, state, uid, gid)
+    if mounts is not None:
+        mounts.append((media, preflight.fd_mount_id(media), state))
+    return digest
+
+
+def read_media_selection(held, edges, preflight, app, uid, gid, inputs):
     data = preflight.components(app["path"]) + ("state",)
     name = "file-folders-enrolled-v1.json"
     try:
@@ -173,23 +185,45 @@ def media_registration(held, edges, preflight, review, uid, gid, *, inputs=None,
     preflight.need(list(entry) == keys and canonical.encode() == raw, "noncanonical folder registration")
     if "mediaRoot" not in entry:
         return None
-    preflight.need(entry["mediaRoot"] == files["path"], "registered folder differs from selected grant")
-    media = registered_media(held, edges, preflight, files, state, uid, gid)
-    if mounts is not None:
-        mounts.append((media, preflight.fd_mount_id(media), state))
-    return hashlib.sha256(raw).hexdigest()
+    return entry["mediaRoot"], state, hashlib.sha256(raw).hexdigest()
+
+
+def upgrade_media(held, edges, preflight, roles, app, uid, gid, inputs):
+    # Only the existing private registration selects a folder. Never use
+    # another TRIM grant as a fallback or infer a new grant from an archive.
+    info = os.fstat(roles[0][1])
+    root = {"path": app, "dev": info.st_dev, "ino": info.st_ino}
+    selected = read_media_selection(held, edges, preflight, root, uid, gid, inputs)
+    if selected is None:
+        return ()
+    path, state, _ = selected
+    parts = preflight.components(path)
+    grant = os.environ.get("TRIM_DATA_ACCESSIBLE_PATHS", "")
+    preflight.need(len(grant) <= 4096 and grant.split(":").count(path) == 1
+                   and not any(parts[:len(r)] == r or r[:len(parts)] == parts for r, _ in roles),
+                   "registered folder requires a separate unique manager grant")
+    media = preflight.held_path(held, parts, uid, edges)
+    private_dir(media, uid, gid)
+    writable_media(preflight, media, state)
+    check_library_mounts(preflight, app + "/state", state, path, media)
+    return ((parts, media),)
 
 
 def registered_media(held, edges, preflight, files, state, uid, gid):
     media = preflight.held_path(held, preflight.components(files["path"]), uid, edges)
     private_dir(media, uid, gid)
     location = os.fstat(media)
-    preflight.need((location.st_dev, location.st_ino) == (files["dev"], files["ino"])
-                   and location.st_dev != os.fstat(state).st_dev
+    preflight.need((location.st_dev, location.st_ino) == (files["dev"], files["ino"]),
+                   "expected reviewed registered file store")
+    writable_media(preflight, media, state)
+    return media
+
+
+def writable_media(preflight, media, state):
+    preflight.need(os.fstat(media).st_dev != os.fstat(state).st_dev
                    and not os.fstatvfs(media).f_flag & os.ST_RDONLY
                    and os.access(".", os.W_OK | os.X_OK, dir_fd=media, effective_ids=True),
                    "expected an independent writable registered file store")
-    return media
 
 
 def verify_package_labels(env, uid, gid):
@@ -432,19 +466,24 @@ def main(action):
             if replacing:
                 # The payload can change between upgrade hooks, never during
                 # one. Keep both retained roots out of the replacement tree
-                # even after revocation, without consulting a user file grant.
+                # even after revocation. Uninstall needs no user file grant.
                 target_parts = preflight.components(destination)
                 if any(target_parts[:len(parts)] == parts or parts[:len(target_parts)] == target_parts
                        for parts, _ in roles):
                     return 1
                 target = preflight.held_path(held, target_parts, uid, edges)
                 roles += ((target_parts, target),)
+            # No external directory observation while an active grant or
+            # unfinished review still exists. Configuration needs neither.
+            if replacing and {"launch-approval.json", "launch-review.json"}.intersection(os.listdir(conf)):
+                return 1
+            upgrading = action in ("upgrade_init", "upgrade_callback")
+            inputs = []
+            private_roles = roles
+            if upgrading:
+                roles += upgrade_media(held, edges, preflight, private_roles, app, uid, gid, inputs)
             backing = preflight.held_backing(roles)
-            # Only upgrade/removal requires explicit revocation. Normal
-            # configuration checks root identity without reading its entries.
             if replacing:
-                if {"launch-approval.json", "launch-review.json"}.intersection(os.listdir(conf)):
-                    return 1
                 # A failed start can leave a visible stop after unlinking
                 # launch.pending but before syncing that removal. As for stop,
                 # require the barrier under the transition lock. Never clear a
@@ -458,6 +497,14 @@ def main(action):
                 preflight.unchanged(edges)
                 os.fsync(state_dir)
                 if not roles_unchanged(held, preflight, edges, roles, uid):
+                    return 1
+            if upgrading:
+                # Never follow a newly substituted registration during readback.
+                preflight.unchanged(edges)
+                recheck_mounts(preflight, inputs)
+                current = private_roles + upgrade_media(held, edges, preflight, private_roles, app, uid, gid, inputs)
+                recheck_mounts(preflight, inputs)
+                if preflight.held_backing(current) != backing:
                     return 1
             if not lifetime.confirmed_stopped(state_dir) or preflight.held_backing(roles) != backing:
                 return 1

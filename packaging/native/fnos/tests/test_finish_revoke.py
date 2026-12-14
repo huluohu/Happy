@@ -117,6 +117,90 @@ class FinishRevocation(unittest.TestCase):
             self.assertEqual((archive / records[0].name).read_bytes(), b"competing record")
             self.assertEqual(pins, {record.name: module["p"].stamp(record.stat()) for record in records})
 
+    def test_registered_media_remains_a_unique_grant_during_both_upgrade_hooks(self):
+        parent = os.environ.get("HAPPY_FNOS_TEST_FILES_PARENT")
+        if not parent:
+            self.skipTest("set HAPPY_FNOS_TEST_FILES_PARENT to a second owned test mount")
+        with tempfile.TemporaryDirectory(dir=parent) as medium, self.installed() as (setup, main, args, cfg, other):
+            files = Path(medium) / "files"
+            files.mkdir(mode=0o700)
+            variable = "TRIM_DATA_ACCESSIBLE_PATHS"
+            os.environ[variable] = str(files)
+            args = (str(files), *args[1:])
+            setup("prepare-directories", *args)
+            registration = cfg.parent / "app/state/file-folders-enrolled-v1.json"
+            entry = dict(store="fs-" + "a"*32, owner="a"*64, epoch="b"*64,
+                         largeMediaProfile="mounted-media-v1", mediaRoot=str(files))
+            raw = json.dumps(entry, separators=(",", ":")).encode()
+            registration.write_bytes(raw)
+            registration.chmod(0o600)
+            sample = files / "retained"
+            sample.write_bytes(b"keep")
+            setup("approve", *args)
+            with patch.dict(main.__globals__, upgrade_media=lambda *_: self.fail("still enabled")):
+                for action in ("upgrade_init", "upgrade_callback"):
+                    self.assertEqual(main(action), 1)
+            archive = cfg / setup("revoke", *args)["archive"]
+            saved = {q.name: q.read_bytes() for q in archive.iterdir()}
+            executable = str(Path(os.environ["TRIM_APPDEST"]) / "libexec/happy-fnos-lifecycle.py")
+
+            def invoke(action):
+                with patch("sys.argv", [executable, action]), self.assertRaises(SystemExit) as result:
+                    runpy.run_path(executable, run_name="__main__")
+                return result.exception.code
+
+            for action in ("upgrade_init", "upgrade_callback"):
+                for grant in ("", str(other), f"{files}:{files}", f"{files}/child"):
+                    with self.subTest(action=action, grant=grant), patch.dict(os.environ, {variable: grant}):
+                        self.assertEqual(invoke(action), 1)
+                        self.assertEqual(invoke("uninstall_init"), 0)
+                with patch.dict(os.environ, {variable: f"/unused/absent:{files}"}):
+                    self.assertEqual(invoke(action), 0)
+                for path in (other, cfg, cfg.parent / "app", Path(os.environ["TRIM_APPDEST"])):
+                    with self.subTest(action=action, overlap=path.name), patch.dict(os.environ, {variable: str(path)}):
+                        registration.write_bytes(json.dumps(dict(entry, mediaRoot=str(path)), separators=(",", ":")).encode())
+                        self.assertEqual(invoke(action), 1)
+                registration.write_bytes(raw)
+                sync = os.fsync
+                for change in ("grant", "registration", "media", "readonly", "config"):
+                    synced = False
+                    flags = os.fstatvfs
+
+                    def drift(fd):
+                        nonlocal synced
+                        sync(fd)
+                        synced = True
+                        if change == "grant":
+                            os.environ[variable] = str(other)
+                        elif change == "registration":
+                            registration.write_bytes(raw)
+                        elif change == "config":
+                            (cfg / "launch-review.json").touch()
+                        elif change == "media":
+                            files.rename(files.parent / "previous")
+                            files.mkdir(mode=0o700)
+
+                    def readonly(fd):
+                        if change == "readonly" and synced and os.path.samestat(os.fstat(fd), files.stat()):
+                            return type("Status", (), {"f_flag": os.ST_RDONLY})
+                        return flags(fd)
+
+                    with self.subTest(action=action, change=change), patch.dict(os.environ), \
+                            patch("os.fsync", drift), patch("os.fstatvfs", readonly):
+                        try:
+                            self.assertEqual(invoke(action), 1)
+                            self.assertTrue(synced)
+                        finally:
+                            if change == "config":
+                                (cfg / "launch-review.json").unlink()
+                            if (files.parent / "previous").exists():
+                                files.rmdir()
+                                (files.parent / "previous").rename(files)
+                self.assertEqual(registration.read_bytes(), raw)
+                self.assertEqual(sample.read_bytes(), b"keep")
+                self.assertEqual({q.name: q.read_bytes() for q in archive.iterdir()}, saved)
+                self.assertEqual(main("status"), 3)
+
     def test_finish_revoke_after_approved_upgrade_on_distinct_mounts(self):
         self.exercise_retained_upgrade(False)
 

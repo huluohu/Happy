@@ -429,7 +429,8 @@ class VerifyLaunch(unittest.TestCase):
                     return True
 
                 with patch.dict(ns, confirm=confirm, retained_mounts=observe), \
-                        patch.dict(scope, registered_media=media, open=roster):
+                        patch.dict(scope, registered_media=media, open=roster), \
+                        patch.dict(main.__globals__, writable_media=lambda *_: None):
                     first = setup("approve", *args)
                     old = setup("revoke", *args)
                     archive = cfg / old["archive"]

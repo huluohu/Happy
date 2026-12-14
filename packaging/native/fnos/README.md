@@ -662,8 +662,14 @@ Never calculate the missing approval digest from a received archive.
 Only a legacy installation with no registered media before or after the
 upgrade may omit `--prior-approval-sha256`; that check does not establish
 the original approval bytes. Upgrade hooks refuse active or unfinished launch
-records, even if the process has stopped. The hooks alone do not verify
-a new payload or grant permission to start it.
+records, even if the process has stopped. If the private registration
+selects an external folder, both upgrade hooks require its exact path once
+in `TRIM_DATA_ACCESSIBLE_PATHS`. Restore the original grant and independent
+writable mount before retrying. Other grants are not substitutes. Each
+hook checks the selected directory and its mount across the stop barrier
+without listing user files. Uninstall does not require that mount.
+The hooks alone do not establish continuity between releases, verify a
+new payload or grant permission to start it.
 
 While the new installation is still stopped, use the new reviewed release
 lock and the old receipt. Keep the same manager grant and package actor.
