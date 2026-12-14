@@ -566,7 +566,20 @@ python3 packaging/native/openwrt-procd/build-native-ipks.py \
 `x86_64/`、`aarch64_generic/` 和 `openwrt-ipk-pair.json`。保存成功输出的
 `openwrt_ipk_pair_sha256`，它是构建回执摘要，不是签名。下方单源核验时将
 `OPENWRT_IPK_FEED` 指向对应架构的子目录，并按目标选择工具和参数。不要把父目录作为源。
-工具不核实 ImageBuilder 的官方身份，不授予设备安装或升级权限。
+直接传入 host 时由操作者核实 ImageBuilder 来源；以上命令不授予设备安装或升级权限。
+
+在 Linux x86-64 和带 `compression.zstd` 的 Python 3.14+ 环境中，上述双架构构建和下方
+`--verify` 均可将两个 `--*-host` 参数**替换**为下列参数。先从 OpenWrt 24.10.8
+[x86/64](https://downloads.openwrt.org/releases/24.10.8/targets/x86/64/) 和
+[armsr/armv8](https://downloads.openwrt.org/releases/24.10.8/targets/armsr/armv8/)
+取得原包并独立核验官方签名清单。`IB` 是存放原包的规范绝对目录。工具先核对两份原始文件名和
+内置 SHA-256，再在临时目录中取出各自的 usign、启动依赖和主机库；摘要匹配不替代官方签名验证。
+
+```sh
+--imagebuilder-release 24.10.8 \
+--amd64-imagebuilder "$IB/openwrt-imagebuilder-24.10.8-x86-64.Linux-x86_64.tar.zst" \
+--arm64-imagebuilder "$IB/openwrt-imagebuilder-24.10.8-armsr-armv8.Linux-x86_64.tar.zst"
+```
 
 需要在另一台 Linux 工作站复核留存的双架构源时，保留整个目录结构，使用同版本核验工具，
 另行取得经批准的回执摘要、Git 提交和树、版本、两个 ELF 摘要及公钥摘要。不要从待核副本

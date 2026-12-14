@@ -30,6 +30,7 @@ staged = load("openwrt_staged", HERE / "prepare-package-input.py")
 native = load("openwrt_native", ROOT / "scripts/native-packages.py")
 ipk = load("openwrt_opkg", HERE / "build-signed-ipk-feed.py")
 stage = ipk.STAGE
+archives = load("openwrt_archives", HERE / "build-native-apks.py")
 
 
 def checked_feed(feed, host, public_key, pin, target, version, approved, digest, pins, *, verifier=None):
@@ -244,16 +245,27 @@ def verify(*, pair, receipt_sha256, revision, tree, version, amd64_host, arm64_h
     return receipt_sha256
 
 
+def host_options(parser):
+    for name in ("amd64-host", "arm64-host", "amd64-imagebuilder", "arm64-imagebuilder"):
+        parser.add_argument("--" + name, action=stage.SingleInput, type=Path)
+    parser.add_argument("--imagebuilder-release", choices=("24.10.8",), action=stage.SingleInput,
+                        help="use both official --ARCH-imagebuilder archives instead of --ARCH-host "
+                             "(Linux x86-64, Python 3.14+ with compression.zstd)")
+
+
 def verify_main(argv):
     parser = argparse.ArgumentParser(prog="build-native-ipks.py --verify", allow_abbrev=False,
                                      description="Verify two retained 24.10 feeds without building or signing.")
     for name in ("receipt-sha256", "revision", "tree", "version", "amd64-sha256", "arm64-sha256", "public-key-sha256"):
         parser.add_argument("--" + name, action=stage.SingleInput, required=True)
-    for name in ("pair", "amd64-host", "arm64-host", "public-key"):
+    host_options(parser)
+    for name in ("pair", "public-key"):
         parser.add_argument("--" + name, action=stage.SingleInput, required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        print("verified_openwrt_ipk_pair_sha256", verify(**vars(args)))
+        with ExitStack() as scope:
+            archives._official_hosts(vars(args), scope, ipk=ipk)
+            print("verified_openwrt_ipk_pair_sha256", verify(**vars(args)))
     except (ValueError, OSError, EOFError, RecursionError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"OpenWrt IPK pair verification refused ({type(exc).__name__}).\n")
 
@@ -263,22 +275,21 @@ def main():
         return verify_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("native-version", "version", "revision", "amd64-sha256", "arm64-sha256", "public-key-sha256"):
-        parser.add_argument("--" + name, action="append", required=True)
-    for name in ("amd64-host", "arm64-host", "signing-key", "public-key", "output"):
-        parser.add_argument("--" + name, action="append", required=True, type=Path)
-    parser.add_argument("--fresh-root", type=Path, action="append", default=argparse.SUPPRESS,
+        parser.add_argument("--" + name, action=stage.SingleInput, required=True)
+    host_options(parser)
+    for name in ("signing-key", "public-key", "output"):
+        parser.add_argument("--" + name, action=stage.SingleInput, required=True, type=Path)
+    parser.add_argument("--fresh-root", type=Path, action=stage.SingleInput,
                         help="private dual-archive root instead of loose transferred programs")
-    parser.add_argument("--fresh-pins", action="append", default=argparse.SUPPRESS,
+    parser.add_argument("--fresh-pins", action=stage.SingleInput,
                         metavar="AMD64_ARCHIVE_SHA,ARM64_ARCHIVE_SHA")
-    parser.add_argument("--relocated-product-pins", action="append", default=argparse.SUPPRESS,
+    parser.add_argument("--relocated-product-pins", action=stage.SingleInput,
                         metavar="AMD64_RECORD_SHA,ARM64_RECORD_SHA",
                         help="reuse both approved original product records at this checkout")
-    args = vars(parser.parse_args())
-    if any(len(values) != 1 for values in args.values()):
-        parser.error("provide each input exactly once")
+    options = vars(parser.parse_args())
     try:
-        options = {key: values[0] for key, values in args.items()}
         with ExitStack() as scope:
+            archives._official_hosts(options, scope, ipk=ipk)
             staged.select_fresh(native, ROOT, options, scope)
             print("openwrt_ipk_pair_sha256", build(**options))
     except (ValueError, OSError, EOFError, subprocess.SubprocessError) as exc:

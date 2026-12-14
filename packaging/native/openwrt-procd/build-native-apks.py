@@ -678,6 +678,15 @@ OFFICIAL = {
 }
 
 
+# https://downloads.openwrt.org/releases/24.10.8/targets/{x86/64,armsr/armv8}/
+IPK_OFFICIAL = {
+    "amd64": ("openwrt-imagebuilder-24.10.8-x86-64.Linux-x86_64.tar.zst",
+              "1b0511a92126ed97550d91295459f8869962f9b7c31dd3d0c7cda75c75825741"),
+    "arm64": ("openwrt-imagebuilder-24.10.8-armsr-armv8.Linux-x86_64.tar.zst",
+              "8b35f66bfa9acac7776c1ffb2b78884ca1d5a1d50b468e0935d5cfbe81f9a643"),
+}
+
+
 def _zstd_reader(data):
     import io
     try:
@@ -695,14 +704,14 @@ def _zstd_reader(data):
     return stream()
 
 
-def _project_tools(stream, arch, host):
-    # No extract()/extractall(): only the APK/fakeroot launchers, their hidden
+def _project_tools(stream, arch, host, *, ipk=None):
+    # No extract()/extractall(): only the selected APK/fakeroot or usign launchers, their hidden
     # executable counterparts and direct host libraries. Other ImageBuilder
     # paths, in particular target tools and firmware, never become executable.
     import tarfile
-    top = OFFICIAL[arch][0].removesuffix(".tar.zst")
+    top = (IPK_OFFICIAL if ipk else OFFICIAL)[arch][0].removesuffix(".tar.zst")
     prefix = top+"/staging_dir/host/"
-    tools = {"apk","fakeroot","faked","fakeroot-tcp","faked-tcp"}
+    tools = {"usign"} if ipk else {"apk","fakeroot","faked","fakeroot-tcp","faked-tcp"}
     names = tools | {"."+name+".bin" for name in tools}
     entries = {}
     def selected(name):
@@ -770,7 +779,10 @@ def _project_tools(stream, arch, host):
                 out.write(data)
             dest.chmod(0o700 if member.mode & 0o111 else 0o600)
             native.require(apk.STAGE.read_input(dest, member.size) == data, "ImageBuilder readback differs")
-        apk.packaging_tools(host)
+        if ipk:
+            ipk.host_usign(host)
+        else:
+            apk.packaging_tools(host)
         for name in tools:
             exe = host/"bin"/name
             if exe.exists() and b"/."+name.encode()+b".bin" in apk.STAGE.read_input(exe, 96 << 20):
@@ -780,19 +792,20 @@ def _project_tools(stream, arch, host):
                                "Incomplete ImageBuilder launcher")
 
 
-def _official_hosts(args, scope):
+def _official_hosts(args, scope, *, ipk=None):
+    pins = IPK_OFFICIAL if ipk else OFFICIAL
     import tarfile
     release = args.pop("imagebuilder_release")
-    paths = {arch:args.pop(arch+"_imagebuilder") for arch in OFFICIAL}
+    paths = {arch:args.pop(arch+"_imagebuilder") for arch in pins}
     if release is None and not any(paths.values()):
         native.require(args["amd64_host"] and args["arm64_host"], "Two reviewed hosts required")
         return
-    native.require(release == "25.12.6" and all(paths.values()) and not args["amd64_host"]
+    native.require(release == ("24.10.8" if ipk else "25.12.6") and all(paths.values()) and not args["amd64_host"]
                    and not args["arm64_host"] and sys.platform == "linux" and os.uname().machine == "x86_64",
                    "Select exactly two official archives on a Linux x86-64 build host")
     inputs = {}
     for arch, path in paths.items():
-        filename, digest = OFFICIAL[arch]
+        filename, digest = pins[arch]
         native.require(path.is_absolute() and path.name == filename and path.resolve(strict=True) == path
                        and path.lstat().st_nlink == 1, "Use the canonical ImageBuilder archive")
         data = apk.STAGE.read_input(path, 48 << 20)
@@ -802,7 +815,7 @@ def _official_hosts(args, scope):
     # archive-selected extraction path. Keep the tools until build returns.
     native.require(Path("/tmp").resolve(strict=True) == Path("/tmp"), "Use canonical /tmp for the private tools")
     scratch = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="happy-ib-", dir="/tmp")))
-    for arch in OFFICIAL:
+    for arch in pins:
         host = scratch/arch
         with tempfile.TemporaryFile(dir=scratch) as raw, _zstd_reader(inputs.pop(arch)) as stream:
             while block := stream.read(1 << 20):
@@ -810,7 +823,7 @@ def _official_hosts(args, scope):
                 raw.write(block)
             raw.seek(0)
             try:
-                _project_tools(raw, arch, host)
+                _project_tools(raw, arch, host, ipk=ipk)
             except tarfile.TarError:
                 raise ValueError("Invalid ImageBuilder archive") from None
         args[arch+"_host"] = host

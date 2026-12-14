@@ -77,6 +77,77 @@ class APKPairCLI(unittest.TestCase):
                 with self.assertRaises(Admitted):
                     dispatch(parent / "rebuilt")
 
+    def test_opkg_imagebuilders_build_verify_and_refuse_before_signing(self):
+        script = pair.load("dual_ipk", path.with_name("build-native-ipks.py"))
+        selection = dict(self.required, imagebuilder_release="24.10.8")
+        pins = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            for arch, board in (("amd64", "x86-64"), ("arm64", "armsr-armv8")):
+                selection.pop(arch+"_host")
+                name = f"openwrt-imagebuilder-24.10.8-{board}.Linux-x86_64.tar.zst"
+                self.assertEqual(script.archives.IPK_OFFICIAL[arch][0], name)
+                archive = Path(tmp)/name
+                selection[arch+"_imagebuilder"] = archive
+                with patch.dict(pair.OFFICIAL, {arch: (name, "")}):
+                    def usign(put):
+                        put("bin/usign", b"launcher /.usign.bin")
+                        put("bin/.usign.bin", arch.encode())
+                    data = self.image_tar(arch, other=usign)
+                archive.write_bytes(data)
+                pins[arch] = (name, hashlib.sha256(data).hexdigest())
+
+            def run(options, *, check=False, reject=False):
+                argv = self.argv(options)
+                if check:
+                    argv.insert(1, "--verify")
+                seen = []
+                def received(**args):
+                    for arch in pins:
+                        host = args[arch+"_host"]
+                        seen.append(host)
+                        self.assertEqual(script.ipk.host_usign(host).read_bytes(), b"launcher /.usign.bin")
+                        self.assertEqual((host/"bin/.usign.bin").read_bytes(), arch.encode())
+                        self.assertEqual({p.name for p in (host/"bin").iterdir()}, {"usign", ".usign.bin"})
+                    return "fixture"
+                with patch.object(sys, "argv", argv), patch.object(sys, "stderr", io.StringIO()), \
+                        patch.object(sys, "stdout", io.StringIO()), \
+                        patch.object(script, "verify" if check else "build", side_effect=received) as call:
+                    if reject:
+                        with self.assertRaises(SystemExit) as error:
+                            script.main()
+                        self.assertNotEqual(error.exception.code, 0)
+                        call.assert_not_called()
+                    else:
+                        script.main()
+                        call.assert_called_once()
+                        self.assertTrue(all(not host.exists() for host in seen))
+
+            # The public pins must reject both miniature inputs before decompression.
+            with patch.object(script.archives, "_zstd_reader", side_effect=AssertionError):
+                run(selection, reject=True)
+            with patch.dict(script.archives.IPK_OFFICIAL, pins), \
+                    patch.object(script.archives, "_zstd_reader", side_effect=io.BytesIO):
+                run(selection)
+                retained = dict(selection, pair=Path(tmp), receipt_sha256="0"*64, tree="f"*40)
+                for key in ("native_version", "signing_key", "output"):
+                    retained.pop(key)
+                run(retained, check=True)
+                run(dict(selection, amd64_host=Path(tmp)), reject=True)
+                run(dict(selection, amd64_imagebuilder=selection["arm64_imagebuilder"],
+                         arm64_imagebuilder=selection["amd64_imagebuilder"]), reject=True)
+                arm = selection["arm64_imagebuilder"]
+                raw = arm.read_bytes()
+                arm.write_bytes(selection["amd64_imagebuilder"].read_bytes())
+                run(selection, reject=True)
+                with patch.dict(script.archives.IPK_OFFICIAL, {"arm64": (arm.name, pins["amd64"][1])}):
+                    run(selection, reject=True)  # Wrong architecture inside a correctly named test archive.
+                arm.write_bytes(raw[:-1])
+                run(retained, check=True, reject=True)
+                # Even with a test pin for the truncated body, the tar must parse.
+                arm.write_bytes(raw[:700])
+                script.archives.IPK_OFFICIAL["arm64"] = (arm.name, hashlib.sha256(raw[:700]).hexdigest())
+                run(selection, reject=True)
+
     def image_tar(self, arch, *, link="libfakeroot.so.0", other=None, omit=None):
         import tarfile
         base = pair.OFFICIAL[arch][0].removesuffix(".tar.zst") + "/staging_dir/host/"
