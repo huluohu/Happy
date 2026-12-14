@@ -94,6 +94,99 @@ def native_programs(rows, doc, held):
     return results
 
 
+def received_oci(root, approved, doc, rows, repository, held):
+    from contextlib import ExitStack
+
+    # Reconstruct the producer's bytes from the already verified pair.
+    # No name or descriptor in the transferred OCI layout drives I/O.
+    builder = runpy.run_path(str(ROOT / "scripts/build-docker-native.py"))
+    stamp = pin["_identity"]
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        def anchor():
+            fd = os.open("/", os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY))
+            try:
+                for part in root.parts[1:]:
+                    child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY),
+                                    dir_fd=fd)
+                    os.close(fd)
+                    fd = child
+                stack.callback(os.close, fd)
+                return fd
+            except BaseException:
+                os.close(fd)
+                raise
+
+        parent = anchor()
+        original = stamp(os.fstat(parent))
+        directories = {}
+        files = {}
+
+        def directory(base, name, names):
+            before = stamp(os.stat(name, dir_fd=base, follow_symlinks=False))
+            fd = os.open(name, flags | os.O_DIRECTORY, dir_fd=base)
+            stack.callback(os.close, fd)
+            need(stamp(os.fstat(fd)) == before, "OCI directory replaced")
+            directories[base, name] = (fd, before)
+            pending = set(names)
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    need(entry.name in pending, "unexpected OCI entry")
+                    pending.remove(entry.name)
+            need(not pending, "missing OCI entry")
+            return fd
+
+        def member(base, name, size, digest):
+            info = os.stat(name, dir_fd=base, follow_symlinks=False)
+            need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == size,
+                 "unexpected OCI member")
+            before = stamp(info)
+            fd = os.open(name, flags, dir_fd=base)
+            try:
+                need(stamp(os.fstat(fd)) == before, "OCI member replaced")
+                remaining, actual = size, sha256()
+                while remaining:
+                    chunk = os.read(fd, min(remaining, 1 << 20))
+                    need(chunk, "short OCI member")
+                    remaining -= len(chunk)
+                    actual.update(chunk)
+                need(not os.read(fd, 1) and actual.hexdigest() == digest
+                     and stamp(os.fstat(fd)) == before, "OCI member differs")
+            finally:
+                os.close(fd)
+            files[base, name] = before
+
+        def archive(row):
+            path = Path(row["path"])
+            stream = os.fdopen(os.open(path.name, flags, dir_fd=parent), "rb")
+            if stamp(os.fstat(stream.fileno())) != held[path]:
+                stream.close()
+                raise ValueError("Docker archive replaced")
+            return stream
+
+        source = dict(sourceCommit=doc["source"], sourceTree=doc["tree"])
+        products = {arch: dict(sha256=doc["binaries"][arch]) for arch in ARCHES}
+        index, inventory, _, expected = builder["layout_material"](
+            rows, source, products, "https://github.com/" + repository, open_archive=archive)
+        need(sha256(expected).hexdigest() == approved, "OCI receipt pin differs")
+        member(parent, "oci-receipt.json", len(expected), approved)
+        layout = directory(parent, "oci", ("oci-layout", "index.json", "blobs"))
+        blobs = directory(layout, "blobs", ("sha256",))
+        store = directory(blobs, "sha256", inventory)
+        version = builder["encoded"]({"imageLayoutVersion": "1.0.0"})
+        member(layout, "oci-layout", len(version), sha256(version).hexdigest())
+        member(layout, "index.json", len(index), sha256(index).hexdigest())
+        for name, size in inventory.items():
+            member(store, name, size, name)
+        for (base, name), before in files.items():
+            need(stamp(os.stat(name, dir_fd=base, follow_symlinks=False)) == before, "OCI file changed")
+        for (base, name), (fd, before) in reversed(directories.items()):
+            need(stamp(os.fstat(fd)) == before == stamp(os.stat(name, dir_fd=base, follow_symlinks=False)),
+                 "OCI directory changed")
+        need(stamp(os.fstat(parent)) == original == stamp(os.fstat(anchor())), "OCI parent changed")
+        return "sha256:" + sha256(index).hexdigest()
+
+
 def verified_pair(args, *, before_load=False):
     receipt = args.pair
     need(receipt.name == "docker-pair.json" and receipt.is_absolute()
@@ -117,6 +210,7 @@ def verified_pair(args, *, before_load=False):
          and len(set(binaries.values())) == 2 and type(rows) is list and len(rows) == 2
          and {r["architecture"] for r in rows} == set(ARCHES), "invalid architecture pair")
     images = {}
+    local_rows = []
     for row in rows:
         arch = row["architecture"]
         name = "happy-linux-" + arch + ".tar"
@@ -124,11 +218,17 @@ def verified_pair(args, *, before_load=False):
         # absolute path on this host. Read only fixed siblings of the pinned JSON.
         need(row["platform"] == "docker" and Path(row["path"]).name == name, "unexpected archive")
         local = dict(row, path=str(receipt.with_name(name)))
+        local_rows.append(local)
         proof = check["artifact"](local, args.revision, doc["tree"], binaries[arch], None,
                                   docker_source="https://github.com/" + args.repository)
         if before_load:
             require_untagged(receipt.with_name(name))
         images[arch] = dict(archive=name, archiveSHA256=row["sha256"], imageID=proof["imageID"])
+    approved = getattr(args, "oci_receipt_sha256", None)
+    if approved is not None:
+        need(before_load and check["H"].fullmatch(approved), "invalid OCI receipt selection")
+        images[args.arch]["ociIndexDigest"] = received_oci(
+            receipt.parent, approved, doc, local_rows, args.repository, held)
     if linux:
         images[args.arch]["nativePrograms"] = native_programs(linux, doc, held)
     need(all(inspect_file(path) == stamp and path.resolve(strict=True) == path for path, stamp in held.items()),
@@ -217,6 +317,9 @@ def check_service_pin(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--pair", action=Once, type=Path, required=True, help="absolute path to docker-pair.json")
+    parser.add_argument("--oci-receipt-sha256", action=Once,
+                        help="with --inspect-before-load, verify both transferred OCI platforms against "
+                             "the adjacent oci-receipt.json, its independent SHA-256 and both Docker archives")
     parser.add_argument("--pair-sha256", action=Once, required=True, help="independently reviewed receipt SHA-256")
     parser.add_argument("--revision", action=Once, required=True, help="full release Git SHA")
     parser.add_argument("--repository", action=Once, required=True, help="GitHub owner/repository")
@@ -243,6 +346,8 @@ def main():
         parser.add_argument("--linux-" + arch, nargs=2, action=Once, metavar=("NATIVE_TAR", "SHA256"),
                             help="compare both independently approved Linux archives before load (ABI1)")
     args = parser.parse_args()
+    if args.oci_receipt_sha256 is not None and not args.inspect_before_load:
+        parser.error("--oci-receipt-sha256 requires --inspect-before-load")
     if args.linux_amd64 or args.linux_arm64:
         if not (args.inspect_before_load and args.linux_amd64 and args.linux_arm64):
             parser.error("supply both --linux-amd64 and --linux-arm64 only with --inspect-before-load")
@@ -279,6 +384,8 @@ def main():
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, EOFError, RecursionError,
             tarfile.TarError, zlib.error):
         if args.inspect_before_load:
+            if args.oci_receipt_sha256 is not None:
+                parser.exit(1, "Refused: verify the approved pair, OCI layout, receipt pins and source.\n")
             if args.linux_amd64:
                 parser.exit(1, "Refused: verify both Linux native archives and pins, Docker pair and source.\n")
             parser.exit(1, "Refused: verify the approved pair, untagged archives, repository and revision.\n")

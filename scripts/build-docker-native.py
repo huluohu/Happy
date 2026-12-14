@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Export two local Docker archives using the Linux programs produced by package.sh."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -233,22 +233,34 @@ def write_layout(output, rows, source, products, repository):
     layout = output / 'oci'
     blobs = layout / 'blobs/sha256'
     blobs.mkdir(parents=True)
+    index, inventory, bindings, receipt = layout_material(rows, source, products, repository, output=output)
+    (layout / 'oci-layout').write_bytes(encoded({'imageLayoutVersion': '1.0.0'}))
+    (layout / 'index.json').write_bytes(index)
+    (output / 'oci-receipt.json').write_bytes(receipt)
+    return index, inventory, bindings, receipt
+
+
+def layout_material(rows, source, products, repository, *, output=None, open_archive=None):
+    # Without an output, derive the exact expected OCI bytes and descriptors
+    # from approved Docker archives without creating even temporary files.
     inventory = {}
 
     def blob(stream, kind):
         digest = hashlib.sha256()
         size = 0
-        with tempfile.NamedTemporaryFile(dir=output) as temp:
+        with (tempfile.NamedTemporaryFile(dir=output) if output is not None else nullcontext()) as temp:
             while chunk := stream.read(1 << 20):
                 if kind == 'layer.v1.tar' and not size and chunk.startswith(b'\x1f\x8b'):
                     kind += '+gzip'
                 size += len(chunk)
                 digest.update(chunk)
-                temp.write(chunk)
-            temp.flush()
+                if temp is not None:
+                    temp.write(chunk)
             name = digest.hexdigest()
             if name not in inventory:
-                os.link(temp.name, blobs / name)
+                if temp is not None:
+                    temp.flush()
+                    os.link(temp.name, output / 'oci/blobs/sha256' / name)
                 inventory[name] = size
             require(inventory[name] == size, 'inconsistent duplicate OCI blob')
         return dict(mediaType=OCI + kind, size=size, digest='sha256:' + name)
@@ -260,7 +272,7 @@ def write_layout(output, rows, source, products, repository):
         arch = row['architecture']
         # Preserve config bytes (including image ID, health check and diff IDs)
         # and each exact layer wire representation in Docker manifest order.
-        with Path(row['path']).open('rb') as stream:
+        with (open_archive(row) if open_archive else Path(row['path']).open('rb')) as stream:
             require(hashlib.file_digest(stream, 'sha256').hexdigest() == row['sha256'], 'Docker input changed')
             stream.seek(0)
             with tarfile.open(fileobj=stream, mode='r:*') as archive:
@@ -280,16 +292,12 @@ def write_layout(output, rows, source, products, repository):
         desc = blob(io.BytesIO(encoded(manifest)), 'manifest.v1+json')
         manifests.append(dict(desc, platform=dict(os='linux', architecture=arch)))
     index = encoded(dict(schemaVersion=2, mediaType=OCI + 'index.v1+json', manifests=manifests))
-    (layout / 'oci-layout').write_bytes(encoded({'imageLayoutVersion': '1.0.0'}))
-    (layout / 'index.json').write_bytes(index)
     result = dict(source=source['sourceCommit'], tree=source['sourceTree'], repository=repository,
                   binaries={a: p['sha256'] for a, p in products.items()},
                   archives={r['architecture']: r['sha256'] for r in rows},
                   indexDigest='sha256:' + hashlib.sha256(index).hexdigest(), indexSize=len(index),
                   manifests=manifests)
-    receipt = encoded(result) + b'\n'
-    (output / 'oci-receipt.json').write_bytes(receipt)
-    return index, inventory, bindings, receipt
+    return index, inventory, bindings, encoded(result) + b'\n'
 
 
 def exclusive_publisher():

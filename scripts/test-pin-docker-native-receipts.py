@@ -100,6 +100,83 @@ class NativePair(unittest.TestCase):
             self.assertFalse(stderr.getvalue())
             return json.loads(stdout.getvalue())
 
+    def test_received_oci_layout_binds_both_transferred_platforms(self):
+        builder = runpy.run_path(str(Path(__file__).with_name("build-docker-native.py")))
+        receipt = Path(self.base[2])
+        pair = json.loads(receipt.read_bytes())
+        products = {arch: dict(sha256=value) for arch, value in pair["binaries"].items()}
+        index, _, bindings, raw = builder["write_layout"](
+            self.root, pair["artifacts"], dict(sourceCommit=self.source, sourceTree=self.tree),
+            products, "https://github.com/example/happy")
+        # Transport the pair without editing its recorded producer paths.
+        moved = self.root / "received"
+        members = list(self.root.iterdir())
+        moved.mkdir()
+        for item in members:
+            item.rename(moved / item.name)
+        self.base[2] = str(moved / receipt.name)
+        args = ["--oci-receipt-sha256", sha(raw)]
+        layout = moved / "oci"
+        def snapshot():
+            return {p: (p.lstat().st_ino, p.lstat().st_mtime_ns, sha(p.read_bytes()) if p.is_file() else None)
+                    for p in moved.rglob("*")}
+        before = snapshot()
+        for arch in self.arches:
+            status = self.invoke(args, True, arch)
+            self.assertEqual(status["ociIndexDigest"], "sha256:" + sha(index))
+            self.assertEqual(status["status"], "archive-verified-not-loaded")
+        self.assertEqual(snapshot(), before)
+        self.invoke(args + args)
+        self.invoke([args[0], "0"*64])
+        arm = layout / "blobs/sha256" / bindings["arm64"][1][-1]["digest"].split(":")[1]
+        # Same bytes, different inode between the namespace check and
+        # the actual open. Refuse before consuming the replacement.
+        import os
+        replaced = False
+        other = moved / "replacement"
+        other.write_bytes(arm.read_bytes())
+        altered = other.stat().st_ino
+        original_open, original_read = os.open, os.read
+
+        def exchange(name, flags, *args, **kwargs):
+            nonlocal replaced
+            if name == arm.name and not replaced:
+                self.assertIsNotNone(kwargs.get("dir_fd"))
+                self.assertTrue(flags & os.O_NOFOLLOW and flags & os.O_NONBLOCK)
+                other.replace(arm)
+                replaced = True
+            return original_open(name, flags, *args, **kwargs)
+
+        def guarded_read(fd, count):
+            self.assertNotEqual(os.fstat(fd).st_ino, altered)
+            return original_read(fd, count)
+
+        with patch.object(os, "open", exchange), patch.object(os, "read", guarded_read):
+            self.invoke(args)
+        self.assertTrue(replaced)
+        self.invoke(args, True)
+        for path in (arm, layout / "index.json", layout / "oci-layout", moved / "oci-receipt.json"):
+            saved = path.read_bytes()
+            path.write_bytes(bytes([saved[0] ^ 1]) + saved[1:])
+            self.invoke(args, arch="amd64")
+            self.assertNotIn("ociIndexDigest", self.invoke([], True))
+            path.write_bytes(saved)
+        wrong = json.dumps(dict(json.loads(raw), tree="c"*40)).encode()
+        (moved / "oci-receipt.json").write_bytes(wrong)
+        self.invoke([args[0], sha(wrong)])
+        (moved / "oci-receipt.json").write_bytes(raw)
+        outside = moved / "other"
+        arm.rename(outside)
+        self.invoke(args)
+        arm.symlink_to(outside)
+        self.invoke(args)
+        arm.unlink()
+        outside.rename(arm)
+        (layout / "extra").touch()
+        self.invoke(args)
+        (layout / "extra").unlink()
+        self.invoke(args, True)
+
     def test_exact_native_counterparts(self):
         amd, arm = (self.native(a) for a in self.arches)
         self.assertNotIn("nativePrograms", self.invoke([], True))
