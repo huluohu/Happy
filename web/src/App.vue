@@ -8369,7 +8369,8 @@ onUnmounted(() => {
               @authorized="continueOIDC"
             />
             <LocalIdentityGuide
-              v-if="!modeReading && !modeError && authMode !== 'unknown'"
+              v-if="!modeError && authMode !== 'unknown'"
+              :hidden="modeReading"
               :mode="authMode"
               :locale="prefs.locale"
             />
