@@ -292,7 +292,7 @@ func TestCustodyUnitWriteBoundToTransaction(t *testing.T) {
 	c, f, _ := backupFixture(t)
 	r := installedReceipt(t, c)
 	raw := []byte("replacement unit")
-	tx := Transaction{Format: "happy-transaction-v1", ID: "tx-unit", Owner: c.owner, OldUnitSHA256: r.UnitSHA256, NewUnitSHA256: digest(raw), Attempts: []Attempt{}}
+	tx := Transaction{Format: "happy-transaction-v1", ID: "tx-unit", Operation: "upgrade", Owner: c.owner, OldUnitSHA256: r.UnitSHA256, NewUnitSHA256: digest(raw), Attempts: []Attempt{}}
 	record, _ := json.Marshal(tx)
 	if e := c.WriteRecord("transaction.json", record); e != nil {
 		t.Fatal(e)

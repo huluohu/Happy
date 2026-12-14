@@ -310,6 +310,16 @@ func (c *ownedCustody) InstallUnit(raw []byte) error {
 	if tx.CandidateMayHaveRun && sum == tx.OldUnitSHA256 && tx.OldUnitSHA256 != tx.NewUnitSHA256 {
 		return errors.New("old_selection_forbidden")
 	}
+	// Initial and retained installs are create-only. The unit can appear
+	// after ReadUnit or even after this check, so publication itself must
+	// refuse replacement. Only a receipt-checked upgrade (including its
+	// pre-execution restore) may replace an existing owned unit.
+	if tx.Operation == "install" {
+		return atomicBytes(c.fs, c.paths.Unit, raw, 0644, false)
+	}
+	if tx.Operation != "upgrade" {
+		return errors.New("unit_operation_invalid")
+	}
 	if _, e = c.fs.Stat(c.paths.Unit); e == nil {
 		receipt, e := c.ReadRecord("receipt.json")
 		if e != nil {
@@ -334,7 +344,7 @@ func (c *ownedCustody) InstallUnit(raw []byte) error {
 				return errors.New("unit_not_owned")
 			}
 		}
-	} else if !errors.Is(e, os.ErrNotExist) {
+	} else {
 		return e
 	}
 	return atomicBytes(c.fs, c.paths.Unit, raw, 0644, true)
