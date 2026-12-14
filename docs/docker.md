@@ -244,25 +244,73 @@ docker compose -p "$PROJECT" -f docker-compose.yml -f "$PIN" config --quiet
 `HAPPY_PORT` 必须是 1024–65535 的十进制整数，不加前导零。管理网段用完整落在
 `10.0.0.0/8`、`172.16.0.0/12` 或 `192.168.0.0/16` 内的规范 IPv4 网络地址和前缀长度。
 
+**下面最后一行会导入管理端证书、私钥和 CA。请先替换 `/your/private`，在当前 Bash 直接执行，勿在子 Shell 或管道里运行。**
+
 ```bash
-happy_split() (
+_happy_split_checked() (
   set +x
   set -o pipefail
-  compose=(docker compose -p "$PROJECT" -f docker-compose.yml -f "$PIN")
+  phase=$1
+  shift
+  case "$phase" in
+    probe) session= ;;
+    first) session=${happy_split_session:?尚未核准本次新装} ;;
+    next) session=${happy_split_completed:?尚未完成首次导入} ;;
+    *) exit 1 ;;
+  esac
+  verify_target() {
+    python3 -IB docker/check-fresh-storage.py "$PROJECT" "$phase" "$session" </dev/null
+  }
+  checked=$(verify_target) || exit 1
+  compose=(docker --host "${checked%% *}" compose -p "$PROJECT" -f docker-compose.yml -f "$PIN")
   "${compose[@]}" config --format json </dev/null |
     python3 -IB scripts/pin-docker-native.py --pair "$PAIR_DIR/docker-pair.json" \
       --pair-sha256 "$APPROVED_PAIR_SHA256" --revision "$SOURCE_COMMIT" \
       --repository huluohu/Happy --arch "$ARCH" --image "$IMAGE_ID" \
       --archive-sha256 "$APPROVED_ARCHIVE_SHA256" --check-output "$PIN" \
       --fresh-storage-project "$PROJECT" --storage-dir "$EXPECTED_STORAGE_DIR" || exit 1
-  if [ "$#" -gt 0 ]; then "${compose[@]}" "$@"; fi
+  current=$(verify_target) || exit 1
+  [[ "$current" == "$checked" ]] || exit 1
+  if [ "$#" -gt 0 ]; then "${compose[@]}" "$@"; else printf '%s\n' "$checked"; fi
 )
-happy_split
+happy_split_prepare() {
+  unset happy_split_session happy_split_completed
+  happy_split_session=$(_happy_split_checked probe)
+}
+happy_split() {
+  [[ -n ${happy_split_session:-} && ${happy_split_completed:-} == "$happy_split_session "* ]] || return 1
+  _happy_split_checked next "$@"
+}
+happy_split_initial_tls() {
+  local receiver expected proof
+  unset happy_split_completed
+  [[ $# == 1 && -n ${happy_split_session:-} ]] || return 1
+  receiver=$(cat docker/receive-private-file.sh) && [[ -n $receiver ]] || return 1
+  expected=$(sha256sum < "$1/management-tls.json") || return 1
+  _happy_split_checked first run --rm --no-deps -T --entrypoint /bin/sh happy \
+    -c "$receiver" -- management-tls.json "${expected%% *}" < "$1/management-tls.json" || return 1
+  proof=$(python3 -IB docker/check-fresh-storage.py "$PROJECT" record "$happy_split_session" </dev/null) || return 1
+  happy_split_completed=$proof
+  expected=$(sha256sum < "$1/management-ca.pem") &&
+    happy_split run --rm --no-deps -T --entrypoint /bin/sh happy \
+      -c "$receiver" -- management-ca.pem "${expected%% *}" < "$1/management-ca.pem" ||
+    { unset happy_split_completed; return 1; }
+}
+set +x
+set +a
+happy_split_prepare && happy_split_initial_tls /your/private
 ```
 
-无参数时只核对实际渲染的配置、覆盖文件和归档，不启动容器，不打印渲染 JSON。
+上面最后一行先只读核对配置、覆盖文件、归档和本地 Docker，然后导入两份管理端文件。
+请勿设置 `DOCKER_HOST`
+或 `DOCKER_CONTEXT`。当前 Bash 保留本次核准的本地端点、引擎标识、项目名及首次成功导入后的卷创建时间，不要导出或手动填写。
+按上文顺序从 `management-tls.json` 开始，首次导入前必须没有同名应用卷或项目容器
+（包括已停容器）。后续命令要求同一引擎、同一项目和首步创建的普通本地应用卷。
+创建时间不能识别同一时刻重建的同名卷。核对与执行不是原子操作；安装期间请独占该项目，不要并行创建、删除或替换容器和卷。
+重开终端、部分导入或已有实例不能按新装继续。停下核对原项目和备份；不得为通过检查删卷或重新初始化。
+已登记实例升级请按上文的双挂载升级步骤操作。
 失败请停止并检查，不能据此确认宿主机目录权限、证书、盘符身份或服务已就绪。
-保持同一 Bash、项目目录、环境和文件不变。按上文的顺序，把双挂载初始化中
+保持同一 Bash、项目目录、环境和文件不变。不要再执行上文的 TLS 导入循环。按上文的顺序，把后续双挂载初始化中
 每条 `docker compose` 换成 `happy_split`，保留其余参数、管道和重定向。
 每条命令均先核对再执行；任何一步失败都不要继续。登记文件库前保持停机。完成准备后启动：
 
