@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import sys
 import unittest
 from unittest.mock import patch
@@ -100,6 +101,61 @@ class Proposal(unittest.TestCase):
         (self.store/self.f.copy.blob).write_bytes(b"other")
         self.invoke()
         self.assertFalse(os.listdir(self.out))
+
+    def replace_stage_during_publication(self, *, child=False, published=False):
+        target = self.store if child else self.store.parent
+        moved = target.with_name("old-" + target.name)
+        before = self.f.snapshot(self.store)
+        final = self.out/"dsm-readback-proposal"
+        pending = self.out/".dsm-readback-proposal.incomplete"
+        original = os.fsync
+
+        def swap(fd):
+            original(fd)
+            point = self.out if published else pending
+            if (not moved.exists() and (final if published else pending).exists()
+                    and os.path.samestat(os.fstat(fd), point.stat())):
+                target.rename(moved)
+                shutil.copytree(moved, target)
+
+        with patch.object(os, "fsync", side_effect=swap):
+            self.invoke()
+        self.assertTrue(moved.is_dir())
+        self.assertNotEqual(source["ident"](target), source["ident"](moved))
+        self.assertEqual(self.f.snapshot(moved if child else moved/self.store.name), before)
+        self.assertEqual({p.name:p.read_bytes() for p in self.store.iterdir()},
+                         {k:v[1] for k,v in before.items()})
+        self.assertEqual(final.exists(), published)
+        if published:
+            self.assertIs(json.loads((final/"review.json").read_bytes())["authorized"], False)
+
+    def test_replaced_stage_before_publish(self):
+        self.replace_stage_during_publication()
+
+    def test_replaced_store_before_publish(self):
+        self.replace_stage_during_publication(child=True)
+
+    def test_replaced_stage_after_publish_is_unconfirmed(self):
+        self.replace_stage_during_publication(published=True)
+
+    def test_new_mount_at_same_directory_before_publish(self):
+        # Model a bind over the same inode without performing a real mount.
+        pending = self.out/".dsm-readback-proposal.incomplete"
+        stage = self.store.parent.stat()
+        before = self.f.snapshot(self.store)
+        original = open
+
+        def fdinfo(name, *args, **kwargs):
+            if isinstance(name, str) and name.startswith("/proc/self/fdinfo/") and pending.exists():
+                if os.path.samestat(os.fstat(int(Path(name).name)), stage):
+                    return io.StringIO(f"mnt_id:\t{int(self.args['staged_mount_id']) + 1}\n")
+            return original(name, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=fdinfo):
+            self.invoke()
+        self.assertTrue(pending.is_dir())
+        self.assertFalse((self.out/"dsm-readback-proposal").exists())
+        self.assertEqual(self.f.snapshot(self.store), before)
 
     def test_publication_refuses_a_concurrent_directory(self):
         final = self.out/"dsm-readback-proposal"

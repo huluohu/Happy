@@ -16,6 +16,7 @@ the backup, operator identity, exact package and intended target; review.json
 is a summary, NOT an approval file. No login, key, /etc write or activation.
 """
 import argparse
+from contextlib import contextmanager
 import fcntl
 import gzip
 import hashlib
@@ -174,6 +175,27 @@ def publish(args, files, stable):
         os.close(parent)
 
 
+@contextmanager
+def hold_stage(args, stable):
+    # The comparison closes its own descriptors before the proposal is written.
+    # Keep both directory identities live through the final publication readback.
+    parts = Path(args.staged_media).parts[1:]
+    child = ["private-files-v1"]
+
+    def identity(fd):
+        return verify.fingerprint(os.fstat(fd)), copy["mount_id"](fd)
+
+    with verify.open_parent("/", parts) as root, verify.open_parent(root, child) as store:
+        expected = identity(root), identity(store)
+
+        def recheck():
+            stable()
+            with verify.open_parent("/", parts) as current, verify.open_parent(current, child) as files:
+                need((identity(root), identity(store)) == expected == (identity(current), identity(files)))
+
+        yield recheck
+
+
 def propose(args):
     need(args.confirm == "propose-dsm-readback-v1" and re.fullmatch(r"/volume[1-9][0-9]{0,8}", args.dsm_volume))
     for value in (args.package_sha256, args.binary_sha256, args.tool_sha256, args.receipt_sha256,
@@ -191,17 +213,18 @@ def propose(args):
 
     def observe(registration, source, entries, stable):
         binding = copy["registration"](registration, args.original_media_root)
-        result = bridge["check_staged"](args, registration, source, entries, stable)
-        plan, digest = encode_plan(args, pins, binding)
-        summary = dict(authorized=False, candidateDigest=digest, sources=pins,
-                       targetInstallation=dict(identitySHA256=args.installation_sha256, volume=args.dsm_volume,
-                                               source="independently supplied --installation-sha256; not inferred from media"),
-                       stagedPathSHA256=sha(args.staged_media.encode()),
-                       owner=binding["owner"], epoch=binding["epoch"], store=binding["store"],
-                       files=result["files"], bytes=result["bytes"], inputs=vars(args))
-        report = backup["canonical"](summary)
-        need(len(report) <= 32 << 10)
-        publish(args, {"plan.json":plan, "review.json":report}, stable)
+        with hold_stage(args, stable) as recheck:
+            result = bridge["check_staged"](args, registration, source, entries, recheck)
+            plan, digest = encode_plan(args, pins, binding)
+            summary = dict(authorized=False, candidateDigest=digest, sources=pins,
+                           targetInstallation=dict(identitySHA256=args.installation_sha256, volume=args.dsm_volume,
+                                                   source="independently supplied --installation-sha256; not inferred from media"),
+                           stagedPathSHA256=sha(args.staged_media.encode()),
+                           owner=binding["owner"], epoch=binding["epoch"], store=binding["store"],
+                           files=result["files"], bytes=result["bytes"], inputs=vars(args))
+            report = backup["canonical"](summary)
+            need(len(report) <= 32 << 10)
+            publish(args, {"plan.json":plan, "review.json":report}, recheck)
 
     backup["verify_cold"](cold, export_media=observe)
 
