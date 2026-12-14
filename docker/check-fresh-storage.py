@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Read-only local Engine check for the initial split installation, including CA-only reconciliation."""
 from datetime import datetime
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -14,7 +16,26 @@ FIELDS = ('{{json .Name}} {{json .Driver}} {{json .Scope}} {{json (not .Options)
           '{{json (index .Labels "com.docker.compose.volume")}} {{json .CreatedAt}}')
 
 
-def verify(project, phase, session, execute=storage["run"]):
+def media_selection(directory, image, pair):
+    need(storage["PAIR"].IMAGES.fullmatch(image) and storage["PAIR"].IDS.fullmatch(pair),
+         "invalid_image_selection")
+    root = storage["host_identity"](directory)
+    # O_PATH does not require reading a private 10001-owned file directory.
+    fd = os.open(directory, os.O_DIRECTORY | os.O_PATH | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        ids = [line.split()[1] for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+               if line.startswith("mnt_id:")]
+        need(len(ids) == 1 and ids[0].isdigit() and int(ids[0]) > 0
+             and root == (st.st_dev, st.st_ino) == storage["host_identity"](directory)
+             and not os.fstatvfs(fd).f_flag & os.ST_RDONLY, "unverified_media_root")
+        binding = [directory, image, pair, root, os.stat("/proc/self/ns/mnt").st_ino, ids[0]]
+        return sha256(json.dumps(binding).encode()).hexdigest(), f"{st.st_dev}:{st.st_ino}"
+    finally:
+        os.close(fd)
+
+
+def verify(project, phase, session, execute=storage["run"], *, selection):
     need(storage["PROJECT"].fullmatch(project) and phase in ("probe", "first", "record", "next", "reconcile"), "invalid_project_or_phase")
     docker, env = storage["docker_connection"](execute)
 
@@ -22,7 +43,10 @@ def verify(project, phase, session, execute=storage["run"]):
         return execute([*docker, *args], env, 10)
 
     engine = storage["engine_identity"](call)
-    observed = " ".join((docker[-1], engine, project))
+    # Keep the fixed four fields of the CA receipt; a pre-binding proof
+    # cannot select a new file root, image or application volume.
+    digest, media = media_selection(*selection)
+    observed = f"{docker[-1]} {engine}:{digest} {project}:{media}"
     target = session.rpartition(" ")[0] if phase in ("next", "reconcile") else session
     need(target == ("" if phase == "probe" else observed), "installation_target_changed")
     volume = project + "_happy_data"
@@ -50,12 +74,13 @@ def verify(project, phase, session, execute=storage["run"]):
         observed += " " + created
         need(phase == "record" or session == observed, "state_volume_changed")
     need(storage["engine_identity"](call) == engine, "engine_changed")
+    need(media_selection(*selection) == (digest, media), "media_selection_changed")
     return observed if phase in ("probe", "record") else docker[-1]
 
 
 if __name__ == "__main__":
     try:
-        need(len(sys.argv) == 4, "expected_project_phase_session")
-        print(verify(*sys.argv[1:]))
-    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError, RecursionError):
-        sys.exit("Stopped: verify local Engine, fresh project and state volume. Never initialize an existing installation.")
+        need(len(sys.argv) == 7, "expected_project_phase_session_storage_image_pair")
+        print(verify(*sys.argv[1:4], selection=sys.argv[4:]))
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OSError, subprocess.SubprocessError, RecursionError):
+        sys.exit("Stopped: verify local Engine, fresh project, image and both storage roots. Never initialize an existing installation.")

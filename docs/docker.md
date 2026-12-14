@@ -370,7 +370,8 @@ _happy_split_checked() (
     *) exit 1 ;;
   esac
   verify_target() {
-    python3 -IB docker/check-fresh-storage.py "$PROJECT" "$phase" "$session" </dev/null
+    python3 -IB docker/check-fresh-storage.py "$PROJECT" "$phase" "$session" \
+      "$EXPECTED_STORAGE_DIR" "$IMAGE_ID" "$APPROVED_PAIR_SHA256" </dev/null
   }
   checked=$(verify_target) || exit 1
   compose=(docker --host "${checked%% *}" compose -p "$PROJECT" -f docker-compose.yml -f "$PIN")
@@ -380,12 +381,24 @@ _happy_split_checked() (
       --repository huluohu/Happy --arch "$ARCH" --image "$IMAGE_ID" \
       --archive-sha256 "$APPROVED_ARCHIVE_SHA256" --check-output "$PIN" \
       --fresh-storage-project "$PROJECT" --storage-dir "$EXPECTED_STORAGE_DIR" || exit 1
+  if [[ $phase == next ]]; then
+    checker=$(cat docker/inspect-initial-tls.sh) && [[ -n $checker ]] || exit 1
+    check=verify-next
+    for arg in "$@"; do
+      case "$arg" in
+        password-policy.json) check=verify-policy ;;
+        initialize-interactive|*-identity-action=initialize-interactive) check=verify-owner ;;
+      esac
+    done
+    "${compose[@]}" run --rm --no-deps -T --entrypoint /bin/sh happy -c "$checker" \
+      -- "$check" "${happy_split_roots[@]}" </dev/null || exit 1
+  fi
   current=$(verify_target) || exit 1
   [[ "$current" == "$checked" ]] || exit 1
   if [ "$#" -gt 0 ]; then "${compose[@]}" "$@"; else printf '%s\n' "$checked"; fi
 )
 happy_split_prepare() {
-  unset happy_split_session happy_split_completed
+  unset happy_split_session happy_split_completed happy_split_roots
   happy_split_session=$(_happy_split_checked probe)
 }
 happy_split() {
@@ -393,19 +406,25 @@ happy_split() {
   _happy_split_checked next "$@"
 }
 happy_split_initial_tls() {
-  local receiver expected proof
-  unset happy_split_completed
+  local receiver expected proof checker app media
+  unset happy_split_completed happy_split_roots
   [[ $# == 1 && -n ${happy_split_session:-} ]] || return 1
   receiver=$(cat docker/receive-private-file.sh) && [[ -n $receiver ]] || return 1
   expected=$(python3 -IB docker/initial-ca-receipt.py preflight "$1/.happy-initial-ca-$PROJECT.json" </dev/null) || return 1
-  _happy_split_checked first run --rm --no-deps -T --entrypoint /bin/sh happy \
-    -c "$receiver" -- management-tls.json "${expected%% *}" < "$1/management-tls.json" || return 1
-  proof=$(python3 -IB docker/check-fresh-storage.py "$PROJECT" record "$happy_split_session" </dev/null) || return 1
-  _happy_split_ca save "$1" "$proof" "$expected"
+  checker=$(cat docker/inspect-initial-tls.sh) && [[ -n $checker ]] || return 1
+  media=${happy_split_session##* }; media=${media#*:}
+  app=$(_happy_split_checked first run --rm --no-deps -T --entrypoint /bin/sh happy \
+    -c "$checker"$'\n'"$receiver" -- management-tls.json "${expected%% *}" '' '' "$media" \
+    < "$1/management-tls.json") || return 1
+  [[ $app =~ ^[0-9]+:[0-9]+$ ]] || return 1
+  proof=$(python3 -IB docker/check-fresh-storage.py "$PROJECT" record "$happy_split_session" \
+    "$EXPECTED_STORAGE_DIR" "$IMAGE_ID" "$APPROVED_PAIR_SHA256" </dev/null) || return 1
+  _happy_split_ca save "$1" "$proof" "$expected" "$app"
 }
 _happy_split_ca() {
   local dir="$2" proof="$3" tls ca checker receiver state stamp saved
-  unset happy_split_completed
+  local media
+  unset happy_split_completed happy_split_roots
   checker=$(cat docker/inspect-initial-tls.sh) && [[ -n $checker ]] || return 1
   receiver=$(cat docker/receive-private-file.sh) && [[ -n $receiver ]] || return 1
   local path="$dir/.happy-initial-ca-$PROJECT.json" expected=${4-}
@@ -416,25 +435,28 @@ _happy_split_ca() {
   local -a run=(run --rm --no-deps -T --entrypoint /bin/sh happy -c)
   local -a binding=("$PROJECT" "$IMAGE_ID" "$APPROVED_PAIR_SHA256" "$EXPECTED_STORAGE_DIR" "$tls" "$ca")
   if [[ $1 == save ]]; then
-    state=$(_happy_split_checked reconcile "${run[@]}" "$checker" -- inspect "$tls" "$ca" </dev/null) || return 1
+    media=${proof% *}; media=${media##* }; media=${media#*:}
+    state=$(_happy_split_checked reconcile "${run[@]}" "$checker" -- inspect "$tls" "$ca" "$5" "$media" </dev/null) || return 1
     [[ $state == "missing "* ]] || return 1
     saved=$(python3 -IB docker/initial-ca-receipt.py save "$path" "$proof" "${state#* }" "${binding[@]}") || return 1
   else
     saved=$(python3 -IB docker/initial-ca-receipt.py read "$path" '' '' "${binding[@]}") || return 1
   fi
   proof=${saved% *}; stamp=${saved##* }
-  state=$(_happy_split_checked reconcile "${run[@]}" "$checker" -- inspect "$tls" "$ca" </dev/null) || return 1
+  media=${proof% *}; media=${media##* }; media=${media#*:}
+  state=$(_happy_split_checked reconcile "${run[@]}" "$checker" -- inspect "$tls" "$ca" "" "$media" </dev/null) || return 1
   if [[ $state == "missing $stamp" ]]; then
-    _happy_split_checked reconcile "${run[@]}" "$checker"$'\n'"$receiver" -- complete "$tls" "$ca" "$stamp" \
+    _happy_split_checked reconcile "${run[@]}" "$checker"$'\n'"$receiver" -- complete "$tls" "$ca" "$stamp" "$media" \
       < "$dir/management-ca.pem" || return 1
-    state=$(_happy_split_checked reconcile "${run[@]}" "$checker" -- inspect "$tls" "$ca" </dev/null) || return 1
+    state=$(_happy_split_checked reconcile "${run[@]}" "$checker" -- inspect "$tls" "$ca" "" "$media" </dev/null) || return 1
   fi
   [[ $state == "present $stamp" ]] || return 1
   happy_split_session=${proof% *}
+  happy_split_roots=("$tls" "$ca" "$stamp" "$media")
   happy_split_completed=$proof
 }
 happy_split_resume_ca() {
-  unset happy_split_session happy_split_completed
+  unset happy_split_session happy_split_completed happy_split_roots
   [[ $# == 1 ]] && _happy_split_ca read "$1" ''
 }
 set +x
@@ -447,7 +469,10 @@ happy_split_prepare && happy_split_initial_tls /your/private
 或 `DOCKER_CONTEXT`。当前 Bash 保留本次核准的本地端点、引擎标识、项目名及首次成功导入后的卷创建时间，不要导出或手动填写。
 按上文顺序从 `management-tls.json` 开始，首次导入前必须没有同名应用卷或项目容器
 （包括已停容器）。后续命令要求同一引擎、同一项目和首步创建的普通本地应用卷。
-创建时间不能识别同一时刻重建的同名卷。核对与执行不是原子操作；安装期间请独占该项目，不要并行创建、删除或替换容器和卷。
+同一次初始化还会核对镜像、归档对、文件目录的挂载与目录身份。每次后续命令前会用同一镜像启动非特权临时容器，
+只读核对两个目录、TLS 与 CA；导入密码策略、交互建号前还会核对应用卷内是否仅有前序文件。
+旧版回执、缺少目录证据、改用另一目录或已有部分账号状态时请停下核实，不要删除数据重试。
+这些检查不能证明两块物理盘独立。核对与执行不是原子操作；安装期间请独占该项目，不要并行创建、删除或替换容器和卷。
 重开终端、部分导入或已有实例不能按新装继续。停下核对原项目和备份；不得为通过检查删卷或重新初始化。
 续装会运行临时容器。卷内复核首份 TLS 的摘要、inode、大小和状态变更时间，并拒绝额外文件。
 检查容器列表、挂载卷与提交文件之间没有引擎事务锁。若有其他进程可能同时启动实例、
