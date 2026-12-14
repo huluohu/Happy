@@ -608,6 +608,43 @@ names, sizes, modes and SHA-256 values. It does not prove a different
 machine can use the contents, extract files, contact old mounts, restore
 a service, change registration or approve an upgrade.
 
+### Retain both V2 archives together in a new encrypted vault
+
+Only for an explicit decision by the original owner to keep **another
+plaintext copy including application secrets and TLS material**. For media
+alone use the next section. Keep Happy stopped; use the same non-root Happy
+account, independently reviewed source checkout, pinned V2 reader and
+original approvals above. Do not use a vault under a live data root.
+
+First independently verify encryption at rest, separate physical storage,
+access controls and the actual destination mount. If unsure, stop. Prepare
+a dedicated empty private directory (0700, package user) on that other
+filesystem. Independently record its decimal `DEV:INO:MOUNT_ID`: the first
+two values are `stat -c '%d:%i'`, the third is Linux `mnt_id` from the
+opened directory's `/proc/self/fdinfo` entry in the same mount namespace.
+These IDs and different filesystem device numbers **do not verify**
+encryption or physical isolation. Keep both vaults and the trusted tools
+under exclusive custody. After explicit approval only:
+
+```sh
+/usr/bin/python3 -IBS scripts/retain-dsm-cold-pair.py \
+  --pair "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$V2_RECEIPT_SHA256" \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --vault "$NEW_PRIVATE_VAULT" --vault-id "$APPROVED_DEV_INO_MOUNT" \
+  --confirm owner-approved-encrypted-vault-v2
+```
+
+Successful exit with `retained-cold-v2` reports the **same** receipt digest.
+Only `receipt.json`, `app.tar` and `media.tar` are copied, unchanged and
+0600, published together as `cold-v2/` without replacement. Keep the
+original. Independently run the preceding `verify-cold-v2` command with
+the new `cold-v2` path, the approved new parent's **DEV:INO only** and all
+original pins. No running-service, launch, old checkpoint, migration or
+restore authority carries over. On any uncertainty preserve the private
+`.cold-v2.incomplete` or `cold-v2` directory; a final sync may fail after
+publication. Do not adopt leftovers or retry in place.
+
 ### Export only the V2 file library for offline review
 
 If the original owner has explicitly authorized this export, use the same
