@@ -123,7 +123,7 @@ def foreground_review(raw, pin):
     return r
 
 
-def check_foreground(package, project, pin, target):
+def check_foreground(package, project, pin, target, *, participants=frozenset()):
     # Offline content check, not actor admission, installation or a stop receipt.
     need(os.geteuid() != 0 and canonical(str(package)) and package != Path("/")
          and not overlap(str(project), str(package)), "separate manual review required")
@@ -152,6 +152,8 @@ def check_foreground(package, project, pin, target):
         return rows
 
     before = snapshot()
+    need(participants.isdisjoint(stamp[:2] for stamp in before.values()),
+         "foreground kit aliases a review participant")
     files = qdk["directory_inputs"](package/"bin", binaries) | qdk["directory_inputs"](package/"share", shared)
     need({k:qdk["digest"](v) for k,v in files.items()} == r["files"], "foreground content differs")
     for name in binaries:
@@ -234,6 +236,12 @@ def handoff(args):
              and match(qdk["HASH"], args.registration_sha256), "supply both enrollment approvals and transcript")
         keys += ("first_enrollment",)
     paths = [getattr(args, k) for k in keys] + [output]
+    kit = args.foreground_directory if checking else None
+    if kit is not None:
+        need(args.project_kind == "foreground" and canonical(kit) and kit != "/"
+             and all(not overlap(str(p), kit) for p in paths),
+             "use a separate foreground directory and detached review inputs")
+        paths.append(Path(kit))
     # Reject role overlap before opening or resolving even the first path.
     need(sys.platform == "linux" and all(canonical(r) and r != "/" for r in roles)
          and all(canonical(str(p)) and p != Path("/") and all(not overlap(str(p), r) for r in roles)
@@ -305,6 +313,17 @@ def handoff(args):
             original = qdk["stamp"](os.fstat(stage))
             private(os.fstat(stage), 0o700)
             need(set(os.listdir(stage)) == set(files), "expected only the two received records")
+            if kit is not None:
+                # The same independently approved project binds both the
+                # detached evidence above and the directory we actually got.
+                # Do not follow or inspect any of the observation's live roots.
+                occupied = {stamp[:2] for _, _, stamp in sources.values()}
+                occupied.update(qdk["stamp"](os.fstat(fd))[:2] for fd in dirs.values())
+                held = directory(Path(kit))
+                prior = qdk["stamp"](os.fstat(held))
+                check_foreground(Path(kit), args.project_review, args.project_review_sha256,
+                                 args.qdk_arch, participants=occupied)
+                need(qdk["stamp"](os.fstat(held)) == prior, "received foreground directory changed")
             current_sources()
             private(os.fstat(parent), 0o700)
             need(qdk["stamp"](os.fstat(stage)) == original ==
@@ -456,6 +475,8 @@ def render(argv):
                 sub.add_argument("--"+name, required=True, action=Once)
         if command == "check-handoff":
             sub.add_argument("--pair", required=True, type=Path, action=Once)
+            sub.add_argument("--foreground-directory", action=Once,
+                             help="also check the separate received manual Happy directory against the same review")
             for pin in ("--owner-review-sha256", "--actor-review-sha256"):
                 sub.add_argument(pin, required=True, action=Once)
         if command == "handoff":

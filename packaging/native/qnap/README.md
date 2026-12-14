@@ -736,6 +736,26 @@ owner and actor files. It never writes a new pair. It cannot prove a live
 manager stopped or remained stopped, authorize a start or upgrade, or
 replace a new review after a reboot.
 
+For a manual foreground transfer, check the received `Happy/` directory
+and both approved records together. Use the same `--project-kind foreground`
+arguments in `"$@"`, including an independently retained copy of
+`share/source.json`. Keep the directory separate from the pair, every review
+input and all three target paths. Include the original enrollment arguments
+as above when applicable.
+
+```sh
+python3 -IB packaging/native/qnap/prepare-start-review.py check-handoff "$@" \
+  --pair "$RECEIVED_PAIR" --owner-review-sha256 "$APPROVED_OWNER_REVIEW_SHA256" \
+  --actor-review-sha256 "$APPROVED_ACTOR_SHA256" \
+  --foreground-directory "$RECEIVED_HAPPY_DIRECTORY"
+```
+
+Without that last option only the records are checked. A successful combined
+check binds the received files, including the helper, to the same reviewed
+project. It does not check live mounts or authorize launch. Still verify the
+target copy, local account, existing folder registration and TLS before
+starting. Do not repeat enrollment.
+
 ### Stage just the offline file library
 
 Use this only on a separate non-root Linux workstation **without the NAS

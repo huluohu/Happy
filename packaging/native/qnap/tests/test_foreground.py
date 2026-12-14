@@ -82,6 +82,7 @@ class Foreground(unittest.TestCase):
                      "--actor-review-sha256", actorpin, "--output", received)
             self.cli("check-handoff", *common, "--owner-review-sha256", ownerpin,
                      "--actor-review-sha256", actorpin, "--pair", received)
+            self.check_received_kit(common, received, package, ownerpin, actorpin)
             self.cli("actor", *common, *first[:-1], "9"*64, ok=False)
             stale = common.copy()
             stale[stale.index("--state-sha256")+1] = "d"*64
@@ -95,6 +96,50 @@ class Foreground(unittest.TestCase):
             project.write_text(json.dumps(altered))
             common[common.index("--project-review-sha256")+1] = review.fixture.digest(project.read_bytes())
             self.cli("owner", *common, ok=False)
+
+    def check_received_kit(self, common, pair, package, ownerpin, actorpin):
+        args = ["check-handoff", *common, "--owner-review-sha256", ownerpin,
+                "--actor-review-sha256", actorpin, "--pair", pair]
+        flag = "--foreground-directory"
+        # A marker copied independently for the review is not part of the
+        # package being checked, even though the bytes must match.
+        self.cli(*args, flag, package, ok=False)
+        marker = pair.parent/"detached-source.json"
+        marker.write_bytes((package/"share/source.json").read_bytes())
+        args[args.index("--source-marker")+1] = marker
+        self.assertEqual(self.cli(*args, flag, package), b"")
+        self.cli(*args, flag, package, flag, package, ok=False)
+        link = pair.parent/"kit-alias"
+        link.symlink_to(package)
+        for bad in (link, pair, pair.parent, package.parent, pair.parent/"missing", "", "."):
+            self.cli(*args, flag, bad, ok=False)
+        # The actor and owner are unchanged. A different helper alone must
+        # invalidate the combined check, even if pair-only readback succeeds.
+        helper = package/"bin/happy-qnap-owned-start"
+        original = helper.read_bytes()
+        helper.write_bytes(original+b"other-generation")
+        self.cli(*args)
+        self.cli(*args, flag, package, ok=False)
+        helper.write_bytes(original)
+        self.cli(*args, flag, package)
+        # Even an identical replacement actor is not the original held file.
+        render = runpy.run_path(str(review.TOOL))["render"]
+        operation = render.__globals__["check_foreground"]
+        def replace_after_read(*a, **kwargs):
+            operation(*a, **kwargs)
+            actor = pair/"actor.json"
+            copy = pair.parent/"replacement"
+            copy.write_bytes(actor.read_bytes())
+            copy.chmod(0o600)
+            copy.replace(actor)
+        with patch.dict(render.__globals__, check_foreground=replace_after_read):
+            with self.assertRaisesRegex(ValueError, "review source changed"):
+                render([*map(str, args), flag, str(package)])
+        # Rejection of target overlap must precede the first path access.
+        with patch("os.open", side_effect=AssertionError("unexpected target read")):
+            for name in ("--app", "--user-files", "--package"):
+                with self.assertRaises(ValueError):
+                    render([*map(str, args), flag, args[args.index(name)+1]+"/Happy"])
 
     def test_readback_declines_drift_alias_wrong_target_and_extra_service(self):
         self.stage(self.args("x86_64"))
