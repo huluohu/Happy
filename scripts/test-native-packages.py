@@ -35,7 +35,7 @@ OPERATOR_GUIDES = ('docs/native-operator-guide.md', 'docs/mcp/external-managemen
                    'docs/cloud-storage/alipan-official-qualification.md')
 
 
-def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644, *, happy_mode=0o755, leaf_mode=0o644):
+def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644, *, happy_mode=0o755, leaf_mode=0o644, policy_mode=0o644):
     packages = root / 'bin/packages'
     packages.mkdir(parents=True)
     (root / '.go-version').write_text(GO_VERSION + '\n')
@@ -48,6 +48,8 @@ def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644, *, ha
         members.update({'docs/'+name:b'doc' for name in ['rollback.md','local-identity.md','password-policy.md']})
         if archive_name.endswith(('-linux-amd64.tar.gz', '-linux-arm64.tar.gz')):
             members['happy-mcp-read-check.py'] = (REPO / 'scripts/happy-mcp-read-check.py').read_bytes()
+            if policy_mode is not None:
+                members['scripts/import-linux-first-policy.py'] = (REPO / 'scripts/import-linux-first-policy.py').read_bytes()
             if leaf_mode is not None:
                 members['scripts/acme-public-leaf.py'] = (REPO / 'scripts/acme-public-leaf.py').read_bytes()
             if layout_mode is not None:
@@ -64,6 +66,8 @@ def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644, *, ha
                     member.mode = layout_mode
                 if name == 'scripts/acme-public-leaf.py':
                     member.mode = leaf_mode
+                if name == 'scripts/import-linux-first-policy.py':
+                    member.mode = policy_mode
                 archive.addfile(member,io.BytesIO(data))
     (packages/'SHA256SUMS').write_text(''.join(hashlib.sha256((packages/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in LEGACY))
     return packages
@@ -540,7 +544,7 @@ def owned_package(helper_dependencies=None, *, arch=ARCH):
         raw_index = (REPO / RETAINED / 'inventory.json').read_bytes()
         tracked_template = (REPO / UNIT_TEMPLATE).read_bytes()
         tracked_scripts = {name: (REPO / 'scripts' / name).read_bytes() for name in
-                           ('check-native-storage-layout.py', 'acme-public-leaf.py', 'happy-mcp-read-check.py')}
+                           ('check-native-storage-layout.py', 'acme-public-leaf.py', 'happy-mcp-read-check.py', 'import-linux-first-policy.py')}
         original = json.loads(raw_index)
         dependencies = {module: record['version'] for module, record in original['modules'].items()}
 
@@ -616,6 +620,24 @@ class NativeOfflineHelp(unittest.TestCase):
                     return b'different' if key == 'acme-public-leaf.py' else tracked(key, commit)
                 with patch.object(build, 'tracked_linux_checker', side_effect=altered):
                     with self.assertRaisesRegex(ValueError, 'ACME public leaf'):
+                        build.inventory(root, NOTICE_VERSION, arch, NOTICE_SOURCE)
+
+    def test_first_policy_importer_uses_the_native_release_commit(self):
+        name = 'scripts/import-linux-first-policy.py'
+        raw = (REPO / name).read_bytes()
+        for arch in ('amd64', 'arm64'):
+            with self.subTest(arch=arch), owned_package(arch=arch) as (root, _, _):
+                inv = build.inventory(root, NOTICE_VERSION, arch, NOTICE_SOURCE)
+                row, = (r for r in inv['payloadFiles'] if r['path'] == name)
+                self.assertEqual((row['mode'], row['size'], row['sha256']),
+                                 (0o644, len(raw), hashlib.sha256(raw).hexdigest()))
+                tracked = build.tracked_linux_checker
+
+                def altered(key, commit):
+                    return b'different' if key == build.POLICY_IMPORTER else tracked(key, commit)
+
+                with patch.object(build, 'tracked_linux_checker', side_effect=altered):
+                    with self.assertRaisesRegex(ValueError, 'policy importer differs'):
                         build.inventory(root, NOTICE_VERSION, arch, NOTICE_SOURCE)
 
     def test_native_help_includes_recovery_commands_for_both_architectures(self):
@@ -705,7 +727,14 @@ class NativeMCPChecker(unittest.TestCase):
                         self.assertEqual(leaf.stat().st_mode & 0o7777, 0o644)
                     else:
                         self.assertFalse(leaf.exists())
-                self.assertEqual(read_storage.call_count, 4)
+                    policy = directory / 'scripts/import-linux-first-policy.py'
+                    if '-linux-' in package:
+                        self.assertEqual(policy.read_bytes(), (REPO / 'scripts/import-linux-first-policy.py').read_bytes())
+                        self.assertEqual(policy.stat().st_mode & 0o7777, 0o644)
+                    else:
+                        self.assertFalse(policy.exists())
+                self.assertEqual(read_storage.call_count, 6)
+                read_storage.assert_any_call('import-linux-first-policy.py', 'HEAD')
                 read_storage.assert_any_call(build.STORAGE_CHECKER, 'HEAD')
                 read_storage.assert_any_call('acme-public-leaf.py', 'HEAD')
         with owned_package() as (root, _, package):
@@ -736,6 +765,14 @@ class NativeMCPChecker(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'ACME public leaf'):
                             verify.verify_legacy(packages / archive)
 
+    def test_portable_policy_importer_is_required_and_not_executable(self):
+        for mode in (None, 0o755):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                packages = make_legacy(pathlib.Path(tmp), policy_mode=mode)
+                for archive in LEGACY[:2]:
+                    with self.assertRaisesRegex(ValueError, 'policy importer'):
+                        verify.verify_legacy(packages / archive)
+
     def test_portable_member_matches_tracked_checker(self):
         with tempfile.TemporaryDirectory() as tmp:
             packages = make_legacy(pathlib.Path(tmp))
@@ -743,6 +780,7 @@ class NativeMCPChecker(unittest.TestCase):
                 hashes = verify.verify_legacy(packages / package)
                 self.assertEqual('happy-mcp-read-check.py' in hashes, '-linux-' in package)
                 self.assertEqual('scripts/check-native-storage-layout.py' in hashes, '-linux-' in package)
+                self.assertEqual('scripts/import-linux-first-policy.py' in hashes, '-linux-' in package)
                 self.assertEqual('scripts/acme-public-leaf.py' in hashes, '-linux-' in package)
             with patch.object(build, 'tracked_mcp_checker', return_value=build.tracked_mcp_checker()), \
                     patch.object(build, 'tracked_linux_checker', return_value=b'changed'):
@@ -907,6 +945,9 @@ class NativeRuntimeNotices(unittest.TestCase):
             (help_member, 'member-and-manifest', 'Native offline help member missing'),
             (help_member, 'changed-member', 'Native offline help bytes or metadata differ'),
             (help_member, 'stale-sidecar', 'Native inventory source/binary/payload/evidence differs'),
+            ('scripts/import-linux-first-policy.py', 'member-and-manifest', 'Native offline help member missing'),
+            ('scripts/import-linux-first-policy.py', 'duplicate-manifest-row', 'Native offline help bytes or metadata differ'),
+            ('scripts/import-linux-first-policy.py', 'changed-member', 'Native offline help bytes or metadata differ'),
             ('scripts/acme-public-leaf.py', 'member-and-manifest', 'Native offline help member missing'),
             ('scripts/acme-public-leaf.py', 'changed-member', 'Native offline help bytes or metadata differ'),
             ('scripts/check-native-storage-layout.py', 'member-and-manifest', 'Native offline help member missing'),

@@ -156,7 +156,13 @@ def verify_legacy(path, candidate_checksum=None):
             require(name in files and files[name].mode == 0o644 and files[name].size == len(leaf)
                     and not files[name].issparse() and hashes[name] == hashlib.sha256(leaf).hexdigest(),
                     'Missing or stale Linux ACME public leaf checker')
+            name = 'scripts/' + build.POLICY_IMPORTER
+            policy = build.tracked_linux_checker(build.POLICY_IMPORTER, 'HEAD')
+            require(name in files and files[name].mode == 0o644 and files[name].size == len(policy)
+                    and not files[name].issparse() and hashes[name] == hashlib.sha256(policy).hexdigest(),
+                    'Missing or stale Linux policy importer')
         else:
+            require('scripts/' + build.POLICY_IMPORTER not in files, 'Unexpected Linux policy importer')
             require(build.MCP_CHECKER not in files, 'Unexpected Linux MCP checker')
             require('scripts/' + build.STORAGE_CHECKER not in files, 'Unexpected Linux storage checker')
             require('scripts/' + build.LEAF_CHECKER not in files, 'Unexpected Linux ACME public leaf checker')
@@ -251,7 +257,8 @@ def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum
                     'Native offline help member missing')
             for name, row in help_rows.items():
                 item = help_members[name]
-                require(records[name] == {k: row[k] for k in ('path', 'sha256', 'size', 'mode')} and
+                require(not item.issparse() and sum(entry['path'] == name for entry in manifest['files']) == 1
+                        and records[name] == {k: row[k] for k in ('path', 'sha256', 'size', 'mode')} and
                         item.size == row['size'] and item.mode == row['mode'] and
                         hashlib.sha256(archive.extractfile(item).read(item.size + 1)).hexdigest() == row['sha256'],
                         'Native offline help bytes or metadata differ: ' + name)

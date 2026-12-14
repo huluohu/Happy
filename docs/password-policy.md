@@ -10,6 +10,30 @@ Start the built service with an explicitly selected private file:
 
 Omitting this flag disables account creation/password writes. A missing, unreadable, malformed or unsafe configured file also disables these writes and emits only a safe diagnostic; it does not prevent existing enrolled sign-in. Role/profile changes retain their separate permissions and approval contract.
 
+## Import a first policy from an offline Linux package
+
+Current Linux amd64 and arm64 portable and native packages include
+`scripts/import-linux-first-policy.py` as 0644 data. Neither packaging nor
+startup runs it. Only after independently checking the release, script,
+installed product and policy pins, as the dedicated non-root service user,
+keep Happy stopped and boot disabled. Use an empty private 0700 data
+directory, a separate 0700 source directory and a 0600 policy. Keep all
+paths under exclusive control; the product opens the source by name.
+From the unpacked release or the selected installed release directory:
+
+```sh
+/usr/bin/python3 -IBS scripts/import-linux-first-policy.py \
+  --happy "$ABSOLUTE_RELEASE/happy" --binary-sha256 "$PRODUCT_SHA256" \
+  --policy /PRIVATE/policy/password-policy.json --policy-sha256 "$POLICY_SHA256" \
+  --data "$EMPTY_DATA" --data-id "$DEV_INO_MOUNT" --confirm import-first-policy-only
+```
+
+Independently record the destination's decimal device, inode and mount ID
+as `DEV:INO:MOUNT_ID` using `stat -c '%d:%i'` and `findmnt -n -o ID -T`
+in the same mount namespace. Requires Python 3.11+, procfs and O_TMPFILE.
+This creates only the policy, never an owner or permission to launch.
+If interrupted, inspect the directory and do not overwrite an existing file.
+
 ## Check a policy before first initialization
 
 Run the read-only check as the same OS user who will use the policy:
