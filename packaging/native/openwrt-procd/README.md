@@ -220,8 +220,14 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py --verify-apks \
 
 ### 异机离线核对两套 25.12 软件源
 
-在另一台受信工作站保留上述双 APK 的三文件目录，再单独复制整个软件源输出目录。
-将双 APK 核对命令的 `--verify-apks` 换为 `--verify-apk-indexes`，保留全部原参数，末尾追加：
+在另一台受信工作站保留生成索引时的原目录结构，再单独复制整个软件源输出目录。
+
+- 双 APK 三文件目录：将 `--verify-apks` 换为 `--verify-apk-indexes`。
+- 若原来用 `--build-indexes` 从四件组生成索引，保留整个 `opkg-24.10/` 子目录。
+  将四件核对命令的 `--verify` 换为 `--verify-indexes`，仍需原两套兼容源工具、独立 IPK 公钥和批准摘要。
+  索引公钥不得与 APK 或 IPK 公钥相同。整组通过才输出两份回执和两个索引的摘要。
+
+两种方式均保留各自核对命令的全部原参数，末尾追加：
 
 ```sh
   --repositories "$RECEIVED_REPOSITORIES" \

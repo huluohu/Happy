@@ -1708,9 +1708,9 @@ class NativeAPKs(unittest.TestCase):
             self.assertNotIn("explicit-placeholder", err.getvalue()+out.getvalue())
             return out.getvalue()
 
-    def retained_indexes(self):
-        options = self.indexes(apks_only=True)
-        result = self.index_cli(options, mode="--build-apk-indexes")
+    def retained_indexes(self, *, apks_only=True):
+        options = self.indexes(apks_only=apks_only)
+        result = self.index_cli(options, mode="--build-apk-indexes" if apks_only else "--build-indexes")
         pins = {line.split()[1]:line.split()[2] for line in result.splitlines()}
         options["repositories"] = options.pop("output").rename(self.root/"moved")
         options.pop("index_signing_key").unlink()
@@ -1720,8 +1720,53 @@ class NativeAPKs(unittest.TestCase):
         self.index_checks.clear()
         return options
 
+    def test_verify_indexes_keeps_both_compatibility_feeds_with_original_pair(self):
+        opts = self.retained_indexes(apks_only=False)
+        for key in ("ipk_public_key_sha256", "ipk_receipt_sha256", "amd64_index_sha256",
+                    "arm64_index_sha256", "tree", "amd64_sha256", "arm64_sha256"):
+            self.index_cli({k: v for k, v in opts.items() if k != key}, mode="--verify-indexes", reject=True)
+            self.index_cli(dict(opts, **{key: "f"*len(opts[key])}), mode="--verify-indexes", reject=True)
+        self.index_cli(dict(opts, index_public_key=opts["ipk_public_key"],
+                            index_public_key_sha256=opts["ipk_public_key_sha256"]),
+                       mode="--verify-indexes", reject=True)
+        self.index_cli(opts, "--index-signing-key", "unused", mode="--verify-indexes", reject=True)
+        self.index_cli(opts, "--output", "unused", mode="--verify-indexes", reject=True)
+        self.index_cli({k: v for k, v in opts.items() if not k.startswith("ipk_")},
+                       mode="--verify-apk-indexes", reject=True)
+        self.index_checks.clear()
+        out = self.index_cli(opts, mode="--verify-indexes")
+        self.assertEqual(out.splitlines(), [
+            "verified_openwrt_pair_sha256 "+opts["receipt_sha256"],
+            "verified_openwrt_ipk_pair_sha256 "+opts["ipk_receipt_sha256"],
+            "verified_openwrt_index_sha256 x86_64 "+opts["amd64_index_sha256"],
+            "verified_openwrt_index_sha256 aarch64_generic "+opts["arm64_index_sha256"]])
+        self.assertEqual(len(set(self.index_checks)), 2)
+        self.assertFalse(self.signs)
+
+    def test_verify_indexes_withdraws_both_results_on_late_ipk_change(self):
+        opts = self.retained_indexes(apks_only=False)
+        feeds = opts["pair"]/"opkg-24.10"
+        for victim in (feeds/"openwrt-ipk-pair.json", feeds/"x86_64/Packages.gz",
+                       feeds/"aarch64_generic/Packages.sig", opts["ipk_public_key"]):
+            def change(_):
+                temp = self.root/"replacement"
+                temp.write_bytes(victim.read_bytes())
+                temp.replace(victim)
+            self.alter = change
+            self.index_checks.clear()
+            self.index_cli(opts, mode="--verify-indexes", reject=True)
+            self.assertEqual(len(set(self.index_checks)), 2)
+            self.assertFalse(self.signs)
+
     def test_readonly_archive_selection_reuses_exact_pair_and_indexes(self):
-        opts = self.retained_indexes()
+        self.check_archive_indexes(apks_only=True)
+
+    def test_readonly_archive_selection_reuses_combined_feeds_and_indexes(self):
+        self.check_archive_indexes(apks_only=False)
+
+    def check_archive_indexes(self, *, apks_only):
+        opts = self.retained_indexes(apks_only=apks_only)
+        command = "--verify-apk-indexes" if apks_only else "--verify-indexes"
         select = dict(opts, imagebuilder_release="25.12.6")
         pins = {}
         for arch, (name, _) in pair.OFFICIAL.items():
@@ -1747,23 +1792,28 @@ class NativeAPKs(unittest.TestCase):
 
         with patch.object(pair, "_zstd_reader", side_effect=io.BytesIO) as decode, \
                 patch.object(pair, "_official_hosts", side_effect=capture):
-            self.index_cli(select, mode="--verify-apk-indexes", reject=True)
+            self.index_cli(select, mode=command, reject=True)
             decode.assert_not_called()
             with patch.dict(pair.OFFICIAL, pins):
                 for wrong in (dict(select, receipt_sha256="e"*64), dict(select, amd64_host=self.root),
                               {k:v for k,v in select.items() if k != "arm64_imagebuilder"}):
-                    self.index_cli(wrong, mode="--verify-apk-indexes", reject=True)
+                    self.index_cli(wrong, mode=command, reject=True)
                 for mode in ("--verify", "--build-apk-indexes", "--build-indexes"):
                     self.index_cli(opts, "--imagebuilder-release", "25.12.6", mode=mode, reject=True)
+                expected = ["verified_openwrt_pair_sha256", opts["receipt_sha256"]]
+                if not apks_only:
+                    self.index_cli(dict(select, ipk_receipt_sha256="d"*64), mode=command, reject=True)
+                    expected.extend(["verified_openwrt_ipk_pair_sha256", opts["ipk_receipt_sha256"]])
                 decode.assert_not_called()
-                self.assertEqual(self.index_cli(pair_only, mode="--verify-apks").split(),
-                                 ["verified_openwrt_pair_sha256", opts["receipt_sha256"]])
-                result = self.index_cli(select, mode="--verify-apk-indexes")
+                mode = "--verify-apks" if apks_only else "--verify"
+                self.assertEqual(self.index_cli(pair_only, mode=mode).split(), expected)
+                result = self.index_cli(select, mode=command)
+                self.assertEqual(result.split()[:len(expected)], expected)
                 self.assertIn("x86_64 "+opts["amd64_index_sha256"], result)
                 self.assertIn("aarch64_generic "+opts["arm64_index_sha256"], result)
                 self.assertEqual(len(set(self.index_checks)), 2)
                 self.index_cli(dict(select, arm64_index_sha256="f"*64),
-                               mode="--verify-apk-indexes", reject=True)
+                               mode=command, reject=True)
         self.assertEqual(len(seen), 6)
         self.assertTrue(all(not p.exists() for p in seen))
         self.assertFalse(self.signs)
