@@ -899,6 +899,25 @@ python3 packaging/native/openwrt-procd/stage-openwrt.py --verify-upgrade \
 确认有停机窗口和完整冷备份后，才由目标管理员换程序；保留 UCI、init 和原状态，不重新登记。
 恢复服务后用原管理员登录并读回已知业务配置。这个归档不安装、不自动回滚，也未在路由器上验收。
 
+### 换程序中断后，只读比对现场副本
+
+换程序前应单独核准并留存原 `/etc/config/happy` 的逐字节 SHA-256，并按上文同时留存新旧程序。
+中断后不要重试覆盖。在管理工作站用同一份批准归档、私有留存目录及重新取得的四份现场副本核对：
+
+```sh
+python3 packaging/native/openwrt-procd/stage-openwrt.py --check-upgrade-state \
+  --archive "$ARM64_UPGRADE_ARCHIVE" --archive-sha256 "$APPROVED_ARCHIVE_SHA256" --target linux-arm64 \
+  --prepared "$NEW_PRIVATE_DIRECTORY" --previous-sha256 "$APPROVED_INSTALLED_SHA256" \
+  --replacement-sha256 "$APPROVED_NEW_ELF_SHA256" --installed-binary "$OBSERVED_HAPPY_BINARY" \
+  --installed-init "$OBSERVED_HAPPY_INIT" --installed-split-reader "$OBSERVED_SPLIT_READER" \
+  --installed-uci "$OBSERVED_HAPPY_UCI" --previous-uci-sha256 "$APPROVED_PREVIOUS_UCI_SHA256"
+```
+
+使用原非 root 账号、各自独立且无链接的绝对路径。UCI 副本最多 64 KiB，注释或换行变化也会拒绝。
+成功时 `observedProgram` 为 `previous`（原程序）或 `replacement`（新程序）。只比对文件内容，
+不能区分从未替换与已换回相同字节，也不证明现场运行版本、未提交的 UCI 变更、状态兼容性或恢复成功。
+缺失或不符时先人工核查。命令不写配置、不启停服务，也不授予安装或回滚许可。
+
 ## 选用单独的持久盘
 
 1. 在目标上通过 OpenWrt 自己的挂载管理，将为 Happy 准备的可写 ext4 文件系统完整挂载到

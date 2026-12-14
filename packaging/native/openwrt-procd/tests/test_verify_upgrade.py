@@ -225,6 +225,85 @@ class UpgradeVerification(unittest.TestCase):
                                  [0o700, 0o700, 0o600])
                 self.assertEqual(self.archive.read_bytes(), before)
 
+    def check_state(self, **overrides):
+        import contextlib
+        import io
+        import json
+        import sys
+        values = dict(target="linux-amd64", archive=self.archive, archive_sha256=self.approved,
+                      prepared=self.root/"ready", previous_sha256=digest(executable(62)),
+                      replacement_sha256=digest(executable(62) + b"new"), installed_binary=self.installed,
+                      installed_init=self.init, installed_split_reader=self.reader,
+                      installed_uci=self.uci, previous_uci_sha256=self.config_pin)
+        values.update(overrides)
+        argv = ["stage-openwrt.py", "--check-upgrade-state"]
+        for key, value in values.items():
+            argv.extend(["--" + key.replace("_", "-"), str(value)])
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()) as result:
+            stage.main()
+        return json.loads(result.getvalue())
+
+    def retained_pair(self):
+        self.uci = self.root / "copied-uci"
+        self.uci.write_bytes((stage.ROOT / "files" / "happy.config").read_bytes())
+        self.config_pin = digest(self.uci.read_bytes())
+        self.prepare(extra=["--retain-previous-sha256", digest(self.installed.read_bytes())])
+
+    def test_read_only_upgrade_state_before_and_after_replacement(self):
+        self.retained_pair()
+        for generation, raw in (("previous", executable(62)), ("replacement", executable(62) + b"new")):
+            self.installed.write_bytes(raw)
+            before = {p: stage.input_stamp(p.lstat()) for p in [self.uci, *self.root.rglob("*")]}
+            result = self.check_state()
+            self.assertEqual(result["observedProgram"], generation)
+            self.assertEqual(result["installedBinarySha256"], digest(raw))
+            self.assertEqual(result["previousBinarySha256"], digest(executable(62)))
+            self.assertEqual(result["installedUciSha256"], self.config_pin)
+            self.assertEqual(result["deviceQualification"], "not-run")
+            self.assertEqual(before, {p: stage.input_stamp(p.lstat()) for p in [self.uci, *self.root.rglob("*")]})
+
+    def test_upgrade_state_needs_complete_independent_inputs(self):
+        self.retained_pair()
+        out = self.root/"ready"
+        for overrides in (dict(previous_sha256=digest(executable(62) + b"new")),
+                          dict(replacement_sha256="a"*64), dict(archive_sha256="0"*64),
+                          dict(previous_uci_sha256=digest(self.uci.read_bytes() + b"\n")),
+                          dict(target="linux-arm64"),
+                          dict(installed_binary=out/"previous"/"happy"),
+                          dict(installed_binary=out/"payload"/"happy")):
+            with self.subTest(overrides=overrides), self.assertRaises(SystemExit) as err:
+                self.check_state(**overrides)
+            self.assertEqual(err.exception.code, 1)
+        self.installed.write_bytes(executable(62) + b"other")
+        with self.assertRaises(SystemExit):
+            self.check_state()
+        self.installed.write_bytes(executable(62))
+        for name in ("payload", "previous"):
+            path = out/name/"happy"
+            old = path.read_bytes()
+            path.write_bytes(old + b"other")
+            with self.assertRaises(SystemExit):
+                self.check_state()
+            path.write_bytes(old)
+        (out/"previous").chmod(0o755)
+        with self.assertRaises(SystemExit):
+            self.check_state()
+
+    def test_upgrade_state_rechecks_evidence_after_final_read(self):
+        self.retained_pair()
+        read = stage.read_input
+        def changed(path, *args, **kwargs):
+            data = read(path, *args, **kwargs)
+            if path == self.uci:
+                item = self.root/"ready"/"previous"/"happy"
+                item.rename(item.with_name("saved"))
+                item.symlink_to("saved")
+            return data
+        with mock.patch.object(stage, "read_input", changed), self.assertRaises(SystemExit) as err:
+            self.check_state()
+        self.assertEqual(err.exception.code, 1)
+
     def test_optional_previous_is_the_same_verified_copy_for_both_targets(self):
         import json
         for target, machine in stage.MACHINES.items():

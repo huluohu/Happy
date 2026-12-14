@@ -235,6 +235,51 @@ def _checked_upgrade(archive, approved_archive, target, installed_binary, instal
     return receipt, payload, observed, installed
 
 
+def check_upgrade_state(archive, approved_archive, target, installed_binary, installed_init,
+                        installed_split_reader, prepared, previous, replacement, installed_uci, previous_uci):
+    """Compare snapshots only. No process, state compatibility or rollback decision."""
+    if not all(SHA256.fullmatch(s) for s in (previous, replacement, previous_uci)) or previous == replacement:
+        raise ValueError("expected distinct program pins and an approved pre-upgrade UCI digest")
+    prior = prepared / "previous" / "happy"
+    candidate = prepared / "payload" / "happy"
+    files = (prior, candidate, archive, installed_binary, installed_init, installed_split_reader, installed_uci)
+    directories = []
+    owner = os.geteuid()
+    for path, names in ((prepared, {"payload", "previous"}), (prior.parent, {"happy"}),
+                        (candidate.parent, {"happy"})):
+        info = path.lstat()
+        if (not path.is_absolute() or not stat.S_ISDIR(info.st_mode) or path.resolve(strict=True) != path
+                or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != owner or set(os.listdir(path)) != names):
+            raise ValueError("expected the exact private retained upgrade directory")
+        directories.append((path, input_stamp(info)))
+    pins = {}
+    for path in files:
+        info = path.lstat()
+        if (not path.is_absolute() or not stat.S_ISREG(info.st_mode) or path.resolve(strict=True) != path
+                or info.st_nlink != 1 or (info.st_dev, info.st_ino) in pins
+                or (path in (prior, candidate) and (info.st_uid != owner or stat.S_IMODE(info.st_mode) != 0o600))):
+            raise ValueError("expected distinct canonical copies and private retained programs")
+        pins[info.st_dev, info.st_ino] = (path, input_stamp(info))
+    receipt, payload, observed, old = _checked_upgrade(
+        archive, approved_archive, target, prior, installed_init, installed_split_reader)
+    if (receipt["installedBinarySha256"] != previous or receipt["replacementBinarySha256"] != replacement
+            or read_input(candidate, MAX_BINARY, observed=observed) != payload):
+        raise ValueError("retained pair does not match approved upgrade")
+    current = read_input(installed_binary, MAX_BINARY, observed=observed)
+    if current != old and current != payload:
+        raise ValueError("observed program is neither approved generation")
+    config = read_input(installed_uci, 65536, observed=observed)
+    if hashlib.sha256(config).hexdigest() != previous_uci:
+        raise ValueError("observed UCI bytes differ from the pre-upgrade configuration")
+    if (set(observed) != set(pins.values())
+            or any(input_stamp(path.lstat()) != pin or path.resolve(strict=True) != path
+                   for path, pin in observed + directories)):
+        raise ValueError("upgrade evidence changed during comparison")
+    receipt.update(previousBinarySha256=previous, installedBinarySha256=hashlib.sha256(current).hexdigest(),
+                   installedUciSha256=previous_uci, observedProgram="previous" if current == old else "replacement")
+    return receipt
+
+
 def prepare_upgrade(archive, approved_archive, target, installed_binary, installed_init,
                     installed_split_reader, replacement, output, *, retain_previous=None):
     """Publish only the already-checked in-memory programs, never tar-supplied paths."""
@@ -369,16 +414,25 @@ class SingleInput(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def verify_main(argv, *, prepare=False):
+def verify_main(argv, *, prepare=False, check=False):
     option = "--prepare-upgrade" if prepare else "--verify-upgrade"
     description = ("Stage the verified replacement and optionally the previous program; never install either."
                    if prepare else "Verify an OpenWrt upgrade and copied installed files without extracting.")
+    if check:
+        option = "--check-upgrade-state"
+        description = "Compare copied program and UCI against an approved retained upgrade; do not install."
     parser = argparse.ArgumentParser(description=description, prog="stage-openwrt.py " + option, allow_abbrev=False)
     if prepare:
         parser.add_argument("--replacement-sha256", action=SingleInput, required=True)
         parser.add_argument("--retain-previous-sha256", action=SingleInput,
                             help="Also keep previous/happy using a separately approved predecessor digest")
         parser.add_argument("--output", action=SingleInput, required=True, type=Path)
+    if check:
+        parser.add_argument("--prepared", action=SingleInput, required=True, type=Path)
+        parser.add_argument("--previous-sha256", action=SingleInput, required=True)
+        parser.add_argument("--replacement-sha256", action=SingleInput, required=True)
+        parser.add_argument("--installed-uci", action=SingleInput, required=True, type=Path)
+        parser.add_argument("--previous-uci-sha256", action=SingleInput, required=True)
     parser.add_argument("--archive", action=SingleInput, required=True, type=Path)
     parser.add_argument("--archive-sha256", action=SingleInput, required=True)
     parser.add_argument("--target", action=SingleInput, required=True, choices=sorted(MACHINES))
@@ -389,9 +443,14 @@ def verify_main(argv, *, prepare=False):
     try:
         inputs = (args.archive, args.archive_sha256, args.target, args.installed_binary,
                   args.installed_init, args.installed_split_reader)
-        result = (prepare_upgrade(*inputs, args.replacement_sha256, args.output,
-                                  retain_previous=args.retain_previous_sha256)
-                  if prepare else verify_upgrade(*inputs))
+        if check:
+            result = check_upgrade_state(*inputs, args.prepared, args.previous_sha256, args.replacement_sha256,
+                                         args.installed_uci, args.previous_uci_sha256)
+        elif prepare:
+            result = prepare_upgrade(*inputs, args.replacement_sha256, args.output,
+                                     retain_previous=args.retain_previous_sha256)
+        else:
+            result = verify_upgrade(*inputs)
     except (OSError, ValueError) as error:
         parser.exit(1, f"OpenWrt upgrade verification rejected: {error}\n")
     print(json.dumps(result, sort_keys=True))
@@ -399,6 +458,9 @@ def verify_main(argv, *, prepare=False):
 
 def main():
     import sys
+    if sys.argv[1:2] == ["--check-upgrade-state"]:
+        verify_main(sys.argv[2:], check=True)
+        return
     if sys.argv[1:2] in (["--verify-upgrade"], ["--prepare-upgrade"]):
         verify_main(sys.argv[2:], prepare=sys.argv[1] == "--prepare-upgrade")
         return
