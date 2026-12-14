@@ -52,6 +52,27 @@ const readGate = new ReadEpoch(),
 let alive = true,
   edited = false,
   key = "";
+// Keep an already submitted review across a refresh; its reply may arrive
+// after the state change. Never use an aggregate job as a profile receipt.
+let submitted:
+  | {
+      id: string;
+      session: string | undefined;
+      owner: string | undefined;
+      username: string;
+      recheck?: boolean;
+    }
+  | undefined;
+function canRecheck() {
+  return (
+    !!submitted?.recheck &&
+    submitted.id === uncertain.value &&
+    !!submitted.session &&
+    !!submitted.owner &&
+    submitted.session === props.state.sessionStamp &&
+    submitted.owner === props.state.ownerStamp
+  );
+}
 let focusGeneration = 0;
 function focusChanged(event: FocusEvent) {
   if (event.target !== document.body) focusGeneration++;
@@ -128,7 +149,7 @@ function report(e: unknown) {
 }
 function invalidate() {
   previewGate.invalidate();
-  if (!uncertain.value) plan.value = null;
+  if (!uncertain.value && !submitted) plan.value = null;
 }
 watch(
   [busy, uncertain, plan],
@@ -160,7 +181,8 @@ watch(
       active &&
       props.state.canEditProfile === true &&
       !reading.value &&
-      (!profile.value ||
+      (canRecheck() ||
+        !profile.value ||
         profile.value.identityVersion !== props.state.identityVersion)
     )
       void read();
@@ -185,6 +207,7 @@ function settleFromProfile(value: ProfileState) {
   if (original.length !== 1) return;
   const result = original[0]?.status;
   if (result !== "succeeded" && result !== "failed") return;
+  submitted = undefined;
   uncertain.value = "";
   plan.value = null;
   notice.value = result;
@@ -192,8 +215,18 @@ function settleFromProfile(value: ProfileState) {
   if (result === "succeeded") edited = false;
   emit("receipt", "");
 }
-async function read() {
+async function read(manual = false) {
   if (!props.active || props.state.canEditProfile !== true) return;
+  // An explicit refresh may revalidate this same account after session renewal;
+  // background work must not cross the submitting session.
+  if (
+    submitted &&
+    (submitted.owner !== props.state.ownerStamp ||
+      (!manual && submitted.session !== props.state.sessionStamp))
+  )
+    return;
+  const pending = uncertain.value;
+  if (submitted && pending) submitted.recheck = false;
   const request = readGate.begin();
   const sessionStamp = props.state.sessionStamp;
   const ownerStamp = props.state.ownerStamp;
@@ -213,7 +246,12 @@ async function read() {
       value.identityVersion < (props.state.identityVersion ?? 0)
     )
       return;
-    settleFromProfile(value);
+    if (
+      submitted &&
+      (submitted.owner !== ownerStamp || submitted.username !== value.username)
+    )
+      return;
+    if (pending && pending === uncertain.value) settleFromProfile(value);
     profile.value = value;
     if (!edited) {
       name.value = value.displayName;
@@ -248,7 +286,7 @@ async function discardDraft() {
 }
 async function refresh() {
   emit("refresh");
-  await read();
+  await read(true);
 }
 async function prepare() {
   if (held.value || !profile.value) return;
@@ -322,6 +360,12 @@ async function execute() {
   let focusTarget = "";
   busy.value = true;
   error.value = "";
+  submitted = {
+    id,
+    session: props.state.sessionStamp,
+    owner: props.state.ownerStamp,
+    username: plan.value.before.username,
+  };
   emit("receipt", id);
   try {
     const job = await api<unknown>("account/profile-execute", {
@@ -335,6 +379,7 @@ async function execute() {
       uncertain.value = id;
       error.value = "outcome_unknown";
     } else {
+      submitted = undefined;
       notice.value = outcome;
       plan.value = null;
       emit("receipt", "");
@@ -353,6 +398,7 @@ async function execute() {
     )
       uncertain.value = id;
     else {
+      submitted = undefined;
       plan.value = null;
       emit("receipt", "");
     }
@@ -360,6 +406,10 @@ async function execute() {
   } finally {
     if (alive) {
       busy.value = false;
+      // Do not wait for another identity-version change or resend the rename.
+      if (submitted && submitted.id === uncertain.value)
+        submitted.recheck = true;
+      if (canRecheck()) void read();
       if (focusTarget) await restoreReviewFocus(focus, focusTarget);
     }
   }
