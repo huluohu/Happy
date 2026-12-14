@@ -10,9 +10,25 @@ import { click, harness } from "./auth-static-harness.ts";
 import {
   ownedFolderCopy,
   ownedMoveCopy,
+  ownedSingleMoveCopy,
 } from "../src/owned-folders-locales.ts";
 
 for (const mode of [
+  "receipt file",
+  "receipt folder",
+  "receipt switched",
+  "receipt folder switched",
+  "receipt missing",
+  "receipt switched source",
+  "receipt switched medium",
+  "receipt marked after legacy",
+  "receipt legacy",
+  "receipt retry",
+  "receipt retry switched",
+  "receipt retry missing",
+  "receipt retry legacy",
+  "receipt retry navigate",
+  "receipt delayed owner",
   "file",
   "folder",
   "namesake",
@@ -35,7 +51,11 @@ for (const mode of [
   "hold",
   "owner",
 ]) {
-  test("lost move: explicit read only / " + mode, async (t) => {
+  const acknowledged = mode.startsWith("receipt ");
+  const label = acknowledged
+    ? "confirmed move / "
+    : "lost move: explicit read only / ";
+  test(label + mode, async (t) => {
     const host = harness(async () => assert.fail("unexpected network"));
     const root = { id: "root", parent: "", name: "root", revision: 3 };
     const from = {
@@ -60,7 +80,20 @@ for (const mode of [
       sha256: "a".repeat(64),
       trashed: false,
     };
-    const directory = mode === "folder";
+    const directory = mode.includes("folder");
+    const retry = mode.includes("retry");
+    const switched =
+      mode.includes("switched") ||
+      mode.endsWith("missing") ||
+      mode === "receipt marked after legacy";
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reached!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
     let writes = 0;
     const reads: string[] = [];
     const oldFetch = globalThis.fetch;
@@ -78,6 +111,15 @@ for (const mode of [
             directory ? "/folders/move" : "/folders/move-file",
           ),
         );
+        if (acknowledged)
+          return new Response(
+            JSON.stringify(
+              directory
+                ? { ...folder, parent: to.id, revision: 2 }
+                : { ...file, revision: 2 },
+            ),
+            { headers: { "Content-Type": "application/json" } },
+          );
         if (mode === "denied")
           return new Response(JSON.stringify({ code: "files_forbidden" }), {
             status: 403,
@@ -92,20 +134,38 @@ for (const mode of [
         target = id === to.id;
       const current = source ? from : target ? to : root;
       const after = !!writes;
+      if (after && reads.length === 5) {
+        if (retry) throw new TypeError("lost first read");
+        if (mode === "receipt delayed owner") {
+          reached();
+          await delayed;
+        }
+        if (mode.endsWith("switched"))
+          await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      const firstRead = after && reads.length === (retry ? 6 : 5);
+      const legacy =
+        mode.endsWith("legacy") &&
+        (!after || mode !== "receipt marked after legacy");
       const header =
-        mode === "missing"
+        legacy || (firstRead && mode.endsWith("missing")) || mode === "missing"
           ? ""
           : mode === "malformed"
             ? "bad"
             : (after &&
-                  (mode === "rotation" ||
+                  ((firstRead && mode.endsWith("switched")) ||
+                    mode === "rotation" ||
                     (mode === "late rotation" && source))) ||
-                (mode === "relinked" && source && !after)
+                ((mode === "relinked" || mode === "receipt switched source") &&
+                  source &&
+                  !after)
               ? "b".repeat(64)
               : "c".repeat(64);
       return new Response(
         JSON.stringify({
-          ...(mode === "profile" && target && after
+          ...((mode === "profile" || mode === "receipt switched medium") &&
+          target &&
+          after
             ? { mountedMedia: "mounted-media-v1" }
             : {}),
           current: {
@@ -207,7 +267,52 @@ for (const mode of [
     await click(button(ownedFolderCopy.en.up));
     await click(button(to.name));
     await click(byID("owned-folder-review"));
-    await click(byID("owned-folder-confirm"));
+    const confirming = click(byID("owned-folder-confirm"));
+    if (mode === "receipt delayed owner") {
+      await reading;
+      mount.props.scope = "other";
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      release();
+    }
+    await confirming;
+    if (acknowledged) {
+      const shows = (text: string) => host.nodes().some((n) => n.text === text);
+      const moved = () =>
+        shows(ownedMoveCopy.en.moved) ||
+        shows(ownedSingleMoveCopy.en.fileMoved);
+      const receipt = () => shows(ownedSingleMoveCopy.en.fileMoveReceipt);
+      assert.deepEqual(reads.slice(4), [to.id]);
+      if (retry) {
+        assert.ok(!moved() && !receipt());
+        if (mode === "receipt retry navigate") {
+          await click(byID("owned-folders-toggle"));
+          await click(byID("owned-folders-toggle"));
+          await click(button(to.name));
+          assert.deepEqual(reads.slice(5), ["root", to.id]);
+        } else {
+          await click(button(ownedFolderCopy.en.refresh));
+          assert.deepEqual(reads.slice(5), [to.id]);
+        }
+      }
+      assert.equal(
+        moved(),
+        !retry && !switched && mode !== "receipt delayed owner",
+      );
+      assert.equal(
+        receipt(),
+        retry && !switched && mode !== "receipt retry navigate",
+      );
+      if (switched) {
+        assert.ok(shows(ownedMoveCopy.en.moveUnknown));
+        await click(button(ownedFolderCopy.en.refresh));
+        assert.ok(!moved() && !receipt());
+      }
+      assert.equal(writes, 1);
+      assert.ok(
+        !host.nodes().some((n) => n.props.id === "owned-folder-confirm"),
+      );
+      return;
+    }
     assert.equal(writes, 1);
     assert.deepEqual(reads, ["root", from.id, "root", to.id]);
     assert.ok(

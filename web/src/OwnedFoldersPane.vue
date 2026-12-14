@@ -835,12 +835,21 @@ async function observeMove(
   return live() && follows(source, original) && absent(original);
 }
 
+// A receipt belongs to the library reviewed before the move. Legacy listings
+// without a marker still match each other, never a marked enrollment.
+type MoveLibrary = Pick<FolderView, "observation" | "mountedMedia">;
+function sameMoveLibrary(before: MoveLibrary, after: MoveLibrary) {
+  return (
+    before.observation === after.observation &&
+    before.mountedMedia === after.mountedMedia
+  );
+}
+
 // Only a validated move-file response can create this one-use reminder.
 // A later GET cannot identify the physical volume or prove a lost POST.
-let acknowledgedMove: {
+let acknowledgedMove: MoveLibrary & {
   scope: string;
   folder: Folder;
-  mountedMedia: FolderView["mountedMedia"];
   version: number;
   generation: number;
   item: FileItem;
@@ -856,6 +865,11 @@ function forgetMoveReceipt() {
 }
 function showMoveReceipt(next: FolderView) {
   const result = acknowledgedMove;
+  if (result && !sameMoveLibrary(result, next)) {
+    status.value = "moveUnknown";
+    needsRead.value = true;
+    return;
+  }
   if (
     result &&
     result.scope === props.scope &&
@@ -867,7 +881,6 @@ function showMoveReceipt(next: FolderView) {
     next.current.name === result.folder.name &&
     next.current.parent === result.folder.parent &&
     next.current.revision === result.folder.revision + 1 &&
-    next.mountedMedia === result.mountedMedia &&
     next.version === result.version + 1 &&
     next.generation === result.generation + 1 &&
     next.items.some(
@@ -986,6 +999,7 @@ async function load(
     | "trashed"
     | "restored" = "",
   expected?: FileItem | Folder,
+  moveSource?: MoveLibrary,
 ) {
   const scope = props.scope;
   if (!scope || !opened.value || working.value) return;
@@ -1012,6 +1026,8 @@ async function load(
     previous &&
     previous.current.id === id &&
     saved === "fileMoved" &&
+    moveSource &&
+    sameMoveLibrary(moveSource, previous) &&
     expected &&
     !("parent" in expected) &&
     props.canCreate &&
@@ -1020,6 +1036,7 @@ async function load(
     acknowledgedMove = {
       scope,
       folder: { ...previous.current },
+      observation: previous.observation,
       mountedMedia: previous.mountedMedia,
       version: previous.version,
       generation: previous.generation,
@@ -1099,7 +1116,12 @@ async function load(
     }
     if (
       expected &&
-      (((saved === "trashed" || saved === "restored") && !matchesTrash(next)) ||
+      (((saved === "fileMoved" || saved === "moved") &&
+        (!moveSource ||
+          !previous ||
+          !sameMoveLibrary(moveSource, previous) ||
+          !sameMoveLibrary(previous, next))) ||
+        ((saved === "trashed" || saved === "restored") && !matchesTrash(next)) ||
         !("parent" in expected
           ? next.children.some(
               (folder) =>
@@ -1441,6 +1463,7 @@ async function confirmMove() {
       true,
       movedFile ? "fileMoved" : "moved",
       movedFile ?? movedFolder,
+      choice.from,
     );
 }
 async function confirmUpload(continuing = false) {
