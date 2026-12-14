@@ -804,12 +804,43 @@ the live data. This command neither extracts nor restores files, cannot be
 used for a different binary, missing directories or a changed registration,
 and does not reserve the installation after exit.
 
+### Rehearse two empty destinations with a retained V2 backup
+
+Use the same installed package and both original disks. Stop Happy and withdraw
+manual launch first. Retain the original approved app and store IDs as above.
+Independently approve two **empty** private 0700 package-owned writable mount
+roots on separate ext4, f2fs or btrfs filesystems, distinct from both sources
+and the backup. Neither may be a DSM package directory, contain a submount or
+overlap the other paths. For each, record decimal `DEV:INO:MOUNT_ID`: the
+device and inode followed by the numeric mount ID from the same Linux mount
+namespace. Validate the actual storage independently; separate filesystem
+identities do not establish separate physical disks or encryption. Do not
+substitute newly observed IDs when an approval no longer matches.
+
+```sh
+/usr/bin/python3 -IBS "$tool" restore-preflight-v2 \
+  --binary-sha256 "$APPROVED_ELF_SHA256" --tool-sha256 "$APPROVED_TOOL_SHA256" \
+  --lifecycle-sha256 "$APPROVED_LIFECYCLE_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$V2_RECEIPT_SHA256" \
+  --app-id "$APP_ID" --store-id "$STORE_ID" \
+  --candidate-app "$EMPTY_APP" --candidate-app-id "$APP_MOUNT_IDENTITY" \
+  --candidate-store "$EMPTY_STORE" --candidate-store-id "$STORE_MOUNT_IDENTITY"
+```
+
+`matched-v2 no-restore-needed no-restore-authority` means the retained state
+and library matched both archived byte streams and the V2 inventory. No
+restore was needed for that comparison. The command also checked both empty
+destinations under locks. It does not authenticate the old owner, write any
+files, reserve the targets, grant recovery or activate data. A refusal is not
+permission to overwrite anything. Keep Happy stopped for independent review.
+
 ### Prepare two inactive copies from intact originals (optional)
 
 This is an offline copy rehearsal, **not** a command for switching service
 roots. Both original filesystems, the current registration and live files
 must still match the backup. This cannot recover lost or damaged disks.
-First pass the preflight above and keep Happy stopped with launch
+First pass the V1 `restore-preflight` and keep Happy stopped with launch
 authorization withdrawn. Provide two additional, empty, private (0700)
 package-user-owned directories, each on its own protected encrypted
 filesystem, separate from both live filesystems and the backup. Verify the

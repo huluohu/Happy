@@ -97,6 +97,43 @@ def check_media_mount(app, root):
     require(found)
 
 
+def empty_rehearsal_mounts(candidates, hold, app, var, target, media, vault, filesystem):
+    # No adoption of caller-selected folders, no creation or writes. The
+    # supplied mount IDs come from a separate approval in this namespace.
+    require(set(candidates) == {"app", "store"})
+    excluded = [var, target, media, vault]
+    retained = {}
+    for path, expected in candidates.values():
+        require(path.is_absolute() and path.resolve(strict=True) == path and all(
+            path != old and path not in old.parents and old not in path.parents for old in excluded))
+        excluded.append(path)
+        retained[path] = hold(path), expected
+
+    def inspect():
+        devices = {p.stat().st_dev for p in (app, media, vault)}
+        stamps, mounts = {}, set()
+        for path, (fd, expected) in retained.items():
+            check_media_mount(app, path)
+            info = os.fstat(fd)
+            mount = filesystem(fd)
+            mounts.add(mount)
+            require(f"{info.st_dev}:{info.st_ino}:" + mount.decode("ascii") == expected
+                    and not os.listdir(fd) and path.resolve(strict=True) == path)
+            # A newly mounted alias can have the very same device and inode.
+            current = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                require(filesystem(current) == mount and os.path.samestat(info, os.fstat(current)))
+            finally:
+                os.close(current)
+            stamps[path] = launch_identity(info)
+            devices.add(info.st_dev)
+        require(len(devices) == 5)
+        require(len(mounts) == 2)
+        return stamps
+
+    return inspect
+
+
 def decode_enrollment(raw):
     registration = json.loads(raw)
     require(type(registration) is dict)

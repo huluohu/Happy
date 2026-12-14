@@ -584,6 +584,70 @@ else:
         self.command.write_text(self.fixture)
         self.run_tool(ok=True)
 
+    def test_v2_rehearsal_binds_live_ids_and_only_checks_empty_targets(self):
+        self.cold_fixture(keep_installed=True)
+        left, right = (self.f.base/n for n in ("empty-app", "empty-store"))
+        for path in (left, right):
+            path.mkdir(mode=0o700)
+
+        def identity(path):
+            st = path.stat()
+            return f"{st.st_dev}:{st.st_ino}"
+
+        opts = ["--app-id", identity(self.f.app), "--store-id", identity(self.store),
+                "--candidate-app", str(left), "--candidate-app-id", identity(left)+":41",
+                "--candidate-store", str(right), "--candidate-store-id", identity(right)+":52"]
+
+        def check(extra=opts, ok=False):
+            p = subprocess.run([sys.executable, "-IBS", str(self.command), "restore-preflight-v2",
+                                *self.compare_args, *extra], env={}, capture_output=True, timeout=10)
+            self.assertEqual(p.returncode, 0 if ok else 1, p.stderr)
+            self.assertNotIn(str(self.f.base).encode(), p.stderr)
+            expected = "matched-v2 no-restore-needed no-restore-authority "+self.pin+"\n"
+            self.assertEqual(p.stdout, expected.encode() if ok else b"")
+
+        # Real same-device destinations are not independent mounts.
+        grant = self.f.app/"enable"
+        saved = grant.rename(self.f.base/"saved-grant")
+        check()
+        saved.rename(grant)
+        # Substitute only the mount/device geometry. All contents, locks,
+        # identities, installed-tool pins and CLI parsing stay on the real paths.
+        script = self.command.with_name("lifecycle.py")
+        source = script.read_text().replace('check_media_mount(app, path)',
+            'folder(path, {os.getuid()}, 0o700)').replace('require(len(devices) == 5)',
+            'require(len(devices) == 1)').replace("mount = filesystem(fd)",
+            'filesystem = lambda n: b"41" if os.fstat(n).st_ino == '+str(left.stat().st_ino)+' else b"52"\n'
+            '            mount = filesystem(fd)')
+        script.write_text(source)
+        self.compare_args[self.compare_args.index("--lifecycle-sha256")+1] = sha(script.read_bytes())
+        check()  # grant is still present
+        grant.rename(saved)
+        check(ok=True)
+        for i in (1, 3, 7, 11):
+            other = opts.copy()
+            other[i] += "0"
+            check(other)
+        check(opts+["--confirm", "prepare-private-plaintext"])
+        check(opts[:9]+[str(left)]+opts[10:])
+        for path in (left, right):
+            occupied = path/"present"
+            occupied.mkdir()
+            check()
+            occupied.rmdir()
+            outside = path.rename(path.with_suffix(".retained"))
+            path.mkdir(mode=0o700)
+            check()
+            path.rmdir()
+            outside.rename(path)
+        for path in (self.f.app/"state.json", self.store/BLOB, self.pair/"media.tar"):
+            prior = path.read_bytes()
+            path.write_bytes(prior+b"x")
+            check()
+            path.write_bytes(prior)
+        check(ok=True)
+        self.assertFalse(list(left.iterdir()) or list(right.iterdir()) or grant.exists())
+
     def test_compare_v2_held_live_pair_read_only(self):
         self.cold_fixture(keep_installed=True)
         def snapshot():

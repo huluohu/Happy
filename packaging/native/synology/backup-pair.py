@@ -1,46 +1,34 @@
 #!/usr/bin/env python3
 """Private stopped DSM pair: create or compare with the same stopped sources.
 
-As Happy, check installed tools independently, omit SYNOPKG_* and pin
---tool-sha256 PIN --lifecycle-sha256 PIN. Use a separate private encrypted
-0700 backup parent (IDs: decimal DEV:INO). Keep app state and TLS keys secret,
-receipt pins independent. See README.md for installed actions. V1 prepare-restore
-needs healthy originals. No copy allows launch.
-create-v2 and compare-v2 use stopped originals. Before replacement, withdraw
-manual launch. For seal-upgrade-v2 then compare-upgrade-v2 add to compare-v2:
---prior-binary-sha256 PIN --next-binary-sha256 PIN. Retain the seal separately
-for --upgrade-sha256 PIN on compare. Not upgrade consent.
-verify-cold-v2: use compare arguments with separately approved retained tool,
-no --lifecycle-sha256. To recheck final inactive bytes only (not catalog,
-owner or readiness), add both originally approved private parents and IDs:
---candidate-app DIR --candidate-app-id DEV:INO --candidate-store DIR
---candidate-store-id DEV:INO. prepare-cold-v2 adds --confirm prepare-inactive-cold-v2.
-For original V1 pairs, prepare-cold-v1 uses the same pins and destinations with
---confirm prepare-inactive-cold-v1. No resume, V2 proof, activation or restore.
-For resumable publication, stage-cold-v2 then finish-inactive-v2 each
-require --journal-dir DIR --journal-id DEV:INO. Finish additionally
-requires the separately retained --journal-sha256 PIN.
-stage-cold-v2 --emit-pending-review prints a pending token to stderr.
---emit-final-review instead prints both tokens before publication. Retain
-separately. For finish-staged-checkpoint-v2 omit emit flags and confirm
---confirm publish-checkpoint-only. For pending only use --pending-id DEV:INO
---pending-review-sha256 PIN. For a lost reply after publication use only
---final-review-sha256 PIN from final-review-v1. Neither moves candidates.
-inspect-inactive-v2: finish arguments except --confirm. Reports names, not
-durability. Optionally add ALL three catalog flags below for both readers
-under the checkpoint locks, including interrupted and returned copies.
-To return only these offline copies to staged names, use return-inactive-v2
-with finish inputs and --confirm return-inactive-to-staged-only. Keep the
-same tool, paths, checkpoint and independent pins. Inspect after interruption.
-Neither direction activates data. A past finish digest is not current status.
-verify-inactive-v1 and verify-inactive-v2 take the corresponding prepare-cold
-inputs without --confirm. Also supply --catalog-product /private/release/happy
---catalog-product-id DEV:INO for the original approved product on independent
-read-only native media with fs-verity already enforced. For both V2
-checks optionally add --next-catalog-product PATH DEV:INO SHA256 for another
-independently approved Happy release on equivalent media. Both catalog readers
-receive the same binding and index, never application state or filesystem paths.
-This does not migrate data, transfer authority, approve an upgrade or restore.
+As stopped Happy outside callbacks, pin --tool-sha256, --lifecycle-sha256,
+the binary, registration and original receipt separately. Keep both plaintext
+archives in a private encrypted 0700 parent. See README.md for argument sets.
+V1 prepare-restore requires healthy originals. restore-preflight-v2 checks
+both original DEV:INO IDs and both empty candidate DEV:INO:MOUNT_ID approvals
+without writing. Neither a match nor a copy authorizes recovery or launch.
+
+create-v2 and compare-v2 use intact sources. Withdraw manual launch before
+seal-upgrade-v2 and compare-upgrade-v2; supply both prior and next binary pins,
+and retain the seal for --upgrade-sha256. No migration or rollback authority.
+
+Cold commands use the reviewed tool without --lifecycle-sha256. verify-cold-v2
+with candidate paths and IDs compares bytes only. prepare-cold-v1/v2 require
+--confirm prepare-inactive-cold-v1/v2. V1 cannot resume or issue V2 evidence.
+For resumable V2 copies, use stage-cold-v2 with a separate private journal
+and retain the digest independently for --journal-sha256. --emit-pending-review
+prints a pending token to stderr; --emit-final-review prints both tokens.
+With retained prior review only, finish-staged-checkpoint-v2 confirms the
+checkpoint, never moves a copy. inspect-inactive-v2 reports current names,
+not durability. Only finish-inactive-v2 publishes both inactive names;
+return-inactive-v2 moves copies back to staged names. Keep matching original
+pins, paths and journal. Inspect after interruption; no automatic cleanup.
+
+verify-inactive-v1/v2 require the approved original --catalog-product and
+--catalog-product-id on independent read-only fs-verity media. For V2 supply
+--next-catalog-product PATH DEV:INO SHA256 for a second reviewed reader.
+inspect-inactive-v2 optionally takes all three flags for both readers.
+Only the binding and index are sent, never private state or paths.
 """
 import argparse
 from contextlib import ExitStack
@@ -862,8 +850,9 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
 
 def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins, lifecycle_pins,
            recipients=None, candidates=None, *, v2=False, upgrade=None):
+    rehearsal = v2 and recipients is not None
     if v2:
-        need(recipients is None and candidates is None
+        need(rehearsal == (candidates is not None) and not (rehearsal and upgrade is not None)
              and not any(k.startswith("SYNOPKG_") for k in os.environ))
     need(candidates is None or (recipients is not None and set(candidates) == {"app", "store"}))
     if candidates is not None:
@@ -986,6 +975,11 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
                     os.rmdir(pair.name, dir_fd=dest)
             stack.callback(cleanup)
 
+        if rehearsal:
+            hooks["decode_enrollment"](raw)
+            targets = hooks["empty_rehearsal_mounts"](candidates, hold, app, var, target, media, parent,
+                                                      catalog_filesystem)
+
         def snapshot():
             check_layout()
             need(stamp(state) == stamp((app/LOCK).lstat()) and stamp(os.fstat(exe.fileno())) == product_stamp)
@@ -1022,7 +1016,9 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
             current = {p: stamp(p.lstat()) for p in (var, app, store, media, target/"bin"/"happy",
                                                      *app.iterdir(), *store.iterdir())}
             need(before == current[app] and all(stamp(p.lstat()) == value for p, value in evidence.items()))
-            if upgrade is not None:
+            if rehearsal:
+                current.update(targets())
+            if upgrade is not None or rehearsal:
                 need(set(os.listdir(pair_fd)) == {"receipt.json", "app.tar", "media.tar"})
                 for path in (pair, pair/"receipt.json", pair/"app.tar", pair/"media.tar"):
                     current[path] = stamp(path.lstat())
@@ -1057,7 +1053,7 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
                 out.flush()
                 os.fsync(out.fileno())
             os.fsync(pair_fd)
-        elif recipients is not None:
+        elif recipients is not None and not v2:
             # Verify both complete cold streams even when live state differs.
             # The live digest above uses the exact bounded USTAR layout and
             # the product-checked index and media bytes. A match therefore
@@ -1079,6 +1075,9 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
                          files={n: initial[pair/n] for n in ("receipt.json", "app.tar", "media.tar")})))
             need(seal is None or seal == proof)
             return proof
+        if rehearsal:
+            need(snapshot() == initial)
+            return digest  # No recovery action or write authority.
         if recipients is not None and digest != previous:
             raise RecipientDiffers
         if candidates is not None:
@@ -1106,7 +1105,7 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "prepare-restore",
+    parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "restore-preflight-v2", "prepare-restore",
                                          "seal-upgrade-v2", "compare-upgrade-v2", "verify-inactive-v1", "verify-inactive-v2",
                                          "create-v2", "compare-v2", "verify-cold-v2", "prepare-cold-v2", "prepare-cold-v1",
                                          "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2",
@@ -1163,7 +1162,8 @@ def main():
         partial = args.inspect_incomplete
         if partial:
             need(bytes_only and len(partial) == 1 and partial[0][0] in ("both-staged", "app-renamed"))
-        if preparing or bytes_only:
+        rehearsal = args.mode == "restore-preflight-v2"
+        if preparing or bytes_only or rehearsal:
             need(all(len(x) == 1 for x in options))
             candidates = {"app": (Path(args.candidate_app[0]), args.candidate_app_id[0]),
                           "store": (Path(args.candidate_store[0]), args.candidate_store_id[0])}
@@ -1185,7 +1185,7 @@ def main():
                   args.confirm == (confirmation if preparing else [])
                   and len(args.receipt_sha256) == 1))
         recipients = None
-        if args.mode in ("restore-preflight", "prepare-restore"):
+        if rehearsal or args.mode in ("restore-preflight", "prepare-restore"):
             need(len(args.app_id) == len(args.store_id) == 1)
             recipients = (args.app_id[0], args.store_id[0])
         else:
@@ -1222,10 +1222,12 @@ def main():
         digest = backup(Path(args.output[0]), args.parent_id[0], args.binary_sha256[0],
                         args.registration_sha256[0], None if create else args.receipt_sha256[0],
                         args.tool_sha256, args.lifecycle_sha256, recipients, candidates,
-                        v2=transition or args.mode in ("create-v2", "compare-v2"), upgrade=upgrade)
+                        v2=rehearsal or transition or args.mode in ("create-v2", "compare-v2"), upgrade=upgrade)
     except RecipientDiffers:
         parser.exit(2, "Pinned archive hashes match; recipient differs. No restore performed.\n")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):
+        if args.mode == "restore-preflight-v2":
+            parser.exit(1, "V2 preflight not confirmed. No restore authorized.\n")
         if auditing:
             parser.exit(1, "Inactive content not verified. No activation or ownership decision was made.\n")
         if inspecting:
@@ -1243,6 +1245,9 @@ def main():
         if args.mode == "verify-cold-v2":
             parser.exit(1, "Cold backup not verified. Keep both private archives and the independent receipt.\n")
         parser.exit(1, "DSM pair not confirmed. Keep Happy stopped and inspect the private destination.\n")
+    if rehearsal:
+        print("matched-v2 no-restore-needed no-restore-authority", digest)
+        return
     if transition:
         print("sealed-upgrade-v2" if upgrade[2] is None else "unchanged-upgrade-v2", digest)
         return
