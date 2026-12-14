@@ -20,6 +20,8 @@ custody = runpy.run_path(str(HERE / "installer-input-preflight.py"))
 metadata = runpy.run_path(str(HERE / "render-project-metadata.py"))["metadata"]
 need, unique = custody["need"], custody["unique"]
 NOTICES = "licenses/runtime/"
+ICONS = {"ICON.PNG": 80, "ICON_256.PNG": 256}
+ICON_LIMIT = 2 << 20
 # These files accompany the native Happy program. Never copy arbitrary
 # license-directory entries, host tools, user documents or package scripts.
 DISTRIBUTION = {"THIRD_PARTY_NOTICES.md": 1 << 20, "core.cdx.json": 16 << 20,
@@ -159,16 +161,21 @@ def package_owned(version):
     return members
 
 
+def check_icon(name, data):
+    size = ICONS[name]
+    need(data[:16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" and data[16:24] == struct.pack(">II", size, size),
+         "unexpected icon format or size")
+
+
 def stage(bundle, sha256, source, version, icons, icon_sha256, large_icon_sha256, output, *, expected_epoch=None):
     owned = package_owned(version)
     tree, members, epoch = project_native(reviewed(bundle, sha256, 128 << 20), source)
     if expected_epoch is not None:
         need(type(expected_epoch) is int and epoch == expected_epoch, "native source epoch differs from checkout")
     members.update(owned)
-    for name, size, pin in (("ICON.PNG", 80, icon_sha256), ("ICON_256.PNG", 256, large_icon_sha256)):
-        data = reviewed(icons / name, pin, 2 << 20)
-        need(data[:16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" and data[16:24] == struct.pack(">II", size, size),
-             "unexpected icon format or size")
+    for name, pin in (("ICON.PNG", icon_sha256), ("ICON_256.PNG", large_icon_sha256)):
+        data = reviewed(icons / name, pin, ICON_LIMIT)
+        check_icon(name, data)
         members[name] = data, 0o644
     # Only publish a lock after re-reading the complete closed project. No
     # scaffold, approvals, target state, launch credentials or signing files.

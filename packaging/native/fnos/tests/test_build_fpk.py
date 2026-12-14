@@ -226,7 +226,7 @@ class BuildFPK(unittest.TestCase):
         with tarfile.open(base, "r:gz") as bundle:
             rows = {m.name: bundle.extractfile(m).read() for m in bundle}
         doc = json.loads(rows.pop("manifest.json"))
-        doc.update(goVersion="go1.27.4", arch=arch)
+        doc.update(goVersion="go1.27.4", arch=arch, releaseSequence=1, releaseId="candidate-"+doc["sourceCommit"])
         rows["happy.service.in"] = b"fixture unit\n"
         doc["files"].append(dict(path="happy.service.in", size=len(rows["happy.service.in"]),
                                  mode=0o644, sha256=sha(rows["happy.service.in"])))

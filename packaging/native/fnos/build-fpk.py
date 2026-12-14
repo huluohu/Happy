@@ -121,7 +121,14 @@ def check_members(archive, pins, special, extra_dirs=(), *, application=False):
                 pin = pins[name]
                 message = "packed member differs from the reviewed project: " + name
                 need(item.mode == pin["mode"] and item.size == pin["bytes"], message)
-                if application and name == "bin/happy":
+                if not application and name in project["ICONS"]:
+                    need(type(pin["mode"]) is int and item.mode == 0o644
+                         and type(pin["bytes"]) is int and item.size <= project["ICON_LIMIT"],
+                         "invalid fnOS icon record")
+                    data = member.read(item.size + 1)
+                    need(len(data) == item.size and project["digest"](data) == pin["sha256"], message)
+                    project["check_icon"](name, data)
+                elif application and name == "bin/happy":
                     # A matching lock and archive can still disagree with
                     # the executable contract used by setup and staging.
                     need(type(pin["mode"]) is int and type(pin["bytes"]) is int
@@ -154,6 +161,11 @@ def verify(path, lock):
     controls = {name: pin for name, pin in members.items()
                 if name == "manifest" or name.startswith(("cmd/", "config/", "app/libexec/"))}
     need(controls == expected, "package-owned commands or configuration differ from the reviewed source")
+    # A consistent lock and receipt must not silently redefine the stage:
+    # the wizard is empty and no unrelated project files are distributed.
+    need(project["ICONS"].keys() <= members.keys(), "missing fnOS icon")
+    need(all(name in expected or name in project["ICONS"] or name.startswith(("app/bin/", "app/share/"))
+             for name in members), "unexpected file outside package-owned roles")
     top = {k: v for k, v in members.items() if k != "manifest" and not k.startswith("app/")}
     app = {k[4:]: v for k, v in members.items() if k.startswith("app/")}
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:

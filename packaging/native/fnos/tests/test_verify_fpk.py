@@ -99,6 +99,11 @@ class Receive(unittest.TestCase):
                                ("cmd/extra", "add"), ("app/libexec/extra.py", "add"),
                                ("app/bin/happy", "mode"), ("app/bin/extra", "add"),
                                ("app/bin/happy", "no-entry"),
+                               ("ICON.PNG", "omit"), ("ICON_256.PNG", "omit"),
+                               ("ICON.PNG", "wrong-size"), ("ICON_256.PNG", "wrong-size"),
+                               ("ICON.PNG", "bytes"), ("ICON_256.PNG", "mode"),
+                               ("leftover.txt", "add"), ("wizard/leftover.txt", "add"),
+                               ("app/leftover.txt", "add"),
                                ("app/share/happy/web.cdx.json", "omit"),
                                ("app/share/happy/notices/inventory.json", "omit"),
                                ("app/share/happy/notices/module/LICENSE", "omit"),
@@ -120,8 +125,13 @@ class Receive(unittest.TestCase):
                     if target == "app/share/happy/notices/module/LICENSE":
                         (project / target).parent.rmdir()
                 elif change == "mode":
-                    (project / target).chmod(0o644)
-                    members[target]["mode"] = 0o644
+                    mode = 0o755 if target == "ICON_256.PNG" else 0o644
+                    (project / target).chmod(mode)
+                    members[target]["mode"] = mode
+                elif change == "wrong-size":
+                    data = tests["fixture"]["png"](256 if target == "ICON.PNG" else 80)
+                    (project / target).write_bytes(data)
+                    members[target].update(bytes=len(data), sha256=sha(data))
                 elif change == "no-entry":
                     data = tests["fixture"]["elf_fixture"]("entry-is-not-executable", "x86_64")
                     (project / target).write_bytes(data)
@@ -160,7 +170,7 @@ class Receive(unittest.TestCase):
                                 error = ("executable load segment" if change == "no-entry"
                                          else "fnOS executable" if target.startswith("app/bin/")
                                          else "distribution" if target.startswith("app/share/")
-                                         else "package-owned")
+                                         else "icon" if target.startswith("ICON") else "package-owned")
                                 with self.assertRaisesRegex(ValueError, error):
                                     fn(*args)
                     run.assert_not_called()
