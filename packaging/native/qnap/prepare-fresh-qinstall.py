@@ -577,11 +577,26 @@ check_qts_version(){
     return vendor.replace(old, new, 1)
 
 
+def guard_control_paths(vendor):
+    # The pinned QDK header runs /bin/sh in the extracted control directory.
+    # A bare dot operand searches PATH, and source is not a POSIX builtin.
+    # The removal writer has already replaced its separate re-read.
+    for old, name in ((b"\n. qpkg.cfg\n", b"qpkg.cfg"),
+                      (b"\n\tsource package_routines\n", b"package_routines")):
+        QDK.need(vendor.count(old) == 1, "unexpected QDK control include")
+        path = b"./" + name
+        checked = (b"\n[ -f " + path + b" ] && [ ! -L " + path + b" ] || exit 1\n"
+                   b". " + path + b" || exit 1\n")
+        vendor = vendor.replace(old, checked, 1)
+    return vendor
+
+
 def patch_approved(vendor, guard):
     QDK.need(QDK.digest(vendor) == INSTALLER_SHA256, "vendor installer is not the exact QDK 2.5.4 input")
     vendor = guard_firmware_read(vendor)
     cooked = guard_unregistration(guard_callback_results(guard_registration(insert_guard(vendor, guard))))
-    return guard_removal_writer(guard_local_actor(guard_removal_tree(cooked)))
+    cooked = guard_removal_writer(guard_local_actor(guard_removal_tree(cooked)))
+    return guard_control_paths(cooked)
 
 
 def write_output(output, raw):

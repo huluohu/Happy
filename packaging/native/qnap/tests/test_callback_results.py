@@ -325,3 +325,41 @@ CMD_CHMOD=/bin/chmod
                     self.assertEqual(out.read_bytes(), b"existing" if case == "existing" else b"retained\n")
                 else:
                     self.assertFalse(out.exists())
+
+
+class ExtractedControls(unittest.TestCase):
+    def test_only_local_controls_are_loaded_in_a_plain_posix_shell(self):
+        template = (guard.LOCAL_CONTROL +
+                    b"\ninit(){\n\tsource package_routines\n\techo loaded\n}\ninit\n")
+        for token in (b"\n. qpkg.cfg\n", b"\n\tsource package_routines\n"):
+            for invalid in (template + token, template.replace(token, b"\n")):
+                with self.assertRaises(ValueError):
+                    guard.guard_control_paths(invalid)
+        script = guard.guard_control_paths(template)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            other = root / "other"
+            other.mkdir()
+            controls = ("qpkg.cfg", "package_routines")
+            for name in controls:
+                (other / name).write_text("echo unrelated\n")
+            for path in ("/bin:/usr/bin", f"{other}:/bin:/usr/bin"):
+                for bad in (None, *controls):
+                    for fault in ("missing", "refused", "symlink") if bad else ("none",):
+                        with self.subTest(path=path, bad=bad, fault=fault):
+                            for name in controls:
+                                file = root / name
+                                file.unlink(missing_ok=True)
+                                if name != bad:
+                                    file.write_text(f"echo {name}\n")
+                                elif fault == "refused":
+                                    file.write_text("return 19\n")
+                                elif fault == "symlink":
+                                    file.symlink_to(other / name)
+                            result = subprocess.run(["/bin/sh"], cwd=root, input=script,
+                                                    env={"PATH": path}, capture_output=True, timeout=3)
+                            self.assertEqual(result.returncode == 0, bad is None, result.stderr)
+                            self.assertEqual(result.stdout.splitlines(), {
+                                None: [b"qpkg.cfg", b"package_routines", b"loaded"],
+                                "qpkg.cfg": [], "package_routines": [b"qpkg.cfg"]
+                            }[bad])
