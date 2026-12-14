@@ -195,6 +195,22 @@ async function scenario(kind){
   const originalBody = new TextEncoder().encode("owned original bytes for read-only Baidu test");
   let record=firstSave||restored||directSchedule||kind?.receiptWithoutPreset==="empty"?null:(reopening||localProbe||pickerMode==="saved")?updated:original, lost, readbackBlocked=false;
   let readOnly=localProbe==="readonly"||kind==="preset-read-readonly", grant=terminal?grantA:coldConsent||coldSetup?null:grantA, folderReads=0;
+  const startReply=(route,mode)=>{
+    const [source,destination]=route==="inbound"?["/approved","root"]:["root","/approved"];
+    const waiting={active:true,state:"waiting",source,destination,rounds:0,copied:0,uploaded:0,imported:0,
+      totalUploaded:0,totalImported:0,kept:0,skipped:0,...(route==="pair"?{windowEnds:"2030-05-04T12:34:56Z"}:{})};
+    switch(mode){
+    case "accepted":return {...result(waiting),status:202};
+    case "extra":return result({...waiting,code:"unexpected"});
+    case "truncated":return {...result(waiting),json:async()=>{throw SyntaxError("truncated Start");}};
+    case "other-local":return result({...waiting,[route==="inbound"?"destination":"source"]:"other"});
+    case "other-remote":return result({...waiting,[route==="inbound"?"source":"destination"]:"/other"});
+    case "old":return result({...waiting,rounds:1,kept:1});
+    case "inactive":return result({...waiting,active:false,state:"idle"});
+    case "no-window":delete waiting.windowEnds;break;
+    }
+    return result(waiting);
+  };
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
     const method=init?.method??"GET";
@@ -421,11 +437,11 @@ async function scenario(kind){
     }
     if(directSchedule&&route===directRoute&&method==="POST"){
       directStarts.push(JSON.parse(init.body));
-      if(navigation==="sent")return holdNavigation(result({active:true,state:"waiting"}));
+      if(navigation==="sent")return holdNavigation(startReply(direction));
       if(kind.endsWith("-media"))return result({code:direction==="pair"?"baidu_pair_media_unavailable":"files_storage_unavailable"},503);
       if(kind.endsWith("-lost"))throw Error("no reply");
       if(kind.endsWith("-replaced"))return result({code:"baidu_schedule_review_changed"},409);
-      return result({active:true,state:"waiting"});
+      return startReply(direction,kind.split("-ack-")[1]);
     }
     if(method!==(((disconnecting||save==="detach")&&route==="disconnect"||route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
       (journalReceipt?.partialRestart||journalReceipt?.afterEmpty)&&route==="pair-schedule/start"||
@@ -867,7 +883,7 @@ async function scenario(kind){
       if(kind==="cold-inbound-media")return result({code:"files_storage_unavailable"},503);
       inboundStarted=true;
       if(kind==="cold-inbound-unknown")throw Error("lost local receipt");
-      return result({active:true,state:"waiting"});
+      return startReply("inbound",kind.split("-ack-")[1]);
     }
     case "schedule/status":return result(inboundReceipt??{active:inboundStarted,state:inboundStarted?"waiting":"idle"});
     case "upload-schedule/status":
@@ -966,9 +982,14 @@ async function scenario(kind){
         if(refusal==="untyped-503")return result({code:"unrecognized_problem"},503);
         return result({},409);
       }
-      if(lostStart){lostStart=false;throw Error("owned fixture dropped Start response");}
+      if(lostStart){
+        const mode=lostStart;
+        lostStart=false;
+        if(typeof mode==="string")return startReply("pair",mode);
+        throw Error("owned fixture dropped Start response");
+      }
       pairReceipt={...completedPair,state:"waiting",active:true};
-      return result(pairReceipt);
+      return startReply("pair");
     }
     case "pair-preset":
       if(journalReceipt?.afterEmpty==="late-grant"&&pairReceipt===journalReceipt.after)grant=grantB;
@@ -1677,7 +1698,8 @@ async function scenario(kind){
       assert.deepEqual(directStarts,[{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:review,accountReview:reviewTicket}]);
       assert.equal(start.isConnected,false);
       if(kind.endsWith("-media"))assert.equal(feedback.textContent,direction==="pair"?"baiduPairMediaUnavailable":"baiduPresetLocalUnverified");
-      if(kind.endsWith("-lost"))assert.equal(feedback.textContent,"baiduPresetStartOutcomeUnknown");
+      if(kind.endsWith("-lost")||kind.includes("-ack-"))assert.equal(feedback.textContent,"baiduPresetStartOutcomeUnknown");
+      if(kind.endsWith("-fresh"))assert.notEqual(feedback.textContent,"baiduPresetStartOutcomeUnknown");
       if(kind.endsWith("-replaced"))assert.equal(feedback.textContent,"baiduPresetStartRefused");
     }
     assert.deepEqual(unexpected,[]);
@@ -3527,9 +3549,11 @@ async function scenario(kind){
           assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/directory/finish",
             "/api/cloud-storage/baidu/schedule/start"],"refresh cannot restart or renew");
         }
-        if(!inboundStarted||kind==="cold-inbound-unknown"){
+        if(kind==="cold-inbound-fresh")assert.notEqual(feedback.textContent,env.window.happyRegionalTranslate("baiduPresetStartOutcomeUnknown"));
+        const uncertain=kind==="cold-inbound-unknown"||kind.includes("-ack-");
+        if(!inboundStarted||uncertain){
           const expected=kind==="cold-inbound-media"?"baiduPresetLocalUnverified":
-            kind==="cold-inbound-unknown"?"baiduPresetStartOutcomeUnknown":"baiduPresetStartRefused";
+            uncertain?"baiduPresetStartOutcomeUnknown":"baiduPresetStartRefused";
           assert.equal(feedback.textContent,env.window.happyRegionalTranslate(expected));
         }
       }
@@ -3954,6 +3978,7 @@ async function scenario(kind){
         assert.equal(typeof releasePairRefresh,"function");
       }
       await button("start").click();
+      assert.equal(q("baidu-saved-start-notice"),null,"a valid waiting receipt is not uncertain");
       if(oldPoll){
         const immediate=q("schedule-receipt").dataset.state;
         releasePairRefresh();
@@ -4545,6 +4570,14 @@ test("Baidu saved review does not submit when replacement arrives during digest"
 test("Baidu saved review does not submit when the page is hidden during digest",()=>scenario({verify:"equal",suspendStart:"hidden"}));
 
 for(const [which,num] of [["first",1],["second",2]])test(`Baidu saved review rejects hide then show entirely inside WebCrypto await ${num}`,()=>scenario({verify:"equal",suspendStart:which+"-hide-show"}));
+
+for(const mode of ["accepted","truncated","other-local","other-remote","old","inactive","extra","no-window"]){
+  for(const route of ["pair","outbound","inbound"]){
+    if(mode==="no-window"&&route!=="pair")continue;
+    test("Baidu "+route+" uncertain Start receipt: "+mode,()=>scenario((route==="inbound"?"cold-":"direct-")+route+"-ack-"+mode));
+  }
+  test("Baidu saved pair uncertain Start receipt: "+mode,()=>scenario({verify:"equal",lostStart:mode}));
+}
 
 test("Baidu saved review retires the exact confirmation after a lost Start reply",()=>scenario({verify:"equal",lostStart:true}));
 

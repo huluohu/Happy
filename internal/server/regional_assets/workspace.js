@@ -1461,9 +1461,24 @@
               clearBaiduScheduleCheck();
             }
             submitted=true;
-            const startResponse=await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:scheduleSelection||scheduleFolder,localSource:local,...(prior?{presetId:prior.id}:{}),...(reviewedGrant?{reviewedGrant}:{}),...(directBaidu?{accountReview}:{})}:
-              {confirm:true,sourceFolder:scheduleFolder,destination:local,...(inboundBaidu?{reviewedGrant}:open115?{readRevision:editGrant}:{})});
+            const remote=(outbound||pair)?scheduleSelection||scheduleFolder:scheduleFolder;
+            const startResponse=await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:remote,localSource:local,...(prior?{presetId:prior.id}:{}),...(reviewedGrant?{reviewedGrant}:{}),...(directBaidu?{accountReview}:{})}:
+              {confirm:true,sourceFolder:remote,destination:local,...(inboundBaidu?{reviewedGrant}:open115?{readRevision:editGrant}:{})});
             if(open115&&(startResponse.status!==200||startResponse.redirected))throw Error();
+            if(needsGrantReview){
+              // Happy returns the initial waiting snapshot, never an async ticket
+              // or a later status. An ambiguous reply is not a refusal or a retry.
+              const ack=startResponse.status===200&&!startResponse.redirected&&await startResponse.json();
+              const initial={active:true,state:"waiting",source:inboundBaidu?remote:f.current.name,
+                destination:inboundBaidu?f.current.name:remote,rounds:0,copied:0,uploaded:0,imported:0,
+                totalUploaded:0,totalImported:0,kept:0,skipped:0};
+              if(baiduPair){
+                if(typeof ack?.windowEnds!=="string"||!Number.isFinite(Date.parse(ack.windowEnds)))throw Error();
+                initial.windowEnds=ack.windowEnds;
+              }
+              if(!ack||Object.keys(ack).length!==Object.keys(initial).length||
+                 !Object.entries(initial).every(([key,value])=>ack[key]===value))throw Error();
+            }
             if((denial||freshBaidu||open115)&&!current())return;
             pick.replaceChildren();schedulePick++;
           }catch(e){
