@@ -160,7 +160,7 @@ def publish(ready, output, parent, members, pins, rename):
 def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sha256, arm64_sha256,
           signing_key, public_key, public_key_sha256, output, ipk_host=None,
           ipk_signing_key=None, ipk_public_key=None, ipk_public_key_sha256=None, ipk_target=None,
-          ipk_amd64_host=None, ipk_arm64_host=None):
+          ipk_amd64_host=None, ipk_arm64_host=None, relocated_product_pins=None):
     if os.path.lexists(output):
         raise FileExistsError("Output already exists")
     info = output.parent.stat()
@@ -183,8 +183,8 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     native.require(source["sourceCommit"] == revision, "Checkout differs from the approved revision")
     hosts = {"amd64": amd64_host, "arm64": arm64_host}
     # Require both matching product records before either signing request.
-    products = {arch: native.verified_program(ROOT, native_version, arch, "product", source)
-                for arch in hosts}
+    inputs = native.OpenWrtProducts(ROOT, native_version, source, relocated_product_pins)
+    products = {arch: inputs.product(arch) for arch in hosts}
     for arch, product in products.items():
         native.require(product["sha256"] == approved[arch], arch + " product differs from approved ELF digest")
     # Go provenance alone does not establish a static OpenWrt load image.
@@ -252,7 +252,9 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             # The standalone pair builder publishes only into our private
             # scratch. Its own receipt stays relative and independently verifiable.
             outside_release(output, info, work)
+            inputs.check()
             feed_pin = dual.build(**feed_args, native_version=native_version,
+                                  relocated_product_pins=relocated_product_pins,
                                   signing_key=ipk_signing_key, output=feed)
             members[feed] = {"openwrt-ipk-pair.json", "x86_64", "aarch64_generic"}
             for label in ("x86_64", "aarch64_generic"):
@@ -268,6 +270,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             product = products[arch]
             name = f"happy-{version}-{apk.APK_ARCH['linux-' + arch]}.apk"
             outside_release(output, info, work)
+            inputs.check()
             digest = apk.build(Path(product["path"]), approved[arch], version, host,
                                signing_key, pinned, ready / name, "linux-" + arch)
             pins[ready / name] = apk.STAGE.input_stamp((ready / name).lstat())
@@ -279,6 +282,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             opkg_pub = work / "opkg.pub"
             opkg_pub.write_bytes(feed_public)
             outside_release(output, info, work)
+            inputs.check()
             package_hash = ipk.build(Path(program["path"]), approved[feed_arch], version,
                                      ipk_host, ipk_signing_key, opkg_pub, feed, ipk_target)
             for entry in feed.iterdir():
@@ -321,6 +325,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             names.add(feed.name)
             members[feed] = {filename, "Packages.gz", "Packages.sig", "manifest.json"}
         members[ready] = names
+        inputs.check()
         publish(ready, output, info, members, pins, rename)
     return BuiltPair(receipt, hashlib.sha256(data).hexdigest(), feed_pin if dual else None)
 
@@ -834,9 +839,13 @@ def main():
     for name in ("ipk-host", "ipk-signing-key", "ipk-public-key", "ipk-amd64-host", "ipk-arm64-host"):
         option(name, path=True)
     option("ipk-public-key-sha256")
+    option("relocated-product-pins", metavar="AMD64_RECORD_SHA,ARM64_RECORD_SHA",
+           help="reuse both approved original product records under the same relative paths in this checkout")
     option("ipk-target", choices=("linux-amd64", "linux-arm64"),
            help="Select one optional 24.10 feed (default linux-amd64); requires all IPK options")
     args = parser.parse_args()
+    if args.relocated_product_pins is None:
+        del args.relocated_product_pins
     if args.imagebuilder_release is None and not args.amd64_imagebuilder and not args.arm64_imagebuilder:
         if not args.amd64_host or not args.arm64_host:
             parser.error("provide --amd64-host and --arm64-host or select both official archives")

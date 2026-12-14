@@ -255,17 +255,75 @@ def build_program(program, system, arch, kind, version):
     return before
 
 
+class OpenWrtProducts:
+    """Keep the two copied programs and their unchanged producer records together."""
+    def __init__(self, root, version, source, pins):
+        self.root, self.version, self.source = root, version, source
+        self.pins, self.stamps = {}, {}
+        if pins is None:
+            return
+        archive_names(version)
+        values = pins.split(',')
+        require(len(values) == 2 and len(set(values)) == 2 and
+                all(HASH.fullmatch(v) and v != '0'*64 for v in values),
+                'Expected distinct approved amd64,arm64 product record hashes')
+        for arch, pin in zip(('amd64', 'arm64'), values):
+            self.pins[arch] = pin
+            for path in (record_path(root, version, arch, 'product'),
+                         root / f'bin/packages/happy-{version}-linux-{arch}/happy'):
+                self.stamps[path] = self.stamp(path)
+
+    @staticmethod
+    def stamp(path):
+        info = path.lstat()
+        require(path.resolve(strict=True) == path and stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                'Expected a canonical single-link transferred input')
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    def check(self):
+        require(all(self.stamp(path) == prior for path, prior in self.stamps.items()),
+                'Transferred input changed')
+
+    def product(self, arch):
+        if not self.pins:
+            return verified_program(self.root, self.version, arch, 'product', self.source)
+        self.check()
+        result = _verified_program(self.root, self.version, arch, 'product', self.source, self.pins[arch])
+        self.check()
+        return result
+
+
 def verified_program(root, version, arch, kind, source):
+    return _verified_program(root, version, arch, kind, source, None)
+
+
+def _verified_program(root, version, arch, kind, source, transfer_pin):
     path = record_path(root, version, arch, kind)
     raw = read_build_metadata(path)
+    if transfer_pin is not None:
+        require(kind == 'product' and hashlib.sha256(raw).hexdigest() == transfer_pin,
+                'Transferred product record differs')
     record = parse_closed_json(raw)
+    if transfer_pin is not None:
+        require(isinstance(record, dict) and isinstance(record.get('path'), str) and
+                type(record.get('sourceDateEpoch')) is int, 'Malformed transferred product record')
     fields = {'format', 'kind', 'scope', 'sourceCommit', 'sourceTree', 'sourceDateEpoch', 'command', 'environment', 'exit', 'path', 'sha256', 'size', 'goVersion', 'buildSettings'}
     require(set(record) == fields and record['format'] == 'happy-native-build-verification-v1', 'Closed build evidence required')
     require(record['kind'] == kind and record['scope'] == 'compile-and-metadata-only' and type(record['exit']) is int and record['exit'] == 0, 'Build evidence does not record compile/metadata success')
     require(all(record.get(k) == value for k, value in source.items()), 'Build evidence source/epoch differs')
     program = pathlib.Path(record['path'])
     expected = root / ('bin/packages/happy-' + version + '-linux-' + arch + '/happy' if kind == 'product' else 'bin/native-helper/happy-native-' + version + '-linux-' + arch)
-    require(program == expected.resolve(), 'Build evidence points at another artifact')
+    if transfer_pin is None:
+        require(program == expected.resolve(), 'Build evidence points at another artifact')
+    else:
+        # Never stat, resolve or execute the historical absolute path or command.
+        require(program.is_absolute() and program.anchor == '/' and '..' not in program.parts and
+                str(program) == record['path'] and '\x00' not in record['path'] and
+                program.parts[-4:] == expected.relative_to(root).parts and
+                record['command'] == ['sh', 'scripts/go.sh', 'build', '-trimpath', '-buildvcs=true',
+                                      '-ldflags', '-s -w', '-o', record['path'], './cmd/happy'],
+                'Transferred product origin or build command differs')
+        program = expected
     require(record['sha256'] == digest(program) and type(record['size']) is int and record['size'] == program.stat().st_size, 'Build evidence binary hash/size differs')
     compiler, settings = build_metadata(program, 'linux', arch, source, kind)
     require(record['goVersion'] == compiler and record['buildSettings'] == settings, 'Build evidence metadata differs')

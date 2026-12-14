@@ -62,7 +62,7 @@ def independent_hosts(amd64, arm64):
 
 
 def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sha256, arm64_sha256,
-          signing_key, public_key, public_key_sha256, output):
+          signing_key, public_key, public_key_sha256, output, relocated_product_pins=None):
     parent, rename = ipk.publication_target(output)
     native.package_request([native_version])
     source = native.source_identity(ROOT)
@@ -78,6 +78,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     native.require(hashlib.sha256(public).hexdigest() == public_key_sha256, "Public key differs")
     hosts = {"amd64": amd64_host, "arm64": arm64_host}
     approved = {"amd64": amd64_sha256, "arm64": arm64_sha256}
+    inputs = native.OpenWrtProducts(ROOT, native_version, source, relocated_product_pins)
     programs = {}
     for arch, host in hosts.items():
         tool = ipk.host_usign(host)
@@ -85,7 +86,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
         native.require(output.parent != host and host not in output.parents and tool.resolve(strict=True) == tool
                        and info.st_nlink == 1, "Use a separate output area and canonical single-link usign")
         pins.append((tool, stage.input_stamp(info)))
-        product = native.verified_program(ROOT, native_version, arch, "product", source)
+        product = inputs.product(arch)
         native.require(product["sha256"] == approved[arch], "Unapproved native product")
         ipk.APK.approved_payload(Path(product["path"]), approved[arch], "linux-" + arch)
         programs[arch] = product
@@ -107,6 +108,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             target = "linux-" + arch
             feed = pair/ipk.opkg_arch(target)
             native.require(unchanged(), "Signing inputs changed")
+            inputs.check()
             hashes[arch] = ipk.build(Path(programs[arch]["path"]), approved[arch], version, host, signing_key,
                                      pinned, feed, target)
             native.require(feed.resolve(strict=True) == feed, "Unexpected feed path")
@@ -135,7 +137,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
         native.require({p.name for p in pair.iterdir()} == {record.name, "x86_64", "aarch64_generic"} and
                        stage.read_input(record, 8192, observed=pins) == receipt, "Unexpected pair contents")
         for arch, product in programs.items():
-            native.require(native.verified_program(ROOT, native_version, arch, "product", source) == product,
+            native.require(inputs.product(arch) == product,
                            "Native evidence changed")
         native.require(native.source_identity(ROOT) == source, "Source changed")
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -149,6 +151,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             current, _ = ipk.publication_target(output)
             native.require(os.path.samestat(parent, current) and os.path.samestat(parent, os.fstat(fd)) and
                            unchanged(), "Pair or inputs changed")
+            inputs.check()
             if rename(fd, os.fsencode(pair.relative_to(output.parent)), fd, os.fsencode(output.name), 1):
                 raise OSError(ctypes.get_errno(), "Cannot publish IPK pair")
             os.fsync(fd)
@@ -259,6 +262,9 @@ def main():
         parser.add_argument("--" + name, action="append", required=True)
     for name in ("amd64-host", "arm64-host", "signing-key", "public-key", "output"):
         parser.add_argument("--" + name, action="append", required=True, type=Path)
+    parser.add_argument("--relocated-product-pins", action="append", default=argparse.SUPPRESS,
+                        metavar="AMD64_RECORD_SHA,ARM64_RECORD_SHA",
+                        help="reuse both approved original product records at this checkout")
     args = vars(parser.parse_args())
     if any(len(values) != 1 for values in args.values()):
         parser.error("provide each input exactly once")

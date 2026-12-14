@@ -301,6 +301,87 @@ class NativeAPKs(unittest.TestCase):
         dest.write_bytes(b"local fixture " + binary.read_bytes())
         return pair.native.digest(dest)
 
+    def transferred_records(self):
+        for arch, path in self.records.items():
+            data = json.loads(path.read_bytes())
+            # Neither producer path exists on the receiving workstation.
+            old = "/previous/" + arch + "/bin/packages/happy-fixture-linux-" + arch + "/happy"
+            data.update(path=old, command=["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true",
+                                          "-ldflags", "-s -w", "-o", old, "./cmd/happy"])
+            path.write_bytes(pair.native.json_bytes(data))
+        return self.record_pins()
+
+    def record_pins(self):
+        return ",".join(pair.native.digest(self.records[a]) for a in ("amd64", "arm64"))
+
+    def transferred_cli(self, module):
+        argv = [module.__file__]
+        for key, value in self.options.items():
+            argv.extend(["--" + key.replace("_", "-"), str(value)])
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdout", io.StringIO()) as out:
+            module.main()
+        return out.getvalue()
+
+    def test_transferred_pair_requires_explicit_pins_even_with_exact_binary(self):
+        pins = self.transferred_records()
+        with self.assertRaises(ValueError):
+            pair.build(**self.options)
+        for value in ("", pins[:64], pins[::-1], pins[65:] + "," + pins[:64],
+                      pins[:64] + "," + pins[:64], pins + "," + "f"*64):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                pair.build(**self.options, relocated_product_pins=value)
+        self.builder.assert_not_called()
+        self.options["relocated_product_pins"] = pins
+        self.assertIn("openwrt_pair_sha256", self.transferred_cli(pair))
+        self.assertEqual(self.builder.call_count, 2)
+        self.assertEqual(self.record_pins(), pins)
+
+    def test_transferred_ipk_pair(self):
+        module, tool = self.opkg_pair()
+        self.options["relocated_product_pins"] = self.transferred_records()
+        self.assertIn("openwrt_ipk_pair_sha256", self.transferred_cli(module))
+        self.assertEqual(sum(c.args[0][1] == "-S" for c in tool.call_args_list), 2)
+        self.assertEqual(self.record_pins(), self.options["relocated_product_pins"])
+
+    def test_transferred_combined_pair_keeps_source_and_command(self):
+        _, tool = self.combined()
+        pins = self.transferred_records()
+        record = self.records["arm64"]
+        raw = record.read_bytes()
+        original = json.loads(raw)
+        for changed in (dict(sourceCommit="c"*40), dict(sourceTree="d"*40), dict(sourceDateEpoch=38),
+                        dict(command=["go", "build"]), dict(command=original["command"][:-1]+["./other"]),
+                        dict(path=original["path"].replace("arm64", "amd64")),
+                        dict(buildSettings=dict(original["buildSettings"], GOARCH="amd64"))):
+            record.write_bytes(pair.native.json_bytes({**original, **changed}))
+            with self.subTest(change=changed), self.assertRaises(ValueError):
+                pair.build(**self.options, relocated_product_pins=self.record_pins())
+        record.write_bytes(raw)
+        self.builder.assert_not_called()
+        tool.assert_not_called()
+        self.options["relocated_product_pins"] = pins
+        output = self.transferred_cli(pair)
+        self.assertIn("openwrt_pair_sha256", output)
+        self.assertIn("openwrt_ipk_pair_sha256", output)
+        self.assertEqual(self.builder.call_count, 2)
+        self.assertEqual(len(list(self.output.rglob("*.ipk"))), 2)
+        self.assertEqual(self.record_pins(), pins)
+
+    def test_transferred_record_replaced_during_packaging(self):
+        pins = self.transferred_records()
+        record = self.records["amd64"]
+        def changed(*args):
+            if args[-1] == "linux-amd64":
+                replacement = self.root / "copy"
+                replacement.write_bytes(record.read_bytes())
+                replacement.replace(record)
+            return self.package(*args)
+        self.builder.side_effect = changed
+        with self.assertRaises(ValueError):
+            pair.build(**self.options, relocated_product_pins=pins)
+        self.assertEqual(self.builder.call_count, 1)
+        self.assertFalse(self.output.exists())
+
     def test_default_umask_pair_matches_private_cohort_receiver(self):
         import os
         import runpy

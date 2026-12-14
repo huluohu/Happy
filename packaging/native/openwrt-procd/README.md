@@ -52,6 +52,18 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py \
   --public-key-sha256 "$APPROVED_PUBLIC_SHA256" --output "$OPENWRT_PAIR_OUTPUT"
 ```
 
+**在另一台受信工作站上出包**：若检出目录不同，在接收端使用同一份干净提交，
+将两架构的下列四个普通文件按原相对路径复制到空的暂存位置（不要改写构建记录）：
+
+- `bin/packages/happy-$NATIVE_VERSION-linux-{amd64,arm64}/happy`
+- `bin/packages/native-evidence/happy-$NATIVE_VERSION/{amd64,arm64}-product.json`
+
+在上述命令或独立的 `build-native-ipks.py` 构建命令中追加
+`--relocated-product-pins "$AMD64_RECORD_SHA,$ARM64_RECORD_SHA"`。这两个值是原产地
+独立审过的两份 `-product.json` 的 SHA-256，不代替两份程序摘要。接收端仍需同版本
+Go 工具读取程序元数据，核对原命令、提交、树、架构及本地文件；不会访问原机路径。
+不传此项仍要求原构建目录。该选项不改变签名、公钥或设备审批要求。
+
 如需固定 **25.12.6** 的构建工具，在 Linux x86-64 上用有 `compression.zstd` 的 Python 3.14+，
 将上例的 `--amd64-host`、`--arm64-host` 一行替换为以下三项（不是追加到原来的 host 参数后）：
 
