@@ -1083,3 +1083,127 @@ test("same-port dual DNS cannot bypass a denied server review or reuse the fallb
     ["preview"],
   );
 });
+
+for (const change of [
+  "edit",
+  "stop",
+  "enable",
+  "pool",
+  "dns",
+  "unrelated",
+] as const) {
+  test(
+    "reverse proxy draft cannot overwrite a newly published upstream: " +
+      change,
+    async (t) => {
+      const rule = service("one", {
+        kind: "http",
+        enabled: change !== "enable" && change !== "edit",
+        ...(change === "pool"
+          ? {
+              backendPool: {
+                mode: "priority",
+                healthPath: "/health",
+                timeoutMillis: 300,
+                intervalSeconds: 2,
+                targets: [{ target: "127.0.0.1:18082" }],
+              },
+            }
+          : {}),
+        ...(change === "dns"
+          ? {
+              target: "origin.test:19090",
+              backendDNS: {
+                resolver: "127.0.0.1:53",
+                addresses: ["127.0.0.1"],
+              },
+            }
+          : {}),
+      });
+      const x = setup([rule, service("two", { enabled: false })]);
+      t.after(() => x.v.app.unmount());
+      await flush();
+      const mode = change === "edit" ? "edit" : "toggle";
+      await click(x.h.id("service-" + mode + "-one"));
+      if (change === "edit") await set(x.h.id("target"), "127.0.0.1:19191");
+      const drafted = x.h.id("target").value;
+      const active = x.current.services[0];
+      if (change === "unrelated")
+        x.current.services[1].target = "127.0.0.1:19999";
+      else if (change === "pool")
+        active.backendPool.targets[0].target = "127.0.0.1:18083";
+      else if (change === "dns") active.backendDNS.resolver = "127.0.0.1:5353";
+      else active.target = "127.0.0.1:19999";
+      x.current.version = x.current.appliedVersion = 4;
+      await click(x.button(m.refresh));
+      await x.submit();
+      const writes = () =>
+        x.calls.filter((c) => ["preview", "execute"].includes(c.path));
+      if (change !== "unrelated") {
+        assert.deepEqual(writes(), []);
+        assert.equal(x.h.id("target").value, drafted);
+        await click(x.h.id("service-" + mode + "-one"));
+        await click(x.h.id("service-draft-keep"));
+        await x.submit();
+        assert.deepEqual(writes(), []);
+        await click(x.h.id("service-" + mode + "-one"));
+        await click(x.h.id("service-draft-discard"));
+        await x.submit();
+      }
+      assert.deepEqual(
+        writes().map((c) => c.path),
+        ["preview"],
+      );
+      const after = writes()[0]!.body;
+      assert.equal(after.target, active.target);
+      if (change === "pool")
+        assert.equal(after.backendPool.targets[0].target, "127.0.0.1:18083");
+      if (change === "dns")
+        assert.equal(after.backendDNS.resolver, "127.0.0.1:5353");
+    },
+  );
+}
+
+test("own confirmed proxy target becomes the next draft baseline", async (t) => {
+  const x = setup([service("one", { kind: "http", enabled: false })]);
+  t.after(() => x.v.app.unmount());
+  await flush();
+  await click(x.h.id("service-edit-one"));
+  await set(x.h.id("target"), "127.0.0.1:19191");
+  await x.submit();
+  await click(x.button(m.execute));
+  assert.equal(x.current.services[0].target, "127.0.0.1:19191");
+  await set(x.h.id("target"), "127.0.0.1:19192");
+  await x.submit();
+  assert.deepEqual(
+    x.calls
+      .filter((c) => ["preview", "execute"].includes(c.path))
+      .map((c) => c.path),
+    ["preview", "execute", "preview"],
+  );
+});
+
+test("a proxy change reconciled by its own later receipt does not lock the next edit", async (t) => {
+  const x = setup([service("one", { kind: "http", enabled: false })]);
+  t.after(() => x.v.app.unmount());
+  await flush();
+  await click(x.h.id("service-edit-one"));
+  await set(x.h.id("target"), "127.0.0.1:19191");
+  await x.submit();
+  x.setUnknown();
+  await click(x.button(m.execute));
+  x.current.services[0].target = "127.0.0.1:19191";
+  x.current.version = x.current.appliedVersion = 4;
+  const job = x.current.jobs[0];
+  job.status = "succeeded";
+  delete job.code;
+  await click(x.button(m.refresh));
+  await set(x.h.id("target"), "127.0.0.1:19192");
+  await x.submit();
+  assert.deepEqual(
+    x.calls
+      .filter((c) => ["preview", "execute"].includes(c.path))
+      .map((c) => c.path),
+    ["preview", "execute", "preview"],
+  );
+});

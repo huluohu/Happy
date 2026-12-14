@@ -1155,6 +1155,7 @@ function resetCleanServiceDraft(route: ServiceWorkspaceRoute) {
   replaceTextDraft(text);
   editingName.value = "";
   staticDraftConflict = false;
+  proxyDraftConflict = false;
   serviceEditorRoute.value = route;
   serviceDraftSnapshot.value = null;
   cleanServiceDraft.value = serviceDraftFingerprint();
@@ -1522,6 +1523,39 @@ const editingName = ref("");
 // A state refresh does not rebase an open site editor. The operator must
 // explicitly load the saved service again after a conflicting preview.
 let staticDraftConflict = false;
+let proxyDraftConflict = false;
+function proxyUpstreamKey(row?: Spec) {
+  if (!row || !isHTTPProxy(row)) return null;
+  const dns = (d?: Spec["backendDNS"]) =>
+    d && [
+      d.resolver,
+      d.family ?? "ipv4",
+      !!d.preferIPv6,
+      d.cnameChain ?? [],
+      d.addresses,
+    ];
+  const pool = row.backendPool;
+  return JSON.stringify([
+    row.target,
+    row.upstreamScheme ?? "http",
+    row.tlsServerName ?? "",
+    row.tlsRootPEM ?? "",
+    dns(row.backendDNS),
+    pool && [
+      pool.mode,
+      pool.healthPath,
+      pool.intervalSeconds,
+      pool.timeoutMillis,
+      !Array.isArray(pool.targets)
+        ? null
+        : pool.targets.map((r) => [
+            r.target,
+            r.tlsServerName ?? "",
+            dns(r.backendDNS),
+          ]),
+    ],
+  ]);
+}
 const tried = ref(false),
   uncertainPlan = ref("");
 const accessRecovery = ref<AccessRecovery | null>(null);
@@ -2018,6 +2052,7 @@ function resetSessionViews(context: ReceiptContext) {
   form.kind = workspaceDefaultKind(serviceEditorRoute.value);
   editingName.value = "";
   staticDraftConflict = false;
+  proxyDraftConflict = false;
   lastServiceResult.value = null;
   serviceDraftSnapshot.value = null;
   serviceSelection.web = serviceSelection.forwarding = "";
@@ -2125,6 +2160,23 @@ function publishState(loaded: State) {
   sessionStamp.value = workspace.stamp;
   sessionViewKey.value = workspace.stamp + "." + workspace.owner;
   setExpectedSession(workspace.stamp);
+  if (
+    editingName.value && !assistantService.value &&
+    serviceDraftSnapshot.value === null && loaded.version !== state.value.version
+  ) {
+    // A later refresh must not silently rebase an old stop/edit onto a
+    // different upstream. Keep the draft until its owner explicitly reloads.
+    const name = editingName.value;
+    const previous = proxyUpstreamKey(serviceIntentSource(name));
+    const result = lastServiceResult.value;
+    if (
+      previous !== null &&
+      !(result?.outcome === "succeeded" && result.receipt.service === name &&
+        result.receipt.version === loaded.version) &&
+      previous !== proxyUpstreamKey(loaded.services.find((s) => s.name === name))
+    )
+      proxyDraftConflict = true;
+  }
   if (form.kind === "static" && editingName.value) {
     const name = editingName.value;
     const result = lastServiceResult.value;
@@ -5747,7 +5799,10 @@ function acceptServiceReceipt(jobs: Job[]) {
     }
     localPlaintext.value = undefined;
     editingName.value = receipt.service;
-    if (receipt.version === state.value.version) staticDraftConflict = false;
+    if (receipt.version === state.value.version) {
+      staticDraftConflict = false;
+      proxyDraftConflict = false;
+    }
     serviceDraftSnapshot.value = null;
     cleanServiceDraft.value = serviceDraftFingerprint();
   }
@@ -5993,6 +6048,10 @@ async function preview(event?: Event) {
     errorCode.value = "invalid_spec";
     await nextTick();
     nameInput.value?.focus();
+    return;
+  }
+  if (proxyDraftConflict && editingName.value && !assistantService.value) {
+    errorCode.value = "config_conflict";
     return;
   }
   if (staticDraftConflict && editingName.value && form.kind === "static") {
@@ -6738,6 +6797,7 @@ function applyServiceEditor(intent: ServiceEditorIntent) {
     !!source && isHTTPTextAction(source),
   );
   staticDraftConflict = false;
+  proxyDraftConflict = false;
   editingName.value =
     intent.mode === "edit" ||
     intent.mode === "enabled" ||
