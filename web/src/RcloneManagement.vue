@@ -764,6 +764,10 @@ async function readOriginal() {
   } catch (e) {
     if (sameOriginal()) {
       retireRunning(expected);
+      // Keep the original receipt and its read target, not the previous
+      // comparison or a current success claim after a failed recheck.
+      observation.value = null;
+      notice.value = null;
       uncertain.value = true;
       report(e, "readFailed", c);
     }
@@ -848,6 +852,7 @@ watch(
   comparisonKey,
   () => {
     observation.value = null;
+    notice.value = null;
     if (comparing && comparing === aborter) {
       comparing.abort();
       comparing = aborter = undefined;
@@ -1396,7 +1401,7 @@ onUnmounted(() => {
       <p id="rclone-job-status" :role="unknown ? 'alert' : 'status'">
         {{
           job?.status === "succeeded"
-            ? t("succeeded")
+            ? t(unknown ? "readFailed" : "succeeded")
             : running
               ? t("running")
               : busy && !job

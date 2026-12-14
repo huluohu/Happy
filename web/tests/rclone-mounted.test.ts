@@ -1530,3 +1530,108 @@ for (const mode of [
     assert.equal(x.settled.length, 0);
   });
 }
+
+for (const other of [false, true]) {
+  test(
+    "Rclone failed receipt read retires the current verdict: " +
+      (other ? "another copy" : "same copy"),
+    async (t) => {
+      const a = receipt(await fixture());
+      const b = receipt(await fixture("b"));
+      const target = other ? b : a;
+      const requests: string[] = [];
+      let fail = false;
+      setExpectedSession("a".repeat(64));
+      t.after(() => setExpectedSession(""));
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init: RequestInit) => {
+          const action = url.slice("/api/rclone/".length);
+          const body = init.body && JSON.parse(String(init.body));
+          requests.push(action + ":" + (body?.jobId ?? ""));
+          if (action === "capability") return Response.json(capability);
+          assert.equal(
+            new Headers(init.headers).get("X-Happy-Session"),
+            "a".repeat(64),
+          );
+          if (action === "reconcile")
+            return Response.json({
+              jobId: a.id,
+              originalStatus: "succeeded",
+              matches: true,
+              observationStatus: "matches",
+              exitCode: 0,
+              observationOnly: true,
+            });
+          assert.equal(action, "receipt");
+          if (fail)
+            return Response.json(
+              { code: "rclone_unavailable" },
+              { status: 503 },
+            );
+          return Response.json(body.jobId === a.id ? a : b);
+        },
+      );
+      const downloads: string[] = [];
+      const x = setup(t, {
+        jobs: [b, a],
+        request: rcloneRequest,
+        download: async (j: typeof a) => {
+          downloads.push(j.id);
+          throw Error("controlled download boundary");
+        },
+      });
+      const rows = () => x.h.nodes().filter((n) => n.type === "li");
+      const history = (i: number) =>
+        rows()[i]!.children.find((n) => n.type === "button")!;
+      const read = () => click(x.h.id("rclone-result"));
+      const status = () => text(x.h.id("rclone-job-status"));
+      const success = () =>
+        x.h
+          .nodes()
+          .some(
+            (n) => n.type === "p" && text(n) === rcloneMessages.en.succeeded,
+          );
+      await until(() => rows().length === 2);
+      await click(history(0));
+      await until(() => x.has("rclone-download"));
+      assert.equal(status(), rcloneMessages.en.succeeded);
+      await click(x.h.id("rclone-compare"));
+      assert.ok(x.has("rclone-observation"));
+      const stale = x.h.id("rclone-download").props.onClick;
+      fail = true;
+      if (other) await click(history(1));
+      else await read();
+      await until(() => x.has("rclone-error"));
+      for (let i = 0; i < 2; i++) {
+        if (i) await read();
+        assert.equal(
+          text(x.h.id("rclone-error")),
+          rcloneMessages.en.readFailed,
+        );
+        assert.equal(success(), false);
+        assert.notEqual(status(), rcloneMessages.en.succeeded);
+        assert.equal(x.has("rclone-observation"), false);
+        assert.equal(x.has("rclone-download"), false);
+        assert.equal(x.h.id("rclone-result").props.disabled, false);
+        assert.equal(rows().length, 2);
+        await stale();
+      }
+      fail = false;
+      await read();
+      assert.equal(status(), rcloneMessages.en.succeeded);
+      assert.equal(x.has("rclone-download"), true);
+      await stale();
+      assert.deepEqual(downloads, []);
+      await click(x.h.id("rclone-download"));
+      assert.deepEqual(downloads, [target.id]);
+      assert.deepEqual(requests, [
+        "capability:",
+        "receipt:" + a.id,
+        "reconcile:" + a.id,
+        ...Array(3).fill("receipt:" + target.id),
+      ]);
+    },
+  );
+}
