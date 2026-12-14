@@ -538,11 +538,7 @@ func run() error {
 	containerBind := flag.String("container-bind", "", "explicit container bind: 0.0.0.0 with same port; native default stays loopback")
 	managementNetwork := flag.String("container-management-network", "", "explicit management-only RFC1918 CIDR; restricts both socket endpoints, required for container private services")
 	managementOrigin := flag.String("management-origin", "", "explicit native HTTPS origin with exact host and management port")
-	frontendACME := flag.String("frontend-acme-profile", "", "owner-private native ACME profile for existing shared HTTPS routes")
-	managementACMERecovery := flag.String("management-acme-recover", "", "owner-private native manifest for restoring one already issued management renewal")
-	managementDNS01Renewal := flag.String("management-acme-renew-dns01", "", "owner-private plan for automatic native DNS-01 renewal")
-	managementACMEAuto := flag.String("management-acme-renew-http01", "", "explicit bounded automatic native ACME renewal; fixed IPv4 loopback HTTP-01 bind")
-	managementACMEWatch := flag.Bool("management-acme-watch", false, "watch the pinned recovery manifest for one sealed result; never request an order")
+	acmeStartup := bindNativeACMEStartup(flag.CommandLine)
 	managementTLSInput := flag.String("management-tls-input", "", "owner-private TLS JSON file; never key bytes in arguments")
 	frpPeerStatusDir := flag.String("frp-peer-status-dir", "", "opt-in same-host read-only STCP role status directory for enrolled Linux HTTPS management")
 	frpNativeLocalPath := flag.String("frp-native-local-profile", "", "owner-private profile for the native signed loopback FRP supervisor")
@@ -615,6 +611,9 @@ func run() error {
 		}
 	} else {
 		flag.Parse()
+	}
+	if acmeStartup.duplicate {
+		return fmt.Errorf("acme_native_duplicate_flag")
 	}
 	if !nativeSMBPinArgsValid(os.Args[1:], *smbNativeProfile, *smbNativePin) {
 		return fmt.Errorf("smb_native_profile_invalid")
@@ -752,20 +751,20 @@ func run() error {
 	if *managementTLSReload && (*managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested || flag.NArg() != 0) {
 		return fmt.Errorf("management_tls_reload_requires_native_https")
 	}
-	if acmeAutoRequested && (*managementACMEAuto == "" || !acmeNativeRecoveryRequested || *managementACMEWatch || *managementACMEAuto == *listen) {
+	if acmeAutoRequested && (acmeStartup.http01 == "" || !acmeNativeRecoveryRequested || acmeStartup.watch || acmeStartup.http01 == *listen) {
 		return fmt.Errorf("acme_native_auto_requires_explicit_recovery_policy")
 	}
-	if *managementACMEWatch && !acmeNativeRecoveryRequested {
+	if acmeStartup.watch && !acmeNativeRecoveryRequested {
 		return fmt.Errorf("acme_native_watch_requires_recovery")
 	}
-	if acmeNativeRecoveryRequested && (*managementACMERecovery == "" || *managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested || flag.NArg() != 0 || tlsRotation.enabled() || *managementTLSReload) {
+	if acmeNativeRecoveryRequested && (acmeStartup.recovery == "" || *managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested || flag.NArg() != 0 || tlsRotation.enabled() || *managementTLSReload) {
 		return fmt.Errorf("acme_native_recovery_requires_native_https")
 	}
 
-	if dns01RenewalRequested && (runtime.GOOS != "linux" || *managementDNS01Renewal == "" ||
+	if dns01RenewalRequested && (runtime.GOOS != "linux" || acmeStartup.dns01 == "" ||
 		*managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested || flag.NArg() != 0 ||
-		identityRequested || acmeNativeRecoveryRequested || *managementTLSReload || tlsRotation.enabled() || *frontendACME != "" ||
-		!outsideMCPManagementData(*managementDNS01Renewal, *data)) {
+		identityRequested || acmeNativeRecoveryRequested || *managementTLSReload || tlsRotation.enabled() || acmeStartup.frontend != "" ||
+		!outsideMCPManagementData(acmeStartup.dns01, *data)) {
 		return fmt.Errorf("dns01_renewal_requires_native_https")
 	}
 
@@ -777,18 +776,18 @@ func run() error {
 		expectedOrigin, expectedBundle, ca, e := managementTLSCustodyPaths(*data, *listen)
 		if e != nil || *managementOrigin != expectedOrigin || *managementTLSInput != expectedBundle ||
 			dockerContainerRequested || passkeyRequested || identityRequested || flag.NArg() != 0 ||
-			*managementTLSReload || tlsRotation.enabled() || acmeNativeRecoveryRequested || dns01RenewalRequested || *frontendACME != "" {
+			*managementTLSReload || tlsRotation.enabled() || acmeNativeRecoveryRequested || dns01RenewalRequested || acmeStartup.frontend != "" {
 			return errManagementTLSCustody
 		}
 		managementTrustCAPath = ca
 	}
-	if *frontendACME != "" && (identityRequested || *containerBind != "" || *managementNetwork != "") {
+	if acmeStartup.frontend != "" && (identityRequested || *containerBind != "" || *managementNetwork != "") {
 		return fmt.Errorf("frontend_acme_native_required")
 	}
 	if tlsRequested && identityRequested {
 		return fmt.Errorf("management_tls_lifecycle_conflict")
 	}
-	inspectionRequested, inspectionConflict, rcloneRequested := false, *frontendACME != "" || tlsRequested || terminalRequested || cloudflaredRequested || dockerRequested || davRequested || mcpExternalRequested || mcpExternalToolRequested || smbNativeRequested || frpNativeRequested, false
+	inspectionRequested, inspectionConflict, rcloneRequested := false, acmeStartup.frontend != "" || tlsRequested || terminalRequested || cloudflaredRequested || dockerRequested || davRequested || mcpExternalRequested || mcpExternalToolRequested || smbNativeRequested || frpNativeRequested, false
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "recovery-inspect":
@@ -1012,7 +1011,7 @@ func run() error {
 		containerManagedTLSReceiver(*data, *managementTLSInput, *managementOrigin, *containerBind, *managementNetwork)
 	if *managementOrigin != "" && !acmeNativeRecoveryRequested {
 		if dns01RenewalRequested {
-			dns01Renewal, e = core.PinOwnedDNS01Renewal(*managementDNS01Renewal, *managementOrigin, *managementTLSInput)
+			dns01Renewal, e = core.PinOwnedDNS01Renewal(acmeStartup.dns01, *managementOrigin, *managementTLSInput)
 			if e != nil {
 				return e
 			}
@@ -1151,7 +1150,7 @@ func run() error {
 		var applied bool
 		var recoveryErr, startupErr error
 		if acmeAutoRequested {
-			acmeAuto, startupErr = core.PinNativeAutoACMERenewal(*managementACMERecovery, *managementACMEAuto)
+			acmeAuto, startupErr = core.PinNativeAutoACMERenewal(acmeStartup.recovery, acmeStartup.http01)
 			if startupErr == nil {
 				recovered, applied, recoveryErr, startupErr = acmeAuto.Load(restoreContext, *managementTLSInput, *managementOrigin)
 			}
@@ -1164,8 +1163,8 @@ func run() error {
 			if recoveryErr == nil && !acmeAuto.IsRolling() {
 				acmeAuto = nil
 			}
-		} else if *managementACMEWatch {
-			acmeWatch, startupErr = core.PinNativeACMERenewalWatch(*managementACMERecovery)
+		} else if acmeStartup.watch {
+			acmeWatch, startupErr = core.PinNativeACMERenewalWatch(acmeStartup.recovery)
 			if startupErr == nil {
 				recovered, applied, recoveryErr, startupErr = acmeWatch.Load(restoreContext, *managementTLSInput, *managementOrigin)
 			}
@@ -1180,7 +1179,7 @@ func run() error {
 				acmeWatch = nil
 			}
 		} else {
-			recovered, applied, recoveryErr, startupErr = core.LoadNativeManagementTLSWithRecovery(restoreContext, *managementTLSInput, *managementOrigin, *managementACMERecovery)
+			recovered, applied, recoveryErr, startupErr = core.LoadNativeManagementTLSWithRecovery(restoreContext, *managementTLSInput, *managementOrigin, acmeStartup.recovery)
 		}
 		done()
 		if recoveryErr != nil {
@@ -1364,11 +1363,11 @@ func run() error {
 			}
 		}
 	}
-	if *frontendACME != "" {
+	if acmeStartup.frontend != "" {
 		if g.AuthenticationMode() != "local-account" || !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
 			return fmt.Errorf("frontend_acme_native_required")
 		}
-		if e = g.ConfigureNativeFrontendACME(ctx, *frontendACME); e != nil {
+		if e = g.ConfigureNativeFrontendACME(ctx, acmeStartup.frontend); e != nil {
 			return e
 		}
 		g.ConfigureManagedTLSSender(*data)
@@ -1416,7 +1415,7 @@ func run() error {
 			named.reserved = append(named.reserved, frpNativeProfile.ControlPort, frpNativeProfile.RelayPort, frpNativeProfile.TargetPort)
 		}
 		if acmeAutoRequested {
-			_, raw, _ := net.SplitHostPort(*managementACMEAuto)
+			_, raw, _ := net.SplitHostPort(acmeStartup.http01)
 			if p, e := strconv.Atoi(raw); e == nil {
 				named.reserveHTTP01(p)
 			}
