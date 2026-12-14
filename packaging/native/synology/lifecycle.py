@@ -561,7 +561,8 @@ def check_outgoing_media(app, target, pin, state):
         if "mediaRoot" in registration or "largeMediaProfile" in registration:
             require("mediaRoot" in registration and state is not None)
             with product(target, pin) as exe:
-                require(enrolled_media(app, target, exe, expected=raw))
+                observed = {"registration": (launch_identity(initial), hashlib.sha256(raw).digest())}
+                require(enrolled_media(app, target, exe, expected=raw, observed=observed))
                 fd = exe.fileno()
                 result = subprocess.run(
                     [f"/proc/self/fd/{fd}", "folders-upgrade-media-check", "--data", str(app),
@@ -572,6 +573,11 @@ def check_outgoing_media(app, target, pin, state):
                     rb'\{"status":"verified","receipt":"[a-f0-9]{64}"\}\n', result.stdout))
         final = path.lstat()
         require(os.path.samestat(initial, final) and initial.st_ctime_ns == final.st_ctime_ns)
+        if "mediaRoot" in registration:
+            # A verified reply covers the checked external catalog, not a
+            # replacement at the same path while the product was returning.
+            root, snapshot = observed["store"]
+            require(launch_store(app, root) == snapshot)
 
 
 def locked_removal_grant(app, lock, hook, pin, target, *, upgrading):

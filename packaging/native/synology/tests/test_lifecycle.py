@@ -966,6 +966,47 @@ exec /bin/sleep 40
         self.registration()  # Legacy single-volume install.
         self.assertEqual(self.invoke("preuninst", "UPGRADE"), 0)
 
+    def test_outgoing_upgrade_rechecks_external_store_after_verified_reply(self):
+        self.install()
+        self.enroll()
+        root = self.base/"user disk"
+        store = root/"private-files-v1"
+        root.mkdir(mode=0o700)
+        store.mkdir(mode=0o700)
+        index = store/"index.json"
+        index.write_bytes(b"fs-"+b"a"*32)
+        index.chmod(0o600)
+        manifest = self.registration(root)
+        (self.app/"state.json.lock").touch(mode=0o600)
+        (self.base/"upgrade-check").write_bytes(
+            b'{"status":"verified","receipt":"' + b"1"*64 + b'"}\n')
+        script = self.scripts/"preuninst"
+        original = script.read_text().replace("    check_media_mount(app, root)\n",
+                                              "    assert root.name == 'user disk'\n")
+        point = '        final = path.lstat()\n'
+        self.assertEqual(original.count(point), 1)
+        for profile in ("mounted", "legacy"):
+            if profile == "legacy":
+                binding = json.loads(manifest.read_bytes())
+                binding.pop("largeMediaProfile")
+                manifest.write_bytes(json.dumps(binding, separators=(",", ":")).encode())
+            with self.subTest(profile=profile):
+                script.write_text(original)
+                self.assertEqual(self.invoke("preuninst", "UPGRADE"), 0)
+                before = {p: p.read_bytes() for p in self.app.iterdir()}
+                prior = index.stat()
+                # A reply from the old catalog must not cover an identical
+                # replacement that appears after the product returns.
+                replacement = self.base/"replacement"
+                replacement.write_bytes(index.read_bytes())
+                replacement.chmod(0o600)
+                change = f'        Path({str(replacement)!r}).replace({str(index)!r})\n'
+                script.write_text(original.replace(point, change+point))
+                self.assertEqual(self.invoke("preuninst", "UPGRADE"), 4)
+                self.assertFalse(os.path.samestat(prior, index.stat()))
+                self.assertEqual({p: p.read_bytes() for p in self.app.iterdir()}, before)
+                self.assertFalse((self.app/"worker-started").exists())
+
     def test_upgrade_only_accepts_a_launchable_single_volume_registration(self):
         self.install()
         self.enroll()
