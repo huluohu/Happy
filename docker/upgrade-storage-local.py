@@ -74,6 +74,21 @@ def flag_value(command, key):
     return command[command.index(key) + 1]
 
 
+def check_volume_root(record):
+    # Engine .Mounts can identify a named volume without showing its
+    # selected subdirectory. Check explicit host options when present too.
+    mounts = record.get("HostConfig", {}).get("Mounts")
+    if mounts is None:
+        return
+    need(isinstance(mounts, list), "unexpected_storage_mount")
+    for mount in mounts:
+        # The approved split topology has only one named volume.
+        if mount.get("Type") == "volume":
+            options = mount.get("VolumeOptions")
+            need(options is None or isinstance(options, dict) and options.get("Subpath", "") == "",
+                 "unexpected_storage_subpath")
+
+
 def topology(record, cid, status, *, require_healthy=True):
     cfg, state, host = record["Config"], record["State"], record["HostConfig"]
     labels = cfg["Labels"]
@@ -86,6 +101,7 @@ def topology(record, cid, status, *, require_healthy=True):
          and cfg["Entrypoint"] == ["/usr/local/bin/happy"] and host["Privileged"] is False
          and host["ReadonlyRootfs"] is True and record["State"]["Running"] == (status == "running"),
          "unexpected_source_or_container_state")
+    check_volume_root(record)
     app, media = PAIR.fs_record(record)
     need(app["Name"] == project + "_happy_data" and media["Propagation"] == "rprivate", "unexpected_storage_mount")
     bindings = host["PortBindings"]
@@ -140,6 +156,13 @@ def validate_render(render, project, port, subnet, source, command, health):
          and svc["ports"][0]["protocol"] == "tcp"
          and len(mounts) == 2, "render_changed_deployment")
     app, media = mounts
+    # Even a correctly named volume can be a second bind of the file disk.
+    # Accept only the normal project-local, whole-volume state mount.
+    state_volume = render["volumes"]["happy_data"]
+    need(set(state_volume) <= {"name", "driver", "external"}
+         and state_volume.get("driver", "local") == "local" and state_volume.get("external", False) is False
+         and set(app) <= {"type", "source", "target", "read_only", "volume"}
+         and app.get("volume", {}) in ({}, {"nocopy": False}), "unexpected_application_volume_options")
     need((app["type"], app["source"], app["target"]) == ("volume", "happy_data", STATE)
          and not app.get("read_only")
          and (media["type"], media["source"], media["target"]) == ("bind", source, MEDIA)
@@ -345,6 +368,7 @@ def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None):
         def checked_target():
             obj = singular(call("container", "inspect", target))
             cfg = obj["Config"]
+            check_volume_root(obj)
             av, mv = PAIR.fs_record(obj)
             need(obj["Id"] == target and obj["Image"] == plan["image"]
                  and cfg["Labels"]["com.docker.compose.project"] == plan["project"]

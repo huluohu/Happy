@@ -343,6 +343,12 @@ class UpgradePinnedStorage(unittest.TestCase):
             with self.subTest(case=case):
                 self.exercise(case)
 
+    def test_upgrade_requires_the_whole_original_app_volume(self):
+        for mode in ("standard", "apply"):
+            for fault in (None, "subpath", "driver_opts", "external", "source_subpath", "created_subpath"):
+                with self.subTest(mode=mode, fault=fault):
+                    self.exercise(mode, phase="roots", fault=fault)
+
     def test_standard_upgrade_guards_both_sides_of_retag(self):
         for phase in ("before", "after"):
             for fault in ("restarted", "finish-drift"):
@@ -522,6 +528,14 @@ class UpgradePinnedStorage(unittest.TestCase):
                     finished = "2026-12-11T00:10:00.123456788Z"
                 if case == "bad-stamp":
                     finished = "2026-02-30T00:11:00Z"
+                host = {"Privileged": False, "ReadonlyRootfs": True, "PortBindings": ports}
+                if phase == "roots":
+                    sub = ((fault == "source_subpath" and current == source) or
+                           (fault == "created_subpath" and current == target))
+                    host["Mounts"] = [
+                        {"Type":"volume", "Source":app["Name"], "Target":t.STATE,
+                         "VolumeOptions":{"Subpath":"other" if sub else "", "NoCopy":False}},
+                        {"Type":"bind", "Source":media["Source"], "Target":t.MEDIA}]
                 return json.dumps([{"Id": current, "Image": image, "Mounts": [app, media],
                     "State": {"Status": status, "Running": status == "running", "Restarting": False,
                               "StartedAt": t.ZERO_STARTED if status == "created" else started,
@@ -532,7 +546,7 @@ class UpgradePinnedStorage(unittest.TestCase):
                                "Cmd": cmd + (["unexpected"] if current == target and (case == "created-cmd" or
                                    (phase == "pending" and "pending" in changes and fault == "command")) else []),
                                "Healthcheck": {"Test": health}},
-                    "HostConfig": {"Privileged": False, "ReadonlyRootfs": True, "PortBindings": ports},
+                    "HostConfig": host,
                     "NetworkSettings": {"Networks": {network: {}}, "Ports": ports}}]).encode()
             if op[:2] == ["image", "inspect"]:
                 self.assertIn(op[2], (old, new, tag) if standard else (old, new))
@@ -572,8 +586,16 @@ class UpgradePinnedStorage(unittest.TestCase):
                             service["pull_policy"] = "always"
                         if case == "target-tag":
                             service["image"] = tag
+                    definition = {"name": app["Name"]}
+                    if phase == "roots":
+                        # Both pins inherit the same base Compose definition.
+                        definition.update(driver="local", external=fault == "external")
+                        if fault == "driver_opts":
+                            definition["driver_opts"] = {"type":"none", "o":"bind", "device":media["Source"]}
+                        service["volumes"][0]["volume"] = ({"subpath":"other"} if fault == "subpath"
+                                                             else {"nocopy":False})
                     return json.dumps({"name": project, "services": {"happy": service},
-                                       "volumes": {"happy_data": {"name": app["Name"]}},
+                                       "volumes": {"happy_data": definition},
                                        "networks": {"happy_storage_management": {"name": network,
                                            "ipam": {"config": [{"subnet": subnet}]}}}}).encode()
                 if op[-4:] == ["ps", "--all", "--quiet", "happy"]:
@@ -652,12 +674,14 @@ class UpgradePinnedStorage(unittest.TestCase):
               patch.object(t.PAIR, "backup", side_effect=backup), patch.object(t.PAIR, "validate_pair", side_effect=validate),
               patch.object(t.PAIR, "make_private", return_value=Path("/fixture/backup/receipt")),
               patch.object(t.PAIR, "sync_dir"), patch.object(t, "save_record", side_effect=save_record) as save, redirect_stdout(io.StringIO())):
-            if standard:
+            if standard or phase == "roots":
                 # Exercise the real CLI with a controlled Engine driver. A
                 # late refusal must never retag back, recreate or resume.
                 run_upgrade = t.upgrade
                 argv = [UPGRADE.origin, "--source-container", source, "--image", new,
                         "--private-parent", args.private_parent, "--apply", "--resume-on-backup-refusal"]
+                if not standard:
+                    argv.extend(["--source-pin", str(before), "--target-pin", str(after)])
                 if catalog:
                     argv.extend(["--mounted-catalog-verifier", str(catalog[0]),
                                  "--mounted-catalog-verifier-sha256", catalog[1]])
@@ -667,6 +691,16 @@ class UpgradePinnedStorage(unittest.TestCase):
                       redirect_stdout(output), patch.object(sys, "stderr", error)):
                     code = t.main()
                 self.assertEqual(code, int(bool(fault)), error.getvalue())
+                if phase == "roots" and fault:
+                    if fault == "created_subpath":
+                        self.assertEqual(changes, ["stop", "backup", "verified"] + (["tag"] if standard else []) + ["create"])
+                        self.assertEqual(status, "created")
+                    else:
+                        self.assertEqual(changes, [])
+                        self.assertEqual(status, "running")
+                        save.assert_not_called()
+                    self.assertNotIn("storage_upgrade_healthy", output.getvalue())
+                    return
                 if fault == "pin":
                     self.assertEqual(changes, [])
                     self.assertEqual(status, "running")
@@ -693,7 +727,7 @@ class UpgradePinnedStorage(unittest.TestCase):
                 result = json.loads(output.getvalue().splitlines()[-1])
 
             if case in ("apply", "preview", "standard"):
-                if not standard:
+                if not standard and phase != "roots":
                     result = t.upgrade(args, execute=execute)
                 if case == "preview":
                     self.assertEqual((result["status"], set(rendered), changes), ("storage_upgrade_ready", {old, new}, []))
@@ -1098,6 +1132,7 @@ class UpgradeRecoveryReceipt(unittest.TestCase):
             "foreign-sibling": "storage_recovery_target_not_started",
             "already-ran": "storage_recovery_target_has_run",
             "prior-finish": "storage_recovery_state_unknown",
+            "target-subpath": "storage_recovery_state_unknown",
             "failed-start": "storage_recovery_state_unknown",
             "restarted": "storage_recovery_state_unknown",
             "other-mount-user": "storage_recovery_state_unknown",
@@ -1158,6 +1193,8 @@ class UpgradeRecoveryReceipt(unittest.TestCase):
                             latest.update(Status="running", Running=True, Pid=17, StartedAt=epoch)
                         return json.dumps([{
                             "Id": target, "Image": new, "State": latest, "Mounts": [app, media],
+                            "HostConfig": {"Mounts": [{"Type":"volume", "Target":tool.STATE, "Source":app["Name"],
+                                "VolumeOptions":{"Subpath":"other" if fault == "target-subpath" else ""}}]},
                             "RestartCount": 1 if fault == "restarted" else 0,
                             "Config": {"Cmd": ["-management-origin", origin], "Labels": {
                                 "com.docker.compose.project": project, "com.docker.compose.service": "happy"}},

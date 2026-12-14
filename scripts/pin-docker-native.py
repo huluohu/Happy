@@ -187,14 +187,6 @@ def fresh_storage(raw, project, directory, image, arch):
     health = ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", listen,
               "-management-origin", origin, "-management-ca", state + "/management-ca.pem"]
     upgrade["validate_render"](model, project, port, subnet, directory, expected, health)
-    # Even a correctly named volume can be a second bind of the file disk.
-    # Accept only the normal project-local, whole-volume state mount.
-    state_volume = model["volumes"]["happy_data"]
-    app = service["volumes"][0]
-    need(set(state_volume) <= {"name", "driver", "external"}
-         and state_volume.get("driver", "local") == "local" and state_volume.get("external", False) is False
-         and set(app) <= {"type", "source", "target", "read_only", "volume"}
-         and app.get("volume", {}) in ({}, {"nocopy": False}), "unexpected application volume options")
 
 
 def check_service_pin(args):
