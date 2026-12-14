@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import struct
+import sys
 import tarfile
 import tempfile
 import zlib
@@ -410,7 +411,92 @@ def validate_reviewed_payload(content, r, *, fresh=False):
     validate_payload(content["package.tgz"][1], r, generated_lifecycle=lifecycle)
 
 
+def export_cold_tool(args):
+    # Workstation operation only. Never run scripts from a retained package
+    # or extract paths selected by its tar headers.
+    output = Path(args.output)
+    need(os.getuid() == os.geteuid() > 0 and not any(k.startswith("SYNOPKG_") for k in os.environ)
+         and output.is_absolute() and str(output) == args.output and not os.path.lexists(output)
+         and output.parent.resolve(strict=True) == output.parent, "new offline destination required")
+    sources = [Path(args.retained_spk), Path(args.review)]
+    stamps = {path: META.stamp(path.lstat()) for path in sources}
+
+    def unchanged():
+        need(len(stamps) == 2 and all(path.resolve(strict=True) == path and META.stamp(path.lstat()) == old
+                                      for path, old in stamps.items()), "retained material changed")
+
+    unchanged()
+    review = review_input(args.review, args.review_sha256)
+    content = read_retained(sources[0], args.retained_sha256, args.retained_dsm_arch, review)
+    need(envelope_digest(content) == args.retained_sha256, "expected a canonical retained SPK")
+    validate_stage(content, review)
+    _, lifecycle = predecessor_lifecycle(content, review)
+    data = validate_payload(content["package.tgz"][1], review,
+                            generated_lifecycle=lifecycle, backup_pin=args.tool_sha256)
+    unchanged()
+    name = "backup-pair.py"
+    with ExitStack() as stack:
+        parent = META.open_directory(output.parent)
+        stack.callback(os.close, parent)
+
+        def private(fd, path):
+            info = os.fstat(fd)
+            need(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+                 and path.resolve(strict=True) == path and os.path.samestat(info, path.lstat()),
+                 "expected same private 0700 directory")
+
+        private(parent, output.parent)
+        tmp = stack.enter_context(tempfile.TemporaryDirectory(dir=output.parent, prefix=".happy-cold-"))
+        candidate = Path(tmp)/"offline"
+        candidate.mkdir(mode=0o700)
+        folder = META.open_directory(candidate)
+        stack.callback(os.close, folder)
+        fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+        stream = stack.enter_context(os.fdopen(fd, "wb"))
+        need(stream.write(data) == len(data), "incomplete tool")
+        stream.flush()
+        os.fchmod(fd, 0o644)
+        os.fsync(fd)
+        expected = META.stamp(os.fstat(fd))
+
+        def confirm(path):
+            private(parent, output.parent)
+            private(folder, path)
+            need(set(os.listdir(folder)) == {name} and META.stamp(os.fstat(fd)) == expected
+                 and META.read_bounded(folder, name, mode=0o644) == (data, expected),
+                 "offline tool changed")
+            unchanged()
+
+        os.fsync(folder)
+        confirm(candidate)
+        publish_spk(candidate, output)
+        os.fsync(parent)
+        confirm(output)
+
+
+def cold_tool_main(argv):
+    parser = argparse.ArgumentParser(prog="build-spk.py --export-cold-tool", allow_abbrev=False,
+        description="Recover only the independently reviewed offline backup-pair.py from its original SPK. "
+                    "No execution, installation, authorization or data restoration.")
+    for key in ("retained-spk", "retained-sha256", "retained-dsm-arch", "review", "review-sha256",
+                "tool-sha256", "output"):
+        parser.add_argument("--"+key, action="append", required=True)
+    args = parser.parse_args(argv)
+    for name, values in vars(args).items():
+        if len(values) != 1:
+            parser.error("supply each input exactly once")
+        setattr(args, name, values[0])
+    try:
+        export_cold_tool(args)
+    except (OSError, ValueError, EOFError, tarfile.TarError, RecursionError, zlib.error):
+        parser.exit(1, "Offline tool export unconfirmed; preserve any output without running it.\n")
+    print(json.dumps({"status": "offline-tool-exported", "sha256": args.tool_sha256, "executed": False}))
+
+
 def main():
+    if sys.argv[1:2] == ["--export-cold-tool"]:
+        cold_tool_main(sys.argv[2:])
+        return
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--stage", type=Path)

@@ -568,6 +568,28 @@ separate trusted record. Do not derive these pins from the backup. The
 registration digest binds the approved owner and original library scope;
 it does not transfer ownership.
 
+If only the separate reader copy has been lost, and the original
+independent approvals still exist, use the matching original generated
+SPK, its full review and the **original reader's** approved SHA-256.
+On an offline Linux workstation as a non-root user, use absolute paths
+outside all installations and backups. Choose a new directory inside a
+private 0700 parent. Do not run in a package callback.
+
+```sh
+python3 -IBS packaging/native/synology/build-spk.py --export-cold-tool \
+  --retained-spk "$SAVED_SPK" --retained-sha256 "$APPROVED_SPK_SHA256" \
+  --retained-dsm-arch "$DSM_ARCH" --review "$ORIGINAL_REVIEW" \
+  --review-sha256 "$APPROVED_REVIEW_SHA256" --tool-sha256 "$APPROVED_TOOL_SHA256" \
+  --output "$NEW_OFFLINE_DIR"
+```
+
+This publishes only `backup-pair.py` (0644), never runs it and does not
+read the backup. After success separately confirm the bytes, permissions
+and account before using the file as `REVIEWED_TOOL_COPY`. Keep any
+uncertain output for review without running it. A different reader, a newer
+SPK or an approval derived from the recovery inputs is not a substitute.
+This does not authenticate an owner, change a mount or restore data.
+
 With the same authorized non-root Happy package account and original
 private backup parent still available, independently verify the retained
 script *before* invoking it. No installation links, source data, product
