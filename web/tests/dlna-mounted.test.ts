@@ -3716,3 +3716,89 @@ for (const initial of ["loaded", "refreshed"]) {
     },
   );
 }
+
+for (const folder of [false, true]) {
+  test(`DLNA ${folder ? "whole-folder" : "flat"} edits cannot silently adopt a newer share`, async (t) => {
+    const album = {
+      id: "d-" + "6".repeat(32),
+      parent: "root",
+      name: "Album",
+      revision: 3,
+    };
+    const options = {
+      folder: (id: string) => ({
+        version: 22,
+        generation: 22,
+        excluded: 0,
+        overLimit: false,
+        current:
+          id === "root" ? { id, parent: "", name: "root", revision: 2 } : album,
+        children: id === "root" ? [album] : [],
+        items: id === "root" ? [] : [source],
+      }),
+    };
+    const initial = setup(options);
+    t.after(() => initial.view.app.unmount());
+    await flush();
+    await set(initial.host.id("dlna-name"), "media");
+    if (folder) {
+      await click(initial.host.id("dlna-folder-root"));
+      await click(initial.host.id("dlna-folder-open-" + album.id));
+      await click(initial.host.id("dlna-folder-select"));
+    } else await click(initial.host.id("dlna-select-" + source.id));
+    await initial.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    const { config, selections } = initial.review();
+    const saved = {
+      name: "media",
+      revision: 1,
+      enabled: false,
+      runtime: "stopped",
+      digest: "4".repeat(64),
+      config,
+      selections,
+    };
+
+    const x = setup(options);
+    t.after(() => x.view.app.unmount());
+    const press = (id: string) => click(x.host.id("dlna-" + id));
+    const submit = async () => {
+      await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+      await flush();
+    };
+    x.setModule({ version: 1, services: [saved] });
+    await flush();
+    await press("refresh");
+    await press("load-media");
+    await set(x.host.id("dlna-friendlyName"), "My draft");
+    const other = { ...saved, name: "other", revision: 2 };
+    x.setModule({ version: 2, services: [saved, other] });
+    await press("refresh");
+    assert.ok(!x.host.id("dlna-prepare").props.disabled);
+    const changed = {
+      ...saved,
+      revision: 3,
+      digest: "5".repeat(64),
+      config: { ...config, FriendlyName: "Second editor" },
+    };
+    x.setModule({ version: 3, services: [changed, other] });
+    await press("refresh");
+    await submit();
+    assert.equal(x.calls.filter((c) => c.path === "dlna/preview").length, 0);
+    assert.equal(x.host.id("dlna-prepare").props.disabled, true);
+    assert.equal(x.host.id("dlna-friendlyName").value, "My draft");
+    assert.ok(
+      x.host
+        .nodes()
+        .some((n) => n.text?.includes(dlnaMessages.en.folderReloadShare)),
+    );
+    await press("load-media");
+    await press("replace");
+    await press("refresh");
+    await submit();
+    assert.equal(x.review().config.FriendlyName, "Second editor");
+    assert.equal(x.review().version, 3);
+    assert.deepEqual(x.review().selections, selections);
+    assert.ok(!x.calls.some((c) => c.path === "dlna/execute"));
+  });
+}

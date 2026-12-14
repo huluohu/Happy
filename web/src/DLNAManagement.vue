@@ -156,7 +156,13 @@ function matchesFolderMember(observed: DLNAFolderView, s: DraftSource) {
 function sameFolderMembers(observed: DLNAFolderView) {
   return draft.selected.every((s) => matchesFolderMember(observed, s));
 }
+// Refresh updates the module version used for preview, not the policy
+// originally loaded into a flat or whole-folder draft.
+const shareConflict = computed(
+  () => !!(loaded.value || draft.folderScope) && !sameFolderShare.value,
+);
 const sourceCurrent = computed(() => {
+  if (shareConflict.value) return false;
   const id = folderSelected.value;
   if (!id) return catalogCurrent.value;
   const observed = pickedFolder.value;
@@ -168,8 +174,7 @@ const sourceCurrent = computed(() => {
     !!observed &&
     observed.current.id === id &&
     (scope
-      ? sameFolderShare.value &&
-        observed.mountedMedia === "mounted-media-v1" &&
+      ? observed.mountedMedia === "mounted-media-v1" &&
         scope.folderId === id &&
         scope.folderRevision === observed.current.revision
       : !observed.overLimit &&
@@ -1802,6 +1807,9 @@ onUnmounted(() => {
       <p v-if="tried && field" id="dlna-invalid" class="danger" role="alert">
         {{ t("invalid") }}
       </p>
+      <p v-if="readCurrent && shareConflict" role="alert">
+        {{ t("folderReloadShare") }}
+      </p>
       <fieldset :disabled="editingHeld">
         <div class="fields">
           <label v-for="name in basicFields" :key="name" :for="'dlna-' + name"
@@ -1917,12 +1925,9 @@ onUnmounted(() => {
             </button>
           </div>
           <p
-            v-else-if="draft.folderScope && readCurrent && !sameFolderShare"
-            role="alert"
+            v-else-if="folderSelected && !sourceCurrent && !shareConflict"
+            role="status"
           >
-            {{ t("folderReloadShare") }}
-          </p>
-          <p v-else-if="folderSelected && !sourceCurrent" role="status">
             {{ t("folderReselect") }}
           </p>
           <template v-if="folderView">
