@@ -264,7 +264,10 @@ def fresh_storage(raw, project, directory, image, arch):
     service = model["services"]["happy"]
     need(service.get("image") == image and service.get("platform") == "linux/" + arch
          and service.get("pull_policy") == "never"
-         and not set(service).intersection({"build", "entrypoint", "environment", "env_file",
+         # Compose may render the inherited image entrypoint as JSON null.
+         # An empty string or list clears it and must still be refused.
+         and service.get("entrypoint") is None
+         and not set(service).intersection({"build", "environment", "env_file",
                                             "secrets", "configs", "volumes_from", "network_mode"})
          and not service.get("privileged") and not service["healthcheck"].get("disable"),
          "unexpected storage service")

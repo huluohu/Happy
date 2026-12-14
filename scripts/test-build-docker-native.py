@@ -42,6 +42,23 @@ def fresh_model(image, arch, port="16666", subnet="172.30.92.0/24"):
 
 
 class FreshStorage(unittest.TestCase):
+    def test_split_accepts_only_inherited_entrypoint(self):
+        verify = runpy.run_path(str(ROOT / "scripts/pin-docker-native.py"))["fresh_storage"]
+        image = "sha256:" + "a"*64
+        model = fresh_model(image, "amd64")
+        service = model["services"]["happy"]
+
+        def check():
+            verify(json.dumps(model).encode(), "owned", "/srv/owned", image, "amd64")
+
+        check()
+        service["entrypoint"] = None
+        check()
+        for value in ("", [], False, 0, {}, ["/usr/local/bin/happy"], "/bin/sh"):
+            service["entrypoint"] = value
+            with self.subTest(entrypoint=value), self.assertRaises(ValueError):
+                check()
+
     def test_split_before_first_import(self):
         verify = runpy.run_path(str(ROOT / "scripts/pin-docker-native.py"))["fresh_storage"]
         image = "sha256:" + "a"*64
