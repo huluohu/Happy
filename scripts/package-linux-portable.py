@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""From a clean original Linux build checkout: python3 -IB /trusted/tools/package-linux-portable.py ...
+"""From a clean same-revision Linux checkout: python3 -IB /trusted/tools/package-linux-portable.py ...
 Require independent pins. Run only offline SBOM tooling, never rebuild or launch Happy.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import gzip
 import hashlib
 import io
@@ -54,11 +54,17 @@ def review(a, native):
     need(regular(record).st_nlink == 1 and regular(binary).st_nlink == 1
          and native.digest(record) == a.record_sha256 and native.digest(binary) == a.product_sha256,
          "expected original product and record")
-    doc = native.closed_json(record)
-    need(doc["command"] == ["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true",
-                            "-ldflags", "-s -w", "-o", str(binary), "./cmd/happy"],
-         "unexpected product build command")
-    product = native.verified_program(root, a.version, a.arch, "product", source)
+    if getattr(a, "transferred_record_sha256", None) is not None:
+        # Same transfer rules as Docker/OpenWrt, for only the selected arch.
+        # The original absolute path is metadata only, never opened or resolved.
+        product = native._verified_program(root, a.version, a.arch, "product", source,
+                                           a.transferred_record_sha256, offline_metadata=True)
+    else:
+        doc = native.closed_json(record)
+        need(doc["command"] == ["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true",
+                                "-ldflags", "-s -w", "-o", str(binary), "./cmd/happy"],
+             "unexpected product build command")
+        product = native.verified_program(root, a.version, a.arch, "product", source)
     need(product["verificationSHA256"] == a.record_sha256 and product["sha256"] == a.product_sha256
          and product["path"] == str(binary)
          and native.product_web_pin(root, a.version, a.arch, product) == a.web_sha256
@@ -104,7 +110,7 @@ def held_output(out, expected):
         os.close(fd)
 
 
-def archive(dest, binary, payload, epoch):
+def archive(dest, binary_fd, payload, epoch):
     prefix = dest.name.removesuffix(".tar.gz")+"/"
     # Keep the full Git epoch on tar members; gzip only has 32 bits for
     # mtime and must not encode the wall clock or staging filename.
@@ -116,9 +122,9 @@ def archive(dest, binary, payload, epoch):
             info.mtime = epoch
             if name == "happy":
                 info.mode = 0o755
-                fd = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as source:
-                    need(stat.S_ISREG(os.fstat(fd).st_mode), "expected regular product")
+                with os.fdopen(os.dup(binary_fd), "rb") as source:
+                    need(stat.S_ISREG(os.fstat(binary_fd).st_mode), "expected regular product")
+                    source.seek(0)
                     info.size = os.fstat(source.fileno()).st_size
                     tar.addfile(info, source)
             else:
@@ -134,6 +140,9 @@ def package(a):
     os.environ.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0",
                       GOPROXY="off", GONOPROXY="none", GOSUMDB="off", GOTOOLCHAIN="local",
                       GOENV="off", GOWORK="off", GOFLAGS="", GOTELEMETRY="off", npm_config_offline="true")
+    if a.transferred_record_sha256 is not None:
+        need(a.record_sha256 is None, "choose either original or transferred record")
+        a.record_sha256 = a.transferred_record_sha256
     need(re.fullmatch("[0-9a-f]{40}", a.revision) and re.fullmatch("[0-9a-f]{40}", a.tree)
          and all(re.fullmatch("[0-9a-f]{64}", pin) for pin in
                  (a.record_sha256, a.product_sha256, a.web_sha256, a.vue_license_sha256)), "invalid pins")
@@ -150,7 +159,51 @@ def package(a):
     sys.path.insert(0, str(scripts))
     verifier = runpy.run_path(str(scripts/"verify-packages.py"))
     native = verifier["build"]
+    native.package_request([a.version])
+    pair = (native.record_path(root, a.version, a.arch, "product"),
+            root/"bin/packages"/f"happy-{a.version}-linux-{a.arch}"/"happy")
+    with ExitStack() as custody:
+        # Hold every receiver-side ancestor below this checkout. A copied
+        # replacement directory can present the same bytes at the same path.
+        parents = {}
+        for path in pair:
+            for directory in path.parents:
+                if directory == root:
+                    break
+                if directory in parents:
+                    continue
+                need(directory.resolve(strict=True) == directory, "noncanonical input parent")
+                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                custody.callback(os.close, fd)
+                parents[directory] = os.fstat(fd)
+        initial, handles = {}, {}
+        for path in pair:
+            stamp = native.OpenWrtProducts.stamp(path)
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            custody.callback(os.close, fd)
+            held = os.fstat(fd)
+            need((held.st_dev, held.st_ino, held.st_size, held.st_mtime_ns, held.st_ctime_ns) == stamp
+                 and stat.S_ISREG(held.st_mode) and held.st_nlink == 1, "changed product input")
+            initial[path] = stamp
+            handles[path] = fd
+
+        def unchanged():
+            for path, original in parents.items():
+                current = path.lstat()
+                need(os.path.samestat(original, current) and original.st_ctime_ns == current.st_ctime_ns,
+                     "product directory changed during packaging")
+            need(all(native.OpenWrtProducts.stamp(path) == stamp for path, stamp in initial.items()),
+                 "product or record changed during packaging")
+
+        unchanged()
+        return assemble(a, verifier, unchanged, handles[pair[1]])
+
+
+def assemble(a, verifier, unchanged, binary_fd):
+    root = Path.cwd()
+    native = verifier["build"]
     binary, source = review(a, native)
+    unchanged()
     out = a.output_directory
     info = out.lstat()
     need(out == out.resolve(strict=True) and stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
@@ -162,8 +215,13 @@ def package(a):
     with held_output(out, info) as held, tempfile.TemporaryDirectory(dir=held) as tmp:
         built = Path(tmp)/dest.name
         data["web.cdx.json"] = verifier["web_build_sbom"].generate(root/"web").encode()
-        data["core.cdx.json"] = subprocess.check_output(["sh", "scripts/go.sh", "run", "scripts/sbom.go", str(binary)])
-        archive(built, binary, data, source["sourceDateEpoch"])
+        unchanged()
+        # go run forwards stdin, not arbitrary inherited descriptors, to the
+        # inventory helper. Never let either consumer select the ELF by name.
+        data["core.cdx.json"] = subprocess.check_output(
+            ["sh", "scripts/go.sh", "run", "scripts/sbom.go", "/proc/self/fd/0"], stdin=binary_fd)
+        unchanged()
+        archive(built, binary_fd, data, source["sourceDateEpoch"])
         # Only this internally generated staging path is descriptor-relative.
         # It must resolve to the exact temporary child of the reviewed output.
         parent = int(held.name)
@@ -181,6 +239,7 @@ def package(a):
                  out.resolve(strict=True) == out and os.path.samestat(info, out.lstat())
                  and out.lstat().st_mode == info.st_mode and os.path.samestat(before, built.lstat())
                  and before.st_ctime_ns == os.fstat(fd).st_ctime_ns, "inputs or destination changed")
+            unchanged()
             # Publish the verified inode, never a reopened temporary pathname.
             os.link(f"/proc/self/fd/{fd}", dest.name, dst_dir_fd=parent, follow_symlinks=True)
             need(os.path.samestat(before, built.lstat()), "stage changed during publication")
@@ -209,7 +268,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("version")
     parser.add_argument("arch", choices=("amd64", "arm64"))
-    for arg in ("revision", "tree", "record-sha256", "product-sha256", "web-sha256", "vue-license-sha256"):
+    records = parser.add_mutually_exclusive_group(required=True)
+    records.add_argument("--record-sha256", action=Once, help="original build in this checkout")
+    records.add_argument("--transferred-record-sha256", action=Once,
+                         help="independent SHA256 of unchanged product record copied with the single "
+                              "reviewed ELF into the same relative bin/packages paths; retain matching web/dist")
+    for arg in ("revision", "tree", "product-sha256", "web-sha256", "vue-license-sha256"):
         parser.add_argument("--"+arg, required=True, action=Once)
     parser.add_argument("--output-directory", required=True, type=Path, action=Once)
     os.umask(0o077)

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import runpy
 import sys
+import shutil
 import subprocess
 import tarfile
 import time
@@ -84,7 +85,7 @@ class Portable(unittest.TestCase):
                     {"name":"github.com/lionsoul2014/ip2region/binding/golang","version":"v0.0.0-20261028042204-6a276cc7c4f9"}]}
             (base/"go").write_text('#!/bin/sh\nset -eu\ntest "$GOPROXY" = off\ncase "$1 $2" in\n'
                 '"env GOVERSION") echo '+record["goVersion"]+';;\n"version -m") cat <<EOF\n'+meta+'EOF\n;;\n'
-                '"run scripts/sbom.go") echo \''+json.dumps(core)+'\';;\n*) exit 99;; esac\n')
+                '"run scripts/sbom.go") test "$3" = /proc/self/fd/0; test "$3" -ef "$EXPECTED_ELF"; cat >/dev/null; echo \''+json.dumps(core)+'\';;\n*) exit 99;; esac\n')
             (base/"npm").write_text('#!/bin/sh\nset -eu\ntest "$1 $2" = "sbom --offline"\necho \''+
                                    json.dumps(fixture["fixture_bom"](root/"web"))+'\'\n')
             for name in ("npm","go"):
@@ -94,6 +95,7 @@ class Portable(unittest.TestCase):
                    "--product-sha256",native.digest(elf),"--web-sha256",web,"--vue-license-sha256",native.digest(vue),
                    "--output-directory",str(out)]
             def invoke(*extra):
+                env["EXPECTED_ELF"] = str(root/"bin/packages/happy-demo-linux-amd64/happy")
                 return subprocess.run(cmd+list(extra),env={k:v for k,v in env.items() if not k.startswith("GIT_")},cwd=root,capture_output=True,text=True)
             for flag, value in zip(cmd[5::2],cmd[6::2]):
                 self.assertEqual(invoke(flag,value).returncode,2,flag)
@@ -127,6 +129,71 @@ class Portable(unittest.TestCase):
                 self.assertEqual({m.mtime for m in tar}, {record["sourceDateEpoch"]})
             self.assertEqual(git("status","--porcelain"),"")
 
+            # The original host disappears. Only one unchanged ELF/record pair
+            # travels to a clean checkout, not its producer-side absolute path.
+            producer = root
+            root = base/"receiver"
+            shutil.copytree(producer, root)
+            producer.rename(base/"offline")
+            received = base/"received"
+            received.mkdir(mode=0o700)
+            cmd[-1] = str(received)
+            self.assertEqual(invoke().returncode, 1)  # local mode never relocates
+            pos = cmd.index("--record-sha256")
+            cmd[pos] = "--transferred-record-sha256"
+            self.assertEqual(invoke("--record-sha256", cmd[pos+1]).returncode, 2)
+            self.assertEqual(invoke(cmd[pos], cmd[pos+1]).returncode, 2)
+            for field in (cmd[pos], "--product-sha256", "--web-sha256", "--revision"):
+                index = cmd.index(field)+1
+                original_pin = cmd[index]
+                cmd[index] = "d"*len(original_pin)
+                self.assertEqual(invoke().returncode, 1, field)
+                cmd[index] = original_pin
+            transferred = root/receipt.relative_to(producer)
+            local = root/elf.relative_to(producer)
+            approved = transferred.read_bytes()
+            for path in (local, transferred):
+                other = path.with_suffix(".other")
+                path.rename(other)
+                path.symlink_to(other)
+                self.assertEqual(invoke().returncode, 1)
+                path.unlink()
+                path.hardlink_to(other)
+                self.assertEqual(invoke().returncode, 1)
+                other.unlink()
+            for field in ("sourceTree", "webDistSHA256", "path", "command"):
+                wrong = json.loads(approved)
+                if field == "path":
+                    wrong["path"] = wrong["command"][-2] = str(elf).replace("demo-", "other-")
+                elif field == "command":
+                    wrong["command"][-1] = "./cmd/not-happy"
+                else:
+                    wrong[field] = "d"*len(wrong[field])
+                transferred.write_text(json.dumps(wrong))
+                cmd[pos+1] = native.digest(transferred)
+                self.assertEqual(invoke().returncode, 1, field)
+            transferred.write_bytes(approved)
+            cmd[pos+1] = native.digest(transferred)
+            npm = base/"npm"
+            original = npm.read_text()
+            npm.write_text(original + 'cp "$RECORD" "$RECORD.other" && mv "$RECORD.other" "$RECORD"\n')
+            for path in (local, transferred):
+                env["RECORD"] = str(path)
+                self.assertEqual(invoke().returncode, 1)
+            # Exchange the ancestor and restore it with all original files
+            # still on their initial inodes. No archive may be published.
+            npm.write_text(original + 'mv "$PARENT" "$PARENT.other" && mv "$PARENT.other" "$PARENT"\n')
+            env["PARENT"] = str(local.parent)
+            self.assertEqual(invoke().returncode, 1)
+            npm.write_text(original)
+            self.assertFalse(list(received.iterdir()))
+            result = invoke()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["sha256"], report["sha256"])
+            self.assertEqual((received/dest.name).read_bytes(), dest.read_bytes())
+            self.assertEqual(transferred.read_bytes(), approved)
+            self.assertEqual(git("status","--porcelain"),"")
+
     def test_archived_roles_and_pins_match_existing_reader(self):
         with tempfile.TemporaryDirectory() as tmp:
             package = fixture["make_legacy"](Path(tmp))/fixture["LEGACY"][0]
@@ -135,13 +202,17 @@ class Portable(unittest.TestCase):
             binary = Path(tmp)/"happy"
             binary.write_bytes(payload.pop("happy"))
             dest = Path(tmp)/package.name
-            tool["archive"](dest, binary, payload, 123)
+            with binary.open("rb") as held:
+                held.seek(0, os.SEEK_END)
+                binary.rename(binary.with_suffix(".original"))
+                binary.write_bytes(b"replacement not the reviewed product")
+                tool["archive"](dest, held.fileno(), payload, 123)
             digest = hashlib.sha256(dest.read_bytes()).hexdigest()
             hashes = fixture["verify"].verify_legacy(dest, digest)
-            self.assertEqual(hashes["happy"], hashlib.sha256(binary.read_bytes()).hexdigest())
+            self.assertEqual(hashes["happy"], hashlib.sha256(binary.with_suffix(".original").read_bytes()).hexdigest())
             self.assertEqual(set(hashes), set(payload) | {"happy"})
-            with self.assertRaises(FileExistsError):
-                tool["archive"](dest, binary, payload, 123)
+            with binary.open("rb") as held, self.assertRaises(FileExistsError):
+                tool["archive"](dest, held.fileno(), payload, 123)
             with self.assertRaises(ValueError):
                 fixture["verify"].verify_legacy(dest, "0"*64)
 
