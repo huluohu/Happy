@@ -7,6 +7,7 @@ import runpy
 import sys
 import subprocess
 import tarfile
+import time
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -111,6 +112,19 @@ class Portable(unittest.TestCase):
             self.assertEqual(invoke().returncode,1)
             self.assertEqual(report["sha256"],native.digest(dest))
             self.assertEqual(list(out.iterdir()),[dest])
+            # A second invocation in a different second must not pick up
+            # publication time or the gzip filename from the staging path.
+            second = base/"second"
+            second.mkdir(mode=0o700)
+            cmd[-1] = str(second)
+            time.sleep(1.05)
+            again = invoke()
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(json.loads(again.stdout), report)
+            self.assertEqual(dest.read_bytes(), (second/dest.name).read_bytes())
+            self.assertEqual(dest.read_bytes()[:8], b"\x1f\x8b\x08\x00" + bytes(4))
+            with tarfile.open(dest) as tar:
+                self.assertEqual({m.mtime for m in tar}, {record["sourceDateEpoch"]})
             self.assertEqual(git("status","--porcelain"),"")
 
     def test_archived_roles_and_pins_match_existing_reader(self):

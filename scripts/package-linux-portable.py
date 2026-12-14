@@ -4,6 +4,7 @@ Require independent pins. Run only offline SBOM tooling, never rebuild or launch
 """
 import argparse
 from contextlib import contextmanager
+import gzip
 import hashlib
 import io
 import json
@@ -105,7 +106,11 @@ def held_output(out, expected):
 
 def archive(dest, binary, payload, epoch):
     prefix = dest.name.removesuffix(".tar.gz")+"/"
-    with tarfile.open(dest, "x:gz") as tar:
+    # Keep the full Git epoch on tar members; gzip only has 32 bits for
+    # mtime and must not encode the wall clock or staging filename.
+    with (dest.open("xb") as raw,
+          gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=9, mtime=0) as compressed,
+          tarfile.open(fileobj=compressed, mode="w") as tar):
         for name in ["happy", *sorted(payload)]:
             info = tarfile.TarInfo(prefix+name)
             info.mtime = epoch
