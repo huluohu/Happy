@@ -1947,6 +1947,27 @@ async function ordinaryJSON<T>(
           managementErrorCode(value, response.status, strictProfile),
           response.status,
         );
+      // Only the current session's own STUN response can expire its UI.
+      // A conflicting upstream code must not discard the pending receipt.
+      if (
+        /^stun\/probe-(preview|execute|result|cancel)$/.test(path) &&
+        value.code === "unauthorized"
+      ) {
+        if (
+          response.status !== 401 ||
+          response.type !== "basic" ||
+          response.redirected ||
+          response.url !== location.origin + "/api/" + path ||
+          response.headers.get("Cache-Control") !== "no-store" ||
+          response.headers.has("Content-Range") ||
+          response.headers.get("Content-Type")?.split(";")[0]?.trim() !== "application/json" ||
+          Object.keys(value).length !== 1 ||
+          !expectedSessionStamp ||
+          (ownedHeaders as Record<string, string>)["X-Happy-Session"] !== expectedSessionStamp
+        )
+          throw new APIError("connection_unknown");
+        parseWOLJSON(content, 128);
+      }
       // The STUN execution route checks cancellation and operationCapacity
       // before admitting a job. Never interpret a generic upstream refusal
       // or a different route's capacity error as proof of non-admission.

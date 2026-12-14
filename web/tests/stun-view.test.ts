@@ -2455,8 +2455,50 @@ test("STUN history reappears after an explicit receipt arrived during a partial 
   }
 });
 
-test("STUN capacity admission releases only an exact pre-job refusal", async (t) => {
+test("STUN login expiry is specific to the active first-party probe response", async (t) => {
+  const origin = "https://happy.test";
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { value: { origin }, configurable: true });
+  setExpectedSession("a".repeat(64));
+  t.after(() => {
+    setExpectedSession("");
+    if (prior) Object.defineProperty(globalThis, "location", prior);
+    else Reflect.deleteProperty(globalThis, "location");
+  });
+  let variant = "";
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const headers = new Headers({
+      "Content-Type": variant === "mime" ? "text/html" : "application/json",
+      "Cache-Control": variant === "cache" ? "public" : "no-store",
+    });
+    if (variant === "partial") headers.set("Content-Range", "bytes 0-1/2");
+    const response = Response.json(
+      variant === "extra" ? { code: "unauthorized", more: true } : { code: "unauthorized" },
+      { status: 401, headers },
+    );
+    Object.defineProperties(response, {
+      url: { value: origin + (variant === "route" ? "/api/execute" : url) },
+      type: { value: "basic" },
+    });
+    return response;
+  });
+  for (const operation of ["preview", "execute", "result", "cancel"]) {
+    for (variant of ["route", "extra", "mime", "cache", "partial", "exact"]) {
+      await assert.rejects(liveAPI("stun/probe-" + operation, {}), {
+        code: variant === "exact" ? "unauthorized" : "connection_unknown",
+      });
+    }
+  }
+});
+
+test("STUN capacity admission releases only an exact pre-job refusal or current login expiry", async (t) => {
   for (const scenario of [
+    "expired",
+    "denied conflict",
+    "denied unavailable",
+    "denied old session",
+    "denied redirect",
+    "denied duplicate",
     "capacity",
     "storage_limit",
     "late running",
@@ -2479,6 +2521,8 @@ test("STUN capacity admission releases only an exact pre-job refusal", async (t)
     "409",
   ] as const) {
     await t.test(scenario, async (t) => {
+      let logouts = 0;
+      const denied = scenario === "expired" || scenario.startsWith("denied");
       const original = "a".repeat(64),
         origin = "https://happy.test",
         paths: string[] = [];
@@ -2523,7 +2567,7 @@ test("STUN capacity admission releases only an exact pre-job refusal", async (t)
           assert.equal(JSON.parse(init.body as string).planId, plan.id);
           await release.promise;
           if (scenario === "lost") throw Error("unknown");
-          const code =
+          const code = denied ? "unauthorized" :
             scenario === "storage_limit"
               ? "storage_limit"
               : scenario === "other error"
@@ -2537,7 +2581,9 @@ test("STUN capacity admission releases only an exact pre-job refusal", async (t)
           if (scenario === "partial")
             headers.set("Content-Range", "bytes 0-1/2");
           const response = new Response(
-            scenario === "duplicate"
+            scenario === "denied duplicate"
+              ? '{"code":"other","code":"unauthorized"}'
+              : scenario === "duplicate"
               ? '{"code":"other","code":"capacity"}'
               : JSON.stringify(
                   scenario === "no code"
@@ -2547,9 +2593,11 @@ test("STUN capacity admission releases only an exact pre-job refusal", async (t)
                       : { code },
                 ) + "\n",
             {
-              status: ["503", "429", "409"].includes(scenario)
-                ? Number(scenario)
-                : 400,
+              status: denied
+                ? scenario === "denied conflict" ? 409 : scenario === "denied unavailable" ? 503 : 401
+                : ["503", "429", "409"].includes(scenario)
+                  ? Number(scenario)
+                  : 400,
               headers,
             },
           );
@@ -2559,7 +2607,7 @@ test("STUN capacity admission releases only an exact pre-job refusal", async (t)
                 (scenario === "wrong origin" ? "https://other.test" : origin) +
                 (scenario === "wrong endpoint" ? "/api/execute" : url),
             },
-            redirected: { value: scenario === "redirect" },
+            redirected: { value: scenario === "redirect" || scenario === "denied redirect" },
             type: { value: "basic" },
           });
           return response;
@@ -2575,6 +2623,7 @@ test("STUN capacity admission releases only an exact pre-job refusal", async (t)
         locale: "en",
         blocked: false,
         recovery: null,
+        onUnauthorized: () => logouts++,
         state: {
           version: 2,
           identityVersion: 1,
@@ -2600,7 +2649,7 @@ test("STUN capacity admission releases only an exact pre-job refusal", async (t)
       await flush();
       const state = m.props.state;
       if (scenario === "changed owner") state.ownerStamp = "e".repeat(64);
-      if (scenario === "changed session") setExpectedSession("e".repeat(64));
+      if (scenario === "changed session" || scenario === "denied old session") setExpectedSession("e".repeat(64));
       if (scenario === "changed identity") state.identityVersion++;
       if (scenario === "late running")
         state.jobs = [
@@ -2622,6 +2671,11 @@ test("STUN capacity admission releases only an exact pre-job refusal", async (t)
         "/api/stun/probe-preview",
         "/api/stun/probe-execute",
       ]);
+      assert.equal(logouts, scenario === "expired" ? 1 : 0);
+      if (scenario === "expired") {
+        assert.ok(!h.nodes().some((n) => n.props.id === "stun-receipt"));
+        return;
+      }
       if (scenario !== "capacity" && scenario !== "storage_limit") {
         assert.ok(h.id("stun-receipt"));
         return;
