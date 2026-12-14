@@ -49,7 +49,9 @@ import {
   frontendPairHandoffRecoveryCopy,
 } from "./frontend-pair-mapping-locales";
 import type { Locale } from "./preferences";
+type PairDecision = Pick<FrontendPairRenewal, "binding" | "revision">;
 const props = defineProps<{
+  pendingDecision?: PairDecision;
   state: State;
   locale: Locale;
   active: boolean;
@@ -57,6 +59,7 @@ const props = defineProps<{
   recovery: FrontendTLSRecovery | null;
 }>();
 const emit = defineEmits<{
+  "pair-decision": [PairDecision | undefined];
   "mutation-state": [boolean, boolean, boolean];
   receipt: [string];
   recovery: [FrontendTLSRecovery | null];
@@ -299,7 +302,38 @@ const pairReview = ref<{
   mappingDirectory?: string;
   handoff?: { label: string; service: string; renewals?: 2; revoked: boolean };
 }>();
-const pairUncertain = ref(false);
+const pairUncertain = ref(!!props.pendingDecision);
+// A lost decision leaves the previous paused snapshot readable, not usable.
+// The native decision counter advances independently of the TLS config version.
+let pendingDecision = props.pendingDecision;
+function retainDecision(value?: PairDecision) {
+  pendingDecision = value;
+  emit("pair-decision", value);
+}
+const pairControlsHeld = computed(
+  () => held.value || !!approval.plan || pairUncertain.value,
+);
+function knownDecision(next: FrontendPairRenewal) {
+  return (
+    Number.isSafeInteger(next.revision) &&
+    /^[a-f0-9]{64}$/.test(next.activeLeafSHA256) &&
+    (next.enabled === true
+      ? ["scheduled", "completed", "stopped", "profile_changed"].includes(next.phase)
+      : next.enabled === false && ["paused", "profile_changed"].includes(next.phase))
+  );
+}
+function reconcileDecision(value: FrontendTLSState) {
+  const next = value.pairRenewal;
+  if (pendingDecision) {
+    if (
+      busy.value || props.blocked || props.state.writeBlocked || props.state.canManageAccounts !== true ||
+      value.canManage !== true || !next || next.binding !== pendingDecision.binding ||
+      !knownDecision(next) || next.revision <= pendingDecision.revision
+    ) return;
+    retainDecision();
+  }
+  pairUncertain.value = next?.phase === "unknown";
+}
 const pair = computed(() =>
   observed.value ? status.value?.pairRenewal : undefined,
 );
@@ -448,9 +482,12 @@ async function applyPair() {
     current() &&
     (review.action !== "enable" ||
       (!pairGrantElapsed.value && renewalGrantOpen(review.grantExpires)));
-  const reconcileOriginal = () => {
-    if (alive && props.active && operatorAuthority.value === review.authority)
+  const reconcileOriginal = (rejected = false) => {
+    // Leaving the tab cancels a review, not a decision already dispatched.
+    if (alive && operatorAuthority.value === review.authority) {
+      if (rejected) retainDecision();
       pairUncertain.value = true;
+    }
   };
   if (!dispatchable()) {
     pairReview.value = undefined;
@@ -464,6 +501,7 @@ async function applyPair() {
     const value = await authenticationTransaction(
       () => {
         dispatched = true;
+        retainDecision({ binding: review.binding, revision: review.revision });
         return api<FrontendPairRenewal>("http/tls/pair-renewal", {
           action: review.action,
           binding: review.binding,
@@ -485,6 +523,7 @@ async function applyPair() {
       return;
     }
     if (
+      !knownDecision(value) ||
       value.binding !== review.binding ||
       value.revision !== review.revision + 1 ||
       value.activeLeafSHA256 !== review.activeLeafSHA256 ||
@@ -501,9 +540,10 @@ async function applyPair() {
       value.handoff?.renewals !== review.handoff?.renewals
     )
       throw new APIError("outcome_unknown");
+    retainDecision();
     status.value = { ...status.value, pairRenewal: value };
   } catch (e) {
-    if (dispatched) reconcileOriginal();
+    if (dispatched) reconcileOriginal(e instanceof APIError && knownRejection(e.code));
     if (alive && props.active && operatorAuthority.value === review.authority && !props.blocked)
       report(e);
   } finally {
@@ -590,7 +630,7 @@ async function read(explicit = false) {
       throw new Error("config_conflict");
     }
     status.value = value;
-    pairUncertain.value = value.pairRenewal?.phase === "unknown";
+    reconcileDecision(value);
     pairReview.value = undefined;
     if (!groups.value.some((g) => g.listen === listen.value))
       listen.value = groups.value[0]?.listen ?? "";
@@ -1077,6 +1117,7 @@ watch([() => props.state.version, operatorAuthority], ([, owner], [, priorOwner]
   if (owner !== priorOwner) {
     status.value = null;
     receiptFloor = 0;
+    pendingDecision = undefined;
     pairUncertain.value = false;
   }
   clearStage();
@@ -1136,7 +1177,7 @@ onUnmounted(() => {
     <ComposePairRenewalSetup
       :authority="state.sessionStamp && state.ownerStamp && state.identityVersion ? operatorAuthority : ''"
       :active="active"
-      :blocked="held || !!approval.plan"
+      :blocked="pairControlsHeld"
       :locale="locale"
       @unauthorized="emit('unauthorized')"
       @configured="composeConfigured"
@@ -1144,7 +1185,7 @@ onUnmounted(() => {
     <ManagedTLSReceiver
       :authority="operatorAuthority"
       :active="active"
-      :blocked="held || !!approval.plan"
+      :blocked="pairControlsHeld"
       :locale="locale"
       @unauthorized="emit('unauthorized')"
     />
@@ -1152,19 +1193,22 @@ onUnmounted(() => {
       frontend
       :authority="operatorAuthority"
       :active="active"
-      :blocked="held || !!approval.plan"
+      :blocked="pairControlsHeld"
       :locale="locale"
       :refresh-key="receiverRefresh"
       @unauthorized="emit('unauthorized')"
     />
     <ManagedTLSSender
       :active="active"
-      :blocked="held || !!approval.plan || !!pair?.enabled"
+      :blocked="pairControlsHeld || !!pair?.enabled"
       :decision-revision="pair?.revision"
       :locale="locale"
       @unauthorized="emit('unauthorized')"
       @paired="read"
     />
+    <p v-if="!pair && pairUncertain" id="frontend-pair-renewal-status" role="status">
+      {{ t("frontendRenewalUnknown") }}
+    </p>
     <section
       v-if="pair"
       id="frontend-pair-renewal"
@@ -1197,7 +1241,7 @@ onUnmounted(() => {
       v-if="pair.grantExtendable"
       :pair="pair"
       :active="active"
-      :blocked="held || !!approval.plan || !!pairReview"
+      :blocked="pairControlsHeld || !!pairReview"
       :locale="locale"
       @changed="read"
       @unauthorized="emit('unauthorized')"
@@ -1206,7 +1250,7 @@ onUnmounted(() => {
         :authority="state.sessionStamp && state.ownerStamp && state.identityVersion ? operatorAuthority : ''"
         v-if="pair.mappingEditable"
         :active="active"
-        :blocked="held || !!approval.plan || !!pairReview"
+        :blocked="pairControlsHeld || !!pairReview"
         :pair="pair"
         :locale="locale"
         @changed="read"

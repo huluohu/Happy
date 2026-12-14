@@ -1575,6 +1575,17 @@ const grpcRecovery = ref<GrpcRecovery | null>(null);
 const wolRecovery = ref<WOLRecovery | null>(null);
 const stunRecovery = ref<StunRecovery | null>(null);
 const frontendTLSRecovery = ref<FrontendTLSRecovery | null>(null);
+const frontendPairDecision = ref<{ binding: string; revision: number }>();
+let frontendPairEpoch = 0;
+// Local to this authenticated session, not restored from an owner's old login.
+watch(
+  [() => state.value.sessionStamp, () => state.value.ownerStamp, () => state.value.identityVersion],
+  () => {
+    frontendPairEpoch++;
+    frontendPairDecision.value = undefined;
+  },
+  { flush: "sync" },
+);
 const dlnaRecovery = ref<DLNARecovery | null>(null);
 const dlnaDirty = ref(false);
 const wafDirty = ref(false);
@@ -5472,8 +5483,12 @@ const rcloneAdapters = computed(() => {
   };
 });
 function frontendTLSEvents() {
+  const epoch = frontendPairEpoch;
   return {
     ...moduleEvents("frontend-tls"),
+    "pair-decision": workspace.bind((value: typeof frontendPairDecision.value) => {
+      if (epoch === frontendPairEpoch) frontendPairDecision.value = value;
+    }),
     recovery: workspace.bind((evidence: FrontendTLSRecovery | null) => {
       frontendTLSRecovery.value = evidence;
     }),
@@ -11275,6 +11290,7 @@ onUnmounted(() => {
               )
             "
             :recovery="frontendTLSRecovery"
+            :pending-decision="frontendPairDecision"
             v-on="frontendTLSEvents()"
           />
           <StunView

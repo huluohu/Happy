@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { click, flush, harness } from "./auth-static-harness.ts";
+import { click, flush, harness, set } from "./auth-static-harness.ts";
 import type { FrontendPairRenewal } from "../src/frontend-tls-model.ts";
 
 for (const scenario of [
@@ -237,9 +237,241 @@ test("failed renewal status refresh does not revive old owner approval controls"
   await click(host.id("frontend-tls-refresh"));
   await click(host.id("frontend-pair-renewal-action"));
   assert.ok(
-    host.id("frontend-pair-renewal-review-leaf").children.some(
-      (n) => n.text === "c".repeat(64),
-    ),
+    host
+      .id("frontend-pair-renewal-review-leaf")
+      .children.some((n) => n.text === "c".repeat(64)),
   );
   assert.deepEqual(requests, ["http/tls", "http/tls", "http/tls"]);
+});
+
+for (const scenario of [
+  "lost",
+  "hidden",
+  "stale",
+  "changed binding",
+  "unknown",
+  "invalid",
+  "new owner",
+] as const) {
+  test(`unconfirmed renewal holds linked decisions: ${scenario}`, async (t) => {
+    const pair: FrontendPairRenewal = {
+      binding: "a".repeat(64),
+      revision: 6,
+      activeLeafSHA256: "b".repeat(64),
+      listen: "127.0.0.1:18443",
+      hosts: ["owned.test", "edge.owned.test"],
+      enabled: false,
+      phase: "paused",
+      grantExpires: "2099-01-01T00:00:00Z",
+      grantExtendable: true,
+      mappingEditable: true,
+      mappingDirectory: "/fixture/certificate-exports/consumer",
+    };
+    let latest = pair;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const actions: string[] = [];
+    const h = harness(
+      async (path, body) => {
+        if (path === "http/tls")
+          return {
+            mode: "short-term-sealed-memory",
+            version: 9,
+            canManage: true,
+            privateKeyMaxBytes: 4096,
+            items: [],
+            pairRenewal: latest,
+          };
+        if (path === "http/tls/managed-sender" && !body)
+          return { phase: "idle", revision: 3 };
+        actions.push(body.action);
+        if (body.action === "enable") await pending;
+        throw Error("connection_unknown");
+      },
+      undefined,
+      {
+        components: [
+          "./ComposePairGrantExtension.vue",
+          "./ComposePairMapping.vue",
+          "./ManagedTLSSender.vue",
+        ],
+      },
+    );
+    const view = h.mount("FrontendTLSView.vue", {
+      active: true,
+      blocked: false,
+      locale: "en",
+      recovery: null,
+      state: {
+        version: 9,
+        identityVersion: 2,
+        sessionStamp: "owner-session",
+        ownerStamp: "owner",
+        canManageAccounts: true,
+        writeBlocked: false,
+        jobs: [],
+        services: [],
+      },
+    });
+    t.after(() => view.app.unmount());
+    await flush();
+    const grant = () => h.id("compose-grant-extend-review");
+    const mapping = () => h.id("compose-mapping-remove");
+    const sender = () =>
+      h.nodes().find((n) => n.props.id === "tls-sender-generate");
+    const refresh = () => click(h.id("frontend-tls-refresh"));
+    assert.ok(sender());
+    await click(h.id("frontend-pair-renewal-action"));
+    const result = click(h.id("frontend-pair-renewal-apply"));
+    await flush();
+    assert.deepEqual(actions, ["enable"]);
+    if (scenario === "hidden") {
+      view.props.active = false;
+      await flush();
+    }
+    release();
+    await result;
+    if (scenario === "hidden") {
+      view.props.active = true;
+      await flush();
+    }
+    if (scenario === "stale") {
+      latest = { ...pair, activeLeafSHA256: "c".repeat(64) };
+      await refresh();
+    }
+    if (
+      scenario === "changed binding" ||
+      scenario === "unknown" ||
+      scenario === "invalid"
+    ) {
+      latest = {
+        ...pair,
+        revision: 7,
+        ...(scenario === "changed binding"
+          ? { binding: "9".repeat(64) }
+          : scenario === "unknown"
+            ? { phase: "unknown" as const }
+            : { activeLeafSHA256: "wrong" }),
+      };
+      await refresh();
+    }
+    if (scenario === "new owner") {
+      view.props.state = {
+        ...view.props.state,
+        ownerStamp: "other",
+        sessionStamp: "other-session",
+      };
+      await flush();
+    } else {
+      await set(h.id("compose-grant-extend-days"), 5);
+      await grant().parent!.props.onSubmit({ preventDefault() {} });
+      await click(mapping());
+      assert.deepEqual(
+        actions,
+        ["enable"],
+        "stale paused view dispatched a new decision",
+      );
+      assert.ok(
+        grant().props.disabled && mapping().props.disabled && !sender(),
+      );
+      assert.equal(h.id("frontend-pair-renewal-action").props.disabled, true);
+      latest = { ...pair, revision: 8, activeLeafSHA256: "d".repeat(64) };
+      await refresh();
+    }
+    assert.ok(!grant().props.disabled && !mapping().props.disabled && sender());
+    await click(h.id("frontend-pair-renewal-action"));
+    assert.ok(
+      h
+        .id("frontend-pair-renewal-review-leaf")
+        .children.some((n) => n.text === latest.activeLeafSHA256),
+    );
+    assert.deepEqual(actions, ["enable"]);
+  });
+}
+
+test("App keeps an in-flight decision across same-session TLS view removal only", async (t) => {
+  const state = {
+    version: 9,
+    appliedVersion: 9,
+    identityVersion: 2,
+    sessionStamp: "a".repeat(64),
+    ownerStamp: "b".repeat(64),
+    canManageAccounts: true,
+    canWrite: true,
+    writeBlocked: false,
+    jobs: [],
+    services: [],
+    snapshots: [],
+    audit: [],
+    runtime: {},
+  };
+  const pair: FrontendPairRenewal = {
+    binding: "b".repeat(64),
+    revision: 3,
+    activeLeafSHA256: "c".repeat(64),
+    listen: "127.0.0.1:18443",
+    hosts: ["owned.test", "edge.owned.test"],
+    enabled: false,
+    phase: "paused",
+    mappingEditable: true,
+    mappingDirectory: "/fixture/certificate-exports/consumer",
+  };
+  const actions: string[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const host = harness(
+    async (path, body) => {
+      if (path === "auth/mode") return { kind: "local-account" };
+      if (path === "state") return state;
+      if (path === "http/tls")
+        return {
+          mode: "short-term-sealed-memory",
+          version: 9,
+          canManage: true,
+          items: [],
+          pairRenewal: pair,
+        };
+      actions.push(body?.action ?? path);
+      await pending;
+      throw Error("connection_unknown");
+    },
+    undefined,
+    {
+      expose: ["state", "frontendTLSEvents"],
+      components: ["./FrontendTLSView.vue", "./ComposePairMapping.vue"],
+    },
+  );
+  const app = host.mount("App.vue");
+  t.after(() => app.app.unmount());
+  await flush();
+  await click(host.id("nav-web"));
+  const live = app.exposed.value.testState;
+  const oldEvent = live.frontendTLSEvents()["pair-decision"];
+  await click(host.id("frontend-pair-renewal-action"));
+  const dispatch = click(host.id("frontend-pair-renewal-apply"));
+  await flush();
+  assert.deepEqual(actions, ["enable"]);
+  live.state.value.canManageAccounts = false;
+  await flush();
+  assert.ok(
+    !host.nodes().some((n) => n.props.id === "frontend-pair-renewal-action"),
+  );
+  release();
+  await dispatch;
+  live.state.value.canManageAccounts = true;
+  await flush();
+  assert.equal(host.id("compose-mapping-remove").props.disabled, true);
+  live.state.value.identityVersion++;
+  await flush();
+  oldEvent({ binding: pair.binding, revision: pair.revision });
+  live.state.value.canManageAccounts = false;
+  await flush();
+  live.state.value.canManageAccounts = true;
+  await flush();
+  assert.equal(host.id("compose-mapping-remove").props.disabled, false);
+  assert.deepEqual(actions, ["enable"]);
 });
