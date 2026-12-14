@@ -350,6 +350,21 @@ unit，经管理员重新核对和替换、重载 systemd 配置后再手动启�
 均检查 `/usr/local/libexec/happy/frpc`、相邻的 `frpc.sha256` 及安装路径。
 这不会安装或启动客户端，也不证明已建立连接。省略此选项时，不要求安装客户端。
 
+**专用服务首次配置两组客户端**：先安装并手动启动已固定 `FRPC_SHA` 和
+`APPROVED_SHA` 的 unit。原所有者登录 Happy，预览并确认初始化中继记录，
+暂不启动监听。以专用账号按原 A、B 顺序核对客户端证书指纹：
+
+```sh
+/usr/bin/python3 -I -B -S /opt/happy-managed-stcp/build-managed-stcp.py service-initial-client-plan \
+  --script-sha256 "$SCRIPT_SHA" --bundle-sha256 "$BUNDLE_SHA" --approved-sha256 "$APPROVED_SHA" \
+  --frpc-sha256 "$FRPC_SHA" --client-plan "$A_SHA,$B_SHA"
+```
+
+只在原撤销记录为未撤销的第 1 版、原锁空闲且磁盘上的 unit 和程序均匹配时输出
+两组配置建议。核对后按第 4 步在未配置的槽位导入、分别审核；命令不读取现有
+客户端配置，不写配置、不启动客户端，也不证明服务在线。缺记录或锁被占用时
+先核对原安装，不要删锁或重建记录。已撤销一项请用下文的 `service-client-plan`。
+
 若本次**只能恢复仍获准的服务**，在原机由原所有者确认指定服务已撤销、核对原回执、
 停妥原实例后，将原私有目录内 `frp-ordinary-stcp-retirement-v1.json` 的 SHA-256
 与原批准摘要分开保管。不要用待恢复副本生成可信摘要，也不要公开文件内容。

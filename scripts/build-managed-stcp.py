@@ -596,7 +596,41 @@ def owner_init_command(argv):
                               '--data=' + str(data), '--password-policy=' + str(data / 'password-policy.json')]}))
 
 
-def service(argv, *, check, export_client=False):
+def print_initial_clients(arch, script, bundle, approved, client, leaves, unit):
+    # Unlike the generic offline review, require an initialized installation.
+    # Share the original lock until the plan has actually been written; the
+    # active helper and retirement writer both require an exclusive flock.
+    import fcntl
+    root_directory(STATE)
+    profile, data = STATE / 'profile', STATE / 'data'
+    with reviewed_directory(profile, private=True) as fd, reviewed_directory(data, private=True) as state:
+        check_file(fd, LEDGER_LOCK, hashlib.sha256(b'').hexdigest(), arch)
+        lock = os.open(LEDGER_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(lock, 'rb'):
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            paths = (UNIT, CLIENT, CLIENT.with_suffix('.sha256'), KIT / 'build-managed-stcp.py',
+                     *(KIT / arch / name for name in (*FILES, 'managed-stcp.json')),
+                     profile, profile / 'approved.json', profile / LEDGER, profile / LEDGER_LOCK,
+                     data, *(data / name for name in (IDENTITY_FILE, 'state.json', 'password-policy.json',
+                                                      'management-tls.json', 'management-ca.pem')))
+
+            def snapshot():
+                if (not os.path.samestat(os.fstat(fd), profile.lstat()) or
+                        not os.path.samestat(os.fstat(state), data.lstat()) or
+                        not os.path.samestat(os.fstat(lock), (profile / LEDGER_LOCK).lstat())):
+                    raise ValueError
+                return [(st.st_dev, st.st_ino, st.st_ctime_ns) for st in (p.lstat() for p in paths)]
+
+            before = snapshot()
+            plan = service_inputs(arch, script, bundle, approved, client_plan=leaves)
+            service_client(arch, client)
+            if (not plan or plan['format'] != 'happy-managed-stcp-client-plan-v1' or
+                    root_file(UNIT, 8192) != unit.encode('ascii') or snapshot() != before):
+                raise ValueError
+            print(json.dumps(plan, sort_keys=True), flush=True)
+
+
+def service(argv, *, check, export_client=False, initial=False):
     parser = argparse.ArgumentParser(
         allow_abbrev=False, description='Check the installed dedicated STCP profile as its service user. '
         'service prints a unit; service-check also requires its exact root-owned copy. Neither starts it.')
@@ -608,13 +642,17 @@ def service(argv, *, check, export_client=False):
     parser.add_argument('--frpc-sha256', help='also require the reviewed native client at every service start')
     parser.add_argument('--resume-ledger-sha256', help='require original post-retirement ledger at owner startup and resume')
     if export_client:
-        parser.description = 'Check the exact installed cold-resume unit and print only its surviving local client roles.'
+        parser.description = ('Check the installed unit after owner initialization and before listening; '
+                              'print only the two original client roles.' if initial else
+                              'Check the exact installed cold-resume unit and print only its surviving local client roles.')
         parser.add_argument('--client-plan', metavar='A_SHA,B_SHA', required=True,
                             help='independently approved DER certificate SHA-256 pins in original slot order')
     args = parser.parse_args(argv)
     try:
+        if initial and (not export_client or args.resume_ledger_sha256 is not None):
+            raise ValueError
         if export_client and (not check or not args.approved_sha256 or
-                              not args.frpc_sha256 or not args.resume_ledger_sha256):
+                              not args.frpc_sha256 or (not initial and not args.resume_ledger_sha256)):
             raise ValueError
         count = 3 + int(export_client) + (args.frpc_sha256 is not None) + (args.resume_ledger_sha256 is not None)
         if sum(word.startswith('--') for word in argv) != count:
@@ -630,20 +668,22 @@ def service(argv, *, check, export_client=False):
             check_mode = '--certificate-pins ' + args.certificate_pins
         else:
             approved = reviewed_pin(args.approved_sha256)
-            if export_client:
+            # The initial plan checks all inputs together under the ledger lock below.
+            if export_client and not initial:
                 plan = service_inputs(arch, script, bundle, approved, reviewed_pin(args.resume_ledger_sha256),
                                       client_plan=args.client_plan)
                 if not plan or plan['format'] != 'happy-managed-stcp-client-plan-v2':
                     raise ValueError
-            elif args.resume_ledger_sha256 is None:
-                service_inputs(arch, script, bundle, approved)
-            else:
+            elif args.resume_ledger_sha256 is not None:
                 service_inputs(arch, script, bundle, approved, reviewed_pin(args.resume_ledger_sha256))
+            elif not initial:
+                service_inputs(arch, script, bundle, approved)
             check_mode = '--approved-sha256 ' + approved
             owner_mode = '--frp-managed-stcp-sha256=' + approved
         client_check = ''
         if args.frpc_sha256 is not None:
-            service_client(arch, args.frpc_sha256)
+            if not initial:
+                service_client(arch, args.frpc_sha256)
             client_check = ' --frpc-sha256 ' + args.frpc_sha256
         resume = ''
         if args.resume_ledger_sha256 is not None:
@@ -676,6 +716,8 @@ SendSIGKILL=no
 TimeoutStopSec=30s
 LimitCORE=0
 """
+        if initial:
+            return print_initial_clients(arch, script, bundle, approved, args.frpc_sha256, args.client_plan, unit)
         if check:
             if root_file(UNIT, 8192) != unit.encode('ascii'):
                 raise ValueError
@@ -730,6 +772,8 @@ def manual_client_plan(argv):
 def main():
     if sys.argv[1:2] == ['manual-client-plan']:
         return manual_client_plan(sys.argv[2:])
+    if sys.argv[1:2] == ['service-initial-client-plan']:
+        return service(sys.argv[2:], check=True, export_client=True, initial=True)
     if sys.argv[1:2] == ['service-client-plan']:
         return service(sys.argv[2:], check=True, export_client=True)
     if sys.argv[1:2] == ['owner-init-command']:

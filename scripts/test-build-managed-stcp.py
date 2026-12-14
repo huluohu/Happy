@@ -1,6 +1,7 @@
 """Offline review only: synthetic file headers, no executable is run."""
 import os
 import hashlib
+from contextlib import contextmanager
 import importlib.util
 import json
 from pathlib import Path
@@ -844,7 +845,8 @@ class Review(unittest.TestCase):
                 client.write_bytes(client.read_bytes() + b'!')
                 call(full)
 
-    def test_installed_resume_client_plan_is_only_the_remaining_slot(self):
+    @contextmanager
+    def installed_client_fixture(self):
         from contextlib import redirect_stdout
         from io import StringIO
         script = self.base / 'build-managed-stcp.py'
@@ -881,6 +883,89 @@ class Review(unittest.TestCase):
              patch.object(managed, 'root_path', lambda p: p.lstat()), patch.object(managed, 'UNIT', unit), \
              patch.object(managed, 'CLIENT', client), patch.object(managed, 'CLIENT_PINS', {self.arch: client_pin}), \
              patch.object(managed, 'service_account', return_value=(self.arch, 1234, 1234)):
+            yield script, unit, client, client_pin, call
+
+    def test_installed_initial_client_plan_requires_the_unretired_unit(self):
+        import fcntl
+        self.build('arm64')
+        with self.installed_client_fixture() as (script, unit, client, client_pin, call):
+            args = self.plan_args(self.client_fixture())
+            pins = ['--script-sha256', sha(script.read_bytes()), '--bundle-sha256', self.pin,
+                    *args[2:4], '--frpc-sha256', client_pin]
+            export = 'service-initial-client-plan'
+            full = pins + args[-2:]
+            text = call('service', pins)
+            unit.write_text(text)
+            call(export, full, False)  # No positive evidence of owner initialization.
+            ledger, raw = self.ledger_fixture(None)
+            original = self.approval.read_bytes()
+            expected = dict(format='happy-managed-stcp-client-plan-v1', relayIP='127.0.0.1',
+                            relayPort=18443, namedTLSHost='', clients=[
+                dict(slot='a', roles=['connector', 'visitor'], serviceName='files',
+                     certificateSHA256=self.certs[2], retirementTarget=False),
+                dict(slot='b', roles=['connector-secondary', 'visitor-secondary'], serviceName='media',
+                     certificateSHA256=self.certs[3], retirementTarget=True)])
+            lock = ledger.with_suffix('.lock')
+            output = print
+
+            def while_locked(*a, **kw):
+                with lock.open('rb') as contender:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertTrue(kw.get('flush'))
+                output(*a, **kw)
+
+            with patch('builtins.print', while_locked):
+                self.assertEqual(json.loads(call(export, full)), expected)
+            call('service-client-plan', full, False)
+            for wrong in (pins, full + args[-2:], full[:6] + full[8:],
+                          full[:-1] + [','.join(reversed(self.certs[2:]))],
+                          full[:7] + ['1'*64] + full[8:], full[:5] + ['1'*64] + full[6:]):
+                call(export, wrong, False)
+            with lock.open('rb') as live:
+                fcntl.flock(live, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                call(export, full, False)
+            self.assertEqual(ledger.read_bytes(), raw)
+            self.assertEqual(self.approval.read_bytes(), original)
+            self.assertEqual(unit.read_text(), text)
+            pending = ledger.with_suffix('.pending')
+            pending.touch()
+            call(export, full, False)
+            pending.unlink()
+            ledger.write_bytes(raw + b' ')
+            call(export, full, False)
+            ledger.write_bytes(raw)
+            unit.write_text(call('service', pins[:-2]))
+            call(export, full, False)
+            unit.write_text(text)
+            pinned = client.read_bytes()
+            client.write_bytes(pinned + b'!')
+            call(export, full, False)
+            client.write_bytes(pinned)
+            # A byte-identical replacement after the final read still invalidates the plan.
+            read = managed.root_file
+            for entry in (unit, client, lock, ledger, self.approval):
+                def change(path, limit):
+                    result = read(path, limit)
+                    if path == unit:
+                        tmp = self.base / 'replacement'
+                        tmp.write_bytes(entry.read_bytes())
+                        tmp.chmod(entry.stat().st_mode & 0o777)
+                        tmp.replace(entry)
+                    return result
+                with patch.object(managed, 'root_file', change):
+                    call(export, full, False)
+                self.assertEqual(json.loads(call(export, full)), expected)
+            _, retired = self.ledger_fixture()
+            call(export, full, False)
+            resume = ['--resume-ledger-sha256', sha(retired)]
+            unit.write_text(call('service', pins + resume))
+            call(export, full + resume, False)
+            ledger.write_bytes(raw)
+            call(export, full, False)
+
+    def test_installed_resume_client_plan_is_only_the_remaining_slot(self):
+        with self.installed_client_fixture() as (script, unit, client, client_pin, call):
             for target in (0, 1):
                 body = self.client_fixture()
                 body['Retire']['Service'] = body['Routes'][target]['Service']
