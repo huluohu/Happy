@@ -346,3 +346,12 @@ export const smbCandidateCopy: Record<Locale, readonly [string, string]> = {
     "Antaŭ ol komenci, elektu neuzatan nomon en la origina dosierujo, malsaman ol la fonto. Uzu 1–64 Askiajn literojn, ciferojn, _ aŭ -, komencante per litero aŭ cifero. Ĉi tiu paĝo ne kontrolas dosierojn. Se la rezulto estas necerta, haltu kaj kontrolu ĝin. Ne reprovu per alia nomo.",
   ],
 };
+
+export const smbOfflinePin: Record<Locale, string> = {
+  "zh-Hans": "停服前另存下面的 Bash 片段。停服后，只有创建副本成功、收到上述回执并独立审核副本和权限后，才在原终端运行。依次输入审核时记录的副本新摘要和 REVIEWED。复查通过后只显示两个参数，不启动服务。手动替换原参数，保留 HTTPS 设置；没有输出就停止。",
+  "zh-Hant": "停服前另存以下 Bash 片段。停服後，僅在建立副本成功、收到上述回執且獨立審核副本及權限後，才於原終端執行。依序輸入審核時記錄的副本新摘要及 REVIEWED。複查通過只顯示兩個參數，不啟動服務。手動替換舊參數，保留 HTTPS 設定；無輸出即停止。",
+  "lzh-Hant": "停服前另存下列 Bash 文。既停，得副本及上列憑據，親驗其文與權限，始於原終端行之。依次輸入審時所記副本新摘要及 REVIEWED。複核無誤，僅示二參，不啟服務。手易舊參，守原 HTTPS 設定；無所示則止。",
+  en: "Save this Bash snippet before shutdown. Once stopped, run it in the same terminal only after staging succeeds with the receipt above and you independently review the copy and permissions. Enter the new digest saved during review, then REVIEWED. It rechecks and prints two arguments only, never starts Happy. Replace the old arguments manually and keep HTTPS settings. Stop if no arguments appear.",
+  fr: "Enregistrez ce bloc Bash avant l’arrêt. Service arrêté, ne l’exécutez dans le même terminal qu’après création réussie, reçu ci-dessus et vérification indépendante de la copie et des droits. Saisissez la nouvelle empreinte notée lors de la vérification, puis REVIEWED. Après contrôle, seuls deux arguments sont affichés, sans démarrage. Remplacez manuellement les anciens et gardez HTTPS. Sans arguments, arrêtez-vous.",
+  eo: "Konservu ĉi tiun Bash-fragmenton antaŭ haltigo. Post halto rulu ĝin en la sama terminalo nur post sukcesa kreado, la supra kvitanco kaj sendependa kontrolo de la kopio kaj rajtoj. Enigu la novan haketon notitan dum kontrolo, poste REVIEWED. Ĝi rekontrolas kaj montras nur du argumentojn sen startigo. Mane anstataŭigu la malnovajn kaj konservu HTTPS. Se mankas argumentoj, haltu.",
+};

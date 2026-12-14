@@ -22,6 +22,7 @@ import {
   nativePort,
   smbListenerCheck,
   smbCandidateCopy,
+  smbOfflinePin,
 } from "./smb-native-setup";
 import { messages } from "./locales";
 import {
@@ -188,6 +189,36 @@ const selectedProfile = computed(() =>
     ? '"${SMB_PROFILE%/*}/' + candidateName.value + '"'
     : '"$SMB_PROFILE"',
 );
+// Saved before shutdown. Take the operator's reviewed digest as input;
+// never substitute a hash of whatever file happens to be present at launch.
+const offlinePin = computed(() => String.raw`(
+  export LC_ALL=C &&
+  set -o pipefail &&
+  (( UID == EUID && EUID != 0 )) &&
+  shopt -u nocasematch &&
+  unset -v happy_copy happy_pin happy_confirm &&
+  [[ $SMB_PROFILE =~ ^/[A-Za-z0-9._/-]{1,511}$ && $SMB_PROFILE != */ &&
+     $SMB_PROFILE != *//* && ! $SMB_PROFILE =~ /[.]{1,2}(/|$) &&
+     $REVIEWED_SHA256 =~ ^[a-f0-9]{64}$ ]] &&
+  happy_copy=${selectedProfile.value} &&
+  [[ "$happy_copy" != "$SMB_PROFILE" && -f "$happy_copy" && ! -L "$happy_copy" &&
+     -f "$SMB_PROFILE" && ! -L "$SMB_PROFILE" ]] &&
+  IFS= read -r -p 'SHA-256: ' happy_pin &&
+  [[ $happy_pin =~ ^[a-f0-9]{64}$ && "$happy_pin" != "$REVIEWED_SHA256" ]] &&
+  IFS= read -r -p 'REVIEWED: ' happy_confirm &&
+  [[ "$happy_confirm" == REVIEWED ]] &&
+  happy_match_pair() {
+    builtin printf '%s  %s\n' "$REVIEWED_SHA256" "$SMB_PROFILE" "$happy_pin" "$happy_copy" |
+      sha256sum --check --strict --status -
+  } &&
+  happy_match_pair &&
+  happy smb-profile-check --require-dedicated-account-transports \
+    --profile="$happy_copy" --data="$HAPPY_APP_DATA" \
+    --management-listen="$HAPPY_HTTPS_LISTEN" >&2 &&
+  happy_match_pair &&
+  builtin printf '%s=%q %s=%q\n' --smb-native-profile "$happy_copy" \
+    --smb-native-profile-sha256 "$happy_pin"
+)`);
 const template = computed(() =>
   setup.value?.kind === "edit"
     ? candidateName.value
@@ -1155,12 +1186,17 @@ async function act(mode: "review" | "confirm" | "receipt") {
         >
         <p>{{ setupCopy[setup.kind === "new" ? 10 : 18] }}</p>
         <template
-          v-for="pin in setup.pin ? [setup.pin] : []"
-          key="reviewed-pin"
+          v-for="(pin, pinIndex) in setup.pin ? [setup.pin] : []"
+          :key="pinIndex"
         >
           <code class="technical-wrap" data-testid="native-smb-setup-sum"
             >sha256sum -- {{ selectedProfile }}</code
           >
+          <details v-if="setup.kind === 'edit'" open>
+            <summary>{{ setupCopy[16] }} · Bash + GNU sha256sum</summary>
+            <p>{{ smbOfflinePin[locale] }}</p>
+            <pre class="technical-wrap"><code data-testid="native-smb-setup-offline-pin">{{ offlinePin }}</code></pre>
+          </details>
           <label
             >{{ setupCopy[11]
             }}<input

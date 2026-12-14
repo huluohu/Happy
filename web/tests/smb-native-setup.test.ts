@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setExpectedSession } from "../src/api.ts";
 import { flush, harness } from "./auth-static-harness.ts";
 
@@ -8,6 +13,7 @@ for (const mode of [
   "paste-port",
   "paste-management",
   "existing",
+  "offline-handoff",
   "reserved-name",
   "unknown",
   "switch",
@@ -20,7 +26,9 @@ for (const mode of [
     const original = globalThis.fetch;
     const calls: string[] = [];
     let status =
-      mode === "existing" || mode === "reserved-name"
+      mode === "existing" ||
+      mode === "offline-handoff" ||
+      mode === "reserved-name"
         ? "existing"
         : mode === "unknown"
           ? "unknown"
@@ -100,7 +108,10 @@ for (const mode of [
     };
     const digest = "a1".repeat(32);
     const pin = () => node("setup-pinned");
-    const editing = mode === "existing" || mode === "reserved-name";
+    const editing =
+      mode === "existing" ||
+      mode === "offline-handoff" ||
+      mode === "reserved-name";
     const stem = mode === "reserved-name" ? "Archive_2-Run" : "dedicated";
     const selected = editing
       ? '"${SMB_PROFILE%/*}/' + stem + '.candidate.json"'
@@ -217,8 +228,95 @@ for (const mode of [
             ),
         );
         assert.ok(!node("setup-pinned"));
+        assert.ok(node("setup-offline-pin")!.text?.includes(selected));
       }
       assert.equal(instructions.size, 6);
+      if (mode === "offline-handoff") {
+        const saved = node("setup-offline-pin")?.text;
+        host.setVisibility("hidden");
+        await flush();
+        assert.ok(!node("setup-confirm-pin") && !node("setup-digest"));
+        assert.ok(saved, "no saved way to generate flags after Happy stops");
+        if (process.platform !== "linux" || process.getuid?.() === 0) return;
+        const dir = mkdtempSync(join(tmpdir(), "happy-smb-"));
+        t.after(() => rmSync(dir, { recursive: true, force: true }));
+        const source = join(dir, "old.json");
+        const copy = join(dir, "dedicated.candidate.json");
+        const sha = (v: string) => createHash("sha256").update(v).digest("hex");
+        writeFileSync(source, "original");
+        writeFileSync(copy, "candidate");
+        const reviewed = sha("candidate");
+        // Only the offline admission command is substituted. Real Bash and
+        // sha256sum consume the text saved from the mounted panel.
+        const run = (input: string, check = "0", path = source) =>
+          spawnSync(
+            "bash",
+            [
+              "--noprofile",
+              "--norc",
+              "-c",
+              [
+                "happy() { [[ $# == 5 && $1 == smb-profile-check &&",
+                "  $2 == --require-dedicated-account-transports &&",
+                '  $3 == "--profile=$COPY" && $4 == --data=/app &&',
+                "  $5 == --management-listen=127.0.0.1:8443 ]] || return 2;",
+                '  return "$CHECK"; }',
+                saved,
+              ].join("\n"),
+            ],
+            {
+              input,
+              encoding: "utf8",
+              env: {
+                PATH: "/usr/bin:/bin",
+                COPY: copy,
+                CHECK: check,
+                HAPPY_APP_DATA: "/app",
+                HAPPY_HTTPS_LISTEN: "127.0.0.1:8443",
+                SMB_PROFILE: path,
+                REVIEWED_SHA256: sha("original"),
+              },
+            },
+          );
+        const yes = reviewed + "\nREVIEWED\n";
+        const ok = run(yes);
+        assert.equal(ok.status, 0, ok.stderr);
+        assert.equal(
+          ok.stdout,
+          "--smb-native-profile=" +
+            copy +
+            " --smb-native-profile-sha256=" +
+            reviewed +
+            "\n",
+        );
+        for (const result of [
+          run(yes, "1"),
+          run(yes, "0", dir + "/bad;path"),
+          run(yes, "0", "relative.json"),
+          run(yes, "0", dir + "/../old.json"),
+          run(yes, "0", copy),
+          run(reviewed + "\n"),
+          run(reviewed + "\nno\n"),
+          run(sha("original") + "\nREVIEWED\n"),
+          run(sha("unreviewed") + "\nREVIEWED\n"),
+        ]) {
+          assert.notEqual(result.status, 0);
+          assert.equal(result.stdout, "");
+        }
+        for (const [path, before] of [
+          [source, "original"],
+          [copy, "candidate"],
+        ]) {
+          writeFileSync(path, "changed");
+          const failed = run(yes);
+          assert.notEqual(failed.status, 0);
+          assert.equal(failed.stdout, "");
+          writeFileSync(path, before);
+        }
+        assert.equal(calls.length, 1);
+        assert.deepEqual(host.storage, []);
+        return;
+      }
       assert.equal(calls.length, 1);
       assert.deepEqual(host.storage, []);
     } else {
@@ -373,7 +471,8 @@ for (const mode of [
     );
     assert.ok(!node("dedicated") && !node("retire"));
     assert.equal(node("setup-sum")?.text, "sha256sum -- " + selected);
-    if (!editing) assert.ok(!node("setup-receipt"));
+    if (!editing)
+      assert.ok(!node("setup-receipt") && !node("setup-offline-pin"));
     assert.ok(
       !host.nodes().some((n) => n.text?.includes("--smb-native-profile=")),
     );
