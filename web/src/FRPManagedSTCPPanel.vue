@@ -1,17 +1,17 @@
 <script lang="ts">
 // The same app can unmount the whole dashboard between dispatch and receipt.
 // Retain one non-replayable intent, never the preview, body or a success view.
-let unresolvedRetirement:
-  | {
-      owner: string;
-      session: string;
-      digest: string;
-      service: string;
-      otherService: string;
-      port: number;
-      version: number;
-    }
-  | undefined;
+type ManagedIntent = {
+  owner: string;
+  session: string;
+  digest: string;
+  service: string;
+  otherService: string;
+  port: number;
+  version: number;
+};
+let unresolvedRetirement: ManagedIntent | undefined;
+let pendingEnrollment: (ManagedIntent & { identityVersion?: number }) | undefined;
 </script>
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
@@ -20,7 +20,7 @@ import { managementHeaders } from "./api";
 import type { Locale } from "./preferences";
 import type { FRPRetirementLink } from "./frp-dashboard";
 
-const props = defineProps<{ owner: string; session: string; locale: Locale }>();
+const props = defineProps<{ owner: string; session: string; identityVersion?: number; locale: Locale }>();
 const route = "frp-peer/managed-stcp";
 const copy: Record<Locale, readonly string[]> = {
   "zh-Hans": [
@@ -238,7 +238,6 @@ function dismiss() {
 let retired: State | undefined;
 // A lost enroll reply and a read still showing "new" cannot establish
 // that the original initialization never reached the owner controller.
-let pendingEnrollment = "";
 let detachedSession = "";
 let receiving = false;
 let refreshAfterReceipt = false;
@@ -405,10 +404,9 @@ async function send(kind: "read" | "review" | "confirm") {
       c.signal,
       AbortSignal.timeout(kind === "confirm" ? 48000 : 10000),
     ]);
-    if (enrolling) pendingEnrollment = before!.digest;
-    if (retiring) {
+    if (enrolling || retiring) {
       const { service, otherService, port, digest, version } = before!;
-      unresolvedRetirement = {
+      const intent = {
         owner: props.owner,
         session: props.session,
         service,
@@ -417,6 +415,9 @@ async function send(kind: "read" | "review" | "confirm") {
         digest,
         version,
       };
+      if (enrolling)
+        pendingEnrollment = { ...intent, identityVersion: props.identityVersion };
+      else unresolvedRetirement = intent;
     }
     const request = fetch("/api/" + route, {
       method: body ? "POST" : "GET",
@@ -443,9 +444,8 @@ async function send(kind: "read" | "review" | "confirm") {
     }
     if (initialRead && valid(c)) retryRead.value = false;
     if ([401, 403, 404, 409].includes(response.status)) {
-      if (c !== scope) return;
+      if (c !== scope || c.signal.aborted) return;
       if (!retiring) refreshAfterReceipt = false;
-      if (response.status !== 409) pendingEnrollment = "";
       dropPair();
       if (!sameOwner(c)) return;
       // The native owner route may be temporarily unavailable after a
@@ -461,7 +461,7 @@ async function send(kind: "read" | "review" | "confirm") {
         ) {
           // The exact refusal settles this request even when hidden. Only
           // a fresh foreground read can make the next review available.
-          if (enrolling) pendingEnrollment = "";
+          if (enrolling) pendingEnrollment = undefined;
           if (retiring) unresolvedRetirement = undefined;
           observedOwner = true;
           if (document.visibilityState === "hidden") return;
@@ -471,7 +471,7 @@ async function send(kind: "read" | "review" | "confirm") {
       return;
     }
     if (!response.ok) throw Error();
-    const read = kind === "read" ? await readManagedState(response) : undefined;
+    const read = kind === "read" || enrolling ? await readManagedState(response) : undefined;
     const result = retiring
       ? await retirementReceipt(response, before!)
       : read
@@ -487,6 +487,25 @@ async function send(kind: "read" | "review" | "confirm") {
     if (kind === "read") {
       const previousWire = preparedWire;
       preparedWire = "";
+      const enrollment = pendingEnrollment;
+      if (enrollment) {
+        // Navigation can abort the original response before the owner has
+        // committed. Only an exact view of the same registration can unlock.
+        const { status, version } = result;
+        const current = ["enrolled", "bound", "stopped"].includes(status)
+          && version === enrollment.version;
+        const advanced = ["resume", "recorded"].includes(status)
+          && [2, 3].includes(version) && version > enrollment.version;
+        if ((!current && !advanced) || !sameScope(result, enrollment))
+          throw Error();
+        if (!result.receipt) {
+          // All six fields are bound above. Round-trip the received key order
+          // to reject duplicate fields without depending on object ordering.
+          if (Object.keys(result).length !== 6) throw Error();
+          exactReceiptWire(response, result, read!.raw);
+        }
+        pendingEnrollment = undefined;
+      }
       const intent = unresolvedRetirement;
       if (
         intent &&
@@ -572,15 +591,6 @@ async function send(kind: "read" | "review" | "confirm") {
         ].includes(result.status)
       )
         throw Error();
-      if (pendingEnrollment && result.digest === pendingEnrollment) {
-        if (result.status === "new") {
-          state.value = undefined;
-          message.value = undefined;
-          retryRead.value = true;
-          return;
-        }
-        if (result.status !== "unconfirmed") pendingEnrollment = "";
-      }
       if (
         retired &&
         (result.status !== "recorded" ||
@@ -633,7 +643,11 @@ async function send(kind: "read" | "review" | "confirm") {
         result.version !== before!.version + (selected === "retire" ? 1 : 0)
       )
         throw Error();
-      if (enrolling) pendingEnrollment = "";
+      if (enrolling) {
+        if (Object.keys(result).length !== 6) throw Error();
+        exactReceiptWire(response, result, read!.raw);
+        pendingEnrollment = undefined;
+      }
       const resumed = before!.status === "resume";
       state.value = {
         ...before!,
@@ -652,7 +666,7 @@ async function send(kind: "read" | "review" | "confirm") {
     if (
       valid(c) &&
       kind === "read" &&
-      (observedOwner || unresolvedRetirement)
+      (observedOwner || unresolvedRetirement || pendingEnrollment)
     ) {
       state.value = undefined;
       message.value = undefined;
@@ -673,6 +687,18 @@ async function send(kind: "read" | "review" | "confirm") {
   }
 }
 function reset() {
+  if (pendingEnrollment && (
+    pendingEnrollment.session !== props.session ||
+    pendingEnrollment.identityVersion !== props.identityVersion ||
+    pendingEnrollment.owner !== props.owner
+  )) {
+    if (
+      pendingEnrollment.session === props.session &&
+      pendingEnrollment.owner !== props.owner
+    )
+      detachedSession = props.session;
+    pendingEnrollment = undefined;
+  }
   if (unresolvedRetirement?.session !== props.session) {
     unresolvedRetirement = undefined;
   } else if (unresolvedRetirement.owner !== props.owner) {
@@ -700,16 +726,9 @@ function visibilityChanged() {
   refreshAfterReceipt = true;
 }
 watch(
-  () => [props.owner, props.session],
-  ([owner, session], [previousOwner, previousSession]) => {
-    if (
-      pendingEnrollment &&
-      owner !== previousOwner &&
-      session === previousSession
-    )
-      detachedSession = props.session;
+  () => [props.owner, props.session, props.identityVersion] as const,
+  () => {
     if (props.session !== detachedSession) detachedSession = "";
-    pendingEnrollment = "";
     receiving = refreshAfterReceipt = false;
     dropPair();
     reset();
@@ -725,7 +744,7 @@ onUnmounted(() => {
   receiving = refreshAfterReceipt = false;
   retired = undefined;
   preparedWire = "";
-  pendingEnrollment = detachedSession = "";
+  detachedSession = "";
   scope.abort();
   dismiss();
 });

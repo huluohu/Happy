@@ -8017,6 +8017,7 @@ onUnmounted(() => {
             :locale="prefs.locale"
             :owner="state.ownerStamp ?? ''"
             :session="sessionStamp"
+            :identity-version="state.identityVersion"
           />
           <SMBNativePanel
             v-if="

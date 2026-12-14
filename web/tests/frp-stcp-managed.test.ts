@@ -1344,3 +1344,135 @@ test("late initial transport failure cannot follow the owner into a new session"
   assert.equal(has("stcp-review"), false);
   assert.equal(calls.length, 1);
 });
+
+for (const scenario of [
+  "new",
+  "offline",
+  "wrong pair",
+  "wrong revision",
+  "wrong port",
+  "wrong digest",
+  "extra field",
+  "mixed receipt",
+  "late denial",
+  "new login",
+  "new owner",
+  "identity change",
+] as const) {
+  test(
+    "managed registration across dashboard remount: " + scenario,
+    async (t) => {
+      const pending = Promise.withResolvers<Response>();
+      let actor = { owner, session, identityVersion: 3 };
+      const calls: RequestInit[] = [];
+      const response = (status: string, extra = {}) =>
+        reply(JSON.stringify({ status, ...approved, ...extra }));
+      const reads: (Response | Error)[] = [response("new")];
+      const h = harness(
+        async () => {
+          throw Error("unexpected API");
+        },
+        undefined,
+        {
+          origin: "https://127.0.0.1:8443",
+          components: ["./FRPManagedSTCPPanel.vue"],
+          api: {
+            managementHeaders: () => ({ "X-Happy-Session": actor.session }),
+          },
+          globals: {
+            AbortSignal,
+            fetch: async (path: string, request: RequestInit) => {
+              assert.equal(path, "/api/frp-peer/managed-stcp");
+              assert.equal(
+                (request.headers as Record<string, string>)["X-Happy-Owner"],
+                actor.owner,
+              );
+              calls.push(request);
+              if (request.method === "GET") {
+                const next = reads.shift();
+                if (next instanceof Error) throw next;
+                assert.ok(next);
+                return next;
+              }
+              return JSON.parse(String(request.body)).confirm
+                ? pending.promise
+                : response("preview", { preview: token });
+            },
+          },
+        },
+      );
+      const mount = () =>
+        h.mount("FRPDashboard.vue", { locale: "en", ...actor });
+      const has = (id: string) => h.nodes().some((n) => n.props.id === id);
+      let view = mount();
+      t.after(() => view.app.unmount());
+      await flush();
+      await click(h.id("stcp-review"));
+      const old = h.id("stcp-confirm");
+      const done = click(old);
+      await flush();
+      assert.deepEqual(JSON.parse(String(calls[2]?.body)), {
+        action: "enroll",
+        preview: token,
+        confirm: true,
+      });
+      if (scenario !== "late denial") {
+        if (scenario === "mixed receipt") {
+          pending.resolve(response("enrolled", { extra: true }));
+        } else pending.reject(Error("lost"));
+        await done;
+        assert.equal(has("stcp-review"), false);
+      }
+      view.app.unmount();
+      if (scenario === "new login")
+        actor = { ...actor, session: "c".repeat(64) };
+      if (scenario === "new owner")
+        actor = { ...actor, owner: "e".repeat(64), session: "f".repeat(64) };
+      if (scenario === "identity change")
+        actor = { ...actor, identityVersion: 4 };
+      reads.push(
+        scenario === "offline"
+          ? Error("unavailable")
+          : scenario === "wrong pair"
+            ? response("enrolled", { otherService: "service-C" })
+            : scenario === "wrong revision"
+              ? response("enrolled", { version: 2 })
+              : scenario === "wrong port"
+                ? response("enrolled", { port: approved.port + 1 })
+                : scenario === "wrong digest"
+                  ? response("enrolled", { digest: "0".repeat(63) + "a" })
+                  : scenario === "extra field"
+                    ? response("enrolled", { extra: true })
+                    : response("new"),
+      );
+      view = mount();
+      await flush();
+      if (scenario === "late denial") {
+        pending.resolve(refusedRead(403));
+        await done;
+      }
+      assert.equal(has("stcp-confirm"), false);
+      if (["new owner", "new login", "identity change"].includes(scenario)) {
+        assert.equal(has("stcp-review"), true);
+      } else {
+        assert.equal(has("stcp-review"), false);
+        assert.equal(has("stcp-target"), false);
+        await click(old);
+        reads.push(response("new"), response("enrolled"));
+        await click(h.id("stcp-read"));
+        assert.equal(has("stcp-review"), false);
+        await click(h.id("stcp-read"));
+        assert.match(h.id("stcp-review").text!, /start local listener/i);
+      }
+      assert.deepEqual(
+        calls
+          .filter((c) => c.method === "POST")
+          .map((c) => JSON.parse(String(c.body))),
+        [
+          { action: "enroll" },
+          { action: "enroll", preview: token, confirm: true },
+        ],
+      );
+    },
+  );
+}

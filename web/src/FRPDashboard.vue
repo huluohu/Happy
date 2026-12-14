@@ -8,7 +8,7 @@ import type { FRPDashboardStatus, FRPRetirementLink } from "./frp-dashboard";
 import type { FRPManagedRole } from "./frp-operator-outcome";
 import type { Locale } from "./preferences";
 
-const props = defineProps<{ owner: string; session: string; locale: Locale }>();
+const props = defineProps<{ owner: string; session: string; identityVersion?: number; locale: Locale }>();
 const roles = [
   "relay",
   "connector",
@@ -150,6 +150,7 @@ function focusRole(id: string) {
     :locale="locale"
     :owner="owner"
     :session="session"
+    :identity-version="identityVersion"
   />
   <FRPNamedPairPanel
     ref="named"
