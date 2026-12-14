@@ -9,7 +9,7 @@ import * as mediaCopy from "../src/owned-mounted-media-locales.ts";
 import * as artifact from "../src/download-artifact.ts";
 import { click, flush, harness, set } from "./auth-static-harness.ts";
 
-for (const mode of ["ack", "lost", "scope", "finish"] as const) {
+for (const mode of ["ack", "lost", "scope", "finish", "lost chunk"] as const) {
   test("mounted folder upload: " + mode, async (t) => {
     const stamp = "c".repeat(64);
     setExpectedSession(stamp);
@@ -76,8 +76,10 @@ for (const mode of ["ack", "lost", "scope", "finish"] as const) {
         if (mode === "lost") throw new TypeError("lost cancel");
         return reply(file.size);
       }
+      if (action === "status") return reply(file.size);
       entered.resolve();
       await wait.promise;
+      if (mode === "lost chunk") throw new TypeError("lost chunk");
       if (action === "finish") throw new TypeError("lost finish");
       return reply(file.size);
     });
@@ -88,6 +90,8 @@ for (const mode of ["ack", "lost", "scope", "finish"] as const) {
       target: { files: [file], value: "" },
     });
     await flush();
+    const clear = node("clear-selection")!;
+    assert.ok(clear);
     const uploading = click(node("upload")!);
     await entered.promise;
     panel.props.canCreate = false;
@@ -98,6 +102,8 @@ for (const mode of ["ack", "lost", "scope", "finish"] as const) {
         mode === "finish" ? file.size : 524288,
       );
       assert.equal(node("upload-progress")?.props.max, file.size);
+      assert.equal(node("clear-selection"), undefined);
+      await click(clear);
       if (mode === "finish") assert.equal(node("cancel-upload"), undefined);
       else {
         const button = node("cancel-upload")!;
@@ -117,12 +123,14 @@ for (const mode of ["ack", "lost", "scope", "finish"] as const) {
       "start",
       "chunk",
       "chunk",
+      ...(mode === "lost chunk" ? ["status"] : []),
       ...(mode === "scope" ? [] : [mode === "finish" ? "finish" : "cancel"]),
     ]);
     assert.equal(node("upload-progress"), undefined);
     panel.props.canCreate = true;
     await flush();
     const copy = folderCopy.ownedFileCopy.en;
+    const released = mode === "ack" || mode === "lost chunk";
     if (mode === "scope") assert.equal(node("upload-input"), undefined);
     else {
       assert.ok(
@@ -131,10 +139,10 @@ for (const mode of ["ack", "lost", "scope", "finish"] as const) {
           .some(
             (n) =>
               n.text ===
-              (mode === "ack" ? copy.uploadReleased : copy.uploadUnknown),
+              (released ? copy.uploadReleased : copy.uploadUnknown),
           ),
       );
-      assert.equal(node("upload-input")!.props.disabled, mode !== "ack");
+      assert.equal(node("upload-input")!.props.disabled, !released);
     }
   });
 }
@@ -714,6 +722,7 @@ for (const transition of [
   "new scope",
   "change placement",
   "write hold",
+  "remove selection",
 ]) {
   test(
     "a late mobile file choice cannot replace the current upload: " +
@@ -732,6 +741,7 @@ for (const transition of [
       const sent: string[] = [];
       let item: fileModel.FileItem | undefined;
       const host = harness(async () => assert.fail(), undefined, {
+        components: ["./OwnedMountedMediaIntake.vue"],
         imports: {
           "./file-browser-model.ts": fileModel,
           "./owned-folders-model.ts": folderModel,
@@ -745,6 +755,7 @@ for (const transition of [
         scope: "owner",
         locale: "en",
         canCreate: true,
+        mediaIntake: { preview: no, write: no, cancel: no },
         list: (id: string, _scope: string, signal: AbortSignal) =>
           ownedFoldersList(id, stamp, signal),
         upload: (
@@ -830,6 +841,20 @@ for (const transition of [
       await click(host.id("owned-folders-toggle"));
       if (transition !== "enter folder") await enter();
       const prior = picker();
+      await choose(prior, old);
+      const clear = host.id("owned-folder-clear-selection");
+      if (transition === "remove selection") {
+        assert.equal(host.id("owned-media-file").props.disabled, true);
+        await click(clear);
+        assert.equal(host.focused, "owned-folder-upload-input");
+        assert.equal(host.id("owned-media-file").props.disabled, false);
+        assert.ok(
+          !host.nodes().some((n) => n.props.id === "owned-folder-clear-selection"),
+        );
+        await choose(prior, old);
+        await click(host.id("owned-folder-upload"));
+        assert.deepEqual(sent, []);
+      }
       if (transition === "enter folder") await enter();
       if (transition === "refresh")
         await click(
@@ -863,6 +888,7 @@ for (const transition of [
       }
       assert.equal(host.id("owned-folder-upload").props.disabled, true);
       await choose(picker(), fresh);
+      await click(clear);
       await choose(prior, old);
       assert.deepEqual(sent, []);
       await click(host.id("owned-folder-upload"));

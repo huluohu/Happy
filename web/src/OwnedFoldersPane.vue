@@ -506,6 +506,25 @@ const pickerChange = computed(() => {
   const epoch = pickerEpoch.value;
   return (event: Event) => selectFile(event, epoch);
 });
+const uploadPicker = ref<HTMLInputElement>();
+const clearSelection = computed(() => {
+  const selected = uploadFile.value;
+  const epoch = pickerEpoch.value;
+  return async () => {
+    if (
+      !selected ||
+      selected !== uploadFile.value ||
+      epoch !== pickerEpoch.value ||
+      working.value
+    )
+      return;
+    // Retire the input too: a late picker event cannot reselect this File.
+    uploadFile.value = null;
+    const next = ++pickerEpoch.value;
+    await nextTick();
+    if (next === pickerEpoch.value) uploadPicker.value?.focus();
+  };
+});
 function selectFile(event: Event, epoch: number) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -2512,6 +2531,7 @@ async function prepareDownload(item: FileItem) {
         <div class="owned-folder-create">
           <label for="owned-folder-upload-input">{{ copy.pickFile }}</label>
           <input
+            ref="uploadPicker"
             :key="pickerEpoch"
             id="owned-folder-upload-input"
             type="file"
@@ -2527,6 +2547,15 @@ async function prepareDownload(item: FileItem) {
             v-on="{ change: pickerChange }"
           />
           <bdi v-if="uploadFile">{{ uploadFile.name }}</bdi>
+          <button
+            v-if="uploadFile"
+            id="owned-folder-clear-selection"
+            type="button"
+            :disabled="!!working"
+            v-on="{ click: clearSelection }"
+          >
+            {{ copy.clearSelection }}
+          </button>
           <button
             id="owned-folder-upload"
             type="button"

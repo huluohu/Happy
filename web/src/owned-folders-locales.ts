@@ -350,6 +350,7 @@ export const ownedFileCopy: Record<
   Locale,
   Record<
     | "pickFile"
+    | "clearSelection"
     | "upload"
     | "uploading"
     | "uploadConfirmed"
@@ -380,6 +381,7 @@ export const ownedFileCopy: Record<
 > = {
   en: {
     pickFile: "Choose a file (up to 16 MiB)",
+    clearSelection: "Clear selection",
     upload: "Upload to this folder",
     uploading: "Uploading…",
     uploadConfirmed: "Server received",
@@ -417,6 +419,7 @@ export const ownedFileCopy: Record<
   },
   "zh-Hans": {
     pickFile: "选择文件（不超过 16 MiB）",
+    clearSelection: "移除所选文件",
     upload: "上传到此目录",
     uploading: "正在上传…",
     uploadConfirmed: "服务器已接收",
@@ -450,6 +453,7 @@ export const ownedFileCopy: Record<
   },
   "zh-Hant": {
     pickFile: "選擇檔案（不超過 16 MiB）",
+    clearSelection: "移除所選檔案",
     upload: "上傳到此目錄",
     uploading: "正在上傳…",
     uploadConfirmed: "伺服器已接收",
@@ -483,6 +487,7 @@ export const ownedFileCopy: Record<
   },
   "lzh-Hant": {
     pickFile: "擇檔（毋逾 16 MiB）",
+    clearSelection: "撤所擇",
     upload: "納檔於此目",
     uploading: "方納檔…",
     uploadConfirmed: "主機已收",
@@ -511,6 +516,7 @@ export const ownedFileCopy: Record<
   },
   fr: {
     pickFile: "Choisir un fichier (16 Mio maximum)",
+    clearSelection: "Retirer le fichier sélectionné",
     upload: "Téléverser dans ce dossier",
     uploading: "Téléversement…",
     uploadConfirmed: "Reçu par le serveur",
@@ -550,6 +556,7 @@ export const ownedFileCopy: Record<
   },
   eo: {
     pickFile: "Elekti dosieron (ĝis 16 MiB)",
+    clearSelection: "Forigi la elekton",
     upload: "Alŝuti al ĉi tiu dosierujo",
     uploading: "Alŝutado…",
     uploadConfirmed: "Ricevita de la servilo",
