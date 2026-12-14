@@ -445,6 +445,18 @@ def main(action):
             if replacing:
                 if {"launch-approval.json", "launch-review.json"}.intersection(os.listdir(conf)):
                     return 1
+                # A failed start can leave a visible stop after unlinking
+                # launch.pending but before syncing that removal. As for stop,
+                # require the barrier under the transition lock. Never clear a
+                # journal or synthesize a replacement stopped record here.
+                marker = os.open("worker.stopped", os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                 dir_fd=state_dir)
+                held.callback(os.close, marker)
+                edges.append((state_dir, "worker.stopped", marker, preflight.stamp(os.fstat(marker))))
+                if not lifetime.confirmed_stopped(state_dir):
+                    return 1
+                preflight.unchanged(edges)
+                os.fsync(state_dir)
                 if not roles_unchanged(held, preflight, edges, roles, uid):
                     return 1
             if not lifetime.confirmed_stopped(state_dir) or preflight.held_backing(roles) != backing:

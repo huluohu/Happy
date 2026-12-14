@@ -255,6 +255,10 @@ does not create shares, add privileges or open an external management port.
   path for an existing installation. No installation or configuration hook
   starts Happy.
   Upgrade, configuration and pre-removal hooks require a known stopped state.
+  Before accepting a package replacement or removal, the hooks also sync
+  the lifecycle directory under the transition lock and recheck the same
+  stopped record. If this fails, keep the package stopped and resolve the
+  storage error. Never clear a pending journal or socket to force an upgrade.
   They neither migrate data nor remove files. The manager's own retention
   policy remains a separate deployment decision.
 * `cmd/main start` is disabled without explicit private approval. It requires

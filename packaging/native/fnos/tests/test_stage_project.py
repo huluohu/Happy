@@ -227,6 +227,59 @@ class Project(unittest.TestCase):
                 self.assertFalse(prior.samefile(target))
                 self.assertNotEqual((prior / "bin/happy").read_bytes(), (target / "bin/happy").read_bytes())
                 self.assertEqual(invoke(target), 0)
+            # Model the final worker transition: the pending name was
+            # removed, but its directory durability barrier was interrupted.
+            pending = marker.parent / "launch.pending"
+            pending.write_bytes(b"happy-fnos-owned-worker-v1\n")
+            sync = os.fsync
+            with patch("os.fsync", side_effect=AssertionError("pending worker")):
+                self.assertEqual(invoke(target), 1)
+            endpoint = pending.rename(marker.parent / "worker.sock")
+            with patch("os.fsync", side_effect=AssertionError("ambiguous endpoint")):
+                self.assertEqual(invoke(target), 1)
+            self.assertEqual(endpoint.read_bytes(), b"happy-fnos-owned-worker-v1\n")
+            endpoint.unlink()
+            with patch("os.fsync", side_effect=OSError("directory sync failed")):
+                self.assertEqual(invoke(target), 1)
+            self.assertTrue(os.path.samestat(original, marker.stat()))
+
+            def sync_stopped(fd):
+                self.assertTrue(os.path.samestat(os.fstat(fd), marker.parent.stat()))
+                other = os.open(marker.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(other)
+                sync(fd)
+
+            with patch("os.fsync", side_effect=sync_stopped) as barrier:
+                self.assertEqual(invoke(target), 0)
+                barrier.assert_called_once()
+
+            def reappeared(fd):
+                sync(fd)
+                pending.write_bytes(b"later transition")
+
+            with patch("os.fsync", side_effect=reappeared):
+                self.assertEqual(invoke(target), 1)
+            self.assertEqual(pending.read_bytes(), b"later transition")
+            pending.unlink()
+            self.assertTrue(os.path.samestat(original, marker.stat()))
+            held_marker = self.root / "held-marker"
+
+            def replace_marker(fd):
+                sync(fd)
+                marker.rename(held_marker)
+                marker.write_bytes(held_marker.read_bytes())
+                marker.chmod(0o600)
+
+            with patch("os.fsync", side_effect=replace_marker):
+                self.assertEqual(invoke(target), 1)
+            self.assertTrue(os.path.samestat(original, held_marker.stat()))
+            self.assertFalse(os.path.samestat(original, marker.stat()))
+            marker.unlink()
+            held_marker.rename(marker)
             with self.subTest(layout="payload equals config"), patch.dict(os.environ, TRIM_PKGETC=str(target)):
                 target.chmod(0o700)
                 try:
