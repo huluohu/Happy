@@ -17,6 +17,31 @@ spec.loader.exec_module(entry)
 
 class SourceBuild(unittest.TestCase):
     def setUp(self):
+        self.checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        web = self.checkout / "web"
+        self.modules = web / "node_modules"
+        for name in ("vue", "@xterm/xterm", "vite"):
+            folder = self.modules / name
+            folder.mkdir(parents=True)
+            (folder / "package.json").write_text(json.dumps({"name": name, "version": "1.0.0"}))
+        self.vite = self.modules / "vite/bin/vite.js"
+        self.vite.parent.mkdir()
+        self.vite.write_text("fixture only")
+        self.vite.chmod(0o755)
+        self.launcher = self.modules / ".bin/vite"
+        self.launcher.parent.mkdir()
+        self.launcher.symlink_to("../vite/bin/vite.js")
+        root = dict(name="web", version="1", dependencies={"vue":"1", "@xterm/xterm":"1"},
+                    devDependencies={"vite":"1"})
+        packages = {"":root, "node_modules/vue":{"version":"1.0.0"},
+                    "node_modules/@xterm/xterm":{"version":"1.0.0"},
+                    "node_modules/vite":{"version":"1.0.0", "bin":{"vite":"bin/vite.js"}}}
+        (web / "package.json").write_text(json.dumps(root))
+        self.lockfile = web / "package-lock.json"
+        self.lockfile.write_text(json.dumps(dict(lockfileVersion=3, packages=packages)))
+        self.node = (entry.ROOT / ".node-version").read_text().strip()
+        (self.checkout / ".node-version").write_text(self.node)
+        self.enterContext(mock.patch.object(entry, "ROOT", self.checkout))
         self.output = Path("/owned/output/happy.tar.gz")
         self.binary = Path("/owned/output/.scratch/happy")
         self.archive = self.binary.with_name("stage.tar.gz")
@@ -26,6 +51,8 @@ class SourceBuild(unittest.TestCase):
         self.occupied = mock.patch.object(entry.os.path, "lexists", return_value=False).start()
         self.tmp = mock.patch.object(entry.tempfile, "TemporaryDirectory").start()
         self.tmp.return_value.__enter__.return_value = str(self.binary.parent)
+        self.tools = mock.patch.object(entry.subprocess, "check_output",
+            side_effect=lambda argv, **kw: {"node": ("v"+self.node).encode(), "npm": b"11.19.1"}[argv[0]]).start()
         self.run = mock.patch.object(entry.subprocess, "run").start()
         self.digest = mock.patch.object(entry.native, "digest", return_value="b" * 64).start()
         self.metadata = mock.patch.object(entry.native, "build_metadata").start()
@@ -42,7 +69,7 @@ class SourceBuild(unittest.TestCase):
                 calls = self.run.call_args_list
                 self.assertEqual(len(calls), 3)
                 self.assertEqual(calls[:2], [
-                    mock.call(["npm", "ci", "--ignore-scripts"], cwd=entry.ROOT / "web", check=True),
+                    mock.call(["npm", "ci", "--ignore-scripts", "--include=dev"], cwd=entry.ROOT / "web", check=True),
                     mock.call(["npm", "run", "build"], cwd=entry.ROOT / "web", check=True),
                 ])
                 self.assertEqual(calls[2].args[0], ["sh", "scripts/go.sh", "build", "-trimpath",
@@ -54,6 +81,54 @@ class SourceBuild(unittest.TestCase):
                 self.stage.assert_called_with(self.binary, "b" * 64, target, self.archive)
                 self.verify.assert_called_with(self.archive, self.stage.return_value, target, "b" * 64, [])
                 self.publish.assert_called_with(self.archive, self.output)
+
+    def test_production_environment_still_installs_locked_dev_tools(self):
+        for target in ("linux-amd64", "linux-arm64"):
+            with self.subTest(target=target), mock.patch.dict(entry.os.environ,
+                    {"NODE_ENV":"production", "npm_config_omit":"dev"}):
+                self.run.reset_mock()
+                self.tools.reset_mock()
+                entry.build(target, self.output)
+                self.assertEqual(self.tools.call_args_list, [
+                    mock.call(["node", "--version"], cwd=self.checkout/"web"),
+                    mock.call(["npm", "--offline", "--version"], cwd=self.checkout/"web")])
+                self.assertIn("--include=dev", self.run.call_args_list[0].args[0])
+                self.assertEqual(self.run.call_args_list[-1].args[0][0], "sh")
+
+    def test_wrong_build_tool_never_installs_or_compiles(self):
+        for node, npm in ((b"v22.0.0", b"11.19.1"), (("v"+self.node).encode(), b"11.19.0")):
+            self.tools.side_effect = [node, npm]
+            with self.assertRaises(ValueError):
+                entry.build("linux-arm64", self.output)
+            self.run.assert_not_called()
+            self.publish.assert_not_called()
+
+    def test_absent_vite_or_wrong_local_launcher_never_runs_build(self):
+        self.launcher.unlink()
+        for replacement in (None, self.modules/"vue/package.json"):
+            if replacement:
+                self.launcher.symlink_to(replacement)
+            with self.assertRaises((OSError, ValueError)):
+                entry.build("linux-amd64", self.output)
+            self.run.assert_called_once()
+            self.run.reset_mock()
+        self.launcher.unlink()
+        self.launcher.symlink_to(self.vite)
+        (self.modules/"vite/package.json").write_text('{"name":"vite","version":"2.0.0"}')
+        with self.assertRaises(ValueError):
+            entry.build("linux-arm64", self.output)
+        self.run.assert_called_once()
+        self.publish.assert_not_called()
+
+    def test_web_build_cannot_change_the_lock_before_go(self):
+        def mutate(argv, **kwargs):
+            if argv[:2] == ["npm", "run"]:
+                self.lockfile.write_bytes(self.lockfile.read_bytes() + b" ")
+        self.run.side_effect = mutate
+        with self.assertRaises(ValueError):
+            entry.build("linux-amd64", self.output)
+        self.assertEqual(self.run.call_count, 2)
+        self.publish.assert_not_called()
 
     def test_dirty_final_source_does_not_publish_archive(self):
         self.source_read.side_effect = [self.source, {"sourceCommit": "c" * 40}]

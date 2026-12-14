@@ -621,8 +621,9 @@ sh ./check-installed-ipk.sh "$TARGET" "$OLD_PACKAGE_VERSION" \
 
 ## 生成候选
 
-从同一干净的 Git 检出构建。安装项目 `.node-version` 指定的 Node/npm 和
-`.go-version` 指定的 Go，准备锁定依赖与可信缓存。在已存在的私有输出目录中
+从同一干净的 Git 检出构建。安装项目 `.node-version` 指定的 Node、`scripts/web_build_sbom.py` 固定的 npm 和
+`.go-version` 指定的 Go，准备锁定依赖与可信缓存。源码模式即使在 `NODE_ENV=production`
+下也安装前端构建依赖，并在构建前后核对锁文件、直接依赖和本地 Vite 入口。在已存在的私有输出目录中
 生成指定架构的**未签名候选归档**：
 
 ```sh

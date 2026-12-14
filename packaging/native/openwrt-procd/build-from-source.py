@@ -64,6 +64,36 @@ def check_predecessor(target, approved, copies, pins):
                    "Installed init or UCI reader differs; use a reviewed full package instead")
 
 
+def build_frontend(web):
+    # This is only the source-build path. Existing approved ELFs are never
+    # rebuilt and do not require a local Node or npm installation.
+    sbom = load("openwrt_web_sbom", HERE.parents[2] / "scripts/web_build_sbom.py")
+    node = (ROOT / ".node-version").read_text(encoding="ascii").strip()
+    native.require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", node) and
+                   subprocess.check_output(["node", "--version"], cwd=web).strip() == ("v" + node).encode(),
+                   "Use the Node version in .node-version")
+    native.require(subprocess.check_output(["npm", "--offline", "--version"], cwd=web).strip()
+                   == sbom.PINNED_NPM.encode(), "Use the project npm version " + sbom.PINNED_NPM)
+    lockfile = web / "package-lock.json"
+    lock = lockfile.read_bytes()
+
+    def checked():
+        native.require(lockfile.read_bytes() == lock, "Frontend lock changed")
+        sbom.checked_install(web, lock)
+        modules = web / "node_modules"
+        relative = sbom.read_json(lock)["packages"]["node_modules/vite"]["bin"]["vite"]
+        vite = modules / "vite/bin/vite.js"
+        native.require(relative == "bin/vite.js" and vite.is_file() and vite.resolve(strict=True) == vite
+                       and os.access(vite, os.X_OK) and (modules / ".bin/vite").resolve(strict=True) == vite,
+                       "Expected the project's locked Vite launcher")
+
+    # npm ci otherwise omits the build tools when NODE_ENV=production.
+    subprocess.run(["npm", "ci", "--ignore-scripts", "--include=dev"], cwd=web, check=True)
+    checked()
+    subprocess.run(["npm", "run", "build"], cwd=web, check=True)
+    checked()
+
+
 def build(target, output, *, native_version=None, revision=None, sha256=None,
           upgrade_from=None, installed_binary=None, installed_init=None, installed_split_reader=None):
     copies = installed_binary, installed_init, installed_split_reader
@@ -103,8 +133,7 @@ def build(target, output, *, native_version=None, revision=None, sha256=None,
             approved = sha256
         else:
             binary = Path(tmp) / "happy"
-            subprocess.run(["npm", "ci", "--ignore-scripts"], cwd=web, check=True)
-            subprocess.run(["npm", "run", "build"], cwd=web, check=True)
+            build_frontend(web)
             subprocess.run(["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true",
                             "-ldflags", "-s -w", "-o", str(binary), "./cmd/happy"],
                            cwd=ROOT, env=environment, check=True)
