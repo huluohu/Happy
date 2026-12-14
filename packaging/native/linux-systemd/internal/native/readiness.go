@@ -3,7 +3,6 @@ package native
 import (
 	"context"
 	"errors"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -212,7 +211,7 @@ func processOwner(raw []byte, owner Owner) error {
 	return nil
 }
 func exactProcessArguments(raw []byte, r Release) bool {
-	return string(raw) == strings.Join([]string{path.Join(r.Directory, "happy"), "-listen", managementAddress, "-data", ProductionPaths().Data, "-password-policy", path.Join(ProductionPaths().Data, "password-policy.json"), ""}, "\x00")
+	return string(raw) == strings.Join(append(serviceArguments(r), ""), "\x00")
 }
 func processGroup(raw []byte, group string) error {
 	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")

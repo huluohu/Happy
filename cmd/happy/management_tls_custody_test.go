@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,6 +38,10 @@ func TestManagementTLSCustodyVerifiesActualSealedBundle(t *testing.T) {
 	if err := runManagementTLSCheck([]string{"--data=" + dir, "--listen=127.0.0.1:16666"}); err != nil {
 		t.Fatal(err)
 	}
+	var out bytes.Buffer
+	if err := inspectNativeManagementTLS(dir, &out); err != nil || out.String() != "happy-native-management-tls-v1:verified\n" {
+		t.Fatal("native check refused valid pair or exposed unexpected output")
+	}
 	first, err := core.LoadManagementTLS(bundle, origin)
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +51,10 @@ func TestManagementTLSCustodyVerifiesActualSealedBundle(t *testing.T) {
 	// A replacement after shell admission cannot substitute the checked
 	// chain: the serving path must verify the newly loaded sealed handle.
 	copyInto(tlsB, bundle)
+	out.Reset()
+	if inspectNativeManagementTLS(dir, &out) == nil || out.Len() != 0 {
+		t.Fatal("substituted key pair was confirmed")
+	}
 	next, err := core.LoadManagementTLS(bundle, origin)
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +94,22 @@ func TestManagementTLSCustodyRefusesBroadOrAmbiguousInputs(t *testing.T) {
 	} {
 		if runManagementTLSCheck(args) == nil {
 			t.Fatalf("accepted disallowed or absent local custodies")
+		}
+	}
+}
+
+func TestNativeTLSCheckRejectsMixedRoles(t *testing.T) {
+	original := os.Args
+	defer func() { os.Args = original }()
+	for _, args := range [][]string{
+		{"happy", nativeTLSCheckFlag, "--listen=127.0.0.1:16666"},
+		{"happy", nativeTLSCheckFlag, nativeTLSCheckFlag},
+		{"happy", "--healthcheck", nativeTLSCheckFlag},
+		{"happy", nativeTLSCheckFlag, "--data=/other"},
+	} {
+		os.Args = args
+		if run() != errManagementTLSCustody {
+			t.Fatal("mixed role was not rejected before startup")
 		}
 	}
 }

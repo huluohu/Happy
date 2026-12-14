@@ -13,21 +13,9 @@ func (m *ManagementTLS) VerifyPrivateTrustCA(path string) error {
 	if m == nil || m.host != "127.0.0.1" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return bad()
 	}
-	raw, err := readLocalPrivateInput(path, 64<<10)
+	roots, err := LoadPrivateManagementCA(path)
 	if err != nil {
 		return bad()
-	}
-	anchors, err := parsePublicCertificates(raw)
-	if err != nil || len(anchors) == 0 {
-		return bad()
-	}
-	roots := x509.NewCertPool()
-	for _, anchor := range anchors {
-		if !anchor.BasicConstraintsValid || !anchor.IsCA ||
-			(anchor.KeyUsage != 0 && anchor.KeyUsage&x509.KeyUsageCertSign == 0) {
-			return bad()
-		}
-		roots.AddCert(anchor)
 	}
 	material, err := m.TLSConfig().GetCertificate(&tls.ClientHelloInfo{ServerName: m.host})
 	if err != nil || material == nil || len(material.Certificate) == 0 {
@@ -52,4 +40,30 @@ func (m *ManagementTLS) VerifyPrivateTrustCA(path string) error {
 		return bad()
 	}
 	return nil
+}
+
+// LoadPrivateManagementCA admits only private CA anchors. The dedicated
+// systemd health probe never needs a server bundle or a fallback trust store.
+func LoadPrivateManagementCA(path string) (*x509.CertPool, error) {
+	bad := func() error { return fail("management_tls_trust_invalid") }
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, bad()
+	}
+	raw, err := readLocalPrivateInput(path, 64<<10)
+	if err != nil {
+		return nil, bad()
+	}
+	anchors, err := parsePublicCertificates(raw)
+	if err != nil || len(anchors) == 0 {
+		return nil, bad()
+	}
+	roots := x509.NewCertPool()
+	for _, anchor := range anchors {
+		if !anchor.BasicConstraintsValid || !anchor.IsCA ||
+			(anchor.KeyUsage != 0 && anchor.KeyUsage&x509.KeyUsageCertSign == 0) {
+			return nil, bad()
+		}
+		roots.AddCert(anchor)
+	}
+	return roots, nil
 }

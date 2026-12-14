@@ -20,7 +20,8 @@ class SingleTarget(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.compiled = []
         self.fault = ""
-        for path in ("scripts/happy-mcp-read-check.py", *entry["DOCS"], *build.OPERATOR_GUIDES, *build.NATIVE_OFFLINE_HELP,
+        for path in ("scripts/happy-mcp-read-check.py", "scripts/"+build.STORAGE_CHECKER,
+                     "scripts/"+build.LEAF_CHECKER, "scripts/"+build.POLICY_IMPORTER, *entry["DOCS"], *build.OPERATOR_GUIDES, *build.NATIVE_OFFLINE_HELP,
                      build.ADAPTER + "/internal/native/assets/happy.service.in",
                      "web/public/brand/licenses/font.txt", "web/node_modules/vue/LICENSE",
                      "web/public/licenses/ip2region-MIT.md", "docs/reference/licenses/go-x-a-LICENSE.md"):
@@ -70,7 +71,11 @@ class SingleTarget(unittest.TestCase):
         if cmd == ["npm", "run", "build"]:
             dist = self.root / "web/dist"
             dist.mkdir()
-            (dist / "index.html").write_text("fixture")
+            (dist / "assets").mkdir()
+            (dist / "assets/main.js").write_text("export {}")
+            (dist / "assets/main.css").write_text("body{}")
+            (dist / "index.html").write_text('<div id="app"></div><script type="module" src="/assets/main.js"></script>'
+                                             '<link rel="stylesheet" href="/assets/main.css">')
         elif cmd[2] == "build":
             arch = kw["env"]["GOARCH"]
             self.compiled.append(arch)

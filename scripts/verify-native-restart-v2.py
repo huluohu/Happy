@@ -21,10 +21,11 @@ require = build.require
 archive_digest = package["native_archive_digest"]
 
 
-def verify(version, arch, pin):
+def verify(version, arch, pin, *, https=False):
     build.package_request([version])
     require(arch in ("amd64", "arm64") and build.HASH.fullmatch(pin), "Invalid restart candidate or pin")
-    candidate = build.ROOT/f"bin/packages/happy-native-restart-v2-{version}-linux-{arch}.tar.gz"
+    profile = "happy-native-restart-https-v2" if https else "happy-native-restart-v2"
+    candidate = build.ROOT/f"bin/packages/{profile}-{version}-linux-{arch}.tar.gz"
     require(archive_digest(candidate) == pin, "Restart candidate differs from the reviewed SHA-256")
     source = build.source_identity()
     # The opt-in producer reuses the exact binaries and operator payload of
@@ -34,14 +35,19 @@ def verify(version, arch, pin):
     require(inventory["format"] == "happy-native-inventory-v1" and
             inventory["predecessors"] == [] and inventory["compatibilityFiles"] == [] and
             build.closed_json(retained) == inventory, "Default native build evidence differs")
-    data = build.json_bytes(dict(inventory, format="happy-native-restart-inventory-v2"))
+    selected = (build.https_restart_inventory(build.ROOT, source, inventory) if https else
+                dict(inventory, format="happy-native-restart-inventory-v2"))
+    data = build.json_bytes(selected)
     with tempfile.TemporaryDirectory(prefix="native-restart-v2-verify-") as tmp:
         path = Path(tmp)/"inventory.json"
         path.write_bytes(data)
         rebuilt = Path(tmp)/"bundle.tar.gz"
         # The trusted source bundler performs strict VerifyBundle. Never
         # unpack the supplied candidate, even if its outer hash was pinned.
-        build.build_bundle(path, source, rebuilt, restart_v2=True)
+        if https:
+            build.build_bundle(path, source, rebuilt, restart_v2=True, https=True)
+        else:
+            build.build_bundle(path, source, rebuilt, restart_v2=True)
         require(archive_digest(rebuilt) == pin, "Restart candidate differs from the strict rebuild")
         with tarfile.open(rebuilt) as archive:
             members = archive.getmembers()
@@ -56,6 +62,14 @@ def verify(version, arch, pin):
                             sourceCommit=source["sourceCommit"], sourceTree=source["sourceTree"],
                             os="linux", arch=arch, upgradeFrom=[], stateWriteCeiling=36,
                             stateReadSchemas=[*range(1,13), *range(16,29), *range(31,37)])
+            if https:
+                expected.update(format="happy-native-linux-https-v2", cliProfile=profile,
+                                releaseId="candidate-https-v2-"+source["sourceCommit"])
+                unit, = (f for f in selected["payloadFiles"] if f["path"] == "happy.service.in")
+                member = archive.getmember("happy.service.in")
+                require(member.mode == 0o644 and member.size == unit["size"] and
+                        sha256(archive.extractfile(member).read()).hexdigest() == unit["sha256"],
+                        "Reviewed HTTPS unit differs")
             require(all(build.json_bytes(doc[k]) == build.json_bytes(value) for k,value in expected.items()),
                     "Not a fresh-only ABI2 same-release restart profile")
             for kind, name in (("product", "happy"), ("helper", "happy-native")):
@@ -66,7 +80,7 @@ def verify(version, arch, pin):
                             "Native "+kind+" differs from the verified inventory")
     require(build.source_identity() == source and archive_digest(candidate) == pin,
             "Source or candidate changed during verification")
-    return dict(status="fresh-only-restart-v2-rebuilt", architecture=arch, archiveSHA256=pin,
+    return dict(status="fresh-only-restart-https-v2-rebuilt" if https else "fresh-only-restart-v2-rebuilt", architecture=arch, archiveSHA256=pin,
                 manifestSHA256=sha256(raw).hexdigest(), source=source["sourceCommit"], tree=source["sourceTree"],
                 happySHA256=inventory["product"]["sha256"], helperSHA256=inventory["helper"]["sha256"],
                 runtimeVerified=False, upgradeAuthorized=False, release=False)
@@ -77,10 +91,11 @@ if __name__ == "__main__":
     parser.add_argument("version")
     parser.add_argument("architecture", choices=("amd64", "arm64"))
     parser.add_argument("--sha256", required=True, help="independently reviewed SHA-256 of this ABI2 archive")
+    parser.add_argument("--https", action="store_true", help="require the separate loopback HTTPS profile")
     args = parser.parse_args()
     build.PRIVATE_METADATA = True
     try:
-        print(json.dumps(verify(args.version, args.architecture, args.sha256), sort_keys=True))
+        print(json.dumps(verify(args.version, args.architecture, args.sha256, https=args.https), sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, EOFError, RecursionError, tarfile.TarError,
             subprocess.CalledProcessError):
         parser.exit(1, "Restart verification refused: check the candidate pin, source and build evidence\n")

@@ -344,7 +344,10 @@ func validateFile(f FileRecord) error {
 }
 func validateManifest(m Manifest) error {
 	v1 := m.Format == manifestFormat && m.AdapterABI == 1 && m.CLIProfile == cliProfile
-	v2 := m.Format == restartManifestV2 && m.AdapterABI == 2 && m.CLIProfile == restartCLIV2 && m.ReleaseSequence == 1 && m.ReleaseID == "candidate-v2-"+m.SourceCommit && len(m.UpgradeFrom) == 0
+	httpV2 := m.Format == restartManifestV2 && m.CLIProfile == restartCLIV2 && m.ReleaseID == "candidate-v2-"+m.SourceCommit
+	tlsV2 := m.Format == restartHTTPSManifest && m.CLIProfile == restartHTTPSCLI && m.ReleaseID == "candidate-https-v2-"+m.SourceCommit
+	v2 := (httpV2 || tlsV2) && m.AdapterABI == 2 && m.ReleaseSequence == 1 && len(m.UpgradeFrom) == 0
+	template := releaseTemplate(m)
 	if (!v1 && !v2) || !validID(m.ReleaseID) || m.ReleaseSequence == 0 || m.ReleaseSequence > maxSequence {
 		return errors.New("unsupported manifest identity")
 	}
@@ -373,12 +376,12 @@ func validateManifest(m Manifest) error {
 			return errors.New("duplicate manifest member")
 		}
 		names[f.Path] = true
-		// Both profiles render the built-in template. An archive that
+		// Each profile is bound to its built-in template. An archive that
 		// describes different template bytes is not this installer ABI
 		// even if all of its supplied metadata and member hashes agree.
-		if f.Path == "happy.service.in" && (f.Mode != 0644 || f.Size != int64(len(unitTemplate)) ||
-			f.SHA256 != digest([]byte(unitTemplate))) {
-			return errors.New("native ABI1 template differs from built-in service unit")
+		if f.Path == "happy.service.in" && (f.Mode != 0644 || f.Size != int64(len(template)) ||
+			f.SHA256 != digest([]byte(template))) {
+			return errors.New("native profile template differs from built-in service unit")
 		}
 		if f.Size > maxDecompressedBytes-total {
 			return errors.New("decompressed size limit")
@@ -412,7 +415,7 @@ func validateManifest(m Manifest) error {
 	return nil
 }
 func validateInventory(in BinaryInventory) error {
-	v2 := in.Format == restartInventoryV2 && len(in.Predecessors) == 0 && len(in.CompatibilityFiles) == 0
+	v2 := (in.Format == restartInventoryV2 || in.Format == restartHTTPSInventory) && len(in.Predecessors) == 0 && len(in.CompatibilityFiles) == 0
 	if (!v2 && in.Format != inventoryFormat) || in.SourceDateEpoch < 0 || in.SourceDateEpoch > (1<<33)-1 || len(in.Predecessors) > maxPredecessors {
 		return errors.New("unsupported inventory or epoch")
 	}

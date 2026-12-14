@@ -102,6 +102,35 @@ is no upgrade or rollback relation to another release, including ABI 1.
 This is not a repair path for an existing installation, a migration, or
 a qualified production release.
 
+## Separate ABI 2 loopback HTTPS candidate
+
+Use the same clean prepared ABI 2 inputs described above, but select this
+profile explicitly. Do not edit an installed HTTP unit or reuse its pin.
+
+~~~sh
+python3 -B scripts/native-packages.py native-restart-https-v2 "$VERSION" "$ARCH"
+python3 -IB scripts/verify-native-restart-v2.py "$VERSION" "$ARCH" --https --sha256 "$APPROVED_HTTPS_SHA256"
+~~~
+
+The distinct archive is
+`bin/packages/happy-native-restart-https-v2-$VERSION-linux-$ARCH.tar.gz`.
+Its manifest binds the HTTPS template and the release ID
+`candidate-https-v2-<commit>`. Do not use it for a cross-profile upgrade,
+rollback, or an HTTP retention takeover. Verification is not installation,
+publisher approval, or a runtime test.
+
+After a separately reviewed first installation, leave the service stopped
+and boot disabled. Complete normal local owner enrollment. Provision the
+service user's private `management-tls.json` and `management-ca.pem` in
+`/var/lib/happy` outside the package, each mode 0600. Require an approved
+CA and a server certificate with IP SAN 127.0.0.1. Run
+`happy-native check-management-tls` before a separate explicit start.
+Never pass private material on a command line. The controller and service
+pre-start inspect the key pair and CA before admitting restart. The serving
+process checks its loaded certificate again. Readiness uses the CA only
+at `https://127.0.0.1:16666/health/ready`, with no HTTP or system trust
+fallback. This profile does not turn on a cloud provider.
+
 ## Narrow production assumptions
 
 The root controller uses fixed paths and `/usr/bin/systemctl --system --no-pager --no-ask-password`; no fake transport or arbitrary installation paths are accepted. Before start/enable and after reload, the controller also requires exact loaded execution/UID/GID/working-directory/safety settings and NeedDaemonReload=no. Unsupported systemd show serialization fails closed and still requires native qualification. The >=255 check queries the running manager’s exact `Version` property, not the installed client’s banner. Typed `show --all --property=...` output has a 64 KiB cap and each command a 35-second budget. The systemd v255 source prints an empty Job value for no pending job, and a positive decimal ID otherwise; missing, duplicate, unknown or unsupported values refuse admission.
@@ -204,3 +233,18 @@ Partial initial installation is directly cancellable only with complete original
 Run the isolated check with `sh packaging/native/linux-systemd/check.sh`. See [native qualification](docs/native-qualification.md) for the full NOT RUN checklist and distinctions between portable tests, cross compilation and actual native qualification.
 
 The absent-lock removal exception is limited to a truly empty original data directory with no recorded controller service-start authorization, proven from exact initial-install/activation history. It is never used for a busy, unreadable or uncertain lock. It does not prove that a human never ran initialization manually. Every removal guard rechecks this proof without creating a lock.
+
+## Offline check of the private loopback TLS inputs
+
+With Happy already stopped, run `happy-native check-management-tls` as
+the native controller administrator. The selected product must support
+the v1 offline check. The service account must own both private files
+(`management-tls.json` and `management-ca.pem`, mode 0600) in
+`/var/lib/happy`. The service-account product checks the key, certificate
+for 127.0.0.1 and CA twice without opening a listener. An older product,
+a changed installation or either missing file cannot yield verified status.
+
+This checks the inputs at that moment, not a network endpoint. It does not
+switch the installed HTTP unit to HTTPS, grant permission to start, or
+enable cloud storage. The private bundle is inside the application data
+tree: protect backups of that tree as carefully as the private key.

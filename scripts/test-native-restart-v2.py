@@ -15,7 +15,8 @@ class RestartBundle(unittest.TestCase):
         assemble = native["build_bundle"]
         commit = "c" * 40
         with patch.object(native["subprocess"], "run") as invoke:
-            for options, prefix in [({}, "candidate-"), ({"restart_v2": True}, "candidate-v2-")]:
+            for options, prefix in [({}, "candidate-"), ({"restart_v2": True}, "candidate-v2-"),
+                                    ({"restart_v2": True, "https": True}, "candidate-https-v2-")]:
                 assemble("input", {"sourceCommit": commit}, "output", **options)
                 args, = invoke.call_args.args
                 self.assertEqual(args[args.index("--release-id"):],

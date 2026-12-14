@@ -38,6 +38,9 @@ func checkProgramIdentity(name string, got binaryMetadata, m Manifest) error {
 
 func inspectionArgumentsForRelease(r Release) []string {
 	if r.Manifest.AdapterABI == 2 {
+		if r.Manifest.CLIProfile == restartHTTPSCLI {
+			return []string{"--native-restart-inspect-https-v2"}
+		}
 		return []string{"--native-restart-inspect-v2"}
 	}
 	return inspectionArguments()
@@ -72,7 +75,7 @@ func parseReleaseInspection(r Release, raw []byte) (Inspection, error) {
 	}
 	var wire restartWireV2
 	if validateRelease(r) != nil || decodeClosed(raw, 16<<10, &wire) != nil ||
-		wire.Profile != restartCLIV2 || wire.SourceCommit != r.Manifest.SourceCommit ||
+		wire.Profile != r.Manifest.CLIProfile || wire.SourceCommit != r.Manifest.SourceCommit ||
 		wire.Result.WriteCeiling != r.Manifest.StateWriteCeiling ||
 		!slices.Equal(wire.Result.ReadSchemas, r.Manifest.StateReadSchemas) {
 		return Inspection{}, errors.New("native_restart_profile_mismatch")

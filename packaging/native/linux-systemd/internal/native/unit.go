@@ -33,7 +33,7 @@ func RenderUnit(r Release, o Owner) ([]byte, error) {
 	if o.UID == 0 || o.GID == 0 {
 		return nil, errors.New("nonroot_service_required")
 	}
-	return []byte(strings.NewReplacer("{{UID}}", strconv.FormatUint(uint64(o.UID), 10), "{{GID}}", strconv.FormatUint(uint64(o.GID), 10), "{{RELEASE}}", r.Directory).Replace(unitTemplate)), nil
+	return []byte(strings.NewReplacer("{{UID}}", strconv.FormatUint(uint64(o.UID), 10), "{{GID}}", strconv.FormatUint(uint64(o.GID), 10), "{{RELEASE}}", r.Directory).Replace(releaseTemplate(r.Manifest))), nil
 }
 
 const unitProperties = "LoadState,ActiveState,SubState,MainPID,ControlGroup,FragmentPath,DropInPaths,UnitFileState,Result,Job,Triggers,TriggeredBy"

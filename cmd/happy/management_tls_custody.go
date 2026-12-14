@@ -11,6 +11,21 @@ import (
 	"happy.local/happy/internal/core"
 )
 
+// An unknown leading option fails parsing on earlier releases. A positional
+// subcommand could instead fall through into service startup on an old binary.
+const nativeTLSCheckFlag = "--native-management-tls-check-v1"
+
+func inspectNativeManagementTLS(data string, out io.Writer) error {
+	if err := runManagementTLSCheck([]string{"--data=" + data, "--listen=127.0.0.1:16666"}); err != nil {
+		return err
+	}
+	const ok = "happy-native-management-tls-v1:verified\n"
+	if n, err := io.WriteString(out, ok); err != nil || n != len(ok) {
+		return errManagementTLSCustody
+	}
+	return nil
+}
+
 const managementTLSCheckCommand = "management-tls-check"
 
 var errManagementTLSCustody = errors.New("management_tls_trust_invalid")

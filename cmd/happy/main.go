@@ -122,11 +122,23 @@ func run() error {
 	if slices.Contains(os.Args[1:], folderInspectCommand) {
 		return errFolderInspectUsage
 	}
-	if slices.Contains(os.Args[1:], "--native-restart-inspect-v2") {
+	if slices.Contains(os.Args[1:], "--native-https-health-v2") {
+		if len(os.Args) != 2 || runtime.GOOS != "linux" || os.Geteuid() <= 0 || os.Getegid() <= 0 {
+			return errManagementTLSCustody
+		}
+		return checkNativeHTTPS("/var/lib/happy", "127.0.0.1:16666")
+	}
+	if slices.Contains(os.Args[1:], nativeTLSCheckFlag) {
+		if len(os.Args) != 2 {
+			return errManagementTLSCustody
+		}
+		return inspectNativeManagementTLS("/var/lib/happy", os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], "--native-restart-inspect-v2") || slices.Contains(os.Args[1:], "--native-restart-inspect-https-v2") {
 		if len(os.Args) != 2 {
 			return fmt.Errorf("native_restart_arguments_invalid")
 		}
-		return runNativeRestartInspection(os.Stdout)
+		return runNativeRestartInspection(os.Stdout, os.Args[1] == "--native-restart-inspect-https-v2")
 	}
 	// Only the first token selects the dedicated fixed-role observer.
 	if len(os.Args) > 1 && os.Args[1] == dockerStorageObserveCommand {

@@ -16,19 +16,21 @@ producer = build.build_bundle
 source = dict(sourceCommit="a"*40, sourceTree="b"*40, sourceDateEpoch=12)
 
 
-def bundle(arch, **changes):
+def bundle(arch, *, template=None, **changes):
     files = {"happy":b"owned product", "happy-native":b"owned helper"}
     doc = dict(format="happy-native-linux-v2", adapterABI=2, cliProfile="happy-native-restart-v2",
                sourceCommit=source["sourceCommit"], sourceTree=source["sourceTree"],
                releaseId="candidate-v2-"+source["sourceCommit"], releaseSequence=1,
                stateReadSchemas=[*range(1,13), *range(16,29), *range(31,37)], stateWriteCeiling=36,
                os="linux", arch=arch, upgradeFrom=[])
+    if template is not None:
+        files["happy.service.in"] = template
     doc.update(changes)
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w") as tar:
         for name, raw in {**files, "manifest.json":json.dumps(doc).encode()}.items():
             entry = tarfile.TarInfo(name)
-            entry.mode = 0o644 if name == "manifest.json" else 0o755
+            entry.mode = 0o644 if name in ("manifest.json", "happy.service.in") else 0o755
             entry.size = len(raw)
             tar.addfile(entry, io.BytesIO(raw))
     return data.getvalue()
@@ -66,6 +68,34 @@ class RestartCheck(unittest.TestCase):
         self.rebuilt = rebuilt or raw
         path.write_bytes(raw)
         return verify("v1", arch, pin or sha256(raw).hexdigest())
+
+    def test_https_profile_requires_its_own_unit_id_and_selection(self):
+        template = b"fixture HTTPS unit"
+        selected = dict(self.inv, format="happy-native-restart-https-inventory-v2",
+                        payloadFiles=[dict(path="happy.service.in", size=len(template),
+                                           sha256=sha256(template).hexdigest())])
+        def rebuild(path, before, output, *, restart_v2, https):
+            self.assertTrue(https and restart_v2)
+            self.assertEqual(json.loads(path.read_bytes()), selected)
+            output.write_bytes(self.rebuilt)
+
+        with patch.object(build, "https_restart_inventory", return_value=selected), patch.object(build, "build_bundle", rebuild):
+            for arch in ("amd64", "arm64"):
+                path = self.root/f"bin/packages/happy-native-restart-https-v2-v1-linux-{arch}.tar.gz"
+                correct = dict(format="happy-native-linux-https-v2", cliProfile="happy-native-restart-https-v2",
+                               releaseId="candidate-https-v2-"+source["sourceCommit"], template=template)
+                for delta in ({}, {"template": b"fixture HTTP unit"}, {"format": "happy-native-linux-v2"},
+                              {"cliProfile":"happy-native-restart-v2"}, {"releaseId":"candidate-v2-"+source["sourceCommit"]}):
+                    self.rebuilt = bundle(arch, **(correct | delta))
+                    path.write_bytes(self.rebuilt)
+                    pin = sha256(self.rebuilt).hexdigest()
+                    if delta:
+                        with self.assertRaises(ValueError):
+                            verify("v1", arch, pin, https=True)
+                    else:
+                        result = verify("v1", arch, pin, https=True)
+                        self.assertEqual(result["status"], "fresh-only-restart-https-v2-rebuilt")
+                        self.assertFalse(result["runtimeVerified"] or result["upgradeAuthorized"] or result["release"])
 
     def test_separate_build_checks_both_executables_without_changing_default(self):
         for arch in ("amd64", "arm64"):

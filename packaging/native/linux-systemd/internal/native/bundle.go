@@ -412,8 +412,12 @@ func BuildBundle(in BinaryInventory, releaseID string, sequence uint64, out io.W
 	}
 	p := in.Product
 	m := Manifest{Format: manifestFormat, AdapterABI: 1, ReleaseID: releaseID, ReleaseSequence: sequence, SourceCommit: p.SourceCommit, SourceTree: p.SourceTree, OS: p.OS, Arch: p.Arch, GoVersion: p.GoVersion, ISA: p.ISA, CGOEnabled: p.CGOEnabled, StateReadSchemas: append([]int{}, current19Schemas...), StateWriteCeiling: 19, CLIProfile: cliProfile, Files: []FileRecord{}, UpgradeFrom: []UpgradeFrom{}}
-	if in.Format == restartInventoryV2 {
+	if in.Format == restartInventoryV2 || in.Format == restartHTTPSInventory {
 		selectRestartV2(&m)
+		if in.Format == restartHTTPSInventory {
+			m.Format = restartHTTPSManifest
+			m.CLIProfile = restartHTTPSCLI
+		}
 	}
 	sources := make([]bundleSource, 0, len(in.PayloadFiles)+len(in.CompatibilityFiles)+3)
 	for i, prog := range []ProgramInventory{in.Product, in.Helper} {

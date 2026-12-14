@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/managementorigin"
 	"io"
 	"net"
@@ -69,6 +70,29 @@ func checkManagementHTTPS(address, origin, caPath string) error {
 	if e != nil {
 		return e
 	}
+	return probeManagementReady(transport, origin)
+}
+
+// Unlike the generic public probe, this role rejects a leaf as the trust
+// anchor, nonprivate files, and an unavailable CA; it never reads the key.
+func checkNativeHTTPS(data, address string) error {
+	origin, _, ca, err := managementTLSCustodyPaths(data, address)
+	if err != nil {
+		return errManagementTLSCustody
+	}
+	roots, err := core.LoadPrivateManagementCA(ca)
+	if err != nil || roots == nil {
+		return errManagementTLSCustody
+	}
+	transport, err := localManagementProbeTransport(address, origin, "")
+	if err != nil {
+		return err
+	}
+	transport.TLSClientConfig.RootCAs = roots
+	return probeManagementReady(transport, origin)
+}
+
+func probeManagementReady(transport *http.Transport, origin string) error {
 	bad := errors.New("management_not_ready")
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

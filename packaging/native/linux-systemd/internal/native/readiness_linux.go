@@ -219,7 +219,7 @@ func (h *linuxHost) HealthAndOwnership(ctx context.Context, r Release, o Owner) 
 			return e
 		}
 		defer f.Close()
-		_, e = runDescriptor(ctx, f, path.Join(r.Directory, "happy"), []string{"-healthcheck", "-listen", managementAddress}, &syscall.Credential{Uid: creds.UID, Gid: creds.GID, Groups: creds.Groups}, 1024, 2*time.Second)
+		_, e = runDescriptor(ctx, f, path.Join(r.Directory, "happy"), healthArguments(r), &syscall.Credential{Uid: creds.UID, Gid: creds.GID, Groups: creds.Groups}, 1024, 2*time.Second)
 		// The pinned product reports ordinary not-ready as exit 1. Execution,
 		// credential, timeout and malformed-command failures are not retries.
 		var execution *commandExecutionError

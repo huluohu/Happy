@@ -673,7 +673,7 @@ def native_runtime_notices(root, source, product, helper):
     return list(selected.values())
 
 
-def require_tracked_native_unit_template(root, source, record):
+def require_tracked_native_unit_template(root, source, record, *, https=False):
     # This is a same-source build gate, not a runtime ABI or historical
     # bundle parser rule. The embedded renderer and archive's operator-visible
     # ABI1 template must be brought from the same reviewed source.
@@ -684,7 +684,8 @@ def require_tracked_native_unit_template(root, source, record):
     env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
     require(metadata_output(git + ['rev-parse', commit + '^{tree}'], cwd=root, env=env) ==
             (tree + '\n').encode(), 'Native unit source tree differs')
-    ref = commit + ':' + ADAPTER + '/internal/native/assets/happy.service.in'
+    template = 'happy-https.service.in' if https else 'happy.service.in'
+    ref = commit + ':' + ADAPTER + '/internal/native/assets/' + template
     size = int(metadata_output(git + ['cat-file', '-s', ref], cwd=root, env=env))
     require(0 < size <= 16 << 10, 'Tracked native unit template size unsupported')
     raw = metadata_output(git + ['show', ref], cwd=root, env=env)
@@ -736,11 +737,28 @@ def inventory(root, version, arch, source):
             'compatibilityFiles': [], 'sourceDateEpoch': source['sourceDateEpoch'], 'predecessors': []}
 
 
-def build_bundle(inventory_path, source, output, *, restart_v2=False, quiet_stdout=False):
+def https_restart_inventory(root, source, inventory):
+    """Replace only the pinned template. No profile, certificate or secret is a build input."""
+    require(inventory['format'] == 'happy-native-inventory-v1' and not inventory['predecessors']
+            and not inventory['compatibilityFiles'], 'Expected a fresh-only native inventory')
+    template, = (row for row in inventory['payloadFiles'] if row['path'] == 'happy.service.in')
+    require_tracked_native_unit_template(root, source, template)
+    asset = root / ADAPTER / 'internal/native/assets/happy-https.service.in'
+    require(asset.is_file() and not asset.is_symlink() and asset.resolve() == asset and
+            0 < asset.stat().st_size <= 16 << 10, 'Invalid HTTPS unit template')
+    replacement = dict(template, sourcePath=str(asset), size=asset.stat().st_size, sha256=digest(asset))
+    require_tracked_native_unit_template(root, source, replacement, https=True)
+    return dict(inventory, format='happy-native-restart-https-inventory-v2',
+                payloadFiles=[replacement if row is template else row for row in inventory['payloadFiles']])
+
+
+def build_bundle(inventory_path, source, output, *, restart_v2=False, quiet_stdout=False, https=False):
+    require(not https or restart_v2, 'HTTPS requires the dedicated ABI2 profile')
+    prefix = 'candidate-https-v2-' if https else 'candidate-v2-' if restart_v2 else 'candidate-'
     # This is the build-only entrypoint. Foreign Linux input binaries are read,
     # never run. The command independently strict-verifies its completed bytes.
     command = ['sh', 'scripts/go.sh', 'run', './' + ADAPTER + '/cmd/happy-native', 'bundle', '--inventory', str(inventory_path),
-               '--release-id', ('candidate-v2-' if restart_v2 else 'candidate-') + source['sourceCommit'], '--release-sequence', '1', '--out', str(output)]
+               '--release-id', prefix + source['sourceCommit'], '--release-sequence', '1', '--out', str(output)]
     # A successful Go bundle emits its own JSON, before the final archive
     # is published or checked. It is not the caller's verified receipt.
     streams = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if restart_v2 else {}
@@ -761,21 +779,30 @@ def publish_native_bundle(built, output):
         raise ValueError('Native artifact name already occupied') from error
 
 
-def restart_bundle_v2(args):
+def restart_bundle_v2(args, *, https=False):
     """Build a separate, restart-only first-install candidate from existing verified programs."""
     require(len(args) == 2 and args[1] in ('amd64', 'arm64'), 'Expected VERSION amd64|arm64')
     version, arch = args
     package_request([version])
     before = source_identity()
-    output = ROOT / 'bin/packages' / f'happy-native-restart-v2-{version}-linux-{arch}.tar.gz'
+    label = 'happy-native-restart-https-v2' if https else 'happy-native-restart-v2'
+    output = ROOT / 'bin/packages' / f'{label}-{version}-linux-{arch}.tar.gz'
     require(not output.exists() and not output.is_symlink(), 'Native artifact name already occupied')
     data = inventory(ROOT, version, arch, before)
-    data['format'] = 'happy-native-restart-inventory-v2'
+    if https:
+        retained = evidence_dir(ROOT, version) / (arch+'-inventory.json')
+        require(closed_json(retained) == data, 'Default native build evidence differs')
+        data = https_restart_inventory(ROOT, before, data)
+    else:
+        data['format'] = 'happy-native-restart-inventory-v2'
     with tempfile.TemporaryDirectory(prefix='.restart-v2-', dir=output.parent) as temporary:
         path = pathlib.Path(temporary) / 'inventory.json'
         path.write_bytes(json_bytes(data))
         built = path.with_name(output.name)
-        build_bundle(path, before, built, restart_v2=True)
+        if https:
+            build_bundle(path, before, built, restart_v2=True, https=True)
+        else:
+            build_bundle(path, before, built, restart_v2=True)
         require(source_identity() == before, 'Source changed during native packaging')
         fingerprint = digest(built)
         publish_native_bundle(built, output)
@@ -895,6 +922,8 @@ def main():
                 'Expected native-complete VERSION --amd64-sha256 APPROVED_SHA256')
         version, _ = package_request([sys.argv[2]])
         native_bundles(version, approved_amd64=sys.argv[4])
+    elif operation == 'native-restart-https-v2':
+        restart_bundle_v2(sys.argv[2:], https=True)
     elif operation == 'native-restart-v2':
         restart_bundle_v2(sys.argv[2:])
     elif operation == 'checksums':
@@ -905,7 +934,7 @@ def main():
 
 
 if __name__ == '__main__':
-    PRIVATE_METADATA = sys.argv[1:2] == ['native-restart-v2']
+    PRIVATE_METADATA = sys.argv[1:2] in (['native-restart-v2'], ['native-restart-https-v2'])
     try:
         main()
     except (ValueError, OSError, subprocess.CalledProcessError, KeyError, TypeError,

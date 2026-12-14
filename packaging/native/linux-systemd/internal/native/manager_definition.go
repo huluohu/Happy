@@ -45,7 +45,7 @@ func validateLoadedDefinitionWithTypedEnvironmentFiles(raw []byte, r Release, o 
 			return errors.New("manager_definition_mismatch")
 		}
 	}
-	for name, argv := range map[string]string{"ExecStart": r.Directory + "/happy -listen 127.0.0.1:16666 -data /var/lib/happy -password-policy /var/lib/happy/password-policy.json", "ExecStartPre": r.Directory + "/happy-native service-check"} {
+	for name, argv := range map[string]string{"ExecStart": strings.Join(serviceArguments(r), " "), "ExecStartPre": r.Directory + "/happy-native service-check"} {
 		text := values[name]
 		if !strings.HasPrefix(text, "{ ") || !strings.HasSuffix(text, " }") {
 			return errors.New("manager_exec_invalid")

@@ -22,7 +22,7 @@ func runRecoveryInspection(directory, candidate string, output io.Writer) error 
 }
 
 // No path, provider credentials or alternate candidate can be supplied.
-func runNativeRestartInspection(output io.Writer) error {
+func runNativeRestartInspection(output io.Writer, https bool) error {
 	unavailable := errors.New("native_restart_inspection_unavailable")
 	bi, ok := debug.ReadBuildInfo()
 	if !ok || runtime.GOOS != "linux" || os.Geteuid() <= 0 || os.Getegid() <= 0 || bi.Path != "happy.local/happy/cmd/happy" {
@@ -39,6 +39,13 @@ func runNativeRestartInspection(output io.Writer) error {
 	if settings["vcs"] != "git" || settings["vcs.modified"] != "false" || rev == "" || settings["CGO_ENABLED"] != "0" {
 		return unavailable
 	}
+	profile := "happy-native-restart-v2"
+	if https {
+		if runManagementTLSCheck([]string{"--data=/var/lib/happy", "--listen=127.0.0.1:16666"}) != nil {
+			return unavailable
+		}
+		profile = "happy-native-restart-https-v2"
+	}
 	result, err := core.InspectNativeRestart("/var/lib/happy")
 	if err != nil {
 		return unavailable
@@ -47,7 +54,7 @@ func runNativeRestartInspection(output io.Writer) error {
 		Profile      string                       `json:"profile"`
 		SourceCommit string                       `json:"sourceCommit"`
 		Result       core.NativeRestartInspection `json:"result"`
-	}{"happy-native-restart-v2", rev, result}
+	}{profile, rev, result}
 	if json.NewEncoder(output).Encode(wire) != nil {
 		return unavailable
 	}
