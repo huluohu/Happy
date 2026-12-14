@@ -2512,6 +2512,25 @@ function ownedFoldersScope(): string {
 // A synchronous leave/return can be coalesced into one render. Keep the
 // visit in the pane key and local checks, never in the server identity.
 const ownedFolderVisit = ref(0);
+// Only the fact that this authority has seen a library survives a tab
+// change. Never retain the listing or a first-use selection across visits.
+const librarySeen = ref(false);
+watch(
+  [
+    authenticated,
+    sessionViewKey,
+    sessionStamp,
+    () => state.value.ownerStamp,
+    () => state.value.identityVersion,
+  ],
+  () => {
+    librarySeen.value = false;
+  },
+  { flush: "sync" },
+);
+function rememberLibrary(scope: string) {
+  if (scope && scope === ownedFoldersScope()) librarySeen.value = true;
+}
 function ownedFolderScopeFor(visit: number): string {
   return authenticated.value &&
     tab.value === "files" &&
@@ -10977,6 +10996,8 @@ onUnmounted(() => {
             v-if="ownedFoldersScope()"
             :key="ownedFoldersScope()"
             :scope="ownedFoldersScope()"
+            :library-seen="librarySeen"
+            @library-seen="rememberLibrary"
             :locale="prefs.locale"
             :can-create="!mutationHeld"
             :trash-readback="

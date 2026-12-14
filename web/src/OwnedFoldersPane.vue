@@ -45,6 +45,7 @@ const props = defineProps<{
   locale: Locale;
   scope: string;
   canCreate: boolean;
+  librarySeen?: boolean;
   trashReadback?: "available" | "held";
   list: (id: string, scope: string, signal: AbortSignal) => Promise<FolderView>;
   create: (
@@ -190,6 +191,7 @@ const working = ref<"read" | "write" | "media" | "">("");
 const status = ref<keyof typeof copy.value | "">("");
 // Missing storage cannot distinguish first use from a disconnected library.
 // A successful listing in this authority rules out first use even after close.
+const emit = defineEmits<{ "library-seen": [scope: string] }>();
 const knownLibrary = ref(false);
 const firstUse = ref(false);
 const mountedSetup = ref(false);
@@ -198,6 +200,7 @@ const setupOffer = computed(() =>
   props.canCreate &&
   opened.value &&
   !knownLibrary.value &&
+  !props.librarySeen &&
   target.value === "root" &&
   status.value === "storageUnavailable"
     ? { scope: props.scope, first: firstUse.value, mounted: mountedSetup.value }
@@ -880,6 +883,7 @@ async function load(
     const next = await props.list(id, scope, run.signal);
     if (!current(run, scope)) return;
     knownLibrary.value = true;
+    emit("library-seen", scope);
     view.value = next;
     needsRead.value = false;
     status.value =
