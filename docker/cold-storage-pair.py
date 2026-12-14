@@ -448,8 +448,10 @@ def verify_staged(pair, manifest_sha, app_dir, media_dir, *, mounted_catalog=Non
                                   inventory={} if verify_legacy_v8 else None, verify_legacy_v8=verify_legacy_v8)
     identities = set()
     role_stamps = {}
+    member_stamps = {}
     for role, path in roots.items():
         expected = {}
+        member_stamps[role] = {}
 
         def collect(reader, member, parts):
             name = "/".join(parts)
@@ -516,6 +518,7 @@ def verify_staged(pair, manifest_sha, app_dir, media_dir, *, mounted_catalog=Non
                             need(not os.read(child, 1) and hmac.compare_digest(md.hexdigest(), checksum))
                         need(verify.fingerprint(os.fstat(child)) == initial
                              and verify.fingerprint(os.stat(entry.name, dir_fd=fd, follow_symlinks=False)) == initial)
+                        member_stamps[role][rel] = initial
                     finally:
                         os.close(child)
             need(not remaining and verify.fingerprint(os.fstat(fd)) == stamp)
@@ -527,6 +530,17 @@ def verify_staged(pair, manifest_sha, app_dir, media_dir, *, mounted_catalog=Non
                 role_stamps[role] = inspect(fd, "", os.fstat(fd).st_dev)
             finally:
                 os.close(fd)
+    # In-place writes do not change a containing directory's timestamps.
+    # Recheck the staged descendants after both payload scans, without
+    # retaining one descriptor per file or following replaced ancestors.
+    for role in ("media", "app"):
+        path = roots[role]
+        with verify.open_parent("/", path.parts[1:]) as current:
+            need(verify.fingerprint(os.fstat(current)) == role_stamps[role])
+            for relative, stamp in member_stamps[role].items():
+                *parents, name = relative.split("/")
+                with verify.open_parent(current, parents) as folder:
+                    need(verify.fingerprint(os.stat(name, dir_fd=folder, follow_symlinks=False)) == stamp)
     for role, path in roots.items():
         with verify.open_parent("/", path.parts[1:]) as current:
             need(verify.fingerprint(os.fstat(current)) == role_stamps[role])

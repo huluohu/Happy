@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 FIXTURES = runpy.run_path(str(Path(__file__).with_name("test-cold-storage-pair.py")))
 TOOL = Path(FIXTURES["pair_tool"].__file__)
@@ -170,6 +171,47 @@ class ColdPairReadback(unittest.TestCase):
                     self.assertEqual((readback.returncode, readback.stdout), (1,b""))
                     self.assertEqual(list(out.iterdir()), [stage])
                     self.assertEqual((media.read_bytes(), media.stat().st_ino, media.stat().st_mtime_ns), original)
+
+    def test_app_content_changed_during_media_readback(self):
+        tool = FIXTURES["pair_tool"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backups, destination = root / "backups", root / "destination"
+            for path in (backups, destination):
+                path.mkdir(mode=0o700)
+            pair, digest = FIXTURES["pack"](backups, "a", b"owned payload")
+            staged = tool.stage(str(pair), digest, str(destination))
+            app, media = staged / "app", staged / "media"
+            args = (str(pair), digest, str(app), str(media))
+            tool.verify_staged(*args)
+            state = app / "state.json"
+            original = state.read_bytes()
+            root_stamp = tool.verify.fingerprint(app.stat())
+            blob = media / "private-files-v1" / ("b-" + "1"*32)
+            blob_id = tool.verify.fingerprint(blob.stat())[:2]
+            state_id = tool.verify.fingerprint(state.stat())[:2]
+            original_read = os.read
+            changed = False
+
+            def during_media(fd, count):
+                nonlocal changed
+                if not changed and tool.verify.fingerprint(os.fstat(fd))[:2] == blob_id:
+                    changed = True
+                    with state.open("r+b") as stream:
+                        stream.write(b"X")
+                    # Ensure distinct metadata even on coarse timestamp filesystems.
+                    os.utime(state, ns=(state.stat().st_atime_ns, 1000000000))
+                return original_read(fd, count)
+
+            with patch.object(os, "read", during_media):
+                with self.assertRaisesRegex(ValueError, "storage_pair_refused"):
+                    tool.verify_staged(*args)
+            self.assertTrue(changed)
+            self.assertEqual(state_id, tool.verify.fingerprint(state.stat())[:2])
+            self.assertEqual(root_stamp, tool.verify.fingerprint(app.stat()))
+            self.assertEqual(state.read_bytes(), b"X" + original[1:])
+            state.write_bytes(original)
+            tool.verify_staged(*args)
 
     def test_exact_pair_and_two_distinct_roles_only(self):
         with tempfile.TemporaryDirectory() as tmp:
