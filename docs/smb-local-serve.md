@@ -215,20 +215,60 @@ A 也不能重新登录；同一条 TCP 连接上的 B 仍可用原句柄读写�
 
 默认允许多个账号共用 TCP 连接，只能暂停数据访问，不能单独强制断开其中一个账号。
 要单独断开某个账号，请选专属连接配置。无需更改 Compose、挂载或端口。
-旧配置不会自动迁移。先由配置所有者安排停服，再使用已另行保管的原配置 SHA-256，
-以运行 Happy 的同一 Linux 非 root 用户生成待审核副本：
+旧配置不会自动迁移。以下操作只适用于能自行指定启动参数的 Linux 原生 HTTPS 实例。
+**便携版**请先核对新包，停服后以运行大喜的同一非 root 用户进入新包解压目录。
+使用这里的 `./happy`，不要直接复制页面上的裸命令 `happy`：它可能找不到程序，或选中旧版本。
+其他手动部署请把下方每个 `./happy` 换成已核对的新程序绝对路径。
+托管版 `happy.service` 的固定启动命令不接收这些参数；不要修改单元或另起实例。
+
+使用 Bash 和 GNU sha256sum，在同一个终端中先设置 `SMB_PROFILE`（原配置绝对路径）、`HAPPY_APP_DATA`（原数据目录绝对路径）、
+`HAPPY_HTTPS_LISTEN`（原管理地址和端口，不带协议）和 `REVIEWED_SHA256`（审核原配置时另存的摘要）。
+以下命令只在原私有目录生成新的 0600 候选，保留版本、共享、凭据引用和停用名单：
 
 ```sh
-happy smb-profile-stage-dedicated --profile="$SMB_PROFILE" \
+./happy smb-profile-stage-dedicated --profile="$SMB_PROFILE" \
   --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" \
   --reviewed-profile-sha256="$REVIEWED_SHA256" \
   --candidate=dedicated.candidate.json --confirm-offline-candidate
 ```
 
-只在原私有目录创建新的 0600 候选，保留版本、所有共享、凭据引用和停用名单。
-`smb_dedicated_candidate_staged review_required not_applied` 表示仅生成副本，
-不表示停服、启动或已生效。请用 `smb-profile-check --require-dedicated-account-transports`
-检查新文件，另行记录它的新摘要，再用原有启动参数选择新文件和新摘要。
+只在收到 `smb_dedicated_candidate_staged review_required not_applied` 后继续。
+这不是启动回执。先独立审核同目录的 `dedicated.candidate.json` 及权限，另存它的 SHA-256。
+以下命令输入该新摘要，再输入 `REVIEWED` 确认。只复核并显示替换参数，不会启动服务：
+
+```bash
+(
+  export LC_ALL=C &&
+  set -o pipefail &&
+  (( UID == EUID && EUID != 0 )) &&
+  shopt -u nocasematch &&
+  unset -v happy_copy happy_pin happy_confirm &&
+  [[ $SMB_PROFILE =~ ^/[A-Za-z0-9._/-]{1,511}$ && $SMB_PROFILE != */ &&
+     $SMB_PROFILE != *//* && ! $SMB_PROFILE =~ /[.]{1,2}(/|$) &&
+     $REVIEWED_SHA256 =~ ^[a-f0-9]{64}$ ]] &&
+  happy_copy="${SMB_PROFILE%/*}/dedicated.candidate.json" &&
+  [[ "$happy_copy" != "$SMB_PROFILE" && -f "$happy_copy" && ! -L "$happy_copy" &&
+     -f "$SMB_PROFILE" && ! -L "$SMB_PROFILE" ]] &&
+  IFS= read -r -p 'SHA-256: ' happy_pin &&
+  [[ $happy_pin =~ ^[a-f0-9]{64}$ && "$happy_pin" != "$REVIEWED_SHA256" ]] &&
+  IFS= read -r -p 'REVIEWED: ' happy_confirm &&
+  [[ "$happy_confirm" == REVIEWED ]] &&
+  happy_match_pair() {
+    builtin printf '%s  %s\n' "$REVIEWED_SHA256" "$SMB_PROFILE" "$happy_pin" "$happy_copy" |
+      sha256sum --check --strict --status -
+  } &&
+  happy_match_pair &&
+  ./happy smb-profile-check --require-dedicated-account-transports \
+    --profile="$happy_copy" --data="$HAPPY_APP_DATA" \
+    --management-listen="$HAPPY_HTTPS_LISTEN" >&2 &&
+  happy_match_pair &&
+  builtin printf '%s=%q %s=%q\n' --smb-native-profile "$happy_copy" \
+    --smb-native-profile-sha256 "$happy_pin"
+)
+```
+
+检查失败或未输出两个参数就停止。成功后，手动用它们替换原启动命令中对应的参数，
+每项只保留一次，保留原 HTTPS 设置、数据目录和监听地址。不要在启动时重新计算摘要。
 原配置保留，可在停服后用原文件和它自己的摘要恢复；不会自动回退。
 若本机不支持安全创建候选，可手工审核另一份私有副本，只在顶层添加
 `"dedicatedAccountTransports": true`，离线检查后再启动。遇到不确定结果不要覆盖重试。
