@@ -13,6 +13,8 @@ import (
 	fb "happy.local/happy/internal/filebrowser"
 )
 
+const folderRegistrationPrefix = ".folders-enrollment-"
+
 type LocalFolderEnrollmentPlan struct {
 	ID           string    `json:"id"`
 	Operation    string    `json:"operation"`
@@ -88,6 +90,9 @@ func (c *LocalIdentity) enrollOwnedFoldersOnce(ctx context.Context, ownerInput, 
 		}
 		if c.pending != nil || string(c.marker) != identityMarker || g.state.Identity == nil || g.state.WriteBlocked {
 			return fail("folders_enrollment_unavailable")
+		}
+		if !c.folderRegistrationStagesClear("") {
+			return fail("folders_enrollment_existing_or_incomplete")
 		}
 		if approvedMount != nil {
 			actual, e := checkMountedFolderRoot(c.directory, mediaRoot)
@@ -305,7 +310,7 @@ func (c *LocalIdentity) publishFolderRegistration(raw []byte, receipt *string) e
 }
 
 func (c *LocalIdentity) publishFolderRegistrationAfter(raw []byte, receipt *string, create func() error) error {
-	tmp := ".folders-enrollment-" + NewID()
+	tmp := folderRegistrationPrefix + NewID()
 	f, err := c.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -346,7 +351,7 @@ func (c *LocalIdentity) publishFolderRegistrationAfter(raw []byte, receipt *stri
 	}
 	if create != nil {
 		checkStage := func() error {
-			if retained == nil || !c.folderRegistrationLeaseHeld() {
+			if retained == nil || !c.folderRegistrationLeaseHeld() || !c.folderRegistrationStagesClear(tmp) {
 				return fail("local_custody_changed")
 			}
 			if _, e := c.root.Lstat(ownedFolderRegistrationName); !os.IsNotExist(e) {
@@ -410,6 +415,9 @@ func (c *LocalIdentity) publishFolderRegistrationAfter(raw []byte, receipt *stri
 		published, pe := c.root.Lstat(ownedFolderRegistrationName)
 		if oe != nil || observed.Size() != int64(len(raw)) || !localPrivateFile(retained, observed) || pe != nil ||
 			!os.SameFile(info, published) || !c.folderRegistrationLeaseHeld() {
+			return fail("local_custody_changed")
+		}
+		if create != nil && !c.folderRegistrationStagesClear("") {
 			return fail("local_custody_changed")
 		}
 		if receipt != nil {

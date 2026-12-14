@@ -6,6 +6,8 @@ import "os"
 
 const retainRegistrationStage = false
 
+func (*LocalIdentity) folderRegistrationStagesClear(string) bool { return true }
+
 func (c *LocalIdentity) placeFolderRegistration(tmp string, _ *os.File) (bool, error) {
 	if err := c.root.Link(tmp, ownedFolderRegistrationName); err != nil {
 		return false, err
