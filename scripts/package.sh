@@ -158,7 +158,75 @@ for target in "$@"; do
   cp docs/reference/licenses/go-x-*-LICENSE.md "$directory/licenses/"
   sh scripts/go.sh run scripts/sbom.go "$directory/happy" > "$directory/core.cdx.json"
   cat "$web_build_sbom" > "$directory/web.cdx.json"
-  COPYFILE_DISABLE=1 tar --no-xattrs -czf "bin/packages/$name.tar.gz" -C bin/packages "$name"
+  host_os=$(uname -s)
+  if [ "$target_os" = linux ] && [ "$host_os" = Linux ]; then
+    # Hold the output directory and the compressed inode. A preflight alone
+    # cannot stop a later arrival or keep failed tar output out of final names.
+    COPYFILE_DISABLE=1 python3 -IBS - "$name" <<'PY'
+import errno
+import os
+import secrets
+import stat
+import subprocess
+import sys
+
+name = sys.argv[1]
+final = name + ".tar.gz"
+flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+base = os.open("bin", flags)
+parent = os.open("packages", flags, dir_fd=base)
+stage = os.open(name, flags, dir_fd=parent)
+
+def check():
+    for directory, leaf, fd in ((None, "bin", base), (base, "packages", parent), (parent, name, stage)):
+        original = os.fstat(fd)
+        if not os.path.samestat(original, os.lstat(leaf, dir_fd=directory)):
+            sys.exit("Portable archive directory changed")
+
+check()
+mode = 0o644 & ~os.umask(0o077)
+if not mode & 0o400:
+    sys.exit("Package umask prevents owner readback")
+pending = None
+try:
+    fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=parent)
+except OSError as error:
+    if error.errno not in (errno.EOPNOTSUPP, errno.EISDIR, errno.EINVAL):
+        raise
+    # Older filesystems: still use a fresh exclusive inode and publish
+    # through the held descriptor, never by reopening its temporary name.
+    pending = ".portable-" + secrets.token_hex(16)
+    fd = os.open(pending, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_RDWR, 0o600, dir_fd=parent)
+try:
+    subprocess.run(["tar", "--no-xattrs", "-czf", "-", "-C", f"/proc/self/fd/{parent}", name],
+                   pass_fds=(parent,), stdout=fd, check=True)
+    os.fchmod(fd, mode)
+    os.fsync(fd)
+    before = os.fstat(fd)
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != int(pending is not None)
+            or stat.S_IMODE(before.st_mode) != mode or not 0 < before.st_size <= 1 << 30):
+        sys.exit("Invalid portable archive")
+    if pending is not None and not os.path.samestat(os.lstat(pending, dir_fd=parent), before):
+        sys.exit("Portable archive temporary changed")
+    check()
+    try:
+        os.link(f"/proc/self/fd/{fd}", final, dst_dir_fd=parent, follow_symlinks=True)
+    except FileExistsError:
+        sys.exit("Portable archive name already occupied")
+finally:
+    if pending is not None and os.path.samestat(os.lstat(pending, dir_fd=parent), os.fstat(fd)):
+        os.unlink(pending, dir_fd=parent)
+os.fsync(fd)
+os.fsync(parent)
+check()
+current = os.lstat(final, dir_fd=parent)
+if (not os.path.samestat(current, before) or current.st_nlink != 1 or current.st_size != before.st_size
+        or current.st_mtime_ns != before.st_mtime_ns or stat.S_IMODE(current.st_mode) != mode):
+    sys.exit("Portable archive publication unconfirmed")
+PY
+  else
+    COPYFILE_DISABLE=1 tar --no-xattrs -czf "bin/packages/$name.tar.gz" -C bin/packages "$name"
+  fi
 done
 # The native bundles read these exact Linux product binaries, never rebuild them.
 if [ -n "$single" ]; then
