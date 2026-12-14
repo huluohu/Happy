@@ -106,8 +106,11 @@ Docker 内写入或 NAS；不要把这个试用入口当作生产写入方案。
 使用独立文件盘时，`happy` 可能继承 `happy_storage_management`，而不是百度覆盖文件定义的
 `default`。若 `HAPPY_REGIONAL_MANAGEMENT_CIDR` 与所接网络的子网不一致，容器内的回环健康检查
 可能通过，主机浏览器却打不开管理台。请在切换配置前用原项目的 Compose 客户端渲染并检查。
-在仓库根目录用 Bash 运行，保留原项目的环境和项目名；下例只读，手动上传或定时补齐时
+在仓库根目录用 Bash 运行，沿用原项目名和环境（包括原 `HAPPY_COMPOSE_MODE`）；下例只读，手动上传或定时补齐时
 只把覆盖文件换成 `docker-compose.baidu-manual-upload.yml` 或 `docker-compose.baidu-sync.yml`。
+
+使用独立文件盘时，请仅在本机核对渲染结果中的 `services.happy.volumes`，确认 `/var/lib/happy` 仍挂载原应用数据卷，
+且 `/var/lib/happy-storage` 仍通过 `bind` 指向预期的独立文件目录。若只有应用数据卷，即使网段检查通过，也不算双盘验收通过。
 
 ```bash
 (
