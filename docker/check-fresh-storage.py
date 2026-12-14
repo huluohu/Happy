@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only local Engine check for the initial split installation, never a resume."""
+"""Read-only local Engine check for the initial split installation, including CA-only reconciliation."""
 from datetime import datetime
 import json
 from pathlib import Path
@@ -15,7 +15,7 @@ FIELDS = ('{{json .Name}} {{json .Driver}} {{json .Scope}} {{json (not .Options)
 
 
 def verify(project, phase, session, execute=storage["run"]):
-    need(storage["PROJECT"].fullmatch(project) and phase in ("probe", "first", "record", "next"), "invalid_project_or_phase")
+    need(storage["PROJECT"].fullmatch(project) and phase in ("probe", "first", "record", "next", "reconcile"), "invalid_project_or_phase")
     docker, env = storage["docker_connection"](execute)
 
     def call(*args):
@@ -23,13 +23,16 @@ def verify(project, phase, session, execute=storage["run"]):
 
     engine = storage["engine_identity"](call)
     observed = " ".join((docker[-1], engine, project))
-    target = session.rpartition(" ")[0] if phase == "next" else session
+    target = session.rpartition(" ")[0] if phase in ("next", "reconcile") else session
     need(target == ("" if phase == "probe" else observed), "installation_target_changed")
     volume = project + "_happy_data"
-    if phase in ("probe", "first"):
+    if phase in ("probe", "first", "reconcile"):
         # Never infer absence from a failed inspect. Include stopped containers.
         need(not call("ps", "--all", "--quiet", "--filter", "label=com.docker.compose.project=" + project),
              "existing_project")
+    if phase == "reconcile":
+        need(not call("ps", "--all", "--quiet", "--filter", "volume=" + volume), "volume_in_use")
+    if phase in ("probe", "first"):
         names = call("volume", "ls", "--quiet", "--filter", "name=" + volume).decode().splitlines()
         need(all(storage["PAIR"].VOLUME.fullmatch(n) for n in names) and volume not in names, "existing_volume")
     else:

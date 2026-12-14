@@ -255,6 +255,7 @@ _happy_split_checked() (
   case "$phase" in
     probe) session= ;;
     first) session=${happy_split_session:?尚未核准本次新装} ;;
+    reconcile) session=${proof:?缺少首次导入回执} ;;
     next) session=${happy_split_completed:?尚未完成首次导入} ;;
     *) exit 1 ;;
   esac
@@ -286,28 +287,67 @@ happy_split_initial_tls() {
   unset happy_split_completed
   [[ $# == 1 && -n ${happy_split_session:-} ]] || return 1
   receiver=$(cat docker/receive-private-file.sh) && [[ -n $receiver ]] || return 1
-  expected=$(sha256sum < "$1/management-tls.json") || return 1
+  expected=$(python3 -IB docker/initial-ca-receipt.py preflight "$1/.happy-initial-ca-$PROJECT.json" </dev/null) || return 1
   _happy_split_checked first run --rm --no-deps -T --entrypoint /bin/sh happy \
     -c "$receiver" -- management-tls.json "${expected%% *}" < "$1/management-tls.json" || return 1
   proof=$(python3 -IB docker/check-fresh-storage.py "$PROJECT" record "$happy_split_session" </dev/null) || return 1
+  _happy_split_ca save "$1" "$proof" "$expected"
+}
+_happy_split_ca() {
+  local dir="$2" proof="$3" tls ca checker receiver state stamp saved
+  unset happy_split_completed
+  checker=$(cat docker/inspect-initial-tls.sh) && [[ -n $checker ]] || return 1
+  receiver=$(cat docker/receive-private-file.sh) && [[ -n $receiver ]] || return 1
+  local path="$dir/.happy-initial-ca-$PROJECT.json" expected=${4-}
+  if [[ $1 == read ]]; then
+    expected=$(python3 -IB docker/initial-ca-receipt.py inputs "$path" </dev/null) || return 1
+  fi
+  tls=${expected%% *}; ca=${expected#* }
+  local -a run=(run --rm --no-deps -T --entrypoint /bin/sh happy -c)
+  local -a binding=("$PROJECT" "$IMAGE_ID" "$APPROVED_PAIR_SHA256" "$EXPECTED_STORAGE_DIR" "$tls" "$ca")
+  if [[ $1 == save ]]; then
+    state=$(_happy_split_checked reconcile "${run[@]}" "$checker" -- inspect "$tls" "$ca" </dev/null) || return 1
+    [[ $state == "missing "* ]] || return 1
+    saved=$(python3 -IB docker/initial-ca-receipt.py save "$path" "$proof" "${state#* }" "${binding[@]}") || return 1
+  else
+    saved=$(python3 -IB docker/initial-ca-receipt.py read "$path" '' '' "${binding[@]}") || return 1
+  fi
+  proof=${saved% *}; stamp=${saved##* }
+  state=$(_happy_split_checked reconcile "${run[@]}" "$checker" -- inspect "$tls" "$ca" </dev/null) || return 1
+  if [[ $state == "missing $stamp" ]]; then
+    _happy_split_checked reconcile "${run[@]}" "$checker"$'\n'"$receiver" -- complete "$tls" "$ca" "$stamp" \
+      < "$dir/management-ca.pem" || return 1
+    state=$(_happy_split_checked reconcile "${run[@]}" "$checker" -- inspect "$tls" "$ca" </dev/null) || return 1
+  fi
+  [[ $state == "present $stamp" ]] || return 1
+  happy_split_session=${proof% *}
   happy_split_completed=$proof
-  expected=$(sha256sum < "$1/management-ca.pem") &&
-    happy_split run --rm --no-deps -T --entrypoint /bin/sh happy \
-      -c "$receiver" -- management-ca.pem "${expected%% *}" < "$1/management-ca.pem" ||
-    { unset happy_split_completed; return 1; }
+}
+happy_split_resume_ca() {
+  unset happy_split_session happy_split_completed
+  [[ $# == 1 ]] && _happy_split_ca read "$1" ''
 }
 set +x
 set +a
 happy_split_prepare && happy_split_initial_tls /your/private
 ```
 
-上面最后一行先只读核对配置、覆盖文件、归档和本地 Docker，然后导入两份管理端文件。
+上面最后一行先只读核对配置、覆盖文件、归档和本地 Docker。首份写入前还会检查私有目录（规范绝对路径、0700）、回执名未占用和两份当前用户的 0600 普通文件。
 请勿设置 `DOCKER_HOST`
 或 `DOCKER_CONTEXT`。当前 Bash 保留本次核准的本地端点、引擎标识、项目名及首次成功导入后的卷创建时间，不要导出或手动填写。
 按上文顺序从 `management-tls.json` 开始，首次导入前必须没有同名应用卷或项目容器
 （包括已停容器）。后续命令要求同一引擎、同一项目和首步创建的普通本地应用卷。
 创建时间不能识别同一时刻重建的同名卷。核对与执行不是原子操作；安装期间请独占该项目，不要并行创建、删除或替换容器和卷。
 重开终端、部分导入或已有实例不能按新装继续。停下核对原项目和备份；不得为通过检查删卷或重新初始化。
+续装会运行临时容器。卷内复核首份 TLS 的摘要、inode、大小和状态变更时间，并拒绝额外文件。
+检查容器列表、挂载卷与提交文件之间没有引擎事务锁。若有其他进程可能同时启动实例、
+变更或替换卷，请勿使用本流程；检查结果不能排除并发启动或删除后同名重建。
+仅当首份 TLS 已成功、第二份 CA 结果不明且原私有目录（权限 0700）保有自动创建的
+`.happy-initial-ca-项目名.json` 时，允许专门续装 CA。保持原项目、端点、镜像、目录及两份输入不变，
+重新定义以上函数，**跳过最后一行新装命令**，单独执行 `happy_split_resume_ca /your/private`。
+它先查本地回执、项目和卷占用、首份文件身份与内容；仅缺 CA 才独占补写，再读回两份摘要。
+若原 CA 已一致则只核对，不重复写。返回成功仅说明输入匹配，不代表 TLS 可用或管理员已登记。
+无回执、其他文件、已有关联容器、输入或挂载变化均停止。不要手改回执。
 已登记实例升级请按上文的双挂载升级步骤操作。
 失败请停止并检查，不能据此确认宿主机目录权限、证书、盘符身份或服务已就绪。
 保持同一 Bash、项目目录、环境和文件不变。不要再执行上文的 TLS 导入循环。按上文的顺序，把后续双挂载初始化中
