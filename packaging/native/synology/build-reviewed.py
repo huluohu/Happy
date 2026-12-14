@@ -36,7 +36,19 @@ class PairInput(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def build(args):
+def build_web(*, paired=False):
+    install = ["npm", "ci", "--ignore-scripts"]
+    if paired:
+        # Vite and the platform-specific Rollup binary are build inputs
+        # even when the surrounding environment omits runtime extras.
+        install.extend(["--include=dev", "--include=optional"])
+    subprocess.run(install, cwd=ROOT/"web", stdout=sys.stderr, check=True)
+    subprocess.run(["npm", "run", "build"], cwd=ROOT/"web", stdout=sys.stderr, check=True)
+
+
+def build(args, *, paired_web_pin=None):
+    spk.need(paired_web_pin is None or (args.binary is None and spk.valid(spk.DIGEST, paired_web_pin)),
+             "expected an approved web input for paired source compilation")
     reviewed = spk.review_input(args.review, args.review_sha256)
     spk.need(reviewed["dsmArch"] == args.dsm_arch, "reviewed DSM target differs")
     out = args.output
@@ -50,11 +62,20 @@ def build(args):
     with tempfile.TemporaryDirectory(prefix=".happy-dsm-", dir=out.parent) as tmp:
         binary = Path(tmp)/"happy"
         if args.binary is None:
-            subprocess.run(["npm", "ci", "--ignore-scripts"], cwd=ROOT/"web", stdout=sys.stderr, check=True)
-            subprocess.run(["npm", "run", "build"], cwd=ROOT/"web", stdout=sys.stderr, check=True)
+            if paired_web_pin is None:
+                build_web()
+            environment = {**os.environ, **native.target_environment("linux", arch)}
+            if paired_web_pin is not None:
+                # Same input observations as native builds, not extraction
+                # from ELF. Keep this checkout exclusive until publication.
+                spk.need(native.web_entry_snapshot(ROOT) == paired_web_pin, "unapproved paired web input")
+                environment.update(GOCACHE=str(Path(tmp)/"go-cache"), GOENV="off", GOWORK="off", GOFLAGS="")
+                environment.pop("GOCACHEPROG", None)
             subprocess.run(["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true",
                             "-ldflags", "-s -w", "-o", str(binary), "./cmd/happy"],
-                           cwd=ROOT, env={**os.environ, **native.target_environment("linux", arch)}, stdout=sys.stderr, check=True)
+                           cwd=ROOT, env=environment, stdout=sys.stderr, check=True)
+            if paired_web_pin is not None:
+                spk.need(native.web_entry_snapshot(ROOT) == paired_web_pin, "web input changed during compilation")
         else:
             binary.write_bytes(spk.regular_at(args.binary, None, 64 << 20, 0o755))
         binary.chmod(0o755)

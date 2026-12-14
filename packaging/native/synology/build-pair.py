@@ -100,8 +100,14 @@ def build(args):
     need(output.is_absolute() and not os.path.lexists(output)
          and output.parent.resolve(strict=True) == output.parent and not output.parent.stat().st_mode & 0o022
          and not output.is_relative_to(builder.ROOT), "new private output outside checkout required")
+    web_pin = getattr(args, "from_source", None)
+    compile_pair = web_pin is not None
     stages = getattr(args, "reviewed_stages", None)
     retained = getattr(args, "retained_pair", None)
+    if compile_pair:
+        need(builder.spk.valid(builder.spk.DIGEST, web_pin) and web_pin != "0"*64
+             and args.native_version is None and stages is None and retained is None
+             and args.icons is not None, "source build requires an independent web digest, reviews and icons")
     if retained is not None:
         need(stages is None and args.native_version is None and args.icons is None
              and len(retained) == 4, "expected only two retained SPK paths and pins")
@@ -131,11 +137,22 @@ def build(args):
             hashes[arch] = review["binarySHA256"]
             inputs[arch] = argparse.Namespace(dsm_arch=review["dsmArch"], record=review)
             continue
+        if compile_pair:
+            # No compiler is invoked until both independent review pins,
+            # targets, source identities and common version/artwork agree.
+            # binary=None selects the original reviewed clean-source build.
+            hashes[arch] = review["binarySHA256"]
+            inputs[arch] = argparse.Namespace(review=Path(path), review_sha256=pin, dsm_arch=review["dsmArch"],
+                                              icons=args.icons, binary=None)
+            continue
         product = native.verified_program(builder.ROOT, args.native_version, arch, "product", source)
         need(product["sha256"] == review["binarySHA256"], "native product differs from approved review")
         hashes[arch] = product["sha256"]
         inputs[arch] = argparse.Namespace(review=Path(path), review_sha256=pin, dsm_arch=review["dsmArch"],
                                           icons=args.icons, binary=Path(product["path"]))
+    if compile_pair:
+        builder.build_web(paired=True)
+        need(native.source_identity() == source, "source changed during frontend build")
     rows, packages = [], {}
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".dsm-pair-") as tmp:
         stage = Path(tmp)/"pair"
@@ -147,6 +164,8 @@ def build(args):
                 path, pin = retained[arch]
                 digest = assemble_stage(Path(path), request.record, request.output, retained_pin=pin)
                 need(digest == pin, "retained DSM package not reproduced")
+            elif compile_pair:
+                digest = builder.build(request, paired_web_pin=web_pin)
             elif stages is None:
                 digest = builder.build(request)
             else:
@@ -170,6 +189,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--native-version", action=builder.PairInput)
+    mode.add_argument("--from-source", action=builder.PairInput, metavar="APPROVED_WEB_DIST_SHA256",
+                      help="use a dedicated clean checkout; rebuild web once and both products serially, "
+                           "checking the independently approved native webDistSHA256 around each Go build")
     mode.add_argument("--retained-pair", nargs=4, action=builder.PairInput,
                       metavar=("AMD64_SPK", "AMD64_SHA256", "ARM64_SPK", "ARM64_SHA256"),
                       help="reproduce both approved packages and publish a new local receipt without stages")
@@ -180,8 +202,8 @@ def main(argv=None):
     parser.add_argument("--icons", type=Path, action=builder.PairInput)
     parser.add_argument("--output", type=Path, action=builder.PairInput, required=True)
     args = parser.parse_args(argv)
-    if (args.icons is None) != (args.native_version is None):
-        parser.error("--icons is required only with --native-version")
+    if (args.icons is not None) != (args.native_version is not None or args.from_source is not None):
+        parser.error("--icons is required only with --native-version or --from-source")
     try:
         print("dsm_pair_sha256", build(args))
     except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, RecursionError,
