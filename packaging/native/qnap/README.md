@@ -500,7 +500,23 @@ For a local actor, avoid mixing records from separate reviews when moving
 them to the approved account. After **both** approvals, on a private Linux
 workstation, reuse the original `"$@"` inputs above. Store the reviewed
 files as 0600. Use a new directory name under an existing 0700 parent,
-all owned by your current workstation user and primary group:
+all owned by your current workstation user and primary group.
+
+For a **new empty mounted library**, complete [folder enrollment](#folder-enrollment-for-reviewed-local-starts)
+first. For this new library use the following command:
+
+```sh
+python3 -IB packaging/native/qnap/prepare-start-review.py handoff "$@" \
+  --owner-review "$OWNER_REVIEW_FILE" --owner-review-sha256 "$APPROVED_OWNER_REVIEW_SHA256" \
+  --actor-review "$ACTOR_FILE" --actor-review-sha256 "$APPROVED_ACTOR_SHA256" \
+  --output "$NEW_PRIVATE_PAIR" --first-enrollment "$ENROLLMENT_OUTPUT" \
+  --first-enrollment-sha256 "$APPROVED_ENROLLMENT_OUTPUT_SHA256" \
+  --registration-sha256 "$APPROVED_APP_REGISTRATION_SHA256"
+```
+
+For an **existing** library only, use the original command below instead.
+It omits the first-enrollment check. Never use it to bypass a failed new
+library handoff, repeat enrollment or substitute a new registration.
 
 ```sh
 python3 -IB packaging/native/qnap/prepare-start-review.py handoff "$@" \
@@ -643,16 +659,40 @@ For a confirmed new, empty library only, after owner setup and with Happy
 stopped, use the existing interactive command as the dedicated package user.
 Use independently mounted application and file storage on different devices,
 check both paths, and keep the owner input private. The command requires
-terminal confirmation; it does not import existing files.
+terminal confirmation; it does not import existing files. The private
+owner JSON contains only `username` and `password` (not the first-owner
+initialization form). Select a new output name under an owner-only
+directory outside the package and both roots. Inspect the first line
+from another trusted terminal before confirming its plan ID.
 
 ```sh
-"$PACKAGE_ROOT/bin/happy" folders-enroll --data="$APP_ROOT" \
-  --media-root="$FILES_ROOT" --media-profile=mounted-media-v1 \
-  --owner-input="$OWNER_INPUT"
+(
+  umask 077
+  set -C
+  "$PACKAGE_ROOT/bin/happy" folders-enroll --data="$APP_ROOT" \
+    --media-root="$FILES_ROOT" --media-profile=mounted-media-v1 \
+    --owner-input="$OWNER_INPUT" --registration-receipt=sha256 \
+    > "$NEW_PRIVATE_ENROLLMENT_OUTPUT"
+)
 ```
 
-Complete the owner and actor reviews against the resulting state before
-starting. The supervisor itself never enrolls, moves files or mounts disks.
+Require exit 0. Independently verify the SHA-256 of the new registration
+`$APP_ROOT/file-folders-enrolled-v1.json` at the approved application
+mount and compare it with `registrationSHA256` on the second line. Do not
+use the printed digest as the independent approval. Stop if either line
+is missing, a path or digest differs, or completion is uncertain. Keep
+both roots and investigate; do **not** repeat enrollment.
+
+Transfer only the original two-line output as a private 0600 file
+(`$ENROLLMENT_OUTPUT`) to the review workstation, not the registration
+or credentials. Obtain separate approval for its exact SHA-256 and for
+the application registration digest. Review the resulting owner and actor
+records, then use the [first-enrollment handoff](#keep-the-two-approved-records-together).
+It checks the approved mounted-media path, distinct observed devices,
+completed result and registration digest before staging the original two
+records. It does not verify current disk hardware, read the live registration
+or grant a start. Recheck the registration and both mounts locally before
+any separately authorized launch.
 
 ### Check loopback HTTPS before the first local start
 

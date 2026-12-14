@@ -265,6 +265,94 @@ class StartReview(unittest.TestCase):
         self.assertEqual((self.out/"owner.json").read_bytes(), owner)
         self.assertEqual((self.out/"actor.json").read_bytes(), actor)
 
+    def enrollment(self):
+        plan = dict(id="a"*48, operation="files.folders.enroll", expires="2026-12-14T12:44:01.123456789+08:00",
+                    mediaRoot=self.paths[2], mediaProfile="mounted-media-v1")
+        notice = "Create a new empty, separate folder library. Existing files will not be migrated or changed."
+        return dict(plan=plan, notice=notice), dict(status="enrolled", registrationSHA256="e"*64)
+
+    def first_handoff(self, args, *lines):
+        receipt = self.owner.with_name("enrollment")
+        wire = self.render.__globals__["wire"]
+        raw = b"".join(x if type(x) is bytes else wire(x) for x in lines)
+        receipt.write_bytes(raw)
+        receipt.chmod(0o600)
+        return [*args, "--first-enrollment", str(receipt), "--first-enrollment-sha256", fixture.digest(raw),
+                "--registration-sha256", "e"*64]
+
+    def test_first_enrollment_handoff_cli_requires_complete_pair(self):
+        args = self.approved_pair()
+        # Exact two-line Go JSON shape, not assembled via the production renderer.
+        transcript = ('{"plan":{"id":"' + "a"*48 + '","operation":"files.folders.enroll",'
+                      '"expires":"2026-12-14T04:44:01Z","mediaRoot":"/用户\\u0026文件",'
+                      '"mediaProfile":"mounted-media-v1"},"notice":"Create a new empty, separate folder library. '
+                      'Existing files will not be migrated or changed."}\n'
+                      '{"status":"enrolled","registrationSHA256":"' + "e"*64 + '"}\n')
+        flags = self.first_handoff(args, transcript.encode())
+        for wrong in (flags[:-2], flags[:-4], flags[:-6]+flags[-4:], flags[:-4]+flags[-2:],
+                      flags[:-1]+["d"*64], flags[:-3]+["1"*64]+flags[-2:], flags+flags[-2:]):
+            with self.subTest(flags=wrong):
+                r = subprocess.run([sys.executable, "-IBS", str(TOOL), *wrong], capture_output=True, timeout=5)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertEqual(r.stdout, b"")
+                self.assertFalse(self.out.exists())
+        r = subprocess.run([sys.executable, "-IBS", str(TOOL), *flags], capture_output=True, timeout=5)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"", b""))
+        self.assertEqual({p.name:p.read_bytes() for p in self.out.iterdir()},
+                         {"actor.json":self.actor.read_bytes(), "owner.json":self.owner.read_bytes()})
+
+    def test_first_enrollment_refuses_wrong_media_or_unfinished_operation(self):
+        args = self.approved_pair()
+        first, done = self.enrollment()
+        wire = self.render.__globals__["wire"]
+        for change in (dict(mediaRoot="/other"), dict(mediaProfile="legacy"), dict(operation="other"),
+                       dict(id=""), dict(expires="not a timestamp"), dict(expires="2026-02-31T10:00:00Z")):
+            with self.subTest(change=change), patch.dict(first["plan"], change):
+                with self.assertRaises(ValueError):
+                    self.render(self.first_handoff(args, first, done))
+        for values in ((first,), (done,), (done, first), (first, done, done), (first, dict(status="enrolled")),
+                       (first, dict(done, status="pending")), (first, dict(done, registrationSHA256="0"*64)),
+                       (first, wire(done).rstrip()), (first, wire(done).replace(b'{', b'{"status":"enrolled",')),
+                       (dict(first, notice="unexpected"), done)):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                self.render(self.first_handoff(args, *values))
+        self.assertFalse(self.out.exists())
+
+    def test_first_enrollment_rejects_two_mounts_of_one_device(self):
+        self.roots[1].update(Basis="/state")
+        self.roots[2].update(Basis="/files", Ino=3, FS=self.roots[1]["FS"], Dev=self.roots[1]["Dev"])
+        self.obs.write_bytes(self.observed())
+        self.common[3] = fixture.digest(self.obs.read_bytes())
+        args = self.approved_pair()
+        with self.assertRaises(ValueError):
+            self.render(self.first_handoff(args, *self.enrollment()))
+        self.assertFalse(self.out.exists())
+        self.render(args)  # legacy pair path remains distinct
+
+    def test_first_enrollment_holds_sixth_input_until_publication(self):
+        args = self.first_handoff(self.approved_pair(), *self.enrollment())
+        receipt = Path(args[-5])
+        receipt.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.render(args)
+        receipt.chmod(0o600)
+        real = os.fsync
+        changed = []
+
+        def swap(fd):
+            real(fd)
+            if not changed and stat.S_ISDIR(os.fstat(fd).st_mode):
+                other = receipt.with_name("same-bytes")
+                other.write_bytes(receipt.read_bytes())
+                other.chmod(0o600)
+                other.replace(receipt)
+                changed.append(True)
+
+        with patch.object(os, "fsync", side_effect=swap), self.assertRaises(ValueError):
+            self.render(args)
+        self.assertEqual(changed, [True])
+        self.assertFalse(self.out.exists())
+
     def test_handoff_stages_unchanged_approved_launcher_inputs_together(self):
         args = self.approved_pair()
         got = subprocess.run([sys.executable, "-IB", str(TOOL), *args], capture_output=True, timeout=5)

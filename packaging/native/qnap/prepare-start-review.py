@@ -3,6 +3,7 @@
 import argparse
 from contextlib import ExitStack
 import ctypes
+from datetime import datetime
 import os
 import secrets
 import stat
@@ -120,11 +121,39 @@ def owner_candidate(args, project, marker, observed):
     return obs, owner
 
 
+def check_first_enrollment(raw, obs, registration):
+    # The operator pins the target application's registration independently.
+    # Neither this transcript nor its plan ID grants a retry or a start.
+    app, files = obs["roots"][1:]
+    need(app["Dev"] != files["Dev"] and app["FS"] != files["FS"],
+         "new mounted media must be on a different device")
+    lines = raw.split(b"\n")
+    need(len(lines) == 3 and not lines[2], "expected the original two enrollment lines")
+    first = json.loads(lines[0], object_pairs_hook=qdk["unique"])
+    need(type(first) is dict and type(first.get("plan")) is dict, "expected an enrollment plan")
+    plan = first["plan"]
+    ident, expiry = plan.get("id"), plan.get("expires")
+    need(match(r"[a-f0-9]{48}", ident) and
+         match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{0,8}[1-9])?"
+               r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", expiry), "incorrect plan identity")
+    datetime.fromisoformat(expiry)  # completed plan, not an outstanding request
+    expected = dict(id=ident, operation="files.folders.enroll", expires=expiry,
+                    mediaRoot=files["Path"], mediaProfile="mounted-media-v1")
+    notice = "Create a new empty, separate folder library. Existing files will not be migrated or changed."
+    need(raw == wire(dict(plan=expected, notice=notice)) +
+         wire(dict(status="enrolled", registrationSHA256=registration)),
+         "missing or different mounted-media enrollment result")
+
+
 def handoff(args):
     """Copy just the two preapproved records. Never replace a previous generation."""
     output = args.output
     roles = (args.package, args.app, args.user_files)
     keys = ("project_review", "source_marker", "observation", "owner_review", "actor_review")
+    if any(v is not None for v in (args.first_enrollment, args.first_enrollment_sha256, args.registration_sha256)):
+        need(args.first_enrollment is not None and match(qdk["HASH"], args.first_enrollment_sha256)
+             and match(qdk["HASH"], args.registration_sha256), "supply both enrollment approvals and transcript")
+        keys += ("first_enrollment",)
     paths = [getattr(args, k) for k in keys] + [output]
     # Reject role overlap before opening or resolving even the first path.
     need(sys.platform == "linux" and all(canonical(r) and r != "/" for r in roles)
@@ -169,7 +198,7 @@ def handoff(args):
             limit = 65536 if key == "project_review" else 16384
             need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o022
                  and 0 < info.st_size <= limit and match(qdk["HASH"], pin), "invalid workstation source")
-            if key in ("owner_review", "actor_review"):
+            if key in ("owner_review", "actor_review", "first_enrollment"):
                 private(info, 0o600)
             fd = hold(f"/proc/self/fd/{handle}", os.O_RDONLY | os.O_NONBLOCK)
             data = os.pread(fd, info.st_size+1, 0)
@@ -190,6 +219,8 @@ def handoff(args):
 
         project = qdk["review_bytes"](raw["project_review"], args.project_review_sha256)
         obs, owner = owner_candidate(args, project, raw["source_marker"], raw["observation"])
+        if "first_enrollment" in raw:
+            check_first_enrollment(raw["first_enrollment"], obs, args.registration_sha256)
         actor = actor_record(obs, args.owner_review_sha256)
         need(raw["owner_review"] == owner and raw["actor_review"] == actor, "approved records differ")
         files = {"owner.json":owner, "actor.json":actor}
@@ -324,6 +355,10 @@ def render(argv):
                 sub.add_argument("--"+name, required=True, action=Once)
         if command == "handoff":
             sub.add_argument("--output", required=True, type=Path, action=Once)
+            sub.add_argument("--first-enrollment", type=Path, action=Once,
+                             help="require a new mounted library; supply both SHA-256 approvals")
+            sub.add_argument("--first-enrollment-sha256", action=Once)
+            sub.add_argument("--registration-sha256", action=Once)
         for name in ("observation", "project-review", "source-marker") + extra:
             sub.add_argument("--"+name, required=True, type=Path, action=Once)
             sub.add_argument("--"+name+"-sha256", required=True, action=Once)
