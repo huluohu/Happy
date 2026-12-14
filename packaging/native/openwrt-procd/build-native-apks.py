@@ -687,12 +687,103 @@ IPK_OFFICIAL = {
 }
 
 
+_FALLBACK_MAX = 512 << 20
+
+
+def _fallback_blocks(zstd, data):
+    # decompressobj exposes frame completion but has no max_length. RFC 8878
+    # §3.1.1.2: a block has a 3-byte header and emits at most 128 KiB.
+    # With 32 input bytes, even counting an in-flight block and a pending
+    # flush, at most 12 such blocks can be emitted per call (including RLE).
+    offset = total = 0
+    native.require(type(data) is bytes and data, "Expected immutable compressed ImageBuilder")
+    while offset < len(data):
+        frame = zstd.ZstdDecompressor(max_window_size=128 << 20).decompressobj()
+        while not frame.eof:
+            if offset == len(data):
+                raise EOFError("Incomplete ImageBuilder frame")
+            chunk = data[offset:offset+32]
+            block = frame.decompress(chunk)
+            offset += len(chunk) - len(frame.unused_data)
+            total += len(block)
+            native.require(not frame.unconsumed_tail and len(frame.unused_data) < len(chunk)
+                           and len(block) <= 12 * (128 << 10) and total <= _FALLBACK_MAX,
+                           "Invalid or oversized ImageBuilder frame")
+            if block:
+                yield block
+
+
+def _fallback_reader(data):
+    import io
+    from contextlib import contextmanager
+    try:
+        import zstandard as zstd
+    except ImportError:
+        zstd = None
+    if (getattr(zstd, "__version__", None), getattr(zstd, "backend", None)) != ("0.25.0", "cext"):
+        raise SystemExit("ImageBuilder requires compression.zstd or preinstalled zstandard 0.25.0 (cext)")
+
+    class Replay(io.RawIOBase):
+        def __init__(self):
+            self.rewind()
+
+        def rewind(self):
+            self.blocks = _fallback_blocks(zstd, data)
+            self.pending = memoryview(b"")
+            self.position = 0
+
+        def readable(self):
+            return True
+
+        def seekable(self):
+            return True
+
+        def tell(self):
+            return self.position
+
+        def readinto(self, buf):
+            if not self.pending:
+                self.pending = memoryview(next(self.blocks, b""))
+            count = min(len(buf), len(self.pending))
+            buf[:count] = self.pending[:count]
+            self.pending = self.pending[count:]
+            self.position += count
+            return count
+
+        def seek(self, offset, whence=io.SEEK_SET):
+            # tarfile uses absolute positions. Never allocate a seek-sized buffer.
+            if whence == io.SEEK_CUR:
+                offset += self.position
+            elif whence != io.SEEK_SET:
+                raise io.UnsupportedOperation("Expected absolute ImageBuilder position")
+            if not 0 <= offset <= _FALLBACK_MAX:
+                raise ValueError("Invalid ImageBuilder position")
+            if offset < self.position:
+                self.rewind()
+            scratch = memoryview(bytearray(65536))
+            while self.position < offset:
+                if not self.readinto(scratch[:offset-self.position]):
+                    raise EOFError("ImageBuilder seek beyond end")
+            return self.position
+
+    @contextmanager
+    def stream():
+        try:
+            with io.BufferedReader(Replay(), buffer_size=65536) as src:
+                yield src
+        except zstd.ZstdError:
+            raise ValueError("Cannot decompress the selected ImageBuilder") from None
+    return stream()
+
+
 def _zstd_reader(data):
     import io
     try:
         from compression import zstd
-    except ImportError:
-        raise SystemExit("Explicit ImageBuilder archives require Python 3.14+ with compression.zstd") from None
+    except ModuleNotFoundError as exc:
+        if exc.name != "compression":
+            raise
+        return _fallback_reader(data)
     from contextlib import contextmanager
     @contextmanager
     def stream():

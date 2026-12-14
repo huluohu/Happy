@@ -171,11 +171,82 @@ class APKPairCLI(unittest.TestCase):
                 other(put)
         return stream.getvalue()
 
+    def test_fallback_zstd_rewind_and_validate_every_frame(self):
+        try:
+            import zstandard as z
+        except ImportError:
+            self.skipTest("optional zstandard not installed")
+        if (z.__version__, z.backend) != ("0.25.0", "cext"):
+            self.skipTest("requires pinned zstandard C extension")
+        compressor = z.ZstdCompressor(write_checksum=True, write_content_size=False)
+        a, b = b"first"*120000, bytes(range(256))*517
+        x, y = compressor.compress(a), compressor.compress(b)
+        with patch.dict(sys.modules, {"compression": None}):
+            with pair._zstd_reader(x+y) as stream:
+                self.assertEqual(stream.read(), a+b)
+                self.assertTrue(stream.seekable())
+                self.assertEqual(stream.seek(0), 0)
+                self.assertEqual(stream.read(27), a[:27])
+                self.assertEqual(stream.seek(len(a)-8), len(a)-8)
+                self.assertEqual(stream.read(20), a[-8:]+b[:12])
+                self.assertEqual(stream.seek(7), 7)
+                self.assertEqual(stream.read(), (a+b)[7:])
+            for bad in (b"", x[:-1], x+y[:-1], x+b"trailing bytes", x+y[:-1]+bytes([y[-1]^1])):
+                with self.subTest(size=len(bad)), self.assertRaises((ValueError, EOFError)):
+                    with pair._zstd_reader(bad) as stream:
+                        stream.read()
+            with patch.object(pair, "_FALLBACK_MAX", len(a)):
+                with pair._zstd_reader(x) as stream:
+                    self.assertEqual(stream.read(), a)
+                with self.assertRaises(ValueError):
+                    with pair._zstd_reader(x+y) as stream:
+                        stream.read()
+            with patch.object(z, "__version__", "0.24.0"), self.assertRaises(SystemExit):
+                pair._zstd_reader(x)
+
+    def test_fallback_rle_bound_and_real_rewound_projector(self):
+        try:
+            import zstandard as z
+        except ImportError:
+            self.skipTest("optional zstandard not installed")
+        if (z.__version__, z.backend) != ("0.25.0", "cext"):
+            self.skipTest("requires pinned zstandard C extension")
+        # One 518-byte frame with 128 RLE blocks of 128 KiB each; no size hint.
+        frame = bytes.fromhex("28b52ffd0038") + bytes.fromhex("02001061")*127 + bytes.fromhex("03001061")
+        sizes = [len(block) for block in pair._fallback_blocks(z, frame)]
+        self.assertEqual(sum(sizes), 16 << 20)
+        self.assertLessEqual(max(sizes), 12 * (128 << 10))
+        with self.assertRaises(ValueError), pair._fallback_reader(frame[:5]+b"\x90"+frame[6:]) as stream:
+            stream.read(1)  # A declared 256 MiB window exceeds the C decoder cap.
+        preview = pair.load("zstd_preview", path.with_name("stage-unsigned-apks.py"))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, {"compression": None}):
+            root = Path(tmp).resolve()
+            name = pair.OFFICIAL["arm64"][0]
+            image = root/name
+            options = argparse.Namespace(imagebuilder=image)
+            raw = self.image_tar("arm64")
+            compressed = z.compress(raw[:2000])+z.compress(raw[2000:])
+            for data in (compressed[:-1], compressed+b"junk", compressed):
+                image.write_bytes(data)
+                with patch.dict(preview.pair.OFFICIAL, {"arm64": (name, hashlib.sha256(data).hexdigest())}):
+                    if data != compressed:
+                        with self.assertRaises((ValueError, EOFError)):
+                            preview.project(options, root, [], only="arm64")
+                        self.assertFalse((root/"arm64").exists())
+                    else:
+                        preview.project(options, root, [], only="arm64")
+                        self.assertEqual((root/"arm64/bin/.apk.bin").read_bytes(), b"arm64")
+
     def test_imagebuilder_zstd_round_trip_without_executing_tools(self):
         try:
             from compression import zstd
         except ImportError:
-            self.skipTest("requires Python 3.14+ compression.zstd")
+            try:
+                import zstandard as zstd
+            except ImportError:
+                self.skipTest("requires a supported zstd decoder")
+            if (zstd.__version__, zstd.backend) != ("0.25.0", "cext"):
+                self.skipTest("requires pinned zstandard C extension")
         with tempfile.TemporaryDirectory() as tmp, pair.ExitStack() as scope:
             root = Path(tmp).resolve()
             selection = dict(imagebuilder_release="25.12.6", amd64_host=None, arm64_host=None)

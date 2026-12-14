@@ -100,7 +100,11 @@ Go 工具读取程序元数据，核对原命令、提交、树、架构及本�
 私有临时目录读取程序元数据，核对同一提交、源码树和网页输入，发布前再次检查
 原材料。不接受升级归档；任何输入不符时不会回退到裸程序，也不豁免签名或设备核准。
 
-如需固定 **25.12.6** 的构建工具，在 Linux x86-64 上用有 `compression.zstd` 的 Python 3.14+，
+ImageBuilder 解压优先使用 Python 3.14+ 的标准库 `compression.zstd`。仅在没有 `compression`
+模块时，可使用已预装的 `zstandard==0.25.0`（C 扩展，128 MiB 窗口上限）。不自动安装；
+校验或解压失败不会改用其他解码器。各归档展开后仍不得超过 512 MiB。
+
+如需固定 **25.12.6** 的构建工具，在 Linux x86-64 上使用上述 Python 环境，
 将上例的 `--amd64-host`、`--arm64-host` 一行替换为以下三项（不是追加到原来的 host 参数后）：
 
 ```sh
@@ -365,8 +369,8 @@ ARM64 请用 `--target linux-arm64`。工具仅在临时目录重建预期文件
 ### 离线制作未签名 APK 供内部核对
 
 若只需查看拟打包的文件，使用独立的 `stage-unsigned-apks.py`，不要向正式命令传空密钥。
-在非 root Linux x86-64 上使用干净的批准提交、项目指定版本的本地 Go、带
-`compression.zstd` 的 Python 3.14+ 和上文两份独立验签的原名 25.12.6 ImageBuilder。
+在非 root Linux x86-64 上使用干净的批准提交、项目指定版本的本地 Go、
+上述 Python 环境 和上文两份独立验签的原名 25.12.6 ImageBuilder。
 按上文异机转移两份原始 v2 记录及首装归档，不混入裸程序。两组摘要均为 amd64 在前。
 
 ```sh
@@ -630,7 +634,7 @@ python3 packaging/native/openwrt-procd/build-native-ipks.py \
 `OPENWRT_IPK_FEED` 指向对应架构的子目录，并按目标选择工具和参数。不要把父目录作为源。
 直接传入 host 时由操作者核实 ImageBuilder 来源；以上命令不授予设备安装或升级权限。
 
-在 Linux x86-64 和带 `compression.zstd` 的 Python 3.14+ 环境中，上述双架构构建和下方
+在 Linux x86-64 和上述 ImageBuilder 解压环境中，上述双架构构建和下方
 `--verify` 均可将两个 `--*-host` 参数**替换**为下列参数。先从 OpenWrt 24.10.8
 [x86/64](https://downloads.openwrt.org/releases/24.10.8/targets/x86/64/) 和
 [armsr/armv8](https://downloads.openwrt.org/releases/24.10.8/targets/armsr/armv8/)
