@@ -143,7 +143,14 @@ def retain(args):
             left = os.fstat(src).st_size
             while left:
                 block = os.read(src, min(left, 1 << 20))
-                need(block and os.write(out, block) == len(block))
+                need(block)
+                # A positive short write advances this same file; never
+                # replay its prefix or reopen a partial vault on failure.
+                tail = memoryview(block)
+                while tail:
+                    count = os.write(out, tail)
+                    need(0 < count <= len(tail))
+                    tail = tail[count:]
                 left -= len(block)
             os.fsync(out)
             info = os.fstat(out)

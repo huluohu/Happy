@@ -113,6 +113,44 @@ class Handoff(unittest.TestCase):
         self.invoke(reject=True)
         self.assertEqual(original, {p.name: p.read_bytes() for p in self.pair.iterdir()})
 
+    def test_short_writes_finish_the_same_copy(self):
+        write = os.write
+        partial = []
+
+        def short(fd, block):
+            if len(block) > 511:
+                partial.append(fd)
+            return write(fd, block[:511])
+
+        with patch.object(os, "write", short):
+            self.assertIn("retained-cold-v2", self.invoke())
+        self.assertGreater(len(partial), 1)
+        final = self.dest/"cold-v2"
+        self.assertEqual(list(self.dest.iterdir()), [final])
+        self.assertEqual({p.name: p.read_bytes() for p in self.pair.iterdir()},
+                         {p.name: p.read_bytes() for p in final.iterdir()})
+        self.assertEqual(self.invoke(["verify-cold-v2", *self.pins, "--parent-id", identity(self.dest),
+                                      "--output", str(final)], reader=True), "cold-verified-v2 "+self.pins[-1]+"\n")
+
+    def test_zero_progress_after_short_write_never_publishes(self):
+        write = os.write
+        calls = []
+
+        def stop(fd, block):
+            calls.append(fd)
+            if len(calls) > 2:
+                self.fail("zero progress must stop the copy")
+            return write(fd, block[:17]) if len(calls) == 1 else 0
+
+        with patch.object(os, "write", stop):
+            self.assertEqual(self.invoke(reject=True), "")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1])
+        pending = self.dest/".cold-v2.incomplete"
+        self.assertEqual(list(self.dest.iterdir()), [pending])
+        self.assertEqual((pending/"receipt.json").read_bytes(), (self.pair/"receipt.json").read_bytes()[:17])
+        self.invoke(reject=True)
+
     def test_approval_and_custody(self):
         for i in (1, 3, 5, 7, 11, 15, 17):
             args = self.args.copy()
