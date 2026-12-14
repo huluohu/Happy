@@ -2137,6 +2137,23 @@ class Project(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "installed launch helpers"):
                 setup(*check)
             helper.write_bytes(original)
+            # A reviewed native executable alone is not a complete upgrade.
+            # Readback must refuse the same missing hook as approve-upgrade.
+            incomplete = self.out / "missing-hook.json"
+            partial = json.loads(lock.read_bytes())
+            del partial["members"]["cmd/upgrade_callback"]
+            incomplete.write_text(json.dumps(partial))
+            cli = runpy.run_path(str(target / "libexec/installer-input-preflight.py"))["main"]
+            argv = ["preflight", "setup", "check-upgrade", "--files", str(files),
+                    "--lock", str(incomplete), "--lock-sha256", sha(incomplete.read_bytes()),
+                    "--archive", old["archive"], "--prior-review-sha256", old["reviewSHA256"]]
+            with patch("sys.argv", argv), patch("sys.stderr", new_callable=io.StringIO) as errors, \
+                    patch("sys.stdout", new_callable=io.StringIO) as output:
+                with self.assertRaises(SystemExit) as refusal:
+                    cli()
+                self.assertEqual(refusal.exception.code, 1)
+                self.assertIn("incomplete platform lock", errors.getvalue())
+                self.assertEqual(output.getvalue(), "")
             response = setup(*check)
             self.assertTrue(response["stopped"])
             self.assertFalse(response["enabled"])

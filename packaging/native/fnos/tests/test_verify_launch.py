@@ -65,6 +65,7 @@ class VerifyLaunch(unittest.TestCase):
                     pinned = (*args[:2], fixture["sha"](lock.read_bytes()))
                     with patch.dict(setup.__globals__, confirm=lambda _: self.fail("unexpected prompt")):
                         for action, extra in (("approve", ()), ("preview", ()),
+                                              ("check-upgrade", ("revoked-" + "a" * 32, "b" * 64, "c" * 64)),
                                               ("approve-upgrade", ("revoked-" + "a" * 32, "b" * 64, "c" * 64))):
                             with self.assertRaisesRegex(ValueError, "incomplete platform lock"):
                                 setup(action, *pinned, *extra)

@@ -1184,7 +1184,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in (*DIRECTORY_ACTIONS, *FIRST_SETUP),
                          require_exec=action in (*FIRST_SETUP, "preview", "prepare-directories", "complete-directories",
                                                  "approve", "verify", "approve-upgrade", "check-upgrade"),
-                         new_approval=action in (*FIRST_SETUP, "preview", "approve", "approve-upgrade"),
+                         new_approval=action in (*FIRST_SETUP, "preview", "approve", "approve-upgrade", "check-upgrade"),
                          verification=(stack, edges, launch) if action in
                          (*FIRST_SETUP, "verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
         if action == "preview":
