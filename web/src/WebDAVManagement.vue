@@ -521,10 +521,12 @@ async function execute() {
           )
         : await authenticationTransaction(
             () => {
-              if (isStop(a) && Date.parse(a.plan.expires) <= Date.now()) {
+              // The account lock can outlive any configuration approval.
+              if (Date.parse(a.plan.expires) <= Date.now()) {
                 approval.value = null;
                 key = "";
-                throw Error("webdav_review_interrupted");
+                if (a.plan.after.enabled) credentials.value?.reset(false);
+                return Promise.resolve(undefined);
               }
               dispatch();
               return api<unknown>("execute", {
@@ -539,7 +541,7 @@ async function execute() {
               !accessBlocked.value &&
               writeCurrent(c),
           );
-    if (seq !== generation || !current(c)) return;
+    if (!dispatched || seq !== generation || !current(c)) return;
     if (a.kind === "initialization") {
       // Public state jobs are projections, not fresh exact-owner receipt
       // authority. Even a direct success receives a fresh owner read.

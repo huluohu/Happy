@@ -299,7 +299,7 @@ test("mounted WebDAV inactive pending review is retained and late preview never 
 });
 
 async function reviewCredentials(inventory: unknown[], username = "alice") {
-  const { host, view, calls, respond, queueNext } = await setup();
+  const { host, view, calls, respond, queueNext, recoveries } = await setup();
   let configPlan: Record<string, unknown> | undefined;
   respond(async (path, body) => {
     if (path === "webdav/resources") return copy(inventory);
@@ -351,7 +351,7 @@ async function reviewCredentials(inventory: unknown[], username = "alice") {
     "synthetic independent UI secret",
   );
   await submit(host, "webdav-config-preview");
-  return { host, view, calls, queueNext };
+  return { host, view, calls, queueNext, respond, recoveries };
 }
 test("mounted WebDAV enabling reuses actual credential editor and keeps its approved stage until explicit execute", async () => {
   const { host, view, calls } = await reviewCredentials([resource]);
@@ -1024,4 +1024,73 @@ for (const change of [
       assert.equal(x.calls.filter((call) => call.path === "execute").length, 1);
     },
   );
+}
+
+async function reviewDisabledDraft() {
+  const x = await setup();
+  x.resources([resource]);
+  await click(x.host.id("webdav-refresh"));
+  await click(x.host.id("webdav-select-" + resource.resourceID));
+  await submit(x.host, "webdav-config-preview");
+  return x;
+}
+
+for (const enabled of [false, true]) {
+  const mode = enabled ? "enable" : "save disabled";
+  const review = () =>
+    enabled ? reviewCredentials([resource]) : reviewDisabledDraft();
+
+  test(`WebDAV ${mode} cannot dispatch after approval expires in the queue`, async (t) => {
+    const now = Date.now();
+    let clock = now;
+    t.mock.method(Date, "now", () => clock);
+    const x = await review();
+    t.after(() => x.view.app.unmount());
+    const gate = Promise.withResolvers<void>();
+    x.queueNext(gate.promise);
+    const pending = click(confirmation(x.host));
+    await flush();
+    clock += 60000;
+    gate.resolve();
+    await pending;
+    await flush();
+    assert.equal(x.calls.filter((c) => c.path === "execute").length, 0);
+    assert.equal(x.recoveries.flat().length, 0);
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "webdav-review"));
+    assert.ok(
+      !x.host.nodes().some((n) => n.props.id === "business-auth-local-review"),
+    );
+    assert.equal(x.calls.filter((c) => c.path === "http/auth/discard").length, 0);
+    assert.ok(x.host.id("webdav-config-preview"));
+    if (enabled) assert.equal(x.host.id("business-auth-password").value, "");
+  });
+
+  test(`WebDAV ${mode} retains the submitted receipt past approval expiry`, async (t) => {
+    let clock = Date.now();
+    t.mock.method(Date, "now", () => clock);
+    const x = await review();
+    t.after(() => x.view.app.unmount());
+    const reply = Promise.withResolvers<void>();
+    x.respond(async (path) => {
+      if (path === "webdav/resources") return [resource];
+      if (path === "execute") await reply.promise;
+      throw Error("lost");
+    });
+    const gate = Promise.withResolvers<void>();
+    x.queueNext(gate.promise);
+    const pending = click(confirmation(x.host));
+    await flush();
+    clock += 59999;
+    gate.resolve();
+    await flush();
+    assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
+    clock += 1000;
+    reply.resolve();
+    await pending;
+    await flush();
+    const id = "webdav-check-" + (enabled ? "d" : "8").repeat(48);
+    await click(x.host.id(id));
+    assert.ok(x.host.id(id));
+    assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
+  });
 }
