@@ -96,6 +96,48 @@ func TestSMBStageDedicatedSuspension(t *testing.T) {
 	if _, e := os.Lstat(path); !os.IsNotExist(e) {
 		t.Fatal("refusal published")
 	}
+	configure := func(input, name, pin string) []string {
+		flags := args(input, name, pin)
+		flags[0] = smbStageDedicatedCommand
+		return flags
+	}
+	readOnly := read(other)
+	const configured = "smb_dedicated_candidate_staged review_required not_applied"
+	dedicatedDest := filepath.Join(private, "dedicated.candidate.json")
+	for _, denied := range [][]string{
+		configure(other, "dedicated.candidate.json", initial),
+		configure(source, "dedicated.candidate.json", initial),
+		configure(other, "original.json", digest(readOnly)),
+	} {
+		invoke("", "", denied...)
+	}
+	if _, e := os.Lstat(dedicatedDest); !os.IsNotExist(e) {
+		t.Fatal("invalid conversion wrote a profile")
+	}
+	invoke(configured, "", configure(other, "dedicated.candidate.json", digest(readOnly))...)
+	kept := read(dedicatedDest)
+	dedicated, dedicatedStart, e := core.OpenNativeSMBStartup(dedicatedDest, data, "16666")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer dedicatedStart.Close()
+	if !reflect.DeepEqual(dedicated, p) || dedicatedStart.MatchesProfileSHA256(digest(readOnly)) ||
+		!dedicatedStart.MatchesProfileSHA256(digest(kept)) {
+		t.Fatal("transport conversion did not preserve the other approved settings")
+	}
+	invoke("", "", configure(other, "dedicated.candidate.json", digest(readOnly))...)
+	same(other, readOnly)
+	same(dedicatedDest, kept)
+	v1Shared := sharedOnly
+	v1Shared.Version, v1Shared.SuspendedAccounts = 1, nil
+	v1SharedRaw := write(other, v1Shared)
+	invoke(configured, "", configure(other, "dedicated-v1.candidate.json", digest(v1SharedRaw))...)
+	copyV1, e := core.LoadNativeSMBProfile(filepath.Join(private, "dedicated-v1.candidate.json"), data, "16666")
+	v1Shared.DedicatedAccountTransports = true
+	if e != nil || !reflect.DeepEqual(copyV1, v1Shared) {
+		t.Fatal("v1 profile was unexpectedly migrated or otherwise changed", e)
+	}
+	same(other, v1SharedRaw)
 	if e := os.Symlink(source, path); e != nil {
 		t.Fatal(e)
 	}

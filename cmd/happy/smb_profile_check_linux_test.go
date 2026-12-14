@@ -148,12 +148,39 @@ func TestNativeSMBProfileCheckOfflineAdmission(t *testing.T) {
 		preflight(legacy, true, args...)
 		preflight(dedicated, true, strict...)
 		preflight(dedicated, true, append(args, flag)...)
+		const count = "--expected-accounts="
+		preflight(dedicated, true, append(strict, count+"2")...)
+		preflight(dedicated, true, append([]string{args[0], count + "2", flag}, args[1:]...)...)
+		for _, bad := range []string{"", "0", "4", "02", "2 ", "+2", "2\n", "2=2", "２"} {
+			preflight("smb_profile_check_usage", false, append(strict, count+bad)...)
+		}
+		preflight("smb_profile_check_usage", false, append(args, count+"2")...)
+		preflight("smb_profile_check_usage", false, append(strict, count+"2", count+"2")...)
+		preflight("smb_profile_check_usage", false, args[0], flag, count+"2", count+"1", args[2], args[3])
+		preflight("smb_native_profile_invalid", false, append(strict, count+"1")...)
+		preflight("smb_native_profile_invalid", false, append(strict, count+"3")...)
+		delete(body, "readerCredentialFiles")
+		write(profile, body)
+		preflight("smb_profile_snapshot_verified shares=1 accounts=1 dedicated_account_transports=true listeners_not_checked", true, append(strict, count+"1")...)
+		preflight("smb_native_profile_invalid", false, append(strict, count+"2")...)
+		// An account on another share cannot satisfy the requested default share.
+		body["additionalShares"] = []any{map[string]any{"name": "team-files", "directory": team, "readerCredentialFiles": []string{reader}}}
+		write(profile, body)
+		preflight("smb_native_profile_invalid", false, append(strict, count+"2")...)
+		delete(body, "additionalShares")
+		body["privateLAN"] = map[string]string{"address": "192.168.1.10", "client": "192.168.1.11"}
+		write(profile, body)
+		preflight("smb_native_profile_invalid", false, append(strict, count+"1")...)
+		delete(body, "privateLAN")
+		body["readerCredentialFiles"] = []string{reader}
+		write(profile, body)
 		preflight("smb_profile_check_usage", false, append(strict, flag)...)
 		preflight("smb_profile_check_usage", false, append(args, flag+"=false")...)
 		preflight("smb_profile_check_usage", false, args[0], flag, args[2], args[3])
 		body["version"] = 2
 		body["suspendedAccounts"] = []string{"team-reviewer"}
 		write(profile, body)
+		preflight("smb_native_profile_invalid", false, append(strict, count+"1")...)
 		preflight("smb_profile_snapshot_verified shares=1 accounts=1 suspended=1 dedicated_account_transports=true listeners_not_checked", true, strict...)
 		preflight("smb_profile_snapshot_verified shares=1 accounts=1 suspended=1 listeners_not_checked", true, args...)
 		const verify = "--require-suspended-account-stdin"
@@ -183,6 +210,8 @@ func TestNativeSMBProfileCheckOfflineAdmission(t *testing.T) {
 		third := filepath.Join(secrets, "third")
 		write(third, credential("retained-user"))
 		body["readerCredentialFiles"] = []string{reader, third}
+		write(profile, body)
+		preflight("smb_profile_snapshot_verified shares=1 accounts=3 dedicated_account_transports=true listeners_not_checked", true, append(strict, count+"3")...)
 		body["version"] = 2
 		body["suspendedAccounts"] = []string{"retained-user", "team-reviewer"}
 		write(profile, body)

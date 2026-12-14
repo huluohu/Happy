@@ -54,6 +54,12 @@ happy smb-profile-check --profile="$SMB_PROFILE" \
 即使 SMB 端口正在使用，也可做离线检查。检查成功不表示端口空闲、HTTPS 可用、
 已接纳任何线上会话或文件内容稍后不变；实际启动时仍重查。请在检查和启动时避免同时改动共享文件。
 
+首次为同一个只读共享设置多个账号时，在上述命令后同时加上
+`--require-dedicated-account-transports --expected-accounts=2`（三人用 `3`）。
+人数包括主账号，允许 1 至 3 人。此检查只适用于 v1 回环专属连接、无附加共享和工作区的配置。
+人数与实际接纳数不符时检查失败，请先核对默认共享的 `readerCredentialFiles`，不要继续启动。
+它不核实账号是否为你预期的具体人员。检查旧配置或停用名单时请省略人数参数。
+
 ### 只允许使用已审核的配置启动（可选）
 
 如果重启后必须保留专属连接或停用名单，在可信环境中审核配置，并用 `sha256sum "$SMB_PROFILE"` 记录
@@ -208,9 +214,24 @@ A 也不能重新登录；同一条 TCP 连接上的 B 仍可用原句柄读写�
 ### 只断开一个账号的连接（Linux 原生，可选）
 
 默认允许多个账号共用 TCP 连接，只能暂停数据访问，不能单独强制断开其中一个账号。
-如需单独断开，先停服，在原私有 SMB 启动配置（版本 1 或 2）顶层加入
-`"dedicatedAccountTransports": true`，运行 `smb-profile-check` 核对后按原路径启动。
-无需更改 Compose、挂载或端口。恢复默认方式时，停服、删除该字段、重新检查并启动。
+要单独断开某个账号，请选专属连接配置。无需更改 Compose、挂载或端口。
+旧配置不会自动迁移。先由配置所有者安排停服，再使用已另行保管的原配置 SHA-256，
+以运行 Happy 的同一 Linux 非 root 用户生成待审核副本：
+
+```sh
+happy smb-profile-stage-dedicated --profile="$SMB_PROFILE" \
+  --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" \
+  --reviewed-profile-sha256="$REVIEWED_SHA256" \
+  --candidate=dedicated.candidate.json --confirm-offline-candidate
+```
+
+只在原私有目录创建新的 0600 候选，保留版本、所有共享、凭据引用和停用名单。
+`smb_dedicated_candidate_staged review_required not_applied` 表示仅生成副本，
+不表示停服、启动或已生效。请用 `smb-profile-check --require-dedicated-account-transports`
+检查新文件，另行记录它的新摘要，再用原有启动参数选择新文件和新摘要。
+原配置保留，可在停服后用原文件和它自己的摘要恢复；不会自动回退。
+若本机不支持安全创建候选，可手工审核另一份私有副本，只在顶层添加
+`"dedicatedAccountTransports": true`，离线检查后再启动。遇到不确定结果不要覆盖重试。
 
 停服会关闭所有旧连接，不会把共享连接自动拆开。请让每个账号分别建立新的 TCP 连接；
 同一账号可在自己的连接上打开多个会话。即使退出全部会话，也不能在原连接上换账号，

@@ -25,6 +25,7 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 		return errSMBProfileCheckUsage
 	}
 	requireDedicated, requireSuspended := false, false
+	expectedAccounts := 0
 	values := make(map[string]string, 3)
 	for _, arg := range args {
 		if arg == "--require-dedicated-account-transports" {
@@ -46,11 +47,19 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 			return errSMBProfileCheckUsage
 		}
 		switch name {
+		case "--expected-accounts":
+			if expectedAccounts != 0 || len(value) != 1 || value[0] < '1' || value[0] > '3' {
+				return errSMBProfileCheckUsage
+			}
+			expectedAccounts = int(value[0] - '0')
 		case "--profile", "--data", "--management-listen":
 			values[name] = value
 		default:
 			return errSMBProfileCheckUsage
 		}
+	}
+	if expectedAccounts != 0 && (!requireDedicated || requireSuspended) {
+		return errSMBProfileCheckUsage
 	}
 	data, address := values["--data"], values["--management-listen"]
 	if len(values) != 3 || !filepath.IsAbs(data) || filepath.Clean(data) != data || !validManagementAddress(address) {
@@ -82,7 +91,10 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 		if err != nil {
 			return err
 		}
-		if !profile.DedicatedAccountTransports || (requireSuspended && (profile.Version != 2 || !slices.Contains(profile.SuspendedAccounts, account))) {
+		// The fresh template covers only the default loopback read-only share.
+		wrongScope := expectedAccounts != 0 && (profile.Version != 1 || profile.PrivateLAN != nil ||
+			len(profile.AdditionalShares) != 0 || profile.PersistentWorkspace != nil)
+		if wrongScope || !profile.DedicatedAccountTransports || (requireSuspended && (profile.Version != 2 || !slices.Contains(profile.SuspendedAccounts, account))) {
 			startup.Close()
 			return errors.New("smb_native_profile_invalid")
 		}
@@ -106,6 +118,10 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 	shares := 1 + len(ready.extraShares)
 	if ready.workspace != nil {
 		shares++
+	}
+	// Count admitted accounts rather than paths in a template.
+	if expectedAccounts != 0 && ready.accountCount != expectedAccounts {
+		return errors.New("smb_native_profile_invalid")
 	}
 	if len(profile.SuspendedAccounts) > 0 {
 		_, err = fmt.Fprintf(out, "smb_profile_snapshot_verified shares=%d accounts=%d suspended=%d%s listeners_not_checked\n", shares, ready.accountCount, len(profile.SuspendedAccounts), transport)

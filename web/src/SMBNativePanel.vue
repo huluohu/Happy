@@ -794,7 +794,11 @@ async function act(mode: "review" | "confirm" | "receipt") {
         <code class="technical-wrap" data-testid="native-smb-setup-check"
           >happy smb-profile-check --require-dedicated-account-transports
           --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA"
-          --management-listen="$HAPPY_HTTPS_LISTEN"</code
+          --management-listen="$HAPPY_HTTPS_LISTEN"{{
+            setup.kind === "new" && setup.accounts > 1
+              ? " --expected-accounts=" + setup.accounts
+              : ""
+          }}</code
         >
         <p>{{ setupCopy[10] }}</p>
         <template

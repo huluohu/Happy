@@ -187,6 +187,12 @@ for (const mode of [
             "<SMB_READER_1_CREDENTIAL_INPUT>",
             "<SMB_READER_2_CREDENTIAL_INPUT>",
           ].slice(0, Number(value) - 1);
+          const expected = readers.length + 1;
+          assert.equal(
+            node("setup-check")!.text?.replace(/\s+/g, " "),
+            'happy smb-profile-check --require-dedicated-account-transports --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"' +
+              (expected === 1 ? "" : " --expected-accounts=" + expected),
+          );
           assert.deepEqual(JSON.parse(node("setup-output")!.text!), {
             ...JSON.parse(output),
             ...(readers.length ? { readerCredentialFiles: readers } : {}),

@@ -20,9 +20,35 @@ var smbCandidateName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\.cand
 // StageSuspension stages only the candidate. No caller can choose a parent
 // path, overwrite a profile or use the old pin to start the new profile.
 func (s *NativeSMBStartup) StageSuspension(p NativeSMBProfile, pin, name, target string, roster NativeSMBAdmission, credentialsCurrent func() bool) error {
+	if !p.DedicatedAccountTransports {
+		return fail("smb_stage_unavailable")
+	}
+	candidate := p
+	var ok bool
+	candidate.SuspendedAccounts, ok = roster.addSuspension(p.Version, p.SuspendedAccounts, target)
+	if !ok {
+		return fail("smb_stage_unavailable")
+	}
+	candidate.Version = 2
+	return s.stageProfile(p, candidate, pin, name, credentialsCurrent)
+}
+
+// StageDedicated only changes the transport model of a distinct candidate.
+// The caller must verify the same startup inputs and separately review the
+// result. No live service, credential, permission or suspension is modified.
+func (s *NativeSMBStartup) StageDedicated(p NativeSMBProfile, pin, name string, credentialsCurrent func() bool) error {
+	if p.DedicatedAccountTransports {
+		return fail("smb_stage_unavailable")
+	}
+	candidate := p
+	candidate.DedicatedAccountTransports = true
+	return s.stageProfile(p, candidate, pin, name, credentialsCurrent)
+}
+
+func (s *NativeSMBStartup) stageProfile(p, candidate NativeSMBProfile, pin, name string, credentialsCurrent func() bool) error {
 	bad := fail("smb_stage_unavailable")
 	if os.Getuid() == 0 || os.Geteuid() != os.Getuid() || os.Getgid() != os.Getegid() ||
-		!smbCandidateName.MatchString(name) || !p.DedicatedAccountTransports ||
+		!smbCandidateName.MatchString(name) ||
 		!s.MatchesProfileSHA256(pin) || name == filepath.Base(s.path) || credentialsCurrent == nil {
 		return bad
 	}
@@ -30,13 +56,6 @@ func (s *NativeSMBStartup) StageSuspension(p NativeSMBProfile, pin, name, target
 	if !current() {
 		return bad
 	}
-	candidate := p
-	var ok bool
-	candidate.SuspendedAccounts, ok = roster.addSuspension(p.Version, p.SuspendedAccounts, target)
-	if !ok {
-		return bad
-	}
-	candidate.Version = 2
 	path := filepath.Join(filepath.Dir(s.path), name)
 	if !smbPreviewPath.MatchString(path) {
 		return bad

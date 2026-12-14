@@ -428,7 +428,12 @@ func run() error {
 		defer stop()
 		return runSMBStageSuspension(ctx, os.Args[2:], os.Stdin, os.Stdout)
 	}
-	if slices.Contains(os.Args[1:], smbStageCommand) {
+	if len(os.Args) > 1 && os.Args[1] == smbStageDedicatedCommand {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runSMBStageDedicated(ctx, os.Args[2:], os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], smbStageCommand) || slices.Contains(os.Args[1:], smbStageDedicatedCommand) {
 		return errSMBStageUsage
 	}
 	if len(os.Args) > 1 && os.Args[1] == smbProfileCheckCommand {
