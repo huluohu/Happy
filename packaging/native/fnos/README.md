@@ -90,6 +90,24 @@ outside the trio. Require `happyReceiptSignerSHA256` matching the trusted
 fingerprint on success. The FPK stays `signed: false`; this is neither an
 fnOS signature nor official installation approval.
 
+For a transferred trio included in a six-platform candidate, add these
+options together to the ordinary `scripts/verify-platform-cohort.py` command
+on the receiving workstation (Python with Ed25519 support):
+
+```sh
+  --fnos-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
+  --fnos-happy-public-key "$ED25519_KEY_HEX" \
+  --fnos-happy-key-sha256 "$TRUSTED_KEY_SHA256" \
+  --fnos-happy-receipt-signature "$SIGNATURE_HEX"
+```
+
+The independently approved cohort must already bind this received
+`fnosHandoffSHA256`. Keep the cohort digest and all other platform checks.
+Require `happyReceiptSHA256` and `happyReceiptSignerSHA256` on the fnOS
+result. Without the three publisher options no publisher check is claimed.
+This proof covers the original receipt, not the cohort or an fnOS package
+signature. The FPK remains unsigned and the candidate is not a release.
+
 ## Review a local Linux build before packaging
 
 If you have the local build records and original Linux amd64 product from

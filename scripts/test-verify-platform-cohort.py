@@ -103,7 +103,7 @@ class Cohort(unittest.TestCase):
                                if (r["platform"], r["architecture"]) != ("dsm", "amd64")]
         self.refuse("incomplete, duplicate")
 
-    def test_fnos_producer_receipt_matches_native_archive_and_embedded_hooks(self):
+    def fnos_fixture(self):
         fnos = TOOL.parent.parent / "packaging/native/fnos"
         fixture = runpy.run_path(str(fnos/"tests/test_stage_project.py"))["Project"]()
         fixture.setUp()
@@ -139,6 +139,11 @@ class Cohort(unittest.TestCase):
         receipt = dict(source=source, tree=tree, binaries=binaries, artifacts=[row],
                        fnpackSHA256=producer["FNPACK"], lockSHA256=h(lock_file.read_bytes()),
                        nativeArchiveSHA256=linux["sha256"], version=lock["version"], signed=False)
+        return fixture, staged, write_fixture, cohort, receipt, linux, row
+
+    def test_fnos_producer_receipt_matches_native_archive_and_embedded_hooks(self):
+        fixture, staged, write_fixture, cohort, receipt, linux, row = self.fnos_fixture()
+        source, tree, binaries = cohort["source"], cohort["tree"], cohort["binaries"]
         tool = runpy.run_path(str(TOOL))
         for item in (linux, row):
             tool["artifact"](item, source, tree, binaries["amd64"], None)
@@ -156,6 +161,87 @@ class Cohort(unittest.TestCase):
         row["sha256"] = write_fixture()
         with self.assertRaisesRegex(ValueError, "reviewed project"):
             check()
+
+    def test_received_fnos_publisher_at_cohort_cli(self):
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        except ImportError:
+            self.skipTest("requires cryptography for a disposable Ed25519 signer")
+        fixture, staged, _, _, receipt, linux, row = self.fnos_fixture()
+        staged.rename(fixture.root/"outside-trio")
+        artifact = Path(row["path"])
+        sidecar = fixture.out/"fnos.json"
+        sidecar.write_bytes(json.dumps(receipt).encode())
+        pin = h(sidecar.read_bytes())
+        self.r.update(source=receipt["source"], tree=receipt["tree"], fnosHandoffSHA256=pin)
+        self.r["binaries"].update(receipt["binaries"])
+        self.r["artifacts"][0] = linux
+        self.r["artifacts"][-1] = row
+        key = Ed25519PrivateKey.generate()
+        public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        signature = key.sign(b"Happy/fnOS/unsigned-receipt/v1\x00"+bytes.fromhex(pin)).hex()
+        flags = ["--fnos-happy-public-key", public.hex(), "--fnos-happy-key-sha256", h(public),
+                 "--fnos-happy-receipt-signature", signature]
+        tool = runpy.run_path(str(TOOL))
+        main = tool["main"]
+        def read(item, *args):
+            if item["platform"] == "linux" and item["architecture"] == "amd64":
+                return tool["artifact"](item, *args)
+            self.assertNotEqual(item["platform"], "fnos")
+            return dict(item, apkVersion="1.0.0-r0", dsmVersion="1.0-1")
+
+        def invoke(options, *, ok=False, received=True):
+            raw = json.dumps(self.r).encode()
+            self.receipt.write_bytes(raw)
+            args = [str(TOOL), "--receipt", str(self.receipt), "--receipt-sha256", h(raw)]
+            if received:
+                args.extend(["--fnos-receipt-sha256", pin])
+            with patch.dict(main.__globals__, artifact=read), patch.object(sys, "argv", args+options), \
+                    patch.object(sys, "stdout", io.StringIO()) as out, patch.object(sys, "stderr", io.StringIO()):
+                if not ok:
+                    with self.assertRaises(SystemExit) as refused:
+                        main()
+                    self.assertNotEqual(refused.exception.code, 0)
+                    self.assertEqual(out.getvalue(), "")
+                    return
+                main()
+                result = json.loads(out.getvalue())
+                self.assertFalse(result["release"] or result["runtimeVerified"])
+                return next(item for item in result["artifacts"] if item["platform"] == "fnos")
+
+        legacy = invoke([], ok=True)
+        self.assertNotIn("happyReceiptSignerSHA256", legacy)
+        proof = invoke(flags, ok=True)
+        self.assertEqual(proof, dict(legacy, signed=False, happyReceiptSignerSHA256=h(public),
+                                     happyReceiptSHA256=pin))
+        for i in (0, 2, 4):
+            invoke(flags[:i]+flags[i+2:])
+            invoke(flags+flags[i:i+2])
+            invoke(flags[:i+1]+["0"*len(flags[i+1])]+flags[i+2:])
+        invoke(flags, received=False)
+        invoke(flags[:-1]+[key.sign(bytes.fromhex(pin)).hex()])
+        for field, value in (("source", "c"*40), ("tree", "d"*40), ("fnosHandoffSHA256", "e"*64)):
+            with patch.dict(self.r, {field: value}):
+                invoke(flags)
+        with patch.dict(row, {"sha256": "e"*64}):
+            invoke(flags)
+        # Replace just the inode while the real cryptographic check runs.
+        original = runpy.run_path
+        def replacing(path, *args, **kwargs):
+            module = original(path, *args, **kwargs)
+            if str(path).endswith("/verify-fpk.py"):
+                verify = module["verify_publisher"]
+                def changed(*args):
+                    signer = verify(*args)
+                    twin = fixture.root/"twin"
+                    twin.write_bytes(artifact.read_bytes())
+                    twin.replace(artifact)
+                    return signer
+                module["verify_publisher"] = changed
+            return module
+        with patch.object(runpy, "run_path", side_effect=replacing):
+            invoke(flags)
 
     def test_qnap_native_fresh_receipt_uses_real_layout_and_native_pins(self):
         verify = runpy.run_path(str(TOOL))["artifact"]

@@ -1093,14 +1093,17 @@ def received_qnap(sidecar, pin, cohort, *, verify=False):
         os.close(fd)
 
 
+def fnos_tools():
+    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/native/fnos/verify-fpk.py"))
+
+
 def received_fnos(sidecar, pin, cohort, rows, retain=None):
     # Never follow the producer's original path. The three local files are
     # read together by the same held-directory verifier as the receiver CLI.
     need(sidecar.is_absolute() and sidecar.name == "fnos.json" and H.fullmatch(pin),
          "expected the received fnos.json and independent receipt digest")
-    verifier = Path(__file__).resolve().parents[1] / "packaging/native/fnos/verify-fpk.py"
     try:
-        report = runpy.run_path(str(verifier))["verify_received"](
+        report = fnos_tools()["verify_received"](
             str(sidecar.parent), pin, include_native_archive=True, retain=retain)
         if retain is not None:
             report, before_publish = report
@@ -1150,7 +1153,11 @@ def verify_fnos_receipt(cohort, pin):
     need(builder["verify"](package, lock) == fpk["sha256"], "fnOS package differs from build receipt")
 
 
-def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None, openwrt=None, docker=None, source_trust=None):
+def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None, openwrt=None, docker=None,
+                     source_trust=None, fnos_publisher=None):
+    if fnos_publisher is not None:
+        need(fnos_pin is not None and len(fnos_publisher) == 3 and all(fnos_publisher),
+             "require the received fnOS receipt pin and all three Happy publisher inputs")
     fields = {"source","tree","binaries","artifacts"}
     if source_trust is not None:
         fields.add("dockerSourceEvidence")
@@ -1267,24 +1274,34 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
             arch = row["architecture"]
             proof.append(dict(platform="docker", architecture=arch, artifactSHA256=row["sha256"],
                               happySHA256=c["binaries"][arch]))
-    if fnos_pin is not None:
-        index, = [i for i, r in enumerate(rows) if r["platform"] == "fnos"]
-        fpk = rows[index]
-        sidecar = Path(fpk["path"]).with_name("fnos.json")
-        received = received_fnos(sidecar, fnos_pin, c, rows)
-        need(fpk == received, "fnOS candidate row differs from received package")
-        # The held reader checked the nested binary, architecture, controls,
-        # lock and artifact. Do not reopen a mutable input path.
-        proof.insert(index, dict(platform="fnos", architecture="amd64", artifactSHA256=received["sha256"],
-                                 happySHA256=c["binaries"]["amd64"]))
-    elif "fnosReceiptSHA256" in c:
-        verify_fnos_receipt(c, c["fnosReceiptSHA256"])
-    if openwrt is not None:
-        need(received_openwrt(apk_receipt, openwrt, c)[2] == apk_snapshot, "OpenWrt handoff changed")
-    if docker is not None:
-        need(received_docker(receipt, docker, c)[2] == snapshot, "Docker handoff changed")
-    if source_trust is not None:
-        need(source_snapshot(source_trust) == initial_reports, "Docker source reports changed during verification")
+    with ExitStack() as held:
+        if fnos_pin is not None:
+            index, = [i for i, r in enumerate(rows) if r["platform"] == "fnos"]
+            fpk = rows[index]
+            sidecar = Path(fpk["path"]).with_name("fnos.json")
+            publisher = {}
+            if fnos_publisher is None:
+                received = received_fnos(sidecar, fnos_pin, c, rows)
+            else:
+                received, unchanged = received_fnos(sidecar, fnos_pin, c, rows, retain=held)
+                signer = fnos_tools()["verify_publisher"](fnos_pin, *fnos_publisher)
+                need(signer and signer == fnos_publisher[1], "Happy receipt publisher not verified")
+                publisher = dict(happyReceiptSignerSHA256=signer, happyReceiptSHA256=fnos_pin, signed=False)
+            need(fpk == received, "fnOS candidate row differs from received package")
+            # The held reader checked the nested binary, architecture, controls,
+            # lock and artifact. Do not reopen a mutable input path.
+            proof.insert(index, dict(platform="fnos", architecture="amd64", artifactSHA256=received["sha256"],
+                                     happySHA256=c["binaries"]["amd64"], **publisher))
+        elif "fnosReceiptSHA256" in c:
+            verify_fnos_receipt(c, c["fnosReceiptSHA256"])
+        if openwrt is not None:
+            need(received_openwrt(apk_receipt, openwrt, c)[2] == apk_snapshot, "OpenWrt handoff changed")
+        if docker is not None:
+            need(received_docker(receipt, docker, c)[2] == snapshot, "Docker handoff changed")
+        if source_trust is not None:
+            need(source_snapshot(source_trust) == initial_reports, "Docker source reports changed during verification")
+        if fnos_publisher is not None:
+            unchanged()
     return proof
 
 
@@ -1308,6 +1325,10 @@ def main():
     p.add_argument("--apk-root", type=Path, help="reviewed OpenWrt x86 verifier runtime root")
     p.add_argument("--fnos-receipt-sha256", action=HandoffPin,
                    help="also require the independently reviewed fnos.json digest for a received trio")
+    p.add_argument("--fnos-happy-public-key", action="append", help="Happy publisher public key, raw Ed25519 hex")
+    p.add_argument("--fnos-happy-key-sha256", action="append", help="independently trusted Happy key fingerprint")
+    p.add_argument("--fnos-happy-receipt-signature", action="append",
+                   help="detached Happy signature for the received fnos.json; NOT an fnOS package signature")
     p.add_argument("--dsm-pair-sha256", action=HandoffPin,
                    help="require the same independently reviewed dsm-pair.json digest for a relocated pair")
     p.add_argument("--qnap-pair-sha256", action=HandoffPin,
@@ -1315,6 +1336,13 @@ def main():
     docker_options(p)
     openwrt_options(p)
     a=p.parse_args()
+    publisher = (a.fnos_happy_public_key, a.fnos_happy_key_sha256, a.fnos_happy_receipt_signature)
+    if any(publisher):
+        if not a.fnos_receipt_sha256 or not all(value and len(value) == 1 for value in publisher):
+            p.error("provide --fnos-receipt-sha256 and all three --fnos-happy-* inputs exactly once")
+        publisher = tuple(value[0] for value in publisher)
+    else:
+        publisher = None
     try:
         need(a.receipt.is_absolute() and a.receipt == a.receipt.resolve(strict=True)
              and a.receipt.is_file() and H.fullmatch(a.receipt_sha256), "invalid detached receipt")
@@ -1326,7 +1354,7 @@ def main():
         with ExitStack() as held:
             proof=verify_candidate(c, a.apk_root, fnos_pin=a.fnos_receipt_sha256, qnap_pin=a.qnap_pair_sha256,
                                    dsm_pin=a.dsm_pair_sha256, openwrt=openwrt_trust(a, held), docker=docker_trust(a),
-                                   source_trust=docker_source_trust(a))
+                                   source_trust=docker_source_trust(a), fnos_publisher=publisher)
             extra = {"dockerSourceEvidence":c["dockerSourceEvidence"]} if "dockerSourceEvidence" in c else {}
             print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
                               "release":False,"runtimeVerified":False, **extra},sort_keys=True))
