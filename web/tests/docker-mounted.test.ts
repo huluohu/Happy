@@ -1699,3 +1699,49 @@ test("Docker owner history rereads the complete status and retains the next runn
   assert.deepEqual(x.events, []);
   assert.deepEqual(x.settled, []);
 });
+
+for (const stale of ["older", "missing", "replaced", "edited", "global"]) {
+  test("Docker refresh retains an unresolved action across a contradictory inventory: " + stale, async (t) => {
+    const known = golden.blocked.receipts.find((row: any) => row.job.status === "unknown");
+    const options: any = {
+      statusReply: stale === "global" ? { ...golden.blocked, receipts: [] } : golden.blocked,
+      receiptReply: known,
+    };
+    const x = setup(options);
+    t.after(() => x.view.app.unmount());
+    await flush();
+    const id = known.job.id;
+    const refresh = x.host.nodes().find(
+      (n: any) => n.type === "button" && n.text === "Refresh status",
+    );
+    assert.ok(refresh);
+    const retry = async () => {
+      await refresh.props.onClick();
+      await flush();
+    };
+    const failed = structuredClone(golden.blocked);
+    if (stale === "missing") failed.receipts.pop();
+    if (stale === "replaced") failed.receipts.at(-1).job.id = "e".repeat(48);
+    if (stale === "edited") failed.receipts[0].before.stateSHA256 = "f".repeat(64);
+    if (stale === "global") {
+      failed.receipts = [];
+      failed.blocked = false;
+    }
+    options.statusReply = stale === "older" ? golden.configured : failed;
+    await retry();
+    assert.equal(x.host.id("docker-inspect").props.disabled, true);
+    assert.ok(x.host.id("docker-error"));
+    if (stale !== "global") assert.ok(x.host.id("docker-durable-unknown-" + id));
+    assert.equal(x.host.id("docker-preview").props.disabled, true);
+    // An authentic locked restart can still return the original owner history.
+    options.statusReply = golden.restartLocked;
+    await retry();
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "docker-error"));
+    await x.host.id("docker-durable-check-" + id).props.onClick();
+    await flush();
+    assert.ok(x.host.id("docker-durable-checked-" + id));
+    assert.deepEqual(x.calls.map((c) => c.action), ["status", "status", "status", "receipt"]);
+    assert.deepEqual(x.settled, []);
+    assert.deepEqual(x.events, []);
+  });
+}

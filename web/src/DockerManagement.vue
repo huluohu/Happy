@@ -359,10 +359,12 @@ async function readStatus(
   if (!current(a)) return;
   const next = decodeDockerStatus(v);
   if (
+    // The owner-scoped ledger is append-only. An explicit refresh must
+    // not clear a durable hold just because no receipt check triggered it.
+    (status.value &&
+      (next.version < status.value.version || (status.value.blocked && !next.blocked))) ||
     (expected &&
       (!status.value ||
-        next.version < status.value.version ||
-        (status.value.blocked && !next.blocked) ||
         pending.value.some((e) => e.planId === expected.job.planId) ||
         !next.receipts.some(
           (row) => JSON.stringify(row) === JSON.stringify(expected),
@@ -374,9 +376,12 @@ async function readStatus(
     ) ||
     status.value?.receipts.some(
       (old) =>
-        old.job.status === "running" &&
         !next.receipts.some(
-          (r) => r.job.id === old.job.id && continuesRun(old, r),
+          (r) =>
+            r.job.id === old.job.id &&
+            (old.job.status === "running"
+              ? continuesRun(old, r)
+              : JSON.stringify(old) === JSON.stringify(r)),
         ),
     )
   )
