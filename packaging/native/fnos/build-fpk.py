@@ -267,8 +267,8 @@ def received_product(native, cohort, source, bundle, sha256, version, pins, work
 
 
 def local_review_inputs(native, version, bundle):
-    # A local review must describe the same original program, evidence
-    # and native archive throughout staging. No transferred paths are used.
+    # A local review or build must describe the same original program, evidence
+    # and native archive through publication. No transferred paths are used.
     record = native["record_path"](ROOT, version, "amd64", "product")
     program = bundle.parent / ("happy-" + version + "-linux-amd64") / "happy"
     files = (bundle, program, record)
@@ -287,7 +287,7 @@ def local_review_inputs(native, version, bundle):
     initial = snapshot()
 
     def stable():
-        need(snapshot() == initial, "local native inputs changed; staging refused")
+        need(snapshot() == initial, "local native inputs changed; publication refused")
 
     return stable
 
@@ -309,8 +309,7 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
     need(packages.resolve(strict=True) == packages and not packages.stat().st_mode & 0o022,
          "expected private canonical native output directory")
     if received is None:
-        if stage_only:
-            stable = local_review_inputs(native, native_version, bundle)
+        stable = local_review_inputs(native, native_version, bundle)
         product = native["verified_program"](ROOT, native_version, "amd64", "product", source)
     else:
         need(output is not None and packages.is_absolute() and not packages.is_relative_to(ROOT)
@@ -335,8 +334,7 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
             need(lock_bytes == approved_lock and lock == json.loads(approved_lock, object_pairs_hook=project["unique"]),
                  "regenerated project differs from reviewed lock")
         need(native["source_identity"](ROOT) == source, "source changed before fnpack")
-        if received is not None:
-            stable()
+        stable()
         if stage_only:
             # No tool or signing configuration is required on the intake host.
             # The second host still regenerates all project bytes from source.
@@ -374,8 +372,7 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
         if destination is not None:
             need(private_parent(output, icons, fnpack, approved_lock) == destination,
                  "private output parent changed before publication")
-        if received is not None:
-            stable()
+        stable()
         publish(pending, output)
     return result
 

@@ -69,6 +69,15 @@ class BuildFPK(unittest.TestCase):
         self.args = ("v1", self.source["sourceCommit"], self.project.args[1], *self.project.args[3:7], root/"fnpack")
         tools = HERE.parents[2]/"scripts"
         native = runpy.run_path(str(tools/"native-packages.py"))
+        # Even synthetic provenance must retain the installed build slots
+        # until the local package is published.
+        program = packages/"happy-v1-linux-amd64/happy"
+        record = native["record_path"](root, "v1", "amd64", "product")
+        for path in (program, record):
+            path.parent.mkdir(mode=0o700, parents=True)
+        program.write_bytes(self.project.elf)
+        program.chmod(0o755)
+        record.write_bytes(json.dumps(self.record).encode())
         native.update(source_identity=lambda *_: self.source, verified_program=lambda *_: self.record)
         self.cohort = runpy.run_path(str(tools/"verify-platform-cohort.py"))
         scripts = {"native-packages.py":native, "verify-platform-cohort.py":self.cohort}
@@ -287,10 +296,6 @@ class BuildFPK(unittest.TestCase):
         root = self.project.root
         program = root/"bin/packages/happy-v1-linux-amd64/happy"
         record = native["record_path"](root, "v1", "amd64", "product")
-        for path in (program, record):
-            path.parent.mkdir(mode=0o700, parents=True)
-        program.write_bytes(self.project.elf)
-        program.chmod(0o755)
         env = native["target_environment"]("linux", "amd64")
         settings = dict(env, vcs="git", **{"vcs.modified":"false", "vcs.revision":self.source["sourceCommit"]})
         doc = dict(self.source, format="happy-native-build-verification-v1", kind="product",
@@ -360,6 +365,41 @@ class BuildFPK(unittest.TestCase):
                 self.assertTrue(path.with_name(path.name + ".old").exists())
                 self.assertFalse(reviewed.exists())
             self.assertFalse(self.output.exists())
+
+    def local_pack_replacement(self, reviewed_input):
+        args, reviewed, program, record = self.local_review()
+        pack_args = ["--fnpack", str(self.args[-1])]
+        if reviewed_input:
+            with patch("sys.stdout", new=io.StringIO()):
+                self.cmd["main"](args)
+            pin = fixture["sha"]((reviewed/"Happy.lock.json").read_bytes())
+            pack_args += args[:2] + ["--reviewed-stage", str(reviewed), "--lock-sha256", pin]
+        else:
+            pack_args += args[:-3]
+        for changed in (program, record, self.bundle):
+            def replace(tool, project):
+                built = self.pack_fixture(tool, project)
+                old = changed.rename(changed.with_name(changed.name + ".prior"))
+                changed.write_bytes(old.read_bytes())
+                changed.chmod(old.stat().st_mode & 0o777)
+                return built
+
+            with patch.dict(self.build.__globals__, pack=replace), patch("sys.stdout", new=io.StringIO()) as out, \
+                    patch("sys.stderr", new=io.StringIO()) as err, self.assertRaises(SystemExit) as result:
+                self.cmd["main"](pack_args)
+            self.assertEqual(result.exception.code, 1)
+            self.assertIn("local native inputs changed", err.getvalue())
+            self.assertEqual(out.getvalue(), "")
+            self.assertFalse(self.output.exists())
+        with patch.dict(self.build.__globals__, pack=self.pack_fixture), patch("sys.stdout", new=io.StringIO()) as out:
+            self.cmd["main"](pack_args)
+        self.check_output(json.loads(out.getvalue()))
+
+    def test_direct_local_pack_replacement(self):
+        self.local_pack_replacement(False)
+
+    def test_reviewed_local_pack_replacement(self):
+        self.local_pack_replacement(True)
 
     def stage_transfer(self):
         args = self.transfer_request(reviewed=False)
