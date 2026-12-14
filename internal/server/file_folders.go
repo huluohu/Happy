@@ -211,6 +211,7 @@ func (s *Server) serveEnrolledFolders(w http.ResponseWriter, r *http.Request) {
 			current.Role == "owner" && !current.Scoped
 	}
 	var result any
+	var observation string
 	startedDownload := false
 	err := s.gateway.WithEnrolledFolderMedia(ctx, p, func(volume *fb.FolderMedia, access fb.Access) error {
 		if !sameSession() {
@@ -238,6 +239,9 @@ func (s *Server) serveEnrolledFolders(w http.ResponseWriter, r *http.Request) {
 			return streamFolderDownload(ctx, bound, w, volume, access, download, selection, &startedDownload)
 		default:
 			result, err = volume.List(access, parent)
+			if source, ok := access.(interface{ FolderObservation() string }); ok && err == nil {
+				observation = source.FolderObservation()
+			}
 		}
 		if err == nil && (ctx.Err() != nil || access.Check() != nil) {
 			return &fb.Error{Code: "files_storage_uncertain"}
@@ -262,6 +266,9 @@ func (s *Server) serveEnrolledFolders(w http.ResponseWriter, r *http.Request) {
 	if ctx.Err() != nil {
 		refuse(503, "files_storage_uncertain")
 		return
+	}
+	if observation != "" {
+		w.Header().Set("X-Happy-Folder-Observation", observation)
 	}
 	fileServerJSON(w, status, result)
 }

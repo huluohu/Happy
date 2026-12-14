@@ -259,6 +259,7 @@ export const ownedMoveCopy: Record<
     | "cancel"
     | "moved"
     | "moveUnknown"
+    | "moveObserved"
     | "moving",
     string
   >
@@ -273,6 +274,8 @@ export const ownedMoveCopy: Record<
     confirm: "Confirm move",
     cancel: "Cancel",
     moved: "Folder moved.",
+    moveObserved:
+      "Both folders match the requested move. No receipt was received. Nothing was resubmitted.",
     moveUnknown:
       "The move could not be confirmed. Refresh and check both folders before trying again.",
     moving: "Moving folder…",
@@ -287,6 +290,8 @@ export const ownedMoveCopy: Record<
     confirm: "确认移动",
     cancel: "取消",
     moved: "文件夹已移动。",
+    moveObserved:
+      "原目录和目标目录都与预期一致。未收到移动回执，也未重新提交。",
     moveUnknown: "无法确认移动结果。请先刷新，核对原目录和目标目录。",
     moving: "正在移动文件夹…",
   },
@@ -300,6 +305,7 @@ export const ownedMoveCopy: Record<
     confirm: "確認移動",
     cancel: "取消",
     moved: "資料夾已移動。",
+    moveObserved: "原目錄和目標目錄均符合預期。未收到移動回執，也未重新提交。",
     moveUnknown: "無法確認移動結果。請先重新整理，核對原目錄和目標目錄。",
     moving: "正在移動資料夾…",
   },
@@ -313,6 +319,7 @@ export const ownedMoveCopy: Record<
     confirm: "定而徙之",
     cancel: "罷",
     moved: "目已徙。",
+    moveObserved: "核其所自所往，皆如所期。未得徙報，未再呈。",
     moveUnknown: "未能驗其已徙。請重覽，核其所自所往。",
     moving: "方徙其目…",
   },
@@ -326,6 +333,8 @@ export const ownedMoveCopy: Record<
     confirm: "Confirmer le déplacement",
     cancel: "Annuler",
     moved: "Dossier déplacé.",
+    moveObserved:
+      "Les deux dossiers correspondent au déplacement demandé. Aucun reçu obtenu, aucun nouvel envoi.",
     moveUnknown:
       "Déplacement non confirmé. Actualisez et vérifiez les deux dossiers avant de réessayer.",
     moving: "Déplacement du dossier…",
@@ -340,6 +349,8 @@ export const ownedMoveCopy: Record<
     confirm: "Konfirmi movon",
     cancel: "Nuligi",
     moved: "Dosierujo movita.",
+    moveObserved:
+      "Ambaŭ dosierujoj kongruas kun la petita movo. Neniu kvitanco ricevita. Nenio resendita.",
     moveUnknown:
       "Ne eblis konfirmi la movon. Refreŝigu kaj kontrolu ambaŭ dosierujojn antaŭ reprovo.",
     moving: "Movado de dosierujo…",

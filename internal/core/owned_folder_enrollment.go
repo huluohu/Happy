@@ -3,6 +3,9 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -179,6 +182,26 @@ func (a *enrolledFolderAccess) IdentityVersion() uint64  { return a.version }
 func (a *enrolledFolderAccess) SessionBinding() string   { return a.session }
 func (a *enrolledFolderAccess) Context() context.Context { return a.ctx }
 func (a *enrolledFolderAccess) Close()                   { a.cancel() }
+
+// FolderObservation links successful listings only within this grant and
+// registration. It is neither authorization nor a receipt for any write.
+func (a *enrolledFolderAccess) FolderObservation() string {
+	if a.session == "" || a.version == 0 || a.binding.Store == "" ||
+		a.binding.Owner != a.OwnerID() || a.binding.Epoch != a.IdentityEpoch() {
+		return ""
+	}
+	body, err := json.Marshal(struct {
+		Registration ownedFolderRegistration
+		Version      uint64
+	}{a.binding, a.version})
+	if err != nil {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(a.session))
+	mac.Write([]byte("happy-folder-observation-v1\x00"))
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
 
 func (a *enrolledFolderAccess) authorizedLocked() bool {
 	g := a.gateway

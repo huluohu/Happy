@@ -694,16 +694,22 @@ export async function ownedFoldersList(
 ) {
   if (!folderID(parent) || !/^[a-f0-9]{64}$/.test(session))
     throw new APIError("files_invalid");
+  let observation: string | undefined;
   const raw = await retryFolderRead(
     () =>
       fileJSON("files/folders?parent=" + parent, undefined, signal, undefined, {
         session,
         ordinary: "list",
+        observe: (value) => {
+          if (value && /^[a-f0-9]{64}$/.test(value)) observation = value;
+        },
       }),
     signal,
     [100, 250],
   );
-  return ownedFolderView(raw, parent);
+  const view = ownedFolderView(raw, parent);
+  if (observation) view.observation = observation;
+  return view;
 }
 export async function ownedFoldersCreate(
   input: FolderCreate,
@@ -1477,6 +1483,7 @@ async function fileJSON<T>(
   folderProof?: {
     session: string;
     moveBody?: string;
+    observe?: (value: string | null) => void;
     onDispatch?: () => void;
     ordinary?:
       | "list"
@@ -1726,6 +1733,8 @@ async function fileJSON<T>(
         throw new APIError("files_invalid");
       throw new APIError(code);
     }
+    if (ordinaryFolder === "list")
+      folderProof?.observe?.(response.headers.get("X-Happy-Folder-Observation"));
     complete = true;
     // The controller still validates closed DTOs and semantic relationships.
     return value as T;

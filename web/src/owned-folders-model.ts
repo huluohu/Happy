@@ -7,6 +7,7 @@ export type Folder = {
   revision: number;
 };
 export type FolderView = {
+  observation?: string;
   version: number;
   generation: number;
   current: Folder;

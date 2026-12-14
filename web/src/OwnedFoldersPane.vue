@@ -714,6 +714,69 @@ const heading = ref<HTMLElement>(),
 let flight: AbortController | null = null;
 const cancelFolderDownload = shallowRef<(() => Promise<void>) | null>(null);
 
+// Losing the POST allows only an explicit listing comparison, never a retry.
+// Forget the snapshot on navigation, a competing hold or loss of authority.
+type MoveObservation = {
+  scope: string;
+  source: FolderView;
+  destination: FolderView;
+  row: Folder | FileItem;
+  wall: number;
+  monotonic: number;
+};
+let uncertainMove: MoveObservation | null = null;
+
+async function observeMove(
+  next: FolderView,
+  run: AbortController,
+  scope: string,
+) {
+  const prior = uncertainMove;
+  if (!prior) return;
+  const { source, destination, row } = prior;
+  const live = () =>
+    prior === uncertainMove &&
+    prior.scope === scope &&
+    current(run, scope) &&
+    props.canCreate &&
+    props.trashReadback !== "held" &&
+    Date.now() < prior.wall &&
+    performance.now() < prior.monotonic;
+  const follows = (before: FolderView, after: FolderView) =>
+    after.observation === destination.observation &&
+    after.mountedMedia === before.mountedMedia &&
+    after.version === before.version + 1 &&
+    after.generation === before.generation + 1 &&
+    after.current.id === before.current.id &&
+    after.current.name === before.current.name &&
+    after.current.parent === before.current.parent &&
+    after.current.revision === before.current.revision + 1;
+  const absent = (v: FolderView) =>
+    ![...v.children, ...v.items, ...(v.trash ?? [])].some(
+      (x) => x.id === row.id,
+    );
+  const matches = (x: Folder | FileItem) =>
+    x.id === row.id && x.name === row.name && x.revision === row.revision + 1;
+  if (!live() || !follows(destination, next) || !absent(destination))
+    return false;
+  if (
+    "parent" in row
+      ? !next.children.some(
+          (x) => matches(x) && x.parent === destination.current.id,
+        )
+      : !next.items.some(
+          (x) =>
+            matches(x) &&
+            !x.trashed &&
+            x.sha256 === row.sha256 &&
+            x.bytes === row.bytes,
+        )
+  )
+    return false;
+  const original = await props.list(source.current.id, scope, run.signal);
+  return live() && follows(source, original) && absent(original);
+}
+
 // Only a validated move-file response can create this one-use reminder.
 // A later GET cannot identify the physical volume or prove a lost POST.
 let acknowledgedMove: {
@@ -728,6 +791,7 @@ let acknowledgedMove: {
 } | null = null;
 let moveReceiptTimer: ReturnType<typeof setTimeout> | undefined;
 function forgetMoveReceipt() {
+  uncertainMove = null;
   if (moveReceiptTimer !== undefined) clearTimeout(moveReceiptTimer);
   moveReceiptTimer = undefined;
   acknowledgedMove = null;
@@ -869,7 +933,12 @@ async function load(
   // Remember only a direct parent proven by this owner's last listing.
   // Refreshing a failed child may retry its read, never a mutation.
   const previous = view.value;
-  if (saved || acknowledgedMove?.folder.id !== id) forgetMoveReceipt();
+  if (
+    saved ||
+    (acknowledgedMove?.folder.id !== id &&
+      uncertainMove?.destination.current.id !== id)
+  )
+    forgetMoveReceipt();
   if (
     previous &&
     previous.current.id === id &&
@@ -926,6 +995,10 @@ async function load(
   try {
     const next = await props.list(id, scope, run.signal);
     if (!current(run, scope)) return;
+    const observed = uncertainMove
+      ? await observeMove(next, run, scope)
+      : undefined;
+    if (!current(run, scope)) return;
     knownLibrary.value = true;
     emit("library-seen", scope);
     const expectedChild = refreshing ? previous?.current : child;
@@ -978,6 +1051,10 @@ async function load(
                   ? "trashUnknown"
                   : "uploadUnknown";
       needsRead.value = true;
+    }
+    if (observed !== undefined) {
+      status.value = observed ? "moveObserved" : "moveUnknown";
+      needsRead.value = !observed;
     }
     if (!saved) showMoveReceipt(next);
     forgetMoveReceipt();
@@ -1201,6 +1278,21 @@ async function confirmMove() {
   let saved = false;
   let movedFile: FileItem | undefined;
   let movedFolder: Folder | undefined;
+  if (
+    destination.observation &&
+    destination.observation === choice.from.observation &&
+    props.trashReadback !== "held"
+  ) {
+    uncertainMove = {
+      scope,
+      source: choice.from,
+      destination,
+      row: { ...choice.row },
+      wall: Date.now() + 60_000,
+      monotonic: performance.now() + 60_000,
+    };
+    moveReceiptTimer = setTimeout(forgetMoveReceipt, 60_000);
+  }
   try {
     const common = {
       from: choice.from.current.id,
@@ -1240,6 +1332,8 @@ async function confirmMove() {
     }
   } catch (error) {
     if (current(run, scope)) {
+      if (expiredInQueue || code(error) !== "connection_unknown")
+        forgetMoveReceipt();
       if (expiredInQueue) {
         clearMove();
         status.value = "";
