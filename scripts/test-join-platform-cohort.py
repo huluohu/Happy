@@ -82,7 +82,8 @@ class Join(unittest.TestCase):
         for arch, data in products.items():
             identity = dict(arch=arch, sourceCommit=source, sourceTree=tree, os="linux",
                             goVersion="go1.27.4", cgoEnabled=False, isa="v1" if arch=="amd64" else "v8.0")
-            manifest = dict(identity, files=[])
+            manifest = dict(identity, files=[], format="happy-native-linux-v1", adapterABI=1,
+                            releaseId="candidate-"+source, releaseSequence=1)
             inventory = dict(format="happy-native-inventory-v1", sourceDateEpoch=10)
             programs = {"happy": data, "happy-native": data+b"-helper"}
             for kind, member in (("product","happy"),("helper","happy-native")):
@@ -731,6 +732,27 @@ class Join(unittest.TestCase):
                 receipt = dict(platform="linux", architecture="amd64", path=str(path), sha256=digest(raw))
                 with self.assertRaises(ValueError):
                     self.check["artifact"](receipt, "a"*40,"b"*40, original["files"][0]["sha256"],None)
+
+    def test_linux_inventory_rejects_repackaged_foreign_release_identity(self):
+        path = self.a.output.parent/"happy-native-v1-linux-arm64.tar.gz"
+        with tarfile.open(path) as tar:
+            files = {m.name:tar.extractfile(m).read() for m in tar}
+        inventory = digest((self.evidence/"arm64-inventory.json").read_bytes())
+        for field, value in (("releaseId", "candidate-"+"c"*40), ("releaseSequence", 2),
+                             ("releaseSequence", True), ("format", "happy-native-linux-v2"),
+                             ("adapterABI", 2), ("adapterABI", True), ("releaseId", None)):
+            with self.subTest(field=field, value=value):
+                manifest = json.loads(files["manifest.json"])
+                if value is None:
+                    del manifest[field]
+                else:
+                    manifest[field] = value
+                raw = archive({**files, "manifest.json":json.dumps(manifest).encode()})
+                path.write_bytes(raw)
+                row = dict(platform="linux", architecture="arm64", path=str(path),
+                           sha256=digest(raw), nativeInventorySHA256=inventory)
+                with self.assertRaisesRegex(ValueError, "native candidate release identity"):
+                    self.check["artifact"](row, "a"*40, "b"*40, manifest["files"][0]["sha256"], None)
 
     def test_linux_payload_must_match_reviewed_inventory_before_draft(self):
         path = self.a.output.parent/"happy-native-v1-linux-arm64.tar.gz"

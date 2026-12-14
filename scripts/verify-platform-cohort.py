@@ -136,6 +136,13 @@ def linux_programs(outer, doc, row, wanted):
     result = {"helperSHA256":helper}
     if "nativeInventorySHA256" not in row:
         return result  # An older detached receipt can prove archive bytes only.
+    # Inventory-backed cohorts use native-packages.py's ordinary ABI1 candidate.
+    # A matching ELF does not bind the independently packaged installer identity.
+    need(doc.get("format") == "happy-native-linux-v1"
+         and type(doc.get("adapterABI")) is int and doc["adapterABI"] == 1
+         and type(doc.get("releaseSequence")) is int and doc["releaseSequence"] == 1
+         and doc.get("releaseId") == "candidate-"+doc["sourceCommit"],
+         "native candidate release identity differs")
     native = runpy.run_path(str(Path(__file__).with_name("native-packages.py")))
     path = linux_inventory(Path(row["path"]), arch)
 
