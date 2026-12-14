@@ -344,9 +344,12 @@ recheck() {
 	enrollment_ok "$state" "$uid" "$gid" || refuse 'restored enrollment changed during inspection'
 }
 [ "$check_mode" != split-recovery ] || recheck "$@"
-[ "$(check_block "$app_device" "$1")" = "$app_block" ] &&
-	[ "$(check_block "$files_device" "$2")" = "$files_block" ] ||
-	refuse 'filesystem UUID or block-device identity changed during inspection'
+blocks_ok() {
+	[ "$(check_block "$app_device" "$1")" = "$app_block" ] &&
+		[ "$(check_block "$files_device" "$2")" = "$files_block" ] ||
+		refuse 'filesystem UUID or block-device identity changed during inspection'
+}
+blocks_ok "$@"
 mounts_ok() {
 	[ "$(mount_record /proc/self/mountinfo "$app")" = "$ar" ] &&
 		[ "$(mount_record /proc/self/mountinfo "$files")" = "$ur" ] ||
@@ -355,6 +358,7 @@ mounts_ok() {
 mounts_ok
 if [ -n "$elf" ]; then
 	[ "$(elf_stamp "$elf")" = "$elf_before" ] || refuse 'installed Happy ELF changed during preflight'
+	blocks_ok "$@"
 fi
 if [ "$check_mode" = split-recovery ]; then
 	[ -z "$pin" ] || recheck "$@"

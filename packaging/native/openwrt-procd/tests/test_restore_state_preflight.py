@@ -120,6 +120,10 @@ class RestoreStatePreflightTests(unittest.TestCase):
             after_elf.write_text("".join(rows))
             source = SCRIPT.read_text().replace("mount_record() {", "fixture_parse_mount_record() {", 1)
             source = source.replace("start-stop-daemon", "qa_start_stop_daemon")
+            # Keep the actual block identity and UUID parser. Only replace OS
+            # device access, including both node tests around the block probe.
+            source = source.replace('[ -b "$source" ] && [ ! -L "$source" ]', 'fixture_node "$source"')
+            source = source.replace('/sbin/block info "$source"', 'fixture_probe "$source"')
             for p in ("/usr/sbin/happy", "/sbin/block", "/etc/config", "/mnt"):
                 source = source.replace(p, str(root) + p)
             stubs = r'''
@@ -154,19 +158,30 @@ mount_record() {
     if [ -f "$QA_MOUNT_CALLS.hash" ]; then input=$QA_MOUNT_FINAL; fi
     fixture_parse_mount_record "$input" "$2"
 }
-check_block() {
-    case "$1:$2" in
-      "9:1 /dev/testa:$QA_APP") role=app; stamp=101 ;;
-      "9:2 /dev/testb:$QA_FILES") role=files; stamp=102 ;;
+fixture_node() {
+    case "$1" in
+      /dev/testa) role=app; minor=1; uuid=$QA_APP ;;
+      /dev/testb) role=files; minor=2; uuid=$QA_FILES ;;
       *) return 1 ;;
     esac
+    stamp=$((100 + minor))
     flag="$QA_BLOCK_CALLS-$role"
-    if [ -e "$flag" ]; then
+    if [ -e "$flag" ] && [ -e "$flag.done" ]; then
         [ "$QA_LATE_BLOCK" != "$role-missing" ] || return 1
         if [ "$QA_LATE_BLOCK" = "$role-replaced" ]; then stamp=$((stamp + 1)); fi
     fi
+    if [ -e "$flag" ]; then : >"$flag.done"; fi
+    if [ -e "$QA_MOUNT_CALLS.hash" ]; then
+        case "$QA_ACTIVATION" in
+            "$role-missing-on-hash") return 1 ;;
+            "$role-replaced-on-hash") stamp=$((stamp + 1)) ;;
+            "$role-uuid-on-hash") uuid=11111111-1111-1111-1111-111111111111 ;;
+        esac
+    fi
+}
+fixture_probe() {
     : >"$flag"
-    printf '9:1:8:%s\n' "$stamp"
+    printf '%s: UUID="%s" TYPE="ext4"\n' "$1" "$uuid"
 }
 happy_split_uci() {
     if [ "${QA_STRICT:-}" = yes ]; then
@@ -218,6 +233,7 @@ qa_start_stop_daemon() { return 92; }
 stat() {
  fmt=$2; f=$3
  case "$fmt" in
+ '%t:%T:%d:%i') printf '9:%s:8:%s\n' "$minor" "$stamp" ;;
  '%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s')
    shape=$(command stat "$1" '%F:%a:%h:%d:%i:%Y:%Z:%s' "$f") || return 1
    if [ "$(readlink -f "$f")" = "$QA_UCI" ]; then
@@ -276,6 +292,17 @@ stat() {
                 self.assertEqual(registration.read_bytes(), registration_body)
                 self.assertEqual(config.read_bytes(), prepared.stdout + (b"\n" if fault == "other-copy" else b""))
             return result
+
+    def test_final_elf_read_cannot_mask_changed_device_or_uuid_on_same_mount(self):
+        for arch in ("x86_64", "aarch64"):
+            for restore in (False, True):
+                for role in ("app", "files"):
+                    for change in ("missing", "replaced", "uuid"):
+                        with self.subTest(arch=arch, restore=restore, role=role, change=change):
+                            result = self.invoke(f"{role}-{change}-on-hash", recover=restore,
+                                                 strict=restore, elf="exact", arch=arch)
+                            self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                            self.assertIn("block-device identity changed", result.stderr)
 
     def test_final_elf_read_cannot_mask_a_changed_or_read_only_mount(self):
         self.assertLessEqual(SCRIPT.stat().st_size, 16384)
