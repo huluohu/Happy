@@ -14,6 +14,13 @@ from verify-native-folder-copy.py --emit-import-manifest. Keep the private
 0600 file separate. Still supply the approved original root, reader path
 and independent reader SHA-256, copy and destination arguments as above.
 
+Optionally pass --emit-staged-id and separately retain the staged-media-id
+line on stderr before publication. If the final reply is lost but staged-media
+exists, use that saved DEV:INO as --staged-media-id for the same read-only
+verification below. Keep the originally approved parent, reader and copy pins.
+This is only a current byte comparison, not evidence of durable publication,
+ownership or authorization. Do not infer the ID from an unconfirmed directory.
+
 On success use the new staged-media child and stagedMediaId with the
 read-only verifier. For a reviewed transfer give that verifier the same
 --approved-manifest-sha256 "$INDEPENDENT_PIN" < reviewed.json instead of
@@ -63,7 +70,7 @@ def same(directory, name, fd):
         return False
 
 
-def stage(args, *, before_publish=None, manifest=None):
+def stage(args, *, before_publish=None, manifest=None, emit_id=False):
     path = Path(args.private_parent)
     need(sys.platform == "linux" and os.geteuid() != 0 and path.anchor == "/" and path.name
          and str(path) == args.private_parent and ".." not in path.parts and str(path).isprintable())
@@ -161,6 +168,12 @@ def stage(args, *, before_publish=None, manifest=None):
                     need(verify.fingerprint(os.fstat(fd)) == expected)
 
             verify_owned(name, directories[child])
+            if emit_id:
+                line = "staged-media-id " + args.staged_media_id + "\n"
+                need(sys.stderr.write(line) == len(line))
+                sys.stderr.flush()
+                # Output can block. Check the original target and members again.
+                verify_owned(name, directories[child])
             publish(parent, name)
             committed = True
             os.fsync(parent)
@@ -190,6 +203,7 @@ def stage(args, *, before_publish=None, manifest=None):
 
 def main(argv=None):
     parser = copy.Options(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--emit-staged-id", action="count", default=0)
     for option in ("copy", "original-media-root",
                    "reader", "reader-sha256", "private-parent", "private-parent-id"):
         parser.add_argument("--" + option, required=True, action="append")
@@ -197,12 +211,14 @@ def main(argv=None):
         parser.add_argument("--" + option, action="append", default=argparse.SUPPRESS)
     try:
         args = parser.parse_args(argv)
+        emit_id = vars(args).pop("emit_staged_id")
+        need(emit_id <= 1)
         for field, values in vars(args).items():
             need(len(values) == 1)
             setattr(args, field, values[0])
         transfer = hasattr(args, "approved_manifest_sha256")
         need(hasattr(args, "registration_sha256") == hasattr(args, "media_sha256") == (not transfer))
-        result = stage(args, manifest=copy.read_manifest(args) if transfer else None)
+        result = stage(args, emit_id=emit_id, manifest=copy.read_manifest(args) if transfer else None)
     except (ValueError, OSError, IndexError, KeyError, TypeError, RecursionError,
             AttributeError, subprocess.SubprocessError):
         print(json.dumps({"status": "stage_unconfirmed"}))

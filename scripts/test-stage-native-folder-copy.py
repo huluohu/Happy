@@ -51,7 +51,7 @@ class StageCopy(unittest.TestCase):
             self.assertEqual(stage["copy"].main([*args, "--emit-import-manifest"]), 0)
         return output.read_bytes()
 
-    def receive(self, raw, ok=False, mode=0o600, retained=False, **overrides):
+    def receive(self, raw, ok=False, mode=0o600, retained=False, emit_staged_id=False, **overrides):
         path = self.copy.box / "transfer"
         path.write_bytes(raw)
         path.chmod(mode)
@@ -60,6 +60,8 @@ class StageCopy(unittest.TestCase):
         values.update(overrides)
         argv = [part for k, v in values.items() for part in ("--" + k.replace("_", "-"), v)]
         stream = io.StringIO()
+        if emit_staged_id:
+            argv.append("--emit-staged-id")
         with path.open() as source, patch.object(sys, "stdin", source), contextlib.redirect_stdout(stream):
             self.assertEqual(stage["main"](argv), 0 if ok else 1)
         result = json.loads(stream.getvalue())
@@ -221,6 +223,48 @@ class StageCopy(unittest.TestCase):
 
     def test_direct_pins_refuse_equal_bytes_on_replaced_published_inode(self):
         self.swapped_published_member(False)
+
+    def test_lost_publication_reply_uses_prepublication_id_for_readback(self):
+        manifest = self.emit()
+        review = io.StringIO()
+        original = stage["publish"]
+
+        def interrupted(*args):
+            self.assertRegex(review.getvalue(), r"^staged-media-id [0-9]+:[0-9]+\n$")
+            self.assertFalse(self.directory.exists())
+            original(*args)
+            raise OSError("lost reply")
+
+        with contextlib.redirect_stderr(review), patch.dict(stage["main"].__globals__, publish=interrupted):
+            self.receive(manifest, retained=True, emit_staged_id=True)
+        saved = review.getvalue().split()[1]
+        self.approved_readback(manifest, valid=True, staged_media_id=saved)
+        self.approved_readback(manifest, staged_media_id="1:1")
+        (self.directory/"private-files-v1"/self.copy.blob).write_bytes(b"other")
+        self.approved_readback(manifest, staged_media_id=saved)
+
+    def test_prepublication_id_requires_delivery_before_rename(self):
+        argv = [part for k, v in self.args.items() for part in ("--"+k.replace("_", "-"), v)]
+        class Broken(io.StringIO):
+            def flush(self):
+                raise BrokenPipeError()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(Broken()), \
+                patch.dict(stage["main"].__globals__, publish=lambda *_: self.fail("published")):
+            self.assertEqual(stage["main"]([*argv, "--emit-staged-id"]), 1)
+        self.assertEqual(os.listdir(self.parent), [])
+        self.assertGreater(self.copy.run_reader.call_count, 0)
+
+    def test_review_delay_rechecks_target_and_preserves_other_entries(self):
+        argv = [part for k, v in self.args.items() for part in ("--"+k.replace("_", "-"), v)]
+        other = self.parent/"unrelated"
+        class Delayed(io.StringIO):
+            def flush(self):
+                other.write_bytes(b"keep")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(Delayed()), \
+                patch.dict(stage["main"].__globals__, publish=lambda *_: self.fail("published")):
+            self.assertEqual(stage["main"]([*argv, "--emit-staged-id"]), 1)
+        self.assertEqual(os.listdir(self.parent), ["unrelated"])
+        self.assertEqual(other.read_bytes(), b"keep")
 
     def test_uncertain_rename_preserves_published_files(self):
         original = stage["publish"]

@@ -102,6 +102,30 @@ class Export(unittest.TestCase):
         manifest = self.stage.emit()
         self.stage.receive(manifest, True)
 
+    def test_lost_stage_reply_after_export_rechecks_without_republishing(self):
+        self.distinct()
+        result = self.run_export(True)
+        target = self.dest/"offline-media"
+        source_before = self.snapshot(self.src)
+        transfer_before = self.snapshot(target)
+        self.stage.args.update(copy=str(target), media_sha256=result["mediaSHA256"])
+        manifest = self.stage.emit()
+        tool = native["stage"]
+        review = io.StringIO()
+
+        def lost_reply(*args):
+            tool["publish"](*args)
+            raise InterruptedError()
+
+        with contextlib.redirect_stderr(review), patch.dict(tool["main"].__globals__, publish=lost_reply):
+            self.stage.receive(manifest, retained=True, emit_staged_id=True)
+        label, saved = review.getvalue().split()
+        self.assertEqual(label, "staged-media-id")
+        self.stage.approved_readback(manifest, valid=True, staged_media_id=saved)
+        self.assertEqual(self.snapshot(self.src), source_before)
+        self.assertEqual(self.snapshot(target), transfer_before)
+        self.assertEqual(os.listdir(self.stage.directory), ["private-files-v1"])
+
     def interrupted(self):
         self.distinct()
         review = io.StringIO()
