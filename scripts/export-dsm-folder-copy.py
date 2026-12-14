@@ -21,6 +21,10 @@ V2 pair, replace --private-parent and --private-parent-id with --staged-media
 staged directory and compatible reader outside the backup and stage. Keep
 both filesystems separate and quiescent. This is repeatable readback only:
 no intermediate copy, owner authorization, rollback, or activation.
+
+--native-readback is only for Happy's local review adapter. Its anonymous
+pipes carry a fresh challenge and one binary comparison digest, never an
+owner credential or an authorization. It accepts no file or named FIFO.
 """
 import argparse
 from contextlib import ExitStack
@@ -246,7 +250,28 @@ def check_staged(args, registration, source, entries, stable):
         stable()
         compare({**expected, "index.json":(index_size, index_digest)})
         stable()
+    if args.native_readback:
+        return binding["store"]
     return dict(status="staged_media_matches_v2", files=len(expected), bytes=total)
+
+
+def native_readback():
+    for fd in (0, 1):
+        link = os.readlink(f"/proc/self/fd/{fd}")
+        need(stat.S_ISFIFO(os.fstat(fd).st_mode) and link.startswith("pipe:[") and link.endswith("]"))
+    challenge = sys.stdin.buffer.read(33)
+    need(len(challenge) == 32)
+    return challenge
+
+
+def readback_digest(args, challenge, store):
+    digest = hashlib.sha256(b"happy:dsm:readback:v1\0"+challenge)
+    for field in (args.pair, args.parent_id, args.tool_sha256, args.binary_sha256,
+                  args.receipt_sha256, args.registration_sha256, args.original_media_root,
+                  args.staged_media, args.staged_media_id, args.staged_mount_id, args.reader,
+                  args.reader_sha256, store):
+        digest.update(field.encode("utf-8")+b"\0")
+    return digest.digest()
 
 
 class Once(argparse.Action):
@@ -262,6 +287,7 @@ def main(argv=None):
                  "original-media-root", "confirm"):
         parser.add_argument("--"+name, action=Once, required=True)
     parser.add_argument("--emit-pending-review", action="count", default=0)
+    parser.add_argument("--native-readback", action="count", default=0)
     for name in ("pending-id", "pending-review-sha256", "expected-final-id", "private-parent", "private-parent-id",
                  "staged-media", "staged-media-id", "staged-mount-id", "reader", "reader-sha256"):
         parser.add_argument("--"+name, action=Once)
@@ -277,14 +303,21 @@ def main(argv=None):
              and (args.pending_id is not None) == (args.pending_review_sha256 is not None) == finish
              and (args.expected_final_id is not None) == inspect
              and args.emit_pending_review <= int(not (finish or inspect or staged)))
+        need(args.native_readback <= int(staged))
+        if args.native_readback:
+            challenge = native_readback()
         cold = argparse.Namespace(mode="verify-cold-v2", output=[args.pair], parent_id=[args.parent_id],
                                   registration_sha256=[args.registration_sha256], binary_sha256=[args.binary_sha256],
                                   receipt_sha256=[args.receipt_sha256], tool_sha256=[args.tool_sha256],
                                   lifecycle_sha256=[])
         operation = check_staged if staged else export
         result = backup["verify_cold"](cold, export_media=lambda *held: operation(args, *held))
+        if args.native_readback:
+            need(os.write(1, readback_digest(args, challenge, result)) == 32)
+            return 0
     except (ValueError, TypeError, OSError, EOFError, KeyError, RecursionError, tarfile.TarError, subprocess.SubprocessError):
-        print(json.dumps(dict(status="staged_media_not_verified" if staged else "export_unconfirmed")))
+        if not args.native_readback:
+            print(json.dumps(dict(status="staged_media_not_verified" if staged else "export_unconfirmed")))
         return 1
     print(json.dumps(result, sort_keys=True))
     return 0

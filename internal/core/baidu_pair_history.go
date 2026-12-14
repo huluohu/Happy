@@ -61,7 +61,7 @@ func (g *Gateway) BaiduPairFileOrigin(ctx context.Context, p Principal, preset, 
 		return bad()
 	}
 	var result [32]byte
-	err = g.inspectBaiduPairInput(ctx, p, saved.Store, func(v fb.ReadStorage, a fb.Access, original ownedFolderRegistration, mediaInfo os.FileInfo) error {
+	err = g.inspectEnrolledFolderInput(ctx, p, saved.Store, func(v fb.ReadStorage, a fb.Access, original ownedFolderRegistration, mediaInfo os.FileInfo) error {
 		media, ok := baiduPairDirectoryIdentity(mediaInfo)
 		if !ok {
 			return fail("baidu_preset_unavailable")
@@ -110,9 +110,9 @@ func (g *Gateway) BaiduPairFileOrigin(ctx context.Context, p Principal, preset, 
 	return result, nil
 }
 
-// inspectBaiduPairInput keeps the same single-flight and owner lifetime as
+// inspectEnrolledFolderInput keeps the same single-flight and owner lifetime as
 // WithEnrolledFolderMedia but exposes neither a mutable store nor a writer.
-func (g *Gateway) inspectBaiduPairInput(ctx context.Context, p Principal, store string, inspect func(fb.ReadStorage, fb.Access, ownedFolderRegistration, os.FileInfo) error) (err error) {
+func (g *Gateway) inspectEnrolledFolderInput(ctx context.Context, p Principal, store string, inspect func(fb.ReadStorage, fb.Access, ownedFolderRegistration, os.FileInfo) error) (err error) {
 	if ctx.Err() != nil || inspect == nil || store == "" || !g.enrolledFolderControl.TryLock() {
 		return fileError("files_busy")
 	}

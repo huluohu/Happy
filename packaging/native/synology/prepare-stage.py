@@ -33,13 +33,26 @@ def encode(obj):
     return (json.dumps(obj, sort_keys=True, separators=(",", ":"))+"\n").encode()
 
 
-def payload(product, review, code, backup):
+# Keep in native plan order. Only the separately reviewed package.tgz digest
+# approves these bytes; neither the checkout nor this stage supplies authority.
+READBACK = ("scripts/export-dsm-folder-copy.py", "scripts/verify-native-folder-copy.py",
+            "packaging/native/synology/backup-pair.py", "docker/cold-storage-pair.py",
+            "docker/restore-cold-volume.py", "docker/stage-cold-restore.py", "docker/verify-cold-backup.py")
+
+
+def payload(product, review, code, backup, *, stage_readback=False):
     source = encode(dict(revision=review["revision"], tree=review["tree"], sha256=review["binarySHA256"]))
     # These manual commands use the same sibling lifecycle.py as the backup
     # tool. They are ordinary payload files, never DSM lifecycle callbacks.
     setup = tuple(("share/happy/maintenance/"+name, 0o644,
                    SPK.regular_at(Path(__file__).with_name(name), None, SPK.META.MAX_INPUT))
                   for name in ("import-password-policy.py", "import-management-tls.py", "configure-launch.py"))
+    extra = ()
+    if stage_readback:
+        root = Path(__file__).resolve().parents[3]
+        extra = tuple(("share/happy/readback-v1/"+path, 0o644,
+                       backup if path == "packaging/native/synology/backup-pair.py"
+                       else SPK.regular_at(root/path, None, SPK.META.MAX_INPUT)) for path in READBACK)
     output = io.BytesIO()
     # Reviewed payloads must replay across the Python 3.15 default change (9 to 6).
     with gzip.GzipFile(fileobj=output, mode="wb", compresslevel=9, mtime=0) as gz:
@@ -47,7 +60,7 @@ def payload(product, review, code, backup):
             for name, mode, data in (("bin/happy", 0o755, product),
                                      ("share/source.json", 0o644, source),
                                      ("share/happy/maintenance/lifecycle.py", 0o644, code),
-                                     ("share/happy/maintenance/backup-pair.py", 0o644, backup), *setup):
+                                     ("share/happy/maintenance/backup-pair.py", 0o644, backup), *setup, *extra):
                 entry = tarfile.TarInfo(name)
                 entry.mode, entry.size = mode, len(data)
                 archive.addfile(entry, io.BytesIO(data))
@@ -76,7 +89,8 @@ def prepare(args):
     backup = SPK.regular_at(Path(__file__).with_name("backup-pair.py"), None, SPK.META.MAX_INPUT)
     content = {"INFO": (0o644, info.encode()),
                "conf/privilege": (0o644, encode({"defaults": {"run-as": "package"}})),
-               "package.tgz": (0o644, payload(binary, review, code, backup))}
+               "package.tgz": (0o644, payload(
+                   binary, review, code, backup, stage_readback=getattr(args, "stage_readback", False)))}
     for name in SPK.ICONS:
         content[name] = (0o644, SPK.regular_at(args.icons/name, None, SPK.CHUNK))
     for hook in SPK.HOOKS:
@@ -103,7 +117,9 @@ def prepare(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--stage-readback", action="store_true",
+                        help="include seven offline DSM readback sources for review; no hook or grant")
     for key in ("binary", "icons", "output"):
         parser.add_argument("--"+key, type=Path, required=True)
     for key in ("binary-sha256", "revision", "tree", "minimum-dsm", "version", "dsm-arch"):

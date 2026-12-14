@@ -20,6 +20,7 @@ type session struct {
 	expires   time.Time
 }
 type Server struct {
+	dsm              *dsmReadback
 	regionalStorage  map[string]regionalStorageProvider
 	oneDriveUpload   *onedrive.UploadWorkflow
 	oneDrive         *onedrive.Connection
@@ -116,6 +117,9 @@ func newWithOrigin(g *core.Gateway, token, host, origin string, required bool, a
 	s := &Server{mcpControls: make(chan struct{}, 4), acmeControls: make(chan struct{}, 2), dockerControls: make(chan struct{}, 2), cloudflaredControls: make(chan struct{}, 2), deviceControls: make(chan struct{}, 2), terminalSockets: make(chan struct{}, 2), terminalControls: make(chan struct{}, 2), origin: origin, requireTLS: required, passkeyControls: make(chan struct{}, 2), webdavControls: make(chan struct{}, 8), rcloneControls: make(chan struct{}, 2), fileControls: make(chan struct{}, 8), stampKey: newStampKey(), loginIntents: map[string]loginIntent{}, sessionIntents: map[string]string{}, loginBuckets: map[string]int{}, certificateBudget: make(chan struct{}, 1), importBudget: make(chan struct{}, 1), gateway: g, token: token, host: host, sessions: map[string]session{}, window: time.Now()}
 	if assets != nil {
 		s.static = staticassets.New(assets)
+	}
+	if required && origin == dsmManagementOrigin {
+		s.dsm = installedDSMReadback(g)
 	}
 	s.files, _ = g.NewFileBrowserHandler(origin, s.fileAccess)
 	s.icons, _ = g.NewIconLibraryHandler(origin, s.iconLease)
@@ -400,7 +404,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			CanConfigurePrivateNetwork bool                       `json:"canConfigurePrivateNetwork"`
 			CanConfigureBackendDNS     bool                       `json:"canConfigureBackendDNS"`
 			PrivateNetworkBlocked      bool                       `json:"privateNetworkBlocked"`
-		}{state, state.FileBrowser, s.sessionStamp(p), s.ownerStamp(p), writeCapability(p), p.Role == "owner" && !p.Scoped, s.requireTLS && state.IdentityVersion > 0 && p.Role == "owner" && !p.Scoped, state.IdentityVersion, state.IdentityVersion > 0 && !state.WriteBlocked, s.gateway.CanManageIcons(p), state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, !state.WriteBlocked && p.Role == "owner" && !p.Scoped, s.gateway.CheckMCPGrantOwner(p) == nil, state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, s.gateway.CanConfigurePrivateNetwork(p), state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, s.gateway.PrivateNetworkBlocked()})
+			CanCheckDSM                bool                       `json:"canCheckDSM,omitempty"`
+		}{state, state.FileBrowser, s.sessionStamp(p), s.ownerStamp(p), writeCapability(p), p.Role == "owner" && !p.Scoped, s.requireTLS && state.IdentityVersion > 0 && p.Role == "owner" && !p.Scoped, state.IdentityVersion, state.IdentityVersion > 0 && !state.WriteBlocked, s.gateway.CanManageIcons(p), state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, !state.WriteBlocked && p.Role == "owner" && !p.Scoped, s.gateway.CheckMCPGrantOwner(p) == nil, state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, s.gateway.CanConfigurePrivateNetwork(p), state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, s.gateway.PrivateNetworkBlocked(), s.canCheckDSM(p)})
 	case "/api/wol/interfaces", "/api/wol/send-preview", "/api/wol/send-execute", "/api/wol/send-result", "/api/wol/unknown-acknowledge", "/api/wol/send-cancel":
 		s.wol(w, r, p)
 	case "/api/stun/probe-preview", "/api/stun/probe-execute", "/api/stun/probe-result", "/api/stun/probe-cancel":

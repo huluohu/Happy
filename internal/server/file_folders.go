@@ -68,6 +68,10 @@ func (s *Server) serveEnrolledFolders(w http.ResponseWriter, r *http.Request) {
 		refuse(403, "files_forbidden")
 		return
 	}
+	if s.dsm != nil && strings.HasPrefix(r.URL.Path, dsmReadbackPath) {
+		s.serveDSMReadback(w, r, p)
+		return
+	}
 	switch r.URL.Path {
 	case mountedMediaPreviewPath, mountedMediaWritePath, mountedMediaCancelPath:
 		s.serveMountedMediaIntake(w, r, p)

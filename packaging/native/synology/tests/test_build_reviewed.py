@@ -131,6 +131,56 @@ class ReviewedBuild(unittest.TestCase):
                     BUILD.build(self.args)
                 self.assertFalse(self.args.output.exists())
 
+    def test_readback_requires_exact_opt_in_and_independent_review(self):
+        files = ("scripts/export-dsm-folder-copy.py", "scripts/verify-native-folder-copy.py",
+                 "packaging/native/synology/backup-pair.py", "docker/cold-storage-pair.py",
+                 "docker/restore-cold-volume.py", "docker/stage-cold-restore.py", "docker/verify-cold-backup.py")
+        prefix = "share/happy/readback-v1/"
+        previous = self.args.review.parent/"stage"
+        with tarfile.open(previous/"package.tgz", "r:gz") as payload:
+            self.assertFalse(any(name.startswith(prefix) for name in payload.getnames()))
+        self.args.stage_readback = True
+        with self.assertRaisesRegex(ValueError, "package.tgz"):
+            BUILD.build(self.args)
+        self.assertFalse(self.args.output.exists())
+        planned = previous.parent.parent/"with-readback"
+        BUILD.stage.prepare(argparse.Namespace(
+            binary=self.exe, binary_sha256=spk.sha(self.exe.read_bytes()), icons=self.args.icons,
+            version="0.1.2-7", minimum_dsm="7.2-72806", dsm_arch="geminilake", stage_readback=True,
+            revision=spk.REV, tree=spk.TREE, output=planned))
+        self.args.review = planned/"review.json"
+        self.args.review_sha256 = spk.sha(self.args.review.read_bytes())
+        with patch.object(self.args, "stage_readback", False), self.assertRaisesRegex(ValueError, "package.tgz"):
+            BUILD.build(self.args)
+        original = BUILD.spk.regular_at
+        for path in files:
+            def drift(name, *args, **kwargs):
+                raw = original(name, *args, **kwargs)
+                return raw+b"# drift\n" if name == BUILD.ROOT/path else raw
+            with self.subTest(path=path), patch.object(BUILD.spk, "regular_at", side_effect=drift), self.assertRaisesRegex(ValueError, "package.tgz"):
+                BUILD.build(self.args)
+            self.assertFalse(self.args.output.exists())
+        BUILD.build(self.args)
+        root = planned/"unpacked"
+        with tarfile.open(self.args.output, "r:") as outer:
+            for name in ("conf/privilege", *("scripts/"+hook for hook in spk.HOOKS)):
+                self.assertEqual(outer.extractfile(name).read(), (previous/name).read_bytes())
+            with tarfile.open(fileobj=io.BytesIO(outer.extractfile("package.tgz").read()), mode="r:gz") as payload:
+                self.assertEqual([name for name in payload.getnames() if name.startswith(prefix)],
+                                 [prefix+path for path in files])
+                for path in files:
+                    member = payload.getmember(prefix+path)
+                    self.assertTrue(member.isfile())
+                    self.assertEqual((member.mode, member.uid, member.gid), (0o644, 0, 0))
+                    raw = payload.extractfile(member).read()
+                    self.assertEqual(raw, (BUILD.ROOT/path).read_bytes())
+                    (root/path).parent.mkdir(parents=True, exist_ok=True)
+                    (root/path).write_bytes(raw)
+        result = subprocess.run([sys.executable, "-IBS", str(root/files[0]), "--help"],
+                                cwd=root, capture_output=True, timeout=5, check=True)
+        self.assertIn(b"--native-readback", result.stdout)
+        self.assertFalse(list(root.rglob("__pycache__")))
+
     def test_independent_pin_target_and_product_required(self):
         with patch.object(self.args, "review_sha256", "0"*64), self.assertRaises(ValueError):
             BUILD.build(self.args)

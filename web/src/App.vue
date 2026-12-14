@@ -330,6 +330,7 @@ import {
 import { grpcMessages } from "./grpc-locales";
 import WOLView from "./WOLView.vue";
 import OwnedFoldersPane from "./OwnedFoldersPane.vue";
+import DSMReadback from "./DSMReadback.vue";
 import type {
   FolderCreate,
   FolderMove,
@@ -11112,6 +11113,13 @@ onUnmounted(() => {
             :recovery="fileRecovery"
             :transport="fileTransport"
             v-on="fileEvents()"
+          />
+          <DSMReadback
+            v-if="state.canCheckDSM === true && ownedFoldersScope()"
+            :key="'dsm-' + ownedFoldersScope()"
+            :session="sessionStamp"
+            :locale="prefs.locale"
+            :disabled="mutationHeld"
           />
           <OwnedFoldersPane
             v-if="ownedFoldersScope()"

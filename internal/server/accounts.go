@@ -382,6 +382,9 @@ func (s *Server) accountProfile(w http.ResponseWriter, r *http.Request, p core.P
 // Already committed jobs remain in the authoritative durable receipt history.
 func (s *Server) removeSessionLocked(id string) {
 	if current, ok := s.sessions[id]; ok {
+		if s.dsm != nil && s.dsm.active != nil && s.dsm.active.session == current.principal.Session {
+			s.dsm.active.cancel()
+		}
 		for _, c := range s.regionalStorage {
 			c.Disconnect(current.principal.Session)
 		}

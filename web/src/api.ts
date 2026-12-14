@@ -363,6 +363,7 @@ export interface State {
   identityVersion?: number;
   canEditProfile?: boolean;
   canManageAccounts?: boolean;
+  canCheckDSM?: boolean;
   canManageMCPGrants?: boolean;
   canReadStorageCapacity?: boolean;
   canProbeGRPCUpstream?: boolean;

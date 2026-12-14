@@ -85,7 +85,8 @@ def build(args, *, paired_web_pin=None):
         stage.prepare(argparse.Namespace(
             binary=binary, binary_sha256=reviewed["binarySHA256"], icons=args.icons,
             version=reviewed["version"], minimum_dsm=reviewed["minimumDSM"], dsm_arch=args.dsm_arch,
-            revision=reviewed["revision"], tree=reviewed["tree"], output=prepared))
+            revision=reviewed["revision"], tree=reviewed["tree"], output=prepared,
+            stage_readback=getattr(args, "stage_readback", False)))
         # Only the independently pinned input, never the locally generated
         # review.json, authorizes these exact hooks, metadata, icons and ELF.
         content = spk.read_stage(prepared/"stage", reviewed)
@@ -97,6 +98,8 @@ def build(args, *, paired_web_pin=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--stage-readback", action="store_true",
+                        help="reproduce an independently reviewed seven-source DSM readback stage")
     parser.add_argument("--review", type=Path, required=True)
     parser.add_argument("--review-sha256", required=True)
     parser.add_argument("--dsm-arch", required=True)
