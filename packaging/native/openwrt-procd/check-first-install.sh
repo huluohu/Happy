@@ -207,24 +207,23 @@ fresh() {
 		absent "$2/private-files-v1" || refuse 'old file library'
 }
 
-restored_enrollment_custody() (
-	directory=$1; owner=$2; group=$3
-	marker="$directory/state.json.identity-required"
-	pending="$directory/state.json.identity-pending"
-	[ ! -e "$pending" ] && [ ! -L "$pending" ] || exit 1
-	for file in "$directory/state.json" "$marker" "$directory/password-policy.json"; do
+enrollment_ok() (
+	marker="$1/state.json.identity-required"
+	pending="$1/state.json.identity-pending"
+	absent "$pending" || exit 1
+	for file in "$1/state.json" "$marker" "$1/password-policy.json"; do
 		[ -f "$file" ] && [ ! -L "$file" ] &&
-			[ "$(stat -c '%u:%g:%a:%h' "$file" 2>/dev/null)" = "$owner:$group:600:1" ] || exit 1
+			[ "$(stat -c '%u:%g:%a:%h' "$file" 2>/dev/null)" = "$2:$3:600:1" ] || exit 1
 	done
 	shape='%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
 	before=$(stat -c "$shape" "$marker") || exit 1
-	case "$before" in "regular file:$owner:$group:600:1:"*':27') ;; *) exit 1 ;; esac
+	case "$before" in "regular file:$2:$3:600:1:"*':27') ;; *) exit 1 ;; esac
 	exec 3< "$marker"
 	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] || exit 1
 	printf 'happy-identity-required-v1\n' | cmp -s - /proc/self/fd/3 || exit 1
 	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] &&
 		[ ! -L "$marker" ] && [ "$(stat -c "$shape" "$marker")" = "$before" ] &&
-		[ ! -e "$pending" ] && [ ! -L "$pending" ]
+		absent "$pending"
 )
 
 restored_files() (
@@ -236,7 +235,8 @@ restored_files() (
 	done
 	[ "$(stat -c %s "$reg")" -le 4096 ] &&
 		[ "$(stat -c %s "$dir/index.json")" -le 2097152 ] || exit 1
-	stat -c '%u:%g:%a:%h:%d:%i:%s:%Y:%Z' "$dir" "$reg" "$dir/index.json"
+	stat -c '%u:%g:%a:%h:%d:%i:%s:%y:%z' "${1%/*}" "$1" "$2" "$dir" "$reg" "$dir/index.json" \
+		"$1/state.json" "$1/state.json.identity-required" "$1/password-policy.json"
 )
 
 elf_stamp() (
@@ -312,27 +312,31 @@ app_device=${ar% *}; files_device=${ur% *}
 	refuse 'two independent filesystem devices required'
 app_block=$(check_block "$app_device" "$1") && files_block=$(check_block "$files_device" "$2") ||
 	refuse 'filesystem UUID or block-device identity does not match'
-for p in /mnt "$app" "$state" "$files"; do
-	[ -d "$p" ] && [ ! -L "$p" ] && [ "$(readlink -f "$p")" = "$p" ] || refuse 'mount/state path is unavailable or aliased'
-done
-for p in /mnt "$app"; do
-	case "$(stat -c '%u:%g:%a' "$p")" in 0:0:755|0:0:711) ;; *) refuse 'mount parent must belong to root' ;; esac
-done
-for p in "$state" "$files"; do
-	[ "$(stat -c '%u:%g:%a' "$p")" = "$uid:$gid:700" ] || refuse 'state and user-files roots must be private happy-owned directories'
-done
+roots() {
+	for p in /mnt "$app" "$state" "$files"; do
+		[ -d "$p" ] && [ ! -L "$p" ] && [ "$(readlink -f "$p")" = "$p" ] || refuse 'mount/state path is unavailable or aliased'
+	done
+	for p in /mnt "$app"; do
+		case "$(stat -c '%u:%g:%a' "$p")" in 0:0:755|0:0:711) ;; *) refuse 'mount parent must belong to root' ;; esac
+	done
+	for p in "$state" "$files"; do
+		[ "$(stat -c '%u:%g:%a' "$p")" = "$uid:$gid:700" ] || refuse 'state and user-files roots must be private happy-owned directories'
+	done
+}
+roots
 if [ "$check_mode" = split-recovery ]; then
-	restored_enrollment_custody "$state" "$uid" "$gid" ||
+	enrollment_ok "$state" "$uid" "$gid" ||
 		refuse 'restored enrollment files are incomplete or unsafe, or identity recovery is unfinished'
-	lib_id="$(restored_files "$state" "$files" "$uid" "$gid")" ||
+	saved="$(restored_files "$state" "$files" "$uid" "$gid")" ||
 		refuse 'restored file library is missing or unsafe'
+	roots
 else
 	fresh "$state" "$files"
 fi
 verify_stock_package_arch "$abi" || refuse 'stock APK package architecture changed during inspection'
 recheck() {
 	again=$(receipt "$1" "$2") && [ "$again" = "$uci_id" ] || refuse 'restored Happy UCI changed during inspection'
-	restored_enrollment_custody "$state" "$uid" "$gid" || refuse 'restored enrollment changed during inspection'
+	enrollment_ok "$state" "$uid" "$gid" || refuse 'restored enrollment changed during inspection'
 }
 [ "$check_mode" != split-recovery ] || recheck "$@"
 [ "$(check_block "$app_device" "$1")" = "$app_block" ] &&
@@ -349,8 +353,9 @@ if [ -n "$elf" ]; then
 fi
 if [ "$check_mode" = split-recovery ]; then
 	[ -z "$pin" ] || recheck "$@"
-	[ "$(restored_files "$state" "$files" "$uid" "$gid")" = "$lib_id" ] ||
-		refuse 'restored file library changed during inspection'
+	[ "$(restored_files "$state" "$files" "$uid" "$gid")" = "$saved" ] ||
+		refuse 'restored file library, roots or identity changed during inspection'
+	roots
 	mounts_ok
 	if [ -n "$pin" ]; then
 		printf 'Approved disabled HTTPS settings and ELF match.\n'

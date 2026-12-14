@@ -190,6 +190,19 @@ timeout() {
         "-k 1 8 sha256sum /proc/self/fd/3")
             if [ -f "$QA_MOUNT_CALLS" ]; then
                 : > "$QA_MOUNT_CALLS.hash"
+                state_dir=${QA_PENDING_PATH%/*}
+                case "$QA_ACTIVATION" in
+                    app-open) chmod 0777 "${state_dir%/*}" ;;
+                    state-open) chmod 0755 "$state_dir" ;;
+                    files-open) chmod 0755 "${QA_INDEX_PATH%/*/*}" ;;
+                    state-swap|policy-swap|marker-swap)
+                        case "$QA_ACTIVATION" in
+                            state-swap) file=$state_dir/state.json ;;
+                            policy-swap) file=$state_dir/password-policy.json ;;
+                            marker-swap) file=$state_dir/state.json.identity-required ;;
+                        esac
+                        cp -p "$file" "$file.next" && mv "$file.next" "$file" || return 1 ;;
+                esac
                 if [ "$QA_ACTIVATION" = pending-on-hash ]; then : > "$QA_PENDING_PATH"; fi
             fi
             shift 3; "$@" ;;
@@ -205,6 +218,14 @@ stat() {
    if [ "$(readlink -f "$f")" = "$QA_UCI" ]; then
        printf '%s:0:0:%s\n' "${shape%%:*}" "${shape#*:}"
        return
+   fi
+   if [ "$f" = "${QA_PENDING_PATH%/*}/state.json.identity-required" ] && [ ! -f "$QA_MOUNT_CALLS.early" ]; then
+       : > "$QA_MOUNT_CALLS.early"
+       case "$QA_ACTIVATION" in
+           early-app) chmod 0777 "${QA_PENDING_PATH%/*/*}" ;;
+           early-state) chmod 0755 "${QA_PENDING_PATH%/*}" ;;
+           early-files) chmod 0755 "${QA_INDEX_PATH%/*/*}" ;;
+       esac
    fi
    printf '%s:111:111:%s\n' "${shape%%:*}" "${shape#*:}" ;;
  '%u:%g:%a'|'%u:%g:%a:%h'|'%u:%g:%a:%h:%d:%i:%y:%z:%s')
@@ -264,6 +285,22 @@ stat() {
                         else:
                             self.assertEqual((got.returncode, got.stdout), (1, ""), got.stderr)
                             self.assertIn("mount identities changed", got.stderr)
+
+    def test_disabled_restore_rejects_unfit_roots_before_initial_snapshot(self):
+        for arch in ("x86_64", "aarch64"):
+            for fault in ("early-app", "early-state", "early-files"):
+                with self.subTest(arch=arch, fault=fault):
+                    result = self.invoke(fault, strict=True, elf="exact", arch=arch)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                    self.assertIn("mount parent" if fault == "early-app" else "state and user-files", result.stderr)
+
+    def test_disabled_restore_holds_both_roots_and_identity_across_elf_review(self):
+        for arch in ("x86_64", "aarch64"):
+            for fault in ("app-open", "state-open", "files-open", "state-swap", "policy-swap", "marker-swap"):
+                with self.subTest(arch=arch, fault=fault):
+                    result = self.invoke(fault, strict=True, elf="exact", arch=arch)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                    self.assertIn("restored", result.stderr)
 
     def test_disabled_restore_rechecks_after_last_elf_hash(self):
         for arch in ("x86_64", "aarch64"):
