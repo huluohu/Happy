@@ -199,6 +199,34 @@ python3 docker/upgrade-storage-local.py --source-container "$SOURCE_ID" \
 回退只恢复升级前的备份，不会带回升级后的新文件或设置改动。切回前先单独保全这些变更，
 不要直接覆盖旧版恢复目录。
 
+### 升级启动后丢失结果：核对两个挂载根目录
+
+如果启动命令中断，先用上面的 `--inspect-recovery` 查看。默认检查不在容器里执行命令。
+`storage_recovery_target_has_run` 只说明目标启动过，不代表现在健康或仍在使用原数据。
+`storage_recovery_target_not_started` 仅表示核对时未见启动；
+`storage_recovery_state_unknown` 表示无法判断。即使退出码为 0，也要读取状态。
+
+只有 **v2 升级记录** 同时保留了应用卷和文件目录的设备号与 inode。
+若目标已在运行，先从原项目独立核准目标容器完整 ID（`TARGET_ID`）及目标镜像完整
+`sha256:…` ID（`IMAGE_ID`），不要使用短 ID、标签或直接照抄待核对的记录。
+将 `RECEIPT` 设为备份成功输出中的 `receipt` 绝对路径，然后运行：
+
+```sh
+python3 docker/upgrade-storage-local.py --inspect-recovery "$RECEIPT" \
+  --check-running-roots "$TARGET_ID" "$IMAGE_ID"
+```
+
+V9 还须追加升级时的 `--mounted-catalog-verifier` 和 `--mounted-catalog-verifier-sha256`。
+此命令核对成对备份、启动记录与目标身份，在健康的目标容器内以配置的非 root 用户
+执行两次固定的 `/usr/bin/stat`，只比较 `/var/lib/happy` 和 `/var/lib/happy-storage`
+的根目录身份。它不会启动、停止或重建容器，不改标签、挂载或数据。
+
+只有退出码为 0、`container` 与目标 ID 相同、`status=storage_recovery_target_has_run`
+且 `liveRoots.status=both_roots_observed`，才表示在 `liveRoots.startedAt` 所示的同一次运行中，
+两次观察的两个根目录都与升级前相符。这不证明文件内容未变、账号能登录或允许回滚。
+v1 记录仍可做默认检查，但不能用于此核对。缺少启动记录、摘要不符、挂载变化、
+检查期间重启或超时都会使显式核对失败。此时保留记录、成对备份和两处数据，不重放启动命令。
+
 ## 按同一版本的 Linux 原生程序分发 Docker 镜像
 
 普通 `docker compose build` 从源码编译。若需让镜像里的 Happy 与 Linux 发行包逐字一致，
