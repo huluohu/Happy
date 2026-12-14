@@ -45,6 +45,56 @@ def require_untagged(path):
             need(check["metadata"](archive, "repositories") == {}, "legacy Docker tags")
 
 
+def hold_linux(args, held):
+    # Capture both native counterparts before reading even the first Docker
+    # archive. An independently pinned digest does not detect inode replacement.
+    rows = {}
+    versions = set()
+    for arch in ARCHES:
+        name, digest = getattr(args, "linux_" + arch)
+        path = Path(name)
+        match = re.fullmatch(r"happy-native-([A-Za-z0-9._-]+)-linux-" + arch + r"\.tar\.gz", path.name)
+        need(match and str(path) == name and path.is_absolute() and path.resolve(strict=True) == path
+             and check["H"].fullmatch(digest), "invalid native archive selection")
+        stamp = inspect_file(path)
+        need(all(old[:2] != stamp[:2] for old in held.values()), "duplicate archive")
+        held[path] = stamp
+        versions.add(match[1])
+        rows[arch] = dict(platform="linux", architecture=arch, path=name, sha256=digest)
+    need(len(versions) == 1 and len({row["sha256"] for row in rows.values()}) == 2,
+         "mixed native archive names or pins")
+    return rows
+
+
+def native_programs(rows, doc, held):
+    results = {}
+    release = None
+    for arch, row in rows.items():
+        # Reuse the detached Linux archive verifier. It checks both program
+        # records, modes, ELF machines, bytes and the source/tree/arch tuple.
+        proof = check["artifact"](row, doc["source"], doc["tree"], doc["binaries"][arch], None)
+        path = Path(row["path"])
+        stamp = held[path]
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            need(pin["_identity"](os.fstat(stream.fileno())) == stamp, "native archive replaced")
+            with tarfile.open(fileobj=stream, mode="r:gz") as bundle:
+                manifest = check["metadata"](bundle, "manifest.json")
+            need(pin["_identity"](os.fstat(stream.fileno())) == stamp
+                 and inspect_file(path) == stamp and path.resolve(strict=True) == path,
+                 "native archive changed during manifest read")
+        sequence = manifest["releaseSequence"]
+        identity = manifest["releaseId"], sequence
+        need(manifest["format"] == "happy-native-linux-v1" and type(manifest["adapterABI"]) is int
+             and manifest["adapterABI"] == 1 and manifest["os"] == "linux" and manifest["cgoEnabled"] is False
+             and manifest["isa"] == {"amd64": "v1", "arm64": "v8.0"}[arch]
+             and isinstance(identity[0], str) and identity[0] and type(sequence) is int and sequence > 0
+             and (release is None or identity == release), "native target or release differs")
+        release = identity
+        results[arch] = dict(archiveSHA256=proof["artifactSHA256"], happySHA256=proof["happySHA256"],
+                             helperSHA256=proof["helperSHA256"])
+    return results
+
+
 def verified_pair(args, *, before_load=False):
     receipt = args.pair
     need(receipt.name == "docker-pair.json" and receipt.is_absolute()
@@ -53,6 +103,7 @@ def verified_pair(args, *, before_load=False):
     if before_load:
         for path in (receipt, *(receipt.with_name("happy-linux-" + arch + ".tar") for arch in ARCHES)):
             held[path] = inspect_file(path)
+    linux = hold_linux(args, held) if before_load and getattr(args, "linux_amd64", None) else None
     with receipt.open("rb") as stream:
         raw = stream.read((64 << 10) + 1)
     need(0 < len(raw) <= 64 << 10 and sha256(raw).hexdigest() == args.pair_sha256, "pair pin differs")
@@ -79,7 +130,10 @@ def verified_pair(args, *, before_load=False):
         if before_load:
             require_untagged(receipt.with_name(name))
         images[arch] = dict(archive=name, archiveSHA256=row["sha256"], imageID=proof["imageID"])
-    need(all(inspect_file(path) == stamp for path, stamp in held.items()), "pair changed during inspection")
+    if linux:
+        images[args.arch]["nativePrograms"] = native_programs(linux, doc, held)
+    need(all(inspect_file(path) == stamp and path.resolve(strict=True) == path for path, stamp in held.items()),
+         "pair changed during inspection")
     return images[args.arch]
 
 
@@ -196,7 +250,13 @@ def main():
     parser.add_argument("--fresh-storage-project", action=Once, metavar="PROJECT",
                         help="check fresh split Compose config JSON from stdin before importing private files")
     parser.add_argument("--storage-dir", action=Once, help="independently expected absolute file mount source")
+    for arch in ARCHES:
+        parser.add_argument("--linux-" + arch, nargs=2, action=Once, metavar=("NATIVE_TAR", "SHA256"),
+                            help="compare both independently approved Linux archives before load (ABI1)")
     args = parser.parse_args()
+    if args.linux_amd64 or args.linux_arm64:
+        if not (args.inspect_before_load and args.linux_amd64 and args.linux_arm64):
+            parser.error("supply both --linux-amd64 and --linux-arm64 only with --inspect-before-load")
     if args.fresh_storage_project is not None or args.storage_dir is not None:
         if not (args.fresh_storage_project and args.storage_dir and args.check_output
                 and args.installed_project is None):
@@ -230,6 +290,8 @@ def main():
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, EOFError, RecursionError,
             tarfile.TarError, zlib.error):
         if args.inspect_before_load:
+            if args.linux_amd64:
+                parser.exit(1, "Refused: verify both Linux native archives and pins, Docker pair and source.\n")
             parser.exit(1, "Refused: verify the approved pair, untagged archives, repository and revision.\n")
         if args.fresh_storage_project is not None:
             parser.exit(1, "Refused: verify split project, mounts, HTTPS port, private subnet, image and pin.\n")
