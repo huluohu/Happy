@@ -209,6 +209,17 @@ const inspectionScope = computed(() => {
       !/^[a-f0-9]{64}$/.test(sessionStamp ?? "") || !/^[a-f0-9]{64}$/.test(ownerStamp ?? "")) return "";
   return JSON.stringify([sessionStamp, ownerStamp, identityVersion, version]);
 });
+const canReview = computed(() => !!inspectionScope.value && props.state.canWrite === true);
+watch(
+  [() => props.readStatus, () => props.state.canWrite, () => props.state.writeBlocked],
+  ([status, writable, blocked]) => {
+    // A normal same-version refresh only pauses confirmation. A failed read
+    // or lost authority retires the review, never an uncertain execution.
+    if ((status !== "current" && status !== "reading") || writable !== true || blocked)
+      invalidatePreview();
+  },
+  { flush: "sync" },
+);
 const leafCopy = computed(() => leafReceiptCopy[props.locale]);
 const leafResult = ref<"match" | "different" | "invalid" | "">("");
 const leafFingerprint = computed(() => {
@@ -288,13 +299,11 @@ watch(
 );
 async function prepare(spec?: Spec, restore = false) {
   if (
-    (!spec && !restore && (!inspectionScope.value || reading.value)) ||
+    !canReview.value ||
+    (!spec && !restore && reading.value) ||
     (restore && !selection.version) ||
-    props.blocked ||
     busy.value ||
-    uncertain.value ||
-    props.state.writeBlocked ||
-    props.state.canWrite !== true
+    uncertain.value
   )
     return;
   error.value = "";
@@ -317,7 +326,7 @@ async function prepare(spec?: Spec, restore = false) {
   }
   const request = previewGate.begin(props.state.version);
   const current = () => alive && previewGate.accepts(request, props.state.version);
-  const canSend = () => current() && !!inspectionScope.value && props.state.canWrite === true;
+  const canSend = () => current() && canReview.value;
   if (!spec && !restore) filePhase.value = "reading";
   busy.value = true;
   try {
@@ -367,8 +376,7 @@ async function prepare(spec?: Spec, restore = false) {
 }
 async function execute() {
   if (
-    props.state.canWrite !== true ||
-    props.blocked ||
+    !canReview.value ||
     busy.value ||
     !plan.value ||
     uncertain.value
@@ -405,8 +413,7 @@ async function execute() {
 }
 async function cancel() {
   if (
-    props.state.canWrite !== true ||
-    props.blocked ||
+    !canReview.value ||
     busy.value ||
     !plan.value
   )
@@ -691,13 +698,7 @@ onUnmounted(() => {
                   · {{ s.name }}
                 </button>
                 <button
-                  :disabled="
-                    blocked ||
-                    busy ||
-                    !!uncertain ||
-                    state.writeBlocked ||
-                    state.canWrite !== true
-                  "
+                  :disabled="!canReview || busy || !!uncertain"
                   @click="prepare({ ...s, enabled: !s.enabled })"
                 >
                   {{
@@ -813,14 +814,7 @@ onUnmounted(() => {
           </button>
           <button
             class="primary"
-            :disabled="
-              !inspectionScope ||
-              busy ||
-              reading ||
-              !!uncertain ||
-              state.writeBlocked ||
-              state.canWrite !== true
-            "
+            :disabled="!canReview || busy || reading || !!uncertain"
           >
             {{ t("preview") }}
           </button>
@@ -831,7 +825,7 @@ onUnmounted(() => {
       v-if="plan"
       :plan="plan"
       :locale="locale"
-      :busy="busy || blocked"
+      :busy="busy || !canReview"
       :uncertain="!!uncertain"
       review-id="certificate-review"
       @execute="execute"
@@ -936,14 +930,7 @@ onUnmounted(() => {
       >
       <p class="caption">{{ t("certificateRestoreHelp") }}</p>
       <button
-        :disabled="
-          blocked ||
-          busy ||
-          !!uncertain ||
-          !selection.version ||
-          state.canWrite !== true ||
-          state.writeBlocked
-        "
+        :disabled="!canReview || busy || !!uncertain || !selection.version"
         @click="prepare(undefined, true)"
       >
         {{ t("preview") }}
