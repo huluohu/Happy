@@ -280,7 +280,7 @@ def archive_pair(directory, uid, gid, pins):
 
 
 def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registration, approval_pin,
-                     *, distinct_from=None, seen_approvals=None, archive_inputs=None):
+                     *, distinct_from=None, seen_approvals=None, archive_inputs=None, for_upgrade=False):
     # Only a reviewed release target may have changed. The application,
     # configuration and user-files directories must still be the same objects.
     roots = review["roots"]
@@ -326,14 +326,16 @@ def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registr
     p.need(raw == encode(dict(review, roots=dict(roots, target=old_target))),
            "retained storage or package identity changed")
 
-    return retained_mounts(stack, edges, roots, uid)
+    return retained_mounts(stack, edges, roots, uid, for_upgrade and registration is not None)
 
 
-def retained_mounts(stack, edges, roots, uid):
+def retained_mounts(stack, edges, roots, uid, registered=False):
     mounts = []
+    handles = {}
     for role in ("app", "files"):
         location = roots[role]
         fd = p.held_path(stack, p.components(location["path"]), uid, edges)
+        handles[role] = fd
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (location["dev"], location["ino"]),
                "retained directory changed")
@@ -342,6 +344,17 @@ def retained_mounts(stack, edges, roots, uid):
                "application and user files require writable mounts")
         mounts.append(p.fd_mount_id(fd))
     p.need(len(set(mounts)) == 2, "application and user files require distinct writable mounts")
+    if registered:
+        # A mounted child can leave both role identities unchanged yet make
+        # this exact library ineligible for start. Use the launcher's parser
+        # while the stopped upgrade still holds both directory handles.
+        app = handles["app"]
+        state = os.open("state", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=app)
+        stack.callback(os.close, state)
+        edges.append((app, "state", state, p.stamp(os.fstat(state))))
+        lifecycle["private_mount"](p, edges[-1])
+        lifecycle["check_library_mounts"](p, roots["app"]["path"] + "/state", state,
+                                          roots["files"]["path"], handles["files"])
     return tuple(mounts)
 
 
@@ -863,9 +876,10 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 else:
                     p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(fd)),
                            "current launch approval or review present")
+                registered = "mediaRegistrationSHA256" in draft
                 original = retained_storage(stack, edges, review, archive, prior_pin, uid, gid,
                                             draft.get("mediaRegistrationSHA256"), approval_pin,
-                                            archive_inputs=(fd, archive_checks))
+                                            archive_inputs=(fd, archive_checks), for_upgrade=True)
                 check_archive_mount()
             if upgrade:
                 if REVIEW in os.listdir(fd):
@@ -876,7 +890,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.need(confirm(request), "upgrade approval cancelled")
                 p.need(proposal(files, lock, pin) == draft, "installed inputs changed")
                 p.need(stopped_in_app(edges, state), "package status changed")
-                p.need(retained_mounts(stack, edges, review["roots"], uid) == original,
+                p.need(retained_mounts(stack, edges, review["roots"], uid, registered) == original,
                        "retained storage mounts changed")
                 check_archive_mount()
                 p.unchanged(edges)
@@ -886,7 +900,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 # The release readback above can be slow. A same-inode bind
                 # or read-only remount need not change stat. Retain the first
                 # handles while reopening both names in their original roles.
-                p.need(retained_mounts(stack, edges, review["roots"], uid) == original,
+                p.need(retained_mounts(stack, edges, review["roots"], uid, registered) == original,
                        "retained storage mounts changed")
                 check_archive_mount()
                 p.unchanged(edges)
@@ -927,7 +941,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             p.need(os.path.samestat(os.fstat(fd), os.fstat(current_cfg)), "configuration root changed")
             p.read_review(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], uid, gid, stack, seen)
             if upgrade:
-                p.need(retained_mounts(stack, seen, review["roots"], uid) == original,
+                p.need(retained_mounts(stack, seen, review["roots"], uid, registered) == original,
                        "retained storage mounts changed")
                 check_archive_mount()
             p.need(stopped_in_app(edges, state), "package status changed")

@@ -329,6 +329,85 @@ class VerifyLaunch(unittest.TestCase):
             self.assertEqual(main("status"), 3)
             self.assertEqual(list(files.iterdir()), [])
 
+    def test_registered_upgrade_uses_start_library_mount_policy(self):
+        for scenario in ("normal", "state", "files", "late"):
+            with self.subTest(scenario=scenario), self.installed() as (setup, main, args, app, cfg, files):
+                ns = setup.__globals__
+                p = ns["p"]
+                state = app / "state"
+                state.mkdir(mode=0o700)
+                registration = state / "file-folders-enrolled-v1.json"
+                data = dict(store="fs-" + "a" * 32, owner="b" * 64, epoch="c" * 64,
+                            largeMediaProfile="mounted-media-v1", mediaRoot=str(files))
+                registration.write_bytes(json.dumps(data, separators=(",", ":")).encode())
+                registration.chmod(0o600)
+                scope = ns["lifecycle"]["media_registration"].__globals__
+                retained = ns["retained_mounts"]
+                added = None
+
+                # Real approval, registration and lifecycle records. Model the
+                # separate mount and its kernel roster only, not the parser.
+                def media(held, edges, preflight, location, *rest):
+                    return preflight.held_path(held, preflight.components(location["path"]), os.getuid(), edges)
+
+                def identify(fd):
+                    return b"22" if os.path.samestat(os.fstat(fd), files.stat()) else b"11"
+
+                def observe(*a, **kw):
+                    with patch.object(p, "fd_mount_id", identify):
+                        return retained(*a, **kw)
+
+                def roster(path, *a, **kw):
+                    if path != "/proc/self/mountinfo":
+                        return open(path, *a, **kw)
+                    rows = f"11 1 8:1 / / rw - ext4 sda rw\n22 11 8:2 / {files} rw - ext4 sdb rw\n"
+                    if added:
+                        rows += f"33 11 8:3 / {added}/child rw - ext4 sdc rw\n"
+                    return io.BytesIO(os.fsencode(rows))
+
+                def confirm(request):
+                    nonlocal added
+                    if scenario == "late" and request.get("action") == "approve-upgrade":
+                        added = files
+                    return True
+
+                with patch.dict(ns, confirm=confirm, retained_mounts=observe), \
+                        patch.dict(scope, registered_media=media, open=roster):
+                    first = setup("approve", *args)
+                    old = setup("revoke", *args)
+                    archive = cfg / old["archive"]
+                    saved = {q.name: q.read_bytes() for q in archive.iterdir()}
+                    pins = (old["archive"], old["reviewSHA256"], first["approvalSHA256"])
+                    self.assertEqual(main("upgrade_init"), 0)
+                    binary = Path(os.environ["TRIM_APPDEST"]) / "bin/happy"
+                    content = binary.read_bytes() + b"fixture-2"
+                    binary.unlink()
+                    binary.write_bytes(content)
+                    binary.chmod(0o755)
+                    lock = Path(args[1])
+                    manifest = json.loads(lock.read_bytes())
+                    manifest["version"] = "1.2.4"
+                    manifest["members"]["app/bin/happy"].update(bytes=len(content), sha256=fixture["sha"](content))
+                    lock.write_text(json.dumps(manifest))
+                    args = (*args[:2], fixture["sha"](lock.read_bytes()))
+                    self.assertEqual(main("upgrade_callback"), 0)
+                    added = {"state": state, "files": files}.get(scenario)
+                    if scenario in ("normal", "late"):
+                        self.assertFalse(setup("check-upgrade", *args, *pins)["enabled"])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "ambiguous registered file store mounts"):
+                            setup("check-upgrade", *args, *pins)
+                    if scenario == "normal":
+                        next_launch = setup("approve-upgrade", *args, *pins)
+                        self.assertEqual(next_launch, setup("verify", *args))
+                        self.assertTrue(next_launch["enabled"])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "ambiguous registered file store mounts"):
+                            setup("approve-upgrade", *args, *pins)
+                        self.assertEqual(list(cfg.iterdir()), [archive])
+                    self.assertEqual(saved, {q.name: q.read_bytes() for q in archive.iterdir()})
+                    self.assertEqual(main("status"), 3)
+
     def test_prior_approval_binds_registered_upgrade(self):
         project = fixture["Project"]()
         project.setUp()
