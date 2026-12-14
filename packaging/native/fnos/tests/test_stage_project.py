@@ -1771,10 +1771,10 @@ class Project(unittest.TestCase):
                 module["cli"].__globals__["confirm"] = lambda draft: approved
             return module
 
-        def invoke(action, *extra, success=True):
+        def invoke(action, *extra, success=True, loader=load):
             argv = ["preflight", "setup", action, "--files", str(files), "--lock", str(lock),
                     "--lock-sha256", sha(lock.read_bytes()), *extra]
-            with patch.object(sys, "argv", argv), patch.object(runpy, "run_path", load), \
+            with patch.object(sys, "argv", argv), patch.object(runpy, "run_path", loader), \
                     contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
                 if success:
                     entry()
@@ -1782,6 +1782,8 @@ class Project(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         entry()
                     self.assertFalse(out.getvalue())
+                    if loader is not load:
+                        self.assertIn("policy installation unconfirmed", err.getvalue())
                 self.assertNotIn("example-only", out.getvalue() + err.getvalue())
                 return json.loads(out.getvalue()) if success else None
 
@@ -1861,6 +1863,53 @@ class Project(unittest.TestCase):
             self.assertEqual(dest.read_bytes(), b"other installation")
             dest.unlink()
             proc.side_effect = check
+            # Lose the published policy between write_new's last check and
+            # the installed setup entry's completion. No second policy check,
+            # deletion, or receipt is allowed for the new occupant.
+            for fault in ("replace", "edit", "mode", "at-handoff"):
+                with self.subTest(fault=fault):
+                    seen = []
+                    def late_change(path):
+                        module = load(path)
+                        if Path(path).name == "configure-launch.py":
+                            scope = module["cli"].__globals__
+                            if fault == "at-handoff":
+                                recheck = scope["lifecycle"]["recheck_mounts"]
+                                def change_at_handoff(api, mounts):
+                                    recheck(api, mounts)
+                                    if not seen and dest.exists():
+                                        dest.write_bytes(b"!" + raw[1:])
+                                        seen.append((dest.stat(), dest.read_bytes()))
+                                scope["lifecycle"]["recheck_mounts"] = change_at_handoff
+                                return module
+                            publish = scope["write_new"]
+                            def change(*a, **kw):
+                                stamp = publish(*a, **kw)
+                                if fault == "replace":
+                                    other = config/"other"
+                                    other.write_bytes(raw)
+                                    other.chmod(0o600)
+                                    other.replace(dest)
+                                elif fault == "mode":
+                                    dest.chmod(0o644)
+                                else:
+                                    dest.write_bytes(b"!" + raw[1:])
+                                seen.append((dest.stat(), dest.read_bytes()))
+                                return stamp
+                            scope["write_new"] = change
+                        return module
+                    before = proc.call_count
+                    try:
+                        invoke(*args, success=False, loader=late_change)
+                    finally:
+                        if seen:
+                            self.assertEqual(seen, [(dest.stat(), dest.read_bytes())])
+                            self.assertEqual(list(config.iterdir()), [dest])
+                            dest.unlink()  # Only this fixture's substituted policy.
+                    self.assertEqual(len(seen), 1)
+                    self.assertEqual(proc.call_count, before + 1)
+                    self.assertFalse(list(state.iterdir()) or list(files.iterdir()))
+                    self.assertEqual(source.read_bytes(), raw)
             result = invoke(*args)
             self.assertEqual(result, dict(action="install-policy", stopped=True, enabled=False, policySHA256=sha(raw)))
             saved = dest.stat()

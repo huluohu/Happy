@@ -851,8 +851,22 @@ def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inpu
         unchanged([member])
         p.unchanged(checked)
 
-    write_new(destination, name, data, before_publish=validate)
-    unchanged([name])
+    published = write_new(destination, name, data, before_publish=validate)
+    # The staged check is not a receipt for a later occupant of the same
+    # name. Hold the published policy through the final stopped-state read.
+    try:
+        checked = []
+        installed = p.held_path(stack, p.components(location + name), uid, checked, regular=True)
+        mounts = []
+        lifecycle["private_mount"](p, checked[-1], mounts)
+        p.need(p.stamp(os.fstat(installed)) == published, message)
+        with open(f"/proc/self/fd/{installed}", "rb") as copy:
+            p.need(copy.read(len(data) + 1) == data, message)
+        unchanged([name])
+        lifecycle["recheck_mounts"](p, mounts)
+        p.unchanged(checked)
+    except (OSError, ValueError):
+        raise ValueError("policy installation unconfirmed; keep stopped and inspect the installed policy") from None
     return dict(action="install-policy", stopped=True, enabled=False, policySHA256=digest)
 
 
