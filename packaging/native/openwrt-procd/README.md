@@ -434,6 +434,25 @@ python3 "$TRUSTED_DIR/prepare-disabled-restore.py" --backup-sha256 "$APPROVED_BA
   --approved-port "$PORT" < saved-happy > disabled-happy && sha256sum disabled-happy
 ```
 
+若要把禁用副本和摘要一起交付，Linux 非 root 工作站可改用以下命令。
+选用本人独占的 0700 父目录和其中一个**尚不存在的绝对路径**，不要用链接。
+文件系统须支持目录同步和 `renameat2(RENAME_NOREPLACE)`。不需要先重定向创建文件：
+
+```sh
+python3 -IBS "$TRUSTED_DIR/prepare-disabled-restore.py" \
+  --backup-sha256 "$APPROVED_BACKUP_SHA256" --approved-app-uuid "$APPROVED_APP_UUID" \
+  --approved-files-uuid "$APPROVED_FILES_UUID" --approved-port "$PORT" \
+  --output-dir "$NEW_PRIVATE_DIR" < saved-happy
+```
+
+此时标准输出只有禁用副本的 SHA-256，**不要**再把它重定向到配置文件。
+新目录同时包含 `disabled-happy` 和 `disabled-happy.sha256`（单行小写十六进制摘要），
+两个文件权限均为 0600。只有退出码为 0、输出摘要与两文件核对一致后，才可独立
+留存摘要；同目录摘要不是独立批准。失败时保留现场，包括可能存在的
+`.happy-disabled-*` 暂存目录或已发布的目录；不要因为文件存在就当作成功。
+下文旧布局也可用同一选项代替输出重定向，保持原布局、传输协议和核准参数不变。
+本步骤不操作路由器，不覆盖 UCI，不授予恢复或启动许可。
+
 只接受命令成功且核对过的输出。把末行的摘要独立保存为 `DISABLED_SHA256`，它核对的是
 **禁用副本**，不是原启用文件，也不能在恢复后从设备反填。核对目标版本与原状态格式兼容，
 从独立核验的目标签名 APK 取得对应架构程序的 `ELF_SHA256`。保持服务与自启停止，

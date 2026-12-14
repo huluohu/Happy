@@ -5,6 +5,81 @@ import re
 import sys
 
 
+def publish_disabled(destination, data):
+    """Publish only the validated main() output in a private Linux workspace."""
+    import ctypes
+    from contextlib import ExitStack
+    import fcntl
+    import os
+    from pathlib import Path
+    import secrets
+    import stat
+
+    def need(value):
+        if not value:
+            raise ValueError("private disabled handoff refused")
+
+    target = Path(destination)
+    need(sys.platform == "linux" and os.getuid() == os.geteuid() > 0
+         and target.is_absolute() and target.name not in ("", ".", "..")
+         and target.resolve(strict=False) == target and str(target) == destination
+         and not os.path.lexists(target))
+    need(data.count(b"\toption enabled '0'\n") == 1 and data.count(b"\toption enabled ") == 1)
+    checksum = hashlib.sha256(data).hexdigest()
+    files = {"disabled-happy": data, "disabled-happy.sha256": (checksum+"\n").encode("ascii")}
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    need(rename is not None)
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        parent = os.open(target.parent, flags)
+        stack.callback(os.close, parent)
+        fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def private(fd, path):
+            meta = os.fstat(fd)
+            need(meta.st_uid == os.getuid() and stat.S_IMODE(meta.st_mode) == 0o700
+                 and path.resolve(strict=True) == path and os.path.samestat(path.lstat(), meta))
+
+        private(parent, target.parent)
+        pending = ".happy-disabled-"+secrets.token_hex(16)
+        os.mkdir(pending, mode=0o700, dir_fd=parent)
+        folder = os.open(pending, flags, dir_fd=parent)
+        stack.callback(os.close, folder)
+        private(folder, target.parent/pending)
+        held = {}
+        for name, raw in files.items():
+            fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+            stack.callback(os.close, fd)
+            os.fchmod(fd, 0o600)
+            need(os.write(fd, raw) == len(raw))
+            os.fsync(fd)
+            held[name] = (fd, os.fstat(fd))
+
+        def verify(path):
+            private(parent, target.parent)
+            private(folder, path)
+            need(set(os.listdir(folder)) == set(files))
+            for name, (fd, original) in held.items():
+                current = os.stat(name, dir_fd=folder, follow_symlinks=False)
+                need(stat.S_ISREG(current.st_mode) and current.st_uid == os.getuid()
+                     and current.st_nlink == 1 and stat.S_IMODE(current.st_mode) == 0o600
+                     and os.path.samestat(current, original) and current.st_ctime_ns == original.st_ctime_ns
+                     and os.pread(fd, len(files[name])+1, 0) == files[name])
+            private(folder, path)
+
+        os.fsync(folder)
+        verify(target.parent/pending)
+        # No cleanup by pathname after an uncertain result. A changed entry
+        # may not be ours. Preserve the private staging directory for review.
+        if rename(parent, os.fsencode(pending), parent, os.fsencode(target.name), 1):
+            raise OSError(ctypes.get_errno(), "cannot publish disabled copy without replacement")
+        os.fsync(parent)
+        verify(target)
+        return checksum
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, allow_abbrev=False,
@@ -30,6 +105,10 @@ for HTTPS, check_https while disabled. For dual mounts also run check-first-inst
 --verify-split-recovery with both original UUIDs.
 This copy proves neither a successful restore nor working TLS.""",
     )
+    parser.add_argument("--output-dir", action="append", metavar="NEW_ABSOLUTE_DIRECTORY",
+                        help="Linux non-root only: publish disabled-happy and disabled-happy.sha256 together "
+                             "under a private 0700 parent. stdout becomes only the SHA-256; do not redirect "
+                             "to a configuration file. On error preserve staging and output for review.")
     parser.add_argument("--legacy-layout", choices=("overlay", "mounted"), action="append")
     parser.add_argument("--legacy-http-origin", action="append")
     for flag in ("backup-sha256", "approved-app-uuid", "approved-files-uuid", "approved-port"):
@@ -92,6 +171,12 @@ This copy proves neither a successful restore nor working TLS.""",
     if options != expected:
         parser.error("expected the approved storage layout and transport")
     disabled = data.replace(b"\toption enabled '1'\n", b"\toption enabled '0'\n")
+    if args.output_dir:
+        try:
+            print(publish_disabled(args.output_dir[0], disabled), flush=True)
+        except (ValueError, OSError, RuntimeError):
+            parser.error("disabled copy not confirmed; preserve private staging and output for review")
+        return
     try:
         if sys.stdout.buffer.write(disabled) != len(disabled):
             raise SystemExit("incomplete disabled copy; discard output")
