@@ -432,27 +432,30 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
     return result
 
 
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error('supply ' + option_string + ' only once')
+        setattr(namespace, self.dest, value)
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    p.add_argument('--version', required=True)
-    p.add_argument('--revision', required=True)
-    p.add_argument('--repository', required=True)
+    p.add_argument('--version', required=True, action=Once)
+    p.add_argument('--revision', required=True, action=Once)
+    p.add_argument('--repository', required=True, action=Once)
     p.add_argument('--oci-layout', action='store_true',
                    help='also stage one local multi-platform OCI image layout without pushing or loading')
-    p.add_argument('--frp-archives', type=Path, action='append', metavar='DIR',
+    p.add_argument('--frp-archives', type=Path, action=Once, metavar='DIR',
                    help='absolute directory of read-only official frp_0.72.0_linux_{amd64,arm64}.tar.gz; '
                         'disable network for RUN steps only, not pinned base image resolution')
-    p.add_argument('--transferred-products', action='append', metavar='AMD64_SHA256,ARM64_SHA256',
+    p.add_argument('--transferred-products', action=Once, metavar='AMD64_SHA256,ARM64_SHA256',
                    help='Linux: independent pins of the two original product JSON records copied with the programs')
     args = p.parse_args()
-    if args.transferred_products is not None and len(args.transferred_products) != 1:
-        p.error('supply --transferred-products only once')
-    if args.frp_archives is not None and len(args.frp_archives) != 1:
-        p.error('supply --frp-archives only once')
     try:
         pair = build(args.version, args.revision, args.repository, oci_layout=args.oci_layout,
-                     frp_archives=args.frp_archives[0] if args.frp_archives else None,
-                     transferred_products=args.transferred_products[0] if args.transferred_products else None)
+                     frp_archives=args.frp_archives,
+                     transferred_products=args.transferred_products)
         print(json.dumps(pair, sort_keys=True))
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, EOFError, subprocess.SubprocessError, tarfile.TarError) as e:
         p.exit(1, f'Native Docker export failed: {e}\n')

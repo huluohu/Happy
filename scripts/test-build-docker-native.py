@@ -90,6 +90,34 @@ class FreshStorage(unittest.TestCase):
             check(model, "/dev/null")
 
 
+class NativeSelection(unittest.TestCase):
+    def test_duplicate_build_inputs_are_refused_before_git(self):
+        # No Git or Docker on PATH: a single selection reaches source intake,
+        # while duplicate selections must stop in the CLI parser itself.
+        command = [sys.executable, '-IB', str(TOOL), '--version', 'v1',
+                   '--revision', 'a' * 40, '--repository', 'example/happy',
+                   '--frp-archives', '/approved/frp',
+                   '--transferred-products', '1' * 64 + ',' + '2' * 64]
+
+        def invoke(extra):
+            with tempfile.TemporaryDirectory() as empty:
+                return subprocess.run(command + extra, env=dict(PATH=empty), capture_output=True, text=True)
+
+        single = invoke([])
+        self.assertEqual(single.returncode, 1)
+        self.assertIn('Native Docker export failed:', single.stderr)
+        self.assertIn('git', single.stderr)
+        for flag, replacement in (('--version', 'v2'), ('--revision', 'b' * 40),
+                                  ('--repository', 'other/happy'), ('--frp-archives', '/other/frp'),
+                                  ('--transferred-products', '3' * 64 + ',' + '4' * 64)):
+            for value in (command[command.index(flag) + 1], replacement):
+                with self.subTest(flag=flag, value=value):
+                    result = invoke([flag + '=' + value])
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn('supply ' + flag + ' only once', result.stderr)
+                    self.assertEqual(result.stdout, '')
+
+
 class NativeDistribution(unittest.TestCase):
     def test_native_stage_is_separate_from_source_builds(self):
         recipe = (ROOT / 'Dockerfile').read_text()
