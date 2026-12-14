@@ -101,8 +101,74 @@ def check_reboot(args, obs, candidate):
     need(wire(old) == candidate, "deployment changed; perform a new full review")
 
 
+FOREGROUND = "happy-qnap-manual-foreground-v1"
+NOTICE = "THIRD_PARTY_NOTICES.md"
+
+
+def foreground_review(raw, pin):
+    need(match(qdk["HASH"], pin) and 0 < len(raw) <= 16384 and qdk["digest"](raw) == pin,
+         "foreground review digest differs")
+    r = json.loads(raw, object_pairs_hook=qdk["unique"])
+    need(type(r) is dict and set(r) == {"format", "revision", "tree", "qdkArch", "storage",
+                                        "productRecordSHA256", "files"}
+         and r["format"] == FOREGROUND and r["storage"] == qdk["STORAGE"]
+         and all(match(qdk["GIT"], r[k]) for k in ("revision", "tree"))
+         and type(r["qdkArch"]) is str and r["qdkArch"] in qdk["MACHINES"]
+         and match(qdk["HASH"], r["productRecordSHA256"]) and type(r["files"]) is dict
+         and set(r["files"]) == {"happy", qdk["ACTOR_HELPER"], NOTICE, "source.json"}
+         and all(match(qdk["HASH"], item) for item in r["files"].values())
+         and r["files"]["happy"] != r["files"][qdk["ACTOR_HELPER"]]
+         and r["files"]["source.json"] == qdk["digest"](qdk["source_marker"](r)),
+         "expected manual foreground review")
+    return r
+
+
+def check_foreground(package, project, pin, target):
+    # Offline content check, not actor admission, installation or a stop receipt.
+    need(os.geteuid() != 0 and canonical(str(package)) and package != Path("/")
+         and not overlap(str(project), str(package)), "separate manual review required")
+    r = foreground_review(pinned(project, pin), pin)
+    need(r["qdkArch"] == target, "different foreground target")
+    limits = qdk["member_limits"](qdk["ACTOR_FORMAT"])
+    binaries = {name:limits[name] for name in ("happy", qdk["ACTOR_HELPER"])}
+    shared = {NOTICE:qdk["LIMITS"][NOTICE], "source.json":16384}
+
+    def snapshot():
+        rows = {}
+        for directory, names, mode in ((package, ("bin", "share"), None),
+                                        (package/"bin", binaries, 0o755), (package/"share", shared, 0o644)):
+            st = directory.lstat()
+            need(directory.resolve(strict=True) == directory and stat.S_ISDIR(st.st_mode)
+                 and stat.S_IMODE(st.st_mode) == 0o700 and st.st_uid == os.geteuid()
+                 and {p.name for p in directory.iterdir()} == set(names), "unexpected foreground layout")
+            rows[directory] = qdk["stamp"](st)
+            if mode is not None:
+                for name in names:
+                    path = directory/name
+                    st = path.lstat()
+                    need(stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == mode
+                         and st.st_nlink == 1 and st.st_uid == os.geteuid(), "unsafe foreground member")
+                    rows[path] = qdk["stamp"](st)
+        return rows
+
+    before = snapshot()
+    files = qdk["directory_inputs"](package/"bin", binaries) | qdk["directory_inputs"](package/"share", shared)
+    need({k:qdk["digest"](v) for k,v in files.items()} == r["files"], "foreground content differs")
+    for name in binaries:
+        qdk["validate_elf"](files[name], target)
+    need(snapshot() == before and foreground_review(pinned(project, pin), pin) == r,
+         "foreground changed during verification")
+
+
+def project_review(args, raw):
+    if args.project_kind == "foreground":
+        return foreground_review(raw, args.project_review_sha256)
+    return qdk["review_bytes"](raw, args.project_review_sha256)
+
+
 def owner_candidate(args, project, marker, observed):
-    need(project["format"] == qdk["ACTOR_FORMAT"] and project["revision"] == args.revision
+    expected = FOREGROUND if args.project_kind == "foreground" else qdk["ACTOR_FORMAT"]
+    need(project["format"] == expected and project["revision"] == args.revision
          and project["tree"] == args.tree and project["qdkArch"] == args.qdk_arch,
          "expected the approved local-actor project, source and architecture")
     source = dict(revision=args.revision, tree=args.tree, sha256=project["files"]["happy"])
@@ -225,7 +291,7 @@ def handoff(args):
                     need(os.path.samestat(os.stat(path.name, dir_fd=dirs[path.parent], follow_symlinks=False),
                                           os.fstat(fd)), "workstation directory changed")
 
-        project = qdk["review_bytes"](raw["project_review"], args.project_review_sha256)
+        project = project_review(args, raw["project_review"])
         obs, owner = owner_candidate(args, project, raw["source_marker"], raw["observation"])
         if "first_enrollment" in raw:
             check_first_enrollment(raw["first_enrollment"], obs, args.registration_sha256)
@@ -368,12 +434,21 @@ def stage_media(args, actor, product, tool, snapshot, before):
 def render(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="kind", required=True)
+    check = commands.add_parser("check-foreground", allow_abbrev=False)
+    for name in ("package", "project-review"):
+        check.add_argument("--"+name, required=True, type=Path, action=Once)
+    for name in ("project-review-sha256", "qdk-arch"):
+        check.add_argument("--"+name, required=True, action=Once)
     for command, extra in (("owner", ()), ("actor", ("owner-review",)),
                            ("after-reboot", ("prior-owner", "prior-actor")),
                            ("check-handoff", ()),
                            ("handoff", ("owner-review", "actor-review")),
                            ("stage-media", ("owner-review", "actor-review"))):
         sub = commands.add_parser(command, allow_abbrev=False)
+        if command == "stage-media":
+            sub.set_defaults(project_kind=None)
+        else:
+            sub.add_argument("--project-kind", choices=("qdk", "foreground"), action=Once)
         if command == "stage-media":
             for name in ("registration-sha256", "media-sha256", "approved-manifest-sha256"):
                 sub.add_argument("--"+name, action=Once)
@@ -397,6 +472,8 @@ def render(argv):
                      "policy-sha256", "state-sha256", "marker-sha256"):
             sub.add_argument("--"+name, required=True, action=Once)
     args = parser.parse_args(argv)
+    if args.kind == "check-foreground":
+        return check_foreground(args.package, args.project_review, args.project_review_sha256, args.qdk_arch)
     if args.kind in ("handoff", "check-handoff"):
         return handoff(args)
     if args.kind == "stage-media":
@@ -408,7 +485,10 @@ def render(argv):
         before = snapshot()
     path = args.project_review
     need(path.is_absolute() and path.resolve(strict=True) == path, "canonical project review required")
-    project = qdk["review"](path, args.project_review_sha256)
+    if args.project_kind == "foreground":
+        project = foreground_review(pinned(path, args.project_review_sha256), args.project_review_sha256)
+    else:
+        project = qdk["review"](path, args.project_review_sha256)
     obs, owner = owner_candidate(args, project, pinned(args.source_marker, args.source_marker_sha256),
                                  pinned(args.observation, args.observation_sha256))
     if args.kind == "after-reboot":

@@ -2,6 +2,8 @@
 
 Use the project generator to prepare one native architecture for QDK 2.5.4.
 This is distinct from the [Container Station route](../../../docs/nas-qnap-compose.md).
+For a dedicated account without App Center, use the
+[manual foreground directory](#manual-foreground-directory) instead.
 
 ```sh
 python3 -IB packaging/native/qnap/prepare-qdk-project.py \
@@ -528,6 +530,70 @@ proof of registration or of refusal. Device and manager behavior remain
 unverified. In any package readback, independently verify the exact guarded
 installer bytes; a project-preparation receipt alone is not sufficient.
 
+## Manual foreground directory
+
+This is a private directory for a **trusted local operator**, not a QPKG.
+It provides no installer, App Center callbacks, automatic startup, upgrade
+or uninstall. Do not combine it with a managed service or reuse live data.
+
+**Prepare one target.** From a clean Linux checkout with its original
+verified native product and build record, use a non-root account, the pinned
+Go toolchain and cached helper dependencies. Set `QDK_ARCH` to `x86_64`
+or `arm_64`. Choose a new absolute path outside the checkout in a private
+directory, without spaces or shell punctuation.
+
+```sh
+python3 -IB packaging/native/qnap/prepare-foreground.py \
+  --native-version "$NATIVE_VERSION" --target "$QDK_ARCH" \
+  --product-sha256 "$APPROVED_ELF_SHA256" --output "$NEW_DIRECTORY"
+```
+
+**Verify before executing anything.** Independently review
+`foreground.json` against the source commit and tree, native build record,
+both executables, notices and source marker. Keep its approved SHA-256
+separate. Transfer only `Happy/` as the package directory; keep the review
+outside all three roles. Using trusted review scripts on Linux, check the
+received directory as its non-root owner:
+
+```sh
+python3 -IB packaging/native/qnap/prepare-start-review.py check-foreground \
+  --package "$PACKAGE_ROOT" --project-review "$REVIEW_JSON" \
+  --project-review-sha256 "$APPROVED_REVIEW_SHA256" --qdk-arch "$QDK_ARCH"
+```
+
+Require exit 0 and no output. Use canonical absolute paths, private 0700
+directories, 0755 binaries and 0644 files in `share/`. This checks content,
+not launch permission. Do not rely on the helper to authenticate itself.
+
+**Prepare the local account and approval pair.** A trusted launcher must
+already enforce the [non-root account restrictions](#check-the-explicitly-approved-package-actor).
+Use that same account throughout on the target. Keep the package on a
+separate mount from the two private 0700 writable mount roots. For a fresh
+deployment [initialize the owner](../../../docs/local-identity.md), then
+[enroll only a new empty library](#folder-enrollment-for-reviewed-local-starts)
+on an independent device. Preserve the exact output of:
+
+```sh
+"$PACKAGE_ROOT/bin/happy-qnap-owned-start" --observe "$PACKAGE_ROOT" "$APP_ROOT" "$FILES_ROOT"
+```
+
+Follow the [offline review](#render-an-owner-or-actor-candidate-offline)
+using `foreground.json` and a copy of `Happy/share/source.json`. Add
+`--project-kind foreground` to the shared `set --` arguments **before**
+running `owner`. Approve its exact bytes separately before `actor`, then
+approve the actor separately. Keep the same option for
+[handoff](#keep-the-two-approved-records-together), [check-handoff](#verify-the-received-pair-before-a-local-maintenance-review)
+and any `after-reboot` review. Do not use `stage-media` with this profile.
+
+**Start only with separate authorization.** Verify the received package
+again, run the pair's `--check-start-as` and the
+[loopback TLS check](#check-loopback-https-before-the-first-local-start).
+Only then use the [local retained supervisor](#local-retained-supervisor)
+via the exact `"$PACKAGE_ROOT/bin/happy-qnap-owned-start"` path. Wait for
+`ready`, send `start` and check HTTPS separately. Keep the session open;
+confirm `stop` and stopped status before `quit`. A lost session or an idle
+lock never authorizes cleanup.
+
 ## Check the explicitly approved package actor
 
 QDK's service template does not establish a dedicated application account.
@@ -558,7 +624,8 @@ QTS/QuTS caller, account setup and App Center callbacks remain unverified.
 
 ### Render an owner or actor candidate offline
 
-For a reviewed `--with-local-actor` package, obtain the exact output of
+For a reviewed `--with-local-actor` package or a verified manual foreground
+directory, obtain the exact output of
 `happy-qnap-owned-start --observe PACKAGE APP USERFILES` under the package
 account described above. Preserve the three roles in that order. Transfer
 the unedited observation, the matching project review and a copy of the

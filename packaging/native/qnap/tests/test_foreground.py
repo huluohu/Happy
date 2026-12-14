@@ -1,0 +1,134 @@
+"""Synthetic build evidence, real foreground layout and unmodified Go-wire checks."""
+import io
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+import test_prepare_native_pair as native
+import test_start_review as review
+
+
+class Foreground(unittest.TestCase):
+    def setUp(self):
+        self.stage = runpy.run_path(str(native.HERE/"prepare-foreground.py"))["main"]
+        self.producer = native.NativePair()
+        self.producer.setUp()
+        self.addCleanup(self.producer.doCleanups)
+        self.f = self.producer.f
+        self.enterContext(patch.dict(self.stage.__globals__, pair=native.pair))
+        self.enterContext(patch.object(native.pair, "tracked_blob", return_value=b"notice\n"))
+        self.enterContext(patch.object(native.pair, "reviewed_notices", return_value=b"full notices\n"))
+        self.enterContext(patch("sys.stdout", new=io.StringIO()))
+        self.enterContext(patch("sys.stderr", new=io.StringIO()))
+
+    def args(self, target):
+        return ["--target", target, "--native-version", "v1", "--product-sha256",
+                getattr(self.producer.args, target), "--output", str(self.f.root/target)]
+
+    def cli(self, *args, ok=True):
+        run = subprocess.run([sys.executable, "-IBS", str(review.TOOL), *args],
+                             capture_output=True, timeout=5)
+        self.assertEqual(run.returncode == 0, ok, run.stderr)
+        if not ok:
+            self.assertEqual(run.stdout, b"")
+        return run.stdout
+
+    def test_foreground_to_independent_actor_pair(self):
+        for target in native.pair.TARGETS:
+            self.stage(self.args(target))
+            out = self.f.root/target
+            package, project = out/"Happy", out/"foreground.json"
+            pin = review.fixture.digest(project.read_bytes())
+            spec = json.loads(project.read_bytes())
+            self.assertEqual(spec["files"]["happy"], getattr(self.producer.args, target))
+            self.assertEqual(set(out.iterdir()), {package, project})
+            self.assertEqual({str(p.relative_to(package)) for p in package.rglob("*")}, {
+                "bin", "share", "bin/happy", "bin/happy-qnap-owned-start",
+                "share/THIRD_PARTY_NOTICES.md", "share/source.json"})
+            with self.assertRaises(ValueError):
+                native.pair.qdk.review(project, pin)
+            verify = ["check-foreground", "--package", package, "--project-review", project,
+                      "--project-review-sha256", pin, "--qdk-arch", target]
+            self.assertEqual(self.cli(*verify), b"")
+            fixture = review.StartReview()
+            fixture.setUp()
+            self.addCleanup(fixture.doCleanups)
+            common = fixture.common.copy()
+            marker = package/"share/source.json"
+            for k, v in {"project-review":project, "project-review-sha256":pin,
+                         "source-marker":marker, "source-marker-sha256":review.fixture.digest(marker.read_bytes()),
+                         "qdk-arch":target}.items():
+                common[common.index("--"+k)+1] = v
+            self.cli("owner", *common, ok=False)
+            common += ["--project-kind", "foreground"]
+            owner = self.cli("owner", *common)
+            self.assertEqual(json.loads(owner)["productSHA256"], spec["files"]["happy"])
+            actor_file = fixture.owner.with_name("actor")
+            ownerpin = review.fixture.digest(owner)
+            fixture.owner.write_bytes(owner)
+            fixture.owner.chmod(0o600)
+            first = ["--owner-review", fixture.owner, "--owner-review-sha256", ownerpin]
+            actor = self.cli("actor", *common, *first)
+            self.assertEqual(json.loads(actor)["reviewSHA256"], ownerpin)
+            actor_file.write_bytes(actor)
+            actor_file.chmod(0o600)
+            actorpin = review.fixture.digest(actor)
+            received = fixture.owner.with_name("handoff")
+            self.cli("handoff", *common, *first, "--actor-review", actor_file,
+                     "--actor-review-sha256", actorpin, "--output", received)
+            self.cli("check-handoff", *common, "--owner-review-sha256", ownerpin,
+                     "--actor-review-sha256", actorpin, "--pair", received)
+            self.cli("actor", *common, *first[:-1], "9"*64, ok=False)
+            stale = common.copy()
+            stale[stale.index("--state-sha256")+1] = "d"*64
+            self.cli("actor", *stale, *first, ok=False)
+            changed = received/"actor.json"
+            altered_actor = dict(json.loads(actor), uid=0)
+            changed.write_bytes((json.dumps(altered_actor, separators=(",", ":"))+"\n").encode())
+            self.cli("check-handoff", *common, "--owner-review-sha256", ownerpin,
+                     "--actor-review-sha256", review.fixture.digest(changed.read_bytes()), "--pair", received, ok=False)
+            altered = dict(spec, extra="unknown")
+            project.write_text(json.dumps(altered))
+            common[common.index("--project-review-sha256")+1] = review.fixture.digest(project.read_bytes())
+            self.cli("owner", *common, ok=False)
+
+    def test_readback_declines_drift_alias_wrong_target_and_extra_service(self):
+        self.stage(self.args("x86_64"))
+        root = self.f.root/"x86_64"
+        package, project = root/"Happy", root/"foreground.json"
+        verify = ["check-foreground", "--package", package, "--project-review", project,
+                  "--project-review-sha256", review.fixture.digest(project.read_bytes()), "--qdk-arch", "x86_64"]
+        self.cli(*verify[:-1], "arm_64", ok=False)
+        self.cli(*verify[:-3], "7"*64, *verify[-2:], ok=False)
+        alias = self.f.root/"alias"
+        alias.symlink_to(package)
+        self.cli(*verify[:2], alias, *verify[3:], ok=False)
+        hook = package/"Happy.sh"
+        hook.write_text("not a service")
+        self.cli(*verify, ok=False)
+        hook.unlink()
+        helper = package/"bin/happy-qnap-owned-start"
+        linked = root/"linked"
+        linked.hardlink_to(helper)
+        self.cli(*verify, ok=False)
+        linked.unlink()
+        helper.chmod(0o777)
+        self.cli(*verify, ok=False)
+        helper.chmod(0o755)
+        self.cli(*verify)
+        helper.write_bytes(helper.read_bytes()+b"changed")
+        self.cli(*verify, ok=False)
+
+    def test_no_publication_on_wrong_pin_or_existing_directory(self):
+        args = self.args("arm_64")
+        with self.assertRaises(SystemExit):
+            self.stage(args[:5]+["1"*64]+args[6:])
+        self.assertFalse(Path(args[-1]).exists())
+        Path(args[-1]).mkdir()
+        with self.assertRaises(SystemExit):
+            self.stage(args)
+        self.producer.compile.assert_not_called()
