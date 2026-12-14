@@ -371,7 +371,6 @@ watch(
   requireMount,
   () => {
     placementEpoch++;
-    uploadFile.value = null;
   },
   { flush: "sync" },
 );
@@ -490,11 +489,27 @@ function clearPayloadUI() {
   clearSave();
   uploadFile.value = null;
 }
-function selectFile(event: Event) {
+// A mobile picker can outlive the folder or write access that opened it.
+// Retire both the native control and its callback, even on an A → B → A change.
+const pickerEpoch = ref(0);
+watch(
+  [view, requireMount, () => props.scope, () => props.canCreate],
+  () => {
+    pickerEpoch.value++;
+    uploadFile.value = null;
+  },
+  { flush: "sync" },
+);
+const pickerChange = computed(() => {
+  const epoch = pickerEpoch.value;
+  return (event: Event) => selectFile(event, epoch);
+});
+function selectFile(event: Event, epoch: number) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
   if (
+    epoch !== pickerEpoch.value ||
     !opened.value ||
     !view.value ||
     mountBlocked.value ||
@@ -793,7 +808,6 @@ watch(
       trashItem.value = null;
     if (!allowed && requireMount.value) {
       placementEpoch++;
-      uploadFile.value = null;
     }
   },
   { flush: "sync" },
@@ -2483,6 +2497,7 @@ async function prepareDownload(item: FileItem) {
         <div class="owned-folder-create">
           <label for="owned-folder-upload-input">{{ copy.pickFile }}</label>
           <input
+            :key="pickerEpoch"
             id="owned-folder-upload-input"
             type="file"
             :disabled="
@@ -2494,7 +2509,7 @@ async function prepareDownload(item: FileItem) {
               !!trashItem ||
               !canCreate
             "
-            @change="selectFile"
+            v-on="{ change: pickerChange }"
           />
           <bdi v-if="uploadFile">{{ uploadFile.name }}</bdi>
           <button

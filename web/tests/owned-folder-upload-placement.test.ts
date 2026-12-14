@@ -707,3 +707,168 @@ for (const outcome of [
     },
   );
 }
+
+for (const transition of [
+  "enter folder",
+  "refresh",
+  "new scope",
+  "change placement",
+  "write hold",
+]) {
+  test(
+    "a late mobile file choice cannot replace the current upload: " +
+      transition,
+    async (t) => {
+      const stamp = "c".repeat(64);
+      setExpectedSession(stamp);
+      const child = {
+        id: "d-" + "2".repeat(32),
+        parent: "root",
+        revision: 1,
+        name: "Owned",
+      };
+      const old = new File(["old"], "photo.bin");
+      const fresh = new File(["new"], "photo.bin");
+      const sent: string[] = [];
+      let item: fileModel.FileItem | undefined;
+      const host = harness(async () => assert.fail(), undefined, {
+        imports: {
+          "./file-browser-model.ts": fileModel,
+          "./owned-folders-model.ts": folderModel,
+          "./owned-folders-locales.ts": folderCopy,
+          "./owned-mounted-media-locales.ts": mediaCopy,
+          "./download-artifact.ts": artifact,
+        },
+      });
+      const no = () => assert.fail();
+      const pane = host.mount("OwnedFoldersPane.vue", {
+        scope: "owner",
+        locale: "en",
+        canCreate: true,
+        list: (id: string, _scope: string, signal: AbortSignal) =>
+          ownedFoldersList(id, stamp, signal),
+        upload: (
+          input: folderModel.FolderCreate,
+          file: File,
+          _scope: string,
+          signal: AbortSignal,
+          controls: FolderUploadControls,
+        ) => ownedFoldersUpload(input, file, stamp, signal, controls),
+        create: no,
+        move: no,
+        moveFile: no,
+        renameFile: no,
+        renameFolder: no,
+        download: no,
+      });
+      t.after(() => {
+        pane.app.unmount();
+        setExpectedSession("");
+      });
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init: RequestInit) => {
+          if (init.method === "GET") {
+            const root = url.endsWith("=root");
+            return Response.json({
+              version: item ? 3 : 2,
+              generation: item ? 3 : 2,
+              current: root
+                ? { id: "root", parent: "", name: "root", revision: 2 }
+                : { ...child, revision: item ? 2 : 1 },
+              children: root ? [child] : [],
+              items: !root && item ? [item] : [],
+              ...(root ? {} : { mountedMedia: "mounted-media-v1" }),
+            });
+          }
+          assert.equal(url, "/api/files/folders/upload-resume");
+          const meta = JSON.parse(
+            Buffer.from(
+              new Headers(init.headers).get("X-Happy-Folder-Resume")!,
+              "base64url",
+            ).toString(),
+          );
+          const result = { id: "7".repeat(32), offset: 3, size: 3 };
+          if (meta.action === "start") {
+            sent.push("start:" + meta.upload.parent);
+            item = {
+              id: "f-" + "3".repeat(32),
+              name: "photo.bin",
+              revision: 1,
+              bytes: 3,
+              sha256: meta.sha256,
+              trashed: false,
+            };
+            return Response.json({ ...result, offset: 0 }, { status: 201 });
+          }
+          if (meta.action === "chunk") {
+            sent.push("chunk:" + (await (init.body as Blob).text()));
+            return Response.json(result);
+          }
+          sent.push(meta.action);
+          return Response.json({ ...result, item }, { status: 201 });
+        },
+      );
+      const enter = () =>
+        click(
+          host
+            .nodes()
+            .find(
+              (n) =>
+                n.type === "button" &&
+                n.children.some((c) => c.text === child.name),
+            )!,
+        );
+      const picker = () => host.id("owned-folder-upload-input");
+      const choose = async (input: ReturnType<typeof picker>, file: File) => {
+        Object.assign(input, { files: [file], value: "local" });
+        input.props.onChange({ target: input, currentTarget: input });
+        await flush();
+        assert.equal(input.value, "");
+      };
+      await click(host.id("owned-folders-toggle"));
+      if (transition !== "enter folder") await enter();
+      const prior = picker();
+      if (transition === "enter folder") await enter();
+      if (transition === "refresh")
+        await click(
+          host
+            .nodes()
+            .find(
+              (n) =>
+                n.type === "button" &&
+                n.text === folderCopy.ownedFolderCopy.en.refresh,
+            )!,
+        );
+      if (transition === "new scope") {
+        pane.props.scope = "other";
+        await flush();
+        await click(host.id("owned-folders-toggle"));
+        await enter();
+      }
+      if (transition === "change placement") {
+        for (const setting of [true, false, true])
+          await set(host.id("owned-folder-require-mount"), setting);
+      }
+      if (transition === "write hold") {
+        pane.props.canCreate = false;
+        await flush();
+        await choose(picker(), old);
+        assert.equal(host.id("owned-folder-upload").props.disabled, true);
+        await click(host.id("owned-folder-upload"));
+        assert.deepEqual(sent, []);
+        pane.props.canCreate = true;
+        await flush();
+      }
+      assert.equal(host.id("owned-folder-upload").props.disabled, true);
+      await choose(picker(), fresh);
+      await choose(prior, old);
+      assert.deepEqual(sent, []);
+      await click(host.id("owned-folder-upload"));
+      assert.deepEqual(sent, ["start:" + child.id, "chunk:new", "finish"]);
+      assert.notEqual(prior, picker());
+      assert.equal(item?.sha256, await fileModel.fileSHA256(new Uint8Array(await fresh.arrayBuffer())));
+    },
+  );
+}
