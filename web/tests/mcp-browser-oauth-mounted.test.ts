@@ -17,6 +17,7 @@ test("owner can retire a missing browser OAuth review using only an authoritativ
     {
       imports: {
         "./mcp-external-api": {
+          ...actualOAuth,
           previewMCPBrowserOAuth: async () => {
             seen.push("preview");
             return {
@@ -32,6 +33,8 @@ test("owner can retire a missing browser OAuth review using only an authoritativ
           },
           checkMCPBrowserOAuth: async () => {
             seen.push("status");
+            if (fault === "mcp_external_review_required")
+              throw new actualOAuth.MissingBrowserOAuthReview(fault);
             if (fault) throw Error(fault);
             return "ready";
           },
@@ -282,6 +285,227 @@ test("browser OAuth start across a hold never restores a consent URL or repeats 
       } finally {
         panel.app.unmount();
       }
+    });
+  }
+});
+
+test("only an authoritative status may retire a spent browser save", async (t) => {
+  const issuer = "https://localhost:19433";
+  const source = {
+    state: "oauth_pending",
+    issuer,
+    endpoint: issuer + "/mcp",
+    scope: "tools:read",
+  };
+  const identity = { owner: "b".repeat(64), session: "c".repeat(64) };
+  const old = "a".repeat(48);
+  const fresh = "d".repeat(48);
+  const missing = { code: "mcp_external_review_required" };
+  const json = (data: unknown, status = 200, cache = "no-store") => {
+    const body = JSON.stringify(data);
+    return new Response(body, {
+      status,
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": String(body.length),
+        "Cache-Control": cache,
+      },
+    });
+  };
+  for (const scenario of [
+    "held",
+    "release",
+    "lost",
+    "renew",
+    "hold-after-consent",
+    "other-session",
+    "denied",
+    "extra",
+    "cached",
+    "redirect",
+    "session-drift",
+    "503",
+    "thrown",
+  ]) {
+    await t.test(scenario, async (t) => {
+      const calls: string[] = [];
+      let id = old;
+      let status = () => json({ state: "ready" });
+      let reply!: (r: Response) => void;
+      setExpectedSession(identity.session);
+      t.after(() => setExpectedSession(""));
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (path: string, init: RequestInit) => {
+          const action = path.split("/").at(-1)!;
+          calls.push(action);
+          assert.equal(path, "/api/mcp/external/oauth/" + action);
+          if (action === "status") {
+            assert.equal(init.method, "GET");
+            return status();
+          }
+          assert.equal(init.method, "POST");
+          if (action === "preview")
+            return json({
+              issuer,
+              endpoint: source.endpoint,
+              scope: source.scope,
+              id,
+              expires: "2030-01-01T00:00:00Z",
+            });
+          assert.equal(action, "finish");
+          assert.deepEqual(JSON.parse(String(init.body)), {
+            id,
+            confirm: true,
+          });
+          if (id === fresh) return json({ state: "connected" });
+          return new Promise<Response>((resolve) => {
+            reply = resolve;
+          });
+        },
+      );
+      const host = harness(
+        async () => {
+          throw Error("no ambient request");
+        },
+        undefined,
+        {
+          imports: {
+            "./mcp-external-api": {
+              ...actualOAuth,
+              startMCPBrowserOAuth: async (
+                r: actualOAuth.BrowserOAuthReview,
+              ) => {
+                calls.push("start");
+                assert.equal(r.id, id);
+                return issuer + "/consent";
+              },
+            },
+          },
+        },
+      );
+      const panel = host.mount("ExternalMCPOAuthPanel.vue", {
+        locale: "en",
+        identity: { ...identity },
+        source: { ...source },
+        blocked: false,
+        onConnected: () => calls.push("connected"),
+      });
+      t.after(() => panel.app.unmount());
+      const button = (key: string) =>
+        host
+          .nodes()
+          .find((n) => n.props["data-testid"] === "external-mcp-oauth-" + key);
+      const click = async (key: string) => {
+        const b = button(key);
+        assert.ok(b, key);
+        b.props.onClick();
+        await flush();
+      };
+      await click("preview");
+      await click("start");
+      if (scenario === "hold-after-consent") {
+        assert.ok(button("consent"));
+        panel.props.blocked = true;
+        await flush();
+        panel.props.blocked = false;
+        await flush();
+        assert.ok(!button("consent") && button("status"));
+        assert.deepEqual(calls, ["preview", "start"]);
+        return;
+      }
+      await click("status");
+      const stale = button("finish")!;
+      await click("finish");
+      if (scenario === "held" || scenario === "release") {
+        panel.props.blocked = true;
+        await flush();
+        if (scenario === "release") {
+          panel.props.blocked = false;
+          await flush();
+        }
+        reply(json({ state: "connected" }));
+        await flush();
+        panel.props.blocked = false;
+        await flush();
+      } else if (scenario === "other-session") {
+        panel.props.identity = { ...identity, session: "f".repeat(64) };
+        await flush();
+        reply(json({ state: "connected" }));
+        await flush();
+        stale.props.onClick();
+        await flush();
+        assert.deepEqual(calls, ["preview", "start", "status", "finish"]);
+        assert.ok(!button("status") && !button("finish") && !button("consent"));
+        return;
+      } else reply(json(missing, 409));
+      await flush();
+      assert.deepEqual(calls, ["preview", "start", "status", "finish"]);
+      assert.ok(
+        button("status") && !button("finish") && !button("consent"),
+        "spent save must be checkable, not clickable",
+      );
+      status = () => {
+        if (scenario === "503") return json(missing, 503);
+        if (scenario === "cached") return json(missing, 409, "private");
+        if (scenario === "denied") return json({ state: "denied" });
+        if (scenario === "extra") return json({ ...missing, extra: true }, 409);
+        if (scenario === "thrown") throw Error(missing.code);
+        if (scenario === "session-drift") {
+          setExpectedSession("f".repeat(64));
+          return json(missing, 409);
+        }
+        if (scenario === "redirect")
+          return Object.defineProperty(json(missing, 409), "redirected", {
+            value: true,
+          });
+        return json({ state: "ready" });
+      };
+      await click("status");
+      setExpectedSession(identity.session);
+      assert.ok(
+        button("status") && !button("preview") && !button("finish"),
+        "ambiguous status must retain the old review",
+      );
+      if (scenario !== "lost" && scenario !== "renew") return;
+      if (scenario === "lost") {
+        panel.props.source = { ...source };
+        await flush();
+        assert.ok(
+          button("status"),
+          "same-source refresh cannot forget an unresolved save",
+        );
+      }
+      status = () => json(missing, 409);
+      await click("status");
+      assert.ok(button("preview") && !button("finish"));
+      if (scenario === "lost") {
+        await click("preview");
+        assert.ok(!button("start") && button("preview"), "old id is spent");
+      }
+      id = fresh;
+      await click("preview");
+      await click("start");
+      status = () => json({ state: "ready" });
+      await click("status");
+      assert.ok(button("finish"), "a different review has its own approval");
+      stale.props.onClick();
+      await flush();
+      assert.deepEqual(calls, [
+        "preview",
+        "start",
+        "status",
+        "finish",
+        "status",
+        "status",
+        ...(scenario === "lost" ? ["preview"] : []),
+        "preview",
+        "start",
+        "status",
+      ]);
+      await click("finish");
+      assert.deepEqual(calls.slice(-2), ["finish", "connected"]);
     });
   }
 });

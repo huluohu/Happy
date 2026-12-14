@@ -127,6 +127,10 @@ async function content(res: Response, signal: AbortSignal) {
   );
 }
 
+// Only the status route can establish that a local browser review is gone.
+// A matching error message from a failed transport isn't such a response.
+export class MissingBrowserOAuthReview extends Error {}
+
 async function externalMCPRequest(
   suffix:
     | ""
@@ -143,6 +147,7 @@ async function externalMCPRequest(
     | Record<string, never>,
 ) {
   const route = path + suffix;
+  const owner = identity.owner;
   const headers = managementHeaders(route);
   if (
     !sha.test(identity.owner) ||
@@ -173,6 +178,24 @@ async function externalMCPRequest(
     });
     signal.throwIfAborted();
     const body = await content(res, signal);
+    if (suffix === "/oauth/status") {
+      signal.throwIfAborted();
+      if (
+        res.redirected ||
+        managementHeaders(route)["X-Happy-Session"] !==
+          headers["X-Happy-Session"] ||
+        identity.session !== headers["X-Happy-Session"] ||
+        identity.owner !== owner
+      )
+        throw invalid();
+      if (
+        res.status === 409 &&
+        res.headers.get("Cache-Control") === "no-store" &&
+        hasOnly(body, ["code"]) &&
+        body.code === "mcp_external_review_required"
+      )
+        throw new MissingBrowserOAuthReview(body.code);
+    }
     if (res.status !== 200) {
       const safe = typeof body.code === "string" && safeErrors.has(body.code);
       throw safe ? Error(String(body.code)) : invalid();
