@@ -281,6 +281,58 @@ class BuildFPK(unittest.TestCase):
         return [*args, "--output", str(self.output), "--native-archives", str(cache),
                 "--native-inventory-sha256", sha(raw), "--native-product-sha256", self.record["sha256"]]
 
+    def stage_transfer(self):
+        args = self.transfer_request(reviewed=False)
+        return args[:2] + ["--stage-only"] + args[4:]
+
+    def test_verified_transfer_stage_then_rebuild(self):
+        args = self.stage_transfer()
+        reviewed = self.output
+        with patch.dict(self.build.__globals__, pack=lambda *_: self.fail("unexpected pack")), \
+                patch("sys.stdout", new=io.StringIO()) as out:
+            self.cmd["main"](args)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["status"], "review_required")
+        self.assertEqual(self.inspected, ["product", "helper"])
+        self.assertEqual(set(reviewed.iterdir()), {reviewed/"Happy", reviewed/"Happy.lock.json"})
+        original = (reviewed/"Happy.lock.json").read_bytes()
+        self.assertEqual(report["lockSHA256"], fixture["sha"](original))
+        self.assertNotIn("artifacts", report)
+        self.output = reviewed.parent/"rebuild"
+        # The fixture's approval is local to this test. Reproduce the entire
+        # project from clean inputs, not from the staged executable or hooks.
+        rebuild = [*args[:2], "--fnpack", str(self.args[-1]), "--reviewed-stage", str(reviewed),
+                   "--lock-sha256", fixture["sha"](original), "--output", str(self.output),
+                   *args[args.index("--native-archives"):]]
+        with patch.dict(self.build.__globals__, pack=self.pack_fixture), patch("sys.stdout", new=io.StringIO()) as out:
+            self.cmd["main"](rebuild)
+        self.assertEqual(self.inspected, ["product", "helper"] * 2)
+        self.check_output(json.loads(out.getvalue()))
+        self.assertEqual((self.output/"Happy.lock.json").read_bytes(), original)
+        self.assertEqual((reviewed/"Happy.lock.json").read_bytes(), original)
+
+    def test_stage_only_refuses_ambiguous_or_changed_inputs(self):
+        args = self.stage_transfer()
+        with patch.dict(self.build.__globals__, pack=lambda *_: self.fail("unexpected pack")), \
+                patch("sys.stderr", new=io.StringIO()):
+            for bad in (args + ["--fnpack", str(self.args[-1])], args + ["--stage-only"],
+                        args[:args.index("--native-archives")], args[:-1] + ["0" * 64],
+                        args[:3] + ["--reviewed-stage", str(self.project.root), "--lock-sha256", "0"*64]
+                        + args[args.index("--output"):]):
+                with self.subTest(args=bad), self.assertRaises(SystemExit):
+                    self.cmd["main"](bad)
+                self.assertFalse(self.output.exists())
+            original = self.build.__globals__["prepare"]
+            def changed(*items):
+                result = original(*items)
+                self.bundle.touch()
+                self.bundle.chmod(0o600 if self.bundle.stat().st_mode & 0o777 != 0o600 else 0o400)
+                return result
+            with patch.dict(self.build.__globals__, prepare=changed), self.assertRaises(SystemExit) as err:
+                self.cmd["main"](args)
+            self.assertEqual(err.exception.code, 1)
+            self.assertFalse(self.output.exists())
+
     def test_received_cache_rebuilds_approved_stage_without_original_host(self):
         args = self.transfer_request()
         with patch.dict(self.build.__globals__, pack=self.pack_fixture), patch("sys.stdout", new=io.StringIO()) as stdout:

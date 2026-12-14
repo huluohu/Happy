@@ -189,8 +189,9 @@ def private_parent(output, icons, fnpack, approved_lock):
         inputs = inputs.parent
     parent = output.parent
     need(len(parts) > 1 and not output.is_relative_to(ROOT)
-         and not output.is_relative_to(inputs) and not fnpack.resolve().is_relative_to(output)
-         and not output.is_relative_to(fnpack.resolve()), "choose a separate new output directory")
+         and not output.is_relative_to(inputs)
+         and (fnpack is None or (not fnpack.resolve().is_relative_to(output)
+                                 and not output.is_relative_to(fnpack.resolve()))), "choose a separate new output directory")
     with ExitStack() as stack:
         edges = []
         fd = custody["held_path"](stack, parts[:-1], os.geteuid(), edges)
@@ -266,7 +267,12 @@ def received_product(native, cohort, source, bundle, sha256, version, pins, work
 
 
 def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack, *,
-          approved_lock=None, output=None, received=None):
+          approved_lock=None, output=None, received=None, stage_only=False):
+    if stage_only:
+        need(fnpack is None and received is not None and output is not None and approved_lock is None,
+             "staging requires explicit transferred release inputs, no fnpack or reviewed stage")
+    else:
+        need(fnpack is not None, "fnpack required for packaging")
     native = runpy.run_path(str(ROOT / "scripts/native-packages.py"))
     cohort = runpy.run_path(str(ROOT / "scripts/verify-platform-cohort.py"))
     project["metadata"](version)
@@ -281,7 +287,7 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
     else:
         need(output is not None and packages.is_absolute() and not packages.is_relative_to(ROOT)
              and not ROOT.is_relative_to(packages) and not output.is_relative_to(packages)
-             and not fnpack.resolve().is_relative_to(packages), "use separate cache, checkout, fnpack and output")
+             and (fnpack is None or not fnpack.resolve().is_relative_to(packages)), "use separate cache, checkout, fnpack and output")
     destination = None
     if output is None:
         output = packages / f"happy-fnos-{native_version}-{version}"
@@ -303,6 +309,16 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
         need(native["source_identity"](ROOT) == source, "source changed before fnpack")
         if received is not None:
             stable()
+        if stage_only:
+            # No tool or signing configuration is required on the intake host.
+            # The second host still regenerates all project bytes from source.
+            need(private_parent(output, icons, None, None) == destination,
+                 "private review parent changed before publication")
+            need((stage / "Happy.lock.json").read_bytes() == lock_bytes, "project lock changed")
+            publish(stage, output)
+            return dict(status="review_required", source=revision, tree=source["sourceTree"],
+                        version=version, lockSHA256=project["digest"](lock_bytes),
+                        nativeArchiveSHA256=sha256, happySHA256=product["sha256"])
         built = pack(fnpack, stage / "Happy")
         digest = verify(built, lock)
         need((stage / "Happy.lock.json").read_bytes() == lock_bytes, "project lock changed")
@@ -358,7 +374,10 @@ def main(argv=None):
     manual = ("revision", "sha256", "version", "icons", "icon-sha256", "large-icon-sha256")
     once = project["custody"]["StoreOnce"]
     parser.add_argument("--native-version", required=True, action=once)
-    parser.add_argument("--fnpack", required=True, action=once, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--fnpack", action=once, type=Path)
+    mode.add_argument("--stage-only", action=once, nargs=0,
+                      help="verify transferred native inputs and publish only a project for review")
     for key in manual:
         parser.add_argument("--" + key, action=once, type=Path if key == "icons" else str)
     parser.add_argument("--output", action=once, type=Path,
@@ -372,6 +391,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     values = {k.replace("-", "_"): getattr(args, k.replace("-", "_")) for k in manual}
     try:
+        if args.stage_only is not None:
+            if args.reviewed_stage is not None or args.lock_sha256 is not None or args.native_archives is None:
+                parser.error("--stage-only requires a transferred release and explicit inputs, no reviewed stage")
+            values["stage_only"] = True
         if args.reviewed_stage is not None or args.lock_sha256 is not None:
             if args.reviewed_stage is None or args.lock_sha256 is None or any(v is not None for v in values.values()):
                 parser.error("use --reviewed-stage and --lock-sha256 together without explicit release inputs")

@@ -159,6 +159,31 @@ python3 -IB packaging/native/fnos/build-fpk.py \
 The archive, inventory, both program records, source tree and source epoch
 must agree. Neither archived program runs. The output is still unsigned.
 
+### Split intake and packaging between two workstations
+
+If fnpack is not available on the intake host, use the same clean revision,
+offline Go metadata tools and transferred files above. Unlike plain
+`stage-project.py`, this also checks both Linux build records and their
+source against the checkout before publishing a review project.
+
+```sh
+python3 -IB packaging/native/fnos/build-fpk.py --stage-only \
+  --native-version "$NATIVE_VERSION" --revision "$SOURCE_COMMIT" \
+  --sha256 "$BUNDLE_SHA256" --version "$HAPPY_VERSION" \
+  --icons "$ICONS" --icon-sha256 "$ICON_SHA256" --large-icon-sha256 "$ICON_256_SHA256" \
+  --native-archives "$CACHE" --native-inventory-sha256 "$INVENTORY_SHA256" \
+  --native-product-sha256 "$HAPPY_ELF_SHA256" --output "$BUILD"
+```
+
+Use a new absolute `BUILD` under an owned 0700 directory outside the
+checkout, cache and icons. `review_required` means only `Happy/` and
+`Happy.lock.json` are staged, not an FPK or release receipt. Review the
+project independently and supply the approved lock digest separately.
+On the packaging workstation, use the transferred-release command above
+with that stage, the same source and cache inputs, and a **different** new
+output. It verifies the Linux inputs again and regenerates the project
+before invoking fnpack. No signing profile or local configuration is needed.
+
 ## Installed commands
 
 The package runs as the dedicated non-root `happy_fnos` user and group.
