@@ -4,6 +4,8 @@ export const grpcMessages: Record<Locale, Record<GrpcMessageKey, string>> = {
     copy: "Copy to disabled draft",
     copyHelp:
       "Copied backend settings only. Choose a new name and listener before review; frontend TLS is not copied.",
+    editChanged:
+      "The saved service changed or was removed. Your draft is here for comparison. Reopen the latest service to edit, or choose New configuration.",
     copyDiscard: "Discard copied draft",
     title: "Local gRPC",
     new: "New configuration",
@@ -60,6 +62,8 @@ export const grpcMessages: Record<Locale, Record<GrpcMessageKey, string>> = {
   "zh-Hans": {
     copy: "复制为停用草稿",
     copyHelp: "仅复制上游设置。审阅前请填写新名称和监听地址，前端 TLS 未复制。",
+    editChanged:
+      "原服务已更改或移除。草稿保留供对照。请重新打开最新服务编辑，或选择新建配置。",
     copyDiscard: "丢弃复制草稿",
     title: "本机 gRPC",
     new: "新建配置",
@@ -111,6 +115,8 @@ export const grpcMessages: Record<Locale, Record<GrpcMessageKey, string>> = {
   "zh-Hant": {
     copy: "複製為停用草稿",
     copyHelp: "只複製上游設定。審閱前請填寫新名稱和監聽位址；未複製前端 TLS。",
+    editChanged:
+      "原服務已變更或移除。草稿保留供比對。請重新開啟最新服務編輯，或選擇新增設定。",
     copyDiscard: "捨棄複製草稿",
     title: "本機 gRPC",
     new: "新增設定",
@@ -162,6 +168,7 @@ export const grpcMessages: Record<Locale, Record<GrpcMessageKey, string>> = {
   "lzh-Hant": {
     copy: "複作停用草稿",
     copyHelp: "惟複上游之定。審前別填新名及監聽位址，前端 TLS 不承。",
+    editChanged: "舊制已改或已除，留稿以校。請重啟新制而編，或另設。",
     copyDiscard: "棄此草稿",
     title: "本機 gRPC",
     new: "新設",
@@ -212,6 +219,8 @@ export const grpcMessages: Record<Locale, Record<GrpcMessageKey, string>> = {
     copy: "Copier vers un brouillon désactivé",
     copyHelp:
       "Seuls les réglages amont sont copiés. Indiquez un nouveau nom et une nouvelle adresse d’écoute avant validation ; le TLS frontal n’est pas copié.",
+    editChanged:
+      "Le service a changé ou a été supprimé. Le brouillon reste disponible pour comparaison. Rouvrez le service à jour ou créez une configuration.",
     copyDiscard: "Abandonner le brouillon copié",
     title: "gRPC local",
     new: "Nouvelle configuration",
@@ -269,6 +278,8 @@ export const grpcMessages: Record<Locale, Record<GrpcMessageKey, string>> = {
     copy: "Kopii al malaktiva skizo",
     copyHelp:
       "Nur kontraŭfluaj agordoj estas kopiitaj. Elektu novajn nomon kaj aŭskultan adreson antaŭ ol revizii; la fronta TLS ne estas kopiita.",
+    editChanged:
+      "La konservita servo ŝanĝiĝis aŭ estis forigita. La malneto restas por komparo. Remalfermu la aktualan servon aŭ kreu novan agordon.",
     copyDiscard: "Forĵeti kopiitan skizon",
     title: "Loka gRPC",
     new: "Nova agordo",
@@ -328,6 +339,7 @@ export type GrpcMessageKey =
   | "edit"
   | "copy"
   | "copyHelp"
+  | "editChanged"
   | "copyDiscard"
   | "stop"
   | "enable"

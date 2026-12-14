@@ -23,6 +23,7 @@ import {
   grpcPayload,
   decodeGrpcSpec,
   decodeGrpcPlan,
+  sameGrpcSource,
   grpcCopy,
   grpcCopyDraft,
   grpcContextSame,
@@ -64,6 +65,14 @@ const draft = reactive(grpcDraft());
 const copiedFrom = ref("");
 let copyOrigin: GrpcContext | null = null;
 const source = ref<GrpcSpec>();
+// The editor owns a decoded snapshot, not a live reference to a reusable name.
+const editChanged = ref(false);
+function originalStillSaved(original: GrpcSpec) {
+  return sameGrpcSource(
+    original,
+    props.state.services.find((row) => row.name === original.name),
+  );
+}
 const plan = ref<Plan | null>(null),
   receipt = ref<ServiceReceipt | null>(
     props.recovery ? grpcCopy(props.recovery.configuration) : null,
@@ -125,6 +134,7 @@ const held = computed(
 );
 const enableDraftHeld = computed(
   () =>
+    editChanged.value ||
     !!copiedFrom.value ||
     JSON.stringify(draft) !== JSON.stringify(grpcDraft(source.value)),
 );
@@ -162,6 +172,19 @@ function invalidate() {
   clearTimeout(timer);
 }
 watch(draft, invalidate, { deep: true, flush: "sync" });
+watch(
+  () =>
+    props.readStatus === "current" &&
+    !!source.value &&
+    !originalStillSaved(source.value),
+  (changed) => {
+    if (!changed) return;
+    // Returning to the old bytes does not restore an earlier review.
+    editChanged.value = true;
+    invalidate();
+  },
+  { flush: "sync" },
+);
 watch(
   () => [
     props.state.version,
@@ -249,6 +272,7 @@ async function copyToDraft(name: string) {
   const next = grpcCopyDraft(current);
   if (!next) return;
   source.value = undefined;
+  editChanged.value = false;
   copiedFrom.value = name;
   copyOrigin = { ...origin };
   Object.assign(draft, next);
@@ -269,11 +293,15 @@ function edit(s?: unknown) {
   const current = decoded
     ? props.state.services.find((x) => x.name === decoded.name)
     : undefined;
-  if (decoded && (!current || !decodeGrpcSpec(current) || current.enabled))
+  if (
+    decoded &&
+    (!current || !sameGrpcSource(decoded, current) || current.enabled)
+  )
     return;
   copiedFrom.value = "";
   copyOrigin = null;
   source.value = decoded ?? undefined;
+  editChanged.value = false;
   Object.assign(draft, grpcDraft(decoded ?? undefined));
   tried.value = false;
   error.value = false;
@@ -365,7 +393,12 @@ watch(
 );
 onMounted(() => document.addEventListener("focusin", focusChanged));
 async function prepare(toggle?: { name: string; enabled: boolean }) {
-  if (held.value || composing.value || (toggle?.enabled && enableHeld.value))
+  if (
+    held.value ||
+    composing.value ||
+    (!toggle && editChanged.value) ||
+    (toggle?.enabled && enableHeld.value)
+  )
     return;
   if (!toggle?.enabled) tried.value = true;
   error.value = false;
@@ -396,7 +429,10 @@ async function prepare(toggle?: { name: string; enabled: boolean }) {
       : undefined;
     if (
       source.value &&
-      (!current || current.enabled || current.name !== request.name)
+      (!current ||
+        current.enabled ||
+        current.name !== request.name ||
+        !sameGrpcSource(source.value, current))
     )
       return;
     if (!source.value && request.enabled) return;
@@ -478,6 +514,16 @@ async function execute() {
   }
   const approved = grpcCopy(plan.value),
     executionKey = key;
+  const reviewedEdit =
+    source.value && sameGrpcSource(source.value, approved.before)
+      ? source.value
+      : undefined;
+  const saved = () =>
+    !reviewedEdit || (!editChanged.value && originalStillSaved(reviewedEdit));
+  if (!saved()) {
+    invalidate();
+    return;
+  }
   captureFocus(origin);
   result.value = null;
   receipt.value = serviceReceipt(approved);
@@ -520,7 +566,7 @@ async function execute() {
         });
       },
       () => {
-        const allowed = live(origin, true);
+        const allowed = live(origin, true) && saved();
         refused = !allowed;
         return allowed;
       },
@@ -1152,6 +1198,9 @@ onUnmounted(() => {
           :disabled="held || !!plan || !source"
         />{{ t("enabled") }}</label
       >
+      <p v-if="editChanged" id="grpc-edit-stale" role="alert">
+        {{ t("editChanged") }}
+      </p>
       <p id="grpc-field-help" :role="field ? 'alert' : undefined">
         {{ t("invalid") }} <span v-if="field">{{ field }}</span>
       </p>
@@ -1159,7 +1208,7 @@ onUnmounted(() => {
         <button
           id="grpc-preview"
           type="submit"
-          :disabled="held || !!plan || composing"
+          :disabled="held || !!plan || composing || editChanged"
         >
           {{ t("prepare") }}
         </button>

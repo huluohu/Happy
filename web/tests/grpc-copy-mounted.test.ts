@@ -590,3 +590,151 @@ for (const phase of [
     }
   });
 }
+
+for (const phase of [
+  "replaced",
+  "removed",
+  "nested",
+  "reviewed",
+  "waiting",
+  "unrelated",
+  "reordered",
+]) {
+  test(
+    "gRPC edit stays bound to the opened saved configuration: " + phase,
+    async (t) => {
+      const original = { ...structuredClone(service), enabled: false };
+      const context = {
+        session: "a".repeat(64),
+        owner: "b".repeat(64),
+        version: 2,
+        identity: 3,
+        active: true,
+        current: true,
+        allowed: true,
+        blocked: false,
+      };
+      let saved = original;
+      const calls: string[] = [];
+      const lock = Promise.withResolvers<void>();
+      let waiting = false;
+      const h = harness(
+        async (path, payload) => {
+          calls.push(path);
+          if (path !== "preview") throw Error("not a preview");
+          return {
+            id: "c".repeat(48),
+            digest: "d".repeat(64),
+            actor: "owner",
+            version: context.version,
+            identityVersion: context.identity,
+            before: saved,
+            after: payload,
+            expires: new Date(Date.now() + 60000).toISOString(),
+            cancelled: false,
+          };
+        },
+        async (action, current) => {
+          if (waiting) await lock.promise;
+          if (current && !current()) throw Error("authentication_superseded");
+          return action();
+        },
+      );
+      const view = h.mount("GrpcView.vue", {
+        locale: "en",
+        active: true,
+        blocked: false,
+        enrolled: true,
+        readStatus: "current",
+        recovery: null,
+        currentContext: () => ({ ...context }),
+        state: {
+          sessionStamp: context.session,
+          ownerStamp: context.owner,
+          version: 2,
+          identityVersion: 3,
+          canWrite: true,
+          services: [original],
+          snapshots: [],
+          jobs: [],
+          runtime: {},
+        },
+      });
+      t.after(() => {
+        lock.resolve();
+        view.app.unmount();
+      });
+      const edit = () =>
+        h
+          .nodes()
+          .find((n) => n.type === "button" && n.text === grpcMessages.en.edit)!;
+      const confirm = () =>
+        h
+          .nodes()
+          .find((n) => n.type === "button" && n.text === messages.en.execute);
+      const submit = async () => {
+        await h.id("grpc-editor-form").props.onSubmit({ preventDefault() {} });
+        await flush();
+      };
+      await flush();
+      await click(edit());
+      await set(h.id("grpc-maxRPCSeconds"), 50);
+      const beforeApproval = phase === "reviewed" || phase === "waiting";
+      if (beforeApproval) {
+        await submit();
+        assert.ok(confirm());
+      }
+      let submitted: Promise<void> | undefined;
+      if (phase === "waiting") {
+        waiting = true;
+        submitted = click(confirm()!);
+        await flush();
+      }
+      if (!beforeApproval) {
+        context.version++;
+        view.props.state.version = context.version;
+      }
+      const replacement = { ...original, target: "127.0.0.1:25443" };
+      if (phase === "nested")
+        view.props.state.services[0].grpc.serverName = "changed.local";
+      else if (phase === "unrelated")
+        view.props.state.services = [
+          structuredClone(original),
+          { ...original, name: "other" },
+        ];
+      else if (phase === "reordered")
+        view.props.state.services = [
+          Object.fromEntries(Object.entries(original).reverse()),
+        ];
+      else view.props.state.services = phase === "removed" ? [] : [replacement];
+      await flush();
+      lock.resolve();
+      await submitted;
+      await flush();
+      if (phase === "unrelated" || phase === "reordered") {
+        assert.ok(!h.id("grpc-preview").props.disabled);
+        await submit();
+        assert.deepEqual(calls, ["preview"]);
+        assert.ok(confirm());
+        return;
+      }
+      if (!beforeApproval) await submit();
+      assert.deepEqual(calls, beforeApproval ? ["preview"] : []);
+      assert.ok(!confirm());
+      assert.ok(h.id("grpc-preview").props.disabled);
+      assert.ok(h.id("grpc-edit-stale"));
+      assert.equal(String(h.id("grpc-maxRPCSeconds").value), "50");
+      assert.equal(h.id("grpc-target").value, original.target);
+      if (phase === "replaced") {
+        saved = replacement;
+        await click(edit());
+        assert.equal(h.id("grpc-target").value, replacement.target);
+        assert.ok(!h.id("grpc-preview").props.disabled);
+        await set(h.id("grpc-maxRPCSeconds"), 55);
+        await submit();
+        assert.deepEqual(calls, ["preview"]);
+        assert.ok(confirm());
+      }
+    },
+  );
+}

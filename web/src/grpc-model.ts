@@ -352,6 +352,9 @@ function same(a: unknown, b: unknown): boolean {
     Object.keys(x).every((k) => Object.hasOwn(y, k) && same(x[k], y[k]))
   );
 }
+export function sameGrpcSource(original: GrpcSpec, row: unknown) {
+  return same(original, decodeGrpcSpec(row));
+}
 export function decodeGrpcPlan(
   value: unknown,
   request: GrpcSpec,
