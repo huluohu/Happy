@@ -141,3 +141,31 @@ func (s *NativeSMBStartup) stageProfile(p, candidate NativeSMBProfile, pin, name
 	}
 	return nil
 }
+
+// DedicatedCandidateMatches is a stopped operator's comparison, not a grant.
+// Bind both still-open private inputs to the exact bytes StageDedicated would
+// emit. In particular, a new pin alone cannot approve other profile changes.
+func (s *NativeSMBStartup) DedicatedCandidateMatches(original NativeSMBProfile, oldPin string, next *NativeSMBStartup, candidate NativeSMBProfile, newPin string) bool {
+	if os.Getuid() == 0 || os.Geteuid() != os.Getuid() || os.Getgid() != os.Getegid() ||
+		!s.MatchesProfileSHA256(oldPin) || !next.MatchesProfileSHA256(newPin) ||
+		original.DedicatedAccountTransports || oldPin == newPin || s.path == next.path ||
+		s.data != next.data || s.managementPort != next.managementPort ||
+		filepath.Dir(s.path) != filepath.Dir(next.path) || !smbCandidateName.MatchString(filepath.Base(next.path)) {
+		return false
+	}
+	oldDir, a := s.parent.Stat(".")
+	newDir, b := next.parent.Stat(".")
+	oldFile, c := s.file.Stat()
+	newFile, d := next.file.Stat()
+	if a != nil || b != nil || c != nil || d != nil || !os.SameFile(oldDir, newDir) || os.SameFile(oldFile, newFile) {
+		return false
+	}
+	want := original
+	want.DedicatedAccountTransports = true
+	if !reflect.DeepEqual(want, candidate) {
+		return false
+	}
+	raw, err := json.Marshal(want)
+	defer clear(raw)
+	return err == nil && sha256.Sum256(raw) == next.digest && s.Current(original) && next.Current(candidate)
+}

@@ -221,7 +221,7 @@ A 也不能重新登录；同一条 TCP 连接上的 B 仍可用原句柄读写�
 其他手动部署请把下方每个 `./happy` 换成已核对的新程序绝对路径。
 托管版 `happy.service` 的固定启动命令不接收这些参数；不要修改单元或另起实例。
 
-使用 Bash 和 GNU sha256sum，在同一个终端中先设置 `SMB_PROFILE`（原配置绝对路径）、`HAPPY_APP_DATA`（原数据目录绝对路径）、
+先设置 `SMB_PROFILE`（原配置绝对路径）、`HAPPY_APP_DATA`（原数据目录绝对路径）、
 `HAPPY_HTTPS_LISTEN`（原管理地址和端口，不带协议）和 `REVIEWED_SHA256`（审核原配置时另存的摘要）。
 以下命令只在原私有目录生成新的 0600 候选，保留版本、共享、凭据引用和停用名单：
 
@@ -233,42 +233,22 @@ A 也不能重新登录；同一条 TCP 连接上的 B 仍可用原句柄读写�
 ```
 
 只在收到 `smb_dedicated_candidate_staged review_required not_applied` 后继续。
-这不是启动回执。先独立审核同目录的 `dedicated.candidate.json` 及权限，另存它的 SHA-256。
-以下命令输入该新摘要，再输入 `REVIEWED` 确认。只复核并显示替换参数，不会启动服务：
+先独立审核同目录的 `dedicated.candidate.json` 及权限，另存它的新摘要为 `CANDIDATE_SHA256`，
+并将该文件的绝对路径设为 `CANDIDATE`。用支持成对核对的版本比较原文件与候选：
 
-```bash
-(
-  export LC_ALL=C &&
-  set -o pipefail &&
-  (( UID == EUID && EUID != 0 )) &&
-  shopt -u nocasematch &&
-  unset -v happy_copy happy_pin happy_confirm &&
-  [[ $SMB_PROFILE =~ ^/[A-Za-z0-9._/-]{1,511}$ && $SMB_PROFILE != */ &&
-     $SMB_PROFILE != *//* && ! $SMB_PROFILE =~ /[.]{1,2}(/|$) &&
-     $REVIEWED_SHA256 =~ ^[a-f0-9]{64}$ ]] &&
-  happy_copy="${SMB_PROFILE%/*}/dedicated.candidate.json" &&
-  [[ "$happy_copy" != "$SMB_PROFILE" && -f "$happy_copy" && ! -L "$happy_copy" &&
-     -f "$SMB_PROFILE" && ! -L "$SMB_PROFILE" ]] &&
-  IFS= read -r -p 'SHA-256: ' happy_pin &&
-  [[ $happy_pin =~ ^[a-f0-9]{64}$ && "$happy_pin" != "$REVIEWED_SHA256" ]] &&
-  IFS= read -r -p 'REVIEWED: ' happy_confirm &&
-  [[ "$happy_confirm" == REVIEWED ]] &&
-  happy_match_pair() {
-    builtin printf '%s  %s\n' "$REVIEWED_SHA256" "$SMB_PROFILE" "$happy_pin" "$happy_copy" |
-      sha256sum --check --strict --status -
-  } &&
-  happy_match_pair &&
-  ./happy smb-profile-check --require-dedicated-account-transports \
-    --profile="$happy_copy" --data="$HAPPY_APP_DATA" \
-    --management-listen="$HAPPY_HTTPS_LISTEN" >&2 &&
-  happy_match_pair &&
-  builtin printf '%s=%q %s=%q\n' --smb-native-profile "$happy_copy" \
-    --smb-native-profile-sha256 "$happy_pin"
-)
+```sh
+./happy smb-profile-check --require-dedicated-account-transports --profile="$CANDIDATE" \
+  --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" \
+  --original-profile="$SMB_PROFILE" --original-sha256="$REVIEWED_SHA256" \
+  --candidate-sha256="$CANDIDATE_SHA256"
 ```
 
-检查失败或未输出两个参数就停止。成功后，手动用它们替换原启动命令中对应的参数，
-每项只保留一次，保留原 HTTPS 设置、数据目录和监听地址。不要在启动时重新计算摘要。
+`smb_dedicated_pair_matches approval_not_checked listeners_not_checked` 只表示两份文件、
+摘要及工作区匹配，候选只改了连接模式。它不确认所有者授权、监听状态或已生效。
+不支持成对核对的旧程序应停在独立审核步骤，不要把单文件检查当成成对通过。
+核对通过并由所有者确认后，手动替换原启动命令里的 `--smb-native-profile` 和
+`--smb-native-profile-sha256`，使用上述新路径和新摘要，每项只保留一次。保留原
+HTTPS、数据目录及监听地址。不要在启动时重新计算摘要。
 原配置保留，可在停服后用原文件和它自己的摘要恢复；不会自动回退。
 若本机不支持安全创建候选，可手工审核另一份私有副本，只在顶层添加
 `"dedicatedAccountTransports": true`，离线检查后再启动。遇到不确定结果不要覆盖重试。

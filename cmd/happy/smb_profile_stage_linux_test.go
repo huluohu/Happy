@@ -244,3 +244,101 @@ func TestSMBStageDedicatedSuspension(t *testing.T) {
 		})
 	}
 }
+
+func TestSMBDedicatedPairReadback(t *testing.T) {
+	root := t.TempDir()
+	data, shared, private := filepath.Join(root, "data"), filepath.Join(root, "share"), filepath.Join(root, "private")
+	for _, path := range []string{data, shared, private} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path string, v any) string {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil || os.WriteFile(path, raw, 0600) != nil {
+			t.Fatal("fixture")
+		}
+		return fmt.Sprintf("%x", sha256.Sum256(raw))
+	}
+	cred, second := filepath.Join(private, "primary"), filepath.Join(private, "alternate")
+	for path, name := range map[string]string{cred: "main-reader", second: "old-reader"} {
+		write(path, map[string]string{"username": name, "password": "synthetic-private-credential-0123456789"})
+	}
+	write(filepath.Join(shared, "owned.bin"), "test")
+	old := core.NativeSMBProfile{Version: 2, Directory: shared, CredentialFile: cred, ReaderCredentialFiles: []string{second}, Port: 14445, SuspendedAccounts: []string{"old-reader"}}
+	original, copyPath := filepath.Join(private, "original.json"), filepath.Join(private, "after.candidate.json")
+	before := write(original, old)
+	next := old
+	next.DedicatedAccountTransports = true
+	after := write(copyPath, next)
+	args := []string{"--profile=" + copyPath, "--data=" + data, "--management-listen=127.0.0.1:16666", "--require-dedicated-account-transports", "--original-profile=" + original, "--original-sha256=" + before, "--candidate-sha256=" + after}
+	check := func(ok bool, a []string) {
+		t.Helper()
+		var out bytes.Buffer
+		err := runSMBProfileCheck(t.Context(), a, &out)
+		if ok {
+			if err != nil || out.String() != "smb_dedicated_pair_matches approval_not_checked listeners_not_checked\n" {
+				t.Fatal("expected readback only", err)
+			}
+		} else if err == nil || out.Len() != 0 {
+			t.Fatal("accepted wrong pair")
+		}
+	}
+	check(true, args)
+	for i := 3; i < len(args); i++ {
+		check(false, append(append([]string{}, args[:i]...), args[i+1:]...))
+		check(false, append(append([]string{}, args...), args[i]))
+	}
+	for i, replacement := range map[int]string{0: "--profile=" + original, 4: "--original-profile=" + private + "/./original.json", 5: "--original-sha256=" + after, 6: "--candidate-sha256="} {
+		changed := append([]string{}, args...)
+		changed[i] = replacement
+		check(false, changed)
+	}
+	for _, modify := range []func(*core.NativeSMBProfile){
+		func(v *core.NativeSMBProfile) { v.Port++ },
+		func(v *core.NativeSMBProfile) { v.SuspendedAccounts = []string{"main-reader"} },
+		func(v *core.NativeSMBProfile) { v.CredentialFile, v.ReaderCredentialFiles = second, []string{cred} },
+		func(v *core.NativeSMBProfile) { v.Version = 1; v.SuspendedAccounts = nil },
+	} {
+		different := next
+		modify(&different)
+		args[6] = "--candidate-sha256=" + write(copyPath, different)
+		check(false, args)
+	}
+	old.Version = 1
+	old.SuspendedAccounts = nil
+	next = old
+	next.DedicatedAccountTransports = true
+	args[5] = "--original-sha256=" + write(original, old)
+	args[6] = "--candidate-sha256=" + write(copyPath, next)
+	check(true, args)
+	for _, path := range []string{original, copyPath} {
+		a, held, err := core.OpenNativeSMBStartup(original, data, "16666")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		b, other, err := core.OpenNativeSMBStartup(copyPath, data, "16666")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Close()
+		matches := func() bool {
+			return held.DedicatedCandidateMatches(a, strings.TrimPrefix(args[5], "--original-sha256="), other, b, strings.TrimPrefix(args[6], "--candidate-sha256="))
+		}
+		if !matches() {
+			t.Fatal("unmodified pair")
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil || os.Rename(path, path+".previous") != nil || os.WriteFile(path, raw, 0600) != nil {
+			t.Fatal("fixture replacement")
+		}
+		if matches() {
+			t.Fatal("accepted equal-byte replacement during comparison")
+		}
+	}
+	if entries, err := os.ReadDir(data); err != nil || len(entries) != 0 {
+		t.Fatal("app state touched")
+	}
+}

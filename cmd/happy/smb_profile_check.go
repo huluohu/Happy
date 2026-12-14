@@ -21,7 +21,7 @@ var errSMBProfileCheckUsage = errors.New("smb_profile_check_usage")
 // runSMBProfileCheck uses the same admission as native startup, without
 // touching identity state, binding a port or enrolling any live account.
 func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error {
-	if len(args) < 3 || len(args) > 5 {
+	if len(args) < 3 || (len(args) > 5 && len(args) != 7) {
 		return errSMBProfileCheckUsage
 	}
 	requireDedicated, requireSuspended := false, false
@@ -52,7 +52,7 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 				return errSMBProfileCheckUsage
 			}
 			expectedAccounts = int(value[0] - '0')
-		case "--profile", "--data", "--management-listen":
+		case "--profile", "--data", "--management-listen", "--original-profile", "--original-sha256", "--candidate-sha256":
 			values[name] = value
 		default:
 			return errSMBProfileCheckUsage
@@ -62,7 +62,15 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 		return errSMBProfileCheckUsage
 	}
 	data, address := values["--data"], values["--management-listen"]
-	if len(values) != 3 || !filepath.IsAbs(data) || filepath.Clean(data) != data || !validManagementAddress(address) {
+	pair := len(args) == 7
+	if pair {
+		if len(values) != 6 || !requireDedicated || requireSuspended || expectedAccounts != 0 {
+			return errSMBProfileCheckUsage
+		}
+	} else if len(values) != 3 || values["--original-profile"] != "" || values["--original-sha256"] != "" || values["--candidate-sha256"] != "" {
+		return errSMBProfileCheckUsage
+	}
+	if !filepath.IsAbs(data) || filepath.Clean(data) != data || !validManagementAddress(address) {
 		return errSMBProfileCheckUsage
 	}
 	// A local operator supplies one exact account on a private pipe, never
@@ -79,6 +87,9 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 		}
 	}
 	_, port, _ := net.SplitHostPort(address)
+	if pair {
+		return checkSMBDedicatedPair(ctx, values, data, port, out)
+	}
 	var profile core.NativeSMBProfile
 	var ready *preparedNativeSMB
 	var err error
@@ -129,5 +140,37 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 	}
 	_, err = fmt.Fprintf(out, "smb_profile_snapshot_verified shares=%d accounts=%d%s listeners_not_checked\n",
 		shares, ready.accountCount, transport)
+	return err
+}
+
+// Hold both profile identities across the ordinary offline snapshot. No
+// listener, owner approval, startup selection or persistent receipt is created.
+func checkSMBDedicatedPair(ctx context.Context, values map[string]string, data, port string, out io.Writer) error {
+	old, source, err := core.OpenNativeSMBStartup(values["--original-profile"], data, port)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	next, candidate, err := core.OpenNativeSMBStartup(values["--profile"], data, port)
+	if err != nil {
+		return err
+	}
+	defer candidate.Close()
+	matches := func() bool {
+		return source.DedicatedCandidateMatches(old, values["--original-sha256"], candidate, next, values["--candidate-sha256"])
+	}
+	if ctx.Err() != nil || !matches() {
+		return errors.New("smb_native_profile_invalid")
+	}
+	ready, err := prepareManagedNativeSMB(ctx, next)
+	if err != nil {
+		return err
+	}
+	defer ready.workspace.close()
+	defer clear(ready.watch.key[:])
+	if !ready.watch.current(ctx) || !matches() || ctx.Err() != nil {
+		return errors.New("smb_native_profile_invalid")
+	}
+	_, err = fmt.Fprintln(out, "smb_dedicated_pair_matches approval_not_checked listeners_not_checked")
 	return err
 }
