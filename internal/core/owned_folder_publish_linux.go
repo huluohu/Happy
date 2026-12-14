@@ -26,6 +26,12 @@ func (c *LocalIdentity) folderRegistrationStagesClear(allowed string) bool {
 	if info, e := dir.Stat(); e != nil || !os.SameFile(c.directoryInfo, info) {
 		return false
 	}
+	return scanFolderEnrollmentNames(dir, func(name string) bool {
+		return name == allowed || !strings.HasPrefix(name, folderRegistrationPrefix)
+	})
+}
+
+func scanFolderEnrollmentNames(dir *os.File, accept func(string) bool) bool {
 	remaining := 65536
 	for {
 		names, e := dir.Readdirnames(64)
@@ -34,7 +40,7 @@ func (c *LocalIdentity) folderRegistrationStagesClear(allowed string) bool {
 			return false
 		}
 		for _, name := range names {
-			if name != allowed && strings.HasPrefix(name, folderRegistrationPrefix) {
+			if !accept(name) {
 				return false
 			}
 		}

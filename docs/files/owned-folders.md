@@ -13,6 +13,22 @@
 
 Linux 上若出现 `folders_enrollment_existing_or_incomplete`，保持服务停止，先只读核对应用数据目录中的隐藏项 `.folders-enrollment-*`、正式登记文件 `file-folders-enrolled-v1.json` 和原文件库所在位置。遗留的暂存项即使与登记内容一致也不能作为成功凭据。原样保留应用目录和文件库（若有独立挂载，连同原挂载一起保留），不要删除暂存项、重新登记或用备份检查命令认领它们。
 
+在 Linux 上，保持 Happy 停止，以原运行用户执行以下只读检查（`--data` 后用空格，传入应用目录的绝对路径）：
+
+```sh
+happy folders-enrollment-inspect --data /实际应用数据目录
+```
+
+检查只查看应用目录里的登记项，不读登记内容、不访问文件盘，也不创建锁。请看 JSON 中的 `status`，不要用退出码判断登记成功：
+
+- `pending_stage_present`：看到单个暂存项，未看到正式登记。不能据此判断文件盘尚未写入。
+- `conflicting_stage`：多个暂存项，或暂存项与正式登记同时存在。
+- `registration_present`：看到正式登记文件。未校验其内容或文件库。
+- `no_registration_observed`：未看到登记或暂存项，不能据此判断文件库为空。
+- `unverified`：锁缺失、忙碌、权限不符、检查期间状态改变或无法可靠检查。核对运行用户、原目录和服务状态，切勿手工创建锁。
+
+这项检查不签发登记回执，也不授权启动、恢复或再次登记。发现暂存项时请按上文原样保留现场。
+
 容器、NAS 和软路由不在本流程的已验收范围。
 
 ## 移动目录

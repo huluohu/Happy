@@ -116,6 +116,12 @@ func nativeSMBPinArgsValid(args []string, profile, pin string) bool {
 }
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == folderInspectCommand {
+		return runFolderEnrollmentInspect(os.Args[2:], os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], folderInspectCommand) {
+		return errFolderInspectUsage
+	}
 	if slices.Contains(os.Args[1:], "--native-restart-inspect-v2") {
 		if len(os.Args) != 2 {
 			return fmt.Errorf("native_restart_arguments_invalid")
