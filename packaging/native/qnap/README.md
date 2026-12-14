@@ -533,6 +533,13 @@ applies even if the existing package lives on a different volume. It leaves
 both persistent roots untouched and does not start, stop, or remove a service.
 There is no in-place upgrade path with this guard.
 
+An interrupted install is not an upgrade. The guarded installer refuses
+a retained `.list` or `.oldlist` before extraction, including dangling
+links. After extraction it accepts the new inventory but refuses any
+`.oldlist` before registration. It does not prune files from an older
+inventory. Preserve the partial package and both external directories
+for review rather than deleting a list and retrying.
+
 This check runs inside the generated `qinstall.sh`, before its
 package-tree mutations. It does not lock the QTS manager or establish
 package identity across concurrent installs. The outer vendor wrapper may

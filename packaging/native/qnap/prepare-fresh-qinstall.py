@@ -677,11 +677,30 @@ def guard_control_paths(vendor):
     return vendor
 
 
+# The fresh profile cannot have an earlier file inventory. Never convert
+# one to .oldlist, append to a retained .list or run upgrade-only pruning.
+UPGRADE_LIST = (b"\tif [ -f $SYS_QPKG_DIR/.list ]; then\n"
+                b"\t\t$CMD_SORT -r $SYS_QPKG_DIR/.list > $SYS_QPKG_DIR/.oldlist\n"
+                b"\t\t$CMD_RM $SYS_QPKG_DIR/.list\n\tfi\n")
+
+
+def guard_fresh_lists(vendor):
+    no_old = b'    [ ! -e "$SYS_QPKG_DIR/.oldlist" ] && [ ! -L "$SYS_QPKG_DIR/.oldlist" ] || exit 1\n'
+    no_lists = no_old + b'    [ ! -e "$SYS_QPKG_DIR/.list" ] && [ ! -L "$SYS_QPKG_DIR/.list" ] || exit 1\n'
+    install = b"\ninstall(){\n"
+    for before, after in ((UPGRADE_LIST, no_lists), (install, install + no_lists),
+                          (b"\n\tremove_obsolete_files\n", b"\n" + no_old)):
+        QDK.need(vendor.count(before) == 1, "unexpected QDK upgrade inventory flow")
+        vendor = vendor.replace(before, after, 1)
+    return vendor
+
+
 def patch_approved(vendor, guard):
     QDK.need(QDK.digest(vendor) == INSTALLER_SHA256, "vendor installer is not the exact QDK 2.5.4 input")
     vendor = guard_status_read(guard_firmware_read(vendor))
     cooked = guard_unregistration(guard_callback_results(guard_registration(insert_guard(vendor, guard))))
     cooked = guard_removal_writer(guard_local_actor(guard_removal_tree(cooked)))
+    cooked = guard_fresh_lists(cooked)
     return guard_control_paths(guard_removal_service(cooked))
 
 

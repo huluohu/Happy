@@ -17,6 +17,57 @@ def run(source):
 
 
 class Callbacks(unittest.TestCase):
+    def test_fresh_only_never_uses_upgrade_lists(self):
+        source = (b"\ninit(){\n" + guard.UPGRADE_LIST + b"}\n"
+                  b"install(){\n\techo extract\n}\n"
+                  b"post_install(){\n\tremove_obsolete_files\n\techo register\n}\n")
+        for bad in (source * 2, source.replace(b"remove_obsolete_files", b"other")):
+            with self.assertRaises(ValueError):
+                guard.guard_fresh_lists(bad)
+        checked = guard.guard_fresh_lists(source)
+        self.assertNotIn(b"remove_obsolete_files", checked)
+        self.assertNotIn(b"$CMD_RM", checked)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            package = root/"Happy"
+            package.mkdir()
+            old = package/".oldlist"
+            current = package/".list"
+            for name in ("state", "library", "other-package"):
+                (root/name).mkdir()
+                (root/name/"keep").write_bytes(name.encode())
+
+            def check(command, expected, ok=False):
+                result = subprocess.run(["/bin/sh"], input=checked + command,
+                    env={"PATH": "/bin:/usr/bin", "SYS_QPKG_DIR": str(package)},
+                    capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
+                self.assertEqual(result.stdout, expected)
+                for name in ("state", "library", "other-package"):
+                    self.assertEqual((root/name/"keep").read_bytes(), name.encode())
+
+            check(b"init; install\n", b"extract\n", True)
+            current.write_bytes(b"bin/happy\n")
+            check(b"post_install\n", b"register\n", True)
+            check(b"init; echo continued\n", b"")
+            check(b"install\n", b"")
+            for kind in ("file", "dangling", "alias", "directory"):
+                with self.subTest(kind=kind):
+                    if kind == "file":
+                        old.write_bytes(b"bin/previous\n")
+                    elif kind == "directory":
+                        old.mkdir()
+                    else:
+                        old.symlink_to(root/("state/keep" if kind == "alias" else "missing"))
+                    stamp = old.lstat()
+                    check(b"post_install\n", b"")
+                    current.unlink()
+                    check(b"init; echo continued\n", b"")
+                    check(b"install\n", b"")
+                    self.assertEqual(old.lstat().st_ctime_ns, stamp.st_ctime_ns)
+                    current.write_bytes(b"bin/happy\n")
+                    old.rmdir() if kind == "directory" else old.unlink()
+
     def test_missing_or_failed_review_does_not_settle_via_cd(self):
         for hook in (b"", b"pkg_pre_install(){ return 37; }\n",
                      b"pkg_pre_install(){ return 0; }\n"):
