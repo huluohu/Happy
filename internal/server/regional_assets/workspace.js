@@ -615,6 +615,9 @@
             scheduleMutation=true;
             scheduleStatusRead=null;
             baiduScheduleKnown=false;
+            // The grant can change while Forget is pending. Re-read the
+            // saved pair and local authority before allowing a fresh choice.
+            restorePending=true;
             presetGeneration++;
             schedulePick++;
             baiduEditing=false;
@@ -624,8 +627,11 @@
             if(choose)choose.hidden=true;
             let acknowledged=false;
             try{
-              const receipt=await(await req(provider,"pair-preset/forget",{id:p.id})).json();
-              acknowledged=receipt?.preset===null&&Object.keys(receipt).length===1;
+              const reply=await req(provider,"pair-preset/forget",{id:p.id});
+              if(reply.status===200&&!reply.redirected){
+                const receipt=await reply.json();
+                acknowledged=receipt?.preset===null&&Object.keys(receipt).length===1;
+              }
             }catch{ /* Lost replies and directory sync failure are both uncertain. */ }
             finally{
               scheduleMutation=false;

@@ -941,7 +941,11 @@ async function scenario(kind){
       assert.deepEqual(JSON.parse(init.body),{id:a});
       if(forgetting)return new Promise((resolve,reject)=>{releaseForget=()=>{
         record=kind==="cold-forget-replaced"?updated:null;
-        if(kind==="cold-forget-lost")reject(Error("reply lost"));
+        if(kind==="cold-forget-grant")grant=grantA;
+        if(kind==="cold-forget-offline")failStatus=true;
+        if(kind==="cold-forget-accepted")resolve({...result({preset:null}),status:202});
+        else if(kind==="cold-forget-redirect")resolve({...result({preset:null}),redirected:true});
+        else if(kind==="cold-forget-lost")reject(Error("reply lost"));
         else resolve(result({preset:kind==="cold-forget-replaced"?updated:null}));
       };});
       record=null;
@@ -3603,7 +3607,22 @@ async function scenario(kind){
         assert.equal(button("start"),null);
         assert.equal(!!button("use"),kind==="cold-forget-replaced");
         if(kind==="cold-forget-replaced")assert.match(button("paused").textContent,/new folder/);
-        if(kind==="cold-forget-lost"||kind==="cold-forget-replaced")assert.equal(feedback.textContent,env.window.happyRegionalTranslate("baiduPresetForgetUnconfirmed"));
+        if(["cold-forget-lost","cold-forget-replaced","cold-forget-accepted","cold-forget-redirect"].includes(kind))
+          assert.equal(feedback.textContent,env.window.happyRegionalTranslate("baiduPresetForgetUnconfirmed"));
+        else assert.notEqual(feedback.textContent,env.window.happyRegionalTranslate("baiduPresetForgetUnconfirmed"));
+        if(kind==="cold-forget-grant"){
+          assert.equal(button("choose").hidden,true,"a replacement grant must not inherit a fresh destination");
+          assert.ok(panel.querySelector("[data-baidu-preset-reload]")?.isConnected);
+        }else if(kind==="cold-forget-offline"){
+          assert.equal(button("choose").hidden,true);
+          const retry=panel.querySelector("[data-baidu-preset-recheck]");
+          assert.ok(retry?.isConnected);
+          failStatus=false;
+          await retry.click();
+          assert.deepEqual(postRoutes(),expected,"refresh cannot repeat Forget or resume a saved job");
+          assert.equal(button("start"),null);
+          assert.equal(button("choose").hidden,false);
+        }else if(kind==="cold-forget-ok")assert.equal(button("choose").hidden,false);
         assert.deepEqual(unexpected,[]);
         return;
       }
@@ -4599,7 +4618,7 @@ test("Baidu stale poll cannot release the status slot of the stop that replaced 
   stopWhileReading:true,holdStoppedRead:true,after:{...completedPair,state:"stopped"},
 }));
 
-for(const mode of ["ok","lost","replaced","hashing"])
+for(const mode of ["ok","lost","replaced","hashing","accepted","redirect","grant","offline"])
   test("Baidu Forget retires saved launch and reads back without replay: "+mode,()=>scenario("cold-forget-"+mode));
 test("Baidu reauthorization retires the old Forget control and starts only the reviewed saved pair",()=>scenario("cold-app-saved-restart"));
 
