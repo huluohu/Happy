@@ -187,7 +187,7 @@ class NativeDistribution(unittest.TestCase):
 
     def export(self, source='https://github.com/example/happy', *, replace_amd64=False, oci=False,
                damage=None, wrong_arch=False, scratch_on_output=False, omit_on_arm=False, frp_dir=None, bundled=None,
-               cross_layers=False, late_damage=None, on_arm=None, alias=None, adjust_time=None):
+               cross_layers=False, late_damage=None, on_arm=None, alias=None, adjust_time=None, transferred=None):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
         build.__globals__['ROOT'] = self.root
@@ -245,6 +245,10 @@ class NativeDistribution(unittest.TestCase):
             swapped.update({a['digest']: b, b['digest']: a})
 
         def builder(argv, **kwargs):
+            if transferred is not None and argv[:4] == ['sh', 'scripts/go.sh', 'version', '-m']:
+                path = Path(argv[4])
+                self.assertIn(path, [Path(p['path']) for p in self.products.values()])
+                return subprocess.CompletedProcess(argv, 0, self.metadata[path])
             if argv[:3] != ['docker', 'buildx', 'build']:
                 return run(argv, **kwargs)
             arch = argv[argv.index('--platform') + 1].split('/')[1]
@@ -292,6 +296,8 @@ class NativeDistribution(unittest.TestCase):
                         '0.0.0.0:16666', '-password-policy', '/var/lib/happy/password-policy.json'],
             }, rootfs=dict(type='layers', diff_ids=['sha256:' + hashlib.sha256(top.getvalue()).hexdigest()]))
             layers = {'top.tar': top.getvalue()}
+            if transferred is not None:
+                layers = {'top.tar.gz': gzip.compress(top.getvalue())}
             if oci:
                 base = io.BytesIO()
                 tar(base, {'etc/os-release': b'local test input'})
@@ -336,8 +342,79 @@ class NativeDistribution(unittest.TestCase):
         with (patch.dict(tool['NATIVE'], verified_program=product),
               patch.object(subprocess, 'run', builder),
               patch.object(tempfile, 'TemporaryFile', context_file)):
-            result = build('v1', self.rev, 'example/happy', oci_layout=oci, frp_archives=frp_dir)
+            result = build('v1', self.rev, 'example/happy', oci_layout=oci, frp_archives=frp_dir,
+                           transferred_products=transferred)
         return result, calls
+
+    @linux_oci
+    def test_transfer_from_another_checkout(self):
+        tool = runpy.run_path(str(TOOL))
+        native = tool['NATIVE']
+        source = native['source_identity'](self.root)
+        self.metadata, pins, records = {}, [], {}
+        for arch, item in self.products.items():
+            local = Path(item['path'])
+            raw = local.read_bytes().ljust(64, b'\0')
+            local.write_bytes(raw)
+            historical = self.root / 'gone' / local.relative_to(self.root)
+            self.assertFalse(historical.exists())
+            settings = dict(GOOS='linux', GOARCH=arch, CGO_ENABLED='0', vcs='git',
+                            **{'vcs.modified':'false', 'vcs.revision':self.rev},
+                            **({'GOAMD64':'v1'} if arch == 'amd64' else {'GOARM64':'v8.0'}))
+            compiler = 'go' + (ROOT / '.go-version').read_text().strip()
+            self.metadata[local] = (str(local) + ': ' + compiler + '\n\tpath\thappy.local/happy/cmd/happy\n'
+                                    + ''.join(f'\tbuild\t{k}={v}\n' for k,v in settings.items()))
+            item['sha256'] = hashlib.sha256(raw).hexdigest()
+            record = dict(format='happy-native-build-verification-v2', kind='product',
+                          scope='compile-and-metadata-only', **source, exit=0, path=str(historical),
+                          command=['sh', 'scripts/go.sh', 'build', '-trimpath', '-buildvcs=true',
+                                   '-ldflags', '-s -w', '-o', str(historical), './cmd/happy'],
+                          sha256=item['sha256'], size=len(raw), goVersion=compiler,
+                          buildSettings=settings, environment=native['target_environment']('linux', arch),
+                          webDistSHA256='1'*64)
+            path = native['record_path'](self.root, 'v1', arch, 'product')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(json.dumps(record).encode())
+            pins.append(hashlib.sha256(path.read_bytes()).hexdigest())
+            records[arch] = path
+
+        out = self.root / 'bin/packages/happy-docker-v1'
+        approved = ','.join(pins)
+        with self.assertRaisesRegex(ValueError, 'another artifact'):
+            native['verified_program'](self.root, 'v1', 'amd64', 'product', source)
+        for wrong in (pins[0], ','.join(reversed(pins)), pins[0] + ',' + 'b'*64):
+            with self.assertRaises(ValueError):
+                self.export(transferred=wrong)
+            self.assertFalse(out.exists())
+        arm = records['arm64']
+        original = arm.read_bytes()
+        for field, value in (('sourceCommit','c'*40), ('sourceTree','d'*40), ('webDistSHA256','e'*64),
+                             ('sha256','f'*64), ('path','/unrelated/happy')):
+            arm.write_bytes(json.dumps(dict(json.loads(original), **{field:value})).encode())
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.export(transferred=pins[0] + ',' + hashlib.sha256(arm.read_bytes()).hexdigest())
+            self.assertFalse(out.exists())
+        arm.write_bytes(original)
+        binary = Path(self.products['arm64']['path'])
+        saved = binary.read_bytes()
+        binary.write_bytes(Path(self.products['amd64']['path']).read_bytes())
+        with self.assertRaisesRegex(ValueError, 'binary hash/size differs'):
+            self.export(transferred=approved)
+        binary.write_bytes(saved)
+        self.assertFalse(out.exists())
+
+        def replace_after_checks(_):
+            temp = arm.with_suffix('.new')
+            temp.write_bytes(original)
+            temp.replace(arm)
+
+        with self.assertRaisesRegex(ValueError, 'Transferred input changed'):
+            self.export(transferred=approved, on_arm=replace_after_checks)
+        self.assertFalse(out.exists())
+        pair, calls = self.export(transferred=approved)
+        self.assertEqual(calls, ['amd64', 'arm64'])
+        self.assertEqual(pair['binaries'], {a:p['sha256'] for a,p in self.products.items()})
+        self.assertEqual(json.loads((out/'docker-pair.json').read_bytes()), pair)
 
     def test_explicit_frp_pair_is_checked_before_buildx_and_separated(self):
         folder = self.root / 'bin/frp'

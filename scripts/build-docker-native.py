@@ -262,7 +262,7 @@ def exclusive_publisher():
     return publish
 
 
-def build(version, revision, repository, *, oci_layout=False, frp_archives=None):
+def build(version, revision, repository, *, oci_layout=False, frp_archives=None, transferred_products=None):
     source = NATIVE['source_identity'](ROOT)
     require(source['sourceCommit'] == revision, 'checkout must match the requested revision')
     plan = PLANNER['plan'](ROOT, revision, repository)
@@ -273,8 +273,17 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None)
     tree = PLANNER['git'](ROOT, 'rev-parse', '--verify', revision + '^{tree}').strip().decode('ascii')
     require(source['sourceTree'] == tree, 'native source tree differs from the selected Docker commit')
     # Validate BOTH build records, ELF machines, Go targets and VCS stamps before invoking Buildx.
-    products = {arch: NATIVE['verified_program'](ROOT, version, arch, 'product', source)
-                for arch in PLANNER['ARCHES']}
+    transfer = None
+    if transferred_products is None:
+        products = {arch: NATIVE['verified_program'](ROOT, version, arch, 'product', source)
+                    for arch in PLANNER['ARCHES']}
+    else:
+        require(sys.platform == 'linux', 'Transferred products require private Linux staging')
+        # Use the same closed record and local ELF checks as the native
+        # OpenWrt handoff. Never access the recorded producer paths.
+        transfer = NATIVE['OpenWrtProducts'](ROOT, version, source, transferred_products)
+        products = {arch: transfer.product(arch) for arch in PLANNER['ARCHES']}
+        require(None not in transfer.web_pins, 'Expected both transferred web input digests')
     archives = reviewed_frp(frp_archives) if frp_archives is not None else None
     output = ROOT / 'bin/packages' / ('happy-docker-' + version)
     if oci_layout or sys.platform == 'linux':
@@ -287,6 +296,8 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None)
             stage = Path(private) / 'pair'
             result = export_pair(stage, revision, source, products, plan, publish=output,
                                  archives=archives, oci_layout=oci_layout)
+            if transfer is not None:
+                transfer.check()
             publish(stage, output)
             return result
     return export_pair(output, revision, source, products, plan, archives=archives)
@@ -369,12 +380,17 @@ if __name__ == '__main__':
     p.add_argument('--frp-archives', type=Path, action='append', metavar='DIR',
                    help='absolute directory of read-only official frp_0.72.0_linux_{amd64,arm64}.tar.gz; '
                         'disable network for RUN steps only, not pinned base image resolution')
+    p.add_argument('--transferred-products', action='append', metavar='AMD64_SHA256,ARM64_SHA256',
+                   help='Linux: independent pins of the two original product JSON records copied with the programs')
     args = p.parse_args()
+    if args.transferred_products is not None and len(args.transferred_products) != 1:
+        p.error('supply --transferred-products only once')
     if args.frp_archives is not None and len(args.frp_archives) != 1:
         p.error('supply --frp-archives only once')
     try:
         pair = build(args.version, args.revision, args.repository, oci_layout=args.oci_layout,
-                     frp_archives=args.frp_archives[0] if args.frp_archives else None)
+                     frp_archives=args.frp_archives[0] if args.frp_archives else None,
+                     transferred_products=args.transferred_products[0] if args.transferred_products else None)
         print(json.dumps(pair, sort_keys=True))
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, EOFError, subprocess.SubprocessError, tarfile.TarError) as e:
         p.exit(1, f'Native Docker export failed: {e}\n')

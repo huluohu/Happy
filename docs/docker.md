@@ -202,6 +202,29 @@ python3 -B scripts/build-docker-native.py --version "$VERSION" \
 `docker-pair.json` 后才可作为一对使用。已有目录不会被覆盖。清单核对的是程序字节、架构及默认启动配置，
 不表示镜像已试运行或正式发布。
 
+### 在另一台 Linux 构建机封装同一对原生程序
+
+如果原生构建机没有 Buildx，可在**同一仓库、同一提交的干净检出**中封装。原机先完成
+`sh scripts/package.sh --linux-only "$VERSION"`。只把下面四个普通文件按原相对路径复制到新构建机，
+不要编辑记录里的原机路径，也不要复制覆盖目标上的现有文件：
+
+- `bin/packages/happy-$VERSION-linux-amd64/happy` 与 `bin/packages/happy-$VERSION-linux-arm64/happy`
+- `bin/packages/native-evidence/happy-$VERSION/amd64-product.json` 与同目录的 `arm64-product.json`
+
+分别从独立核准的发布记录取得两份 **product.json** 的 SHA-256，按 amd64、arm64 排列。
+这不是压缩包或程序的摘要。新机需要本项目指定的 Go（仅读取程序元数据）、Git、Buildx、
+对应架构的构建能力和固定基础镜像及 FRP 来源。运行：
+
+```sh
+python3 -IB scripts/build-docker-native.py --version "$VERSION" \
+  --revision "$SOURCE_COMMIT" --repository huluohu/Happy \
+  --transferred-products "$AMD64_RECORD_SHA256,$ARM64_RECORD_SHA256"
+```
+
+两份记录必须携带相同的前端输入摘要，旧版无该字段的记录不能跨机使用。脚本只读取本机的
+程序和记录，重新核对二进制内容、架构、构建元数据和源码身份，不重新编译 Happy。
+核对失败不发布本次目录。生成归档后仍需按下节检查；不会自动加载、启动或推送镜像。
+
 ### 加载前核对无标签归档
 
 在同一目录放好 `docker-pair.json` 和两份原名 tar，`PAIR_DIR` 用绝对路径。用独立核准的清单 SHA-256、完整提交号和目标架构（`amd64` 或 `arm64`）离线检查：
