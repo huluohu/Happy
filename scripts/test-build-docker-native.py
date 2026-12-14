@@ -97,7 +97,8 @@ class NativeSelection(unittest.TestCase):
         command = [sys.executable, '-IB', str(TOOL), '--version', 'v1',
                    '--revision', 'a' * 40, '--repository', 'example/happy',
                    '--frp-archives', '/approved/frp',
-                   '--transferred-products', '1' * 64 + ',' + '2' * 64]
+                   '--transferred-products', '1' * 64 + ',' + '2' * 64,
+                   '--portable-archives', '5' * 64 + ',' + '6' * 64]
 
         def invoke(extra):
             with tempfile.TemporaryDirectory() as empty:
@@ -109,7 +110,8 @@ class NativeSelection(unittest.TestCase):
         self.assertIn('git', single.stderr)
         for flag, replacement in (('--version', 'v2'), ('--revision', 'b' * 40),
                                   ('--repository', 'other/happy'), ('--frp-archives', '/other/frp'),
-                                  ('--transferred-products', '3' * 64 + ',' + '4' * 64)):
+                                  ('--transferred-products', '3' * 64 + ',' + '4' * 64),
+                                  ('--portable-archives', '7' * 64 + ',' + '8' * 64)):
             for value in (command[command.index(flag) + 1], replacement):
                 with self.subTest(flag=flag, value=value):
                     result = invoke([flag + '=' + value])
@@ -580,6 +582,103 @@ class NativeDistribution(unittest.TestCase):
         Path(self.products['amd64']['path']).write_bytes(b'changed')
         invoke(approved, 1)
         self.assertFalse((self.root / 'bin/packages/happy-docker-v1').exists())
+
+    @unittest.skipUnless(sys.platform == 'linux', 'transferred programs require Linux')
+    def test_portable_transfer_cli(self):
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        for name in (TOOL.name, 'native-packages.py', 'plan-docker-release.py', 'verify-platform-cohort.py'):
+            shutil.copyfile(ROOT / 'scripts' / name, scripts / name)
+        shutil.copyfile(ROOT / '.go-version', self.root / '.go-version')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'receiver')
+        self.rev = self.git('rev-parse', 'HEAD')
+        _, source, pins, records = self.make_product_records(transferred=True)
+        paths = [Path(p['path']) for p in self.products.values()]
+        packages = self.root / 'bin/packages'
+        blobs = [p.read_bytes() for p in paths]
+        for path in paths:
+            path.unlink()
+        go, run = str(Path(sys.executable).resolve()), subprocess.run
+        def reader(argv, **kwargs):
+            if argv[0] == 'git':
+                return run(argv, **kwargs)
+            self.assertEqual(argv[0], go)
+            if argv[1:] == ['env', 'GOVERSION']:
+                return subprocess.CompletedProcess(argv, 0, b'go' + (ROOT / '.go-version').read_bytes())
+            self.assertEqual(argv[1:3], ['version', '-m'])
+            program = Path(argv[3])
+            self.assertTrue(program.is_relative_to(packages))
+            original = next(p for p in paths if p.parent.name == program.parent.name)
+            if change and original == paths[1]:
+                change.pop()()
+            return subprocess.CompletedProcess(argv, 0, self.metadata[original])
+
+        def pack(index, fault=None):
+            name = paths[index].parent.name
+            path = packages / (name + '.tar.gz')
+            with tarfile.open(path, 'w:gz') as tar:
+                prefix = name if fault != 'version' else name.replace('v1', 'v2')
+                entry = tarfile.TarInfo(prefix + '/happy')
+                entry.mode = 0o644 if fault == 'mode' else 0o755
+                data = blobs[1-index] if fault == 'swapped' else blobs[index]
+                if fault == 'bytes':
+                    data += b'changed'
+                entry.size = len(data)
+                tar.addfile(entry, io.BytesIO(data))
+                if fault == 'duplicate':
+                    tar.addfile(entry, io.BytesIO(data))
+                if fault == 'link':
+                    other = tarfile.TarInfo(name + '/other')
+                    other.type, other.linkname = tarfile.SYMTYPE, 'happy'
+                    tar.addfile(other)
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+        def invoke(archives, code, record_pins=pins):
+            cmd = [str(scripts / TOOL.name), '--preflight-only', '--version', 'v1',
+                   '--revision', self.rev, '--repository', 'example/happy',
+                   '--portable-archives', ','.join(archives)]
+            if record_pins:
+                cmd.extend(['--transferred-products', ','.join(record_pins)])
+            before = [p.exists() for p in paths]
+            out, err = io.StringIO(), io.StringIO()
+            with (patch.object(sys, 'argv', cmd), patch.object(sys, 'stdout', out),
+                  patch.object(sys, 'stderr', err), patch.object(subprocess, 'run', reader),
+                  patch.object(shutil, 'which', return_value=go)):
+                if code:
+                    with self.assertRaises(SystemExit) as stop:
+                        runpy.run_path(cmd[0], run_name='__main__')
+                    self.assertEqual(stop.exception.code, code)
+                    self.assertEqual(out.getvalue(), '')
+                else:
+                    runpy.run_path(cmd[0], run_name='__main__')
+                    result = json.loads(out.getvalue())
+                    self.assertEqual(result['status'], 'transferred-inputs-only')
+                    self.assertEqual(result['tree'], source['sourceTree'])
+                    self.assertEqual(result['binaries'], {a: v['sha256'] for a, v in self.products.items()})
+            self.assertEqual(set(packages.iterdir()), original_files)
+            self.assertEqual([p.exists() for p in paths], before)
+
+        change = []
+        approved = [pack(0), pack(1)]
+        original_files = set(packages.iterdir())
+        invoke(approved, 0)
+        invoke(approved, 2, [])
+        invoke(approved, 1, pins[::-1])
+        invoke(approved[::-1], 1)
+        paths[0].write_bytes(blobs[0])
+        try:
+            invoke(approved, 1)
+            self.assertEqual(paths[0].read_bytes(), blobs[0])
+        finally:
+            paths[0].unlink()
+        arm = records['arm64']
+        change.append(lambda: arm.write_bytes(arm.read_bytes()))
+        invoke(approved, 1)
+        self.assertFalse(change)
+        for fault in ('version', 'swapped', 'bytes', 'duplicate', 'link', 'mode'):
+            with self.subTest(fault=fault):
+                invoke([approved[0], pack(1, fault)], 1)
 
     @linux_oci
     def test_transfer_from_another_checkout(self):

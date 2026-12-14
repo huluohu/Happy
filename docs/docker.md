@@ -248,6 +248,25 @@ python3 -IB scripts/build-docker-native.py --version "$VERSION" \
 程序和记录，重新核对二进制内容、架构、构建元数据和源码身份，不重新编译 Happy。
 核对失败不发布本次目录。生成归档后仍需按下节检查；不会自动加载、启动或推送镜像。
 
+### 只有 Linux 便携包和原始记录时
+
+若没有保留两份裸程序，可改用同一提交的两份 Linux 便携包。把原名
+`happy-$VERSION-linux-amd64.tar.gz` 和 `happy-$VERSION-linux-arm64.tar.gz`
+放在 `bin/packages/` 下；仍需上节两份未经改写的 `product.json`，不要在原路径混放裸程序。
+分别取得两份归档和两份记录的独立核准摘要，不要把原生服务安装包当作便携包。
+
+```sh
+python3 -IB scripts/build-docker-native.py --version "$VERSION" \
+  --revision "$SOURCE_COMMIT" --repository huluohu/Happy \
+  --transferred-products "$AMD64_RECORD_SHA256,$ARM64_RECORD_SHA256" \
+  --portable-archives "$AMD64_PORTABLE_SHA256,$ARM64_PORTABLE_SHA256" --preflight-only
+```
+
+核对期间只把归档中的指定程序和原始记录暂存到 `bin/packages/` 内的私有临时目录，
+不执行程序，也不展开其它文件。每份压缩包上限 96 MiB，展开的 tar 上限 128 MiB，
+程序上限 64 MiB。检查通过仅表示输入相符，并不验证便携包的所有附属文件。
+实际封装时去掉 `--preflight-only`；也可按上节指定 `--frp-archives`。
+
 ### 加载前核对无标签归档
 
 在同一目录放好 `docker-pair.json` 和两份原名 tar，`PAIR_DIR` 用绝对路径。用独立核准的清单 SHA-256、完整提交号和目标架构（`amd64` 或 `arm64`）离线检查：

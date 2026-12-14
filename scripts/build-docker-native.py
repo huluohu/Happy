@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Export two local Docker archives using the Linux programs produced by package.sh."""
 import argparse
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 PLANNER = runpy.run_path(str(ROOT / 'scripts/plan-docker-release.py'))
@@ -311,8 +313,92 @@ def exclusive_publisher():
     return publish
 
 
+def portable_program(raw, prefix):
+    # Only a pinned portable package's exact program becomes an input.
+    # Never extract archive paths, links or permissions onto the build host.
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    data = decoder.decompress(raw, (128 << 20) + 1)
+    require(decoder.eof and not decoder.unused_data and len(data) <= 128 << 20,
+            'Expected one bounded portable gzip stream')
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as tar:
+        seen = set()
+        target = prefix + '/happy'
+        for item in tar:
+            name = item.name
+            require(len(seen) < 10000 and name not in seen and str(Path(name)) == name
+                    and '..' not in Path(name).parts and (name.startswith(prefix + '/')
+                    or (name == prefix and item.isdir()))
+                    and (item.isdir() or item.isreg()) and not item.issparse(),
+                    'Unexpected portable member')
+            seen.add(name)
+        require(len(data) % 512 == 0 and len(data) >= tar.offset + 1024 and not any(memoryview(data)[tar.offset:]),
+                'Expected one complete portable tar archive')
+        require(target in seen and tar.getmember(target).mode & stat.S_IXUSR,
+                'Missing executable in portable archive')
+        with COHORT['select'](tar, target, 64 << 20) as member:
+            return member.read()
+
+
+def portable_transfer(scope, version, source, pins, approved):
+    NATIVE['package_request']([version])
+    archives, records = approved.split(','), pins.split(',')
+    hashes = archives + records
+    require(len(archives) == len(records) == 2 and len(set(hashes)) == 4
+            and all(re.fullmatch('[a-f0-9]{64}', pin) and pin != '0'*64 for pin in hashes),
+            'Expected distinct portable and product record pins in amd64,arm64 order')
+    packages = ROOT / 'bin/packages'
+    require(packages.resolve(strict=True) == packages, 'Expected canonical package inputs')
+    work = Path(scope.enter_context(tempfile.TemporaryDirectory(dir=packages, prefix='.happy-input-')))
+    originals, loose = {}, []
+    stamp = NATIVE['OpenWrtProducts'].stamp
+
+    def read(path, pin, limit):
+        before = stamp(path)
+        require(0 < before[2] <= limit, 'Unexpected transferred input size')
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(fd)
+            require((info.st_dev, info.st_ino, info.st_size) == before[:3], 'Input changed before read')
+            data = stream.read(info.st_size + 1)
+        require(len(data) == info.st_size and hashlib.sha256(data).hexdigest() == pin and stamp(path) == before,
+                'Portable input changed or unapproved')
+        originals[path] = before
+        return data
+
+    def unchanged():
+        require(all(stamp(path) == before for path, before in originals.items())
+                and all(not os.path.lexists(path) for path in loose), 'Portable inputs changed')
+
+    for arch, digest, receipt in zip(PLANNER['ARCHES'], archives, records):
+        prefix = f'happy-{version}-linux-{arch}'
+        program = packages / prefix / 'happy'
+        loose.append(program)
+        unchanged()
+        record = NATIVE['record_path'](ROOT, version, arch, 'product')
+        raw = read(record, receipt, 16 << 20)
+        binary = portable_program(read(packages / (prefix + '.tar.gz'), digest, 96 << 20), prefix)
+        for path, content in ((record, raw), (program, binary)):
+            dest = work / path.relative_to(ROOT)
+            dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with dest.open('xb') as out:
+                os.fchmod(out.fileno(), 0o600)
+                out.write(content)
+        del binary, content
+    unchanged()
+    return NATIVE['OpenWrtProducts'](work, version, source, pins), unchanged
+
+
 def build(version, revision, repository, *, oci_layout=False, frp_archives=None, transferred_products=None,
-          preflight_only=False):
+          preflight_only=False, portable_archives=None):
+    with ExitStack() as scope:
+        return build_pair(scope, version, revision, repository, oci_layout, frp_archives,
+                          transferred_products, preflight_only, portable_archives)
+
+
+def build_pair(scope, version, revision, repository, oci_layout, frp_archives,
+               transferred_products, preflight_only, portable_archives):
+    require(portable_archives is None or transferred_products is not None,
+            'Portable archives require original transfer record pins')
     if preflight_only:
         require(transferred_products is not None and not oci_layout, 'Expected transfer pins without OCI export')
     source = NATIVE['source_identity'](ROOT)
@@ -332,6 +418,7 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None,
                      for arch, product in products.items()}) == 1, 'Native product web input evidence differs')
 
     transfer = None
+    original_inputs = None
     if transferred_products is None:
         products = {arch: NATIVE['verified_program'](ROOT, version, arch, 'product', source)
                     for arch in PLANNER['ARCHES']}
@@ -340,16 +427,27 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None,
         require(sys.platform == 'linux', 'Transferred products require private Linux staging')
         # Use the same closed record and local ELF checks as the native
         # OpenWrt handoff. Never access the recorded producer paths.
-        transfer = NATIVE['OpenWrtProducts'](ROOT, version, source, transferred_products)
+        if portable_archives is None:
+            transfer = NATIVE['OpenWrtProducts'](ROOT, version, source, transferred_products)
+        else:
+            transfer, original_inputs = portable_transfer(scope, version, source, transferred_products,
+                                                         portable_archives)
         products = {arch: transfer.product(arch, offline_metadata=True) for arch in PLANNER['ARCHES']}
         require(None not in transfer.web_pins, 'Expected both transferred web input digests')
+    def check_transfer():
+        transfer.check()
+        if original_inputs is not None:
+            original_inputs()
+
     archives = reviewed_frp(frp_archives) if frp_archives is not None else None
+    if original_inputs is not None:
+        check_transfer()
     if preflight_only:
         # Check custody again after the potentially slow FRP read. This is
         # not a transferable release receipt; the build repeats every check.
         require(NATIVE['source_identity'](ROOT) == source and PLANNER['plan'](ROOT, revision, repository) == plan,
                 'Docker source changed during input verification')
-        transfer.check()
+        check_transfer()
         return dict(status='transferred-inputs-only', source=revision, tree=tree,
                     webDistSHA256=next(iter(transfer.web_pins)), frpChecked=archives is not None,
                     binaries={arch: product['sha256'] for arch, product in products.items()})
@@ -365,7 +463,7 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None,
             result = export_pair(stage, revision, source, products, plan, publish=output,
                                  archives=archives, oci_layout=oci_layout)
             if transfer is not None:
-                transfer.check()
+                check_transfer()
             else:
                 check_local_web()
             publish(stage, output)
@@ -465,7 +563,11 @@ if __name__ == '__main__':
                         'disable network for RUN steps only, not pinned base image resolution')
     p.add_argument('--transferred-products', action=Once, metavar='AMD64_SHA256,ARM64_SHA256',
                    help='Linux: independent pins of the two original product JSON records copied with the programs')
+    p.add_argument('--portable-archives', action=Once, metavar='AMD64_SHA256,ARM64_SHA256',
+                   help='use pinned Linux portable tar.gz files instead of loose programs; still requires both product pins')
     args = p.parse_args()
+    if args.portable_archives is not None and args.transferred_products is None:
+        p.error('--portable-archives requires --transferred-products')
     if sys.argv[1:].count('--preflight-only') > 1:
         p.error('supply --preflight-only only once')
     if args.preflight_only and (args.transferred_products is None or args.oci_layout):
@@ -473,9 +575,10 @@ if __name__ == '__main__':
     try:
         pair = build(args.version, args.revision, args.repository, oci_layout=args.oci_layout,
                      frp_archives=args.frp_archives,
-                     transferred_products=args.transferred_products, preflight_only=args.preflight_only)
+                     transferred_products=args.transferred_products, preflight_only=args.preflight_only,
+                     portable_archives=args.portable_archives)
         print(json.dumps(pair, sort_keys=True))
-    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, EOFError, subprocess.SubprocessError, tarfile.TarError) as e:
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, EOFError, subprocess.SubprocessError, tarfile.TarError, zlib.error) as e:
         if args.preflight_only:
             p.exit(1, 'Native Docker input preflight failed; no image built.\n')
         p.exit(1, f'Native Docker export failed: {e}\n')
