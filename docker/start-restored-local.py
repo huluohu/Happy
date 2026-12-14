@@ -219,8 +219,20 @@ def start_restored(root, args, *, apply=False, resume_start=False, check_owner_s
         target = json.loads(raw)["container"]
         require(raw == published(target))
         checkpoint(target)
-        if check_owner_login:
+        if check_owner_status or check_owner_login:
             started_at = checked_running_epoch(target)
+            result = call(["docker", "container", "exec", target, "/usr/local/bin/happy",
+                           "owner-enrollment-status", "--listen", f"127.0.0.1:{args.port}"], timeout=5)
+            statuses = {"owner_enrollment_required\n", "owner_enrolled_login_not_checked\n",
+                        "owner_recovery_required\n"}
+            require(result in statuses)
+            checkpoint(target)
+            require(checked_running_epoch(target) == started_at)
+            if check_owner_status:
+                print(result.rstrip("\n"), flush=True)
+                return result == "owner_enrolled_login_not_checked\n"
+            require(result == "owner_enrolled_login_not_checked\n")
+        if check_owner_login:
             rule_path = Path(rule_path) if rule_path else None
             rule_record, rule = INSTALL.expected_tcp_rule(rule_path) if rule_path else (None, None)
             payload = INSTALL.owner_login_payload(read_credentials(), rule)
@@ -240,17 +252,6 @@ def start_restored(root, args, *, apply=False, resume_start=False, check_owner_s
                   if rule_path else
                   "restored_owner_login_verified_and_signed_out; business_configuration_not_checked"), flush=True)
             return True
-        if check_owner_status:
-            started_at = checked_running_epoch(target)
-            result = call(["docker", "container", "exec", target, "/usr/local/bin/happy",
-                           "owner-enrollment-status", "--listen", f"127.0.0.1:{args.port}"], timeout=5)
-            statuses = {"owner_enrollment_required\n", "owner_enrolled_login_not_checked\n",
-                        "owner_recovery_required\n"}
-            require(result in statuses)
-            checkpoint(target)
-            require(checked_running_epoch(target) == started_at)
-            print(result.rstrip("\n"), flush=True)
-            return result == "owner_enrolled_login_not_checked\n"
         state, _ = witness(target, ("created", "running"))
         print(f"restore_resume_plan_verified container={target} state={state}", flush=True)
         if not apply:

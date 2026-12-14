@@ -91,6 +91,9 @@ class RestoreStart(unittest.TestCase):
                                         "owner-enrollment-status", "--listen", f"127.0.0.1:{PORT}"])
                 self.assertEqual(timeout, 5)
                 events.append("owner-status")
+                if login_result is not None:
+                    changed = owner_fault == "restart-before-prompt"
+                    return owner_result if owner_result is not None else "owner_enrolled_login_not_checked\n"
                 changed = True
                 return owner_result
             if argv[:3] == ["docker", "container", "inspect"]:
@@ -130,7 +133,7 @@ class RestoreStart(unittest.TestCase):
                     "id": TARGET if target else SOURCE,
                     "image": IMAGE, "project": PROJECT if target or fault == "source-project" else "existing",
                     "service": "happy", "user": "10001:10001", "status": state if target else "running",
-                    "started_at": ("2026-11-29T14:02:00.123456789Z" if changed and owner_fault in ("restarted", "changed-while-prompted")
+                    "started_at": ("2026-11-29T14:02:00.123456789Z" if changed and owner_fault in ("restarted", "changed-while-prompted", "restart-before-prompt")
                                    else "2026-11-29T14:01:00.123456789Z"),
                     "bindings": binding,
                     "entrypoint": entrypoint, "command": cmd, "healthcheck_test": health,
@@ -304,6 +307,19 @@ class RestoreStart(unittest.TestCase):
             if fault == "starting":
                 wait.assert_called_once()
         return events, output.getvalue()
+
+    def test_restore_login_requires_current_enrollment_before_prompt(self):
+        enrolled = "owner_enrolled_login_not_checked\n"
+        for fault, status in (("bootstrap", "owner_enrollment_required\n"),
+                              ("recovery", "owner_recovery_required\n"),
+                              ("unknown", enrolled + "extra\n"), ("empty", ""),
+                              ("restart-before-prompt", enrolled), ("", enrolled)):
+            with self.subTest(fault=fault):
+                events, output = self.scenario(owner_result=status, owner_fault=fault,
+                                               login_result=b"owner_login_verified_and_signed_out\n")
+                observed = [e for e in events if e in ("owner-status", "prompt", "login", "create", "start")]
+                self.assertEqual(observed, ["owner-status"] if fault else ["owner-status", "prompt", "login"])
+                self.assertEqual("restored_owner_login_verified_and_signed_out" in output, not fault)
 
     def test_explicit_original_owner_login_pins_container_and_closes_its_session(self):
         ok = b"owner_login_verified_and_signed_out\n"
