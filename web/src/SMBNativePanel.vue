@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { listenerCode, validListenerCode, migrationLabels } from "./smb-native-migration";
 import type { Locale } from "./preferences";
 import {
   smbNativeCopy,
@@ -80,6 +81,8 @@ function elapsed(start: ReadingTime) {
 }
 const isHidden = () => document.visibilityState === "hidden";
 function clearObservation() {
+  originalCode.value = "";
+  migrationResult.value = "";
   compared.value = undefined;
   clearTimeout(expiryTimer);
   observedAt = undefined;
@@ -129,6 +132,7 @@ const beginSetup = computed(() => {
       return;
     clearObservation();
     editExpected("");
+    editMigration("");
     setup.value = {
       kind,
       stem: "dedicated",
@@ -283,6 +287,7 @@ function checkObservation() {
   if (isHidden()) {
     setup.value = undefined;
     editExpected("");
+    editMigration("");
   }
   if (isHidden()) dismiss();
   if (isHidden() && inFlight) {
@@ -297,6 +302,7 @@ function checkObservation() {
 }
 function reset() {
   editExpected("");
+  editMigration("");
   setup.value = undefined;
   dismiss();
   inFlight?.abort();
@@ -472,6 +478,80 @@ const verifyListener = computed(() => {
     else compared.value = "policy";
   };
 });
+const migration = computed(() => migrationLabels[props.locale]);
+const migrationInput = ref({ code: "" });
+const originalCode = ref("");
+const migrationResult = ref<"" | "notShared" | "different" | "unavailable" | "matched">("");
+function editMigration(code: string) {
+  migrationResult.value = "";
+  originalCode.value = "";
+  migrationInput.value = { code };
+}
+function inputMigration(event: Event) {
+  const field = event.target as HTMLInputElement;
+  // Reject pasted profile data rather than trimming, truncating, or repairing it.
+  if (!"HAPPY-SMB-1-".startsWith(field.value) &&
+      !/^HAPPY-SMB-1-[a-f0-9]{0,64}$/.test(field.value))
+    field.value = "";
+  editMigration(field.value);
+}
+function transferMigration(event: TextTransfer) {
+  if (rejectTransfer(event)) editMigration("");
+}
+const migrationActions = computed(() => {
+  const entry = migrationInput.value;
+  const owner = props.owner;
+  const session = props.session;
+  const origin = secureOrigin();
+  const active = () =>
+    !!origin &&
+    origin === secureOrigin() &&
+    owner === props.owner &&
+    session === props.session &&
+    entry === migrationInput.value &&
+    eligible.value &&
+    !isHidden() &&
+    !setup.value &&
+    !dialog.value;
+  const check = async (capture: boolean) => {
+    if (!active() || pending.value || running.value ||
+        (!capture && !validListenerCode(entry.code))) return;
+    const status = await read();
+    const live = () =>
+      active() &&
+      status === current.value &&
+      !!observedAt &&
+      elapsed(observedAt) < OBSERVATION_MS;
+    if (!status || !live()) return;
+    if (capture && (!permits(status, true) || permits(status, false))) {
+      migrationResult.value = "notShared";
+      return;
+    }
+    if (!capture && !permits(status, false)) {
+      migrationResult.value = "unavailable";
+      return;
+    }
+    try {
+      const code = await listenerCode(status);
+      if (!live()) return;
+      if (capture) originalCode.value = code;
+      else migrationResult.value = code === entry.code ? "matched" : "different";
+    } catch {
+      if (live()) unavailable.value = "smb_native_unavailable";
+    }
+  };
+  return {
+    capture: () => check(true),
+    verify: () => check(false),
+    input: (event: Event) => { if (active()) inputMigration(event); },
+    transfer: (event: TextTransfer) => {
+      if (active()) transferMigration(event);
+      else event.preventDefault();
+    },
+  };
+});
+
+
 const dialog = ref(false);
 const dataOnly = ref(false);
 const dialogGeneration = ref(0);
@@ -537,6 +617,7 @@ function openDialog(data: boolean) {
     !data && !!status.dedicatedAccountTransports && !!status.revokeDataAccess;
   dataOnly.value = data;
   editExpected("");
+  editMigration("");
   dialog.value = true;
 }
 // Do not let a detached handler address a replacement dialog or a different operation.
@@ -897,6 +978,52 @@ async function act(mode: "review" | "confirm" | "receipt") {
         }}
       </p>
     </details>
+    <details v-if="secureOrigin() && !setup && !dialog">
+      <summary>{{ migration.title }}</summary>
+      <p>{{ migration.limit }}</p>
+      <button
+        type="button"
+        data-testid="native-smb-source-code"
+        :disabled="pending || running"
+        v-on="{ click: migrationActions.capture }"
+      >
+        {{ migration.capture }}
+      </button>
+      <p v-if="originalCode">
+        {{ migration.original }}
+        <code class="technical-wrap" data-testid="native-smb-original-code">{{ originalCode }}</code>
+      </p>
+      <label>
+        {{ migration.original }}
+        <input
+          data-testid="native-smb-compare-code"
+          autocomplete="off"
+          autocapitalize="off"
+          :spellcheck="false"
+          :value="migrationInput.code"
+          v-on="{
+            input: migrationActions.input,
+            paste: migrationActions.transfer,
+            drop: migrationActions.transfer,
+          }"
+        />
+      </label>
+      <button
+        type="button"
+        data-testid="native-smb-compare-read"
+        :disabled="pending || running || !validListenerCode(migrationInput.code)"
+        v-on="{ click: migrationActions.verify }"
+      >
+        {{ migration.verify }}
+      </button>
+      <p
+        v-if="current && migrationResult"
+        role="status"
+        data-testid="native-smb-compare-result"
+        :data-outcome="migrationResult"
+      >{{ migration[migrationResult] }}</p>
+    </details>
+
     <p v-if="pending" role="status">{{ common.pending }}</p>
     <p v-if="unavailable" role="alert">
       {{ unavailable === "smb_native_not_enabled" ? copy[7] : copy[6] }}
