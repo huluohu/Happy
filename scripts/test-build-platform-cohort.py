@@ -1,5 +1,7 @@
 """Exercise the parallel release dispatcher. No Engine, Go, QDK, fnpack or signing."""
+from contextlib import redirect_stdout
 from hashlib import sha256
+import io
 import json
 from pathlib import Path
 import runpy
@@ -130,6 +132,79 @@ class Parallel(unittest.TestCase):
             dest.chmod(0o600)
         if role == "fnos":
             self.a.fnos = dest
+
+    def prepare_args(self):
+        selected = {"--version", "--revision", "--output", "--qdk-deb", "--qnap-reviews",
+                    "--qnap-amd64-sha256", "--qnap-arm64-sha256", "--fnpack", "--fnos-stage", "--fnos-lock-sha256"}
+        return (["--prepare-only","--role","qnap","--role","fnos"] +
+                [v for i in range(0,len(self.args),2) if self.args[i] in selected for v in self.args[i:i+2]])
+
+    def test_prepare_selected_roles_without_openwrt(self):
+        self.barrier = threading.Barrier(2, timeout=5)
+        artifact = self.check["artifact"]
+        # Fixture fnpack output is only a stub; retain real digest checking,
+        # complete QPKG parsing and the production per-role receipt gates.
+        def inspect(row,*args):
+            if row["platform"] != "fnos":
+                return artifact(row,*args)
+            self.assertEqual(sha256(Path(row["path"]).read_bytes()).hexdigest(),row["sha256"])
+            return row
+        def fnos_receipt(cohort,pin):
+            self.assertEqual(sha256(self.a.fnos.read_bytes()).hexdigest(),pin)
+            self.assertEqual(cohort["source"],"a"*40)
+        with patch.dict(self.check,artifact=inspect,verify_fnos_receipt=fnos_receipt), redirect_stdout(io.StringIO()) as stream:
+            self.main(self.prepare_args())
+        result = json.loads(stream.getvalue())
+        self.assertEqual(result["status"],"local-preparation-only")
+        self.assertEqual(set(result["verified"]),{"qnap","fnos"})
+        self.assertEqual(set(self.calls), {"qnap", "fnos"})
+        self.assertTrue((self.out/"qnap/qnap-pair.json").is_file())
+        self.assertTrue((self.packages/"happy-fnos-v1-1.2.3/fnos.json").is_file())
+        self.assertFalse((self.out/"candidate.json").exists())
+        self.assertFalse((self.out/"partial.json").exists())
+
+    def test_prepare_failure_keeps_only_independently_verified_results(self):
+        self.barrier = threading.Barrier(2, timeout=5)
+        self.failure = "fnos"
+        with redirect_stdout(io.StringIO()) as stream, self.assertRaises(SystemExit) as error:
+            self.main(self.prepare_args())
+        self.assertEqual(error.exception.code,1)
+        result = json.loads(stream.getvalue())
+        self.assertEqual(list(result["verified"]),["qnap"])
+        self.assertEqual(result["failed"],["fnos"])
+        self.assertEqual(set(self.calls), {"qnap","fnos"})
+        self.assertTrue((self.out/"qnap/qnap-pair.json").is_file())
+        self.assertFalse((self.out/"candidate.json").exists())
+
+    def test_prepare_never_reports_wrong_source_or_runs_strict_join(self):
+        self.barrier = threading.Barrier(2, timeout=5)
+        self.mixed, self.failure = "qnap","fnos"
+        never = lambda *a, **k: self.fail("unselected release gate called")
+        with patch.dict(self.check,openwrt_trust=never), patch.dict(self.linux.tool,main=never), \
+                redirect_stdout(io.StringIO()) as stream, self.assertRaises(SystemExit) as error:
+            self.main(self.prepare_args())
+        self.assertEqual(error.exception.code,1)
+        self.assertEqual(json.loads(stream.getvalue())["verified"],{})
+        self.assertFalse((self.out/"candidate.json").exists())
+
+    def test_prepare_wrong_checkout_launches_nothing(self):
+        args = self.prepare_args()
+        args[args.index("--revision")+1] = "f"*40
+        with self.assertRaises(SystemExit) as error:
+            self.main(args)
+        self.assertEqual(error.exception.code,1)
+        self.assertEqual(self.calls,{})
+        self.assertFalse(self.out.exists())
+
+    def test_prepare_rejects_duplicate_unselected_and_full_release_options(self):
+        for extra in (["--role","qnap"], ["--dsm-stages","/unused"], ["--openwrt","/unused"],
+                      ["--record-on-failure"], ["--qnap-amd64-project-sha256",""],
+                      ["--qnap-amd64-project-sha256","","--qnap-arm64-project-sha256",""]):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit) as error:
+                self.main(self.prepare_args()+extra)
+            self.assertEqual(error.exception.code,2)
+        self.assertEqual(self.calls,{})
+        self.assertFalse(self.out.exists())
 
     def interrupt(self):
         # Keep two real Docker saves and DSM archives. The other two
@@ -394,6 +469,7 @@ class Parallel(unittest.TestCase):
                 def check(arch, raw):
                     if raw != arch.encode():
                         raise ValueError("fixture digest differs")
+                    return {"frpc":b"fixture-client", "frps":b"fixture-server", "LICENSE":b"fixture-license"}
                 tool["checked_members"] = check
             return tool
         return patch.object(runpy, "run_path", supplement)
@@ -427,7 +503,7 @@ class Parallel(unittest.TestCase):
                     pass
                 def consume(parser):
                     result = parse(parser, command[4:])
-                    self.assertEqual(result.frp_archives, [directory])
+                    self.assertEqual(result.frp_archives, directory)
                     raise Parsed
                 with patch.object(argparse.ArgumentParser, "parse_args", consume), self.assertRaises(Parsed):
                     runpy.run_path(str(HERE/"build-docker-native.py"),run_name="__main__")
