@@ -113,7 +113,16 @@ class RetainedConfig(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_input_replaced_during_staging_and_after_publish(self):
-        # Replace only this fixture's UCI snapshot with another inode of identical bytes.
+        self.check_swap(self.prepare + self.retain, self.config, self.out)
+
+    def test_retained_file_replaced_during_export_and_after_publish(self):
+        self.cli(*self.prepare, *self.retain)
+        dest = self.root / "review"
+        args = [*self.check, "--installed-binary", self.new, *APPROVALS, "--export-previous", dest]
+        self.check_swap(args, self.out / "previous/happy", dest)
+
+    def check_swap(self, args, snap, output):
+        # Replace only this fixture's snapshot with another inode of identical bytes.
         exercise = """
 import os, runpy, sys
 from pathlib import Path
@@ -132,14 +141,52 @@ os.fsync = swap
 runpy.run_path(sys.argv[0], run_name='__main__')
 """
         for late in (0, 1):
-            original = self.config.stat()
-            result = subprocess.run([sys.executable, "-IBS", "-c", exercise, self.config, self.out,
-                                     str(late), ROOT / "stage-openwrt.py", *self.prepare, *self.retain],
+            original = snap.stat()
+            result = subprocess.run([sys.executable, "-IBS", "-c", exercise, snap, output,
+                                     str(late), ROOT / "stage-openwrt.py", *args],
                                     capture_output=True, timeout=10, cwd=self.root)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(result.stdout)
-            self.assertFalse(os.path.samestat(original, self.config.stat()))
-            self.assertEqual(self.out.exists(), bool(late))
+            self.assertFalse(os.path.samestat(original, snap.stat()))
+            self.assertEqual(output.exists(), bool(late))
+
+    def test_export_previous(self):
+        self.cli(*self.prepare, *self.retain)
+        dest = self.root / "review"
+        args = [*self.check, "--installed-binary", self.new, *APPROVALS, "--export-previous", dest]
+        receipt = self.cli(*args)
+        self.assertEqual(receipt["observedProgram"], "replacement")
+        self.assertEqual(receipt["exportedPreviousSha256"], sha(self.old.read_bytes()))
+        self.assertEqual({str(f.relative_to(dest)) for f in dest.rglob("*") if f.is_file()},
+                         {"previous/happy", "disabled/disabled-happy"})
+        for name in ("previous/happy", "disabled/disabled-happy"):
+            path = dest / name
+            self.assertEqual(path.read_bytes(), (self.out / name).read_bytes())
+            self.assertFalse(path.samefile(self.out / name))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.cli(*args, reject=True)
+        self.assertEqual(self.config.read_bytes(), CONFIG)
+
+    def test_export_requires_replacement_and_disabled_batch(self):
+        self.cli(*self.prepare, *self.retain)
+        dest = self.root / "review"
+        export = ["--export-previous", dest]
+        for binary in (self.old, self.new):
+            check = [*self.check, "--installed-binary", binary, *APPROVALS]
+            self.cli(*check, "--export-previous", self.out / "other", reject=True)
+            self.assertFalse((self.out / "other").exists())
+            if binary == self.old:
+                self.cli(*check, *export, reject=True)
+        self.cli(*check, *export, *export, reject=True)
+        (self.out / "disabled/disabled-happy").write_bytes(CONFIG)
+        self.cli(*check, *export, reject=True)
+        self.assertFalse(dest.exists())
+
+    def test_export_rejects_pair_only(self):
+        self.cli(*self.prepare)
+        dest = self.root / "review"
+        self.cli(*self.check, "--installed-binary", self.new, "--export-previous", dest, reject=True)
+        self.assertFalse(dest.exists())
 
     def test_old_mode(self):
         self.cli(*self.prepare)

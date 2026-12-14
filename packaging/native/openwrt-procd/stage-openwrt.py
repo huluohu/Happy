@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a manual OpenWrt adapter payload. Never installs or starts anything."""
 import argparse
+from contextlib import contextmanager
 import gzip
 import hashlib
 import io
@@ -260,7 +261,7 @@ def disabled_copy(config, digest, approvals, receipt):
 
 def check_upgrade_state(archive, approved_archive, target, installed_binary, installed_init,
                         installed_split_reader, prepared, previous, replacement, installed_uci, previous_uci,
-                        *, approvals=None):
+                        *, approvals=None, export_previous=None):
     """Compare snapshots only. No process, state compatibility or rollback decision."""
     if not all(SHA256.fullmatch(s) for s in (previous, replacement, previous_uci)) or previous == replacement:
         raise ValueError("expected distinct program pins and an approved pre-upgrade UCI digest")
@@ -313,6 +314,13 @@ def check_upgrade_state(archive, approved_archive, target, installed_binary, ins
         raise ValueError("upgrade evidence changed during comparison")
     receipt.update(previousBinarySha256=previous, installedBinarySha256=hashlib.sha256(current).hexdigest(),
                    installedUciSha256=previous_uci, observedProgram="previous" if current == old else "replacement")
+    if export_previous is not None:
+        if approvals is None or current != payload or prepared in export_previous.parents:
+            raise ValueError("export requires the replacement, retained disabled UCI and a separate destination")
+        copies = {"previous": ("happy", old), "disabled": ("disabled-happy", expected)}
+        with private_output(export_previous) as destination:
+            publish_copies(export_previous, destination, copies, observed + directories, recheck=True)
+        receipt["exportedPreviousSha256"] = previous
     return receipt
 
 
@@ -320,17 +328,8 @@ def prepare_upgrade(archive, approved_archive, target, installed_binary, install
                     installed_split_reader, replacement, output, *, retain_previous=None,
                     retain_uci=None, previous_uci=None, approvals=None):
     """Publish only the already-checked in-memory programs, never tar-supplied paths."""
-    import ctypes
-    import sys
-    if (sys.platform != "linux" or os.geteuid() == 0 or not SHA256.fullmatch(replacement)
-            or not output.is_absolute() or output.name in ("", ".", "..")
-            or output.parent.resolve(strict=True) != output.parent or os.path.lexists(output)):
-        raise ValueError("use a non-root Linux account, an approved ELF digest and a new canonical directory")
-    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
-    if rename is None:
-        raise ValueError("atomic no-replace rename unavailable")
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
+    if not SHA256.fullmatch(replacement):
+        raise ValueError("expected an approved ELF digest")
     args = archive, approved_archive, target, installed_binary, installed_init, installed_split_reader
     if any(value is not None for value in (retain_uci, previous_uci, approvals)):
         if None in (retain_previous, retain_uci, previous_uci, approvals):
@@ -338,12 +337,7 @@ def prepare_upgrade(archive, approved_archive, target, installed_binary, install
     for path in (archive, installed_binary, installed_init, installed_split_reader):
         if not path.is_absolute() or path.resolve(strict=True) != path or path.lstat().st_nlink != 1:
             raise ValueError("expected canonical single-link copies")
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    parent = os.open(output.parent, flags)
-    try:
-        info = os.fstat(parent)
-        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ValueError("expected private 0700 output parent")
+    with private_output(output) as destination:
         receipt, payload, observed, installed = _checked_upgrade(*args)
         if receipt["replacementBinarySha256"] != replacement:
             raise ValueError("replacement ELF differs from independent approval")
@@ -364,63 +358,91 @@ def prepare_upgrade(archive, approved_archive, target, installed_binary, install
             if observed[-1] != (retain_uci, input_stamp(original)):
                 raise ValueError("UCI snapshot changed")
             copies["disabled"] = ("disabled-happy", disabled_copy(config, previous_uci, approvals, receipt))
-        with tempfile.TemporaryDirectory(prefix=".happy-upgrade-", dir=output.parent) as tmp:
-            ready = Path(tmp) / "ready"
-            ready.mkdir(mode=0o700)
-            for name, (filename, content) in copies.items():
-                folder = ready / name
-                folder.mkdir(mode=0o700)
-                candidate = folder / filename
-                fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-                try:
-                    os.fchmod(fd, 0o600)
-                    if os.write(fd, content) != len(content):
-                        raise ValueError("incomplete staged file")
-                    os.fsync(fd)
-                    held = os.fstat(fd)
-                    if held.st_nlink != 1 or stat.S_IMODE(held.st_mode) != 0o600 or held.st_size != len(content):
-                        raise ValueError("unsafe or incomplete staged file")
-                    observed.append((candidate, input_stamp(held)))
-                    os.lseek(fd, 0, os.SEEK_SET)
-                    for offset in range(0, len(content), 65536):
-                        if os.read(fd, 65536) != content[offset:offset + 65536]:
-                            raise ValueError("staged file readback differs")
-                finally:
-                    os.close(fd)
-            directories = [(ready / name, {filename}) for name, (filename, _) in copies.items()]
-            for directory, members in [*directories, (ready, set(copies))]:
-                fd = os.open(directory, flags)
-                try:
-                    held = os.fstat(fd)
-                    if (stat.S_IMODE(held.st_mode) != 0o700 or held.st_uid != os.geteuid()
-                            or set(os.listdir(fd)) != members):
-                        raise ValueError("unexpected staged layout")
-                    observed.append((directory, input_stamp(held)))
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-            now = output.parent.lstat()
-            if (not os.path.samestat(info, now) or info.st_uid != now.st_uid or info.st_mode != now.st_mode
-                    or any(path.resolve(strict=True) != path or input_stamp(path.lstat()) != pin
-                           for path, pin in observed)):
-                raise ValueError("handoff input or destination changed")
-            if rename(parent, os.fsencode(ready.relative_to(output.parent)), parent, os.fsencode(output.name), 1):
-                raise OSError(ctypes.get_errno(), "cannot publish new replacement directory")
-            os.fsync(parent)
-            if retain_uci is not None:
-                # No rollback on a late failure: the complete directory may already be visible.
-                if not os.path.samestat(info, output.parent.lstat()):
-                    raise ValueError("publication parent changed")
-                for path, pin in observed:
-                    current = output / path.relative_to(ready) if ready in path.parents or path == ready else path
-                    stamp = input_stamp(current.lstat())
-                    # The directory moved by renameat2 acquires a new ctime.
-                    if (current.resolve(strict=True) != current
-                            or (stamp[:-1] != pin[:-1] if path == ready else stamp != pin)):
-                        raise ValueError("published batch or original inputs changed")
+        publish_copies(output, destination, copies, observed, recheck=retain_uci is not None)
         return receipt
+
+
+@contextmanager
+def private_output(output):
+    import ctypes
+    import sys
+    if (sys.platform != "linux" or os.geteuid() == 0
+            or not output.is_absolute() or output.name in ("", ".", "..")
+            or output.parent.resolve(strict=True) != output.parent or os.path.lexists(output)):
+        raise ValueError("use a non-root Linux account, a new canonical directory")
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise ValueError("atomic no-replace rename unavailable")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(output.parent, flags)
+    try:
+        info = os.fstat(parent)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("expected private 0700 output parent")
+        yield parent, info, flags, rename
     finally:
         os.close(parent)
+
+
+def publish_copies(output, destination, copies, observed, *, recheck):
+    import ctypes
+    parent, info, flags, rename = destination
+    with tempfile.TemporaryDirectory(prefix=".happy-upgrade-", dir=output.parent) as tmp:
+        ready = Path(tmp) / "ready"
+        ready.mkdir(mode=0o700)
+        for name, (filename, content) in copies.items():
+            folder = ready / name
+            folder.mkdir(mode=0o700)
+            candidate = folder / filename
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                if os.write(fd, content) != len(content):
+                    raise ValueError("incomplete staged file")
+                os.fsync(fd)
+                held = os.fstat(fd)
+                if held.st_nlink != 1 or stat.S_IMODE(held.st_mode) != 0o600 or held.st_size != len(content):
+                    raise ValueError("unsafe or incomplete staged file")
+                observed.append((candidate, input_stamp(held)))
+                os.lseek(fd, 0, os.SEEK_SET)
+                for offset in range(0, len(content), 65536):
+                    if os.read(fd, 65536) != content[offset:offset + 65536]:
+                        raise ValueError("staged file readback differs")
+            finally:
+                os.close(fd)
+        directories = [(ready / name, {filename}) for name, (filename, _) in copies.items()]
+        for directory, members in [*directories, (ready, set(copies))]:
+            fd = os.open(directory, flags)
+            try:
+                held = os.fstat(fd)
+                if (stat.S_IMODE(held.st_mode) != 0o700 or held.st_uid != os.geteuid()
+                        or set(os.listdir(fd)) != members):
+                    raise ValueError("unexpected staged layout")
+                observed.append((directory, input_stamp(held)))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        now = output.parent.lstat()
+        if (not os.path.samestat(info, now) or info.st_uid != now.st_uid or info.st_mode != now.st_mode
+                or any(path.resolve(strict=True) != path or input_stamp(path.lstat()) != pin
+                       for path, pin in observed)):
+            raise ValueError("handoff input or destination changed")
+        if rename(parent, os.fsencode(ready.relative_to(output.parent)), parent, os.fsencode(output.name), 1):
+            raise OSError(ctypes.get_errno(), "cannot publish new replacement directory")
+        os.fsync(parent)
+        if recheck:
+            # No rollback on a late failure: the complete directory may already be visible.
+            if not os.path.samestat(info, output.parent.lstat()):
+                raise ValueError("publication parent changed")
+            for path, pin in observed:
+                current = output / path.relative_to(ready) if ready in path.parents or path == ready else path
+                stamp = input_stamp(current.lstat())
+                # The directory moved by renameat2 acquires a new ctime.
+                if (current.resolve(strict=True) != current
+                        or (stamp[:-1] != pin[:-1] if path == ready else stamp != pin)):
+                    raise ValueError("published batch or original inputs changed")
 
 
 def fresh_install_rows(payload):
@@ -492,6 +514,8 @@ def verify_main(argv, *, prepare=False, check=False):
                             help="Include a disabled approved split HTTPS copy with both programs")
         parser.add_argument("--output", action=SingleInput, required=True, type=Path)
     if check:
+        parser.add_argument("--export-previous", action=SingleInput, type=Path,
+                            help="Export only the previous program and disabled UCI for offline review")
         parser.add_argument("--prepared", action=SingleInput, required=True, type=Path)
         parser.add_argument("--previous-sha256", action=SingleInput, required=True)
         parser.add_argument("--replacement-sha256", action=SingleInput, required=True)
@@ -519,7 +543,8 @@ def verify_main(argv, *, prepare=False, check=False):
                   args.installed_init, args.installed_split_reader)
         if check:
             result = check_upgrade_state(*inputs, args.prepared, args.previous_sha256, args.replacement_sha256,
-                                         args.installed_uci, args.previous_uci_sha256, approvals=approvals)
+                                         args.installed_uci, args.previous_uci_sha256, approvals=approvals,
+                                         export_previous=args.export_previous)
         elif prepare:
             result = prepare_upgrade(*inputs, args.replacement_sha256, args.output,
                                      retain_previous=args.retain_previous_sha256, retain_uci=args.retain_uci,

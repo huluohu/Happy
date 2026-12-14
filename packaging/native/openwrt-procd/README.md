@@ -1012,6 +1012,22 @@ python3 packaging/native/openwrt-procd/stage-openwrt.py --check-upgrade-state \
 不能区分从未替换与已换回相同字节，也不证明现场运行版本、未提交的 UCI 变更、状态兼容性或恢复成功。
 缺失或不符时先人工核查。命令不写配置、不启停服务，也不授予安装或回滚许可。
 
+### 单独导出待复核的旧程序与停用配置
+
+仅当现场程序副本为新版本、UCI 仍是原件且原先已用 `--retain-uci` 留存三目录时，
+可在上述核对命令中同时追加：
+
+```sh
+--approved-app-uuid "$APP_UUID" --approved-files-uuid "$FILES_UUID" --approved-port "$PORT" \
+  --export-previous "$NEW_REVIEW_DIRECTORY"
+```
+
+使用原先独立批准的盘 UUID 和 HTTPS 端口。在留存目录外选择本账号私有的 0700 父目录，
+指定其下不存在的新绝对路径。成功只导出 `previous/happy`、`disabled/disabled-happy`
+两份 0600 文件，按 `exportedPreviousSha256` 与 `disabledUciSha256` 再核对。
+失败时若目录已出现，保留现场并单独核查，不要直接使用。导出不改动现场，不含状态及用户文件，
+不证明旧程序能读取新状态，不能替代完整冷备份、兼容性评审与恢复授权。
+
 ## 选用单独的持久盘
 
 1. 在目标上通过 OpenWrt 自己的挂载管理，将为 Happy 准备的可写 ext4 文件系统完整挂载到
