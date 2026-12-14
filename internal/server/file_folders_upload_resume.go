@@ -34,6 +34,7 @@ type folderResumeState struct {
 type folderResumeOwner struct {
 	actor, epoch, session string
 	version               uint64
+	grant                 string
 }
 
 type folderResumeEntry struct {
@@ -46,6 +47,7 @@ type folderResumeEntry struct {
 	expires   time.Time
 	timer     *time.Timer
 	finishing bool
+	claimed   int
 }
 
 type folderResumeMeta fb.FolderResumeMeta
@@ -63,7 +65,7 @@ func (m *folderResumeMeta) validate(length int64) error {
 	if length < 0 || length > folderResumeChunkLimit {
 		return resumeError("files_size")
 	}
-	if m.Action == "start" {
+	if m.Action == "start" || m.Action == "continue" {
 		if length != 0 || m.Upload == nil || m.ID != "" || m.Offset != 0 ||
 			!folderResumeSHAWire.MatchString(m.SHA256) || !folderIDWire.MatchString(m.Upload.Parent) || fb.ValidateName(m.Upload.Name) != nil {
 			return resumeError("files_invalid")
@@ -136,6 +138,23 @@ func (s *folderResumeState) apply(ctx context.Context, owner folderResumeOwner, 
 			}
 		})
 		return folderResumeReply{ID: e.id, Size: e.size}, nil
+	}
+	// An explicit continuation names the entire original intent, not a
+	// client-supplied stage ID. Hand off each partial prefix at most once.
+	// The original timer remains authoritative even if the reply is lost.
+	if meta.Action == "continue" {
+		if owner.grant == "" || e == nil || e.finishing || e.owner != owner ||
+			e.upload != *meta.Upload || e.size != meta.Size || e.sha256 != meta.SHA256 ||
+			len(e.body) <= e.claimed || int64(len(e.body)) >= e.size {
+			return folderResumeReply{}, resumeError("files_not_found")
+		}
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return folderResumeReply{}, resumeError("files_storage_unavailable")
+		}
+		e.id = hex.EncodeToString(id[:])
+		e.claimed = len(e.body)
+		return folderResumeReply{ID: e.id, Offset: int64(e.claimed), Size: e.size}, nil
 	}
 	if e == nil || e.owner != owner || e.id != meta.ID {
 		return folderResumeReply{}, resumeError("files_not_found")
@@ -239,7 +258,7 @@ func (s *Server) serveFolderResume(w http.ResponseWriter, r *http.Request, p cor
 		if err := check(); err != nil {
 			return err
 		}
-		if meta.Action == "start" {
+		if meta.Action == "start" || meta.Action == "continue" {
 			req := meta.Upload
 			current, err := volume.List(access, req.Parent)
 			if err != nil {
@@ -265,8 +284,16 @@ func (s *Server) serveFolderResume(w http.ResponseWriter, r *http.Request, p cor
 				}
 			}
 		}
+		source, ok := access.(interface{ FolderObservation() string })
+		if !ok {
+			return resumeError("files_forbidden")
+		}
+		grant := source.FolderObservation()
+		if grant == "" {
+			return resumeError("files_forbidden")
+		}
 		var err error
-		out, err = s.folderResume.apply(ctx, folderResumeOwner{p.Actor, p.IdentityEpoch, p.Session, p.AuthVersion}, &meta, body, check,
+		out, err = s.folderResume.apply(ctx, folderResumeOwner{p.Actor, p.IdentityEpoch, p.Session, p.AuthVersion, grant}, &meta, body, check,
 			func(req fb.FolderUploadRequest, b []byte) (fb.Item, error) {
 				if err := check(); err != nil {
 					return fb.Item{}, err

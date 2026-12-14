@@ -4101,3 +4101,144 @@ for (const action of ["trash", "restore"]) {
     );
   }
 }
+
+for (const mode of [
+  "resume",
+  "missing",
+  "full",
+  "zero",
+  "lost attach",
+  "lost finish",
+  "changed owner",
+]) {
+  test(
+    "fresh Files mount resumes only a reselected matching file: " + mode,
+    async (t) => {
+      const bin = new Uint8Array(524291);
+      bin.set([7, 17, 31], 524288);
+      const file = new File([bin], "April.bin");
+      const sha256 = Buffer.from(
+        await crypto.subtle.digest("SHA-256", bin),
+      ).toString("hex");
+      const id = "6".repeat(32);
+      const item = {
+        id: "f-" + "a".repeat(32),
+        name: file.name,
+        revision: 1,
+        bytes: file.size,
+        sha256,
+        trashed: false,
+      };
+      const actions: string[] = [];
+      let stored = false,
+        queued = false;
+      const auth = deferred<void>();
+      const h = setup(
+        t,
+        (path, body, init) => {
+          if (path === "/api/files/folders?parent=root")
+            return {
+              version: 1 + Number(stored),
+              generation: 1 + Number(stored),
+              current: {
+                id: "root",
+                name: "root",
+                parent: "",
+                revision: 1 + Number(stored),
+              },
+              children: [],
+              items: stored ? [item] : [],
+            };
+          if (path !== "/api/files/folders/upload-resume") return;
+          const encoded = new Headers(init.headers).get(
+            "X-Happy-Folder-Resume",
+          )!;
+          const request = JSON.parse(
+            Buffer.from(encoded, "base64url").toString(),
+          );
+          actions.push(request.action);
+          if (request.action === "continue") {
+            assert.deepEqual(request, {
+              action: "continue",
+              id: "",
+              offset: 0,
+              upload: {
+                parent: "root",
+                name: file.name,
+                parentRevision: 1,
+                version: 1,
+                generation: 1,
+              },
+              size: file.size,
+              sha256,
+            });
+            assert.equal(body.size, 0);
+            if (mode === "missing")
+              return Response.json(
+                { code: "files_not_found" },
+                { status: 404 },
+              );
+            if (mode === "lost attach") throw Error("lost");
+            return {
+              id,
+              size: file.size,
+              offset:
+                mode === "full" ? file.size : mode === "zero" ? 0 : 524288,
+            };
+          }
+          assert.equal(request.id, id);
+          if (request.action === "chunk")
+            return body.arrayBuffer().then((raw: ArrayBuffer) => {
+              assert.equal(request.offset, 524288);
+              assert.deepEqual(new Uint8Array(raw), bin.slice(524288));
+              return { id, size: file.size, offset: file.size };
+            });
+          assert.equal(request.action, "finish");
+          stored = true;
+          if (mode === "lost finish") throw Error("lost");
+          return Response.json(
+            { id, size: file.size, offset: file.size, item },
+            { status: 201 },
+          );
+        },
+        ["./OwnedFoldersPane.vue"],
+        () => (queued ? auth.promise : undefined),
+      );
+      await flush();
+      await click(h.id("nav-files"));
+      await click(h.id("owned-folders-toggle"));
+      await h
+        .id("owned-folder-upload-input")
+        .props.onChange({ target: { files: [file], value: "fixture" } });
+      await flush();
+      assert.deepEqual(actions, []);
+      queued = mode === "changed owner";
+      const pending = click(h.id("owned-folder-continue"));
+      if (queued) {
+        await flush();
+        queued = false;
+        h.current.ownerStamp = "d".repeat(64);
+        await h.refresh();
+        auth.resolve();
+      }
+      await pending;
+      await flush();
+      const shown = (x: string) => h.nodes().some((n) => n.text === x);
+      if (mode === "changed owner") assert.deepEqual(actions, []);
+      else if (mode === "resume" || mode === "lost finish") {
+        assert.deepEqual(actions, ["continue", "chunk", "finish"]);
+        if (mode === "resume") assert.ok(shown(item.name));
+        else {
+          assert.ok(shown("无法确认上传结果。请先刷新并检查此目录。"));
+          await click(h.button("刷新目录"));
+          assert.deepEqual(actions, ["continue", "chunk", "finish"]);
+        }
+      } else {
+        assert.deepEqual(actions, ["continue"]);
+        if (mode === "missing")
+          assert.ok(shown("未找到匹配的未完成上传。未开始新上传。"));
+        else assert.ok(shown("无法确认上传结果。请先刷新并检查此目录。"));
+      }
+    },
+  );
+}

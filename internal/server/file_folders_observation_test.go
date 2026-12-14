@@ -3,6 +3,9 @@
 package server
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -16,10 +19,9 @@ import (
 	"happy.local/happy/internal/identity"
 )
 
-func TestFolderObservationHTTPSGrant(t *testing.T) {
+func enrolledObservationFixture(t *testing.T) *fileServerFixture {
+	t.Helper()
 	const user, password = "fixture-owner", "synthetic enrolled server fixture"
-	const header = "X-Happy-Folder-Observation"
-	const root = folderListPath + "?parent=root"
 
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil || os.Chmod(dir, 0700) != nil {
@@ -58,7 +60,14 @@ func TestFolderObservationHTTPSGrant(t *testing.T) {
 	h.StartTLS()
 	f := &fileServerFixture{s: s, ts: h}
 	f.login(t, user)
+	return f
+}
 
+func TestFolderObservationHTTPSGrant(t *testing.T) {
+	const user = "fixture-owner"
+	const header = "X-Happy-Folder-Observation"
+	const root = folderListPath + "?parent=root"
+	f := enrolledObservationFixture(t)
 	list := func(path string) (fb.FolderListing, string) {
 		t.Helper()
 		res := f.call(t, http.MethodGet, path, nil, "")
@@ -97,5 +106,66 @@ func TestFolderObservationHTTPSGrant(t *testing.T) {
 	}
 	if denied := retired.call(t, http.MethodGet, root, nil, ""); denied.status != http.StatusUnauthorized || len(denied.header.Values(header)) != 0 {
 		t.Fatal("retired login must be refused without observation", denied.status)
+	}
+}
+
+func TestFolderUploadResumeReattachHTTPS(t *testing.T) {
+	f := enrolledObservationFixture(t)
+	list := func() fb.FolderListing {
+		t.Helper()
+		res := f.call(t, http.MethodGet, folderListPath+"?parent=root", nil, "")
+		var out fb.FolderListing
+		if res.status != 200 || json.Unmarshal(res.body, &out) != nil {
+			t.Fatal("read folder", res.status)
+		}
+		return out
+	}
+	send := func(m folderResumeMeta, body []byte, want int) folderResumeReply {
+		t.Helper()
+		meta, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest("POST", f.origin()+folderResumePath, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", f.origin())
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("X-Happy-Folder-Resume", base64.RawURLEncoding.EncodeToString(meta))
+		req.Header.Set("X-Happy-Session", f.stamp)
+		req.AddCookie(f.cookie)
+		res := f.send(t, req)
+		var out folderResumeReply
+		if res.status != want || json.Unmarshal(res.body, &out) != nil || (want >= 400 && out != (folderResumeReply{})) {
+			t.Fatalf("%s: got %d want %d", m.Action, res.status, want)
+		}
+		return out
+	}
+	initial := list()
+	data := []byte("headTAIL")
+	sum := sha256.Sum256(data)
+	m := folderResumeMeta{Action: "start", Upload: &fb.FolderUploadRequest{Parent: "root", Name: "clip.wav", ParentRevision: initial.Current.Revision, Version: initial.Version, Generation: initial.Generation}, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
+	started := send(m, nil, 201)
+	send(folderResumeMeta{Action: "chunk", ID: started.ID}, data[:4], 200)
+	m.Action = "continue"
+	bad := m
+	bad.SHA256 = hex.EncodeToString(make([]byte, 32))
+	send(bad, nil, 404)
+	next := send(m, nil, 200)
+	if next.ID == started.ID || next.Offset != 4 || next.Size != int64(len(data)) || len(list().Items) != 0 {
+		t.Fatal("bad handoff")
+	}
+	send(folderResumeMeta{Action: "cancel", ID: started.ID}, nil, 404)
+	send(folderResumeMeta{Action: "chunk", ID: next.ID, Offset: 4}, data[4:], 200)
+	send(m, nil, 404)
+	finish := folderResumeMeta{Action: "finish", ID: next.ID}
+	final := send(finish, nil, 201)
+	if final.Item == nil || final.Item.SHA256 != m.SHA256 || final.Item.Name != m.Upload.Name {
+		t.Fatal("wrong content")
+	}
+	send(finish, nil, 404)
+	if got := list(); len(got.Items) != 1 || got.Items[0].ID != final.Item.ID {
+		t.Fatal("not published once")
 	}
 }

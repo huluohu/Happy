@@ -12,8 +12,8 @@ import (
 
 func TestFolderUploadResumeKeepsOffsetAndPublishesAtMostOnce(t *testing.T) {
 	var stage folderResumeState
-	owner := folderResumeOwner{"owner", "epoch", "session", 99}
-	other := folderResumeOwner{"owner", "epoch", "different", 99}
+	owner := folderResumeOwner{"owner", "epoch", "session", 99, "library"}
+	other := folderResumeOwner{"owner", "epoch", "different", 99, "library"}
 	access := func() error { return nil }
 	sum := sha256.Sum256([]byte("first second"))
 	request := &folderResumeMeta{Action: "start", Upload: &fb.FolderUploadRequest{Parent: "root", Name: "report.bin", ParentRevision: 1, Version: 1, Generation: 1}, Size: 12, SHA256: hex.EncodeToString(sum[:])}
@@ -66,7 +66,7 @@ func TestFolderUploadResumeKeepsOffsetAndPublishesAtMostOnce(t *testing.T) {
 }
 func TestFolderUploadResumeExpiresAndRefusesRevokedOrCorruptBytes(t *testing.T) {
 	var stage folderResumeState
-	owner := folderResumeOwner{"owner", "epoch", "session", 99}
+	owner := folderResumeOwner{"owner", "epoch", "session", 99, "library"}
 	access := func() error { return nil }
 	ctx := context.Background()
 	sum := sha256.Sum256([]byte("good"))
@@ -104,7 +104,7 @@ func TestFolderUploadResumeExpiresAndRefusesRevokedOrCorruptBytes(t *testing.T) 
 
 func TestFolderUploadResumeOneFinalizerWhileConcurrentReadOrFinish(t *testing.T) {
 	var stage folderResumeState
-	owner := folderResumeOwner{"owner", "epoch", "session", 99}
+	owner := folderResumeOwner{"owner", "epoch", "session", 99, "library"}
 	check := func() error { return nil }
 	ctx := context.Background()
 	content := []byte("bounded")
@@ -152,4 +152,91 @@ func TestFolderUploadResumeOneFinalizerWhileConcurrentReadOrFinish(t *testing.T)
 	if e := <-completed; e != nil {
 		t.Fatal(e)
 	}
+}
+
+func TestFolderUploadResumeExplicitClaim(t *testing.T) {
+	ctx := context.Background()
+	check := func() error { return nil }
+	data := []byte("first-second")
+	sum := sha256.Sum256(data)
+	owner := folderResumeOwner{"owner", "epoch", "session", 99, "library"}
+	req := folderResumeMeta{Action: "start", Upload: &fb.FolderUploadRequest{Parent: "root", Name: "clip.wav", ParentRevision: 1, Version: 1, Generation: 1}, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
+	var stage folderResumeState
+	run := func(who folderResumeOwner, m folderResumeMeta, body []byte) (folderResumeReply, error) {
+		return stage.apply(ctx, who, &m, body, check, nil)
+	}
+	before, err := run(owner, req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		stage.mu.Lock()
+		defer stage.mu.Unlock()
+		if stage.active != nil {
+			stage.clear(stage.active)
+		}
+	}()
+	expires := stage.active.expires
+	req.Action = "continue"
+	deny := func(who folderResumeOwner, m folderResumeMeta) {
+		t.Helper()
+		if out, err := run(who, m, nil); fb.ErrorCode(err) != "files_not_found" || out != (folderResumeReply{}) {
+			t.Fatalf("unexpected claim response %v %v", out, err)
+		}
+	}
+	deny(owner, req)
+	if _, err = run(owner, folderResumeMeta{Action: "chunk", ID: before.ID}, data[:5]); err != nil {
+		t.Fatal(err)
+	}
+	for _, different := range []func(*folderResumeOwner){
+		func(o *folderResumeOwner) { o.actor = "other" },
+		func(o *folderResumeOwner) { o.epoch = "other" },
+		func(o *folderResumeOwner) { o.session = "other" },
+		func(o *folderResumeOwner) { o.version++ },
+		func(o *folderResumeOwner) { o.grant = "other" },
+	} {
+		x := owner
+		different(&x)
+		deny(x, req)
+	}
+	for _, different := range []func(*folderResumeMeta){
+		func(m *folderResumeMeta) { m.Size++ },
+		func(m *folderResumeMeta) { m.SHA256 = hex.EncodeToString(make([]byte, 32)) },
+		func(m *folderResumeMeta) { m.Upload.Name = "other.wav" },
+		func(m *folderResumeMeta) { m.Upload.Generation++ },
+		func(m *folderResumeMeta) { m.Upload.ParentRevision++ },
+		func(m *folderResumeMeta) { m.Upload.Version++ },
+	} {
+		x, u := req, *req.Upload
+		x.Upload = &u
+		different(&x)
+		deny(owner, x)
+	}
+	if _, err := run(owner, req, []byte("unexpected")); err == nil {
+		t.Fatal("accepted claim with bytes")
+	}
+	claims := make(chan folderResumeReply, 2)
+	for range 2 {
+		go func() { r, _ := run(owner, req, nil); claims <- r }()
+	}
+	one, two := <-claims, <-claims
+	if one.ID == "" {
+		one, two = two, one
+	}
+	if one.ID == "" || one.ID == before.ID || one.Offset != 5 || one.Size != req.Size || two != (folderResumeReply{}) || stage.active.expires != expires {
+		t.Fatal("claim failed to hand off one unchanged prefix")
+	}
+	for _, action := range []string{"status", "finish", "cancel"} {
+		deny(owner, folderResumeMeta{Action: action, ID: before.ID})
+	}
+	if _, err := run(owner, folderResumeMeta{Action: "chunk", ID: before.ID, Offset: 5}, data[5:]); fb.ErrorCode(err) != "files_not_found" {
+		t.Fatal("stale writer")
+	}
+	if _, err := run(owner, folderResumeMeta{Action: "chunk", ID: one.ID, Offset: 5}, data[5:6]); err != nil {
+		t.Fatal(err)
+	}
+	stage.mu.Lock()
+	stage.active.expires = time.Now().Add(-time.Second)
+	stage.mu.Unlock()
+	deny(owner, req)
 }

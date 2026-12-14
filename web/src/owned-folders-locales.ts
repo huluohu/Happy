@@ -366,6 +366,9 @@ export const ownedFileCopy: Record<
     | "uploading"
     | "uploadConfirmed"
     | "cancelUpload"
+    | "continueUpload"
+    | "continueHint"
+    | "uploadNoMatch"
     | "uploadStopping"
     | "uploadFinishing"
     | "uploadReleased"
@@ -396,6 +399,11 @@ export const ownedFileCopy: Record<
     upload: "Upload to this folder",
     uploading: "Uploading…",
     uploadConfirmed: "Server received",
+    continueHint:
+      "Within 5 minutes, reselect the same file in the same folder and session. Continuing stops the upload on the old page.",
+    continueUpload: "Continue interrupted upload",
+    uploadNoMatch:
+      "No matching unfinished upload was found. No new upload was started.",
     cancelUpload: "Cancel upload",
     uploadStopping: "Waiting for the current block before cancelling…",
     uploadFinishing: "Saving the file…",
@@ -434,6 +442,10 @@ export const ownedFileCopy: Record<
     upload: "上传到此目录",
     uploading: "正在上传…",
     uploadConfirmed: "服务器已接收",
+    continueHint:
+      "5 分钟内，用原登录会话在原目录重选同一文件。续传后旧页面不能继续上传此文件。",
+    continueUpload: "继续中断的上传",
+    uploadNoMatch: "未找到匹配的未完成上传。未开始新上传。",
     cancelUpload: "取消上传",
     uploadStopping: "正在核对当前分块并取消上传…",
     uploadFinishing: "正在保存文件…",
@@ -468,6 +480,10 @@ export const ownedFileCopy: Record<
     upload: "上傳到此目錄",
     uploading: "正在上傳…",
     uploadConfirmed: "伺服器已接收",
+    continueHint:
+      "5 分鐘內，在原登入階段的原目錄重選同一檔案。續傳後舊頁面無法繼續上傳此檔。",
+    continueUpload: "繼續中斷的上傳",
+    uploadNoMatch: "未找到符合的未完成上傳。未開始新上傳。",
     cancelUpload: "取消上傳",
     uploadStopping: "正在核對目前分塊並取消上傳…",
     uploadFinishing: "正在儲存檔案…",
@@ -502,6 +518,9 @@ export const ownedFileCopy: Record<
     upload: "納檔於此目",
     uploading: "方納檔…",
     uploadConfirmed: "主機已收",
+    continueHint: "五分之內，毋登出，於舊目復選原檔。續納則前頁止。",
+    continueUpload: "續納未竟之檔",
+    uploadNoMatch: "未見相符之舊檔，未另起傳送。",
     cancelUpload: "止納",
     uploadStopping: "方核此段，將止納…",
     uploadFinishing: "方存檔…",
@@ -531,6 +550,11 @@ export const ownedFileCopy: Record<
     upload: "Téléverser dans ce dossier",
     uploading: "Téléversement…",
     uploadConfirmed: "Reçu par le serveur",
+    continueHint:
+      "Dans les 5 minutes, resélectionnez le même fichier dans le même dossier et la même session. La reprise désactive l’envoi depuis la page précédente.",
+    continueUpload: "Reprendre l’envoi interrompu",
+    uploadNoMatch:
+      "Aucun envoi interrompu correspondant. Aucun nouvel envoi lancé.",
     cancelUpload: "Annuler le téléversement",
     uploadStopping: "Vérification du bloc en cours avant annulation…",
     uploadFinishing: "Enregistrement du fichier…",
@@ -571,6 +595,11 @@ export const ownedFileCopy: Record<
     upload: "Alŝuti al ĉi tiu dosierujo",
     uploading: "Alŝutado…",
     uploadConfirmed: "Ricevita de la servilo",
+    continueHint:
+      "Ene de 5 minutoj reelektu la saman dosieron en la sama dosierujo kaj sesio. Daŭrigo ĉesigas la antaŭan alŝuton.",
+    continueUpload: "Daŭrigi interrompitan alŝuton",
+    uploadNoMatch:
+      "Neniu kongrua nefinita alŝuto trovita. Neniu nova alŝuto komencita.",
     cancelUpload: "Nuligi alŝuton",
     uploadStopping: "Kontrolante la nunan blokon antaŭ nuligo…",
     uploadFinishing: "Konservante la dosieron…",

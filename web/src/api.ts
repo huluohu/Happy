@@ -947,7 +947,7 @@ export async function ownedFoldersSetTrashed(
   return updated;
 }
 const folderUploadChunkBytes = 512 * 1024;
-type FolderResumeAction = "start" | "chunk" | "status" | "finish" | "cancel";
+type FolderResumeAction = "start" | "continue" | "chunk" | "status" | "finish" | "cancel";
 type FolderResumeReceipt = {
   id: string;
   offset: number;
@@ -1157,6 +1157,7 @@ export async function cancelMountedMedia(
 }
 
 export type FolderUploadControls = {
+  continueInterrupted?: boolean;
   // User intent, separate from the transport lifetime (logout/navigation).
   stop: AbortSignal;
   progress: (confirmed: number, finishing: boolean) => void;
@@ -1216,13 +1217,14 @@ export async function ownedFoldersUpload(
     bytes = new Blob(),
   ) => {
     requireActive();
+    const identifying = action === "start" || action === "continue";
     const request = {
       action,
       id,
       offset,
-      upload: action === "start" ? meta : null,
-      size: action === "start" ? file.size : 0,
-      sha256: action === "start" ? hash : "",
+      upload: identifying ? meta : null,
+      size: identifying ? file.size : 0,
+      sha256: identifying ? hash : "",
     };
     const encoded = btoa(
       String.fromCharCode(...new TextEncoder().encode(JSON.stringify(request))),
@@ -1262,12 +1264,29 @@ export async function ownedFoldersUpload(
     return r;
   };
   checkpoint();
-  const started = await send("start");
+  const continuing = controls?.continueInterrupted === true;
+  let started: FolderResumeReceipt;
+  try {
+    started = await send(continuing ? "continue" : "start");
+  } catch (error) {
+    if (
+      continuing &&
+      error instanceof APIError &&
+      (error.code === "files_not_found" || error.code === "files_conflict")
+    )
+      throw new APIError("folder_upload_no_match");
+    throw error;
+  }
   requireActive();
+  // A continuation is never a new upload or a replay of finish. Reject
+  // malformed claims before using the returned ID even for cancellation.
+  if (continuing && (started.offset <= 0 || started.offset >= file.size))
+    throw new APIError("files_invalid");
   id = started.id;
   try {
-    if (started.offset !== 0) throw new APIError("files_invalid");
-    controls?.progress(0, false);
+    if (!continuing && started.offset !== 0) throw new APIError("files_invalid");
+    offset = started.offset;
+    controls?.progress(offset, false);
     checkpoint();
     while (offset < file.size) {
       const next = Math.min(offset + folderUploadChunkBytes, file.size);

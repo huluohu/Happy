@@ -1432,7 +1432,7 @@ async function confirmMove() {
       movedFile ?? movedFolder,
     );
 }
-async function confirmUpload() {
+async function confirmUpload(continuing = false) {
   const pickedFile = uploadFile.value,
     latest = view.value,
     scope = props.scope;
@@ -1504,6 +1504,7 @@ async function confirmUpload() {
       run.signal,
       {
         stop: stop.signal,
+        continueInterrupted: continuing,
         progress(confirmed, finishing) {
           if (!current(run, scope)) return;
           if (finishing) status.value = "uploadFinishing";
@@ -1527,6 +1528,10 @@ async function confirmUpload() {
     if (!current(run, scope)) stored = undefined;
   } catch (error) {
     if (current(run, scope)) {
+      if (continuing && code(error) === "folder_upload_no_match") {
+        status.value = "uploadNoMatch";
+        return;
+      }
       if (localFailure && error === localFailure) {
         status.value = "uploadLocalReadFailed";
         return;
@@ -2819,10 +2824,33 @@ async function prepareDownload(item: FileItem) {
               !!renameItem ||
               !canCreate
             "
-            @click="confirmUpload"
+            @click="confirmUpload()"
           >
             {{ copy.upload }}
           </button>
+          <button
+            v-if="uploadFile && uploadFile.size > 0"
+            id="owned-folder-continue"
+            aria-describedby="owned-folder-continue-hint"
+            type="button"
+            :disabled="
+              mountBlocked ||
+              !!trashItem ||
+              !!working ||
+              needsRead ||
+              !!picked ||
+              !!renameItem ||
+              !canCreate
+            "
+            @click="confirmUpload(true)"
+          >
+            {{ copy.continueUpload }}
+          </button>
+          <small
+            v-if="uploadFile && uploadFile.size > 0"
+            id="owned-folder-continue-hint"
+            class="muted"
+          >{{ copy.continueHint }}</small>
         </div>
         <div v-if="uploadProgress" class="owned-folder-create">
           <label for="owned-folder-upload-progress">
