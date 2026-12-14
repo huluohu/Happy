@@ -1566,8 +1566,8 @@ async function scenario(kind){
     assert.ok(start?.isConnected);
     if(kind.startsWith("direct-outbound-retire-")){
       const reconnected=kind.endsWith("-reconnected");
-      const poll=async(state,name="local.txt",revision="c".repeat(48))=>{
-        uploadReceipt={active:state==="waiting",state,source:"root",destination:"/approved",rounds:1,copied:0,kept:0,
+      const poll=async(state,name="local.txt",revision="c".repeat(48),kept=0)=>{
+        uploadReceipt={active:state==="waiting",state,source:"root",destination:"/approved",rounds:1,copied:0,kept,
           ...(["check-remote","check-prior"].includes(state)&&!kind.endsWith("-unnamed")&&!kind.endsWith("-expired")&&!reconnected?{checkUploadName:name,checkUploadReceiptRevision:revision}:{})};
         for(const refresh of intervals)await refresh();
         await tick();
@@ -1609,7 +1609,8 @@ async function scenario(kind){
       // A different tab can run this same schedule while a review is open.
       const running=kind.endsWith("-running");
       if(running)await poll("waiting");
-      const terminal=running?"stopped":kind.includes("-remote")?"check-remote":kind.includes("-prior")?"check-prior":kind.includes("-account")?"upload-account-changed":kind.includes("-mount")?"pair-media-unavailable":"check-local";
+      const finished=["stopped","complete","incomplete"].find(state=>kind.includes("-"+state));
+      const terminal=finished??(running?"stopped":kind.includes("-remote")?"check-remote":kind.includes("-prior")?"check-prior":kind.includes("-account")?"upload-account-changed":kind.includes("-mount")?"pair-media-unavailable":"check-local");
       await poll(terminal);
       if(pending){digestGate();await pending;}
       await start.listeners.click();
@@ -1623,6 +1624,14 @@ async function scenario(kind){
       assert.ok(fresh?.isConnected);
       await poll(terminal);
       assert.equal(section.querySelector("[data-schedule-start]"),fresh,"unchanged receipt retired a fresh review");
+      if(finished){
+        // Same state and folders, but a different result from a later round.
+        await poll(terminal,undefined,undefined,1);
+        assert.equal(fresh.isConnected,false);
+        await fresh.listeners.click();
+        await section.querySelector("[data-schedule-choose]").click();
+        fresh=await prepare();
+      }
       if(["check-remote","check-prior"].includes(terminal)&&!kind.endsWith("-unnamed")){
         const check=()=>section.querySelector("[data-baidu-scheduled-check]");
         assert.match(check().textContent,/local[.]txt/);
@@ -4728,7 +4737,7 @@ for(const state of ["delayed-revision","delayed-name","delayed-state","delayed-s
   test("Baidu stopped upload: read-only comparison and separate restart decision "+state,()=>scenario("direct-outbound-recovery-"+state));
 }
 
-for(const phase of ["idle","hashing","running","remote","remote-hashing","remote-unnamed","prior","prior-hashing","mount","mount-hashing","account","account-hashing","remote-expired","prior-expired","auth-expired","remote-reconnected","prior-reconnected"]){
+for(const phase of ["idle","hashing","running","stopped","stopped-hashing","complete","complete-hashing","incomplete","incomplete-hashing","remote","remote-hashing","remote-unnamed","prior","prior-hashing","mount","mount-hashing","account","account-hashing","remote-expired","prior-expired","auth-expired","remote-reconnected","prior-reconnected"]){
   test("Baidu upload retires a prior local review after another job or media stop: "+phase,()=>scenario("direct-outbound-retire-"+phase));
 }
 

@@ -904,13 +904,14 @@
           }
           const info=schedulePanel.querySelector("[data-schedule-receipt]");
           if(info) {
-            // A different tab may finish between polls. A newly observed
-            // uncertainty invalidates an older folder review, even while its
-            // grant is being hashed. Repeated polls must not undo a fresh
-            // choice. These fields signal a change, not permission to retry.
+            // Another tab can finish between polls, even without an error.
+            // A changed terminal receipt retires a review even mid-digest.
+            // Equal counters do not identify a job or authorize a restart.
             if(baiduOutbound){
-              const issue=["check-local","check-remote","check-prior","auth-failed","pair-media-unavailable","upload-account-changed"].includes(result.state)?
-                JSON.stringify([result.state,result.source,result.destination,result.checkUploadName,result.checkUploadReceiptRevision]):null;
+              const finished=result.active===false&&["stopped","complete","incomplete"].includes(result.state);
+              const issue=finished||["check-local","check-remote","check-prior","auth-failed","pair-media-unavailable","upload-account-changed"].includes(result.state)?
+                JSON.stringify([result.state,result.source,result.destination,result.rounds,result.copied,result.kept,
+                  result.checkUploadName,result.checkUploadReceiptRevision]):null;
               if((result.active===true&&!scheduleActive)||(issue!==null&&issue!==lastUploadIssue)){
                 schedulePick++;
                 schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
