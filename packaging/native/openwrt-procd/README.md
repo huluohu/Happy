@@ -967,6 +967,26 @@ python3 packaging/native/openwrt-procd/stage-openwrt.py --verify-upgrade \
 管理的安装应使用原包管理流程，不要用这两个文件覆盖。
 原 `--verify-upgrade` 仍只读。
 
+**同批留存已停用的双盘配置**（仅手动部署）：若还要保留当前已提交的双盘 HTTPS 配置，
+在含 `--retain-previous-sha256` 的准备命令后追加以下五项。使用独立批准的原配置
+SHA-256、两个 UUID 和端口。原始逐字节副本用本人独占的 0600 普通文件绝对路径，
+与两个程序和归档分开。使用同版可信工具目录和独占的私有输出工作区。
+
+```sh
+--retain-uci "$PREVIOUS_HAPPY_UCI" --previous-uci-sha256 "$APPROVED_PREVIOUS_UCI_SHA256" \
+  --approved-app-uuid "$APPROVED_APP_UUID" --approved-files-uuid "$APPROVED_FILES_UUID" \
+  --approved-port "$APPROVED_PORT"
+```
+
+同目录的 `prepare-disabled-restore.py` 按默认双盘 HTTPS 规则处理至多 1024 字节的副本，
+不接受旧布局。输出只增加 `disabled/disabled-happy`（0600），不会将启用配置写入留存目录。
+成功时另输出 `previousUciSha256` 和 `disabledUciSha256`；独立保管原件与批准值。
+**下文中断核对时**，对此三目录批次还须追加上面三个 `--approved-*` 参数，
+并用 0600 的新现场 UCI 副本和**原配置**的批准摘要。工具从现场副本重新推导停用字节，
+与同批留存件逐字节比对。未选此模式的双目录仍按原命令核对。
+目录整批发布后若同步或复核失败，可能已有完整输出；保留现场，未成功退出不能视为确认。
+这不防范同账号任意并发修改，不备份应用状态或用户文件，不是恢复或降级授权。
+
 更新前，仍需在目标只读核对 `sha256sum /usr/sbin/happy /etc/init.d/happy /usr/libexec/happy/openwrt-split-uci.uc`，
 分别对照清单的 `expectedInstalledBinarySha256`、`requiredInitSha256` 和 `requiredSplitReaderSha256`，另核对暂存
 `payload/happy` 的摘要及设备架构。任一不符时不要替换；缺少核验器、新 init 脚本或 UCI 迁移应另行评审完整签名软件包。

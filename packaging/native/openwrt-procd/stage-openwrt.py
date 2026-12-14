@@ -235,8 +235,32 @@ def _checked_upgrade(archive, approved_archive, target, installed_binary, instal
     return receipt, payload, observed, installed
 
 
+def disabled_copy(config, digest, approvals, receipt):
+    """Use the trusted sibling's default split HTTPS parser, never its legacy switches."""
+    import subprocess
+    import sys
+
+    app, files, port = approvals
+    if not SHA256.fullmatch(digest) or hashlib.sha256(config).hexdigest() != digest:
+        raise ValueError("expected approved pre-upgrade UCI bytes")
+    args = [sys.executable, "-IBS", str(ROOT / "prepare-disabled-restore.py"),
+            "--backup-sha256=" + digest, "--approved-app-uuid=" + app,
+            "--approved-files-uuid=" + files, "--approved-port=" + port]
+    try:
+        result = subprocess.run(args, input=config, capture_output=True, timeout=10, check=True)
+    except subprocess.SubprocessError as error:
+        raise ValueError("expected an approved committed dual-disk HTTPS configuration") from error
+    disabled = result.stdout
+    if (disabled != config.replace(b"\toption enabled '1'\n", b"\toption enabled '0'\n")
+            or disabled.count(b"\toption enabled '0'\n") != 1):
+        raise ValueError("unexpected disabled copy")
+    receipt.update(previousUciSha256=digest, disabledUciSha256=hashlib.sha256(disabled).hexdigest())
+    return disabled
+
+
 def check_upgrade_state(archive, approved_archive, target, installed_binary, installed_init,
-                        installed_split_reader, prepared, previous, replacement, installed_uci, previous_uci):
+                        installed_split_reader, prepared, previous, replacement, installed_uci, previous_uci,
+                        *, approvals=None):
     """Compare snapshots only. No process, state compatibility or rollback decision."""
     if not all(SHA256.fullmatch(s) for s in (previous, replacement, previous_uci)) or previous == replacement:
         raise ValueError("expected distinct program pins and an approved pre-upgrade UCI digest")
@@ -245,8 +269,16 @@ def check_upgrade_state(archive, approved_archive, target, installed_binary, ins
     files = (prior, candidate, archive, installed_binary, installed_init, installed_split_reader, installed_uci)
     directories = []
     owner = os.geteuid()
-    for path, names in ((prepared, {"payload", "previous"}), (prior.parent, {"happy"}),
-                        (candidate.parent, {"happy"})):
+    roots = {"payload", "previous"}
+    layout = [(prepared, roots), (prior.parent, {"happy"}), (candidate.parent, {"happy"})]
+    private = {prior, candidate}
+    if approvals is not None:
+        disabled = prepared / "disabled" / "disabled-happy"
+        roots.add("disabled")
+        layout.append((disabled.parent, {disabled.name}))
+        files += (disabled,)
+        private.update((installed_uci, disabled))
+    for path, names in layout:
         info = path.lstat()
         if (not path.is_absolute() or not stat.S_ISDIR(info.st_mode) or path.resolve(strict=True) != path
                 or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != owner or set(os.listdir(path)) != names):
@@ -257,7 +289,7 @@ def check_upgrade_state(archive, approved_archive, target, installed_binary, ins
         info = path.lstat()
         if (not path.is_absolute() or not stat.S_ISREG(info.st_mode) or path.resolve(strict=True) != path
                 or info.st_nlink != 1 or (info.st_dev, info.st_ino) in pins
-                or (path in (prior, candidate) and (info.st_uid != owner or stat.S_IMODE(info.st_mode) != 0o600))):
+                or (path in private and (info.st_uid != owner or stat.S_IMODE(info.st_mode) != 0o600))):
             raise ValueError("expected distinct canonical copies and private retained programs")
         pins[info.st_dev, info.st_ino] = (path, input_stamp(info))
     receipt, payload, observed, old = _checked_upgrade(
@@ -271,6 +303,10 @@ def check_upgrade_state(archive, approved_archive, target, installed_binary, ins
     config = read_input(installed_uci, 65536, observed=observed)
     if hashlib.sha256(config).hexdigest() != previous_uci:
         raise ValueError("observed UCI bytes differ from the pre-upgrade configuration")
+    if approvals is not None:
+        expected = disabled_copy(config, previous_uci, approvals, receipt)
+        if read_input(disabled, 1024, observed=observed) != expected:
+            raise ValueError("retained disabled copy differs")
     if (set(observed) != set(pins.values())
             or any(input_stamp(path.lstat()) != pin or path.resolve(strict=True) != path
                    for path, pin in observed + directories)):
@@ -281,7 +317,8 @@ def check_upgrade_state(archive, approved_archive, target, installed_binary, ins
 
 
 def prepare_upgrade(archive, approved_archive, target, installed_binary, installed_init,
-                    installed_split_reader, replacement, output, *, retain_previous=None):
+                    installed_split_reader, replacement, output, *, retain_previous=None,
+                    retain_uci=None, previous_uci=None, approvals=None):
     """Publish only the already-checked in-memory programs, never tar-supplied paths."""
     import ctypes
     import sys
@@ -295,6 +332,9 @@ def prepare_upgrade(archive, approved_archive, target, installed_binary, install
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
     args = archive, approved_archive, target, installed_binary, installed_init, installed_split_reader
+    if any(value is not None for value in (retain_uci, previous_uci, approvals)):
+        if None in (retain_previous, retain_uci, previous_uci, approvals):
+            raise ValueError("retaining UCI requires both programs, original UCI pin, both UUIDs and port")
     for path in (archive, installed_binary, installed_init, installed_split_reader):
         if not path.is_absolute() or path.resolve(strict=True) != path or path.lstat().st_nlink != 1:
             raise ValueError("expected canonical single-link copies")
@@ -307,37 +347,48 @@ def prepare_upgrade(archive, approved_archive, target, installed_binary, install
         receipt, payload, observed, installed = _checked_upgrade(*args)
         if receipt["replacementBinarySha256"] != replacement:
             raise ValueError("replacement ELF differs from independent approval")
-        programs = {"payload": payload}
+        copies = {"payload": ("happy", payload)}
         if retain_previous is not None:
             if receipt["installedBinarySha256"] != retain_previous:
                 raise ValueError("previous ELF differs from independent approval")
-            programs["previous"] = installed
+            copies["previous"] = ("happy", installed)
             receipt["retainedPreviousSha256"] = retain_previous
+        if retain_uci is not None:
+            original = retain_uci.lstat()
+            if (not retain_uci.is_absolute() or retain_uci.resolve(strict=True) != retain_uci
+                    or not stat.S_ISREG(original.st_mode) or original.st_nlink != 1
+                    or original.st_uid != os.geteuid() or stat.S_IMODE(original.st_mode) != 0o600
+                    or any(os.path.samestat(original, path.lstat()) for path, _ in observed)):
+                raise ValueError("use a distinct private 0600 UCI snapshot")
+            config = read_input(retain_uci, 1024, observed=observed)
+            if observed[-1] != (retain_uci, input_stamp(original)):
+                raise ValueError("UCI snapshot changed")
+            copies["disabled"] = ("disabled-happy", disabled_copy(config, previous_uci, approvals, receipt))
         with tempfile.TemporaryDirectory(prefix=".happy-upgrade-", dir=output.parent) as tmp:
             ready = Path(tmp) / "ready"
             ready.mkdir(mode=0o700)
-            for name, content in programs.items():
+            for name, (filename, content) in copies.items():
                 folder = ready / name
                 folder.mkdir(mode=0o700)
-                candidate = folder / "happy"
+                candidate = folder / filename
                 fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
                 try:
                     os.fchmod(fd, 0o600)
                     if os.write(fd, content) != len(content):
-                        raise ValueError("incomplete staged ELF")
+                        raise ValueError("incomplete staged file")
                     os.fsync(fd)
                     held = os.fstat(fd)
                     if held.st_nlink != 1 or stat.S_IMODE(held.st_mode) != 0o600 or held.st_size != len(content):
-                        raise ValueError("unsafe or incomplete staged ELF")
+                        raise ValueError("unsafe or incomplete staged file")
                     observed.append((candidate, input_stamp(held)))
                     os.lseek(fd, 0, os.SEEK_SET)
                     for offset in range(0, len(content), 65536):
                         if os.read(fd, 65536) != content[offset:offset + 65536]:
-                            raise ValueError("staged ELF readback differs")
+                            raise ValueError("staged file readback differs")
                 finally:
                     os.close(fd)
-            directories = [(ready / name, {"happy"}) for name in programs]
-            for directory, members in [*directories, (ready, set(programs))]:
+            directories = [(ready / name, {filename}) for name, (filename, _) in copies.items()]
+            for directory, members in [*directories, (ready, set(copies))]:
                 fd = os.open(directory, flags)
                 try:
                     held = os.fstat(fd)
@@ -356,6 +407,17 @@ def prepare_upgrade(archive, approved_archive, target, installed_binary, install
             if rename(parent, os.fsencode(ready.relative_to(output.parent)), parent, os.fsencode(output.name), 1):
                 raise OSError(ctypes.get_errno(), "cannot publish new replacement directory")
             os.fsync(parent)
+            if retain_uci is not None:
+                # No rollback on a late failure: the complete directory may already be visible.
+                if not os.path.samestat(info, output.parent.lstat()):
+                    raise ValueError("publication parent changed")
+                for path, pin in observed:
+                    current = output / path.relative_to(ready) if ready in path.parents or path == ready else path
+                    stamp = input_stamp(current.lstat())
+                    # The directory moved by renameat2 acquires a new ctime.
+                    if (current.resolve(strict=True) != current
+                            or (stamp[:-1] != pin[:-1] if path == ready else stamp != pin)):
+                        raise ValueError("published batch or original inputs changed")
         return receipt
     finally:
         os.close(parent)
@@ -426,13 +488,18 @@ def verify_main(argv, *, prepare=False, check=False):
         parser.add_argument("--replacement-sha256", action=SingleInput, required=True)
         parser.add_argument("--retain-previous-sha256", action=SingleInput,
                             help="Also keep previous/happy using a separately approved predecessor digest")
+        parser.add_argument("--retain-uci", action=SingleInput, type=Path,
+                            help="Include a disabled approved split HTTPS copy with both programs")
         parser.add_argument("--output", action=SingleInput, required=True, type=Path)
     if check:
         parser.add_argument("--prepared", action=SingleInput, required=True, type=Path)
         parser.add_argument("--previous-sha256", action=SingleInput, required=True)
         parser.add_argument("--replacement-sha256", action=SingleInput, required=True)
         parser.add_argument("--installed-uci", action=SingleInput, required=True, type=Path)
-        parser.add_argument("--previous-uci-sha256", action=SingleInput, required=True)
+    if check or prepare:
+        parser.add_argument("--previous-uci-sha256", action=SingleInput, required=check)
+        for flag in ("--approved-app-uuid", "--approved-files-uuid", "--approved-port"):
+            parser.add_argument(flag, action=SingleInput)
     parser.add_argument("--archive", action=SingleInput, required=True, type=Path)
     parser.add_argument("--archive-sha256", action=SingleInput, required=True)
     parser.add_argument("--target", action=SingleInput, required=True, choices=sorted(MACHINES))
@@ -440,15 +507,23 @@ def verify_main(argv, *, prepare=False, check=False):
     parser.add_argument("--installed-init", action=SingleInput, required=True, type=Path)
     parser.add_argument("--installed-split-reader", action=SingleInput, required=True, type=Path)
     args = parser.parse_args(argv)
+    approvals = None
+    if check or prepare:
+        values = (args.approved_app_uuid, args.approved_files_uuid, args.approved_port)
+        if any(value is not None for value in values):
+            if not all(values):
+                parser.error("provide both approved UUIDs and port together")
+            approvals = values
     try:
         inputs = (args.archive, args.archive_sha256, args.target, args.installed_binary,
                   args.installed_init, args.installed_split_reader)
         if check:
             result = check_upgrade_state(*inputs, args.prepared, args.previous_sha256, args.replacement_sha256,
-                                         args.installed_uci, args.previous_uci_sha256)
+                                         args.installed_uci, args.previous_uci_sha256, approvals=approvals)
         elif prepare:
             result = prepare_upgrade(*inputs, args.replacement_sha256, args.output,
-                                     retain_previous=args.retain_previous_sha256)
+                                     retain_previous=args.retain_previous_sha256, retain_uci=args.retain_uci,
+                                     previous_uci=args.previous_uci_sha256, approvals=approvals)
         else:
             result = verify_upgrade(*inputs)
     except (OSError, ValueError) as error:
