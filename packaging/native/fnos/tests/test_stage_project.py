@@ -1203,6 +1203,153 @@ class Project(unittest.TestCase):
             self.assertEqual(list(policy.parent.iterdir()), [policy])
             self.assertEqual(list(files.iterdir()), [])
 
+    def test_stopped_management_tls_via_installed_setup_entry(self):
+        import contextlib
+        import sys
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        lock = self.out / "Happy.lock.json"
+        app, cfg, files = (self.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        lib = target / "libexec"
+        lifecycle = runpy.run_path(str(lib / "happy-fnos-lifecycle.py"))["main"]
+        entry = runpy.run_path(str(lib / "installer-input-preflight.py"))["main"]
+        pin = sha(lock.read_bytes())
+        program = target / "bin/happy"
+        data = app / "state"
+        record = data / "state.json"
+        marker = data / "state.json.identity-required"
+        row = {"schema": 36, "format": "enrolled", "services": 0, "enabledServices": 0, "unresolvedJobs": 0}
+        report = {"mode": "read-only", "source": row, "candidate": row, "enrolledFence": True,
+                  "pendingJournal": False, "disposition": "enrolled_backup_untrusted",
+                  "blockers": ["independent_authorization_required", "qualified_apply_unavailable",
+                               "candidate_identity_not_authority"], "grantIssued": False, "applyAvailable": False}
+
+        def write(path, data):
+            path.write_bytes(data)
+            path.chmod(0o600)
+
+        source = self.root/"private-tls"
+        ca, tls = "management-ca.pem", "management-tls.json"
+        source.mkdir(mode=0o700)
+        pair = {ca: b"fixture-ca", tls: b"private-fixture-tls"}
+        for name, content in pair.items():
+            write(source/name, content)
+        args = ["preflight", "setup", "install-management-tls", "--files", str(files),
+                "--lock", str(lock), "--lock-sha256", pin, "--tls-directory", str(source),
+                "--ca-sha256", sha(pair[ca]), "--tls-sha256", sha(pair[tls])]
+        original = runpy.run_path
+        approved = True
+        interrupt = False
+        accepted = True
+        calls = []
+
+        def load(path):
+            module = original(path)
+            if Path(path).name == "configure-launch.py":
+                module["cli"].__globals__["confirm"] = lambda draft: approved
+                if interrupt:
+                    def drop_second(parent, name, raw, **options):
+                        if name == tls:
+                            raise OSError("interrupted")
+                        return module["write_new"](parent, name, raw, **options)
+                    module["cli"].__globals__["write_new"] = drop_second
+            return module
+
+        def invoke(argv=args, success=False):
+            with patch.object(sys, "argv", argv), patch.object(runpy, "run_path", load), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                if success:
+                    entry()
+                    self.assertEqual(json.loads(out.getvalue()), {
+                        "action": "install-management-tls", "stopped": True, "enabled": False})
+                else:
+                    with self.assertRaises(SystemExit):
+                        entry()
+                    self.assertFalse(out.getvalue())
+                self.assertNotIn("private-fixture", out.getvalue() + err.getvalue())
+                self.assertEqual(os.listdir(cfg), ["happy"])
+
+        def check(argv, **options):
+            self.assertTrue(program.samefile(options["executable"]))
+            self.assertEqual(options["stdin"], subprocess.DEVNULL)
+            self.assertEqual(options["stderr"], subprocess.DEVNULL)
+            if argv[1] == "--data=" + str(data):
+                self.assertEqual(argv[2:], ["--recovery-inspect=" + str(record), "--listen=deliberately-not-a-listener"])
+                return subprocess.CompletedProcess(argv, 0, json.dumps(report).encode())
+            root = Path(argv[2].removeprefix("--data="))
+            calls.append(root)
+            self.assertEqual(argv, [str(program), "management-tls-check", "--data=" + str(root),
+                                    "--listen=127.0.0.1:16666"])
+            self.assertEqual(options["stdout"], subprocess.DEVNULL)
+            for name, raw in pair.items():
+                self.assertEqual((root/name).read_bytes(), raw)
+                self.assertEqual(stat.S_IMODE((root/name).stat().st_mode), 0o600)
+            with open(data/"state.json.lock", "rb") as stream, self.assertRaises(BlockingIOError):
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return subprocess.CompletedProcess(argv, 0 if accepted else 1)
+
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run", side_effect=check):
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(lifecycle("install_callback"), 0)
+            data.mkdir(mode=0o700)
+            (cfg/"happy").mkdir(mode=0o700)
+            write(cfg/"happy/password-policy.json", b"private-fixture")
+            write(record, b"private-fixture")
+            write(marker, b"marker")
+            write(data/"state.json.lock", b"")
+            for bad in (args[:-2], args[:-1]+["0"*64], args + args[-2:], args[:2]+["approve"]+args[3:]):
+                invoke(bad)
+            with open(data/"state.json.lock", "rb") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                invoke()
+            approved = False
+            invoke()
+            approved = True
+            (source/tls).chmod(0o644)
+            invoke()
+            (source/tls).chmod(0o600)
+            write(data/ca, b"prior")
+            invoke()
+            self.assertEqual((data/ca).read_bytes(), b"prior")
+            (data/ca).unlink()
+            accepted = False
+            invoke()
+            self.assertEqual(calls[-1:], [source])
+            self.assertFalse((data/ca).exists() or (data/tls).exists())
+            accepted = True
+            def replace(*a, **kw):
+                result = check(*a, **kw)
+                if a[0][1] == "management-tls-check":
+                    (source/tls).rename(self.root/"retained-copy")
+                    write(source/tls, pair[tls])
+                return result
+            with patch("subprocess.run", side_effect=replace):
+                invoke()
+            self.assertFalse((data/ca).exists() or (data/tls).exists())
+            interrupt = True
+            invoke()
+            self.assertEqual((data/ca).read_bytes(), pair[ca])
+            self.assertFalse((data/tls).exists())
+            interrupt = False
+            invoke()
+            self.assertFalse((data/tls).exists())
+            (data/ca).unlink()  # Reset the isolated fixture, not a recovery recipe.
+            invoke(success=True)
+            self.assertEqual(calls[-2:], [source, data])
+            invoke()
+            for name, raw in pair.items():
+                self.assertEqual((data/name).read_bytes(), raw)
+                self.assertEqual((source/name).read_bytes(), raw)
+
     def test_stopped_enrollment_via_installed_setup_entry(self):
         import contextlib
         import sys

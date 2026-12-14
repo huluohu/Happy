@@ -483,6 +483,37 @@ the owner, check the password policy, authorize recovery or enable launch.
 If the check is refused, leave all records untouched and reconcile the
 installation independently. Do not repeat initialization on that basis.
 
+### Import loopback TLS on a new, stopped installation
+
+After confirming enrollment, **before** registering folders or approving a
+launch, prepare a separate private 0700 directory outside all four roots.
+Supply only the pre-approved 0600 files `management-ca.pem` (trust anchor)
+and `management-tls.json` (private server bundle for
+`https://127.0.0.1:16666`). Both must belong to the package actor and group.
+Keep the private bundle out of the package and terminal output. Obtain both
+file SHA-256 values independently. This command does not issue certificates.
+
+```sh
+/usr/bin/python3 -IB "$TRIM_APPDEST/libexec/installer-input-preflight.py" \
+  setup install-management-tls --files "$AUTHORIZED_FILES" \
+  --lock "$REVIEWED_LOCK" --lock-sha256 "$TRUSTED_LOCK_SHA256" \
+  --tls-directory "$PRIVATE_TLS_DIRECTORY" \
+  --ca-sha256 "$APPROVED_CA_SHA256" --tls-sha256 "$APPROVED_TLS_SHA256"
+```
+
+Verify both paths and digests, then type the displayed `INSTALL TLS Happy …`
+phrase on the controlling terminal. The installed program checks the
+source pair, then checks the installed pair again under the stopped-package
+and native state locks. Neither file is overwritten. This does not grant
+launch approval, start Happy or rotate existing TLS.
+
+Publication is sequential, CA first. If interrupted or unconfirmed, **keep
+Happy stopped and do not approve launch or repeat the import**. Preserve
+the original files. Have the package administrator reconcile both installed
+files with the independent digests and run the offline `management-tls-check`
+described above before continuing. For existing installations or a
+separately provisioned pair, skip this first-install command.
+
 For a **new** [separate library](../../../docs/files/owned-folders.md)
 use a separate private input file and an independently authorized, mounted
 file store on a different filesystem from app state. Confirm its separate

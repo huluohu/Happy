@@ -2,6 +2,7 @@
 
 import argparse
 import errno
+import fcntl
 from contextlib import ExitStack
 import hashlib
 import json
@@ -20,7 +21,8 @@ REVIEW = "launch-review.json"
 WITHDRAWN = "withdrawn-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories", "complete-directories")
-ACTIONS = ("enroll-owner", "check-enrollment", "install-policy", "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
+FIRST_SETUP = ("enroll-owner", "check-enrollment", "install-policy", "install-management-tls")
+ACTIONS = (*FIRST_SETUP, "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
            "approve-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS)
 
 
@@ -175,6 +177,9 @@ def confirm(draft):
     if draft.get("action") == "approve-upgrade":
         code = "APPROVE UPGRADE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Enable this reviewed release with the retained storage? Happy will not start now."
+    if draft.get("action") == "install-management-tls":
+        code = "INSTALL TLS Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Install these two private loopback TLS files? No launch approval will be created."
     if draft.get("action") == "install-policy":
         code = "INSTALL POLICY Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Install only the reviewed password policy? No owner or launch approval will be created."
@@ -238,6 +243,7 @@ def write_new(directory, name, data, *, before_publish=None):
         after = p.stamp(os.fstat(fd))
         p.need(after[:-1] == p.stamp(original)[:-1] and after == p.stamp(named(name)),
                "configuration record changed during publication")
+        return after
 
 
 def archive_pair(directory, uid, gid, pins):
@@ -840,6 +846,118 @@ def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inpu
     return dict(action="install-policy", stopped=True, enabled=False, policySHA256=digest)
 
 
+def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, directory, ca_pin, tls_pin):
+    """First import only, after enrollment and before granting launch or enrolling files."""
+    uid, gid = p.actor()
+    roots = draft["review"]["roots"]
+    message = "expected an enrolled, stopped first install and a separate approved private TLS directory"
+    ca, tls = "management-ca.pem", "management-tls.json"
+    expected = {"state.json", "state.json.identity-required", "state.json.lock"}
+    destination = roots["app"]["path"] + "/state"
+    roles = [(p.components(r["path"]), p.held_path(stack, p.components(r["path"]), uid, edges))
+             for r in roots.values()]
+    for root, (_, fd) in zip(roots.values(), roles):
+        st = os.fstat(fd)
+        p.need((st.st_dev, st.st_ino) == (root["dev"], root["ino"]), message)
+    app = dict(roles)[p.components(roots["app"]["path"])]
+    parts = p.components(directory)
+    source = p.held_path(stack, parts, uid, edges)
+    lifecycle["private_dir"](source, uid, gid)
+    roles.append((parts, source))
+    backing = p.held_backing(roles)
+    p.need(set(os.listdir(source)) == {ca, tls}, message)
+    p.held_path(stack, p.components(inputs[1]), uid, edges, regular=True)
+    mounts = []
+
+    def hold(parent, name, *, folder=False):
+        flags = os.O_RDONLY | os.O_DIRECTORY if folder else os.O_PATH
+        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+        stack.callback(os.close, fd)
+        st = os.fstat(fd)
+        if folder:
+            lifecycle["private_dir"](fd, uid, gid)
+        else:
+            p.need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and
+                   (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (uid, gid, 0o600), message)
+        edges.append((parent, name, fd, p.stamp(st)))
+        lifecycle["private_mount"](p, edges[-1], mounts)
+        return fd
+
+    config = hold(cfg, "happy", folder=True)
+    hold(config, "password-policy.json")
+    data = hold(app, "state", folder=True)
+    initial = edges.pop()  # Only this directory's timestamps change during publication.
+    p.need(set(os.listdir(data)) == expected, message)
+    for name in sorted(expected):
+        leaf = hold(data, name)
+        if name == "state.json.lock":
+            p.need(os.fstat(leaf).st_size == 0, message)
+            guard = stack.enter_context(open(f"/proc/self/fd/{leaf}", "rb"))
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def unchanged(temp=None):
+        p.need(stopped_in_app(edges, state) and os.listdir(cfg) == ["happy"]
+               and os.listdir(config) == ["password-policy.json"]
+               and set(os.listdir(app)) == {"happy-lifecycle", "state"}
+               and set(os.listdir(data)) == (expected if temp is None else expected | {temp}), message)
+        lifecycle["private_dir"](data, uid, gid)
+        lifecycle["recheck_mounts"](p, mounts)
+        with ExitStack() as now:
+            seen = []
+            current = [(path, p.held_path(now, path, uid, seen)) for path, _ in roles]
+            p.need(p.held_backing(current) == backing, message)
+            p.unchanged(seen)
+        p.need(proposal(*inputs, preparing=True, new_approval=True, require_exec=True) == draft, message)
+        p.unchanged(edges)
+
+    def read(parent, name, digest, published=None):
+        fd = hold(parent, name)
+        p.need(published is None or p.stamp(os.fstat(fd)) == published, message)
+        size = os.fstat(fd).st_size
+        p.need(0 < size <= (64 << 10 if name == ca else 96 << 10), message)
+        with open(f"/proc/self/fd/{fd}", "rb") as stream:
+            raw = stream.read(size + 1)
+        p.need(len(raw) == size and hashlib.sha256(raw).hexdigest() == digest, message)
+        return raw
+
+    def check(path):
+        unchanged()
+        with open(f"/proc/self/fd/{binary}", "rb") as product:
+            fd = product.fileno()
+            p.need(os.fstat(fd).st_size == draft["payloadBytes"] and not os.fstatvfs(fd).f_flag & os.ST_NOEXEC
+                   and hashlib.file_digest(product, "sha256").hexdigest() == draft["payloadSHA256"], message)
+            argv = [roots["target"]["path"] + "/bin/happy", "management-tls-check",
+                    "--data=" + path, "--listen=" + lifecycle["LISTEN"]]
+            try:
+                result = subprocess.run(argv, executable=f"/proc/self/fd/{fd}", pass_fds=(fd, state, guard.fileno()),
+                                        cwd="/", timeout=5, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+                p.need(result.returncode == 0, "native management TLS check refused")
+            except subprocess.SubprocessError:
+                raise ValueError("native management TLS check failed") from None
+        unchanged()
+
+    unchanged()
+    with ExitStack() as enrollment:
+        check_enrollment(enrollment, edges.copy(), state, cfg, draft, binary, inputs)
+    p.need(confirm(dict(draft, action="install-management-tls", source=directory, destination=destination,
+                        caSHA256=ca_pin, tlsSHA256=tls_pin)), "TLS installation cancelled")
+    unchanged()
+    pair = [(name, pin, read(source, name, pin)) for name, pin in ((ca, ca_pin), (tls, tls_pin))]
+    check(directory)
+    p.unchanged([initial])
+    try:
+        for name, pin, raw in pair:
+            unchanged()
+            published = write_new(data, name, raw, before_publish=lambda member, _: unchanged(member))
+            expected.add(name)
+            read(data, name, pin, published)
+        check(destination)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        raise ValueError("TLS import unconfirmed; keep stopped and reconcile both files; do not repeat") from None
+    return dict(action="install-management-tls", stopped=True, enabled=False)
+
+
 def enroll_owner(stack, edges, state, cfg, draft, binary, inputs, digest):
     """Run the native first-owner ceremony only on an untouched, stopped installation."""
     roots = draft["review"]["roots"]
@@ -1017,8 +1135,13 @@ def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid
 
 
 def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None, state_id=None, proof=None,
-          retained_pairs=(), new_review=None, policy=None, policy_pin=None):
+          retained_pairs=(), new_review=None, policy=None, policy_pin=None, tls_directory=None, ca_pin=None, tls_pin=None):
     p.need(action in ACTIONS, "unknown setup command")
+    if action == "install-management-tls":
+        p.need(tls_directory and all(isinstance(pin_value, str) and re.fullmatch("[a-f0-9]{64}", pin_value)
+                                     for pin_value in (ca_pin, tls_pin)), "supply a TLS directory and both approved digests")
+    else:
+        p.need(tls_directory is None and ca_pin is None and tls_pin is None, "unexpected TLS options")
     if action == "install-policy":
         p.need(policy and policy_pin and re.fullmatch("[a-f0-9]{64}", policy_pin),
                "supply --policy and its independently approved --policy-sha256")
@@ -1058,12 +1181,12 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
     with ExitStack() as stack:
         edges = []
         launch = {}
-        draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in (*DIRECTORY_ACTIONS, "install-policy", "check-enrollment", "enroll-owner"),
-                         require_exec=action in ("enroll-owner", "check-enrollment", "install-policy", "preview", "prepare-directories", "complete-directories",
+        draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in (*DIRECTORY_ACTIONS, *FIRST_SETUP),
+                         require_exec=action in (*FIRST_SETUP, "preview", "prepare-directories", "complete-directories",
                                                  "approve", "verify", "approve-upgrade", "check-upgrade"),
-                         new_approval=action in ("enroll-owner", "check-enrollment", "install-policy", "preview", "approve", "approve-upgrade"),
+                         new_approval=action in (*FIRST_SETUP, "preview", "approve", "approve-upgrade"),
                          verification=(stack, edges, launch) if action in
-                         ("enroll-owner", "check-enrollment", "install-policy", "verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
+                         (*FIRST_SETUP, "verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
         if action == "preview":
             return draft
         if action == "approve":
@@ -1082,7 +1205,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action in ("enroll-owner", "check-enrollment", "install-policy", "approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS):
+        if action in (*FIRST_SETUP, "approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
@@ -1090,6 +1213,9 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             lifecycle["lock_transition"](state)
             p.need(stopped_in_app(edges, state), "a confirmed stopped package is required")
             p.unchanged(edges)
+            if action == "install-management-tls":
+                return install_management_tls(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin),
+                                              tls_directory, ca_pin, tls_pin)
             if action == "enroll-owner":
                 return enroll_owner(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin), policy_pin)
             if action == "check-enrollment":
@@ -1282,6 +1408,9 @@ def cli(argv):
                               ("lock", "absolute path to reviewed Happy.lock.json"),
                               ("lock-sha256", "independently approved release lock SHA-256")):
         parser.add_argument("--" + option, required=True, action=p.StoreOnce, help=help_text)
+    parser.add_argument("--tls-directory", action=p.StoreOnce, help="separate private first-install TLS pair")
+    parser.add_argument("--ca-sha256", action=p.StoreOnce, help="reviewed management-ca.pem SHA-256")
+    parser.add_argument("--tls-sha256", action=p.StoreOnce, help="reviewed management-tls.json SHA-256")
     parser.add_argument("--policy", action=p.StoreOnce, help="private external password policy for a fresh install")
     parser.add_argument("--policy-sha256", action=p.StoreOnce, help="independently reviewed policy SHA-256")
     parser.add_argument("--archive", action=p.StoreOnce, help="retained revocation directory name")
@@ -1300,7 +1429,8 @@ def cli(argv):
     try:
         result = setup(args.action, args.files, args.lock, args.lock_sha256,
                        args.archive, args.prior_review_sha256, args.prior_approval_sha256,
-                       args.state_id, args.preparation_sha256, args.retained_pair, args.new_review, args.policy, args.policy_sha256)
+                       args.state_id, args.preparation_sha256, args.retained_pair, args.new_review, args.policy, args.policy_sha256,
+                       args.tls_directory, args.ca_sha256, args.tls_sha256)
     except OSError:
         parser.exit(1, "fnOS setup refused: check installed files and private record access.\n")
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
