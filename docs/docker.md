@@ -58,6 +58,7 @@ python3 docker/upgrade-local.py --source-container <原容器完整ID> --image s
 
 ## 独立文件目录（可选，仍用这份 Compose）
 
+使用预构建镜像时，先按下文「用已加载的本地镜像启动」生成覆盖文件并完成双挂载核对，再导入任何私有输入。
 默认安装不变。要给**新文件夹库**使用独立文件盘，先准备已存在的专用目录；
 目录归容器运行账号 `10001:10001` 所有，权限为 `0700`。在同一 Compose 目录的 `.env` 配置：
 
@@ -230,15 +231,47 @@ test "$IMAGE_ID" = "$LOADED_ID" &&
 python3 -IB scripts/pin-docker-native.py --pair "$PAIR_DIR/docker-pair.json" \
   --pair-sha256 "$APPROVED_PAIR_SHA256" --revision "$SOURCE_COMMIT" \
   --repository huluohu/Happy --arch "$ARCH" --image "$IMAGE_ID" --output "$PIN" &&
-docker compose -p "$PROJECT" -f docker-compose.yml -f "$PIN" config
+docker compose -p "$PROJECT" -f docker-compose.yml -f "$PIN" config --quiet
 ```
 
 脚本离线核对两份归档、原生程序和来源，再比对选中架构的镜像配置摘要。
 它不加载镜像、不连接引擎、不覆盖已有文件。覆盖文件只移除构建、固定镜像和平台、
-禁止拉取。若命令失败请勿继续。确认 `happy` 没有 `build`、镜像 ID 正确、
-`pull_policy: never`，且项目名、卷和文件目录符合预期。双挂载首次启动前
-先按上文导入私有输入。所有初始化和日常命令都要沿用同一 `-p` 和两个 `-f`。
-完成准备后启动：
+禁止拉取。若命令失败请勿继续。单卷初始化和启动沿用同一 `-p` 和两个 `-f`。
+
+**双挂载新装**：在导入 TLS、密码策略、登记管理员或文件库**之前**，在 Bash 中定义下面的命令。
+把 `APPROVED_ARCHIVE_SHA256` 设为加载前核准的所选架构归档摘要，`EXPECTED_STORAGE_DIR`
+独立填写原定文件目录的规范绝对路径（不要从渲染结果复制）。项目名最多 59 个字符；
+`HAPPY_PORT` 必须是 1024–65535 的十进制整数，不加前导零。管理网段用完整落在
+`10.0.0.0/8`、`172.16.0.0/12` 或 `192.168.0.0/16` 内的规范 IPv4 网络地址和前缀长度。
+
+```bash
+happy_split() (
+  set +x
+  set -o pipefail
+  compose=(docker compose -p "$PROJECT" -f docker-compose.yml -f "$PIN")
+  "${compose[@]}" config --format json </dev/null |
+    python3 -IB scripts/pin-docker-native.py --pair "$PAIR_DIR/docker-pair.json" \
+      --pair-sha256 "$APPROVED_PAIR_SHA256" --revision "$SOURCE_COMMIT" \
+      --repository huluohu/Happy --arch "$ARCH" --image "$IMAGE_ID" \
+      --archive-sha256 "$APPROVED_ARCHIVE_SHA256" --check-output "$PIN" \
+      --fresh-storage-project "$PROJECT" --storage-dir "$EXPECTED_STORAGE_DIR" || exit 1
+  if [ "$#" -gt 0 ]; then "${compose[@]}" "$@"; fi
+)
+happy_split
+```
+
+无参数时只核对实际渲染的配置、覆盖文件和归档，不启动容器，不打印渲染 JSON。
+失败请停止并检查，不能据此确认宿主机目录权限、证书、盘符身份或服务已就绪。
+保持同一 Bash、项目目录、环境和文件不变。按上文的顺序，把双挂载初始化中
+每条 `docker compose` 换成 `happy_split`，保留其余参数、管道和重定向。
+每条命令均先核对再执行；任何一步失败都不要继续。登记文件库前保持停机。完成准备后启动：
+
+```bash
+# 双挂载
+happy_split up -d --wait --no-build --pull never happy
+```
+
+单卷则按原项目和覆盖文件启动：
 
 ```sh
 docker compose -p "$PROJECT" -f docker-compose.yml -f "$PIN" up -d --wait --no-build --pull never happy

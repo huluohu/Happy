@@ -2,6 +2,8 @@
 """Verify a reviewed native Docker pair before loading or write a service-only override. No Docker calls."""
 import argparse
 import json
+import ipaddress
+import sys
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -94,6 +96,53 @@ class Once(argparse.Action):
         setattr(namespace, self.dest, value)
 
 
+def fresh_storage(raw, project, directory, image, arch):
+    # Read only the Compose model on stdin. No Engine, credentials or host
+    # storage access. Align the startup command with managementBindAddress
+    # and core.PrivateNetworkPrefix, not ipaddress.is_private (also true
+    # for loopback and documentation ranges).
+    need(0 < len(raw) <= 65536, "invalid Compose model length")
+    model = check["obj"](raw)
+    need(set(model) == {"name", "services", "volumes", "networks"}, "unexpected Compose project")
+    upgrade = runpy.run_path(str(ROOT / "docker/upgrade-storage-local.py"))
+    need(upgrade["PROJECT"].fullmatch(project) and directory.startswith("/")
+         and not directory.startswith("//") and directory not in ("/", "/dev/null")
+         and os.path.normpath(directory) == directory, "invalid storage selection")
+    service = model["services"]["happy"]
+    need(service.get("image") == image and service.get("platform") == "linux/" + arch
+         and service.get("pull_policy") == "never"
+         and not set(service).intersection({"build", "entrypoint", "environment", "env_file",
+                                            "secrets", "configs", "volumes_from", "network_mode"})
+         and not service.get("privileged") and not service["healthcheck"].get("disable"),
+         "unexpected storage service")
+    command = service["command"]
+    listen = upgrade["flag_value"](command, "-listen")
+    match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{3,4})", listen)
+    need(match and 1024 <= int(match[1]) <= 65535, "invalid management port")
+    port = match[1]
+    subnet = upgrade["flag_value"](command, "-container-management-network")
+    net = ipaddress.IPv4Network(subnet, strict=True)
+    need(str(net) == subnet and any(net.subnet_of(ipaddress.IPv4Network(block))
+         for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), "invalid management subnet")
+    state = upgrade["STATE"]
+    origin = "https://localhost:" + port
+    expected = ["-data", state, "-listen", listen, "-container-bind", "0.0.0.0:" + port,
+                "-password-policy", state + "/password-policy.json",
+                "-container-management-network", subnet, "-management-origin", origin,
+                "-management-tls-input", state + "/management-tls.json"]
+    health = ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", listen,
+              "-management-origin", origin, "-management-ca", state + "/management-ca.pem"]
+    upgrade["validate_render"](model, project, port, subnet, directory, expected, health)
+    # Even a correctly named volume can be a second bind of the file disk.
+    # Accept only the normal project-local, whole-volume state mount.
+    state_volume = model["volumes"]["happy_data"]
+    app = service["volumes"][0]
+    need(set(state_volume) <= {"name", "driver", "external"}
+         and state_volume.get("driver", "local") == "local" and state_volume.get("external", False) is False
+         and set(app) <= {"type", "source", "target", "read_only", "volume"}
+         and app.get("volume", {}) in ({}, {"nocopy": False}), "unexpected application volume options")
+
+
 def check_service_pin(args):
     # Default to the service-only override. Only an explicitly selected
     # local install/upgrade project can identify its external volume.
@@ -104,6 +153,9 @@ def check_service_pin(args):
              and not path.parent.stat().st_mode & 0o022, "unsafe pin directory")
         return pin["snapshot"](path)
 
+    if args.fresh_storage_project is not None:
+        fresh_storage(sys.stdin.buffer.read(65537), args.fresh_storage_project, args.storage_dir,
+                      args.image, args.arch)
     saved = snapshot()
     need(saved is not None and check["H"].fullmatch(args.archive_sha256), "missing pin or digest")
     selected = verified_pair(args, before_load=True)
@@ -141,7 +193,14 @@ def main():
                         help="only with --check-output: verify docker-compose.local-PROJECT.yml "
                              "from install-local or upgrade-local, including PROJECT_happy_data; "
                              "checks the file, not the running installation or volume")
+    parser.add_argument("--fresh-storage-project", action=Once, metavar="PROJECT",
+                        help="check fresh split Compose config JSON from stdin before importing private files")
+    parser.add_argument("--storage-dir", action=Once, help="independently expected absolute file mount source")
     args = parser.parse_args()
+    if args.fresh_storage_project is not None or args.storage_dir is not None:
+        if not (args.fresh_storage_project and args.storage_dir and args.check_output
+                and args.installed_project is None):
+            parser.error("fresh storage requires --fresh-storage-project, --storage-dir and a service-only --check-output")
     if args.installed_project is not None and args.check_output is None:
         parser.error("--installed-project requires --check-output")
     if (args.check_output is not None) != (args.archive_sha256 is not None):
@@ -172,6 +231,8 @@ def main():
             tarfile.TarError, zlib.error):
         if args.inspect_before_load:
             parser.exit(1, "Refused: verify the approved pair, untagged archives, repository and revision.\n")
+        if args.fresh_storage_project is not None:
+            parser.exit(1, "Refused: verify split project, mounts, HTTPS port, private subnet, image and pin.\n")
         if args.check_output is not None:
             parser.exit(1, "Refused: verify the approved pair, archive digest, image ID and private service override.\n")
         parser.exit(1, "Refused: verify the approved pair, repository, revision, local image ID and new output.\n")

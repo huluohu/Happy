@@ -19,6 +19,76 @@ TOOL = ROOT / 'scripts/build-docker-native.py'
 linux_oci = unittest.skipUnless(sys.platform == 'linux', 'OCI staging requires Linux renameat2')
 
 
+def fresh_model(image, arch, port="16666", subnet="172.30.92.0/24"):
+    state = "/var/lib/happy"
+    origin = "https://localhost:" + port
+    listen = "127.0.0.1:" + port
+    net = "happy_storage_management"
+    service = {
+        "image": image, "platform": "linux/" + arch, "pull_policy": "never",
+        "user": "10001:10001", "read_only": True, "networks": {net: {}},
+        "command": ["-data", state, "-listen", listen, "-container-bind", "0.0.0.0:" + port,
+                    "-password-policy", state + "/password-policy.json",
+                    "-container-management-network", subnet, "-management-origin", origin,
+                    "-management-tls-input", state + "/management-tls.json"],
+        "healthcheck": {"test": ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", listen,
+                                 "-management-origin", origin, "-management-ca", state + "/management-ca.pem"]},
+        "ports": [{"target": int(port), "published": port, "protocol": "tcp", "host_ip": "127.0.0.1"}],
+        "volumes": [{"type": "volume", "source": "happy_data", "target": state},
+                    {"type": "bind", "source": "/srv/owned", "target": state + "-storage", "bind": {}}]}
+    return {"name": "owned", "services": {"happy": service}, "volumes": {"happy_data": {"name": "owned_happy_data"}},
+            "networks": {net: {"name": "owned_" + net, "ipam": {"config": [{"subnet": subnet}]}}}}
+
+
+class FreshStorage(unittest.TestCase):
+    def test_split_before_first_import(self):
+        verify = runpy.run_path(str(ROOT / "scripts/pin-docker-native.py"))["fresh_storage"]
+        image = "sha256:" + "a"*64
+
+        def check(model, directory="/srv/owned"):
+            verify(json.dumps(model).encode(), "owned", directory, image, "amd64")
+
+        for port, subnet in (("1024", "10.0.0.0/8"), ("65535", "192.168.0.0/16"), ("16666", "172.16.0.0/12")):
+            check(fresh_model(image, "amd64", port, subnet))
+        for port, subnet in (("443", "10.0.0.0/8"), ("1023", "10.0.0.0/8"), ("65536", "10.0.0.0/8"),
+                             ("016666", "10.0.0.0/8"), ("16666", "192.0.2.0/24"), ("16666", "127.0.0.0/8"),
+                             ("16666", "172.16.0.0/11"), ("16666", "192.168.1.1/24"), ("16666", "fd00::/64")):
+            with self.subTest(port=port, subnet=subnet), self.assertRaises(ValueError):
+                check(fresh_model(image, "amd64", port, subnet))
+        # Compose can emit the empty volume options object for short syntax.
+        model = fresh_model(image, "amd64")
+        app = model["services"]["happy"]["volumes"][0]
+        app["volume"] = {}
+        check(model)
+        definition = model["volumes"]["happy_data"]
+        definition.update(driver="local", external=False)
+        check(model)
+        for option in ({"driver": "remote"}, {"external": True},
+                       {"driver_opts": {"type": "none", "o": "bind", "device": "/srv/owned"}},
+                       {"driver_opts": {"type": "none", "o": "bind", "device": "/srv/other"}}):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                check(dict(model, volumes={"happy_data": dict(definition, **option)}))
+        for option in ({"subpath": "files"}, {"nocopy": True}):
+            app["volume"] = option
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                check(model)
+        for change in (lambda s: s.update(image="other"), lambda s: s.update(platform="linux/arm64"),
+                       lambda s: s.update(build={}), lambda s: s.update(pull_policy="always"),
+                       lambda s: s.update(environment={"KEY":"PRIVATE_RENDER"}),
+                       lambda s: s["volumes"].pop(), lambda s: s["volumes"][1].update(source="/other"),
+                       lambda s: s["volumes"][1]["bind"].update(create_host_path=True),
+                       lambda s: s["command"].pop(), lambda s: s["healthcheck"].update(disable=True),
+                       lambda s: s["ports"][0].update(host_ip="0.0.0.0")):
+            model = fresh_model(image, "amd64")
+            change(model["services"]["happy"])
+            with self.assertRaises(ValueError):
+                check(model)
+        model = fresh_model(image, "amd64")
+        model["services"]["happy"]["volumes"][1].update(source="/dev/null")
+        with self.assertRaises(ValueError):
+            check(model, "/dev/null")
+
+
 class NativeDistribution(unittest.TestCase):
     def test_native_stage_is_separate_from_source_builds(self):
         recipe = (ROOT / 'Dockerfile').read_text()
@@ -608,9 +678,10 @@ class NativeDistribution(unittest.TestCase):
         pin = self.root/"existing.yml"
         fresh = self.root/"new.yml"
 
-        def invoke(args, *, accept=False):
+        def invoke(args, *, accept=False, model=None):
             observed = {p: (p.lstat(), p.read_bytes()) for p in self.root.glob("*.yml")}
-            r = subprocess.run(base + args, capture_output=True, timeout=8)
+            r = subprocess.run(base + args, input=model, capture_output=True, timeout=8)
+            self.assertNotIn(b"PRIVATE_RENDER", r.stderr)
             self.assertEqual(r.returncode == 0, accept, r.stderr)
             self.assertEqual(r.stdout, b"")
             self.assertNotIn(b"Traceback", r.stderr)
@@ -630,6 +701,14 @@ class NativeDistribution(unittest.TestCase):
             subprocess.run(base + flags + ["--output", str(pin)], check=True, capture_output=True, timeout=8)
             check = approved[arch] + ["--check-output", str(pin)]
             invoke(check, accept=True)
+            split = check + ["--fresh-storage-project", "owned", "--storage-dir", "/srv/owned"]
+            model = fresh_model(row["imageID"], arch)
+            invoke(split, model=json.dumps(model).encode(), accept=True)
+            invoke(split, model=json.dumps(fresh_model(row["imageID"], arch, "443")).encode())
+            invoke(split[:-2], model=b"{}")
+            invoke(split + ["--installed-project", "owned"], model=b"{}")
+            invoke(split, model=b'{"name":"PRIVATE_RENDER", "name":"owned"}')
+            invoke(split, model=b" " * 65537 + json.dumps(model).encode())
             invoke(flags + ["--check-output", str(pin)])
             invoke(approved[arch] + ["--output", str(fresh)])
             invoke(check + ["--output", str(fresh)])

@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import runpy
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,7 +12,7 @@ CANDIDATE = ROOT / "docker-compose.yml"
 PROJECT = "happy-layout-test"
 
 
-def render(storage=None, *, unconfigured=False):
+def render(storage=None, *, unconfigured=False, override=None, port="16666", subnet="172.30.92.0/24"):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("COMPOSE_", "DOCKER_", "HAPPY_"))}
     env["COMPOSE_DISABLE_ENV_FILE"] = "1"
@@ -18,10 +20,15 @@ def render(storage=None, *, unconfigured=False):
         env["HAPPY_COMPOSE_MODE"] = "happy-storage-template"
     if storage is not None:
         env["HAPPY_STORAGE_DIR"] = storage
+        env["HAPPY_PORT"] = port
+        env["HAPPY_STORAGE_SUBNET"] = subnet
     executable = os.getenv("HAPPY_COMPOSE_PARSER")
     launcher = [executable] if executable else ["docker", "compose"]
+    command = launcher + ["-p", PROJECT, "-f", str(CANDIDATE)]
+    if override is not None:
+        command += ["-f", str(override)]
     return json.loads(subprocess.check_output(
-        launcher + ["-p", PROJECT, "-f", str(CANDIDATE), "config", "--format", "json"],
+        command + ["config", "--format", "json"],
         cwd=ROOT, env=env, text=True, timeout=20))
 
 
@@ -54,6 +61,26 @@ class Layout(unittest.TestCase):
         self.assertFalse(mount["bind"].get("create_host_path", False))
         self.assertIn("https://localhost:16666", live["command"])
         self.assertIn("/var/lib/happy/management-tls.json", live["command"])
+
+    def test_fresh_native_pair_uses_actual_merged_storage_model(self):
+        native = runpy.run_path(str(ROOT / "scripts/pin-docker-native.py"))
+        image = "sha256:" + "a"*64
+        source = "/mnt/owned-happy-files"
+        with tempfile.TemporaryDirectory() as work:
+            override = Path(work) / "pin.yml"
+            override.write_bytes(native["pin"]["service"](image, "amd64"))
+            for port, subnet, valid in (("16666", "172.30.92.0/24", True), ("10443", "10.42.0.0/24", True),
+                                        ("443", "172.30.92.0/24", False), ("16666", "192.0.2.0/24", False)):
+                with self.subTest(port=port, subnet=subnet):
+                    model = render(source, override=override, port=port, subnet=subnet)
+                    args = (json.dumps(model).encode(), PROJECT, source, image, "amd64")
+                    if valid:
+                        native["fresh_storage"](*args)
+                        model["volumes"]["happy_data"].update(
+                            driver="local", driver_opts={"type": "none", "o": "bind", "device": source})
+                        self.assertRaises(ValueError, native["fresh_storage"], json.dumps(model).encode(), *args[1:])
+                    else:
+                        self.assertRaises(ValueError, native["fresh_storage"], *args)
 
     def test_never_selects_an_implicit_file_volume(self):
         live = self.service(render(unconfigured=True))
