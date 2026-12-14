@@ -297,7 +297,21 @@ unit，经管理员重新核对和替换、重载 systemd 配置后再手动启�
 Happy 打开时核对原记录，禁止改为重新初始化或全新启动。仍须原所有者登录后重新预览、
 确认恢复；不自动启动，不补发旧回执。若没有独立可信的原摘要，不要用旧备份代替。
 
-**恢复后只配置保留项**：若已安装的专用 unit 同时固定本机客户端和原撤销记录，
+**手动启动后核对保留项**：只有未安装专用 systemd 方案的本机，才可由原非特权运行账号
+在第 3 步手动核准同一原配置和撤销记录后，另外生成仅保留项的客户端方案。须已按
+第 1 步部署本架构客户端，`FRPC_SHA` 是单独核准的客户端程序摘要，不是归档摘要。
+
+```sh
+python3 scripts/build-managed-stcp.py manual-client-plan --bundle /opt/happy-kit-amd64 \
+  --arch amd64 --bundle-sha256 "$BUNDLE_SHA" --profile "$PROFILE" \
+  --approved-sha256 "$APPROVED_SHA" --resume-ledger-sha256 "$LEDGER_SHA" \
+  --frpc-sha256 "$FRPC_SHA" --client-plan "$A_SHA,$B_SHA"
+```
+
+命令不检查在线进程、不启动或改写配置。按下面的原槽位导入规则操作。
+专用 unit、数据根或程序根任一已存在时，不可使用此命令，不要删除它们。
+
+**专用服务恢复后只配置保留项**：若已安装的专用 unit 同时固定本机客户端和原撤销记录，
 可由专用账号按原 A、B 顺序提供独立核过的证书摘要，生成仅剩余一组的导入方案：
 
 ```sh

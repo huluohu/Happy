@@ -687,7 +687,49 @@ LimitCORE=0
         parser.error('dedicated managed STCP service inputs refused')
 
 
+def require_manual_host():
+    # A dedicated installation has its own root-owned unit check. Never
+    # offer this manual-only projection there, even on a partial installation.
+    for path in (UNIT, STATE, KIT):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError
+
+
+def manual_client_plan(argv):
+    parser = argparse.ArgumentParser(prog='build-managed-stcp.py manual-client-plan', allow_abbrev=False,
+        description='Read a manual cold-resume profile and print only the retained local client roles.')
+    parser.add_argument('--arch', choices=('amd64', 'arm64'), required=True)
+    for name in ('bundle', 'profile'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    for name in ('bundle', 'approved', 'resume-ledger', 'frpc'):
+        parser.add_argument('--' + name + '-sha256', required=True)
+    parser.add_argument('--client-plan', metavar='A_SHA,B_SHA', required=True)
+    args = parser.parse_args(argv)
+    try:
+        if sum(word.startswith('--') for word in argv) != 8:
+            raise ValueError
+        require_manual_host()
+        arch, _, _ = service_account()
+        if arch != args.arch:
+            raise ValueError
+        files = checked_bundle(args.bundle, arch, args.bundle_sha256)
+        service_client(arch, args.frpc_sha256)
+        _, plan = activation(args.profile, arch, args.approved_sha256, files,
+                             args.client_plan, reviewed_pin(args.resume_ledger_sha256))
+        if not plan or plan['format'] != 'happy-managed-stcp-client-plan-v2':
+            raise ValueError
+        require_manual_host()
+    except (ValueError, OSError, RuntimeError, OverflowError, KeyError, IndexError, TypeError, AttributeError):
+        parser.error('manual cold-resume client inputs refused; dedicated installations require service-client-plan')
+    print(json.dumps(plan, sort_keys=True))
+
+
 def main():
+    if sys.argv[1:2] == ['manual-client-plan']:
+        return manual_client_plan(sys.argv[2:])
     if sys.argv[1:2] == ['service-client-plan']:
         return service(sys.argv[2:], check=True, export_client=True)
     if sys.argv[1:2] == ['owner-init-command']:

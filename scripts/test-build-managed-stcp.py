@@ -774,6 +774,76 @@ class Review(unittest.TestCase):
             with self.assertRaises(ValueError):
                 managed.service_inputs(*args)
 
+    def test_manual_retained_client_requires_the_original_cold_start_and_no_unit(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        unit, state, kit = (self.base / name for name in ('installed.service', 'installed-data', 'installed-kit'))
+        client = self.base / 'frpc'
+
+        def call(argv, ok=False):
+            output = StringIO()
+            with patch.object(sys, 'argv', [str(SCRIPT), 'manual-client-plan', *argv]), \
+                 redirect_stdout(output), patch('sys.stderr', StringIO()) as err:
+                if ok:
+                    managed.main()
+                else:
+                    with self.assertRaises(SystemExit):
+                        managed.main()
+                    self.assertEqual(output.getvalue(), '')
+                self.assertNotIn('PRIVATE_FIXTURE', err.getvalue() + output.getvalue())
+            return json.loads(output.getvalue()) if ok else None
+
+        for arch, target in [('amd64', 0), ('arm64', 1)]:
+            self.build(arch)
+            body = self.client_fixture()
+            body['Retire']['Service'] = body['Routes'][target]['Service']
+            args = self.plan_args(body)
+            ledger, raw = self.ledger_fixture(target)
+            client.write_bytes(self.owner.read_bytes() + b'-client')
+            client.chmod(0o755)
+            client_pin = sha(client.read_bytes())
+            client.with_suffix('.sha256').write_text(client_pin + '\n')
+            resume = ['--resume-ledger-sha256', sha(raw)]
+            self.assertEqual(self.run_review(args[:-2] + resume, True), {'arguments': [
+                '--frp-managed-stcp-sha256=' + args[3], '--frp-managed-stcp-resume-sha256=' + sha(raw)]})
+            self.run_review(args + resume)
+            full = ['--arch', arch, '--bundle', str(self.bundle), '--bundle-sha256', self.pin,
+                    *args, *resume, '--frpc-sha256', client_pin]
+            with patch.object(managed, 'KIT', kit), patch.object(managed, 'STATE', state), \
+                 patch.object(managed, 'UNIT', unit), patch.object(managed, 'root_path', lambda p: p.lstat()), \
+                 patch.object(managed, 'CLIENT', client), patch.object(managed, 'CLIENT_PINS', {arch: client_pin}), \
+                 patch.object(managed, 'service_account', return_value=(arch, 1234, 1234)):
+                suffix = '' if target else '-secondary'
+                self.assertEqual(call(full, True), dict(format='happy-managed-stcp-client-plan-v2',
+                    namedTLSHost='', relayIP='127.0.0.1', relayPort=18443,
+                    clients=[dict(slot='ba'[target], retirementTarget=False,
+                        certificateSHA256=self.certs[3-target], serviceName=('media', 'files')[target],
+                        roles=['connector'+suffix, 'visitor'+suffix])]))
+                self.assertEqual(ledger.read_bytes(), raw)
+                for i in range(0, len(full), 2):
+                    call(full[:i] + full[i+2:])
+                    call(full + full[i:i+2])
+                    call(full[:i+1] + ['e'*64] + full[i+2:])
+                for path in (unit, state, kit):
+                    path.touch()
+                    call(full)
+                    path.unlink()
+                old = self.approval.read_bytes()
+                self.approval.write_text(json.dumps({**body, 'Helper': [4]*32}))
+                call(full)
+                call(full[:9] + [sha(self.approval.read_bytes())] + full[10:])
+                self.approval.write_bytes(old)
+                _, wrong = self.ledger_fixture(1-target)
+                call(full[:13] + [sha(wrong)] + full[14:])
+                _, unretired = self.ledger_fixture(None)
+                call(full[:13] + [sha(unretired)] + full[14:])
+                ledger.write_bytes(raw)
+                ledger.with_suffix('.pending').touch()
+                call(full)
+                ledger.with_suffix('.pending').unlink()
+                client.write_bytes(client.read_bytes() + b'!')
+                call(full)
+
     def test_installed_resume_client_plan_is_only_the_remaining_slot(self):
         from contextlib import redirect_stdout
         from io import StringIO
