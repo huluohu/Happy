@@ -356,6 +356,39 @@ def assemble(output, content, *, expected=None, preserve_failed=False):
         return digest
 
 
+def predecessor_lifecycle(content, prior):
+    # These pairs claim Happy-generated callbacks, not arbitrary reviewed
+    # shell scripts. Compare their original bodies, never execute them or
+    # substitute the lifecycle from the newer checkout.
+    identity = set()
+    for hook in HOOKS:
+        raw = content["scripts/"+hook][1]
+        prefix = ('#!/bin/sh\n[ -x /usr/bin/python3 ] || exit 4\n'
+                  f'exec /usr/bin/python3 -IBS - {hook} {prior["binarySHA256"]} ').encode()
+        header, sep, body = raw.partition(b'"$@" <<\'HAPPY_PY\'\n')
+        versioned = prefix + prior["version"].encode() + b" "
+        need(sep and header in (prefix, versioned) and body.endswith(b"\nHAPPY_PY\n"),
+             "predecessor lifecycle invocation differs")
+        code = body.removesuffix(b"HAPPY_PY\n")
+        need(code.strip() and b"HAPPY_PY" not in code.splitlines(),
+             "invalid predecessor lifecycle body")
+        identity.add((header == versioned, pinned(code)))
+    need(len(identity) == 1, "inconsistent predecessor lifecycle")
+    return identity.pop()
+
+
+def validate_reviewed_payload(content, r):
+    # A complete manual roster is still an independent review. If even one
+    # hook uses Happy's generated wrapper, check all seven against this
+    # package's own INFO and product, including the older versionless form.
+    generated = b'#!/bin/sh\n[ -x /usr/bin/python3 ] || exit 4\nexec /usr/bin/python3 -IBS - '
+    lifecycle = None
+    if any(content["scripts/"+hook][1].startswith(generated)
+           and b'"$@" <<\'HAPPY_PY\'\n' in content["scripts/"+hook][1] for hook in HOOKS):
+        _, lifecycle = predecessor_lifecycle(content, r)
+    validate_payload(content["package.tgz"][1], r, generated_lifecycle=lifecycle)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -376,7 +409,7 @@ def main():
         else:
             content = read_retained(args.retained_spk, args.retained_sha256, args.retained_dsm_arch, r)
         validate_stage(content, r)
-        validate_payload(content["package.tgz"][1], r)
+        validate_reviewed_payload(content, r)
         digest = assemble(args.output, content, expected=args.retained_sha256)
     except (OSError, ValueError, EOFError, tarfile.TarError, RecursionError, zlib.error) as error:
         parser.exit(1, f"SPK assembly refused: {error}\n")

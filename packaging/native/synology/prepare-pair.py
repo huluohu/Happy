@@ -75,25 +75,7 @@ def previous_release(args):
 
 
 def predecessor_lifecycle(content, prior):
-    # These pairs claim Happy-generated callbacks, not arbitrary reviewed
-    # shell scripts. Compare their original bodies, never execute them or
-    # substitute the lifecycle from the newer checkout.
-    spk = builder.spk
-    identity = set()
-    for hook in spk.HOOKS:
-        raw = content["scripts/"+hook][1]
-        prefix = ('#!/bin/sh\n[ -x /usr/bin/python3 ] || exit 4\n'
-                  f'exec /usr/bin/python3 -IBS - {hook} {prior["binarySHA256"]} ').encode()
-        header, sep, body = raw.partition(b'"$@" <<\'HAPPY_PY\'\n')
-        versioned = prefix + prior["version"].encode() + b" "
-        spk.need(sep and header in (prefix, versioned) and body.endswith(b"\nHAPPY_PY\n"),
-                 "predecessor lifecycle invocation differs")
-        code = body.removesuffix(b"HAPPY_PY\n")
-        spk.need(code.strip() and b"HAPPY_PY" not in code.splitlines(),
-                 "invalid predecessor lifecycle body")
-        identity.add((header == versioned, spk.pinned(code)))
-    spk.need(len(identity) == 1, "inconsistent predecessor lifecycle")
-    return identity.pop()
+    return builder.spk.predecessor_lifecycle(content, prior)
 
 
 def read_previous(args, receipt, pin, fd=None, stamps=None):

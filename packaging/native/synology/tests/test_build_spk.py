@@ -142,6 +142,51 @@ class BuildSPK(unittest.TestCase):
         self.assertNotEqual(recover(approved).returncode, 0)
         self.assertEqual(self.out.read_bytes(), original)
 
+    def generated(self, *, version="0.1.2-7"):
+        for hook in HOOKS:
+            command = f'exec /usr/bin/python3 -IBS - {hook} {sha(self.program)} '
+            if version:
+                command += version+" "
+            raw = ('#!/bin/sh\n[ -x /usr/bin/python3 ] || exit 4\n'+command+
+                   '"$@" <<\'HAPPY_PY\'\npass\nHAPPY_PY\n')
+            self.put("scripts/"+hook, raw.encode(), 0o755)
+
+    def test_generated_maintenance_matches_original_hooks_in_both_modes(self):
+        self.generated()
+        spec = importlib.util.spec_from_file_location("spk", ENTRY)
+        spk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(spk)
+        for name, body in (("lifecycle.py", b"pass # unrelated\n"), ("configure-launch.py", b"pass\n")):
+            self.payload(extra=("share/happy/maintenance/"+name, body, 0o644))
+            pin = self.pin()
+            # Simulate an independently reviewed archive from the older
+            # assembler. Both submitted digests genuinely match its bytes.
+            content = spk.read_stage(self.stage, spk.review_input(self.review, pin))
+            archive = self.base/(name+".spk")
+            digest = spk.assemble(archive, content)
+            with self.subTest(entry="stage", member=name):
+                self.refused(pin, "lifecycle")
+            with self.subTest(entry="retained", member=name):
+                output = self.base/(name+"-copy.spk")
+                result = subprocess.run([sys.executable, "-IB", str(ENTRY),
+                    "--retained-spk", str(archive), "--retained-sha256", digest,
+                    "--retained-dsm-arch", "geminilake", "--review", str(self.review),
+                    "--review-sha256", pin, "--output", str(output)],
+                    capture_output=True, text=True, timeout=8)
+                self.assertEqual((result.returncode,result.stdout), (1,""), result.stderr)
+                self.assertIn("lifecycle", result.stderr)
+                self.assertFalse(output.exists())
+                self.assertEqual(sha(archive.read_bytes()), digest)
+
+    def test_generated_legacy_current_and_mixed_hooks(self):
+        self.generated(version="")
+        self.assertEqual(self.run_build(self.pin(), output=self.base/"old.spk").returncode, 0)
+        self.generated()
+        self.payload(extra=("share/happy/maintenance/lifecycle.py", b"pass\n", 0o644))
+        self.assertEqual(self.run_build(self.pin(), output=self.base/"new.spk").returncode, 0)
+        self.put("scripts/preinst", b"#!/bin/sh\nexit 73\n", 0o755)
+        self.refused(self.pin(), "lifecycle")
+
     def test_missing_or_replaced_reviewed_hook_refuses(self):
         pin=self.pin()
         self.put("scripts/start-stop-status",b"#!/bin/sh\nexit 0\n",0o755)
