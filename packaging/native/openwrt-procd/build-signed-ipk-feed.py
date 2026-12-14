@@ -47,11 +47,7 @@ def make_ipk(binary, approved, version, target=TARGET):
     arch = opkg_arch(target)
     if not APK.VERSION.fullmatch(version) or not STAGE.SHA256.fullmatch(approved):
         raise ValueError("invalid version or independently approved digest")
-    executable = STAGE.read_input(binary, STAGE.MAX_BINARY)
-    if hashlib.sha256(executable).hexdigest() != approved:
-        raise ValueError("binary SHA-256 does not match")
-    STAGE.check_elf(executable, target)
-    rows = APK.package_rows(executable, target, PAYLOAD_FORMAT)
+    rows = APK.approved_rows(binary, approved, target, PAYLOAD_FORMAT)
     data_archive = tar_bytes(sorted(rows))
     size = sum(len(data) for _, _, data in rows)
     control = (
@@ -537,13 +533,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--target", choices=sorted(IPK_ARCH), action="append",
                         help="OpenWrt package target (default linux-amd64)")
-    for name in ("binary", "imagebuilder-host", "signing-key", "public-key", "output"):
+    APK.add_build_source(parser)
+    for name in ("imagebuilder-host", "signing-key", "public-key", "output"):
         parser.add_argument("--" + name, type=Path, required=True, action=STAGE.SingleInput)
     parser.add_argument("--sha256", required=True, action=STAGE.SingleInput)
     parser.add_argument("--version", required=True, action=STAGE.SingleInput)
     args = parser.parse_args()
     try:
-        digest = build(args.binary, args.sha256, args.version, args.imagebuilder_host,
+        digest = build(APK.build_source(parser, args), args.sha256, args.version, args.imagebuilder_host,
                        args.signing_key, args.public_key, args.output, selected_target(parser, args))
     except (OSError, ValueError, EOFError, zlib.error, subprocess.SubprocessError) as error:
         parser.exit(1, f"OpenWrt IPK feed build refused or unconfirmed ({type(error).__name__}); verify output.\n")

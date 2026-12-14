@@ -15,8 +15,10 @@ import selectors
 import signal
 import stat
 import subprocess
+import tarfile
 import tempfile
 import time
+import zlib
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[2]
@@ -79,8 +81,8 @@ def source_notices(revision):
         _NOTICES.reset(token)
 
 
-def package_rows(payload, target, manifest_format):
-    rows = STAGE.fresh_install_rows(payload)
+def package_rows(payload, target, manifest_format, *, fresh=None):
+    rows = STAGE.fresh_install_rows(payload) if fresh is None else fresh
     doc = "usr/share/doc/happy/"
     manifest = STAGE.manifest_bytes({"format": manifest_format}, target, rows)
     rows.append((doc + "manifest.json", 0o644, manifest))
@@ -123,6 +125,55 @@ def package_rows(payload, target, manifest_format):
     return rows
 
 
+def add_build_source(parser):
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--binary", type=Path, action=STAGE.SingleInput)
+    source.add_argument("--archive", type=Path, action=STAGE.SingleInput,
+                        help="Canonical absolute path of a reviewed fresh procd archive (not an upgrade)")
+    parser.add_argument("--archive-sha256", action=STAGE.SingleInput,
+                        help="Independent approval of the complete fresh archive, in addition to --sha256")
+
+
+class FreshArchive:
+    def __init__(self, path, pin):
+        self.path = path
+        self.pin = pin
+
+
+def build_source(parser, args):
+    if (args.archive is None) != (args.archive_sha256 is None):
+        parser.error("provide --archive and --archive-sha256 together instead of --binary")
+    if args.archive is None:
+        return args.binary
+    if not STAGE.SHA256.fullmatch(args.archive_sha256) or args.archive_sha256 == args.sha256:
+        parser.error("provide separate approved digests for the archive and ELF")
+    return FreshArchive(args.archive, args.archive_sha256)
+
+
+def approved_rows(binary, approved, target, manifest_format):
+    if not isinstance(binary, FreshArchive):
+        return package_rows(approved_payload(binary, approved, target), target, manifest_format)
+    # Keep the verified ELF and exact factory files together; don't extract
+    # arbitrary members or read the factory files again to package them.
+    path = binary.path
+    if path.resolve(strict=True) != path:
+        raise ValueError("expected a canonical absolute staging path")
+    spec = importlib.util.spec_from_file_location("happy_stage_input", ROOT / "prepare-package-input.py")
+    consumer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(consumer)
+    observed = []
+    packed = STAGE.read_input(path, STAGE.MAX_ARCHIVE, observed=observed)
+    if hashlib.sha256(packed).hexdigest() != binary.pin:
+        raise ValueError("archive differs from approval")
+    try:
+        rows = consumer.binary_from_stage(packed, target, approved, return_rows=True)
+    except (zlib.error, tarfile.TarError) as exc:
+        raise ValueError("invalid staging archive") from exc
+    if path.resolve(strict=True) != path or STAGE.input_stamp(path.lstat()) != observed[0][1]:
+        raise ValueError("staging archive changed")
+    return package_rows(None, target, manifest_format, fresh=rows)
+
+
 def approved_payload(binary, approved, target):
     if target not in APK_ARCH:
         raise ValueError("unsupported OpenWrt APK target")
@@ -136,8 +187,7 @@ def approved_payload(binary, approved, target):
 
 
 def stage_payload(binary, approved, root, target="linux-amd64"):
-    payload = approved_payload(binary, approved, target)
-    rows = package_rows(payload, target, "happy-openwrt-25.12-apk-payload-v1")
+    rows = approved_rows(binary, approved, target, "happy-openwrt-25.12-apk-payload-v1")
     config = next(data for name, _, data in rows if name == "etc/config/happy")
     doc = "usr/share/doc/happy/"
     key = "lib/apk/packages/happy."
@@ -733,7 +783,8 @@ def main():
     if sys.argv[1:2] == ["--verify-local-apk"]:
         return verify_local_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name in ("binary", "imagebuilder-host", "signing-key", "public-key", "output"):
+    add_build_source(parser)
+    for name in ("imagebuilder-host", "signing-key", "public-key", "output"):
         parser.add_argument("--" + name, required=True, action=STAGE.SingleInput, type=Path)
     parser.add_argument("--sha256", required=True, action=STAGE.SingleInput)
     parser.add_argument("--version", required=True, action=STAGE.SingleInput)
@@ -741,7 +792,7 @@ def main():
                         help="OpenWrt package target (default linux-amd64)")
     args = parser.parse_args()
     try:
-        digest = build(args.binary, args.sha256, args.version, args.imagebuilder_host,
+        digest = build(build_source(parser, args), args.sha256, args.version, args.imagebuilder_host,
                        args.signing_key, args.public_key, args.output, args.target or "linux-amd64")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"OpenWrt APK build refused or unconfirmed ({type(error).__name__}); verify destination before retrying.\n")

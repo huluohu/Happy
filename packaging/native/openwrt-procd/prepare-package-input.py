@@ -13,7 +13,7 @@ STAGE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(STAGE)
 
 
-def binary_from_stage(packed, target, approved):
+def binary_from_stage(packed, target, approved, *, return_rows=False):
     # One bounded gzip stream. Compare canonical USTAR headers instead of
     # extracting any member by name, following links or accepting extensions.
     decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
@@ -57,7 +57,7 @@ def binary_from_stage(packed, target, approved):
     tail = 2 * block + (-(cursor + 2 * block)) % tarfile.RECORDSIZE
     if len(raw) != cursor + tail or any(raw[cursor:]):
         raise ValueError("invalid terminator or extra content")
-    return payload
+    return rows if return_rows else payload
 
 
 def prepare(args):

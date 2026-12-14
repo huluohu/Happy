@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import tarfile
 import tempfile
 import unittest
@@ -20,6 +21,91 @@ spec.loader.exec_module(ipk)
 def members(contents):
     with tarfile.open(fileobj=io.BytesIO(contents), mode="r:gz") as archive:
         return {f.name.removeprefix("./"): (archive.extractfile(f).read(), f) for f in archive if f.isfile()}
+
+
+class FreshSourceArchive(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.binary, self.archive = self.root/"happy", self.root/"fresh.tar.gz"
+        # Minimal retained notices; the program and every factory file still
+        # pass through the real staging consumer and both package writers.
+        notice = b"fixture"
+        files = {"notice": hashlib.sha256(notice).hexdigest()}
+        notices = {name: notice for name in ipk.APK._NOTICE_FILES}
+        notices["docs/reference/licenses/runtime/inventory.json"] = json.dumps(
+            {"modules": {"fixture": {"files": files}}}).encode()
+        notices["docs/reference/licenses/runtime/notice"] = notice
+        token = ipk.APK._NOTICES.set(notices)
+        self.addCleanup(ipk.APK._NOTICES.reset, token)
+
+    def stage(self, target, upgrade=False):
+        self.binary.write_bytes(executable(ipk.STAGE.MACHINES[target]))
+        self.digest = hashlib.sha256(self.binary.read_bytes()).hexdigest()
+        ipk.STAGE.build(self.binary, self.digest, target, self.archive,
+                        upgrade_from="f"*64 if upgrade else None)
+        self.pin = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        return ["--archive", str(self.archive), "--archive-sha256", self.pin]
+
+    def invoke(self, module, target, source, approved=None):
+        args = ["build", "--version", "1.0.0-r1", "--target", target, "--sha256", approved or self.digest,
+                "--imagebuilder-host", "unused", "--signing-key", "unused", "--public-key", "unused",
+                "--output", "unused", *source]
+        def unsigned(binary, digest, version, *rest):
+            self.assertEqual(rest[-1], target)
+            if module is ipk:
+                self.result = ipk.make_ipk(binary, digest, version, target)
+            else:
+                self.result = ipk.APK.stage_payload(binary, digest, self.root/"apk", target)
+            return "fixture"
+        with patch.object(module.sys, "argv", args), patch.object(module, "build", unsigned), \
+                patch("builtins.print"), patch.object(module.sys, "stderr", io.StringIO()):
+            module.main()
+        return self.result
+
+    def test_fresh_archive_and_binary_produce_same_package_inputs(self):
+        for target in ipk.STAGE.MACHINES:
+            with self.subTest(target=target):
+                src = self.stage(target)
+                direct = ["--binary", str(self.binary)]
+                expected = self.invoke(ipk, target, direct)
+                root = self.root/"apk"
+                expected_apk = self.invoke(ipk.APK, target, direct)
+                shutil.rmtree(root)
+                raw = self.binary.read_bytes()
+                self.binary.unlink()
+                self.assertEqual(self.invoke(ipk, target, src), expected)
+                self.assertEqual(ipk.verify_split_reader_member(*expected, target), self.digest)
+                self.assertEqual(self.invoke(ipk.APK, target, src), expected_apk)
+                self.assertEqual((root/"usr/sbin/happy").read_bytes(), raw)
+                self.assertEqual((root/"etc/config/happy").read_bytes(),
+                                 (ipk.ROOT/"files/happy.config").read_bytes())
+                self.assertEqual(set(self.root.iterdir()), {root, self.archive})
+                shutil.rmtree(root)
+                self.archive.unlink()
+
+    def test_refuse_ambiguous_input_wrong_pins_and_upgrade(self):
+        src = self.stage("linux-amd64")
+        for module in (ipk, ipk.APK):
+            for opts in (src[:2], src[2:], src+src, src+["--binary", str(self.binary)],
+                         ["--binary", str(self.binary), *src[2:]], [*src[:-1], "1"*64],
+                         [*src[:-1], self.digest]):
+                with self.subTest(opts=opts), self.assertRaises(SystemExit):
+                    self.invoke(module, "linux-amd64", opts)
+            with self.assertRaises(SystemExit):
+                self.invoke(module, "linux-arm64", src)
+            with self.assertRaises(SystemExit):
+                self.invoke(module, "linux-amd64", src, "2"*64)
+        original = self.archive.read_bytes()
+        self.archive.write_bytes(original + b"trailing")
+        for module in (ipk, ipk.APK):
+            with self.assertRaises(SystemExit):
+                self.invoke(module, "linux-amd64", [*src[:-1], hashlib.sha256(self.archive.read_bytes()).hexdigest()])
+        self.archive.unlink()
+        upgrade = self.stage("linux-amd64", upgrade=True)
+        for module in (ipk, ipk.APK):
+            with self.assertRaises(SystemExit):
+                self.invoke(module, "linux-amd64", upgrade)
+        self.assertFalse((self.root/"apk").exists())
 
 
 class SignedIPKFeed(unittest.TestCase):

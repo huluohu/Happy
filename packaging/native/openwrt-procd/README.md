@@ -34,6 +34,24 @@ ARM64 参考平台（OpenWrt `armsr/armv8`）使用 `--target linux-arm64`、ARM
 不要使用 `--allow-untrusted`。离线端需提前准备同固件、同架构的可信依赖；外置盘模式另外需要 `block-mount`。
 建议构建时去掉调试符号，例如用 Go 的 `-ldflags "-s -w"`。新安装默认关闭，安装前置条件见下文。24.10/IPK 与其他 CPU 不是这一包的范围。
 
+### 直接使用首装暂存归档生成单架构 APK 或 IPK
+
+若手上是下文 `build-from-source.py` 或 `stage-openwrt.py` 的首装 `tar.gz`，
+使用同一提交的打包工具，不必手动解包。将上方 APK 命令或下方 24.10 的
+`build-signed-ipk-feed.py` 单架构构建命令中的 `--binary "$OPENWRT_AMD64_BINARY"`
+**替换**为：
+
+```sh
+  --archive "$AMD64_STAGING_ARCHIVE" --archive-sha256 "$APPROVED_AMD64_ARCHIVE_SHA256" \
+```
+
+归档须为规范绝对路径。保留原命令的 `--sha256`（独立核准的 ELF 摘要），
+`--archive-sha256` 则来自独立核准的完整归档。两者不能互相替代。ARM64 须同时指定
+`--target linux-arm64`、对应归档、两项摘要和对应固件的 ImageBuilder。
+工具只接受本版首装文件清单和默认关闭配置，不接受程序升级归档；不改变签名及公钥要求。
+如果还要单独留存 ELF 供后续核对，可使用 `prepare-package-input.py` 的同名归档和摘要参数、
+`--target` 以及私有 0700 目录下尚不存在的 `--output` 绝对路径。
+
 ### 复用 Linux 原生产物构建两种架构的 APK
 
 若已用 `sh scripts/package.sh --linux-only "$NATIVE_VERSION"` 构建同一干净提交的两个 Linux 程序，
