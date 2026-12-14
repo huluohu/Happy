@@ -86,3 +86,97 @@ echo '{}'
                     self.assertEqual(trace.read_text().splitlines(), ["query", "query"])
                 else:
                     self.assertEqual((result.returncode, result.stdout), (1, ""))
+
+    def test_apk_removal_requires_absent_original_pid_and_coherent_local_queries(self):
+        for case in ("clear", "prior", "reused", "hidden", "missing-proc", "alias", "disabled",
+                     "registered", "wrong-pid", "empty", "both", "late-both", "late-version",
+                     "truncated", "partial", "warning", "list-error", "info-error", "info-present",
+                     "info-output", "extra", "late-link", "late-pid", "missing-arg"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                etc, usr, proc = root/"etc", root/"usr", root/"proc"
+                for folder in (etc, etc/"rc.d", etc/"init.d", usr, usr/"sbin", proc, proc/"self", proc/"1"):
+                    folder.mkdir()
+                    folder.chmod(0o755)
+                retained = [etc/"config/happy", root/"mnt/happy-data/state/state.json",
+                            root/"mnt/happy-user-files/private-files-v1/index.json"]
+                for path in retained:
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(b"untouched")
+                before = shape(retained)
+                if case in ("prior", "reused"):
+                    (proc/"173").mkdir()
+                if case == "alias":
+                    (etc/"rc.d/S95happy").symlink_to("../init.d/happy")
+                (proc/"self/mountinfo").write_text(
+                    "25 1 0:11 / /proc rw - proc proc rw" + (",hidepid=2" if case == "hidden" else "") + "\n")
+                if case != "missing-proc":
+                    (proc/"1/stat").touch()
+                trace, queries = root/"trace", root/"queries"
+                apk = root/"apk"
+                apk.write_text("""#!/bin/sh
+[ "$1 $2 $3" = "--no-network --no-cache --no-logfile" ] || exit 99
+shift 3
+echo "$*" >> "$TRACE"
+case "$*" in
+  'list --installed --manifest base-files happy procd')
+    if [ "$TEST" != empty ]; then echo 'base-files 1718~981c978eff'; fi
+    case "$TEST" in
+      empty) exit 0 ;;
+      both) echo 'happy 0.0.0-r637' ;;
+      late-both) [ ! -f "$QUERIES" ] || echo 'happy 0.0.0-r637' ;;
+      late-version) if [ -f "$QUERIES" ]; then echo 'procd 2-r1'; exit 0; fi ;;
+      truncated) printf 'procd 2026.03.13~58eb263d-r1'; exit 0 ;;
+      partial) echo 'procd 1-r'; exit 0 ;;
+      warning) echo warning >&2 ;;
+      list-error) echo 'procd 1-r1'; exit 1 ;;
+      extra) echo 'procd 1-r1' ;;
+    esac
+    echo 'procd 2026.03.13~58eb263d-r1' ;;
+  'info --installed happy')
+    case "$TEST" in
+      info-error) exit 2 ;;
+      info-present) exit 0 ;;
+      info-output) echo error >&2 ;;
+    esac
+    exit 1 ;;
+  *) exit 99 ;;
+esac
+""")
+                manager = root/"ubus"
+                manager.write_text("""#!/bin/sh
+[ "$#" = 4 ] && [ "$1 $2 $3" = "call service list" ] && [ "$4" = '{"name":"happy"}' ] || exit 99
+echo query >> "$QUERIES"
+if [ "$(wc -l < "$QUERIES")" = 2 ]; then
+    case "$TEST" in
+        late-pid) mkdir "$FIXTURE/proc/173" ;;
+        late-link) ln -s ../init.d/happy "$FIXTURE/etc/rc.d/K10happy" ;;
+        registered) echo '{"happy":{}}'; exit 0 ;;
+    esac
+fi
+echo '{}'
+""")
+                for tool in apk, manager:
+                    tool.chmod(0o700)
+                source = SCRIPT.read_text().replace("=/etc/", "="+str(etc)+"/").replace(
+                    "protected_dir /etc", "protected_dir "+str(etc)).replace("=/usr\n", "="+str(usr)+"\n").replace(
+                    "0:0:", f"{os.geteuid()}:{os.getegid()}:").replace("PATH=/usr/sbin", f"PATH={root}:/usr/sbin")
+                source = source.replace("proc=/proc\n", "proc="+str(proc)+"\n").replace(
+                    '$(stat -f -c %T "$proc")', "proc").replace("$(id -u)", "1" if case == "disabled" else "0")
+                source = source.replace("sleep 1", ":")
+                args = ["--after-removal-apk"]
+                if case != "missing-arg":
+                    args.append("0173" if case == "wrong-pid" else "173")
+                result = subprocess.run(["/bin/sh", "-s", "--", *args], input=source, text=True, timeout=5,
+                    capture_output=True, env={**os.environ, "TRACE": str(trace), "QUERIES": str(queries),
+                                              "TEST": case, "FIXTURE": str(root)})
+                self.assertEqual(shape(retained), before)
+                if case == "clear":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("prior PID", result.stdout)
+                    self.assertIn("not verified", result.stdout)
+                    self.assertEqual(trace.read_text().splitlines(),
+                        ["list --installed --manifest base-files happy procd", "info --installed happy"]*2)
+                    self.assertEqual(queries.read_text().splitlines(), ["query", "query"])
+                else:
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)

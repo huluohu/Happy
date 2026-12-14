@@ -454,6 +454,21 @@ sh ./check-boot-registration.sh --after-removal
 保留本次检查的退出码和输出；它不查询包数据库，不证明进程退出，也不验证或修改备份和用户数据。
 不能用这一步替代卸载前基于原启动脚本摘要的 `--maintenance` 检查。
 
+**25.12.6 原厂 APK 卸载回执不明时**，不要重放卸载。若仍在同次开机、相同 PID 命名空间，
+且停服前已独立确认唯一 Happy 实例的 PID，管理员可在设备上改用以下只读命令，传入原 PID 数字：
+
+```sh
+sh ./check-boot-registration.sh --after-removal-apk "$PRIOR_HAPPY_PID"
+```
+
+除了上述路径、自启和 procd 检查，脚本还在观察前后只核对原 PID 是否缺席，以及
+`apk list --installed --manifest` 和 `apk info --installed` 是否均未发现 Happy。
+要求 [x86/64](https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/openwrt-25.12.6-x86-64.manifest)
+和 [armsr/armv8](https://downloads.openwrt.org/releases/25.12.6/targets/armsr/armv8/openwrt-25.12.6-armsr-armv8.manifest)
+原厂清单中的 base-files、procd 版本，查询离线且无告警。进程目录受限、PID 被复用、
+缺少原记录或系统包已变更时不据此确认。它不查其他 PID，不检查安装库完整性或两盘内容，
+也不能证明卸载事务已完成。保留原有两卷和冷备份，另行核对包管理器记录和数据。
+
 ## 固件维护前，单独保留 Happy 和两块盘
 
 不要把 OpenWrt 的“保留配置”当成 Happy 的完整备份。原厂 25.12.6 的默认

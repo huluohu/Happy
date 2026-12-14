@@ -12,7 +12,7 @@ export PATH LC_ALL
 umask 077
 
 refuse() { printf 'Happy boot registration check refused: %s\n' "$1" >&2; exit 1; }
-mode=boot
+mode=boot prior_pid=
 activated=no
 legacy=no
 if [ "${1:-}" = --manual-split ] || [ "${1:-}" = --activated-split ] || [ "${1:-}" = --maintenance-legacy ]; then
@@ -70,6 +70,12 @@ if [ "${1:-}" = --manual-split ] || [ "${1:-}" = --activated-split ] || [ "${1:-
         required=$(printf 'split %s %s' "$5" "$6" | tr 'A-F' 'a-f') || refuse 'invalid UUID'
     fi
     approved=$2
+elif [ "${1:-}" = --after-removal-apk ]; then
+    [ "$#" = 2 ] || refuse 'expected --after-removal-apk PRIOR_PID'
+    prior_pid=$2 mode=removed
+    case "$prior_pid" in ''|0*|*[!0-9]*) refuse 'invalid prior PID';; esac
+    [ "${#prior_pid}" -le 7 ] && [ "$prior_pid" -gt 1 ] && [ "$prior_pid" -le 4194304 ] ||
+        refuse 'invalid prior PID'
 elif [ "${1:-}" = --after-removal ]; then
     [ "$#" -eq 1 ] || refuse 'expected --after-removal alone'
     mode=removed
@@ -217,7 +223,38 @@ absent() {
     [ ! -e "$1" ] && [ ! -L "$1" ]
 }
 
+prior_pid_clear() (
+    local proc=/proc
+    [ "$(id -u)" = 0 ] && [ "$(stat -f -c %T "$proc")" = proc ] &&
+        [ -r "$proc/1/stat" ] && [ -x "$proc" ] || exit 1
+    awk '$5=="/proc" {
+        n++
+        if (NF>=10 && $4=="/" && $(NF-2)=="proc" && $0 !~ /hidepid=/) ok++
+    } END {exit !(n==1 && ok==1)}' "$proc/self/mountinfo" || exit 1
+    absent "$proc/$prior_pid"
+)
+
+removed_apk() (
+    local row status
+    prior_pid_clear || exit 1
+    # apk list returns zero for an empty database too. Require the stock
+    # 25.12.6 base-files and procd rows (both targets), newline and no warnings.
+    row=$(timeout -k 1 5 apk --no-network --no-cache --no-logfile list --installed --manifest base-files happy procd 2>&1 &&
+        printf .) || exit 1
+    [ "$row" = 'base-files 1718~981c978eff
+procd 2026.03.13~58eb263d-r1
+.' ] || exit 1
+    status=$(if timeout -k 1 5 apk --no-network --no-cache --no-logfile info --installed happy 2>&1; then
+        printf present
+    else
+        printf 'exit:%s' "$?"
+    fi)
+    [ "$status" = exit:1 ] && prior_pid_clear || exit 1
+    printf '%s\n' "$row"
+)
+
 removed_snapshot() {
+    [ -z "$prior_pid" ] || removed_apk || return 1
     local usr=/usr
     protected_dir /etc && protected_dir /etc/rc.d && protected_dir /etc/init.d || return 1
     protected_dir "$usr" && protected_dir "$usr/sbin" || return 1
@@ -231,11 +268,15 @@ removed_snapshot() {
 }
 
 if [ "$mode" = removed ]; then
-    before=$(removed_snapshot) || refuse 'check remaining Happy entry points, boot aliases and protected directories'
+    before=$(removed_snapshot) || refuse 'check remaining Happy entries, permissions and requested APK/PID observations'
     manager_clear && sleep 1 && manager_clear ||
         refuse 'cannot confirm removal of the Happy procd registration'
     after=$(removed_snapshot) && [ "$before" = "$after" ] ||
         refuse 'installation paths changed during observation'
+    if [ -n "$prior_pid" ]; then
+        printf '%s\n' 'No Happy APK row, standard entry, procd registration or prior PID observed (other processes, database integrity and data not verified).'
+        exit 0
+    fi
     printf '%s\n' 'No standard Happy startup files, boot aliases or procd entry observed (package database and process exit not verified).'
     exit 0
 fi
