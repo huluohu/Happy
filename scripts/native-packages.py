@@ -228,6 +228,57 @@ def record_path(root, version, arch, kind):
     return evidence_dir(root, version) / (arch + '-' + kind + '.json')
 
 
+def web_entry_snapshot(root):
+    """Pin direct Vite entry bytes for //go:embed dist, not deferred chunks or runtime status."""
+    from html.parser import HTMLParser
+
+    dist = root / 'web/dist'
+    def read(name):
+        path = dist / name
+        try:
+            require(path.resolve(strict=True) == path, 'Expected regular UI entry files')
+            return read_build_metadata(path)
+        except (OSError, ValueError, RuntimeError) as error:
+            raise ValueError('Missing or invalid web/dist entry; run the locked frontend build') from error
+
+    # Mirror web/build/startup-build-proof.ts's generated index roles. Resolve
+    # the actual tags, not an arbitrary JS/CSS file left over in assets/.
+    class Entry(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            fields = dict(attrs)
+            if tag == 'div' and fields.get('id') == 'app':
+                roles.add('app')
+            if tag not in ('script', 'link'):
+                return
+            require(len(attrs) == len(fields), 'Duplicate Vite entry attribute')
+            if tag == 'script':
+                require(fields.get('type') == 'module', 'Expected module entry')
+                role, ref = 'module', fields.get('src')
+            else:
+                role, ref = fields.get('rel'), fields.get('href')
+                if role not in ('stylesheet', 'modulepreload'):
+                    return
+            name = (ref or '').removeprefix('/')
+            # Go ignores files starting with a dot or underscore under dist.
+            require(re.fullmatch(r'assets/[A-Za-z0-9-][A-Za-z0-9_.-]*\.(js|css)', name)
+                    and name.endswith('.css' if role == 'stylesheet' else '.js'),
+                    'Expected an embeddable local Vite asset')
+            roles.add(role)
+            assets.add(name)
+
+    roles, assets = set(), set()
+    index = read('index.html')
+    require(len(index) <= 65536, 'Oversized Vite index')
+    parser = Entry()
+    parser.feed(index.decode('utf-8'))
+    parser.close()
+    require({'module', 'stylesheet', 'app'} <= roles, 'Incomplete Vite entry')
+    snapshot = {'index.html': hashlib.sha256(index).digest()}
+    for name in sorted(assets):
+        snapshot[name] = hashlib.sha256(read(name)).digest()
+    return snapshot
+
+
 def build_program(program, system, arch, kind, version):
     # Early diagnostic only for simple unquoted overrides. Leave other flags
     # to Go; the actual binary settings below are authoritative in all cases.
@@ -240,7 +291,10 @@ def build_program(program, system, arch, kind, version):
     package = './cmd/happy' if kind == 'product' else './' + ADAPTER + '/cmd/happy-native'
     command = ['sh', 'scripts/go.sh', 'build', '-trimpath', '-buildvcs=true', '-ldflags', '-s -w', '-o', str(program), package]
     environment = target_environment(system, arch)
+    entry = web_entry_snapshot(ROOT) if kind == 'product' else None
     subprocess.run(command, cwd=ROOT, env={**os.environ, **environment}, check=True)
+    if entry is not None:
+        require(web_entry_snapshot(ROOT) == entry, 'Web entry assets changed during compilation')
     compiler, settings = build_metadata(program, system, arch, before, kind)
     require(source_identity() == before, 'Source changed during build')
     if system == 'linux':

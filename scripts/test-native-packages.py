@@ -112,6 +112,82 @@ class LegacyArchiveIdentity(unittest.TestCase):
                     verify.verify_legacy(path)
 
 
+def frontend_entry_fixture(root):
+    dist = root / 'web/dist'
+    (dist / 'assets').mkdir(parents=True)
+    (dist / 'index.html').write_text(
+        '<script crossorigin type="module" src="/assets/app.js"></script>'
+        '<link href="/assets/shared.js" rel="modulepreload">'
+        '<link href="/assets/theme.css" rel="stylesheet"><div id="app"></div>')
+    for asset in ('app.js', 'shared.js', 'theme.css'):
+        (dist / 'assets' / asset).write_bytes(b'fixture')
+    return dist
+
+
+class ProductEntryAssets(unittest.TestCase):
+    def setUp(self):
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.dist = frontend_entry_fixture(root)
+        self.enterContext(patch.object(build, 'ROOT', root))
+        self.enterContext(patch.object(build, 'source_identity', return_value={}))
+        self.enterContext(patch.object(build, 'build_metadata', return_value=('test', {})))
+        self.enterContext(patch.dict(os.environ, {'GOFLAGS': ''}))
+        self.compiler = self.enterContext(patch.object(build.subprocess, 'run'))
+
+    def product(self, arch):
+        # Same product operation and path as package.sh --linux-only.
+        path = build.ROOT / f'bin/packages/happy-{VERSION}-linux-{arch}/happy'
+        with patch.object(sys, 'argv', ['native-packages.py', 'product', VERSION, str(path), 'linux', arch]):
+            build.main()
+
+    def test_absent_or_partial_dist_stops_before_go(self):
+        for member in ('index.html', 'assets/app.js', 'assets/shared.js', 'assets/theme.css'):
+            file = self.dist / member
+            saved = file.read_bytes()
+            file.unlink()
+            for arch in ('amd64', 'arm64'):
+                with self.subTest(member=member, arch=arch), self.assertRaises(ValueError):
+                    self.product(arch)
+            file.write_bytes(saved)
+        self.compiler.assert_not_called()
+
+    def test_unbuilt_or_unembeddable_entry_is_not_a_bundle(self):
+        entry = self.dist / 'index.html'
+        template = entry.read_text()
+        (self.dist / 'assets/_hidden.js').write_bytes(b'not embedded')
+        (self.dist / 'assets/alias.js').symlink_to('app.js')
+        (self.dist / 'assets/empty.js').touch()
+        for path in ('/src/main.ts', '/assets/_hidden.js', '/assets/alias.js',
+                     '/assets/empty.js', '/assets/../assets/app.js'):
+            entry.write_text(template.replace('/assets/app.js', path))
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.product('amd64')
+        self.compiler.assert_not_called()
+
+    def test_entry_change_blocks_record_and_helper_needs_no_web(self):
+        def compile_fixture(argv, **options):
+            built = pathlib.Path(argv[argv.index('-o') + 1])
+            built.parent.mkdir(parents=True, exist_ok=True)
+            built.write_bytes(b'fixture only')
+        self.compiler.side_effect = compile_fixture
+        for arch in ('amd64', 'arm64'):
+            self.product(arch)
+            record = build.record_path(build.ROOT, VERSION, arch, 'product')
+            self.assertTrue(record.exists())
+            record.unlink()
+        def changed(argv, **options):
+            compile_fixture(argv, **options)
+            (self.dist / 'assets/theme.css').write_bytes(b'new bytes')
+        self.compiler.side_effect = changed
+        with self.assertRaisesRegex(ValueError, 'entry assets changed'):
+            self.product('arm64')
+        self.assertFalse(record.exists())
+        self.compiler.side_effect = compile_fixture
+        shutil.rmtree(self.dist)
+        build.build_program(build.ROOT / 'helper', 'linux', 'amd64', 'helper', VERSION)
+        self.assertTrue(build.record_path(build.ROOT, VERSION, 'amd64', 'helper').is_file())
+
+
 class PackageContractTests(unittest.TestCase):
     def test_four_legacy_alone_cannot_claim_native_integration(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -322,8 +398,10 @@ class PackageContractTests(unittest.TestCase):
                     build.verify_go_provenance({**clean, '-tags':tags}, [path], source, kind)
 
     def test_plain_tag_override_stops_before_native_compile(self):
-        with patch.object(build, 'source_identity', return_value={}), \
+        with tempfile.TemporaryDirectory() as temp, patch.object(build, 'ROOT', pathlib.Path(temp).resolve()), \
+                patch.object(build, 'source_identity', return_value={}), \
                 patch.object(build.subprocess, 'run', side_effect=AssertionError('compiler boundary')) as run:
+            frontend_entry_fixture(build.ROOT)
             for flags in ('-p=1 -tags=happy_managed_stcp_owner', '--tags=custom'):
                 with patch.dict(os.environ, {'GOFLAGS':flags}), self.assertRaisesRegex(ValueError, 'build tags'):
                     build.build_program(pathlib.Path('happy'), 'linux', 'amd64', 'product', VERSION)

@@ -134,9 +134,11 @@ def build(target, output, *, native_version=None, revision=None, sha256=None,
         else:
             binary = Path(tmp) / "happy"
             build_frontend(web)
+            entry = native.web_entry_snapshot(ROOT)
             subprocess.run(["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true",
                             "-ldflags", "-s -w", "-o", str(binary), "./cmd/happy"],
                            cwd=ROOT, env=environment, check=True)
+            native.require(native.web_entry_snapshot(ROOT) == entry, "Web entry assets changed during compilation")
             approved = native.digest(binary)
             native.build_metadata(binary, "linux", arch, source, "product")
         if upgrade:

@@ -19,6 +19,13 @@ class SourceBuild(unittest.TestCase):
     def setUp(self):
         self.checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         web = self.checkout / "web"
+        self.assets = web / "dist/assets"
+        self.assets.mkdir(parents=True)
+        (web / "dist/index.html").write_text(
+            '<script type="module" src="/assets/start.js"></script>'
+            '<link rel="stylesheet" href="/assets/start.css"><div id="app"></div>')
+        (self.assets / "start.js").write_bytes(b"app")
+        (self.assets / "start.css").write_bytes(b"css")
         self.modules = web / "node_modules"
         for name in ("vue", "@xterm/xterm", "vite"):
             folder = self.modules / name
@@ -94,6 +101,22 @@ class SourceBuild(unittest.TestCase):
                     mock.call(["npm", "--offline", "--version"], cwd=self.checkout/"web")])
                 self.assertIn("--include=dev", self.run.call_args_list[0].args[0])
                 self.assertEqual(self.run.call_args_list[-1].args[0][0], "sh")
+
+    def test_incomplete_or_changed_embed_never_reaches_stage(self):
+        script = self.assets / "start.js"
+        script.unlink()
+        with self.assertRaises(ValueError):
+            entry.build("linux-amd64", self.output)
+        self.assertEqual(self.run.call_count, 2)
+        script.write_bytes(b"app")
+        def during_compile(argv, **options):
+            if argv[0] == "sh":
+                script.write_bytes(b"changed")
+        self.run.side_effect = during_compile
+        with self.assertRaisesRegex(ValueError, "entry assets changed"):
+            entry.build("linux-arm64", self.output)
+        self.stage.assert_not_called()
+        self.publish.assert_not_called()
 
     def test_wrong_build_tool_never_installs_or_compiles(self):
         for node, npm in ((b"v22.0.0", b"11.19.1"), (("v"+self.node).encode(), b"11.19.0")):
