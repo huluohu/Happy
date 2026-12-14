@@ -34,6 +34,7 @@ import {
 import DAVRegistrationPanel from "./DAVRegistrationPanel.vue";
 import DAVCatalogPanel from "./DAVCatalogPanel.vue";
 import DAVRecoveryPanel from "./DAVRecoveryPanel.vue";
+import type { DAVRestoreRecord } from "./files-dav-recovery-api";
 import DAVSyncPanel from "./DAVSyncPanel.vue";
 import { davCatalogCopy } from "./files-dav-catalog-locales";
 import { fileMessages } from "./file-browser-locales";
@@ -282,6 +283,9 @@ type DeleteReceipt = {
   name: string;
 };
 const recentBackups = ref<DeleteReceipt[]>([]);
+// The Files tab outlives its recovery form. Keep only the evidence needed to
+// prevent a second write and recheck the original target in this same session.
+const pendingRestores = ref({ records: new Map<string, DAVRestoreRecord>() });
 const deleteReceipt = computed(() => recentBackups.value[0]);
 function rememberBackup(record: DeleteReceipt) {
   recentBackups.value = [
@@ -356,13 +360,21 @@ function reset() {
   }
   links.clear();
 }
-function resetAuthority() {
+function leavePage() {
   moveBook.clear();
   deleteBook.clear();
-  recentBackups.value = [];
-  recoverySource.value = undefined;
+  recoverySource.value =
+    recentBackups.value.length || pendingRestores.value.records.size
+      ? null
+      : undefined;
   source.value = undefined;
   reset();
+}
+function resetAuthority() {
+  recentBackups.value = [];
+  pendingRestores.value.records.clear();
+  pendingRestores.value = { records: new Map() };
+  leavePage();
 }
 function setSource(id: string | null) {
   expireMoves();
@@ -379,12 +391,15 @@ function setSource(id: string | null) {
   recoverySource.value = next ?? null;
   needsCreateListing.value = !!next;
 }
+watch(() => [props.authorized, props.session, props.owner], resetAuthority, {
+  flush: "sync",
+});
 watch(
-  () => [props.active, props.authorized, props.session, props.owner],
-  resetAuthority,
-  {
-    flush: "sync",
+  () => props.active,
+  (active) => {
+    if (!active) leavePage();
   },
+  { flush: "sync" },
 );
 onUnmounted(resetAuthority);
 function begin(
@@ -1815,6 +1830,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
       :current-source="recoverySource"
       :receipt="deleteReceipt?.backupId"
       :recent="recentBackups"
+      :pending-restores="pendingRestores"
     />
     <p v-if="phase !== 'idle'" role="status">{{ copy.pending }}</p>
     <p v-if="listError" role="alert">{{ message(listError) }}</p>

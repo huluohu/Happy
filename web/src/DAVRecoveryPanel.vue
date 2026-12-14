@@ -12,6 +12,7 @@ import {
   validDAVBackupId,
   validDAVRecoveryCopyName,
   type DAVRecoveryPreview,
+  type DAVRestoreRecord,
 } from "./files-dav-recovery-api";
 
 type BackupLabel = Pick<
@@ -27,6 +28,7 @@ const props = defineProps<{
   currentSource?: string | null;
   receipt?: string;
   recent?: readonly BackupLabel[];
+  pendingRestores?: { records: Map<string, DAVRestoreRecord> };
 }>();
 const labels = computed(() => davRecoveryCopy[props.locale]);
 const common = computed(() => fileMessages[props.locale]);
@@ -45,11 +47,13 @@ const validTarget = computed(
       validDAVRecoveryCopyName(copyName.value, preview.value.name)),
 );
 const restoreDone = ref(false);
-type UnconfirmedRestore = { target: string; reviewed: DAVRecoveryPreview };
-const unresolved = ref(new Map<string, UnconfirmedRestore>());
+const localRestores = ref(new Map<string, DAVRestoreRecord>());
+const unresolved = computed(
+  () => props.pendingRestores?.records ?? localRestores.value,
+);
 // A later delete receipt replaces the visible key, not this page's earlier
 // uncertain restores. Reopening only selects a record; it grants no read.
-function reopenRestore(record: UnconfirmedRestore) {
+function reopenRestore(record: DAVRestoreRecord) {
   const id = record.reviewed.backupId;
   if (
     !allowed.value ||
@@ -87,8 +91,14 @@ function clearVerification() {
 let pending: AbortController | null = null;
 let deferredReceipt: string | undefined;
 const links = new Map<string, ReturnType<typeof setTimeout>>();
+const retired = ref(false);
 const allowed = computed(
-  () => props.active && !props.blocked && !!props.session && !!props.owner,
+  () =>
+    !retired.value &&
+    props.active &&
+    !props.blocked &&
+    !!props.session &&
+    !!props.owner,
 );
 const localPicker = ref<HTMLInputElement | null>(null);
 const localReading = ref(false);
@@ -202,7 +212,7 @@ watch(
     clear();
     key.value = "";
     deferredReceipt = undefined;
-    unresolved.value = new Map();
+    localRestores.value.clear();
   },
   { flush: "sync" },
 );
@@ -249,7 +259,10 @@ watch(
   },
   { flush: "sync" },
 );
-onUnmounted(clear);
+onUnmounted(() => {
+  retired.value = true;
+  clear();
+});
 function errorText() {
   if (failure.value === "files_forbidden") return common.value.files_forbidden;
   if (failure.value === "files_busy") return common.value.files_busy;

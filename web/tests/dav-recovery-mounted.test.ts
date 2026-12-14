@@ -637,38 +637,65 @@ for (const boundary of ["backup", "owner", "blocked", "unmount"]) {
   });
 }
 
-test("one owner's local backup IDs survive source selection but restore approval and late reads do not", async (t) => {
+test("one owner's local backup IDs survive source selection but restore approval and late reads do not", (t) =>
+  exerciseBackup(t, "source"));
+for (const scenario of [
+  "return",
+  "pending",
+  "pending-reject",
+  "pending-owner",
+  "unknown",
+  "owner",
+  "session",
+  "revoked",
+  "identity",
+]) {
+  test("WebDAV recovery across a Files tab change: " + scenario, (t) =>
+    exerciseBackup(t, scenario),
+  );
+}
+async function exerciseBackup(t: test.TestContext, scenario: string) {
   const a = "dav-" + "a".repeat(32),
     b = "dav-" + "b".repeat(32);
   const backup = (n: number) => String(n).repeat(64);
+  let catalogReads = 0;
   let source = a,
     deleted = 0;
   const calls: string[] = [];
   let wait = false,
     release: (() => void) | undefined,
     inFlight: AbortSignal | undefined;
+  const dispatched = Promise.withResolvers<void>();
+  let restoreSignal: AbortSignal | undefined;
   const h = harness(
     async () => {
       throw Error("unexpected transport");
     },
     undefined,
     {
-      components: ["./DAVRecoveryPanel.vue", "./DAVCatalogPanel.vue"],
+      components: [
+        "./FileBrowserDAVPane.vue",
+        "./DAVRecoveryPanel.vue",
+        "./DAVCatalogPanel.vue",
+      ],
       imports: {
         "./files-dav-catalog-api": {
-          loadDAVCatalog: async () => ({
-            editable: false,
-            sources: source
-              ? [a, b].map((id, index) => ({
-                  id,
-                  collection: "https://localhost:1947" + index + "/same/",
-                  caSha256: id.slice(-1).repeat(64),
-                  privateLan: false,
-                }))
-              : [],
-            active: source,
-            revision: source ? 4 : 0,
-          }),
+          loadDAVCatalog: async () => {
+            catalogReads++;
+            return {
+              editable: false,
+              sources: source
+                ? [a, b].map((id, index) => ({
+                    id,
+                    collection: "https://localhost:1947" + index + "/same/",
+                    caSha256: id.slice(-1).repeat(64),
+                    privateLan: false,
+                  }))
+                : [],
+              active: source,
+              revision: source ? 4 : 0,
+            };
+          },
         },
         "./files-dav-api": {
           davFolderSegment: (name: string) => !!name,
@@ -723,8 +750,18 @@ test("one owner's local backup IDs survive source selection but restore approval
               canRestore: true,
             };
           },
-          restoreDAVRecovery: async () => {
+          restoreDAVRecovery: async (
+            _authority: unknown,
+            signal: AbortSignal,
+          ) => {
             calls.push("restore");
+            if (scenario.startsWith("pending")) {
+              restoreSignal = signal;
+              await dispatched.promise;
+              if (scenario === "pending-reject")
+                throw Error("dav_restore_rejected");
+              return;
+            }
             throw Error("dav_restore_unconfirmed");
           },
           verifyDAVRestoreTarget: async () => {
@@ -735,11 +772,17 @@ test("one owner's local backup IDs survive source selection but restore approval
       },
     },
   );
-  const view = h.mount("FileBrowserDAVPane.vue", {
+  const view = h.mount("FileBrowserView.vue", {
+    initialized: false,
+    externallyBlocked: false,
+    identityVersion: 1,
+    transport: {},
+    recovery: null,
+    mainVersion: 1,
     active: true,
-    authorized: true,
-    session: "3".repeat(64),
-    owner: "4".repeat(64),
+    canManage: true,
+    sessionStamp: "3".repeat(64),
+    ownerStamp: "4".repeat(64),
     locale: "en",
   });
   t.after(() => view.app.unmount());
@@ -766,6 +809,84 @@ test("one owner's local backup IDs survive source selection but restore approval
   await click("recovery-preview");
   await ack("restore-ack");
   const old = node("restore-confirm")!.props.onClick;
+  if (scenario !== "source") {
+    const oldInput = node("recovery-id");
+    const writing = scenario.startsWith("pending") || scenario === "unknown";
+    const inProgress = writing ? click("restore-confirm") : undefined;
+    await flush();
+    if (scenario === "unknown") await inProgress;
+    const before = [...calls];
+    const reads = catalogReads;
+    view.props.active = false;
+    await flush();
+    assert.ok(!node("files") && !node("recovery-id"));
+    if (scenario.startsWith("pending"))
+      assert.equal(restoreSignal?.aborted, true);
+    if (scenario === "owner" || scenario === "pending-owner")
+      view.props.ownerStamp = "6".repeat(64);
+    if (scenario === "identity") view.props.identityVersion++;
+    if (scenario === "session") view.props.sessionStamp = "7".repeat(64);
+    if (scenario === "revoked") {
+      view.props.canManage = false;
+      await flush();
+      view.props.canManage = true;
+    }
+    await flush();
+    view.props.active = true;
+    await flush();
+    assert.notEqual(
+      node("recovery-id"),
+      oldInput,
+      "the old recovery form must be unmounted",
+    );
+    dispatched.resolve();
+    await inProgress;
+    await old();
+    await flush();
+    assert.deepEqual(calls, before);
+    assert.equal(catalogReads, reads);
+    assert.deepEqual(h.storage, []);
+    assert.ok(!node("recovery-reviewed") && !node("restore-done"));
+    if (
+      !["return", "pending", "pending-reject", "unknown"].includes(scenario)
+    ) {
+      assert.equal(node("recovery-id")?.value, "");
+      assert.ok(!node("recovery-recent-0") && !node("restore-reopen-0"));
+      return;
+    }
+    assert.ok(
+      node("recovery-recent-1"),
+      "both receipts must survive the tab switch",
+    );
+    if (writing) {
+      await click("restore-reopen-0");
+      assert.ok(node("restore-unknown"));
+      assert.ok(!node("restore-verify"));
+      source = b;
+      await click("catalog-check");
+      assert.ok(!node("restore-verify"));
+      source = a;
+      await click("catalog-check");
+      assert.equal(node("restore-verify")!.props.disabled, true);
+      await ack("restore-verify-ack");
+      await click("restore-verify");
+      assert.ok(node("restore-verify-match") && node("restore-unknown"));
+      assert.ok(!node("restore-done"));
+      await click("recovery-preview");
+      assert.notEqual(node("restore-confirm")?.props.disabled, false);
+      assert.deepEqual(calls, [...before, "verify", "preview 1"]);
+    } else {
+      await click("recovery-recent-1");
+      assert.equal(node("recovery-id")!.value, backup(1));
+      await click("recovery-preview");
+      assert.ok(node("recovery-download") && !node("restore-confirm"));
+      await click("catalog-check");
+      await click("recovery-preview");
+      assert.equal(node("restore-confirm")!.props.disabled, true);
+      assert.deepEqual(calls, [...before, "preview 1", "preview 1"]);
+    }
+    return;
+  }
   await click("catalog-check");
   assert.ok(
     node("recovery-recent-0"),
@@ -827,9 +948,9 @@ test("one owner's local backup IDs survive source selection but restore approval
     "restore",
     "preview 2",
   ]);
-  view.props.session = "5".repeat(64);
+  view.props.sessionStamp = "5".repeat(64);
   await flush();
   assert.ok(!node("restore-reopen-0") && !node("recovery-recent-0"));
   assert.equal(node("recovery-id")!.value, "");
   assert.deepEqual(h.storage, []);
-});
+}

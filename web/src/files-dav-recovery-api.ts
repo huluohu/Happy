@@ -17,6 +17,9 @@ export type DAVRecoveryPreview = {
   bytes: number;
   canRestore?: boolean;
 };
+// The original reviewed metadata is evidence for readback only. Neither an
+// approval nor any request or session state belongs in the retained index.
+export type DAVRestoreRecord = { target: string; reviewed: DAVRecoveryPreview };
 const route = "files/dav-source/write/recovery";
 const maxCopy = 8 * 1024 * 1024;
 const maxRecord = 8192;
