@@ -2638,3 +2638,143 @@ test("STUN capacity admission releases only an exact pre-job refusal", async (t)
     });
   }
 });
+
+test("STUN stop waits for a competing receipt without losing its own read", async (t) => {
+  for (const mode of [
+    "same",
+    "session",
+    "leave",
+    "terminal",
+    "version",
+    "read only",
+    "same read",
+    "other approval",
+    "B failed",
+  ]) {
+    await t.test(mode, async (t) => {
+      const a = {
+        ...job,
+        id: "a".repeat(48),
+        planId: "1".repeat(48),
+        digest: "d".repeat(64),
+        version: 2,
+        service: config.name,
+        status: "running",
+        stun: undefined,
+      };
+      const b = {
+        ...a,
+        id: "b".repeat(48),
+        planId: "2".repeat(48),
+        service: "owned-second",
+      };
+      const paths: string[] = [];
+      let allowStop!: () => void, allowRead!: () => void;
+      const stopping = new Promise<void>((r) => {
+        allowStop = r;
+      });
+      const reading = new Promise<void>((r) => {
+        allowRead = r;
+      });
+      let turn = Promise.resolve();
+      const h = harness(
+        async (path, body) => {
+          const current = body.jobId === a.id ? a : b;
+          paths.push(path + ":" + current.id[0]);
+          if (path === "stun/probe-cancel") {
+            await stopping;
+            return { jobId: a.id, cancelRequested: true };
+          }
+          if (current === b || mode === "same read") {
+            await reading;
+            if (mode === "B failed") throw Error("unavailable");
+          }
+          return { ...current, status: "failed", code: "stun_cancelled" };
+        },
+        async (action, current) => {
+          const result = turn.then(() => {
+            if (current && !current()) throw Error("authentication_superseded");
+            return action();
+          });
+          turn = result.then(
+            () => {},
+            () => {},
+          );
+          return result;
+        },
+        { components: ["./ConfigurationReview.vue"] },
+      );
+      const m = h.mount("StunView.vue", {
+        locale: "en",
+        active: true,
+        blocked: false,
+        recovery: null,
+        state: {
+          version: 2,
+          identityVersion: 1,
+          canWrite: true,
+          writeBlocked: false,
+          sessionStamp: "a".repeat(64),
+          ownerStamp: "b".repeat(64),
+          services: [config, { ...config, name: b.service }],
+          jobs: [a, b],
+        },
+      });
+      t.after(() => m.app.unmount());
+      const stop = () =>
+        h.nodes().find((n) => n.props["data-stun-cancel"] === a.id);
+      await flush();
+      const done = click(stop()!);
+      await flush();
+      const button = h
+        .nodes()
+        .filter(
+          (n) => n.type === "button" && n.text === messages.en.accessReceipt,
+        )[mode === "same read" ? 1 : 0]!;
+      assert.ok(button && !button.props.disabled);
+      const read = click(button);
+      await flush();
+      assert.deepEqual(paths, ["stun/probe-cancel:a"]);
+      allowStop();
+      await flush();
+      const concurrent =
+        mode === "same read" ? "stun/probe-result:a" : "stun/probe-result:b";
+      assert.deepEqual(paths, ["stun/probe-cancel:a", concurrent]);
+      if (mode === "version") m.props.state = { ...m.props.state, version: 3 };
+      if (mode === "read only") {
+        m.props.state.canWrite = false;
+        await flush();
+        m.props.state.canWrite = true;
+      }
+      if (mode === "session")
+        m.props.state = { ...m.props.state, sessionStamp: "f".repeat(64) };
+      if (mode === "leave") {
+        m.props.active = false;
+        await flush();
+        m.props.active = true;
+      }
+      if (mode === "terminal")
+        m.props.state = {
+          ...m.props.state,
+          jobs: [{ ...a, status: "failed", code: "stun_cancelled" }, b],
+        };
+      if (mode === "other approval")
+        m.props.state = {
+          ...m.props.state,
+          jobs: [{ ...a, digest: "e".repeat(64) }, b],
+        };
+      await flush();
+      allowRead();
+      await Promise.all([read, done]);
+      await flush();
+      const follow = mode === "same" || mode === "B failed";
+      assert.deepEqual(paths, [
+        "stun/probe-cancel:a",
+        concurrent,
+        ...(follow ? ["stun/probe-result:a"] : []),
+      ]);
+      if (follow || mode === "terminal" || mode === "same read")
+        assert.equal(stop(), undefined);
+    });
+  }
+});

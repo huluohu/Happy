@@ -756,7 +756,8 @@ function withVerifiedTerminal(job: Job) {
     ? receipt
     : job;
 }
-async function check(job?: Job) {
+let receiptRead: { id: string | undefined; done: Promise<void> } | undefined;
+async function check(job?: Job, stillRequested?: () => boolean) {
   if (!props.active || reading.value) return;
   const id = job?.id ?? approval.jobId,
     l = lease(),
@@ -785,6 +786,8 @@ async function check(job?: Job) {
       props.state.version,
       props.state.identityVersion ?? 0,
     );
+  let release!: () => void;
+  receiptRead = { id, done: new Promise<void>((resolve) => { release = resolve; }) };
   reading.value = true;
   approval.verifiedUnknown = null;
   error.value = "";
@@ -794,7 +797,7 @@ async function check(job?: Job) {
       // this receipt. Check the same scope at dispatch and at completion.
       const j = await authenticationTransaction(
         () => api<Job>("stun/probe-result", { jobId: id }),
-        current,
+        () => current() && (!stillRequested || stillRequested()),
       );
       if (!current()) return;
       if (earlyRun.value?.id === id && !sameBinding(earlyRun.value, j))
@@ -823,6 +826,8 @@ async function check(job?: Job) {
   } catch (e) {
     if (current()) report(e);
   } finally {
+    receiptRead = undefined;
+    release();
     if (alive) {
       reading.value = false;
       await restore(l);
@@ -875,14 +880,18 @@ watch(
 );
 async function stop(job: Job | null, early = false) {
   if (!job) return;
+  const expected = { ...job };
   const runningHere = () => {
+    if (!sameBinding(expected, job) || expected.digest !== job.digest ||
+        expected.version !== job.version) return false;
     if (early) return !props.blocked && earlyRun.value === job;
     const matches = observedJobs.value.filter((j) => sameBinding(job, j));
-    return matches.length === 1 && matches[0]?.status === "running";
+    return matches.length === 1 && matches[0]?.status === "running" &&
+      matches[0].version === expected.version && matches[0].digest === expected.digest;
   };
   if (!props.active || !owner.value || busy.value || !runningHere()) return;
 
-  const scope = stopScope;
+  const scope = stopScope, version = props.state.version;
   const current = () =>
     alive &&
     props.active &&
@@ -897,7 +906,16 @@ async function stop(job: Job | null, early = false) {
     );
     if (current() && runningHere()) {
       notice.value = "stunCancelHelp";
-      await check(job);
+      // A separate receipt can already be queued behind this cancellation.
+      // Share an existing read of this job, otherwise let the other read finish.
+      const competing = receiptRead;
+      if (competing) {
+        await competing.done;
+        if (competing.id === expected.id) return;
+      }
+      const requested = () =>
+        current() && props.state.version === version && runningHere();
+      if (requested()) await check(job, requested);
     }
   } catch (e) {
     if (
