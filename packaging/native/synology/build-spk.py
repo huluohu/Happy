@@ -190,7 +190,11 @@ def payload_member(path):
     return name
 
 
-def validate_payload(raw, r, *, generated_lifecycle=None):
+def validate_payload(raw, r, *, generated_lifecycle=None, backup_pin=None):
+    backup = None
+    if backup_pin is not None:
+        need(generated_lifecycle is not None and valid(DIGEST, backup_pin),
+             "expected generated lifecycle and independent backup tool digest")
     seen = {}
     required = {"bin/happy", "share/source.json"}
     maintenance = "share/happy/maintenance/"
@@ -211,6 +215,13 @@ def validate_payload(raw, r, *, generated_lifecycle=None):
                     with archive.extractfile(member) as stream:
                         need(pinned(stream.read()) == generated_lifecycle,
                              "installed lifecycle differs from package callbacks")
+                if backup_pin is not None and name == maintenance + "backup-pair.py":
+                    need(member.isreg() and member.mode == 0o644 and 0 < member.size <= META.MAX_INPUT,
+                         "invalid installed backup tool")
+                    with archive.extractfile(member) as stream:
+                        backup = stream.read(member.size)
+                        need(len(backup) == member.size and pinned(backup) == backup_pin,
+                             "installed backup tool differs from approval")
                 if name not in required:
                     continue
                 need(member.isreg() and 0 < member.size <= (64 << 20 if name == "bin/happy" else 4096),
@@ -241,6 +252,8 @@ def validate_payload(raw, r, *, generated_lifecycle=None):
     need(required <= seen.keys(), "missing Happy payload or source marker")
     need(all(seen.get(str(parent), True) for name in seen for parent in PurePosixPath(name).parents),
          "payload path descends through a file")
+    need(backup_pin is None or backup is not None, "missing approved backup tool")
+    return backup
 
 
 def publish_spk(candidate, output):

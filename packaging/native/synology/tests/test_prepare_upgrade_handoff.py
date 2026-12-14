@@ -324,6 +324,103 @@ class Handoff(unittest.TestCase):
         self.assertFalse(saved.exists())
         self.assertEqual(list(self.out.iterdir()), [])
 
+    def test_retained_tool_is_only_the_approved_old_copy(self):
+        # This is the owned, test-instrumented journal reader, not a
+        # downloaded program. Only its bytes are shared across the two
+        # fixtures. Neither the synthetic ELF nor any hook is executed.
+        import test_backup_pair
+        pair = test_backup_pair.Pair()
+        pair.setUp()
+        self.addCleanup(pair.doCleanups)
+        pair.journal_fixture()
+        ticket = pair.journal_call()
+        pair.journal_call(ticket)
+        trusted = pair.offline.read_bytes()
+        self.assertNotEqual(trusted, (HERE/"backup-pair.py").read_bytes())
+        spk = job["spk"]
+        original = spk.regular_at
+        def fixture_tool(name, *args, **kwargs):
+            if name == HERE/"backup-pair.py":
+                return trusted
+            return original(name, *args, **kwargs)
+        with patch.object(spk, "regular_at", side_effect=fixture_tool):
+            self.old = self.package("controlled-old", "1.9-9")
+        self.seal()
+        saved, args = self.retention()
+        # New release and the checkout cannot substitute their own copy.
+        option = "--retain-backup-tool-sha256"
+        self.run_cli(args+[option, sha((HERE/"backup-pair.py").read_bytes())])
+        self.assertFalse(saved.exists())
+        result = self.run_cli(args+[option, sha(trusted)], True)
+        self.assertFalse(result["installationAuthorized"])
+        tool = saved/"backup-pair.py"
+        self.assertEqual({p.name for p in saved.iterdir()}, {"backup-pair.py", "prior.spk", "review.json"})
+        self.assertEqual(tool.stat().st_mode & 0o7777, 0o644)
+        self.assertEqual(tool.stat().st_nlink, 1)
+        self.assertEqual(tool.read_bytes(), trusted)
+        pair.offline = tool
+        pair.inspect_journal(ticket, "both-renamed")
+        # Return only the disposable inactive fixtures under existing consent.
+        pair.return_inactive(ticket)
+        pair.inspect_journal(ticket, "both-staged")
+        self.assertEqual(tool.read_bytes(), trusted)
+
+    def test_retained_tool_requires_old_approval_and_generated_hooks(self):
+        saved, args = self.retention()
+        option = ["--retain-backup-tool-sha256", sha((HERE/"backup-pair.py").read_bytes())]
+        for command in (self.args+option, args+option+option, args+[option[0], "0"*64]):
+            self.run_cli(command)
+            self.assertFalse(saved.exists())
+        args[1:5] = self.repack_hooks(self.old, "manual-old", lambda hook, raw: b"#!/bin/sh\nexit 73\n")
+        self.run_cli(args+option)
+        self.assertFalse(saved.exists())
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_retention_missing_original_tool_never_substitutes_current_source(self):
+        import tarfile
+        original = job["stage"].payload
+        def without_tool(*args):
+            old = io.BytesIO(original(*args))
+            new = io.BytesIO()
+            with tarfile.open(fileobj=old, mode="r:gz") as source, \
+                 tarfile.open(fileobj=new, mode="w:gz", format=tarfile.USTAR_FORMAT) as target:
+                for member in source:
+                    if member.name != "share/happy/maintenance/backup-pair.py":
+                        target.addfile(member, source.extractfile(member))
+            return new.getvalue()
+        with patch.object(job["stage"], "payload", side_effect=without_tool):
+            self.old = self.package("no-tool", "1.9-9")
+        self.seal()
+        saved, args = self.retention()
+        self.run_cli(args+["--retain-backup-tool-sha256", sha((HERE/"backup-pair.py").read_bytes())])
+        self.assertFalse(saved.exists())
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.run_cli(args, True)
+        self.assertEqual({p.name for p in saved.iterdir()}, {"review.json", "prior.spk"})
+
+    def test_retained_tool_rejects_same_bytes_new_inode_or_link(self):
+        saved, args = self.retention()
+        raw = (HERE/"backup-pair.py").read_bytes()
+        publish = job["stage"].publish
+        for change in ("linked", "replaced"):
+            with self.subTest(change=change):
+                def swap(source, target):
+                    publish(source, target)
+                    tool = target/"backup-pair.py"
+                    held = self.base/change
+                    if change == "linked":
+                        held.hardlink_to(tool)
+                    else:
+                        tool.rename(held)
+                        tool.write_bytes(raw)
+                        tool.chmod(0o644)
+                current = saved.with_name("saved-"+change)
+                with patch.object(job["stage"], "publish", side_effect=swap):
+                    self.run_cli(args[:-1]+[str(current), "--retain-backup-tool-sha256", sha(raw)])
+                self.assertEqual((current/"backup-pair.py").read_bytes(), raw)
+                self.assertEqual((self.base/change).read_bytes(), raw)
+                self.assertEqual(list(self.out.iterdir()), [])
+
     def test_retention_survives_forward_publication_failure(self):
         saved, args = self.retention()
         publish = job["spk"].publish_spk

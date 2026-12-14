@@ -14,6 +14,10 @@ review and SPK approvals separately. A later failure can leave the
 retained directory, a .happy-prior-* directory or private .happy-spk-* files.
 Preserve these and check both original hashes;
 never treat it as a data backup, downgrade approval or completed install.
+With --retain-prior, add --retain-backup-tool-sha256 PIN to keep the exact
+old backup-pair.py (0644) for offline checkpoint inspection or return only.
+Approve its SHA-256 independently before handoff. It is never run here.
+Keep the original checkpoint approvals. No live restore or owner change.
 These statements are not device attestations. Never provide application or
 media archives. Does not install, sign, contact DSM or establish compatibility.
 """
@@ -91,7 +95,7 @@ def reported_dsm(value):
     return major_minor+"-"+build, feature, serial
 
 
-def package(specification, args):
+def package(specification, args, *, backup_pin=None):
     review, pin, archive, expected = specification
     for path in (Path(review), Path(archive)):
         need(path.is_absolute() and path.resolve(strict=True) == path, "canonical paths required")
@@ -112,8 +116,9 @@ def package(specification, args):
     if any(content["scripts/"+hook][1].startswith(generated)
            and b'"$@" <<\'HAPPY_PY\'\n' in content["scripts/"+hook][1] for hook in spk.HOOKS):
         _, lifecycle = runpy.run_path(str(HERE/"prepare-pair.py"))["predecessor_lifecycle"](content, r)
-    spk.validate_payload(content["package.tgz"][1], r, generated_lifecycle=lifecycle)
-    return r, content
+    tool = spk.validate_payload(content["package.tgz"][1], r, generated_lifecycle=lifecycle,
+                                backup_pin=backup_pin)
+    return r, content, tool
 
 
 def vault_parent(args, retained):
@@ -144,7 +149,7 @@ def check_slot(parent, directory, path, names):
 
 
 @contextmanager
-def retain(args, staged, parent, directory, prior_stamp):
+def retain(args, staged, parent, directory, prior_stamp, tool):
     retained = args.retain_prior
     review, review_pin, _, archive_pin = args.prior
     raw = spk.regular_at(Path(review), None, spk.META.MAX_INPUT)
@@ -153,20 +158,26 @@ def retain(args, staged, parent, directory, prior_stamp):
     need(spk.META.stamp(os.stat("prior.spk", dir_fd=directory, follow_symlinks=False))
          == prior_stamp, "retained archive changed")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    with os.fdopen(os.open("review.json", flags, 0o600, dir_fd=directory), "wb") as record:
-        os.fchmod(record.fileno(), 0o600)
-        need(record.write(raw) == len(raw), "incomplete old review")
-        record.flush()
-        os.fsync(record.fileno())
-        review_stamp = spk.META.stamp(os.fstat(record.fileno()))
+    files = {"prior.spk": (spk.MAX_TGZ + (4 << 20), archive_pin, prior_stamp, 0o600)}
+
+    def write(name, data, mode, pin):
+        check_slot(parent, directory, staged, files)
+        with os.fdopen(os.open(name, flags, 0o600, dir_fd=directory), "wb") as record:
+            os.fchmod(record.fileno(), mode)
+            need(record.write(data) == len(data), "incomplete retained input")
+            record.flush()
+            os.fsync(record.fileno())
+            files[name] = (spk.META.MAX_INPUT, pin, spk.META.stamp(os.fstat(record.fileno())), mode)
+
+    write("review.json", raw, 0o600, review_pin)
+    if tool is not None:
+        write("backup-pair.py", tool, 0o644, args.retain_backup_tool_sha256)
     os.fsync(directory)
-    files = {"review.json": (spk.META.MAX_INPUT, review_pin, review_stamp),
-             "prior.spk": (spk.MAX_TGZ + (4 << 20), archive_pin, prior_stamp)}
 
     def check(path):
         check_slot(parent, directory, path, files)
-        for name, (limit, digest, expected) in files.items():
-            data, stamp = spk.META.read_bounded(directory, name, maximum=limit, mode=0o600)
+        for name, (limit, digest, expected, mode) in files.items():
+            data, stamp = spk.META.read_bounded(directory, name, maximum=limit, mode=mode)
             need(stamp == expected and spk.pinned(data) == digest, "retained file changed")
             del data
         check_slot(parent, directory, path, files)
@@ -184,7 +195,10 @@ def handoff(args):
     need(out.is_absolute() and out.parent.resolve(strict=True) == out.parent
          and not os.path.lexists(out) and out.parent.stat().st_uid == os.geteuid()
          and stat.S_IMODE(out.parent.stat().st_mode) == 0o700, "new private output required")
-    old, content = package(args.prior, args)
+    backup_pin = getattr(args, "retain_backup_tool_sha256", None)
+    need(backup_pin is None or getattr(args, "retain_prior", None) is not None,
+         "backup tool retention requires prior package retention")
+    old, content, tool = package(args.prior, args, backup_pin=backup_pin)
     need(old["version"] == args.installed_version, "installed release differs")
     compare(args, old["binarySHA256"])
     # Reject noncanonical headers, padding or a signed envelope. Never run
@@ -212,7 +226,7 @@ def handoff(args):
         else:
             check_slot(fd, directory, staged, {"prior.spk"})
             prior_stamp = spk.META.stamp(os.stat("prior.spk", dir_fd=directory, follow_symlinks=False))
-        new, content = package(args.next, args)
+        new, content, _ = package(args.next, args)
         old_features, old_number = parts(old["version"])
         new_features, new_number = parts(new["version"])
         need(new_features >= old_features and new_number > old_number
@@ -221,7 +235,7 @@ def handoff(args):
         if retained is not None:
             # Confirm the next envelope before committing the old pair.
             need(spk.envelope_digest(content) == args.next[3], "reconstructed next SPK differs")
-            stack.enter_context(retain(args, staged, fd, directory, prior_stamp))
+            stack.enter_context(retain(args, staged, fd, directory, prior_stamp, tool))
         digest = spk.assemble(out, content, expected=args.next[3], preserve_failed=retained is not None)
     return dict(status="unsigned-handoff-copied", archiveSHA256=digest,
                 comparisonSource="operator-supplied", liveStateVerified=False,
@@ -238,6 +252,7 @@ def main(argv=None):
         parser.add_argument("--"+flag, action=spk.META.StoreOnce, required=True,
                             type=Path if flag in ("receipt","comparison","output") else str)
     parser.add_argument("--retain-prior", action=spk.META.StoreOnce, type=Path)
+    parser.add_argument("--retain-backup-tool-sha256", action=spk.META.StoreOnce)
     args = parser.parse_args(argv)
     try:
         print(json.dumps(handoff(args), sort_keys=True))
