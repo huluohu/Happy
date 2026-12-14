@@ -495,3 +495,43 @@ python3 -B scripts/build-docker-native.py --version "$VERSION" \
 
 收据中的 `indexDigest` 是本地 `oci/index.json` 的 SHA-256，不是签名、单架构镜像 ID
 或远程仓库已发布的凭据。导出不带运行中的应用配置或用户文件，不会改动 Compose 挂载。
+
+### 不启动 Docker 引擎的原生打包
+
+已有同一提交的 Linux amd64、arm64 原始程序及构建记录时，可在另一台 Linux
+构建机离线组装双架构 OCI。准备钉住的 Debian 索引、两套清单和配置，及以裸
+SHA-256 命名的对应压缩层。另准备已核对的 Go 工具链证书与许可证
+（`ca-certificates.crt`、`LICENSE`、`copyright`）和官方 FRP 两架构归档。
+仅使用经独立核对的输入；输入不符时不要换成未审核的基础镜像或归档。
+
+```sh
+python3 -IB scripts/build-docker-native-oci.py \
+  --source "$SOURCE" --native-version "$VERSION" --revision "$REV" --tree "$TREE" \
+  --amd64-product-sha256 "$AMD64_PROGRAM_SHA" --amd64-record-sha256 "$AMD64_RECORD_SHA" \
+  --arm64-product-sha256 "$ARM64_PROGRAM_SHA" --arm64-record-sha256 "$ARM64_RECORD_SHA" \
+  --base-metadata "$BASE_METADATA" --base-blobs "$BASE_BLOBS" \
+  --toolchain-assets "$TOOLCHAIN_ASSETS" --frp-archives "$FRP_ARCHIVES" --output "$OCI"
+```
+
+`$BASE_METADATA` 需要 `debian-index.json` 和两架构的
+`debian-<arch>-manifest.json`、`debian-<arch>-config.json`。原源码检出须干净，且
+保有两个原始程序及构建记录。`$OCI` 和下面的 `$TRANSFER` 都须是未占用的绝对路径，
+父目录私有（权限 0700）。它们分别一次发布，不能覆盖已有目录。
+
+需要按架构加载时，先用组装后独立核对的 OCI 索引摘要及两架构运行时层 Diff ID，
+导出两份无标签归档。索引参数用裸 SHA-256，Diff ID 参数保留 `sha256:` 前缀。
+
+```sh
+python3 -IB scripts/export-docker-native-oci-transfer.py \
+  --layout "$OCI" --recipe "$SOURCE/Dockerfile" --base-metadata "$BASE_METADATA" \
+  --revision "$REV" --tree "$TREE" --index-sha256 "$OCI_INDEX_SHA" \
+  --amd64-product-sha256 "$AMD64_PROGRAM_SHA" --amd64-runtime-diff-id "$AMD64_RUNTIME_DIFF" \
+  --arm64-product-sha256 "$ARM64_PROGRAM_SHA" --arm64-runtime-diff-id "$ARM64_RUNTIME_DIFF" \
+  --output "$TRANSFER"
+```
+
+输出是 `happy-linux-amd64.tar`、`happy-linux-arm64.tar`、`docker-pair.json` 和
+`engine-free-provenance.json`。将它们与独立获得的 pair SHA 一起交给上文的加载前检查。
+只加载目标架构的归档，随后核对本地镜像 ID，再使用单独的 Compose 覆盖文件。归档不携带标签，
+不用把已有标签改名；若目标引擎找不到核准的镜像 ID，先停止，不要改用同名标签。
+本流程不改默认 Compose 或挂载、不调用 BuildKit，也不证明目标 Docker 引擎已接受或运行镜像。
