@@ -50,16 +50,50 @@ class ManualWindow(unittest.TestCase):
             bad = binding(root, reply(), reply(), split=False)
             self.assertEqual((bad.returncode, bad.stdout), (1, ""))
 
+    def test_only_one_explicit_observation_scope_can_issue_a_binding(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertEqual(binding(root, reply(), reply()).returncode, 0)
+            for flags in (["--port", "17007", "--port=16666", "--split", "--manual-binding"],
+                          ["--port", "16666", "--sp", "--manual-binding"],
+                          ["--port", "16666", "--split", "--man"],
+                          ["--po=16666", "--split", "--manual-binding"],
+                          ["--port", "16666", "--split", "--split", "--manual-binding"],
+                          ["--port", "16666", "--split", "--manual-binding", "--manual-binding"]):
+                with self.subTest(flags=flags):
+                    result = subprocess.run([sys.executable, "-IB", CLI, *flags, root/"first", root/"second"],
+                                            capture_output=True, timeout=5)
+                    self.assertEqual((result.returncode, result.stdout), (2, b""))
+
+    def test_manual_binding_matches_device_pid_range_but_preserves_exit_codes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for pid in (0, 1, 2, 4194304, 4194305, 2**32 - 1):
+                with self.subTest(pid=pid):
+                    sample = reply(pid=pid)
+                    got = binding(root, sample, sample)
+                    if 2 <= pid <= 4194304:
+                        self.assertEqual(got.returncode, 0, got.stderr)
+                        self.assertEqual(json.loads(got.stdout)["observation"], f"running:{pid}")
+                    else:
+                        self.assertEqual((got.returncode, got.stdout), (1, ""))
+            stopped = reply(False).replace('"exit_code": 0', '"exit_code": 4294967295')
+            got = binding(root, stopped, stopped)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            self.assertEqual(json.loads(got.stdout)["observation"], "stopped:4294967295")
+
     def test_manual_does_not_enable_register_probe_or_retry(self):
-        for case in ("running", "stopped", "wrong-init", "wrong-port", "wrong-elf", "swapped",
+        for case in ("running", "pid-min", "pid-max", "pid-low", "pid-high", "stopped", "wrong-init", "wrong-port", "wrong-elf", "swapped",
                      "enabled-alias", "third-link", "pending", "missing", "different-pid", "generation",
                      "wrong-exe", "gone", "switch", "changed-config", "late-link", "stale-binding",
                      "query-error", "late-exit", "stopped-changed", "stopped-as-live"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
+                number = {"pid-min": 2, "pid-max": 4194304}.get(case, 173)
+                pid = root/"proc"/str(number)
                 etc, usr = root/"etc", root/"usr"
                 for folder in (etc, etc/"init.d", etc/"config", etc/"rc.d", usr, usr/"sbin",
-                               usr/"libexec", usr/"libexec/happy", root/"proc", root/"proc/173"):
+                               usr/"libexec", usr/"libexec/happy", root/"proc", pid):
                     folder.mkdir()
                     folder.chmod(0o755)
                 init, elf = etc/"init.d/happy", usr/"sbin/happy"
@@ -84,10 +118,9 @@ cmp - '{helper}' && [ "$(cat <&3)" = approved ] && [ '{case}' != pending ] || ex
 echo 'split {APP} {FILES}'
 """)
                 stub.chmod(0o700)
-                pid = root/"proc/173"
                 (pid/"exe").symlink_to(init if case == "wrong-exe" else elf)
-                (pid/"stat").write_text("173 (happy) S " + "0 "*18 + "421 0 0\n")
-                sample = reply(not case.startswith("stopped"))
+                (pid/"stat").write_text(f"{number} (happy) S " + "0 "*18 + "421 0 0\n")
+                sample = reply(not case.startswith("stopped"), pid=number)
                 check = binding(root, sample, sample)
                 self.assertEqual(check.returncode, 0, check.stderr)
                 doc = json.loads(check.stdout)
@@ -107,6 +140,8 @@ echo 'split {APP} {FILES}'
                     args[8] = "0"*64
                 elif case == "stopped-as-live":
                     args[7] = "running:173"
+                elif case in ("pid-low", "pid-high"):
+                    args[7] = "running:1" if case == "pid-low" else "running:4194305"
                 elif case == "missing":
                     args.pop()
                 trace, manager = root/"trace", root/"query"
@@ -141,7 +176,10 @@ cat '{root}/first'
                 result = subprocess.run(["sh", "-s", "--", *args], input=src, text=True, capture_output=True, timeout=5)
                 self.assertFalse(guard.exists())
                 self.assertNotIn(sample, result.stdout + result.stderr)
-                if case in ("running", "stopped"):
+                if case in ("pid-low", "pid-high"):
+                    self.assertIn("invalid PID", result.stderr)
+                    self.assertFalse(trace.exists())
+                if case in ("running", "stopped", "pid-min", "pid-max"):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(token, result.stdout)
                     self.assertIn("not verified", result.stdout)

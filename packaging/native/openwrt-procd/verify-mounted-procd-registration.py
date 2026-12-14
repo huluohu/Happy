@@ -88,14 +88,21 @@ def controller_instance(raw, port, *, split=False):
     return ("pending" if running else "stopped"), integer
 
 
+class SingleInput(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            raise argparse.ArgumentError(self, "provide each observation option only once")
+        setattr(namespace, self.dest, True if self.nargs == 0 else values)
+
+
 def main():
-    args = argparse.ArgumentParser(
+    args = argparse.ArgumentParser(allow_abbrev=False,
         description="Compare two separately acquired local OpenWrt 25.12.6 controller captures "
                     "for the mounted HTTPS Happy profile. No readiness or new-start proof.")
-    args.add_argument("--manual-binding", action="store_true",
+    args.add_argument("--manual-binding", action=SingleInput, nargs=0,
                       help="bind two byte-identical split replies for --manual-split; not a launch receipt")
-    args.add_argument("--port", required=True)
-    args.add_argument("--split", action="store_true", help="require the dual-mount service argument")
+    args.add_argument("--port", required=True, action=SingleInput)
+    args.add_argument("--split", action=SingleInput, nargs=0, help="require the dual-mount service argument")
     args.add_argument("before", type=Path)
     args.add_argument("after", type=Path)
     options = args.parse_args()
@@ -119,7 +126,11 @@ def main():
         if options.manual_binding:
             if before != after or any(stamp(path.lstat()) != stamp(info) for path, info in zip(paths, attrs)):
                 raise ValueError("manual observation requires two identical split replies")
+            # Only issue observations accepted by check-boot-registration.sh
+            # --manual-split. Stopped exit codes retain the full uint32 range.
             state = "running" if first[0] == "pending" else "stopped"
+            if state == "running" and not 2 <= first[1] <= 4194304:
+                raise ValueError("invalid manual observation PID")
             observation = f"{state}:{first[1]}"
             prefix = f"happy-manual-split-v1\n{options.port}\n{observation}\n".encode("ascii")
             receipt.update(observation=observation, bindingSHA256=hashlib.sha256(prefix + before).hexdigest())
