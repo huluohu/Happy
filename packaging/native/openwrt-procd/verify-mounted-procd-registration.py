@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare two captured stock procd registration replies; never call the router."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -91,6 +92,8 @@ def main():
     args = argparse.ArgumentParser(
         description="Compare two separately acquired local OpenWrt 25.12.6 controller captures "
                     "for the mounted HTTPS Happy profile. No readiness or new-start proof.")
+    args.add_argument("--manual-binding", action="store_true",
+                      help="bind two byte-identical split replies for --manual-split; not a launch receipt")
     args.add_argument("--port", required=True)
     args.add_argument("--split", action="store_true", help="require the dual-mount service argument")
     args.add_argument("before", type=Path)
@@ -99,18 +102,32 @@ def main():
     try:
         if not re.fullmatch(r"[1-9][0-9]{3,4}", options.port) or not 1024 <= int(options.port) <= 65535:
             raise ValueError("invalid approved management port")
+        if options.manual_binding:
+            paths = (options.before, options.after)
+            attrs = [path.lstat() for path in paths]
+            if not options.split or not all(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600 for info in attrs):
+                raise ValueError("expected private split captures")
         before, a = read_capture(options.before)
         after, b = read_capture(options.after)
         first = controller_instance(before, options.port, split=options.split)
         second = controller_instance(after, options.port, split=options.split)
         if a == b or first != second:
             raise ValueError("controller observation is reused or changed")
+        receipt = {"claim": "matching-controller-metadata-only", "instance": "happy/instance1",
+                   "reported": first[0], "readiness": "not-verified"}
+        if options.manual_binding:
+            if before != after or any(stamp(path.lstat()) != stamp(info) for path, info in zip(paths, attrs)):
+                raise ValueError("manual observation requires two identical split replies")
+            state = "running" if first[0] == "pending" else "stopped"
+            observation = f"{state}:{first[1]}"
+            prefix = f"happy-manual-split-v1\n{options.port}\n{observation}\n".encode("ascii")
+            receipt.update(observation=observation, bindingSHA256=hashlib.sha256(prefix + before).hexdigest())
     except (ValueError, OSError, RecursionError) as error:
         print("Happy registration refused: " + (str(error) if type(error) is ValueError
                                                  else "cannot inspect controller capture"), file=sys.stderr)
         return 1
-    print(json.dumps({"claim": "matching-controller-metadata-only", "instance": "happy/instance1",
-                      "reported": first[0], "readiness": "not-verified"}, separators=(",", ":")))
+    print(json.dumps(receipt, separators=(",", ":")))
     return 0
 
 

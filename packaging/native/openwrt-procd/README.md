@@ -966,6 +966,39 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
 
 
 
+### 手动双盘启动后没有收到回执
+
+适用于已获准提交启用、已发出一次启动请求、**还没有登记开机启动**的 25.12.6 双盘 HTTPS 升级窗口。
+不要重复启动、停服或重新初始化。UCI 仍为禁用时不用本模式，保持禁用，改用上文的双盘禁用恢复检查。
+如有未决更改、原盘或程序身份不明，先核对维护记录，不要为使核验通过而修改现场。
+
+1. 在设备上分两次运行 `ubus call service list '{"name":"happy"}'`，分别保存成功的完整输出。
+   不要覆盖旧采集、改换行或重排 JSON。将两份采集分别传到 Linux 管理工作站的私有目录，各为本人所有的 0600 普通文件。
+   在工作站读取原批准端口对应的登记：
+
+   ```sh
+   python3 -IB verify-mounted-procd-registration.py --split --manual-binding \
+     --port "$APPROVED_PORT" "$FIRST_CAPTURE" "$SECOND_CAPTURE"
+   ```
+
+2. 仅在两份独立采集字节完全相同、登记命令、账号和双盘参数均符合预期时，才将输出的
+   `observation` 和 `bindingSHA256` 分别作为下方最后两项输入。该摘要只绑定采集及其解释，不是签名。
+   init 和 ELF 摘要来自同一已核准安装包；**启用版** UCI 的原始字节摘要、双盘 UUID 和 HTTPS 端口来自
+   升级前独立批准的记录，不是禁用副本或当前设备临时计算的替代值。在设备上从可信副本执行：
+
+   ```sh
+   sh ./check-boot-registration.sh --manual-split "$INIT_SHA256" "$ENABLED_SHA256" \
+     "$APPROVED_PORT" "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID" "$ELF_SHA256" \
+     "$OBSERVATION" "$BINDING_SHA256"
+   ```
+
+脚本只读核对已提交和生效的设置、受信程序、开机链接未登记，以及间隔一秒的两次当前 procd 回复。
+`running:PID` 还要求观察前后同一进程目录、启动时刻和已安装可执行文件；`stopped:退出码`
+表示 procd 仍保留停止登记，不证明进程已退出。无登记或内容变化则不确认。
+成功也不能证明这次启动请求被接受、旧进程已更换、挂载或服务健康。仍需独立核对两块盘、健康、登录及文件；
+结果不明时不要开启自启、替换程序、重放启动请求或据此回滚。开机登记完成后使用
+`--activated-split` 核对启用配置和登记链接，不再使用本模式。
+
 ## 已登记实例：启用前只读核对存储布局
 
 24.10 IPK 和 25.12 APK 均可使用本版本的 `/etc/init.d/happy check_storage`。

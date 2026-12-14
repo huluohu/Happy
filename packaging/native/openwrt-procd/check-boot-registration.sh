@@ -15,9 +15,25 @@ refuse() { printf 'Happy boot registration check refused: %s\n' "$1" >&2; exit 1
 mode=boot
 activated=no
 legacy=no
-if [ "${1:-}" = --activated-split ] || [ "${1:-}" = --maintenance-legacy ]; then
+if [ "${1:-}" = --manual-split ] || [ "${1:-}" = --activated-split ] || [ "${1:-}" = --maintenance-legacy ]; then
     activation=1 transport=https
-    if [ "$1" = --activated-split ]; then
+    if [ "$1" = --manual-split ]; then
+        [ "$#" -eq 9 ] || refuse 'expected --manual-split INIT_SHA256 ENABLED_SHA256 PORT APP_UUID FILES_UUID ELF_SHA256 OBSERVATION BINDING_SHA256'
+        mode=manual
+        elf_pin=$7 observation=$8 binding=$9 pid=
+        for digest in "$elf_pin" "$binding"; do
+            case "$digest" in *[!0-9a-f]*) refuse 'invalid manual SHA-256';; esac
+            [ "${#digest}" -eq 64 ] || refuse 'invalid manual SHA-256'
+        done
+        number=${observation#*:}
+        case "$number" in ''|0?*|*[!0-9]*) refuse 'invalid controller number';; esac
+        [ "${#number}" -le 10 ] || refuse 'invalid controller number'
+        case "$observation" in
+            running:*) pid=$number; [ "$pid" -gt 1 ] && [ "$pid" -le 4194304 ] || refuse 'invalid PID';;
+            stopped:*) [ "$number" -le 4294967295 ] || refuse 'invalid exit code';;
+            *) refuse 'invalid manual observation';;
+        esac
+    elif [ "$1" = --activated-split ]; then
         [ "$#" -eq 6 ] || refuse 'expected --activated-split INIT_SHA256 CONFIG_SHA256 PORT APP_UUID FILES_UUID'
         activated=yes
     else
@@ -152,8 +168,42 @@ snapshot() {
     [ -f "$init" ] && [ ! -L "$init" ] || return 1
     r=$(stat -c "$fmt" "$init") || return 1
     case "$r" in 0:0:755:1:*|0:0:555:1:*) printf '%s\n' "$r";; *) return 1;; esac
-    [ "$mode" = maintenance ] || { exact_alias "$start" && exact_alias "$stop"; }
+    [ "$mode" != boot ] || { exact_alias "$start" && exact_alias "$stop"; }
 }
+
+# Two fresh ubus replies must match the *reviewed* dual-disk HTTPS
+# captures byte for byte. The hash binds the label; it is not a signature.
+manual_query() (
+    local reply value
+    reply=$(timeout -k 1 3 ubus call service list '{"name":"happy"}' && printf .) || exit 1
+    [ "${#reply}" -le 32769 ] || exit 1
+    value=$(printf 'happy-manual-split-v1\n%s\n%s\n%s' "$port" "$observation" "${reply%.}" | sha256sum) || exit 1
+    [ "${value%% *}" = "$binding" ]
+)
+
+manual_process() (
+    local exe=/usr/sbin/happy info value proc tick
+    protected_dir /usr && protected_dir /usr/sbin || exit 1
+    [ -f "$exe" ] && [ ! -L "$exe" ] || exit 1
+    info=$(stat -c "$fmt" "$exe") || exit 1
+    case "$info" in 0:0:755:1:*) ;; *) exit 1;; esac
+    [ "$(stat -c %s "$exe")" -le 67108864 ] || exit 1
+    exec 3<"$exe"
+    [ "$(stat -Lc "$fmt" /proc/self/fd/3)" = "$info" ] || exit 1
+    value=$(timeout -k 1 8 sha256sum /proc/self/fd/3) || exit 1
+    [ "${value%% *}" = "$elf_pin" ] && [ "$(stat -c "$fmt" "$exe")" = "$info" ] || exit 1
+    printf '%s\n' "$info"
+    [ -n "$pid" ] || exit 0
+    proc=/proc/$pid
+    [ "$(readlink "$proc/exe")" = "$exe" ] && [ "$(stat -Lc "$fmt" "$proc/exe")" = "$info" ] || exit 1
+    # /proc/PID/stat field 22 is the process start time in ticks. Accept the
+    # exact Happy comm only; do not guess offsets for arbitrary names.
+    tick=$(awk -v pid="$pid" '
+        $1 == pid && $2 == "(happy)" && $3 ~ /^[RSD]$/ && $22 ~ /^[0-9]+$/ { good++; print $22 }
+        END { exit !(NR == 1 && good == 1) }
+    ' "$proc/stat") || exit 1
+    stat -c '%d:%i' "$proc" && printf '%s\n' "$tick"
+)
 
 manager_clear() {
     # Failure to query is not evidence of an absent service. Even a stopped
@@ -201,7 +251,13 @@ hash=$(
     printf '%s\n' "${value%% *}"
 ) 3<"$init" || refuse 'cannot pin or hash canonical init'
 [ "$hash" = "$approved" ] || refuse 'canonical init differs from approved package'
-if [ "$activated" = yes ]; then
+if [ "$mode" = manual ]; then
+    first=$(config_snapshot) && proc_before=$(manual_process) &&
+        manual_query && sleep 1 && manual_query &&
+        proc_after=$(manual_process) && [ "$proc_before" = "$proc_after" ] &&
+        last=$(config_snapshot) && [ "$first" = "$last" ] ||
+        refuse 'manual split observation unconfirmed; do not replay activation'
+elif [ "$activated" = yes ]; then
     first=$(config_snapshot) && last=$(config_snapshot) && [ "$first" = "$last" ] ||
         refuse 'check approved enabled split HTTPS configuration and reader'
 elif [ "$mode" = maintenance ]; then
@@ -217,7 +273,9 @@ elif [ "$mode" = maintenance ]; then
 fi
 after=$(snapshot) || refuse 'registration changed during observation'
 [ "$before" = "$after" ] || refuse 'registration changed during observation'
-if [ "$legacy" = yes ]; then
+if [ "$mode" = manual ]; then
+    printf 'Enabled split HTTPS matches without boot aliases; procd reported %s (launch, readiness, mounts and process exit not verified).\n' "$observation"
+elif [ "$legacy" = yes ]; then
     printf '%s\n' 'Approved disabled legacy config matches; no Happy boot aliases or procd entry observed (mount, TLS and process exit not verified).'
 elif [ "$mode" = maintenance ]; then
     printf '%s\n' 'No standard Happy boot aliases or procd entry observed (registration only; process exit not verified).'
