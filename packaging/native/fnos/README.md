@@ -500,6 +500,12 @@ The result must show `stopped: true`, `enabled: false` and
 `separateWritableMounts: true`. To keep these same checks through manual
 approval, repeat that command with `setup approve-upgrade` in place of
 `setup check-upgrade`. Both original digests are mandatory for this action.
+When both are supplied, check that `approvalDistinct` is true. This compares
+the proposed launch grant with the selected archived grant, not version
+labels or JSON formatting. It does not prove a successful package install.
+If false, approval is refused before confirmation. Keep Happy stopped and
+reconcile the installed release with the package manager; do not restore
+the revoked records. A legacy check without an approval pin omits this field.
 Review the new release and storage before typing `APPROVE UPGRADE Happy …`
 on the controlling terminal. It creates a new approval without starting
 Happy. Verify it separately before starting. If interrupted after writing

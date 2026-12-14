@@ -880,11 +880,18 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                     p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(fd)),
                            "current launch approval or review present")
                 registered = "mediaRegistrationSHA256" in draft
+                prior = []
                 original = retained_storage(stack, edges, review, archive, prior_pin, uid, gid,
-                                            draft.get("mediaRegistrationSHA256"), approval_pin,
+                                            draft.get("mediaRegistrationSHA256"), approval_pin, seen_approvals=prior,
                                             archive_inputs=(fd, archive_checks), for_upgrade=True)
                 check_archive_mount()
+                # A failed handoff may leave the previously revoked grant
+                # unchanged. JSON whitespace is not a new authorization.
+                # Compare only after the selected archive and mounts qualify.
+                distinct = prior[0] != approved
             if upgrade:
+                p.unchanged(edges)
+                p.need(distinct, "unchanged launch approval; keep stopped and reconcile the upgrade")
                 if REVIEW in os.listdir(fd):
                     p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
                 p.unchanged(edges)
@@ -911,6 +918,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                               priorReviewSHA256=prior_pin)
                 if approval_pin is not None:
                     result["priorApprovalSHA256"] = approval_pin
+                    result["approvalDistinct"] = distinct
                 return result
             if action == "revoke":
                 pins = {member: p.stamp(os.stat(member, dir_fd=fd, follow_symlinks=False))

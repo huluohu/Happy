@@ -123,6 +123,70 @@ class FinishRevocation(unittest.TestCase):
     def test_withdraw_only_interrupted_upgrade_review(self):
         self.exercise_retained_upgrade(True)
 
+    def test_failed_handoff_cannot_regrant_the_archived_approval(self):
+        for reencoded in (False, True):
+            with self.subTest(reencoded=reencoded), self.installed() as (setup, main, args, cfg, files):
+                ns = setup.__globals__
+                p, retained, proposal = ns["p"], ns["retained_mounts"], ns["proposal"]
+                original = setup("approve", *args)
+                grant = cfg / ns["APPROVAL"]
+                if reencoded:
+                    grant.write_bytes(json.dumps(json.loads(grant.read_bytes()), indent=2).encode())
+                pin = setup("verify", *args)["approvalSHA256"]
+                self.assertEqual(original["approvalSHA256"] != pin, reencoded)
+                archive = setup("revoke", *args)["archive"]
+                inputs = (*args, archive, original["reviewSHA256"])
+                folder = cfg / archive
+                before = {x.name: (p.stamp(x.stat()), x.read_bytes()) for x in folder.iterdir()}
+                self.assertEqual(main("upgrade_init"), 0)
+
+                # Model just the second storage mount; use the real archive,
+                # file identities, lifecycle lock and authorization reader.
+                def mounts(*a, **kw):
+                    def identity(fd):
+                        return b"22" if os.path.samestat(os.fstat(fd), files.stat()) else b"11"
+                    with patch.object(p, "fd_mount_id", identity):
+                        return retained(*a, **kw)
+
+                def deny(_):
+                    self.fail("unexpected approval prompt")
+
+                with patch.dict(ns, retained_mounts=mounts, confirm=deny):
+                    with self.assertRaisesRegex(ValueError, "unchanged launch approval"):
+                        setup("approve-upgrade", *inputs, pin)
+                    self.assertFalse(setup("check-upgrade", *inputs, pin)["approvalDistinct"])
+                    self.assertNotIn("approvalDistinct", setup("check-upgrade", *inputs))
+                    with self.assertRaisesRegex(ValueError, "prior-approval-sha256"):
+                        setup("approve-upgrade", *inputs)
+                    with self.assertRaisesRegex(ValueError, "different archived approval"):
+                        setup("approve-upgrade", *inputs, "0" * 64)
+
+                    # Same bytes do not qualify an approval on another mount.
+                    previous = (folder / grant.name).stat()
+                    actual_mount = p.fd_mount_id
+
+                    def changed_mount(fd):
+                        return b"rebound" if os.path.samestat(previous, os.fstat(fd)) else actual_mount(fd)
+
+                    with patch.object(p, "fd_mount_id", changed_mount):
+                        for action in ("check-upgrade", "approve-upgrade"):
+                            with self.assertRaisesRegex(ValueError, "mount"):
+                                setup(action, *inputs, pin)
+
+                    # A different pinned payload may reach human review,
+                    # but a cancelled request must leave the archive intact.
+                    def changed(*a, **kw):
+                        return dict(proposal(*a, **kw), payloadSHA256="b" * 64)
+
+                    with patch.dict(ns, proposal=changed, confirm=lambda _: False):
+                        self.assertTrue(setup("check-upgrade", *inputs, pin)["approvalDistinct"])
+                        with self.assertRaisesRegex(ValueError, "upgrade approval cancelled"):
+                            setup("approve-upgrade", *inputs, pin)
+                self.assertEqual(os.listdir(cfg), [archive])
+                self.assertEqual(before, {x.name: (p.stamp(x.stat()), x.read_bytes()) for x in folder.iterdir()})
+                self.assertEqual(main("status"), 3)
+                self.assertEqual(os.listdir(files), [])
+
     def test_withdraw_upgrade_refuses_identical_approval_with_different_encoding(self):
         parent = os.environ.get("HAPPY_FNOS_TEST_FILES_PARENT")
         if not parent:
@@ -144,16 +208,17 @@ class FinishRevocation(unittest.TestCase):
             archive = setup("revoke", *args)["archive"]
             pins = (archive, canonical["reviewSHA256"], digest)
             checked = setup("check-upgrade", *args, *pins)
-            publish = ns["write_new"]
-
-            def interrupt(fd, name, data):
-                if name == grant.name:
-                    self.assertEqual(json.loads(data), json.loads(equivalent))
-                    raise InterruptedError
-                publish(fd, name, data)
-
-            with patch.dict(ns, write_new=interrupt), self.assertRaises(InterruptedError):
+            self.assertFalse(checked["approvalDistinct"])
+            with patch.dict(ns, confirm=lambda _: self.fail("must reject before confirmation")), \
+                    self.assertRaisesRegex(ValueError, "unchanged launch approval"):
                 setup("approve-upgrade", *args, *pins)
+            self.assertFalse(review.exists() or grant.exists())
+            # Reproduce the review-only residue left by the previous version.
+            directory = os.open(cfg, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                ns["write_new"](directory, review.name, (cfg / archive / review.name).read_bytes())
+            finally:
+                os.close(directory)
             original = review.stat()
             with patch.dict(ns, confirm=lambda _: self.fail("must reject before confirmation")), \
                     self.assertRaisesRegex(ValueError, "ambiguous prior approval"):
@@ -250,6 +315,7 @@ class FinishRevocation(unittest.TestCase):
     def withdraw_interrupted(self, setup, main, args, cfg, pins, registration, sentinel, *, earlier=None):
         ns = setup.__globals__
         checked = setup("check-upgrade", *args, *pins)
+        self.assertTrue(checked["approvalDistinct"])
         archive, prior, approved = pins
         files = [*list((cfg / archive).iterdir()), registration, sentinel]
         if earlier:
