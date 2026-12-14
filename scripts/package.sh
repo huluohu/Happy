@@ -80,11 +80,39 @@ def check_stages(packages):
         except (OSError, ValueError):
             sys.exit(f"Unsafe or nonempty {path}. Use a fresh VERSION or clean private checkout.")
 
+def check_linux_inputs(base, packages):
+    # Fresh shell builds regenerate records and helpers. Keep retained
+    # inputs for native / native-complete recovery, even without archives.
+    def vacant(parent, name):
+        try:
+            os.lstat(name, dir_fd=parent)
+        except FileNotFoundError:
+            return
+        raise ValueError("occupied build input")
+
+    arches = [target.split('/')[1] for target in targets]
+    try:
+        with directory("native-helper", base, create=False) as helpers:
+            if helpers is not None:
+                for arch in arches:
+                    vacant(helpers, f"happy-native-{version}-linux-{arch}")
+        with directory("native-evidence", packages, create=False) as evidence:
+            if evidence is not None:
+                with directory(f"happy-{version}", evidence, create=False) as records:
+                    if records is not None:
+                        for arch in arches:
+                            for role in ("product", "helper", "inventory"):
+                                vacant(records, f"{arch}-{role}.json")
+    except (OSError, ValueError):
+        sys.exit("Retained Linux build input or unsafe native-helper/native-evidence path. "
+                 "Use a fresh VERSION or clean private checkout.")
+
 if linux_only:
     # Downstream builders require owned parent directories without group/other writes.
     try:
         with directory("bin") as base, directory("packages", base) as packages:
             check_stages(packages)
+            check_linux_inputs(base, packages)
     except (OSError, ValueError):
         sys.exit("Unsafe or inaccessible bin/ or bin/packages/. Use a clean private checkout "
                  "with owned directories, owner rwx, no symlinks or group/other writes.")

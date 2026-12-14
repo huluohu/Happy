@@ -20,6 +20,50 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
+class PackageCollision(unittest.TestCase):
+    def test_linux_entry_retains_selected_build_inputs_before_sbom(self):
+        # Stop the real package.sh at its first preparation step on success.
+        # A late arm64 collision must not alter an earlier amd64 product.
+        evidence = "bin/packages/native-evidence/happy-v1/"
+        helper = "bin/native-helper/happy-native-v1-linux-"
+        def run(flag, name, deny, link=False):
+            with self.subTest(flag=flag, name=name, link=link), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp).resolve()
+                scripts = work/"scripts"
+                scripts.mkdir()
+                (scripts/"web_build_sbom.py").write_text("raise SystemExit(73)\n")
+                existing = work/name
+                for parent in reversed(existing.parents):
+                    if work in parent.parents:
+                        parent.mkdir(mode=0o700)
+                if link:
+                    existing.symlink_to("absent")
+                else:
+                    existing.write_bytes(b"original")
+                stamp = existing.lstat()
+                result = subprocess.run(["sh", HERE/"package.sh", flag, "v1"], cwd=work,
+                                        env=dict(PATH=str(Path(sys.executable).parent)+os.pathsep+os.defpath,
+                                                 TMPDIR=str(work)), capture_output=True, timeout=10)
+                if deny:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(b"Retained Linux build input", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 73, result.stderr)
+                self.assertEqual(existing.lstat().st_ino, stamp.st_ino)
+                self.assertEqual(existing.lstat().st_ctime_ns, stamp.st_ctime_ns)
+                self.assertFalse((work/"bin/packages/happy-v1-linux-amd64").exists())
+        for arch in ("amd64", "arm64"):
+            for name in [helper+arch, *(evidence+arch+"-"+role+".json"
+                                       for role in ("product", "helper", "inventory"))]:
+                run("--linux-only", name, True)
+                run("--linux-amd64", name, arch == "amd64")
+        for name in ("bin/native-helper", "bin/packages/native-evidence", evidence.rstrip("/"),
+                     evidence+"arm64-product.json", helper+"arm64"):
+            run("--linux-only", name, True, link=True)
+        run("--linux-only", evidence.replace("v1/", "v2/")+"amd64-helper.json", False)
+        run("--linux-only", helper.replace("v1-", "v2-")+"arm64", False)
+
+
 class Transfer(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
