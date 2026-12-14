@@ -137,8 +137,10 @@ async function scenario(kind){
   const manualReselect=kind==="manual-upload-reselect";
   const prior=typeof kind==="string"&&kind.startsWith("manual-prior-")?kind.slice("manual-prior-".length):"";
   const receiptMode=kind?.singleReceipt;
-  const manualUpload=!!receiptMode||!!prior||kind==="manual-upload-uncertain"||manualReselect;
-  let dropManualUpload;
+  const singleGate=kind?.singleGate;
+  const manualUpload=!!singleGate||!!receiptMode||!!prior||kind==="manual-upload-uncertain"||manualReselect;
+  let dropManualUpload, releaseSingleCheck;
+  const singleWrites=[];
   const retiredCancel=kind==="cold-app-retired-cancel";
   const forgetting=typeof kind==="string"&&kind.startsWith("cold-forget-");
   let releaseForget;
@@ -433,6 +435,26 @@ async function scenario(kind){
     case "setup/status":return result(custody?{mode:manualOnly?"managed-manual-upload":"managed-sync",
       directory:true,consent:coldSetup?(awaiting?"pending":"required"):"connected",settingsEditable:false,writeCustody:unknownCustody?"unknown":ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
     case "status":{
+      if(singleGate){
+        const current={available:true,connected:true,authorized:true,directory:true,folder:setupFolder,
+          baiduDisconnectRevision:revisionA,
+          baiduDirectoryGrant:grantA,baiduUpload:true,baiduScheduleUpload:singleGate!=="manual",baiduAddOnly:true};
+        if(!traces.some(([path])=>path.endsWith("/upload/preview")))return result(current);
+        if(singleGate==="reconnected")current.baiduDirectoryGrant=grantB;
+        if(singleGate==="missing")delete current.baiduDirectoryGrant;
+        if(singleGate==="revoked")current.connected=false;
+        if(singleGate==="revision")current.baiduDisconnectRevision=revisionB;
+        if(singleGate==="policy")delete current.baiduAddOnly;
+        if(singleGate==="moved")current.folder="/changed";
+        if(singleGate==="blocked")current.baiduUpload=false;
+        if(singleGate==="owner")current.authorized=false;
+        if(singleGate==="offline")return result({},503);
+        if(singleGate==="redirect")return {...result(current),redirected:true};
+        if(singleGate==="replace"||singleGate==="cancel")return new Promise(resolve=>{
+          releaseSingleCheck=()=>resolve(result(current));
+        });
+        return result(current);
+      }
       if(interrupted){
         if(interrupted==="offline")throw TypeError("temporary local outage");
         return result({code:"unavailable"},interrupted);
@@ -679,6 +701,10 @@ async function scenario(kind){
       assert.ok(manualUpload);
       assert.equal(init.headers["X-Happy-Upload-Review"],"r".repeat(43));
       assert.deepEqual(new Uint8Array(init.body),originalBody);
+      if(singleGate){
+        singleWrites.push(new Uint8Array(init.body).slice());
+        return result({status:"stored",name:"original.txt",id:"71",sha256:createHash("sha256").update(originalBody).digest("hex")});
+      }
       if(receiptMode&&receiptMode!=="lost")return new Promise(resolve=>{dropManualUpload=()=>{
         const saved={status:"stored",id:"18446744073709551614",name:"original (1).txt",
           sha256:createHash("sha256").update(originalBody).digest("hex")};
@@ -2754,7 +2780,7 @@ async function scenario(kind){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const action=s=>pane.querySelector("[data-action="+s+"]");
     const postRoutes=()=>traces.filter(([,m])=>m==="POST").map(([url])=>url);
-    const section=pane.children.find(n=>n.className==="actions"&&n.children.some(x=>x.dataset.action==="baidu-fill-open"));
+    const section=pane.children.find(n=>n.className==="actions"&&n.children.some(x=>x.textContent===env.window.happyRegionalTranslate("baiduUploadOpen")));
     const open=section.children.find(n=>n.textContent===env.window.happyRegionalTranslate("baiduUploadOpen"));
     assert.ok(open);
     await open.click();
@@ -2801,6 +2827,32 @@ async function scenario(kind){
       return;
     }
     const dispatch=confirm.click();
+    if(singleGate){
+      if(singleGate==="cancel"||singleGate==="replace"){
+        assert.equal(typeof releaseSingleCheck,"function");
+        if(singleGate==="cancel")await cancel.click();
+        else await open.click();
+        releaseSingleCheck();
+      }
+      if(singleGate==="double")await confirm.listeners.click();
+      await dispatch;
+      const allowed=["same","manual","double"].includes(singleGate);
+      assert.equal(singleWrites.length,allowed?1:0,"old confirmation must not send file bytes");
+      const routes=traces.slice(traces.findIndex(([url])=>url.endsWith("/upload/preview")));
+      assert.deepEqual(routes.map(([url,method])=>[url.split("/baidu/")[1],method]),[
+        ["upload/preview","POST"],["status","GET"],...(allowed?[["upload/commit","POST"]]:[])]);
+      if(allowed){
+        assert.deepEqual(singleWrites[0],originalBody);
+        assert.ok(area.querySelector("[data-baidu-device-receipt=settled]"));
+      }else if(singleGate==="replace")assert.ok(container.children.some(n=>n.tag==="label"));
+      else if(singleGate!=="cancel")assert.ok(pane.querySelector("[data-baidu-upload-reload]"));
+      assert.equal(confirm.isConnected,false);
+      await confirm.listeners.click();
+      assert.equal(singleWrites.length,allowed?1:0);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    await tick();
     assert.equal(typeof dropManualUpload,"function");
     if(kind.receiptLimit){
       const rows=()=>area.querySelectorAll("[data-baidu-device-receipt]");
@@ -2814,6 +2866,7 @@ async function scenario(kind){
         await container.children.find(n=>n.tag==="button").click();
         dropManualUpload=null;
         const click=action("baidu-upload-confirm").click();
+        await tick();
         dropManualUpload?.();
         await click;
       }
@@ -4332,6 +4385,9 @@ for(const phase of ["before","folder","offline","after","moved","unavailable","l
 test("Baidu stale batch check discards the first result and sends no second digest after reauthorization",()=>scenario("orphan-swapped"));
 
 test("Baidu single upload does not repeat an in-flight or detached uncertain confirmation",()=>scenario("manual-upload-uncertain"));
+
+for(const singleGate of ["reconnected","missing","revoked","revision","policy","moved","blocked","owner","offline","redirect","replace","cancel","same","manual","double"])
+  test("Baidu single upload rechecks the selected directory before sending bytes: "+singleGate,()=>scenario({singleGate}));
 
 test("Baidu reselecting a single upload retires the pending old preview",()=>scenario("manual-upload-reselect"));
 

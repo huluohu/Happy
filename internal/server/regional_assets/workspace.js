@@ -3233,8 +3233,36 @@
                 new Uint8Array(data).fill(0);importLoad++;importPanel.replaceChildren();
               });
               const original={name:file.name,size:file.size,sha256:digest,grant:s.baiduDirectoryGrant};
+              const scope=baiduManualFillScope, revision=disconnectRevision(s);
+              let checking=false;
               const confirm=button(importPanel,t("baiduUploadConfirm"),async()=>{
-                if(!current()||!confirm.isConnected||dispatched||!openUpload.isConnected)return;
+                const live=()=>current()&&confirm.isConnected&&cancel.isConnected&&openUpload.isConnected&&!dispatched;
+                if(checking||!live())return;
+                checking=true;
+                let verified=false;
+                try{
+                  const reply=await req(provider,"status");
+                  const now=reply.status===200&&!reply.redirected&&await reply.json();
+                  verified=scope&&scope===baiduManualFillScope&&scope.grant===original.grant&&
+                    now?.available===true&&now.authorized===true&&now.connected===true&&!now.awaiting&&
+                    (revision!==null?disconnectRevision(now)===revision:
+                      s.baiduDisconnectRevision===undefined&&now.baiduDisconnectRevision===undefined)&&
+                    typeof scope.folder==="string"&&scope.folder!==""&&scope.folder===s.folder&&
+                    now.directory===true&&now.baiduUpload===true&&now.folder===scope.folder&&
+                    now.baiduDirectoryGrant===scope.grant&&now.baiduAddOnly===s.baiduAddOnly;
+                }catch{ /* An unavailable directory is not permission to send the file. */ }
+                checking=false;
+                if(!live()){new Uint8Array(data).fill(0);return;}
+                if(!verified){
+                  new Uint8Array(data).fill(0);
+                  const retired=++importLoad;
+                  importPanel.replaceChildren();
+                  add(importPanel,"p",t("baiduDeviceBatchReviewChanged")).setAttribute("role","status");
+                  button(importPanel,t("baiduSetupReload"),()=>{
+                    if(retired===importLoad&&openUpload.isConnected)return paint();
+                  }).dataset.baiduUploadReload="";
+                  return;
+                }
                 const held=[...deviceReceipts.querySelectorAll("[data-baidu-device-receipt]")];
                 if(held.length>=16){
                   const oldest=held.find(row=>row.dataset.baiduDeviceReceipt==="settled");
