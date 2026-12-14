@@ -775,7 +775,15 @@ class BuildFPK(unittest.TestCase):
         checksum = hashlib.md5(b"compressed bytes", usedforsecurity=False).hexdigest()
         expected = (config + "checksum=" + checksum + "\n").encode()
         fields(expected, "1.2.3", checksum)
-        for changed in (expected.replace(b"Happy", b"Other"), expected + b"service_port=88\n",
+        defaults = b"desktop_uidir              = \n" b"desktop_applaunchname      = \n"
+        official = expected.replace(b"checksum=", defaults + b"checksum=")
+        fields(official, "1.2.3", checksum)
+        for changed in (expected + b"desktop_uidir=\n", expected + b"desktop_applaunchname=\n",
+                        expected + b"desktop_uidir=ui\ndesktop_applaunchname=\n",
+                        expected + b"desktop_uidir=\ndesktop_applaunchname=Happy\n",
+                        official + b"desktop_uidir=\n", official + b"service_port=88\n",
+                        official.replace(checksum.encode(), b"0" * 32), official.replace(b"Happy", b"Other"),
+                        expected.replace(b"Happy", b"Other"), expected + b"service_port=88\n",
                         expected + b"appname=Happy\n", expected.replace(checksum.encode(), b"0" * 32)):
             with self.assertRaises(ValueError):
                 fields(changed, "1.2.3", checksum)

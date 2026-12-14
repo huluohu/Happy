@@ -68,7 +68,11 @@ def manifest(raw, version, checksum):
         key, sep, value = line.partition("=")
         need(sep and key.strip(), "invalid generated manifest")
         fields.append((key.strip(), value.strip()))
-    need(project["unique"](fields) == expected, "generated manifest or app checksum differs")
+    actual = project["unique"](fields)
+    # The pinned fnpack 1.3.4 writes both empty desktop defaults for a
+    # service-only project. Neither a partial pair nor a UI entry is valid.
+    need(actual == expected or actual == {**expected, "desktop_uidir": "", "desktop_applaunchname": ""},
+         "generated manifest or app checksum differs")
 
 
 def check_distribution(pins, inventory):
