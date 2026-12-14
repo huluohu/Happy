@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import stat
 import unittest
 from unittest.mock import patch
 
@@ -203,7 +204,7 @@ class VerifyLaunch(unittest.TestCase):
                 # Model only the external mount; read the actual canonical
                 # registration and the staged private approval pair.
                 with patch.dict(probe.__globals__, registered_media=lambda *_: None), \
-                        patch.dict(context, confirm=lambda _: True):
+                        patch.dict(context, confirm=lambda _: True, retained_mounts=lambda *_: (4, 7)):
                     original = setup("approve", *args)
                     before = {item.name: item.read_bytes() for item in cfg.iterdir()}
                     for _ in range(2):
@@ -387,7 +388,8 @@ class VerifyLaunch(unittest.TestCase):
             self.assertEqual(list(files.iterdir()), [])
 
     def test_registered_upgrade_uses_start_library_mount_policy(self):
-        for scenario in ("normal", "state", "files", "late"):
+        for scenario in ("normal", "state", "files", "late", "first-state", "first-files",
+                         "first-rebind", "first-late", "verify-files"):
             with self.subTest(scenario=scenario), self.installed() as (setup, main, args, app, cfg, files):
                 ns = setup.__globals__
                 p = ns["p"]
@@ -401,6 +403,7 @@ class VerifyLaunch(unittest.TestCase):
                 scope = ns["lifecycle"]["media_registration"].__globals__
                 retained = ns["retained_mounts"]
                 added = None
+                media_id = b"22"
 
                 # Real approval, registration and lifecycle records. Model the
                 # separate mount and its kernel roster only, not the parser.
@@ -408,7 +411,7 @@ class VerifyLaunch(unittest.TestCase):
                     return preflight.held_path(held, preflight.components(location["path"]), os.getuid(), edges)
 
                 def identify(fd):
-                    return b"22" if os.path.samestat(os.fstat(fd), files.stat()) else b"11"
+                    return media_id if os.path.samestat(os.fstat(fd), files.stat()) else b"11"
 
                 def observe(*a, **kw):
                     with patch.object(p, "fd_mount_id", identify):
@@ -417,7 +420,7 @@ class VerifyLaunch(unittest.TestCase):
                 def roster(path, *a, **kw):
                     if path != "/proc/self/mountinfo":
                         return open(path, *a, **kw)
-                    rows = f"11 1 8:1 / / rw - ext4 sda rw\n22 11 8:2 / {files} rw - ext4 sdb rw\n"
+                    rows = f"11 1 8:1 / / rw - ext4 sda rw\n{media_id.decode()} 11 8:2 / {files} rw - ext4 sdb rw\n"
                     if added:
                         rows += f"33 11 8:3 / {added}/child rw - ext4 sdc rw\n"
                     return io.BytesIO(os.fsencode(rows))
@@ -431,6 +434,61 @@ class VerifyLaunch(unittest.TestCase):
                 with patch.dict(ns, confirm=confirm, retained_mounts=observe), \
                         patch.dict(scope, registered_media=media, open=roster), \
                         patch.dict(main.__globals__, writable_media=lambda *_: None):
+                    if scenario.startswith(("first-", "verify-")):
+                        import sys
+                        entry = Path(os.environ["TRIM_APPDEST"]) / "libexec/installer-input-preflight.py"
+                        dispatcher = runpy.run_path(str(entry))["main"]
+                        grant = cfg / "launch-approval.json"
+                        review = cfg / "launch-review.json"
+                        marker = app / "happy-lifecycle/worker.stopped"
+                        original = [(item, item.stat(), item.read_bytes()) for item in (registration, marker)]
+                        real_sync = os.fsync
+
+                        def sync(fd):
+                            nonlocal added, media_id
+                            real_sync(fd)
+                            if review.exists() and not grant.exists() and stat.S_ISREG(os.fstat(fd).st_mode):
+                                if scenario == "first-late":
+                                    added = files
+                                if scenario == "first-rebind":
+                                    media_id = b"44"
+
+                        def invoke(action, ok=False):
+                            argv = ["preflight", "setup", action, "--files", args[0],
+                                    "--lock", args[1], "--lock-sha256", args[2]]
+                            with patch.object(sys, "argv", argv), patch.object(runpy, "run_path", return_value=ns), \
+                                    contextlib.redirect_stdout(io.StringIO()) as out, \
+                                    contextlib.redirect_stderr(io.StringIO()) as err:
+                                if ok:
+                                    dispatcher()
+                                    return json.loads(out.getvalue())
+                                with self.assertRaises(SystemExit) as result:
+                                    dispatcher()
+                                self.assertEqual(result.exception.code, 1)
+                                self.assertFalse(out.getvalue())
+                                self.assertIn("mount", err.getvalue())
+
+                        if scenario == "verify-files":
+                            approval = invoke("approve", True)
+                            self.assertEqual(approval, invoke("verify", True))
+                            before = {q: q.read_bytes() for q in cfg.iterdir()}
+                            added = files
+                            invoke("verify")
+                            self.assertEqual(before, {q: q.read_bytes() for q in cfg.iterdir()})
+                        else:
+                            added = {"first-state": state, "first-files": files}.get(scenario)
+                            with patch("os.fsync", side_effect=sync):
+                                invoke("approve")
+                            self.assertEqual(list(cfg.iterdir()), [review] if scenario in
+                                             ("first-late", "first-rebind") else [])
+                            added, media_id = None, b"22"
+                            self.assertEqual(invoke("approve", True), invoke("verify", True))
+                        for item, st, body in original:
+                            self.assertTrue(os.path.samestat(st, item.stat()))
+                            self.assertEqual(body, item.read_bytes())
+                        self.assertEqual(list(files.iterdir()), [])
+                        self.assertEqual(main("status"), 3)
+                        continue
                     first = setup("approve", *args)
                     old = setup("revoke", *args)
                     archive = cfg / old["archive"]

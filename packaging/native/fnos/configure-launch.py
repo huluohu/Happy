@@ -1277,6 +1277,11 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                          (*FIRST_SETUP, "verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
         if action == "preview":
             return draft
+        first_library = action == "approve" and "mediaRegistrationSHA256" in draft
+        if first_library:
+            # Hold the reviewed mounts across operator confirmation. A bind
+            # can leave both paths, device IDs and inode numbers unchanged.
+            original = retained_mounts(stack, edges, draft["review"]["roots"], p.actor()[0], True)
         if action == "approve":
             p.need(confirm(draft), "approval cancelled")
             p.need(proposal(files, lock, pin, require_exec=True) == draft, "reviewed inputs changed; review again")
@@ -1393,6 +1398,10 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.unchanged(edges)
                 p.need(stopped_in_app(edges, state), "package status changed")
                 return dict(draft, archive=archive_pair(fd, uid, gid, pins))
+            if first_library:
+                p.need(retained_mounts(stack, edges, review["roots"], uid, True) == original,
+                       "registered storage mounts changed during approval")
+                p.unchanged(edges)
             existing = os.listdir(fd)
             creating_review = REVIEW not in existing
             p.need(APPROVAL not in existing, "existing approval will not be replaced")
@@ -1420,7 +1429,25 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 edges = [edge for edge in edges if not os.path.samestat(st, os.fstat(edge[2]))]
             p.unchanged(edges)
             p.unchanged(seen)
-            write_new(fd, APPROVAL, encode(approved))
+            if first_library:
+                def check_library(tmp, pending):
+                    # The staged grant changes only the config directory's
+                    # timestamps. Keep the review, lease and data roots held
+                    # while checking the launcher's mount policy at rename.
+                    current = p.held_path(stack, p.components(cfg["path"]), uid, [])
+                    lifecycle["private_dir"](current, uid, gid)
+                    p.need(os.path.samestat(os.fstat(fd), os.fstat(current))
+                           and p.fd_mount_id(fd) == p.fd_mount_id(current), "configuration mount changed")
+                    p.need(lifecycle["media_registration"](stack, edges, p, review, uid, gid)
+                           == approved["mediaRegistrationSHA256"], "registration changed during approval")
+                    p.need(retained_mounts(stack, edges, review["roots"], uid, True) == original,
+                           "registered storage mounts changed during approval")
+                    p.need(stopped_in_app(edges, state), "package status changed")
+                    p.unchanged([edge for edge in edges + seen if not os.path.samestat(st, os.fstat(edge[2]))])
+
+                write_new(fd, APPROVAL, encode(approved), before_publish=check_library)
+            else:
+                write_new(fd, APPROVAL, encode(approved))
         if action in ("verify", "check-ready", "check-owner-status"):
             # Verification may run while the supervisor owns the lifecycle
             # lease. Observe both names without blocking a concurrent revoke.
@@ -1443,6 +1470,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             current_media = lifecycle["media_registration"](stack, edges, p, review, uid, gid)
             p.need(current_media == approved.get("mediaRegistrationSHA256"),
                    "registration changed during verification")
+            if current_media:
+                retained_mounts(stack, edges, review["roots"], uid, True)
         if action in ("verify", "check-ready", "check-owner-status"):
             p.unchanged(edges)
         if action in ("check-ready", "check-owner-status"):
