@@ -124,9 +124,16 @@ const beginSetup = computed(() => {
   };
   return { fresh: () => open("new"), edit: () => open("edit") };
 });
+// The original remains the source of the reviewed pin. Every later step
+// addresses the distinct sibling that stage-dedicated creates, never the original.
+const selectedProfile = computed(() =>
+  setup.value?.kind === "edit"
+    ? '"${SMB_PROFILE%/*}/dedicated.candidate.json"'
+    : '"$SMB_PROFILE"',
+);
 const template = computed(() =>
   setup.value?.kind === "edit"
-    ? '"dedicatedAccountTransports": true'
+    ? 'happy smb-profile-stage-dedicated --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" --reviewed-profile-sha256="$REVIEWED_SHA256" --candidate=dedicated.candidate.json --confirm-offline-candidate'
     : dedicatedTemplate(
         setup.value?.port ?? "",
         setup.value?.management ?? "",
@@ -775,7 +782,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
           :disabled="!template"
           @click="generateTransport"
         >
-          {{ setupCopy[6] }}
+          {{ setupCopy[setup.kind === "new" ? 6 : 16] }}
         </button>
         <button
           type="button"
@@ -786,27 +793,35 @@ async function act(mode: "review" | "confirm" | "receipt") {
         </button>
       </div>
       <template v-if="setup.output">
-        <p>{{ setupCopy[setup.kind === "new" ? 7 : 8] }}</p>
+        <p data-testid="native-smb-setup-prepare">
+          {{ setupCopy[setup.kind === "new" ? 7 : 8] }}
+        </p>
         <pre
           class="technical-wrap"
         ><code data-testid="native-smb-setup-output">{{ setup.output }}</code></pre>
-        <p>{{ setupCopy[9] }}</p>
+        <template v-if="setup.kind === 'edit'">
+          <p>{{ setupCopy[17] }}</p>
+          <code class="technical-wrap" data-testid="native-smb-setup-receipt"
+            >smb_dedicated_candidate_staged review_required not_applied</code
+          >
+        </template>
+        <p v-else>{{ setupCopy[9] }}</p>
         <code class="technical-wrap" data-testid="native-smb-setup-check"
           >happy smb-profile-check --require-dedicated-account-transports
-          --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA"
+          --profile={{ selectedProfile }} --data="$HAPPY_APP_DATA"
           --management-listen="$HAPPY_HTTPS_LISTEN"{{
             setup.kind === "new" && setup.accounts > 1
               ? " --expected-accounts=" + setup.accounts
               : ""
           }}</code
         >
-        <p>{{ setupCopy[10] }}</p>
+        <p>{{ setupCopy[setup.kind === "new" ? 10 : 18] }}</p>
         <template
           v-for="pin in setup.pin ? [setup.pin] : []"
           key="reviewed-pin"
         >
           <code class="technical-wrap" data-testid="native-smb-setup-sum"
-            >sha256sum -- "$SMB_PROFILE"</code
+            >sha256sum -- {{ selectedProfile }}</code
           >
           <label
             >{{ setupCopy[11]
@@ -826,14 +841,16 @@ async function act(mode: "review" | "confirm" | "receipt") {
             data-testid="native-smb-setup-confirm-pin"
             @click="confirmPin(pin)"
           >
-            {{ setupCopy[12] }}
+            {{ setupCopy[setup.kind === "new" ? 12 : 19] }}
           </button>
           <template v-if="pin.confirmed">
             <code
               class="technical-wrap"
               data-testid="native-smb-setup-pinned"
               >{{
-                '--smb-native-profile="$SMB_PROFILE" --smb-native-profile-sha256=' +
+                "--smb-native-profile=" +
+                selectedProfile +
+                " --smb-native-profile-sha256=" +
                 pin.digest
               }}</code
             >

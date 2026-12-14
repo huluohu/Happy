@@ -99,8 +99,14 @@ for (const mode of [
     };
     const digest = "a1".repeat(32);
     const pin = () => node("setup-pinned");
+    const editing = mode === "existing";
+    const selected = editing
+      ? '"${SMB_PROFILE%/*}/dedicated.candidate.json"'
+      : '"$SMB_PROFILE"';
     const parameters =
-      '--smb-native-profile="$SMB_PROFILE" --smb-native-profile-sha256=' +
+      "--smb-native-profile=" +
+      selected +
+      " --smb-native-profile-sha256=" +
       digest;
     assert.ok(!node("setup-new") && !node("setup-edit"));
     await click("read");
@@ -119,10 +125,42 @@ for (const mode of [
         !node("setup-port") && !node("setup-output") && !node("data-open"),
       );
       await click("setup-generate");
-      assert.equal(
-        node("setup-output")!.text,
-        '"dedicatedAccountTransports": true',
-      );
+      const stage =
+        'happy smb-profile-stage-dedicated --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" --reviewed-profile-sha256="$REVIEWED_SHA256" --candidate=dedicated.candidate.json --confirm-offline-candidate';
+      const instructions = new Set();
+      for (const locale of [
+        "zh-Hans",
+        "zh-Hant",
+        "lzh-Hant",
+        "fr",
+        "eo",
+        "en",
+      ]) {
+        mounted.props.locale = locale;
+        await flush();
+        assert.equal(node("setup-output")!.text, stage);
+        const guidance = node("setup-prepare")!.text!;
+        assert.ok(
+          guidance.includes("REVIEWED_SHA256") &&
+            guidance.includes("SMB_PROFILE"),
+        );
+        instructions.add(guidance);
+        assert.equal(
+          node("setup-receipt")?.text,
+          "smb_dedicated_candidate_staged review_required not_applied",
+        );
+        assert.ok(
+          !host
+            .nodes()
+            .some((n) =>
+              n.text?.includes('"dedicatedAccountTransports": true'),
+            ),
+        );
+        assert.ok(!node("setup-pinned"));
+      }
+      assert.equal(instructions.size, 6);
+      assert.equal(calls.length, 1);
+      assert.deepEqual(host.storage, []);
     } else {
       const old = node("setup-new")?.props.onClick;
       await click("setup-new");
@@ -269,10 +307,13 @@ for (const mode of [
     assert.equal(calls.length, 1);
     assert.equal(
       node("setup-check")!.text?.replace(/\s+/g, " "),
-      'happy smb-profile-check --require-dedicated-account-transports --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"',
+      "happy smb-profile-check --require-dedicated-account-transports --profile=" +
+        selected +
+        ' --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"',
     );
     assert.ok(!node("dedicated") && !node("retire"));
-    assert.equal(node("setup-sum")?.text, 'sha256sum -- "$SMB_PROFILE"');
+    assert.equal(node("setup-sum")?.text, "sha256sum -- " + selected);
+    if (!editing) assert.ok(!node("setup-receipt"));
     assert.ok(
       !host.nodes().some((n) => n.text?.includes("--smb-native-profile=")),
     );
