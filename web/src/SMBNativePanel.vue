@@ -140,16 +140,24 @@ const template = computed(() =>
         setup.value?.accounts,
       ),
 );
-// Single-line fields discard line breaks before the input event. Do
-// not join clipboard lines into a different port or a profile digest.
-function rejectSetupPaste(event: ClipboardEvent) {
-  const pasted = event.clipboardData?.getData("text/plain");
-  if (pasted !== undefined && !/[\r\n]/.test(pasted)) return false;
+// Check the original text before the single-line input strips CR/LF.
+// Leave ordinary one-line transfers to the browser (selection and undo).
+type TextTransfer = ClipboardEvent | DragEvent;
+function rejectTransfer(event: TextTransfer) {
+  try {
+    const transfer =
+      "dataTransfer" in event ? event.dataTransfer : event.clipboardData;
+    const text = transfer?.getData("text/plain");
+    if (typeof text === "string" && text.length && !/[\r\n]/.test(text))
+      return false;
+  } catch {
+    // An inaccessible transfer cannot be checked.
+  }
   event.preventDefault();
   return true;
 }
-function pastePort(name: "port" | "management", event: ClipboardEvent) {
-  if (rejectSetupPaste(event)) updatePort(name, "");
+function transferPort(name: "port" | "management", event: TextTransfer) {
+  if (rejectTransfer(event)) updatePort(name, "");
 }
 function editPort(name: "port" | "management", event: Event) {
   updatePort(name, (event.target as HTMLInputElement).value);
@@ -187,8 +195,8 @@ function generateTransport() {
 }
 // Never hash the placeholder template. The selected file and the local
 // admission check stay on the native host. Each edit retires its old control.
-function pastePin(entry: PinEntry, event: ClipboardEvent) {
-  if (!rejectSetupPaste(event)) return;
+function transferPin(entry: PinEntry, event: TextTransfer) {
+  if (!rejectTransfer(event)) return;
   const draft = setup.value;
   if (!draft || draft.pin !== entry || !eligible.value || isHidden()) return;
   draft.pin = { digest: "", confirmed: false };
@@ -405,8 +413,9 @@ const dialogActions = computed(() => {
     edit: (e: Event) => {
       if (valid()) edit(e);
     },
-    paste: (e: ClipboardEvent) => {
-      if (valid()) pasteAccount(e);
+    transfer: (e: TextTransfer) => {
+      if (valid()) transferAccount(e);
+      else e.preventDefault();
     },
     review: () => {
       if (valid()) return act("review");
@@ -433,9 +442,9 @@ const accountValid = computed(
     /^[a-z_][a-z0-9_-]{0,31}$/.test(account.value) &&
     !["root", "nobody", "guest"].includes(account.value),
 );
-const rejectedPaste = ref(false);
+const rejectedTransfer = ref(false);
 const invalidAccount = computed(
-  () => rejectedPaste.value || (!!account.value && !accountValid.value),
+  () => rejectedTransfer.value || (!!account.value && !accountValid.value),
 );
 const review = ref("");
 const afterPause = computed(() => review.value.startsWith("after-pause."));
@@ -525,7 +534,7 @@ function expireUnsent() {
 }
 function clearReview() {
   dropToken();
-  rejectedPaste.value = false;
+  rejectedTransfer.value = false;
   action?.abort();
   action = null;
   outcome.value = "";
@@ -543,15 +552,18 @@ function dismiss() {
   targets.value.clear();
   dialog.value = false;
 }
-function pasteAccount(event: ClipboardEvent) {
-  // A single-line input strips line breaks before its input event.
-  const pasted = event.clipboardData?.getData("text/plain");
-  if (pasted !== undefined && !/[\r\n]/.test(pasted)) return;
-  event.preventDefault();
+function transferAccount(event: TextTransfer) {
+  if (!rejectTransfer(event)) return;
   if (action || pending.value || receiptRecovery.value) return;
+  // Reject the edit, not the existing receipt. In particular a dispatched
+  // account must not be presented as a fresh draft after a rejected drop.
+  if (receiptOnly.value || targets.value.has(account.value)) {
+    if (review.value) expireUnsent();
+    return;
+  }
   clearReview();
   account.value = "";
-  rejectedPaste.value = true;
+  rejectedTransfer.value = true;
 }
 function edit(event: Event) {
   if (action || pending.value || receiptRecovery.value) return;
@@ -752,7 +764,8 @@ async function act(mode: "review" | "confirm" | "receipt") {
             autocomplete="off"
             data-testid="native-smb-setup-port"
             :value="setup.port"
-            @paste="pastePort('port', $event)"
+            @paste="transferPort('port', $event)"
+            @drop="transferPort('port', $event)"
             @input="editPort('port', $event)"
         /></label>
         <label
@@ -762,7 +775,8 @@ async function act(mode: "review" | "confirm" | "receipt") {
             autocomplete="off"
             data-testid="native-smb-setup-management"
             :value="setup.management"
-            @paste="pastePort('management', $event)"
+            @paste="transferPort('management', $event)"
+            @drop="transferPort('management', $event)"
             @input="editPort('management', $event)"
         /></label>
         <label
@@ -838,7 +852,8 @@ async function act(mode: "review" | "confirm" | "receipt") {
               autocapitalize="off"
               :value="pin.digest"
               data-testid="native-smb-setup-digest"
-              @paste="pastePin(pin, $event)"
+              @paste="transferPin(pin, $event)"
+              @drop="transferPin(pin, $event)"
               @input="editPin(pin, $event)"
           /></label>
           <button
@@ -961,7 +976,11 @@ async function act(mode: "review" | "confirm" | "receipt") {
           autocomplete="off"
           spellcheck="false"
           autocapitalize="none"
-          v-on="{ input: dialogActions.edit, paste: dialogActions.paste }"
+          v-on="{
+            input: dialogActions.edit,
+            paste: dialogActions.transfer,
+            drop: dialogActions.transfer,
+          }"
         />
       </label>
       <p v-if="invalidAccount" id="native-smb-format" role="status">
