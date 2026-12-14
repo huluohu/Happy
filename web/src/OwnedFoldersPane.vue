@@ -130,6 +130,8 @@ const copy = computed(() => ({
 const opened = ref(false),
   target = ref("root");
 const returnParent = ref("");
+// Only a matching parent listing and child read establish a refresh fallback.
+let verifiedParent = false;
 const parentButton = ref<HTMLButtonElement>();
 function returnToParent(event: Event) {
   if (
@@ -739,6 +741,7 @@ function reset() {
   needsRead.value = false;
   target.value = "root";
   returnParent.value = "";
+  verifiedParent = false;
   clearRename();
   trashItem.value = null;
   clearMove();
@@ -853,16 +856,22 @@ async function load(
     };
     moveReceiptTimer = setTimeout(forgetMoveReceipt, 60_000);
   }
+  const child = previous?.children.find(
+    (row) => row.id === id && row.parent === previous.current.id,
+  );
+  const refreshing =
+    previous?.current.id === id && verifiedParent && !needsRead.value;
   const parent = saved
     ? ""
-    : previous?.children.some(
-          (row) => row.id === id && row.parent === previous.current.id,
-        )
+    : child && previous
       ? previous.current.id
-      : target.value === id
-        ? returnParent.value
-        : "";
+      : refreshing && previous
+        ? previous.current.parent
+        : target.value === id
+          ? returnParent.value
+          : "";
   returnParent.value = "";
+  verifiedParent = false;
   reviewing.value = false;
   mountedMoveReview.value = null;
   trashItem.value = null;
@@ -884,6 +893,19 @@ async function load(
     if (!current(run, scope)) return;
     knownLibrary.value = true;
     emit("library-seen", scope);
+    const expectedChild = refreshing ? previous?.current : child;
+    verifiedParent = !!(
+      parent &&
+      previous &&
+      expectedChild &&
+      next.version === previous.version &&
+      next.generation === previous.generation &&
+      (!refreshing || next.mountedMedia === previous.mountedMedia) &&
+      next.current.parent === parent &&
+      next.current.id === expectedChild.id &&
+      next.current.name === expectedChild.name &&
+      next.current.revision === expectedChild.revision
+    );
     view.value = next;
     needsRead.value = false;
     status.value =
