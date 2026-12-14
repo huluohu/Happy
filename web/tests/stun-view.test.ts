@@ -2778,3 +2778,147 @@ test("STUN stop waits for a competing receipt without losing its own read", asyn
     });
   }
 });
+
+test("STUN automatic receipt budget stops without releasing the original job", async (t) => {
+  for (const mode of [
+    "cancelled",
+    "raced success",
+    "running",
+    "lost",
+    "session",
+  ]) {
+    await t.test(mode, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const original = {
+        ...job,
+        id: "1".repeat(48),
+        planId: "2".repeat(48),
+        digest: "a".repeat(64),
+        version: 2,
+        service: config.name,
+        status: "running",
+        stun: undefined,
+      };
+      const terminal =
+        mode === "raced success"
+          ? { ...original, status: "succeeded", stun: job.stun }
+          : { ...original, status: "failed", code: "stun_cancelled" };
+      const paths: string[] = [];
+      let reads = 0,
+        manual = false;
+      const h = harness(
+        async (path, body) => {
+          paths.push(path);
+          assert.equal(body.jobId, original.id);
+          if (path === "stun/probe-cancel")
+            return { jobId: original.id, cancelRequested: true };
+          assert.equal(path, "stun/probe-result");
+          reads++;
+          if (manual) return terminal;
+          if (mode === "lost" && reads > 1) throw Error("unavailable");
+          return (mode === "cancelled" || mode === "raced success") &&
+            reads >= 7
+            ? terminal
+            : original;
+        },
+        undefined,
+        { components: ["./ConfigurationReview.vue"] },
+      );
+      const m = h.mount("StunView.vue", {
+        locale: "en",
+        active: true,
+        blocked: false,
+        state: {
+          version: 2,
+          identityVersion: 1,
+          canWrite: true,
+          writeBlocked: false,
+          sessionStamp: "c".repeat(64),
+          ownerStamp: "d".repeat(64),
+          services: [config],
+          jobs: [original],
+        },
+        recovery: {
+          plan: {
+            id: original.planId,
+            digest: original.digest,
+            operation: "stun.binding",
+            version: 2,
+            before: config,
+            after: config,
+            expires: "2020-01-01T00:00:00Z",
+          },
+          key: "owned-original",
+          jobId: original.id,
+        },
+      });
+      t.after(() => m.app.unmount());
+      const turn = async () => {
+        await nextTick();
+        await new Promise<void>((r) => setImmediate(r));
+      };
+      const stop = () =>
+        h.nodes().find((n) => n.props["data-stun-cancel"] === original.id);
+      const receipt = () =>
+        h.nodes().find((n) => n.props.id === "stun-receipt");
+      await turn();
+      await stop()!.props.onClick();
+      await turn();
+      assert.deepEqual(paths, ["stun/probe-cancel", "stun/probe-result"]);
+      if (mode === "session") {
+        m.props.state = { ...m.props.state, sessionStamp: "e".repeat(64) };
+        await turn();
+      }
+      for (let i = 0; i < 13; i++) {
+        t.mock.timers.tick(500);
+        await turn();
+        if (i === 9) {
+          m.props.state = { ...m.props.state, jobs: [{ ...original }] };
+          await turn();
+        }
+      }
+      assert.equal(
+        reads,
+        mode === "session"
+          ? 1
+          : mode === "lost"
+            ? 2
+            : mode === "running"
+              ? 9
+              : 7,
+      );
+      if (mode === "running" || mode === "lost") {
+        assert.ok(receipt() && !receipt()!.props.disabled);
+        assert.ok(
+          h.nodes().find((n) => n.props["data-stun-probe"])?.props.disabled,
+        );
+        manual = true;
+        await receipt()!.props.onClick();
+        await turn();
+      }
+      if (mode !== "session") {
+        assert.equal(receipt(), undefined);
+        assert.equal(stop(), undefined);
+        assert.equal(
+          h.nodes().find((n) => n.props["data-stun-probe"])?.props.disabled,
+          false,
+        );
+        assert.ok(
+          h
+            .nodes()
+            .some((n) =>
+              n.text?.includes(
+                mode === "raced success"
+                  ? job.stun.mapped
+                  : messages.en.stunCancelled,
+              ),
+            ),
+        );
+      }
+      assert.deepEqual(paths, [
+        "stun/probe-cancel",
+        ...Array(reads).fill("stun/probe-result"),
+      ]);
+    });
+  }
+});

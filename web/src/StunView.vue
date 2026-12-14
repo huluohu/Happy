@@ -824,7 +824,10 @@ async function check(job?: Job, stillRequested?: () => boolean) {
     }
     emit("refresh");
   } catch (e) {
-    if (current()) report(e);
+    if (current()) {
+      stopPolling(id);
+      report(e);
+    }
   } finally {
     receiptRead = undefined;
     release();
@@ -947,6 +950,15 @@ function acknowledge(job: Job) {
     if (alive && props.active) document.getElementById("stun-preview")?.focus();
   });
 }
+// Eight half-second checks cover the maximum 3000ms probe plus two
+// persistence ticks. This is a read budget, not a deadline or a result.
+let pollJob = "", pollsLeft = 0;
+function stopPolling(id?: string) {
+  if (!id || id !== approval.jobId) return;
+  clearTimeout(timer);
+  pollJob = id;
+  pollsLeft = 0;
+}
 function schedulePoll() {
   clearTimeout(timer);
   if (
@@ -957,7 +969,19 @@ function schedulePoll() {
     result.value?.status !== "running"
   )
     return;
-  timer = setTimeout(() => void check(), 500);
+  const id = approval.jobId;
+  if (pollJob !== id) {
+    pollJob = id;
+    pollsLeft = 8;
+  }
+  if (!pollsLeft) return;
+  timer = setTimeout(() => {
+    if (!alive || !props.active || reading.value || !pollsLeft ||
+        !approval.submitted || id !== approval.jobId ||
+        result.value?.status !== "running") return;
+    pollsLeft--;
+    void check();
+  }, 500);
 }
 function reconcile() {
   if (!approval.submitted || !approval.plan) return;
@@ -978,6 +1002,7 @@ watch(
     () => props.state.identityVersion,
   ],
   () => {
+    stopPolling(approval.jobId);
     // Presentation/configuration updates and partial history reads cannot
     // withdraw exact terminal evidence within the same authenticated scope.
     submittedHere = undefined;
