@@ -184,6 +184,7 @@ function accept(jobs: Job[]) {
   if (!job || !receipt.value) return false;
   receipt.value.jobId = job.id;
   receipt.value.jobAt = job.at;
+  error.value = false;
   result.value = grpcCopy(job);
   if (job.status === "succeeded" || job.status === "failed") {
     receipt.value = null;
@@ -478,19 +479,51 @@ async function execute() {
   const approved = grpcCopy(plan.value),
     executionKey = key;
   captureFocus(origin);
+  result.value = null;
   receipt.value = serviceReceipt(approved);
+  const reservation = receipt.value;
+  // Publish before waiting for the shared auth lock. The sole reversible
+  // case is a witnessed lock refusal before the execute callback ran.
+  let entered = false,
+    refused = false,
+    preserve = false;
+  const mustPreserve = () => {
+    const c = props.currentContext();
+    return (
+      c.session !== origin.session ||
+      c.owner !== origin.owner ||
+      c.identity !== origin.identity ||
+      props.state.sessionStamp !== origin.session ||
+      props.state.ownerStamp !== origin.owner ||
+      props.state.identityVersion !== origin.identity ||
+      props.state.jobs.some((job) => job?.planId === approved.id)
+    );
+  };
+  const stopWatching = watch(
+    mustPreserve,
+    (seen) => {
+      if (seen) preserve = true;
+    },
+    { immediate: true, flush: "sync" },
+  );
   busy.value = true;
   invalidate();
   publish(); // Synchronous detached owner evidence precedes any queued dispatch.
   try {
     const job = await authenticationTransaction(
-      () =>
-        api<Job>("execute", {
+      () => {
+        entered = true;
+        return api<Job>("execute", {
           planId: approved.id,
           key: executionKey,
           confirm: true,
-        }),
-      () => live(origin, true),
+        });
+      },
+      () => {
+        const allowed = live(origin, true);
+        refused = !allowed;
+        return allowed;
+      },
     );
     if (!live(origin, true)) return;
     const matched = serviceReceiptJob(receipt.value, [job]);
@@ -500,12 +533,29 @@ async function execute() {
     }
     emit("refresh");
   } catch (e) {
-    if (live(origin, true)) {
+    if (
+      alive &&
+      refused &&
+      !entered &&
+      !preserve &&
+      !mustPreserve() &&
+      receipt.value === reservation &&
+      !reservation.jobId &&
+      !reservation.jobAt &&
+      e &&
+      typeof e === "object" &&
+      "message" in e &&
+      e.message === "authentication_superseded"
+    ) {
+      receipt.value = null;
+      focusLease = null;
+    } else if (live(origin, true)) {
       error.value = true;
       if (e instanceof APIError && e.code === "unauthorized")
         emit("unauthorized");
     }
   } finally {
+    stopWatching();
     if (alive) {
       busy.value = false;
       publish();

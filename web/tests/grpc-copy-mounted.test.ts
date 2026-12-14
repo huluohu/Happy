@@ -398,3 +398,195 @@ for (const scenario of [
     },
   );
 }
+
+import { authenticationRequest } from "../src/auth-transport.ts";
+import { grpcMessages } from "../src/grpc-locales.ts";
+import { messages } from "../src/locales.ts";
+
+for (const phase of [
+  "navigation",
+  "undefined",
+  "unproven error",
+  "new login",
+  "unmount",
+  "seen job",
+  "cached job",
+  "executed",
+  "failed",
+] as const) {
+  test("gRPC configuration auth queue: " + phase, async (t) => {
+    const barrier = Promise.withResolvers<void>();
+    const calls: string[] = [],
+      receipts: string[] = [];
+    const context = {
+      session: "a".repeat(64),
+      owner: "b".repeat(64),
+      version: 2,
+      identity: 3,
+      active: true,
+      current: true,
+      allowed: true,
+      blocked: false,
+    };
+    const plan = {
+      id: "c".repeat(48),
+      digest: "d".repeat(64),
+      actor: "owner",
+      version: context.version,
+      identityVersion: context.identity,
+      before: service,
+      after: { ...service, enabled: false },
+      expires: new Date(Date.now() + 60000).toISOString(),
+      cancelled: false,
+    };
+    const terminal = {
+      id: "job",
+      planId: plan.id,
+      service: service.name,
+      digest: plan.digest,
+      actor: "owner",
+      version: plan.version + 1,
+      at: "2026-11-16T12:00:00Z",
+      status: phase === "failed" ? "failed" : "succeeded",
+      ...(phase === "failed" ? { code: "not_applied" } : {}),
+    };
+    const running = { ...terminal, status: "running" };
+    let queued = false;
+    const h = harness(
+      async (path) => {
+        calls.push(path);
+        if (path === "preview") return plan;
+        if (path === "execute") throw Error("authentication_superseded");
+        throw Error("unexpected path");
+      },
+      async (action, current) => {
+        if (queued && phase === "undefined") {
+          await barrier.promise;
+          if (!current?.()) return undefined;
+        }
+        if (queued && phase === "unproven error") {
+          await barrier.promise;
+          throw Error("authentication_superseded");
+        }
+        return authenticationRequest(
+          {
+            async request(key, callback) {
+              assert.equal(key, "happy-auth-transition-v1");
+              if (queued) await barrier.promise;
+              return callback();
+            },
+          },
+          action,
+          current,
+        );
+      },
+    );
+    const v = h.mount("GrpcView.vue", {
+      locale: "en",
+      enrolled: true,
+      active: true,
+      blocked: false,
+      readStatus: "current",
+      recovery: null,
+      currentContext: () => ({ ...context }),
+      onReceipt: (r: string) => receipts.push(r),
+      state: {
+        version: context.version,
+        identityVersion: context.identity,
+        sessionStamp: context.session,
+        ownerStamp: context.owner,
+        canWrite: true,
+        writeBlocked: false,
+        services: [service],
+        jobs: phase === "cached job" ? [running] : [],
+        snapshots: [],
+        runtime: {},
+      },
+    });
+    let mounted = true;
+    t.after(() => {
+      if (mounted) v.app.unmount();
+    });
+    const confirm = () =>
+      h
+        .nodes()
+        .find((n) => n.type === "button" && n.text === messages.en.execute)!;
+    const has = (id: string) => h.nodes().some((n) => n.props.id === id);
+    await flush();
+    await click(h.id("grpc-stop-existing"));
+    assert.ok(confirm());
+    queued = true;
+    const done = click(confirm());
+    await flush();
+    assert.deepEqual(calls, ["preview"]);
+    assert.equal(receipts.at(-1), plan.id);
+    const dispatched = phase === "executed" || phase === "failed";
+    if (phase === "unmount") {
+      v.app.unmount();
+      mounted = false;
+    } else if (!dispatched) {
+      if (phase === "new login") {
+        context.session = "e".repeat(64);
+        v.props.state.sessionStamp = context.session;
+      }
+      if (phase === "seen job") {
+        v.props.state.jobs = [running];
+        await flush();
+        v.props.state.jobs = [];
+      }
+      context.active = false;
+      v.props.active = false;
+      await flush();
+    }
+    barrier.resolve();
+    await done;
+    await flush();
+    assert.deepEqual(calls, dispatched ? ["preview", "execute"] : ["preview"]);
+    if (phase === "unmount") {
+      assert.equal(receipts.at(-1), plan.id);
+      return;
+    }
+    context.active = true;
+    v.props.active = true;
+    await flush();
+    if (phase === "navigation") {
+      assert.equal(receipts.at(-1), "");
+      assert.equal(has("grpc-check"), false);
+      assert.equal(has("grpc-review"), false);
+      assert.ok(!h.id("grpc-stop-existing").props.disabled);
+      await click(h.id("grpc-stop-existing"));
+      assert.deepEqual(calls, ["preview", "preview"]);
+      assert.ok(confirm());
+      return;
+    }
+    assert.equal(receipts.at(-1), plan.id);
+    assert.ok(has("grpc-check"));
+    if (dispatched) {
+      await click(h.id("grpc-check"));
+      v.props.state.jobs = [terminal];
+      await flush();
+      assert.equal(receipts.at(-1), "");
+      assert.ok(
+        h
+          .nodes()
+          .some(
+            (n) =>
+              n.props.role === "status" &&
+              n.text ===
+                (phase === "failed"
+                  ? grpcMessages.en.failed
+                  : grpcMessages.en.success),
+          ),
+      );
+      assert.ok(
+        !h
+          .nodes()
+          .some(
+            (n) =>
+              n.props.role === "alert" && n.text === grpcMessages.en.invalid,
+          ),
+      );
+      assert.deepEqual(calls, ["preview", "execute"]);
+    }
+  });
+}
