@@ -778,6 +778,82 @@ class ConfigureLaunch(unittest.TestCase):
         self.assertEqual(self.grant.read_text(), f.digest+"\n")
         self.assertFalse((f.app/"worker-started").exists())
 
+    def test_library_lease_excludes_grant_publication_and_finish(self):
+        _, _, _, index = self.stopped_library()
+        store = index.parent
+        held = os.open(store, os.O_DIRECTORY | os.O_RDONLY)
+        self.addCleanup(os.close, held)
+
+        def busy(args):
+            before = {p: (p.stat().st_ino, p.stat().st_ctime_ns, p.read_bytes())
+                      for p in (*self.f.app.iterdir(), index)}
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)  # backup-pair hold(store)
+            try:
+                reply = self.call(*args)
+                self.assertEqual((reply.returncode, reply.stdout), (1, b""))
+                self.assertEqual({p: (p.stat().st_ino, p.stat().st_ctime_ns, p.read_bytes())
+                                  for p in (*self.f.app.iterdir(), index)}, before)
+            finally:
+                fcntl.flock(held, fcntl.LOCK_UN)
+
+        busy(self.args)
+        pending, args = self.interrupted_grant()
+        original = pending.stat()
+        busy(args)
+        self.assertEqual(self.call(*args).returncode, 0)
+        self.assertTrue(os.path.samestat(self.grant.stat(), original))
+        finish = [*self.args[:-1], "finish-manual-start", *args[-2:]]
+        busy(finish)
+        self.assertEqual(self.call(*finish).returncode, 0)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(self.call(*self.args[:-1], "revoke-manual-start").returncode, 0)
+        self.assertFalse(self.grant.exists())
+        self.assertFalse((self.f.app/"worker-started").exists())
+
+    def test_library_lease_spans_grant_publication_and_sync(self):
+        _, _, _, index = self.stopped_library()
+        source = self.command.read_text()
+        before = "                publish(pending, directory)\n"
+        after = "                reviewed(published=published)\n"
+        self.assertEqual((source.count(before), source.count(after)), (1, 1))
+        probe = f"""                probe = os.open({str(index.parent)!r}, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise AssertionError("store is not locked")
+                finally:
+                    os.close(probe)
+"""
+        self.command.write_text(source.replace(before, probe+before).replace(after, probe+after))
+        # The catalog reader must see contention, not inherit the store handle.
+        script = self.f.worker.read_text()
+        marker = "data=sys.stdin.buffer.read()"
+        self.assertEqual(script.count(marker), 1)
+        check = f"""import fcntl,os
+path = bytes.fromhex("{os.fsencode(index.parent).hex()}")
+for entry in os.listdir("/proc/self/fd"):
+    try:
+        assert not os.path.samestat(os.stat(path), os.fstat(int(entry)))
+    except OSError:
+        pass
+test = os.open(path, os.O_DIRECTORY)
+try:
+    fcntl.flock(test, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    pass
+else:
+    sys.exit(57)
+"""
+        self.f.worker.write_text(script.replace(marker, check+marker))
+        self.f.digest = hashlib.sha256(self.f.worker.read_bytes()).hexdigest()
+        self.args[1] = self.f.digest
+        result = self.call(*self.args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.grant.read_text(), self.f.digest+"\n")
+        self.assertFalse((self.f.app/"worker-started").exists())
+
     def test_authorized_store_must_still_be_present_before_first_grant(self):
         self.check_authorized_store(finish=False)
 

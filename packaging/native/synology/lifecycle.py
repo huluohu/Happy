@@ -1,4 +1,5 @@
 """Embedded by prepare-stage.py into each DSM callback. Linux, Python >=3.9."""
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -181,7 +182,23 @@ def launch_store(app, root, *, observe=True):
         return tuple(launch_identity(p.lstat()) for p in (root, store, store/"index.json"))
 
 
-def enrolled_media(app, target, exe, *, expected=None, observed=None):
+def hold_reviewed_store(scope, root, snapshot):
+    # Match backup-pair's hold(store) even when the other maintenance
+    # command has a different package var. This is not a worker lease.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    parent = os.open(root, flags)
+    scope.callback(os.close, parent)
+    require(launch_identity(os.fstat(parent)) == snapshot[0])
+    store = os.open("private-files-v1", flags, dir_fd=parent)
+    scope.callback(os.close, store)
+    require(launch_identity(os.fstat(store)) == snapshot[1])
+    fcntl.flock(store, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    require(launch_identity(os.fstat(store)) == snapshot[1]
+            and launch_identity((root/"private-files-v1").lstat()) == snapshot[1]
+            and launch_identity(root.lstat()) == snapshot[0])
+
+
+def enrolled_media(app, target, exe, *, expected=None, observed=None, maintenance=None):
     manifest = app/"file-folders-enrolled-v1.json"
     try:
         manifest.lstat()
@@ -209,6 +226,9 @@ def enrolled_media(app, target, exe, *, expected=None, observed=None):
     for private in (app.parent, target):
         require(root != private and root not in private.parents and private not in root.parents)
     snapshot = launch_store(app, root, observe=observed is not None)
+    if maintenance is not None:
+        require(observed is not None)
+        hold_reviewed_store(maintenance, root, snapshot)
     if observed is not None:
         observed["store"] = root, snapshot
     store = root/"private-files-v1"
@@ -550,7 +570,7 @@ def check_outgoing_media(app, target, pin, state):
         initial = path.lstat()
     except FileNotFoundError:
         return
-    with regular(path, {os.getuid()}, 0o600, 4096) as source:
+    with ExitStack() as scope, regular(path, {os.getuid()}, 0o600, 4096) as source:
         require(os.path.samestat(initial, os.fstat(source.fileno())))
         raw = source.read(4097)
         # Missing media keys imply local storage only for a canonical
@@ -562,7 +582,7 @@ def check_outgoing_media(app, target, pin, state):
             require("mediaRoot" in registration and state is not None)
             with product(target, pin) as exe:
                 observed = {"registration": (launch_identity(initial), hashlib.sha256(raw).digest())}
-                require(enrolled_media(app, target, exe, expected=raw, observed=observed))
+                require(enrolled_media(app, target, exe, expected=raw, observed=observed, maintenance=scope))
                 fd = exe.fileno()
                 result = subprocess.run(
                     [f"/proc/self/fd/{fd}", "folders-upgrade-media-check", "--data", str(app),

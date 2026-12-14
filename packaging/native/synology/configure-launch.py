@@ -331,7 +331,7 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                 snapshot = hooks["private_inputs"](inputs, pin)
                 hooks["check_start_inputs"](app, exe)
                 observed = {"registration": hooks["launch_registration"](app)}
-                hooks["enrolled_media"](app, target, exe, observed=observed)
+                hooks["enrolled_media"](app, target, exe, observed=observed, maintenance=scope)
 
                 def reviewed(*, published=None):
                     unchanged()

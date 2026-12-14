@@ -952,6 +952,14 @@ exec /bin/sleep 40
         outgoing(4)
         reply.write_bytes(b'{"status":"verified","receipt":"' + b"1"*64 + b'"}\n')
         outgoing(0)
+        held_store = os.open(store, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(held_store, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            outgoing(4)
+            self.assertEqual(self.invoke("preuninst", "UNINSTALL"), 0)
+        finally:
+            os.close(held_store)
+        outgoing(0)
         with lock.open("rb") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             outgoing(4)
