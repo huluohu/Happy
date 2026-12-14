@@ -390,7 +390,13 @@ def predecessor_lifecycle(content, prior):
     return identity.pop()
 
 
-def validate_reviewed_payload(content, r):
+def require_generated_minimum(minimum):
+    # The versioned Happy hook reads SYNOPKG_PKGVAR before dispatch.
+    need(int(minimum.split("-")[1]) >= 40314,
+         "Happy package data requires DSM 7.0-40314 or later")
+
+
+def validate_reviewed_payload(content, r, *, fresh=False):
     # A complete manual roster is still an independent review. If even one
     # hook uses Happy's generated wrapper, check all seven against this
     # package's own INFO and product, including the older versionless form.
@@ -398,7 +404,9 @@ def validate_reviewed_payload(content, r):
     lifecycle = None
     if any(content["scripts/"+hook][1].startswith(generated)
            and b'"$@" <<\'HAPPY_PY\'\n' in content["scripts/"+hook][1] for hook in HOOKS):
-        _, lifecycle = predecessor_lifecycle(content, r)
+        versioned, lifecycle = predecessor_lifecycle(content, r)
+        if fresh and versioned:
+            require_generated_minimum(r["minimumDSM"])
     validate_payload(content["package.tgz"][1], r, generated_lifecycle=lifecycle)
 
 
@@ -422,7 +430,7 @@ def main():
         else:
             content = read_retained(args.retained_spk, args.retained_sha256, args.retained_dsm_arch, r)
         validate_stage(content, r)
-        validate_reviewed_payload(content, r)
+        validate_reviewed_payload(content, r, fresh=args.stage is not None)
         digest = assemble(args.output, content, expected=args.retained_sha256)
     except (OSError, ValueError, EOFError, tarfile.TarError, RecursionError, zlib.error) as error:
         parser.exit(1, f"SPK assembly refused: {error}\n")

@@ -151,6 +151,61 @@ class BuildSPK(unittest.TestCase):
                    '"$@" <<\'HAPPY_PY\'\npass\nHAPPY_PY\n')
             self.put("scripts/"+hook, raw.encode(), 0o755)
 
+    def test_fresh_generated_stage_keeps_package_data_build_floor(self):
+        spec = importlib.util.spec_from_file_location("floor_stage", ENTRY.with_name("prepare-stage.py"))
+        stage = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stage)
+        for target, machine in (("geminilake", 62), ("rtd1619b", 183)):
+            self.payload(machine)
+            binary = self.base/target
+            binary.write_bytes(self.program)
+            binary.chmod(0o755)
+            root = self.base/(target+"-stage")
+            args = ["--binary", str(binary), "--binary-sha256", sha(self.program),
+                    "--revision", REV, "--tree", TREE, "--icons", str(self.stage),
+                    "--version", "0.1.2-7", "--dsm-arch", target, "--output", str(root),
+                    "--minimum-dsm"]
+            stage.main(args+["7.0-40314"])
+            path = root/"stage"
+            review = root/"review.json"
+            record = json.loads(review.read_bytes())
+            original = (path/"INFO").read_bytes()
+            for floor in ("7.0-40314", "7.0-40313", "7.0-40000"):
+                with self.subTest(target=target, floor=floor):
+                    info = original.replace(b"7.0-40314", floor.encode())
+                    (path/"INFO").write_bytes(info)
+                    record["minimumDSM"] = floor
+                    record["files"]["INFO"] = sha(info)
+                    review.write_bytes(stage.encode(record))
+                    pin = sha(review.read_bytes())
+                    output = self.base/(target+"-"+floor+".spk")
+                    base = [sys.executable, "-IB", str(ENTRY), "--review", str(review),
+                            "--review-sha256", pin, "--output", str(output)]
+                    fresh = subprocess.run(base+["--stage", str(path)], capture_output=True, timeout=10)
+                    if floor == "7.0-40314":
+                        self.assertEqual(fresh.returncode, 0, fresh.stderr)
+                        self.assertEqual(sha(output.read_bytes()), json.loads(fresh.stdout)["sha256"])
+                        continue
+                    self.assertEqual((fresh.returncode, fresh.stdout), (1,b""), fresh.stderr)
+                    self.assertIn(b"40314", fresh.stderr)
+                    self.assertFalse(output.exists())
+                    # A preserved release may still be reconstituted exactly.
+                    retained = output.with_suffix(".prior.spk")
+                    content = stage.SPK.read_stage(path, record)
+                    digest = stage.SPK.assemble(retained, content)
+                    replay = subprocess.run(base+["--retained-spk", str(retained),
+                        "--retained-sha256", digest, "--retained-dsm-arch", target],
+                        capture_output=True, timeout=10)
+                    self.assertEqual(replay.returncode, 0, replay.stderr)
+                    self.assertEqual(output.read_bytes(), retained.read_bytes())
+
+    def test_manual_stage_does_not_inherit_generated_package_data_floor(self):
+        self.put("INFO", (self.stage/"INFO").read_bytes().replace(b"7.2-72806", b"7.0-40000"))
+        self.pin()
+        self.review.write_bytes(self.review.read_bytes().replace(b"7.2-72806", b"7.0-40000"))
+        result = self.run_build(sha(self.review.read_bytes()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_generated_maintenance_matches_original_hooks_in_both_modes(self):
         self.generated()
         spec = importlib.util.spec_from_file_location("spk", ENTRY)
