@@ -17,6 +17,63 @@ def run(source):
 
 
 class Callbacks(unittest.TestCase):
+    def test_no_registry_range_edits_but_new_build_fields_survive(self):
+        functions = b"".join(b"\n" + name + b"(){\n\tlegacy\n}\n" for name in
+                             (b"add_config_prefix", b"store_config", b"extract_config", b"restore_config"))
+        template = functions + (
+            b"\n\t# Tag buildVer for later removal.\n\t$CMD_SED -i old-buildVer:range\n"
+            b'\tset_qpkg_field "buildVer:time" "$built_time"\n'
+            b'\tset_qpkg_field "buildVer:svn" "$built_svn"\n'
+            b"\t# Remove obsolete buildVer.\n\t$CMD_SED -i old-buildVer:range\n"
+            b'\tset_qpkg_field "Build" "$built_time"\n'
+            b"\textract_config\n\trestore_config\n")
+        checked = guard.guard_fresh_config(template)
+        self.assertNotIn(b"legacy", checked)
+        self.assertNotIn(b"$CMD_SED", checked)
+        self.assertIn(b"\trestore_config || exit 1\n", checked)
+        self.assertEqual([line for line in checked.splitlines() if b"set_qpkg_field" in line],
+                         [line for line in template.splitlines() if b"set_qpkg_field" in line])
+        for bad in (template * 2, template.replace(b"Remove obsolete buildVer.", b"other")):
+            with self.assertRaises(ValueError):
+                guard.guard_fresh_config(bad)
+
+    def test_fresh_config_cannot_adopt_an_unrelated_archive(self):
+        with tempfile.TemporaryDirectory() as d:
+            # The shell creates only inert fixture names using its own PID.
+            stub = rb'''
+QPKG_NAME=Happy
+SYS_QPKG_INSTALL_PATH=$1
+SYS_QPKG_DIR=$1/Happy
+SYS_QPKG_DATA_CONFIG_FILE=./conf.tar.gz
+cd "$1" || exit 2
+archive="Happy_$$.tar"
+case "$2" in
+    file) printf kept > "$archive" ;;
+    link) ln -s absent "$archive" ;;
+    dir) mkdir "$archive" ;;
+    config) QPKG_CONFIG=unexpected ;;
+    extra) printf kept > conf.tar.gz ;;
+esac
+happy_qdk_fresh_config || exit 1
+echo continued
+'''
+            for case in ("fresh", "file", "link", "dir", "config", "extra"):
+                with self.subTest(case=case), tempfile.TemporaryDirectory(dir=d) as base:
+                    status = subprocess.run(["/bin/sh", "-s", "--", base, case],
+                        input=guard.FRESH_CONFIG + stub, capture_output=True,
+                        env={"PATH": "/bin:/usr/bin"}, timeout=3)
+                    self.assertEqual(status.returncode, 0 if case == "fresh" else 1, status.stderr)
+                    self.assertEqual(status.stdout, b"continued\n" if case == "fresh" else b"")
+                    files = list(Path(base).iterdir())
+                    if case in ("file", "extra"):
+                        self.assertEqual(files[0].read_bytes(), b"kept")
+                    elif case == "link":
+                        self.assertTrue(files[0].is_symlink())
+                    elif case == "dir":
+                        self.assertTrue(files[0].is_dir())
+                    else:
+                        self.assertFalse(files)
+
     def test_fresh_only_never_uses_upgrade_lists(self):
         source = (b"\ninit(){\n" + guard.UPGRADE_LIST + b"}\n"
                   b"install(){\n\techo extract\n}\n"

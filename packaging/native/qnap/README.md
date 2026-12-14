@@ -540,6 +540,12 @@ links. After extraction it accepts the new inventory but refuses any
 inventory. Preserve the partial package and both external directories
 for review rather than deleting a list and retrying.
 
+Neither fresh profile uses QDK configuration migration. Installation stops
+if it finds a nonempty `QPKG_CONFIG`, a `conf.tar.gz` in the control directory
+or a `Happy_<installer-pid>.tar` in the package parent. Do not delete or
+restore a leftover archive to force a retry. New package defaults and
+build metadata still come from the reviewed package.
+
 This check runs inside the generated `qinstall.sh`, before its
 package-tree mutations. It does not lock the QTS manager or establish
 package identity across concurrent installs. The outer vendor wrapper may

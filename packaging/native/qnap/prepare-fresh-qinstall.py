@@ -695,12 +695,54 @@ def guard_fresh_lists(vendor):
     return vendor
 
 
+# Neither approved Happy profile declares QPKG_CONFIG. QDK therefore
+# creates no extra config archive or old-config backup for this install.
+# Keep the normal data extraction and new build field setters, but never
+# consume a pre-existing PID-named tar or edit an earlier registry range.
+FRESH_CONFIG = rb"""
+happy_qdk_fresh_config() (
+    [ "$QPKG_NAME" = Happy ] && [ -n "$SYS_QPKG_INSTALL_PATH" ] &&
+        [ "$SYS_QPKG_DIR" = "$SYS_QPKG_INSTALL_PATH/Happy" ] &&
+        [ -z "$QPKG_CONFIG" ] && [ "$SYS_QPKG_DATA_CONFIG_FILE" = ./conf.tar.gz ] || exit 1
+    for item in "$SYS_QPKG_INSTALL_PATH/Happy_$$.tar" ./conf.tar.gz; do
+        [ ! -e "$item" ] && [ ! -L "$item" ] || exit 1
+    done
+)
+"""
+
+
+def guard_fresh_config(vendor):
+    for name in (b"add_config_prefix", b"store_config", b"extract_config", b"restore_config"):
+        header = b"\n" + name + b"(){\n"
+        QDK.need(vendor.count(header) == 1, "unexpected QDK configuration header")
+        start = vendor.index(header) + len(header)
+        end = vendor.find(b"\n}\n", start)
+        QDK.need(end >= 0, "missing QDK configuration end")
+        # err_log calls restore_config even before assign_base. Preserve
+        # its failure reporting, without attempting any restore.
+        body = b"    happy_qdk_fresh_config"
+        if name != b"restore_config":
+            body += b" || exit 1"
+        vendor = vendor[:start] + body + vendor[end:]
+    before = b"\n\textract_config\n\trestore_config\n"
+    QDK.need(vendor.count(before) == 1, "unexpected QDK restore flow")
+    vendor = vendor.replace(before, b"\n\textract_config\n\trestore_config || exit 1\n")
+    for comment in (b"Tag buildVer for later removal.", b"Remove obsolete buildVer."):
+        marker = b"\n\t# " + comment + b"\n\t$CMD_SED -i "
+        QDK.need(vendor.count(marker) == 1, "unexpected QDK build-version cleanup")
+        start = vendor.index(marker)
+        end = vendor.index(b"\n", start + len(marker))
+        QDK.need(b"buildVer:" in vendor[start:end], "unexpected QDK build-version range")
+        vendor = vendor[:start] + vendor[end:]
+    return vendor.replace(b"\nstore_config(){\n", FRESH_CONFIG + b"\nstore_config(){\n", 1)
+
+
 def patch_approved(vendor, guard):
     QDK.need(QDK.digest(vendor) == INSTALLER_SHA256, "vendor installer is not the exact QDK 2.5.4 input")
     vendor = guard_status_read(guard_firmware_read(vendor))
     cooked = guard_unregistration(guard_callback_results(guard_registration(insert_guard(vendor, guard))))
     cooked = guard_removal_writer(guard_local_actor(guard_removal_tree(cooked)))
-    cooked = guard_fresh_lists(cooked)
+    cooked = guard_fresh_config(guard_fresh_lists(cooked))
     return guard_control_paths(guard_removal_service(cooked))
 
 
