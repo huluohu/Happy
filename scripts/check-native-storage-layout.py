@@ -148,10 +148,9 @@ def check(data, media, profile, *, require_data_mount=False):
         for path, row, original in zip((data, media), roles, originals):
             with open_root(path) as current:
                 require(os.path.samestat(original, observe(current, row)), "mount_changed")
-        if require_data_mount:
-            # A mount can vanish or gain a nested mount even while an open
-            # directory descriptor still points to the old filesystem.
-            require(snapshot() == roles, "mount_changed")
+        # Reopening the roots alone cannot reveal a new mount beneath
+        # either tree, even when the app uses its parent's filesystem.
+        require(snapshot() == roles, "mount_changed")
         return roles[0].device == roles[1].device
 
 

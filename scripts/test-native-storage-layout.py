@@ -141,13 +141,24 @@ class Layout(unittest.TestCase):
                 code = layout.main()
             result = json.loads(out.getvalue())
             self.assertEqual(code, int(result["status"] == "not_verified"))
-            self.assertEqual(len(reads), 1 if last is None else 2)
+            if strict:
+                self.assertEqual(len(reads), 1 if last is None else 2)
             self.assertNotIn(app, out.getvalue())
             self.assertNotIn(media, out.getvalue())
             return result
 
-        self.assertEqual(run(fallback, strict=False),
+        self.assertEqual(run(fallback, fallback[::-1], strict=False),
                          dict(status="layout_only", profile=large, sharedFilesystem=False, enrollmentChecked=False))
+        for profile in (ordinary, large):
+            for parent_id, point in ((8, app), (2, r"/mnt/user\040files")):
+                child = f"7 {parent_id} 8:8 / {point}/nested rw - xfs /dev/d rw"
+                with self.subTest(profile=profile, point=point):
+                    result = run(fallback, [*fallback, child], strict=False, profile=profile)
+                    self.assertEqual(result.get("reason"), "nested_mount")
+            with self.subTest(profile=profile, change="same-device-rebind"):
+                replacement = mounted.replace("2 1", "9 1")
+                result = run(fallback, [root, parent, replacement], strict=False, profile=profile)
+                self.assertEqual(result.get("reason"), "mount_changed")
         for profile in (large, ordinary):
             self.assertEqual(run(fallback, profile=profile)["reason"], "separate_data_mount_required")
             result = run(live, live[::-1], profile=profile)
