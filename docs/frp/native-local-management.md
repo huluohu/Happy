@@ -63,6 +63,43 @@ python3 scripts/build-managed-stcp-cohort.py verify-single --arch amd64 \
 单架构清单格式为 `happy-managed-stcp-single-v1`，不能用于双架构服务交接或 Docker
 配对。构建和核对不会安装、签名或启动服务。
 
+#### 单架构套件：生成待核对的本机参数
+
+仅限已初始化的 Linux 手动实例。本机使用无特权账号，在**受信任的源码目录**运行
+`plan-single`，不要运行收到的检查脚本。`OUT`、`DATA`、`PROFILE` 均为独立的绝对路径。
+`DATA` 与 `PROFILE` 必须由当前账号独占（0700）。沿用已有账号、密码策略和管理
+HTTPS 文件，`DATA` 中的 `state.json`、身份标记、`password-policy.json`、
+`management-tls.json`、`management-ca.pem` 均为 0600。不要自行创建身份标记。
+
+以下示例使用不含客户端的 amd64 套件。若包含客户端，两条命令都应补齐上文
+`verify-single` 所用的 `--frpc-archive`、`--frpc-archive-sha256`。这是同一套件的两个
+阶段，**不要连续执行**。先按第 2 步在新 `PROFILE` 内只放六份材料，再核对准备参数：
+
+```sh
+python3 -IBS scripts/build-managed-stcp-cohort.py plan-single --arch amd64 \
+  --directory "$OUT" --source-commit "$COMMIT" --cohort-sha256 "$COHORT_SHA" \
+  --data "$DATA" --profile "$PROFILE" --certificate-pins "$CA_SHA,$SERVER_SHA,$A_SHA,$B_SHA"
+```
+
+每次输出都只是本机待审参数（`review-only`），不是脚本、签名或授权。核对路径和摘要，
+确认原实例已停止且管理端口 16666 可用。逐项使用 `tlsCheck` 参数检查管理 TLS，
+通过后才可手动使用 `owner` 参数，保留数组中每个参数的边界，不用 `eval`。
+本机管理固定为 `https://127.0.0.1:16666`，中继需另选端口。工具不启动程序，不探测
+已有进程或端口，不验证登录、证书有效期或在线预览。准备阶段的证书匹配由 Happy 核验。
+
+按第 2 步登录确认，由 Happy 生成 `approved.json`；保存页面给出的原始摘要后停止该实例。
+首次登记中继前，使用原始 A、B 证书顺序核对第二阶段参数：
+
+```sh
+python3 -IBS scripts/build-managed-stcp-cohort.py plan-single --arch amd64 \
+  --directory "$OUT" --source-commit "$COMMIT" --cohort-sha256 "$COHORT_SHA" \
+  --data "$DATA" --profile "$PROFILE" --approved-sha256 "$APPROVED_SHA" --client-plan "$A_SHA,$B_SHA"
+```
+
+重新核对并手动启动，仍需原所有者登录、预览和确认登记及启动。已有登记、撤销记录
+或待恢复状态时不使用此入口，保留原目录，按第 6 步处理。计划含本机绝对路径，不能搬到
+其他机器复用；程序包本身不变。已安装专用服务的主机请继续使用下文的专用检查流程。
+
 #### 可选：同时准备本机访客和连接器
 
 如果还需要在 Happy 中设置 A、B 各自的访客和连接器，可用以下命令**替代**上面的

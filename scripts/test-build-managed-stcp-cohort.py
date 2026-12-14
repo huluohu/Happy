@@ -394,6 +394,95 @@ class Cohort(unittest.TestCase):
             if self.web.exists():
                 shutil.rmtree(self.web)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_manual_single_binds_arguments_without_executing_or_requiring_a_service(self):
+        import runpy
+        from contextlib import redirect_stdout
+        from io import StringIO
+        # Reuse the exact two-slot roster fixture, not a parser stub.
+        owner = runpy.run_path(str(SCRIPT.with_name('test-build-managed-stcp.py')))['Review']()
+        self.addCleanup(owner.doCleanups)
+        owner.setUp()
+        self.stage_script()
+        self.invoke(single='amd64')
+        data = self.root/'private data'
+        data.mkdir(mode=0o700)
+        marker = data/cohort.pair['IDENTITY_FILE']
+        marker.write_bytes(cohort.pair['IDENTITY_MARKER'])
+        for key in ('state.json','management-ca.pem','management-tls.json','password-policy.json'):
+            (data/key).write_bytes(b'PRIVATE_FIXTURE')
+            (data/key).chmod(0o600)
+        for key in ('ca.crt','server.crt','a.crt','b.crt','server.key','token'):
+            (owner.profile/key).write_bytes(b'PRIVATE_FIXTURE')
+            (owner.profile/key).chmod(0o600)
+        args = ['--arch','amd64','--source-commit',self.commit,'--directory',str(self.dest),
+                '--cohort-sha256',cohort.digest(self.dest/'cohort.json'),'--data',str(data)]
+        prep = ['--profile',str(owner.profile),*owner.prepare]
+        def check(argv, valid=False):
+            with patch('sys.stderr',StringIO()), redirect_stdout(StringIO()) as out, \
+                 patch.object(cohort.subprocess,'Popen',side_effect=AssertionError):
+                if not valid:
+                    with self.assertRaises(SystemExit):
+                        cohort.single_cli(argv, plan=True)
+                    self.assertEqual(out.getvalue(),'')
+                    return
+                cohort.single_cli(argv, plan=True)
+                self.assertNotIn('PRIVATE_FIXTURE',out.getvalue())
+                self.assertNotIn('server.key',out.getvalue())
+                return json.loads(out.getvalue())
+        paths = {name:self.root/name for name in ('UNIT','STATE','KIT')}
+        with patch.dict(cohort.pair, {'service_account':lambda: ('amd64',1000,1000)}), \
+             patch.dict(cohort.pair['require_manual_host'].__globals__,paths):
+            marker.chmod(0o600)
+            result = check(args+prep,True)
+            main = str(self.dest/'amd64/happy')
+            common = ['--listen=127.0.0.1:16666','--data='+str(data)]
+            self.assertEqual(result['tlsCheck'],[main,'management-tls-check',*common])
+            self.assertEqual(result['mode'],'prepare')
+            self.assertEqual(result['status'],'review-only')
+            self.assertEqual(result['owner'][:3],[main,*common])
+            self.assertIn('--management-trust-ca',result['owner'])
+            self.assertIn('--frp-managed-stcp-dir='+str(owner.profile),result['owner'])
+            self.assertTrue(result['owner'][-1].startswith('--frp-managed-stcp-prepare-pins='))
+            for path in (marker,data/'management-tls.json',owner.profile/'server.key'):
+                path.chmod(0o644)
+                check(args+prep)
+                path.chmod(0o600)
+            for path in (paths['KIT'],data/'state.json.identity-pending'):
+                path.touch()
+                check(args+prep)
+                path.unlink()
+            marker.unlink()
+            check(args+prep)
+            marker.write_bytes(cohort.pair['IDENTITY_MARKER'])
+            marker.chmod(0o600)
+            alias = self.root/'alias'
+            alias.symlink_to(owner.profile)
+            check(args+['--profile',str(alias),*owner.prepare])
+            check(args+['--profile',str(data),*owner.prepare])
+            check(args+prep+['--client-plan',','.join(owner.certs[2:])])
+            check(['--arch','arm64',*args[2:]]+prep)
+            check([*args[:7],'f'*64,*args[8:]]+prep)
+            raw = owner.client_fixture()
+            initial = owner.plan_args(raw)
+            before = owner.approval.read_bytes()
+            result = check(args+initial,True)
+            self.assertEqual(result['mode'],'initial')
+            self.assertEqual(result['owner'][-1],'--frp-managed-stcp-sha256='+cohort.digest(owner.approval))
+            self.assertEqual(owner.approval.read_bytes(),before)
+            check(args+prep)
+            check(args+initial[:-2])
+            check(args+initial[:-1]+[','.join(reversed(owner.certs[2:]))])
+            check(args+initial+['--resume-ledger-sha256','d'*64])
+            check(args+owner.plan_args(dict(raw,Port=16666)))
+            check(args+initial)
+            check(args+owner.plan_args(dict(raw,Helper=[123]*32)))
+            initial=owner.plan_args(raw)
+            owner.ledger_fixture(None)
+            check(args+initial)
+            owner.ledger_fixture()
+            check(args+initial)
+
     def stage_script(self):
         (self.checkout/'scripts').mkdir()
         data = SCRIPT.with_name('build-managed-stcp.py').read_bytes()

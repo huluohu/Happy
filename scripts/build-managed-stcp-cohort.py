@@ -4,7 +4,7 @@ Run in a fresh checkout with local dependencies, no web/dist and an output path
 outside the checkout. No package installation or changes to default releases.
 The amd64/ and arm64/ folders are separate review inputs. Their respective
 managed-stcp.json digests are listed in cohort.json for independent review.
-Use build-single / verify-single for a manual one-architecture kit only.
+Use build-single / verify-single / plan-single for a manual one-architecture kit only.
 This report is not a signature, approval or permission to run the programs.
 """
 import argparse
@@ -547,7 +547,67 @@ def assemble(archive, commit, dest, *, clients=None, systemd_checker=False, sing
         publish(stage, dest)
 
 
-def single_cli(argv, *, verify=False):
+def manual_arguments(args, report):
+    # This is a projection of pinned inputs, not an installation/identity
+    # check. Only activation reads the pinned private approval; never dump
+    # it, inspect the account contents, probe a port, or execute the kit.
+    pair['require_manual_host']()
+    arch, _, _ = pair['service_account']()
+    need(arch == args.arch, 'wrong host')
+    kit, data, profile = args.directory / arch, args.data, args.profile
+    with pair['reviewed_directory'](args.directory) as source, \
+         pair['reviewed_directory'](kit) as programs, \
+         pair['reviewed_directory'](data, private=True) as state, \
+         pair['reviewed_directory'](profile, private=True) as policy:
+        files = pair['checked_bundle'](kit, arch, report['bundles'][arch])
+        paths = (args.directory, data, profile)
+        for path in paths:
+            need(path != Path('/') and str(path).isprintable() and
+                 sum(path.is_relative_to(parent) for parent in paths) == 1, 'overlapping inputs')
+        held = [os.fstat(fd) for fd in (source, programs, state, policy)]
+        need(len({(st.st_dev, st.st_ino) for st in held}) == len(held), 'aliased directories')
+
+        def private(fd, name, limit=None):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            need(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and
+                 info.st_uid == os.geteuid() and info.st_nlink == 1 and info.st_size > 0 and
+                 (limit is None or info.st_size <= limit), 'invalid private input')
+
+        need('state.json.identity-pending' not in os.listdir(state), 'pending identity')
+        pair['check_file'](state, pair['IDENTITY_FILE'], sha256(pair['IDENTITY_MARKER']).hexdigest(), arch)
+        for name in ('state.json', 'password-policy.json', 'management-tls.json', 'management-ca.pem'):
+            private(state, name)
+        material = {'ca.crt', 'server.crt', 'a.crt', 'b.crt', 'server.key', 'token'}
+        if args.certificate_pins is not None:
+            need(args.client_plan is None, 'unexpected client plan')
+            mode = 'prepare'
+            need(set(os.listdir(policy)) == material, 'not a fresh preparation')
+            for name in material:
+                private(policy, name, 16384)
+            flag = pair['preparation_argument'](files, args.certificate_pins)
+        else:
+            # Require the native preparation derivation and original A/B order.
+            # Neither a used v2 ledger nor an interrupted initialization is new.
+            mode = 'initial'
+            need(args.client_plan and args.approved_sha256 and
+                 set(os.listdir(policy)) <= material | {'approved.json'}, 'initial approval required')
+            port, client_plan = pair['activation'](profile, arch, args.approved_sha256, files, args.client_plan)
+            need(port != 16666 and client_plan['format'] == 'happy-managed-stcp-client-plan-v1',
+                 'invalid initial profile')
+            flag = '--frp-managed-stcp-sha256=' + args.approved_sha256
+        pair['require_manual_host']()
+    common = ['--listen=127.0.0.1:16666', '--data=' + str(data)]
+    owner = str(kit / 'happy')
+    return {'status': 'review-only', 'mode': mode,
+            'tlsCheck': [owner, 'management-tls-check', *common],
+            'owner': [owner, *common, '--password-policy=' + str(data / 'password-policy.json'),
+                      '--management-origin=https://127.0.0.1:16666',
+                      '--management-tls-input=' + str(data / 'management-tls.json'),
+                      '--management-trust-ca', '--frp-managed-stcp-dir=' + str(profile), flag]}
+
+
+def single_cli(argv, *, verify=False, plan=False):
+    verify = verify or plan
     parser = argparse.ArgumentParser(allow_abbrev=False,
         description='Check an independently pinned single kit.' if verify else
                     'Build one unsigned manual Linux kit from a fresh checkout; never install or start.')
@@ -558,6 +618,15 @@ def single_cli(argv, *, verify=False):
         parser.add_argument('--directory', type=Path, required=True)
         parser.add_argument('--cohort-sha256', required=True)
         parser.add_argument('--frpc-archive-sha256')
+        if plan:
+            parser.description = ('Print review-only manual arguments. Does not check live ownership, '
+                                  'TLS validity, existing processes or port availability. Never executes.')
+            parser.add_argument('--data', type=Path, required=True)
+            parser.add_argument('--profile', type=Path, required=True)
+            mode = parser.add_mutually_exclusive_group(required=True)
+            mode.add_argument('--certificate-pins', metavar='CA,SERVER,A,B')
+            mode.add_argument('--approved-sha256')
+            parser.add_argument('--client-plan', metavar='A_SHA,B_SHA')
     else:
         parser.add_argument('--frp-zip', type=Path, required=True)
         parser.add_argument('--output', type=Path, required=True)
@@ -569,14 +638,19 @@ def single_cli(argv, *, verify=False):
     try:
         if verify:
             pins = [args.frpc_archive_sha256] if args.frpc_archive_sha256 is not None else None
-            checked_delivery(args.directory, args.source_commit, args.cohort_sha256,
-                             clients, pins, single=args.arch)
+            report = checked_delivery(args.directory, args.source_commit, args.cohort_sha256,
+                                      clients, pins, single=args.arch)
+            if plan:
+                print(json.dumps(manual_arguments(args, report), sort_keys=True))
+                return
             print('Manual kit matches the approved receipt; nothing installed or started.')
         else:
             assemble(args.frp_zip, args.source_commit, args.output,
                      clients=clients, systemd_checker=True, single=args.arch)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, OverflowError,
             tarfile.TarError, subprocess.CalledProcessError):
+        if plan:
+            parser.error('manual plan refused; preserve the existing installation and approvals')
         parser.error('single kit verification failed' if verify else 'single kit build failed')
 
 
@@ -603,6 +677,8 @@ def build_cli(argv):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['plan-single']:
+        sys.exit(single_cli(sys.argv[2:], plan=True))
     if sys.argv[1:2] in (['build-single'], ['verify-single']):
         sys.exit(single_cli(sys.argv[2:], verify=sys.argv[1] == 'verify-single'))
     if sys.argv[1:2] == ['stage-service']:
