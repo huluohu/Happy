@@ -19,6 +19,53 @@ type transactionObservation struct {
 	terminal  bool
 }
 
+func (ob transactionObservation) selectedReceiptMatches() bool {
+	return ob.receipt.Release == ob.tx.SelectedRelease && ob.receipt.UnitSHA256 == selectedUnitHash(ob.tx)
+}
+
+// A write of the new receipt can precede the selection journal. Conversely,
+// a manual restore journals the old selection before replacing the new receipt.
+// Neither gap authorizes normal settlement. Accept only the transaction's
+// exact new receipt with the old selection and a stopped, nonexecuting gate.
+// The controller still has to lock and verify the complete cold backup.
+func verifySelectionReceiptGap(v OwnedReader, ob transactionObservation) error {
+	tx, r, gate := ob.tx, ob.receipt, ob.gate
+	bad := errors.New("unverified_selection_receipt_gap")
+	if tx.Operation != "upgrade" || tx.CandidateMayHaveRun || tx.SelectedRelease != tx.OldRelease ||
+		r.Release != tx.NewRelease || r.UnitSHA256 != tx.NewUnitSHA256 || ob.release.Manifest.AdapterABI == 2 ||
+		gate.TransactionID != tx.ID || gate.CandidateMayHaveRun || !oneOf(gate.State, "blocked", "selected") ||
+		validateStoppedObservation(ob.snapshot) != nil || len(tx.Attempts) >= 16 ||
+		!hashPattern.MatchString(tx.StoppedInventorySHA256) || tx.BackupReceipt != path.Join("backups", tx.ID, "verified.json") {
+		return bad
+	}
+	raw, err := v.ReadUnit()
+	if err != nil {
+		return err
+	}
+	sum := digest(raw)
+	switch tx.Phase {
+	case "selection_intent":
+		if sum != tx.NewUnitSHA256 {
+			return bad
+		}
+	case "restore_selection_intent":
+		if len(tx.Attempts) == 0 || (sum != tx.NewUnitSHA256 && sum != tx.OldUnitSHA256) {
+			return bad
+		}
+		last := tx.Attempts[len(tx.Attempts)-1]
+		if last.Action != RestoreOldSelection || last.Intent != "restore-old-selection" {
+			return bad
+		}
+	default:
+		return bad
+	}
+	var backup BackupReceipt
+	if err := readRecord(v, tx.BackupReceipt, &backup); err != nil || backup.ID != tx.ID || backup.InventorySHA256 != tx.StoppedInventorySHA256 {
+		return bad
+	}
+	return nil
+}
+
 func readTransaction(v OwnedReader, id string) (Transaction, bool, error) {
 	var tx Transaction
 	raw, e := v.ReadRecord("transaction.json")
@@ -117,6 +164,15 @@ func snapshotRecords(v OwnedReader, id string) (map[string][]byte, error) {
 	if e != nil {
 		return nil, e
 	}
+	if tx.Operation == "upgrade" && oneOf(tx.Phase, "selection_intent", "restore_selection_intent") {
+		name := path.Join("backups", tx.ID, "verified.json")
+		b, err := v.ReadRecord(name)
+		if err == nil {
+			raw[name] = b
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
 	removalID := ""
 	if removalTransaction(tx) {
 		removalID = tx.ID
@@ -198,6 +254,11 @@ func Reconcile(ctx context.Context, h ControllerHost, id string) (out Outcome, e
 		if initialCancellationEligible(ob) {
 			out.AllowedActions = append(out.AllowedActions, FinishUninstall)
 		}
+	} else if !ob.selectedReceiptMatches() {
+		if e = verifySelectionReceiptGap(v, ob); e != nil {
+			return out, uncertainOutcome(e)
+		}
+		out.AllowedActions = []SettlementAction{RestoreOldSelection}
 	} else {
 		if e = verifySelectedUnit(v, ob.release, ob.tx.Owner, selectedUnitHash(ob.tx)); e != nil {
 			out.Code = "manual_recovery_required"

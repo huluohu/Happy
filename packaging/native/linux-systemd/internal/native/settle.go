@@ -122,12 +122,17 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 		return out, errors.New("native_restart_upgrade_unqualified")
 	}
 	if req.Action == RestoreOldSelection {
+		if !ob.selectedReceiptMatches() {
+			if e = verifySelectionReceiptGap(c, ob); e != nil {
+				return out, e
+			}
+		}
 		return restoreOldSelection(ctx, h, c, ob, out)
 	}
 	if e = verifySelectedUnit(c, ob.release, owner, selectedUnitHash(tx)); e != nil {
 		return out, e
 	}
-	if ob.receipt.Release != tx.SelectedRelease || ob.receipt.UnitSHA256 != selectedUnitHash(tx) {
+	if !ob.selectedReceiptMatches() {
 		return out, errors.New("selected_receipt_mismatch")
 	}
 	if req.Action == CompleteReady {

@@ -1,0 +1,88 @@
+package native
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path"
+	"slices"
+	"testing"
+)
+
+// A manual re-selection can publish the old unit before its reload result
+// arrives. The installation receipt still describes the new selection.
+func TestReconcileRestoreWithInterruptedReceipt(t *testing.T) {
+	for _, mode := range []string{"reload-lost", "crossed-unit", "wrong-owner", "missing", "malformed", "missing-backup"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			h, old := transitionFixture(t)
+			if _, err := Start(ctx, h, true); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.Manager(ctx, ManagerStop); err != nil {
+				t.Fatal(err)
+			}
+			up, err := Upgrade(ctx, h, nextBundle(t, old.Manifest))
+			if err != nil || up.Status != "boot_restore_pending" {
+				t.Fatal(up, err)
+			}
+			req := SettleRequest{TransactionID: up.TransactionID, Action: RestoreOldSelection}
+			h.fail, h.unknown = ManagerReload, true
+			if _, err = Settle(ctx, h, req); !errors.Is(err, ErrOutcomeUnknown) {
+				t.Fatal("missed lost reload", err)
+			}
+			h.fail, h.unknown = "", false
+			tx := pendingTx(t, h)
+			if tx.Phase != "restore_selection_intent" || tx.SelectedRelease != tx.OldRelease || tx.CandidateMayHaveRun || publicGate(t, h).State != "blocked" {
+				t.Fatal("wrong interrupted state")
+			}
+			p := path.Join(h.fs.root, ProductionPaths().Control, "receipt.json")
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r InstallationReceipt
+			if err = decodeClosed(raw, transactionLimit, &r); err != nil || r.Release != tx.NewRelease || r.UnitSHA256 != tx.NewUnitSHA256 {
+				t.Fatal("expected previous receipt", err)
+			}
+			switch mode {
+			case "crossed-unit":
+				r.UnitSHA256 = tx.OldUnitSHA256
+				err = os.WriteFile(p, mustJSON(r), 0600)
+			case "wrong-owner":
+				r.InstallID = "different-install"
+				err = os.WriteFile(p, mustJSON(r), 0600)
+			case "missing":
+				err = os.Remove(p)
+			case "malformed":
+				err = os.WriteFile(p, []byte("{"), 0600)
+			case "missing-backup":
+				err = os.Remove(path.Join(h.fs.root, ProductionPaths().Control, tx.BackupReceipt))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.actions = nil
+			rec, err := Reconcile(ctx, h, tx.ID)
+			if len(h.actions) != 0 || rec.ManagementReady || rec.BootEnabled {
+				t.Fatal("reconcile changed or endorsed the service")
+			}
+			if mode != "reload-lost" {
+				if err == nil || len(rec.AllowedActions) != 0 {
+					t.Fatal("advice with unbound evidence", rec, err)
+				}
+				if _, err = Settle(ctx, h, req); err == nil || len(h.actions) != 0 {
+					t.Fatal("restored with unbound evidence")
+				}
+				return
+			}
+			if err != nil || !slices.Equal(rec.AllowedActions, []SettlementAction{RestoreOldSelection}) {
+				t.Fatal("wrong recovery actions", rec, err)
+			}
+			got, err := Settle(ctx, h, req)
+			if err != nil || got.Status != "aborted_before_candidate" || got.ManagementReady || got.BootEnabled || !slices.Equal(h.actions, []ManagerAction{ManagerReload}) {
+				t.Fatal("stopped old selection not recovered", got, err, h.actions)
+			}
+		})
+	}
+}
