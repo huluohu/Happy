@@ -203,7 +203,18 @@ class StorageOwnerStatus(unittest.TestCase):
             with self.subTest(failure=failure):
                 self.exercise("owner_enrolled_login_not_checked", failure)
 
-    def exercise(self, mode, failure=None):
+    def test_owner_status_mount_order_is_not_identity(self):
+        for order in ((2, 4), (3, 4), (1, 3)):
+            for tmpfs in (False, True):
+                with self.subTest(order=order, tmpfs=tmpfs):
+                    self.exercise("owner_enrollment_required", reverse=order, tmpfs=tmpfs)
+
+    def test_reordered_mounts_must_still_match_every_field(self):
+        for failure in ("changed_source", "changed_rw", "changed_mode", "duplicate_target", "invalid_rw"):
+            with self.subTest(failure=failure):
+                self.exercise("owner_enrolled_login_not_checked", failure, reverse=(4,), tmpfs=True)
+
+    def exercise(self, mode, failure=None, *, reverse=(), tmpfs=False):
         import re
         t = upgrade_tool
         cid, image = "a" * 64, "sha256:" + "b" * 64
@@ -248,6 +259,22 @@ class StorageOwnerStatus(unittest.TestCase):
                                "Cmd": command, "Healthcheck": {"Test": health}, "ExposedPorts": {}},
                     "HostConfig": {"Privileged": False, "ReadonlyRootfs": True, "PortBindings": ports},
                     "NetworkSettings": {"Networks": {"lab_happy_storage_management": {}}, "Ports": ports}}
+                mounts = record["Mounts"]
+                if tmpfs:
+                    mounts.append({"Type": "tmpfs", "Destination": "/tmp", "RW": True})
+                if inspections in reverse:
+                    if failure == "changed_source":
+                        mounts[1] = dict(media, Source="/fixture/other")
+                    if failure == "changed_rw":
+                        mounts[1] = dict(media, RW=False)
+                    if failure == "changed_mode":
+                        mounts[1] = dict(media, Mode="changed")
+                    if failure == "duplicate_target":
+                        mounts[1] = dict(media, Destination=t.STATE)
+                    if failure == "invalid_rw":
+                        mounts[2] = dict(mounts[2], RW=1)
+                    mounts.reverse()
+
                 def field(match):
                     name = match[1]
                     if name.startswith("(index .Config.Labels "):

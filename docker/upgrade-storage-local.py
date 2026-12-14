@@ -398,7 +398,16 @@ def check_owner_status(cid, image):
     def inspect_owner():
         raw = call("container", "inspect", "--format", OWNER_FIELDS, cid)
         need(len(raw) <= 1 << 20, "invalid_container_status")
-        return PAIR.read_json(raw)
+        item = PAIR.read_json(raw)
+        # Engine derives Mounts from a destination-keyed map. Only canonicalize
+        # the order after validating the full split pair (and optional tmpfs);
+        # compare all original fields across all four observations.
+        PAIR.fs_record(item)
+        mounts = item["Mounts"]
+        need(all(isinstance(value, bool if key == "RW" else str)
+                 for mount in mounts for key, value in mount.items()), "invalid_owner_mount")
+        item["Mounts"] = sorted(mounts, key=lambda mount: mount["Destination"])
+        return item
 
     def observe():
         engine = engine_identity(call)
