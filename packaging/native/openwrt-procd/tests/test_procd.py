@@ -63,7 +63,13 @@ happy_user_disk_custody() {
 }
 initscript=/etc/init.d/happy
 phase=before
-happy_split_lock() { [ "$TEST_HEALTH_MODE" != no-lock ]; }
+[ "$TEST_ACTION" != restart ] || phase=prior
+old_reads=0
+happy_split_lock() {
+    [ "$phase" != prior ] || old_reads=$((old_reads+1))
+    [ "$TEST_HEALTH_MODE" != no-lock ] && [ "$TEST_HEALTH_MODE:$old_reads" != late-lock:2 ]
+}
+happy_prior_gone() { [ "$1" = 143 ] && [ "$TEST_HEALTH_MODE" != still-alive ]; }
 procd_open_service() {
     [ "$*" = "happy $initscript" ] || return 1
     [ "$TEST_HEALTH_MODE" != registration-drift ] || TEST_FILES_MOUNT_ID=35
@@ -75,6 +81,13 @@ procd_close_service() {
     phase=sent
 }
 happy_split_identity() {
+    if [ "$1" = 143 ]; then
+        [ "$phase" != prior ] || [ "$2" = ready ] || return 1
+        [ "$TEST_HEALTH_MODE" != wrong-exe ] || return 1
+        if [ "$TEST_HEALTH_MODE:$old_reads" = tick:2 ]; then echo '143 42:104 898'
+        else echo '143 42:104 894'; fi
+        return
+    fi
     [ "$1" = 147 ] || return 1
     case "$checks:$TEST_HEALTH_MODE" in
         1:reused) echo '147 42:121 908';;
@@ -143,7 +156,10 @@ timeout() {
             before:stopped) echo '{"happy":{"instances":{}}}'; return;;
             before:unreadable|prepared:late-failed|sent:lost-read) return 124;;
             before:malformed) echo '{}{}'; return;;
-            sent:*) ;;
+            prior:missing) echo '{}'; return;;
+            prior:failed) return 124;;
+            before:uncleared) echo '{"happy":{"instances":{}}}'; return;;
+            prior:*|sent:*) ;;
             *) printf '{\n}\n'; return;;
         esac
         nonce=${recorded:-none}
@@ -156,6 +172,20 @@ timeout() {
             *:wrong-endpoint) TEST_PORT=17008;;
             *:unconfirmed) echo '{}'; return;;
         esac
+        if [ "$phase" = prior ]; then
+            pid=143
+            nonce=11111111-2222-4333-8444-555555555555
+            case "$TEST_HEALTH_MODE:$old_reads" in
+                attempt:2) nonce=21111111-2222-4333-8444-555555555555;;
+                owner:2) pid=147;;
+                extra:*) extra=',"user":"root"';;
+                bad-id:*) nonce=broken;;
+            esac
+        elif [ "$TEST_HEALTH_MODE" = same-process ]; then pid=143; fi
+        meta="\"data\":{\"happy_attempt\":\"$nonce\"},"
+        case "$phase:$TEST_HEALTH_MODE" in
+            prior:no-marker|sent:unmarked) meta=;;
+        esac
         cat <<EOF
 {"happy":{"instances":{"instance1":{
  "running": true, "pid": $pid,
@@ -163,7 +193,7 @@ timeout() {
  "--password-policy","/mnt/happy-data/state/password-policy.json","--management-origin","https://127.0.0.1:$TEST_PORT",
  "--management-tls-input","/mnt/happy-data/state/management-tls.json","--management-trust-ca",
  "--require-enrolled-media-root=/mnt/happy-user-files"],
- "term_timeout":5, "data":{"happy_attempt":"$nonce"}, "user":"happy", "group":"happy"$extra
+ "term_timeout":5, $meta "user":"happy", "group":"happy"$extra
 }}}}
 EOF
         return
@@ -240,6 +270,7 @@ start() {
     stock_rc_start_shape "$@"
 }
 stop() {
+    phase=before
     [ "$TEST_HEALTH_MODE" != restart-trace ] || echo stop >&9
     echo stop
     case "$TEST_HEALTH_MODE" in
@@ -258,6 +289,10 @@ stop() {
         stop-legacy) TEST_FILES_UUID=;;
         stop-overlay) TEST_FILES_UUID= TEST_STORAGE=overlay;;
         stop-pending) TEST_SPLIT_PROJECTION=REFUSE;;
+        uncleared|no-marker|still-alive)
+            action=restart
+            service_stopped || return 1;;
+
     esac
     return 0
 }
@@ -538,6 +573,32 @@ fi
                 self.assertTrue(good.stdout.startswith("stop\nopen\n"))
                 self.assertEqual(good.stdout.count("--require-enrolled-media-root=/mnt/happy-user-files"),
                                  int(not options))
+
+    def test_split_restart_only_stops_a_known_instance_and_proves_replacement(self):
+        def restart(mode, args=()):
+            return invoke("1", "17007", action="restart", transport="https", storage="mounted",
+                          files_uuid="cce37de5-d7af-43c4-a847-bd50537e242d", health_mode=mode, args=args)
+        for mode in ("no-lock", "late-lock", "missing", "failed", "duplicate", "wrong-exe", "wrong-endpoint",
+                     "extra", "bad-id", "tick", "owner", "attempt"):
+            with self.subTest(refused=mode):
+                result = restart(mode)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+        unknown = restart("", ("unrelated",))
+        self.assertEqual((unknown.returncode, unknown.stdout), (1, ""))
+        for mode in ("still-alive", "uncleared", "late-prior", "foreign", "same-process", "swapped", "lost-read", "unmarked"):
+            with self.subTest(after_stop=mode):
+                result = restart(mode)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout.splitlines().count("stop"), 1)
+                self.assertEqual(result.stdout.splitlines().count("submit"),
+                                 int(mode not in ("still-alive", "uncleared", "late-prior")))
+        for mode in ("", "no-marker", "delayed"):
+            with self.subTest(approved=mode):
+                result = restart(mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines().count("stop"), 1)
+                self.assertEqual(result.stdout.splitlines().count("submit"), 1)
+                self.assertIn("parameter|data|happy_attempt=", result.stdout)
 
     def test_restart_checks_tls_before_stop_and_again_before_registration(self):
         for layout in (dict(storage="overlay"), dict(storage="mounted"),
