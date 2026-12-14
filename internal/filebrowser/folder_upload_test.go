@@ -151,3 +151,70 @@ func TestEnrolledFolderPayloadMustVerifyBeforeCatalogPublication(t *testing.T) {
 		t.Fatalf("published corrupt file: %+v %v", files, err)
 	}
 }
+func TestGuardedUploadRevokedDuringStaging(t *testing.T) {
+	a := access("owner", "epoch", "session")
+	b := fb.FolderBinding{Store: testStoreID, Owner: a.OwnerID(), Epoch: a.IdentityEpoch()}
+	raw, err := fb.InitialFolderMedia(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := ft.NewStorage(image(raw), nil)
+	f, err := fb.OpenFolderMedia(disk, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	list := func(id string) fb.FolderListing {
+		t.Helper()
+		v, e := f.List(a, id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return v
+	}
+	target := func(name string) fb.FolderUploadRequest {
+		l := list("root")
+		return fb.FolderUploadRequest{Parent: "root", Name: name, ParentRevision: l.Current.Revision, Version: l.Version, Generation: l.Generation}
+	}
+	old, err := f.Upload(a, target("retained"), []byte("untouched"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("temporary")
+	req := target("incoming")
+	gate := disk.Pause(ft.PointWriteBlob)
+	defer gate.Release()
+	revoked := make(chan struct{})
+	refused := errors.New("revoked")
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.UploadGuarded(a, req, body, fmt.Sprintf("%x", sha256.Sum256(body)), func(commit func() error) error {
+			select {
+			case <-revoked:
+				return refused
+			default:
+				return commit()
+			}
+		})
+		done <- err
+	}()
+	reached(t, gate.Reached)
+	close(revoked)
+	gate.Release()
+	if err := <-done; !errors.Is(err, refused) {
+		t.Fatal("guard did not reject:", err)
+	}
+	l := list("root")
+	_, blobs := disk.Snapshot()
+	if len(l.Items) != 1 || l.Items[0] != old || len(blobs) != 1 {
+		t.Fatal("stage escaped or original changed")
+	}
+	for _, v := range blobs {
+		if string(v) != "untouched" {
+			t.Fatal("retained bytes changed")
+		}
+	}
+	if _, e := f.Upload(a, target("incoming"), body); e != nil {
+		t.Fatal("abandoned stage blocked future copy", e)
+	}
+}

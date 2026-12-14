@@ -7,7 +7,8 @@ import vm from "node:vm";
 
 // Exercise the shipping script with in-memory responses. No provider or socket.
 const origin="https://happy.example";
-const imported=(data,status=201,redirected=false,url=origin+"/api/cloud-storage/alipan-open/import")=>({
+const revision="a".repeat(64),review={folder:"approved",revision};
+const imported=(data,status=201,redirected=false,url=origin+"/api/cloud-storage/alipan-open/import-reviewed")=>({
   ok:status>=200&&status<300,status,redirected,url,json:async()=>structuredClone(data)
 });
 const source=fs.readFileSync(new URL("../internal/server/regional_assets/workspace.js",import.meta.url),"utf8");
@@ -26,7 +27,7 @@ class Element {
 }
 
 for(const mode of ["download","import","empty","missing","timestamp-only","wrong-name","wrong-version",
-  "wrong-id","wrong-length","bad-body","redirect","stale","late","late-import"]) {
+  "wrong-id","wrong-length","bad-body","redirect","stale","late","late-import","old-server","wrong-revision","moved-target","relinked"]) {
   test("Alipan official reviewed row: "+mode,async()=>{
     const root=new Element("main"), body=new Element("body"), notice=new Element("p");
     body.append(root);body.append(notice);
@@ -41,12 +42,19 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
     const prefix="/api/cloud-storage/alipan-open/";
     const fetch=async(url,init)=>{
       if(url==="/api/state")return reply({sessionStamp:"owned-session"});
-      if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",revision:3},version:2,generation:1,children:[]});
-      if(url===prefix+"status")return reply({available:true,connected:true,authorized:true,folder:"approved"});
+      if(mode==="moved-target"&&url.startsWith("/api/files/folders?parent=")){
+        const child={id:"d-"+"c".repeat(32),name:"Original",revision:1,parent:"root"};
+        if(url.endsWith("=root"))return reply({current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[child]});
+        return reply({current:{...child,parent:"d-"+"e".repeat(32)},version:3,generation:1,children:[]});
+      }
+      if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
+      if(url===prefix+"status")return reply({available:true,connected:true,authorized:true,
+        officialAlipanReadRevision:mode==="old-server"?undefined:mode==="wrong-revision"?"bad":revision,folder:"approved"});
       if(url===prefix+"list")return reply({coverage:"authorized-subset",entries:[mode==="empty"?{...file,bytes:undefined}:file]});
       if(init.method!=="POST")return reply({available:false,active:false,state:"idle"});
       sent.push([url,JSON.parse(init.body),init.headers["X-Happy-Session"]]);
-      if(url===prefix+"import")return imported({id:"f-"+"2".repeat(32),revision:1,trashed:false,name:file.name,bytes:file.bytes,sha256:digest});
+      if(mode==="relinked")return {ok:false,status:412,redirected:false,url:origin+url,json:async()=>({code:"alipan_import_review_changed"})};
+      if(url===prefix+"import-reviewed")return imported({id:"f-"+"2".repeat(32),revision:1,trashed:false,name:file.name,bytes:file.bytes,sha256:digest});
       const headers={
         "X-Happy-Alipan-ID":mode==="wrong-id"?"other":file.id,
         "X-Happy-Alipan-Version":mode==="wrong-version"?"ali-v1."+"b".repeat(64):file.version,
@@ -67,7 +75,25 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
         return node;
       }}},{contextCodeGeneration:{strings:false,wasm:false}});
     await action("browse").click();
-    if(mode==="missing"||mode==="timestamp-only"){
+    if(mode==="old-server"||mode==="wrong-revision"){
+      assert.ok(action("download"));
+      assert.equal(action("import-choose"),undefined);
+      assert.deepEqual(sent,[]);
+    }else if(mode==="moved-target"){
+      await action("import-choose").click();
+      await root.all().find(n=>n.textContent==="Original").click();
+      assert.equal(action("import-confirm"),undefined);
+      assert.deepEqual(sent,[]);
+    }else if(mode==="relinked"){
+      await action("import-choose").click();
+      const confirm=action("import-confirm");
+      await confirm.click();
+      await confirm.click();
+      assert.deepEqual(sent.map(([url,input])=>[url,input.review]),[[prefix+"import-reviewed",review]]);
+      assert.equal(action("import-choose"),undefined);
+      assert.equal(action("import-confirm"),undefined);
+      assert.equal(root.all().some(n=>n.textContent?.startsWith("importSuccess")),false);
+    }else if(mode==="missing"||mode==="timestamp-only"){
       assert.ok(root.all().some(node=>node.textContent===file.name));
       assert.equal(action("download"),undefined);
       assert.equal(action("import-choose"),undefined);
@@ -79,7 +105,7 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
       assert.deepEqual(sent,[]);
       if(mode==="late-import")await action("browse").click();
       await confirm.click();
-      assert.deepEqual(sent,mode==="late-import"?[]:[[prefix+"import",{selected:file,
+      assert.deepEqual(sent,mode==="late-import"?[]:[[prefix+"import-reviewed",{review,selected:file,
         destination:{parent:"root",name:file.name,parentRevision:3,version:2,generation:1},confirm:true},"owned-session"]]);
     }else{
       await action("download").click();
@@ -104,10 +130,10 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
     const reply=(data,status=200,redirected=false)=>({ok:status===200,status,redirected,json:async()=>data});
     const prefix="/api/cloud-storage/alipan-open/",calls=[];
     const disconnected={available:true,connected:false,folder:"approved"};
-    const connected={...disconnected,connected:true,authorized:true};
+    const connected={...disconnected,connected:true,authorized:true,officialAlipanReadRevision:revision};
     const fetch=async(url,init)=>{
       if(url==="/api/state")return reply({sessionStamp:"owned-session"});
-      if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",revision:3},version:2,generation:1,children:[]});
+      if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
       if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
       const op=url.slice(prefix.length);
       calls.push(op);
@@ -128,12 +154,12 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
         return reply(disconnected,200,mode==="redirect");
       }
       if(op==="list"&&mode!=="list")return reply({coverage:"authorized-subset",entries:[file]});
-      if(op==="import"&&mode.startsWith("import-")&&mode!=="import-success"){
+      if(op==="import-reviewed"&&mode.startsWith("import-")&&mode!=="import-success"){
         const item={id:"f-"+"2".repeat(32),revision:1,trashed:false,name:file.name,bytes:file.bytes,sha256:"b".repeat(64)};
         if(mode==="import-200")return imported(item,200);
         if(mode==="import-202")return imported(item,202);
         if(mode==="import-forwarded")return imported(item,201,true);
-        if(mode==="import-foreign")return imported(item,201,false,"https://other.example"+prefix+"import");
+        if(mode==="import-foreign")return imported(item,201,false,"https://other.example"+prefix+"import-reviewed");
         if(mode==="import-wrong-target")return imported(item,201,false,origin+prefix+"list");
         if(mode==="import-no-url")return imported(item,201,false,"");
         if(mode==="import-lost")throw Error();
@@ -141,7 +167,7 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
         if(mode==="import-extra")return reply({code:"cloud_storage_operation_refused",error:"other"},409);
         return reply({code:"cloud_storage_operation_refused"},mode==="import-denied"?403:409,mode==="import-redirect");
       }
-      if(op==="import")return imported({id:"f-"+"2".repeat(32),revision:1,trashed:false,name:file.name,bytes:file.bytes,sha256:"b".repeat(64)});
+      if(op==="import-reviewed")return imported({id:"f-"+"2".repeat(32),revision:1,trashed:false,name:file.name,bytes:file.bytes,sha256:"b".repeat(64)});
       if(op==="download"&&mode==="new-list")await action("browse").click();
       return reply({code:mode==="other-conflict"?"other":"cloud_storage_operation_refused"},mode==="forbidden"?403:409);
     };
@@ -157,7 +183,7 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
       if(mode!=="import-detached")await confirm.click();
       if(mode!=="import-success")assert.equal(pane().all().some(n=>n.textContent?.startsWith("importSuccess")),false);
       const expected=["status","list"];
-      if(mode!=="import-detached")expected.push("import");
+      if(mode!=="import-detached")expected.push("import-reviewed");
       if(["import-expired","import-repeat","import-retarget","import-rebrowse","import-pending","import-changed","import-unreadable"].includes(mode))expected.push("status");
       if(mode==="import-rebrowse")expected.push("list");
       assert.deepEqual(calls,expected);
@@ -179,7 +205,7 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
     const original=action("download");
     if(mode!=="list")await original.click();
     const expected=["status","list"];
-    if(mode==="prior-receipt")expected.push("import");
+    if(mode==="prior-receipt")expected.push("import-reviewed");
     if(mode!=="list")expected.push("download");
     if(!["other-conflict","forbidden","new-list"].includes(mode))expected.push("status");
     if(["superseded","new-list"].includes(mode))expected.push("list");
@@ -228,13 +254,13 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
   const fetch=async(url,init)=>{
    if(url==="/api/state")return reply({sessionStamp:"owned"});
    if(url==="/api/files/folders?parent=root"&&mode==="detached")calls.push("stale-chooser");
-   if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",revision:3},version:2,generation:1,children:[]});
+   if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
    if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
    const op=url.slice(prefix.length);
    const data=init.body&&JSON.parse(init.body);
    calls.push(op);
    assert.equal(init.headers["X-Happy-Session"],"owned");
-   if(op==="status")return reply({available:true,connected,folder,...connected&&{authorized:true}});
+   if(op==="status")return reply({available:true,connected,folder,...connected&&{authorized:true,officialAlipanReadRevision:revision}});
    if(op==="begin")return reply({folder,url:"https://openapi.alipan.com/oauth/authorize?state="+state});
    if(op==="complete"){
     if(mode==="wrong-folder")return reply({code:"cloud_storage_operation_refused"},409);
@@ -254,8 +280,8 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
      return bytes.buffer;
     }};
    }
-   if(op==="import"){
-    assert.deepEqual(data,{selected:row,destination:{parent:"root",name:row.name,parentRevision:3,version:2,generation:1},confirm:true});
+   if(op==="import-reviewed"){
+    assert.deepEqual(data,{review,selected:row,destination:{parent:"root",name:row.name,parentRevision:3,version:2,generation:1},confirm:true});
     if(mode==="conflict")return reply({code:"files_conflict"},409);
     return imported({id:"f-"+"2".repeat(32),revision:1,trashed:false,name:row.name,bytes:5,sha256:createHash("sha256").update("first").digest("hex")});
    }
@@ -308,7 +334,7 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
   assert.ok(pane().all().some(n=>n.textContent?.startsWith(mode==="conflict"?"importCheck":"importSuccess")));
   await button("disconnect").click();
   await old.click();
-  assert.deepEqual(calls,["status","status","begin","complete","status","list","download","import","disconnect","status"]);
+  assert.deepEqual(calls,["status","status","begin","complete","status","list","download","import-reviewed","disconnect","status"]);
   assert.ok(button("authorize"));
  });
 }
@@ -323,19 +349,19 @@ for(const mode of ["ack","invalid-folder","missing-grant","lost","still-connecte
   const button=label=>pane().all().find(n=>n.tag==="button"&&n.textContent===label);
   const prefix="/api/cloud-storage/alipan-open/",calls=[];
   const reply=(value,status=200,redirected=false)=>({ok:status===200,status,redirected,json:async()=>value});
-  const off={available:true,connected:false,folder:"approved"},on={...off,connected:true,authorized:true};
+  const off={available:true,connected:false,folder:"approved"},on={...off,connected:true,authorized:true,officialAlipanReadRevision:revision};
   const file={id:"owned",kind:"binary",name:"one.txt",bytes:5,version:"ali-v1."+"a".repeat(64)};
   let release,started;
   const paused=new Promise(done=>{started=done;});
   const pause=()=>new Promise(done=>{release=done;started();});
   const fetch=async(url,init)=>{
    if(url==="/api/state")return reply({sessionStamp:"owned"});
-   if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",revision:3},version:2,generation:1,children:[]});
+   if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
    if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
    const op=url.slice(prefix.length);
    calls.push(op);
    if(op==="list")return reply({coverage:"authorized-subset",entries:[file]});
-   if(op==="import"){
+   if(op==="import-reviewed"){
     if(mode==="lost-import")throw Error();
     if(mode==="pending-import")await pause();
     return imported({id:"f-"+"2".repeat(32),revision:1,trashed:false,name:file.name,bytes:file.bytes,sha256:"b".repeat(64)});
@@ -369,7 +395,7 @@ for(const mode of ["ack","invalid-folder","missing-grant","lost","still-connecte
    await browse.click();await button("importChoose").click();
    pending=button("importConfirm").click();
    if(mode==="pending-import")await paused;else await pending;
-   expected.push("list","import");
+   expected.push("list","import-reviewed");
   }
   if(mode==="detached")disconnect.remove();
   const run=disconnect.click();
@@ -447,7 +473,7 @@ for(const mode of ["authorized-elsewhere","current","unreadable","pending","othe
    calls.push(op);
    if(op==="status"){
     if(calls.length===1)return reply(off);
-    if(mode==="authorized-elsewhere")return reply({...off,connected:true,authorized:true});
+    if(mode==="authorized-elsewhere")return reply({...off,connected:true,authorized:true,officialAlipanReadRevision:revision});
     if(mode==="missing-authorized")return reply({...off,connected:true});
     if(mode==="pending")return reply({...off,awaiting:true});
     if(mode==="other-folder")return reply({...off,folder:"other"});
@@ -502,7 +528,7 @@ for(const mode of ["authorized","expired","still-pending","other-folder","displa
    if(op==="begin")return reply({url,folder:off.folder});
    if(op!=="status"||init.method)throw Error();
    if(calls.length===1)return reply(mode==="malformed"?{...pending,unexpected:"other"}:pending);
-   if(mode==="authorized")return reply({...off,connected:true,authorized:true});
+   if(mode==="authorized")return reply({...off,connected:true,authorized:true,officialAlipanReadRevision:revision});
    if(mode==="other-folder")return reply({...off,folder:"other"});
    if(mode==="lost")throw Error();
    if(mode==="changed")return reply({...off,authorized:true});
@@ -554,24 +580,24 @@ for(const mode of ["confirmed-first","reverse","refresh","lost","unknown-before-
     const digest=i=>"SHA-256 "+saved(i).sha256;
     const prefix="/api/cloud-storage/alipan-open/",calls=[],posted=[];
     const reply=v=>({ok:true,status:200,redirected:false,json:async()=>structuredClone(v)});
-    const on={available:true,connected:true,authorized:true,folder:"approved"};
+    const on={available:true,connected:true,authorized:true,officialAlipanReadRevision:revision,folder:"approved"};
     let release,started,committed=0;
     const waiting=new Promise(done=>{started=done;});
     const fetch=async(url,init)=>{
       if(url==="/api/state")return reply({sessionStamp:"owned-session"});
-      if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",revision:3+committed},version:2+committed,generation:1,children:[]});
+      if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",name:"root",parent:"",revision:3+committed},version:2+committed,generation:1,children:[]});
       if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
       const op=url.slice(prefix.length);
       calls.push(op);
       if(op==="status")return reply(calls.length===1||mode==="reconnected"?on:{available:true,connected:false,folder:on.folder});
       if(op==="list")return reply({coverage:"authorized-subset",entries:files});
       if(op==="disconnect")return reply({disconnected:true});
-      if(op!=="import")throw Error(op);
+      if(op!=="import-reviewed")throw Error(op);
       const input=JSON.parse(init.body);
       const i=files.findIndex(f=>f.id===input.selected.id);
       posted.push(i);
       // Delay delivery only. The next selector sees the already advanced local tree.
-      assert.deepEqual(input,{selected:files[i],destination:{parent:"root",name:files[i].name,parentRevision:3+committed,version:2+committed,generation:1},confirm:true});
+      assert.deepEqual(input,{review,selected:files[i],destination:{parent:"root",name:files[i].name,parentRevision:3+committed,version:2+committed,generation:1},confirm:true});
       committed++;
       if(!i&&["reverse","refresh","lost","disconnect","reconnected","retarget"].includes(mode)){
         await new Promise(done=>{release=done;started();});
@@ -613,7 +639,7 @@ for(const mode of ["confirmed-first","reverse","refresh","lost","unknown-before-
         await button("disconnect").click();release();await run;
         assert.equal(has(digest(0)),false);
         assert.equal(has("importCheck"),mode==="disconnect");
-        assert.deepEqual(calls,["status","list","import","disconnect","status"]);return;
+        assert.deepEqual(calls,["status","list","import-reviewed","disconnect","status"]);return;
       }
       if(mode==="refresh")await button("browse").click();
       if(mode==="retarget")await choose(1);else await save(1);

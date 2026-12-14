@@ -193,7 +193,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if provider == cloudstorage.OfficialAlipanProvider {
 		switch action {
-		case "list", "begin", "complete", "download", "disconnect", "import":
+		case "list", "begin", "complete", "download", "disconnect", "import", "import-reviewed":
 		default:
 			problem(w, 404, "not_found")
 			return
@@ -405,7 +405,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.regionalBaiduUpload(w, r, p, c, action == "upload/commit")
 		return
 	}
-	if provider == "baidu" && action == "import-reviewed" {
+	if (provider == "baidu" || provider == cloudstorage.OfficialAlipanProvider) && action == "import-reviewed" {
 		s.regionalSingleImport(w, r, p, provider, c)
 		return
 	}

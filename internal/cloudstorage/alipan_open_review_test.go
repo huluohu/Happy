@@ -24,7 +24,7 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 	for _, route := range []string{"import", "download"} {
 		changes := []string{"stable", "renamed", "replaced", "between-pages", "after-list", "after-link", "link-valid", "link-at-expiry", "link-expired", "after-body", "no-hash", "no-time", "wrong-account", "wrong-scope", "missing-review", "disconnected"}
 		if route == "import" {
-			changes = append(changes, "grant-valid", "grant-at-expiry", "grant-expired", "grant-after-save", "reauthorized")
+			changes = append(changes, "grant-valid", "grant-at-expiry", "grant-expired", "grant-after-save", "reauthorized", "review-revoked", "review-relinked", "review-once")
 		}
 		for _, change := range changes {
 			t.Run(route+"/"+change, func(t *testing.T) {
@@ -215,7 +215,7 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 				if change == "disconnected" {
 					c.Disconnect(owner)
 				}
-				if change == "reauthorized" {
+				if change == "reauthorized" || change == "review-relinked" {
 					reconnect = func() {
 						c.Disconnect(owner)
 						next, err := c.Begin(owner)
@@ -238,6 +238,50 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 						grantNow = grantEnd
 					}
 					return nil
+				}
+				if strings.HasPrefix(change, "review-") {
+					review := AlipanImportReview{Folder: c.folder, Revision: c.Status(owner).OfficialAlipanReadRevision}
+					if len(review.Revision) != 64 || c.Status("other").OfficialAlipanReadRevision != "" {
+						t.Fatal("wrong owner revision")
+					}
+					if _, err := c.BindAlipanImport("other", review); err == nil {
+						t.Fatal("foreign owner")
+					}
+					bound, err := c.BindAlipanImport(owner, review)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if change == "review-relinked" {
+						again := reconnect
+						reconnect = nil
+						again()
+						before = calls
+						err = bound.Read(ctx, row, func(context.Context, Download, BaiduImportPublish) error { t.Fatal("replaced source"); return nil })
+						if err == nil || calls != before {
+							t.Fatal("relinked lease touched provider", calls, before)
+						}
+						return
+					}
+					var retained BaiduImportPublish
+					err = bound.Read(ctx, row, func(call context.Context, file Download, publish BaiduImportPublish) error {
+						retained = publish
+						if change == "review-revoked" {
+							c.Disconnect(owner)
+						}
+						commit := func() error { return save(call, file) }
+						first := publish(commit)
+						if publish(commit) == nil {
+							t.Fatal("repeated publication")
+						}
+						return first
+					})
+					if retained == nil || retained(func() error { t.Fatal("escaped publish"); return nil }) == nil {
+						t.Fatal("missing guard")
+					}
+					if change == "review-revoked" && (err == nil || saves != 0) || change == "review-once" && (err != nil || saves != 1) {
+						t.Fatal("wrong publication", err, saves)
+					}
+					return
 				}
 				if route == "import" {
 					e = c.WithOfficialAlipanImportSource(ctx, owner, row, save)

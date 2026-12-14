@@ -74,7 +74,9 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 		problem(w, 415, "content_type")
 		return
 	}
-	var bound *cloudstorage.ReviewedBaiduImport
+	var bound interface {
+		Read(context.Context, cloudstorage.Entry, func(context.Context, cloudstorage.Download, cloudstorage.BaiduImportPublish) error) error
+	}
 	if providerName == "baidu" && r.URL.Path == regionalPrefix+"baidu/import-reviewed" {
 		// An old client uses the original strict /import schema. The reviewed
 		// route never accepts that body or falls back to the current lease.
@@ -96,6 +98,28 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 		bound, err = c.BindBaiduImport(p.Session, wire.Review)
 		if err != nil {
 			problem(w, http.StatusPreconditionFailed, "baidu_import_review_changed")
+			return
+		}
+		in.Selected, in.Destination, in.Confirm = wire.Selected, wire.Destination, wire.Confirm
+	} else if providerName == cloudstorage.OfficialAlipanProvider && r.URL.Path == regionalPrefix+"alipan-open/import-reviewed" {
+		var wire struct {
+			Selected    cloudstorage.Entry              `json:"selected"`
+			Destination fb.FolderUploadRequest          `json:"destination"`
+			Confirm     bool                            `json:"confirm"`
+			Review      cloudstorage.AlipanImportReview `json:"review"`
+		}
+		if !decodeFrontendTLS(w, r, &wire) {
+			return
+		}
+		c, ok := provider.(*cloudstorage.BrowserConnection)
+		if !ok {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		var err error
+		bound, err = c.BindAlipanImport(p.Session, wire.Review)
+		if err != nil {
+			problem(w, http.StatusPreconditionFailed, "alipan_import_review_changed")
 			return
 		}
 		in.Selected, in.Destination, in.Confirm = wire.Selected, wire.Destination, wire.Confirm
@@ -147,7 +171,19 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 		if s.runningBuildAuthority(r, p) != 200 || call.Err() != nil {
 			return cloudstorage.ErrScope
 		}
-		localFailure = s.gateway.WithEnrolledFolderMedia(call, p, func(v *fb.FolderMedia, a fb.Access) error {
+		mediaCtx := call
+		if bound != nil && providerName == cloudstorage.OfficialAlipanProvider {
+			// Keep the request deadline and local owner authority. A provider
+			// disconnect during staging must still allow private stage cleanup;
+			// the original call and grant are checked again by publish.
+			mediaCtx = ctx
+		}
+		localFailure = s.gateway.WithEnrolledFolderMedia(mediaCtx, p, func(v *fb.FolderMedia, a fb.Access) error {
+			if bound != nil && providerName == cloudstorage.OfficialAlipanProvider {
+				var uploadErr error
+				imported, uploadErr = v.UploadGuarded(a, in.Destination, file.Data, file.SHA256, publish)
+				return uploadErr
+			}
 			commit := func() error {
 				var uploadErr error
 				imported, uploadErr = v.Upload(a, in.Destination, file.Data)
@@ -168,7 +204,11 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 	}
 	if bound != nil {
 		e = bound.Read(ctx, in.Selected, consume)
-		if errors.Is(e, cloudstorage.ErrScope) && s.runningBuildAuthority(r, p) == http.StatusOK {
+		if providerName == cloudstorage.OfficialAlipanProvider && errors.Is(e, cloudstorage.ErrAlipanReviewChanged) && s.runningBuildAuthority(r, p) == http.StatusOK {
+			problem(w, http.StatusPreconditionFailed, "alipan_import_review_changed")
+			return
+		}
+		if providerName == "baidu" && errors.Is(e, cloudstorage.ErrScope) && s.runningBuildAuthority(r, p) == http.StatusOK {
 			problem(w, http.StatusPreconditionFailed, "baidu_import_review_changed")
 			return
 		}

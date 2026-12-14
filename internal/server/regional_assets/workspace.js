@@ -44,7 +44,14 @@
           failure.read115Refused=detail?.code==="cloud_storage_operation_refused"&&Object.keys(detail).length===1;
         } catch { /* Neither a generic conflict nor a transport error establishes expiry. */ }
       }
-      if(provider==="alipan-open"&&(action==="list"||action==="download"||action==="import")&&r.status===409&&!r.redirected){
+      if(provider==="alipan-open"&&action==="import-reviewed"&&r.status===412&&r.redirected===false&&
+          r.url===window.location.origin+"/api/cloud-storage/alipan-open/import-reviewed"){
+        try {
+          const detail=await r.json();
+          failure.aliReviewChanged=detail?.code==="alipan_import_review_changed"&&Object.keys(detail).length===1;
+        } catch { /* Never infer the fate of a copy from a malformed response. */ }
+      }
+      if(provider==="alipan-open"&&(action==="list"||action==="download"||action==="import-reviewed")&&r.status===409&&!r.redirected){
         try {
           const problem=await r.json();
           failure.alipanReadRefused=problem?.code==="cloud_storage_operation_refused"&&Object.keys(problem).length===1;
@@ -2033,6 +2040,10 @@
     const alipanPending = status => status?.available===true&&status.connected===false&&status.awaiting===true&&
       typeof status.folder==="string"&&/^[A-Za-z0-9_-]{1,192}$/.test(status.folder)&&status.folder!=="root"&&
       Object.keys(status).every(key=>["available","connected","folder","awaiting"].includes(key));
+    const aliReviewFor = s => s?.available===true&&s.connected===true&&s.authorized===true&&!s.awaiting&&
+      typeof s.folder==="string"&&/^[A-Za-z0-9_-]{1,192}$/.test(s.folder)&&s.folder!=="root"&&
+      typeof s.officialAlipanReadRevision==="string"&&/^[0-9a-f]{64}$/.test(s.officialAlipanReadRevision)?
+      {folder:s.folder,revision:s.officialAlipanReadRevision}:null;
     const readAlipanGrant = async (folder, includeConnected=false, includePending=false) => {
       try {
         const response=await req(provider,"status");
@@ -2042,12 +2053,13 @@
         if(includePending&&alipanPending(now))return now;
         if(now.connected===false&&Object.keys(now).every(key=>["available","connected","folder"].includes(key)))return now;
         if(includeConnected&&now.connected===true&&now.authorized===true&&
-           Object.keys(now).every(key=>["available","connected","folder","authorized"].includes(key)))return now;
+           (!Object.hasOwn(now,"officialAlipanReadRevision")||aliReviewFor(now))&&
+           Object.keys(now).every(key=>["available","connected","folder","authorized","officialAlipanReadRevision"].includes(key)))return now;
       } catch { /* A failed status read does not establish disconnection. */ }
     };
     // A folder can move without changing its ID. Never combine the old
     // breadcrumb with a new namespace version accepted by the import CAS.
-    const pinSingleImport=provider==="baidu"||open115;
+    const pinSingleImport=provider==="baidu"||open115||openAli;
     const importChildPin=(dir,child)=>pinSingleImport?{
       parent:dir.current.id,name:child.name,revision:child.revision,
       version:dir.version,generation:dir.generation,profile:dir.mountedMedia
@@ -2145,8 +2157,8 @@
           add(importPanel,"p",t("checking"));
         }
         try {
-          const response = await req(provider,save?"import-reviewed":"import",{
-            ...(save?{review:verifySource.review}:{}),
+          const response = await req(provider,save||copy?"import-reviewed":"import",{
+            ...(save||copy?{review:verifySource.review}:{}),
             selected:file,
             destination:{parent:folder,name:file.name,parentRevision:dir.current.revision,version:dir.version,generation:dir.generation},
             confirm:true,
@@ -2157,7 +2169,7 @@
              response.url!==window.location.origin+"/api/cloud-storage/115-open/import"))throw Error();
           // A successful fetch is not necessarily this import's creation receipt.
           if(openAli&&(response.status!==201||response.redirected!==false||
-             response.url!==window.location.origin+"/api/cloud-storage/alipan-open/import"))throw Error();
+             response.url!==window.location.origin+"/api/cloud-storage/alipan-open/import-reviewed"))throw Error();
           const item=await response.json();
           if (item.name!==file.name || item.bytes!==file.bytes || !/^[a-f0-9]{64}$/.test(item.sha256)) throw Error();
           if(save){
@@ -2205,6 +2217,16 @@
           }
           if(copy){
             if(!copy.panel.isConnected||copy.state!=="pending")return;
+            if(error?.aliReviewChanged){
+              copy.panel.remove();
+              aliCopies.splice(aliCopies.indexOf(copy),1);
+              if(generation===importLoad&&listed===pageGeneration){
+                clearCurrentView();
+                report(t("alipanOpenReadRefused"));
+                await paint();
+              }
+              return;
+            }
             setAliCopy(copy,"unconfirmed",t("importCheck"));
           }
           if(open115&&receipt.isConnected)receipt.textContent=t("importCheck");
@@ -3776,8 +3798,8 @@
                 typeof file.name!=="string" || !file.name || typeof file.version!=="string" ||
                 !/^[0-9a-f]{40}:-?[0-9]+$/.test(file.version) || !Number.isSafeInteger(size) ||
                 size<0 || size>16*1024*1024)) continue;
-              if((provider==="alipan-reference"||openAli||open115||ref115||quark) && file.id && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)
-                button(row,t("importChoose"),()=> (!(openAli||open115)||row.isConnected)&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder)).dataset.action=provider+"-import-choose";
+              if((provider==="alipan-reference"||openAli&&aliReviewFor(s)||open115||ref115||quark) && file.id && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)
+                button(row,t("importChoose"),()=> (!(openAli||open115)||row.isConnected)&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder,null,openAli?{review:aliReviewFor(s)}:null)).dataset.action=provider+"-import-choose";
               if ((!quark || file.id) && (!openAli || Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)) button(row, t("download"), async () => {
                 if (generation !== pageGeneration || ((openAli||open115)&&!row.isConnected)) return;
                 const turn=importLoad;

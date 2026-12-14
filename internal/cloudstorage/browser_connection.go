@@ -27,6 +27,8 @@ type BrowserStatus struct {
 	// Opaque selector only; an authenticated owner and the same live
 	// connection are still required to start a local scheduled import.
 	Official115ReadRevision string `json:"official115ReadRevision,omitempty"`
+	// Selector for an owner-reviewed local copy, never an OAuth credential.
+	OfficialAlipanReadRevision string `json:"officialAlipanReadRevision,omitempty"`
 
 	Official115Device   bool     `json:"official115Device,omitempty"`
 	QuarkOwnedWrite     bool     `json:"quarkOwnedWrite,omitempty"`
@@ -82,8 +84,9 @@ type BrowserConnection struct {
 }
 
 type browserLease struct {
-	baiduDisconnectRevision string
-	official115ReadRevision string
+	baiduDisconnectRevision    string
+	official115ReadRevision    string
+	officialAlipanReadRevision string
 
 	owned115PairBinding    string
 	owner                  string
@@ -229,6 +232,9 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 		if s.Connected {
 			if c.provider == Official115Provider {
 				s.Official115ReadRevision = l.official115ReadRevision
+			}
+			if c.provider == OfficialAlipanProvider && owner != "" {
+				s.OfficialAlipanReadRevision = l.officialAlipanReadRevision
 			}
 			s.BaiduGrantID = l.baiduDirectoryGrant
 			if c.provider == "baidu" && owner != "" {
@@ -393,6 +399,9 @@ func (c *BrowserConnection) Complete(ctx context.Context, owner, state, code str
 		l.expires = grant.expires
 	}
 	if c.provider == OfficialAlipanProvider {
+		var revision [32]byte
+		rand.Read(revision[:])
+		l.officialAlipanReadRevision = hex.EncodeToString(revision[:])
 		timer := time.AfterFunc(l.expires.Sub(c.clock()), func() {
 			c.mu.Lock()
 			defer c.mu.Unlock()

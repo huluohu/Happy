@@ -134,23 +134,33 @@ func (f *FolderMedia) Upload(a Access, req FolderUploadRequest, body []byte) (It
 	return f.UploadStream(a, req, io.NopCloser(bytes.NewReader(body)), int64(len(body)))
 }
 
+// UploadGuarded stages and verifies a bounded local copy outside the source
+// lock. The synchronous guard must either reject or run the terminal metadata
+// commit once. The folder writer lane spans both target CAS and publication.
+func (f *FolderMedia) UploadGuarded(a Access, req FolderUploadRequest, body []byte, digest string, publish func(func() error) error) (Item, error) {
+	if publish == nil {
+		return Item{}, failure("files_forbidden")
+	}
+	return f.uploadStream(a, req, io.NopCloser(bytes.NewReader(body)), int64(len(body)), &digest, false, publish)
+}
+
 // UploadStream accepts one declared-length body. Its bounded staging write is
 // never visible as a file until the completed payload has been checked again.
 func (f *FolderMedia) UploadStream(a Access, req FolderUploadRequest, body io.ReadCloser, size int64) (Item, error) {
-	return f.uploadStream(a, req, body, size, nil, false)
+	return f.uploadStream(a, req, body, size, nil, false, nil)
 }
 
 // UploadReviewedStream requires exact approved content in addition to the
 // ordinary folder selection and access checks. It does not enlarge the cap.
 func (f *FolderMedia) UploadReviewedStream(a Access, req FolderUploadRequest, body io.ReadCloser, size int64, digest string) (Item, error) {
-	return f.uploadStream(a, req, body, size, &digest, false)
+	return f.uploadStream(a, req, body, size, &digest, false, nil)
 }
 
 // UploadMountedMediaStream is a private-store operation. Its caller must
 // obtain the mounted profile through server-side enrollment and pin the live
 // independent volume; the supplied content description cannot grant either.
 func (f *FolderMedia) UploadMountedMediaStream(a Access, req FolderUploadRequest, body io.ReadCloser, size int64, digest string) (Item, error) {
-	return f.uploadStream(a, req, body, size, &digest, true)
+	return f.uploadStream(a, req, body, size, &digest, true, nil)
 }
 
 // ValidateMountedMediaProposal checks closed metadata shared by the one-shot
@@ -245,7 +255,7 @@ type MountedMediaCapacity interface {
 	CheckMountedMediaRoom(size int64) error
 }
 
-func (f *FolderMedia) uploadStream(a Access, req FolderUploadRequest, body io.ReadCloser, size int64, reviewedDigest *string, mounted bool) (Item, error) {
+func (f *FolderMedia) uploadStream(a Access, req FolderUploadRequest, body io.ReadCloser, size int64, reviewedDigest *string, mounted bool, publish func(func() error) error) (Item, error) {
 	s := f.store
 	p, err := s.principal(a)
 	if err != nil || !sameOwner(f.binding.Owner, f.binding.Epoch, p) {
@@ -398,7 +408,34 @@ func (f *FolderMedia) uploadStream(a Access, req FolderUploadRequest, body io.Re
 	folder.Rev++
 	n.Nodes[parent] = folder
 	n.Version++
-	if err = f.commit(a, ctx, d, next, n); err != nil {
+	if publish != nil {
+		// A refusal before publication is safe to discard. Once the terminal
+		// commit was attempted, even a failed acknowledgement is uncertain.
+		attempted := false
+		var result error
+		err = publish(func() error {
+			if attempted {
+				return failure("files_conflict")
+			}
+			attempted = true
+			result = f.commit(a, ctx, d, next, n)
+			return result
+		})
+		if !attempted {
+			held = false
+			s.release()
+			if cleanup := s.discard(sid, nil); cleanup != nil {
+				return fail()
+			}
+			if err == nil {
+				err = failure("files_forbidden")
+			}
+			return Item{}, err
+		}
+		if err != nil || result != nil {
+			return fail()
+		}
+	} else if err = f.commit(a, ctx, d, next, n); err != nil {
 		return fail()
 	}
 	return item, nil

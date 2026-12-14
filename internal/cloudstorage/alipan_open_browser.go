@@ -3,8 +3,10 @@ package cloudstorage
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -96,18 +98,18 @@ func NewOfficialAlipanBrowser(id, secret, account, drive, folder, callback, orig
 }
 
 func (c *BrowserConnection) DownloadOfficialAlipanSelection(ctx context.Context, owner string, selected Entry) (Download, error) {
-	return c.readOfficialAlipanSelection(ctx, owner, selected, nil)
+	return c.readOfficialAlipanSelection(ctx, owner, selected, nil, nil)
 }
 
 func (c *BrowserConnection) WithOfficialAlipanImportSource(ctx context.Context, owner string, selected Entry, save func(context.Context, Download) error) error {
 	if save == nil {
 		return ErrScope
 	}
-	_, err := c.readOfficialAlipanSelection(ctx, owner, selected, save)
+	_, err := c.readOfficialAlipanSelection(ctx, owner, selected, nil, save)
 	return err
 }
 
-func (c *BrowserConnection) readOfficialAlipanSelection(ctx context.Context, owner string, selected Entry, save func(context.Context, Download) error) (Download, error) {
+func (c *BrowserConnection) readOfficialAlipanSelection(ctx context.Context, owner string, selected Entry, pin *ReviewedAlipanImport, save func(context.Context, Download) error) (Download, error) {
 	const prefix = "ali-v1."
 	if c.provider != OfficialAlipanProvider || selected.Kind != KindBinary || !providerID.MatchString(selected.ID) || selected.ID == "root" || !safeName(selected.Name) ||
 		selected.Bytes < 0 || selected.Bytes > maxBinary || selected.DocumentExport != "" || !strings.HasPrefix(selected.Version, prefix) || len(selected.Version) != len(prefix)+64 {
@@ -126,6 +128,10 @@ func (c *BrowserConnection) readOfficialAlipanSelection(ctx context.Context, own
 		if save != nil {
 			c.mu.Lock()
 			original = c.lease
+			if pin != nil && (!pin.currentLocked() || original.reader != reader) {
+				c.mu.Unlock()
+				return ErrAlipanReviewChanged
+			}
 			ok := original.owned(owner) && original.reader == reader && original.ctx.Err() == nil && c.clock().Before(original.expires)
 			c.mu.Unlock()
 			if !ok {
@@ -167,4 +173,59 @@ func (c *BrowserConnection) readOfficialAlipanSelection(ctx context.Context, own
 		return Download{}, err
 	}
 	return out, nil
+}
+
+// AlipanImportReview describes the original connected view, not permission.
+type AlipanImportReview struct {
+	Folder   string `json:"folder"`
+	Revision string `json:"revision"`
+}
+
+var ErrAlipanReviewChanged = errors.New("alipan import review changed")
+
+type ReviewedAlipanImport struct {
+	c      *BrowserConnection
+	lease  *browserLease
+	owner  string
+	review AlipanImportReview
+}
+
+func (r *ReviewedAlipanImport) currentLocked() bool {
+	c, l := r.c, r.lease
+	return c.provider == OfficialAlipanProvider && r.owner != "" && c.lease == l && l.owned(r.owner) &&
+		l.reader != nil && l.ctx.Err() == nil && c.clock().Before(l.expires) &&
+		r.review.Folder != "" && r.review.Folder == c.folder && len(r.review.Revision) == 64 &&
+		subtle.ConstantTimeCompare([]byte(l.officialAlipanReadRevision), []byte(r.review.Revision)) == 1
+}
+func (c *BrowserConnection) BindAlipanImport(owner string, review AlipanImportReview) (*ReviewedAlipanImport, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.prune(c.clock())
+	r := &ReviewedAlipanImport{c, c.lease, owner, review}
+	if !r.currentLocked() {
+		return nil, ErrAlipanReviewChanged
+	}
+	return r, nil
+}
+
+// Read pins the original lease before contacting the provider and serializes
+// only terminal publication with disconnect. The caller stages outside the lock.
+func (r *ReviewedAlipanImport) Read(ctx context.Context, selected Entry, use func(context.Context, Download, BaiduImportPublish) error) error {
+	if r == nil || r.c == nil || use == nil {
+		return ErrInvalid
+	}
+	_, err := r.c.readOfficialAlipanSelection(ctx, r.owner, selected, r, func(call context.Context, file Download) error {
+		active := true
+		defer func() { r.c.mu.Lock(); active = false; r.c.mu.Unlock() }()
+		return use(call, file, func(commit func() error) error {
+			r.c.mu.Lock()
+			defer r.c.mu.Unlock()
+			if !active || commit == nil || call.Err() != nil || !r.currentLocked() {
+				return ErrAlipanReviewChanged
+			}
+			active = false
+			return commit()
+		})
+	})
+	return err
 }
