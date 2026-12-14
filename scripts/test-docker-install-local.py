@@ -21,6 +21,33 @@ IMAGE, CONTAINER = "sha256:" + "a" * 64, "b" * 64
 
 
 class InstallLocal(unittest.TestCase):
+    @patch.dict(os.environ, {}, clear=True)
+    def test_management_ports_rejected_before_engine_or_install(self):
+        def unexpected(*args, **kwargs):
+            self.fail("unsupported management port reached an installation side effect")
+
+        with patch.object(MODULE, "save_private", unexpected), patch.object(tempfile, "TemporaryDirectory", unexpected):
+            for port in (0, 1, 80, 443, 1023, 65536):
+                for mode in ({}, {"apply": True}, {"resume_start": True},
+                             {"check_owner_status": True}, {"check_owner_login": True}):
+                    with self.subTest(port=port, mode=mode), self.assertRaises(ValueError):
+                        MODULE.install(ROOT, PROJECT, port, IMAGE, execute=unexpected,
+                                       read_credentials=unexpected, execute_owner_login=unexpected, **mode)
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_supported_management_ports_reach_local_image_inspection(self):
+        class Inspected(Exception):
+            pass
+
+        def inspect(argv, *, env, timeout):
+            self.assertEqual(argv, ["docker", "image", "inspect", "--format", MODULE.IMAGE_FIELDS, IMAGE])
+            self.assertEqual(env["HAPPY_PORT"], str(port))
+            raise Inspected
+
+        for port in (1024, 16666, 65535):
+            with self.subTest(port=port), self.assertRaises(Inspected):
+                MODULE.install(ROOT, PROJECT, port, IMAGE, apply=True, execute=inspect)
+
     def scenario(self, fault="", apply=False, resume_fault=None, owner_status=None, login=None, tcp=False):
         events = []
         epoch = "2026-11-30T05:00:00.123456789Z"

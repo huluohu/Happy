@@ -139,8 +139,7 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
     require(os.getenv("HAPPY_COMPOSE_MODE", "happy-loopback-template") in ("", "happy-loopback-template"))
     require(not (check_owner_status or check_owner_login) or
             (not apply and not resume_start and not (check_owner_status and check_owner_login)))
-    require(re.fullmatch(MOUNT.PROJECT, project) and re.fullmatch(IMAGE, image) and 1 <= port <= 65535)
-    require(not check_owner_login or port >= 1024)
+    require(re.fullmatch(MOUNT.PROJECT, project) and re.fullmatch(IMAGE, image) and 1024 <= port <= 65535)
     require(expect_tcp_rule is None or check_owner_login)
     base = root / "docker-compose.yml"
     require(os.pathsep not in str(base) and "\n" not in str(base) and "\r" not in str(base))
