@@ -330,9 +330,10 @@ python3 -IB scripts/pin-docker-native.py --inspect-before-load \
 以下启动命令仅用于新部署。已登记双挂载请用[本地镜像升级](#已登记独立文件库的本地镜像升级)的双覆盖文件方式，不要直接执行 `up`。把已独立核准的
 `docker-pair.json` 和两份原名 tar 放在同一目录，`PAIR_DIR` 使用绝对路径。
 从可信发布记录取得清单 SHA-256 和完整提交号，选择 `amd64` 或 `arm64`。
-将 `LOADED_ID` 设为本地已加载镜像的完整 `sha256:…` ID，不用标签。
+**单卷新装**使用下面这段命令。将 `LOADED_ID` 设为本地已加载镜像的完整 `sha256:…` ID，不用标签。
+双挂载请跳过这段，直接使用下一节的本地引擎核对。
 
-在同版本项目目录运行，保持原项目名及单卷或双挂载的环境设置不变：
+在同版本项目目录运行，保持原项目名及单卷的环境设置不变：
 
 ```sh
 PIN="$PWD/docker-compose.local-release.yml"
@@ -348,13 +349,30 @@ docker compose -p "$PROJECT" -f docker-compose.yml -f "$PIN" config --quiet
 它不加载镜像、不连接引擎、不覆盖已有文件。覆盖文件只移除构建、固定镜像和平台、
 禁止拉取。若命令失败请勿继续。单卷初始化和启动沿用同一 `-p` 和两个 `-f`。
 
-**双挂载新装**：在导入 TLS、密码策略、登记管理员或文件库**之前**，在 Bash 中定义下面的命令。
+**双挂载新装**：采用加载前核对回执中的 `architecture` 作为 `ARCH`、`imageID` 作为 `IMAGE_ID`，
+不要按主机架构猜测，也不要用标签或清单摘要。在同版本项目目录先生成仅固定服务的覆盖文件：
+
+```bash
+PIN="$PWD/docker-compose.local-release.yml"
+python3 -IB scripts/pin-docker-native.py --pair "$PAIR_DIR/docker-pair.json" \
+  --pair-sha256 "$APPROVED_PAIR_SHA256" --revision "$SOURCE_COMMIT" \
+  --repository huluohu/Happy --arch "$ARCH" --image "$IMAGE_ID" --output "$PIN"
+```
+
+覆盖文件不会覆盖已有文件。若已生成本次核准的覆盖文件，沿用原路径，不要重复创建。
+生成覆盖文件不代表本机已有镜像。若加载回执丢失，先用下方的 `happy_split_prepare` 只读核对。
+它向选定的本地引擎按完整 ID 查询镜像，核对系统、
+架构、用户和入口，再核对归档、配置与目录。成功只说明当前可见，无法区分原来已有还是本次导入。
+未找到或读回不明确时请停止，不自动重载、拉取或换用同名标签。旧的无架构 `probe` 仅供规划；
+首次导入和后续步骤请使用下方新版函数，沿用原先独立核准的镜像与架构。
+
+在导入 TLS、密码策略、登记管理员或文件库**之前**，在 Bash 中定义下面的命令。
 把 `APPROVED_ARCHIVE_SHA256` 设为加载前核准的所选架构归档摘要，`EXPECTED_STORAGE_DIR`
 独立填写原定文件目录的规范绝对路径（不要从渲染结果复制）。项目名最多 59 个字符；
 `HAPPY_PORT` 必须是 1024–65535 的十进制整数，不加前导零。管理网段用完整落在
 `10.0.0.0/8`、`172.16.0.0/12` 或 `192.168.0.0/16` 内的规范 IPv4 网络地址和前缀长度。
 
-**下面最后一行会导入管理端证书、私钥和 CA。请先替换 `/your/private`，在当前 Bash 直接执行，勿在子 Shell 或管道里运行。**
+**下面只定义命令并进行只读核对。请在当前 Bash 直接执行，勿在子 Shell 或管道里运行。**
 
 ```bash
 _happy_split_checked() (
@@ -371,7 +389,7 @@ _happy_split_checked() (
   esac
   verify_target() {
     python3 -IB docker/check-fresh-storage.py "$PROJECT" "$phase" "$session" \
-      "$EXPECTED_STORAGE_DIR" "$IMAGE_ID" "$APPROVED_PAIR_SHA256" </dev/null
+      "$EXPECTED_STORAGE_DIR" "$IMAGE_ID" "$APPROVED_PAIR_SHA256" "$ARCH" </dev/null
   }
   checked=$(verify_target) || exit 1
   compose=(docker --host "${checked%% *}" compose -p "$PROJECT" -f docker-compose.yml -f "$PIN")
@@ -418,7 +436,7 @@ happy_split_initial_tls() {
     < "$1/management-tls.json") || return 1
   [[ $app =~ ^[0-9]+:[0-9]+$ ]] || return 1
   proof=$(python3 -IB docker/check-fresh-storage.py "$PROJECT" record "$happy_split_session" \
-    "$EXPECTED_STORAGE_DIR" "$IMAGE_ID" "$APPROVED_PAIR_SHA256" </dev/null) || return 1
+    "$EXPECTED_STORAGE_DIR" "$IMAGE_ID" "$APPROVED_PAIR_SHA256" "$ARCH" </dev/null) || return 1
   _happy_split_ca save "$1" "$proof" "$expected" "$app"
 }
 _happy_split_ca() {
@@ -461,10 +479,16 @@ happy_split_resume_ca() {
 }
 set +x
 set +a
-happy_split_prepare && happy_split_initial_tls /your/private
+happy_split_prepare
 ```
 
-上面最后一行先只读核对配置、覆盖文件、归档和本地 Docker。首份写入前还会检查私有目录（规范绝对路径、0700）、回执名未占用和两份当前用户的 0600 普通文件。
+**仅当上一步成功、确认要继续新装时**，在同一 Bash 中替换下方目录并执行。此步会导入管理端证书、私钥和 CA。
+
+```bash
+happy_split_initial_tls /your/private
+```
+
+首份写入前还会检查私有目录（规范绝对路径、0700）、回执名未占用和两份当前用户的 0600 普通文件。
 请勿设置 `DOCKER_HOST`
 或 `DOCKER_CONTEXT`。当前 Bash 保留本次核准的本地端点、引擎标识、项目名及首次成功导入后的卷创建时间，不要导出或手动填写。
 按上文顺序从 `management-tls.json` 开始，首次导入前必须没有同名应用卷或项目容器

@@ -11,6 +11,7 @@ import sys
 
 storage = runpy.run_path(str(Path(__file__).with_name("upgrade-storage-local.py")))
 need = storage["need"]
+IMAGE_FIELDS = '[{{json .Id}},{{json .Config.User}},{{json .Os}},{{json .Architecture}},{{json .Config.Entrypoint}}]'
 FIELDS = ('{{json .Name}} {{json .Driver}} {{json .Scope}} {{json (not .Options)}} '
           '{{json (index .Labels "com.docker.compose.project")}} '
           '{{json (index .Labels "com.docker.compose.volume")}} {{json .CreatedAt}}')
@@ -35,8 +36,18 @@ def media_selection(directory, image, pair):
         os.close(fd)
 
 
-def verify(project, phase, session, execute=storage["run"], *, selection):
+def verify_image(raw, image, arch):
+    # This is an observation, not evidence that any particular load succeeded.
+    need(0 < len(raw) <= 1024 and storage["PAIR"].IMAGES.fullmatch(image)
+         and arch in ("amd64", "arm64")
+         and storage["PAIR"].read_json(raw) == [image, "10001:10001", "linux", arch, ["/usr/local/bin/happy"]],
+         "local_image_not_confirmed")
+
+
+def verify(project, phase, session, execute=storage["run"], *, selection, arch=None):
     need(storage["PROJECT"].fullmatch(project) and phase in ("probe", "first", "record", "next", "reconcile"), "invalid_project_or_phase")
+    # The old probe remains available for planning without a loaded image.
+    need((arch is None and phase == "probe") or arch in ("amd64", "arm64"), "expected_approved_architecture")
     docker, env = storage["docker_connection"](execute)
 
     def call(*args):
@@ -49,6 +60,10 @@ def verify(project, phase, session, execute=storage["run"], *, selection):
     observed = f"{docker[-1]} {engine}:{digest} {project}:{media}"
     target = session.rpartition(" ")[0] if phase in ("next", "reconcile") else session
     need(target == ("" if phase == "probe" else observed), "installation_target_changed")
+    if arch is not None:
+        # media_selection checked this full config ID before any image lookup.
+        image = selection[1]
+        verify_image(call("image", "inspect", "--format", IMAGE_FIELDS, image), image, arch)
     volume = project + "_happy_data"
     if phase in ("probe", "first", "reconcile"):
         # Never infer absence from a failed inspect. Include stopped containers.
@@ -80,7 +95,14 @@ def verify(project, phase, session, execute=storage["run"], *, selection):
 
 if __name__ == "__main__":
     try:
-        need(len(sys.argv) == 7, "expected_project_phase_session_storage_image_pair")
-        print(verify(*sys.argv[1:4], selection=sys.argv[4:]))
+        if len(sys.argv) == 7 and sys.argv[2] == "probe":
+            print("Planning only: local image not checked.", file=sys.stderr)
+            arch = None
+        elif len(sys.argv) == 8 and sys.argv[7] in ("amd64", "arm64"):
+            arch = sys.argv[7]
+        else:
+            sys.exit("Stopped: append the approved architecture (amd64 or arm64) from "
+                     "pin-docker-native.py --inspect-before-load. Do not infer it from this host.")
+        print(verify(*sys.argv[1:4], selection=sys.argv[4:7], arch=arch))
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, OSError, subprocess.SubprocessError, RecursionError):
         sys.exit("Stopped: verify local Engine, fresh project, image and both storage roots. Never initialize an existing installation.")

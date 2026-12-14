@@ -1,4 +1,5 @@
 """No daemon: exercise the real local context guard with synthetic transport."""
+import json
 import os
 from pathlib import Path
 import runpy
@@ -11,10 +12,12 @@ socket = "unix:///var/run/docker.sock"
 engine = b"local-engine-1"
 legacy_session = socket + " " + engine.decode() + " owned"
 session = socket + " " + engine.decode() + ":fixture owned:9:2"
+image = "sha256:" + "a"*64
+picked_image = ("/owned", image, "b"*64)
 
 
 class FreshProject(unittest.TestCase):
-    def run_case(self, phase, fault="", token=session, **kw):
+    def run_case(self, phase, fault="", token=session, arch="amd64", **kw):
         calls = []
 
         def execute(argv, env, timeout):
@@ -28,6 +31,21 @@ class FreshProject(unittest.TestCase):
                 if fault == "unknown":
                     return b""
                 return b"local-engine-2" if fault == "switch" and len(calls) > 2 else engine
+            if args[0] == "image":
+                self.assertIsNotNone(arch)
+                self.assertEqual(args, ["image", "inspect", "--format", guard["IMAGE_FIELDS"], image])
+                if fault == "missing":
+                    raise subprocess.CalledProcessError(1, argv)
+                if fault == "timeout":
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                fields = [image, "10001:10001", "linux", "arm64" if fault == "arm" else "amd64",
+                          ["/usr/local/bin/happy"]]
+                for i, bad in enumerate(("sha256:" + "c"*64, "0:0", "windows", "arm64", ["/elsewhere"])):
+                    if fault == f"field-{i}":
+                        fields[i] = bad
+                raw = json.dumps(fields).encode() + b"\n"
+                return {"empty": b"", "invalid": b"{", "multiple": raw + raw,
+                        "oversize": raw + b" "*4096, "nested": json.dumps([fields]).encode()}.get(fault, raw)
             if args[0] == "ps":
                 if args[-1] == "volume=owned_happy_data":
                     return b"other" if fault == "attached" else b""
@@ -45,9 +63,34 @@ class FreshProject(unittest.TestCase):
                                      "DOCKER_CONTEXT": "other" if fault == "context" else "",
                                      "COMPOSE_PROJECT_NAME": "other", "HAPPY_PORT": "1"}, clear=True):
             if kw:
-                return guard["verify"]("owned", phase, token, execute, **kw)
+                return guard["verify"]("owned", phase, token, execute, arch=arch, **kw)
             with patch.dict(guard["verify"].__globals__, media_selection=lambda *_: ("fixture", "9:2")):
-                return guard["verify"]("owned", phase, token, execute, selection=())
+                return guard["verify"]("owned", phase, token, execute, arch=arch, selection=picked_image)
+
+    def test_image_must_be_visible_on_the_selected_engine(self):
+        marker = session + " 2026-01-01T00:00:00Z"
+        self.assertEqual(self.run_case("probe", "missing", "", arch=None), session)
+        self.assertEqual(self.run_case("first", "arm", arch="arm64"), socket)
+        for phase, token in (("probe", ""), ("first", session), ("record", session),
+                             ("next", marker), ("reconcile", marker)):
+            for fault in ("missing", "timeout", "empty", "invalid", "multiple", "oversize", "nested",
+                          "field-0", "field-1", "field-2", "field-3", "field-4", "switch"):
+                with self.subTest(phase=phase, fault=fault), self.assertRaises((ValueError, subprocess.SubprocessError)):
+                    self.run_case(phase, fault, token)
+            for arch in ("", "x86_64", "linux/amd64", "arm64", None):
+                if phase != "probe" or arch is not None:
+                    with self.subTest(phase=phase, arch=arch), self.assertRaises(ValueError):
+                        self.run_case(phase, token=token, arch=arch)
+
+    def test_legacy_invocation_is_not_readiness(self):
+        import sys
+        for phase in ("first", "record", "next", "reconcile"):
+            result = subprocess.run([sys.executable, "-IB", guard["__file__"], "owned", phase, session,
+                                     *picked_image], env={"PATH": "/nonexistent"}, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            self.assertIn(b"--inspect-before-load", result.stderr)
+            self.assertIn(b"architecture", result.stderr)
 
     def test_bound_project_and_media(self):
         import tempfile
@@ -64,6 +107,9 @@ class FreshProject(unittest.TestCase):
                 return st.st_dev, st.st_ino
 
             with patch.dict(guard["storage"], host_identity=owned):
+                for ref in ("happy:latest", "sha256:abcd", "a"*64, "sha256:" + "A"*64):
+                    with self.assertRaises(ValueError):
+                        self.run_case("probe", token="", selection=(picked[0], ref, picked[2]))
                 start = self.run_case("probe", token="", selection=picked)
                 self.assertEqual(self.run_case("first", token=start, selection=picked), socket)
                 proof = self.run_case("record", token=start, selection=picked)
@@ -97,10 +143,11 @@ class FreshProject(unittest.TestCase):
     def test_guide_guards_actual_import_and_preserves_input(self):
         guide = (Path(__file__).resolve().parents[1] / "docs/docker.md").read_text()
         start = "_happy_split_checked() ("
-        wrapper = start + guide.split(start, 1)[1].split("happy_split_prepare &&", 1)[0]
+        wrapper = start + guide.split(start, 1)[1].split("\nhappy_split_prepare\n```", 1)[0]
         for name in ("management-tls.json", "management-ca.pem"):
             wrapper = wrapper.replace('< "$dir/' + name + '"', "<<< sample")
             wrapper = wrapper.replace('< "$1/' + name + '"', "<<< sample")
+        self.assertNotIn("/your/private", wrapper)
         transport = r"""
         cat() { echo receiver; }
         sha256sum() { echo fake; }
@@ -134,6 +181,7 @@ class FreshProject(unittest.TestCase):
             return "$receipt"
           fi
           if [[ "$2" == docker/check-fresh-storage.py ]]; then
+            [[ "$9" == amd64 ]] || exit 12
             if [[ "$4" == probe ]]; then echo 'unix:///var/run/docker.sock engine-1 owned:9:2'; return 0; fi
             [[ "$5" == "unix:///var/run/docker.sock engine-1 owned:9:2"* ]] || exit 6
             if [[ "$4" == record ]]; then echo "$5 timestamp"; return "$record"; fi
@@ -187,7 +235,7 @@ class FreshProject(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         guide = (root / "docs/docker.md").read_text()
         start = "_happy_split_checked() ("
-        wrapper = start + guide.split(start, 1)[1].split("happy_split_prepare &&", 1)[0]
+        wrapper = start + guide.split(start, 1)[1].split("\nhappy_split_prepare\n```", 1)[0]
         script = wrapper + r"""
         PROJECT=owned; happy_split_session=fixture
         cat() { echo receiver; }
