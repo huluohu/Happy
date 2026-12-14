@@ -742,6 +742,9 @@ func run() error {
 		}
 		return checkManagementHealth(*listen)
 	}
+	if !validServiceFolderMountArgs(flag.CommandLine, os.Args[1:]) {
+		return fmt.Errorf("invalid_service_storage_arguments")
+	}
 	if e := serviceMount.check(flag.CommandLine, *data); e != nil {
 		return e
 	}
