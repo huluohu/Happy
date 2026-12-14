@@ -193,7 +193,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if provider == cloudstorage.OfficialAlipanProvider {
 		switch action {
-		case "list", "begin", "complete", "download", "disconnect", "import", "import-reviewed":
+		case "list", "begin", "complete", "download", "download-pinned", "disconnect", "import", "import-reviewed":
 		default:
 			problem(w, 404, "not_found")
 			return
@@ -661,7 +661,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(file.Data)
 	case "download-reviewed", "download-pinned":
 		// This route never accepts the legacy ID-only download contract.
-		if provider != cloudstorage.Official115Provider {
+		if provider != cloudstorage.Official115Provider && !(provider == cloudstorage.OfficialAlipanProvider && action == "download-pinned") {
 			problem(w, 404, "not_found")
 			return
 		}
@@ -697,6 +697,24 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ctx := r.Context()
+		if provider == cloudstorage.OfficialAlipanProvider {
+			pin, err := downloader.BindAlipanImport(p.Session, cloudstorage.AlipanImportReview{Folder: folder, Revision: revision})
+			if err != nil {
+				s.regionalAfterProvider(w, r, p, err)
+				return
+			}
+			file, err := pin.Download(ctx, cloudstorage.Entry{ID: selected.ID, Name: selected.Name, Kind: selected.Kind, Version: selected.Version, Bytes: *selected.Bytes})
+			defer clear(file.Data)
+			if !s.regionalAfterProvider(w, r, p, err) {
+				return
+			}
+			if !pin.Active() || ctx.Err() != nil {
+				problem(w, http.StatusConflict, "cloud_storage_operation_refused")
+				return
+			}
+			writeAlipanAttachment(w, file)
+			return
+		}
 		var pinned *cloudstorage.Official115ScheduledRead
 		if action == "download-pinned" {
 			// Reuse the original lease guard, without creating a schedule. The
@@ -750,10 +768,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			if !s.regionalAfterProvider(w, r, p, err) {
 				return
 			}
-			w.Header().Set("X-Happy-Alipan-Version", file.Entry.Version)
-			w.Header().Set("X-Happy-Alipan-ID", file.Entry.ID)
-			w.Header().Set("X-Happy-Alipan-Name", url.PathEscape(file.Entry.Name))
-			writeRegionalAttachment(w, file)
+			writeAlipanAttachment(w, file)
 			return
 		}
 		var in struct {
@@ -798,6 +813,13 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "not_found")
 	}
 }
+func writeAlipanAttachment(w http.ResponseWriter, file cloudstorage.Download) {
+	w.Header().Set("X-Happy-Alipan-Version", file.Entry.Version)
+	w.Header().Set("X-Happy-Alipan-ID", file.Entry.ID)
+	w.Header().Set("X-Happy-Alipan-Name", url.PathEscape(file.Entry.Name))
+	writeRegionalAttachment(w, file)
+}
+
 func writeRegionalAttachment(w http.ResponseWriter, file cloudstorage.Download) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Entry.Name}))

@@ -125,7 +125,7 @@ func (c *BrowserConnection) readOfficialAlipanSelection(ctx context.Context, own
 			return ErrScope
 		}
 		var original *browserLease
-		if save != nil {
+		if save != nil || pin != nil {
 			c.mu.Lock()
 			original = c.lease
 			if pin != nil && (!pin.currentLocked() || original.reader != reader) {
@@ -206,6 +206,25 @@ func (c *BrowserConnection) BindAlipanImport(owner string, review AlipanImportRe
 		return nil, ErrAlipanReviewChanged
 	}
 	return r, nil
+}
+
+// Download uses the same reviewed owner, directory and exact ephemeral reader
+// as a local copy. No local publication or additional provider scope is used.
+func (r *ReviewedAlipanImport) Download(ctx context.Context, selected Entry) (Download, error) {
+	if r == nil || r.c == nil {
+		return Download{}, ErrInvalid
+	}
+	return r.c.readOfficialAlipanSelection(ctx, r.owner, selected, r, nil)
+}
+
+// Active rechecks the original lease before the server emits an attachment.
+func (r *ReviewedAlipanImport) Active() bool {
+	if r == nil || r.c == nil {
+		return false
+	}
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	return r.currentLocked()
 }
 
 // Read pins the original lease before contacting the provider and serializes

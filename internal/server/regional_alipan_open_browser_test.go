@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
@@ -17,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"happy.local/happy/internal/cloudstorage"
 )
 
 const alipanOpenAPIHost = "openapi.alipan.com"
@@ -42,7 +45,10 @@ func (a alipanOpenTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	return a.transport.RoundTrip(out)
 }
 
+type alipanReadBarrier struct{ started, resume chan struct{} }
+
 type ownedAlipanOpen struct {
+	bodyBarrier                                                                        atomic.Pointer[alipanReadBarrier]
 	reviewed                                                                           string
 	links                                                                              atomic.Int32
 	replaced                                                                           atomic.Bool
@@ -93,6 +99,18 @@ func configureOwnedAlipanOpen(t *testing.T, s *Server) *ownedAlipanOpen {
 			}
 			if f.movedAfterBody.Load() {
 				f.badPage.Store(true)
+			}
+			if barrier := f.bodyBarrier.Swap(nil); barrier != nil {
+				w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+				io.WriteString(w, body[:1])
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					t.Error(err)
+					return
+				}
+				close(barrier.started)
+				<-barrier.resume
+				io.WriteString(w, body[1:])
+				return
 			}
 			io.WriteString(w, body)
 			return
@@ -291,4 +309,130 @@ func runOwnedAlipanOpen(t *testing.T, f *ownedAlipanOpen, dir string, js func(st
 		t.Fatal("disconnected Alipan contacted provider", got)
 	}
 	t.Log("official Alipan UI via actual Chromium and owned HTTPS: account/scope/pagination, exact download and import, duplicate denied, no provider requests after disconnect")
+}
+
+// Both management and file transfer use owned TLS peers. No external account.
+func TestOfficialAlipanPinnedDownloadHTTPS(t *testing.T) {
+	const base = "/api/cloud-storage/alipan-open/"
+	const pinned = "download-pinned"
+	s, c, _ := deviceHTTPSFixture(t, false)
+	f := configureOwnedAlipanOpen(t, s)
+	if c.call(t, "/api/auth/mode", nil).status != 200 || c.call(t, "/api/login", map[string]string{"username": "fixture-owner", "password": "synthetic enrolled server fixture"}).status != 200 {
+		t.Fatal("owner login")
+	}
+	c.refresh(t)
+	call := func(action string, in any, status int) []byte {
+		t.Helper()
+		w := c.call(t, base+action, in)
+		if w.tls == 0 || w.status != status {
+			t.Fatalf("%s: want HTTPS %d, got %d", action, status, w.status)
+		}
+		return w.body
+	}
+	connect := func() (string, cloudstorage.Entry) {
+		t.Helper()
+		var start cloudstorage.BrowserStart
+		if json.Unmarshal(call("begin", struct{}{}, 200), &start) != nil || start.Folder != alipanOpenFolder {
+			t.Fatal("challenge")
+		}
+		u, err := url.Parse(start.URL)
+		if err != nil || u.Host != alipanOpenAPIHost || len(u.Query().Get("state")) != 43 {
+			t.Fatal("consent")
+		}
+		state := u.Query().Get("state")
+		f.consent(t, httptest.NewRequest(http.MethodGet, start.URL, nil), httptest.NewRecorder())
+		call("complete", map[string]string{"state": state, "code": "owned-" + state[:12]}, 200)
+		var st cloudstorage.BrowserStatus
+		if json.Unmarshal(call("status", nil, 200), &st) != nil || !st.Connected || st.Folder != alipanOpenFolder || len(st.OfficialAlipanReadRevision) != 64 {
+			t.Fatal("grant")
+		}
+		var cat cloudstorage.Catalog
+		if json.Unmarshal(call("list", nil, 200), &cat) != nil {
+			t.Fatal("catalog")
+		}
+		for _, row := range cat.Entries {
+			if row.ID == "owned-file" && row.Name == alipanOpenFile && row.Version != "" {
+				return st.OfficialAlipanReadRevision, row
+			}
+		}
+		t.Fatal("missing reviewed binary")
+		return "", cloudstorage.Entry{}
+	}
+	old, row := connect()
+	call("disconnect", struct{}{}, 200)
+	fresh, same := connect()
+	if old == fresh || row != same {
+		t.Fatal("expected identical listing with different authorization")
+	}
+	wire := func(revision string) map[string]any {
+		return map[string]any{"folder": alipanOpenFolder, "readRevision": revision, "selected": row}
+	}
+	request := func(revision string) *http.Request {
+		t.Helper()
+		body, err := json.Marshal(wire(revision))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest("POST", c.origin+base+pinned, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", c.origin)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("X-Happy-Session", c.stamp)
+		return req
+	}
+	check := func(req *http.Request, want int) bool {
+		resp, err := c.client.Do(req)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if err != nil || resp.TLS == nil || resp.StatusCode != want {
+			return false
+		}
+		h := resp.Header
+		if want == 200 {
+			return string(data) == alipanOpenBody && h.Get("X-Happy-Alipan-ID") == row.ID && h.Get("X-Happy-Alipan-Version") == row.Version && h.Get("X-Happy-Alipan-Name") == url.PathEscape(row.Name) && h.Get("Content-Disposition") != "" && h.Get("X-Happy-SHA256") == fmt.Sprintf("%x", sha256.Sum256(data))
+		}
+		var problem map[string]string
+		return json.Unmarshal(data, &problem) == nil && len(problem) == 1 && problem["code"] == "cloud_storage_operation_refused" && h.Get("Content-Disposition") == "" && h.Get("X-Happy-Alipan-ID") == "" && h.Get("X-Happy-Alipan-Name") == "" && h.Get("X-Happy-Alipan-Version") == "" && h.Get("X-Happy-SHA256") == ""
+	}
+	before := f.calls.Load()
+	call(pinned, row, 400)
+	call("download", wire(fresh), 400)
+	call("download-reviewed", row, 404)
+	wrong := wire(fresh)
+	wrong["folder"] = "other"
+	call(pinned, wrong, 409)
+	if !check(request(old), 409) || !check(request(""), 409) || f.calls.Load() != before {
+		t.Fatal("stale authorization reached provider or returned an attachment")
+	}
+	if !check(request(fresh), 200) || string(call("download", row, 200)) != alipanOpenBody || f.bytes.Load() != 2 {
+		t.Fatal("fresh or legacy body")
+	}
+	barrier := &alipanReadBarrier{make(chan struct{}), make(chan struct{})}
+	defer close(barrier.resume)
+	f.bodyBarrier.Store(barrier)
+	req := request(fresh)
+	done := make(chan bool, 1)
+	go func() { done <- check(req, 409) }()
+	select {
+	case <-barrier.started:
+	case <-done:
+		t.Fatal("transfer ended before owned first byte")
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing provider byte")
+	}
+	call("disconnect", struct{}{}, 200)
+	select {
+	case ok := <-done:
+		if !ok || f.bytes.Load() != 3 {
+			t.Fatal("revoked transfer escaped or retried")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("disconnect did not cancel transfer")
+	}
 }

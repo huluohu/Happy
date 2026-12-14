@@ -51,7 +51,7 @@
           failure.aliReviewChanged=detail?.code==="alipan_import_review_changed"&&Object.keys(detail).length===1;
         } catch { /* Never infer the fate of a copy from a malformed response. */ }
       }
-      if(provider==="alipan-open"&&(action==="list"||action==="download"||action==="import-reviewed")&&r.status===409&&!r.redirected){
+      if(provider==="alipan-open"&&(action==="list"||action==="download-pinned"||action==="import-reviewed")&&r.status===409&&!r.redirected){
         try {
           const problem=await r.json();
           failure.alipanReadRefused=problem?.code==="cloud_storage_operation_refused"&&Object.keys(problem).length===1;
@@ -2044,10 +2044,11 @@
       typeof s.folder==="string"&&/^[A-Za-z0-9_-]{1,192}$/.test(s.folder)&&s.folder!=="root"&&
       typeof s.officialAlipanReadRevision==="string"&&/^[0-9a-f]{64}$/.test(s.officialAlipanReadRevision)?
       {folder:s.folder,revision:s.officialAlipanReadRevision}:null;
-    const readAlipanGrant = async (folder, includeConnected=false, includePending=false) => {
+    const readAlipanGrant = async (folder, includeConnected=false, includePending=false, exactDownload=false) => {
       try {
         const response=await req(provider,"status");
         if(response.status!==200||response.redirected)return;
+        if(exactDownload&&(response.redirected!==false||response.url!==window.location.origin+"/api/cloud-storage/alipan-open/status"))return;
         const now=await response.json();
         if(now?.available!==true||typeof folder!=="string"||!folder||now.folder!==folder)return;
         if(includePending&&alipanPending(now))return now;
@@ -3800,20 +3801,36 @@
                 size<0 || size>16*1024*1024)) continue;
               if((provider==="alipan-reference"||openAli&&aliReviewFor(s)||open115||ref115||quark) && file.id && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)
                 button(row,t("importChoose"),()=> (!(openAli||open115)||row.isConnected)&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder,null,openAli?{review:aliReviewFor(s)}:null)).dataset.action=provider+"-import-choose";
-              if ((!quark || file.id) && (!openAli || Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)) button(row, t("download"), async () => {
+              if ((!quark || file.id) && (!openAli || aliReviewFor(s) && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)) button(row, t("download"), async () => {
                 if (generation !== pageGeneration || ((openAli||open115)&&!row.isConnected)) return;
                 const turn=importLoad;
                 try {
                   if(openAli){
                     const reviewed={id:file.id,name:file.name,kind:file.kind,version:file.version,bytes:size};
-                    const response=await req(provider,"download",reviewed);
-                    if(response.status!==200 || response.redirected ||
+                    const original=aliReviewFor(s);
+                    const current=()=>attachmentCurrent()&&row.isConnected&&!document.hidden;
+                    // A valid digest is not proof this tab still owns the original grant.
+                    // Never replay a click, even for a replacement in the same folder.
+                    const check=async()=>{
+                      if(!original||!current())return false;
+                      const now=await readAlipanGrant(original.folder,true,true,true);
+                      if(!current())return false;
+                      if(aliReviewFor(now)?.revision===original.revision)return true;
+                      rows.replaceChildren();
+                      if(now&&turn===importLoad&&!importPanel.children.length&&!aliCopies.length)await paint(null,now);
+                      if(generation===pageGeneration||generation+1===pageGeneration)report(t("alipanOpenReadRefused"));
+                      return false;
+                    };
+                    if(!await check()||!current())return;
+                    const response=await req(provider,"download-pinned",{folder:original.folder,readRevision:original.revision,selected:reviewed});
+                    if(response.status!==200 || response.redirected!==false ||
+                      response.url!==window.location.origin+"/api/cloud-storage/alipan-open/download-pinned" ||
                       response.headers.get("X-Happy-Alipan-ID")!==reviewed.id ||
                       response.headers.get("X-Happy-Alipan-Version")!==reviewed.version ||
                       decodeURIComponent(response.headers.get("X-Happy-Alipan-Name")||"")!==reviewed.name ||
                       response.headers.get("Content-Length")!==String(reviewed.bytes)) throw Error();
                     await saveVerified(response,reviewed.name,"application/octet-stream",
-                      ()=>attachmentCurrent()&&row.isConnected,null,null,reviewed.bytes);
+                      current,check,null,reviewed.bytes);
                     return;
                   }
                   if(open115){

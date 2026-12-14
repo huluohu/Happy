@@ -256,6 +256,9 @@ func TestOfficialAlipanReviewedSelection(t *testing.T) {
 						reconnect = nil
 						again()
 						before = calls
+						if file, err := bound.Download(ctx, row); err == nil || file.Data != nil || bound.Active() || calls != before {
+							t.Fatal("relinked download reached replacement lease")
+						}
 						err = bound.Read(ctx, row, func(context.Context, Download, BaiduImportPublish) error { t.Fatal("replaced source"); return nil })
 						if err == nil || calls != before {
 							t.Fatal("relinked lease touched provider", calls, before)
