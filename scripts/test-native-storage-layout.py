@@ -250,6 +250,21 @@ class Layout(unittest.TestCase):
             self.assertEqual(run(changed), (1, {"status": "not_verified",
                                                 "reason": "private_acl_unverified"}))
 
+    def test_cli_refuses_repeated_layout_choices_before_opening_roots(self):
+        with tempfile.TemporaryDirectory() as private:
+            state, library = (str(Path(private)/name) for name in ("state", "library"))
+            base = [sys.executable, "-IBS", str(entry), "--data", state,
+                    "--media-root", library, "--media-profile", large, "--require-data-mount"]
+            for extra in (["--media-profile=" + ordinary], ["--media-profile", large],
+                          ["--data=" + library], ["--media-root", state], ["--require-data-mount"]):
+                with self.subTest(option=extra[0].split("=")[0]):
+                    result = subprocess.run(base + extra, capture_output=True, check=False)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertIn(b"provide each input only once", result.stderr)
+                    self.assertNotIn(os.fsencode(private), result.stderr)
+            self.assertEqual(os.listdir(private), [])
+
     def test_path_rejection_before_inspection(self):
         for path in ["/", "local", "//a", "/a/", "/a/../b", "/opt", "/opt/happy/files", app]:
             with self.subTest(path=path), self.assertRaises(layout.Refused):

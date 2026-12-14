@@ -171,16 +171,28 @@ def check(data, media, profile, *, require_data_mount=False):
         return roles[0].device == roles[1].device
 
 
+class Once(argparse.Action):
+    # Never replace the operator's chosen roots or downgrade a mounted-media
+    # check to ordinary mode because another argument came later.
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            raise argparse.ArgumentError(self, "provide each input only once")
+        setattr(namespace, self.dest, True if self.nargs == 0 else value)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--data", required=True)
-    parser.add_argument("--media-root", required=True)
-    parser.add_argument("--media-profile", choices=("ordinary", "mounted-media-v1"), default="ordinary",
+    parser.add_argument("--data", required=True, action=Once)
+    parser.add_argument("--media-root", required=True, action=Once)
+    parser.add_argument("--media-profile", choices=("ordinary", "mounted-media-v1"), action=Once,
                         help="ordinary is this check's default; omit --media-profile during ordinary enrollment")
-    parser.add_argument("--require-data-mount", action="store_true",
+    parser.add_argument("--require-data-mount", nargs=0, action=Once,
                         help="portable layout only: require both exact mount points, including --data; "
                              "not an option to pass to happy folders-enroll")
     args = parser.parse_args()
+    if args.media_profile is None:
+        args.media_profile = "ordinary"
+    args.require_data_mount = bool(args.require_data_mount)
     try:
         shared = check(args.data, args.media_root, args.media_profile, require_data_mount=args.require_data_mount)
     except (OSError, ValueError, IndexError, AttributeError) as exc:
