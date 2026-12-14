@@ -402,6 +402,36 @@ class ConfigureLaunch(unittest.TestCase):
         self.assertFalse(list(self.f.app.glob(".launch-*")))
         self.assertEqual(self.f.invoke("status"), 3)
 
+    def test_enrollment_stage_blocks_grant_and_finish_but_not_revocation(self):
+        app = self.f.app
+        marker = app/".folders-enrollment-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        marker.write_bytes(b"complete")
+        self.assertEqual(self.call(*self.args).returncode, 1)
+        self.assertFalse(self.grant.exists())
+        self.assertFalse(list(app.glob(".launch-*")))
+        marker.unlink()
+        (app/"state.json.lock").touch(mode=0o600)
+        self.assertEqual(self.call(*self.args).returncode, 0)
+        original = self.grant.stat()
+        marker.symlink_to("missing")
+        finish = [*self.args[:-1], "finish-manual-start", "--grant-id",
+                  f"{original.st_dev}:{original.st_ino}"]
+        self.assertEqual(self.call(*finish).returncode, 1)
+        self.assertTrue(os.path.samestat(original, self.grant.stat()))
+        self.assertEqual(self.call(*self.args[:-1], "revoke-manual-start").returncode, 0)
+        self.assertFalse(self.grant.exists())
+        self.assertTrue(marker.is_symlink())
+
+    def test_unpublished_enrollment_blocks_staged_grant(self):
+        pending, args = self.interrupted_grant()
+        marker = self.f.app/(".folders-enrollment-"+"a"*32)
+        marker.touch(mode=0o600)
+        before = pending.lstat()
+        self.assertEqual(self.call(*args).returncode, 1)
+        self.assertTrue(os.path.samestat(before, pending.lstat()))
+        self.assertFalse(self.grant.exists())
+        self.assertTrue(marker.exists())
+
     def test_late_foreign_pending_prevents_fresh_publication(self):
         marker = '                hooks["check_start_inputs"](app, exe)\n'
         source = self.command.read_text()
@@ -620,6 +650,15 @@ class ConfigureLaunch(unittest.TestCase):
         self.assertEqual(source.count(point), 1)
         lifecycle.write_text(source.replace(point, "    assert root == Path("+repr(str(disk))+")\n"))
         return args, lock, reply, index
+
+    def test_enrollment_stage_keeps_read_only_inventory_available(self):
+        args, _, _, _ = self.stopped_library()
+        marker = self.f.app/".folders-enrollment-incomplete"
+        marker.touch()
+        result = self.call(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(marker.exists())
+        self.assertFalse(self.grant.exists())
 
     def test_inspect_stopped_library_only_for_approved_registration(self):
         args, lock, reply, index = self.stopped_library()

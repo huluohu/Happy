@@ -470,6 +470,10 @@ retain `registrationSHA256` separately for `APPROVED_REGISTRATION_SHA256`
 below. This is a digest of the new registration, not permission to restore
 or start. Omitting the receipt option keeps the original status-only result.
 If output was lost or enrollment was interrupted, preserve both directories.
+A leftover `.folders-enrollment-*` entry in the application directory
+blocks DSM start and manual launch approval, including interrupted approvals.
+Stop, withdrawal and read-only inspection remain available. Preserve the
+entry for investigation; do not remove it to force startup.
 Do not retry to obtain a digest or infer approval from an existing file.
 
 After the owner has explicitly enrolled an independent library with Happy

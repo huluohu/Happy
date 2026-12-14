@@ -91,6 +91,15 @@ class PendingWithdrawal(unittest.TestCase):
         self.assertEqual(set(os.listdir(self.app)), {"state.json", "state.json.lock"})
         self.refuse()
 
+    def test_enrollment_stage_does_not_prevent_withdrawal(self):
+        marker = self.app/".folders-enrollment-incomplete"
+        marker.touch()
+        original = self.pending.lstat()
+        command(self.args)
+        self.assertTrue(os.path.samestat(self.archive.lstat(), original))
+        self.assertFalse(self.pending.exists())
+        self.assertTrue(marker.exists())
+
     def test_ambiguous_or_active(self):
         for name in ("active", "enable", "stopped-1", ".launch-other123"):
             with self.subTest(name=name):

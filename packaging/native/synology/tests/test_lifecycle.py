@@ -1064,6 +1064,30 @@ exec /bin/sleep 40
         self.assertFalse((self.app/"worker-started").exists())
         self.assertEqual(self.invoke("status"), 3)
 
+    def test_enrollment_stage_refuses_start_and_monitor_recheck(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        marker = self.app/".folders-enrollment-incomplete"
+        marker.mkdir()
+        self.assertEqual(self.invoke("start"), 4)
+        self.assertFalse((self.app/"worker-started").exists())
+        marker.rmdir()
+        self.check_launch_change('(app/".folders-enrollment-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").touch()', after_fork=True)
+
+    def test_enrollment_stage_blocks_repeated_start_but_allows_stop(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        self.assertEqual(self.invoke("start"), 0)
+        marker = self.app/".folders-enrollment-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        marker.touch()
+        self.assertEqual(self.invoke("start"), 4)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertTrue(marker.exists())
+        self.assertEqual(self.invoke("status"), 3)
+
     def test_start_binds_grant_through_lease_acquisition(self):
         self.install()
         self.enroll()

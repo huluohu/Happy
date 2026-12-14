@@ -228,6 +228,8 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                 def unchanged():
                     check_identity()
                     names = os.listdir(directory)
+                    if not declining and registration_pin is None:
+                        hooks["require_settled_folders"](names)
                     if finish and any(n.startswith(".launch-") for n in names):
                         raise PendingGrant()
                     require("active" not in names and not any(n.startswith("stopped-") for n in names)

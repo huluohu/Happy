@@ -153,6 +153,12 @@ def launch_identity(info):
     return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
 
 
+def require_settled_folders(names):
+    # Native enrollment renames this stage away on success. Its presence
+    # can veto a launch but never authorize one. Do not follow or clear it.
+    require(not any(name.startswith(".folders-enrollment-") for name in names))
+
+
 def launch_registration(app):
     path = app/"file-folders-enrolled-v1.json"
     try:
@@ -680,6 +686,8 @@ def main(hook, pin, version, args):
         folder(app, {actor.pw_uid}, 0o700)
         if hook == "start-stop-status":
             action = args[0]
+            if action == "start":
+                require_settled_folders(os.listdir(app))
             status = service(app, action, lock, retry_stop=phase in ("STOP", ""))
             if action == "stop":
                 return 0
@@ -699,6 +707,7 @@ def main(hook, pin, version, args):
                     # The registration is optional, but a change in either
                     # direction invalidates the already selected worker argv.
                     def recheck():
+                        require_settled_folders(os.listdir(app))
                         require(launch_registration(app) == registration)
                         if "store" in observed:
                             root, snapshot = observed["store"]
