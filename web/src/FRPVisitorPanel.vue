@@ -1062,6 +1062,16 @@ async function request(
     (!clearedRole(result) || result.revision === command.revision)
   )
     throw Error("frp_clear_receipt_unconfirmed");
+  // A relay can report revoked while still masking an uncleared profile.
+  // Only a completed retirement returns a fresh, empty revoked slot.
+  if (
+    command?.action === "revoke" &&
+    (res.status !== 200 ||
+      result.state !== "revoked" ||
+      result.revision === command.revision ||
+      !clearedRole(result))
+  )
+    throw Error("frp_revoke_receipt_unconfirmed");
   // Start and stop retain the saved profile. A shared relay receipt must
   // keep the ordered pair and listener, not just the lifecycle revision.
   if (command?.action === "start" || command?.action === "stop") {

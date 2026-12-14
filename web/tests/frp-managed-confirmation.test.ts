@@ -1007,6 +1007,62 @@ test("a shared relay explicitly reviews both named services before one relay-wid
   }
 });
 
+test("relay retirement requires a fresh cleared revoke receipt, not a role observation", async (t) => {
+  const saved = {
+    state: "running", revision: rev1, relayIP: "10.42.0.6", relayPort: 18443,
+    serviceName: "camera", secondServiceName: "files",
+  };
+  const retired = { state: "revoked", revision: rev2, bindAddresses: [saved.relayIP] };
+  const cases = [
+    ["retired A", "relay", retired, 200, true],
+    ["retired B", "relay-secondary", retired, 200, true],
+    ["same revision", "relay", { ...retired, revision: rev1 }, 200, false],
+    ["empty without retirement", "relay-secondary", { state: "unconfigured", revision: rev2 }, 200, false],
+    ["ordinary stop", "relay", { ...saved, state: "stopped", revision: rev2, stoppedFromRevision: rev1 }, 200, false],
+    ["masked old profile", "relay-secondary", { ...saved, ...retired }, 200, false],
+    ["accepted only", "relay", retired, 202, false],
+  ] as const;
+  for (const [index, [name, role, receipt, status, accepted]] of cases.entries()) {
+    await t.test(name, async () => {
+      const actor = (4700 + index).toString(16).padStart(64, "0");
+      const calls: string[] = [];
+      const ui = mount(role, async (path, init) => {
+        assert.equal(path, "/api/frp-peer/" + role);
+        calls.push(init!.method!);
+        if (init?.method === "POST") {
+          assert.deepEqual(JSON.parse(String(init.body)), {
+            action: "revoke", revision: rev1, confirm: true,
+          });
+          return Response.json(receipt, { status });
+        }
+        return Response.json(calls.length > 2 ? retired : saved);
+      }, actor);
+      try {
+        await flush();
+        await ui.click("revoke");
+        await ui.click("confirm");
+        const sent = ["GET", "GET", "POST"];
+        if (accepted) {
+          assert.deepEqual(calls, sent);
+          assert.ok(!ui.get("outcome"));
+        } else {
+          assert.equal(ui.get("outcome")?.props["data-action"], "revoke");
+          assert.equal(frpOutstanding(actor, session).get(role), "revoke");
+          assert.equal(ui.get("review-outcome")?.props.disabled, true);
+          await ui.click("retry-state");
+          await ui.click("review-outcome");
+          assert.deepEqual(calls, [...sent, "GET", "GET"]);
+        }
+        assert.equal(ui.get("state")?.props["data-state"], "revoked");
+        assert.equal(frpOutstanding(actor, session).size, 0);
+      } finally {
+        ui.app.unmount();
+        frpOutstanding(actor, session).delete(role);
+      }
+    });
+  }
+});
+
 test("a changed FRP revoke scope requires a newly reviewed confirmation", async () => {
   let shared = true;
   const calls: string[] = [];
