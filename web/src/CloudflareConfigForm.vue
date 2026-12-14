@@ -27,9 +27,10 @@ const props = defineProps<{
   state: State;
   blocked: boolean;
   currentState: () => State | null;
+  savedDraft?: symbol;
 }>();
 const emit = defineEmits<{
-  preview: [proposal: CloudflareProposal];
+  preview: [proposal: CloudflareProposal, draftId: symbol];
   change: [];
 }>();
 const t = computed(() => cloudflareConfigText[props.locale]);
@@ -52,6 +53,32 @@ const baseline = ref(JSON.stringify(draft)),
   replacement = shallowRef<{ discard: () => void; keep: () => void } | null>(
     null,
   );
+let submitted: { id: symbol; version: number } | undefined;
+watch(
+  () => props.savedDraft,
+  (id) => {
+    if (!id || submitted?.id !== id || !props.active || composing.value) return;
+    const version = submitted.version;
+    submitted = undefined;
+    const current = props.currentState();
+    if (!current || current.version !== version) return;
+    try {
+      // Advance only the baseline, never replace the editable fields.
+      const raw = payload();
+      original.value = cloudflareProposal(raw, raw, current.services).after;
+      baseline.value = JSON.stringify(draft);
+    } catch {
+      // A different live target still requires explicit reselection.
+    }
+  },
+);
+watch(
+  [() => props.active, () => props.state.identityVersion, composing],
+  () => {
+    submitted = undefined;
+  },
+  { flush: "sync" },
+);
 const dirty = computed(() => JSON.stringify(draft) !== baseline.value);
 const rows = computed(() =>
   props.state.services.filter((s) => Object.hasOwn(s, "cloudflareDNS")),
@@ -69,6 +96,7 @@ const blocked = computed(
 watch(
   draft,
   () => {
+    submitted = undefined;
     replacement.value = null;
     error.value = "";
     invalid.value = "";
@@ -133,6 +161,7 @@ function load(spec: Spec | null, current = props.currentState()) {
       : null;
     if (spec && !live) throw Error();
     const row = live ? decodeCloudflareDNSSpec(toRaw(live)) : null;
+    submitted = undefined;
     original.value = row;
     Object.assign(
       draft,
@@ -262,7 +291,9 @@ async function preview(event?: Event) {
     return;
   }
   try {
-    emit("preview", cloudflareProposal(raw, original.value, current.services));
+    const proposal = cloudflareProposal(raw, original.value, current.services);
+    submitted = { id: Symbol(), version: current.version + 1 };
+    emit("preview", proposal, submitted.id);
   } catch {
     error.value = "stale";
   }

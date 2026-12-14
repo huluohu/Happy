@@ -3366,6 +3366,7 @@ async function cancelCloudflareOperationReview(
   }, current);
 }
 interface CloudflareConfigOwner {
+  draftId: symbol;
   proposal: CloudflareProposal;
   version: number;
   identity: number;
@@ -3377,6 +3378,7 @@ interface CloudflareConfigOwner {
 }
 const cloudflareConfigReview = shallowRef<CloudflareConfigOwner | null>(null);
 const cloudflareConfigReceipt = ref("");
+const cloudflareSavedDraft = shallowRef<symbol>();
 let rootCancellationGeneration = 0;
 let rootCancellationOwner: object | null = null;
 function cloudflareConfigState(): State | null {
@@ -3472,7 +3474,10 @@ watch(
   },
   { flush: "sync" },
 );
-async function previewCloudflareConfig(proposal: CloudflareProposal) {
+async function previewCloudflareConfig(
+  proposal: CloudflareProposal,
+  draftId: symbol,
+) {
   if (cloudflareConfigBlocked.value) return;
   const s = cloudflareConfigState();
   if (!s) return;
@@ -3484,6 +3489,7 @@ async function previewCloudflareConfig(proposal: CloudflareProposal) {
     return;
   }
   const c: CloudflareConfigOwner = {
+    draftId,
     proposal: detached,
     version: s.version,
     identity: s.identityVersion ?? 0,
@@ -6597,9 +6603,35 @@ async function execute() {
       confirm: true,
     });
     if (!workspace.accepts(ticket)) return;
-    if (!acceptServiceReceipt([job])) errorCode.value = "outcome_unknown";
+    const accepted = acceptServiceReceipt([job]);
+    if (!accepted) errorCode.value = "outcome_unknown";
     executingReceipt.value = "";
     await refresh();
+    // A matching configuration alone never settles an ambiguous submission.
+    if (
+      cloudflareOwned &&
+      cf &&
+      accepted &&
+      job.status === "succeeded" &&
+      job.actor === approved.actor &&
+      workspace.accepts(ticket)
+    ) {
+      const s = cloudflareConfigState();
+      const result = lastServiceResult.value;
+      if (
+        s &&
+        s.sessionStamp === cf.session &&
+        s.ownerStamp === cf.owner &&
+        s.identityVersion === cf.identity &&
+        s.version === cf.version + 1 &&
+        result?.outcome === "succeeded" &&
+        result.receipt.planId === cf.planId
+      ) {
+        const saved = serviceReceiptJob(result.receipt, s.jobs);
+        if (saved?.status === "succeeded" && saved.actor === approved.actor)
+          cloudflareSavedDraft.value = cf.draftId;
+      }
+    }
   } catch (e) {
     if (!workspace.accepts(ticket)) return;
     const unknown =
@@ -11402,6 +11434,7 @@ onUnmounted(() => {
             :state="state"
             :locale="prefs.locale"
             :blocked="cloudflareConfigBlocked"
+            :saved-draft="cloudflareSavedDraft"
             :current-state="cloudflareConfigState"
             @preview="previewCloudflareConfig"
             @change="invalidateCloudflareConfig"

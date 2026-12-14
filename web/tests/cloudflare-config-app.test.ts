@@ -18,7 +18,11 @@ const cf = JSON.parse(
 ).services[0];
 function setup(
   mode: "success" | "unknown" = "success",
-  options: { services?: any[]; preview?: (p: any) => any } = {},
+  options: {
+    services?: any[];
+    preview?: (p: any) => any;
+    afterSave?: (state: any) => Promise<void>;
+  } = {},
 ) {
   let state = {
     ...structuredClone(original),
@@ -73,6 +77,7 @@ function setup(
           jobs: [job],
           runtime: { [approved.after.name]: "ddns_cloudflare_locked" },
         };
+        await options.afterSave?.(state);
         return job;
       }
       if (path === "cancel") return { cancelled: true };
@@ -251,3 +256,85 @@ test("actual App owner stamp change destroys old draft and rejects old review be
   assert.equal(h.id("cf-config-name").value, "");
   assert.equal(r.plan.value, null);
 });
+
+for (const edit of [false, true]) {
+  test(`confirmed ${edit ? "edit" : "create"} becomes the baseline of the next independent DDNS review`, async (t) => {
+    const { h, calls } = setup("success", { services: edit ? [cf] : [] });
+    const m = h.mount("App.vue");
+    t.after(() => m.app.unmount());
+    await flush();
+    const r = m.exposed.value.testState;
+    r.navigate("ddns");
+    await flush();
+    if (edit) {
+      await click(h.id("cf-config-edit-cloud-home"));
+      await set(h.id("cf-config-content"), "192.0.2.5");
+      await click(h.id("cf-config-preview"));
+    } else await fill(h);
+    await Promise.all([r.execute(), r.execute()]);
+    await flush();
+    assert.equal(r.lastServiceResult.value.outcome, "succeeded");
+    assert.equal(calls.filter((c) => c.path === "preview").length, 1);
+    await set(h.id("cf-config-content"), "192.0.2.9");
+    await click(h.id("cf-config-preview"));
+    assert.equal(calls.filter((c) => c.path === "preview").length, 2);
+    assert.equal(
+      r.plan.value.before.cloudflareDNS.content,
+      edit ? "192.0.2.5" : cf.cloudflareDNS.content,
+    );
+    assert.equal(r.plan.value.after.cloudflareDNS.content, "192.0.2.9");
+    assert.equal(r.plan.value.before.enabled, edit);
+    assert.equal(calls.filter((c) => c.path === "execute").length, 1);
+    assert.equal(
+      calls.some((c) => /cloudflare|fixture/.test(c.path)),
+      false,
+    );
+  });
+}
+
+for (const fault of [
+  "lost",
+  "missing job",
+  "different job",
+  "different target",
+  "draft rewritten",
+  "newer version",
+  "different session",
+]) {
+  test(`DDNS does not adopt the saved baseline after ${fault}`, async (t) => {
+    const { h, calls } = setup("success", {
+      afterSave: async (state) => {
+        if (fault === "lost") throw Error("lost after save");
+        if (fault === "missing job") state.jobs = [];
+        if (fault === "different job")
+          state.jobs = [{ ...state.jobs[0], id: "d".repeat(48) }];
+        if (fault === "different target")
+          state.services[0].cloudflareDNS.recordId = "d".repeat(32);
+        if (fault === "draft rewritten") {
+          await set(h.id("cf-config-content"), "192.0.2.6");
+          await set(h.id("cf-config-content"), cf.cloudflareDNS.content);
+        }
+        if (fault === "newer version") state.version++;
+        if (fault === "different session") state.sessionStamp = "e".repeat(64);
+      },
+    });
+    const m = h.mount("App.vue");
+    t.after(() => m.app.unmount());
+    await flush();
+    const r = m.exposed.value.testState;
+    r.navigate("ddns");
+    await flush();
+    await fill(h);
+    await r.execute();
+    await flush();
+    assert.equal(calls.filter((c) => c.path === "execute").length, 1);
+    if (fault === "different session") {
+      assert.equal(h.id("cf-config-name").value, "");
+    } else {
+      assert.equal(r.state.value.services[0].name, "new-dns");
+      await set(h.id("cf-config-content"), "192.0.2.9");
+      await click(h.id("cf-config-preview"));
+      assert.equal(calls.filter((c) => c.path === "preview").length, 1);
+    }
+  });
+}
