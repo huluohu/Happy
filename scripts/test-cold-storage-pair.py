@@ -423,6 +423,12 @@ class UpgradePinnedStorage(unittest.TestCase):
                 else:
                     self.assertNotIn("liveRoots", json.loads(output.getvalue()))
 
+    def test_upgrade_requires_original_compose_volume_generation(self):
+        for mode in ("standard", "apply"):
+            for fault in ("foreign_project", "foreign_role", "unknown_birth", "after_stop", "before_start"):
+                with self.subTest(mode=mode, fault=fault):
+                    self.exercise(mode, phase="roots", fault=fault)
+
     def test_upgrade_retains_both_live_roots(self):
         for mode in ("standard", "apply"):
             for fault in ("source_root_changed", "target_root_changed"):
@@ -649,7 +655,15 @@ class UpgradePinnedStorage(unittest.TestCase):
                 return json.dumps([{"Id": tagged if op[2] == tag else op[2], "Os": "linux", "Architecture": arch,
                                     "Config": {"User": t.UID, "Entrypoint": ["/usr/local/bin/happy"]}}]).encode()
             if op[:2] == ["volume", "inspect"]:
+                labels = {"com.docker.compose.project": "old" if fault == "foreign_project" else project,
+                          "com.docker.compose.volume": "other" if fault == "foreign_role" else "happy_data"}
+                created = "2026-11-12T07:08:09.000000001+08:00"
+                if fault == "unknown_birth":
+                    created = "2026-11-12T07:08:09"
+                if (fault == "after_stop" and "stop" in changes) or (fault == "before_start" and "create" in changes):
+                    created = "2026-11-12T07:08:09.000000002+08:00"
                 return json.dumps([{"Name": app["Name"], "Driver": "local", "Scope": "local",
+                                    "Labels": labels, "CreatedAt": created,
                                     "Mountpoint": app["Source"], "Options": None}]).encode()
             if op[:2] == ["network", "inspect"]:
                 changed = case == "late-network" or (phase == "pending" and fault == "network")
@@ -795,7 +809,17 @@ class UpgradePinnedStorage(unittest.TestCase):
                         self.assertIn("storage_upgrade_refused_or_unverified: " + fault, error.getvalue())
                     if fault in ("source_root_changed", "target_root_changed"):
                         self.assertIn("application_volume_identity_changed", error.getvalue())
-                    if fault == "target_root_changed":
+                    if fault in ("foreign_project", "foreign_role", "unknown_birth", "after_stop", "before_start"):
+                        self.assertIn("application_volume_changed", error.getvalue())
+                    if fault == "after_stop":
+                        self.assertEqual(changes, ["stop"])
+                        self.assertEqual((current, status), (source, "exited"))
+                        save.assert_not_called()
+                    elif fault == "before_start":
+                        self.assertEqual(changes, ["stop", "backup", "verified"] + (["tag"] if standard else []) + ["create"])
+                        self.assertEqual((current, status), (target, "created"))
+                        self.assertEqual([r.args[1] for r in save.call_args_list], ["intent.json", "start-pending.json"])
+                    elif fault == "target_root_changed":
                         self.assertEqual(changes, ["stop", "backup", "verified"] + (["tag"] if standard else []) + ["create", "start"])
                         self.assertEqual((current, status), (target, "running"))
                         self.assertEqual([r.args[1] for r in save.call_args_list], ["intent.json", "start-pending.json"])
@@ -937,6 +961,10 @@ class UpgradeBackupRefusal(unittest.TestCase):
             with self.subTest(fault=type(fault).__name__, phase=phase):
                 self.check_refusal(fault, phase, should_resume)
 
+    def test_metadata_refusal_cannot_resume_recreated_volume(self):
+        self.check_refusal(subprocess.CalledProcessError(1, ["docker", "container", "ls"]),
+                           "metadata", False, volume_case="after-refusal")
+
     def test_upgrade_rejects_nonstandard_app_volume_before_stopping(self):
         for volume_case in ("redirected", "options-missing", "different-name", "nonlocal",
                             "wrong-scope", "moved", "redirected-at-second-probe"):
@@ -992,7 +1020,10 @@ class UpgradeBackupRefusal(unittest.TestCase):
                 self.assertEqual(argv[2:], [app["Name"]])
                 volume_reads += 1
                 record = {"Name": app["Name"], "Driver": "local", "Scope": "local",
-                          "Mountpoint": app["Source"], "Options": None}
+                          "Labels": {"com.docker.compose.project": project, "com.docker.compose.volume": "happy_data"},
+                          "CreatedAt": "2026-12-01T00:00:00Z", "Mountpoint": app["Source"], "Options": None}
+                if volume_case == "after-refusal" and backup.called:
+                    record["CreatedAt"] = "2026-12-02T00:00:00Z"
                 if volume_case == "redirected" or (volume_case == "redirected-at-second-probe" and volume_reads > 1):
                     record["Options"] = {"type": "none", "o": "bind", "device": media["Source"]}
                 elif volume_case == "options-missing":
@@ -1094,8 +1125,10 @@ class UpgradeBackupRefusal(unittest.TestCase):
                     tool.upgrade(args, execute=execute)
             else:
                 expected_error = ValueError if phase in ("metadata", "changed") else type(fault)
-                with self.assertRaises(expected_error):
+                with self.assertRaises(expected_error) as caught:
                     tool.upgrade(args, execute=execute)
+                if volume_case == "after-refusal":
+                    self.assertEqual(str(caught.exception), "application_volume_changed")
         if phase in ("volume", "root"):
             self.assertEqual(volume_reads, 2 if volume_case == "redirected-at-second-probe" else 1)
             self.assertEqual(backup.call_count, 0)

@@ -276,6 +276,27 @@ def verify_application_volume(call, app):
          and volume.get("Mountpoint") == app["Source"]
          and "Options" in volume and volume["Options"] in (None, {}),
          "application_volume_changed")
+    return volume
+
+
+def upgrade_volume_generation(call, app, project):
+    # Only a live upgrade binds a creation stamp; existing read-only recovery
+    # receipts do not contain it and are never used to authorize a start.
+    volume = verify_application_volume(call, app)
+    labels, created = volume.get("Labels"), volume.get("CreatedAt")
+    need(isinstance(labels, dict) and labels.get("com.docker.compose.project") == project
+         and labels.get("com.docker.compose.volume") == "happy_data"
+         and isinstance(created, str) and re.fullmatch(
+             r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+             created), "application_volume_changed")
+    try:
+        stamp = datetime.fromisoformat(created.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("application_volume_changed") from None
+    need(stamp.year >= 1970, "application_volume_changed")
+    # Keep even sub-microsecond differences. Same-tick recreation may still
+    # be invisible, so this never substitutes for the in-container root stat.
+    return created
 
 
 def engine_timestamp(stamp):
@@ -603,10 +624,11 @@ def upgrade(args, *, execute=run):
         return image_info(old_image) == old_info and image_info(image) == (image, arch)
 
     host_stamp = host_identity(media_path)
-    def verify_app_volume():
-        verify_application_volume(call, app)
+    original_created = upgrade_volume_generation(call, app, project)
 
-    verify_app_volume()
+    def verify_app_volume():
+        need(upgrade_volume_generation(call, app, project) == original_created,
+             "application_volume_changed")
 
     def verify_network():
         network = singular(call("network", "inspect", project + "_happy_storage_management"))
@@ -681,6 +703,7 @@ def upgrade(args, *, execute=run):
             need(healthy == "starting" and time.monotonic() < deadline, "deployment_unhealthy")
             time.sleep(1)
         exclusive(cid)
+        verify_app_volume()
         need(verify_network() == deployment_network, "management_network_changed")
 
     with storage_lock(media_path, host_stamp):
@@ -711,11 +734,13 @@ def upgrade(args, *, execute=run):
             compose_for(old_image)
         engine_timestamp(started)
         options = catalog_options(verifier, verifier_sha, parent, app, media)
+        verify_app_volume()
         call("container", "stop", "--time", "15", source)
         stopped = check(source, old_image, "exited")["State"]
         need(stopped["StartedAt"] == started, "source_restarted")
         check_stop_epoch(started, stopped["FinishedAt"])
 
+        verify_app_volume()
         archive_capture_started = False
 
         def capture(argv, out, limit):
@@ -748,6 +773,7 @@ def upgrade(args, *, execute=run):
                 need(now["StartedAt"] == started and now["FinishedAt"] == stopped["FinishedAt"],
                      "source_epoch_changed")
                 exclusive(source)
+                verify_app_volume()
                 call("container", "start", source, timeout=60)
                 wait_healthy(source, old_image, network)
                 print(json.dumps({"status": "storage_upgrade_refused_source_resumed",
@@ -799,7 +825,6 @@ def upgrade(args, *, execute=run):
         new = pending["State"]
         need(new["StartedAt"] == ZERO_STARTED and new["Pid"] == 0, "replacement_already_started")
         exclusive(target)
-        verify_app_volume()
         if pinned:
             need(images_match() and engine_identity(call) == engine and verify_network() == network,
                  "pinned_deployment_changed")
@@ -813,6 +838,7 @@ def upgrade(args, *, execute=run):
                  and config["Cmd"] == old["Config"]["Cmd"], "deployment_changed")
             need(engine_identity(call) == engine and verify_network() == network
                  and image_info(tag) == (image, arch), "upgrade_preflight_changed")
+        verify_app_volume()
         call("container", "start", target, timeout=60)
         wait_healthy(target, image, network)
         return {"status": "storage_upgrade_healthy", "project": project, "port": port, "container": target}
