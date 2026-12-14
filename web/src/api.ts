@@ -1947,9 +1947,12 @@ async function ordinaryJSON<T>(
           managementErrorCode(value, response.status, strictProfile),
           response.status,
         );
-      // For STUN only this exact rejection proves the cancelled plan
-      // never became a job. Other envelopes do not settle a submission.
-      if (path === "stun/probe-execute" && value.code === "cancelled") {
+      // The STUN execution route checks cancellation and operationCapacity
+      // before admitting a job. Never interpret a generic upstream refusal
+      // or a different route's capacity error as proof of non-admission.
+      const stunCapacity = path === "stun/probe-execute" &&
+        (value.code === "capacity" || value.code === "storage_limit");
+      if (path === "stun/probe-execute" && (value.code === "cancelled" || stunCapacity)) {
         if (
           response.status !== 400 ||
           response.redirected ||
@@ -1961,6 +1964,15 @@ async function ordinaryJSON<T>(
         )
           throw new APIError("connection_unknown");
         parseWOLJSON(content, 128); // Reject duplicate JSON fields as well.
+        if (stunCapacity) {
+          if (
+            response.type !== "basic" ||
+            response.url !== location.origin + "/api/stun/probe-execute" ||
+            response.headers.get("Cache-Control") !== "no-store"
+          )
+            throw new APIError("connection_unknown");
+          throw new ManagementAPIError(value.code, response.status);
+        }
       }
       // A rejected check can expire the active console. A conflicting
       // response, redirect or another session's denial cannot do that.

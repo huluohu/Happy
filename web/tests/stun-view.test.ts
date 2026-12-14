@@ -2454,3 +2454,187 @@ test("STUN history reappears after an explicit receipt arrived during a partial 
     });
   }
 });
+
+test("STUN capacity admission releases only an exact pre-job refusal", async (t) => {
+  for (const scenario of [
+    "capacity",
+    "storage_limit",
+    "late running",
+    "changed owner",
+    "changed session",
+    "changed identity",
+    "lost",
+    "other error",
+    "no code",
+    "duplicate",
+    "extra",
+    "partial",
+    "mime",
+    "cache",
+    "redirect",
+    "wrong endpoint",
+    "wrong origin",
+    "503",
+    "429",
+    "409",
+  ] as const) {
+    await t.test(scenario, async (t) => {
+      const original = "a".repeat(64),
+        origin = "https://happy.test",
+        paths: string[] = [];
+      setExpectedSession(original);
+      const location = Object.getOwnPropertyDescriptor(globalThis, "location");
+      Object.defineProperty(globalThis, "location", {
+        value: { origin },
+        configurable: true,
+      });
+      t.after(() => {
+        setExpectedSession("");
+        if (location) Object.defineProperty(globalThis, "location", location);
+        else Reflect.deleteProperty(globalThis, "location");
+      });
+      const release = Promise.withResolvers<void>();
+      const plan = {
+        id: "1".repeat(48),
+        digest: "c".repeat(64),
+        operation: "stun.binding",
+        before: config,
+        after: config,
+        actor: "owner",
+        version: 2,
+        identityVersion: 1,
+        expires: "2099-01-01T00:00:00Z",
+      };
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init: RequestInit) => {
+          paths.push(url);
+          assert.equal(
+            new Headers(init.headers).get("X-Happy-Session"),
+            original,
+          );
+          if (url === "/api/stun/probe-preview")
+            return Response.json({
+              ...plan,
+              id: paths.length === 1 ? plan.id : "3".repeat(48),
+            });
+          assert.equal(url, "/api/stun/probe-execute");
+          assert.equal(JSON.parse(init.body as string).planId, plan.id);
+          await release.promise;
+          if (scenario === "lost") throw Error("unknown");
+          const code =
+            scenario === "storage_limit"
+              ? "storage_limit"
+              : scenario === "other error"
+                ? "outcome_unknown"
+                : "capacity";
+          const headers = new Headers({
+            "Cache-Control": scenario === "cache" ? "public" : "no-store",
+            "Content-Type":
+              scenario === "mime" ? "text/plain" : "application/json",
+          });
+          if (scenario === "partial")
+            headers.set("Content-Range", "bytes 0-1/2");
+          const response = new Response(
+            scenario === "duplicate"
+              ? '{"code":"other","code":"capacity"}'
+              : JSON.stringify(
+                  scenario === "no code"
+                    ? {}
+                    : scenario === "extra"
+                      ? { code, extra: true }
+                      : { code },
+                ) + "\n",
+            {
+              status: ["503", "429", "409"].includes(scenario)
+                ? Number(scenario)
+                : 400,
+              headers,
+            },
+          );
+          Object.defineProperties(response, {
+            url: {
+              value:
+                (scenario === "wrong origin" ? "https://other.test" : origin) +
+                (scenario === "wrong endpoint" ? "/api/execute" : url),
+            },
+            redirected: { value: scenario === "redirect" },
+            type: { value: "basic" },
+          });
+          return response;
+        },
+      );
+      const h = harness(liveAPI, undefined, {
+        components: ["./ConfigurationReview.vue"],
+        globals: { Error },
+        api: { APIError },
+      });
+      const m = h.mount("StunView.vue", {
+        active: true,
+        locale: "en",
+        blocked: false,
+        recovery: null,
+        state: {
+          version: 2,
+          identityVersion: 1,
+          canWrite: true,
+          writeBlocked: false,
+          sessionStamp: original,
+          ownerStamp: "b".repeat(64),
+          services: [structuredClone(config)],
+          jobs: [],
+        },
+      });
+      t.after(() => m.app.unmount());
+      const preview = () => click(h.id("stun-probe-" + config.name));
+      await preview();
+      await click(
+        h
+          .nodes()
+          .find(
+            (n) =>
+              n.type === "button" && n.text?.trim() === messages.en.execute,
+          )!,
+      );
+      await flush();
+      const state = m.props.state;
+      if (scenario === "changed owner") state.ownerStamp = "e".repeat(64);
+      if (scenario === "changed session") setExpectedSession("e".repeat(64));
+      if (scenario === "changed identity") state.identityVersion++;
+      if (scenario === "late running")
+        state.jobs = [
+          {
+            ...job,
+            id: "4".repeat(48),
+            service: config.name,
+            planId: plan.id,
+            digest: plan.digest,
+            version: 2,
+            status: "running",
+            stun: undefined,
+          },
+        ];
+      await flush();
+      release.resolve();
+      await flush();
+      assert.deepEqual(paths, [
+        "/api/stun/probe-preview",
+        "/api/stun/probe-execute",
+      ]);
+      if (scenario !== "capacity" && scenario !== "storage_limit") {
+        assert.ok(h.id("stun-receipt"));
+        return;
+      }
+      assert.ok(!h.nodes().some((n) => n.props.id === "stun-receipt"));
+      assert.equal(h.id("stun-error").text, messages.en.storage_limit);
+      await preview();
+      assert.ok(h.id("stun-review"));
+      assert.deepEqual(paths, [
+        "/api/stun/probe-preview",
+        "/api/stun/probe-execute",
+        "/api/stun/probe-preview",
+      ]);
+    });
+  }
+});

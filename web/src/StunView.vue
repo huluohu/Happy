@@ -614,9 +614,12 @@ async function execute() {
     // creating a job. Never release an already observed receipt or infer
     // expiry from a lost response, consumed approval or elapsed time.
     if (code === "approval_expired" && approval.jobId) return;
-    // The server checks existing jobs before rejecting a cancelled probe.
-    // A lost cancellation reply by itself is never this evidence.
-    if (probe && code === "cancelled") {
+    // Existing jobs win before either pre-admission refusal. Capacity
+    // additionally requires the transport's exact first-party 400 envelope.
+    const capacity = code === "capacity" || code === "storage_limit";
+    if (probe && (code === "cancelled" || capacity)) {
+      if (capacity && !(e instanceof APIError && "status" in e && e.status === 400))
+        return;
       if (
         enteredAPI && props.active && owner.value &&
         gate.accepts(queued, props.state.version, identityVersion ?? 0) &&
@@ -626,7 +629,7 @@ async function execute() {
       ) {
         submittedHere = undefined;
         clear();
-        error.value = "wolNotAdmitted";
+        error.value = capacity ? "storage_limit" : "wolNotAdmitted";
       }
       return;
     }
