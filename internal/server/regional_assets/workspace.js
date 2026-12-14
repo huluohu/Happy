@@ -38,7 +38,7 @@
           failure.stale115Review=detail?.code==="official115_review_changed"&&Object.keys(detail).length===1;
         } catch { /* A lost response does not prove the job was refused. */ }
       }
-      if(provider==="115-open"&&["list","download-reviewed","import"].includes(action)&&r.status===409&&!r.redirected){
+      if(provider==="115-open"&&["list","download-pinned","import"].includes(action)&&r.status===409&&!r.redirected){
         try {
           const detail=await r.json();
           failure.read115Refused=detail?.code==="cloud_storage_operation_refused"&&Object.keys(detail).length===1;
@@ -3799,9 +3799,11 @@
                     const current=()=>attachmentCurrent()&&row.isConnected;
                     const check=()=>check115Download(s,generation,current);
                     if(!await check()||!current()||document.hidden)return;
-                    const response=await req(provider,"download-reviewed",selected);
+                    const response=await req(provider,"download-pinned",{
+                      folder:s.folder,readRevision:s.official115ReadRevision,selected,
+                    });
                     if(response.status!==200 || response.redirected!==false ||
-                      response.url!==window.location.origin+"/api/cloud-storage/115-open/download-reviewed" ||
+                      response.url!==window.location.origin+"/api/cloud-storage/115-open/download-pinned" ||
                       response.headers.get("X-Happy-115-ID")!==selected.id ||
                       response.headers.get("X-Happy-115-Version")!==selected.version ||
                       decodeURIComponent(response.headers.get("X-Happy-115-Name")||"")!==selected.name ||

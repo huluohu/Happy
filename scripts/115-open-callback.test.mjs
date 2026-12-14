@@ -179,7 +179,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
         if(mode==="import-201-redirect")return {...created(),redirected:true};
         return created();
       }
-      if(action!=="download-reviewed")throw Error();
+      if(action!=="download-pinned")throw Error();
       review=JSON.parse(init.body);
       if(mode.endsWith("expired")||mode==="import-late")status=disconnected;
       if(mode==="wrong-folder")status={...disconnected,folder:"12"};
@@ -192,7 +192,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       const headers=new Map([["X-Happy-115-ID",file.id],["X-Happy-115-Version",mode==="version"?"bad":file.version],
         ["X-Happy-115-Name",mode==="name"?"other.txt":file.name],["Content-Length","3"],
         ["X-Happy-SHA256",mode==="sha256"?"a".repeat(64):createHash("sha256").update(bytes).digest("hex")]]);
-      return {...result(null),url:origin+prefix+"download-reviewed",headers,arrayBuffer:async()=>Uint8Array.from(bytes).buffer};
+      return {...result(null),url:origin+prefix+"download-pinned",headers,arrayBuffer:async()=>Uint8Array.from(bytes).buffer};
     };
     await vm.runInNewContext(source,{
       document:{body,hidden:false,createElement:create,getElementById:id=>id==="workspace"?root:feedback},
@@ -301,7 +301,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       release(created());
       await saving;
       assert.ok(show("SHA-256 "+sha("sha256"))&&show("authorize"));
-      assert.deepEqual(actions,["import","status","download-reviewed","status"]);
+      assert.deepEqual(actions,["import","status","download-pinned","status"]);
       return;
     }
     if(mode.startsWith("import-")){
@@ -332,10 +332,10 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       return;
     }
     await running;
-    assert.deepEqual(review,file);
+    assert.deepEqual(review,{folder,readRevision:connected.official115ReadRevision,selected:file});
     if(mode==="fresh"){
       assert.deepEqual(saved,[file.name]);
-      assert.deepEqual(actions,["status","download-reviewed","status"]);
+      assert.deepEqual(actions,["status","download-pinned","status"]);
       return;
     }
     assert.deepEqual(saved,[]);
@@ -344,7 +344,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
     await choose.click();
     if(confirm)await confirm.click();
     const probe=["changed","expired","device-expired","wrong-folder","old-target","import-done"].includes(mode);
-    assert.deepEqual(actions,probe?["status","download-reviewed","status"]:["status","download-reviewed"]);
+    assert.deepEqual(actions,probe?["status","download-pinned","status"]:["status","download-pinned"]);
     if(mode==="import-done")assert.ok(show("SHA-256 "+sha("sha256")));
     if(mode.endsWith("expired"))assert.ok(show(mode==="expired"?"authorize":"official115DeviceStart"));
     else {
@@ -548,7 +548,7 @@ for(const mode of ["start","stop","lost-start","lost-stop","expired-poll","hidde
 // Real loopback HTTP for the displayed folder, status and bytes. The owner
 // stays the same across a replacement grant. No real 115 account or host.
 for (const mode of ["valid","device","pre-replaced","post-replaced","post-folder","post-device",
-  "post-expired","post-missing","post-lost","post-late","post-hidden","pre-missing","pre-wrong-mode","pre-late","pre-lost","post-wrong-url","post-unknown","post-device-lost"]) {
+  "post-expired","post-missing","post-lost","post-late","post-hidden","pre-missing","pre-wrong-mode","pre-late","pre-lost","post-wrong-url","post-unknown","post-device-lost","unsupported","stale-at-dispatch"]) {
   test("115 retained download: "+mode, {timeout:8000}, async t=>{
     const folder="9007199254740993",prefix="/api/cloud-storage/115-open/";
     const status={available:true,authorized:true,connected:true,folder,official115ReadRevision:"a".repeat(64),
@@ -574,10 +574,15 @@ for (const mode of ["valid","device","pre-replaced","post-replaced","post-folder
       calls.push(action);
       if(req.method==="GET"&&action==="status")return send(status);
       if(req.method==="GET"&&action==="list")return send({coverage:"authorized-subset",entries:[file]});
-      if(req.method!=="POST"||action!=="download-reviewed"){res.writeHead(400);res.end();return;}
+      if(req.method!=="POST"||action!=="download-pinned"){res.writeHead(400);res.end();return;}
       let body="";
       for await(const chunk of req)body+=chunk;
       posted.push(JSON.parse(body));
+      if(mode==="unsupported"){res.writeHead(404);res.end();return;}
+      if(mode==="stale-at-dispatch"){
+        status.official115ReadRevision="b".repeat(64);
+        res.statusCode=409;send({code:"cloud_storage_operation_refused"});return;
+      }
       // An independent tab changes the local lease after the file was read.
       if(mode==="post-replaced")status.official115ReadRevision="b".repeat(64);
       if(mode==="post-folder")status.folder="19";
@@ -629,9 +634,9 @@ for (const mode of ["valid","device","pre-replaced","post-replaced","post-folder
     await download.click();
     const valid=mode==="valid"||mode==="device", pre=mode.startsWith("pre-");
     assert.deepEqual(saved,valid?[file.name]:[]);
-    assert.deepEqual(posted,pre?[]:[file]);
+    assert.deepEqual(posted,pre?[]:[{folder,readRevision:"a".repeat(64),selected:file}]);
     const late=mode==="post-late"||mode==="pre-late";
-    assert.deepEqual(calls,["status","list","status",...(pre?[]:["download-reviewed","status"]),
+    assert.deepEqual(calls,["status","list","status",...(pre?[]:mode==="unsupported"?["download-pinned"]:["download-pinned","status"]),
       ...(late?["list"]:[])]);
     if(late)assert.ok(!download.isConnected&&control("download")?.isConnected);
     if(mode==="post-expired")assert.ok(pane.all().some(n=>n.textContent==="authorize"));
@@ -643,6 +648,7 @@ for (const mode of ["valid","device","pre-replaced","post-replaced","post-folder
       await control("download").click();
       assert.deepEqual(saved,[file.name]);
       assert.equal(posted.length,pre?1:2);
+      assert.deepEqual(posted.at(-1),{folder,readRevision:"b".repeat(64),selected:file});
     }
   });
 }

@@ -659,20 +659,32 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(file.Data)))
 		w.Header().Set("X-Happy-SHA256", file.SHA256)
 		_, _ = w.Write(file.Data)
-	case "download-reviewed":
+	case "download-reviewed", "download-pinned":
 		// This route never accepts the legacy ID-only download contract.
 		if provider != cloudstorage.Official115Provider {
 			problem(w, 404, "not_found")
 			return
 		}
-		var selected struct {
+		type selection struct {
 			ID      string `json:"id"`
 			Name    string `json:"name"`
 			Kind    string `json:"kind"`
 			Version string `json:"version"`
 			Bytes   *int64 `json:"bytes"`
 		}
-		if !decodeFrontendTLS(w, r, &selected) {
+		var selected selection
+		var folder, revision string
+		if action == "download-pinned" {
+			var in struct {
+				Folder       string    `json:"folder"`
+				ReadRevision string    `json:"readRevision"`
+				Selected     selection `json:"selected"`
+			}
+			if !decodeFrontendTLS(w, r, &in) {
+				return
+			}
+			selected, folder, revision = in.Selected, in.Folder, in.ReadRevision
+		} else if !decodeFrontendTLS(w, r, &selected) {
 			return
 		}
 		if selected.ID == "" || selected.Name == "" || selected.Kind != cloudstorage.KindBinary || selected.Version == "" || selected.Bytes == nil || *selected.Bytes < 0 || *selected.Bytes > 16<<20 {
@@ -684,9 +696,27 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			problem(w, 404, "cloud_storage_unavailable")
 			return
 		}
-		file, e := downloader.DownloadOfficial115Selection(r.Context(), p.Session, cloudstorage.Entry{ID: selected.ID, Name: selected.Name, Kind: selected.Kind, Version: selected.Version, Bytes: *selected.Bytes})
+		ctx := r.Context()
+		var pinned *cloudstorage.Official115ScheduledRead
+		if action == "download-pinned" {
+			// Reuse the original lease guard, without creating a schedule. The
+			// ordinary selection reader retains its two catalog passes, deadline,
+			// signed-link and body checks. Never retry on a replacement connection.
+			var err error
+			pinned, err = downloader.BindOfficial115ScheduledRead(p.Session, folder, revision)
+			if err != nil {
+				s.regionalAfterProvider(w, r, p, err)
+				return
+			}
+			ctx = pinned.Guard(ctx, func() bool { return s.runningBuildAuthority(r, p) == http.StatusOK })
+		}
+		file, e := downloader.DownloadOfficial115Selection(ctx, p.Session, cloudstorage.Entry{ID: selected.ID, Name: selected.Name, Kind: selected.Kind, Version: selected.Version, Bytes: *selected.Bytes})
 		defer clear(file.Data)
 		if !s.regionalAfterProvider(w, r, p, e) {
+			return
+		}
+		if pinned != nil && !pinned.Active() {
+			problem(w, http.StatusConflict, "cloud_storage_operation_refused")
 			return
 		}
 		w.Header().Set("X-Happy-115-ID", file.Entry.ID)

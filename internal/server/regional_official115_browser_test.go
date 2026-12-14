@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
@@ -18,6 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"happy.local/happy/internal/cloudstorage"
 )
 
 const test115OfficialFolder = "9007199254740993"
@@ -44,7 +47,9 @@ func (t official115FixtureTransport) RoundTrip(in *http.Request) (*http.Response
 	return t.transport.RoundTrip(r)
 }
 
+type official115BodyBarrier struct{ started, resume chan struct{} }
 type official115OwnedFixture struct {
+	bodyBarrier                               atomic.Pointer[official115BodyBarrier]
 	calls, exchanges, bytes                   atomic.Int32
 	deviceMode                                bool
 	deviceStarts, devicePolls                 atomic.Int32
@@ -164,6 +169,17 @@ func configureOwnedOfficial115(t *testing.T, s *Server) *official115OwnedFixture
 				return
 			}
 			f.bytes.Add(1)
+			if barrier := f.bodyBarrier.Swap(nil); barrier != nil {
+				io.WriteString(w, test115OfficialBody[:1])
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					t.Error(err)
+					return
+				}
+				close(barrier.started)
+				<-barrier.resume
+				io.WriteString(w, test115OfficialBody[1:])
+				return
+			}
 			if r.URL.Path == "/scheduled-body" {
 				io.WriteString(w, test115ScheduledBody)
 				return
@@ -459,4 +475,144 @@ func runOwnedOfficial115Browser(t *testing.T, f *official115OwnedFixture, dir st
 		t.Log("115 device via actual Chromium: rendered local QR, no browser callback, canceled/expired attempts and ambiguous exchange never replayed")
 	}
 	t.Log("official 115 contract via actual Chromium, owned HTTPS only: complete direct pages, exact download/import, wrong origin and checksum refused, no provider calls after disconnect")
+}
+
+// The bytes below are served only by configureOwnedOfficial115's TLS peer.
+// Switching grants preserves the account, folder, object and provider bytes.
+func TestOfficial115PinnedDownloadHTTPS(t *testing.T) {
+	for _, device := range []bool{false, true} {
+		t.Run(fmt.Sprintf("device=%t", device), func(t *testing.T) {
+			t.Setenv("HAPPY_TEST_115_OFFICIAL_DEVICE", map[bool]string{false: "0", true: "1"}[device])
+			const base = "/api/cloud-storage/115-open/"
+			const pinned = "download-pinned"
+			const legacy = "download-reviewed"
+			s, c, _ := deviceHTTPSFixture(t, false)
+			f := configureOwnedOfficial115(t, s)
+			if c.call(t, "/api/auth/mode", nil).status != 200 || c.call(t, "/api/login", map[string]string{"username": "fixture-owner", "password": "synthetic enrolled server fixture"}).status != 200 {
+				t.Fatal("login")
+			}
+			c.refresh(t)
+			call := func(action string, in any, status int) []byte {
+				t.Helper()
+				w := c.call(t, base+action, in)
+				if w.tls == 0 || w.status != status {
+					t.Fatalf("%s: want HTTPS %d, got %d", action, status, w.status)
+				}
+				return w.body
+			}
+			connect := func() string {
+				t.Helper()
+				var start cloudstorage.BrowserStart
+				if json.Unmarshal(call("begin", struct{}{}, 200), &start) != nil || start.Folder != test115OfficialFolder {
+					t.Fatal("challenge")
+				}
+				if device {
+					f.deviceState.Store(2)
+					call("device/poll", map[string]string{"handle": start.Handle}, 200)
+				} else {
+					u, err := url.Parse(start.URL)
+					if err != nil || u.Host != "passportapi.115.com" {
+						t.Fatal("approval")
+					}
+					call("complete", map[string]string{"state": u.Query().Get("state"), "code": "owned-code"}, 200)
+				}
+				var status cloudstorage.BrowserStatus
+				if json.Unmarshal(call("status", nil, 200), &status) != nil || !status.Connected || status.Official115Device != device || len(status.Official115ReadRevision) != 64 {
+					t.Fatal("review status")
+				}
+				return status.Official115ReadRevision
+			}
+			old := connect()
+			var catalog cloudstorage.Catalog
+			if json.Unmarshal(call("list", nil, 200), &catalog) != nil || len(catalog.Entries) != 2 {
+				t.Fatal("directory listing")
+			}
+			var selected cloudstorage.Entry
+			for _, e := range catalog.Entries {
+				if e.Name == test115OfficialFile {
+					selected = e
+				}
+			}
+			if selected.ID != "51" || selected.Version == "" {
+				t.Fatal("selected entry")
+			}
+			wire := func(revision string) map[string]any {
+				return map[string]any{"folder": test115OfficialFolder, "readRevision": revision, "selected": selected}
+			}
+			call("disconnect", struct{}{}, 200)
+			fresh := connect()
+			if old == fresh {
+				t.Fatal("same revision after reconnect")
+			}
+			before := f.calls.Load()
+			call(pinned, selected, 400)
+			call(legacy, wire(fresh), 400)
+			call(pinned, wire(old), 409)
+			call(pinned, wire(""), 409)
+			wrong := wire(fresh)
+			wrong["folder"] = "12"
+			call(pinned, wrong, 409)
+			if f.calls.Load() != before {
+				t.Fatal("stale review reached provider")
+			}
+			for _, route := range []string{pinned, legacy} {
+				var payload any = selected
+				if route == pinned {
+					payload = wire(fresh)
+				}
+				if string(call(route, payload, 200)) != test115OfficialBody {
+					t.Fatal("wrong bytes")
+				}
+			}
+			if f.bytes.Load() != 2 {
+				t.Fatal("unexpected body count")
+			}
+			// Stop the grant after the first byte at the provider. Do not release
+			// a partial or completed body to the management client.
+			blocked := &official115BodyBarrier{started: make(chan struct{}), resume: make(chan struct{})}
+			f.bodyBarrier.Store(blocked)
+			defer close(blocked.resume)
+			raw, err := json.Marshal(wire(fresh))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequest("POST", c.origin+base+pinned, bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("Origin", c.origin)
+			req.Header.Set("X-Happy-Session", c.stamp)
+			done := make(chan bool, 1)
+			go func() {
+				resp, err := c.client.Do(req)
+				if err != nil {
+					done <- false
+					return
+				}
+				defer resp.Body.Close()
+				var problem struct {
+					Code string `json:"code"`
+				}
+				done <- resp.TLS != nil && resp.StatusCode == 409 && resp.Header.Get("X-Happy-115-ID") == "" && json.NewDecoder(resp.Body).Decode(&problem) == nil && problem.Code == "cloud_storage_operation_refused"
+			}()
+			select {
+			case <-blocked.started:
+			case <-done:
+				t.Fatal("download ended before first provider byte")
+			case <-time.After(5 * time.Second):
+				t.Fatal("provider did not send a byte")
+			}
+			call("disconnect", struct{}{}, 200)
+			select {
+			case ok := <-done:
+				if !ok || f.bytes.Load() != 3 {
+					t.Fatal("revoked body was not refused")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("grant retirement did not abort the in-flight read")
+			}
+		})
+	}
 }
