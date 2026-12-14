@@ -112,6 +112,24 @@ installed() {
         }'
 }
 
+# An independently approved digest can still belong to the other target.
+# Compare ELF64 little-endian identification and ET_EXEC/e_machine/e_version
+# on the held file. Keep binary bytes out of shell variables and leave the
+# descriptor offset untouched for the separate full-file approval below.
+elf_target() (
+    case "$target" in
+        linux-amd64) em='\0076' ;;
+        linux-arm64) em='\0267' ;;
+        *) exit 1 ;;
+    esac
+    expected=$(printf '\177ELF\002\001\001\002\000%b\000\001\000\000\000' "$em" | sha256sum) || exit 1
+    actual=$({
+        dd if=/proc/self/fd/3 bs=1 count=7 2>/dev/null || printf 'read failed'
+        dd if=/proc/self/fd/3 bs=1 skip=16 count=8 2>/dev/null || printf 'read failed'
+    } | sha256sum) || exit 1
+    [ "$actual" = "$expected" ]
+)
+
 fmt='%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
 inspect() (
     file="$base$1"
@@ -122,6 +140,9 @@ inspect() (
     [ "$bytes" -gt 0 ] && [ "$bytes" -le "$3" ] || exit 1
     exec 3<"$file"
     [ "$(stat -Lc "$fmt" /proc/self/fd/3)" = "$before" ] || exit 1
+    if [ "$1" = usr/sbin/happy ]; then
+        [ "$bytes" -ge 64 ] && elf_target || exit 1
+    fi
     case "$1" in
         etc/openwrt_release) release <&3 || exit 1 ;;
         etc/opkg.conf) root_config <&3 || exit 1 ;;

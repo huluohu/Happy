@@ -29,6 +29,22 @@ class InstalledIPK(unittest.TestCase):
         argv = [target, version]
         for i, name in enumerate(FILES):
             raw = ("not executable: " + name).encode()
+            if i == 0:
+                # Keep the digest correct even when a retained ELF and its pin
+                # are accidentally taken together from the other architecture.
+                amd64 = target == "linux-amd64"
+                if fault == "opposite-elf":
+                    amd64 = not amd64
+                raw = bytearray.fromhex("7f454c460201010000000000000000000200" +
+                                        ("3e00" if amd64 else "b700") + "01000000").ljust(64, b"\0")
+                if fault == "short-elf":
+                    raw = raw[:24]
+                if fault == "wrong-class":
+                    raw[4] = 1
+                if fault == "wrong-endian":
+                    raw[5] = 2
+                if fault == "wrong-type":
+                    raw[16] = 3
             if i == 1:
                 raw = (ROOT / "files/happy.init").read_bytes().ljust(init_size)
             if layout and i == 2 and fault != "old-reader":
@@ -186,6 +202,12 @@ sleep() {
     def test_init_bound(self):
         self.check(PROFILES[0], init_size=20480)
         self.check(PROFILES[0], "oversized-init", init_size=20481)
+
+    def test_retained_binary_must_match_the_installed_architecture(self):
+        for profile in PROFILES:
+            for fault in ("opposite-elf", "short-elf", "wrong-class", "wrong-endian", "wrong-type"):
+                with self.subTest(target=profile[0], fault=fault):
+                    self.check(profile, fault)
 
     def test_both_stock_targets(self):
         for profile in PROFILES:
