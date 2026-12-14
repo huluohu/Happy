@@ -357,17 +357,24 @@ func (b *boundBuffer) Write(p []byte) (int, error) {
 	}
 	return b.Buffer.Write(p)
 }
-func checkStart(p plan) error {
-	// Child inherits credentials from the verified calling thread.
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
+func validateReviewedIdentity(p plan) error {
 	if p.Format != reviewFormat || p.Identity.Format != rootsFormat ||
 		p.Identity.UID <= 0 || p.Identity.UID != os.Geteuid() || p.Identity.GID <= 0 || p.Identity.GID != os.Getegid() ||
 		!shaRE.MatchString(p.ProductSHA) || !shaRE.MatchString(p.PolicySHA) ||
 		!shaRE.MatchString(p.StateSHA) || !shaRE.MatchString(p.MarkerSHA) ||
 		separate(p.Identity.Roots) != nil {
 		return errors.New("invalid reviewed launch identity")
+	}
+	return nil
+}
+
+func checkStart(p plan) error {
+	// Child inherits credentials from the verified calling thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if err := validateReviewedIdentity(p); err != nil {
+		return err
 	}
 	paths := [3]string{p.Identity.Roots[0].Path, p.Identity.Roots[1].Path, p.Identity.Roots[2].Path}
 	now, err := identity(paths)
@@ -450,6 +457,9 @@ func checkStart(p plan) error {
 	return nil
 }
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "--check-removal-lease-as" {
+		return checkRemovalLease(args[1:])
+	}
 	if len(args) > 0 && args[0] == "--supervise-local-as" {
 		return runQNAPLocalSupervisor(args[1:], os.Stdin, os.Stdout)
 	}

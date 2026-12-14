@@ -185,7 +185,17 @@ func runQNAPLocalSupervisor(args []string, input io.Reader, output io.Writer) er
 type qnapPrepareCommand func() (*exec.Cmd, func(), error)
 
 func withQNAPLocalSupervisor(args []string, session func(*retainedQNAPWorker, qnapPrepareCommand) error) error {
-	p, err := selectSupervisorPlan(args, checkStart)
+	p, lease, err := claimReviewedPackage(args)
+	if err != nil {
+		return err
+	}
+	defer lease.dir.Close()
+	_, err = selectSupervisorPlan(args, func(current plan) error {
+		if current != p {
+			return errors.New("QNAP package review changed before inspection")
+		}
+		return checkStart(current)
+	})
 	if err != nil {
 		return err
 	}
@@ -198,6 +208,9 @@ func withQNAPLocalSupervisor(args []string, session func(*retainedQNAPWorker, qn
 	authorize := func() error {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
+		if err := lease.check(); err != nil {
+			return err
+		}
 		if err := checkSupervisorActor(args, p); err != nil {
 			return err
 		}
