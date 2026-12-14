@@ -449,6 +449,23 @@ If checks fail, treat the installation as incomplete; do not switch to the
 ordinary profile or enable a second manager as a workaround. Regenerate old
 local actor projects from approved inputs rather than editing their controls.
 
+For this disabled profile only, review
+[`disabled-install/package_routines`](disabled-install/package_routines) and
+supply its exact bytes as the vendor directory's `package_routines` input
+before running `prepare-native-pair.py --with-local-actor`. Verify its digest
+in both review records. It requires Happy’s guarded QDK 2.5.4 installer:
+`pkg_init` checks the unused target and records the parent directory identity,
+`pkg_pre_install` checks the newly claimed empty leaf, and `pkg_post_install`
+checks both identities, the reviewed payload and disabled registration.
+The removal fragment only rechecks the guarded uninstall conditions after
+successful vendor stop and remove; it does not delete files. Use exclusive
+maintenance. A refusal can leave a partial installation for inspection.
+
+You still need an independently reviewed vendor `Happy.sh` implementing
+the actual service lifecycle. Neither these routines nor the repository's
+private `Happy.sh` supplies that service. Do not use this file for the
+ordinary profile, unmodified QDK installation or an upgrade.
+
 The disabled flag does not prove a process has exited. Before using the
 explicit launcher below, verify sole custody, obtain both independent start
 approvals and check the package account and both persistent roots. The

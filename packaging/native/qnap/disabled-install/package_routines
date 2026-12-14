@@ -1,0 +1,52 @@
+# happy-qdk-disabled-install-v1
+# Happy fresh-only, disabled local actor profile. Sourced by the guarded
+# QDK 2.5.4 installer and again when it renders the removal script.
+[ -n "${happy_actor_v1-}" ] && [ -z "${happy_vendor_v1-}" ] || exit 1
+case "${SYS_CPU_ARCH-}:${happy_actor_v1%%:*}" in
+    x86_64:x86_64|arm_64:arm_64) ;;
+    *) exit 1 ;;
+esac
+
+happy_install_identity() (
+    [ -d "$1" ] && [ ! -L "$1" ] &&
+        [ "$(CDPATH= cd -P "$1" && pwd -P)" = "$1" ] || exit 1
+    /bin/stat -c '%d:%i' "$1"
+)
+
+pkg_init() {
+    [ "$#" = 0 ] && [ "$QPKG_SERVICE_PROGRAM" = Happy.sh ] &&
+        [ "$QPKG_RC_NUM" = 101 ] || exit 1
+    happy_qdk_require_fresh_target || exit 1
+    happy_install_base=$(happy_install_identity "$SYS_QPKG_INSTALL_PATH") || exit 1
+    [ -n "$happy_install_base" ] || exit 1
+    happy_install_leaf=
+}
+
+pkg_pre_install() {
+    [ "$#" = 0 ] && [ "${SYS_QPKG_SERVICE_ENABLED-}" = FALSE ] &&
+        [ -n "${happy_install_base-}" ] && [ -z "${happy_install_leaf-}" ] &&
+        [ "$SYS_QPKG_DIR" = "$SYS_QPKG_INSTALL_PATH/Happy" ] &&
+        [ "$(happy_install_identity "$SYS_QPKG_INSTALL_PATH")" = "$happy_install_base" ] || exit 1
+    happy_install_leaf=$(happy_install_identity "$SYS_QPKG_DIR") || exit 1
+    [ -n "$happy_install_leaf" ] || exit 1
+    # Guarded qinstall has claimed the new leaf, but not unpacked it yet.
+    (
+        set +f
+        [ -r "$SYS_QPKG_DIR" ] && [ -x "$SYS_QPKG_DIR" ] || exit 1
+        for entry in "$SYS_QPKG_DIR"/* "$SYS_QPKG_DIR"/.[!.]* "$SYS_QPKG_DIR"/..?*; do
+            [ ! -e "$entry" ] && [ ! -L "$entry" ] || exit 1
+        done
+    ) || exit 1
+}
+
+pkg_post_install() {
+    [ "$#" = 0 ] && [ "${SYS_QPKG_SERVICE_ENABLED-}" = FALSE ] &&
+        [ -n "${happy_install_base-}" ] && [ -n "${happy_install_leaf-}" ] &&
+        [ "$(happy_install_identity "$SYS_QPKG_INSTALL_PATH")" = "$happy_install_base" ] &&
+        [ "$(happy_install_identity "$SYS_QPKG_DIR")" = "$happy_install_leaf" ] &&
+        happy_qdk_profile_matches && happy_qdk_registry FALSE || exit 1
+}
+
+# Evaluated only by the guarded uninstaller after vendor stop and remove.
+# No application or media files are removed by these routines.
+PKG_PRE_REMOVE='happy_qdk_removal_ready && happy_qdk_links_match'

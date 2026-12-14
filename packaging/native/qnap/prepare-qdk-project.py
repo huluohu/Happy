@@ -243,6 +243,11 @@ def approved_inputs(stage, r):
     files = inputs(stage,r)
     validate_elf(files["happy"],r["qdkArch"])
     validate_hooks(files["Happy.sh"],files["package_routines"])
+    # Reject an accidental profile mismatch before qbuild. Independent
+    # approval and the runtime profile checks remain mandatory.
+    need(r["format"] == ACTOR_FORMAT or
+         not files["package_routines"].startswith(b"# happy-qdk-disabled-install-v1\n"),
+         "disabled installation routines require the local actor profile")
     # Both profiles register Happy.sh with QTS. Only the separate local
     # actor entry can rely on a retained manager and its inherited FD 3.
     expected = read_regular(Path(__file__).parent/"Happy.sh",None,LIMITS["Happy.sh"])

@@ -19,11 +19,13 @@ guard, project = builder.guard, builder.qdk
 
 
 class Activation(unittest.TestCase):
-    def stage(self, selector, actor):
+    def stage(self, selector, actor, routines=None):
         f = fixtures.ProjectFixture()
         f.setUp()
         self.addCleanup(f.doCleanups)
         f.elf(62 if selector == "x86_64" else 183)
+        if routines is not None:
+            f.put("package_routines", routines)
         if actor:
             f.put(project.ACTOR_HELPER, (f.stage / "happy").read_bytes() + b"actor")
             f.put(project.ACTOR_HOOK, (HERE / "Happy.sh").read_bytes())
@@ -35,6 +37,60 @@ class Activation(unittest.TestCase):
         files = project.approved_inputs(f.stage, review)
         roster = project.write_project(f.project, f.qpkg_dir, f.stage, files, review)
         return f, roster
+
+    def test_disabled_routines_follow_fresh_directory_through_registration(self):
+        for selector in ("x86_64", "arm_64"):
+            routines = (HERE / "disabled-install/package_routines").read_bytes()
+            with self.assertRaisesRegex(ValueError, "disabled installation"):
+                self.stage(selector, False, routines)
+            f, roster = self.stage(selector, True, routines)
+            self.assertEqual(roster["package_routines"], fixtures.digest(routines))
+            self.assertEqual((f.project / "package_routines").read_bytes(), routines)
+            cfg = (f.project / "qpkg.cfg").read_bytes()
+            registry = f.root / "qpkg.conf"
+            for fault in ("", "ordinary", "arch", "existing", "registered", "enabled",
+                          "occupied", "replaced", "base", "payload", "registry", "remove"):
+                registry.write_text("[Happy]\n" if fault == "registered" else "[Other]\n")
+                base = f.root / ("root-" + fault)
+                base.mkdir()
+                if fault == "existing":
+                    (base / "Happy").mkdir()
+                script = cfg + guard.CHECK_ROUTINE + (HERE / "fresh-install-guard.sh").read_bytes() + rb"""
+SYS_QPKG_DIR="$SYS_QPKG_INSTALL_PATH/Happy"
+SYS_EXTRACT_DIR="$SYS_QPKG_INSTALL_PATH"
+if [ "$fault" = ordinary ]; then happy_actor_v1=; fi
+if [ "$fault" = arch ]; then SYS_CPU_ARCH=other; fi
+happy_qdk_profile_matches(){ [ "$fault" != payload ]; }
+happy_qdk_registry(){ [ "$#" = 1 ] && [ "$1" = FALSE ] && [ "$fault" != registry ]; }
+""" + routines + rb"""
+call_defined_routine pkg_init
+if [ "$fault" = base ]; then
+    mv "$SYS_QPKG_INSTALL_PATH" "$SYS_QPKG_INSTALL_PATH.old" || exit 2
+    mkdir "$SYS_QPKG_INSTALL_PATH" || exit 2
+fi
+SYS_QPKG_SERVICE_ENABLED=FALSE
+if [ "$fault" = enabled ]; then SYS_QPKG_SERVICE_ENABLED=TRUE; fi
+mkdir "$SYS_QPKG_DIR" || exit 2
+if [ "$fault" = occupied ]; then touch "$SYS_QPKG_DIR/.old"; fi
+call_defined_routine pkg_pre_install
+if [ "$fault" = replaced ]; then
+    mv "$SYS_QPKG_DIR" "$SYS_QPKG_DIR.old" && mkdir "$SYS_QPKG_DIR" || exit 2
+fi
+call_defined_routine pkg_post_install
+# Same literal expansion as QDK's generated uninstall script.
+cat <<EOF_REMOVE | /bin/sh || exit 1
+happy_qdk_removal_ready(){ [ "$fault" != remove ]; }
+happy_qdk_links_match(){ return 0; }
+$PKG_PRE_REMOVE
+EOF_REMOVE
+echo checked
+"""
+                with self.subTest(selector=selector, fault=fault):
+                    run = subprocess.run(["/bin/sh"], input=script, timeout=5, capture_output=True,
+                        env={"PATH": "/bin:/usr/bin", "SYS_CPU_ARCH": selector, "fault": fault,
+                             "SYS_QPKG_CONFIG_FILE": str(registry), "SYS_QPKG_INSTALL_PATH": str(base)})
+                    self.assertEqual((run.returncode, run.stdout),
+                                     (1, b"") if fault else (0, b"checked\n"), run.stderr)
 
     def test_only_local_actor_stays_disabled_and_requires_exact_material(self):
         for selector in ("x86_64", "arm_64"):
