@@ -151,7 +151,7 @@ def payload_input(args):
     return digest, size, arch
 
 
-def held_payload(stack, target_fd, uid, gid, edges, payload):
+def held_payload(stack, target_fd, uid, gid, edges, payload, *, require_exec=False):
     digest, size, arch = payload
     directory = os.open("bin", os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
                         dir_fd=target_fd)
@@ -187,6 +187,11 @@ def held_payload(stack, target_fd, uid, gid, edges, payload):
             remaining -= len(chunk)
         need(not stream.read(1) and stamp(os.fstat(stream.fileno())) == original
              and hasher.hexdigest() == digest, "payload differs from reviewed bytes")
+        if require_exec:
+            # The executable can be its own mount. Check the descriptor we
+            # hashed, not its parent or the data and configuration volumes.
+            need(not os.fstatvfs(stream.fileno()).f_flag & os.ST_NOEXEC,
+                 "Happy executable is on a noexec mount")
     return {"member":"bin/happy", "sha256":digest, "bytes":size, "architecture":arch}
 
 
@@ -266,12 +271,12 @@ def run(review_path, digest, env, payload=None):
     return _check(review_path, digest, env, payload, None)
 
 
-def check_preview(raw, env, payload):
+def check_preview(raw, env, payload, *, require_exec=False):
     """Check unstored draft inputs; never substitute for run() at launch."""
-    return _check(None, hashlib.sha256(raw).hexdigest(), env, payload, raw)
+    return _check(None, hashlib.sha256(raw).hexdigest(), env, payload, raw, require_exec=require_exec)
 
 
-def _check(review_path, digest, env, payload, draft):
+def _check(review_path, digest, env, payload, draft, *, require_exec=False):
     need(re.fullmatch("[a-f0-9]{64}", digest), "expected independent review SHA-256")
     uid, gid = actor()
     with ExitStack() as stack:
@@ -330,7 +335,8 @@ def _check(review_path, digest, env, payload, draft):
             else:
                 need((st.st_uid, st.st_gid, mode) == (uid, gid, 0o700), "unsafe private role ownership or mode")
         backing = held_backing(held_roles)
-        payload_receipt = held_payload(stack, target_fd, uid, gid, edges, payload) if payload else None
+        payload_receipt = (held_payload(stack, target_fd, uid, gid, edges, payload, require_exec=require_exec)
+                           if payload else None)
         unchanged(edges)
         need(held_backing(held_roles) == backing, "backing role paths changed during admission")
         need(actor() == (uid, gid), "process custody changed")

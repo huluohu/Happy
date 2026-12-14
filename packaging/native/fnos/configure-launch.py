@@ -116,7 +116,8 @@ def installed_helpers(stack, edges, target, members, uid, gid):
         raise ValueError(message) from None
 
 
-def proposal(files, lock, pin, *, revoking=False, preparing=False, verification=None, new_approval=False):
+def proposal(files, lock, pin, *, revoking=False, preparing=False, verification=None, new_approval=False,
+             require_exec=False):
     env = os.environ
     uid, gid = p.actor()
     lifecycle["verify_package_labels"](env, uid, gid)
@@ -149,7 +150,7 @@ def proposal(files, lock, pin, *, revoking=False, preparing=False, verification=
             installed = p.held_path(held, parts, uid, observed)
             p.need(os.path.samestat(os.fstat(target), os.fstat(installed)), "target changed")
             launch["binary"] = p.held_path(held, parts + ("bin", "happy"), uid, observed, regular=True)
-        p.check_preview(raw, env, (digest, size, "x86_64"))
+        p.check_preview(raw, env, (digest, size, "x86_64"), require_exec=require_exec)
         if verification is not None:
             installed_helpers(held, observed, installed, members, uid, gid)
         elif not revoking:
@@ -465,12 +466,12 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
         p.need(snapshot(child) == (state_id, proof), "original preparation receipt required")
         request = dict(draft, action=action, directories=paths, stateId=state_id, preparationSHA256=proof)
         p.need(confirm(request), "completion cancelled")
-        p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
+        p.need(proposal(files, lock, pin, preparing=True, require_exec=True) == draft, "reviewed inputs changed")
         check_roots()
         p.need(snapshot(child) == (state_id, proof), "partial installation changed")
         try:
             created = create_empty_pair(stack, edges, parents[1:], [], uid, gid, app, cfg, state)
-            p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
+            p.need(proposal(files, lock, pin, preparing=True, require_exec=True) == draft, "reviewed inputs changed")
             snapshot(child, completed=True)
             p.unchanged([edge for edge in edges if edge[2] != cfg])
             final_pair([original_state, *created])
@@ -486,7 +487,7 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
     fresh()
     request = dict(draft, action="prepare-directories", directories=paths)
     p.need(confirm(request), "directory preparation cancelled")
-    p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
+    p.need(proposal(files, lock, pin, preparing=True, require_exec=True) == draft, "reviewed inputs changed")
     fresh()
     created = []
     receipt = []
@@ -504,7 +505,7 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
 
     try:
         children = create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state, observe)
-        p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
+        p.need(proposal(files, lock, pin, preparing=True, require_exec=True) == draft, "reviewed inputs changed")
         final_pair(children)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         step = ("no directory confirmed", "state created; directory pair incomplete",
@@ -819,6 +820,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         edges = []
         launch = {}
         draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS,
+                         require_exec=action in ("preview", "prepare-directories", "complete-directories",
+                                                 "approve", "verify", "approve-upgrade", "check-upgrade"),
                          new_approval=action in ("preview", "approve", "approve-upgrade"),
                          verification=(stack, edges, launch) if action in
                          ("verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
@@ -826,7 +829,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             return draft
         if action == "approve":
             p.need(confirm(draft), "approval cancelled")
-            p.need(proposal(files, lock, pin) == draft, "reviewed inputs changed; review again")
+            p.need(proposal(files, lock, pin, require_exec=True) == draft, "reviewed inputs changed; review again")
         review = draft["review"]
         uid, gid = p.actor()
         p.need((uid, gid) == (review["uid"], review["gid"]), "actor changed")
@@ -888,14 +891,14 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 request = dict(draft, action=action, archive=archive, priorReviewSHA256=prior_pin,
                                priorApprovalSHA256=approval_pin, separateWritableMounts=True)
                 p.need(confirm(request), "upgrade approval cancelled")
-                p.need(proposal(files, lock, pin) == draft, "installed inputs changed")
+                p.need(proposal(files, lock, pin, require_exec=True) == draft, "installed inputs changed")
                 p.need(stopped_in_app(edges, state), "package status changed")
                 p.need(retained_mounts(stack, edges, review["roots"], uid, registered) == original,
                        "retained storage mounts changed")
                 check_archive_mount()
                 p.unchanged(edges)
             if action == "check-upgrade":
-                p.need(proposal(files, lock, pin) == draft, "installed inputs changed")
+                p.need(proposal(files, lock, pin, require_exec=True) == draft, "installed inputs changed")
                 p.need(stopped_in_app(edges, state), "package status changed")
                 # The release readback above can be slow. A same-inode bind
                 # or read-only remount need not change stat. Retain the first
@@ -931,7 +934,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             # review still matches every approved byte and live directory.
             p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
             p.need(stopped_in_app(edges, state), "package status changed")
-            p.need(proposal(files, lock, pin) == draft, "folder registration or release changed")
+            p.need(proposal(files, lock, pin, require_exec=True) == draft, "folder registration or release changed")
             # Creating REVIEW changes only the configuration directory's
             # own timestamps/size. Reopen that directory through its path
             # with the new review held; keep every other original edge.

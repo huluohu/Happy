@@ -83,6 +83,62 @@ class VerifyLaunch(unittest.TestCase):
                 self.assertEqual(main("status"), 3)
                 self.assertEqual(list(files.iterdir()), [])
 
+    def test_only_payload_requires_executable_mount_for_first_setup(self):
+        from types import SimpleNamespace
+        with self.installed() as (setup, main, args, app, cfg, files):
+            product = (Path(os.environ["TRIM_APPDEST"]) / "bin/happy").stat()
+            blocked = True
+
+            def flags(fd):
+                # Model a per-file mount. All data can stay noexec even in
+                # the positive case. No execution is attempted here.
+                if os.path.samestat(os.fstat(fd), product):
+                    return SimpleNamespace(f_flag=os.ST_NOEXEC if blocked else os.ST_RDONLY)
+                return SimpleNamespace(f_flag=os.ST_NOEXEC)
+
+            def remount(request):
+                nonlocal blocked
+                blocked = True
+                return True
+
+            with patch("os.fstatvfs", side_effect=flags):
+                for action in ("preview", "prepare-directories", "approve"):
+                    with self.subTest(action=action), patch.dict(setup.__globals__,
+                                                               confirm=lambda _: self.fail("unexpected prompt")):
+                        with self.assertRaisesRegex(ValueError, "noexec mount"):
+                            setup(action, *args)
+                for action in ("prepare-directories", "approve"):
+                    blocked = False
+                    with self.subTest(after_confirm=action), patch.dict(setup.__globals__, confirm=remount):
+                        with self.assertRaisesRegex(ValueError, "noexec mount"):
+                            setup(action, *args)
+                self.assertEqual(list(cfg.iterdir()), [])
+                self.assertEqual(list(app.iterdir()), [app / "happy-lifecycle"])
+                blocked = False
+                with patch.dict(setup.__globals__, confirm=lambda _: True):
+                    setup("prepare-directories", *args)
+                    write = setup.__globals__["write_new"]
+
+                    def remount_after_review(fd, name, data):
+                        nonlocal blocked
+                        write(fd, name, data)
+                        if name == "launch-review.json":
+                            blocked = True
+
+                    with patch.dict(setup.__globals__, write_new=remount_after_review):
+                        with self.assertRaisesRegex(ValueError, "noexec mount"):
+                            setup("approve", *args)
+                    self.assertTrue((cfg / "launch-review.json").exists())
+                    self.assertFalse((cfg / "launch-approval.json").exists())
+                    blocked = False
+                    approved = setup("approve", *args)
+                    self.assertEqual(setup("verify", *args), approved)
+                    blocked = True
+                    with self.assertRaisesRegex(ValueError, "noexec mount"):
+                        setup("verify", *args)
+                    self.assertFalse(setup("revoke", *args)["enabled"])
+                    self.assertFalse((cfg / "launch-approval.json").exists())
+
     def test_current_manager_version_is_not_a_substitute_for_release_approval(self):
         with self.installed() as (setup, main, args, app, cfg, files):
             legacy = setup("preview", *args)
