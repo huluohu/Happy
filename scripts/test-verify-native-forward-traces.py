@@ -114,6 +114,64 @@ class Received(unittest.TestCase):
             self.assertEqual(result.stdout, b"")
             self.assertNotIn(b"Traceback", result.stderr)
 
+    def test_forward_helper_staged_only_after_complete_review(self):
+        for arch in ("amd64", "arm64"):
+            target = self.root/arch
+            target.mkdir(0o700)
+            flag = "--stage-helper-directory="+str(target)
+
+            def stage(args, *extra, ok=False):
+                result = subprocess.run([sys.executable, "-IBS", TOOL, flag,
+                                         *["--"+k+"="+v for k,v in args.items()], *extra],
+                                        capture_output=True, cwd=self.root, timeout=5)
+                if not ok:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(result.stdout)
+                    return
+                self.assertEqual(result.returncode, 0, result.stderr)
+                row = json.loads(result.stdout)
+                self.assertFalse(row["upgradeAuthorized"] or row["runtimeVerified"])
+                self.assertEqual(row["stagedHelper"]["status"], "helper_staged_not_executed")
+                self.assertEqual(row["stagedHelper"]["helperSHA256"], args["helper-sha256"])
+
+            stage(self.make(arch, fault="changed"))
+            args = self.make(arch)
+            stage(args, flag)
+            stage(dict(args, **{"previous-sha256":"0"*64}))
+            self.assertEqual(list(target.iterdir()), [])
+            stage(args, ok=True)
+            helper = target/"happy-native"
+            self.assertEqual(list(target.iterdir()), [helper])
+            self.assertEqual(helper.stat().st_mode & 0o777, 0o500)
+            self.assertEqual(digest(helper.read_bytes()), args["helper-sha256"])
+            original = helper.stat().st_ino
+            stage(args)
+            self.assertEqual(helper.stat().st_ino, original)
+
+    def test_predecessor_swap_during_forward_handoff(self):
+        import os
+        from unittest.mock import patch
+        entry = runpy.run_path(str(TOOL))
+        fsync = os.fsync
+        for late in (False, True):
+            args = self.make()
+            target = self.root/str(late)
+            target.mkdir(0o700)
+            path = Path(args["previous"])
+            replacement = self.root/"other"
+            replacement.write_bytes(path.read_bytes())
+
+            def swap(fd):
+                fsync(fd)
+                if (target/"happy-native").exists() == late and replacement.exists():
+                    replacement.replace(path)
+
+            argv = [str(TOOL), "--stage-helper-directory="+str(target), *["--"+k+"="+v for k,v in args.items()]]
+            with patch.object(sys, "argv", argv), patch.object(os, "fsync", swap), self.assertRaises(SystemExit):
+                entry["main"]()
+            self.assertFalse(replacement.exists())
+            self.assertEqual((target/"happy-native").exists(), late)
+
     def test_relocated_both_targets_and_shared_log(self):
         for arch in ("amd64","arm64"):
             self.invoke(self.make(arch),ok=True)

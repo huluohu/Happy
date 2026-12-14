@@ -5,7 +5,13 @@ to --previous (the prior manifest.json) and --bundle (the forward tar.gz).
 Obtain both release IDs, next sequence, architecture and all five SHA-256
 values separately from the approved build / --native-handoff review, never
 from the transfer. --manifest-sha256 is for the NEW manifest. No checkout,
-extraction, program execution or installation. This checks case references
+program execution or installation. Default: read only. To receive just the
+approved new helper after checking all cases, add --stage-helper-directory
+/absolute/empty-private-directory (owned 0700 on Linux with O_TMPFILE and
+procfs). Use an exclusive workspace outside any live installation. Require
+exit 0 and stagedHelper.status helper_staged_not_executed. A failed sync or
+final check can leave a file; preserve it for review, never execute or retry
+on the basis of its presence. This checks case references
 and bytes only: it does not verify Git ancestry, prove the Go tests ran,
 replace the builder or manager's full checks, or authorize migration.
 """
@@ -113,18 +119,30 @@ def verify(args):
                          row == dict(path=item.name,sha256=pin,size=item.size,mode=0o644), "receipt differs")
                     if item.name != evidence:
                         member(item.name,pin,1 << 20)
-        need(initial == list(map(identity,descriptors)) ==
-             [identity(receiver["held"](stack,p,False)) for p in paths], "input replaced")
+
+        def unchanged():
+            with ExitStack() as current:
+                need(initial == list(map(identity, descriptors)) ==
+                     [identity(receiver["held"](current, p, False)) for p in paths], "input replaced")
+
+        unchanged()
+        extra = {}
+        if getattr(args, "stage_helper_directory", None) is not None:
+            selected = argparse.Namespace(bundle=args.bundle, arch=args.arch, bundle_sha256=args.bundle_sha256,
+                                          helper_sha256=args.helper_sha256, directory=args.stage_helper_directory)
+            extra["stagedHelper"] = receiver["receive"](selected, review_guard=unchanged)
     return dict(status="abi1-forward-traces-read-back",cases=len(forward["CASES"]),
                 architecture=args.arch,releaseId=args.release_id,releaseSequence=args.sequence,
                 archiveSHA256=args.bundle_sha256,compatibilityEvidenceSHA256=args.evidence_sha256,
-                ancestryVerified=False,runtimeVerified=False,upgradeAuthorized=False)
+                ancestryVerified=False,runtimeVerified=False,upgradeAuthorized=False, **extra)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     def option(name,**kwargs):
         parser.add_argument("--"+name,required=True,action=receiver["Once"],**kwargs)
+    parser.add_argument("--stage-helper-directory", type=Path, action=receiver["Once"],
+                        help="stage only the pinned helper in an existing empty private 0700 directory")
     option("arch",choices=("amd64","arm64"))
     option("previous",type=Path)
     option("bundle",type=Path)
@@ -132,9 +150,12 @@ def main():
     for name in ("previous-id","release-id","previous-sha256","bundle-sha256",
                  "manifest-sha256","helper-sha256","evidence-sha256"):
         option(name)
+    args = parser.parse_args()
     try:
-        print(json.dumps(verify(parser.parse_args()),sort_keys=True))
+        print(json.dumps(verify(args),sort_keys=True))
     except (ValueError,OSError,KeyError,TypeError,RecursionError,tarfile.TarError,EOFError,zlib.error):
+        if args.stage_helper_directory is not None:
+            sys.exit("Forward handoff unconfirmed; preserve and inspect the destination before retrying.")
         sys.exit("Forward trace review refused; check approved identities, receipts and case bytes.")
 
 

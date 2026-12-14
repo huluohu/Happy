@@ -227,7 +227,7 @@ def review_install(args):
                            "host preflight and separate approval before installation.")
 
 
-def receive(args):
+def receive(args, *, review_guard=None):
     need(sys.platform == "linux" and hasattr(os, "O_TMPFILE"), "unsupported host")
     with ExitStack() as stack:
         if hasattr(args, "helper_directory"):
@@ -242,6 +242,8 @@ def receive(args):
             raw = read_helper(stream, args.arch, args.bundle_sha256, args.helper_sha256)
 
         def recheck():
+            if review_guard is not None:
+                review_guard()
             if unchanged is not None:
                 unchanged()
             with ExitStack() as again:
@@ -273,6 +275,8 @@ def receive(args):
                      "publication uncertain")
             if unchanged is not None:
                 unchanged()
+            if review_guard is not None:
+                review_guard()
     return dict(architecture=args.arch, helperSHA256=args.helper_sha256, bundleSHA256=args.bundle_sha256,
                 status="helper_staged_not_executed")
 
