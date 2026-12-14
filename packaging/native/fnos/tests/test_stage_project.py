@@ -110,6 +110,22 @@ class Project(unittest.TestCase):
                         self.stage(*self.args)
                     self.assertFalse(self.out.exists())
 
+    def test_main_refuses_non_package_actor_before_loading_installed_helper(self):
+        self.stage(*self.args)
+        top = self.out / "Happy"
+        env = {"TRIM_APPNAME": "Happy", "TRIM_APPDEST": str(top / "app")}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        # Observe dispatch only. Never touch the host service or require a package account.
+        helper = top / "app/libexec/happy-fnos-lifecycle.py"
+        helper.write_text("raise SystemExit(73)\n")
+        if subprocess.check_output(["id", "-un"]).strip() == b"happy_fnos":
+            env["TRIM_RUN_UID"] = "0"
+        for action in ("start", "stop", "status"):
+            with self.subTest(action=action):
+                self.assertEqual(subprocess.run([str(top / "cmd/main"), action], env=env).returncode, 1)
+
     def test_closed_project_and_installed_private_lifecycle(self):
         self.stage(*self.args)
         top = self.out / "Happy"

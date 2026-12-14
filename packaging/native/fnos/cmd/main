@@ -8,7 +8,16 @@ case "${1-}:$#" in
   start:1|status:1|stop:1) ;;
   *) exit 1 ;;
 esac
-# The installed package owns this fixed entry point.
-[ "$(id -u)" != 0 ] && [ "$(id -g)" != 0 ] || exit 1
+# Require the package actor before loading any installed code. The lifecycle
+# helper independently checks process credentials, groups and private roots.
+[ "${TRIM_APPNAME-}" = Happy ] && [ "${TRIM_USERNAME-}" = happy_fnos ] &&
+    [ "${TRIM_GROUPNAME-}" = happy_fnos ] && [ "${TRIM_RUN_USERNAME-}" = happy_fnos ] &&
+    [ "${TRIM_RUN_GROUPNAME-}" = happy_fnos ] && [ "$(id -un)" = happy_fnos ] &&
+    [ "$(id -gn)" = happy_fnos ] || exit 1
+uid=$(id -u)
+gid=$(id -g)
+[ "$uid" != 0 ] && [ "$gid" != 0 ] &&
+    [ "$uid" = "${TRIM_UID-}" ] && [ "$uid" = "${TRIM_RUN_UID-}" ] &&
+    [ "$gid" = "${TRIM_GID-}" ] && [ "$gid" = "${TRIM_RUN_GID-}" ] || exit 1
 case "${TRIM_APPDEST-}" in /*) ;; *) exit 1 ;; esac
 exec /usr/bin/python3 -IB "${TRIM_APPDEST}/libexec/happy-fnos-lifecycle.py" "$1"

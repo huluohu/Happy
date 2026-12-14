@@ -29,6 +29,7 @@ class TerminalReceiptTest(unittest.TestCase):
             app, cfg = Path(temp) / "app", Path(temp) / "cfg"
             app.mkdir(mode=0o700)
             cfg.mkdir(mode=0o700)
+            (Path(temp) / "dest").mkdir(mode=0o700)
             env = {"TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg), "TRIM_APPDEST": temp + "/dest"}
             state = app / "happy-lifecycle"
             marker = state / "worker.stopped"
