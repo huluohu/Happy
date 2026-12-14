@@ -200,8 +200,10 @@ start_service(){
 # that the required App Center fields were actually persisted.
 REGISTRY = rb"""
 happy_qdk_field() (
-    actual=$("$CMD_GETCFG" Happy "$1" -f "$SYS_QPKG_CONFIG_FILE") || exit 1
-    [ -n "$actual" ] && [ "$actual" = "$2" ]
+    # As on removal, preserve line endings across command substitution.
+    [ -n "$2" ] || exit 1
+    actual=$("$CMD_GETCFG" Happy "$1" -f "$SYS_QPKG_CONFIG_FILE" && printf '.') || exit 1
+    [ "$actual" = "$2." ] || [ "$actual" = "$(printf '%s\n.' "$2")" ]
 )
 
 happy_qdk_registry() (
@@ -483,11 +485,34 @@ set_qpkg_status(){
 """
 
 
+def guard_status_read(vendor):
+    # Keep the vendor's fresh default in getcfg itself. A failed reader,
+    # including one that printed TRUE, must never select an activation.
+    old = rb"""
+get_qpkg_status(){
+	SYS_QPKG_SERVICE_ENABLED="$($CMD_GETCFG $QPKG_NAME $SYS_QPKG_CONF_FIELD_ENABLE -d "TRUE" -f $SYS_QPKG_CONFIG_FILE)"
+}
+"""
+    new = rb"""
+get_qpkg_status(){
+    local observed
+    observed=$("$CMD_GETCFG" "$QPKG_NAME" "$SYS_QPKG_CONF_FIELD_ENABLE" -d TRUE -f "$SYS_QPKG_CONFIG_FILE" && printf '.') || return 1
+    case "$observed" in
+        TRUE.|"$(printf 'TRUE\n.')") SYS_QPKG_SERVICE_ENABLED=TRUE ;;
+        FALSE.|"$(printf 'FALSE\n.')") SYS_QPKG_SERVICE_ENABLED=FALSE ;;
+        *) return 1 ;;
+    esac
+}
+"""
+    QDK.need(vendor.count(old) == 1, "unexpected QDK service selection")
+    return vendor.replace(old, new, 1)
+
+
 def guard_local_actor(vendor):
     for old, new in (
         (b"\n. qpkg.cfg\n", LOCAL_CONTROL),
         (b"\n\tget_qpkg_status\n",
-         b'\n\tif [ -n "$happy_actor_v1" ]; then SYS_QPKG_SERVICE_ENABLED=FALSE; else get_qpkg_status; fi\n'),
+         b'\n\tif [ -n "$happy_actor_v1" ]; then SYS_QPKG_SERVICE_ENABLED=FALSE; else get_qpkg_status || exit 1; fi\n'),
         (b"\n\tlink_start_stop_script\n", LOCAL_LINKS),
         (b"\n\thappy_qdk_registry || exit 1\n",
          b'\n\tif [ -n "$happy_actor_v1" ]; then happy_qdk_registry FALSE; else happy_qdk_registry; fi || exit 1\n'),
@@ -593,7 +618,7 @@ def guard_control_paths(vendor):
 
 def patch_approved(vendor, guard):
     QDK.need(QDK.digest(vendor) == INSTALLER_SHA256, "vendor installer is not the exact QDK 2.5.4 input")
-    vendor = guard_firmware_read(vendor)
+    vendor = guard_status_read(guard_firmware_read(vendor))
     cooked = guard_unregistration(guard_callback_results(guard_registration(insert_guard(vendor, guard))))
     cooked = guard_removal_writer(guard_local_actor(guard_removal_tree(cooked)))
     return guard_control_paths(cooked)

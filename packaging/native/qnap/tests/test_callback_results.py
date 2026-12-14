@@ -169,6 +169,9 @@ read_field(){
         "$fail_phase:$fail_field")
             case "$fault" in
                 missing) return 0 ;;
+                no_lf) printf '%s' "$value"; return 0 ;;
+                blank_line) printf '%s\n\n' "$value"; return 0 ;;
+                multiline) printf '%s\nother\n' "$value"; return 0 ;;
                 error) echo "$value"; return 1 ;;
                 wrong) echo other; return 0 ;;
             esac ;;
@@ -242,10 +245,52 @@ post_install
                 for field in fields:
                     with self.subTest(phase=phase, field=field, enabled=enabled):
                         check(enabled, phase, field, "wrong", expected, 1)
-            for fault in ("missing", "error"):
+            for phase, field in (("registered", "Shell"), (action, "Enable")):
+                check(enabled, phase, field, "no_lf", "registered post " + ok + " installed", 0)
+            for fault in ("missing", "error", "blank_line", "multiline"):
                 check(enabled, "registered", "FW_Ver_Min", fault, "registered", 1)
                 check(enabled, action, "Enable", fault, "registered post " + action, 1)
+                check(enabled, "post", "Shell", fault, "registered post", 1)
         check("TRUE", "start", "Shell", "wrong", "registered post enable start", 1)
+
+    def test_initial_enable_result_before_any_service_action(self):
+        source = rb"""
+get_qpkg_status(){
+	SYS_QPKG_SERVICE_ENABLED="$($CMD_GETCFG $QPKG_NAME $SYS_QPKG_CONF_FIELD_ENABLE -d "TRUE" -f $SYS_QPKG_CONFIG_FILE)"
+}
+"""
+        template, _ = self.registration_fixture()
+        template = b"\n. qpkg.cfg\n" + template.replace(
+            b"\n\tregister_qpkg\n", b"\n\tget_qpkg_status\n\tlink_start_stop_script\n\tregister_qpkg\n")
+        body = guard.guard_local_actor(guard.guard_callback_results(template))
+        dispatch = body.split(b"\npost_install(){\n", 1)[1].split(guard.LOCAL_LINKS, 1)[0]
+        stub = rb"""
+SYS_QPKG_SERVICE_ENABLED=TRUE
+QPKG_NAME=Happy
+SYS_QPKG_CONF_FIELD_ENABLE=Enable
+SYS_QPKG_CONFIG_FILE=/fixture/qpkg.conf
+CMD_GETCFG=read_initial
+read_initial(){
+    [ "$#:$1:$2:$3:$4:$5:$6" = "6:Happy:Enable:-d:TRUE:-f:/fixture/qpkg.conf" ] || return 2
+    echo read >&2
+    if [ "$reply" = default ]; then printf '%s\n' "$4"; else printf '%s' "$reply"; fi
+    return "$rc"
+}
+"""
+        with self.assertRaises(ValueError):
+            guard.guard_status_read(source + source)
+        script = stub + guard.guard_status_read(source) + dispatch + b'\necho "next:$SYS_QPKG_SERVICE_ENABLED"\n'
+        for actor in ("", "local"):
+            for value, rc in (("default", 0), ("TRUE", 0), ("FALSE", 0), ("TRUE\n", 0), ("FALSE\n", 0),
+                              ("TRUE\n", 7), ("FALSE", 1), ("", 0), ("unknown", 0), ("TRUE\nFALSE", 0),
+                              ("TRUE\n\n", 0), ("FALSE\n\n", 0), ("true", 0), ("TRUE.", 0)):
+                with self.subTest(actor=actor, value=value, rc=rc):
+                    result = run(f"happy_actor_v1={actor}\nreply='{value}'\nrc={rc}\n".encode() + script)
+                    self.assertEqual(result.stderr, b"" if actor else b"read\n")
+                    valid = actor or (not rc and value in ("default", "TRUE", "TRUE\n", "FALSE", "FALSE\n"))
+                    choice = "FALSE" if actor or value.startswith("FALSE") else "TRUE"
+                    self.assertEqual((result.returncode, result.stdout),
+                                     (0, f"next:{choice}\n".encode()) if valid else (1, b""))
 
 
 class RemovalWriter(unittest.TestCase):
