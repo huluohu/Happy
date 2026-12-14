@@ -44,6 +44,12 @@ const props = defineProps<{
   jobs: unknown[];
   recoveries: RcloneRecovery[];
   request: RcloneTransport;
+  rejectSource?: (
+    original: RcloneRecovery,
+    signal: AbortSignal,
+    key: string,
+    error: unknown,
+  ) => boolean;
   loadFiles: (signal?: AbortSignal) => Promise<unknown>;
   download?: (receipt: RcloneJob, signal: AbortSignal) => Promise<Blob>;
 }>();
@@ -625,6 +631,21 @@ async function execute() {
     lease = focusLease(),
     evidence = recoveryFromReview(plan, props.ownerStamp);
   let dispatched = false;
+  let witnessed = false;
+  const stopWatching = watch(
+    () =>
+      props.jobs.some(
+        (row) =>
+          !!row &&
+          typeof row === "object" &&
+          "planId" in row &&
+          row.planId === plan.id,
+      ),
+    (found) => {
+      witnessed ||= found;
+    },
+    { immediate: true, flush: "sync" },
+  );
   busy.value = true;
   error.value = notice.value = null;
   polls = 0;
@@ -679,6 +700,26 @@ async function execute() {
     schedule();
   } catch (e) {
     if (current(epoch, c)) {
+      if (
+        dispatched &&
+        !witnessed &&
+        !job.value &&
+        recovery.value &&
+        sameReceiptRow(recovery.value, evidence) &&
+        records.value.some((row) => sameReceiptRow(row, evidence)) &&
+        props.rejectSource?.(evidence, signal, key, e)
+      ) {
+        records.value = records.value.filter(
+          (row) => !sameReceiptRow(row, evidence),
+        );
+        recovery.value = null;
+        uncertain.value = false;
+        clearSource();
+        catalog.value = undefined;
+        files.value = [];
+        clearDownloadLinks();
+        return;
+      }
       if (dispatched) {
         uncertain.value = true;
         report(e, "unknownHelp", c);
@@ -689,11 +730,16 @@ async function execute() {
       }
     }
   } finally {
+    stopWatching();
     if (current(epoch, c)) {
       busy.value = false;
       await restoreFocus(
         lease,
-        dispatched ? "rclone-job-heading" : "rclone-preview",
+        !dispatched
+          ? "rclone-preview"
+          : recovery.value
+            ? "rclone-job-heading"
+            : "rclone-refresh",
       );
     }
   }
@@ -1298,7 +1344,9 @@ onUnmounted(() => {
           <dt>{{ t("hash") }}</dt>
           <dd class="technical rclone-wrap">{{ source.sha256 }}</dd>
         </dl>
-        <p v-if="!files.length" class="muted">{{ t("empty") }}</p>
+        <p v-if="!files.length" class="muted">
+          {{ t(sourceReselect && !catalog ? "refresh" : "empty") }}
+        </p>
         <label for="rclone-exclude">{{ t("exclude") }}</label
         ><textarea
           id="rclone-exclude"

@@ -1746,3 +1746,218 @@ for (const outcome of [
     },
   );
 }
+test("actual App releases only an exact Rclone source refusal and requires a new source read", async (t) => {
+  for (const mode of [
+    "changed",
+    "wrong status",
+    "wrong code",
+    "public job",
+    "earlier execute",
+    "preview",
+    "version",
+    "identity",
+    "wrong shape",
+    "lost",
+    "same code message",
+  ]) {
+    await t.test(mode, async (t) => {
+      const state = {
+        schema: 25,
+        version: 2,
+        appliedVersion: 2,
+        identityVersion: 3,
+        sessionStamp: "a".repeat(64),
+        ownerStamp: "b".repeat(64),
+        canManageAccounts: true,
+        canWrite: true,
+        writeBlocked: false,
+        services: [],
+        snapshots: [],
+        audit: [],
+        runtime: {},
+        jobs: [] as unknown[],
+        fileBrowser: { available: true, initialized: true, blocked: false },
+      };
+      const calls: string[] = [];
+      const plan = await fixture();
+      const req = async (path: string) => {
+        if (path === "auth/mode") return { kind: "local-account" };
+        if (path === "state") return structuredClone(state);
+        throw Error(path);
+      };
+      const h = harness(req, undefined, {
+        api: { APIError, setExpectedSession },
+        routes: ["rclone"],
+        components: ["./RcloneManagement.vue"],
+        randomUUID: () => "abababab-abab-abab-abab-abababababab",
+        expose: ["rcloneRecoveries", "prefs", "mutations", "publishState"],
+      });
+      let revision = 1;
+      let oldError: unknown;
+      let prior = false;
+      let previews = 0;
+      const next = await fixture("b");
+      next.file.revision = 2;
+      next.digest = await (
+        await import("../src/rclone-model.ts")
+      ).rcloneReviewDigest(next);
+
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, opts: RequestInit) => {
+          if (!prior) calls.push(url);
+          const reply = (v: unknown, status = 200) => {
+            const body = JSON.stringify(v);
+            return new Response(body, {
+              status,
+              headers: {
+                "Content-Type": "application/json",
+                "Content-Length": String(Buffer.byteLength(body)),
+              },
+            });
+          };
+          if (prior) return reply({ code: "rclone_source_changed" }, 409);
+          if (url === "/api/rclone/capability") return reply(capability);
+          if (url === "/api/files")
+            return reply({
+              schema: 2,
+              storeId: "fs-" + "c".repeat(32),
+              version: revision,
+              blocked: false,
+              observation: "current",
+              items: [{ ...file, revision }],
+              stages: [],
+              receipts: [],
+              limits: FILE_LIMITS,
+            });
+          if (url === "/api/rclone/preview") {
+            previews++;
+            assert.equal(JSON.parse(String(opts.body)).file.revision, revision);
+            return reply(revision === 1 ? plan : next);
+          }
+          assert.equal(url, "/api/rclone/execute");
+          assert.equal(JSON.parse(String(opts.body)).reviewId, plan.id);
+          if (mode === "public job") {
+            state.jobs = [receipt(plan, "running")];
+            root.publishState(structuredClone(state));
+            await flush();
+          }
+          if (mode === "version" || mode === "identity") {
+            if (mode === "version") state.version = state.appliedVersion = 3;
+            else state.identityVersion++;
+            root.publishState(structuredClone(state));
+            await flush();
+          }
+          if (oldError) throw oldError;
+          if (mode === "wrong shape")
+            return reply({ code: "rclone_source_changed", extra: true }, 409);
+          if (mode === "lost") throw Error("offline");
+          if (mode === "same code message")
+            throw new APIError("rclone_source_changed");
+          return reply(
+            {
+              code:
+                mode === "wrong code"
+                  ? "approval_consumed"
+                  : "rclone_source_changed",
+            },
+            mode === "wrong status" ? 503 : 409,
+          );
+        },
+      );
+      const v = h.mount("App.vue");
+      t.after(() => {
+        v.app.unmount();
+        setExpectedSession("");
+      });
+      await flush();
+      const root = v.exposed.value.testState;
+      root.prefs.locale = "en";
+      await click(h.id("nav-rclone"));
+      await until(() =>
+        h.nodes().some((n) => n.type === "option" && n.props.value === file.id),
+      );
+      await set(h.id("rclone-source"), file.id);
+      const walk = (n: N): N[] => [n, ...n.children.flatMap(walk)];
+      const form = walk(h.id("rclone-management")).find(
+        (n) => n.type === "form",
+      )!;
+      await form.props.onSubmit({ preventDefault() {} });
+      await until(() => h.nodes().some((n) => n.props.id === "rclone-review"));
+      if (mode === "preview" || mode === "earlier execute") {
+        prior = true;
+        const signal = new AbortController().signal;
+        const request =
+          mode === "preview"
+            ? rcloneRequest(
+                "preview",
+                {
+                  version: 2,
+                  file: { fileId: file.id, revision: 1, sha256: file.sha256 },
+                  filter: {},
+                },
+                signal,
+              )
+            : rcloneRequest(
+                "execute",
+                {
+                  reviewId: plan.id,
+                  key: "k-" + "ab".repeat(16),
+                  confirm: true,
+                },
+                signal,
+                () => {},
+              );
+        oldError = await request.catch((e) => e);
+        assert.ok(
+          oldError instanceof APIError &&
+            oldError.code === "rclone_source_changed",
+        );
+        prior = false;
+      }
+      await click(
+        walk(h.id("rclone-review")).find(
+          (n) => n.type === "button" && text(n) === messages.en.execute,
+        )!,
+      );
+      await flush();
+      assert.equal(calls.filter((u) => u === "/api/rclone/execute").length, 1);
+      assert.equal(
+        root.rcloneRecoveries.value.length,
+        mode === "changed" ? 0 : 1,
+      );
+      if (mode === "public job")
+        assert.equal(root.rcloneRecoveries.value[0].jobId, "4".repeat(48));
+      if (mode === "changed") {
+        assert.equal(root.mutations.unknown, false);
+        assert.ok(
+          !h
+            .nodes()
+            .some((n) => n.type === "option" && n.props.value === file.id),
+        );
+        assert.ok(h.id("rclone-source-reselect"));
+        assert.equal(previews, 1);
+        assert.equal(calls.filter((u) => u === "/api/files").length, 1);
+        revision++;
+        await click(h.id("rclone-refresh"));
+        await until(() =>
+          h
+            .nodes()
+            .some((n) => n.type === "option" && n.props.value === file.id),
+        );
+        assert.equal(previews, 1);
+        await set(h.id("rclone-source"), file.id);
+        await form.props.onSubmit({ preventDefault() {} });
+        await until(() =>
+          h.nodes().some((n) => n.props.id === "rclone-review"),
+        );
+        assert.equal(previews, 2);
+        assert.equal(
+          calls.filter((u) => u === "/api/rclone/execute").length,
+          1,
+        );
+      }
+    });
+  }
+});

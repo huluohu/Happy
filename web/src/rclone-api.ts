@@ -42,6 +42,29 @@ const actions = [
   "cancel",
   "reconcile",
 ];
+// Only ExecuteRcloneCopy's pre-claim source check can issue this refusal
+// on execute. A preview error, a thrown APIError, or another request's
+// response must not retire the pending copy.
+const sourceRefusals = new WeakMap<
+  APIError,
+  { signal: AbortSignal; body: string }
+>();
+export function consumeRcloneSourceRefusal(
+  error: unknown,
+  signal: AbortSignal,
+  reviewId: string,
+  key: string,
+) {
+  if (!(error instanceof APIError)) return false;
+  const proof = sourceRefusals.get(error);
+  sourceRefusals.delete(error);
+  return (
+    !signal.aborted &&
+    proof?.signal === signal &&
+    proof.body === JSON.stringify({ reviewId, key, confirm: true })
+  );
+}
+
 // Shared session header source; fixed actions only. No binary/secret ingress.
 export const rcloneRequest = (
   action: RcloneAction,
@@ -200,7 +223,18 @@ async function rclonePayloadRequest(
         statuses[value.code] !== response.status
       )
         throw new APIError("rclone_invalid");
-      throw new APIError(value.code);
+      const refusal = new APIError(value.code);
+      if (
+        action === "execute" &&
+        response.status === 409 &&
+        value.code === "rclone_source_changed" &&
+        !response.redirected &&
+        external &&
+        serialized &&
+        !controller.signal.aborted
+      )
+        sourceRefusals.set(refusal, { signal: external, body: serialized });
+      throw refusal;
     }
     return value;
   } catch (e) {

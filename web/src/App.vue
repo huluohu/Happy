@@ -175,6 +175,7 @@ import RcloneManagement from "./RcloneManagement.vue";
 import OneDriveManagement from "./OneDriveManagement.vue";
 import {
   rcloneRequest,
+  consumeRcloneSourceRefusal,
   loadRcloneFiles,
   downloadRcloneResult,
 } from "./rclone-api";
@@ -5422,6 +5423,37 @@ const rcloneAdapters = computed(() => {
     );
   return {
     request,
+    rejectSource(
+      original: RcloneRecovery,
+      signal: AbortSignal,
+      key: string,
+      error: unknown,
+    ) {
+      const c = centralModuleContext("rclone");
+      if (
+        !guard(c, "write") ||
+        c.owner !== original.ownerStamp ||
+        c.identity !== original.identityVersion ||
+        c.version !== original.version ||
+        state.value.jobs.some((j) => j.planId === original.planId)
+      )
+        return false;
+      const bound = rcloneRecoveries.value.find(
+        (row) =>
+          rcloneRecoveryKey(row) === rcloneRecoveryKey(original) &&
+          row.identityVersion === original.identityVersion,
+      );
+      if (
+        !bound ||
+        bound.jobId ||
+        bound.actor ||
+        !consumeRcloneSourceRefusal(error, signal, original.planId, key)
+      )
+        return false;
+      mutations.rejectEvidence(rcloneEvidence(bound));
+      rcloneRecoveries.value = rcloneRecoveries.value.filter((r) => r !== bound);
+      return true;
+    },
     loadFiles: (signal?: AbortSignal) => checked(() => loadRcloneFiles(signal)),
     download: (...args: Parameters<typeof downloadRcloneResult>) =>
       checked(() => downloadRcloneResult(...args), "verified-copy"),
@@ -11450,6 +11482,7 @@ onUnmounted(() => {
             :jobs="state.jobs"
             :recoveries="rcloneRecoveries"
             :request="rcloneAdapters.request"
+            :reject-source="rcloneAdapters.rejectSource"
             :load-files="rcloneAdapters.loadFiles"
             :download="rcloneAdapters.download"
             v-on="rcloneEvents()"
