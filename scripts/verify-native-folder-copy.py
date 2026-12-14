@@ -231,14 +231,17 @@ class Options(argparse.ArgumentParser):
 
 
 def main(argv=None):
-    parser = Options(description=__doc__, allow_abbrev=False)
+    # Reserve stdout for the artifact even on malformed flags. argparse
+    # otherwise prints help and exits successfully before validating inputs.
+    argv = sys.argv[1:] if argv is None else argv
+    emit = any(arg.partition("=")[0] == "--emit-import-manifest" for arg in argv)
+    parser = Options(description=__doc__, allow_abbrev=False, add_help=not emit)
     for option in ("copy", "original-media-root", "reader", "reader-sha256"):
         parser.add_argument("--" + option, required=True, action="append")
     for option in ("staged-media", "staged-media-id", "registration-sha256", "media-sha256",
                    "approved-manifest-sha256"):
         parser.add_argument("--" + option, action="append", default=argparse.SUPPRESS)
     parser.add_argument("--emit-import-manifest", action="count", default=0)
-    emit = "--emit-import-manifest" in (sys.argv[1:] if argv is None else argv)
     try:
         args = parser.parse_args(argv)
         emit = vars(args).pop("emit_import_manifest")

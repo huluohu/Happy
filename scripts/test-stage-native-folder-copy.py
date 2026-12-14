@@ -131,6 +131,32 @@ class StageCopy(unittest.TestCase):
         (self.directory / "private-files-v1" / self.copy.blob).write_bytes(b"other")
         self.approved_readback(raw)
 
+    def test_manifest_argument_errors_never_write_to_artifact(self):
+        copy = stage["copy"]
+        flag = "--emit-import-manifest"
+        output = self.copy.box / "prior"
+        output.write_bytes(b"retain")
+        output.chmod(0o600)
+        for option in (flag, flag + "=", flag + "=true", flag + "=false"):
+            cases = [[option]]
+            for help_flag in ("-h", "--help", "-hh"):
+                cases.extend(([help_flag, option], [option, help_flag]))
+            for argv in cases:
+                with self.subTest(argv=argv), output.open("a") as stream, \
+                        contextlib.redirect_stdout(stream), contextlib.redirect_stderr(io.StringIO()) as errors:
+                    self.assertEqual(copy.main(argv), 1)
+                    self.assertEqual(json.loads(errors.getvalue()), {"status": "not_verified"})
+                    stream.flush()
+                    self.assertEqual(output.read_bytes(), b"retain")
+        self.copy.run_reader.assert_not_called()
+
+    def test_standalone_help_still_prints_usage(self):
+        for option in ("-h", "--help"):
+            with contextlib.redirect_stdout(io.StringIO()) as stream, self.assertRaises(SystemExit) as result:
+                stage["copy"].main([option])
+            self.assertEqual(result.exception.code, 0)
+            self.assertIn("--emit-import-manifest", stream.getvalue())
+
     def test_manifest_writer_refuses_shared_or_prepopulated_output(self):
         args = [value for k, v in self.args.items() if not k.startswith("private_")
                 for value in ("--" + k.replace("_", "-"), v)]
