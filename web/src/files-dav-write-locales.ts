@@ -298,6 +298,18 @@ export const davMoveCopy: Record<
   ],
 };
 
+export const davDeleteLimit: Record<Locale, string> = {
+  "zh-Hans":
+    "待核对的删除记录已满。请切回原来源刷新原目录，或等候最多 10 分钟。记录过期不代表删除成功。",
+  "zh-Hant":
+    "待核對的刪除記錄已滿。請切回原來源重新整理原目錄，或等候最多 10 分鐘。記錄過期不代表刪除成功。",
+  "lzh-Hant":
+    "待核刪檔之錄已滿。請返原源重閱原目錄，或候至多十分。錄逾時，非刪成之證。",
+  en: "The deletion review list is full. Return to the original source and refresh the original folder, or wait up to 10 minutes. Expiry does not confirm deletion.",
+  fr: "La liste des suppressions à vérifier est pleine. Revenez à la source initiale et actualisez le dossier d’origine, ou attendez au plus 10 minutes. L’expiration ne confirme pas la suppression.",
+  eo: "La listo de kontrolendaj forigoj estas plena. Reiru al la origina fonto kaj aktualigu la originan dosierujon, aŭ atendu ĝis 10 minutoj. Eksvalidiĝo ne konfirmas forigon.",
+};
+
 export const davDeleteCopy: Record<
   Locale,
   readonly [

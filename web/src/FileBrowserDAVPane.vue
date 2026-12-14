@@ -29,6 +29,7 @@ import {
   davChooseChildCopy,
   davBrowseMoveCopy,
   davDeleteCopy,
+  davDeleteLimit,
 } from "./files-dav-write-locales";
 import DAVRegistrationPanel from "./DAVRegistrationPanel.vue";
 import DAVCatalogPanel from "./DAVCatalogPanel.vue";
@@ -177,51 +178,68 @@ const renameMovedTo = ref<{ folder: string[]; name: string } | null>(null);
 const renameError = ref("");
 const renameDone = ref(false);
 const renameInput = ref<HTMLInputElement | null>(null);
-type MoveReview = {
-  sourceId: string;
-  expires: number;
-  deadline: number;
+type ReviewStamp = { sourceId: string; expires: number; deadline: number };
+type MoveReview = ReviewStamp & {
   from: string[];
   to: string[];
   oldName: string;
   newName: string;
   remaining: string[][];
 };
-// One bounded, non-persistent warning per source. Only the current
-// source may display its paths. No validator or write capability is kept.
-const moveLimit = 16;
-const moveWindow = 10 * 60_000;
-const moves = shallowRef(new Map<string, MoveReview>());
-const moveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const renameUnconfirmed = computed(() =>
-  moves.value.get(source.value ?? pathSource.value ?? ""),
-);
-function dropMove(id: string) {
-  clearTimeout(moveTimers.get(id));
-  moveTimers.delete(id);
-  const next = new Map(moves.value);
-  next.delete(id);
-  moves.value = next;
-}
-function expireMoves() {
-  for (const [id, review] of moves.value)
-    if (Date.now() >= review.expires || performance.now() >= review.deadline)
-      dropMove(id);
-}
-function retainMove(review: MoveReview) {
-  const { sourceId } = review;
-  if (moves.value.has(sourceId)) return;
-  const remaining = Math.min(
-    review.expires - Date.now(),
-    review.deadline - performance.now(),
+type DeleteReview = ReviewStamp & { folder: string[]; name: string };
+// Bounded, non-persistent warnings per source and operation. Only the current
+// source may display paths. No validator or write capability is retained.
+const reviewLimit = 16;
+const reviewWindow = 10 * 60_000;
+function warningBook<T extends ReviewStamp>() {
+  const rows = shallowRef(new Map<string, T>());
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const selected = computed(() =>
+    rows.value.get(source.value ?? pathSource.value ?? ""),
   );
-  if (remaining <= 0) return;
-  moves.value = new Map(moves.value).set(sourceId, review);
-  moveTimers.set(
-    sourceId,
-    setTimeout(() => dropMove(sourceId), remaining),
-  );
+  function drop(id: string) {
+    clearTimeout(timers.get(id));
+    timers.delete(id);
+    const next = new Map(rows.value);
+    next.delete(id);
+    rows.value = next;
+  }
+  function expire() {
+    for (const [id, review] of rows.value)
+      if (Date.now() >= review.expires || performance.now() >= review.deadline)
+        drop(id);
+  }
+  function retain(review: T) {
+    const { sourceId } = review;
+    if (rows.value.has(sourceId)) return;
+    const remaining = Math.min(
+      review.expires - Date.now(),
+      review.deadline - performance.now(),
+    );
+    if (remaining <= 0) return;
+    rows.value = new Map(rows.value).set(sourceId, review);
+    timers.set(
+      sourceId,
+      setTimeout(() => drop(sourceId), remaining),
+    );
+  }
+  function clear() {
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+    rows.value = new Map();
+  }
+  return { rows, selected, drop, expire, retain, clear };
 }
+const moveBook = warningBook<MoveReview>();
+const {
+  rows: moves,
+  selected: renameUnconfirmed,
+  drop: dropMove,
+  expire: expireMoves,
+  retain: retainMove,
+} = moveBook;
+const deleteBook = warningBook<DeleteReview>();
+const { rows: deletions, selected: deleteWarning } = deleteBook;
 const inspectMoveDestination = computed(() => {
   const review = renameUnconfirmed.value,
     path = folder.value;
@@ -271,8 +289,7 @@ function rememberBackup(record: DeleteReceipt) {
     ...recentBackups.value.filter((item) => item.backupId !== record.backupId),
   ].slice(0, 12);
 }
-const deleteWarning = ref<{ folder: string[]; name: string } | null>(null);
-let deleteInFlight: { folder: string[]; name: string } | null = null;
+let deleteInFlight: DeleteReview | null = null;
 function clearDelete() {
   deletePlan.value = null;
   deleteAck.value = false;
@@ -300,7 +317,7 @@ watch(
     clearUpload();
     clearRename();
     clearDelete();
-    if (deleteInFlight) deleteWarning.value = deleteInFlight;
+    if (deleteInFlight) deleteBook.retain(deleteInFlight);
     deleteInFlight = null;
     if (renameInFlight) retainMove(renameInFlight);
     renameInFlight = null;
@@ -320,7 +337,7 @@ function reset() {
   clearUpload();
   clearRename();
   clearDelete();
-  deleteWarning.value = deleteInFlight = null;
+  deleteInFlight = null;
   renameInFlight = null;
   mkdirUnconfirmed.value = mkdirInFlight = null;
   uploadUnconfirmed.value = uploadInFlight = null;
@@ -340,9 +357,8 @@ function reset() {
   links.clear();
 }
 function resetAuthority() {
-  for (const timer of moveTimers.values()) clearTimeout(timer);
-  moveTimers.clear();
-  moves.value = new Map();
+  moveBook.clear();
+  deleteBook.clear();
   recentBackups.value = [];
   recoverySource.value = undefined;
   source.value = undefined;
@@ -350,12 +366,14 @@ function resetAuthority() {
 }
 function setSource(id: string | null) {
   expireMoves();
+  deleteBook.expire();
   const next = id === "" ? undefined : id;
   if (source.value === next) {
     recoverySource.value = next ?? null;
     return;
   }
   if (renameInFlight) retainMove(renameInFlight);
+  if (deleteInFlight) deleteBook.retain(deleteInFlight);
   reset();
   source.value = next;
   recoverySource.value = next ?? null;
@@ -535,8 +553,15 @@ async function refresh(to: string[] = folder.value, discoverRoot = false) {
             remaining,
           });
       }
-      if (deleteWarning.value && sameFolder(deleteWarning.value.folder, to))
-        deleteWarning.value = null;
+      deleteBook.expire();
+      const removal = deleteWarning.value;
+      if (
+        removal &&
+        observed === removal.sourceId &&
+        pin === observed &&
+        sameFolder(removal.folder, to)
+      )
+        deleteBook.drop(removal.sourceId);
     }
   } catch (error) {
     if (live(request)) {
@@ -832,7 +857,7 @@ function mayRename(entry: DAVFile) {
   return (
     canUpload.value &&
     // Never evict an unresolved operation to make room for another.
-    moves.value.size < moveLimit &&
+    moves.value.size < reviewLimit &&
     !renameUnconfirmed.value &&
     !entry.directory &&
     !!entry.etag &&
@@ -1073,8 +1098,8 @@ async function confirmRename() {
       () => {
         // A cancelled digest read alone never creates an outstanding write.
         if (!live(req)) return;
-        review.expires = Date.now() + moveWindow;
-        review.deadline = performance.now() + moveWindow;
+        review.expires = Date.now() + reviewWindow;
+        review.deadline = performance.now() + reviewWindow;
         pathSource.value ??= plan.sourceId;
         renameInFlight = review;
       },
@@ -1114,6 +1139,7 @@ async function confirmRename() {
 function mayDelete(entry: DAVFile) {
   return (
     canUpload.value &&
+    deletions.value.size < reviewLimit &&
     !deleteWarning.value &&
     !entry.directory &&
     !!entry.etag &&
@@ -1151,6 +1177,7 @@ async function openDelete(entry: DAVFile) {
     );
     if (!live(req) || !mayDelete(entry) || !entry.etag) return;
     if (
+      deletions.value.has(sourceId) ||
       (source.value && source.value !== sourceId) ||
       (listedSource.value && listedSource.value !== sourceId)
     ) {
@@ -1180,27 +1207,44 @@ async function confirmDelete() {
     return;
   const req = begin("delete");
   if (!req) return;
-  const target = { folder: [...folder.value], name: plan.entry.name };
-  deleteInFlight = target;
+  const target: DeleteReview = {
+    sourceId: plan.sourceId,
+    folder: [...folder.value],
+    name: plan.entry.name,
+    expires: 0,
+    deadline: 0,
+  };
   clearDelete();
   let receipt: string | null = null;
   try {
-    const backup = await deleteDAVFile({ session, owner }, req.signal, {
-      sourceId: plan.sourceId,
-      viewedSource: listedSource.value ?? viewedSource ?? undefined,
-      folder: target.folder,
-      name: target.name,
-      ifMatch: plan.tag,
-    });
+    const backup = await deleteDAVFile(
+      { session, owner },
+      req.signal,
+      {
+        sourceId: plan.sourceId,
+        viewedSource: listedSource.value ?? viewedSource ?? undefined,
+        folder: target.folder,
+        name: target.name,
+        ifMatch: plan.tag,
+      },
+      () => {
+        if (!live(req)) return;
+        target.expires = Date.now() + reviewWindow;
+        target.deadline = performance.now() + reviewWindow;
+        pathSource.value ??= plan.sourceId;
+        deleteInFlight = target;
+      },
+    );
     if (live(req)) receipt = backup;
   } catch (error) {
     if (live(req)) {
       const code = errorCode(error);
-      if (code === "dav_delete_unconfirmed") {
-        deleteWarning.value = target;
+      if (code === "dav_delete_unconfirmed" && deleteInFlight === target) {
+        deleteBook.retain(target);
         if (error instanceof DAVDeleteUnconfirmed && error.backupId)
           rememberBackup({
-            ...target,
+            folder: target.folder,
+            name: target.name,
             sourceId: plan.sourceId,
             backupId: error.backupId,
             deleted: false,
@@ -1213,7 +1257,8 @@ async function confirmDelete() {
   }
   if (receipt) {
     rememberBackup({
-      ...target,
+      folder: target.folder,
+      name: target.name,
       sourceId: plan.sourceId,
       backupId: receipt,
       deleted: true,
@@ -1658,7 +1703,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
       </div>
     </div>
     <p
-      v-if="canUpload && moves.size >= moveLimit && !renameUnconfirmed"
+      v-if="canUpload && moves.size >= reviewLimit && !renameUnconfirmed"
       role="status"
       data-testid="dav-move-limit"
     >
@@ -1739,6 +1784,13 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         <button type="button" @click="clearDelete">{{ mkdirLabels[3] }}</button>
       </div>
     </div>
+    <p
+      v-if="canUpload && deletions.size >= reviewLimit && !deleteWarning"
+      role="status"
+      data-testid="dav-delete-limit"
+    >
+      {{ davDeleteLimit[locale] }}
+    </p>
     <p v-if="deleteWarning" role="alert" data-testid="dav-delete-unconfirmed">
       {{ deleteLabels[6] }}
       <bdi class="technical-wrap">{{

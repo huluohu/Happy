@@ -340,7 +340,7 @@ async function versionedRequest(
   signal.throwIfAborted();
   let response: Response;
   try {
-    if (body && action === "rename") onDispatch?.();
+    if (body) onDispatch?.();
     response = await fetch("/api/" + route, {
       method: body ? "POST" : "GET",
       headers: {
@@ -525,6 +525,7 @@ export async function deleteDAVFile(
   authority: Authority,
   signal: AbortSignal,
   input: DAVDelete,
+  onDispatch?: () => void,
 ) {
   const { sourceId, viewedSource, folder, name, ifMatch } = input;
   if (
@@ -544,14 +545,20 @@ export async function deleteDAVFile(
     viewedSource,
     ifMatch,
   );
-  const result = await versionedRequest("delete", authority, signal, {
-    sourceId,
-    folder,
-    name,
-    ifMatch,
-    sha256,
-    confirm: true,
-  });
+  const result = await versionedRequest(
+    "delete",
+    authority,
+    signal,
+    {
+      sourceId,
+      folder,
+      name,
+      ifMatch,
+      sha256,
+      confirm: true,
+    },
+    onDispatch,
+  );
   if (
     result.deleted !== true ||
     result.sha256 !== sha256 ||
