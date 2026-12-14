@@ -181,7 +181,8 @@ def linux_programs(outer, doc, row, wanted):
     linux_payload(outer, inventory, records)
     # Only these already-checked, architecture-independent values travel to
     # the pair comparison. Never resolve producer-side payload source paths.
-    result["_linuxShared"] = (epoch, records["happy.service.in"]["sha256"])
+    need(isinstance(doc["goVersion"], str) and doc["goVersion"].strip(), "missing native compiler")
+    result["_linuxShared"] = (epoch, records["happy.service.in"]["sha256"], doc["goVersion"])
     result["nativeInventorySHA256"] = row["nativeInventorySHA256"]
     return result
 
@@ -1249,7 +1250,7 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
     if True in inventories:
         shared = [p.pop("_linuxShared") for p in proof if p["platform"] == "linux"]
         need(len(shared) == 2 and shared[0] == shared[1],
-             "Linux native pair differs in source epoch or service template")
+             "Linux native pair differs in source epoch, service template or compiler")
     if docker is not None:
         need(True in inventories, "received Docker saves require Linux inventory evidence")
         # Reuse both the read-only pre-load checks and the builder's epoch bound.

@@ -815,6 +815,43 @@ class Join(unittest.TestCase):
             self.join(self.a)
         self.assertFalse(self.a.output.exists())
 
+    def test_one_compiler_for_both_inventory_backed_linux_archives(self):
+        self.join(self.a)
+        cohort = json.loads(self.a.output.read_bytes())
+        self.check["verify_candidate"](cohort, self.a.apk_root)
+        row = next(r for r in cohort["artifacts"] if r["platform"] == "linux" and r["architecture"] == "arm64")
+        path = Path(row["path"])
+        with tarfile.open(path) as tar:
+            parts = {m.name: tar.extractfile(m).read() for m in tar}
+        doc = json.loads(parts["manifest.json"])
+        inventory = self.evidence/"arm64-inventory.json"
+        inv = json.loads(inventory.read_bytes())
+        # The second producer is internally consistent. Keep the actual
+        # fixture binaries and rebuild every affected pin, including both
+        # role records and the detached candidate's outer checksums.
+        doc["goVersion"] = "go1.27.3"
+        for kind in ("product", "helper"):
+            record = self.evidence/f"arm64-{kind}.json"
+            obj = json.loads(record.read_bytes())
+            obj["goVersion"] = inv[kind]["goVersion"] = doc["goVersion"]
+            record.write_text(json.dumps(obj))
+            inv[kind]["verificationSHA256"] = digest(record.read_bytes())
+        inventory.write_text(json.dumps(inv))
+        row["nativeInventorySHA256"] = digest(inventory.read_bytes())
+        parts["manifest.json"] = json.dumps(doc).encode()
+        path.write_bytes(archive(parts))
+        sums = self.a.native_checksums
+        old = row["sha256"]
+        row["sha256"] = digest(path.read_bytes())
+        sums.write_text(sums.read_text().replace(old, row["sha256"]))
+        self.a.output = self.a.output.with_name("mixed-compiler-draft")
+        with self.subTest(step="verify"), self.assertRaisesRegex(ValueError, "Linux native pair differs"):
+            self.check["verify_candidate"](cohort, self.a.apk_root)
+        with self.subTest(step="join"):
+            with self.assertRaisesRegex(ValueError, "Linux native pair differs"):
+                self.join(self.a)
+            self.assertFalse(self.a.output.exists())
+
     def test_tagged_owner_cannot_join_ordinary_native_inventory(self):
         evidence = self.evidence/"arm64-product.json"
         inv = self.evidence/"arm64-inventory.json"
