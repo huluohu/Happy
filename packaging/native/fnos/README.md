@@ -347,23 +347,29 @@ history of filesystem activity. For old or missing receipts, changed paths,
 uncertain history or an unconfirmed result, keep stopped and reconcile
 manually. Never derive a replacement receipt from the remaining directories.
 
-Provision the password policy privately in the indicated location and follow
-[local first enrollment](../../../docs/local-identity.md) and the
-[policy check](../../../docs/password-policy.md). Supply only private
-input file paths, never credentials, in these arguments.
+Continue only with the same freshly prepared directories and reviewed
+package, still stopped. Preparation rechecks the installed executable
+against the release lock. If the package or paths have changed, stop and
+review them again. Have the package actor place the reviewed 0600
+[password policy](../../../docs/password-policy.md) in the private
+configuration directory, then run:
 
 ```sh
 happy="$TRIM_APPDEST/bin/happy"
 state="$TRIM_PKGVAR/state"
 policy="$TRIM_PKGETC/happy/password-policy.json"
-"$happy" password-policy-check --file "$policy"
-"$happy" --data="$state" --identity-action=initialize \
-    --identity-input="$PRIVATE_IDENTITY_INPUT" --password-policy="$policy"
+"$happy" password-policy-check --file "$policy" &&
+    "$happy" -data "$state" -identity-action initialize-interactive -password-policy "$policy"
 ```
 
-Confirm only the displayed first-owner plan. Never initialize an existing
-or uncertain installation. For a **new** [separate library](../../../docs/files/owned-folders.md)
-use a different private input file and an independently authorized, mounted
+At the controlling terminal, enter the username and display name, then
+enter the password twice (input is hidden). Review the first-owner plan and type its
+full ID to confirm. No password file is needed for this step. This enrolls
+the owner only; it neither grants launch approval nor starts Happy.
+Never initialize an existing or uncertain installation.
+
+For a **new** [separate library](../../../docs/files/owned-folders.md)
+use a separate private input file and an independently authorized, mounted
 file store on a different filesystem from app state. Confirm its separate
 plan on the terminal. Do not repeat enrollment for an existing library.
 
