@@ -256,11 +256,21 @@ class StartReview(unittest.TestCase):
         # These labels are distinct mounts for an ordinary legacy owner review.
         self.roots[1].update(Basis="/first")
         self.roots[2].update(Basis="/second", Ino=3, FS=self.roots[1]["FS"], Dev=self.roots[1]["Dev"])
+        self.assert_media_refused_before_read()
+
+    def test_stage_media_refuses_shared_filesystem_even_with_different_dev(self):
+        self.roots[1].update(Basis="/app", FSType="btrfs")
+        self.roots[2].update(Basis="/files", FSType="btrfs", FS=self.roots[1]["FS"])
+        self.assertNotEqual(self.roots[1]["Dev"], self.roots[2]["Dev"])
+        self.assert_media_refused_before_read()
+
+    def assert_media_refused_before_read(self):
         data, args, pins = self.media_args()
         raw = data.emit()
         data.copy.run_reader.reset_mock()
         for extra in (pins, ["--approved-manifest-sha256", fixture.digest(raw)]):
-            with (data.copy.box/"manifest").open() as source, patch.object(sys, "stdin", source):
+            with ((data.copy.box/"manifest").open() as source, patch.object(sys, "stdin", source),
+                  patch.dict(self.render.__globals__, stage_media=lambda *_: self.fail("entered media staging"))):
                 with self.assertRaisesRegex(ValueError, "different devices"):
                     self.render(args+extra)
                 self.assertEqual(source.tell(), 0)

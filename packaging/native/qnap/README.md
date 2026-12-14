@@ -705,8 +705,9 @@ stdin from the original private 0600 manifest emitted by
 `verify-native-folder-copy.py --emit-import-manifest`. Approve the manifest
 digest independently; keep all other inputs, including the separate reader
 pin. Require the same `manifestSHA256` on success. Both modes require
-different observed device numbers for app and files as for new
-`mounted-media-v1` enrollment. Staging does not enroll or activate a store.
+separate device numbers (`Dev`) and mountinfo filesystem IDs (`FS`) for
+app and files, as for new `mounted-media-v1` enrollment. A different
+mount ID alone is not sufficient. Staging does not enroll or activate a store.
 
 The original files path comes from the verified third role; the old
 paths are labels, not inputs to open. Require exit 0 and

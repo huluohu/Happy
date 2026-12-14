@@ -121,12 +121,19 @@ def owner_candidate(args, project, marker, observed):
     return obs, owner
 
 
+def check_mounted_media_roots(obs):
+    # Keep first enrollment and offline staging on the same evidence: a
+    # different st_dev alone is not proof of a different mounted filesystem.
+    app, files = obs["roots"][1:]
+    need(app["Dev"] != files["Dev"] and app["FS"] != files["FS"],
+         "mounted-media-v1 requires different devices and filesystem identifiers")
+
+
 def check_first_enrollment(raw, obs, registration):
     # The operator pins the target application's registration independently.
     # Neither this transcript nor its plan ID grants a retry or a start.
-    app, files = obs["roots"][1:]
-    need(app["Dev"] != files["Dev"] and app["FS"] != files["FS"],
-         "new mounted media must be on a different device")
+    check_mounted_media_roots(obs)
+    files = obs["roots"][2]
     lines = raw.split(b"\n")
     need(len(lines) == 3 and not lines[2], "expected the original two enrollment lines")
     first = json.loads(lines[0], object_pairs_hook=qdk["unique"])
@@ -415,8 +422,7 @@ def render(argv):
     if args.kind == "stage-media":
         # This copy route accepts only mounted-media-v1. Ordinary legacy
         # reviews can still describe disjoint mounts of the same filesystem.
-        need(obs["roots"][1]["Dev"] != obs["roots"][2]["Dev"],
-             "mounted-media-v1 requires app and user files on different devices")
+        check_mounted_media_roots(obs)
         return stage_media(args, actor, project["files"]["happy"], tool, snapshot, before)
     return actor
 
