@@ -1025,8 +1025,6 @@ def enroll_owner(stack, edges, state, cfg, draft, binary, inputs, digest, offer_
     info = os.fstat(leaf)
     p.need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= 4 << 20
            and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, 0o600), message)
-    with open(f"/proc/self/fd/{leaf}", "rb") as source:
-        p.need(hashlib.file_digest(source, "sha256").hexdigest() == digest, message)
     p.need(directory_status(stack, edges, app, "state", uid, gid) == "empty-private", message)
     # Only this leaf's contents and timestamps may change during enrollment.
     initial = edges.pop()
@@ -1043,6 +1041,18 @@ def enroll_owner(stack, edges, state, cfg, draft, binary, inputs, digest, offer_
             p.need(not os.listdir(data), message)
             p.unchanged([initial])
         p.unchanged(edges)
+
+    # A policy may be visible after rename but before its directory was
+    # synced. Finish that barrier on the approved file and directory only,
+    # before any native prompt, and never replace an installed policy.
+    with open(f"/proc/self/fd/{leaf}", "rb") as source:
+        p.need(os.path.samestat(info, os.fstat(source.fileno()))
+               and hashlib.file_digest(source, "sha256").hexdigest() == digest, message)
+        unchanged()
+        os.fsync(source.fileno())
+        unchanged()
+        os.fsync(config)
+        unchanged()
 
     with open("/dev/tty", "r+b", buffering=0) as tty, open(f"/proc/self/fd/{binary}", "rb") as product:
         fd = product.fileno()

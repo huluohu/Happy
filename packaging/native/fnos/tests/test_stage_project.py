@@ -1304,6 +1304,46 @@ class Project(unittest.TestCase):
             scenario = "no terminal"
             invoke()
             self.assertFalse(calls)
+            # A prior policy rename can be visible despite a failed directory
+            # sync. Reconcile the installed bytes, never reinstall the policy.
+            scenario = "cancelled"  # Any native probe is already too early.
+            real_sync = os.fsync
+            for fault in ("file", "directory", "replace", "swap directory"):
+                calls.clear()
+                with self.subTest(fault=fault):
+                    seen = []
+                    def sync(fd):
+                        st = os.fstat(fd)
+                        if os.path.samestat(st, policy.stat()):
+                            seen.append("file")
+                        elif os.path.samestat(st, policy.parent.stat()):
+                            seen.append("directory")
+                        else:
+                            self.fail("unexpected setup sync")
+                        real_sync(fd)
+                        if fault == seen[-1]:
+                            raise OSError("private-fixture")
+                        if fault == "replace" and seen[-1] == "file":
+                            policy.rename(self.root / "old-policy")
+                            write(policy, b"private-fixture")
+                        if fault == "swap directory" and seen[-1] == "directory":
+                            policy.parent.rename(self.root / "old-directory")
+                            policy.parent.mkdir(mode=0o700)
+                            write(policy, b"private-fixture")
+                    with patch("os.fsync", side_effect=sync):
+                        invoke()
+                    self.assertFalse(calls)
+                    self.assertEqual(seen, ["file"] if fault in ("file", "replace") else ["file", "directory"])
+                    self.assertEqual(list(data.iterdir()), [])
+                    self.assertEqual(list(cfg.iterdir()), [policy.parent])
+                    self.assertEqual(policy.read_bytes(), b"private-fixture")
+                    self.assertEqual(list(files.iterdir()), [])
+            calls.clear()
+            synced = []
+            def durable(fd):
+                synced.append(os.fstat(fd).st_ino)
+                self.assertFalse(calls)
+                real_sync(fd)
             for scenario in ("invalid policy", "policy changed", "cancelled", "missing output"):
                 with self.subTest(scenario=scenario):
                     invoke()
@@ -1362,7 +1402,10 @@ class Project(unittest.TestCase):
                             path.unlink(missing_ok=True)
             calls.clear()
             scenario = "normal"
-            invoke(True)
+            expected = [policy.stat().st_ino, policy.parent.stat().st_ino]
+            with patch("os.fsync", side_effect=durable):
+                invoke(True)
+            self.assertEqual(synced, expected)
             invoke()  # Never initialize twice.
             self.assertEqual(calls, ["policy", "wizard", "readback"])
             self.assertEqual(set(data.iterdir()), {record, marker})
