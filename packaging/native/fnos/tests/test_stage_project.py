@@ -162,6 +162,15 @@ class Project(unittest.TestCase):
                 main("status")
 
     def test_uninstall_requires_separate_stable_payload_before_removal(self):
+        self.check_payload_transition("uninstall_init")
+
+    def test_upgrade_requires_separate_stable_payload_before_replacement(self):
+        self.check_payload_transition("upgrade_init")
+
+    def test_upgrade_requires_separate_stable_payload_after_replacement(self):
+        self.check_payload_transition("upgrade_callback")
+
+    def check_payload_transition(self, action):
         self.stage(*self.args)
         target = self.out / "Happy/app"
         app, cfg = self.root / "var", self.root / "etc"
@@ -172,7 +181,7 @@ class Project(unittest.TestCase):
             env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
                         prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
 
-        def invoke(directory, command="uninstall_init"):
+        def invoke(directory, command=action):
             script = str(directory / "libexec/happy-fnos-lifecycle.py")
             with patch.dict(os.environ, TRIM_APPDEST=str(directory)), patch("sys.argv", [script, command]):
                 with self.assertRaises(SystemExit) as result:
@@ -186,6 +195,22 @@ class Project(unittest.TestCase):
             marker = app / "happy-lifecycle/worker.stopped"
             original = marker.stat()
             self.assertEqual(invoke(target), 0)  # never approved
+            if action == "upgrade_callback":
+                self.assertEqual(invoke(target, "upgrade_init"), 0)
+                # A different released payload is allowed between hooks, at
+                # the same manager path. Both retained records must survive.
+                (app / "owner-fixture").write_bytes(b"retained")
+                (cfg / "config-fixture").write_bytes(b"retained")
+                prior = target.rename(self.root / "prior-payload")
+                self.elf += b"new-elf"
+                self.package()
+                self.args[3] = "1.2.4"
+                self.args[-1] = self.root / "next"
+                self.stage(*self.args)
+                (self.args[-1] / "Happy/app").rename(target)
+                self.assertFalse(prior.samefile(target))
+                self.assertNotEqual((prior / "bin/happy").read_bytes(), (target / "bin/happy").read_bytes())
+                self.assertEqual(invoke(target), 0)
             with self.subTest(layout="payload equals config"), patch.dict(os.environ, TRIM_PKGETC=str(target)):
                 target.chmod(0o700)
                 try:
@@ -226,7 +251,12 @@ class Project(unittest.TestCase):
             target.rmdir()
             saved.rename(target)
             self.assertEqual(invoke(target), 0)
-            self.assertEqual(list(cfg.iterdir()), [])
+            if action == "upgrade_callback":
+                self.assertEqual((app / "owner-fixture").read_bytes(), b"retained")
+                self.assertEqual((cfg / "config-fixture").read_bytes(), b"retained")
+                self.assertEqual(list(cfg.iterdir()), [cfg / "config-fixture"])
+            else:
+                self.assertEqual(list(cfg.iterdir()), [])
             self.assertTrue(os.path.samestat(original, marker.stat()))
 
     def test_first_install_rejects_old_or_overlapping_roots_without_enabling_launch(self):
