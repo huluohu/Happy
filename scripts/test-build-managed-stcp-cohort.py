@@ -697,6 +697,85 @@ class Cohort(unittest.TestCase):
             self.assertEqual((selected/'frpc-arm64.tar').read_bytes(), (self.dest/'frpc-arm64.tar').read_bytes())
             self.assertEqual(json.loads((selected/'handoff.json').read_bytes())['clientSupplement']['frpcSHA256'], pins[1])
 
+            def receive(out, args):
+                from io import StringIO
+                with patch('sys.stderr', StringIO()), patch('sys.stdout', StringIO()):
+                    cohort.verify_handoff_cli(['--directory', str(out), '--source-commit', self.commit,
+                        '--arch', 'arm64', '--cohort', str(self.dest/'cohort.json'), '--cohort-sha256', pin] + args)
+            client = ['--frpc-archive', str(archives[1]), '--frpc-archive-sha256', pins[1],
+                      '--frpc-sha256', pins[1]]
+            archives[0].unlink()  # Only the selected release input travels.
+            receive(selected, client)
+            receive(bare, [])
+            for out, args in ((bare, client), (selected, []), (selected, client[:-2]),
+                              (selected, client[:-1]+[pins[0]]), (selected, client[:3]+[pins[0]]+client[4:])):
+                with self.assertRaises(SystemExit):
+                    receive(out, args)
+            (selected/'frpc-arm64.tar').write_bytes(b'changed')
+            with self.assertRaises(SystemExit):
+                receive(selected, client)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_receive_detached_service_handoff(self):
+        self.stage_script()
+        self.invoke(checker=True)
+        approved = self.root/'cohort.json'
+        shutil.copyfile(self.dest/'cohort.json', approved)
+        pin = sha256(approved.read_bytes()).hexdigest()
+        for arch in cohort.ARCHES:
+            out = self.root/arch
+            cohort.stage_service(self.dest, self.commit, pin, None, None, arch, out, None)
+        shutil.rmtree(self.dest)
+        for arch in cohort.ARCHES:
+            out = self.root/arch
+            kit = out/'happy-managed-stcp'
+            argv = [sys.executable, '-IBS', str(SCRIPT), 'verify-handoff', '--directory', str(out),
+                    '--source-commit', self.commit, '--cohort', str(approved), '--cohort-sha256', pin, '--arch', arch]
+            def check(ok, args=argv):
+                ran = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(ran.returncode, 0 if ok else 2, ran.stderr)
+                self.assertEqual(bool(ran.stdout), ok)
+            check(True)
+            check(False, argv + ['--arch', arch])
+            for old, new in ((pin, 'a'*64), (self.commit, 'c'*40),
+                             (arch, 'arm64' if arch == 'amd64' else 'amd64')):
+                check(False, [new if item == old else item for item in argv])
+            for folder in (out, kit, kit/arch):
+                (folder/'extra').touch()
+                check(False)
+                (folder/'extra').unlink()
+            for f in (out/'handoff.json', kit/'build-managed-stcp.py', *(kit/arch).iterdir()):
+                raw = f.read_bytes()
+                f.write_bytes(raw+b' ')
+                check(False)
+                f.write_bytes(raw)
+                held = self.root/'held'
+                f.rename(held)
+                f.symlink_to(held)
+                check(False)
+                f.unlink()
+                held.rename(f)
+            note = out/'handoff.json'
+            original = note.read_bytes()
+            # A changed note after the first read must invalidate the entire result.
+            checked = cohort.pair['checked_bundle']
+            def late(*args):
+                result = checked(*args)
+                note.write_bytes(original + b' ')
+                return result
+            with patch.dict(cohort.pair, {'checked_bundle': late}), self.assertRaises(ValueError):
+                cohort.verify_handoff(cohort.argparse.Namespace(directory=out, arch=arch, cohort=approved,
+                    source_commit=self.commit, cohort_sha256=pin, frpc_sha256=None))
+            note.write_bytes(original)
+            alias = self.root/'alias'
+            os.link(note, alias)
+            check(False)
+            alias.unlink()
+            note.chmod(0o644)
+            check(False)
+            note.chmod(0o600)
+            check(True)
+
     @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
     def test_stage_service_refuses_changed_bytes_and_late_dest(self):
         self.stage_script()

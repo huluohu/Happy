@@ -262,38 +262,58 @@ def targets(single):
     return ARCHES if single is None else (single,)
 
 
-def checked_delivery(directory, commit, receipt, clients, pins, *, single):
+def receipt_shape(report, commit, single):
     arches = targets(single)
     expected_format = 'happy-managed-stcp-cohort-v3' if single is None else 'happy-managed-stcp-single-v1'
+    fields = {'format', 'sourceCommit', 'sourceTree', 'frontend', 'webSHA256',
+              'bundles', 'systemdChecker'}
+    extras = 'clientSupplements' in report
+    if extras:
+        fields.add('clientSupplements')
+    need(set(report) == fields and
+         report['format'] == expected_format and
+         re.fullmatch('[0-9a-f]{40}', commit) and commit != '0'*40 and
+         report['sourceCommit'] == commit and re.fullmatch('[0-9a-f]{40}', report['sourceTree']) and
+         isinstance(report['bundles'], dict) and set(report['bundles']) == set(arches),
+         'wrong dedicated service cohort')
+    web = report['frontend']
+    need(report['sourceTree'] != '0'*40 and isinstance(web, dict) and
+         set(web) == {'node', 'npm', 'lockSHA256'} and web['npm'] == sbom['PINNED_NPM'] and
+         re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', web['node']), 'invalid source receipt')
+    pair['reviewed_pin'](report['webSHA256'])
+    pair['reviewed_pin'](web['lockSHA256'])
+    for arch in arches:
+        pair['reviewed_pin'](report['bundles'][arch])
+    if extras:
+        rows = report['clientSupplements']
+        need(isinstance(rows, dict) and set(rows) == set(arches) and
+             'v'+supplement['VERSION'] == pair['VERSION'], 'wrong client targets')
+        for arch in arches:
+            row = rows[arch]
+            need(isinstance(row, dict) and set(row) == {'file', 'sha256', 'version', 'frpcSHA256'}
+                 and row['file'] == 'frpc-' + arch + '.tar' and row['version'] == supplement['VERSION'],
+                 'invalid client receipt')
+            pair['reviewed_pin'](row['sha256'])
+            pair['reviewed_pin'](row['frpcSHA256'])
+    return extras
+
+
+def checked_delivery(directory, commit, receipt, clients, pins, *, single):
+    arches = targets(single)
     # Read only local delivery bytes. The pinned statement, not embedded
     # Git metadata or a live service, is the authority for the source commit.
     with pair['reviewed_directory'](directory) as fd:
         report = pair['check_file'](fd, 'cohort.json', receipt, None)
-        fields = {'format', 'sourceCommit', 'sourceTree', 'frontend', 'webSHA256',
-                  'bundles', 'systemdChecker'}
         names = {'cohort.json', 'build-managed-stcp.py', *arches}
-        extras = 'clientSupplements' in report
+        extras = receipt_shape(report, commit, single)
         if extras:
-            fields.add('clientSupplements')
             names.update('frpc-' + arch + '.tar' for arch in arches)
-        need(set(report) == fields and set(os.listdir(fd)) == names and
-             report['format'] == expected_format and
-             re.fullmatch('[0-9a-f]{40}', commit) and commit != '0'*40 and
-             report['sourceCommit'] == commit and re.fullmatch('[0-9a-f]{40}', report['sourceTree']) and
-             isinstance(report['bundles'], dict) and set(report['bundles']) == set(arches),
-             'wrong dedicated service cohort')
-        web = report['frontend']
-        need(report['sourceTree'] != '0'*40 and isinstance(web, dict) and
-             set(web) == {'node', 'npm', 'lockSHA256'} and web['npm'] == sbom['PINNED_NPM'] and
-             re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', web['node']), 'invalid source receipt')
-        pair['reviewed_pin'](report['webSHA256'])
-        pair['reviewed_pin'](web['lockSHA256'])
+        need(set(os.listdir(fd)) == names, 'wrong dedicated service contents')
         if not extras:
             need(clients is None and pins is None, 'unexpected client inputs')
         else:
             rows = report['clientSupplements']
-            need(isinstance(rows, dict) and set(rows) == set(arches) and clients and pins and
-                 len(clients) == len(pins) == len(arches) and 'v'+supplement['VERSION'] == pair['VERSION'],
+            need(clients and pins and len(clients) == len(pins) == len(arches),
                  'specified client releases and pins required')
             for arch, archive, pin in zip(arches, clients, pins):
                 expected = client_receipt(arch, archive, pin)
@@ -368,6 +388,22 @@ def handoff_dirs(output, arch):
             raise
 
 
+def handoff_entry(report, commit, receipt, arch, client):
+    entry = {'format': 'happy-managed-stcp-handoff-v1', 'sourceCommit': commit, 'linux': arch,
+             'cohortSHA256': receipt, 'bundleSHA256': report['bundles'][arch],
+             'scriptSHA256': report['systemdChecker']['sha256']}
+    if client is not None:
+        extra = report.get('clientSupplements', {}).get(arch)
+        need(extra and pair['reviewed_pin'](client) == extra['frpcSHA256'] == pair['CLIENT_PINS'][arch],
+             'independent matching client approval required')
+        entry['clientSupplement'] = extra
+    return entry
+
+
+def handoff_bytes(entry):
+    return (json.dumps(entry, sort_keys=True) + '\n').encode('ascii')
+
+
 def stage_service(directory, commit, receipt, clients, pins, arch, output, client):
     need(arch in ARCHES and output.is_absolute() and output.parent.resolve(strict=True) == output.parent
          and not any(output.is_relative_to(root) for root in (ROOT, directory, pair['KIT'], pair['STATE']))
@@ -387,20 +423,13 @@ def stage_service(directory, commit, receipt, clients, pins, arch, output, clien
             # present are still mandatory, even if staging only one kit.
             observed = [os.stat(name, dir_fd=fd, follow_symlinks=False) for fd, name, _, _ in roles]
             report = approved_service(directory, commit, receipt, clients, pins)
-            entry = {'format': 'happy-managed-stcp-handoff-v1', 'sourceCommit': commit, 'linux': arch,
-                     'cohortSHA256': receipt, 'bundleSHA256': report['bundles'][arch],
-                     'scriptSHA256': report['systemdChecker']['sha256']}
-            if client is not None:
-                extra = report.get('clientSupplements', {}).get(arch)
-                need(extra and pair['reviewed_pin'](client) == extra['frpcSHA256'] == pair['CLIENT_PINS'][arch],
-                     'independent matching client approval required')
-                entry['clientSupplement'] = extra
+            entry = handoff_entry(report, commit, receipt, arch, client)
             for role, before in zip(roles, observed):
                 copy_role(*role, before)
 
         os.fchmod(selected, 0o755)
         os.fchmod(kit, 0o755)
-        raw = (json.dumps(entry, sort_keys=True) + '\n').encode('ascii')
+        raw = handoff_bytes(entry)
         note = 'handoff.json'
         with open_output(stage, note) as f:
             f.write(raw)
@@ -429,6 +458,86 @@ def stage_service(directory, commit, receipt, clients, pins, arch, output, clien
         need(output.parent.resolve(strict=True) == output.parent, 'output parent changed')
         require_directory(None, output.parent, parent, 0o700)
         publish(temporary, output.name, source_fd=parent, dest_fd=parent)
+
+
+def verify_handoff(args):
+    # Only the detached, independently pinned v3 cohort is an input to
+    # reconstruction. Never use any field of the received note as a pin.
+    directory, arch, original = args.directory, args.arch, args.cohort
+    client = args.frpc_sha256
+    need(original.name == 'cohort.json' and not original.is_relative_to(directory),
+         'separate original cohort required')
+    kit = directory/'happy-managed-stcp'
+    programs = kit/arch
+    with ExitStack() as stack:
+        def opened(path, private=False):
+            return stack.enter_context(pair['reviewed_directory'](path, private=private))
+        src = opened(original.parent)
+        root = opened(directory, True)
+        kfd = opened(kit)
+        pfd = opened(programs)
+        names = {'happy-managed-stcp', 'handoff.json'}
+        if client is not None:
+            names.add('frpc-' + arch + '.tar')
+        need(set(os.listdir(root)) == names and set(os.listdir(kfd)) == {arch, 'build-managed-stcp.py'},
+             'unexpected handoff roles')
+        # Recheck every name, including in-place changes to earlier rows.
+        def snapshot():
+            rows = []
+            for fd, name, mode in [(src, original.name, None), (kfd, 'build-managed-stcp.py', 0o644),
+                                   *((root, n, 0o600) for n in sorted(names - {'happy-managed-stcp'})),
+                                   *((pfd, n, 0o755 if n in ('happy', pair['HELPER']) else 0o644)
+                                     for n in (*pair['FILES'], 'managed-stcp.json'))]:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                     (mode is None or (info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == mode)),
+                     'invalid handoff file')
+                rows.append((info.st_dev, info.st_ino, info.st_ctime_ns))
+            return rows
+        before = snapshot()
+        report = pair['check_file'](src, original.name, args.cohort_sha256, None)
+        receipt_shape(report, args.source_commit, None)
+        entry = handoff_entry(report, args.source_commit, args.cohort_sha256, arch, client)
+        if client is not None:
+            extra = entry['clientSupplement']
+            need(extra == client_receipt(arch, args.frpc_archive, args.frpc_archive_sha256),
+                 'client release mismatch')
+        expected = handoff_bytes(entry)
+        fd = os.open('handoff.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+        with os.fdopen(fd, 'rb') as note:
+            need(stat.S_ISREG(os.fstat(fd).st_mode) and note.read(len(expected)+1) == expected,
+                 'wrong handoff')
+        if client is not None:
+            pair['check_file'](root, extra['file'], extra['sha256'], None)
+        pair['check_systemd_export'](kfd, report['systemdChecker'])
+        pair['checked_bundle'](programs, arch, entry['bundleSHA256'])
+        require_directory(kfd, arch, pfd, 0o755)
+        require_directory(root, kit.name, kfd, 0o755)
+        need(snapshot() == before, 'handoff changed')
+
+
+def verify_handoff_cli(argv):
+    parser = argparse.ArgumentParser(allow_abbrev=False,
+        description='Compare one received service handoff to a separately approved v3 cohort.')
+    parser.add_argument('--directory', type=Path, required=True)
+    parser.add_argument('--arch', choices=ARCHES, required=True)
+    parser.add_argument('--source-commit', required=True)
+    parser.add_argument('--cohort', type=Path, required=True, help='separate absolute path to cohort.json')
+    parser.add_argument('--cohort-sha256', required=True)
+    parser.add_argument('--frpc-archive', type=Path)
+    parser.add_argument('--frpc-archive-sha256')
+    parser.add_argument('--frpc-sha256')
+    options = [arg.partition('=')[0] for arg in argv if arg.startswith('--')]
+    if len(set(options)) != len(options):
+        parser.error('supply each option once')
+    args = parser.parse_args(argv)
+    if len({a is None for a in (args.frpc_archive, args.frpc_archive_sha256, args.frpc_sha256)}) != 1:
+        parser.error('all three client inputs required together')
+    try:
+        verify_handoff(args)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, OverflowError, tarfile.TarError):
+        parser.error('dedicated handoff verification failed')
+    print('Selected handoff matches the approved cohort. Nothing installed or started.')
 
 
 def verify_cli(argv, *, staging=False):
@@ -677,6 +786,8 @@ def build_cli(argv):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['verify-handoff']:
+        sys.exit(verify_handoff_cli(sys.argv[2:]))
     if sys.argv[1:2] == ['plan-single']:
         sys.exit(single_cli(sys.argv[2:], plan=True))
     if sys.argv[1:2] in (['build-single'], ['verify-single']):

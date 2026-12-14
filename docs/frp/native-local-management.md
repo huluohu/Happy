@@ -282,6 +282,23 @@ python3 scripts/build-managed-stcp-cohort.py stage-service \
 `handoff.json` 的提交、架构和摘要，不能用交接清单本身替代审核。
 此命令不安装、不解包客户端、不写配置，也不启动程序。
 
+**在接收端只核对收到的架构**：发送端仍须完成上面的双架构核验和交接。接收端使用
+同一版本的可信源码，不执行交接件中的脚本。保留交接目录的 0700 权限和内部文件模式；
+将独立审核的原版双架构 V3 清单放在交接目录之外，`COHORT_FILE` 为这份 `cohort.json`
+的绝对路径。提交号和清单摘要必须来自独立审核记录，不从交接件反推。收到客户端时，
+还要提供所选架构的原版发布归档、归档摘要和客户端程序摘要：
+
+```sh
+python3 -IBS scripts/build-managed-stcp-cohort.py verify-handoff \
+  --directory "$HANDOFF" --arch amd64 --source-commit "$COMMIT" \
+  --cohort "$COHORT_FILE" --cohort-sha256 "$COHORT_SHA" \
+  --frpc-archive "$FRPC_AMD64_TAR_GZ" --frpc-archive-sha256 "$AMD64_ARCHIVE_SHA" \
+  --frpc-sha256 "$FRPC_SHA"
+```
+
+不接收客户端时同时省略三个 `--frpc-*` 选项。arm64 请替换架构、对应的归档及摘要。
+此命令只比较收到的单架构文件，不验证另一架构的实物，也不代替安装后的检查或所有者授权。
+
 请管理员预置以下路径。程序、脚本、unit 及它们的父目录由 root 持有，组和其他用户
 均不可写，不使用符号链接或硬链接。用专门的无特权本机账号运行，UID、主 GID
 固定在 1 至 65533，不与其他服务共用。
