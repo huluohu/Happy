@@ -273,15 +273,19 @@ candidate_metadata="$(
 candidate_version=${candidate_metadata%% *}
 installed=${candidate_metadata#* }
 check_digest && [ "$(stat -Lc "$file_shape" "$held")" = "$shape" ] || refuse 'APK changed during inspection'
-for pkg in happy procd uci coreutils-stat coreutils-timeout ucode ucode-mod-uci; do
-	apk_local info --installed "$pkg" >/dev/null 2>&1 ||
-		refuse 'expected installed Happy and original dependencies; this is not a fresh-install check'
-done
+check_installed_dependencies() {
+	local pkg
+	for pkg in happy procd uci coreutils-stat coreutils-timeout ucode ucode-mod-uci; do
+		apk_local info --installed "$pkg" >/dev/null 2>&1 || return 1
+	done
+}
+check_installed_dependencies ||
+	refuse 'expected installed Happy and original dependencies; this is not a fresh-install check'
 
 # A valid signature, ABI and available space do not make a package newer.
 # Read the actual installed row (apk info -v need not include its version)
 # and let apk compare versions using its own package ordering.
-installed_version="$(
+read_installed_version() {
 	{ apk_local list --installed happy 2>/dev/null || printf '\nINVALID_INSTALLED_HAPPY\n'; } |
 	awk -v arch="$arch" '
 		{
@@ -292,7 +296,8 @@ installed_version="$(
 		}
 		END { if(rows!=1 || v=="") exit 1; print v }
 	'
-)" || refuse 'cannot identify one supported installed Happy APK version'
+}
+installed_version="$(read_installed_version)" || refuse 'cannot identify one supported installed Happy APK version'
 ordering="$(apk_local version --test "$installed_version" "$candidate_version")" ||
 	refuse 'cannot compare installed and candidate Happy APK versions'
 [ "$ordering" = '<' ] || refuse 'normal upgrade requires a strictly newer Happy APK'
@@ -566,5 +571,10 @@ else
 	recheck_stock_release
 	check_pending_merges
 	recheck_installed_config
+	# Space-only mode has no solver database snapshot. Do not advise a
+	# stop using an obsolete version or an already removed dependency.
+	check_installed_dependencies && current_version="$(read_installed_version)" &&
+		[ "$current_version" = "$installed_version" ] ||
+		refuse 'installed Happy version or dependencies changed or unavailable; keep Happy running'
 fi
 printf 'Happy APK space-only check passed: %s\n' "$report"

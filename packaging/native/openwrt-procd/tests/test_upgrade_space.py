@@ -191,9 +191,14 @@ ${QA_APK_PATHS}
 ${QA_APK_EXTRA_ROOT:-}
 EOF
     test -z "${QA_TRUNCATED:-}" ;;
-  info) test -z "${QA_MISSING:-}" && test "$3" != "${QA_MISSING_DEP:-}" ;;
+  info)
+    if [ -e "$QA_AFTER_CAPACITY" ] && [ "$3" = "${QA_LATE_MISSING:-}" ]; then exit 1; fi
+    test -z "${QA_MISSING:-}" && test "$3" != "${QA_MISSING_DEP:-}" ;;
   list)
     test "$2:$3" = "--installed:happy" || exit 92
+    if [ -e "$QA_AFTER_CAPACITY" ] && [ -n "${QA_LATE_ROW:-}" ]; then
+      echo "$QA_LATE_ROW"; test -z "${QA_LATE_LIST_ERROR:-}"; exit
+    fi
     printf '%s\\n' "$QA_INSTALLED_ROW"; test -z "${QA_LIST_ERROR:-}" ;;
   version)
     test "$2" = --test || exit 93
@@ -977,6 +982,34 @@ esac
                 self.assertEqual(got.stdout, "")
                 self.assertIn("unsupported signed Happy APK metadata", got.stderr)
                 self.assertNotIn("add", self.log.read_text().splitlines())
+
+    def test_space_only_rechecks_installed_version_and_dependencies_before_stop(self):
+        for arch, machine in (("x86_64", "x86_64"), ("aarch64_generic", "aarch64")):
+            self.arch_config.write_text(arch + "\n")
+            row = f"happy-1.0.0-r0 {arch} {{happy}} (LicenseRef-Happy) [installed]"
+            missing = [{"QA_LATE_MISSING": name} for name in
+                       ("happy", "coreutils-stat", "coreutils-timeout", "procd", "uci", "ucode", "ucode-mod-uci")]
+            other = "aarch64_generic" if arch == "x86_64" else "x86_64"
+            for late in ({}, *missing,
+                         {"QA_LATE_ROW": row.replace(arch, other)},
+                         {"QA_LATE_ROW": row + "\n" + row},
+                         {"QA_LATE_ROW": row.replace("1.0.0", "1.0.1")},
+                         {"QA_LATE_ROW": row.replace("1.0.0", "0.9.0")},
+                         {"QA_LATE_ROW": row, "QA_LATE_LIST_ERROR": "1"}):
+                with self.subTest(arch=arch, late=late):
+                    self.log.write_text("")
+                    self.after_capacity.unlink(missing_ok=True)
+                    result = self.invoke(QA_SPACE="100000", QA_ARCH=arch, QA_COMPILED_ARCH=machine,
+                                         QA_INSTALLED_ROW=row, **late)
+                    calls = self.log.read_text().splitlines()
+                    self.assertEqual(calls.count("capacity"), 1)
+                    self.assertNotIn("add", calls)
+                    if late:
+                        self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn("space-only check passed", result.stdout)
+                        self.assertEqual(calls[calls.index("capacity") + 1:], ["info"] * 7 + ["list"])
 
     def test_missing_installed_runtime_dependency_blocks_upgrade_before_stop(self):
         for missing in ("coreutils-timeout", "ucode", "ucode-mod-uci"):
