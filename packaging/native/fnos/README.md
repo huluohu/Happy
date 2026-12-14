@@ -90,6 +90,29 @@ outside the trio. Require `happyReceiptSignerSHA256` matching the trusted
 fingerprint on success. The FPK stays `signed: false`; this is neither an
 fnOS signature nor official installation approval.
 
+## Review a local Linux build before packaging
+
+If you have the local build records and original Linux amd64 product from
+the first step but no fnpack on this host, use the verified local path:
+
+```sh
+python3 -IB packaging/native/fnos/build-fpk.py --stage-only \
+  --native-version "$NATIVE_VERSION" --revision "$SOURCE_COMMIT" \
+  --sha256 "$BUNDLE_SHA256" --version "$HAPPY_VERSION" \
+  --icons "$ICONS" --icon-sha256 "$ICON_SHA256" \
+  --large-icon-sha256 "$ICON_256_SHA256" --output "$BUILD"
+```
+
+Use a new absolute directory under a private 0700 parent outside the
+checkout and artwork. Keep the original native archive, product and build
+record in place. In addition to the project checks below, this checks the
+local product record and binary against the clean checkout, including the
+source tree and timestamp. The report includes the product record digest
+(`nativeProductEvidenceSHA256`). Only `Happy/` and `Happy.lock.json` are
+published for review, not an FPK or launch grant. Review the lock
+independently before using the reviewed-stage build below. For a transferred
+archive, use all three transfer options described later instead.
+
 ## Stage only, without executing fnpack
 
 Start with a reviewed Happy Linux amd64 native bundle, **not** a container
@@ -416,6 +439,24 @@ enter the password twice (input is hidden). Review the first-owner plan and type
 full ID to confirm. No password file is needed for this step. This enrolls
 the owner only; it neither grants launch approval nor starts Happy.
 Never initialize an existing or uncertain installation.
+
+After the wizard exits (including a lost confirmation), keep the package
+stopped and check the original installation **before** granting launch or
+enrolling a file store:
+
+```sh
+setup_happy check-enrollment
+```
+
+Use the same authorized files path, reviewed release lock and package
+identity as above. This runs the pinned native offline reader on the
+private state itself while holding the stopped-package lock. No credentials,
+TLS, login or running worker are needed. Only
+`ownerState: enrolled_login_not_checked` reports an enrolled state with a
+matching fence and no pending transition. It does not identify or authenticate
+the owner, check the password policy, authorize recovery or enable launch.
+If the check is refused, leave all records untouched and reconcile the
+installation independently. Do not repeat initialization on that basis.
 
 For a **new** [separate library](../../../docs/files/owned-folders.md)
 use a separate private input file and an independently authorized, mounted

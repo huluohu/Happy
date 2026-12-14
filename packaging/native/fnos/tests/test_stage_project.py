@@ -1021,6 +1021,133 @@ class Project(unittest.TestCase):
             self.assertEqual(list(files.iterdir()), [])
             process.assert_not_called()
 
+    def test_stopped_enrollment_via_installed_setup_entry(self):
+        import contextlib
+        import sys
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        lock = self.out / "Happy.lock.json"
+        app, cfg, files = (self.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        lib = target / "libexec"
+        lifecycle = runpy.run_path(str(lib / "happy-fnos-lifecycle.py"))["main"]
+        entry = runpy.run_path(str(lib / "installer-input-preflight.py"))["main"]
+        pin = sha(lock.read_bytes())
+        program = target / "bin/happy"
+        data = app / "state"
+        record = data / "state.json"
+        marker = data / "state.json.identity-required"
+        row = {"schema": 36, "format": "enrolled", "services": 0, "enabledServices": 0, "unresolvedJobs": 0}
+        report = {"mode": "read-only", "source": row, "candidate": row, "enrolledFence": True,
+                  "pendingJournal": False, "disposition": "enrolled_backup_untrusted",
+                  "blockers": ["independent_authorization_required", "qualified_apply_unavailable",
+                               "candidate_identity_not_authority"], "grantIssued": False, "applyAvailable": False}
+
+        def write(path, data):
+            path.write_bytes(data)
+            path.chmod(0o600)
+
+        def invoke(success=False, digest=pin):
+            argv = ["preflight", "setup", "check-enrollment", "--files", str(files),
+                    "--lock", str(lock), "--lock-sha256", digest]
+            with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                if success:
+                    entry()
+                    self.assertEqual(json.loads(out.getvalue()), {
+                        "action": "check-enrollment", "stopped": True, "enabled": False,
+                        "ownerState": "enrolled_login_not_checked"})
+                else:
+                    with self.assertRaises(SystemExit) as result:
+                        entry()
+                    self.assertEqual(result.exception.code, 1)
+                    self.assertFalse(out.getvalue())
+                self.assertNotIn("private-fixture", out.getvalue() + err.getvalue())
+                self.assertNotIn("candidate", out.getvalue() + err.getvalue())
+
+        def inspect(argv, **options):
+            self.assertEqual(argv, [str(program), "--data=" + str(data), "--recovery-inspect=" + str(record),
+                                    "--listen=deliberately-not-a-listener"])
+            self.assertTrue(program.samefile(options["executable"]))
+            self.assertIn(int(options["executable"].split("/")[-1]), options["pass_fds"])
+            self.assertEqual(options["stdin"], subprocess.DEVNULL)
+            self.assertEqual(options["env"], {"PATH": "/usr/bin:/bin", "LANG": "C"})
+            fd = os.open(app / "happy-lifecycle", os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(report).encode())
+
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run", side_effect=inspect) as proc:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(lifecycle("install_callback"), 0)
+            data.mkdir(mode=0o700)
+            (cfg / "happy").mkdir(mode=0o700)
+            invoke()
+            write(record, b"private-fixture")
+            invoke()
+            write(marker, b"private-fixture")
+            invoke(digest="0"*64)
+            for path in (data / "access-token", data / "state.json.identity-pending",
+                         cfg / "launch-review.json", cfg / "launch-approval.json"):
+                write(path, b"private-fixture")
+                invoke()
+                self.assertEqual(path.read_bytes(), b"private-fixture")
+                path.unlink()
+            for member, mode in ((marker, 0o600), (data, 0o700), (cfg / "happy", 0o700)):
+                member.chmod(mode | 0o044)
+                invoke()
+                member.chmod(mode)
+            stopped = app / "happy-lifecycle/worker.stopped"
+            stopped.rename(self.root / "stopped")
+            invoke()
+            (self.root / "stopped").rename(stopped)
+            fd = os.open(app / "happy-lifecycle", os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                invoke()
+            finally:
+                os.close(fd)
+            proc.assert_not_called()
+            invoke(True)
+            proc.assert_called_once()
+            for key, value in (("grantIssued", True), ("pendingJournal", True), ("enrolledFence", False)):
+                with patch.dict(report, {key: value}):
+                    invoke()
+            self.assertEqual(proc.call_count, 4)
+            self.assertEqual(set(data.iterdir()), {record, marker})
+            self.assertEqual(set(cfg.iterdir()), {cfg / "happy"})
+            self.assertEqual(record.read_bytes(), b"private-fixture")
+            for path in (record, marker, lock, program):
+                def replace(*args, **kwargs):
+                    result = inspect(*args, **kwargs)
+                    old = self.root / ("prior-" + path.name)
+                    path.rename(old)
+                    write(path, old.read_bytes())
+                    path.chmod(stat.S_IMODE(old.stat().st_mode))
+                    return result
+                proc.side_effect = replace
+                invoke()
+            self.assertEqual(proc.call_count, 8)
+            def granted(*args, **kwargs):
+                result = inspect(*args, **kwargs)
+                write(cfg / "launch-approval.json", b"private-fixture")
+                return result
+            proc.side_effect = granted
+            invoke()
+            self.assertEqual(proc.call_count, 9)
+            self.assertEqual((cfg / "launch-approval.json").read_bytes(), b"private-fixture")
+
     def test_stopped_install_policy_uses_the_installed_setup_entry(self):
         import contextlib
         import sys

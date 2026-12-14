@@ -281,6 +281,86 @@ class BuildFPK(unittest.TestCase):
         return [*args, "--output", str(self.output), "--native-archives", str(cache),
                 "--native-inventory-sha256", sha(raw), "--native-product-sha256", self.record["sha256"]]
 
+    def local_review(self):
+        native = runpy.run_path(str(HERE.parents[2]/"scripts/native-packages.py"))
+        self.release()
+        root = self.project.root
+        program = root/"bin/packages/happy-v1-linux-amd64/happy"
+        record = native["record_path"](root, "v1", "amd64", "product")
+        for path in (program, record):
+            path.parent.mkdir(mode=0o700, parents=True)
+        program.write_bytes(self.project.elf)
+        program.chmod(0o755)
+        env = native["target_environment"]("linux", "amd64")
+        settings = dict(env, vcs="git", **{"vcs.modified":"false", "vcs.revision":self.source["sourceCommit"]})
+        doc = dict(self.source, format="happy-native-build-verification-v1", kind="product",
+                   scope="compile-and-metadata-only", exit=0, environment=env, path=str(program),
+                   size=program.stat().st_size, sha256=fixture["sha"](self.project.elf),
+                   command=["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true", "-ldflags",
+                            "-s -w", "-o", str(program), "./cmd/happy"],
+                   goVersion="go1.27.4", buildSettings=settings)
+        record.write_bytes(json.dumps(doc).encode())
+        # Only Git identity and Go binary metadata are synthetic; use the
+        # real local build-record reader against the original absolute paths.
+        self.enterContext(patch.dict(native["verified_program"].__globals__,
+                                     build_metadata=lambda *_: ("go1.27.4", settings)))
+        scripts = runpy.run_path(str(HERE.parents[2]/"scripts/native-packages.py"))
+        scripts["verified_program"] = native["verified_program"]
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        reviewed = Path(work.name)/"review"
+        flags = ("native-version", "revision", "sha256", "version", "icons", "icon-sha256", "large-icon-sha256")
+        args = [arg for key, value in zip(flags, self.args[:-1], strict=True) for arg in ("--"+key, str(value))]
+        return args + ["--stage-only", "--output", str(reviewed)], reviewed, program, record
+
+    def test_local_review_then_pack_without_transferred_inputs(self):
+        args, reviewed, program, record = self.local_review()
+        with patch.dict(self.build.__globals__, pack=lambda *_: self.fail("unexpected pack")), \
+                patch("sys.stdout", new=io.StringIO()) as out:
+            self.cmd["main"](args)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["status"], "review_required")
+        self.assertEqual(report["nativeProductEvidenceSHA256"], fixture["sha"](record.read_bytes()))
+        self.assertEqual(report["happySHA256"], fixture["sha"](program.read_bytes()))
+        self.assertEqual(set(reviewed.iterdir()), {reviewed/"Happy", reviewed/"Happy.lock.json"})
+        raw = (reviewed/"Happy.lock.json").read_bytes()
+        self.assertEqual(report["lockSHA256"], fixture["sha"](raw))
+        self.assertFalse(self.output.exists())
+        with patch.dict(self.build.__globals__, pack=self.pack_fixture), patch("sys.stdout", new=io.StringIO()) as out:
+            self.cmd["main"](["--native-version", "v1", "--fnpack", str(self.args[-1]),
+                              "--reviewed-stage", str(reviewed), "--lock-sha256", fixture["sha"](raw)])
+        self.check_output(json.loads(out.getvalue()))
+        self.assertEqual((self.output/"Happy.lock.json").read_bytes(), raw)
+
+    def test_local_review_refuses_changed_product_or_evidence(self):
+        args, reviewed, program, record = self.local_review()
+        original = self.build.__globals__["prepare"]
+        with patch.dict(self.build.__globals__, pack=lambda *_: self.fail("unexpected pack")), \
+                patch("sys.stderr", new=io.StringIO()):
+            for bad in (args[:-2], args + ["--native-inventory-sha256", "1"*64]):
+                with self.assertRaises(SystemExit) as result:
+                    self.cmd["main"](bad)
+                self.assertEqual(result.exception.code, 2)
+            raw = record.read_bytes()
+            record.write_bytes(json.dumps(dict(json.loads(raw), sourceTree="0"*40)).encode())
+            with self.assertRaises(SystemExit) as result:
+                self.cmd["main"](args)
+            self.assertEqual(result.exception.code, 1)
+            record.write_bytes(raw)
+            for path in (program, record, self.bundle):
+                def changed(*items):
+                    result = original(*items)
+                    old = path.rename(path.with_name(path.name + ".old"))
+                    path.write_bytes(old.read_bytes())
+                    path.chmod(old.stat().st_mode & 0o777)
+                    return result
+                with patch.dict(self.build.__globals__, prepare=changed), self.assertRaises(SystemExit) as result:
+                    self.cmd["main"](args)
+                self.assertEqual(result.exception.code, 1)
+                self.assertTrue(path.with_name(path.name + ".old").exists())
+                self.assertFalse(reviewed.exists())
+            self.assertFalse(self.output.exists())
+
     def stage_transfer(self):
         args = self.transfer_request(reviewed=False)
         return args[:2] + ["--stage-only"] + args[4:]

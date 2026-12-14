@@ -20,7 +20,7 @@ REVIEW = "launch-review.json"
 WITHDRAWN = "withdrawn-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories", "complete-directories")
-ACTIONS = ("install-policy", "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
+ACTIONS = ("check-enrollment", "install-policy", "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
            "approve-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS)
 
 
@@ -840,6 +840,65 @@ def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inpu
     return dict(action="install-policy", stopped=True, enabled=False, policySHA256=digest)
 
 
+def check_enrollment(stack, edges, state, cfg, draft, binary, inputs):
+    """Observe an enrolled state before launch approval, never authorize it."""
+    roots = draft["review"]["roots"]
+    uid, gid = p.actor()
+    message = "owner enrollment unconfirmed"
+    app = next(parent for parent, name, child, _ in edges if child == state and name == "happy-lifecycle")
+    app_path = roots["app"]["path"]
+    lifecycle["private_dir"](app, uid, gid)
+    mounts = []
+    for parent, member in ((cfg, "happy"), (app, "state")):
+        child = os.open(member, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=parent)
+        stack.callback(os.close, child)
+        lifecycle["private_dir"](child, uid, gid)
+        edges.append((parent, member, child, p.stamp(os.fstat(child))))
+        lifecycle["private_mount"](p, edges[-1], mounts)
+    data = child
+    for name in ("state.json", "state.json.identity-required"):
+        fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=data)
+        stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        p.need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size > 0
+               and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, 0o600), message)
+        edges.append((data, name, fd, p.stamp(info)))
+        lifecycle["private_mount"](p, edges[-1], mounts)
+    lock = p.held_path(stack, p.components(inputs[1]), uid, edges, regular=True)
+    program = roots["target"]["path"] + "/bin/happy"
+
+    def unchanged():
+        p.need(stopped_in_app(edges, state) and os.listdir(cfg) == ["happy"]
+               and not {"access-token", "state.json.identity-pending"}.intersection(os.listdir(data)), message)
+        for path, original in ((app_path, app), (roots["etc"]["path"], cfg),
+                               (program, binary), (inputs[1], lock)):
+            current = p.held_path(stack, p.components(path), uid, edges, regular=original in (binary, lock))
+            p.need(os.path.samestat(os.fstat(original), os.fstat(current))
+                   and p.fd_mount_id(original) == p.fd_mount_id(current), message)
+        p.need(proposal(*inputs, preparing=True, new_approval=True, require_exec=True) == draft, message)
+        lifecycle["recheck_mounts"](p, mounts)
+        p.unchanged(edges)
+
+    # --recovery-inspect selects the native offline reader. The non-address
+    # is an extra guard, not what makes this a read-only operation.
+    argv = [program, "--data=" + app_path + "/state", "--recovery-inspect=" + app_path + "/state/state.json",
+            "--listen=deliberately-not-a-listener"]
+    with open(f"/proc/self/fd/{binary}", "rb") as product:
+        fd = product.fileno()
+        p.need(os.fstat(fd).st_size == draft["payloadBytes"] and not os.fstatvfs(fd).f_flag & os.ST_NOEXEC
+               and hashlib.file_digest(product, "sha256").hexdigest() == draft["payloadSHA256"], message)
+        unchanged()
+        try:
+            result = subprocess.run(argv, executable=f"/proc/self/fd/{fd}", pass_fds=(fd, state), cwd="/",
+                                    timeout=3, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+            p.need(result.returncode == 0 and lifecycle["enrolled"](result.stdout, p), message)
+        except (subprocess.SubprocessError, ValueError, RecursionError):
+            raise ValueError(message) from None
+    unchanged()
+    return dict(action="check-enrollment", stopped=True, enabled=False, ownerState="enrolled_login_not_checked")
+
+
 def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid, gid):
     # Observe the same private worker and fixed public CA across one bounded
     # request. No health request, private TLS input, password or state read.
@@ -923,12 +982,12 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
     with ExitStack() as stack:
         edges = []
         launch = {}
-        draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in (*DIRECTORY_ACTIONS, "install-policy"),
-                         require_exec=action in ("install-policy", "preview", "prepare-directories", "complete-directories",
+        draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in (*DIRECTORY_ACTIONS, "install-policy", "check-enrollment"),
+                         require_exec=action in ("check-enrollment", "install-policy", "preview", "prepare-directories", "complete-directories",
                                                  "approve", "verify", "approve-upgrade", "check-upgrade"),
-                         new_approval=action in ("install-policy", "preview", "approve", "approve-upgrade"),
+                         new_approval=action in ("check-enrollment", "install-policy", "preview", "approve", "approve-upgrade"),
                          verification=(stack, edges, launch) if action in
-                         ("install-policy", "verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
+                         ("check-enrollment", "install-policy", "verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
         if action == "preview":
             return draft
         if action == "approve":
@@ -947,7 +1006,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action in ("install-policy", "approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS):
+        if action in ("check-enrollment", "install-policy", "approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
@@ -955,6 +1014,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             lifecycle["lock_transition"](state)
             p.need(stopped_in_app(edges, state), "a confirmed stopped package is required")
             p.unchanged(edges)
+            if action == "check-enrollment":
+                return check_enrollment(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin))
             if action == "install-policy":
                 return install_policy(stack, edges, state, fd, draft, policy, policy_pin,
                                       launch["binary"], (files, lock, pin))

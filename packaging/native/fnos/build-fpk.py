@@ -266,11 +266,37 @@ def received_product(native, cohort, source, bundle, sha256, version, pins, work
     return {"sha256": product_pin}, stable
 
 
+def local_review_inputs(native, version, bundle):
+    # A local review must describe the same original program, evidence
+    # and native archive throughout staging. No transferred paths are used.
+    record = native["record_path"](ROOT, version, "amd64", "product")
+    program = bundle.parent / ("happy-" + version + "-linux-amd64") / "happy"
+    files = (bundle, program, record)
+
+    def snapshot():
+        observed = []
+        for path in (*files, program.parent, record.parent, record.parent.parent):
+            st = path.lstat()
+            valid = (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size > 0
+                     if path in files else stat.S_ISDIR(st.st_mode))
+            need(valid and not st.st_mode & 0o022 and path.resolve(strict=True) == path,
+                 "expected private local native inputs")
+            observed.append(project["custody"]["stamp"](st))
+        return observed
+
+    initial = snapshot()
+
+    def stable():
+        need(snapshot() == initial, "local native inputs changed; staging refused")
+
+    return stable
+
+
 def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack, *,
           approved_lock=None, output=None, received=None, stage_only=False):
     if stage_only:
-        need(fnpack is None and received is not None and output is not None and approved_lock is None,
-             "staging requires explicit transferred release inputs, no fnpack or reviewed stage")
+        need(fnpack is None and output is not None and approved_lock is None,
+             "staging requires explicit inputs and output, no fnpack or reviewed stage")
     else:
         need(fnpack is not None, "fnpack required for packaging")
     native = runpy.run_path(str(ROOT / "scripts/native-packages.py"))
@@ -283,6 +309,8 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
     need(packages.resolve(strict=True) == packages and not packages.stat().st_mode & 0o022,
          "expected private canonical native output directory")
     if received is None:
+        if stage_only:
+            stable = local_review_inputs(native, native_version, bundle)
         product = native["verified_program"](ROOT, native_version, "amd64", "product", source)
     else:
         need(output is not None and packages.is_absolute() and not packages.is_relative_to(ROOT)
@@ -315,8 +343,10 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
             need(private_parent(output, icons, None, None) == destination,
                  "private review parent changed before publication")
             need((stage / "Happy.lock.json").read_bytes() == lock_bytes, "project lock changed")
+            details = {} if received is not None else {"nativeProductEvidenceSHA256": product["verificationSHA256"]}
+            stable()
             publish(stage, output)
-            return dict(status="review_required", source=revision, tree=source["sourceTree"],
+            return dict(status="review_required", **details, source=revision, tree=source["sourceTree"],
                         version=version, lockSHA256=project["digest"](lock_bytes),
                         nativeArchiveSHA256=sha256, happySHA256=product["sha256"])
         built = pack(fnpack, stage / "Happy")
@@ -377,7 +407,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fnpack", action=once, type=Path)
     mode.add_argument("--stage-only", action=once, nargs=0,
-                      help="verify transferred native inputs and publish only a project for review")
+                      help="verify local or transferred native inputs and publish only a project for review")
     for key in manual:
         parser.add_argument("--" + key, action=once, type=Path if key == "icons" else str)
     parser.add_argument("--output", action=once, type=Path,
@@ -392,8 +422,8 @@ def main(argv=None):
     values = {k.replace("-", "_"): getattr(args, k.replace("-", "_")) for k in manual}
     try:
         if args.stage_only is not None:
-            if args.reviewed_stage is not None or args.lock_sha256 is not None or args.native_archives is None:
-                parser.error("--stage-only requires a transferred release and explicit inputs, no reviewed stage")
+            if args.reviewed_stage is not None or args.lock_sha256 is not None or args.output is None:
+                parser.error("--stage-only requires --output and explicit inputs, no reviewed stage")
             values["stage_only"] = True
         if args.reviewed_stage is not None or args.lock_sha256 is not None:
             if args.reviewed_stage is None or args.lock_sha256 is None or any(v is not None for v in values.values()):
