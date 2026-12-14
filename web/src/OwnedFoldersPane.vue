@@ -231,6 +231,7 @@ const trashConfirm = ref<HTMLButtonElement>();
 // Only metadata from this open owner view survives a lost reply. Refresh
 // can check the transition but cannot establish who performed it.
 type TrashObservation = {
+  marker?: string;
   sent: boolean;
   awaitingRead?: "unconfirmed" | "acknowledged";
   folder: Folder;
@@ -1086,6 +1087,16 @@ async function load(
     needsRead.value = false;
     status.value =
       saved || (next.children.length || next.items.length ? "" : "empty");
+    // A refresh, reopen or mounted-volume recovery can produce an identical
+    // row under a different enrollment. Retire the old comparison on the
+    // first such read, even if a later read returns the original grant.
+    if (
+      pendingTrashRead &&
+      (!pendingTrashRead.marker || pendingTrashRead.marker !== next.observation)
+    ) {
+      pendingTrashRead = null;
+      status.value = "trashUnknown";
+    }
     if (
       expected &&
       (((saved === "trashed" || saved === "restored") && !matchesTrash(next)) ||
@@ -1982,6 +1993,7 @@ async function confirmTrash() {
       working.value = "write";
     }
     pendingTrashRead = {
+      marker: latest.observation,
       sent: false,
       folder: { ...latest.current },
       version: latest.version,

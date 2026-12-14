@@ -178,7 +178,7 @@ for (const mode of [
             throw Object.assign(Error("unavailable"), {
               code: "files_storage_unavailable",
             });
-          return listing(reads > 1);
+          return { ...listing(reads > 1), observation: "a".repeat(64) };
         },
         create: deny,
         move: deny,
@@ -341,7 +341,7 @@ for (const mode of [
               : before
                 ? item
                 : changed;
-          return ownedFolderView(
+          const listing = ownedFolderView(
             {
               current: {
                 ...folder,
@@ -370,6 +370,7 @@ for (const mode of [
             },
             id,
           );
+          return { ...listing, observation: "b".repeat(64) };
         },
         create: deny,
         move: deny,

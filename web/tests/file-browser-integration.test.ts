@@ -2034,7 +2034,7 @@ for (const operation of ["trash", "restore", "overlapping hold"]) {
             const row = writes
               ? { ...item, trashed: !restore, revision: 2 }
               : item;
-            return {
+            return Response.json({
               version: 2 + writes,
               generation: 2 + writes,
               current: {
@@ -2045,7 +2045,7 @@ for (const operation of ["trash", "restore", "overlapping hold"]) {
               },
               children: [],
               ...(row.trashed ? { trash: [row] } : { items: [row] }),
-            };
+            }, { headers: { "X-Happy-Folder-Observation": "a".repeat(64) } });
           }
           if (
             path ===
@@ -2139,7 +2139,7 @@ test("mounted Files moves a file to recycle bin only after confirmation, then re
     t,
     (path, body, transport) => {
       if (path === "/api/files/folders?parent=root")
-        return {
+        return Response.json({
           version: 2 + writes,
           generation: 2 + writes,
           current: {
@@ -2150,7 +2150,7 @@ test("mounted Files moves a file to recycle bin only after confirmation, then re
           },
           children: [],
           ...(writes === 1 ? { trash: [current()] } : { items: [current()] }),
-        };
+        }, { headers: { "X-Happy-Folder-Observation": "a".repeat(64) } });
       if (
         path === "/api/files/folders/trash-file" ||
         path === "/api/files/folders/restore-file"
@@ -2415,7 +2415,7 @@ test("mounted Files reviews one larger same-folder rename without sending stale 
         };
       if (path === "/api/files/folders?parent=" + doc) {
         listingReads++;
-        return {
+        return Response.json({
           version: 3 + writes,
           generation: 4 + writes,
           current: folder(),
@@ -2424,7 +2424,7 @@ test("mounted Files reviews one larger same-folder rename without sending stale 
             ? { trash: [recycled] }
             : { items: [writes === 3 ? restored : writes ? renamed : item] }),
           mountedMedia: "mounted-media-v1",
-        };
+        }, { headers: { "X-Happy-Folder-Observation": "b".repeat(64) } });
       }
       if (
         path === "/api/files/folders/trash-file" ||
@@ -3022,6 +3022,7 @@ for (const mode of [
   "lost then unchanged",
   "lost then mismatch",
   "lost then refreshed",
+  "lost then replaced",
   "conflict",
 ]) {
   test("collapsing a folder during a trash operation: " + mode, async (t) => {
@@ -3080,13 +3081,15 @@ for (const mode of [
               ? { ...changed, sha256: "c".repeat(64) }
               : changed;
           const delta = mode === "lost then unchanged" ? 0 : writes;
-          return {
+          return Response.json({
             version: 3 + delta,
             generation: 4 + delta,
             current: { ...folder, revision: 2 + delta },
             children: [],
             ...(row.trashed ? { trash: [row] } : { items: [row] }),
-          };
+          }, { headers: {
+            "X-Happy-Folder-Observation": (writes && mode === "lost then replaced" ? "c" : "a").repeat(64),
+          } });
         }
         if (path === action) {
           writes++;
@@ -3183,7 +3186,7 @@ for (const mode of [
           ? "已核对目录记录：原文件现位于此目录。"
           : "已核对目录记录：原文件现位于回收站。",
       ),
-      observe && !mismatch,
+      observe && !mismatch && mode !== "lost then replaced",
     );
     assert.equal(
       shown("当前目录记录与预期不符，无法确认原操作。未重复提交。"),
@@ -3413,13 +3416,13 @@ for (const mode of [
           const row = !delta ? item : mode === "same name"
             ? { ...changed, id: "f-" + "4".repeat(32) }
             : changed;
-          return {
+          return Response.json({
             version: 3 + delta,
             generation: 4 + delta,
             current: { id: "root", name: "root", parent: "", revision: 2 + delta },
             children: [],
             ...(row.trashed ? { trash: [row] } : { items: [row] }),
-          };
+          }, { headers: { "X-Happy-Folder-Observation": "a".repeat(64) } });
         }
         if (path === action) {
           writes++;
@@ -3942,6 +3945,9 @@ for (const action of ["trash", "restore"]) {
     "owner",
     "close",
     "library changed",
+    "rotated lost after dispatch",
+    "missing lost after dispatch",
+    "rotated ack after dispatch",
     "lost after dispatch",
     "ack after dispatch",
   ]) {
@@ -3994,11 +4000,10 @@ for (const action of ["trash", "restore"]) {
                   ...(row.trashed ? { trash: [row] } : { items: [row] }),
                 },
                 {
-                  headers: {
-                    "X-Happy-Folder-Observation": (reads > 1 &&
-                    mode === "library changed"
-                      ? "c"
-                      : "b"
+                  headers: reads === 3 && mode.startsWith("missing") ? {} : {
+                    "X-Happy-Folder-Observation": (
+                      (reads > 1 && mode === "library changed") ||
+                      (reads === 3 && mode.startsWith("rotated")) ? "c" : "b"
                     ).repeat(64),
                   },
                 },
@@ -4062,7 +4067,7 @@ for (const action of ["trash", "restore"]) {
             await flush();
             assert.equal(writes, 1);
             Date.now = () => now() + 76_000;
-            if (mode === "lost after dispatch")
+            if (mode.endsWith("lost after dispatch"))
               reply.reject(Error("lost response"));
             else reply.resolve(changed);
           }
@@ -4077,6 +4082,20 @@ for (const action of ["trash", "restore"]) {
         if (mode === "fresh" || mode === "ack after dispatch") {
           assert.equal(writes, 1);
           assert.ok(shown(restore ? "文件已恢复。" : "文件已移入回收站。"));
+        } else if (mode.startsWith("rotated") || mode.startsWith("missing")) {
+          if (mode.endsWith("lost after dispatch")) await click(h.button("刷新目录"));
+          const found = restore
+            ? "已核对目录记录：原文件现位于此目录。"
+            : "已核对目录记录：原文件现位于回收站。";
+          assert.equal(reads, 3);
+          assert.ok(shown(unknown));
+          assert.ok(!shown(found) && !shown(restore ? "文件已恢复。" : "文件已移入回收站。"));
+          // A subsequent GET returns the former grant: the comparison is retired.
+          await click(h.button("刷新目录"));
+          await confirm({ preventDefault() {} });
+          assert.equal(reads, 4);
+          assert.equal(writes, 1);
+          assert.ok(!shown(found));
         } else if (mode === "lost after dispatch") {
           assert.equal(writes, 1);
           assert.ok(shown(unknown));

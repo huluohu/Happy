@@ -409,8 +409,9 @@ test("loaded directory search and ordering preserve canonical rows and the selec
           },
           id,
         );
-      if (!writes.length) return original;
-      return folder.ownedFolderView(
+      const observation = "a".repeat(64);
+      if (!writes.length) return { ...original, observation };
+      const listing = folder.ownedFolderView(
         {
           version: 9,
           generation: 12,
@@ -420,6 +421,7 @@ test("loaded directory search and ordering preserve canonical rows and the selec
         },
         id,
       );
+      return { ...listing, observation };
     },
     create: forbidden,
     move: forbidden,

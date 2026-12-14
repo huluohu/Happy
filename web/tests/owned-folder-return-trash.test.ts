@@ -24,6 +24,8 @@ for (const mode of [
   "changed generation",
   "changed hash",
   "changed profile",
+  "rotated grant",
+  "missing original",
 ]) {
   test("acknowledged recycle-bin readback: " + mode, async (t) => {
     const stamp = "a".repeat(64),
@@ -106,7 +108,9 @@ for (const mode of [
             ...(changed && mode === "changed profile"
               ? {}
               : { mountedMedia: "mounted-media-v1" }),
-          });
+          }, { headers: !changed && mode === "missing original" ? {} : {
+            "X-Happy-Folder-Observation": (changed && mode === "rotated grant" ? "c" : "b").repeat(64),
+          } });
         }
         const body = JSON.parse(String(init.body));
         if (url === base + "/download") {
@@ -265,6 +269,11 @@ for (const mode of [
       return;
     }
     assert.deepEqual(reads, ["root", child.id, child.id, child.id]);
+    if (mode === "rotated grant" || mode === "missing original") {
+      assert.equal(status(), copy.trashUnknown);
+      assert.equal(writes.length, 1);
+      return;
+    }
     if (mode.startsWith("changed")) {
       assert.equal(status(), copy.trashReadMismatch);
       return;
