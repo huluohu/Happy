@@ -2319,3 +2319,138 @@ for (const mode of ["missing", "late prefix", "history caught up", "other servic
     assert.ok(panel().includes(messages.en.stunCompareChanged));
     assert.deepEqual(calls, Array(attempts.length - (mode === "late prefix" ? 1 : 2)).fill(["stun/probe-preview", "stun/probe-execute", "stun/probe-result"]).flat());
   });
+
+test("STUN history reappears after an explicit receipt arrived during a partial refresh", async (t) => {
+  for (const mode of [
+    "success",
+    "cancelled",
+    "different version",
+    "different digest",
+    "different service",
+    "other owner",
+    "new session",
+    "new authority",
+    "unsettled",
+    "changed receipt",
+    "changed at return",
+    "other terminal",
+  ] as const) {
+    await t.test(mode, async (t) => {
+      const original = {
+        ...job,
+        id: "a".repeat(48),
+        planId: "b".repeat(48),
+        service: config.name,
+        digest: "c".repeat(64),
+        version: 2,
+        status: "running",
+        stun: undefined,
+      };
+      const read = Promise.withResolvers<void>(),
+        calls: string[] = [];
+      const h = harness(
+        async (path, body) => {
+          calls.push(path);
+          assert.equal(path, "stun/probe-result");
+          assert.equal(body.jobId, original.id);
+          await read.promise;
+          if (mode === "cancelled")
+            return { ...original, status: "failed", code: "stun_cancelled" };
+          if (mode === "unsettled") return original;
+          return {
+            ...original,
+            status: "succeeded",
+            stun: job.stun,
+            ...(mode === "different version"
+              ? { version: 1 }
+              : mode === "different digest"
+                ? { digest: "d".repeat(64) }
+                : mode === "different service"
+                  ? { service: "other-profile" }
+                  : {}),
+          };
+        },
+        undefined,
+        { components: ["./ConfigurationReview.vue"] },
+      );
+      const m = h.mount("StunView.vue", {
+        locale: "en",
+        active: true,
+        blocked: false,
+        recovery: null,
+        state: {
+          version: 2,
+          identityVersion: 1,
+          canWrite: true,
+          writeBlocked: false,
+          sessionStamp: "1".repeat(64),
+          ownerStamp: "2".repeat(64),
+          services: [config],
+          jobs: [original],
+        },
+      });
+      t.after(() => m.app.unmount());
+      const stop = () =>
+        h.nodes().find((n) => n.props["data-stun-cancel"] === original.id);
+      const visible = (s: string) => h.nodes().some((n) => n.text?.includes(s));
+      await flush();
+      const old = stop();
+      assert.ok(old);
+      const done = click(
+        h
+          .nodes()
+          .find(
+            (n) => n.type === "button" && n.text === messages.en.accessReceipt,
+          )!,
+      );
+      await flush();
+      assert.deepEqual(calls, ["stun/probe-result"]);
+      m.props.state = {
+        ...m.props.state,
+        jobs: [],
+        ...(mode === "other owner"
+          ? { ownerStamp: "3".repeat(64) }
+          : mode === "new session"
+            ? { sessionStamp: "4".repeat(64) }
+            : mode === "new authority"
+              ? { identityVersion: 2 }
+              : {}),
+      };
+      await flush();
+      read.resolve();
+      await done;
+      await flush();
+      assert.ok(
+        !h.nodes().some((n) => n.props["data-observation-id"] === original.id),
+      );
+      m.props.state = {
+        ...m.props.state,
+        jobs: [
+          mode === "changed receipt"
+            ? { ...original, digest: "4".repeat(64) }
+            : mode === "changed at return"
+              ? { ...original, version: 3 }
+              : mode === "other terminal"
+                ? { ...original, status: "failed", code: "stun_cancelled" }
+                : { ...original },
+        ],
+      };
+      await flush();
+      const settled =
+        mode === "success" || mode === "cancelled" || mode === "other terminal";
+      assert.equal(!!stop(), !settled);
+      assert.equal(visible(job.stun.mapped), mode === "success");
+      assert.equal(
+        visible(messages.en.stunCancelled),
+        mode === "cancelled" || mode === "other terminal",
+      );
+      assert.equal(
+        h.nodes().find((n) => n.props["data-stun-probe"] !== undefined)?.props
+          .disabled,
+        !settled,
+      );
+      if (settled) await old.props.onClick();
+      assert.deepEqual(calls, ["stun/probe-result"]);
+    });
+  }
+});

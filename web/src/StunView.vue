@@ -748,7 +748,10 @@ function withVerifiedTerminal(job: Job) {
   // The explicit receipt can be fresher than the dashboard's cached state.
   // Never override a terminal history row or attribute a receipt elsewhere.
   if (job.status !== "running" && job.status !== "unknown") return job;
-  return verifiedTerminals.value.get(bindingKey(job)) ?? job;
+  const receipt = verifiedTerminals.value.get(bindingKey(job));
+  return receipt && receipt.digest === job.digest && receipt.version === job.version
+    ? receipt
+    : job;
 }
 async function check(job?: Job) {
   if (!props.active || reading.value) return;
@@ -756,6 +759,15 @@ async function check(job?: Job) {
     l = lease(),
     session = props.state.sessionStamp,
     ownerStamp = props.state.ownerStamp;
+  // A partial dashboard refresh can hide the original row while this
+  // explicit read is in flight. Keep its identity, not a second history row.
+  const issued = job && owner.value && session && ownerStamp &&
+    (job.status === "running" || job.status === "unknown") &&
+    props.state.jobs.some((row) => row === job) &&
+    /^[0-9a-f]{48}$/.test(job.id) && /^[0-9a-f]{48}$/.test(job.planId) &&
+    /^[0-9a-f]{64}$/.test(job.digest) && Number.isSafeInteger(job.version)
+    ? { key: bindingKey(job), digest: job.digest, version: job.version }
+    : null;
   const token = resultGate.begin(
     props.state.version,
     props.state.identityVersion ?? 0,
@@ -791,9 +803,16 @@ async function check(job?: Job) {
         if (
           (original.status === "running" || original.status === "unknown") &&
           (j.status === "succeeded" || j.status === "failed") &&
-          sameBinding(original, j)
+          sameBinding(original, j) &&
+          original.digest === j.digest && original.version === j.version
         )
           rememberVerifiedTerminal(j);
+      } else if (
+        issued?.key && owner.value && issued.key === bindingKey(j) &&
+        issued.digest === j.digest && issued.version === j.version &&
+        (j.status === "succeeded" || j.status === "failed")
+      ) {
+        rememberVerifiedTerminal(j);
       }
       accept(j);
     }
