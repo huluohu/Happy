@@ -119,6 +119,9 @@ test("retirement suppresses late review without publishing or allowing PATCH", a
 test("typed stale execute needs a fresh explicit review; ambiguous execute stays fenced", async (t) => {
   for (const response of [
     "approval_stale",
+    "plan_missing",
+    "missing-wrong-status",
+    "cloudflare_dns_receipt_missing",
     "cloudflare_dns_unknown_fenced",
     "wrong-fence-status",
     "outcome_unknown",
@@ -145,13 +148,15 @@ test("typed stale execute needs a fresh explicit review; ambiguous execute stays
             executes++;
             if (response === "lost") throw Error("transport lost");
             status =
-              response === "cloudflare_dns_request_expired"
+              response === "plan_missing" || response === "cloudflare_dns_receipt_missing" ? 400
+              : response === "cloudflare_dns_request_expired"
                 ? 408
                 : response === "wrong-status" || response === "wrong-fence-status"
                   ? 503
                   : 409;
             value = {
-              code: response === "wrong-status" ? "approval_stale"
+              code: response === "missing-wrong-status" ? "plan_missing"
+                : response === "wrong-status" ? "approval_stale"
                 : response === "wrong-fence-status" ? "cloudflare_dns_unknown_fenced"
                 : response,
             };
@@ -183,7 +188,7 @@ test("typed stale execute needs a fresh explicit review; ambiguous execute stays
           null,
           "must never reuse the consumed UI review",
         );
-        if (response === "approval_stale" || response === "cloudflare_dns_unknown_fenced") {
+        if (response === "approval_stale" || response === "cloudflare_dns_unknown_fenced" || response === "plan_missing") {
           assert.equal(
             controller.flow,
             null,

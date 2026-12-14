@@ -3302,7 +3302,8 @@ const cloudflareOperationTransport: typeof sendCloudflareRequest = async (
       if (
         e instanceof APIError &&
         (e.code === "approval_stale" ||
-          e.code === "cloudflare_dns_unknown_fenced") &&
+          e.code === "cloudflare_dns_unknown_fenced" ||
+          e.code === "plan_missing") &&
         current() &&
         submitted?.dispatched &&
         submitted.uncertain &&

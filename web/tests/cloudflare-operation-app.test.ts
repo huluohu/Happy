@@ -99,6 +99,10 @@ test("actual App offers provider review separate from passive config and confirm
 
 for (const outcome of [
   "approval_stale",
+  "plan_missing",
+  "missing-wrong-status",
+  "missing-new-key",
+  "missing-other-session",
   "cloudflare_dns_unknown_fenced",
   "wrong-fence-status",
   "fenced-new-key",
@@ -170,10 +174,12 @@ for (const outcome of [
             };
             retained.value = { [state.ownerStamp]: replacement };
           }
-          status = outcome === "wrong-status" || outcome === "wrong-fence-status" ? 503 : 409;
+          const missing = outcome === "plan_missing" || outcome.startsWith("missing-");
+          status = missing ? (outcome === "missing-wrong-status" ? 409 : 400)
+            : outcome === "wrong-status" || outcome === "wrong-fence-status" ? 503 : 409;
           raw = {
             code:
-              outcome === "other-409" ? "outcome_unknown"
+              missing ? "plan_missing" : outcome === "other-409" ? "outcome_unknown"
                 : outcome.startsWith("fenced-") || outcome === "wrong-fence-status" ||
                     outcome === "cloudflare_dns_unknown_fenced"
                   ? "cloudflare_dns_unknown_fenced"
@@ -286,7 +292,7 @@ for (const outcome of [
         .nodes()
         .some((n) => n.props.id === "cf-operation-recover");
       assert.deepEqual(calls, ["descriptor", "preview", "execute"]);
-      if (outcome === "approval_stale" || outcome === "cloudflare_dns_unknown_fenced") {
+      if (outcome === "approval_stale" || outcome === "cloudflare_dns_unknown_fenced" || outcome === "plan_missing") {
         assert.equal(recover, false);
         assert.equal(retained.value[state.ownerStamp], undefined);
         await prepare();
