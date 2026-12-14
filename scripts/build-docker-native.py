@@ -38,9 +38,58 @@ def reviewed_frp(directory):
         after = path.lstat()
         require(os.path.samestat(st, after) and st.st_ctime_ns == after.st_ctime_ns
                 and st.st_size == len(raw), 'FRP input changed')
-        frp['checked_members'](arch, raw)
-        archives[arch] = raw
+        files = frp['checked_members'](arch, raw)
+        archives[arch] = raw, frp_payload(files)
     return archives
+
+
+def frp_payload(files):
+    # Only bytes from the architecture-specific authenticated archive may
+    # define what the installer must have copied into the Docker image.
+    expected = {}
+
+    def add(path, data, mode):
+        expected[path] = (mode, len(data), hashlib.sha256(data).hexdigest())
+
+    for role in ('frpc', 'frps'):
+        path = 'usr/local/libexec/happy/' + role
+        add(path, files[role], 0o755)
+        add(path + '.sha256', (expected[path][2] + '\n').encode('ascii'), 0o644)
+    add('usr/share/doc/happy/licenses/frp-Apache-2.0.txt', files['LICENSE'], 0o644)
+    return expected
+
+
+def verify_frp_payload(path, expected):
+    # The cohort reader has checked layer digests and bounds. Read without
+    # extracting. The maintained recipe installs these paths exactly once;
+    # reject masking or replacement rather than emulating a union mount.
+    parents = {str(p) for name in expected for p in Path(name).parents}
+    masks = {str(Path(p).with_name('.wh.' + Path(p).name))
+             for p in parents.union(expected) if p != '.'}
+    masks.update(str(Path(p) / '.wh..wh..opq') for p in parents)
+    seen = set()
+    with tarfile.open(path, 'r:') as outer:
+        manifest = COHORT['metadata'](outer, 'manifest.json')
+        for layer in manifest[0]['Layers']:
+            with outer.extractfile(layer) as data, tarfile.open(fileobj=data, mode='r|*') as archive:
+                for i, member in enumerate(archive):
+                    require(i < 200000, 'FRP layer member limit exceeded')
+                    name = str(Path(member.name))
+                    require(name not in masks and not name.startswith('/') and '..' not in Path(name).parts,
+                            'FRP path masked or ambiguous')
+                    if name in parents:
+                        require(member.isdir() and member.mode & 1, 'FRP parent is not traversable')
+                    if name not in expected:
+                        continue
+                    mode, size, digest = expected[name]
+                    require(name not in seen and member.isreg() and not member.issparse()
+                            and member.mode == mode and member.uid == member.gid == 0
+                            and member.size == size, 'FRP payload member or permissions differ')
+                    with archive.extractfile(member) as stream:
+                        require(hashlib.file_digest(stream, 'sha256').hexdigest() == digest,
+                                'FRP payload bytes differ')
+                    seen.add(name)
+    require(seen == set(expected), 'FRP payload incomplete')
 
 
 def write_context(root, revision, arch, product, context, *, frp=None):
@@ -273,10 +322,17 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None,
     tree = PLANNER['git'](ROOT, 'rev-parse', '--verify', revision + '^{tree}').strip().decode('ascii')
     require(source['sourceTree'] == tree, 'native source tree differs from the selected Docker commit')
     # Validate BOTH build records, ELF machines, Go targets and VCS stamps before invoking Buildx.
+    def check_local_web():
+        # Match native package intake. Two historical v1 records lack any
+        # frontend evidence; never combine one with a v2 web digest.
+        require(len({NATIVE['product_web_pin'](ROOT, version, arch, product)
+                     for arch, product in products.items()}) == 1, 'Native product web input evidence differs')
+
     transfer = None
     if transferred_products is None:
         products = {arch: NATIVE['verified_program'](ROOT, version, arch, 'product', source)
                     for arch in PLANNER['ARCHES']}
+        check_local_web()
     else:
         require(sys.platform == 'linux', 'Transferred products require private Linux staging')
         # Use the same closed record and local ELF checks as the native
@@ -298,12 +354,14 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None,
                                  archives=archives, oci_layout=oci_layout)
             if transfer is not None:
                 transfer.check()
+            else:
+                check_local_web()
             publish(stage, output)
             return result
-    return export_pair(output, revision, source, products, plan, archives=archives)
+    return export_pair(output, revision, source, products, plan, archives=archives, before_receipt=check_local_web)
 
 
-def export_pair(output, revision, source, products, plan, *, publish=None, archives=None, oci_layout=False):
+def export_pair(output, revision, source, products, plan, *, publish=None, archives=None, oci_layout=False, before_receipt=None):
     # Publish only Docker-save pairs that the local pre-load review accepts.
     # Never strip names from an export or retag a host image.
     require_untagged = runpy.run_path(str(Path(__file__).with_name('pin-docker-native.py')))['require_untagged']
@@ -329,7 +387,7 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
         # system tmpfs. Keep the anonymous context on the private output volume.
         with tempfile.TemporaryFile(dir=output) as context:
             write_context(ROOT, revision, arch, product, context,
-                          frp=archives[arch] if archives is not None else None)
+                          frp=archives[arch][0] if archives is not None else None)
             with open(path, 'xb', opener=private_member) as dest:
                 subprocess.run(build_argv(revision, plan['source'], arch, product,
                                           source_epoch=source['sourceDateEpoch'], bundled=archives is not None),
@@ -337,6 +395,8 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
         row = dict(platform='docker', architecture=arch, path=str(path), sha256=COHORT['sha'](path))
         COHORT['artifact'](row, revision, source['sourceTree'], product['sha256'], None)
         require_untagged(path)
+        if archives is not None:
+            verify_frp_payload(path, archives[arch][1])
         rows.append(row)
     require(NATIVE['source_identity'](ROOT) == source, 'source changed during distribution build')
     for row in rows:
@@ -351,6 +411,8 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
         check_private(members)
         for row in rows:
             row['path'] = str(publish / Path(row['path']).name)
+    if before_receipt is not None:
+        before_receipt()
     result = dict(source=revision, tree=source['sourceTree'], artifacts=rows,
                   binaries={arch: p['sha256'] for arch, p in products.items()})
     with open(output / 'docker-pair.json', 'x', opener=private_member) as receipt:

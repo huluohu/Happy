@@ -186,7 +186,7 @@ class NativeDistribution(unittest.TestCase):
                 self.assertFalse({'--load', '--push'} & set(argv))
 
     def export(self, source='https://github.com/example/happy', *, replace_amd64=False, oci=False,
-               damage=None, wrong_arch=False, scratch_on_output=False, omit_on_arm=False, frp_dir=None, bundled=None,
+               damage=None, wrong_arch=False, scratch_on_output=False, omit_on_arm=False, frp_dir=None, bundled=None, frp_layers=None,
                cross_layers=False, late_damage=None, on_arm=None, alias=None, adjust_time=None, transferred=None):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
@@ -225,7 +225,7 @@ class NativeDistribution(unittest.TestCase):
             build.__globals__['verify_layout'] = tampered
         run = subprocess.run
         epoch = self.git('show', '-s', '--format=%ct', self.rev)
-        calls = []
+        calls = self.build_calls = []
 
         def tar(stream, members):
             with tarfile.open(fileobj=stream, mode='w') as archive:
@@ -245,7 +245,7 @@ class NativeDistribution(unittest.TestCase):
             swapped.update({a['digest']: b, b['digest']: a})
 
         def builder(argv, **kwargs):
-            if transferred is not None and argv[:4] == ['sh', 'scripts/go.sh', 'version', '-m']:
+            if hasattr(self, 'metadata') and argv[:4] == ['sh', 'scripts/go.sh', 'version', '-m']:
                 path = Path(argv[4])
                 self.assertIn(path, [Path(p['path']) for p in self.products.values()])
                 return subprocess.CompletedProcess(argv, 0, self.metadata[path])
@@ -296,7 +296,7 @@ class NativeDistribution(unittest.TestCase):
                         '0.0.0.0:16666', '-password-policy', '/var/lib/happy/password-policy.json'],
             }, rootfs=dict(type='layers', diff_ids=['sha256:' + hashlib.sha256(top.getvalue()).hexdigest()]))
             layers = {'top.tar': top.getvalue()}
-            if transferred is not None:
+            if hasattr(self, 'metadata'):
                 layers = {'top.tar.gz': gzip.compress(top.getvalue())}
             if oci:
                 base = io.BytesIO()
@@ -305,6 +305,10 @@ class NativeDistribution(unittest.TestCase):
                 config['rootfs']['diff_ids'].insert(0, 'sha256:' + hashlib.sha256(base.getvalue()).hexdigest())
                 if wrong_arch and arch == 'arm64':
                     config['architecture'] = 'amd64'
+            if frp_layers:
+                for i, layer in reversed(list(enumerate(frp_layers[arch]))):
+                    layers = {f'frp-{i}.tar.gz': gzip.compress(layer), **layers}
+                    config['rootfs']['diff_ids'].insert(0, 'sha256:' + hashlib.sha256(layer).hexdigest())
             stamp = datetime.fromtimestamp(int(epoch), timezone.utc)
             config['created'] = stamp.isoformat()
             if adjust_time:
@@ -339,15 +343,17 @@ class NativeDistribution(unittest.TestCase):
                 self.assertEqual(folder.stat().st_mode & 0o077, 0)
             return anonymous_file(*args, **kwargs)
 
-        with (patch.dict(tool['NATIVE'], verified_program=product),
+        # Plain archive-layout fixtures have no on-disk Go records.
+        # Provenance cases below use the actual native readers for both paths.
+        fake = {} if hasattr(self, 'metadata') else dict(verified_program=product, product_web_pin=lambda *_: None)
+        with (patch.dict(tool['NATIVE'], **fake),
               patch.object(subprocess, 'run', builder),
               patch.object(tempfile, 'TemporaryFile', context_file)):
             result = build('v1', self.rev, 'example/happy', oci_layout=oci, frp_archives=frp_dir,
                            transferred_products=transferred)
         return result, calls
 
-    @linux_oci
-    def test_transfer_from_another_checkout(self):
+    def make_product_records(self, *, transferred):
         tool = runpy.run_path(str(TOOL))
         native = tool['NATIVE']
         source = native['source_identity'](self.root)
@@ -356,8 +362,8 @@ class NativeDistribution(unittest.TestCase):
             local = Path(item['path'])
             raw = local.read_bytes().ljust(64, b'\0')
             local.write_bytes(raw)
-            historical = self.root / 'gone' / local.relative_to(self.root)
-            self.assertFalse(historical.exists())
+            historical = self.root / 'gone' / local.relative_to(self.root) if transferred else local
+            self.assertEqual(historical.exists(), not transferred)
             settings = dict(GOOS='linux', GOARCH=arch, CGO_ENABLED='0', vcs='git',
                             **{'vcs.modified':'false', 'vcs.revision':self.rev},
                             **({'GOAMD64':'v1'} if arch == 'amd64' else {'GOARM64':'v8.0'}))
@@ -378,6 +384,55 @@ class NativeDistribution(unittest.TestCase):
             pins.append(hashlib.sha256(path.read_bytes()).hexdigest())
             records[arch] = path
 
+        return native, source, pins, records
+
+    @linux_oci
+    def test_local_frontend_pair_before_build_and_publication(self):
+        _, _, _, records = self.make_product_records(transferred=False)
+        out = self.root / 'bin/packages/happy-docker-v1'
+        arm = records['arm64']
+        original = arm.read_bytes()
+        mixed = dict(json.loads(original), webDistSHA256='e'*64)
+        legacy = dict(json.loads(original), format='happy-native-build-verification-v1')
+        del legacy['webDistSHA256']
+        for other in (mixed, legacy):
+            arm.write_bytes(json.dumps(other).encode())
+            with self.subTest(format=other['format']), self.assertRaisesRegex(ValueError, 'web input evidence differs'):
+                self.export()
+            self.assertEqual(self.build_calls, [])
+            self.assertFalse(out.exists())
+        arm.write_bytes(original)
+        with self.assertRaisesRegex(ValueError, 'Product evidence changed'):
+            self.export(on_arm=lambda _: arm.write_bytes(json.dumps(mixed).encode()))
+        self.assertEqual(self.build_calls, ['amd64', 'arm64'])
+        self.assertFalse(out.exists())
+        arm.write_bytes(original)
+        pair, calls = self.export()
+        self.assertEqual(calls, ['amd64', 'arm64'])
+        self.assertEqual(json.loads((out/'docker-pair.json').read_bytes()), pair)
+
+    def test_classic_without_atomic_rename_withholds_receipt_on_local_record_drift(self):
+        _, _, _, records = self.make_product_records(transferred=False)
+        path = records['amd64']
+        changed = dict(json.loads(path.read_bytes()), webDistSHA256='f'*64)
+        with patch.object(sys, 'platform', 'darwin'), self.assertRaisesRegex(ValueError, 'Product evidence changed'):
+            self.export(on_arm=lambda _: path.write_bytes(json.dumps(changed).encode()))
+        self.assertEqual(self.build_calls, ['amd64', 'arm64'])
+        self.assertFalse((self.root / 'bin/packages/happy-docker-v1/docker-pair.json').exists())
+
+    @linux_oci
+    def test_local_legacy_pair_without_web_evidence(self):
+        _, _, _, records = self.make_product_records(transferred=False)
+        for path in records.values():
+            record = dict(json.loads(path.read_bytes()), format='happy-native-build-verification-v1')
+            del record['webDistSHA256']
+            path.write_bytes(json.dumps(record).encode())
+        _, calls = self.export()
+        self.assertEqual(calls, ['amd64', 'arm64'])
+
+    @linux_oci
+    def test_transfer_from_another_checkout(self):
+        native, source, pins, records = self.make_product_records(transferred=True)
         out = self.root / 'bin/packages/happy-docker-v1'
         approved = ','.join(pins)
         with self.assertRaisesRegex(ValueError, 'another artifact'):
@@ -439,6 +494,37 @@ class NativeDistribution(unittest.TestCase):
         put('amd64', expected['amd64'])
         # Real upstream pin rejects a stand-in, even if it is read-only.
         refused()
+        def files(arch):
+            return {'frpc': expected[arch] + b' client', 'frps': expected[arch] + b' server',
+                    'LICENSE': b'fixture notice'}
+
+        def layer(arch, change=''):
+            entries = {}
+            for role in ('frpc', 'frps'):
+                name = 'usr/local/libexec/happy/' + role
+                raw = files(arch)[role]
+                entries[name] = (raw, 0o755)
+                entries[name + '.sha256'] = ((hashlib.sha256(raw).hexdigest() + '\n').encode(), 0o644)
+            notice = 'usr/share/doc/happy/licenses/frp-Apache-2.0.txt'
+            entries[notice] = (files(arch)['LICENSE'], 0o644)
+            if change == 'license':
+                del entries[notice]
+            if change == 'digest':
+                entries[name + '.sha256'] = (b'0'*64 + b'\n', 0o644)
+            if change == 'access':
+                entries[name] = (raw, 0o700)
+            if change == 'mask':
+                entries = {'usr/local/libexec/happy/.wh.frps': (b'', 0o000)}
+            if change == 'opaque':
+                entries = {'usr/local/.wh..wh..opq': (b'', 0o000)}
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode='w') as archive:
+                for path, (data, mode) in entries.items():
+                    member = tarfile.TarInfo(path)
+                    member.size, member.mode = len(data), mode
+                    archive.addfile(member, io.BytesIO(data))
+            return buffer.getvalue()
+
         # Replace only the release authenticator for tiny synthetic inputs.
         original = runpy.run_path
 
@@ -448,6 +534,7 @@ class NativeDistribution(unittest.TestCase):
                 def checked(arch, raw):
                     if expected[arch] != raw:
                         raise ValueError('fixture digest')
+                    return files(arch)
                 result['checked_members'] = checked
             return result
 
@@ -463,7 +550,22 @@ class NativeDistribution(unittest.TestCase):
             archive('arm64').chmod(0o600)
             refused()
             archive('arm64').chmod(0o400)
-            _, calls = self.export(frp_dir=folder, bundled=expected)
+            layers = {a: [layer(a)] for a in self.products}
+            invalid = {'missing': [], 'crossed': layers['amd64'], 'duplicate': layers['arm64']*2}
+            for change in ('license', 'digest', 'access', 'mask', 'opaque'):
+                prior = layers['arm64'] if change in ('mask', 'opaque') else []
+                invalid[change] = prior + [layer('arm64', change)]
+            for case, bad in invalid.items():
+                with self.subTest(case=case):
+                    with self.assertRaisesRegex(ValueError, 'FRP'):
+                        self.export(frp_dir=folder, bundled=expected, frp_layers=dict(layers, arm64=bad))
+                    out = self.root / 'bin/packages/happy-docker-v1'
+                    if sys.platform == 'linux':
+                        self.assertFalse(out.exists())
+                    elif out.exists():
+                        self.assertFalse((out / 'docker-pair.json').exists())
+                        out.rename(self.root / ('partial-' + case))
+            _, calls = self.export(frp_dir=folder, bundled=expected, frp_layers=layers)
             self.assertEqual(calls, ['amd64', 'arm64'])
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux Docker build stage')
