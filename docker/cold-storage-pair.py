@@ -529,7 +529,7 @@ def verify_staged(pair, manifest_sha, app_dir, media_dir, *, mounted_catalog=Non
     need(small_file(pair / "manifest.json", 4096) == raw)
 
 
-def trusted_catalog_inspector(executable, expected_sha):
+def trusted_catalog_inspector(executable, expected_sha, *, preflight=False):
     if executable is None and expected_sha is None:
         return None
     need(sys.platform == "linux" and isinstance(executable, str)
@@ -539,7 +539,7 @@ def trusted_catalog_inspector(executable, expected_sha):
     # Copy the operator-selected native helper into a sealed descriptor. An
     # archive never names the executable, provides command-line args, or
     # changes its reviewed bytes between digest verification and exec.
-    def inspect(binding, index):
+    def inspect(binding, index, *, check_only=False):
         binary = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
             before = os.fstat(binary)
@@ -571,6 +571,11 @@ def trusted_catalog_inspector(executable, expected_sha):
                 need(fcntl.fcntl(execution_fd, getattr(fcntl, "F_GET_SEALS", 1034)) & 0x000F == 0x000F)
                 os.close(immutable)
                 immutable = None
+                if preflight:
+                    need(before.st_nlink == 1 and path == path.resolve(strict=True)
+                         and verify.fingerprint(before) == verify.fingerprint(path.lstat()))
+                if check_only:
+                    return  # Pin and seal without running anything before the stop.
                 canonical = json.dumps(binding, separators=(",", ":"), ensure_ascii=True).encode("ascii")
                 need(0 < len(canonical) <= 4096 and 0 < len(index) <= (2 << 20))
                 payload = len(canonical).to_bytes(4, "big") + canonical + index
@@ -598,7 +603,9 @@ def trusted_catalog_inspector(executable, expected_sha):
                  and record["id"] not in roster)
             roster[record["id"]] = (record["bytes"], record["sha256"])
         return roster
-    return inspect
+    if preflight:
+        inspect(None, None, check_only=True)
+    return lambda binding, index: inspect(binding, index)
 
 
 def main():

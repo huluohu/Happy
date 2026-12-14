@@ -293,7 +293,19 @@ def observe_stopped_source(plan, location, execute):
     raise ValueError("recovery_observation_changed")
 
 
-def inspect_recovery(path, *, execute=run):
+def catalog_options(executable, digest, parent, app, media):
+    if executable is None and digest is None:
+        return {}
+    need(executable and digest and PAIR.IDS.fullmatch(digest), "expected_catalog_verifier_pair")
+    path = Path(executable)
+    need(path.is_absolute() and all(not overlap(path, root) for root in
+         (parent, Path(app["Source"]), Path(media["Source"]))), "catalog_verifier_overlaps_storage")
+    # The executable and its independent pin come only from this invocation.
+    # Reuse the cold-pair verifier; every catalog read checks and seals it again.
+    return {"mounted_catalog": PAIR.trusted_catalog_inspector(executable, digest, preflight=True)}
+
+
+def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None):
     """Reconcile without starting, stopping, retagging or changing any mount."""
     location = PAIR.private_parent(path)
     need(RECEIPT_NAMES.fullmatch(location.name), "unexpected_upgrade_receipt")
@@ -305,7 +317,10 @@ def inspect_recovery(path, *, execute=run):
          and plan["image"] != plan["originalImage"] and PAIR.IDS.fullmatch(plan["source"]),
          "unexpected_upgrade_receipt")
     pair = str(location.parent / plan["pair"])
-    PAIR.validate_pair(pair, plan["manifestSHA256"])
+    need(plan.get("mountedCatalogSHA256") == verifier_sha, "catalog_pin_required_or_changed")
+    options = (catalog_options(verifier, verifier_sha, location.parent, plan["app"], plan["media"])
+               if verifier is not None or verifier_sha is not None else {})
+    PAIR.validate_pair(pair, plan["manifestSHA256"], **options)
     result = {"status": "storage_recovery_state_unknown", "path": pair,
               "manifestSHA256": plan["manifestSHA256"], "originalImage": plan["originalImage"]}
     try:
@@ -595,7 +610,10 @@ def upgrade(args, *, execute=run):
         exclusive(source)
         started = old["State"]["StartedAt"]
         need(current["State"]["StartedAt"] == started, "source_restarted")
+        verifier = getattr(args, "mounted_catalog_verifier", None)
+        verifier_sha = getattr(args, "mounted_catalog_verifier_sha256", None)
         if not args.apply:
+            catalog_options(verifier, verifier_sha, parent, app, media)
             print(PREVIEW_SCOPE, file=sys.stderr, flush=True)
             return {"status": "storage_upgrade_ready", "project": project, "port": port, "container": source}
 
@@ -611,6 +629,7 @@ def upgrade(args, *, execute=run):
             need(images_match(), "pinned_deployment_changed")
             compose_for(old_image)
         engine_timestamp(started)
+        options = catalog_options(verifier, verifier_sha, parent, app, media)
         call("container", "stop", "--time", "15", source)
         stopped = check(source, old_image, "exited")["State"]
         need(stopped["StartedAt"] == started, "source_restarted")
@@ -636,8 +655,8 @@ def upgrade(args, *, execute=run):
                 raise BackupMetadataRefusal("storage_backup_metadata_unavailable") from exc
 
         try:
-            pair, digest = PAIR.backup(source, str(parent), execute=backup_metadata, capture=capture)
-            PAIR.validate_pair(str(pair), digest)
+            pair, digest = PAIR.backup(source, str(parent), execute=backup_metadata, capture=capture, **options)
+            PAIR.validate_pair(str(pair), digest, **options)
         except BackupMetadataRefusal:
             if args.resume_on_backup_refusal:
                 # The read-only probe completed before any archive helper
@@ -659,6 +678,8 @@ def upgrade(args, *, execute=run):
                 "originalImage": old_image, "image": image, "app": app, "media": media,
                 "storageIdentity": list(host_stamp), "origin": "https://localhost:" + port,
                 "pair": pair.name, "manifestSHA256": digest}
+        if options:
+            plan["mountedCatalogSHA256"] = verifier_sha
         save_record(location, "intent.json", plan)
         PAIR.sync_dir(parent)
         print(json.dumps({"status": "storage_upgrade_backup_verified", "path": str(pair), "receipt": str(location),
@@ -667,7 +688,7 @@ def upgrade(args, *, execute=run):
         def require_cold_source(expected_tag):
             # A restart followed by a clean exit may leave the same container
             # and mounts but a newer generation than the cold backup.
-            PAIR.validate_pair(str(pair), digest)
+            PAIR.validate_pair(str(pair), digest, **options)
             unchanged(expected_tag)
             exclusive(source)
             now = check(source, old_image, "exited")["State"]
@@ -731,7 +752,17 @@ def main():
                         help="Resume only the proven original after a completed read-only check fails before archive capture")
     parser.add_argument("--inspect-recovery", metavar="RECEIPT",
                         help="Read-only inspection of a saved upgrade and its matching cold pair")
+    parser.add_argument("--mounted-catalog-verifier", metavar="/absolute/happy",
+                        help="For mounted-media-v1: independently approved local Happy outside both mounts and backup")
+    parser.add_argument("--mounted-catalog-verifier-sha256", metavar="SHA256")
     args = parser.parse_args()
+    verifier = args.mounted_catalog_verifier
+    digest = args.mounted_catalog_verifier_sha256
+    if verifier is not None or digest is not None:
+        if (args.check_owner_status is not None or not verifier or not digest or not PAIR.IDS.fullmatch(digest)
+                or any(sum(a.split("=", 1)[0] == key for a in sys.argv[1:]) != 1 for key in
+                       ("--mounted-catalog-verifier", "--mounted-catalog-verifier-sha256"))):
+            parser.error("supply exactly one catalog verifier and independent SHA256 for upgrade or recovery")
     if args.check_owner_status is not None:
         if (not args.image or not args.check_owner_status or args.inspect_recovery is not None
                 or args.source_container is not None or args.private_parent is not None or args.apply
@@ -751,7 +782,8 @@ def main():
         if args.check_owner_status is not None:
             result = check_owner_status(args.check_owner_status, args.image)
         else:
-            result = inspect_recovery(args.inspect_recovery) if args.inspect_recovery else upgrade(args)
+            result = (inspect_recovery(args.inspect_recovery, verifier=verifier, verifier_sha=digest)
+                      if args.inspect_recovery else upgrade(args))
         print(json.dumps(result), flush=True)
     except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, subprocess.SubprocessError) as exc:
         reason = exc.args[0] if type(exc) in (ValueError, BackupMetadataRefusal) and exc.args else ""

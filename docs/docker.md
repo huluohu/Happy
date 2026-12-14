@@ -139,6 +139,20 @@ python3 docker/upgrade-storage-local.py --source-container <原容器完整ID> \
   --image sha256:<新镜像完整ID> --private-parent <备份目录绝对路径>
 ```
 
+**已登记挂载媒体（V9）**：标准镜像和预构建镜像升级都要给预检、`--apply` 和
+`--inspect-recovery` 各自追加同一组参数：
+
+```sh
+--mounted-catalog-verifier "$TRUSTED_NATIVE_HAPPY" \
+--mounted-catalog-verifier-sha256 "$TRUSTED_NATIVE_HAPPY_SHA256"
+```
+
+选择支持[挂载媒体目录校验](docker-cold-restore-stage.md#使用挂载媒体模式v9)的 Linux 原生 Happy，
+用独立可信清单核准其 SHA-256。使用无符号链接、无硬链接别名的绝对路径，放在应用卷、文件目录和
+整个私有备份目录之外。工具在停机前核对指定文件和摘要，不运行它；备份和后续核对 V9 目录时
+会重新核验程序再调用它。恢复检查需要另行提供匹配原记录的摘要，不从备份选取程序。
+**未传参数的预检无法识别 V9**，实际备份将在停止实例后拒绝此类归档。普通文件库不需添加参数。
+
 **预构建镜像双挂载**：如果首次安装使用下文的 `pin-docker-native.py`，保留原来的
 `SOURCE_PIN`。用另行核准的新版清单、提交号和同架构镜像 ID，按下文步骤生成另一个
 `TARGET_PIN`，只核对配置，不执行 `up`。两个文件都用绝对路径，放在两处挂载之外，

@@ -365,7 +365,91 @@ class UpgradePinnedStorage(unittest.TestCase):
                         pair = pack(Path(root), "a", b"original generation")
                         self.exercise("standard", phase=phase, fault=member, pair=pair, other=other)
 
-    def exercise(self, case, *, phase=None, fault=None, pair=None, other=None):
+    def test_mounted_upgrade_replays_an_independently_pinned_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            verifier = base / "owned-helper"
+            verifier.write_bytes(b"not an actual executable")
+            verifier.chmod(0o700)
+            digest = hashlib.sha256(verifier.read_bytes()).hexdigest()
+            vault = base / "vault"
+            vault.mkdir(mode=0o700)
+            pair = vault / "happy-pair.12345678"
+            pair.mkdir(mode=0o700)
+            binding = dict(store="fs-"+"1"*32, owner="2"*64, epoch="3"*64,
+                           largeMediaProfile="mounted-media-v1")
+            catalog = json.dumps({"format":"happy-owned-folders-v9","namespace":{"binding":binding}},
+                                 separators=(",",":")).encode()
+            registration = json.dumps({**binding, "mediaRoot": pair_tool.MEDIA}, separators=(",",":")).encode()
+            blob, raw = "b-" + "4"*32, b"operator fixture"
+            app = archive(pair/"app.tgz", [(".",None),("./state.json",b"{}"),
+                ("./file-folders-enrolled-v1.json",registration)])
+            media = archive(pair/"media.tgz", [(".",None),("./private-files-v1",None),
+                ("./private-files-v1/index.json",catalog),("./private-files-v1/"+blob,raw)])
+            record = (json.dumps(dict(version=1,generation="a"*32,app=app,media=media))+"\n").encode()
+            manifest = pair/"manifest.json"
+            manifest.write_bytes(record)
+            manifest.chmod(0o600)
+            archive_pair = (pair, hashlib.sha256(record).hexdigest())
+            with self.assertRaises(ValueError):
+                pair_tool.validate_pair(str(pair), archive_pair[1])
+
+            # Synthetic report only. Exercise the real sealed FD, exact input,
+            # archive digests, CLI, and mount boundaries, never a live Engine.
+            def report(argv, **kwargs):
+                self.assertEqual(argv[1:], ["folders-cold-catalog-check"])
+                self.assertEqual(Path(argv[0]).read_bytes(), verifier.read_bytes())
+                payload = kwargs["input"]
+                end = 4 + int.from_bytes(payload[:4], "big")
+                self.assertEqual(json.loads(payload[4:end]), binding)
+                self.assertEqual(payload[end:], catalog)
+                result = {"version":1, "blobs":[{"id":blob,"bytes":len(raw),
+                          "sha256":hashlib.sha256(raw).hexdigest()}]}
+                return SimpleNamespace(stdout=json.dumps(result).encode())
+
+            t = upgrade_tool
+            with patch.object(subprocess, "run", side_effect=report) as checked:
+                self.exercise("standard", pair=archive_pair, catalog=(verifier, "0"*64), fault="pin")
+                link = base / "link"
+                link.symlink_to(verifier)
+                self.exercise("standard", pair=archive_pair, catalog=(link, digest), fault="pin")
+                verifier.chmod(0o600)
+                self.exercise("standard", pair=archive_pair, catalog=(verifier, digest), fault="pin")
+                verifier.chmod(0o700)
+                self.assertEqual(checked.call_count, 0)
+                intent = self.exercise("standard", pair=archive_pair, catalog=(verifier, digest))
+                self.assertEqual(checked.call_count, 3)
+                self.assertEqual(intent["mountedCatalogSHA256"], digest)
+                receipt = vault / "happy-storage-upgrade.12345678"
+                receipt.mkdir(mode=0o700)
+                t.save_record(receipt, "intent.json", intent)
+                flags = ["--mounted-catalog-verifier", str(verifier),
+                         "--mounted-catalog-verifier-sha256", digest]
+                for args, code in (([],1), (flags[:-1]+["0"*64],1), (flags,0)):
+                    out = io.StringIO()
+                    with (patch.object(sys, "argv", [UPGRADE.origin, "--inspect-recovery", str(receipt), *args]),
+                          patch.object(t.os, "umask"), patch.object(t, "observe_stopped_source", return_value={}),
+                          redirect_stdout(out), patch.object(sys, "stderr", io.StringIO())):
+                        self.assertEqual(t.main(), code)
+                    if not code:
+                        self.assertEqual(json.loads(out.getvalue())["manifestSHA256"], archive_pair[1])
+                self.assertEqual(checked.call_count, 4)
+                for path in (vault, base / "app", base / "media"):
+                    if path != vault:
+                        path.mkdir()
+                    mount_app = {"Source": str(base / "app")}
+                    mount_media = {"Source": str(base / "media")}
+                    with self.assertRaisesRegex(ValueError, "catalog_verifier_overlaps_storage"):
+                        t.catalog_options(str(path / "helper"), digest, vault, mount_app, mount_media)
+                self.assertEqual(checked.call_count, 4)
+                # Digest approval at preflight must not permit later replacement.
+                options = t.catalog_options(str(verifier), digest, vault, mount_app, mount_media)
+                verifier.write_bytes(b"different reviewed bytes")
+                with self.assertRaises(ValueError):
+                    t.PAIR.validate_pair(str(pair), archive_pair[1], **options)
+                self.assertEqual(checked.call_count, 4)
+
+    def exercise(self, case, *, phase=None, fault=None, pair=None, other=None, catalog=None):
         t = upgrade_tool
         old, new = "sha256:" + "1" * 64, "sha256:" + "2" * 64
         source, target = "3" * 64, "4" * 64
@@ -521,15 +605,17 @@ class UpgradePinnedStorage(unittest.TestCase):
 
         def backup(cid, *args, **kwargs):
             self.assertEqual((cid, status), (source, "exited"))
+            if catalog:
+                self.assertTrue(callable(kwargs.get("mounted_catalog")))
             changes.append("backup")
             if pair:
                 return pair
             return Path("/fixture/backup/happy-pair.12345678"), "5" * 64
 
-        def validate(path, digest):
+        def validate(path, digest, **options):
             if pair:
                 self.assertEqual((path, digest), (str(pair[0]), pair[1]))
-                validate_original(path, digest)
+                validate_original(path, digest, **options)
                 if "verified" not in changes:
                     changes.append("verified")
                 return
@@ -572,12 +658,19 @@ class UpgradePinnedStorage(unittest.TestCase):
                 run_upgrade = t.upgrade
                 argv = [UPGRADE.origin, "--source-container", source, "--image", new,
                         "--private-parent", args.private_parent, "--apply", "--resume-on-backup-refusal"]
+                if catalog:
+                    argv.extend(["--mounted-catalog-verifier", str(catalog[0]),
+                                 "--mounted-catalog-verifier-sha256", catalog[1]])
                 output, error = io.StringIO(), io.StringIO()
                 with (patch.object(sys, "argv", argv), patch.object(t.os, "umask"),
                       patch.object(t, "upgrade", side_effect=lambda request: run_upgrade(request, execute=execute)),
                       redirect_stdout(output), patch.object(sys, "stderr", error)):
                     code = t.main()
                 self.assertEqual(code, int(bool(fault)), error.getvalue())
+                if fault == "pin":
+                    self.assertEqual(changes, [])
+                    self.assertEqual(status, "running")
+                    return
                 if phase == "pending":
                     self.assertEqual(changes, ["stop", "backup", "verified", "tag", "create", "pending"])
                     self.assertEqual((current, status), (target, "created"))
@@ -611,6 +704,8 @@ class UpgradePinnedStorage(unittest.TestCase):
                 self.assertEqual(intent["sourceFinishedAt"], "2026-12-11T00:10:00.123456790Z")
                 self.assertEqual((intent["originalImage"], intent["image"], intent["app"], intent["media"]),
                                  (old, new, app, media))
+                if catalog:
+                    return intent
             else:
                 with self.assertRaises(ValueError):
                     t.upgrade(args, execute=execute)
