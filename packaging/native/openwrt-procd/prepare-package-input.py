@@ -1,4 +1,4 @@
-"""Prepare only the approved native ELF from a fresh OpenWrt procd stage."""
+"""Prepare an approved native ELF or an unsigned program-only upgrade from a fresh OpenWrt stage."""
 import argparse
 import hashlib
 import importlib.util
@@ -103,6 +103,72 @@ def prepare(args):
         os.close(directory)
 
 
+def prepare_upgrade(args):
+    import tempfile
+
+    def require(value):
+        if not value:
+            raise ValueError("invalid upgrade handoff")
+
+    output = args.output
+    copies = args.installed_binary, args.installed_init, args.installed_split_reader
+    inputs = (args.archive, *copies)
+    require(os.getuid() == os.geteuid() > 0 and output.is_absolute()
+            and not os.path.lexists(output) and output.parent.resolve(strict=True) == output.parent)
+    require(all(STAGE.SHA256.fullmatch(p) for p in (args.archive_sha256, args.sha256, args.upgrade_from))
+            and args.upgrade_from != args.sha256)
+    parent = output.parent.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid()
+            and stat.S_IMODE(parent.st_mode) == 0o700)
+    observed = []
+    for path in inputs:
+        require(path.resolve(strict=True) == path)
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o022)
+        observed.append((path, STAGE.input_stamp(info)))
+    require(len(set(inputs)) == len(inputs))
+    packed = STAGE.read_input(args.archive, STAGE.MAX_ARCHIVE)
+    require(hashlib.sha256(packed).hexdigest() == args.archive_sha256)
+    # Never extract archive paths. The normal reader matches the exact
+    # staging profile, including the disabled factory config and both scripts.
+    rows = binary_from_stage(packed, args.target, args.sha256, return_rows=True)
+    payload = {name: raw for name, _, raw in rows}
+    del packed
+    with tempfile.TemporaryDirectory(prefix=".happy-upgrade-", dir=output.parent) as tmp:
+        binary, candidate = Path(tmp)/"happy", Path(tmp)/"upgrade.tar.gz"
+        with binary.open("xb") as stream:
+            os.fchmod(stream.fileno(), 0o400)
+            require(stream.write(payload["usr/sbin/happy"]) == len(payload["usr/sbin/happy"]))
+        expected = STAGE.build(binary, args.sha256, args.target, candidate, upgrade_from=args.upgrade_from)
+        ready = candidate.lstat()
+        require(os.path.samestat(expected, ready) and ready.st_nlink == 1
+                and stat.S_IMODE(ready.st_mode) == 0o600 and ready.st_size == expected.st_size)
+        # This digest is for readback only. The resulting archive still
+        # needs separate approval before use, just as for the direct builder.
+        digest = hashlib.sha256(STAGE.read_input(candidate, STAGE.MAX_ARCHIVE)).hexdigest()
+        receipt = STAGE.verify_upgrade(candidate, digest, args.target, *copies)
+        require(receipt["installedBinarySha256"] == args.upgrade_from
+                and receipt["replacementBinarySha256"] == args.sha256
+                and receipt["installedInitSha256"] == hashlib.sha256(payload["etc/init.d/happy"]).hexdigest()
+                and receipt["installedSplitReaderSha256"] == hashlib.sha256(payload[STAGE.UCI_HELPER]).hexdigest())
+        require(all(path.resolve(strict=True) == path and STAGE.input_stamp(path.lstat()) == stamp
+                    for path, stamp in observed))
+        current = output.parent.lstat()
+        require(output.parent.resolve(strict=True) == output.parent and os.path.samestat(parent, current)
+                and current.st_uid == os.getuid() and stat.S_IMODE(current.st_mode) == 0o700
+                and STAGE.input_stamp(candidate.lstat()) == STAGE.input_stamp(ready))
+        os.link(candidate, output, follow_symlinks=False)
+    directory = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        require(os.path.samestat(parent, os.fstat(directory)))
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    final = output.lstat()
+    require(os.path.samestat(ready, final) and final.st_nlink == 1 and stat.S_IMODE(final.st_mode) == 0o600
+            and hashlib.sha256(STAGE.read_input(output, STAGE.MAX_ARCHIVE)).hexdigest() == digest)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, epilog=(
         "Linux workstation only. Use the same approved source as stage-openwrt.py. "
@@ -110,19 +176,33 @@ def main():
         "Choose a new absolute output in a private 0700 directory. On success, use it as "
         "--binary with the same approved --sha256 and target in build-signed-apk.py "
         "(25.12), or build-signed-ipk-feed.py (24.10 x86-64 or ARM64 generic). "
+        "With --upgrade-from and the three installed copies, output is instead an unsigned upgrade "
+        "archive for stage-openwrt.py --verify-upgrade, not an ELF or APK/IPK. "
         "This neither signs a package nor authorizes installation."))
     parser.add_argument("--archive", type=Path, action="append", required=True)
     parser.add_argument("--archive-sha256", action="append", required=True)
     parser.add_argument("--sha256", action="append", required=True, help="approved native ELF SHA-256")
     parser.add_argument("--target", choices=sorted(STAGE.MACHINES), action="append", required=True)
     parser.add_argument("--output", type=Path, action="append", required=True)
+    parser.add_argument("--upgrade-from", action="append", help="approved installed ELF SHA-256; "
+                        "with all three --installed-* copies, produce a program-only upgrade archive instead")
+    for item in ("binary", "init", "split-reader"):
+        parser.add_argument("--installed-"+item, type=Path, action="append")
     args = parser.parse_args()
+    upgrade = [args.upgrade_from, args.installed_binary, args.installed_init, args.installed_split_reader]
+    if any(upgrade) and not all(upgrade):
+        parser.error("supply the installed digest and all three installed copies together")
     for name, values in vars(args).items():
+        if values is None:
+            continue
         if len(values) != 1:
             parser.error("each approved input must appear exactly once")
         setattr(args, name, values[0])
     try:
-        prepare(args)
+        if all(upgrade):
+            prepare_upgrade(args)
+        else:
+            prepare(args)
     except (ValueError, OSError, zlib.error, tarfile.TarError) as exc:
         parser.exit(1, f"OpenWrt package input refused ({type(exc).__name__}).\n")
 

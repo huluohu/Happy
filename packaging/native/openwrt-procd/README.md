@@ -910,6 +910,26 @@ python3 packaging/native/openwrt-procd/stage-openwrt.py --binary "$OPENWRT_ARM64
   --output "$ARM64_UPGRADE_ARCHIVE"
 ```
 
+若仅留有该目标的已审首装暂存归档，可在同一套可信打包脚本所在的 Linux 工作站
+直接转制，不需要手工解包、编译或在交付目录中保留裸程序。用非 root 账号，
+全部使用无链接的绝对路径和独立的普通文件；输出为本人独占的 0700 目录下的新文件。
+原归档、原安装程序和新程序的三个摘要必须分别来自可信批准记录。
+
+```sh
+python3 -IBS packaging/native/openwrt-procd/prepare-package-input.py \
+  --archive "$APPROVED_ARM64_FRESH_STAGE" --archive-sha256 "$APPROVED_FRESH_STAGE_SHA256" \
+  --sha256 "$APPROVED_NEW_ELF_SHA256" --target linux-arm64 \
+  --upgrade-from "$APPROVED_INSTALLED_SHA256" --installed-binary "$OBSERVED_HAPPY_BINARY" \
+  --installed-init "$OBSERVED_HAPPY_INIT" --installed-split-reader "$OBSERVED_SPLIT_READER" \
+  --output "$ARM64_UPGRADE_ARCHIVE"
+```
+
+此模式只输出未签名的只换程序归档，不再输出单个 ELF。首装归档必须匹配当前打包脚本，
+包括默认禁用的 UCI、init 和核验器，后两项还要与原安装副本一致。工具使用私有临时
+文件进行打包和回读，不运行目标程序。它不从旧归档推断 Git 版本、编译信息或整机状态；
+退出失败时不要使用任何残留输出。转制成功仍须单独批准新归档摘要，再按下文核对。
+不要用它代替 APK 或 IPK 的签名升级流程。
+
 归档只含 `payload/happy` 和 `manifest.json`，没有覆盖 `/usr/sbin`、UCI、procd 或状态
 目录的条目。清单绑定原二进制、新二进制及所需的 procd 脚本和 UCI 核验器摘要，不是发布签名。
 在管理工作站上可先进行不解包的整包核对。把目标正在使用的程序、init 脚本和 UCI 核验器复制到
