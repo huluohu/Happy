@@ -501,8 +501,19 @@ checks cover this script only, not separate manager actions, vendor hooks
 or a mount introduced after a check. Cleanup errors can leave a partial
 installation and must not be treated as rollback.
 
-A missing or changed
-link, failed stop or failed remove blocks cleanup. Service deregistration
+New uninstallers also retain the reviewed vendor `Happy.sh` digest from
+`qpkg.cfg` and the installed file's device, inode, owner, permissions and
+link count. They check these before and after each successful callback.
+Do not replace the script, even with identical bytes. A mismatch stops
+further actions; preserve the installation and investigate. An action
+already taken is not rolled back.
+
+The script is still invoked by pathname. These checks cannot exclude a
+concurrent change between verification and execution. Keep other writers
+out throughout maintenance. A match does not prove worker shutdown or
+authorize removal.
+
+A missing or changed link, failed stop or failed remove blocks cleanup. Service deregistration
 addresses only `QS101Happy`, `QK899Happy` and `Happy.sh`, not other
 packages with a similar suffix. This requires exclusive maintenance;
 it is not a transaction or protection against concurrent changes. On

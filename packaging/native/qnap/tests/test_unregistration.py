@@ -46,6 +46,61 @@ class Unregister(unittest.TestCase):
                 old.rename(d/"saved")
                 self.assertEqual(check().returncode, 0)
 
+    def test_service_bytes_are_pinned_for_both_callbacks(self):
+        # Render only the callback section. Nothing deletes package assets.
+        self.service.symlink_to(self.hook)
+        original = b'#!/bin/sh\necho "$1"\nif [ "$1" = "$CHANGE" ]; then echo "# changed" >> "$0"; fi\n'
+        self.hook.write_bytes(original)
+        pin = guard.QDK.digest(original)
+        writer = guard.REMOVAL_WRITER
+        template = writer[writer.index(b'    identity='):writer.index(b'    "$CMD_CAT"')]
+        source = template + b"cat <<-EOF\n" + guard.CHECKED_CALLBACKS + b"EOF\n"
+        with self.assertRaises(ValueError):
+            guard.guard_removal_service(source + source)
+        render = guard.guard_removal_service(source)
+
+        def emit(vendor="", actor="", valid=True):
+            env = dict(self.env, SYS_CPU_ARCH="x86_64", happy_actor_v1=actor, happy_vendor_v1=vendor)
+            r = subprocess.run(["/bin/sh"], input=render, env=env, capture_output=True, timeout=3)
+            self.assertEqual(r.returncode == 0, valid, r.stderr)
+            if valid:
+                self.assertIn(pin.encode(), r.stdout)
+            else:
+                self.assertFalse(r.stdout)
+            return r.stdout
+
+        def trace(script, ok, expected, change=""):
+            r = subprocess.run(["/bin/sh"], input=script, env=dict(self.env, CHANGE=change),
+                               capture_output=True, timeout=3)
+            self.assertEqual((r.returncode == 0, r.stdout.splitlines()), (ok, expected), r.stderr)
+
+        vendor = guard.QDK.vendor_config("x86_64", "a"*64, "b"*64, pin).decode().split('"')[1]
+        actor = guard.QDK.actor_config("x86_64", "a"*64, "b"*64, pin, "c"*64, "d"*64).decode().split('"')[1]
+        for invalid in ("", vendor+":", vendor.replace(pin, "A"*64), vendor[:-1],
+                        vendor.replace(pin, "e"*64), vendor.replace("x86_64", "arm_64")):
+            emit(invalid, valid=False)
+        emit(vendor, actor, valid=False)
+        for script in (emit(vendor), emit(actor=actor)):
+            trace(script, True, [b"stop", b"remove"])
+            for action, seen in (("stop", [b"stop"]), ("remove", [b"stop", b"remove"])):
+                trace(script, False, seen, action)
+                self.hook.write_bytes(original)
+            self.hook.write_bytes(original+b"# drift\n")
+            trace(script, False, [])
+            self.hook.write_bytes(original)
+            alias = self.package/"alias"
+            alias.hardlink_to(self.hook)
+            trace(script, False, [])
+            alias.unlink()
+            self.hook.chmod(0o775)
+            trace(script, False, [])
+            self.hook.chmod(0o755)
+        saved = self.package/"saved"
+        self.hook.rename(saved)
+        self.hook.write_bytes(original)
+        self.hook.chmod(0o755)
+        trace(script, False, [])
+
     def test_only_installed_exact_links_reach_tracer(self):
         self.service.symlink_to(self.hook)
         self.boot.symlink_to(self.service)

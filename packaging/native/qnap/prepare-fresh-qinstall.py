@@ -583,6 +583,67 @@ def guard_removal_writer(vendor):
             + REMOVAL_PUBLISH + vendor[finish+len(end):invoke] + REMOVAL_CALL + vendor[invoke+len(call):])
 
 
+# Only the reviewed config supplies the service digest, never the file
+# being installed. Both profiles put the vendor Happy.sh in field four.
+SERVICE_EVIDENCE = rb"""
+    service_pin=$(
+        set -f
+        IFS=:
+        if [ -n "$happy_actor_v1" ]; then
+            [ -z "$happy_vendor_v1" ] || exit 1
+            profile=$happy_actor_v1
+            count=6
+        else
+            profile=$happy_vendor_v1
+            count=4
+        fi
+        set -- $profile
+        [ "$#" = "$count" ] && [ "$*" = "$profile" ] && [ "$1" = "$SYS_CPU_ARCH" ] || exit 1
+        case "$1" in x86_64|arm_64) ;; *) exit 1 ;; esac
+        pin=$4
+        shift
+        for field do
+            [ "${#field}" = 64 ] || exit 1
+            case "$field" in *[!0123456789abcdef]*) exit 1 ;; esac
+        done
+        printf '%s' "$pin"
+    ) || exit 1
+    service="$SYS_QPKG_DIR/Happy.sh"
+    [ "$QPKG_SERVICE_PROGRAM" = Happy.sh ] && [ -f "$service" ] && [ ! -L "$service" ] || exit 1
+    service_stamp=$(/bin/stat -c '%d:%i:%u:%a:%h' "$service") || exit 1
+    package_uid=$(/bin/stat -c '%u' "$SYS_QPKG_DIR") || exit 1
+    case "$service_stamp" in *[!0123456789:]*) exit 1 ;; *:"$package_uid":755:1) ;; *) exit 1 ;; esac
+    service_sum=$(PATH=/bin:/usr/bin sha256sum < "$service") || exit 1
+    [ "${service_sum%% *}" = "$service_pin" ] && [ ! -L "$service" ] &&
+        [ "$(/bin/stat -c '%d:%i:%u:%a:%h' "$service")" = "$service_stamp" ] || exit 1
+"""
+
+# Only literal, validated substitutions are expanded by the installer.
+# Preserve the vendor hook's original $0. This is a pathname recheck,
+# not atomic exec; the maintenance caller must exclude concurrent writers.
+SERVICE_CHECK = rb"""
+    happy_qdk_service_matches() (
+        [ -f "\$happy_hook" ] && [ ! -L "\$happy_hook" ] &&
+            [ "\$(/bin/stat -c '%d:%i:%u:%a:%h' "\$happy_hook")" = "$service_stamp" ] || exit 1
+        sum=\$(PATH=/bin:/usr/bin sha256sum < "\$happy_hook") || exit 1
+        [ "\${sum%% *}" = "$service_pin" ] && [ ! -L "\$happy_hook" ] &&
+            [ "\$(/bin/stat -c '%d:%i:%u:%a:%h' "\$happy_hook")" = "$service_stamp" ]
+    )
+"""
+
+
+def guard_removal_service(vendor):
+    opening = b'    identity=$(/bin/stat -c \'%d:%i\' "$SYS_QPKG_DIR") || exit 1\n'
+    loop = b"    for action in stop remove; do\n"
+    invoke = rb'        "\$happy_hook" "\$action" || exit \$?' + b"\n"
+    check = b"        happy_qdk_service_matches || exit 1\n"
+    for before, after in ((opening, SERVICE_EVIDENCE + opening), (loop, SERVICE_CHECK + loop),
+                          (invoke, check + invoke + check)):
+        QDK.need(vendor.count(before) == 1, "unexpected vendor removal service boundary")
+        vendor = vendor.replace(before, after, 1)
+    return vendor
+
+
 def guard_firmware_read(vendor):
     # A local declaration hides getcfg failure. The stock is_less treats
     # an empty version like a supported one. Keep QDK's own comparison of
@@ -621,7 +682,7 @@ def patch_approved(vendor, guard):
     vendor = guard_status_read(guard_firmware_read(vendor))
     cooked = guard_unregistration(guard_callback_results(guard_registration(insert_guard(vendor, guard))))
     cooked = guard_removal_writer(guard_local_actor(guard_removal_tree(cooked)))
-    return guard_control_paths(cooked)
+    return guard_control_paths(guard_removal_service(cooked))
 
 
 def write_output(output, raw):
