@@ -1021,6 +1021,139 @@ class Project(unittest.TestCase):
             self.assertEqual(list(files.iterdir()), [])
             process.assert_not_called()
 
+    def test_stopped_install_policy_uses_the_installed_setup_entry(self):
+        import contextlib
+        import sys
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        lock = self.out / "Happy.lock.json"
+        app, cfg, files = (self.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        lib = target / "libexec"
+        lifecycle = runpy.run_path(str(lib / "happy-fnos-lifecycle.py"))["main"]
+        entry = runpy.run_path(str(lib / "installer-input-preflight.py"))["main"]
+        source = self.root / "policy.json"
+        raw = b'{"version":1,"source":"example","license":"test","entries":["example-only"]}'
+        source.write_bytes(raw)
+        source.chmod(0o600)
+        state, config = app / "state", cfg / "happy"
+        dest = config / "password-policy.json"
+        original = runpy.run_path
+        approved = True
+        def load(path):
+            module = original(path)
+            if Path(path).name == "configure-launch.py":
+                module["cli"].__globals__["confirm"] = lambda draft: approved
+            return module
+
+        def invoke(action, *extra, success=True):
+            argv = ["preflight", "setup", action, "--files", str(files), "--lock", str(lock),
+                    "--lock-sha256", sha(lock.read_bytes()), *extra]
+            with patch.object(sys, "argv", argv), patch.object(runpy, "run_path", load), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                if success:
+                    entry()
+                else:
+                    with self.assertRaises(SystemExit):
+                        entry()
+                    self.assertFalse(out.getvalue())
+                self.assertNotIn("example-only", out.getvalue() + err.getvalue())
+                return json.loads(out.getvalue()) if success else None
+
+        def check(argv, **options):
+            self.assertEqual(argv[1:3], ["password-policy-check", "--file"])
+            program = target / "bin/happy"
+            self.assertTrue(program.samefile(options["executable"]))
+            self.assertIn(int(options["executable"].split("/")[-1]), options["pass_fds"])
+            staged = Path(argv[3])
+            self.assertEqual(staged.parent, config)
+            self.assertNotEqual(staged, dest)
+            self.assertEqual(staged.read_bytes(), raw)
+            self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+            return subprocess.CompletedProcess(argv, 0, b'{"status":"valid","entryCount":1}')
+
+        args = ("install-policy", "--policy", str(source), "--policy-sha256", sha(raw))
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run", side_effect=check) as proc:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(lifecycle("install_callback"), 0)
+            invoke("prepare-directories")
+            approved = False
+            invoke(*args, success=False)
+            approved = True
+            invoke(*args[:-1], "0"*64, success=False)
+            invoke(*args, "--policy", str(source), success=False)
+            source.chmod(0o644)
+            invoke(*args, success=False)
+            source.chmod(0o600)
+            (state/"existing").touch()
+            invoke(*args, success=False)
+            (state/"existing").unlink()
+            fd = os.open(app/"happy-lifecycle", os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                invoke(*args, success=False)
+            finally:
+                os.close(fd)
+            proc.assert_not_called()
+            def replace_source(*a, **kw):
+                result = check(*a, **kw)
+                source.rename(self.root/"prior-policy")
+                source.write_bytes(raw)
+                source.chmod(0o600)
+                return result
+            def replace_config(*a, **kw):
+                result = check(*a, **kw)
+                config.rename(cfg/"prior")
+                config.mkdir(mode=0o700)
+                return result
+            for change in (lambda *a, **kw: subprocess.CompletedProcess([], 1, b""), replace_source, replace_config):
+                proc.side_effect = change
+                invoke(*args, success=False)
+                self.assertEqual(list(config.iterdir()), [])
+            self.assertEqual(list((cfg/"prior").iterdir()), [])
+            (cfg/"prior").rmdir()
+            def replace_copy(*a, **kw):
+                result = check(*a, **kw)
+                staged = Path(a[0][3])
+                staged.rename(self.root/"held-copy")
+                staged.write_bytes(raw)
+                staged.chmod(0o600)
+                return result
+            proc.side_effect = replace_copy
+            invoke(*args, success=False)
+            retained, = config.iterdir()
+            self.assertNotEqual(retained, dest)
+            self.assertEqual(retained.read_bytes(), raw)
+            retained.unlink()  # Remove only the substituted test fixture.
+            def competing_install(*a, **kw):
+                result = check(*a, **kw)
+                dest.write_bytes(b"other installation")
+                return result
+            proc.side_effect = competing_install
+            invoke(*args, success=False)
+            self.assertEqual(dest.read_bytes(), b"other installation")
+            dest.unlink()
+            proc.side_effect = check
+            result = invoke(*args)
+            self.assertEqual(result, dict(action="install-policy", stopped=True, enabled=False, policySHA256=sha(raw)))
+            saved = dest.stat()
+            invoke(*args, success=False)
+            self.assertTrue(os.path.samestat(saved, dest.stat()))
+            self.assertEqual(dest.read_bytes(), raw)
+            self.assertEqual(stat.S_IMODE(saved.st_mode), 0o600)
+            self.assertEqual(list(cfg.iterdir()), [config])
+            self.assertEqual(list(state.iterdir()), [])
+            self.assertEqual(list(files.iterdir()), [])
+            self.assertEqual(lifecycle("status"), 3)
+
     def test_prepare_directories_only_on_explicit_stopped_fresh_setup(self):
         self.stage(*self.args)
         target = self.out / "Happy/app"

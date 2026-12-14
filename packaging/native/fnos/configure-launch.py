@@ -20,7 +20,7 @@ REVIEW = "launch-review.json"
 WITHDRAWN = "withdrawn-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories", "complete-directories")
-ACTIONS = ("preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
+ACTIONS = ("install-policy", "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
            "approve-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS)
 
 
@@ -175,6 +175,9 @@ def confirm(draft):
     if draft.get("action") == "approve-upgrade":
         code = "APPROVE UPGRADE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Enable this reviewed release with the retained storage? Happy will not start now."
+    if draft.get("action") == "install-policy":
+        code = "INSTALL POLICY Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Install only the reviewed password policy? No owner or launch approval will be created."
     if draft.get("action") == "prepare-directories":
         code = "PREPARE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Create only these two empty private directories? No launch approval will be written."
@@ -199,7 +202,7 @@ def confirm(draft):
         return tty.readline(128) == (code + "\n").encode("ascii")
 
 
-def write_new(directory, name, data):
+def write_new(directory, name, data, *, before_publish=None):
     # Keep each published record single-linked even if the actor is
     # interrupted immediately after publication. The pair is not atomic.
     tmp = ".happy-setup-" + secrets.token_hex(16)
@@ -217,6 +220,10 @@ def write_new(directory, name, data):
             original = os.fstat(fd)
             p.need(original.st_nlink == 1 and p.stamp(original) == p.stamp(named(tmp)),
                    "private record changed before publication")
+            if before_publish is not None:
+                before_publish(tmp, fd)
+                p.need(p.stamp(os.fstat(fd)) == p.stamp(original) == p.stamp(named(tmp)),
+                       "private record changed during validation")
             rename_new(directory, tmp, directory, name)
         except BaseException:
             # Never remove a replacement or the visible record on failure.
@@ -741,6 +748,98 @@ def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin,
     return dict(draft, archive=archive, priorApprovalSHA256=approval_pin)
 
 
+def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inputs):
+    """Publish one reviewed policy, never an owner or a launch record."""
+    uid, gid = p.actor()
+    roots = draft["review"]["roots"]
+    parts = p.components(source)
+    held = [(p.components(root["path"]), p.held_path(stack, p.components(root["path"]), uid, edges))
+            for root in roots.values()]
+    roles = {role: item[1] for role, item in zip(roots, held)}
+    for role, fd in roles.items():
+        st = os.fstat(fd)
+        p.need((st.st_dev, st.st_ino) == (roots[role]["dev"], roots[role]["ino"]), "root changed")
+    app = roles["app"]
+    message = "expected a stopped, fresh installation and private policy"
+    p.need(p.fd_mount_id(cfg) == p.fd_mount_id(roles["etc"]), message)
+    original = p.held_path(stack, parts, uid, edges, regular=True)
+    lifecycle["private_dir"](edges[-1][0], uid, gid)
+    lifecycle["private_mount"](p, edges[-1])
+    info = os.fstat(original)
+    p.need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= 4 << 20 and
+           (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, 0o600), message)
+    held.append((parts, original))
+    backing = p.held_backing(held)
+    with open(f"/proc/self/fd/{original}", "rb") as stream:
+        data = stream.read(info.st_size + 1)
+        p.need(os.path.samestat(os.fstat(stream.fileno()), info) and len(data) == info.st_size and
+               hashlib.sha256(data).hexdigest() == digest, "policy differs from approval")
+    p.need(directory_status(stack, edges, app, "state", uid, gid) == "empty-private" and
+           directory_status(stack, edges, cfg, "happy", uid, gid) == "empty-private", message)
+    data_dir, destination = edges[-2][2], edges[-1][2]
+    # Only the configuration leaf changes its timestamps during publication.
+    config = edges.pop()
+    name = "password-policy.json"
+    location = roots["etc"]["path"] + "/happy/"
+
+    def unchanged(expected):
+        p.need(stopped_in_app(edges, state) and not os.listdir(data_dir)
+               and set(os.listdir(app)) == {"happy-lifecycle", "state"} and os.listdir(cfg) == ["happy"]
+               and os.listdir(destination) == expected, message)
+        lifecycle["private_dir"](destination, uid, gid)
+        lifecycle["recheck_mounts"](p, [config[:3], edges[-1][:3]])
+        seen = []
+        current = [(path, p.held_path(stack, path, uid, seen, regular=path == parts)) for path, _ in held]
+        p.need(p.held_backing(current) == backing, "policy or installation mount changed")
+        p.unchanged(edges + seen)
+
+    unchanged([])
+    p.need(confirm(dict(draft, action="install-policy", policySHA256=digest, destination=location + name)),
+           "policy installation cancelled")
+    p.need(proposal(*inputs, preparing=True, new_approval=True, require_exec=True) == draft,
+           "reviewed release or installation changed")
+    unchanged([])
+    p.unchanged([config])
+
+    def validate(member, written):
+        path = location + member
+        checked = []
+        staged = p.held_path(stack, p.components(path), uid, checked, regular=True)
+        lifecycle["private_mount"](p, checked[-1])
+        st = os.fstat(staged)
+        p.need(os.path.samestat(st, os.fstat(written)) and st.st_nlink == 1 and st.st_size == len(data)
+               and (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (uid, gid, 0o600), message)
+        with open(f"/proc/self/fd/{staged}", "rb") as copy:
+            p.need(copy.read(len(data) + 1) == data, "staged policy differs")
+        with open(f"/proc/self/fd/{binary}", "rb") as product:
+            fd = product.fileno()
+            p.need(os.fstat(fd).st_size == draft["payloadBytes"]
+                   and hashlib.file_digest(product, "sha256").hexdigest() == draft["payloadSHA256"]
+                   and not os.fstatvfs(fd).f_flag & os.ST_NOEXEC, "installed program changed")
+            unchanged([member])
+            p.unchanged(checked)
+            argv = [roots["target"]["path"] + "/bin/happy", "password-policy-check", "--file", path]
+            try:
+                result = subprocess.run(argv, executable=f"/proc/self/fd/{fd}", pass_fds=(fd, state),
+                                        cwd="/", timeout=5, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+                report = json.loads(result.stdout, object_pairs_hook=p.unique)
+                p.need(result.returncode == 0 and isinstance(report, dict)
+                       and set(report) == {"status", "entryCount"} and report["status"] == "valid"
+                       and type(report["entryCount"]) is int and 1 <= report["entryCount"] <= 50000,
+                       "invalid policy")
+            except (subprocess.SubprocessError, ValueError, RecursionError):
+                raise ValueError("native policy check failed") from None
+        p.need(proposal(*inputs, preparing=True, new_approval=True, require_exec=True) == draft,
+               "reviewed release or installation changed")
+        unchanged([member])
+        p.unchanged(checked)
+
+    write_new(destination, name, data, before_publish=validate)
+    unchanged([name])
+    return dict(action="install-policy", stopped=True, enabled=False, policySHA256=digest)
+
+
 def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid, gid):
     # Observe the same private worker and fixed public CA across one bounded
     # request. No health request, private TLS input, password or state read.
@@ -786,8 +885,13 @@ def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid
 
 
 def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None, state_id=None, proof=None,
-          retained_pairs=(), new_review=None):
+          retained_pairs=(), new_review=None, policy=None, policy_pin=None):
     p.need(action in ACTIONS, "unknown setup command")
+    if action == "install-policy":
+        p.need(policy and policy_pin and re.fullmatch("[a-f0-9]{64}", policy_pin),
+               "supply --policy and its independently approved --policy-sha256")
+    else:
+        p.need(policy is None and policy_pin is None, "policy inputs only for install-policy")
     p.need(not retained_pairs or (action in ("finish-revoke", "withdraw-upgrade-review") and len(retained_pairs) <= 8),
            "up to eight --retained-pair records only for finish-revoke or withdraw-upgrade-review")
     withdrawing_upgrade = action == "withdraw-upgrade-review"
@@ -819,12 +923,12 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
     with ExitStack() as stack:
         edges = []
         launch = {}
-        draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS,
-                         require_exec=action in ("preview", "prepare-directories", "complete-directories",
+        draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in (*DIRECTORY_ACTIONS, "install-policy"),
+                         require_exec=action in ("install-policy", "preview", "prepare-directories", "complete-directories",
                                                  "approve", "verify", "approve-upgrade", "check-upgrade"),
-                         new_approval=action in ("preview", "approve", "approve-upgrade"),
+                         new_approval=action in ("install-policy", "preview", "approve", "approve-upgrade"),
                          verification=(stack, edges, launch) if action in
-                         ("verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
+                         ("install-policy", "verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
         if action == "preview":
             return draft
         if action == "approve":
@@ -843,7 +947,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action in ("approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS):
+        if action in ("install-policy", "approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
@@ -851,6 +955,9 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             lifecycle["lock_transition"](state)
             p.need(stopped_in_app(edges, state), "a confirmed stopped package is required")
             p.unchanged(edges)
+            if action == "install-policy":
+                return install_policy(stack, edges, state, fd, draft, policy, policy_pin,
+                                      launch["binary"], (files, lock, pin))
             if action in DIRECTORY_ACTIONS:
                 return prepare_directories(stack, edges, state, fd, draft, files, lock, pin, action,
                                            prior_pin, state_id, proof)
@@ -1036,6 +1143,8 @@ def cli(argv):
                               ("lock", "absolute path to reviewed Happy.lock.json"),
                               ("lock-sha256", "independently approved release lock SHA-256")):
         parser.add_argument("--" + option, required=True, action=p.StoreOnce, help=help_text)
+    parser.add_argument("--policy", action=p.StoreOnce, help="private external password policy for a fresh install")
+    parser.add_argument("--policy-sha256", action=p.StoreOnce, help="independently reviewed policy SHA-256")
     parser.add_argument("--archive", action=p.StoreOnce, help="retained revocation directory name")
     parser.add_argument("--prior-review-sha256", action=p.StoreOnce,
                         help="independently retained reviewSHA256 from the original preview or revocation")
@@ -1052,7 +1161,7 @@ def cli(argv):
     try:
         result = setup(args.action, args.files, args.lock, args.lock_sha256,
                        args.archive, args.prior_review_sha256, args.prior_approval_sha256,
-                       args.state_id, args.preparation_sha256, args.retained_pair, args.new_review)
+                       args.state_id, args.preparation_sha256, args.retained_pair, args.new_review, args.policy, args.policy_sha256)
     except OSError:
         parser.exit(1, "fnOS setup refused: check installed files and private record access.\n")
     except (ValueError, KeyError, TypeError, RecursionError) as exc:

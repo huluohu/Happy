@@ -375,9 +375,30 @@ manually. Never derive a replacement receipt from the remaining directories.
 Continue only with the same freshly prepared directories and reviewed
 package, still stopped. Preparation rechecks the installed executable
 against the release lock. If the package or paths have changed, stop and
-review them again. Have the package actor place the reviewed 0600
-[password policy](../../../docs/password-policy.md) in the private
-configuration directory, then run:
+review them again. To install the reviewed
+[password policy](../../../docs/password-policy.md) into the still-empty
+configuration directory, keep the 0600 policy in a separate private 0700
+directory owned by the package actor outside all four roots. Obtain its
+approved SHA-256 separately. With both prepared directories empty, run:
+
+```sh
+/usr/bin/python3 -IB "$TRIM_APPDEST/libexec/installer-input-preflight.py" \
+  setup install-policy --files "$AUTHORIZED_FILES" \
+  --lock "$REVIEWED_LOCK" --lock-sha256 "$TRUSTED_LOCK_SHA256" \
+  --policy "$PRIVATE_POLICY" --policy-sha256 "$APPROVED_POLICY_SHA256"
+```
+
+Check the digest and destination and type the displayed `INSTALL POLICY Happy …`
+phrase. Happy checks a private staged copy with the installed native policy
+checker before publishing it without replacement. No policy entries are
+printed. This checks format, not dataset suitability or licensing. It does
+not enroll an owner or authorize launch. If interrupted or refused, leave
+the package stopped and inspect existing files before proceeding. Do not
+remove or replace any unconfirmed record.
+
+If the reviewed 0600 policy was provisioned separately by the package
+administrator, skip installation. Verify the final policy and start the
+native first-owner wizard:
 
 ```sh
 happy="$TRIM_APPDEST/bin/happy"
