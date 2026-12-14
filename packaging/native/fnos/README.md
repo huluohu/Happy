@@ -243,7 +243,10 @@ non-symlink paths and the corresponding TRIM identity labels. This package
 does not create shares, add privileges or open an external management port.
 
 * `install_callback` requires separate empty private `TRIM_PKGVAR` and
-  `TRIM_PKGETC` directories. It writes only a stopped record under
+  `TRIM_PKGETC` directories. Both must be outside the replaceable
+  `TRIM_APPDEST` tree, with no overlapping backing paths. A replacement
+  during the callback or retry invalidates the result. The callback writes
+  only a stopped record under
   `TRIM_PKGVAR/happy-lifecycle`. A retry accepts just this verified stopped
   record and an empty configuration directory. A retry rechecks and syncs
   the same marker, lifecycle directory and app directory before reporting

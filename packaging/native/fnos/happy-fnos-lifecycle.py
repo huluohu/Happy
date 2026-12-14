@@ -245,7 +245,17 @@ def enrolled(raw, preflight):
             and all(isinstance(x, str) for x in blockers) and sorted(blockers) == sorted(expected))
 
 
-def install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, uid, gid, flags):
+def roles_unchanged(held, preflight, edges, roles, uid):
+    # A same-inode rebind need not change a path's stat fields.
+    for parts, pinned in roles:
+        current = preflight.held_path(held, parts, uid, edges)
+        if (not os.path.samestat(os.fstat(current), os.fstat(pinned))
+                or preflight.fd_mount_id(current) != preflight.fd_mount_id(pinned)):
+            return False
+    return True
+
+
+def install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, destination, uid, gid, flags):
     # Match setup prepare-directories. This is not an upgrade or a way to
     # take over an earlier installation. No grant or file-store access here.
     app_parts, cfg_parts = preflight.components(app), preflight.components(cfg)
@@ -255,7 +265,13 @@ def install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, uid, gid
     app_edge = len(edges) - 1
     conf = preflight.held_path(held, cfg_parts, uid, edges)
     private_dir(conf, uid, gid)
-    roles = ((app_parts, app_fd), (cfg_parts, conf))
+    # Never create private state in the replaceable payload tree, even
+    # through a different mount name. Retain all three roles across sync.
+    parts = preflight.components(destination)
+    if any(parts[:len(root)] == root or root[:len(parts)] == parts for root in (app_parts, cfg_parts)):
+        return 1
+    target = preflight.held_path(held, parts, uid, edges)
+    roles = ((app_parts, app_fd), (cfg_parts, conf), (parts, target))
     backing = preflight.held_backing(roles)
     entries = os.listdir(app_fd)
     leaf = "happy-lifecycle"
@@ -312,6 +328,7 @@ def install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, uid, gid
         os.fsync(state)
         os.fsync(app_fd)
         if (os.listdir(conf) or os.listdir(app_fd) != [leaf]
+                or not roles_unchanged(held, preflight, edges, roles, uid)
                 or preflight.held_backing(roles) != backing or not lifetime.confirmed_stopped(state)
                 or not lifecycle_mount(preflight, app_fd, state, stopped=True)):
             return 1
@@ -388,7 +405,7 @@ def main(action):
         app_fd = preflight.held_path(held, preflight.components(app), uid, edges)
         private_dir(app_fd, uid, gid)
         if action == "install_callback":
-            return install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, uid, gid, flags)
+            return install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, destination, uid, gid, flags)
         state_dir = os.open("happy-lifecycle", flags, dir_fd=app_fd)
         held.callback(os.close, state_dir)
         private_dir(state_dir, uid, gid)
@@ -428,12 +445,8 @@ def main(action):
             if replacing:
                 if {"launch-approval.json", "launch-review.json"}.intersection(os.listdir(conf)):
                     return 1
-                # A same-inode rebind need not change a path's stat fields.
-                for parts, pinned in roles:
-                    current = preflight.held_path(held, parts, uid, edges)
-                    if (not os.path.samestat(os.fstat(current), os.fstat(pinned))
-                            or preflight.fd_mount_id(current) != preflight.fd_mount_id(pinned)):
-                        return 1
+                if not roles_unchanged(held, preflight, edges, roles, uid):
+                    return 1
             if not lifetime.confirmed_stopped(state_dir) or preflight.held_backing(roles) != backing:
                 return 1
             preflight.unchanged(edges)

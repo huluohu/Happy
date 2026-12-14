@@ -300,6 +300,30 @@ class Project(unittest.TestCase):
                 patch("grp.getgrgid") as group, patch("subprocess.run") as process:
             user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
             user.return_value.pw_gid = os.getgid()
+            for label in ("TRIM_PKGVAR", "TRIM_PKGETC"):
+                with self.subTest(inside_payload=label):
+                    nested = target / label
+                    nested.mkdir(mode=0o700)
+                    with patch.dict(os.environ, {label: str(nested)}):
+                        refused()
+                    self.assertEqual(list(nested.iterdir()), [])
+                    self.assertEqual(list(app.iterdir()), [])
+                    nested.rmdir()
+            # Do not acknowledge an install if the manager replaced the
+            # payload while the stopped record was being synced.
+            prior = target.with_name("prior")
+            sync_dir = os.fsync
+            def replace_target(fd):
+                sync_dir(fd)
+                if not prior.exists():
+                    target.rename(prior)
+                    target.mkdir(mode=0o755)
+            with patch("os.fsync", side_effect=replace_target):
+                refused()
+            self.assertTrue(prior.is_dir())
+            self.assertEqual(list(app.iterdir()), [])
+            target.rmdir()
+            prior.rename(target)
             for name in ("launch-approval.json", "launch-review.json", "unrelated"):
                 record = cfg / name
                 record.write_bytes(b"preserve")
@@ -354,6 +378,12 @@ class Project(unittest.TestCase):
             self.assertEqual(main("install_callback"), 0)
             before = stopped.stat()
             expected = stopped.read_bytes()
+            with patch("os.fsync", side_effect=replace_target):
+                refused()
+            self.assertTrue(os.path.samestat(stopped.stat(), before))
+            self.assertEqual(stopped.read_bytes(), expected)
+            target.rmdir()
+            prior.rename(target)
             order = [before.st_ino, stopped.parent.stat().st_ino, app.stat().st_ino]
             for fail_at in (1, 2, 3, None):
                 calls = []
