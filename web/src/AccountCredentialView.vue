@@ -246,6 +246,48 @@ async function preview() {
     }
   }
 }
+const discardLabel: Record<Locale, string> = {
+  "zh-Hans": "放弃未提交修改",
+  "zh-Hant": "放棄未提交的變更",
+  "lzh-Hant": "棄未呈之改",
+  en: "Discard unsubmitted changes",
+  fr: "Abandonner les modifications non soumises",
+  eo: "Forĵeti nesenditajn ŝanĝojn",
+};
+const canDiscardCreation = computed(
+  () =>
+    props.mode === "create" &&
+    !locked.value &&
+    (!!username.value ||
+      !!displayName.value ||
+      role.value !== "viewer" ||
+      !scoped.value ||
+      createDisabled.value ||
+      serviceNames.value.length > 0 ||
+      removedServices.value.length > 0 ||
+      !!currentPassword.value ||
+      !!newPassword.value ||
+      !!confirmPassword.value ||
+      showPasswords.value),
+);
+// This is a local draft reset only, never a substitute for cancelling a review.
+async function discardCreation(event: MouseEvent) {
+  const button = document.getElementById("credential-discard-creation");
+  if (
+    !alive ||
+    !button ||
+    event.target !== button ||
+    !canDiscardCreation.value ||
+    submitted
+  )
+    return;
+  const focus = { owned: document.activeElement === button, epoch: focusEpoch };
+  invalidate();
+  key = "";
+  error.value = "";
+  resetCreationDraft();
+  await restoreFocus(focus, "credential-username");
+}
 function resetCreationDraft() {
   username.value = displayName.value = "";
   role.value = "viewer";
@@ -592,6 +634,15 @@ onUnmounted(() => {
             {{ t("preview") }}
           </button>
         </fieldset>
+        <button
+          v-if="canDiscardCreation"
+          id="credential-discard-creation"
+          type="button"
+          class="secondary"
+          @click="discardCreation"
+        >
+          {{ discardLabel[locale] }}
+        </button>
       </form>
     </section>
     <ApprovalReview

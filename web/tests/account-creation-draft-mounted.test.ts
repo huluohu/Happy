@@ -122,6 +122,9 @@ async function setup(
     options.selections ?? ["owned-one"],
   );
   if (options.disabled) await set(host.id("credential-create-disabled"), true);
+  const beforeReview = host
+    .nodes()
+    .find((n) => n.props.id === "credential-discard-creation");
   await prepare("first-owned-account");
   if (!options.mismatch) assert.ok(host.id("credential-review"));
   const confirm = () =>
@@ -152,6 +155,7 @@ async function setup(
     host,
     calls,
     tracked,
+    beforeReview,
     confirm,
     observe,
     prepare,
@@ -360,4 +364,192 @@ test("late creation preview cannot revive a removed service review", async (t) =
   const request = x.calls.at(-1)!.body as { serviceNames: string[] };
   assert.deepEqual([...request.serviceNames], ["owned-two"]);
   assert.deepEqual(x.tracked, []);
+});
+
+for (const scenario of ["role", "removed", "secret"]) {
+  test(
+    "Administrator can explicitly discard a new account draft: " + scenario,
+    async (t) => {
+      const calls: string[] = [];
+      let preview: Record<string, unknown> | undefined;
+      const host = harness(
+        async (path, body) => {
+          calls.push(path);
+          if (path === "account/list")
+            return {
+              identityVersion: 4,
+              canWriteCredentials: true,
+              passwordPolicy: {
+                fingerprint,
+                source: "Fixture",
+                license: "CC0",
+              },
+              accounts: [
+                {
+                  id: actor,
+                  username: "fixture-owner",
+                  displayName: "Owner",
+                  role: "owner",
+                  scoped: false,
+                  serviceNames: [],
+                  disabled: false,
+                  deleted: false,
+                  revision: 1,
+                  authVersion: 1,
+                },
+              ],
+            };
+          assert.equal(path, "account/credential-preview");
+          preview = {
+            role: body.role,
+            disabled: body.disabled,
+            scoped: body.scoped,
+            names: [...body.serviceNames],
+            username: body.username,
+          };
+          return {};
+        },
+        undefined,
+        { components: ["./AccountCredentialView.vue"] },
+      );
+      const view = host.mount("AccountAccessView.vue", {
+        locale: "en",
+        active: true,
+        blocked: false,
+        state: {
+          sessionStamp: "1".repeat(64),
+          ownerStamp: "2".repeat(64),
+          version: 3,
+          identityVersion: 4,
+          canManageAccounts: true,
+          services: [{ name: "owned-one" }],
+          jobs: [],
+        },
+      });
+      t.after(() => view.app.unmount());
+      const button = (text: string) =>
+        host.nodes().find((n) => n.type === "button" && n.text === text)!;
+      const present = (id: string) =>
+        host.nodes().some((n) => n.props.id === id);
+      const reset = "credential-discard-creation";
+      await flush();
+      await click(button(messages.en.accountCreate));
+      assert.ok(!present(reset));
+      if (scenario !== "secret") {
+        await set(host.id("credential-username"), "first-owned-account");
+        await set(host.id("credential-display-name"), "First account");
+        await set(host.id("credential-role"), "owner");
+        await set(host.id("credential-create-disabled"), true);
+        await set(host.id("credential-services"), ["owned-one"]);
+        if (scenario === "removed") {
+          view.props.state.services = [];
+          await flush();
+          assert.ok(present("credential-clear-removed"));
+        } else {
+          const scope = host
+            .nodes()
+            .find(
+              (n) =>
+                n.type === "input" &&
+                n.props.type === "checkbox" &&
+                n.parent?.parent?.contains(host.id("credential-services")),
+            );
+          assert.ok(scope);
+          await set(scope, false);
+          await click(button(messages.en.accountAccessEdit));
+          await click(button(messages.en.accountCreate));
+          assert.equal(host.id("credential-role").value, "owner");
+          assert.equal(
+            host.id("credential-username").value,
+            "first-owned-account",
+          );
+          assert.ok(!present("credential-services"));
+        }
+      }
+      await set(
+        host.id("credential-current-password"),
+        "synthetic confirmation",
+      );
+      await set(host.id("credential-new-password"), "synthetic not used");
+      await set(host.id("credential-confirm-password"), "synthetic not used");
+      const old = host.id(reset);
+      assert.equal(old.props.type, "button");
+      const translations = new Set();
+      for (const locale of [
+        "zh-Hans",
+        "zh-Hant",
+        "lzh-Hant",
+        "en",
+        "fr",
+        "eo",
+      ]) {
+        view.props.locale = locale;
+        await flush();
+        translations.add(host.id(reset).text);
+      }
+      assert.equal(translations.size, 6);
+      await click(host.id(reset));
+      assert.deepEqual(calls, ["account/list"]);
+      assert.ok(!present(reset) && !present("credential-clear-removed"));
+      assert.ok(present("credential-services"));
+      for (const id of [
+        "username",
+        "display-name",
+        "current-password",
+        "new-password",
+        "confirm-password",
+      ])
+        assert.equal(host.id("credential-" + id).value, "");
+      assert.equal(host.id("credential-role").value, "viewer");
+      await set(host.id("credential-username"), "next-owned-account");
+      await click(old);
+      assert.equal(host.id("credential-username").value, "next-owned-account");
+      await set(host.id("credential-display-name"), "Next account");
+      const form = host
+        .nodes()
+        .find(
+          (n) =>
+            n.type === "form" && n.contains(host.id("credential-username")),
+        )!;
+      await form.props.onSubmit({ preventDefault() {} });
+      await flush();
+      assert.deepEqual(calls, ["account/list"]);
+      await set(host.id("credential-current-password"), "new synthetic proof");
+      await set(host.id("credential-new-password"), "new synthetic fixture");
+      await set(
+        host.id("credential-confirm-password"),
+        "new synthetic fixture",
+      );
+      await form.props.onSubmit({ preventDefault() {} });
+      await flush();
+      assert.deepEqual(preview, {
+        role: "viewer",
+        scoped: true,
+        disabled: false,
+        names: [],
+        username: "next-owned-account",
+      });
+      assert.deepEqual(calls, ["account/list", "account/credential-preview"]);
+    },
+  );
+}
+test("Discard remains unavailable during review and outstanding creation", async (t) => {
+  const x = await setup(t, { ...job, digest: "0".repeat(64) });
+  const visible = () =>
+    x.host.nodes().some((n) => n.props.id === "credential-discard-creation");
+  assert.ok(x.beforeReview);
+  assert.ok(!visible());
+  await click(x.beforeReview);
+  assert.ok(x.host.id("credential-review"));
+  await x.confirm();
+  await flush();
+  assert.ok(!visible());
+  await click(x.beforeReview);
+  assert.ok(x.host.id("credential-review"));
+  assert.deepEqual(x.tracked, [planId]);
+  assert.equal(x.host.id("credential-username").value, "first-owned-account");
+  x.observe([job]);
+  await flush();
+  assert.deepEqual(x.tracked, [planId, ""]);
+  assert.ok(!visible());
 });
