@@ -349,6 +349,18 @@ class UpgradePinnedStorage(unittest.TestCase):
                 with self.subTest(mode=mode, fault=fault):
                     self.exercise(mode, phase="roots", fault=fault)
 
+    def test_upgrade_requires_startable_management_endpoint_before_stop(self):
+        for mode in ("standard", "apply"):
+            for port, subnet, reason in (
+                    ("1024", "10.0.0.0/8", None), ("65535", "192.168.7.0/24", None),
+                    ("443", "172.30.92.0/24", "expected_loopback_https"),
+                    ("1023", "172.30.92.0/24", "expected_loopback_https"),
+                    ("16971", "192.0.2.0/24", "unexpected_management_subnet"),
+                    ("16971", "127.0.0.0/8", "unexpected_management_subnet"),
+                    ("16971", "169.254.0.0/16", "unexpected_management_subnet")):
+                with self.subTest(mode=mode, port=port, subnet=subnet):
+                    self.exercise(mode, phase="roots", fault=reason, endpoint=(port, subnet))
+
     def test_standard_upgrade_guards_both_sides_of_retag(self):
         for phase in ("before", "after"):
             for fault in ("restarted", "finish-drift"):
@@ -455,11 +467,13 @@ class UpgradePinnedStorage(unittest.TestCase):
                     t.PAIR.validate_pair(str(pair), archive_pair[1], **options)
                 self.assertEqual(checked.call_count, 4)
 
-    def exercise(self, case, *, phase=None, fault=None, pair=None, other=None, catalog=None):
+    def exercise(self, case, *, phase=None, fault=None, pair=None, other=None, catalog=None, endpoint=None):
         t = upgrade_tool
         old, new = "sha256:" + "1" * 64, "sha256:" + "2" * 64
         source, target = "3" * 64, "4" * 64
         project, port, subnet = "test", "16971", "172.30.92.0/24"
+        if endpoint:
+            port, subnet = endpoint
         network = project + "_happy_storage_management"
         base = Path(__file__).resolve().parent
         before, after = base / "before.yml", base / "after.yml"
@@ -692,6 +706,8 @@ class UpgradePinnedStorage(unittest.TestCase):
                     code = t.main()
                 self.assertEqual(code, int(bool(fault)), error.getvalue())
                 if phase == "roots" and fault:
+                    if endpoint:
+                        self.assertIn("storage_upgrade_refused_or_unverified: " + fault, error.getvalue())
                     if fault == "created_subpath":
                         self.assertEqual(changes, ["stop", "backup", "verified"] + (["tag"] if standard else []) + ["create"])
                         self.assertEqual(status, "created")

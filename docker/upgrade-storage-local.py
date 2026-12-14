@@ -89,6 +89,14 @@ def check_volume_root(record):
                  "unexpected_storage_subpath")
 
 
+def management_subnet_allowed(subnet):
+    # Match core.PrivateNetworkPrefix at first install and before stopping
+    # the old service. is_private also includes non-RFC1918 address ranges.
+    net = ipaddress.IPv4Network(subnet, strict=True)
+    return str(net) == subnet and any(net.subnet_of(ipaddress.IPv4Network(block))
+                                      for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
 def topology(record, cid, status, *, require_healthy=True):
     cfg, state, host = record["Config"], record["State"], record["HostConfig"]
     labels = cfg["Labels"]
@@ -108,12 +116,10 @@ def topology(record, cid, status, *, require_healthy=True):
     command = cfg["Cmd"]
     origin = flag_value(command, "-management-origin")
     match = re.fullmatch(r"https://localhost:([1-9][0-9]{0,4})", origin)
-    need(match and int(match[1]) <= 65535, "expected_loopback_https")
+    need(match and 1024 <= int(match[1]) <= 65535, "expected_loopback_https")
     port = match[1]
     subnet = flag_value(command, "-container-management-network")
-    net = ipaddress.ip_network(subnet, strict=True)
-    need(isinstance(net, ipaddress.IPv4Network) and net.is_private and str(net) == subnet,
-         "unexpected_management_subnet")
+    need(management_subnet_allowed(subnet), "unexpected_management_subnet")
     need(bindings == {port + "/tcp": [{"HostIp": "127.0.0.1", "HostPort": port}]}
          and flag_value(command, "-data") == STATE and flag_value(command, "-listen") == "127.0.0.1:" + port
          and flag_value(command, "-container-bind") == "0.0.0.0:" + port
@@ -454,7 +460,7 @@ def check_owner_status(cid, image):
         project, port, subnet, app, media = topology(item, cid, "running")
         state = item["State"]
         engine_timestamp(state["StartedAt"])
-        need(item["Image"] == image and int(port) >= 1024 and type(state["Pid"]) is int and state["Pid"] > 0
+        need(item["Image"] == image and type(state["Pid"]) is int and state["Pid"] > 0
              and type(item["RestartCount"]) is int and item["RestartCount"] >= 0, "unexpected_owner_target")
         need(item["Config"]["Cmd"] == [
             "-data", STATE, "-listen", "127.0.0.1:" + port, "-container-bind", "0.0.0.0:" + port,

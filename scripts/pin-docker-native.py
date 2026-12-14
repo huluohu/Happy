@@ -2,7 +2,6 @@
 """Verify a reviewed native Docker pair before loading or write a service-only override. No Docker calls."""
 import argparse
 import json
-import ipaddress
 import sys
 from hashlib import sha256
 import os
@@ -175,9 +174,7 @@ def fresh_storage(raw, project, directory, image, arch):
     need(match and 1024 <= int(match[1]) <= 65535, "invalid management port")
     port = match[1]
     subnet = upgrade["flag_value"](command, "-container-management-network")
-    net = ipaddress.IPv4Network(subnet, strict=True)
-    need(str(net) == subnet and any(net.subnet_of(ipaddress.IPv4Network(block))
-         for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), "invalid management subnet")
+    need(upgrade["management_subnet_allowed"](subnet), "invalid management subnet")
     state = upgrade["STATE"]
     origin = "https://localhost:" + port
     expected = ["-data", state, "-listen", listen, "-container-bind", "0.0.0.0:" + port,
