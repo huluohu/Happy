@@ -206,6 +206,81 @@ class Export(unittest.TestCase):
         self.assertEqual((final/"keep").read_bytes(), b"kept")
         self.assertEqual(before, self.snapshot(self.pending))
 
+    def published_without_reply(self):
+        self.interrupted()
+        publish = bridge["backup"]["publish"]
+        def interrupted(*args):
+            publish(*args)
+            raise InterruptedError()
+        with patch.dict(bridge["backup"], publish=interrupted):
+            self.run_export(**self.finish)
+        self.final = self.dest/bridge["FINAL"]
+        self.assertEqual(ident(self.final), self.finish["pending_id"])
+        self.inspect = dict(confirm="inspect-final-media-v2", expected_final_id=self.finish["pending_id"])
+
+    def test_inspect_original_export_after_lost_finish_reply_is_read_only(self):
+        self.published_without_reply()
+        before = self.snapshot(self.final)
+        source = self.snapshot(self.src)
+        with patch.dict(bridge["backup"], publish=self.fail), patch.object(os, "fsync", side_effect=AssertionError):
+            for _ in range(2):
+                self.assertEqual(self.run_export(True, **self.inspect), dict(
+                    status="offline_media_bytes_matched", registrationSHA256=self.args["registration_sha256"],
+                    mediaSHA256=sha(before["media.tgz"][1]), sourceReceiptSHA256=self.args["receipt_sha256"]))
+        self.run_export(**self.finish)
+        self.assertEqual(self.snapshot(self.final), before)
+        self.assertEqual(self.snapshot(self.src), source)
+
+    def test_inspect_requires_original_approvals_and_prior_directory(self):
+        self.published_without_reply()
+        before = self.snapshot(self.final)
+        for key in ("expected_final_id", "private_parent_id", "parent_id", "binary_sha256", "tool_sha256",
+                    "registration_sha256", "receipt_sha256", "original_media_root"):
+            self.run_export(**{**self.inspect, key:"0"*64})
+        self.run_export(confirm=self.inspect["confirm"])
+        self.run_export(**self.inspect, emit_pending_review="1")
+        self.run_export(**self.inspect, pending_id=self.finish["pending_id"])
+        self.run_export(**self.finish, expected_final_id=self.finish["pending_id"])
+        self.assertEqual(self.snapshot(self.final), before)
+        with tempfile.TemporaryDirectory(dir=self.dest.parent) as box:
+            saved = self.final.rename(Path(box)/"old")
+            self.final.mkdir(0o700)
+            for leaf, (_, raw) in before.items():
+                (self.final/leaf).write_bytes(raw)
+                (self.final/leaf).chmod(0o600)
+            self.run_export(**self.inspect)
+            self.assertEqual(self.snapshot(saved), before)
+
+    def test_inspect_requires_complete_source_and_both_unchanged_files(self):
+        self.published_without_reply()
+        for path in (self.final/"media.tgz", self.final/dsm["REG"], self.src/"app.tar", self.src/"media.tar"):
+            data = path.read_bytes()
+            path.write_bytes(data[:-1])
+            self.run_export(**self.inspect)
+            self.assertEqual(path.read_bytes(), data[:-1])
+            path.unlink()
+            self.run_export(**self.inspect)
+            self.assertFalse(path.exists())
+            path.write_bytes(data)
+            path.chmod(0o600)
+
+    def test_inspect_refuses_equal_byte_substitution_during_read(self):
+        self.published_without_reply()
+        checksum = bridge["verify"].archive_checksum
+        for leaf in ("media.tgz", dsm["REG"]):
+            path = self.final/leaf
+            old = ident(path)
+            def swap(*args, **kw):
+                result = checksum(*args, **kw)
+                replacement = self.final/"replacement"
+                replacement.write_bytes(path.read_bytes())
+                replacement.chmod(0o600)
+                replacement.replace(path)
+                return result
+            with patch.object(bridge["verify"], "archive_checksum", side_effect=swap):
+                self.run_export(**self.inspect)
+            self.assertNotEqual(ident(path), old)
+
     def test_same_filesystem_rejected(self):
         self.run_export()
         self.assertFalse(os.listdir(self.dest))

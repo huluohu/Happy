@@ -7,6 +7,11 @@ private pending copy remains, review those values and repeat the same source
 and destination approvals with --confirm finish-private-media-v2 --pending-id
 DEV:INO --pending-review-sha256 PIN, without --emit-pending-review. This only
 publishes the unchanged pair and never activates a library.
+If offline-media already exists but the final reply was lost, use the same
+approvals with --confirm inspect-final-media-v2 --expected-final-id DEV:INO
+from the separately retained pre-publication directory ID, not the received
+copy. Checks current bytes against the approved source only; not evidence
+of the earlier action, continuity, receipt delivery or activation authority.
 """
 import argparse
 from contextlib import ExitStack
@@ -68,6 +73,8 @@ class DigestSink:
 
 def export(args, registration, source, entries, stable):
     finish = args.confirm == "finish-private-media-v2"
+    inspect = args.confirm == "inspect-final-media-v2"
+    selected = FINAL if inspect else PARTIAL
     binding = copy["registration"](registration, args.original_media_root)
     need(sum(item["size"] for k,item in entries.items() if k != "index.json") <= copy["pair"].MOUNTED_TOTAL)
     path = Path(args.private_parent)
@@ -97,17 +104,17 @@ def export(args, registration, source, entries, stable):
                      and copy["mount_id"](current) == mount)
             copy["exact_names"](parent, names)
 
-        check({PARTIAL} if finish else set())
-        if not finish:
+        check({selected} if finish or inspect else set())
+        if not (finish or inspect):
             os.mkdir(PARTIAL, 0o700, dir_fd=parent)
-        pending = Path(f"/proc/self/fd/{parent}")/PARTIAL
-        child = hold(os.open(PARTIAL, flags, dir_fd=parent))
+        pending = Path(f"/proc/self/fd/{parent}")/selected
+        child = hold(os.open(selected, flags, dir_fd=parent))
         need(copy["mount_id"](child) == mount and os.path.samestat(os.fstat(child), pending.lstat()))
         pins = {}
-        if finish:
+        if finish or inspect:
             directory = os.fstat(child)
             need(directory.st_uid == st.st_uid and stat.S_IMODE(directory.st_mode) == 0o700
-                 and f"{directory.st_dev}:{directory.st_ino}" == args.pending_id)
+                 and f"{directory.st_dev}:{directory.st_ino}" == (args.expected_final_id if inspect else args.pending_id))
             copy["exact_names"](child, {REG, "media.tgz"})
             for name in (REG, "media.tgz"):
                 before = os.stat(name, dir_fd=child, follow_symlinks=False)
@@ -139,7 +146,8 @@ def export(args, registration, source, entries, stable):
                         need(out.read(4097) == registration)
                     else:
                         digest = hashlib.file_digest(out, "sha256").hexdigest()
-        os.fsync(child)
+        if not inspect:
+            os.fsync(child)
         remaining = dict(entries)
 
         def compare(reader, item, parts):
@@ -151,7 +159,7 @@ def export(args, registration, source, entries, stable):
             entry = remaining.pop(parts[1])
             need(item.size == entry["size"] and backup["sha"](reader.read(item.size)) == entry["sha256"])
 
-        actual, layout = verify.archive_checksum(str(path/PARTIAL/"media.tgz"), digest, compare,
+        actual, layout = verify.archive_checksum(str(path/selected/"media.tgz"), digest, compare,
                                                  require_folder_index=True, **copy["pair"].limits("media"))
         need(actual == digest and layout and not remaining)
 
@@ -166,7 +174,12 @@ def export(args, registration, source, entries, stable):
             for leaf, pin in pins.items():
                 current = os.stat(leaf, dir_fd=child, follow_symlinks=False)
                 need(verify.fingerprint(current) == pin and stat.S_IMODE(current.st_mode) == 0o600)
-        checked(PARTIAL)
+        checked(selected)
+        if inspect:
+            need(verify.fingerprint(os.fstat(child)) == verify.fingerprint(directory)
+                 and verify.fingerprint(os.fstat(parent)) == verify.fingerprint(st))
+            return dict(status="offline_media_bytes_matched", registrationSHA256=args.registration_sha256,
+                        mediaSHA256=digest, sourceReceiptSHA256=args.receipt_sha256)
         if finish or args.emit_pending_review:
             os.fsync(parent)
             original = Path(args.pair)
@@ -208,14 +221,16 @@ def main(argv=None):
                  "original-media-root", "private-parent", "private-parent-id", "confirm"):
         parser.add_argument("--"+name, action=Once, required=True)
     parser.add_argument("--emit-pending-review", action="count", default=0)
-    for name in ("pending-id", "pending-review-sha256"):
+    for name in ("pending-id", "pending-review-sha256", "expected-final-id"):
         parser.add_argument("--"+name, action=Once)
     args = parser.parse_args(argv)
     try:
         finish = args.confirm == "finish-private-media-v2"
-        need((finish or args.confirm == "export-private-media-v2") and str(Path(args.pair)) == args.pair
+        inspect = args.confirm == "inspect-final-media-v2"
+        need((finish or inspect or args.confirm == "export-private-media-v2") and str(Path(args.pair)) == args.pair
              and (args.pending_id is not None) == (args.pending_review_sha256 is not None) == finish
-             and args.emit_pending_review <= int(not finish))
+             and (args.expected_final_id is not None) == inspect
+             and args.emit_pending_review <= int(not (finish or inspect)))
         cold = argparse.Namespace(mode="verify-cold-v2", output=[args.pair], parent_id=[args.parent_id],
                                   registration_sha256=[args.registration_sha256], binary_sha256=[args.binary_sha256],
                                   receipt_sha256=[args.receipt_sha256], tool_sha256=[args.tool_sha256],
