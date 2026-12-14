@@ -51,6 +51,22 @@ A separately authorized root operator may use `happy-native preflight --operatio
 
 If the command exits 3 with `account_source_not_exclusively_local`, this adapter cannot verify that the service account and its groups come only from local files. Do not change the host's account lookup configuration just to get past this check. Stop before installation and use a host that already satisfies the local-only account requirement, or select a supported distribution method for this system in the [platform installation matrix](platform-installation-matrix.md). An installed version of systemd alone does not make the host eligible.
 
+For a **new** mounted-media-v1 library, add `--registration-receipt sha256` to
+[the initial folders-enroll command](files/owned-folders.md#在独立文件盘启用-dlna-大文件).
+Retain its `registrationSHA256` privately, separate from the installation and any copy.
+On a later check, keep the established service stopped. An authorized root operator can run:
+
+~~~sh
+happy-native check-enrolled-media --registration-sha256 "$ORIGINAL_REGISTRATION_SHA256"
+~~~
+
+Require exit 0, `status: verified` and `registrationMatched: true`. Without the flag,
+the check observes only the current registration. The returned `receipt` describes
+that observation, not the original enrollment digest. If the original digest is
+missing or differs, do not substitute the current file hash or enroll again.
+This check does not prove disk identity, ownership of a copy, or authority to
+restore or start the service.
+
 Only after successful initialization is an explicit `happy-native start` appropriate; boot enablement requires `--enable-at-boot`. `stop` preserves boot intent. `diagnose` and `reconcile --transaction ID` are read-only; settlement requires the exact transaction and an allowed explicit action. `uninstall` retains all data, backups, provenance and the account. Explicit retained reuse requires its complete original provenance and the existing product lock. There is no purge, downgrade, data restore, marker deletion, identity replay, automatic startup or vendor-NAS/router adapter.
 
 A native managed-upgrade cold backup does not publish a verified receipt if the application data tree contains a non-UTF-8 filename. The service may already be stopped at this point. The check does not rename or delete source files; preserve them and resolve the naming issue before retrying.

@@ -116,3 +116,50 @@ func TestCheckEnrolledMedia(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckEnrolledMediaOriginalReceipt(t *testing.T) {
+	for _, mode := range []string{"stable", "other-registration", "empty", "malformed", "running", "replace", "lock", "mount"} {
+		t.Run(mode, func(t *testing.T) {
+			base, _ := transitionFixture(t)
+			reg := `{"store":"fs-` + strings.Repeat("1", 32) + `","owner":"` + strings.Repeat("2", 64) + `","epoch":"` + strings.Repeat("3", 64) + `","largeMediaProfile":"mounted-media-v1","mediaRoot":"/private-fixture"}`
+			pin := digest([]byte(reg))
+			wantCalls := 2
+			switch mode {
+			case "other-registration":
+				reg = strings.Replace(reg, "private-fixture", "other-fixture", 1)
+				wantCalls = 0
+			case "empty":
+				pin = ""
+				wantCalls = 0
+			case "malformed":
+				pin = strings.ToUpper(pin)
+				wantCalls = 0
+			case "running":
+				base.snap.Unit.MainPID = 77
+				base.snap.StoppedVerified = false
+				wantCalls = 0
+			}
+			putTest(t, base.fs, path.Join(ProductionPaths().Data, upgradeFolderRegistration), []byte(reg), 0600)
+			h := &checkedMediaHost{base, t, reg, mode, 0}
+			before := publicGate(t, base)
+			got, err := CheckEnrolledMediaForRegistration(context.Background(), h, pin)
+			if mode == "stable" {
+				if err != nil || got.Status != "verified" || !got.RegistrationMatched || got.Receipt != strings.Repeat("a", 64) {
+					t.Fatal(got, err)
+				}
+			} else if err == nil || got.Status != "refused" || got.RegistrationMatched || got.Receipt != "" {
+				t.Fatal(got, err)
+			}
+			if mode == "other-registration" && got.Code != "registration_mismatch" {
+				t.Fatal(got)
+			}
+			if h.calls != wantCalls || !reflect.DeepEqual(before, publicGate(t, base)) || len(h.actions) != 0 || len(h.fs.locks) != 0 {
+				t.Fatal("probe or controller changed", h.calls, h.actions)
+			}
+			wire, e := json.Marshal(got)
+			if e != nil || pin != "" && strings.Contains(string(wire), pin) || strings.Contains(string(wire), "fixture") {
+				t.Fatal("private input exposed")
+			}
+		})
+	}
+}

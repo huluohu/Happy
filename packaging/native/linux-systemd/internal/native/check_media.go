@@ -13,10 +13,11 @@ import (
 // MediaCheckResult is a point-in-time observation, not an activation, a
 // physical disk identity or a content backup. Never return private paths.
 type MediaCheckResult struct {
-	Operation string `json:"operation"`
-	Status    string `json:"status"`
-	Code      string `json:"code,omitempty"`
-	Receipt   string `json:"receipt,omitempty"`
+	Operation           string `json:"operation"`
+	Status              string `json:"status"`
+	Code                string `json:"code,omitempty"`
+	Receipt             string `json:"receipt,omitempty"`
+	RegistrationMatched bool   `json:"registrationMatched,omitempty"`
 }
 type pinnedMediaReader interface {
 	inspectPinnedMedia(context.Context, Release, Owner, string) (string, error)
@@ -56,10 +57,24 @@ func readStoppedRegistration(c *ownedCustody, lease io.Closer) (stoppedRegistrat
 // CheckEnrolledMedia never calls the manager to change state. The selected
 // product runs its existing cold-folder reader as the service account under
 // the original stopped lease. Ordinary management startup is independent.
-func CheckEnrolledMedia(ctx context.Context, h ControllerHost) (out MediaCheckResult, err error) {
+func CheckEnrolledMedia(ctx context.Context, h ControllerHost) (MediaCheckResult, error) {
+	return checkEnrolledMedia(ctx, h, "")
+}
+
+// CheckEnrolledMediaForRegistration additionally binds this stopped observation
+// to the original enrollment receipt. It never authorizes a restore or start.
+func CheckEnrolledMediaForRegistration(ctx context.Context, h ControllerHost, expected string) (MediaCheckResult, error) {
+	if !hashPattern.MatchString(expected) {
+		return MediaCheckResult{Operation: "check-enrolled-media", Status: "refused", Code: "invalid_registration_sha256"}, ErrUnavailable
+	}
+	return checkEnrolledMedia(ctx, h, expected)
+}
+
+func checkEnrolledMedia(ctx context.Context, h ControllerHost, expected string) (out MediaCheckResult, err error) {
 	out = MediaCheckResult{Operation: "check-enrolled-media", Status: "refused", Code: "stopped_install_required"}
 	defer func() {
 		if err != nil {
+			out.RegistrationMatched = false
 			out.Receipt = ""
 			out.Status = "refused"
 			if errors.Is(err, ErrOutcomeUnknown) {
@@ -103,6 +118,10 @@ func CheckEnrolledMedia(ctx context.Context, h ControllerHost) (out MediaCheckRe
 		}
 		return out, ErrUnavailable
 	}
+	if expected != "" && first.pin != expected {
+		out.Code = "registration_mismatch"
+		return out, ErrUnavailable
+	}
 	var previous string
 	for i := 0; i < 2; i++ {
 		out.Code = "media_check_unavailable"
@@ -139,6 +158,7 @@ func CheckEnrolledMedia(ctx context.Context, h ControllerHost) (out MediaCheckRe
 	}
 	out.Status = "verified"
 	out.Code = ""
+	out.RegistrationMatched = expected != ""
 	out.Receipt = previous
 	return out, nil
 }

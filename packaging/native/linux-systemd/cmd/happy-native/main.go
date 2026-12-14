@@ -16,11 +16,13 @@ import (
 
 type command struct {
 	Name, Operation, Bundle, Pin, ServiceUser, ReuseRetained string
+	RegistrationSHA256                                       string
 	TransactionID, Action, Inventory, ReleaseID, Out         string
 	EnableAtBoot                                             bool
 	ReleaseSequence                                          uint64
 }
 
+var cliRegistrationSHA256 = regexp.MustCompile("^[0-9a-f]{64}$")
 var cliIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func validCLIIdentifier(s string) bool {
@@ -61,7 +63,9 @@ func parseCommand(args []string) (command, error) {
 		f.StringVar(&c.ReleaseID, "release-id", "", "")
 		f.Uint64Var(&c.ReleaseSequence, "release-sequence", 0, "")
 		f.StringVar(&c.Out, "out", "", "")
-	case "stop", "disable-at-boot", "uninstall", "diagnose", "service-check", "backup-app", "check-enrolled-media", "check-management-tls":
+	case "check-enrolled-media":
+		f.StringVar(&c.RegistrationSHA256, "registration-sha256", "", "")
+	case "stop", "disable-at-boot", "uninstall", "diagnose", "service-check", "backup-app", "check-management-tls":
 	default:
 		return c, bad
 	}
@@ -70,6 +74,10 @@ func parseCommand(args []string) (command, error) {
 		return c, bad
 	}
 	switch c.Name {
+	case "check-enrolled-media":
+		if c.RegistrationSHA256 != "" && !cliRegistrationSHA256.MatchString(c.RegistrationSHA256) {
+			return c, bad
+		}
 	case "preflight":
 		if c.ReuseRetained != "" && (c.Operation != "install" || !validCLIIdentifier(c.ReuseRetained)) {
 			return c, bad
@@ -192,7 +200,13 @@ func run(args []string, out io.Writer) int {
 		return commandExitCode(native.Outcome{}, err)
 	}
 	if c.Name == "check-enrolled-media" {
-		result, err := native.CheckEnrolledMedia(ctx, h)
+		var result native.MediaCheckResult
+		var err error
+		if c.RegistrationSHA256 != "" {
+			result, err = native.CheckEnrolledMediaForRegistration(ctx, h, c.RegistrationSHA256)
+		} else {
+			result, err = native.CheckEnrolledMedia(ctx, h)
+		}
 		if e := json.NewEncoder(out).Encode(result); e != nil {
 			return 5
 		}
