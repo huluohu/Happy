@@ -178,7 +178,7 @@ def verify_native_unit_readback(archive, members, records, expected_inventory):
             'Native unit template bytes or metadata differ')
 
 
-def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum=None, *, handoff=False):
+def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum=None, *, handoff=False, web_pins=None):
     packages = root / 'bin/packages'
     path = packages / ('happy-native-' + version + '-linux-' + arch + '.tar.gz')
     inventory_path = build.evidence_dir(root, version) / (arch + '-inventory.json')
@@ -192,6 +192,9 @@ def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum
     runtime = runtime_members(expected_inventory)
     require(runtime and runtime_members(actual_inventory) == runtime, 'Native runtime notice inventory missing or stale')
     require(actual_inventory == expected_inventory, 'Native inventory source/binary/payload/evidence differs')
+    if web_pins is not None:
+        web_pins.add(build.product_web_pin(root, version, arch, expected_inventory['product']))
+        require(len(web_pins) == 1, 'Native product web input evidence differs')
     require(actual_inventory['predecessors'] == [] and actual_inventory['compatibilityFiles'] == [], 'Actual Linux compatibility is unavailable; relation must be empty')
     # Rebuild only the archive from its exact existing binaries. The CLI performs
     # strict inventory/ELF/manifest/evidence validation plus strict output readback.
@@ -286,15 +289,16 @@ def main():
             f'Expected {expected}')
     checksums = verify_checksums(packages, legacy + native, native, **mode)
     source = build.source_identity(root)
+    web_pins = set()
     for name in legacy:
         hashes = verify_legacy(packages / name, checksums[name])
         if name.endswith('-linux-amd64.tar.gz') or name.endswith('-linux-arm64.tar.gz'):
             arch = 'amd64' if name.endswith('-amd64.tar.gz') else 'arm64'
             native_name = 'happy-native-' + version + '-linux-' + arch + '.tar.gz'
             if handoff:
-                rows.append(verify_native(root, version, arch, source, hashes, checksums[native_name], handoff=True))
+                rows.append(verify_native(root, version, arch, source, hashes, checksums[native_name], handoff=True, web_pins=web_pins))
             else:
-                verify_native(root, version, arch, source, hashes, checksums[native_name])
+                verify_native(root, version, arch, source, hashes, checksums[native_name], web_pins=web_pins)
     if handoff:
         require([row['bundle'] for row in rows] == native and
                 all(native_archive_digest(packages / row['bundle']) == row['bundleSHA256'] for row in rows),

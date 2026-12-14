@@ -52,6 +52,9 @@ class Received:
             need(qdk.digest(raw) == getattr(args, target+"_product_record_sha256"),
                  "original product record digest differs")
             self.records[arch] = native.parse_closed_json(raw)
+        pins = {native.build_web_pin(r, "product") for r in self.records.values()}
+        need(len(pins) == 1, "transferred product web input evidence differs")
+        self.web_pin = pins.pop()
         self.check()
 
     def hold(self, path, directory=False):
@@ -98,6 +101,8 @@ class Received:
                         scope="compile-and-metadata-only", **source, command=command,
                         environment=native.target_environment("linux", arch), exit=0, path=label,
                         sha256=pin, size=path.stat().st_size, goVersion=compiler, buildSettings=settings)
+        if self.web_pin is not None:
+            expected.update(format="happy-native-build-verification-v2", webDistSHA256=self.web_pin)
         need(native.digest(path) == pin and json.dumps(expected, sort_keys=True) ==
              json.dumps(evidence, sort_keys=True), "transferred native build record differs")
 

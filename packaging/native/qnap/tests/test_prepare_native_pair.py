@@ -400,6 +400,30 @@ class NativePair(unittest.TestCase):
             finally:
                 directory.chmod(0o700)
 
+    def test_transferred_projects_need_matching_web_inputs_for_v2(self):
+        tool, cli = self.transferred()
+        args = tool["parse"](cli)
+
+        def replace(target, pin):
+            path = args.received_evidence/(pair.TARGETS[target]+"-product.json")
+            record = json.loads(path.read_bytes())
+            record.update(format="happy-native-build-verification-v2", webDistSHA256=pin)
+            raw = pair.native.json_bytes(record)
+            path.write_bytes(raw)
+            setattr(args, target+"_product_record_sha256", fixture.digest(raw))
+
+        with patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture) as pack:
+            replace("x86_64", "1"*64)
+            with self.assertRaises(ValueError):
+                tool["build"](args)
+            replace("arm_64", "2"*64)
+            with self.assertRaises(ValueError):
+                tool["build"](args)
+            pack.assert_not_called()
+            replace("arm_64", "1"*64)
+            tool["build"](args)
+            self.assertEqual([call.args[-1] for call in pack.call_args_list], list(pair.TARGETS))
+
     def test_transferred_project_rebuilds_both_without_old_build_host(self):
         tool, cli = self.transferred()
         args = tool["parse"](cli)

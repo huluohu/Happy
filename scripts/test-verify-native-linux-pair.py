@@ -32,7 +32,7 @@ class Transfer(unittest.TestCase):
         self.make("arm64")
 
     def make(self, arch, *, epoch=100, unit=b"unit", abi=1, sequence=1, crossed=False, changed=False,
-             checker=None, changed_checker=False):
+             checker=None, changed_checker=False, web=None):
         isa = "GOAMD64" if arch == "amd64" else "GOARM64"
         env = native["target_environment"]("linux", arch)
         source = dict(sourceCommit=self.args["revision"], sourceTree=self.args["tree"])
@@ -57,6 +57,8 @@ class Transfer(unittest.TestCase):
                           exit=0, sha256=pin, size=len(raw), goVersion=target["goVersion"], path=old,
                           command=["sh","scripts/go.sh","build","-trimpath","-buildvcs=true","-ldflags",
                                    "-s -w","-o",old,package], buildSettings=settings)
+            if kind == "product" and web is not None:
+                record.update(format="happy-native-build-verification-v2", webDistSHA256=web)
             encoded = json.dumps(record).encode()
             (self.evidence/(arch+"-"+kind+".json")).write_bytes(encoded)
             inventory[kind] = dict(target, sha256=pin, path=old, verificationSHA256=digest(encoded))
@@ -416,6 +418,19 @@ for arch in (["amd64"] if "--linux-amd64" in sys.argv else ["amd64","arm64"]):
                     stack.enter_context(patch.object(obj, name, guard(getattr(obj, name))))
                 stack.enter_context(patch("builtins.print"))
                 self.assertEqual(receiver["main"](argv), 0)
+
+    def test_web_input_evidence_must_match_or_be_absent_on_both(self):
+        self.invoke(success=True)  # v1: no assertion about matching UI inputs
+        self.make("amd64", web="1"*64)
+        self.invoke()
+        self.make("arm64", web="2"*64)
+        self.invoke()
+        self.make("arm64", web="1"*64)
+        self.invoke(success=True)
+        for bad in ("0"*64, "A"*64, "1"*63, False):
+            for arch in ("amd64", "arm64"):
+                self.make(arch, web=bad)
+            self.invoke()
 
     def test_relocated_pair_without_producer_or_engine(self):
         report = self.invoke(success=True)

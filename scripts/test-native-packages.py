@@ -129,7 +129,8 @@ class ProductEntryAssets(unittest.TestCase):
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.dist = frontend_entry_fixture(root)
         self.enterContext(patch.object(build, 'ROOT', root))
-        self.enterContext(patch.object(build, 'source_identity', return_value={}))
+        self.source = dict(sourceCommit='a'*40, sourceTree='b'*40, sourceDateEpoch=1)
+        self.enterContext(patch.object(build, 'source_identity', return_value=self.source))
         self.enterContext(patch.object(build, 'build_metadata', return_value=('test', {})))
         self.enterContext(patch.dict(os.environ, {'GOFLAGS': ''}))
         self.compiler = self.enterContext(patch.object(build.subprocess, 'run'))
@@ -164,6 +165,55 @@ class ProductEntryAssets(unittest.TestCase):
                 self.product('amd64')
         self.compiler.assert_not_called()
 
+    def test_deferred_asset_drift_before_and_between_product_compiles(self):
+        extra = self.dist / 'other' / 'lazy.json'
+        extra.parent.mkdir()
+        extra.write_bytes(b'first')
+
+        def compile_fixture(argv, **options):
+            built = pathlib.Path(argv[argv.index('-o') + 1])
+            built.parent.mkdir(parents=True, exist_ok=True)
+            built.write_bytes(b'fixture only')
+
+        def drift(argv, **options):
+            compile_fixture(argv, **options)
+            extra.write_bytes(b'later')
+
+        self.compiler.side_effect = drift
+        with self.assertRaisesRegex(ValueError, 'entry assets changed'):
+            self.product('amd64')
+        self.assertFalse(build.record_path(build.ROOT, VERSION, 'amd64', 'product').exists())
+        self.compiler.side_effect = compile_fixture
+        self.product('amd64')
+        hashes = {p.relative_to(self.dist).as_posix(): build.digest(p)
+                  for p in self.dist.rglob('*') if p.is_file()}
+        expected = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+        record = build.closed_json(build.record_path(build.ROOT, VERSION, 'amd64', 'product'))
+        self.assertEqual(record['format'], 'happy-native-build-verification-v2')
+        self.assertEqual(record['webDistSHA256'], expected)
+        (extra.parent / '_ignored').write_bytes(b'not in go:embed dist')
+        self.assertEqual(build.web_entry_snapshot(build.ROOT), expected)
+        extra.write_bytes(b'other')
+        self.product('arm64')
+        self.compiler.reset_mock()
+        with self.assertRaisesRegex(ValueError, 'web input'):
+            build.native_bundles(VERSION)
+        self.compiler.assert_not_called()
+        for matching in (False, True):
+            if matching:
+                extra.write_bytes(b'later')
+                self.product('arm64')
+            pins = ','.join(build.digest(build.record_path(build.ROOT, VERSION, a, 'product'))
+                            for a in ('amd64', 'arm64'))
+            for supplied in (None, pins):
+                products = build.OpenWrtProducts(build.ROOT, VERSION, self.source, supplied)
+                products.product('amd64')
+                if matching:
+                    products.product('arm64')
+                else:
+                    with self.assertRaisesRegex(ValueError, 'web input'):
+                        products.product('arm64')
+
     def test_entry_change_blocks_record_and_helper_needs_no_web(self):
         def compile_fixture(argv, **options):
             built = pathlib.Path(argv[argv.index('-o') + 1])
@@ -185,7 +235,9 @@ class ProductEntryAssets(unittest.TestCase):
         self.compiler.side_effect = compile_fixture
         shutil.rmtree(self.dist)
         build.build_program(build.ROOT / 'helper', 'linux', 'amd64', 'helper', VERSION)
-        self.assertTrue(build.record_path(build.ROOT, VERSION, 'amd64', 'helper').is_file())
+        helper = build.closed_json(build.record_path(build.ROOT, VERSION, 'amd64', 'helper'))
+        self.assertEqual(helper['format'], 'happy-native-build-verification-v1')
+        self.assertNotIn('webDistSHA256', helper)
 
 
 class PackageContractTests(unittest.TestCase):
@@ -276,8 +328,9 @@ class PackageContractTests(unittest.TestCase):
                     return {} if not retry and failure == "source" and len(made) == 2 else source
 
                 with (patch.object(build, "ROOT", root), patch.object(build, "source_identity", identity),
-                      patch.object(build, "build_program", compile_helper), patch.object(build, "verified_program"),
-                      patch.object(build, "inventory", lambda _r, _v, arch, _s: {"arch": arch}),
+                      patch.object(build, "build_program", compile_helper), patch.object(build, "verified_program", return_value={}),
+                      patch.object(build, "product_web_pin", return_value=None),
+                      patch.object(build, "inventory", lambda _r, _v, arch, _s: {"arch": arch, "product": {}}),
                       patch.object(build, "build_bundle", assemble)):
                     with self.assertRaises(ValueError):
                         build.native_bundles(VERSION)
@@ -290,7 +343,7 @@ class PackageContractTests(unittest.TestCase):
                     made.clear()
                     build.native_bundles(VERSION)
                     for archive, arch in ((first, "amd64"), (second, "arm64")):
-                        self.assertEqual(archive.read_bytes(), build.json_bytes({"arch": arch}))
+                        self.assertEqual(archive.read_bytes(), build.json_bytes({"arch": arch, "product": {}}))
 
     def test_native_complete_requires_exact_rebuild_and_preserves_first_archive(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -311,8 +364,9 @@ class PackageContractTests(unittest.TestCase):
                 output.write_bytes(path.read_bytes())
 
             with (patch.object(build, "ROOT", root), patch.object(build, "source_identity", return_value=source),
-                  patch.object(build, "verified_program"), patch.object(build, "build_program") as compile_helper,
-                  patch.object(build, "inventory", lambda _r, _v, arch, _s: {"arch": arch}),
+                  patch.object(build, "verified_program", return_value={}), patch.object(build, "build_program") as compile_helper,
+                  patch.object(build, "product_web_pin", return_value=None),
+                  patch.object(build, "inventory", lambda _r, _v, arch, _s: {"arch": arch, "product": {}}),
                   patch.object(build, "build_bundle", assemble)):
                 with patch.object(build, "publish_native_bundle", interrupted), self.assertRaises(OSError):
                     build.native_bundles(VERSION)
@@ -336,7 +390,7 @@ class PackageContractTests(unittest.TestCase):
                         build.main()
                     self.assertFalse(second.exists())
                     build.main()
-                    self.assertEqual(second.read_bytes(), build.json_bytes({"arch": "arm64"}))
+                    self.assertEqual(second.read_bytes(), build.json_bytes({"arch": "arm64", "product": {}}))
                     with self.assertRaises(ValueError):
                         build.main()
                 self.assertTrue(os.path.samestat(first.stat(), saved))

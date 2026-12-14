@@ -79,7 +79,7 @@ def parse_closed_json(data):
     return json.loads(data, object_pairs_hook=pairs)
 
 
-def read_build_metadata(path):
+def read_build_metadata(path, *, allow_empty=False):
     flags = ('O_NOFOLLOW', 'O_NONBLOCK', 'O_CLOEXEC')
     require(os.name == 'posix' and all(hasattr(os, name) for name in flags),
             'Native build metadata requires a supported POSIX build host')
@@ -87,7 +87,7 @@ def read_build_metadata(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(fd, 'rb') as source:
         before = os.fstat(source.fileno())
-        require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= limit,
+        require(stat.S_ISREG(before.st_mode) and (0 if allow_empty else 1) <= before.st_size <= limit,
                 'Expected bounded regular build metadata')
         raw = source.read(limit + 1)
         after = os.fstat(source.fileno())
@@ -229,15 +229,15 @@ def record_path(root, version, arch, kind):
 
 
 def web_entry_snapshot(root):
-    """Pin direct Vite entry bytes for //go:embed dist, not deferred chunks or runtime status."""
+    """Check the direct Vite roles and snapshot //go:embed dist inputs, not runtime behavior."""
     from html.parser import HTMLParser
 
     dist = root / 'web/dist'
-    def read(name):
+    def read(name, *, allow_empty=False):
         path = dist / name
         try:
             require(path.resolve(strict=True) == path, 'Expected regular UI entry files')
-            return read_build_metadata(path)
+            return read_build_metadata(path, allow_empty=allow_empty)
         except (OSError, ValueError, RuntimeError) as error:
             raise ValueError('Missing or invalid web/dist entry; run the locked frontend build') from error
 
@@ -273,10 +273,37 @@ def web_entry_snapshot(root):
     parser.feed(index.decode('utf-8'))
     parser.close()
     require({'module', 'stylesheet', 'app'} <= roles, 'Incomplete Vite entry')
-    snapshot = {'index.html': hashlib.sha256(index).digest()}
-    for name in sorted(assets):
-        snapshot[name] = hashlib.sha256(read(name)).digest()
-    return snapshot
+    # Same canonical relative-name -> hex SHA-256 encoding as managed STCP.
+    # This is an input observation on either side of go build, not extraction.
+    files = {}
+    remaining, budget = 4096, 128 << 20
+
+    def visit(directory, depth):
+        nonlocal remaining, budget
+        require(depth <= 32 and directory.resolve(strict=True) == directory,
+                'Invalid web/dist directory')
+        with os.scandir(directory) as entries:
+            for item in entries:
+                remaining -= 1
+                require(remaining >= 0 and not item.is_symlink(), 'Oversized or linked web/dist')
+                if item.name.startswith(('.', '_')):
+                    continue
+                path = pathlib.Path(item.path)
+                if item.is_dir(follow_symlinks=False):
+                    visit(path, depth + 1)
+                    continue
+                require(item.is_file(follow_symlinks=False) and item.name != 'go.mod',
+                        'Invalid web/dist member or nested module')
+                name = path.relative_to(dist).as_posix()
+                content = read(name, allow_empty=name not in assets and name != 'index.html')
+                budget -= len(content)
+                require(budget >= 0, 'Oversized web/dist')
+                files[name] = hashlib.sha256(content).hexdigest()
+
+    visit(dist, 0)
+    require(assets <= files.keys() and files.get('index.html') == hashlib.sha256(index).hexdigest(),
+            'Missing or changed web/dist entry; run the locked frontend build')
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
 def build_program(program, system, arch, kind, version):
@@ -303,6 +330,8 @@ def build_program(program, system, arch, kind, version):
                   'command': command, 'environment': environment, 'exit': 0,
                   'path': str(program.resolve()), 'sha256': digest(program), 'size': program.stat().st_size,
                   'goVersion': compiler, 'buildSettings': settings}
+        if kind == 'product':
+            record.update(format='happy-native-build-verification-v2', webDistSHA256=entry)
         path = record_path(ROOT, version, arch, kind)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(json_bytes(record))
@@ -314,6 +343,7 @@ class OpenWrtProducts:
     def __init__(self, root, version, source, pins):
         self.root, self.version, self.source = root, version, source
         self.pins, self.stamps = {}, {}
+        self.web_pins = set()
         if pins is None:
             return
         archive_names(version)
@@ -339,12 +369,38 @@ class OpenWrtProducts:
                 'Transferred input changed')
 
     def product(self, arch):
-        if not self.pins:
-            return verified_program(self.root, self.version, arch, 'product', self.source)
         self.check()
-        result = _verified_program(self.root, self.version, arch, 'product', self.source, self.pins[arch])
+        if self.pins:
+            result = _verified_program(self.root, self.version, arch, 'product', self.source, self.pins[arch])
+        else:
+            result = verified_program(self.root, self.version, arch, 'product', self.source)
+        self.web_pins.add(product_web_pin(self.root, self.version, arch, result))
+        require(len(self.web_pins) == 1, 'OpenWrt product web input evidence differs')
         self.check()
         return result
+
+
+def build_web_pin(record, kind):
+    """None means historical v1: no evidence about UI parity. Helpers stay v1."""
+    fields = {'format', 'kind', 'scope', 'sourceCommit', 'sourceTree', 'sourceDateEpoch', 'command', 'environment', 'exit', 'path', 'sha256', 'size', 'goVersion', 'buildSettings'}
+    require(isinstance(record, dict) and record.get('kind') == kind, 'Wrong build evidence role')
+    if record.get('format') == 'happy-native-build-verification-v1':
+        require(set(record) == fields, 'Closed build evidence required')
+        return None
+    pin = record.get('webDistSHA256')
+    require(kind == 'product' and record.get('format') == 'happy-native-build-verification-v2'
+            and set(record) == fields | {'webDistSHA256'} and isinstance(pin, str)
+            and HASH.fullmatch(pin) and pin != '0'*64, 'Invalid product web input evidence')
+    return pin
+
+
+def product_web_pin(root, version, arch, product):
+    # Never resolve a path from a transferred record. Tie the pin to the
+    # exact record checked by verified_program and kept in the inventory.
+    raw = read_build_metadata(record_path(root, version, arch, 'product'))
+    require(hashlib.sha256(raw).hexdigest() == product['verificationSHA256'],
+            'Product evidence changed before comparison')
+    return build_web_pin(parse_closed_json(raw), 'product')
 
 
 def verified_program(root, version, arch, kind, source):
@@ -361,8 +417,7 @@ def _verified_program(root, version, arch, kind, source, transfer_pin):
     if transfer_pin is not None:
         require(isinstance(record, dict) and isinstance(record.get('path'), str) and
                 type(record.get('sourceDateEpoch')) is int, 'Malformed transferred product record')
-    fields = {'format', 'kind', 'scope', 'sourceCommit', 'sourceTree', 'sourceDateEpoch', 'command', 'environment', 'exit', 'path', 'sha256', 'size', 'goVersion', 'buildSettings'}
-    require(set(record) == fields and record['format'] == 'happy-native-build-verification-v1', 'Closed build evidence required')
+    build_web_pin(record, kind)
     require(record['kind'] == kind and record['scope'] == 'compile-and-metadata-only' and type(record['exit']) is int and record['exit'] == 0, 'Build evidence does not record compile/metadata success')
     require(all(record.get(k) == value for k, value in source.items()), 'Build evidence source/epoch differs')
     program = pathlib.Path(record['path'])
@@ -723,12 +778,15 @@ def native_bundles(version, *, approved_amd64=None, amd64_only=False):
         require(not os.path.lexists(output), 'Native artifact name already occupied')
     # All selected product builds must exist and be tied to this exact clean source
     # before compiling any helper or leaving the first archive behind.
+    products = {}
     for arch in arches:
         try:
-            verified_program(ROOT, version, arch, 'product', before)
+            products[arch] = verified_program(ROOT, version, arch, 'product', before)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             raise ValueError(f'Native linux/{arch} product is not ready; rebuild that product '
                              f'from this exact commit before packaging: {error}') from error
+    require(len({product_web_pin(ROOT, version, a, p) for a, p in products.items()}) == 1,
+            'Native product web input evidence differs')
     with tempfile.TemporaryDirectory(prefix='.native-build-', dir=packages) as temporary:
         ready = {}
         for arch, name in zip(arches, native, strict=True):
@@ -737,6 +795,7 @@ def native_bundles(version, *, approved_amd64=None, amd64_only=False):
                 helper.parent.mkdir(parents=True, exist_ok=True)
                 build_program(helper, 'linux', arch, 'helper', version)
             data = inventory(ROOT, version, arch, before)
+            require(data['product'] == products[arch], 'Native product changed after pair review')
             path = evidence_dir(ROOT, version) / (arch + '-inventory.json')
             if completing:
                 # Recovery must neither replace nor synthesize prior build evidence.

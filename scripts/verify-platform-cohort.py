@@ -158,6 +158,9 @@ def linux_programs(outer, doc, row, wanted):
     for kind, name in (("product","happy"), ("helper","happy-native")):
         item = inventory[kind]
         build = pinned(path.with_name(arch+"-"+kind+".json"), item["verificationSHA256"])
+        pin = native["build_web_pin"](build, kind)
+        if kind == "product":
+            web_pin = pin
         settings = build["buildSettings"]
         native["verify_native_build_tags"](settings)
         package = "./"+native["PROGRAM_PATHS"][kind].split("/",2)[2]
@@ -169,7 +172,7 @@ def linux_programs(outer, doc, row, wanted):
                   and item["path"].endswith("/"+command[-2])), "native build command or role differs")
         need(all(item[key] == doc[key] for key in ("sourceCommit","sourceTree","goVersion","os","arch","isa"))
              and item["cgoEnabled"] is False and item["sha256"] == records[name]["sha256"]
-             and build["format"] == "happy-native-build-verification-v1" and build["kind"] == kind
+             and build["kind"] == kind
              and build["scope"] == "compile-and-metadata-only" and type(build["exit"]) is int and build["exit"] == 0
              and all(build[key] == item[key] for key in ("path","sourceCommit","sourceTree","goVersion","sha256"))
              and type(build["size"]) is int and build["size"] == records[name]["size"]
@@ -182,7 +185,7 @@ def linux_programs(outer, doc, row, wanted):
     # Only these already-checked, architecture-independent values travel to
     # the pair comparison. Never resolve producer-side payload source paths.
     need(isinstance(doc["goVersion"], str) and doc["goVersion"].strip(), "missing native compiler")
-    result["_linuxShared"] = (epoch, records["happy.service.in"]["sha256"], doc["goVersion"])
+    result["_linuxShared"] = (epoch, records["happy.service.in"]["sha256"], doc["goVersion"], web_pin)
     result["nativeInventorySHA256"] = row["nativeInventorySHA256"]
     return result
 
@@ -1250,7 +1253,7 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
     if True in inventories:
         shared = [p.pop("_linuxShared") for p in proof if p["platform"] == "linux"]
         need(len(shared) == 2 and shared[0] == shared[1],
-             "Linux native pair differs in source epoch, service template or compiler")
+             "Linux native pair differs in source epoch, service template, compiler or web input evidence")
     if docker is not None:
         need(True in inventories, "received Docker saves require Linux inventory evidence")
         # Reuse both the read-only pre-load checks and the builder's epoch bound.
