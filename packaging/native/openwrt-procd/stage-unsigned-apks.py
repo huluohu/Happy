@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Prepare one or two unsigned OpenWrt 25.12.6 APKs for private inspection only. Never sign or install."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -19,6 +21,149 @@ spec.loader.exec_module(pair)
 ROOT, native, apk = pair.ROOT, pair.native, pair.apk
 stage = apk.STAGE
 MAX_TAR = 512 << 20
+
+
+def scratch_argument(raw):
+    path = Path(raw)
+    if not path.is_absolute() or str(path) != raw or not apk.TOOL_PATH.fullmatch(raw):
+        raise argparse.ArgumentTypeError("Use a canonical absolute private scratch directory")
+    return path
+
+
+def private_chain(path):
+    chain = []
+    for part in (*reversed(path.parents), path):
+        info = part.lstat()
+        mode = stat.S_IMODE(info.st_mode)
+        native.require(stat.S_ISDIR(info.st_mode) and info.st_uid in (0, os.geteuid())
+                       and (not mode & 0o022 or (info.st_uid == 0 and mode & stat.S_ISVTX)),
+                       "Unexpected scratch ancestor")
+        chain.append((info.st_dev, info.st_ino, info.st_uid, mode))
+    native.require(chain[-1][2:] == (os.geteuid(), 0o700) and path.resolve(strict=True) == path,
+                   "Expected a private canonical 0700 directory")
+    return chain
+
+
+def check_backing(rows, locations):
+    # Resolve the live mount ID of each open directory, not the first textual
+    # prefix. A writable subtree can be stacked over a read-only parent view.
+    def coordinates(row):
+        native.require(len(row) >= 6 and all(p.startswith("/") and "\\" not in p and
+                       ".." not in Path(p).parts for p in row[3:5]), "Ambiguous mount paths")
+        return Path(row[3]), Path(row[4])
+
+    def overlaps(a, b):
+        return a.is_relative_to(b) or b.is_relative_to(a)
+
+    mount, scratch, device = locations[0]
+    for index, (mid, path, dev) in enumerate(locations):
+        selected = [r for r in rows if r and r[0] == mid]
+        native.require(len(selected) == 1 and len(selected[0]) >= 6 and selected[0][2] == dev,
+                       "Unknown backing device")
+        base, point = coordinates(selected[0])
+        backing = base / path.relative_to(point)
+        if index == 0:
+            native.require("rw" in selected[0][5].split(","), "Read-only scratch")
+            location = backing
+        elif dev == device:
+            native.require(not overlaps(location, backing), "Scratch overlaps a protected path")
+
+    for row in rows:
+        if row[2] != device or row[0] == mount:
+            continue
+        base, point = coordinates(row)
+        if not overlaps(base, location):
+            continue
+        native.require("ro" in row[5].split(",") and not point.is_relative_to(scratch)
+                       and not any(point.is_relative_to(path) for _, path, _ in locations[1:]),
+                       "Unexpected scratch alias")
+
+
+def isolated_mount(root, fd, inputs):
+    def describe(path, held):
+        info = os.fstat(held)
+        ids = [line.split()[1] for line in Path(f"/proc/self/fdinfo/{held}").read_text().splitlines()
+               if line.startswith("mnt_id:")]
+        native.require(len(ids) == 1 and os.path.samestat(info, path.lstat()), "Directory changed")
+        return ids[0], path, f"{os.major(info.st_dev)}:{os.minor(info.st_dev)}"
+
+    locations = [describe(root, fd)]
+    with ExitStack() as scope:
+        for folder in inputs:
+            held = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+            scope.callback(os.close, held)
+            locations.append(describe(folder, held))
+        rows = [line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines()]
+        check_backing(rows, locations)
+
+
+class ScratchChanged(ValueError):
+    """Leave an ambiguous workspace for the operator, including any enclosing child."""
+
+
+@contextmanager
+def private_child(parent):
+    chain = private_chain(parent)
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    with ExitStack() as scope:
+        fd = os.open(parent, flags)
+        scope.callback(os.close, fd)
+        native.require(shutil.rmtree.avoids_symlink_attacks and os.path.samestat(os.fstat(fd), parent.lstat())
+                       and private_chain(parent) == chain, "Scratch directory changed")
+        name = "happy-apk-" + secrets.token_hex(16)
+        os.mkdir(name, mode=0o700, dir_fd=fd)
+        child = parent/name
+        held = os.open(name, flags, dir_fd=fd)
+        scope.callback(os.close, held)
+        pin = os.fstat(held)
+
+        def check():
+            try:
+                native.require(private_chain(child)[:-1] == chain and os.path.samestat(child.lstat(), pin)
+                               and os.path.samestat(os.stat(name, dir_fd=fd, follow_symlinks=False), pin),
+                               "Scratch changed")
+            except (ValueError, OSError) as error:
+                raise ScratchChanged("Inspect changed private workspace") from error
+
+        check()
+        ambiguous = False
+        try:
+            yield child
+        except ScratchChanged:
+            ambiguous = True
+            raise
+        finally:
+            # Do not recursively remove a nested replacement on outer unwind.
+            if not ambiguous:
+                check()
+                shutil.rmtree(name, dir_fd=fd)
+
+
+def scratch_workspace(args, scope, observed):
+    root = args.scratch_root
+    if root is None:
+        return None
+    chain = private_chain(root)
+    inputs = [ROOT, args.fresh_root, args.output.parent]
+    for folder in inputs:
+        native.require(folder.resolve(strict=True) == folder and root != folder
+                       and folder not in root.parents and root not in folder.parents,
+                       "Keep scratch separate from source, stage and output")
+    fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    scope.callback(os.close, fd)
+    isolated_mount(root, fd, inputs)
+    native.require(private_chain(root) == chain and os.path.samestat(os.fstat(fd), root.lstat())
+                   and not os.listdir(fd), "Use an empty private scratch directory")
+    work = scope.enter_context(private_child(root))
+    native.require(private_chain(root) == chain and os.path.samestat(os.fstat(fd), root.lstat())
+                   and os.listdir(fd) == [work.name],
+                   "Scratch root changed")
+    observed.append((root, stage.input_stamp(os.fstat(fd))))
+    return work
+
+
+def subdir(args, work):
+    return private_child(work) if args.scratch_root else tempfile.TemporaryDirectory(dir=work)
 
 
 def project(args, work, observed, *, only=None):
@@ -100,7 +245,11 @@ def build(args):
     native.require(Path("/tmp").resolve(strict=True) == Path("/tmp"), "Canonical /tmp required")
     with stage.private_output(output) as dest, ExitStack() as scope:
         pair.outside_release(output, dest[1])
-        inputs = pair.staged.FreshProducts(native, ROOT, vars(args), scope, args.fresh_root, args.fresh_pins)
+        observed = []
+        work = scratch_workspace(args, scope, observed)
+        verification = private_child(work) if work else None
+        inputs = pair.staged.FreshProducts(native, ROOT, vars(args), scope, args.fresh_root,
+                                           args.fresh_pins, verification=verification)
         native.require(inputs.source["sourceTree"] == args.tree, "Unexpected tree")
         programs = {}
         for arch in pair.OFFICIAL:
@@ -108,9 +257,11 @@ def build(args):
             native.require(product["sha256"] == getattr(args, arch+"_sha256"), "Wrong program")
             programs[arch] = product
         inputs.check()
-        observed = [(p, stage.input_stamp(p.lstat())) for p in inputs.originals]
+        observed.extend((p, stage.input_stamp(p.lstat())) for p in inputs.originals)
         observed.extend(inputs.dirs.items())
-        work = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="happy-apk-preview-", dir="/tmp")))
+        if work is None:
+            work = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="happy-apk-preview-", dir="/tmp")))
+        unchanged(observed)
         project(args, work, observed)
         artifacts, copies = {}, {}
         with apk.source_notices(args.revision):
@@ -121,7 +272,7 @@ def build(args):
                 approved = programs[arch]["sha256"]
                 source = apk.FreshArchive(args.fresh_root/target/"happy.tar.gz", archive_pin)
                 inputs.check()
-                with tempfile.TemporaryDirectory(dir=work) as tmp:
+                with subdir(args, work) as tmp:
                     data, digest = preview(work/arch, Path(tmp)/arch, source, approved, target, version, observed)
                 copies[label] = (name, data)
                 artifacts[arch] = dict(filename=name, sha256=digest, size=len(data), binarySha256=approved,
@@ -135,6 +286,8 @@ def build(args):
         inputs.check(final=True)
         native.require(native.source_identity(ROOT) == inputs.source, "Source changed")
         pair.outside_release(output, dest[1])
+        if args.scratch_root:
+            observed.append((work, stage.input_stamp(work.lstat())))
         stage.publish_copies(output, dest, copies, observed, recheck=True)
         inputs.check()
         native.require(native.source_identity(ROOT) == inputs.source, "Source changed")
@@ -173,13 +326,15 @@ def single(args):
         native.require(not os.path.lexists(ROOT/rel) and native.source_identity(ROOT) == source,
                        "Source changed or loose program present")
 
-    with stage.private_output(output) as dest, tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+    with stage.private_output(output) as dest, ExitStack() as scope:
         pair.outside_release(output, dest[1])
-        work = Path(tmp)
+        work = scratch_workspace(args, scope, observed)
+        if work is None:
+            work = Path(scope.enter_context(tempfile.TemporaryDirectory(dir="/tmp")))
         check()
         # Only the selected leg is materialized. Release its verification
         # copy before projecting host tools or creating the packaging tree.
-        with tempfile.TemporaryDirectory(dir=work) as verify:
+        with subdir(args, work) as verify:
             root = Path(verify)
             for path, pin, dst, limit in ((record, args.record_sha256, root/record.relative_to(ROOT), 16 << 20),
                                          (archive, args.archive_sha256, root/rel, stage.MAX_ARCHIVE)):
@@ -199,7 +354,7 @@ def single(args):
             native.require(web and product["sha256"] == args.sha256, "Expected exact v2 native evidence")
         check()
         project(args, work, observed, only=arch)
-        with apk.source_notices(args.revision), tempfile.TemporaryDirectory(dir=work) as scratch:
+        with apk.source_notices(args.revision), subdir(args, work) as scratch:
             data, digest = preview(work/arch, Path(scratch)/arch, apk.FreshArchive(archive, args.archive_sha256),
                                    args.sha256, target, args.version, observed)
         label = apk.APK_ARCH[target]
@@ -212,6 +367,8 @@ def single(args):
         check()
         pair.outside_release(output, dest[1])
         copies = {label: (name, data), "review": ("UNSIGNED.json", receipt)}
+        if args.scratch_root:
+            observed.append((work, stage.input_stamp(work.lstat())))
         stage.publish_copies(output, dest, copies, observed.copy(), recheck=True)
         check()
     return hashlib.sha256(receipt).hexdigest()
@@ -231,6 +388,8 @@ def main():
         parser.add_argument("--"+name, required=True, action=stage.SingleInput)
     for name in (*hosts, "fresh-root", "output"):
         parser.add_argument("--"+name, required=True, action=stage.SingleInput, type=Path)
+    parser.add_argument("--scratch-root", action=stage.SingleInput, type=scratch_argument,
+                        help="Existing empty 0700 directory outside source, fresh and output trees")
     args = parser.parse_args()
     try:
         if one:

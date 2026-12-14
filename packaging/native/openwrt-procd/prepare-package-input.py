@@ -63,7 +63,7 @@ def binary_from_stage(packed, target, approved, *, return_rows=False):
 
 class FreshProducts:
     """Consume exactly the two archived programs; keep native evidence checks unchanged."""
-    def __init__(self, native, root, args, scope, folder, pins):
+    def __init__(self, native, root, args, scope, folder, pins, *, verification=None):
         self.native = native
         self.originals = {}
         self.dirs = {}
@@ -84,7 +84,10 @@ class FreshProducts:
                        "Keep the input pair separate from the output")
         self.directory(folder, {"linux-"+arch for arch in arches})
         # Do not create anything in bin/packages or extract arbitrary members.
-        work = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix=".happy-fresh-"))).resolve()
+        # Only the unsigned preview supplies its own checked private child.
+        if verification is None:
+            verification = tempfile.TemporaryDirectory(prefix=".happy-fresh-")
+        work = Path(scope.enter_context(verification)).resolve()
         for arch, archive_pin, record_pin in zip(arches, archives, records):
             target = "linux-"+arch
             self.directory(folder/target, {"happy.tar.gz"})

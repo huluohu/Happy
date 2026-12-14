@@ -660,6 +660,8 @@ class NativeAPKs(unittest.TestCase):
             root = Path(argv[argv.index("--files")+1])
             target = "linux-" + root.parent.name
             calls.append(target)
+            if "scratch_root" in self.options:
+                self.assertIn(self.options["scratch_root"], root.parents)
             output = Path(argv[argv.index("--output")+1])
             if fault == "alias":
                 output.symlink_to(root/"etc/config/happy")
@@ -737,6 +739,78 @@ class NativeAPKs(unittest.TestCase):
             files = {p.name for p in self.output.rglob("*") if p.is_file()}
             self.assertEqual(files, {"happy-1.2.3-r1-x86_64.apk","happy-1.2.3-r1-aarch64_generic.apk","UNSIGNED.json"})
 
+            scratch = self.scratch()
+            other = self.output.with_name("alternate")
+            with patch.dict(self.options, output=other), self.no_default_scratch():
+                with self.assertRaises(SystemExit):
+                    self.transferred_cli(preview)
+                self.assertFalse(other.exists())
+                with patch.dict(self.options, scratch_root=scratch):
+                    self.assertEqual(text, self.transferred_cli(preview))
+            self.assertEqual((other/"review/UNSIGNED.json").read_bytes(), receipt.read_bytes())
+            self.assertEqual(list(scratch.iterdir()), [])
+
+    def no_default_scratch(self):
+        original = tempfile.TemporaryDirectory
+        def limited(*args, **kwargs):
+            if kwargs.get("dir") in (None, "/tmp"):
+                raise OSError(28, "fixture: no temporary space")
+            return original(*args, **kwargs)
+        return patch.object(tempfile, "TemporaryDirectory", side_effect=limited)
+
+    def scratch(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()/"scratch"
+        root.mkdir(mode=0o700)
+        return root
+
+    def test_private_preview_compares_bound_backing_paths(self):
+        preview = pair.load("bound_preview", path.with_name("stage-unsigned-apks.py"))
+        rows = [line.split() for line in (
+            "190 1 254:16 / /workspace ro",
+            "214 1 254:16 /scratch/team /workspace/team rw",
+            "177 1 0:39 / /tmp ro",
+            "201 1 0:39 / /tmp rw",
+            "215 1 254:16 /scratch/team/source /checkout ro",
+            "216 1 254:16 /scratch/team/input /fresh ro",
+            "217 1 254:16 /scratch/team/out /dest rw",
+        )]
+        def check(mount, folder, lines=rows):
+            preview.check_backing(lines, [(mount, Path(folder), "0:39" if mount == "201" else "254:16"),
+                                          ("215", Path("/checkout"), "254:16"),
+                                          ("216", Path("/fresh"), "254:16"),
+                                          ("217", Path("/dest"), "254:16")])
+        check("214", "/workspace/team/scratch")
+        check("201", "/tmp/scratch")
+        for folder in ("source/work", "input/work", "out", "out/child", "."):
+            with self.subTest(folder=folder), self.assertRaises(ValueError):
+                check("214", "/workspace/team/"+folder)
+        for invalid in (rows[1:], rows + [rows[1]], rows + ["222 1 254:16 /scratch/team/scratch /checkout/sub ro".split()]):
+            with self.assertRaises(ValueError):
+                check("214" if len(invalid) >= len(rows) else "190", "/workspace/team/scratch", invalid)
+
+    def test_private_preview_scratch_identity_and_cleanup(self):
+        preview = pair.load("scratch_preview", path.with_name("stage-unsigned-apks.py"))
+        for change in ("child", "ancestor", "nested"):
+            with self.subTest(change=change):
+                scratch = self.scratch()
+                with self.assertRaises((ValueError, OSError)):
+                    with preview.private_child(scratch) as top:
+                        with preview.private_child(top) as nested:
+                            victim = {"ancestor": scratch, "child": top, "nested": nested}[change]
+                            victim.rename(victim.with_name("old"))
+                            victim.mkdir(mode=0o700)
+                            marker = victim/"operator"
+                            marker.write_bytes(b"keep")
+                self.assertEqual(marker.read_bytes(), b"keep")
+        scratch = self.scratch()
+        with self.assertRaisesRegex(ValueError, "interrupted"):
+            with preview.private_child(scratch) as top:
+                (top/"partial").write_bytes(b"partial")
+                raise ValueError("interrupted")
+        self.assertEqual(list(scratch.iterdir()), [])
+
     def test_single_unsigned_apk_requires_only_selected_bindings(self):
         from test_current_apk_readback import shape
         preview = pair.load("single_apk", path.with_name("stage-unsigned-apks.py"))
@@ -756,6 +830,9 @@ class NativeAPKs(unittest.TestCase):
             self.assertIn("mkpkg", argv)
             self.assertNotIn("--sign-key", argv)
             self.assertFalse(verified[-1].exists())
+            if "scratch_root" in flags:
+                self.assertIn(scratch, verified[-1].parents)
+                self.assertIn(scratch, Path(argv[0]).parents)
             self.assertEqual(Path(argv[0]).parents[1].name, arch)
             Path(argv[argv.index("--output")+1]).write_bytes(b"synthetic APK")
         def dump(argv, env, fd):
@@ -818,6 +895,37 @@ class NativeAPKs(unittest.TestCase):
                 self.assertNotIn("artifacts", doc)
                 self.assertEqual({p.name for p in output.rglob("*") if p.is_file()},
                                  {"UNSIGNED.json", "happy-1.2.3-r1-"+label+".apk"})
+                scratch = self.scratch()
+                output = parent/(arch+"-alternate")
+                alias = scratch.with_name("alias")
+                alias.symlink_to(scratch, target_is_directory=True)
+                overlap = self.root/"unrelated"
+                overlap.mkdir(mode=0o700, exist_ok=True)
+                with patch.dict(flags, output=output), self.no_default_scratch():
+                    refused()
+                with patch.dict(flags, output=output, scratch_root=scratch):
+                    for bad in (".", "", str(scratch)+"/.", alias, overlap, stage, parent, self.records[arch].parent):
+                        with self.subTest(bad=bad), patch.dict(flags, scratch_root=bad):
+                            refused()
+                    scratch.chmod(0o755)
+                    refused()
+                    scratch.chmod(0o700)
+                    marker = scratch/"occupied"
+                    marker.write_bytes(b"operator")
+                    refused()
+                    self.assertEqual(marker.read_bytes(), b"operator")
+                    marker.unlink()
+                    for field in ("sha256", "archive_sha256", "record_sha256"):
+                        with patch.dict(flags, {field: "d"*64}):
+                            refused()
+                    with patch.dict(preview.pair.OFFICIAL, {arch:(name, "e"*64)}):
+                        refused()
+                    self.assertEqual(list(scratch.iterdir()), [])
+                    tool.assert_called_once()
+                    with self.no_default_scratch():
+                        self.assertEqual(self.transferred_cli(preview), text)
+                    self.assertEqual(list(scratch.iterdir()), [])
+                    self.assertEqual((output/"review/UNSIGNED.json").read_bytes(), receipt.read_bytes())
             self.options = options
 
     def test_fresh_pair_input_turnover_blocks_publication(self):
