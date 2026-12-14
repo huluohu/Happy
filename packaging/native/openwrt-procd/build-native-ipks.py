@@ -270,10 +270,77 @@ def verify_main(argv):
         parser.exit(1, f"OpenWrt IPK pair verification refused ({type(exc).__name__}).\n")
 
 
+def stage_unsigned(args):
+    """Stage exact package bytes for comparison, not an opkg repository."""
+    output = args.output
+    native.require(ipk.APK.VERSION.fullmatch(args.version), "Invalid IPK version")
+    native.require(ROOT not in output.parents, "Keep unsigned previews outside the checkout")
+    ipk.publication_target(output)
+    with stage.private_output(output) as destination, ExitStack() as scope:
+        inputs = staged.FreshProducts(native, ROOT, vars(args), scope, args.fresh_root, args.fresh_pins)
+        native.require(inputs.source["sourceTree"] == args.tree, "Unexpected source tree")
+        programs = {}
+        for arch in ("amd64", "arm64"):
+            inputs.check()
+            product = inputs.products.product(arch, offline_metadata=True)
+            native.require(product["sha256"] == getattr(args, arch+"_sha256"), "Unapproved program")
+            programs[arch] = product
+        inputs.check()
+        artifacts, copies = {}, {}
+        with ipk.APK.source_notices(args.revision):
+            for arch, archive_pin in zip(programs, args.fresh_pins.split(",")):
+                target = "linux-" + arch
+                label = ipk.opkg_arch(target)
+                approved = programs[arch]["sha256"]
+                source = ipk.APK.FreshArchive(args.fresh_root/target/"happy.tar.gz", archive_pin)
+                package, index = ipk.make_ipk(source, approved, args.version, target)
+                name, size, digest = ipk.index_selection(index, target)
+                native.require(name == f"happy_{args.version}_{label}.ipk" and size == len(package)
+                               and digest == hashlib.sha256(package).hexdigest()
+                               and ipk.verify_split_reader_member(package, index, target) == approved,
+                               "IPK differs from approved inputs")
+                copies[label] = (name, package)
+                artifacts[arch] = dict(architecture=label, filename=name, size=size, sha256=digest,
+                                       binarySha256=approved, archiveSha256=archive_pin,
+                                       recordSha256=programs[arch]["verificationSHA256"])
+        receipt = native.json_bytes(dict(format="happy-openwrt-24.10-unsigned-ipks-v1",
+            source=args.revision, tree=args.tree, nativeVersion=args.native_version, version=args.version,
+            webDistSHA256=next(iter(inputs.products.web_pins)), artifacts=artifacts,
+            signed=False, deviceQualification="not-run"))
+        copies["review"] = ("UNSIGNED.json", receipt)
+        observed = [(path, stage.input_stamp(path.lstat())) for path in inputs.originals]
+        observed.extend(inputs.dirs.items())
+        native.require(native.source_identity(ROOT) == inputs.source, "Source changed")
+        inputs.check(final=True)
+        ipk.publication_target(output)
+        stage.publish_copies(output, destination, copies, observed, recheck=True)
+        inputs.check()
+        native.require(native.source_identity(ROOT) == inputs.source, "Source changed")
+    return hashlib.sha256(receipt).hexdigest()
+
+
+def unsigned_main(argv):
+    parser = argparse.ArgumentParser(prog="build-native-ipks.py --stage-unsigned", allow_abbrev=False,
+        description="Stage two unsigned IPKs from a verified native transfer. No feed, keys or installation.")
+    for name in ("native-version", "version", "revision", "tree", "amd64-sha256", "arm64-sha256",
+                 "fresh-pins", "relocated-product-pins"):
+        parser.add_argument("--"+name, action=stage.SingleInput, required=True)
+    for name in ("fresh-root", "output"):
+        parser.add_argument("--"+name, type=Path, action=stage.SingleInput, required=True)
+    args = parser.parse_args(argv)
+    try:
+        print("unsigned_openwrt_ipks_sha256", stage_unsigned(args))
+    except (ValueError, OSError, EOFError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"Unsigned IPK staging unconfirmed ({type(exc).__name__}); inspect output before retrying.\n")
+
+
 def main():
+    if sys.argv[1:2] == ["--stage-unsigned"]:
+        return unsigned_main(sys.argv[2:])
     if sys.argv[1:2] == ["--verify"]:
         return verify_main(sys.argv[2:])
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+        epilog="For offline comparison only, see --stage-unsigned --help.")
     for name in ("native-version", "version", "revision", "amd64-sha256", "arm64-sha256", "public-key-sha256"):
         parser.add_argument("--" + name, action=stage.SingleInput, required=True)
     host_options(parser)

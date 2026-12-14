@@ -395,6 +395,104 @@ class NativeAPKs(unittest.TestCase):
         self.options.update(fresh_root=root, fresh_pins=",".join(pins), relocated_product_pins=self.record_pins())
         return root
 
+    def unsigned_preview(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.output = self.options["output"] = Path(tmp.name).resolve() / "preview"
+        script = pair.load("native_ipks", path.with_name("build-native-ipks.py"))
+        self.patch(script, "ROOT", new=self.root)
+        self.patch(script, "native", new=pair.native)
+        self.patch(script.ipk, "build", side_effect=AssertionError("no feed signing"))
+        self.patch(script.ipk, "host_usign", side_effect=AssertionError("no signing tools"))
+        self.fresh_archives()
+        self.options["tree"] = self.source["sourceTree"]
+        for name in ("amd64_host", "arm64_host", "public_key", "public_key_sha256", "signing_key"):
+            self.options.pop(name)
+
+        def offline(program):
+            key = str(self.root / "bin/packages" / program.parent.name / "happy")
+            return self.metadata[key]
+
+        self.patch(pair.native, "offline_go_metadata", side_effect=offline)
+
+        def run(*extra, reject=False):
+            argv = [script.__file__, "--stage-unsigned", *extra]
+            for key, value in self.options.items():
+                argv.extend(["--" + key.replace("_", "-"), str(value)])
+            with patch.object(sys, "argv", argv), patch.object(sys, "stdout", io.StringIO()) as out, \
+                    patch.object(sys, "stderr", io.StringIO()):
+                if reject:
+                    with self.assertRaises(SystemExit) as error:
+                        script.main()
+                    self.assertNotEqual(error.exception.code, 0)
+                    self.assertEqual(out.getvalue(), "")
+                else:
+                    script.main()
+            return out.getvalue()
+        return script, run
+
+    def test_unsigned_ipks_are_exact_packages_not_feeds(self):
+        script, run = self.unsigned_preview()
+        text = run()
+        receipt = self.output / "review/UNSIGNED.json"
+        self.assertEqual(text, "unsigned_openwrt_ipks_sha256 " + pair.native.digest(receipt) + "\n")
+        doc = json.loads(receipt.read_bytes())
+        self.assertEqual(doc["format"], "happy-openwrt-24.10-unsigned-ipks-v1")
+        self.assertEqual((doc["source"], doc["tree"], doc["nativeVersion"], doc["version"]),
+                         ("a"*40, "b"*40, "fixture", "1.2.3-r1"))
+        self.assertEqual(doc["webDistSHA256"], "6"*64)
+        files = {receipt}
+        for i, (arch, label) in enumerate((("amd64", "x86_64"), ("arm64", "aarch64_generic"))):
+            target = "linux-" + arch
+            artifact = self.output / label / ("happy_1.2.3-r1_" + label + ".ipk")
+            files.add(artifact)
+            pin = self.options["fresh_pins"].split(",")[i]
+            program = self.options[arch+"_sha256"]
+            given = script.ipk.APK.FreshArchive(self.options["fresh_root"]/target/"happy.tar.gz", pin)
+            with script.ipk.APK.source_notices(self.options["revision"]):
+                packed, index = script.ipk.make_ipk(given, program, "1.2.3-r1", target)
+                self.assertEqual(artifact.read_bytes(), packed)
+                self.assertEqual(script.ipk.verify_split_reader_member(packed, index, target), program)
+            self.assertEqual(doc["artifacts"][arch], dict(architecture=label, filename=artifact.name,
+                sha256=pair.native.digest(artifact), size=len(packed), binarySha256=program,
+                archiveSha256=pin, recordSha256=pair.native.digest(self.records[arch])))
+        self.assertEqual({p for p in self.output.rglob("*") if p.is_file()}, files)
+        run(reject=True)
+        self.assertEqual(pair.native.digest(receipt), text.split()[-1])
+        self.assertFalse(list((self.root/"bin/packages").rglob("happy")))
+
+    def test_unsigned_ipks_refuse_unbound_inputs_and_drift(self):
+        script, run = self.unsigned_preview()
+        for option in ("fresh_pins", "relocated_product_pins", "revision", "tree", "amd64_sha256", "arm64_sha256"):
+            original = self.options.pop(option)
+            run(reject=True)
+            self.options[option] = original
+        for option, wrong in (("tree", "c"*40), ("version", "2.1"), ("native_version", "wrong"),
+                              ("amd64_sha256", "f"*64), ("fresh_pins", "a"*64),
+                              ("relocated_product_pins", self.record_pins()[::-1])):
+            with self.subTest(option=option):
+                original = self.options[option]
+                self.options[option] = wrong
+                run(reject=True)
+                self.options[option] = original
+                self.assertFalse(self.output.exists())
+        for opt in ("--signing-key", "--amd64-host", "--version"):
+            run(opt, "wrong", reject=True)
+        original = script.ipk.make_ipk
+        def swapped(*args):
+            data, index = original(*args)
+            return data, index.replace(b"happy_1.2.3-r1_", b"happy_1.2.3-r2_")
+        with patch.object(script.ipk, "make_ipk", side_effect=swapped):
+            run(reject=True)
+        self.assertFalse(self.output.exists())
+        def changed(*args):
+            result = original(*args)
+            self.records["amd64"].write_bytes(b"changed")
+            return result
+        with patch.object(script.ipk, "make_ipk", side_effect=changed):
+            run(reject=True)
+        self.assertFalse(self.output.exists())
+
     def test_fresh_pair_combined_without_exposed_programs(self):
         self.combined()
         self.fresh_archives()

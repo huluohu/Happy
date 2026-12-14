@@ -549,6 +549,25 @@ python3 packaging/native/openwrt-procd/build-signed-ipk-feed.py \
   --output "$OPENWRT_IPK_FEED"
 ```
 
+只比较两种架构的 **未签名 IPK**，不建软件源时，可在非 root Linux 工作站上使用以下独立入口。
+使用批准提交的干净工作树，按上文转移两份原始 v2 构建记录，不放裸程序。另备两份
+`--stage-native-pair` 首装归档，摘要顺序均为 amd64、arm64。在 PATH 中预装
+`.go-version` 指定的 Go，只用它离线读取编译信息。临时目录须容纳两份解出的程序。
+`--native-version` 与原构建记录路径一致，`--version` 是两包共用的 opkg 版本。
+
+```sh
+python3 -IB packaging/native/openwrt-procd/build-native-ipks.py --stage-unsigned \
+  --native-version "$NATIVE_VERSION" --version "$OPKG_VERSION" \
+  --revision "$APPROVED_COMMIT" --tree "$APPROVED_TREE" \
+  --amd64-sha256 "$APPROVED_AMD64_ELF_SHA256" --arm64-sha256 "$APPROVED_ARM64_ELF_SHA256" \
+  --fresh-root "$FRESH_ROOT" --fresh-pins "$AMD64_ARCHIVE_SHA,$ARM64_ARCHIVE_SHA" \
+  --relocated-product-pins "$AMD64_RECORD_SHA,$ARM64_RECORD_SHA" --output "$NEW_PREVIEW"
+```
+
+输出须是工作树外、本人独占的 0700 目录下的新绝对路径。成功时得到
+`x86_64/`、`aarch64_generic/` 各一份 IPK 和 `review/UNSIGNED.json`，终端输出后者摘要。
+未生成 Packages、签名或受信回执，不能据此安装或替代正式发包；失败时不要使用残留目录。
+
 若只发布 24.10 的两种架构，不需要 APK 工具或 APK 密钥。先用同一个干净提交构建 Linux
 双架构原生程序，分别批准程序摘要、提交和运营方公钥，再使用两个已核验的 24.10
 ImageBuilder 的 `staging_dir/host`。使用规范绝对路径和全新的输出目录：
