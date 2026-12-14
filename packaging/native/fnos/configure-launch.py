@@ -21,7 +21,7 @@ REVIEW = "launch-review.json"
 WITHDRAWN = "withdrawn-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories", "complete-directories")
-TLS_SETUP = ("install-management-tls", "complete-management-tls")
+TLS_SETUP = ("install-management-tls", "complete-management-tls", "resync-management-tls")
 FIRST_SETUP = ("enroll-owner", "check-enrollment", "install-policy", *TLS_SETUP)
 ACTIONS = (*FIRST_SETUP, "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
            "approve-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS)
@@ -184,6 +184,9 @@ def confirm(draft):
     if draft.get("action") == "complete-management-tls":
         code = "COMPLETE TLS Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Keep the verified CA and add only the missing TLS bundle? Launch will stay disabled."
+    if draft.get("action") == "resync-management-tls":
+        code = "RESYNC TLS Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Recheck the existing pair and sync only its directory? No replacement or launch."
     if draft.get("action") == "install-policy":
         code = "INSTALL POLICY Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Install only the reviewed password policy? No owner or launch approval will be created."
@@ -858,8 +861,11 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
     ca, tls = "management-ca.pem", "management-tls.json"
     expected = {"state.json", "state.json.identity-required", "state.json.lock"}
     completing = action == "complete-management-tls"
-    if completing:
+    resync = action == "resync-management-tls"
+    if completing or resync:
         expected.add(ca)
+    if resync:
+        expected.add(tls)
     destination = roots["app"]["path"] + "/state"
     roles = [(p.components(r["path"]), p.held_path(stack, p.components(r["path"]), uid, edges))
              for r in roots.values()]
@@ -895,7 +901,7 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
     data = hold(app, "state", folder=True)
     initial = edges.pop()  # Only this directory's timestamps change during publication.
     p.need(set(os.listdir(data)) == expected, message)
-    for name in sorted(expected - {ca}):
+    for name in sorted(expected - {ca, tls}):
         leaf = hold(data, name)
         if name == "state.json.lock":
             p.need(os.fstat(leaf).st_size == 0, message)
@@ -944,10 +950,13 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
                 raise ValueError("native management TLS check failed") from None
         unchanged()
 
-    if completing:
+    if completing or resync:
         # Hold the exact existing anchor through confirmation and publication.
         # Its independent pin is not inferred from either copy on this host.
         read(data, ca, ca_pin)
+    if resync:
+        read(data, tls, tls_pin)
+        edges.append(initial)  # No directory changes permitted, including across fsync.
     unchanged()
     with ExitStack() as enrollment:
         check_enrollment(enrollment, edges.copy(), state, cfg, draft, binary, inputs)
@@ -957,6 +966,13 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
     pair = [(name, pin, read(source, name, pin)) for name, pin in ((ca, ca_pin), (tls, tls_pin))]
     check(directory)
     p.unchanged([initial])
+    if resync:
+        # write_new synced each file before its rename. Only the directory
+        # barrier may still be missing. This is not the original receipt.
+        check(destination)
+        os.fsync(data)
+        unchanged()
+        return dict(action=action, stopped=True, enabled=False)
     try:
         for name, pin, raw in pair:
             if completing and name == ca:

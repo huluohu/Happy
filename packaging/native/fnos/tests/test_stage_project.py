@@ -1261,6 +1261,7 @@ class Project(unittest.TestCase):
                 "--lock", str(lock), "--lock-sha256", pin, "--tls-directory", str(source),
                 "--ca-sha256", sha(pair[ca]), "--tls-sha256", sha(pair[tls])]
         complete = args[:2] + ["complete-management-tls"] + args[3:]
+        resync = args[:2] + ["resync-management-tls"] + args[3:]
         original = runpy.run_path
         approved = True
         interrupt = False
@@ -1405,6 +1406,55 @@ class Project(unittest.TestCase):
             held_ca.unlink()
             invoke(complete)
             self.assertFalse(held_ca.exists() or (data/tls).exists())
+            # Lost durability acknowledgement after the second rename: both
+            # files exist, but neither creation command may publish again.
+            sync = os.fsync
+            def fail_final_sync(fd):
+                if (data/tls).exists() and os.path.samestat(os.fstat(fd), data.stat()):
+                    raise OSError("directory sync interrupted")
+                sync(fd)
+            with patch("os.fsync", side_effect=fail_final_sync):
+                invoke()
+            snapshots = {name: (data/name).stat() for name in pair}
+            invoke()
+            invoke(complete)
+            approved = False
+            invoke(resync)
+            approved = True
+            invoke(resync[:-1] + ["0"*64])
+            invoke(resync[:-3] + ["0"*64] + resync[-2:])
+            with open(data/"state.json.lock", "rb") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                invoke(resync)
+            accepted = False
+            with patch("os.fsync", side_effect=AssertionError("unverified pair")):
+                invoke(resync)
+            accepted = True
+            with patch("os.fsync", side_effect=fail_final_sync):
+                invoke(resync)
+            with patch("os.fsync", wraps=sync) as flushed:
+                invoke(resync, success=True)
+                flushed.assert_called_once()
+            self.assertEqual(calls[-2:], [source, data])
+            for name, info in snapshots.items():
+                self.assertTrue(os.path.samestat(info, (data/name).stat()))
+                self.assertEqual(info.st_ctime_ns, (data/name).stat().st_ctime_ns)
+            self.assertEqual(lifecycle("status"), 3)
+            self.assertEqual(lifecycle("start"), 1)
+            def changed_after_sync(fd):
+                self.assertTrue(os.path.samestat(os.fstat(fd), data.stat()))
+                sync(fd)
+                (data/tls).rename(self.root/"prior-tls")
+                write(data/tls, pair[tls])
+            with patch("os.fsync", side_effect=changed_after_sync) as raced:
+                invoke(resync)
+                raced.assert_called_once()
+            self.assertTrue(os.path.samestat(snapshots[tls], (self.root/"prior-tls").stat()))
+            self.assertEqual((data/tls).read_bytes(), pair[tls])
+            # Reset this fixture only, retaining the normal first-import test.
+            (data/tls).unlink()
+            invoke(resync)
+            (data/ca).unlink()
             invoke(success=True)
             self.assertEqual(calls[-2:], [source, data])
             invoke()
@@ -2260,6 +2310,12 @@ class Project(unittest.TestCase):
             tty.readline.return_value = b"COMPLETE TLS Happy " + suffix
             self.assertTrue(confirm(completion))
             self.assertFalse(confirm(dict(completion, tlsSHA256="c"*64)))
+            resync = dict(completion, action="resync-management-tls")
+            self.assertFalse(confirm(resync))
+            suffix = sha(confirm.__globals__["encode"](resync))[:10].encode() + b"\n"
+            tty.readline.return_value = b"RESYNC TLS Happy " + suffix
+            self.assertTrue(confirm(resync))
+            self.assertFalse(confirm(dict(resync, caSHA256="c"*64)))
             opened.assert_called_with("/dev/tty", "r+b", buffering=0)
 
     def test_installed_setup_cli_requires_an_explicit_location(self):

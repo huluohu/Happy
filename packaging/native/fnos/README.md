@@ -523,10 +523,20 @@ installed and the private bundle missing, run:
 Use the same independently reviewed pins, not digests derived from installed
 files. Verify the displayed paths and digests before typing `COMPLETE TLS Happy …`.
 This preserves the CA, installs only the missing bundle and checks the installed
-pair. It cannot establish why the bundle is missing. If the history is unclear,
-both files exist, or the result is unconfirmed, leave stopped for independent
-reconciliation. Do not use completion to rotate keys or repair an existing
-deployment. Neither command enables launch.
+pair. It cannot establish why the bundle is missing.
+
+If **both** files are present after a known interrupted first import, the
+last directory sync or reply may have been lost. Do not repeat either write.
+While stopped, use the same command and original independent pins above,
+replacing `complete-management-tls` with `resync-management-tls`. Verify
+the paths and digests before typing `RESYNC TLS Happy …`. This checks the
+original and installed pairs and syncs the installed state directory without
+rewriting either file. Success confirms this check and sync only, not the
+outcome of an earlier command. It does not enable launch.
+
+If the history is unclear or the result is still unconfirmed, leave stopped
+for independent reconciliation. Do not use these first-install commands to
+rotate keys or repair an existing deployment.
 
 For a **new** [separate library](../../../docs/files/owned-folders.md)
 use a separate private input file and an independently authorized, mounted
