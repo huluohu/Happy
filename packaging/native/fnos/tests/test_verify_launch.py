@@ -268,6 +268,67 @@ class VerifyLaunch(unittest.TestCase):
             self.assertEqual(list(files.iterdir()), [])
             process.assert_not_called()
 
+    def test_upgrade_checks_retained_archive_mount_through_final_handoff(self):
+        for action in ("check-upgrade", "approve-upgrade"):
+            for member in ("archive", "launch-approval.json", "launch-review.json"):
+                for phase in ("before", "late"):
+                    with self.subTest(action=action, member=member, phase=phase), self.installed() as installed:
+                        self.check_archive_mount(installed, action, member, phase)
+
+    def check_archive_mount(self, installed, action, member, phase):
+        setup, main, args, app, cfg, files = installed
+        context = setup.__globals__
+        p = context["p"]
+        with patch.dict(context, confirm=lambda _: True, retained_mounts=lambda *_: (4, 7)):
+            first = setup("approve", *args)
+            old = setup("revoke", *args)
+            self.assertEqual(main("upgrade_init"), 0)
+            binary = Path(os.environ["TRIM_APPDEST"]) / "bin/happy"
+            binary.write_bytes(binary.read_bytes() + b"next-release")
+            lock = Path(args[1])
+            release = json.loads(lock.read_bytes())
+            release["version"] = "1.2.4"
+            release["members"]["app/bin/happy"].update(
+                bytes=binary.stat().st_size, sha256=fixture["sha"](binary.read_bytes()))
+            lock.write_text(json.dumps(release))
+            self.assertEqual(main("upgrade_callback"), 0)
+            inputs = (args[0], args[1], fixture["sha"](lock.read_bytes()), old["archive"],
+                      old["reviewSHA256"], first["approvalSHA256"])
+            archive = cfg / old["archive"]
+            saved = {q.name: q.read_bytes() for q in archive.iterdir()}
+            selected = (archive if member == "archive" else archive / member).stat()
+            mount, proposal = p.fd_mount_id, context["proposal"]
+            changed = phase == "before"
+            reads = 0
+
+            def identity(fd):
+                return b"another" if changed and os.path.samestat(os.fstat(fd), selected) else mount(fd)
+
+            def readback(*a, **kw):
+                nonlocal changed, reads
+                draft = proposal(*a, **kw)
+                reads += 1
+                # Last proposal follows the new review write for approval.
+                if reads == (3 if action == "approve-upgrade" else 2):
+                    changed = True
+                return draft
+
+            with patch.dict(context, proposal=readback), patch.object(p, "fd_mount_id", identity):
+                with self.assertRaisesRegex(ValueError, "mount"):
+                    setup(action, *inputs)
+            self.assertTrue(changed)
+            self.assertFalse((cfg / "launch-approval.json").exists())
+            pending = cfg / "launch-review.json"
+            self.assertEqual(pending.exists(), action == "approve-upgrade" and phase == "late")
+            if pending.exists():
+                digest = fixture["sha"](pending.read_bytes())
+                setup("withdraw-upgrade-review", *inputs, new_review=digest)
+                self.assertEqual((cfg / "withdrawn-review.json").read_bytes(), saved["launch-review.json"])
+            self.assertFalse(setup("check-upgrade", *inputs)["enabled"])
+            self.assertEqual({q.name: q.read_bytes() for q in archive.iterdir()}, saved)
+            self.assertEqual(main("status"), 3)
+            self.assertEqual(list(files.iterdir()), [])
+
     def test_prior_approval_binds_registered_upgrade(self):
         project = fixture["Project"]()
         project.setUp()

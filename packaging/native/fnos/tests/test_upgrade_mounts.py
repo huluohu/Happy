@@ -45,14 +45,12 @@ class UpgradeMounts(unittest.TestCase):
             snapshot = {q.name: q.read_bytes() for q in saved.iterdir()}
             marker = app / "happy-lifecycle" / "worker.stopped"
             original = marker.stat()
-            mount, vfs, access = p.fd_mount_id, os.fstatvfs, os.access
+            retained = ns["retained_mounts"]
+            vfs, access = os.fstatvfs, os.access
 
             def fresh(*a, **kw):
                 nonlocal calls
-                # Exercise real release and backing checks. Model mount
-                # responses only in the separate writable-role readback.
-                with patch.object(p, "fd_mount_id", mount):
-                    draft = proposal(*a, **kw)
+                draft = proposal(*a, **kw)
                 calls += 1
                 return draft
 
@@ -74,12 +72,18 @@ class UpgradeMounts(unittest.TestCase):
                     return False
                 return access(path, mode, **kw)
 
+            def writable_mounts(*a, **kw):
+                # Substitute only the two data-role observations under test.
+                # The private state and original review retain their actual mounts.
+                with patch.object(p, "fd_mount_id", identity), patch("os.fstatvfs", flags), \
+                        patch("os.access", allowed):
+                    return retained(*a, **kw)
+
             for affected in (app, files):
                 for case in ("stable", "rebind", "readonly", "denied"):
                     calls = 0
-                    with self.subTest(role=affected.name, case=case), patch.dict(ns, proposal=fresh), \
-                            patch.object(p, "fd_mount_id", identity), patch("os.fstatvfs", flags), \
-                            patch("os.access", allowed):
+                    with self.subTest(role=affected.name, case=case), \
+                            patch.dict(ns, proposal=fresh, retained_mounts=writable_mounts):
                         if case == "stable":
                             receipt = setup(*check)
                             self.assertTrue(receipt["stopped"] and receipt["separateWritableMounts"])
