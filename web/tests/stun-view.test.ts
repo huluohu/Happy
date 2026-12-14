@@ -327,10 +327,10 @@ test("actual result callback cannot reverify after config changes, leave-return,
 });
 
 test("STUN receipt cannot settle a different binding service with the same job and plan IDs", async (t) => {
-  const original = { ...job, service: config.name, status: "unknown", code: "interrupted" };
+  const original = { ...job, service: config.name, status: "unknown", code: "interrupted", digest: "d".repeat(64), version: 2 };
   const calls: unknown[][] = [];
   let returnedService = "different-owned-service";
-  const receipt = { ...job, status: "succeeded" };
+  const receipt = { ...job, status: "succeeded", digest: original.digest, version: 2 };
   const requestReceipt = async (...args: unknown[]) => {
     calls.push(args);
     return { ...receipt, service: returnedService };
@@ -344,7 +344,7 @@ test("STUN receipt cannot settle a different binding service with the same job a
     state: { version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
       services: [config], jobs: [original] },
     active: true, blocked: false,
-    recovery: { plan: { id: "plan-local", operation: "stun.binding", version: 2,
+    recovery: { plan: { id: "plan-local", operation: "stun.binding", version: 2, digest: original.digest,
       before: null, after: config, expires: "2030-01-01T00:00:00Z" },
       key: "original", jobId: "job-local" },
     onRecovery: (value: unknown) => recoveries.push(value),
@@ -384,8 +384,8 @@ test("STUN history labels the exact service recorded on each observation", async
 test("explicit STUN receipt immediately supersedes an older running history row", async (t) => {
   for (const restored of [false, true]) {
     await t.test(restored ? "same-owner restored job" : "ordinary history", async (t) => {
-      const original = { ...job, service: config.name, status: "running", stun: undefined };
-      const terminal = { ...job, service: config.name, status: "succeeded" };
+      const original = { ...job, service: config.name, status: "running", stun: undefined, digest: "d".repeat(64), version: 2 };
+      const terminal = { ...job, service: config.name, status: "succeeded", digest: original.digest, version: 2 };
       const lookups: string[] = [];
       let answer = { ...terminal, service: "another-owned-check" };
       const h = harness(async (path, body) => {
@@ -402,7 +402,7 @@ test("explicit STUN receipt immediately supersedes an older running history row"
         state: { version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
           services: [config], jobs: [original] },
         active: true, blocked: false,
-        recovery: restored ? { plan: { id: original.planId, operation: "stun.binding",
+        recovery: restored ? { plan: { id: original.planId, operation: "stun.binding", digest: original.digest,
           version: 2, before: null, after: config, expires: "2020-01-01T00:00:00Z" },
           key: "owned-original", jobId: original.id } : null,
         onRefresh: () => { refreshes++; }, // deliberately do not replace stale state
@@ -974,7 +974,7 @@ test("STUN submissions require a definite rejection or non-dispatch before fresh
         if (failure === "observed-job" || failure === "queued-observed")
           mounted.props.state.jobs = [
             {
-              id: "seen",
+              id: "seen", digest: "d".repeat(64), version: 2,
               planId: "review-1",
               service: config.name,
               status: "running",
@@ -1017,7 +1017,7 @@ test("STUN submissions require a definite rejection or non-dispatch before fresh
 test("STUN shows an exact submitted receipt before history catches up, without launching another probe", async (t) => {
   for (const outcome of ["succeeded", "timeout", "sessionStamp", "ownerStamp", "identityVersion"] as const) {
     await t.test(outcome, async (t) => {
-      const original = { ...job, service: config.name };
+      const original = { ...job, service: config.name, digest: "d".repeat(64), version: 2 };
       const terminal = outcome !== "timeout"
         ? original
         : { ...original, status: "failed", code: "stun_timeout", stun: undefined };
@@ -1043,7 +1043,7 @@ test("STUN shows an exact submitted receipt before history catches up, without l
           services: [config], jobs: [],
         },
         recovery: {
-          plan: { id: job.planId, operation: job.operation, version: 2,
+          plan: { id: job.planId, operation: job.operation, version: 2, digest: original.digest,
             before: null, after: config, expires: "2020-01-01T00:00:00Z" },
           key: "owned-original", jobId: job.id,
         },
@@ -1152,10 +1152,10 @@ test("a queued STUN recheck must still be approved at dispatch, not merely at cl
         calls.push(path);
         if (path === "stun/probe-preview")
           return {
-            version: 2, identityVersion: 1, id: job.planId, operation: job.operation,
+            version: 2, identityVersion: 1, id: job.planId, operation: job.operation, digest: "d".repeat(64),
             before: config, after: config, expires: new Date(until).toISOString(),
           };
-        if (path === "stun/probe-execute") return { ...job, service: config.name };
+        if (path === "stun/probe-execute") return { ...job, service: config.name, digest: "d".repeat(64), version: 2 };
         assert.fail(path);
       }, async (action, current) => {
         if (calls.length) await wait.promise;
@@ -1190,7 +1190,7 @@ test("a queued STUN recheck must still be approved at dispatch, not merely at cl
       if (change === "edited") mounted.props.state.services[0].stun.timeoutMs = 2000;
       if (change === "blocked") mounted.props.blocked = true;
       if (change === "observed")
-        mounted.props.state.jobs = [{ ...job, service: config.name, status: "running", stun: undefined }];
+        mounted.props.state.jobs = [{ ...job, service: config.name, status: "running", stun: undefined, digest: "d".repeat(64), version: 2 }];
       await flush();
       wait.resolve();
       await pending;
@@ -2976,3 +2976,49 @@ test("STUN automatic receipt budget stops without releasing the original job", a
     });
   }
 });
+
+for (const fault of ["digest", "version", "interrupted", "missing digest"]) {
+  test("STUN readback keeps the submitted profile on " + fault + " mismatch", async (t) => {
+    const plan = {
+      id: "1".repeat(48), digest: "d".repeat(64), operation: job.operation,
+      version: 2, before: config, after: config, expires: "2020-01-01T00:00:00Z",
+    };
+    const original = {
+      ...job, id: "2".repeat(48), planId: plan.id, service: config.name,
+      digest: plan.digest, version: plan.version, status: "unknown",
+      code: "interrupted", stun: undefined,
+    };
+    const exact = { ...original, status: "succeeded", code: undefined, stun: job.stun };
+    const other = fault === "interrupted" ? { ...original, digest: "e".repeat(64) } :
+      fault === "version" ? { ...exact, version: 3 } :
+      { ...exact, digest: fault === "digest" ? "e".repeat(64) : undefined };
+    const calls: string[] = [];
+    const host = harness(async (path, body) => {
+      calls.push(path);
+      assert.equal(body.jobId, original.id);
+      return calls.length === 1 ? other : exact;
+    }, undefined, { components: ["./ConfigurationReview.vue"] });
+    const recoveries: unknown[] = [];
+    const mounted = host.mount("StunView.vue", {
+      locale: "en", active: true, blocked: false,
+      state: {
+        version: 3, identityVersion: 1, canWrite: true, writeBlocked: false,
+        sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
+        services: [{ ...config, stun: { ...config.stun, timeoutMs: 2000 } }],
+        jobs: fault === "interrupted" ? [original] : [],
+      },
+      recovery: { plan, key: "original", jobId: original.id },
+      onRecovery: (value: unknown) => recoveries.push(value),
+    });
+    t.after(() => mounted.app.unmount());
+    await flush();
+    await click(host.id("stun-receipt"));
+    assert.ok(!recoveries.includes(null));
+    assert.ok(!host.nodes().some((n) => n.text?.includes(job.stun.mapped)));
+    assert.ok(!host.nodes().some((n) => n.props["data-stun-acknowledge"] === original.id));
+    await click(host.id("stun-receipt"));
+    assert.ok(recoveries.includes(null));
+    assert.ok(host.nodes().some((n) => n.text?.includes(job.stun.mapped)));
+    assert.deepEqual(calls, ["stun/probe-result", "stun/probe-result"]);
+  });
+}

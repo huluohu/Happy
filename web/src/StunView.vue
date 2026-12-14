@@ -477,14 +477,27 @@ async function prepare(s?: Spec) {
     if (alive) busy.value = false;
   }
 }
+// Probe jobs keep the reviewed version and digest, including after a
+// configuration change. Neither a newer route nor a stale receipt can
+// complete or acknowledge the submitted observation.
+function matchesProbe(plan: Plan, j: Job) {
+  return (
+    j.operation === "stun.binding" &&
+    j.planId === plan.id &&
+    Number.isSafeInteger(plan.version) &&
+    j.service === plan.after.name &&
+    /^[0-9a-f]{64}$/.test(plan.digest) &&
+    j.digest === plan.digest &&
+    j.version === plan.version
+  );
+}
 function accept(j: Job) {
   if (
     !approval.plan ||
     !j.id ||
     j.planId !== approval.plan.id ||
     j.operation !== approval.plan.operation ||
-    (j.operation === "stun.binding" &&
-      j.service !== approval.plan.after.name) ||
+    (j.operation === "stun.binding" && !matchesProbe(approval.plan, j)) ||
     (approval.jobId && approval.jobId !== j.id)
   )
     return;
@@ -804,6 +817,11 @@ async function check(job?: Job, stillRequested?: () => boolean) {
         earlyRun.value = null;
       if (j.id !== id) throw new Error("outcome_unknown");
       const original = props.state.jobs.find((item) => item.id === id);
+      const plan = approval.plan;
+      if (approval.submitted && plan?.operation === "stun.binding" &&
+          (id === approval.jobId || j.planId === plan.id) &&
+          (!matchesProbe(plan, j) || (original && !matchesProbe(plan, original))))
+        throw new Error("outcome_unknown");
       if (original) {
         approval.verifyUnknown(original, j);
         if (
