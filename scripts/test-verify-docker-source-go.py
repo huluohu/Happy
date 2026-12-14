@@ -33,7 +33,7 @@ def tar(files, mode=0o644):
     return stream.getvalue()
 
 
-def fixture(fault='', *, attachments=False, wrapped=True):
+def fixture(fault='', *, attachments=False, wrapped=True, interleaved=False):
     files = {'oci-layout': b'{"imageLayoutVersion":"1.0.0"}'}
     rows, pins = [], {}
 
@@ -77,6 +77,9 @@ def fixture(fault='', *, attachments=False, wrapped=True):
             entry['annotations'] = {'vnd.docker.reference.type':'attestation-manifest',
                                     'vnd.docker.reference.digest':'wrong' if fault=='subject' else target['digest']}
             rows.append(entry)
+    if interleaved:
+        assert attachments and len(rows) == 4
+        rows[:] = [rows[2], rows[1], rows[3], rows[0]]
     index = encoded(dict(schemaVersion=2, manifests=rows))
     files['index.json'] = encoded(dict(schemaVersion=2, manifests=[desc(tool['INDEX'], index)])) if wrapped else index
     if fault == 'digest':
@@ -95,6 +98,12 @@ class Receipt(unittest.TestCase):
                 raw, pins = fixture(wrapped=wrapped, attachments=attachments)
                 with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
                     tool['check'](archive, labels, pins)
+
+    def test_metadata_order_does_not_choose_runnable_platforms(self):
+        for wrapped in (True, False):
+            raw, pins = fixture(attachments=True, wrapped=wrapped, interleaved=True)
+            with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+                tool['check'](archive, labels, pins)
 
     def test_pair_disagreement(self):
         for fault in (*labels, 'elf', 'user', 'diff', 'duplicate', 'subject', 'digest', 'extra', 'path'):

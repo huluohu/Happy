@@ -80,13 +80,16 @@ def check(archive, labels, pins):
         need('platform' not in rows[0], 'platform-specific wrapper')
         rows = index(descriptor(rows[0], INDEX))
     seen, images, attachments = set(), set(), set()
-    for row in rows:
+    # Validate runnable manifests before checking the metadata that names them.
+    # An OCI index may interleave these entries; order does not grant trust.
+    metadata_platform = {'os': 'unknown', 'architecture': 'unknown'}
+    for row in sorted(rows, key=lambda entry: entry['platform'] == metadata_platform):
         platform = row['platform']
         arch = platform['architecture']
         manifest = document(descriptor(row, MANIFEST), MANIFEST)
         layers = manifest['layers']
         need(isinstance(layers, list) and 0 < len(layers) <= 128, 'bad layer count')
-        if platform == {'os': 'unknown', 'architecture': 'unknown'}:
+        if platform == metadata_platform:
             # BuildKit can append one non-runnable attestation per target.
             annotations = row['annotations']
             target = annotations['vnd.docker.reference.digest']
@@ -114,7 +117,7 @@ def check(archive, labels, pins):
                     need(hashlib.file_digest(stream, 'sha256').hexdigest() == item['digest'][7:], 'attachment digest')
             continue
 
-        need(arch in pins and arch not in seen and not attachments and platform.get('os') == 'linux'
+        need(arch in pins and arch not in seen and platform.get('os') == 'linux'
              and 'vnd.docker.reference.type' not in row.get('annotations', {})
              and platform.get('variant', '') in (('', 'v8') if arch == 'arm64' else ('', 'v1'))
              and not {'subject', 'artifactType'}.intersection(manifest), 'wrong platform or image')
