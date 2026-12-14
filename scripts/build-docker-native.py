@@ -301,6 +301,15 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
     def private_member(path, flags):
         return os.open(path, flags, 0o600)
 
+    def check_private(paths):
+        # Match received_docker's private file contract, including when the
+        # archived bytes still hash correctly. Never repair permissions here.
+        for path in paths:
+            info = path.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600,
+                    'private Docker handoff required')
+
     output.mkdir(mode=0o700)
     rows = []
     for arch, product in products.items():
@@ -327,6 +336,8 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
         for row in rows:
             verify_pair_member(row, plan['source'], source['sourceDateEpoch'])
     if publish is not None:
+        members = [Path(row['path']) for row in rows]
+        check_private(members)
         for row in rows:
             row['path'] = str(publish / Path(row['path']).name)
     result = dict(source=revision, tree=source['sourceTree'], artifacts=rows,
@@ -344,6 +355,7 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
             info = path.lstat()
             require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == len(expected)
                     and path.read_bytes() == expected, 'OCI handoff receipt changed' if oci_layout else 'Docker handoff receipt changed')
+        check_private([*members, output / 'docker-pair.json'])
     return result
 
 

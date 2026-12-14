@@ -491,6 +491,35 @@ class NativeDistribution(unittest.TestCase):
         self.check_private_transfer(oci=True, mask=0o002)
 
     @linux_oci
+    def test_pair_refuses_changed_archive_mode_during_second_build(self):
+        out = self.root / 'bin/packages/happy-docker-v1'
+        with self.assertRaisesRegex(ValueError, 'private Docker handoff'):
+            self.export(on_arm=lambda first: first.chmod(0o644))
+        self.assertFalse(out.exists())
+        self.assertFalse(list(out.parent.glob('.happy-pair-*')))
+
+    @linux_oci
+    def test_pair_rechecks_private_modes_after_serialization(self):
+        dump = json.dump
+        for name in ('happy-linux-amd64.tar', 'happy-linux-arm64.tar', 'docker-pair.json'):
+            def changed(value, stream, **kwargs):
+                dump(value, stream, **kwargs)
+                if Path(stream.name).name == 'docker-pair.json':
+                    Path(stream.name).with_name(name).chmod(0o400)
+
+            with self.subTest(name=name), patch.object(json, 'dump', changed):
+                fixture = NativeDistribution()
+                fixture.setUp()
+                try:
+                    out = fixture.root / 'bin/packages/happy-docker-v1'
+                    with self.assertRaisesRegex(ValueError, 'private Docker handoff'):
+                        fixture.export()
+                    self.assertFalse(out.exists())
+                    self.assertFalse(list(out.parent.glob('.happy-pair-*')))
+                finally:
+                    fixture.doCleanups()
+
+    @linux_oci
     def test_private_transfer_never_replaces_existing_receipt(self):
         held = []
 
