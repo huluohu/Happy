@@ -884,6 +884,42 @@ There is no automatic cleanup or rollback. `prepared-inactive-cold-v2`
 is a confirmed pair of offline copies, not active registration or recovery
 of a running service.
 
+### Replace just a lost inactive V2 media copy
+
+If a journaled store candidate was lost but the original application
+candidate is still named `happy-app.inactive`, do **not** rerun preparation
+against that occupied directory. Keep Happy stopped and use the package
+account outside callbacks. Use an independently reviewed source checkout
+whose `backup-pair.py` is the exact reviewed tool that staged the pair.
+Keep the original private backup, checkpoint and independent pins. Only
+use a **new empty** 0700 parent on another filesystem, outside installed
+data. Independently approve encryption, physical separation and custody
+before allowing plaintext output. Pin the new parent by decimal
+`DEV:INO:MOUNT_ID` in the same mount namespace, and the surviving app
+child by `DEV:INO`. Supply the old store **parent** name as recorded, not
+a mounted replacement. The tool does not open that path.
+
+```sh
+/usr/bin/python3 -IBS scripts/rebuild-dsm-inactive-store.py \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --pair "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$V2_RECEIPT_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --journal "$JOURNAL" --journal-id "$JOURNAL_ID" --journal-sha256 "$JOURNAL_SHA256" \
+  --app "$APP_PARENT" --app-id "$APP_PARENT_ID" --app-child-id "$APP_CHILD_ID" \
+  --lost-store "$OLD_STORE_PARENT" --new-store "$NEW_STORE_PARENT" \
+  --new-store-id "$NEW_DEV_INO_MOUNT" --confirm owner-approved-encrypted-inactive-store-only
+```
+
+`rebuilt-inactive-store-only DEV:INO` identifies the new
+`happy-store.inactive` child. The tool rereads the original private app
+and both archives but copies only the V2 inventory from `media.tar`.
+It cannot prove the lost copy was ever published. For byte comparison,
+use `verify-cold-v2` with the surviving and new parents and their
+`DEV:INO` IDs. The old journal does not apply to this pair. No catalog
+validation, registration change, service restoration or launch approval.
+On uncertainty preserve all evidence, including any
+`.happy-store.incomplete` or final child. Never retry in place.
+
 ### Read-only restore preflight
 
 Use only on the same stopped installation, after separately withdrawing its
