@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -465,6 +466,7 @@ fi
         # Run actual custody checks against disposable files, not production paths.
         source = SCRIPT.read_text().replace("/usr/sbin/happy", "$root/program")
         source = source.replace("/mnt/happy-data", "$root")
+        source = source.replace("/mnt/happy-user-files", "$root/files")
         shell = r"""
 root=$1
 files=$2
@@ -475,6 +477,7 @@ happy_mode() {
     case "$1" in
         "$root/program"|"$root") echo 0:0:755 ;;
         "$root/state") echo 230:231:700 ;;
+        "$root/files"|"$root/files/private-files-v1") command stat -c '230:231:%a' "$1" ;;
         *) return 1 ;;
     esac
 }
@@ -502,8 +505,11 @@ happy_split_uci() {
     if [ -n "$files" ]; then echo "split $app $files"
     else echo "legacy mounted $app"; fi
 }
-happy_mounted_custody() { echo '31 8:1 /dev/vda'; }
-happy_user_disk_custody() { echo '32 8:2 /dev/vdb'; }
+happy_mounted_custody() {
+    if [ "$2" = "$root/files" ]; then echo '32 8:2 /dev/vdb'
+    else echo '31 8:1 /dev/vda'; fi
+}
+happy_mounted_rw_ext4() { happy_mounted_custody "$@"; }
 happy_timeout() { return 0; }
 stop() { echo stop; }
 start() { echo start; }
@@ -527,6 +533,10 @@ restart
                 self.assertEqual((got.returncode, got.stdout), (0, "stop\nstart\n") if want else (1, ""),
                                  got.stderr)
 
+            mount = root / "files"
+            mount.mkdir(mode=0o700)
+            library = mount / "private-files-v1"
+            index = library / "index.json"
             registration = state / "file-folders-enrolled-v1.json"
             check(True, "")  # Legacy mounted deployment has no split requirement.
             with self.subTest(reason="missing"):
@@ -541,6 +551,51 @@ restart
             with self.subTest(reason="mode"):
                 check(False)
             registration.chmod(0o600)
+            with self.subTest(reason="no library"):
+                check(False)
+            self.assertFalse(library.exists())
+            library.mkdir(mode=0o700)
+            with self.subTest(reason="missing index"):
+                check(False)
+            self.assertFalse(index.exists())
+            index.touch(mode=0o600)
+            with self.subTest(reason="zero bytes"):
+                check(False)
+            # Empty enrolled schema 3, as in initial_folder_reader_test.go.
+            empty = json.dumps({
+                "schema": 3,
+                "binding": {"ownerId": "a"*64, "ownerEpoch": "b"*64,
+                            "storeId": "fs-"+"0"*31+"1", "mediaIncarnation": "mi-"+"c"*32},
+                "generation": 1, "catalogVersion": 0,
+                "current": {"files": [], "stages": [], "intents": [], "receipts": []},
+                "namespace": {"root": {"id": "root", "revision": 1}, "folders": [], "placements": []},
+            }, separators=(",", ":")).encode()
+            index.write_bytes(empty)
+            check(True)
+            for path, mode, restored in ((index, 0o644, 0o600), (library, 0o755, 0o700)):
+                path.chmod(mode)
+                with self.subTest(permissions=path.name):
+                    check(False)
+                path.chmod(restored)
+                saved = path.with_name("saved")
+                path.rename(saved)
+                path.symlink_to(saved)
+                with self.subTest(link=path.name):
+                    check(False)
+                path.unlink()
+                saved.rename(path)
+            alias = mount / "alias"
+            os.link(index, alias)
+            with self.subTest(reason="shared index"):
+                check(False)
+            alias.unlink()
+            self.assertEqual(index.read_bytes(), empty)
+            with index.open("r+b") as stream:
+                for size in (2097152, 2097153):
+                    stream.truncate(size)
+                    with self.subTest(index_bytes=size):
+                        check(size == 2097152)
+                stream.truncate(len(empty))
             check(True)
             # Only the envelope is checked here. Happy decodes the record.
             for size in (0, 1, 4096, 4097):

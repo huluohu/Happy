@@ -96,27 +96,29 @@ happy_block_reports_uuid() {
 }
 
 happy_block_mount_stamp() {
-	local stamp reported major minor dev ino
+	local stamp pair maj min dev ino
 	stamp="$(stat -c '%t:%T:%d:%i' "$1" 2>/dev/null)" || return 1
-	reported="${stamp%:*:*}"
+	pair="${stamp%:*:*}"
 	dev="${stamp#*:*:}"
 	dev="${dev%:*}"
 	ino="${stamp##*:}"
 	case "$dev" in ''|*[!0-9]*) return 1 ;; esac
 	case "$ino" in ''|0|*[!0-9]*) return 1 ;; esac
-	[ "$stamp" = "$reported:$dev:$ino" ] || return 1
-	major="${reported%:*}"
-	minor="${reported#*:}"
-	[ "$reported" = "$major:$minor" ] || return 1
-	case "$major" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
-	case "$minor" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
-	[ "${#major}" -le 8 ] && [ "${#minor}" -le 8 ] || return 1
-	[ "$(printf '%d:%d' "0x$major" "0x$minor")" = "$2" ] || return 1
+	[ "$stamp" = "$pair:$dev:$ino" ] || return 1
+	maj="${pair%:*}"
+	min="${pair#*:}"
+	[ "$pair" = "$maj:$min" ] || return 1
+	case "$maj" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+	case "$min" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+	[ "${#maj}" -le 8 ] && [ "${#min}" -le 8 ] || return 1
+	[ "$(printf '%d:%d' "0x$maj" "0x$min")" = "$2" ] || return 1
 	printf '%s\n' "$stamp"
 }
 
+happy_mount() { happy_mounted_rw_ext4 /proc/self/mountinfo "$@"; }
+
 happy_mounted_custody() {
-	local mounted source info device target="${2:-/mnt/happy-data}" child node
+	local vol source info dev target="${2:-/mnt/happy-data}" child node
 	happy_root_directory /mnt || return 1
 	case "$target" in
 		/mnt/happy-data)
@@ -129,18 +131,18 @@ happy_mounted_custody() {
 			;;
 		*) return 1 ;;
 	esac
-	mounted="$(happy_mounted_rw_ext4 /proc/self/mountinfo "$target" "$child")" || return 1
-	source="${mounted##* }"
-	device="${mounted% *}"
-	device="${device#* }"
+	vol="$(happy_mount "$target" "$child")" || return 1
+	source="${vol##* }"
+	dev="${vol% *}"
+	dev="${dev#* }"
 	[ -b "$source" ] && [ ! -L "$source" ] && [ -x /sbin/block ] || return 1
-	node="$(happy_block_mount_stamp "$source" "$device")" || return 1
+	node="$(happy_block_mount_stamp "$source" "$dev")" || return 1
 	info="$(/sbin/block info "$source" 2>/dev/null)" || return 1
 	happy_block_reports_uuid "$source" "$1" "$info" || return 1
 	[ -b "$source" ] && [ ! -L "$source" ] &&
-		[ "$(happy_block_mount_stamp "$source" "$device")" = "$node" ] || return 1
-	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo "$target" "$child")" = "$mounted" ] || return 1
-	printf '%s\n' "$mounted"
+		[ "$(happy_block_mount_stamp "$source" "$dev")" = "$node" ] || return 1
+	[ "$(happy_mount "$target" "$child")" = "$vol" ] || return 1
+	printf '%s\n' "$vol"
 }
 
 happy_ids() {
@@ -148,28 +150,36 @@ happy_ids() {
 }
 
 happy_user_disk_custody() {
-	local ad fd vol uid gid uf=/mnt/happy-user-files
+	local ad fd vol uid gid d uf=/mnt/happy-user-files
 	vol="$(happy_mounted_custody "$2" "$uf")" || return 1
 	ad="${1#* }"; ad="${ad% *}"
 	fd="${vol#* }"; fd="${fd% *}"
 	[ -n "$ad" ] && [ -n "$fd" ] && [ "$ad" != "$fd" ] &&
 		[ "${1##* }" != "${vol##* }" ] || return 1
 	happy_ids || return 1
-	[ "$(happy_mode "$uf")" = "$uid:$gid:700" ] || return 1
-	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo /mnt/happy-data /mnt/happy-data/state)" = "$1" ] &&
-		[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo "$uf" "$uf")" = "$vol" ] || return 1
+	d=$uf/private-files-v1
+	happy_private_dir "$uf" && happy_private_dir "$d" &&
+		happy_private_regular "$d/index.json" "$uid" "$gid" || return 1
+	[ "$(happy_mount)" = "$1" ] &&
+		[ "$(happy_mount "$uf" "$uf")" = "$vol" ] || return 1
 	printf '%s\n' "$vol"
+}
+
+happy_private_dir() {
+	[ -d "$1" ] && [ ! -L "$1" ] && [ "$(happy_mode "$1")" = "$uid:$gid:700" ]
 }
 
 happy_private_regular() {
 	[ -f "$1" ] && [ ! -L "$1" ] || return 1
 	[ "$(stat -c '%u:%g:%a:%h' "$1" 2>/dev/null)" = "$2:$3:600:1" ] || return 1
+	local n max
 	case "$1" in
-		*/file-folders-enrolled-v1.json)
-			local n
-			n=$(stat -c %s "$1") || return 1
-			[ "$n" -gt 0 ] && [ "$n" -le 4096 ] ;;
+		*/file-folders-enrolled-v1.json) max=4096 ;;
+		*/index.json) max=2097152 ;;
+		*) return 0 ;;
 	esac
+	n=$(stat -c %s "$1") || return 1
+	[ "$n" -gt 0 ] && [ "$n" -le "$max" ]
 }
 
 happy_account_ids_are_dedicated() {
@@ -212,8 +222,7 @@ happy_service_custody() {
 	[ "$group" = happy ] || return 1
 	happy_account_ids_are_dedicated "$uid" "$gid" /etc/passwd /etc/group "$files_uuid" || return 1
 	happy_root_directory "${data%/state}" || return 1
-	[ -d "$data" ] && [ ! -L "$data" ] || return 1
-	[ "$(happy_mode "$data")" = "$uid:$gid:700" ] || return 1
+	happy_private_dir "$data" || return 1
 
 	mark="$data/state.json.identity-required"
 	for file in "$data/state.json" "$mark" "$data/password-policy.json" ${files_uuid:+"$data/file-folders-enrolled-v1.json"}; do
