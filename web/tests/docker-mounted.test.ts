@@ -1511,3 +1511,191 @@ for (const action of ["execute", "cancel"] as const) {
     assert.equal(x.calls.filter((c) => c.action === "preview").length, 1);
   });
 }
+
+for (const outcome of [
+  "start",
+  "stop",
+  "still running",
+  "unknown",
+  "failed",
+  "already complete",
+  "wrong status",
+  "wrong job",
+  "changed before",
+  "wrong time",
+  "wrong owner",
+  "lost",
+  "late session",
+]) {
+  test(
+    "Docker reopened history checks only the original receipt: " + outcome,
+    async (t) => {
+      const terminal = structuredClone(
+        outcome === "stop"
+          ? golden.stopReceipt
+          : outcome === "failed"
+            ? golden.failedReceipt
+            : outcome === "unknown"
+              ? golden.unknownReceipt
+              : golden.startReceipt,
+      );
+      const old = structuredClone(terminal);
+      if (outcome !== "already complete") {
+        delete old.after;
+        delete old.job.code;
+        old.job.status = "running";
+      }
+      const { id, planId, digest } = old.job;
+      const status = (r: any) => ({
+        ...golden.configured,
+        descriptor: {
+          ...golden.configured.descriptor,
+          ownerId: r.job.actor,
+          binding: r.before.binding,
+        },
+        version: r.moduleVersion,
+        blocked: r.job.status === "unknown",
+        receipts: [r],
+      });
+      const options: any = {
+        statusReply: status(old),
+        receiptReply: structuredClone(terminal),
+        authority: true,
+      };
+      const x = setup(options);
+      t.after(() => x.view.app.unmount());
+      await flush();
+      const has = (id: string) => x.host.nodes().some((n) => n.props.id === id);
+      const check = x.host.id("docker-history-check-" + id).props.onClick;
+      const detail = "docker-history-proof-" + id;
+      assert.ok(!has(detail));
+      if (outcome === "still running") options.receiptReply = old;
+      if (outcome === "wrong job") options.receiptReply.job.id = "e".repeat(48);
+      if (outcome === "changed before")
+        options.receiptReply.before.stateSHA256 = "f".repeat(64);
+      if (outcome === "wrong time")
+        options.receiptReply.job.at = "2026-11-20T12:00:00Z";
+      if (outcome === "wrong owner")
+        options.receiptReply.job.actor = "e".repeat(64);
+      if (outcome === "lost") options.receiptFail = true;
+      if (outcome !== "wrong status") options.statusReply = status(terminal);
+      const flight = check();
+      if (outcome === "late session")
+        x.setCurrent({ ...x.context, sessionStamp: "4".repeat(64) });
+      await flight;
+      await flush();
+      assert.deepEqual(structuredClone(x.calls[1].body), { planId, digest });
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["start", "stop", "unknown", "failed", "wrong status"].includes(outcome)
+          ? ["status", "receipt", "status"]
+          : ["status", "receipt"],
+      );
+      const proven = [
+        "start",
+        "stop",
+        "already complete",
+        "still running",
+        "failed",
+      ].includes(outcome);
+      assert.equal(has(detail), proven);
+      assert.equal(has("docker-durable-checked-" + id), outcome === "unknown");
+      if (proven) {
+        const proof = x.host.id(detail);
+        const lines = x.host
+          .nodes()
+          .filter((n) => proof.contains(n))
+          .map((n) => n.text)
+          .join(" ");
+        assert.ok(lines.includes(old.before.observedAt));
+        assert.ok(lines.includes("Before action"));
+        if (terminal.after)
+          assert.equal(
+            lines.includes(terminal.after.observedAt),
+            outcome !== "still running",
+          );
+      }
+      assert.equal(has("docker-observation"), false);
+      assert.equal(x.host.id("docker-preview").props.disabled, true);
+      assert.deepEqual(x.events, []);
+      assert.deepEqual(x.settled, []);
+      if (outcome === "start" || outcome === "stop") {
+        await check();
+        assert.equal(x.calls.length, 3);
+      }
+    },
+  );
+}
+
+test("Docker owner history rereads the complete status and retains the next running hold", async (t) => {
+  const { dockerManagementRequest, setExpectedSession } = await import(
+    "../src/api.ts"
+  );
+  const first = structuredClone(golden.startReceipt);
+  const running = (r: any) => {
+    const result = structuredClone(r);
+    delete result.after;
+    result.job.status = "running";
+    return result;
+  };
+  const x = setup({
+    statusReply: {
+      ...golden.configured,
+      version: 1,
+      receipts: [running(first)],
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  setExpectedSession(x.context.sessionStamp);
+  t.after(() => setExpectedSession(""));
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    calls.push(url);
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("X-Happy-Session"), x.context.sessionStamp);
+    assert.equal(headers.get("X-Happy-Owner"), x.context.ownerStamp);
+    assert.equal(init.method, "POST");
+    if (url === "/api/docker/receipt") {
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        planId: first.job.planId,
+        digest: first.job.digest,
+      });
+      return Response.json(first);
+    }
+    if (url === "/api/docker/inspect")
+      return Response.json(golden.stopReview.before);
+    assert.equal(url, "/api/docker/status");
+    return Response.json({
+      ...golden.configured,
+      version: 2,
+      receipts: [first, running(golden.stopReceipt)],
+    });
+  });
+  x.view.props.request = (
+    action: string,
+    body: unknown,
+    c: any,
+    signal: AbortSignal,
+    check: () => void,
+  ) =>
+    dockerManagementRequest("docker/" + action, body, c, signal, () => {
+      check();
+      return true;
+    });
+  await flush();
+  await x.host.id("docker-history-check-" + first.job.id).props.onClick();
+  await flush();
+  assert.ok(x.host.id("docker-history-proof-" + first.job.id));
+  await x.host.id("docker-inspect").props.onClick();
+  await flush();
+  assert.ok(x.host.id("docker-observation"));
+  assert.equal(x.host.id("docker-preview").props.disabled, true);
+  assert.deepEqual(calls, [
+    "/api/docker/receipt",
+    "/api/docker/status",
+    "/api/docker/inspect",
+  ]);
+  assert.deepEqual(x.events, []);
+  assert.deepEqual(x.settled, []);
+});

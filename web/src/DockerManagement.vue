@@ -336,6 +336,18 @@ function finish(a: ReturnType<typeof start>) {
 async function refresh() {
   if (!live(snapshot()) || busy.value) return;
   const a = start();
+  try {
+    await readStatus(a);
+  } catch {
+    if (current(a)) error.value = "failed";
+  } finally {
+    finish(a);
+  }
+}
+async function readStatus(
+  a: ReturnType<typeof start>,
+  expected?: DockerReceipt,
+) {
   checkedDurable.value = "";
   // Revoke the previous observation as soon as its replacement is requested.
   // Cancelling or losing that read cannot make the previous pins current again.
@@ -343,42 +355,41 @@ async function refresh() {
   clearObservation();
   review.value = null;
   reviewContext.value = null;
-  try {
-    const v = await props.request("status", {}, a.c, a.signal, () => check(a));
-    if (!current(a)) return;
-    const next = decodeDockerStatus(v);
-    if (
-      next.receipts.some(
-        (r) =>
-          r.job.version > a.c.configVersion ||
-          (next.descriptor && r.job.actor !== next.descriptor.ownerId),
-      ) ||
-      status.value?.receipts.some(
-        (old) =>
-          old.job.status === "running" &&
-          !next.receipts.some(
-            (r) => r.job.id === old.job.id && continuesRun(old, r),
-          ),
-      )
+  const v = await props.request("status", {}, a.c, a.signal, () => check(a));
+  if (!current(a)) return;
+  const next = decodeDockerStatus(v);
+  if (
+    (expected &&
+      (!status.value ||
+        next.version < status.value.version ||
+        (status.value.blocked && !next.blocked) ||
+        pending.value.some((e) => e.planId === expected.job.planId) ||
+        !next.receipts.some(
+          (row) => JSON.stringify(row) === JSON.stringify(expected),
+        ))) ||
+    next.receipts.some(
+      (r) =>
+        r.job.version > a.c.configVersion ||
+        (next.descriptor && r.job.actor !== next.descriptor.ownerId),
+    ) ||
+    status.value?.receipts.some(
+      (old) =>
+        old.job.status === "running" &&
+        !next.receipts.some(
+          (r) => r.job.id === old.job.id && continuesRun(old, r),
+        ),
     )
-      throw Error("docker_response_invalid");
-    status.value = next;
-    statusFresh.value = true;
-    // Preserve the operator's target label, not its previous observation.
-    const targets = status.value.descriptor?.targets ?? [];
-    selected.value =
-      targets.find((target) => target.Name === selected.value)?.Name ??
-      targets[0]?.Name ??
-      "";
-  } catch {
-    if (current(a)) {
-      // Keep the last known durable receipt visible, but never reuse a
-      // stale observation or approval after the operator's status read failed.
-      error.value = "failed";
-    }
-  } finally {
-    finish(a);
-  }
+  )
+    throw Error("docker_response_invalid");
+  status.value = next;
+  statusFresh.value = true;
+  // Preserve the operator's target label, not its previous observation.
+  const targets = status.value.descriptor?.targets ?? [];
+  selected.value =
+    targets.find((target) => target.Name === selected.value)?.Name ??
+    targets[0]?.Name ??
+    "";
+  if (expected) checkedDurable.value = expected.job.id;
 }
 async function inspect() {
   if (
@@ -506,12 +517,11 @@ async function preview() {
   }
 }
 async function checkDurableReceipt(original: DockerReceipt) {
-  if (
-    busy.value ||
-    !live(snapshot()) ||
-    !durableUnknown.value.includes(original)
-  )
-    return;
+  const eligible = () =>
+    original.job.status === "unknown"
+      ? durableUnknown.value.includes(original)
+      : !review.value && historyRows.value.includes(original);
+  if (busy.value || !live(snapshot()) || !eligible()) return;
   const a = start();
   checkedDurable.value = "";
   try {
@@ -523,12 +533,19 @@ async function checkDurableReceipt(original: DockerReceipt) {
         a.signal,
         () => {
           check(a);
-          if (!durableUnknown.value.includes(original))
-            throw Error("docker_context_changed");
+          if (!eligible()) throw Error("docker_context_changed");
         },
       ),
     );
-    if (!current(a) || !durableUnknown.value.includes(original)) return;
+    if (!current(a) || !eligible()) return;
+    if (original.job.status === "running" && fresh.job.status !== "running") {
+      if (!continuesRun(original, fresh))
+        throw Error("docker_receipt_unresolved");
+      // A single historical receipt must never lift the server-wide hold.
+      // Read the whole owner inventory and require that exact final result.
+      await readStatus(a, fresh);
+      return;
+    }
     // Use the closed decoder's stable projection to check every original
     // receipt field. This path never publishes a settlement or local evidence.
     if (JSON.stringify(fresh) !== JSON.stringify(original))
@@ -893,6 +910,36 @@ onUnmounted(() => {
           {{ t("observationContainer") }}:
           <code>{{ entry.before.containerId }}</code>
         </p>
+        <button
+          :id="'docker-history-check-' + entry.job.id"
+          :disabled="busy || !!review"
+          type="button"
+          @click="checkDurableReceipt(entry)"
+        >
+          {{ t("verify") }}
+        </button>
+        <dl
+          v-if="checkedDurable === entry.job.id"
+          :id="'docker-history-proof-' + entry.job.id"
+          role="status"
+        >
+          <dt>{{ t("receiptBefore") }}</dt>
+          <dd>
+            {{ t(entry.before.status) }} ·
+            <time :datetime="entry.before.observedAt">{{
+              entry.before.observedAt
+            }}</time>
+          </dd>
+          <template v-if="entry.after">
+            <dt>{{ t("receiptAfter") }}</dt>
+            <dd>
+              {{ t(entry.after.status) }} ·
+              <time :datetime="entry.after.observedAt">{{
+                entry.after.observedAt
+              }}</time>
+            </dd>
+          </template>
+        </dl>
       </div>
     </section>
     <ApprovalReview
