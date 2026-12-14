@@ -611,46 +611,49 @@ def verify_main(argv, *, indexes=False, apks_only=False, repositories=False):
         paths.extend(("ipk-amd64-host", "ipk-arm64-host", "ipk-public-key"))
     for name in values:
         parser.add_argument("--"+name, action=apk.STAGE.SingleInput, required=True, type=nonempty)
-    archive_reader = not indexes
-    if archive_reader:
-        parser.add_argument("--imagebuilder-release", choices=("25.12.6",), action=apk.STAGE.SingleInput,
-                            help="use both official --ARCH-imagebuilder archives instead of the APK hosts "
-                                 "(Linux x86-64, Python 3.14+ compression.zstd, executable /tmp); "
-                                 "both 24.10 hosts remain required for --verify")
-        paths.extend(("amd64-imagebuilder", "arm64-imagebuilder"))
+    parser.add_argument("--imagebuilder-release", choices=("25.12.6",), action=apk.STAGE.SingleInput,
+                        help="use both official --ARCH-imagebuilder archives instead of the APK hosts "
+                             "(Linux x86-64, Python 3.14+ compression.zstd, executable /tmp); "
+                             "combined modes still require both 24.10 hosts")
+    paths.extend(("amd64-imagebuilder", "arm64-imagebuilder"))
     for name in paths:
-        optional = archive_reader and name in ("amd64-host", "arm64-host", "amd64-imagebuilder", "arm64-imagebuilder")
+        optional = name in ("amd64-host", "arm64-host", "amd64-imagebuilder", "arm64-imagebuilder")
         parser.add_argument("--"+name, action=apk.STAGE.SingleInput, required=not optional,
                             type=lambda value: Path(nonempty(value)))
     args = parser.parse_args(argv)
     try:
-        if indexes:
-            for label, digest in build_indexes(args, apks_only=apks_only).items():
-                print("openwrt_index_sha256", label, digest)
-            return
         with ExitStack() as scope:
-            if archive_reader:
-                if args.imagebuilder_release or args.amd64_imagebuilder or args.arm64_imagebuilder:
-                    # Check every selected receipt before projecting tools.
-                    # The full reader independently pins and rechecks both sets.
-                    records = [(args.pair/"openwrt-pair.json", 32768, args.receipt_sha256)]
-                    if not apks_only:
-                        records.append((args.pair/"opkg-24.10/openwrt-ipk-pair.json", 8192, args.ipk_receipt_sha256))
-                    for record, limit, pin in records:
-                        native.require(record.is_absolute() and record.resolve(strict=True) == record
-                                       and record.lstat().st_nlink == 1 and apk.STAGE.SHA256.fullmatch(pin)
-                                       and hashlib.sha256(apk.STAGE.read_input(record, limit)).hexdigest() == pin,
-                                       "OpenWrt receipt differs")
-                    if not apks_only:
-                        dual = load("openwrt_ipks", HERE / "build-native-ipks.py")
-                        dual.independent_hosts(args.ipk_amd64_host, args.ipk_arm64_host)
-                elif not args.amd64_host or not args.arm64_host:
-                    parser.error("provide two hosts or select both official archives")
-                _official_hosts(vars(args), scope)
-            if repositories:
+            if args.imagebuilder_release or args.amd64_imagebuilder or args.arm64_imagebuilder:
+                # Check every selected receipt before projecting tools.
+                # The full reader independently pins and rechecks both sets.
+                if indexes:
+                    for archive in (args.amd64_imagebuilder, args.arm64_imagebuilder):
+                        native.require(archive and not args.index_signing_key.samefile(archive),
+                                       "Use a separate signing path")
+                records = [(args.pair/"openwrt-pair.json", 32768, args.receipt_sha256)]
+                if not apks_only:
+                    records.append((args.pair/"opkg-24.10/openwrt-ipk-pair.json", 8192, args.ipk_receipt_sha256))
+                for record, limit, pin in records:
+                    native.require(record.is_absolute() and record.resolve(strict=True) == record
+                                   and record.lstat().st_nlink == 1 and apk.STAGE.SHA256.fullmatch(pin)
+                                   and hashlib.sha256(apk.STAGE.read_input(record, limit)).hexdigest() == pin,
+                                   "OpenWrt receipt differs")
+                if not apks_only:
+                    dual = load("openwrt_ipks", HERE / "build-native-ipks.py")
+                    dual.independent_hosts(args.ipk_amd64_host, args.ipk_arm64_host)
+            elif not args.amd64_host or not args.arm64_host:
+                parser.error("provide two hosts or select both official archives")
+            _official_hosts(vars(args), scope)
+            if indexes:
+                hashes = build_indexes(args, apks_only=apks_only)
+            elif repositories:
                 apk_pin, hashes = verify_indexes(args)
             else:
                 apk_pin, ipk_pin = verify(args, apks_only=apks_only)
+        if indexes:
+            for label, digest in hashes.items():
+                print("openwrt_index_sha256", label, digest)
+            return
         print("verified_openwrt_pair_sha256", apk_pin)
         if repositories:
             for label, digest in hashes.items():

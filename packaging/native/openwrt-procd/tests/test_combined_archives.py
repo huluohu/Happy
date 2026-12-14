@@ -8,6 +8,75 @@ import test_native_apks as native
 
 
 class CombinedArchives(unittest.TestCase):
+    def test_official_apk_index_build(self):
+        self.check_indexes(apks_only=True)
+
+    def test_official_combined_index_build(self):
+        self.check_indexes(apks_only=False)
+
+    def check_indexes(self, *, apks_only):
+        fixture = native.NativeAPKs()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        original = fixture.indexes(apks_only=apks_only)
+        mode = "--build-apk-indexes" if apks_only else "--build-indexes"
+        pair = native.pair
+        select = dict(original, imagebuilder_release="25.12.6")
+        pins = {}
+        for arch, (name, _) in pair.OFFICIAL.items():
+            del select[arch+"_host"]
+            data = native.APKPairCLI().image_tar(arch)
+            source = fixture.root/name
+            source.write_bytes(data)
+            pins[arch] = name, hashlib.sha256(data).hexdigest()
+            select[arch+"_imagebuilder"] = source
+        project = pair._official_hosts
+        seen = []
+
+        def capture(options, scope):
+            project(options, scope)
+            for arch in pins:
+                host = options[arch+"_host"]
+                self.assertEqual((host/"bin/.apk.bin").read_bytes(), arch.encode())
+                if not apks_only:
+                    self.assertEqual(options["ipk_"+arch+"_host"], original["ipk_"+arch+"_host"])
+                original[arch+"_host"] = host
+                seen.append(host)
+
+        def refuse(options):
+            fixture.index_cli(options, mode=mode, reject=True)
+            self.assertFalse(select["output"].exists())
+
+        with patch.object(pair, "_zstd_reader", side_effect=io.BytesIO) as decode, \
+                patch.object(pair, "_official_hosts", side_effect=capture):
+            refuse(select)  # the controlled tar cannot match the published pins
+            with patch.dict(pair.OFFICIAL, pins):
+                refuse(dict(select, receipt_sha256="a"*64))
+                refuse(dict(select, amd64_host=fixture.root))
+                refuse(dict(select, index_signing_key=select["amd64_imagebuilder"]))
+                for field in ("index_signing_key", "index_public_key_sha256", "arm64_imagebuilder"):
+                    refuse({k:v for k,v in select.items() if k != field})
+                if not apks_only:
+                    refuse(dict(select, ipk_receipt_sha256="b"*64))
+                    refuse(dict(select, ipk_arm64_host=select["ipk_amd64_host"]))
+                decode.assert_not_called()
+                refuse(dict(select, index_public_key_sha256="d"*64))
+                self.assertFalse(fixture.signs)
+                fixture.reject_index = True
+                refuse(select)
+                self.assertEqual(len(fixture.index_checks), 2)
+                fixture.reject_index = False
+                fixture.index_checks.clear()
+                fixture.signs.clear()
+                output = fixture.index_cli(select, mode=mode)
+                self.assertEqual(len(fixture.signs), 2)
+                self.assertEqual(set(fixture.index_checks), {str(p/"bin/apk") for p in seen[-2:]})
+                self.assertEqual(output.splitlines(), [
+                    "openwrt_index_sha256 "+label+" "+pair.native.digest(select["output"]/label/"packages.adb")
+                    for label in ("x86_64", "aarch64_generic")])
+        self.assertEqual(len(seen), 6)
+        self.assertTrue(all(not p.exists() for p in seen))
+
     def test_exact_receipts_before_projection_and_both_toolchains_required(self):
         fixture = native.NativeAPKs()
         self.addCleanup(fixture.doCleanups)
