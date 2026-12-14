@@ -226,8 +226,9 @@ python3 -B scripts/build-docker-native.py --version "$VERSION" \
 - `bin/packages/native-evidence/happy-$VERSION/amd64-product.json` 与同目录的 `arm64-product.json`
 
 分别从独立核准的发布记录取得两份 **product.json** 的 SHA-256，按 amd64、arm64 排列。
-这不是压缩包或程序的摘要。新机需要本项目指定的 Go（仅读取程序元数据）、Git、Buildx、
-对应架构的构建能力和固定基础镜像及 FRP 来源。运行：
+这不是压缩包或程序的摘要。新机需要 Git、Buildx、对应架构的构建能力和固定基础镜像及 FRP 来源。
+将 `.go-version` 指定的 Go 安装在新机并确保 `PATH` 中的 `go` 就是这一版本。
+移机封装只用本机 Go 离线读取程序元数据，不自动下载工具链；这不限制 Buildx 获取基础镜像或 FRP。运行：
 
 ```sh
 python3 -IB scripts/build-docker-native.py --version "$VERSION" \

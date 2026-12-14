@@ -176,8 +176,35 @@ def target_environment(system, arch):
     return {'GOOS': system, 'GOARCH': arch, 'CGO_ENABLED': '0', 'GOAMD64': 'v1', 'GOARM64': 'v8.0'}
 
 
-def read_go_metadata(program, system, arch):
-    output = metadata_output(['sh', 'scripts/go.sh', 'version', '-m', str(program)], cwd=ROOT, text=True)
+def offline_go_metadata(program):
+    # scripts/go.sh selects a named Go toolchain, which may trigger a
+    # download. A transfer receiver must use an already installed reader.
+    pin = ROOT / '.go-version'
+    version = read_build_metadata(pin)
+    require(re.fullmatch(rb'1\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\n', version),
+            'Expected one exact Go version')
+    path = shutil.which('go')
+    require(path is not None, 'Install the pinned Go toolchain before Docker transfer')
+    go = pathlib.Path(path).resolve(strict=True)
+    def stamp():
+        info = go.lstat()
+        require(stat.S_ISREG(info.st_mode) and go.resolve(strict=True) == go, 'Expected regular local Go')
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    reader = stamp()
+    env = dict(GOTOOLCHAIN='local', GOPROXY='off', GONOPROXY='none', GOENV='off',
+               GOFLAGS='', GOWORK='off', GOTELEMETRY='off')
+    actual = metadata_output([str(go), 'env', 'GOVERSION'], cwd=ROOT, env=env)
+    require(actual == b'go' + version and stamp() == reader, 'Wrong local Go version or reader changed')
+    output = metadata_output([str(go), 'version', '-m', str(program)], cwd=ROOT, env=env, text=True)
+    require(stamp() == reader and read_build_metadata(pin) == version, 'Local Go reader or version changed')
+    return output
+
+
+def read_go_metadata(program, system, arch, *, offline_metadata=False):
+    if offline_metadata:
+        output = offline_go_metadata(program)
+    else:
+        output = metadata_output(['sh', 'scripts/go.sh', 'version', '-m', str(program)], cwd=ROOT, text=True)
     lines = output.splitlines()
     require(bool(lines) and ': ' in lines[0], 'Missing Go build information')
     compiler = lines[0].rsplit(': ', 1)[1]
@@ -221,8 +248,8 @@ def verify_go_provenance(settings, paths, source, kind):
             settings.get('vcs.revision') == source['sourceCommit'], 'Missing or mismatched clean Git provenance')
 
 
-def build_metadata(program, system, arch, source, kind):
-    compiler, settings, paths = read_go_metadata(program, system, arch)
+def build_metadata(program, system, arch, source, kind, *, offline_metadata=False):
+    compiler, settings, paths = read_go_metadata(program, system, arch, offline_metadata=offline_metadata)
     verify_go_provenance(settings, paths, source, kind)
     return compiler, settings
 
@@ -376,10 +403,11 @@ class OpenWrtProducts:
         require(all(self.stamp(path) == prior for path, prior in self.stamps.items()),
                 'Transferred input changed')
 
-    def product(self, arch):
+    def product(self, arch, *, offline_metadata=False):
         self.check()
         if self.pins:
-            result = _verified_program(self.root, self.version, arch, 'product', self.source, self.pins[arch])
+            result = _verified_program(self.root, self.version, arch, 'product', self.source, self.pins[arch],
+                                       offline_metadata=offline_metadata)
         else:
             result = verified_program(self.root, self.version, arch, 'product', self.source)
         self.web_pins.add(product_web_pin(self.root, self.version, arch, result))
@@ -415,7 +443,7 @@ def verified_program(root, version, arch, kind, source):
     return _verified_program(root, version, arch, kind, source, None)
 
 
-def _verified_program(root, version, arch, kind, source, transfer_pin):
+def _verified_program(root, version, arch, kind, source, transfer_pin, *, offline_metadata=False):
     path = record_path(root, version, arch, kind)
     raw = read_build_metadata(path)
     if transfer_pin is not None:
@@ -442,7 +470,8 @@ def _verified_program(root, version, arch, kind, source, transfer_pin):
                 'Transferred product origin or build command differs')
         program = expected
     require(record['sha256'] == digest(program) and type(record['size']) is int and record['size'] == program.stat().st_size, 'Build evidence binary hash/size differs')
-    compiler, settings = build_metadata(program, 'linux', arch, source, kind)
+    options = {'offline_metadata': True} if offline_metadata else {}
+    compiler, settings = build_metadata(program, 'linux', arch, source, kind, **options)
     require(record['goVersion'] == compiler and record['buildSettings'] == settings, 'Build evidence metadata differs')
     require(record['environment'] == target_environment('linux', arch), 'Build evidence environment differs')
     require(isinstance(record['command'], list) and all(isinstance(v, str) for v in record['command']) and record['command'], 'Build command record required')

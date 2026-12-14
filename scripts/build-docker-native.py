@@ -338,7 +338,7 @@ def build(version, revision, repository, *, oci_layout=False, frp_archives=None,
         # Use the same closed record and local ELF checks as the native
         # OpenWrt handoff. Never access the recorded producer paths.
         transfer = NATIVE['OpenWrtProducts'](ROOT, version, source, transferred_products)
-        products = {arch: transfer.product(arch) for arch in PLANNER['ARCHES']}
+        products = {arch: transfer.product(arch, offline_metadata=True) for arch in PLANNER['ARCHES']}
         require(None not in transfer.web_pins, 'Expected both transferred web input digests')
     archives = reviewed_frp(frp_archives) if frp_archives is not None else None
     output = ROOT / 'bin/packages' / ('happy-docker-' + version)

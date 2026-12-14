@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -245,8 +246,11 @@ class NativeDistribution(unittest.TestCase):
             swapped.update({a['digest']: b, b['digest']: a})
 
         def builder(argv, **kwargs):
-            if hasattr(self, 'metadata') and argv[:4] == ['sh', 'scripts/go.sh', 'version', '-m']:
-                path = Path(argv[4])
+            if transferred and argv == [str(Path(sys.executable).resolve()), 'env', 'GOVERSION']:
+                return subprocess.CompletedProcess(argv, 0, b'go' + (ROOT / '.go-version').read_bytes())
+            prefix = ([str(Path(sys.executable).resolve())] if transferred else ['sh', 'scripts/go.sh']) + ['version', '-m']
+            if hasattr(self, 'metadata') and argv[:-1] == prefix:
+                path = Path(argv[-1])
                 self.assertIn(path, [Path(p['path']) for p in self.products.values()])
                 return subprocess.CompletedProcess(argv, 0, self.metadata[path])
             if argv[:3] != ['docker', 'buildx', 'build']:
@@ -347,6 +351,7 @@ class NativeDistribution(unittest.TestCase):
         # Provenance cases below use the actual native readers for both paths.
         fake = {} if hasattr(self, 'metadata') else dict(verified_program=product, product_web_pin=lambda *_: None)
         with (patch.dict(tool['NATIVE'], **fake),
+              patch.object(shutil, 'which', return_value=sys.executable),
               patch.object(subprocess, 'run', builder),
               patch.object(tempfile, 'TemporaryFile', context_file)):
             result = build('v1', self.rev, 'example/happy', oci_layout=oci, frp_archives=frp_dir,
@@ -429,6 +434,50 @@ class NativeDistribution(unittest.TestCase):
             path.write_bytes(json.dumps(record).encode())
         _, calls = self.export()
         self.assertEqual(calls, ['amd64', 'arm64'])
+
+    @linux_oci
+    def test_transferred_metadata_uses_only_installed_go(self):
+        _, _, pins, _ = self.make_product_records(transferred=True)
+        expected = dict(GOTOOLCHAIN='local', GOPROXY='off', GONOPROXY='none', GOENV='off',
+                        GOFLAGS='', GOWORK='off', GOTELEMETRY='off')
+        ambient = {k: 'fixture' for k in expected}
+        tool = runpy.run_path(str(TOOL))
+        build = tool['build']
+        build.__globals__['ROOT'] = self.root
+        calls = []
+        run = subprocess.run
+        go = str(Path(sys.executable).resolve())
+        pin = (ROOT / '.go-version').read_bytes()
+
+        def inspect(argv, **kwargs):
+            if argv[0] == 'git':
+                return run(argv, **kwargs)
+            self.assertEqual(argv[0], go)
+            self.assertEqual({k:os.environ[k] for k in expected}, ambient)
+            self.assertEqual(kwargs.get('env'), expected)
+            calls.append(argv[1:])
+            if argv[1:] == ['env', 'GOVERSION']:
+                return subprocess.CompletedProcess(argv, 0, b'go' + version)
+            self.assertEqual(argv[1:3], ['version', '-m'])
+            if len(calls) == 4:
+                raise subprocess.CalledProcessError(1, argv)
+            return subprocess.CompletedProcess(argv, 0, self.metadata[Path(argv[3])])
+
+        with (patch.dict(os.environ, ambient), patch.object(subprocess, 'run', inspect),
+              patch.object(shutil, 'which', return_value=go)):
+            for version in (b'1.23.0\n', pin + b'1.23.0\n'):
+                calls.clear()
+                with self.assertRaisesRegex(ValueError, 'Wrong local Go'):
+                    build('v1', self.rev, 'example/happy', transferred_products=','.join(pins))
+                self.assertEqual(calls, [['env', 'GOVERSION']])
+            calls.clear()
+            version = pin
+            with self.assertRaises(subprocess.CalledProcessError):
+                build('v1', self.rev, 'example/happy', transferred_products=','.join(pins))
+            self.assertEqual({k:os.environ[k] for k in expected}, ambient)
+        self.assertEqual(calls, [a for path in self.metadata for a in
+                                 (['env', 'GOVERSION'], ['version', '-m', str(path)])])
+        self.assertFalse((self.root / 'bin/packages/happy-docker-v1').exists())
 
     @linux_oci
     def test_transfer_from_another_checkout(self):
