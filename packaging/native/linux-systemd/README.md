@@ -124,6 +124,38 @@ On success, `status: verified` and `scope: application-only` describe a root-pri
 
 A refusal is not a backup. A partial or unknown result may leave private files behind; do not treat them as a verified backup or blindly retry an unknown operation. There is no implicit restore or restart. The separate upgrade action `restore-old-selection` re-selects eligible old code; it does not restore data from this or any other backup.
 
+## Import a first Linux password policy (optional)
+
+After a fresh install, with the service stopped and boot disabled, the
+dedicated non-root service account can import **only** a reviewed policy
+into the still-empty data directory. This is not for upgrades, retained
+state, credentials or replacement. Use a trusted checkout, trusted Python
+3.11+, procfs and a filesystem supporting `O_TMPFILE`. The service account
+must own both 0700 private directories and the 0600 source file; use
+canonical paths, not symlinks. Keep all inputs and directories under
+exclusive control throughout. Do not run installation or startup concurrently.
+
+Independently approve the installed product and policy SHA-256 values
+and record the data directory's decimal device, inode and mount ID
+(`stat -c '%d:%i' /var/lib/happy` plus `findmnt -n -o ID -T /var/lib/happy`
+in the same mount namespace). Verify the policy dataset and license separately.
+
+```sh
+/usr/bin/python3 -IBS scripts/import-linux-first-policy.py \
+  --happy /opt/happy/releases/RELEASE_DIRECTORY/happy --binary-sha256 "$PRODUCT_SHA256" \
+  --policy /PRIVATE/policy/password-policy.json --policy-sha256 "$POLICY_SHA256" \
+  --data /var/lib/happy --data-id "$DEV_INO_MOUNT" --confirm import-first-policy-only
+```
+
+The pinned product runs only `password-policy-check --file` against the
+source (up to 4 MiB). It opens that path itself, so do not use shared or
+untrusted staging areas. The importer publishes the reviewed bytes as
+`password-policy.json` without replacement, syncs and rereads them.
+`first-policy-imported` and the policy digest confirm this file only.
+After any uncertainty inspect the directory before proceeding; a final
+file can exist after a late error. No owner enrollment, launch permission
+or service changes are made. Continue separately with first initialization.
+
 ## Operator command reference
 
 These are instructions for a later separately authorized Linux target, not commands used in Mac development. Obtain a reviewed, hash-pinned bundle and a separately verified helper. Run controller commands as the authorized root operator; the adapter never creates/removes the service account. Replace placeholders with verified values. Bundle creation is build-only and does not authorize any operator action below.
