@@ -161,6 +161,74 @@ class Project(unittest.TestCase):
             with self.assertRaises(ValueError):
                 main("status")
 
+    def test_uninstall_requires_separate_stable_payload_before_removal(self):
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        app, cfg = self.root / "var", self.root / "etc"
+        app.mkdir(mode=0o700)
+        cfg.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+
+        def invoke(directory, command="uninstall_init"):
+            script = str(directory / "libexec/happy-fnos-lifecycle.py")
+            with patch.dict(os.environ, TRIM_APPDEST=str(directory)), patch("sys.argv", [script, command]):
+                with self.assertRaises(SystemExit) as result:
+                    runpy.run_path(script, run_name="__main__")
+                return result.exception.code
+
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, patch("grp.getgrgid") as group:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(invoke(target, "install_callback"), 0)
+            marker = app / "happy-lifecycle/worker.stopped"
+            original = marker.stat()
+            self.assertEqual(invoke(target), 0)  # never approved
+            with self.subTest(layout="payload equals config"), patch.dict(os.environ, TRIM_PKGETC=str(target)):
+                target.chmod(0o700)
+                try:
+                    self.assertEqual(invoke(target), 1)
+                finally:
+                    target.chmod(0o755)
+            for private, label in ((app, "TRIM_PKGVAR"), (cfg, "TRIM_PKGETC")):
+                with self.subTest(role=label, layout="payload inside retained"):
+                    nested = private / "payload"
+                    target.rename(nested)
+                    try:
+                        self.assertEqual(invoke(nested), 1)
+                    finally:
+                        nested.rename(target)
+                with self.subTest(role=label, layout="retained inside payload"):
+                    nested = target / "retained"
+                    private.rename(nested)
+                    try:
+                        with patch.dict(os.environ, {label: str(nested)}):
+                            self.assertEqual(invoke(target), 1)
+                    finally:
+                        nested.rename(private)
+
+            saved = target.with_name("previous")
+            entries = os.listdir
+
+            def swap(fd):
+                names = entries(fd)
+                if isinstance(fd, int) and os.path.samestat(os.fstat(fd), cfg.stat()) and not saved.exists():
+                    target.rename(saved)
+                    target.mkdir(mode=0o755)
+                return names
+
+            with patch("os.listdir", side_effect=swap):
+                self.assertEqual(invoke(target), 1)
+            self.assertTrue(saved.is_dir())
+            self.assertEqual(list(target.iterdir()), [])
+            target.rmdir()
+            saved.rename(target)
+            self.assertEqual(invoke(target), 0)
+            self.assertEqual(list(cfg.iterdir()), [])
+            self.assertTrue(os.path.samestat(original, marker.stat()))
+
     def test_first_install_rejects_old_or_overlapping_roots_without_enabling_launch(self):
         self.stage(*self.args)
         target = self.out / "Happy/app"

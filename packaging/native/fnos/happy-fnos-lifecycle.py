@@ -411,12 +411,29 @@ def main(action):
             conf = preflight.held_path(held, cfg_parts, uid, edges)
             private_dir(conf, uid, gid)
             roles = ((app_parts, app_fd), (cfg_parts, conf))
+            if action == "uninstall_init":
+                # The payload still exists at pre-removal. Even after the
+                # launch records are retired, its role must remain separate
+                # from both retained roots. Do not consult a user file grant.
+                target_parts = preflight.components(destination)
+                if any(target_parts[:len(parts)] == parts or parts[:len(target_parts)] == target_parts
+                       for parts, _ in roles):
+                    return 1
+                target = preflight.held_path(held, target_parts, uid, edges)
+                roles += ((target_parts, target),)
             backing = preflight.held_backing(roles)
             # Only upgrade/removal requires explicit revocation. Normal
             # configuration checks root identity without reading its entries.
             if (action in ("upgrade_init", "upgrade_callback", "uninstall_init")
                     and {"launch-approval.json", "launch-review.json"}.intersection(os.listdir(conf))):
                 return 1
+            if action == "uninstall_init":
+                # A same-inode rebind need not change a path's stat fields.
+                for parts, pinned in roles:
+                    current = preflight.held_path(held, parts, uid, edges)
+                    if (not os.path.samestat(os.fstat(current), os.fstat(pinned))
+                            or preflight.fd_mount_id(current) != preflight.fd_mount_id(pinned)):
+                        return 1
             if not lifetime.confirmed_stopped(state_dir) or preflight.held_backing(roles) != backing:
                 return 1
             preflight.unchanged(edges)
