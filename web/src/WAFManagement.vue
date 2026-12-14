@@ -760,30 +760,35 @@ function receiptOwner(r: WAFReceipt) {
 }
 async function proveReceipt(r: WAFReceipt) {
   if (!receiptOwner(r)) return false;
-  let candidate = receipts.value.find((x) =>
+  const candidate = receipts.value.find((x) =>
     wafSame(wafReceiptKey(x), wafReceiptKey(r)),
   );
   if (!candidate) return false;
-  let id = candidate.jobId;
-  if (!id) {
+  // A public job is a lookup hint for this check, never a durable receipt.
+  const origin = { ...props.currentContext() };
+  let observed: WAFJob | null = null;
+  if (!candidate.jobId) {
     const matches = props.state.jobs.filter((j) => j.planId === r.planId);
-    if (matches.length === 1) {
-      const j = wafReceiptJob(candidate, matches[0], props.currentContext());
-      if (j) id = j.id;
-    }
+    if (matches.length === 1)
+      observed = wafReceiptJob(candidate, matches[0], origin);
   }
-  if (!id) {
+  const originalId = candidate.jobId || observed?.id;
+  if (!originalId) {
     notice.value = "unknown";
     return false;
   }
-  const originalId = id;
+  const current = () => receiptOwner(r) && (!observed || at(origin));
   const value = await authenticationTransaction(
     () => props.request("http/waf/receipt", { jobId: originalId }),
-    () => receiptOwner(r),
+    current,
   );
-  if (!receiptOwner(r)) return false;
+  if (!current()) return false;
   const j = wafReceiptJob(candidate, value, props.currentContext());
-  if (!j) {
+  if (
+    !j ||
+    j.id !== originalId ||
+    (observed && (j.at !== observed.at || j.actor !== observed.actor))
+  ) {
     notice.value = "unknown";
     return false;
   }

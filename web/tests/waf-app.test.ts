@@ -497,3 +497,96 @@ test("actual App checks an existing WAF receipt after the AutoDNS schema transit
     [{ jobId: saved[0].jobId }, { jobId: saved[0].jobId }],
   );
 });
+
+for (const [field, value] of Object.entries({
+  identityVersion: 4,
+  version: 9,
+  id: "6".repeat(48),
+  at: "2026-11-17T10:20:31Z",
+  actor: "actor-" + "7".repeat(24),
+})) {
+  test(
+    "actual App checks the discovered WAF job's " +
+      field +
+      " after a lost execute response",
+    async (t) => {
+      let response: unknown;
+      const x = setup(t, {
+        scoped: true,
+        realTransport: true,
+        expose: ["wafRecovery"],
+        execute: () => {
+          throw Error("lost");
+        },
+        receipt: () => {
+          if (
+            x.state[field] !== value &&
+            (field === "identityVersion" || field === "version")
+          ) {
+            x.state[field] = value;
+            if (field === "version") x.state.appliedVersion = value;
+            x.root().publishState(copy(x.state));
+          }
+          return response;
+        },
+      });
+      t.after(() => setExpectedSession(""));
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, opts: RequestInit) => {
+          assert.ok(url.startsWith("/api/http/waf"));
+          assert.equal(
+            new Headers(opts.headers).get("X-Happy-Session"),
+            x.state.sessionStamp,
+          );
+          return Response.json(
+            await x.request(
+              url.slice(5),
+              opts.body ? JSON.parse(String(opts.body)) : undefined,
+            ),
+          );
+        },
+      );
+      await read(x);
+      await prepare(x);
+      await apply(x);
+      await flush();
+      const root = x.root(),
+        saved = copy(root.wafRecovery.value.receipts),
+        job = x.job();
+      assert.equal(saved[0].jobId, "");
+      x.state.jobs = [job];
+      x.state.version = x.state.appliedVersion = job.version;
+      root.publishState(copy(x.state));
+      await flush();
+      const check = async () => {
+        await click(x.h.id("waf-check-" + job.planId));
+        await flush();
+      };
+      response =
+        field === "identityVersion" || field === "version"
+          ? job
+          : { ...job, [field]: value };
+      await check();
+      assert.equal(
+        x.calls.filter((c) => c.path === "http/waf/receipt").length,
+        1,
+      );
+      assert.equal(root.mutations.unknown, true);
+      assert.deepEqual(copy(root.wafRecovery.value.receipts), saved);
+      response = job;
+      await check();
+      assert.equal(root.mutations.unknown, false);
+      assert.equal(root.wafRecovery.value.receipts.length, 0);
+      assert.equal(
+        x.calls.filter((c) => c.path === "http/waf/execute").length,
+        1,
+      );
+      assert.deepEqual(
+        x.calls.filter((c) => c.path === "http/waf/receipt").map((c) => c.body),
+        [{ jobId: job.id }, { jobId: job.id }],
+      );
+    },
+  );
+}
