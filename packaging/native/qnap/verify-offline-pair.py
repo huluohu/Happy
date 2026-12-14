@@ -71,12 +71,28 @@ def verify(args):
          and all(cohort["REV"].fullmatch(s) for s in (args.revision, args.tree)),
          "missing independent approvals")
     source = dict(source=args.revision, tree=args.tree, binaries=binaries)
+    requested = [getattr(args, key, None) is not None
+                 for key in ("review_dir", "x86_64", "arm_64", "expected_profile")]
+    records = None
+    held = {}
+    if any(requested):
+        need(all(requested) and args.expected_profile in ("ordinary", "local-actor")
+             and binaries["amd64"] != binaries["arm64"], "supply the complete project review set")
+        # Use the same closed rosters as the unsigned receiver. This imports
+        # local source tools only; no program from either package is executed.
+        pair = runpy.run_path(str(HERE/"build-pair.py"))
+        for target in ("x86_64", "arm_64"):
+            path = args.review_dir/target/"review.json"
+            need(path.is_absolute() and path.resolve(strict=True) == path, "invalid project review path")
+            for p in (args.review_dir, path.parent, path):
+                held.setdefault(p, stamp(p.lstat()))
+        records = pair["reviewed_inputs"](args)
     rows, evidence, snapshot = cohort["received_qnap"](args.pair, args.receipt_sha256, source, verify=True)
     cohort["qdk_pair"](evidence)
     need(all(r["qpkgVersion"] == args.version and r["minimumQTS"] == args.minimum_qts for r in evidence),
          "unexpected version or minimum firmware")
     signed = args.signed_dir
-    held = {signed:stamp(signed.lstat())}
+    held[signed] = stamp(signed.lstat())
     need(signed.resolve(strict=True) == signed and signed != args.pair.parent and
          {p.name for p in signed.iterdir()} == {Path(row["path"]).name for row in rows},
          "expected separate signed pair only")
@@ -100,10 +116,19 @@ def verify(args):
              "package bytes differ from approvals")
         compare(original, result, root, leaf)
         del original, result
+    details = {}
+    if records is not None:
+        actor = pair["reviewed_profile"](records, evidence)
+        need(actor == (args.expected_profile == "local-actor") and pair["reviewed_inputs"](args) == records,
+             "signed pair differs from the expected project profile")
+        details = dict(expectedProfile=args.expected_profile, reviewedProjects={
+            arch:dict(qdkArch=r["qdkArch"], reviewSHA256=getattr(args, r["qdkArch"]), files=r["files"])
+            for arch, r in records.items()})
     need(cohort["received_qnap"](args.pair, args.receipt_sha256, source)[2] == snapshot and
          all(p.resolve(strict=True) == p and stamp(p.lstat()) == pin for p,pin in held.items()),
          "input pair changed")
-    return dict(format="happy-qdk-offline-cms-comparison-v1", **source, qpkgVersion=args.version,
+    version = "v2" if records is not None else "v1"
+    return dict(format="happy-qdk-offline-cms-comparison-"+version, **source, **details, qpkgVersion=args.version,
                 minimumQTS=args.minimum_qts, originalPairSHA256=args.receipt_sha256,
                 signedPackagesSHA256=approved, rootDERSHA256=args.root_ca_der_sha256,
                 signerDERSHA256=args.signer_der_sha256, cmsContentDigest="SHA-1", releaseApproved=False)
@@ -124,6 +149,11 @@ def main():
                    "arm64-sha256", "amd64-signed-sha256", "arm64-signed-sha256", "root-ca-der-sha256",
                    "signer-der-sha256"):
         parser.add_argument("--"+option, action=Once, required=True)
+    parser.add_argument("--review-dir", action=Once, type=Path)
+    for target in ("x86_64", "arm_64"):
+        parser.add_argument("--"+target+"-review-sha256", dest=target, action=Once)
+    parser.add_argument("--expected-profile", choices=("ordinary", "local-actor"), action=Once,
+                        help="requires both independently pinned project reviews and --review-dir")
     try:
         receipt = verify(parser.parse_args())
     except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError) as exc:

@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 import runpy
 import subprocess
 import sys
@@ -89,11 +91,11 @@ class Offline(unittest.TestCase):
         (self.signed/name).write_bytes(signed)
         self.args[arch+"_signed_sha256"] = sha(signed)
 
-    def check(self, success=False, **changes):
+    def check(self, success=False, *, extra=(), code=1, **changes):
         command = [sys.executable, "-IBS", str(QNAP/"verify-offline-pair.py")]
         for k,v in {**self.args, **changes}.items():
             command.extend(["--"+k.replace("_","-"), str(v)])
-        r = subprocess.run(command, capture_output=True, timeout=15, cwd=self.base)
+        r = subprocess.run([*command, *extra], capture_output=True, timeout=15, cwd=self.base)
         if success:
             self.assertEqual(r.returncode, 0, r.stderr)
             receipt = json.loads(r.stdout)
@@ -101,9 +103,90 @@ class Offline(unittest.TestCase):
             self.assertEqual(receipt["signedPackagesSHA256"],
                              {a:self.args[a+"_signed_sha256"] for a in self.files})
             self.assertFalse(receipt["releaseApproved"])
+            return receipt
         else:
-            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertEqual(r.returncode, code, r.stderr)
             self.assertFalse(r.stdout)
+
+    def reviewed(self, actor):
+        # Reuse the unsigned receiver's two real project rosters and pack_data.
+        # Only the outer installer and the approved local CMS signer are inert.
+        pair = runpy.run_path(str(QNAP/"tests/test_verify_pair.py"))["VerifyPair"]()
+        self.addCleanup(pair.doCleanups)
+        pair.setUp()
+        flags = pair.reviewed_pair(actor)
+        for arch in self.files:
+            name = self.files[arch]
+            (self.unsigned/name).write_bytes((pair.root/name).read_bytes())
+            self.args[arch+"_sha256"] = pair.args[arch+"-sha256"]
+            self.wrap(arch)
+        data = (pair.root/"qnap-pair.json").read_bytes()
+        self.args["pair"].write_bytes(data)
+        self.args["receipt_sha256"] = sha(data)
+        return flags+["--expected-profile", "local-actor" if actor else "ordinary"]
+
+    def test_signed_review_matches_explicit_profile(self):
+        for actor in (False, True):
+            flags = self.reviewed(actor)
+            old = self.check(True)
+            self.assertEqual(old["format"], "happy-qdk-offline-cms-comparison-v1")
+            self.assertNotIn("reviewedProjects", old)
+            report = self.check(True, extra=flags)
+            self.assertEqual(report["format"], "happy-qdk-offline-cms-comparison-v2")
+            self.assertEqual(report["expectedProfile"], flags[-1])
+            for arch, target in (("amd64", "x86_64"), ("arm64", "arm_64")):
+                raw = (Path(flags[1])/target/"review.json").read_bytes()
+                row = report["reviewedProjects"][arch]
+                self.assertEqual(row, dict(qdkArch=target, reviewSHA256=sha(raw),
+                                         files=json.loads(raw)["files"]))
+            self.check(extra=flags[:-1]+["ordinary" if actor else "local-actor"])
+            self.check(extra=flags[:-2])
+            self.check(extra=flags[2:])
+            self.check(extra=flags[:2]+flags[4:])
+            self.check(extra=flags[:4]+flags[6:])
+            self.check(extra=flags+flags[-2:], code=2)
+            self.wrap("arm64", signer="second")
+            self.check(extra=flags)
+
+    def test_project_reviews_cannot_replace_actual_actor_payloads(self):
+        flags = self.reviewed(True)
+        arm = Path(flags[1])/"arm_64/review.json"
+        x86 = json.loads((Path(flags[1])/"x86_64/review.json").read_bytes())
+        original = arm.read_bytes()
+        for member in json.loads(original)["files"]:
+            with self.subTest(member=member):
+                wrong = json.loads(original)
+                wrong["files"][member] = (x86["files"][member] if member in
+                    ("happy", "happy-qnap-owned-start") else "f"*64)
+                data = json.dumps(wrong).encode()
+                self.assertNotEqual(data, original)
+                arm.write_bytes(data)
+                self.check(extra=flags)
+                self.check(extra=flags[:5]+[sha(data)]+flags[6:])
+        arm.write_bytes(original)
+        self.check(True, extra=flags)
+
+    def test_same_bytes_review_replacement_during_cms_is_refused(self):
+        flags = self.reviewed(True)
+        root = Path(flags[1])
+        args = SimpleNamespace(**self.args, review_dir=root, x86_64=flags[3], arm_64=flags[5],
+                               expected_profile=flags[-1])
+        module = runpy.run_path(str(QNAP/"verify-offline-pair.py"))
+        calls = []
+
+        def compare(*values):
+            module["compare"](*values)
+            calls.append(True)
+            if len(calls) == 2:
+                name = root/"x86_64/review.json"
+                new = name.with_name("new")
+                new.write_bytes(name.read_bytes())
+                new.replace(name)
+
+        with patch.dict(module["verify"].__globals__, compare=compare):
+            with self.assertRaisesRegex(ValueError, "input pair changed"):
+                module["verify"](args)
+        self.assertEqual(len(calls), 2)
 
     def test_real_two_architectures(self):
         self.check(True)

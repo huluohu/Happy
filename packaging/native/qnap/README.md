@@ -238,6 +238,30 @@ python3 -IBS packaging/native/qnap/verify-offline-pair.py \
   --signer "$PUBLIC_PUBLISHER_PEM" --signer-der-sha256 "$APPROVED_PUBLISHER_DER_SHA256"
 ```
 
+To check that the signed copies are for the **intended first-install
+profile**, append all four options below to the same command on a trusted
+Linux checkout. Use the two original review files under the corresponding
+`$REVIEW_DIR/<selector>/review.json` paths and pins approved independently
+of the transferred files. Select `local-actor` for the foreground launcher
+or `ordinary` for the vendor service alone. Do not infer the selection
+from a package or from a new digest of the received review.
+
+```sh
+  --review-dir "$REVIEW_DIR" \
+  --x86_64-review-sha256 "$APPROVED_X86_64_REVIEW_SHA256" \
+  --arm_64-review-sha256 "$APPROVED_ARM_64_REVIEW_SHA256" \
+  --expected-profile local-actor
+```
+
+Require exit zero, the `happy-qdk-offline-cms-comparison-v2` receipt and the
+requested `expectedProfile`. Its `reviewedProjects` binds each architecture
+to its review SHA-256 and complete input digests, including the helper and
+hook for a local actor. The receiver checks the actual unsigned controls
+and payload against those inputs and compares both signed copies with the
+same originals and publisher. This does not approve a package account, a
+service start or the installer's behavior. Omitting all four options keeps
+the original v1 CMS comparison without a project-profile check.
+
 The legacy CMS covers a **SHA-1** digest, not a SHA-256 package binding.
 The separate whole-file SHA-256 approvals and byte comparison are mandatory.
 The JSON is an offline comparison only. It does not validate QNAP's proprietary
