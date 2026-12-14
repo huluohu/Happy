@@ -172,8 +172,11 @@ def prepare(args):
         combined = None
         for target, arch in targets.items():
             directory = ready/target
+            # mkdir(parents=True) would create the review directory with
+            # inherited group write access, invalid for a transferred pair.
+            directory.mkdir(mode=0o700)
             stage = directory/"input"
-            stage.mkdir(parents=True, mode=0o700)
+            stage.mkdir(mode=0o700)
             product = qdk.read_regular(Path(products[target]["path"]), None, qdk.LIMITS["happy"])
             need(qdk.digest(product) == getattr(args, target), "product changed after review")
             (stage/"happy").write_bytes(product)

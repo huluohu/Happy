@@ -362,6 +362,44 @@ class NativePair(unittest.TestCase):
         (self.root/"bin").rename(self.f.root/"offline-build")
         return tool, cli
 
+    def test_transferred_private_reviews_from_group_shared_builder(self):
+        prepare = pair.prepare
+        def shared_builder(args):
+            old = pair.os.umask(0o002)
+            try:
+                prepare(args)
+                for target in pair.TARGETS:
+                    directory = args.output/target
+                    for path in (directory, directory/"input"):
+                        with self.subTest(directory=path.relative_to(args.output)):
+                            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+                            self.assertEqual(path.stat().st_uid, pair.os.geteuid())
+            finally:
+                pair.os.umask(old)
+
+        with patch.object(pair, "prepare", side_effect=shared_builder):
+            tool, cli = self.transferred()
+        args = tool["parse"](cli)
+        with patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture) as pack:
+            pin = tool["build"](args)
+            self.assertEqual([call.args[-1] for call in pack.call_args_list], list(pair.TARGETS))
+        self.assertEqual(pin, fixture.digest((args.output/"qnap-pair.json").read_bytes()))
+
+    def test_transferred_untrusted_review_directory_still_refused(self):
+        tool, cli = self.transferred()
+        args = tool["parse"](cli)
+        for target in pair.TARGETS:
+            directory = args.review_dir/target
+            directory.chmod(0o775)
+            try:
+                with self.subTest(target=target), self.assertRaisesRegex(ValueError, "invalid transferred input"):
+                    tool["build"](args)
+                self.assertEqual(directory.stat().st_mode & 0o777, 0o775)
+                self.assertFalse(args.output.exists())
+                tool["builder"].vendor.assert_not_called()
+            finally:
+                directory.chmod(0o700)
+
     def test_transferred_project_rebuilds_both_without_old_build_host(self):
         tool, cli = self.transferred()
         args = tool["parse"](cli)
