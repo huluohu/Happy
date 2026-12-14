@@ -245,6 +245,10 @@ def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mount
             frame.update(binding)
     if role == "media" and frame is not None:
         index = read_json(media_index)
+        # Match filebrowser.encodeFolderFrame: a v9 catalog is never a
+        # standard library, even if both binding records omit the profile.
+        need(isinstance(index, dict) and
+             (index.get("format") == "happy-owned-folders-v9") == (mounted is not None))
         binding = index["namespace"]["binding"]
         if mounted is not None:
             need(binding == mounted and mounted_catalog is not None)

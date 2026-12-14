@@ -17,6 +17,47 @@ class ColdPairReadback(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", str(TOOL), *args],
                               capture_output=True, timeout=10, check=False)
 
+    def test_v9_format_cannot_fall_back_to_standard_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pair, out = root / "pair", root / "stages"
+            for path in (pair, out):
+                path.mkdir(mode=0o700)
+            archive = FIXTURES["archive"]
+            def encode(value):
+                return json.dumps(value, separators=(",", ":")).encode()
+            binding = dict(store="fs-"+"1"*32, owner="2"*64, epoch="3"*64)
+            app = archive(pair/"app.tgz", [(".", None), ("./state.json", b"{}"),
+                ("./file-folders-enrolled-v1.json", encode(dict(binding, mediaRoot="/var/lib/happy-storage")))])
+            index = dict(schema=1, storeId=binding["store"], generation=1, catalogVersion=0,
+                         records=[], stages=[], intents=[], receipts=[])
+            namespace = dict(binding=binding, version=1, nodes={"root":dict(Parent="", Name="root", Rev=1)})
+            def inputs(version):
+                catalog = encode(dict(format="happy-owned-folders-"+version, index=index, namespace=namespace))
+                media = archive(pair/"media.tgz", [(".", None), ("./private-files-v1", None),
+                    ("./private-files-v1/index.json", catalog)])
+                raw = encode(dict(version=1, generation="e"*32, app=app, media=media))
+                (pair/"manifest.json").write_bytes(raw)
+                (pair/"manifest.json").chmod(0o600)
+                return ["--pair", str(pair), "--manifest-sha256", hashlib.sha256(raw).hexdigest()], catalog
+
+            normal, _ = inputs("v1")
+            stage = self.run_cli("stage", *normal, "--private-parent", str(out))
+            self.assertEqual(stage.returncode, 0, stage.stderr)
+            saved = Path(json.loads(stage.stdout)["path"])
+            roles = ["--app-dir", str(saved/"app"), "--media-dir", str(saved/"media")]
+            self.assertEqual(self.run_cli("verify-staged", *normal, *roles).returncode, 0)
+            invalid, catalog = inputs("v9")
+            # Even a byte-for-byte matching prior stage is not evidence
+            # that this catalog belongs to an ordinary enrollment.
+            (saved/"media/private-files-v1/index.json").write_bytes(catalog)
+            for args in (["stage", *invalid, "--private-parent", str(out)],
+                         ["verify-staged", *invalid, *roles]):
+                with self.subTest(action=args[0]):
+                    result = self.run_cli(*args)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+            self.assertEqual(list(out.iterdir()), [saved])
+
     def test_actual_native_v9_catalog_and_both_roots(self):
         native = os.environ.get("HAPPY_COLD_MOUNTED_VERIFIER")
         if not native:
