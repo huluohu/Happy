@@ -160,6 +160,13 @@ def reviewed_predecessor(folder, receipt_pin, manifest_pin, *, forward_source=No
             "Installation release differs")
     # The isolated metadata exporter does not require the build checkout.
     if forward_source is not None:
+        # copyBackup reads this closed record through native.validateRecord.
+        # Match ProductionPaths without looking up any of the installed paths.
+        require(owner.get("paths") == dict(releases="/opt/happy/releases",
+                                           activation="/opt/happy/activation.json",
+                                           data="/var/lib/happy", control="/var/lib/happy-native",
+                                           unit="/etc/systemd/system/happy.service"),
+                "Backup ownership differs from the ABI1 production layout")
         verify_forward_unit(forward_source, old, account, installed["release"]["directory"], raw["happy.service"])
     return old
 

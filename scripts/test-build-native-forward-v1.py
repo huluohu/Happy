@@ -553,6 +553,26 @@ class Forward(unittest.TestCase):
         self.export()
         self.reject()
 
+    def test_offline_ownership_data_is_not_the_media_root(self):
+        self.export(changed=lambda own, inst: own["paths"].update(data="/mnt/files"))
+        self.reject()
+        self.assertFalse(self.output.exists())
+
+    def test_offline_ownership_requires_exact_unit_target(self):
+        self.export(changed=lambda own, inst: own["paths"].update(unit="/etc/systemd/system/other.service"))
+        self.reject()
+        self.assertFalse(self.output.exists())
+
+    def test_offline_ownership_missing_paths(self):
+        self.export(changed=lambda own, inst: own.pop("paths"))
+        self.reject()
+        self.assertFalse(self.output.exists())
+
+    def test_offline_ownership_extra_role(self):
+        self.export(changed=lambda own, inst: own["paths"].update(media="/mnt/files"))
+        self.reject()
+        self.assertFalse(self.output.exists())
+
     def test_offline_predecessor_rejects_wrong_owner(self):
         self.export(changed=lambda own, inst: own.update(installID="f"*32))
         self.reject()
