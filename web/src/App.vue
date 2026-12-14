@@ -2695,9 +2695,15 @@ function renameOwnedFile(
   scope: string,
   signal: AbortSignal,
   mountedView?: import("./owned-folders-model.ts").FolderView,
+  reviewLive?: () => boolean,
 ) {
-  return mutateOwnedFolder(scope, signal, (stamp) =>
-    ownedFoldersRenameFile(input, current, stamp, signal, mountedView),
+  return mutateOwnedFolder(scope, signal, (stamp, live) =>
+    ownedFoldersRenameFile(input, current, stamp, signal, mountedView, () =>
+      live() &&
+      !otherMutationBlocked.value &&
+      !serviceReplacement.value &&
+      reviewLive?.() === true,
+    ),
   );
 }
 function setOwnedFileTrashed(

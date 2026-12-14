@@ -3794,3 +3794,136 @@ for (const mode of [
     },
   );
 }
+
+for (const delay of [
+  "fresh",
+  "wall",
+  "monotonic",
+  "closed",
+  "owner",
+  "role",
+  "lost after dispatch",
+]) {
+  test("mounted rename rechecks the queued approval: " + delay, async (t) => {
+    const id = "d-" + "d".repeat(32);
+    const item = {
+      id: "f-" + "e".repeat(32),
+      name: "field.wav",
+      bytes: 16_777_220,
+      revision: 1,
+      sha256: "a".repeat(64),
+      trashed: false,
+    };
+    const renamed = { ...item, name: "archive.wav", revision: 2 };
+    const auth = deferred<void>(),
+      reply = deferred<void>();
+    let queued = false,
+      writes = 0;
+    const h = setup(
+      t,
+      (path, body) => {
+        const state = { version: 3 + writes, generation: 4 + writes };
+        const folder = {
+          id,
+          parent: "root",
+          name: "Media",
+          revision: 2 + writes,
+        };
+        if (path === "/api/files/folders?parent=root")
+          return {
+            ...state,
+            current: { id: "root", parent: "", name: "root", revision: 2 },
+            children: [folder],
+          };
+        if (path === "/api/files/folders?parent=" + id)
+          return {
+            ...state,
+            current: folder,
+            children: [],
+            items: [writes ? renamed : item],
+            mountedMedia: "mounted-media-v1",
+          };
+        if (path === "/api/files/folders/rename-file") {
+          writes++;
+          assert.equal(body.name, renamed.name);
+          return delay === "lost after dispatch" ? reply.promise : renamed;
+        }
+      },
+      ["./OwnedFoldersPane.vue"],
+      () => (queued ? auth.promise : undefined),
+    );
+    await flush();
+    await click(h.id("nav-files"));
+    await click(h.id("owned-folders-toggle"));
+    await click(h.button("Media"));
+    const prepare = async () => {
+      await click(h.id("owned-folder-rename-file-" + item.id));
+      await set(h.id("owned-folder-rename-name"), renamed.name);
+    };
+    const submit = async () => {
+      await h
+        .id("owned-folder-rename-form")
+        .props.onSubmit({ preventDefault() {} });
+      await flush();
+    };
+    await prepare();
+    queued = true;
+    const pending = submit();
+    await flush();
+    assert.equal(writes, 0);
+    queued = false;
+    const now = Date.now,
+      mono = performance.now.bind(performance);
+    const expired = () =>
+      h.nodes().some((n) => n.text === "确认已过期，请重新选择文件。");
+    const unknown = () =>
+      h
+        .nodes()
+        .some((n) => n.text === "无法确认重命名结果。请刷新并检查文件后再试。");
+    try {
+      if (delay === "wall") Date.now = () => now() + 76_000;
+      if (delay === "monotonic")
+        t.mock.method(performance, "now", () => mono() + 76_000);
+      if (delay === "closed") await click(h.id("owned-folders-toggle"));
+      if (delay === "role") {
+        h.current.canWrite = false;
+        await h.refresh();
+      }
+      if (delay === "owner") {
+        h.current.ownerStamp = "d".repeat(64);
+        await h.refresh();
+      }
+      auth.resolve();
+      if (delay === "lost after dispatch") {
+        await flush();
+        assert.equal(writes, 1);
+        Date.now = () => now() + 76_000;
+        reply.reject(Error("connection lost"));
+      }
+      await pending;
+    } finally {
+      Date.now = now;
+      t.mock.restoreAll();
+    }
+    if (delay === "closed" || delay === "owner" || delay === "role") {
+      assert.equal(writes, 0);
+      return;
+    }
+    if (delay === "lost after dispatch") {
+      assert.equal(writes, 1);
+      assert.ok(unknown() && !expired());
+      return;
+    }
+    if (delay !== "fresh") {
+      assert.equal(writes, 0, "queued rename must expire before dispatch");
+      assert.ok(expired() && !unknown());
+      assert.ok(
+        !h.nodes().some((n) => n.props.id === "owned-folder-rename-form"),
+      );
+      await prepare();
+      await submit();
+    }
+    assert.equal(writes, 1);
+    assert.ok(h.nodes().some((n) => n.text === "文件已重命名。"));
+  });
+}

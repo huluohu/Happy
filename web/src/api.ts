@@ -833,6 +833,7 @@ export async function ownedFoldersRenameFile(
   session: string,
   signal: AbortSignal,
   mountedView?: FolderView,
+  reviewLive?: () => boolean,
 ) {
   if (!/^[a-f0-9]{64}$/.test(session)) throw new APIError("files_invalid");
   const payload = ownedFolderRenameFilePayload(input);
@@ -863,6 +864,7 @@ export async function ownedFoldersRenameFile(
     {
       session,
       ordinary: "rename-file",
+      reviewLive: larger ? reviewLive : undefined,
       moveBody: JSON.stringify(payload),
     },
   );
@@ -1484,6 +1486,7 @@ async function fileJSON<T>(
     session: string;
     moveBody?: string;
     observe?: (value: string | null) => void;
+    reviewLive?: () => boolean;
     onDispatch?: () => void;
     ordinary?:
       | "list"
@@ -1625,6 +1628,14 @@ async function fileJSON<T>(
     const headers = managementHeaders(path);
     if (folderProof && headers["X-Happy-Session"] !== folderProof.session)
       throw new APIError("connection_unknown");
+    // A mounted rename can outlive its review in the authentication queue.
+    // Check before fetch, never while waiting for an already-sent write.
+    if (
+      ordinaryFolder === "rename-file" &&
+      folderProof?.reviewLive &&
+      !folderProof.reviewLive()
+    )
+      throw new APIError("files_conflict");
     const pending = fetch("/api/" + path, {
       method: serialized === undefined ? "GET" : "POST",
       credentials: "same-origin",

@@ -77,6 +77,7 @@ const props = defineProps<{
     scope: string,
     signal: AbortSignal,
     mountedView?: FolderView,
+    reviewLive?: () => boolean,
   ) => Promise<FileItem>;
   setFileTrashed?: (
     input: FolderTrashFile,
@@ -124,6 +125,7 @@ const copy = computed(() => ({
   ...ownedFileCopy[props.locale],
   ...ownedSingleMoveCopy[props.locale],
   ...ownedRenameCopy[props.locale],
+  renameExpired: mountedMediaCopy[props.locale].expired,
   ...ownedDirectoryRenameCopy[props.locale],
   ...ownedTrashCopy[props.locale],
 }));
@@ -1752,6 +1754,24 @@ async function confirmRename() {
   status.value = isFolder ? "folderRenaming" : "renaming";
   let renamed: FileItem | Folder | undefined;
   const requestedName = renameName.value;
+  let expiredInQueue = false;
+  // Our own POST locks canCreate. Check the original review, not the lock.
+  const reviewLive = () => {
+    if (
+      !approved ||
+      !current(run, scope) ||
+      renameChoice.value !== choice ||
+      view.value !== approved.catalog ||
+      renameName.value !== requestedName ||
+      props.trashReadback === "held"
+    )
+      return false;
+    expiredInQueue = !(
+      Date.now() < approved.wallDeadline &&
+      performance.now() < approved.monotonicDeadline
+    );
+    return !expiredInQueue;
+  };
   renameObservation =
     latest.observation &&
     props.trashReadback !== "held" &&
@@ -1800,6 +1820,7 @@ async function confirmRename() {
             scope,
             run.signal,
             approved?.catalog,
+            approved ? reviewLive : undefined,
           );
     if (!current(run, scope)) renamed = undefined;
     else renameObservation = null;
@@ -1807,6 +1828,11 @@ async function confirmRename() {
     if (current(run, scope)) {
       const c = code(error);
       if (c !== "connection_unknown") renameObservation = null;
+      if (expiredInQueue) {
+        clearRename();
+        status.value = "renameExpired";
+        return;
+      }
       needsRead.value = true;
       status.value =
         c === "files_conflict" || c === "files_name_conflict"
