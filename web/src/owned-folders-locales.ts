@@ -722,6 +722,8 @@ const trashKeys = (
   foundInFolder: string,
   foundInTrash: string,
   trashMismatch: string,
+  trashReadPending: string,
+  trashReadMismatch: string,
 ) => ({
   trashTitle,
   trashFile,
@@ -733,6 +735,8 @@ const trashKeys = (
   foundInFolder,
   foundInTrash,
   trashMismatch,
+  trashReadPending,
+  trashReadMismatch,
 });
 export const ownedTrashCopy: Record<Locale, ReturnType<typeof trashKeys>> = {
   en: trashKeys(
@@ -746,6 +750,8 @@ export const ownedTrashCopy: Record<Locale, ReturnType<typeof trashKeys>> = {
     "The refreshed listing shows the original file in this folder.",
     "The refreshed listing shows the original file in the recycle bin.",
     "Change not confirmed. The current listing differs from the expected record. Nothing was sent again.",
+    "Happy confirmed the change. Reopen the library to check the original folder.",
+    "Happy confirmed the change, but the current listing differs. Nothing was sent again.",
   ),
   "zh-Hans": trashKeys(
     "回收站",
@@ -758,6 +764,8 @@ export const ownedTrashCopy: Record<Locale, ReturnType<typeof trashKeys>> = {
     "已核对目录记录：原文件现位于此目录。",
     "已核对目录记录：原文件现位于回收站。",
     "当前目录记录与预期不符，无法确认原操作。未重复提交。",
+    "已收到更改成功回执。重新展开文件夹库，核对原目录。",
+    "已收到更改成功回执，但当前目录与预期不符。未重复提交。",
   ),
   "zh-Hant": trashKeys(
     "資源回收筒",
@@ -770,6 +778,8 @@ export const ownedTrashCopy: Record<Locale, ReturnType<typeof trashKeys>> = {
     "已核對目錄記錄：原檔案現位於此資料夾。",
     "已核對目錄記錄：原檔案現位於資源回收筒。",
     "目前目錄記錄與預期不符，無法確認原操作。未重複提交。",
+    "已收到變更成功回執。重新展開資料夾庫，核對原目錄。",
+    "已收到變更成功回執，但目前目錄與預期不符。未重複提交。",
   ),
   "lzh-Hant": trashKeys(
     "藏廢匣",
@@ -782,6 +792,8 @@ export const ownedTrashCopy: Record<Locale, ReturnType<typeof trashKeys>> = {
     "據新錄，原檔今在此目。",
     "據新錄，原檔今在廢匣。",
     "新錄與所期異，原事未明，未重行。",
+    "已得更改成報。重展檔匣，覆核原目。",
+    "已得更改成報，今目與所期異，未重行。",
   ),
   fr: trashKeys(
     "Corbeille",
@@ -794,6 +806,8 @@ export const ownedTrashCopy: Record<Locale, ReturnType<typeof trashKeys>> = {
     "La liste actualisée indique que le fichier d’origine est dans ce dossier.",
     "La liste actualisée indique que le fichier d’origine est dans la corbeille.",
     "Modification non confirmée. La liste diffère du résultat attendu. Aucun nouvel envoi.",
+    "Modification confirmée. Rouvrez la bibliothèque pour vérifier le dossier d’origine.",
+    "Modification confirmée, mais la liste actuelle diffère du résultat attendu. Aucun nouvel envoi.",
   ),
   eo: trashKeys(
     "Rubujo",
@@ -806,6 +820,8 @@ export const ownedTrashCopy: Record<Locale, ReturnType<typeof trashKeys>> = {
     "La freŝigita listo montras la originalan dosieron en ĉi tiu dosierujo.",
     "La freŝigita listo montras la originalan dosieron en la rubujo.",
     "Ŝanĝo ne konfirmita. La listo ne kongruas kun la atendita rezulto. Neniu nova peto pri ŝanĝo.",
+    "Ŝanĝo konfirmita. Remalfermu la bibliotekon por kontroli la originan dosierujon.",
+    "Ŝanĝo konfirmita, sed la nuna listo malsamas ol atendite. Neniu nova peto pri ŝanĝo.",
   ),
 };
 

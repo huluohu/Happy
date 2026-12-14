@@ -229,7 +229,7 @@ const trashConfirm = ref<HTMLButtonElement>();
 // can check the transition but cannot establish who performed it.
 type TrashObservation = {
   sent: boolean;
-  awaitingRead?: boolean;
+  awaitingRead?: "unconfirmed" | "acknowledged";
   folder: Folder;
   version: number;
   generation: number;
@@ -264,11 +264,13 @@ function matchesTrash(next: FolderView) {
 }
 function reconcileTrash(next: FolderView) {
   if (!pendingTrashRead) return;
-  const { item } = pendingTrashRead;
+  const { item, awaitingRead } = pendingTrashRead;
   const matched = matchesTrash(next);
   pendingTrashRead = null;
   status.value = !matched
-    ? "trashMismatch"
+    ? awaitingRead === "acknowledged"
+      ? "trashReadMismatch"
+      : "trashMismatch"
     : item.trashed
       ? "foundInFolder"
       : "foundInTrash";
@@ -1039,7 +1041,10 @@ async function toggle() {
       pendingTrashRead.folder.id === target.value &&
       (pendingTrashRead.awaitingRead ||
         (working.value === "write" && trashItem.value))
-        ? { ...pendingTrashRead, awaitingRead: true }
+        ? {
+            ...pendingTrashRead,
+            awaitingRead: pendingTrashRead.awaitingRead ?? ("unconfirmed" as const),
+          }
         : null;
     // Once a dispatched media upload loses its reply, keep only the
     // original catalog comparison. Never retain the File or write review.
@@ -1737,7 +1742,11 @@ async function confirmTrash() {
         observation.sent = true;
       },
     );
+    // A successful mutation and a successful directory read are distinct.
+    // Closing during readback should retain only the same-folder comparison.
     if (!current(run, scope)) changed = undefined;
+    else if (changed && observation.sent && pendingTrashRead === observation)
+      observation.awaitingRead = "acknowledged";
   } catch (error) {
     if (current(run, scope)) {
       needsRead.value = true;
@@ -1771,7 +1780,7 @@ async function confirmTrash() {
             : "trashNotApplied";
         return;
       }
-      if (pendingTrashRead?.sent) pendingTrashRead.awaitingRead = true;
+      if (pendingTrashRead?.sent) pendingTrashRead.awaitingRead = "unconfirmed";
       status.value = "trashUnknown";
     }
   } finally {
@@ -1933,7 +1942,13 @@ async function prepareDownload(item: FileItem) {
     >
       {{ opened ? copy.close : copy.open }}
     </button>
-    <p v-if="!opened && collapsedTrash" role="status">{{ copy.trashUnknown }}</p>
+    <p v-if="!opened && collapsedTrash" role="status">
+      {{
+        collapsedTrash.awaitingRead === "acknowledged"
+          ? copy.trashReadPending
+          : copy.trashUnknown
+      }}
+    </p>
     <p v-if="!opened && collapsedMedia" role="status">{{ copy.uploadUnknown }}</p>
     <div v-if="opened" id="owned-folders-content" class="owned-folder-content">
       <p v-if="status" role="status" aria-live="polite">{{ copy[status] }}</p>
