@@ -218,8 +218,8 @@ class NativePair(unittest.TestCase):
         out.mkdir()
         (out/f"Happy_1.0.0_{target}.qpkg").write_bytes(header+outer+data+footer)
 
-    def fixture_pair(self):
-        self.args.with_local_actor = True
+    def fixture_pair(self, actor=True):
+        self.args.with_local_actor = actor
         tool, args = self.pair_request()
         self.enterContext(patch.object(tool["builder"], "vendor", return_value=b"inert"))
         # The mocked packer emits only the fixture template. Do not relax
@@ -335,8 +335,8 @@ class NativePair(unittest.TestCase):
                     self.assertEqual(seen, [62,183])
                     self.assertFalse(args.output.exists())
 
-    def transferred(self):
-        tool, args = self.fixture_pair()
+    def transferred(self, actor=True):
+        tool, args = self.fixture_pair(actor)
         projects, records = self.f.root/"archived", self.f.root/"records"
         projects.mkdir(mode=0o700)
         records.mkdir(mode=0o700)
@@ -361,6 +361,127 @@ class NativePair(unittest.TestCase):
             (base/"input").rename(self.f.root/("offline-"+target))
         (self.root/"bin").rename(self.f.root/"offline-build")
         return tool, cli
+
+    def single_transfer(self, target, actor=True):
+        tool, cli = self.transferred(actor)
+        builder, group = tool["builder"], tool["parse"](cli)
+        self.enterContext(patch.object(builder, "native_tools", return_value=pair))
+        arch = pair.TARGETS[target]
+        record = group.received_evidence/(arch+"-product.json")
+        # No producer bin/tree, flat inputs or sibling evidence on the receiver.
+        other = next(key for key in pair.TARGETS if key != target)
+        for path in (group.review_dir/other, group.prepared_projects/other,
+                     group.received_evidence/(pair.TARGETS[other]+"-product.json")):
+            path.rename(self.f.root/("offline-"+path.parent.name+"-"+path.name))
+        args = ["--native-version", "v1", "--review", str(group.review_dir/target/"review.json"),
+                "--review-sha256", getattr(group, target), "--qdk-arch", target,
+                "--prepared-project", str(group.prepared_projects/target),
+                "--project-sha256", getattr(group, target+"_project_sha256"),
+                "--received-product-record", str(record),
+                "--product-record-sha256", getattr(group, target+"_product_record_sha256"),
+                "--qdk-deb", str(group.qdk_deb), "--output", str(self.f.root/("Happy_1.0.0_"+target+".qpkg"))]
+        return builder, args
+
+    def assert_single_transfer(self, target):
+        builder, cli = self.single_transfer(target)
+        args = builder.parse(cli)
+        with patch.object(pair.native, "verified_program", side_effect=AssertionError("producer tree")), \
+                patch.object(builder, "invoke", side_effect=self.wrap_fixture) as pack:
+            pin = builder.build(args)
+        self.assertEqual(pin, fixture.digest(args.output.read_bytes()))
+        self.assertEqual([call.args[-1] for call in pack.call_args_list], [target])
+        self.assertFalse((self.f.root/"qnap-pair.json").exists())
+        self.assertEqual(list(self.f.root.glob("*.qpkg")), [args.output])
+
+    def test_single_received_amd64_only(self):
+        self.assert_single_transfer("x86_64")
+
+    def test_single_received_arm64_only(self):
+        self.assert_single_transfer("arm_64")
+
+    def test_single_received_ordinary_v2_without_an_actor(self):
+        builder, cli = self.single_transfer("arm_64", actor=False)
+        args = builder.parse(cli)
+        record = args.received_product_record
+        product = json.loads(record.read_bytes())
+        product.update(format="happy-native-build-verification-v2", webDistSHA256="0"*64)
+        for pin in ("0"*64, "a"*64):
+            product["webDistSHA256"] = pin
+            record.write_bytes(pair.native.json_bytes(product))
+            args.product_record_sha256 = fixture.digest(record.read_bytes())
+            with patch.object(builder, "invoke", side_effect=self.wrap_fixture) as pack, \
+                    patch.object(pair, "verify_helper", side_effect=AssertionError("unexpected actor")):
+                if pin == "0"*64:
+                    with self.assertRaises(ValueError):
+                        builder.build(args)
+                    pack.assert_not_called()
+                else:
+                    self.assertEqual(builder.build(args), fixture.digest(args.output.read_bytes()))
+                    pack.assert_called_once()
+
+    def test_single_received_never_degrades_to_an_unchecked_build(self):
+        builder, cli = self.single_transfer("arm_64")
+        with patch("sys.stderr", new=io.StringIO()):
+            for option in ("--received-product-record", "--product-record-sha256", "--native-version",
+                           "--project-sha256", "--review-sha256"):
+                i = cli.index(option)
+                with self.assertRaises(SystemExit):
+                    builder.parse(cli[:i]+cli[i+2:])
+                with self.assertRaises(SystemExit):
+                    builder.parse(cli+cli[i:i+2])
+            with self.assertRaises(SystemExit):
+                builder.parse(["--input" if v == "--prepared-project" else v for v in cli])
+        args = builder.parse(cli)
+        with patch.object(args, "output", self.f.root/"Happy_1.0.0_x86_64.qpkg"), self.assertRaises(ValueError):
+            builder.build(args)
+        for name in ("review_sha256", "project_pin", "product_record_sha256"):
+            with patch.object(args, name, "f"*64), self.assertRaises(ValueError):
+                builder.build(args)
+        path = args.received_product_record
+        before = path.read_bytes()
+        for change in (dict(sourceTree="d"*40), dict(buildSettings={}), dict(command=["unrelated"]),
+                       dict(kind="helper"), dict(path="/other/happy"), dict(sha256=self.args.x86_64)):
+            data = pair.native.json_bytes(dict(json.loads(before), **change))
+            path.write_bytes(data)
+            with patch.object(args, "product_record_sha256", fixture.digest(data)), self.assertRaises(ValueError):
+                builder.build(args)
+        path.write_bytes(before)
+        self.extra = "\tbuild\t-tags=fixture\n"
+        with self.assertRaises(ValueError):
+            builder.build(args)
+        builder.vendor.assert_not_called()
+        self.assertFalse(args.output.exists())
+
+    def test_single_received_cli_rejects_unapproved_vendor_files_before_metadata(self):
+        builder, cli = self.single_transfer("x86_64")
+        args = builder.parse(cli)
+        for path in (args.prepared_project/"shared/Happy.sh", args.prepared_project/"package_routines"):
+            before = path.read_bytes()
+            try:
+                path.write_bytes(before+b"\n# not approved\n")
+                got = subprocess.run([sys.executable, "-IBS", str(HERE/"build-qpkg.py"), *cli],
+                                     cwd=self.f.root, capture_output=True, timeout=10)
+                self.assertEqual((got.returncode, got.stdout), (1, b""), got.stderr)
+                self.assertIn(b"project differs from reviewed input", got.stderr)
+                self.assertFalse(args.output.exists())
+            finally:
+                path.write_bytes(before)
+
+    def test_single_received_rechecks_files_before_link(self):
+        builder, cli = self.single_transfer("x86_64")
+        args = builder.parse(cli)
+        for path in (args.received_product_record, args.review, args.prepared_project/"x86_64/bin/happy",
+                     args.prepared_project/"shared/Happy.sh", args.prepared_project/"package_routines"):
+            def replace(work, project, out, target):
+                self.wrap_fixture(work, project, out, target)
+                old = path.rename(self.f.root/("retained-"+path.name))
+                path.write_bytes(old.read_bytes())
+                path.chmod(old.stat().st_mode & 0o777)
+            with patch.object(builder, "invoke", side_effect=replace) as pack, \
+                    self.assertRaisesRegex(ValueError, "transferred input changed"):
+                builder.build(args)
+            pack.assert_called_once()
+            self.assertFalse(args.output.exists())
 
     def test_transferred_private_reviews_from_group_shared_builder(self):
         prepare = pair.prepare

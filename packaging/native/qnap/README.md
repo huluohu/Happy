@@ -306,6 +306,30 @@ python3 -IB packaging/native/qnap/build-qpkg.py \
   --qdk-deb "$QDK_AMD64_DEB" --output "$NEW_ABSOLUTE_QPKG"
 ```
 
+For a **single target on a second clean checkout** of the same revision,
+you can build from its archived project and original native product record
+without the producer's `bin/` directory or the other architecture. Keep the
+selected `review.json`, the intact project, and the matching record from
+`bin/packages/native-evidence/happy-$NATIVE_VERSION/`. Use
+`amd64-product.json` for `x86_64` or `arm64-product.json` for `arm_64`. Keep
+the pinned Go toolchain available for offline metadata inspection. Obtain
+all three pins independently, including the original project preparation
+report's `projectSHA256`. Do not regenerate them from received inputs.
+
+```sh
+python3 -IB packaging/native/qnap/build-qpkg.py \
+  --native-version "$NATIVE_VERSION" --qdk-arch "$QDK_ARCH" \
+  --prepared-project "$ARCHIVED_PROJECT" --project-sha256 "$APPROVED_PROJECT_SHA256" \
+  --review "$REVIEW_JSON" --review-sha256 "$APPROVED_REVIEW_SHA256" \
+  --received-product-record "$PRODUCT_RECORD" --product-record-sha256 "$APPROVED_RECORD_SHA256" \
+  --qdk-deb "$QDK_AMD64_DEB" --output "$OUTPUT_DIR/Happy_${QPKG_VERSION}_${QDK_ARCH}.qpkg"
+```
+
+Use absolute paths, protected input directories and a separate private
+output directory outside the checkout and all inputs. A missing or changed
+record never falls back to a local product. This produces **one unsigned
+fresh-only QPKG**, not a paired receipt or evidence for another target.
+
 Do not combine `--input` with `--prepared-project`. The builder reads only
 the reviewed layout and reconstructs the project privately, including
 `qpkg.cfg` and the source marker, before calling QDK. It does not run the

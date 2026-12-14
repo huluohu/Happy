@@ -23,11 +23,11 @@ qdk, need = builder.qdk, builder.need
 check = runpy.run_path(str(prepare["ROOT"]/"scripts/verify-platform-cohort.py"))
 
 
-class Received:
+class Received(builder.ProductTransfer):
     """Keep the transferred evidence and both projects fixed through publication."""
 
     def __init__(self, args, stack):
-        self.stack, self.handles = stack, {}
+        super().__init__(native, stack)
         root = args.received_evidence
         need(args.prepared_projects is not None and all(
              qdk.match(qdk.HASH, getattr(args, t+suffix, None))
@@ -41,70 +41,16 @@ class Received:
             self.hold(directory, True)
         need(set(os.listdir(root)) == {"amd64-product.json", "arm64-product.json"},
              "supply only the two original product records")
-        self.records = {}
         for target, arch in prepare["TARGETS"].items():
             self.hold(args.review_dir/target, True)
             self.hold(args.review_dir/target/"review.json")
             self.hold(args.prepared_projects/target, True)
             path = root/(arch+"-product.json")
-            self.hold(path)
-            raw = qdk.read_regular(path, None, 16 << 20)
-            need(qdk.digest(raw) == getattr(args, target+"_product_record_sha256"),
-                 "original product record digest differs")
-            self.records[arch] = native.parse_closed_json(raw)
+            self.read_record(path, arch, getattr(args, target+"_product_record_sha256"))
         pins = {native.build_web_pin(r, "product") for r in self.records.values()}
         need(len(pins) == 1, "transferred product web input evidence differs")
         self.web_pin = pins.pop()
         self.check()
-
-    def hold(self, path, directory=False):
-        if path in self.handles:
-            return
-        need(path.resolve(strict=True) == path, "expected canonical transferred path")
-        fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
-        self.stack.callback(os.close, fd)
-        info = os.fstat(fd)
-        need(not info.st_mode & 0o022 and (stat.S_ISDIR(info.st_mode) if directory else
-             stat.S_ISREG(info.st_mode) and info.st_nlink == 1), "invalid transferred input")
-        self.handles[path] = fd, qdk.stamp(info)
-
-    def check(self):
-        for path, (fd, before) in self.handles.items():
-            need(qdk.stamp(os.fstat(fd)) == before == qdk.stamp(path.lstat())
-                 and path.resolve(strict=True) == path, "transferred input changed")
-
-    def verify(self, request, project, roster, source, arch, version, review):
-        for name in roster:
-            path = request.prepared_project/name
-            for parent in path.parents:
-                if parent == request.prepared_project:
-                    break
-                self.hold(parent, True)
-            self.hold(path)
-        path = project/request.qdk_arch/"bin/happy"
-        pin = review["files"]["happy"]
-        evidence = self.records[arch]
-        # Producer paths are labels only. Reconstruct the exact original
-        # scripts/package.sh build command without opening those locations.
-        relative = f"bin/packages/happy-{version}-linux-{arch}/happy"
-        label = evidence["path"]
-        need(isinstance(label, str) and Path(label).is_absolute() and label.endswith("/"+relative)
-             and str(Path(label)) == label and ".." not in Path(label).parts and "\0" not in label,
-             "unexpected original product path")
-        need(isinstance(evidence["command"], list) and len(evidence["command"]) == 10, "invalid build record")
-        output = evidence["command"][-2]
-        need(output in (relative, label), "unexpected original output")
-        command = ["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true",
-                   "-ldflags", "-s -w", "-o", output, "./cmd/happy"]
-        compiler, settings = native.build_metadata(path, "linux", arch, source, "product")
-        expected = dict(format="happy-native-build-verification-v1", kind="product",
-                        scope="compile-and-metadata-only", **source, command=command,
-                        environment=native.target_environment("linux", arch), exit=0, path=label,
-                        sha256=pin, size=path.stat().st_size, goVersion=compiler, buildSettings=settings)
-        if self.web_pin is not None:
-            expected.update(format="happy-native-build-verification-v2", webDistSHA256=self.web_pin)
-        need(native.digest(path) == pin and json.dumps(expected, sort_keys=True) ==
-             json.dumps(evidence, sort_keys=True), "transferred native build record differs")
 
 
 def build(args):
