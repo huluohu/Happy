@@ -530,32 +530,32 @@ type SuspensionHelp = readonly [title: string, edit: string, check: string];
 export const smbSuspensionHelp: Record<Locale, SuspensionHelp> = {
   "zh-Hans": [
     "重启后仍停用这个账号（Linux 主机）",
-    "刚才只断开了当前进程的会话，未改启动配置。由本机配置所有者先停服（会断开所有连接），在原私有配置里保留专属连接、凭据、共享和权限。将 version 设为 2，把此账号加入 suspendedAccounts 数组，不替换旧名单、不重复，至少保留一个可登录账号。",
-    "在主机 Bash 运行下方命令，输入上面显示的 SMB 账号原名并回车，不输入密码。仅核对离线配置。命令成功并显示 suspended_account_verified=true 才表示这份名单包含所输账号。还须逐项审核完整名单和文件，更新固定的配置摘要后手动重启。",
+    "临时断开没有修改启动配置。请先保存步骤。仅限配置所有者核实本次运行所用的专属配置绝对路径 SMB_ACTIVE_PROFILE 和当时固定的摘要 SMB_ACTIVE_SHA256；无法确认就停止，不要现场重算。SMB_NEW_CANDIDATE 填未占用的新文件名，如 next.candidate.json，不含目录。停服后，用原非 root 服务用户在主机 Bash 中运行，输入上方账号原名，不输入密码。",
+    "仅当命令成功、返回下列回执且显示 suspended_account_verified=true 时，才审核同目录的新副本。核对 suspendedAccounts 只新增此账号，至少保留一个可登录账号。结果不明时不要覆盖或重试。网页无法核验主机；请为副本另定新摘要，手动选择副本并重启。",
   ],
   "zh-Hant": [
     "重新啟動後仍停用此帳號（Linux 主機）",
-    "剛才僅中斷目前程序的工作階段，未變更啟動設定。由主機設定擁有者先停止服務（所有連線都會中斷），在原私有設定保留專屬連線、憑證、共用及權限。將 version 設為 2，把此帳號加入 suspendedAccounts 陣列，勿取代原名單或重複，至少保留一個可登入帳號。",
-    "在主機 Bash 執行下列指令，輸入上方 SMB 帳號原名並按 Enter，勿輸入密碼。只核對離線設定。指令成功且顯示 suspended_account_verified=true 才表示名單包含所輸帳號。另須逐項審核完整名單及檔案，更新固定設定摘要後手動重新啟動。",
+    "暫時中斷不會修改啟動設定。請先儲存步驟。僅限設定擁有者核對本次執行使用的專屬設定絕對路徑 SMB_ACTIVE_PROFILE 及當時固定的摘要 SMB_ACTIVE_SHA256；無法確認就停止，勿當場重算。SMB_NEW_CANDIDATE 填未使用的新檔名，如 next.candidate.json，不含目錄。停機後，以原非 root 服務使用者在主機 Bash 執行，輸入上方帳號原名，勿輸入密碼。",
+    "命令成功且傳回下列回執並顯示 suspended_account_verified=true 後，才審核同目錄的新副本。核對 suspendedAccounts 僅新增此帳號，至少保留一個可登入帳號。結果不明時勿覆寫或重試。網頁無法驗證主機；請為副本另訂新摘要，手動選用副本並重新啟動。",
   ],
   "lzh-Hant": [
     "再啟仍禁此戶（Linux 主機）",
-    "適才惟斷今程之會，未改啟用之制。請主機掌事者先止其役（諸連皆斷），舊私檔之專線、憑證、共用及權限悉存。置 version 為 2，增此戶於 suspendedAccounts 之列，毋覆舊名、毋重，須留一戶可入。",
-    "於主機 Bash 行下令，照錄上示 SMB 戶名，按 Enter，勿輸密語。此惟離線之校，令成且見 suspended_account_verified=true 始知名錄有此戶，仍須遍核名冊與全檔，更新所定摘要，親啟之。",
+    "暫斷未更啟用之制。先錄其法。惟檔主得核今次所用專線檔全徑 SMB_ACTIVE_PROFILE 及啟時所定摘要 SMB_ACTIVE_SHA256；若疑則止，勿臨時計之。以 SMB_NEW_CANDIDATE 名新本，如 next.candidate.json，毋重名，毋附目。停役後，以原役戶（非 root）於主機 Bash 行令，輸上示戶名，勿輸密語。",
+    "令成且得下示回執與 suspended_account_verified=true，始審同目新本。核 suspendedAccounts 惟增此戶，至少留一戶可入。有疑勿覆勿再試。此頁不能驗主機；另定新本摘要，親選新本重啟。",
   ],
   en: [
     "Keep this account suspended after restart (Linux host)",
-    "The disconnect did not change startup settings. The local profile owner must stop the service first (all connections close). Keep dedicated transports, credentials, shares and permissions. Set version to 2 and add this account to the suspendedAccounts array without replacing or duplicating existing entries. Leave at least one account active.",
-    "Run this in Bash on the host. Enter the exact SMB name above and press Enter, not a password. Only a successful exit with suspended_account_verified=true confirms the typed account is on the offline list. Review the entire list and file, update the pinned profile digest, then restart manually.",
+    "The disconnect did not change startup settings. Save these steps. The profile owner must verify the absolute path of the dedicated profile used for this run (SMB_ACTIVE_PROFILE) and its previously pinned startup digest (SMB_ACTIVE_SHA256). If unsure, stop. Do not recalculate it. Set SMB_NEW_CANDIDATE to an unused filename such as next.candidate.json, without a directory. Stop Happy, then run in Bash as the original non-root service user. Enter the exact account above, not a password.",
+    "Only after success with the receipt below and suspended_account_verified=true, review the sibling copy. Check that suspendedAccounts adds only this account and leaves at least one active. If uncertain, do not overwrite or retry. This page cannot verify the host. Pin the copy’s new digest, select the copy and restart manually.",
   ],
   fr: [
     "Maintenir la suspension après redémarrage (hôte Linux)",
-    "La déconnexion n’a pas modifié le profil de démarrage. Son propriétaire local doit arrêter le service (toutes les connexions se ferment). Conservez les connexions dédiées, identifiants, partages et droits. Passez version à 2 et ajoutez le compte au tableau suspendedAccounts sans remplacer ni doubler les entrées. Laissez au moins un compte actif.",
-    "Dans Bash sur l’hôte, lancez cette commande et saisissez le nom SMB exact ci-dessus puis Entrée, pas de mot de passe. Seul un succès avec suspended_account_verified=true confirme la présence du compte saisi dans la liste hors ligne. Relisez la liste et le fichier entiers, actualisez l’empreinte du profil puis redémarrez manuellement.",
+    "La déconnexion ne modifie pas le démarrage. Conservez ces étapes. Le propriétaire doit vérifier le chemin absolu du profil dédié utilisé pour cette exécution (SMB_ACTIVE_PROFILE) et son empreinte fixée au démarrage (SMB_ACTIVE_SHA256). En cas de doute, arrêtez-vous. Ne la recalculez pas. Indiquez dans SMB_NEW_CANDIDATE un nom libre sans dossier, par exemple next.candidate.json. Arrêtez Happy, puis lancez la commande dans Bash avec le compte du service, hors root. Saisissez le nom exact ci-dessus, sans mot de passe.",
+    "Uniquement après succès avec le reçu ci-dessous et suspended_account_verified=true, contrôlez la copie dans le même dossier. Vérifiez que suspendedAccounts ajoute uniquement ce compte et en laisse au moins un actif. En cas de doute, ne réessayez pas et n’écrasez rien. Cette page ne vérifie pas l’hôte. Fixez la nouvelle empreinte, sélectionnez la copie et redémarrez manuellement.",
   ],
   eo: [
     "Konservi la suspendon post restartigo (Linukso)",
-    "La malkonekto ne ŝanĝis la startan profilon. La loka posedanto de la profilo unue haltigu la servon (ĉiuj konektoj fermiĝos). Konservu la apartajn konektojn, akreditaĵojn, kundividojn kaj rajtojn. Metu version je 2 kaj aldonu la konton al la listo suspendedAccounts sen anstataŭigi aŭ duobligi erojn. Lasu almenaŭ unu konton aktiva.",
-    "Rulu la komandon per Bash ĉe la gastiganto. Enigu la ĝustan supran SMB-nomon kaj premu Enter, ne tajpu pasvorton. Nur sukceso kun suspended_account_verified=true konfirmas la enigitan konton en la eksterreta listo. Reviziu la tutan liston kaj dosieron, ĝisdatigu la fiksitan haketan valoron kaj restartigu permane.",
+    "La malkonekto ne ŝanĝis la startan profilon. Konservu la paŝojn. La posedanto kontrolu la absolutan vojon al la apartkonekta profilo uzata por ĉi tiu rulo (SMB_ACTIVE_PROFILE) kaj ĝian antaŭe fiksitan startan haketon (SMB_ACTIVE_SHA256). Se necerta, haltu. Ne rekalkulu ĝin. Elektu por SMB_NEW_CANDIDATE novan neuzatan dosiernomon sen vojo, ekzemple next.candidate.json. Haltigu Happy kaj rulu en Bash kiel la origina servouzanto, ne root. Enigu la precizan supran kontonomon, ne pasvorton.",
+    "Nur post sukceso kun la suba kvitanco kaj suspended_account_verified=true, reviziu la kopion en la sama dosierujo. Kontrolu, ke suspendedAccounts aldonas nur ĉi tiun konton kaj lasas almenaŭ unu aktiva. Se necerta, nek superskribu nek reprovu. Ĉi tiu paĝo ne kontrolas la gastiganton. Fiksu la novan haketon, elektu la kopion kaj restartigu permane.",
   ],
 };

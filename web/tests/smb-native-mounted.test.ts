@@ -1087,6 +1087,40 @@ test("SMB explains dedicated account transport before confirmation and after los
     const command = row("suspension-command")!.text ?? "";
     assert.match(command, /--require-dedicated-account-transports/);
     assert.match(command, /--require-suspended-account-stdin/);
+    assert.match(
+      command,
+      /smb-profile-stage-suspension --profile="\$SMB_ACTIVE_PROFILE"/,
+    );
+    assert.match(command, /--reviewed-profile-sha256="\$SMB_ACTIVE_SHA256"/);
+    assert.match(
+      command,
+      /--candidate="\$SMB_NEW_CANDIDATE" --confirm-offline-candidate &&/,
+    );
+    assert.match(
+      command,
+      /--profile="\$\{SMB_ACTIVE_PROFILE%\/\*\}\/\$SMB_NEW_CANDIDATE"/,
+    );
+    assert.equal(command.match(/IFS= read -r /g)?.length, 1);
+    assert.equal(
+      command.match(/builtin printf '%s\\n' "\$happy_smb_target" \|/g)?.length,
+      2,
+    );
+    assert.ok(
+      command.indexOf("smb-profile-stage-suspension") <
+        command.indexOf("smb-profile-check"),
+    );
+    assert.doesNotMatch(
+      command,
+      /\$SMB_PROFILE|\$REVIEWED_SHA256|--smb-native-profile|sha256sum/,
+    );
+    assert.match(content(), /smb_suspension_candidate_staged/);
+    assert.match(content(), /SMB_ACTIVE_PROFILE/);
+    assert.match(content(), /SMB_ACTIVE_SHA256/);
+    assert.match(content(), /SMB_NEW_CANDIDATE/);
+    // After a restart a previous candidate may be the source. Never
+    // choose the next name from the source, account, or an old default.
+    assert.equal(command.match(/\$SMB_NEW_CANDIDATE/g)?.length, 2);
+    assert.doesNotMatch(command, /\.candidate\.json|SMB_NEW_CANDIDATE=|\s>+/);
     assert.doesNotMatch(command, /alice|fresh-review|restart|sudo/);
   }
   row("account")!.props.onInput({ target: { value: "bob" } });

@@ -451,14 +451,20 @@ function lastCheck(name: string) {
     return smbDataAccessCopy[props.locale][8];
   return state ? smbLastCheck[props.locale][state] : "";
 }
-// No account in shell history or argv. This is an offline host check,
-// not a second action on the listener or a persistent suspension receipt.
+// Offline only. Do not reuse the source variables of an earlier migration.
+// Send the same privately entered account to both commands, never via argv.
+const suspensionCandidate = "${SMB_ACTIVE_PROFILE%/*}/$SMB_NEW_CANDIDATE";
 const suspensionCommand = String.raw`(
   unset -v happy_smb_target &&
   IFS= read -r happy_smb_target &&
   builtin printf '%s\n' "$happy_smb_target" |
+    happy smb-profile-stage-suspension --profile="$SMB_ACTIVE_PROFILE" \
+      --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" \
+      --reviewed-profile-sha256="$SMB_ACTIVE_SHA256" \
+      --candidate="$SMB_NEW_CANDIDATE" --confirm-offline-candidate &&
+  builtin printf '%s\n' "$happy_smb_target" |
     happy smb-profile-check --require-dedicated-account-transports \
-      --require-suspended-account-stdin --profile="$SMB_PROFILE" \
+      --require-suspended-account-stdin --profile="${suspensionCandidate}" \
       --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"
 )`;
 const reviewNumber = ref(0);
@@ -1011,10 +1017,13 @@ async function act(mode: "review" | "confirm" | "receipt") {
       >
         <summary>{{ smbSuspensionHelp[locale][0] }}</summary>
         <p>{{ smbSuspensionHelp[locale][1] }}</p>
-        <p>{{ smbSuspensionHelp[locale][2] }}</p>
         <pre
           class="technical-wrap"
         ><code data-testid="native-smb-suspension-command">{{ suspensionCommand }}</code></pre>
+        <p>{{ smbSuspensionHelp[locale][2] }}</p>
+        <code class="technical-wrap"
+          >smb_suspension_candidate_staged review_required not_applied</code
+        >
       </details>
       <div v-if="targets.size">
         <p v-if="!dataOnly">{{ smbReceiptHistory[locale] }}</p>
