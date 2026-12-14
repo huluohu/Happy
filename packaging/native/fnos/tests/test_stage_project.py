@@ -1260,6 +1260,7 @@ class Project(unittest.TestCase):
         args = ["preflight", "setup", "install-management-tls", "--files", str(files),
                 "--lock", str(lock), "--lock-sha256", pin, "--tls-directory", str(source),
                 "--ca-sha256", sha(pair[ca]), "--tls-sha256", sha(pair[tls])]
+        complete = args[:2] + ["complete-management-tls"] + args[3:]
         original = runpy.run_path
         approved = True
         interrupt = False
@@ -1284,7 +1285,7 @@ class Project(unittest.TestCase):
                 if success:
                     entry()
                     self.assertEqual(json.loads(out.getvalue()), {
-                        "action": "install-management-tls", "stopped": True, "enabled": False})
+                        "action": argv[2], "stopped": True, "enabled": False})
                 else:
                     with self.assertRaises(SystemExit):
                         entry()
@@ -1358,7 +1359,52 @@ class Project(unittest.TestCase):
             interrupt = False
             invoke()
             self.assertFalse((data/tls).exists())
-            (data/ca).unlink()  # Reset the isolated fixture, not a recovery recipe.
+            # Only the explicit completion command can finish an interrupted pair.
+            held_ca = data/ca
+            original_ca = held_ca.stat()
+            approved = False
+            invoke(complete)
+            approved = True
+            invoke(complete[:-1]+["0"*64])
+            invoke(complete[:-3]+["0"*64]+complete[-2:])
+            accepted = False
+            invoke(complete)
+            accepted = True
+            with open(data/"state.json.lock", "rb") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                invoke(complete)
+            self.assertFalse((data/tls).exists())
+            self.assertTrue(os.path.samestat(original_ca, held_ca.stat()))
+            invoke(complete, success=True)
+            self.assertEqual(calls[-2:], [source, data])
+            self.assertEqual(held_ca.stat().st_ctime_ns, original_ca.st_ctime_ns)
+            self.assertTrue(os.path.samestat(original_ca, held_ca.stat()))
+            installed = (data/tls).stat()
+            invoke(complete)
+            self.assertTrue(os.path.samestat(installed, (data/tls).stat()))
+            self.assertEqual((data/tls).read_bytes(), pair[tls])
+            self.assertEqual(lifecycle("status"), 3)
+            self.assertEqual(lifecycle("start"), 1)
+            # Reset only this isolated fixture to exercise invalid and fresh states.
+            (data/tls).unlink()
+            # Replacing the anchor with equal bytes during the source check
+            # does not transfer confirmation to its new inode.
+            def replace_anchor(*a, **kw):
+                result = check(*a, **kw)
+                if a[0][1] == "management-tls-check":
+                    held_ca.rename(self.root/"original-ca")
+                    write(held_ca, pair[ca])
+                return result
+            with patch("subprocess.run", side_effect=replace_anchor):
+                invoke(complete)
+            self.assertTrue((self.root/"original-ca").exists())
+            self.assertFalse((data/tls).exists())
+            write(held_ca, b"unapproved-ca")
+            invoke(complete)
+            self.assertEqual(held_ca.read_bytes(), b"unapproved-ca")
+            held_ca.unlink()
+            invoke(complete)
+            self.assertFalse(held_ca.exists() or (data/tls).exists())
             invoke(success=True)
             self.assertEqual(calls[-2:], [source, data])
             invoke()
@@ -2207,6 +2253,13 @@ class Project(unittest.TestCase):
             tty.readline.return_value = b"PREPARE Happy " + sha(confirm.__globals__["encode"](prepare))[:10].encode() + b"\n"
             self.assertTrue(confirm(prepare))
             self.assertIn(b"No launch approval", tty.write.call_args[0][0])
+            completion = dict(draft, action="complete-management-tls", caSHA256="a"*64, tlsSHA256="b"*64)
+            suffix = sha(confirm.__globals__["encode"](completion))[:10].encode() + b"\n"
+            tty.readline.return_value = b"INSTALL TLS Happy " + suffix
+            self.assertFalse(confirm(completion))
+            tty.readline.return_value = b"COMPLETE TLS Happy " + suffix
+            self.assertTrue(confirm(completion))
+            self.assertFalse(confirm(dict(completion, tlsSHA256="c"*64)))
             opened.assert_called_with("/dev/tty", "r+b", buffering=0)
 
     def test_installed_setup_cli_requires_an_explicit_location(self):

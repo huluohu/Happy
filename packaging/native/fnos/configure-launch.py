@@ -21,7 +21,8 @@ REVIEW = "launch-review.json"
 WITHDRAWN = "withdrawn-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories", "complete-directories")
-FIRST_SETUP = ("enroll-owner", "check-enrollment", "install-policy", "install-management-tls")
+TLS_SETUP = ("install-management-tls", "complete-management-tls")
+FIRST_SETUP = ("enroll-owner", "check-enrollment", "install-policy", *TLS_SETUP)
 ACTIONS = (*FIRST_SETUP, "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
            "approve-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS)
 
@@ -180,6 +181,9 @@ def confirm(draft):
     if draft.get("action") == "install-management-tls":
         code = "INSTALL TLS Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Install these two private loopback TLS files? No launch approval will be created."
+    if draft.get("action") == "complete-management-tls":
+        code = "COMPLETE TLS Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Keep the verified CA and add only the missing TLS bundle? Launch will stay disabled."
     if draft.get("action") == "install-policy":
         code = "INSTALL POLICY Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Install only the reviewed password policy? No owner or launch approval will be created."
@@ -846,13 +850,16 @@ def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inpu
     return dict(action="install-policy", stopped=True, enabled=False, policySHA256=digest)
 
 
-def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, directory, ca_pin, tls_pin):
+def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, directory, ca_pin, tls_pin, action):
     """First import only, after enrollment and before granting launch or enrolling files."""
     uid, gid = p.actor()
     roots = draft["review"]["roots"]
     message = "expected an enrolled, stopped first install and a separate approved private TLS directory"
     ca, tls = "management-ca.pem", "management-tls.json"
     expected = {"state.json", "state.json.identity-required", "state.json.lock"}
+    completing = action == "complete-management-tls"
+    if completing:
+        expected.add(ca)
     destination = roots["app"]["path"] + "/state"
     roles = [(p.components(r["path"]), p.held_path(stack, p.components(r["path"]), uid, edges))
              for r in roots.values()]
@@ -888,7 +895,7 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
     data = hold(app, "state", folder=True)
     initial = edges.pop()  # Only this directory's timestamps change during publication.
     p.need(set(os.listdir(data)) == expected, message)
-    for name in sorted(expected):
+    for name in sorted(expected - {ca}):
         leaf = hold(data, name)
         if name == "state.json.lock":
             p.need(os.fstat(leaf).st_size == 0, message)
@@ -937,10 +944,14 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
                 raise ValueError("native management TLS check failed") from None
         unchanged()
 
+    if completing:
+        # Hold the exact existing anchor through confirmation and publication.
+        # Its independent pin is not inferred from either copy on this host.
+        read(data, ca, ca_pin)
     unchanged()
     with ExitStack() as enrollment:
         check_enrollment(enrollment, edges.copy(), state, cfg, draft, binary, inputs)
-    p.need(confirm(dict(draft, action="install-management-tls", source=directory, destination=destination,
+    p.need(confirm(dict(draft, action=action, source=directory, destination=destination,
                         caSHA256=ca_pin, tlsSHA256=tls_pin)), "TLS installation cancelled")
     unchanged()
     pair = [(name, pin, read(source, name, pin)) for name, pin in ((ca, ca_pin), (tls, tls_pin))]
@@ -948,6 +959,8 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
     p.unchanged([initial])
     try:
         for name, pin, raw in pair:
+            if completing and name == ca:
+                continue
             unchanged()
             published = write_new(data, name, raw, before_publish=lambda member, _: unchanged(member))
             expected.add(name)
@@ -955,7 +968,7 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
         check(destination)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         raise ValueError("TLS import unconfirmed; keep stopped and reconcile both files; do not repeat") from None
-    return dict(action="install-management-tls", stopped=True, enabled=False)
+    return dict(action=action, stopped=True, enabled=False)
 
 
 def enroll_owner(stack, edges, state, cfg, draft, binary, inputs, digest):
@@ -1137,7 +1150,7 @@ def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid
 def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None, state_id=None, proof=None,
           retained_pairs=(), new_review=None, policy=None, policy_pin=None, tls_directory=None, ca_pin=None, tls_pin=None):
     p.need(action in ACTIONS, "unknown setup command")
-    if action == "install-management-tls":
+    if action in TLS_SETUP:
         p.need(tls_directory and all(isinstance(pin_value, str) and re.fullmatch("[a-f0-9]{64}", pin_value)
                                      for pin_value in (ca_pin, tls_pin)), "supply a TLS directory and both approved digests")
     else:
@@ -1213,9 +1226,9 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             lifecycle["lock_transition"](state)
             p.need(stopped_in_app(edges, state), "a confirmed stopped package is required")
             p.unchanged(edges)
-            if action == "install-management-tls":
+            if action in TLS_SETUP:
                 return install_management_tls(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin),
-                                              tls_directory, ca_pin, tls_pin)
+                                              tls_directory, ca_pin, tls_pin, action)
             if action == "enroll-owner":
                 return enroll_owner(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin), policy_pin)
             if action == "check-enrollment":

@@ -507,12 +507,26 @@ source pair, then checks the installed pair again under the stopped-package
 and native state locks. Neither file is overwritten. This does not grant
 launch approval, start Happy or rotate existing TLS.
 
-Publication is sequential, CA first. If interrupted or unconfirmed, **keep
-Happy stopped and do not approve launch or repeat the import**. Preserve
-the original files. Have the package administrator reconcile both installed
-files with the independent digests and run the offline `management-tls-check`
-described above before continuing. For existing installations or a
-separately provisioned pair, skip this first-install command.
+Publication is sequential, CA first. If interrupted, **keep Happy stopped
+and do not repeat the initial import**. Preserve the original input pair.
+Only for a known interrupted first installation with the original CA already
+installed and the private bundle missing, run:
+
+```sh
+/usr/bin/python3 -IB "$TRIM_APPDEST/libexec/installer-input-preflight.py" \
+  setup complete-management-tls --files "$AUTHORIZED_FILES" \
+  --lock "$REVIEWED_LOCK" --lock-sha256 "$TRUSTED_LOCK_SHA256" \
+  --tls-directory "$PRIVATE_TLS_DIRECTORY" \
+  --ca-sha256 "$APPROVED_CA_SHA256" --tls-sha256 "$APPROVED_TLS_SHA256"
+```
+
+Use the same independently reviewed pins, not digests derived from installed
+files. Verify the displayed paths and digests before typing `COMPLETE TLS Happy …`.
+This preserves the CA, installs only the missing bundle and checks the installed
+pair. It cannot establish why the bundle is missing. If the history is unclear,
+both files exist, or the result is unconfirmed, leave stopped for independent
+reconciliation. Do not use completion to rotate keys or repair an existing
+deployment. Neither command enables launch.
 
 For a **new** [separate library](../../../docs/files/owned-folders.md)
 use a separate private input file and an independently authorized, mounted
