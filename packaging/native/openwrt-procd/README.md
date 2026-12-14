@@ -387,6 +387,24 @@ python3 -IB packaging/native/openwrt-procd/stage-unsigned-apks.py \
 `adbdump` 用于比对包元数据，不是验签或实机验收。失败时不要使用残留目录；
 即使成功也不能据此安装或交给正式软件源流程。
 
+仅核对一个目标时，把 `--single linux-amd64` 或 `--single linux-arm64` 放在最前面。
+只需对应的首装归档、原始 v2 记录、独立批准的三个摘要和同一目标的官方 25.12.6 ImageBuilder。
+示例使用 ARM64；`$FRESH_ROOT/linux-arm64/` 下只能有原件 `happy.tar.gz`，两个目录均须本人持有且为
+0700，归档为 0600。该目标不要留裸程序副本。
+
+```sh
+python3 -IB packaging/native/openwrt-procd/stage-unsigned-apks.py --single linux-arm64 \
+  --native-version "$NATIVE_VERSION" --version "$APK_VERSION" \
+  --revision "$APPROVED_COMMIT" --tree "$APPROVED_TREE" \
+  --sha256 "$APPROVED_ARM64_ELF_SHA256" --record-sha256 "$ARM64_RECORD_SHA" \
+  --fresh-root "$FRESH_ROOT" --archive-sha256 "$ARM64_ARCHIVE_SHA" \
+  --imagebuilder-release 25.12.6 --imagebuilder "$ARM_IMAGEBUILDER" --output "$NEW_PRIVATE_PREVIEW"
+```
+
+单目标模式先校验原生程序，再释放临时程序副本并准备工具和打包目录；仍需为本架构打包材料预留空间。
+只输出一份 APK 和独立的单架构 `review/UNSIGNED.json`。它不核对另一架构，不能拼成双架构交付或作为可信软件源。
+
+
 ## 升级或回滚前核对停服登记
 
 24.10 IPK 和 25.12 APK 不会替管理员停服。进入维护窗口后，先记录原开机设置，

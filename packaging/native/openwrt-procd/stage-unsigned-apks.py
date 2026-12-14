@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare two unsigned OpenWrt 25.12.6 APKs for private inspection only. Never sign or install."""
+"""Prepare one or two unsigned OpenWrt 25.12.6 APKs for private inspection only. Never sign or install."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -21,18 +21,19 @@ stage = apk.STAGE
 MAX_TAR = 512 << 20
 
 
-def project(args, work, observed):
-    """Verify both compressed inputs first. Never write a complete decompressed tar."""
+def project(args, work, observed, *, only=None):
+    """Verify every selected compressed input first. Never write a complete decompressed tar."""
     native.require(os.uname().machine == "x86_64", "Expected Linux x86-64")
     inputs = {}
-    for arch, (name, digest) in pair.OFFICIAL.items():
-        path = getattr(args, arch+"_imagebuilder")
+    approved = pair.OFFICIAL if only is None else {only: pair.OFFICIAL[only]}
+    for arch, (name, digest) in approved.items():
+        path = getattr(args, arch+"_imagebuilder") if only is None else args.imagebuilder
         native.require(path.is_absolute() and path.name == name and path.resolve(strict=True) == path
                        and path.lstat().st_nlink == 1, "Expected canonical ImageBuilder")
         data = stage.read_input(path, 48 << 20, observed=observed)
         native.require(hashlib.sha256(data).hexdigest() == digest, "ImageBuilder digest differs")
         inputs[arch] = data
-    for arch in pair.OFFICIAL:
+    for arch in approved:
         # ZstdFile over immutable bytes can rewind. Count through EOF before
         # the unchanged tar projector validates every member and selects tools.
         with pair._zstd_reader(inputs.pop(arch)) as stream:
@@ -140,17 +141,102 @@ def build(args):
     return hashlib.sha256(receipt).hexdigest()
 
 
+def single(args):
+    """Preview one approved leg. Never infer a matching peer or issue a pair receipt."""
+    output, target = args.output, args.single
+    arch = target.removeprefix("linux-")
+    native.package_request([args.native_version])
+    pins = (args.record_sha256, args.archive_sha256, args.sha256)
+    native.require(len(set(pins)) == 3 and all(stage.SHA256.fullmatch(p) and p != "0"*64 for p in pins)
+                   and apk.VERSION.fullmatch(args.version), "Invalid approvals or version")
+    native.require(ROOT not in output.parents and args.fresh_root not in output.parents
+                   and Path("/tmp").resolve(strict=True) == Path("/tmp"), "Separate private paths required")
+    source = native.source_identity(ROOT)
+    native.require(source["sourceCommit"] == args.revision and source["sourceTree"] == args.tree,
+                   "Different approved source")
+    record = native.record_path(ROOT, args.native_version, arch, "product")
+    rel = Path("bin/packages")/f"happy-{args.native_version}-{target}"/"happy"
+    folder = args.fresh_root/target
+    archive = folder/"happy.tar.gz"
+    observed = []
+    for directory in (args.fresh_root, folder):
+        info = directory.lstat()
+        native.require(directory.resolve(strict=True) == directory and stat.S_ISDIR(info.st_mode)
+                       and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+                       "Private stage directory required")
+        observed.append((directory, stage.input_stamp(info)))
+    native.require(set(folder.iterdir()) == {archive} and archive.lstat().st_uid == os.geteuid()
+                   and stat.S_IMODE(archive.lstat().st_mode) == 0o600, "Invalid stage layout")
+
+    def check():
+        unchanged(observed)
+        native.require(not os.path.lexists(ROOT/rel) and native.source_identity(ROOT) == source,
+                       "Source changed or loose program present")
+
+    with stage.private_output(output) as dest, tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        pair.outside_release(output, dest[1])
+        work = Path(tmp)
+        check()
+        # Only the selected leg is materialized. Release its verification
+        # copy before projecting host tools or creating the packaging tree.
+        with tempfile.TemporaryDirectory(dir=work) as verify:
+            root = Path(verify)
+            for path, pin, dst, limit in ((record, args.record_sha256, root/record.relative_to(ROOT), 16 << 20),
+                                         (archive, args.archive_sha256, root/rel, stage.MAX_ARCHIVE)):
+                native.OpenWrtProducts.stamp(path)
+                raw = stage.read_input(path, limit, observed=observed)
+                native.require(hashlib.sha256(raw).hexdigest() == pin, "Unapproved input")
+                if path == archive:
+                    raw = pair.staged.binary_from_stage(raw, target, args.sha256)
+                dst.parent.mkdir(mode=0o700, parents=True)
+                with dst.open("xb") as f:
+                    os.fchmod(f.fileno(), 0o600)
+                    f.write(raw)
+                del raw
+            product = native._verified_program(root, args.native_version, arch, "product", source,
+                                               args.record_sha256, offline_metadata=True)
+            web = native.product_web_pin(root, args.native_version, arch, product)
+            native.require(web and product["sha256"] == args.sha256, "Expected exact v2 native evidence")
+        check()
+        project(args, work, observed, only=arch)
+        with apk.source_notices(args.revision), tempfile.TemporaryDirectory(dir=work) as scratch:
+            data, digest = preview(work/arch, Path(scratch)/arch, apk.FreshArchive(archive, args.archive_sha256),
+                                   args.sha256, target, args.version, observed)
+        label = apk.APK_ARCH[target]
+        name = f"happy-{args.version}-{label}.apk"
+        receipt = native.json_bytes(dict(format="happy-openwrt-25.12-unsigned-single-apk-v1",
+            source=args.revision, tree=args.tree, target=target, architecture=label, version=args.version,
+            nativeVersion=args.native_version, filename=name, size=len(data), sha256=digest,
+            binarySha256=args.sha256, recordSha256=args.record_sha256, archiveSha256=args.archive_sha256,
+            webDistSHA256=web, imageBuilderSha256=pair.OFFICIAL[arch][1], signed=False, deviceQualification="not-run"))
+        check()
+        pair.outside_release(output, dest[1])
+        copies = {label: (name, data), "review": ("UNSIGNED.json", receipt)}
+        stage.publish_copies(output, dest, copies, observed.copy(), recheck=True)
+        check()
+    return hashlib.sha256(receipt).hexdigest()
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    one = sys.argv[1:2] == ["--single"]
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+        epilog="For an independent single-architecture preview use --single linux-amd64 or linux-arm64 first.")
     parser.add_argument("--imagebuilder-release", required=True, choices=("25.12.6",), action=stage.SingleInput)
-    for name in ("native-version", "version", "revision", "tree", "amd64-sha256", "arm64-sha256",
-                 "fresh-pins", "relocated-product-pins"):
+    if one:
+        parser.add_argument("--single", required=True, choices=tuple(apk.APK_ARCH), action=stage.SingleInput)
+    approvals = ("sha256", "archive-sha256", "record-sha256") if one else (
+        "amd64-sha256", "arm64-sha256", "fresh-pins", "relocated-product-pins")
+    hosts = ("imagebuilder",) if one else ("amd64-imagebuilder", "arm64-imagebuilder")
+    for name in ("native-version", "version", "revision", "tree", *approvals):
         parser.add_argument("--"+name, required=True, action=stage.SingleInput)
-    for name in ("amd64-imagebuilder", "arm64-imagebuilder", "fresh-root", "output"):
+    for name in (*hosts, "fresh-root", "output"):
         parser.add_argument("--"+name, required=True, action=stage.SingleInput, type=Path)
     args = parser.parse_args()
     try:
-        print("unsigned_openwrt_apks_sha256", build(args))
+        if one:
+            print("unsigned_openwrt_apk_sha256", single(args))
+        else:
+            print("unsigned_openwrt_apks_sha256", build(args))
     except (ValueError, OSError, EOFError, KeyError, TypeError, AttributeError,
             tarfile.TarError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"Unsigned APK preview unconfirmed ({type(exc).__name__}); inspect output before retrying.\n")

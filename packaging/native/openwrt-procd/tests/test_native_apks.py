@@ -666,6 +666,89 @@ class NativeAPKs(unittest.TestCase):
             files = {p.name for p in self.output.rglob("*") if p.is_file()}
             self.assertEqual(files, {"happy-1.2.3-r1-x86_64.apk","happy-1.2.3-r1-aarch64_generic.apk","UNSIGNED.json"})
 
+    def test_single_unsigned_apk_requires_only_selected_bindings(self):
+        from test_current_apk_readback import shape
+        preview = pair.load("single_apk", path.with_name("stage-unsigned-apks.py"))
+        self.patch(preview, "ROOT", new=self.root)
+        self.patch(preview, "native", new=pair.native)
+        stage = self.fresh_archives()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        parent = Path(temp.name).resolve()
+        self.patch(preview.pair, "_zstd_reader", side_effect=io.BytesIO)
+        verified = []
+        def offline(program):
+            verified.append(program)
+            return self.metadata[str(self.root/"bin/packages"/program.parent.name/"happy")]
+        self.patch(pair.native, "offline_go_metadata", side_effect=offline)
+        def make(argv, **kwargs):
+            self.assertIn("mkpkg", argv)
+            self.assertNotIn("--sign-key", argv)
+            self.assertFalse(verified[-1].exists())
+            self.assertEqual(Path(argv[0]).parents[1].name, arch)
+            Path(argv[argv.index("--output")+1]).write_bytes(b"synthetic APK")
+        def dump(argv, env, fd):
+            root = Path(env["HOME"])/"root"
+            docs = {p.relative_to(root).as_posix():p.read_bytes() for p in (root/"usr/share/doc").rglob("*")
+                    if p.is_file()}
+            return shape(target, flags["version"], staged_docs=docs,
+                         package_list=(root/"lib/apk/packages/happy.list").read_bytes())
+        tool = self.patch(preview.subprocess, "run", side_effect=make)
+        self.patch(preview.apk, "bounded_adbdump", side_effect=dump)
+        for arch in ("amd64","arm64"):
+            target = "linux-" + arch
+            label = preview.apk.APK_ARCH[target]
+            name = preview.pair.OFFICIAL[arch][0]
+            image = parent/name
+            image.write_bytes(APKPairCLI().image_tar(arch))
+            selected = stage/target/"happy.tar.gz"
+            output = parent/arch
+            flags = dict(single=target, version="1.2.3-r1", native_version="fixture", tree="b"*40,
+                         revision="a"*40, imagebuilder_release="25.12.6", imagebuilder=image,
+                         fresh_root=stage, archive_sha256=pair.native.digest(selected), output=output,
+                         sha256=self.options[arch+"_sha256"], record_sha256=pair.native.digest(self.records[arch]))
+            options = self.options
+            self.options = flags
+            def refused():
+                with patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                    self.transferred_cli(preview)
+                self.assertFalse(output.exists())
+            tool.reset_mock()
+            refused()  # Real official digest must reject a tiny image.
+            with patch.dict(preview.pair.OFFICIAL, {arch:(name, pair.native.digest(image))}):
+                for key in ("record_sha256","archive_sha256","sha256","tree","revision",
+                            "imagebuilder_release","native_version"):
+                    with patch.dict(flags, {key:"0"*64}):
+                        refused()
+                for key in ("signing_key","arm64_host","fresh_pins"):
+                    with patch.dict(flags, {key:"unexpected"}):
+                        refused()
+                selected.chmod(0o644)
+                refused()
+                selected.chmod(0o600)
+                other = "arm64" if arch == "amd64" else "amd64"
+                with patch.dict(flags, single="linux-"+other):
+                    refused()
+                tool.assert_not_called()
+                # No fallback to a peer receipt, stage or tool.
+                record = self.records[other]
+                other_archive = stage/("linux-"+other)/"happy.tar.gz"
+                record.rename(parent/"saved")
+                other_archive.rename(parent/"spare")
+                text = self.transferred_cli(preview)
+                (parent/"saved").rename(record)
+                (parent/"spare").rename(other_archive)
+                tool.assert_called_once()
+                receipt = output/"review/UNSIGNED.json"
+                self.assertEqual(text.split(), ["unsigned_openwrt_apk_sha256", pair.native.digest(receipt)])
+                doc = json.loads(receipt.read_bytes())
+                self.assertEqual(doc["target"], target)
+                self.assertFalse(doc["signed"])
+                self.assertNotIn("artifacts", doc)
+                self.assertEqual({p.name for p in output.rglob("*") if p.is_file()},
+                                 {"UNSIGNED.json", "happy-1.2.3-r1-"+label+".apk"})
+            self.options = options
+
     def test_fresh_pair_input_turnover_blocks_publication(self):
         root = self.fresh_archives()
         archive = root/"linux-amd64/happy.tar.gz"
