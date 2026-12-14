@@ -82,6 +82,8 @@ async function scenario(kind){
   const target=kind?.target, leaf={id:"d-"+"2".repeat(32),name:"photos",parent:d,revision:3};
   let firstWalk=true;
   const expectedTree=["mounted","ordinary"].includes(target)?{version:5,generation:8}:{version:7,generation:10};
+  const importGate=kind?.importGate;
+  let releaseImportGate;
   const save=kind?.save||(target&&!kind.multi?"target":"");
   let finishSave;
   const batchAck=kind?.batchAck, deliver=[];
@@ -382,7 +384,7 @@ async function scenario(kind){
       if(kind.endsWith("-replaced"))return result({code:"baidu_schedule_review_changed"},409);
       return result({active:true,state:"waiting"});
     }
-    if(method!==((disconnecting&&route==="disconnect"||route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
+    if(method!==(((disconnecting||save==="detach")&&route==="disconnect"||route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
       (journalReceipt?.partialRestart||journalReceipt?.afterEmpty)&&route==="pair-schedule/start"||
       inbound&&route==="schedule/start"||
       localJob&&route==="pair-schedule/local-stop"||
@@ -401,6 +403,7 @@ async function scenario(kind){
     switch(route){
     case "disconnect":
       assert.deepEqual(JSON.parse(init.body),{revision:revisionA});
+      if(save==="detach"){grant=null;return result({disconnected:true});}
       return new Promise((resolve,reject)=>{finishDisconnect=()=>{
         grant=["disconnect-replaced","disconnect-stale","disconnect-ack-then-new"].includes(kind)?grantB:null;
         connectionRevision=grant?revisionB:undefined;
@@ -435,6 +438,21 @@ async function scenario(kind){
     case "setup/status":return result(custody?{mode:manualOnly?"managed-manual-upload":"managed-sync",
       directory:true,consent:coldSetup?(awaiting?"pending":"required"):"connected",settingsEditable:false,writeCustody:unknownCustody?"unknown":ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
     case "status":{
+      if(importGate){
+        const current={available:true,connected:true,authorized:true,folder:setupFolder,
+          baiduDisconnectRevision:revisionA,...(importGate.startsWith("plain-")?{}:{directory:true,baiduDirectoryGrant:grantA})};
+        if(!traces.some(([url])=>url.endsWith("/baidu/list")))return result(current);
+        if(importGate==="revision"||importGate==="plain-revision")current.baiduDisconnectRevision=revisionB;
+        if(importGate==="grant")current.baiduDirectoryGrant=grantB;
+        if(importGate==="directory")current.folder="/another";
+        if(importGate==="owner")current.authorized=false;
+        if(importGate==="blocked")return result({},503);
+        if(importGate==="redirect")return {...result(current),redirected:true};
+        if(importGate==="next"||importGate==="cancel")return new Promise(resolve=>{
+          releaseImportGate=()=>resolve(result({...current,baiduDirectoryGrant:grantB}));
+        });
+        return result(current);
+      }
       if(singleGate){
         const current={available:true,connected:true,authorized:true,directory:true,folder:setupFolder,
           baiduDisconnectRevision:revisionA,
@@ -463,7 +481,7 @@ async function scenario(kind){
       if(invalidGrant==="owner")return result({code:"cloud_storage_owner_required"},403);
       if(invalidGrant)return result({available:true,connected:true,authorized:true,directory:true,folder:"/approved"});
       if(plainBaidu)return result({available:true,connected:!!grant,authorized:!!grant,folder:setupFolder,baiduDisconnectRevision:connectionRevision});
-      const response=result({...((disconnecting||handoff)&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
+      const response=result({...((disconnecting||handoff||save)&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
         ...(disconnecting&&awaiting?{awaiting:true,ready:false,baiduDirectoryReview:reviewID}:{}),
         available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:compare==="incomplete"||directSchedule&&kind.endsWith("-missing")?undefined:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
@@ -1615,7 +1633,7 @@ async function scenario(kind){
         if(kind.batchAck)await button("batchPreview").click();
         confirm=kind.batchAck?button("batchCommit"):pane.querySelector("[data-action=baidu-import-confirm]");
         assert.ok(confirm?.isConnected);
-        if(kind.sent)pending=confirm.click();
+        if(kind.sent){pending=confirm.click();if(!kind.batchAck)await tick();}
       }
       const trace=traces.length;
       if(handoff.endsWith("-before"))connectionRevision=revisionB;
@@ -1626,6 +1644,7 @@ async function scenario(kind){
       if(valid){
         assert.ok(confirm.isConnected);
         pending=confirm.click();
+        if(!kind.batchAck)await tick();
       }else{
         if(confirm){
           const stale=confirm.listeners.click();
@@ -1647,7 +1666,7 @@ async function scenario(kind){
         else assert.ok(lines.includes(createHash("sha256").update(kind.batchAck?"keep.txt":"keep").digest("hex")));
       }
       const wanted=handoff.includes("-before")?["status"]:handoff.endsWith("-expired")?["status","download"]:["status","download","status"];
-      if(valid)wanted.push(kind.batchAck?"batch/commit":"import");
+      if(valid)wanted.push(...(kind.batchAck?["batch/commit"]:["status","import"]));
       assert.deepEqual(traces.slice(trace).map(([url])=>url.split("/baidu/")[1]),wanted);
       if(!valid&&!handoff.endsWith("-expired")){
         await pane.querySelector("[data-baidu-attachment-reload]").click();
@@ -2470,6 +2489,36 @@ async function scenario(kind){
       const confirm=pane.querySelector("[data-action=baidu-import-confirm]");
       const trace=traces.length;
       const pending=confirm.click();
+      if(importGate){
+        const ok=importGate==="same"||importGate==="plain-same";
+        await confirm.listeners.click();
+        if(importGate==="cancel"||importGate==="next"){
+          assert.equal(typeof releaseImportGate,"function");
+          if(importGate==="cancel")await control("cancelFill").click();
+          else await choose[1].click();
+          releaseImportGate();
+        }
+        await tick();
+        if(ok)assert.equal(typeof finishSave,"function");
+        finishSave?.();
+        await pending;
+        await confirm.listeners.click();
+        const activity=traces.slice(trace).filter(([url])=>url.includes("/baidu/"));
+        assert.deepEqual(activity.map(([url,method])=>[url.split("/baidu/")[1],method]),
+          [["status","GET"],...(ok?[["import","POST"]]:[])]);
+        assert.equal(confirm.isConnected,false);
+        if(ok)assert.ok(all(pane).some(n=>n.textContent===env.window.happyRegionalTranslate("importSuccess")));
+        else if(importGate==="next"){
+          assert.ok(all(pane).some(n=>n.textContent?.includes("remove.txt → root")));
+          assert.ok(pane.querySelector("[data-action=baidu-import-confirm]"));
+        }else if(importGate!=="cancel"){
+          assert.ok(pane.querySelector("[data-baidu-attachment-reload]"));
+          assert.equal(pane.querySelector("[data-action=baidu-import-choose]"),null);
+        }
+        assert.deepEqual(unexpected,[]);
+        return;
+      }
+      await tick();
       assert.equal(typeof finishSave,"function");
       const moved=save.startsWith("next-");
       if(moved)await choose[1].click();
@@ -2490,7 +2539,8 @@ async function scenario(kind){
         if(valid)assert.ok(lines.includes("f-"+"3".repeat(32))&&lines.includes(createHash("sha256").update("keep").digest("hex")));
       }
       await confirm.listeners.click();
-      const activity=traces.slice(trace).filter(([url])=>save!=="detach"||url.endsWith("/import")||url.startsWith("/api/files/"));
+      assert.deepEqual(traces[trace],["/api/cloud-storage/baidu/status","GET"]);
+      const activity=traces.slice(trace+1).filter(([url])=>save!=="detach"||url.endsWith("/import")||url.startsWith("/api/files/"));
       assert.deepEqual(activity,[["/api/cloud-storage/baidu/import","POST"],...(moved?[["/api/files/folders?parent=root","GET"]]:[])]);
       assert.deepEqual(unexpected,[]);
       return;
@@ -4385,6 +4435,9 @@ for(const phase of ["before","folder","offline","after","moved","unavailable","l
 test("Baidu stale batch check discards the first result and sends no second digest after reauthorization",()=>scenario("orphan-swapped"));
 
 test("Baidu single upload does not repeat an in-flight or detached uncertain confirmation",()=>scenario("manual-upload-uncertain"));
+
+for(const importGate of ["revision","plain-revision","grant","directory","owner","blocked","redirect","next","cancel","same","plain-same"])
+  test("Baidu single import rechecks original listing before saving: "+importGate,()=>scenario({save:"stored",importGate}));
 
 for(const singleGate of ["reconnected","missing","revoked","revision","policy","moved","blocked","owner","offline","redirect","replace","cancel","same","manual","double"])
   test("Baidu single upload rechecks the selected directory before sending bytes: "+singleGate,()=>scenario({singleGate}));

@@ -1967,7 +1967,7 @@
         (!Object.hasOwn(dir,"mountedMedia")||dir.mountedMedia==="mounted-media-v1")&&
         (from.parent==="root"||dir.mountedMedia===from.profile);
     };
-    const renderSingleImport = async (folder, lineage, file, listed, remoteFolder, from=null) => {
+    const renderSingleImport = async (folder, lineage, file, listed, remoteFolder, from=null, verifySource=null) => {
       if (!/^(root|d-[a-f0-9]{32})$/.test(folder) || listed !== pageGeneration) return;
       const generation = ++importLoad;
       if(baiduImports)pendingBaiduSingle=generation;
@@ -1993,9 +1993,9 @@
       const choices = add(importPanel,"div");
       choices.className="actions";
       const currentChoice=()=>!pinSingleImport||(generation===importLoad&&listed===pageGeneration&&choices.isConnected);
-      if (folder !== "root") button(choices,t("rootCompare"),()=>currentChoice()&&renderSingleImport("root",[],file,listed,remoteFolder));
+      if (folder !== "root") button(choices,t("rootCompare"),()=>currentChoice()&&renderSingleImport("root",[],file,listed,remoteFolder,null,verifySource));
       for (const child of dir.children) button(choices,child.name,()=>currentChoice()&&
-        renderSingleImport(child.id,folderPath,file,listed,remoteFolder,importChildPin(dir,child)));
+        renderSingleImport(child.id,folderPath,file,listed,remoteFolder,importChildPin(dir,child),verifySource));
       button(choices,t("cancelFill"),()=>{if(!currentChoice())return;importLoad++;importPanel.replaceChildren()});
       let submitted=false;
       const confirm = button(choices,t("importConfirm"),async()=>{
@@ -2004,6 +2004,10 @@
         if(baiduImports){
           if(submitted||!confirm.isConnected)return;
           submitted=true;
+          // A listed entry is not an authorization to import it under a new lease.
+          // A delayed check belongs only to the picker that issued it.
+          const live=()=>currentChoice()&&confirm.isConnected&&pendingBaiduSingle===generation;
+          if(!verifySource||!live()||!await verifySource(live)||!live())return;
           pendingBaiduSingle=null;
           save=add(baiduImports,"section");
           save.setAttribute("role","status");
@@ -3604,7 +3608,7 @@
             });
             reload.dataset.baiduAttachmentReload="";
           };
-          const checkAttachment=provider==="baidu"?async()=>{
+          const checkAttachment=provider==="baidu"?async(stillSelected=attachmentCurrent)=>{
             if(!attachmentCurrent())return false;
             const revision=disconnectRevision(s);
             if(revision&&s.available===true&&typeof s.folder==="string"&&s.folder){
@@ -3618,7 +3622,7 @@
                   return attachmentCurrent();
               }catch{ /* No proof of the selected authorization. */ }
             }
-            retireAttachments(false);
+            if(stillSelected())retireAttachments(false);
             return false;
           }:null;
           const selected = new Map();
@@ -3659,7 +3663,7 @@
                   else selected.delete(file.id);
                   updateSelection();
                 });
-                if (provider === "baidu") button(row,t("importChoose"),()=>attachmentCurrent()&&row.isConnected&&renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action="baidu-import-choose";
+                if (provider === "baidu") button(row,t("importChoose"),()=>attachmentCurrent()&&row.isConnected&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder,null,checkAttachment)).dataset.action="baidu-import-choose";
               } else add(row, "span", file.name);
               if(openAli && (typeof file.id!=="string" || !file.id || typeof file.name!=="string" || !file.name ||
                  typeof file.version!=="string" || !/^ali-v1\.[0-9a-f]{64}$/.test(file.version))) {
