@@ -102,6 +102,82 @@ class Export(unittest.TestCase):
         manifest = self.stage.emit()
         self.stage.receive(manifest, True)
 
+    def stage_for_check(self, same_device=False):
+        self.distinct()
+        result = self.run_export(True)
+        target = self.dest/"offline-media"
+        temp = tempfile.TemporaryDirectory(dir=self.copy.box if same_device else self.dest.parent)
+        self.addCleanup(temp.cleanup)
+        self.stage.parent = Path(temp.name).resolve()
+        self.stage.directory = self.stage.parent/"staged-media"
+        self.stage.args.update(copy=str(target), media_sha256=result["mediaSHA256"],
+                               private_parent=str(self.stage.parent), private_parent_id=ident(self.stage.parent))
+        self.stage.receive(self.stage.emit(), True)
+        self.copy.run_reader.reset_mock()
+        target.rename(self.dest/"intermediate-offline")
+        args = {k:v for k,v in self.args.items() if k not in ("private_parent", "private_parent_id")}
+        with bridge["verify"].open_parent("/", self.stage.directory.parts[1:]) as fd:
+            mount = bridge["copy"]["mount_id"](fd)
+        args.update(confirm="check-staged-media-v2", staged_media=str(self.stage.directory),
+                    staged_media_id=ident(self.stage.directory), staged_mount_id=mount,
+                    reader=str(self.copy.reader), reader_sha256=sha(self.copy.reader.read_bytes()))
+        return self.stage.directory/"private-files-v1", args
+
+    def check_stage(self, args, ok=False):
+        argv = [part for k,v in args.items() for part in ("--"+k.replace("_","-"), v)]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(bridge["main"](argv), 0 if ok else 1)
+        failure = "staged_media_not_verified" if args["confirm"] == "check-staged-media-v2" else "export_unconfirmed"
+        expected = dict(status="staged_media_matches_v2", files=1, bytes=5) if ok else dict(status=failure)
+        self.assertEqual(json.loads(out.getvalue()), expected)
+
+    def test_direct_v2_staged_comparison_without_intermediate_or_writes(self):
+        store, args = self.stage_for_check()
+        before = self.snapshot(self.src), self.snapshot(store)
+        with patch.object(os, "mkdir", side_effect=AssertionError), patch.object(os, "fsync", side_effect=AssertionError):
+            self.check_stage(args, True)
+            self.check_stage(args, True)
+        self.assertEqual(before, (self.snapshot(self.src), self.snapshot(store)))
+        self.assertEqual(self.copy.run_reader.call_count, 2)
+        for name in ("receipt_sha256", "binary_sha256", "registration_sha256", "tool_sha256",
+                     "reader_sha256", "original_media_root", "staged_media_id", "staged_mount_id"):
+            self.check_stage({**args, name:args[name]+"1"})
+        for action in ("export-private-media-v2", "activate", "rollback", "finish-private-media-v2"):
+            self.check_stage({**args, "confirm":action})
+        self.check_stage({**args, "private_parent":str(self.dest), "private_parent_id":ident(self.dest)})
+        self.assertEqual(before, (self.snapshot(self.src), self.snapshot(store)))
+
+    def test_same_filesystem_stage_is_not_a_separate_target(self):
+        _, args = self.stage_for_check(same_device=True)
+        self.check_stage(args)
+
+    def test_stage_replaced_during_catalog_check_is_not_confirmed(self):
+        store, args = self.stage_for_check()
+        def replace(*values, **options):
+            raw = (store/self.copy.blob).read_bytes()
+            (store/self.copy.blob).unlink()
+            (store/self.copy.blob).write_bytes(raw)
+            (store/self.copy.blob).chmod(0o600)
+            return self.copy.respond(*values, **options)
+        self.copy.run_reader.side_effect = replace
+        self.check_stage(args)
+
+    def test_changed_stage_content_or_catalog_never_matches_original(self):
+        store, args = self.stage_for_check()
+        substitutions = [(self.copy.blob, b"other")]
+        for value in (b"1"*32, b"2"*64, b"3"*64):
+            substitutions.append(("index.json", self.copy.index.replace(value, b"9"*len(value))))
+        for name, data in substitutions:
+            path = store/name
+            old = path.read_bytes()
+            path.write_bytes(data)
+            self.check_stage(args)
+            self.assertEqual(path.read_bytes(), data)
+            path.write_bytes(old)
+        self.copy.reply["blobs"] = []
+        self.check_stage(args)
+
     def test_lost_stage_reply_after_export_rechecks_without_republishing(self):
         self.distinct()
         result = self.run_export(True)

@@ -12,6 +12,15 @@ approvals with --confirm inspect-final-media-v2 --expected-final-id DEV:INO
 from the separately retained pre-publication directory ID, not the received
 copy. Checks current bytes against the approved source only; not evidence
 of the earlier action, continuity, receipt delivery or activation authority.
+
+To compare a stage-native-folder-copy.py result directly against the pinned
+V2 pair, replace --private-parent and --private-parent-id with --staged-media
+/absolute/staged-media --staged-media-id DEV:INO --staged-mount-id MOUNT_ID
+--reader /absolute/happy --reader-sha256 PIN --confirm check-staged-media-v2
+(use only this confirmation). Independently approve the original registration,
+staged directory and compatible reader outside the backup and stage. Keep
+both filesystems separate and quiescent. This is repeatable readback only:
+no intermediate copy, owner authorization, rollback, or activation.
 """
 import argparse
 from contextlib import ExitStack
@@ -24,6 +33,7 @@ import os
 from pathlib import Path
 import runpy
 import stat
+import subprocess
 import sys
 import tarfile
 
@@ -208,6 +218,37 @@ def export(args, registration, source, entries, stable):
                 mediaSHA256=digest, sourceReceiptSHA256=args.receipt_sha256)
 
 
+def check_staged(args, registration, source, entries, stable):
+    binding = copy["registration"](registration, args.original_media_root)
+    root, vault, reader = Path(args.staged_media), Path(args.pair).parent, Path(args.reader)
+    backup["require_candidate_path"](root)
+    need(root.name and str(root) == args.staged_media and str(root).isprintable())
+    for other in (vault, Path(args.original_media_root), HERE, DSM.parent):
+        for path in (root, reader):
+            need(path != other and path not in other.parents and other not in path.parents)
+    need(reader != root and root not in reader.parents and reader not in root.parents)
+    expected = {name:(item["size"], item["sha256"]) for name,item in entries.items()}
+    index_size, index_digest = expected.pop("index.json")
+    total = sum(size for size, _ in expected.values())
+    need(total <= copy["pair"].MOUNTED_TOTAL)
+    # verify_cold checked the canonical sorted USTAR stream on a held pair.
+    # All b-* entries precede index.json; never interpret a header as a path.
+    offset = sum(512 + size + (-size % 512) for size, _ in expected.values())
+    source.seek(offset + 512)
+    index = source.read(index_size)
+    need(len(index) == index_size and backup["sha"](index) == index_digest)
+    frame = copy["pair"].read_json(index)
+    need(frame["format"] == "happy-owned-folders-v9" and frame["namespace"]["binding"] == binding)
+    inspect = copy["pair"].trusted_catalog_inspector(args.reader, args.reader_sha256)
+    with copy["staged_root"](args, vault, source.fileno(), approved_mount=args.staged_mount_id) as compare:
+        stable()
+        need(inspect(binding, index) == expected)
+        stable()
+        compare({**expected, "index.json":(index_size, index_digest)})
+        stable()
+    return dict(status="staged_media_matches_v2", files=len(expected), bytes=total)
+
+
 class Once(argparse.Action):
     def __call__(self, parser, namespace, value, option_string=None):
         if not value or getattr(namespace, self.dest) is not None:
@@ -218,26 +259,32 @@ class Once(argparse.Action):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("pair", "parent-id", "tool-sha256", "binary-sha256", "receipt-sha256", "registration-sha256",
-                 "original-media-root", "private-parent", "private-parent-id", "confirm"):
+                 "original-media-root", "confirm"):
         parser.add_argument("--"+name, action=Once, required=True)
     parser.add_argument("--emit-pending-review", action="count", default=0)
-    for name in ("pending-id", "pending-review-sha256", "expected-final-id"):
+    for name in ("pending-id", "pending-review-sha256", "expected-final-id", "private-parent", "private-parent-id",
+                 "staged-media", "staged-media-id", "staged-mount-id", "reader", "reader-sha256"):
         parser.add_argument("--"+name, action=Once)
     args = parser.parse_args(argv)
     try:
         finish = args.confirm == "finish-private-media-v2"
         inspect = args.confirm == "inspect-final-media-v2"
-        need((finish or inspect or args.confirm == "export-private-media-v2") and str(Path(args.pair)) == args.pair
+        staged = args.confirm == "check-staged-media-v2"
+        need(all((v is not None) == staged for v in (args.staged_media, args.staged_media_id,
+                  args.staged_mount_id, args.reader, args.reader_sha256)))
+        need((args.private_parent is None) == (args.private_parent_id is None) == staged)
+        need((finish or inspect or staged or args.confirm == "export-private-media-v2") and str(Path(args.pair)) == args.pair
              and (args.pending_id is not None) == (args.pending_review_sha256 is not None) == finish
              and (args.expected_final_id is not None) == inspect
-             and args.emit_pending_review <= int(not (finish or inspect)))
+             and args.emit_pending_review <= int(not (finish or inspect or staged)))
         cold = argparse.Namespace(mode="verify-cold-v2", output=[args.pair], parent_id=[args.parent_id],
                                   registration_sha256=[args.registration_sha256], binary_sha256=[args.binary_sha256],
                                   receipt_sha256=[args.receipt_sha256], tool_sha256=[args.tool_sha256],
                                   lifecycle_sha256=[])
-        result = backup["verify_cold"](cold, export_media=lambda *held: export(args, *held))
-    except (ValueError, TypeError, OSError, EOFError, KeyError, RecursionError, tarfile.TarError):
-        print(json.dumps(dict(status="export_unconfirmed")))
+        operation = check_staged if staged else export
+        result = backup["verify_cold"](cold, export_media=lambda *held: operation(args, *held))
+    except (ValueError, TypeError, OSError, EOFError, KeyError, RecursionError, tarfile.TarError, subprocess.SubprocessError):
+        print(json.dumps(dict(status="staged_media_not_verified" if staged else "export_unconfirmed")))
         return 1
     print(json.dumps(result, sort_keys=True))
     return 0

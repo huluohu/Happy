@@ -56,7 +56,7 @@ class NativeCopy(unittest.TestCase):
         self.registration.chmod(0o600)
 
     def pack(self, content=b"owned", extra=None, binding=None):
-        self.index = wire(dict(namespace=dict(binding=binding or self.binding)))
+        self.index = wire(dict(format="happy-owned-folders-v9", namespace=dict(binding=binding or self.binding)))
         with tarfile.open(self.archive, "w:gz", format=tarfile.USTAR_FORMAT) as out:
             for name, data in ((".", None), ("./private-files-v1", None),
                                ("./private-files-v1/index.json", self.index),

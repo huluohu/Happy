@@ -80,7 +80,7 @@ def exact_names(fd, names):
 
 
 @contextmanager
-def staged_root(args, copy, parent):
+def staged_root(args, copy, parent, *, approved_mount=None):
     path = Path(args.staged_media)
     need(path.is_absolute() and path.anchor == "/" and path.name and str(path) == args.staged_media
          and ".." not in path.parts and not set(str(path)).intersection("\\\r\n\t\x00"))
@@ -97,6 +97,8 @@ def staged_root(args, copy, parent):
         meta = os.fstat(anchor)
         need(f"{meta.st_dev}:{meta.st_ino}" == args.staged_media_id and not os.path.samestat(meta, os.fstat(parent)))
         mount = mount_id(anchor)
+        if approved_mount is not None:
+            need(mount == approved_mount and meta.st_dev != os.fstat(parent).st_dev)
         root = opened(anchor, ".", flags)
         store = opened(root, "private-files-v1", flags)
         for fd in (root, store):
