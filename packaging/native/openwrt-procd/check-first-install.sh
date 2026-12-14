@@ -237,6 +237,7 @@ restored_files() (
 		[ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ] &&
 			[ "$(stat -c '%u:%g:%a:%h' "$f")" = "$3:$4:600:1" ] || exit 1
 	done
+	[ "$(stat -c %s "$reg")" -le 4096 ] || exit 1
 	stat -c '%u:%g:%a:%h:%d:%i:%s:%Y:%Z' "$dir" "$reg" "$dir/index.json"
 )
 
@@ -298,7 +299,7 @@ timeout -k 1 1 /bin/sh -c : >/dev/null 2>&1 || refuse 'working coreutils-timeout
 [ "$(stat -c '%u:%g:%a' /usr/sbin/happy)" = 0:0:755 ] || refuse 'invalid installed Happy binary ownership'
 [ -z "$elf" ] || elf_before=$(elf_stamp "$elf") || refuse 'installed Happy differs from approved ELF'
 if [ "$check_mode" = split-recovery ]; then
-	restored_config=$(receipt "$1" "$2") || refuse 'restored UCI does not match approval'
+	uci_id=$(receipt "$1" "$2") || refuse 'restored UCI does not match approval'
 else
 	[ "$(happy_split_uci disabled)" = disabled ] ||
 		refuse 'keep Happy disabled in both committed and effective UCI during first enrollment'
@@ -325,14 +326,14 @@ done
 if [ "$check_mode" = split-recovery ]; then
 	restored_enrollment_custody "$state" "$uid" "$gid" ||
 		refuse 'restored enrollment files are incomplete or unsafe, or identity recovery is unfinished'
-	folder_stamp="$(restored_files "$state" "$files" "$uid" "$gid")" ||
+	lib_id="$(restored_files "$state" "$files" "$uid" "$gid")" ||
 		refuse 'restored file library is missing or unsafe'
 else
 	first_enrollment_clear "$state"
 fi
 verify_stock_package_arch "$abi" || refuse 'stock APK package architecture changed during inspection'
 recheck() {
-	again=$(receipt "$1" "$2") && [ "$again" = "$restored_config" ] || refuse 'restored Happy UCI changed during inspection'
+	again=$(receipt "$1" "$2") && [ "$again" = "$uci_id" ] || refuse 'restored Happy UCI changed during inspection'
 	restored_enrollment_custody "$state" "$uid" "$gid" || refuse 'restored enrollment changed during inspection'
 }
 [ "$check_mode" != split-recovery ] || recheck "$@"
@@ -350,7 +351,7 @@ if [ -n "$elf" ]; then
 fi
 if [ "$check_mode" = split-recovery ]; then
 	[ -z "$pin" ] || recheck "$@"
-	[ "$(restored_files "$state" "$files" "$uid" "$gid")" = "$folder_stamp" ] ||
+	[ "$(restored_files "$state" "$files" "$uid" "$gid")" = "$lib_id" ] ||
 		refuse 'restored file library changed during inspection'
 	mounts_ok
 	if [ -n "$pin" ]; then
