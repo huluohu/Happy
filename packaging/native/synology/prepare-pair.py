@@ -39,7 +39,7 @@ def next_release(previous, feature):
     return version
 
 
-def previous_release(args):
+def previous_release(args, *, artwork=None):
     spk = builder.spk
     moved = getattr(args, "relocated_predecessor", None)
     spk.need(moved is None or args.next_after is None, "choose one predecessor")
@@ -57,14 +57,14 @@ def previous_release(args):
              and not any(os.path.samestat(parent.stat(), archive) for parent in args.output.parents),
              "use an output directory outside the predecessor pair")
     if moved is None:
-        return read_previous(args, receipt, pin)
+        return read_previous(args, receipt, pin, artwork=artwork)
     # Use only the local siblings of the approved receipt. The recorded
     # absolute paths are metadata, never lookup targets on this build host.
     fd = os.open(receipt.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         before = spk.META.stamp(os.fstat(fd))
         stamps = {}
-        previous = read_previous(args, receipt, pin, fd, stamps)
+        previous = read_previous(args, receipt, pin, fd, stamps, artwork=artwork)
         spk.need(receipt.parent.resolve(strict=True) == receipt.parent
                  and before == spk.META.stamp(receipt.parent.lstat()) == spk.META.stamp(os.fstat(fd))
                  and all(spk.META.stamp(os.stat(k, dir_fd=fd, follow_symlinks=False)) == v
@@ -78,7 +78,7 @@ def predecessor_lifecycle(content, prior):
     return builder.spk.predecessor_lifecycle(content, prior)
 
 
-def read_previous(args, receipt, pin, fd=None, stamps=None):
+def read_previous(args, receipt, pin, fd=None, stamps=None, *, artwork=None):
     spk = builder.spk
     if fd is None:
         raw = spk.regular_at(receipt, None, spk.META.MAX_INPUT, 0o600)
@@ -130,6 +130,12 @@ def read_previous(args, receipt, pin, fd=None, stamps=None):
         spk.validate_stage(content, prior)
         identity = predecessor_lifecycle(content, prior)
         spk.validate_payload(content["package.tgz"][1], prior, generated_lifecycle=identity[1])
+        if artwork is not None:
+            # Only copy the two reviewed members already authenticated by
+            # this receipt. Do not reopen old paths or take old scripts.
+            current = {name: content[name][1] for name in spk.ICONS}
+            spk.need(not artwork or artwork == current, "predecessor icons differ")
+            artwork.update(current)
         lifecycles.add(identity)
         versions.add(info["version"])
         del content
@@ -215,13 +221,17 @@ def prepare(args):
     spk.need(output.is_absolute() and not os.path.lexists(output)
              and output.parent.resolve(strict=True) == output.parent and not output.parent.stat().st_mode & 0o022
              and not output.is_relative_to(builder.ROOT), "new private directory outside the checkout required")
+    reuse = getattr(args, "reuse_predecessor_icons", False)
+    spk.need(bool(reuse) == (args.icons is None), "choose exactly one icon source")
+    artwork = {} if reuse else None
     version = args.version
     feature = getattr(args, "next_feature", None)
     if getattr(args, "next_after", None) is not None or getattr(args, "relocated_predecessor", None) is not None:
         spk.need(version is None, "conflicting version inputs")
-        version = next_release(previous_release(args), feature)
+        previous = previous_release(args, artwork=artwork) if reuse else previous_release(args)
+        version = next_release(previous, feature)
     else:
-        spk.need(version is not None and feature is None, "explicit version required")
+        spk.need(not reuse and version is not None and feature is None, "explicit version required")
     archived = getattr(args, "native_archives", None) is not None
     spk.need(all((getattr(args, arch+"_native_pins", None) is not None) == archived for arch in ARCHES),
              "both archive and inventory pins are required only with --native-archives")
@@ -247,6 +257,17 @@ def prepare(args):
     with tempfile.TemporaryDirectory(prefix=".happy-dsm-review-", dir=output.parent) as tmp:
         if archived:
             stable = archived_inputs(args, source, inputs, Path(tmp))
+        icon_dir = args.icons
+        if reuse:
+            spk.need(artwork.keys() == spk.ICONS.keys(), "missing predecessor artwork")
+            icon_dir = Path(tmp)/"icons"
+            icon_dir.mkdir(mode=0o700)
+            for name, raw in artwork.items():
+                with (icon_dir/name).open("xb") as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    spk.need(stream.write(raw) == len(raw), "incomplete predecessor icon")
+            for request in inputs.values():
+                request.icons = icon_dir
         ready = Path(tmp)/"pair"
         ready.mkdir(mode=0o700)
         proposals = {}
@@ -257,8 +278,10 @@ def prepare(args):
             proposals[arch] = builder.stage.encode(builder.stage.prepare(request))
         # The subsequent build accepts just one --icons directory. Both
         # proposals must be reproducible from that same set of files.
-        icons = {name: spk.pinned(spk.regular_at(args.icons/name, None, spk.CHUNK))
+        icons = {name: spk.pinned(spk.regular_at(icon_dir/name, None, spk.CHUNK))
                  for name in spk.ICONS}
+        if reuse:
+            spk.need(icons == {k: spk.pinned(v) for k, v in artwork.items()}, "predecessor artwork changed")
         for arch, raw in proposals.items():
             directory = ready/arch
             spk.need(spk.regular_at(directory/"review.json", None, spk.META.MAX_INPUT) == raw,
@@ -294,9 +317,14 @@ def main(argv=None):
     for arch in ARCHES:
         parser.add_argument("--"+arch, nargs=3, action=builder.PairInput, required=True,
                             metavar=("DSM_ARCH", "MINIMUM_DSM", "APPROVED_ELF_SHA256"))
-    for name in ("icons", "output"):
-        parser.add_argument("--"+name, type=Path, action=builder.PairInput, required=True)
+    icons = parser.add_mutually_exclusive_group(required=True)
+    icons.add_argument("--icons", type=Path, action=builder.PairInput)
+    icons.add_argument("--reuse-predecessor-icons", action="count",
+                       help="take matching icons from both SPKs of the approved predecessor")
+    parser.add_argument("--output", type=Path, action=builder.PairInput, required=True)
     args = parser.parse_args(argv)
+    if args.reuse_predecessor_icons and (args.reuse_predecessor_icons != 1 or args.version is not None):
+        parser.error("--reuse-predecessor-icons requires one predecessor and may only appear once")
     if args.next_feature is not None and not (args.next_after or args.relocated_predecessor):
         parser.error("--next-feature requires a predecessor")
     try:
