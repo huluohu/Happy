@@ -22,6 +22,7 @@ test("a placement hold cannot revive a mounted media upload approval", async (t)
         },
       });
       const view = h.mount("OwnedMountedMediaIntake.vue", {
+        list: () => assert.fail("unexpected comparison"),
         locale: "en", scope: "owner-a", disabled: false,
         view: { current: folder, version: 4, generation: 6, mountedMedia: "mounted-media-v1" },
         preview: async (upload: unknown, _file: unknown, scope: string, abort: AbortSignal) => {
@@ -108,6 +109,9 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
     "closedHold",
     "closedReadOnly",
     "closedDigest",
+    "closedRotation",
+    "missingInitial",
+    "missingRefresh",
     "stop",
     "digest",
     "revision",
@@ -207,7 +211,7 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
           return ownedFoldersList(target, stamp, signal);
         const changed = reads > 1;
         if (changed && mode === "unmarked")
-          return ownedFolderView(
+          return { observation: "9".repeat(64), ...ownedFolderView(
             {
               current: { ...folder, revision: 3 },
               children: [],
@@ -216,8 +220,8 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
               items: [],
             },
             target,
-          );
-        return ownedFolderView(
+          ) };
+        const result = ownedFolderView(
           {
             current: changed
               ? {
@@ -245,6 +249,9 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
           },
           target,
         );
+        if (changed ? mode !== "missingRefresh" : mode !== "missingInitial")
+          result.observation = (changed && mode === "closedRotation" ? "8" : "9").repeat(64);
+        return result;
       };
       const noWrite = () => assert.fail("unexpected extra mutation");
       const view = h.mount("OwnedFoldersPane.vue", {
@@ -359,7 +366,7 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
         if (mode === "closedReadOnly") await reopen();
         else await refresh();
       }
-      if (["hold", "denied", "badStatus"].includes(mode))
+      if (["hold", "denied", "badStatus", "closedRotation", "missingInitial", "missingRefresh"].includes(mode))
         assert.ok(!observed());
       else {
         const matched = [
@@ -407,6 +414,7 @@ test("mounted review deadline uses elapsed request time even if the tab timer ha
         },
       });
       const view = h.mount("OwnedMountedMediaIntake.vue", {
+        list: () => assert.fail("unexpected comparison"),
         locale: "en", scope: "owner-a", disabled: false,
         view: { current: folder, version: 4, generation: 6, mountedMedia: "mounted-media-v1" },
         preview: async (upload: unknown) => {
@@ -469,6 +477,7 @@ test("a withdrawn unsent upload cannot extend or release another review", async 
     },
   });
   const mounted = host.mount("OwnedMountedMediaIntake.vue", {
+    list: () => assert.fail("unexpected comparison"),
     locale: "en", scope: "owner-a", disabled: false,
     view: { current: folder, version: 4, generation: 6, mountedMedia: "mounted-media-v1" },
     preview: async (upload: unknown) => ({

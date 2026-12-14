@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { MountedMediaReview } from "./api.ts";
-import type { FileItem } from "./file-browser-model.ts";
+import { fileSHA256, type FileItem } from "./file-browser-model.ts";
 import {
   isMountedMedia,
+  ownedMountedMediaSelection,
   type FolderCreate,
   type FolderView,
 } from "./owned-folders-model.ts";
@@ -15,6 +16,7 @@ const props = defineProps<{
   scope: string;
   locale: Locale;
   disabled: boolean;
+  list: (id: string, scope: string, signal: AbortSignal) => Promise<FolderView>;
   preview: (
     input: FolderCreate,
     file: File,
@@ -39,6 +41,7 @@ const cancelOnly = shallowRef<ReleaseRef | null>(null);
 let queued: ReleaseRef | null = null;
 const phase = ref<"" | "hashing" | "writing" | "canceling">("");
 const message = ref<"" | "invalid" | "unavailable" | "unknown" | "expired">("");
+const comparison = ref<"" | "matches" | "unverified">("");
 let active: AbortController | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -47,6 +50,7 @@ function clearTimer() {
   timer = undefined;
 }
 function reset() {
+  comparison.value = "";
   active?.abort();
   active = null;
   clearTimer();
@@ -62,6 +66,7 @@ watch(
     // A dispatched write sets the parent busy itself. Never discard its
     // receipt or stop control. Only withdraw not-yet-submitted selections.
     if (!held || phase.value === "writing" || phase.value === "canceling") return;
+    comparison.value = "";
     if (review.value) {
       // The server has one short-lived slot. Keep only the option to
       // release that exact review, not the file, target or write authority.
@@ -75,6 +80,8 @@ watch(
 watch(
   () => [
     props.scope,
+    props.view,
+    props.view.observation,
     props.view.current.id,
     props.view.version,
     props.view.generation,
@@ -94,12 +101,62 @@ function choose(event: Event) {
   if (props.disabled || phase.value || review.value || cancelOnly.value) return;
   file.value = null;
   message.value = "";
+  comparison.value = "";
   if (!selected) return;
   if (!isMountedMedia(selected.name, selected.size)) {
     message.value = "invalid";
     return;
   }
   file.value = selected;
+}
+
+// No upload intent or review token is needed. Compare the selected bytes
+// only against a live record from the same authorized catalog snapshot.
+async function compare() {
+  const selected = file.value;
+  const before = props.view;
+  const scope = props.scope;
+  if (!selected || props.disabled || phase.value || review.value || cancelOnly.value ||
+      !scope || !before.observation || before.mountedMedia !== "mounted-media-v1" ||
+      before.current.id === "root" || !isMountedMedia(selected.name, selected.size)) return;
+
+  const work = new AbortController();
+  active = work;
+  phase.value = "hashing";
+  const current = () => active === work && !work.signal.aborted &&
+    scope === props.scope && props.view === before && !props.disabled && file.value === selected;
+  let matched = false;
+  try {
+    // As with preview, the picker caps WAV/MP4 at 32 MiB before allocation.
+    const bytes = new Uint8Array(await selected.arrayBuffer());
+    let digest: string;
+    try {
+      if (!current() || bytes.byteLength !== selected.size) return;
+      digest = await fileSHA256(bytes);
+    } finally {
+      bytes.fill(0);
+    }
+    if (!current()) return;
+    const next = await props.list(before.current.id, scope, work.signal);
+    if (!current() || next.observation !== before.observation ||
+        next.version !== before.version || next.generation !== before.generation ||
+        next.current.id !== before.current.id || next.current.name !== before.current.name ||
+        next.current.parent !== before.current.parent ||
+        next.current.revision !== before.current.revision ||
+        next.mountedMedia !== before.mountedMedia) return;
+    const sameName = (row: FileItem) => row.name === selected.name;
+    const rows = before.items.filter(sameName);
+    if (rows.length !== 1 || next.items.filter(sameName).length !== 1) return;
+    const item = ownedMountedMediaSelection(next, before.current.id, rows[0]!);
+    matched = item.bytes === selected.size && item.sha256 === digest;
+  } catch {
+    // A read failure is not evidence that the upload failed.
+  } finally {
+    if (current()) {
+      reset();
+      comparison.value = matched ? "matches" : "unverified";
+    }
+  }
 }
 
 // Match mountedMediaReviewLifetime. The host enforces the actual expiry;
@@ -120,7 +177,7 @@ function expireReview() {
   message.value = "expired";
 }
 
-async function preview() {
+async function previewSelected() {
   const f = file.value;
   if (!f || phase.value || props.disabled || review.value || cancelOnly.value) return;
   const { current, version, generation } = props.view;
@@ -182,7 +239,7 @@ function endWaiting() {
   emit("uncertain");
 }
 
-async function write() {
+async function submitReviewed() {
   const f = file.value,
     plan = review.value;
   if (!f || !plan || props.disabled || phase.value) return;
@@ -257,10 +314,27 @@ function stop() {
       id="owned-media-preview"
       type="button"
       :disabled="!file || disabled || !!phase"
-      @click="preview"
+      @click="previewSelected"
     >
       {{ copy.review }}
     </button>
+    <button
+      v-if="!review && !cancelOnly && view.observation"
+      id="owned-media-compare"
+      type="button"
+      :disabled="!file || disabled || !!phase"
+      @click="compare"
+    >
+      {{ copy.compare }}
+    </button>
+    <p
+      v-if="comparison"
+      id="owned-media-comparison"
+      role="status"
+      :data-result="comparison"
+    >
+      {{ comparison === "matches" ? copy.matches : copy.unverified }}
+    </p>
     <div v-if="review" id="owned-media-review">
       <p>
         {{ copy.folder }}: <bdi>{{ review.destination.name }}</bdi>
@@ -277,7 +351,7 @@ function stop() {
         id="owned-media-confirm"
         type="button"
         :disabled="disabled || !!phase"
-        @click="write"
+        @click="submitReviewed"
       >
         {{ copy.confirm }}
       </button>

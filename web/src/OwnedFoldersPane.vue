@@ -1574,6 +1574,7 @@ async function confirmUpload(continuing = false) {
 // Keep only catalog evidence until the owner refreshes this folder. Neither
 // a lost reply nor an interrupted upload proves whether a file was published.
 type MediaObservation = {
+  marker?: string;
   folder: Folder;
   version: number;
   generation: number;
@@ -1624,6 +1625,7 @@ function writeReviewedMedia(
     throw Error("files_conflict");
   mediaObservation.value = null;
   pendingMedia = {
+    marker: before.observation,
     folder: { ...before.current },
     version: before.version,
     generation: before.generation,
@@ -1667,6 +1669,11 @@ function observeMedia(next: FolderView) {
   pendingMedia = null;
   if (!prior?.uncertain || !props.canCreate || props.trashReadback === "held")
     return;
+  if (!prior.marker || prior.marker !== next.observation) {
+    // A different grant cannot inherit the former selection or its outcome.
+    status.value = "uploadUnknown";
+    return;
+  }
   const rows = next.items.filter((row) => row.name === prior.name);
   const row = rows[0];
   const all = [...next.items, ...(next.trash ?? [])];
@@ -2885,6 +2892,7 @@ async function prepareDownload(item: FileItem) {
             !!trashItem ||
             !!uploadFile
           "
+          :list="list"
           :preview="mediaIntake.preview"
           :write="writeReviewedMedia"
           :cancel="mediaIntake.cancel"

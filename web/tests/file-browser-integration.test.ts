@@ -2784,7 +2784,7 @@ test("history reviews and restores the current recycled ID, never the reused his
 });
 
 for (const mode of [
-  "ack", "stop", "lost", "lost closed", "queued", "owner", "sync",
+  "ack", "stop", "lost", "lost closed", "lost rotated", "queued", "owner", "sync",
   "queued stop", "sync reject", "queued role", "queued target",
 ]) {
   test(
@@ -2837,14 +2837,16 @@ for (const mode of [
           if (path === "/api/files/folders?parent=" + folder.id) {
             reads++;
             const published = elsewhere ? 1 : writes;
-            return {
+            return Response.json({
               version: 3 + published,
               generation: 4 + 2 * published,
               current: { ...folder, revision: 2 + published },
               children: [],
               items: published ? [item()] : [],
               mountedMedia: "mounted-media-v1",
-            };
+            }, { headers: {
+              "X-Happy-Folder-Observation": (mode === "lost rotated" && published ? "8" : "9").repeat(64),
+            } });
           }
           if (path === "/api/files/folders/media-intake/preview") {
             digest = body.sha256;
@@ -2988,7 +2990,9 @@ for (const mode of [
           assert.equal(h.calls.at(-1)?.path, "/api/files/folders?parent=" + folder.id);
           assert.deepEqual(released, []);
         } else await click(h.button("刷新目录"));
-        assert.equal(
+        if (mode === "lost rotated")
+          assert.ok(!h.nodes().some((n) => n.props.id === "owned-media-readback"));
+        else assert.equal(
           h.id("owned-media-readback").props["data-result"],
           "matches",
         );
@@ -4241,4 +4245,94 @@ for (const mode of [
       }
     },
   );
+}
+
+for (const mode of [
+  "same", "digest", "replacement", "revision", "rotated", "generation",
+  "missing", "duplicate", "absent", "owner", "late", "oversize",
+]) {
+  test("mounted media current catalog comparison never uploads: " + mode, async (t) => {
+    const folder = { id: "d-" + "1".repeat(32), name: "Audio", parent: "root", revision: 4 };
+    const size = 16 * 1024 * 1024 + 1;
+    const file = new File([new Uint8Array(size)], "clip.wav");
+    const known = "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced";
+    const wait = deferred(), started = deferred();
+    let reads = 0, hashes = 0;
+    const read = file.arrayBuffer.bind(file);
+    file.arrayBuffer = async () => {
+      hashes++;
+      if (mode === "owner") {
+        started.resolve();
+        await wait.promise;
+      }
+      return read();
+    };
+    if (mode === "oversize")
+      Object.defineProperty(file, "size", { value: 32 * 1024 * 1024 + 1 });
+    const h = setup(t, (path, body, init) => {
+      if (path === "/api/files/folders?parent=root")
+        return {
+          version: 5, generation: 7,
+          current: { id: "root", name: "root", parent: "", revision: 2 },
+          children: [folder],
+        };
+      if (path !== "/api/files/folders?parent=" + folder.id) return;
+      assert.equal(init.method, "GET");
+      assert.equal(body, undefined);
+      const fresh = ++reads > 1;
+      const row = {
+        id: "f-" + (fresh && mode === "replacement" ? "4" : "3").repeat(32),
+        revision: fresh && mode === "revision" ? 2 : 1,
+        name: file.name, bytes: size, trashed: false,
+        sha256: mode === "digest" ? "6".repeat(64) : known,
+      };
+      const response = Response.json({
+        current: folder, children: [], version: 5,
+        generation: fresh && mode === "generation" ? 8 : 7,
+        mountedMedia: "mounted-media-v1",
+        items: mode === "absent" ? [] : mode === "duplicate"
+          ? [row, { ...row, id: "f-" + "7".repeat(32) }] : [row],
+      }, { headers: fresh && mode === "missing" ? {} : {
+        "X-Happy-Folder-Observation": (fresh && mode === "rotated" ? "8" : "9").repeat(64),
+      } });
+      if (fresh && mode === "late") {
+        started.resolve();
+        return wait.promise.then(() => response);
+      }
+      return response;
+    }, ["./OwnedFoldersPane.vue", "./OwnedMountedMediaIntake.vue"]);
+    await flush();
+    await click(h.id("nav-files"));
+    await click(h.id("owned-folders-toggle"));
+    await click(h.button("Audio"));
+    h.id("owned-media-file").props.onChange({ target: { files: [file], value: "" } });
+    await flush();
+    const check = h.id("owned-media-compare");
+    if (mode === "oversize") {
+      assert.ok(check.props.disabled);
+      await click(check);
+      assert.equal(hashes, 0);
+      assert.equal(reads, 1);
+      return;
+    }
+    const done = click(check);
+    if (mode === "owner" || mode === "late") {
+      await started.promise;
+      h.current.ownerStamp = "d".repeat(64);
+      await h.refresh();
+      wait.resolve();
+    }
+    await done;
+    await flush();
+    assert.equal(hashes, 1);
+    assert.equal(reads, mode === "owner" ? 1 : 2);
+    assert.equal(h.calls.filter((c) => c.path.includes("media-intake/")).length, 0);
+    assert.ok(!h.nodes().some((n) => n.props.id === "owned-media-confirm"));
+    const result = h.nodes().find((n) => n.props.id === "owned-media-comparison");
+    if (mode === "owner" || mode === "late") assert.equal(result, undefined);
+    else {
+      assert.equal(result?.props["data-result"], mode === "same" ? "matches" : "unverified");
+      assert.ok(h.id("owned-media-preview").props.disabled);
+    }
+  });
 }
