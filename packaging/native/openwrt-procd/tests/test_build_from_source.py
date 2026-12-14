@@ -224,6 +224,70 @@ class NativeHandoff(unittest.TestCase):
         self.record.write_text(json.dumps(row))
         return binary, entry.native.digest(self.record)
 
+    def pair_inputs(self, *, split=False):
+        products, records, metadata = {}, [], {}
+        for arch in ("amd64", "arm64"):
+            binary, _ = self.transferred(arch)
+            metadata[str(binary)] = self.metadata.return_value
+            products[arch] = entry.native.digest(binary)
+            if split and arch == "arm64":
+                row = json.loads(self.record.read_text())
+                row["webDistSHA256"] = "e"*64
+                self.record.write_text(json.dumps(row))
+            records.append(entry.native.digest(self.record))
+        self.metadata.side_effect = lambda cmd, **kw: metadata[str(cmd[-1])]
+        return ["build-from-source.py", "--stage-native-pair", "--output", str(self.output),
+                "--revision", self.source["sourceCommit"], "--native-version", "v1",
+                "--amd64-sha256", products["amd64"], "--arm64-sha256", products["arm64"],
+                "--relocated-product-pins", ",".join(records)]
+
+    def test_stage_transferred_pair_without_build_or_signing(self):
+        argv = self.pair_inputs()
+        with mock.patch.object(sys, "argv", argv):
+            entry.main()
+        self.assertEqual({d.name for d in self.output.iterdir()}, {"linux-amd64", "linux-arm64"})
+        for arch in ("amd64", "arm64"):
+            target = "linux-"+arch
+            packed = self.output/target/"happy.tar.gz"
+            original = self.root/("bin/packages/happy-v1-"+target)/"happy"
+            with tarfile.open(packed, "r:gz") as tar:
+                self.assertEqual(tar.extractfile("usr/sbin/happy").read(), original.read_bytes())
+            self.assertEqual(packed.stat().st_mode & 0o777, 0o600)
+        with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit):
+            entry.main()
+        self.run.assert_not_called()
+
+    def test_first_record_replaced_during_second_readback(self):
+        argv = self.pair_inputs()
+        original = entry.verify_fresh
+        record = entry.native.record_path(self.root, "v1", "amd64", "product")
+
+        def swap(archive, expected, target, approved, pins):
+            original(archive, expected, target, approved, pins)
+            if target == "linux-arm64":
+                other = record.with_suffix(".new")
+                other.write_bytes(record.read_bytes())
+                other.replace(record)
+
+        before = record.stat().st_ino
+        with mock.patch.object(entry, "verify_fresh", swap), mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit):
+            entry.main()
+        self.assertNotEqual(record.stat().st_ino, before)
+        self.assertFalse(self.output.exists())
+
+    def test_refuse_partial_or_changed_transferred_pair(self):
+        argv = self.pair_inputs()
+        for invalid in (argv[:-2], argv+argv[-2:], argv+["--target", "linux-amd64"],
+                        argv[:-1]+[",".join(reversed(argv[-1].split(",")))],
+                        argv[:11]+["0"*64]+argv[12:]):
+            with mock.patch.object(sys, "argv", invalid), self.assertRaises(SystemExit):
+                entry.main()
+            self.assertFalse(self.output.exists())
+        with mock.patch.object(sys, "argv", self.pair_inputs(split=True)), self.assertRaises(SystemExit):
+            entry.main()
+        self.assertFalse(self.output.exists())
+        self.run.assert_not_called()
+
     def test_transferred_single_product_cli_fresh_and_upgrade(self):
         for arch, upgrade in (("amd64", False), ("arm64", True)):
             with self.subTest(arch=arch):

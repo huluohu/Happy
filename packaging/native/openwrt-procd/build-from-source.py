@@ -183,8 +183,49 @@ class NativeInput(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
+def stage_native_pair(argv):
+    parser = argparse.ArgumentParser(prog="build-from-source.py --stage-native-pair", allow_abbrev=False,
+        description="Stage both transferred Linux products for separate APK/IPK review. No compilation or signing.")
+    parser.add_argument("--output", type=Path, required=True, action=NativeInput)
+    for flag in ("native-version", "revision", "amd64-sha256", "arm64-sha256", "relocated-product-pins"):
+        parser.add_argument("--"+flag, required=True, action=NativeInput)
+    args = parser.parse_args(argv)
+    try:
+        native.package_request([args.native_version])
+        source = native.source_identity()
+        native.require(source["sourceCommit"] == args.revision, "Checkout differs from approved revision")
+        products = native.OpenWrtProducts(ROOT, args.native_version, source, args.relocated_product_pins)
+        approved = {"amd64": args.amd64_sha256, "arm64": args.arm64_sha256}
+        native.require(len(set(approved.values()) | set(products.pins.values())) == 4,
+                       "Expected four distinct approval digests")
+        observed = [(p, stage.input_stamp(p.lstat())) for p in products.stamps]
+        with stage.private_output(args.output) as destination:
+            copies = {}
+            with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
+                for arch, pin in approved.items():
+                    target = "linux-"+arch
+                    product = products.product(arch)
+                    native.require(product["sha256"] == pin and None not in products.web_pins,
+                                   "Expected approved binary and verified web input")
+                    archive = Path(tmp)/target
+                    expected = stage.build(Path(product["path"]), pin, target, archive)
+                    checked = []
+                    verify_fresh(archive, expected, target, pin, checked)
+                    packed = stage.read_input(archive, stage.MAX_ARCHIVE, observed=checked)
+                    native.require(checked[0] == checked[1], "Archive changed after validation")
+                    copies[target] = ("happy.tar.gz", packed)
+            native.require(native.source_identity() == source, "Source changed during OpenWrt staging")
+            products.check()
+            stage.publish_copies(args.output, destination, copies, observed, recheck=True)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.CalledProcessError):
+        parser.exit(1, "OpenWrt staging pair unconfirmed; inspect inputs and destination before retrying.\n")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    if sys.argv[1:2] == ["--stage-native-pair"]:
+        return stage_native_pair(sys.argv[2:])
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     epilog="For two transferred products: --stage-native-pair --help")
     parser.add_argument("--target", choices=sorted(stage.MACHINES), action=NativeInput, required=True)
     parser.add_argument("--output", type=Path, action=NativeInput, required=True)
     group = parser.add_argument_group("Reuse a verified Linux build without compiling (all three required)")

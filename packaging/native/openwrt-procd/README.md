@@ -704,6 +704,21 @@ python3 packaging/native/openwrt-procd/build-from-source.py \
 单架构程序升级也可加此选项，仍须另行提供原安装程序摘要及三个旧文件副本。
 切换到 amd64 时须一起换用其程序、记录、核准值和输出路径。这不是双架构一致性证明。
 
+**异机一次准备两种架构的首装归档**：按上文双架构 APK 的转移布局准备两份程序及两份
+原始构建记录，使用独立核准的四项摘要。两份记录都必须是带有相同前端摘要的 v2 记录。
+在 Linux 上使用非 root 账号，在自己拥有的 0700 目录内选择一个不存在的新绝对路径：
+
+```sh
+python3 -IB packaging/native/openwrt-procd/build-from-source.py --stage-native-pair \
+  --native-version "$NATIVE_VERSION" --revision "$APPROVED_COMMIT" \
+  --amd64-sha256 "$APPROVED_AMD64_ELF_SHA256" --arm64-sha256 "$APPROVED_ARM64_ELF_SHA256" \
+  --relocated-product-pins "$AMD64_RECORD_SHA,$ARM64_RECORD_SHA" --output "$NEW_PAIR_DIRECTORY"
+```
+
+核对两份归档后一次发布 `linux-amd64/happy.tar.gz` 和 `linux-arm64/happy.tar.gz`，
+不重编、不签名。若失败后已有输出，请保留并复核，不要直接使用。两份归档均须另行核准
+归档摘要，才能作为上文单架构 APK 或 IPK 的 `--archive` 输入；不代表通过设备验收。
+
 已有独立核准的目标二进制时，可以直接使用原暂存入口：
 
 ```sh
