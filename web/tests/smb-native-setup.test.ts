@@ -8,6 +8,7 @@ for (const mode of [
   "paste-port",
   "paste-management",
   "existing",
+  "reserved-name",
   "unknown",
   "switch",
   "hidden",
@@ -19,7 +20,7 @@ for (const mode of [
     const original = globalThis.fetch;
     const calls: string[] = [];
     let status =
-      mode === "existing"
+      mode === "existing" || mode === "reserved-name"
         ? "existing"
         : mode === "unknown"
           ? "unknown"
@@ -99,9 +100,10 @@ for (const mode of [
     };
     const digest = "a1".repeat(32);
     const pin = () => node("setup-pinned");
-    const editing = mode === "existing";
+    const editing = mode === "existing" || mode === "reserved-name";
+    const stem = mode === "reserved-name" ? "Archive_2-Run" : "dedicated";
     const selected = editing
-      ? '"${SMB_PROFILE%/*}/dedicated.candidate.json"'
+      ? '"${SMB_PROFILE%/*}/' + stem + '.candidate.json"'
       : '"$SMB_PROFILE"';
     const parameters =
       "--smb-native-profile=" +
@@ -117,16 +119,73 @@ for (const mode of [
       );
       return;
     }
-    if (mode === "existing") {
+    if (editing) {
       assert.ok(!node("setup-new"));
       await click("setup-edit");
       assert.ok(!node("setup-accounts"));
       assert.ok(
         !node("setup-port") && !node("setup-output") && !node("data-open"),
       );
+      if (mode === "reserved-name") {
+        // The default may be the original itself or another retained candidate.
+        const field = "setup-candidate";
+        assert.ok(node(field));
+        assert.equal(node(field)!.props.value, "dedicated");
+        await click("setup-generate");
+        await input("setup-digest", digest);
+        await click("setup-confirm-pin");
+        assert.ok(pin());
+        const previous = node("setup-confirm-pin")!.props.onClick;
+        await input(field, stem);
+        assert.ok(
+          !pin() &&
+            !node("setup-output") &&
+            !node("setup-sum") &&
+            !node("setup-check"),
+        );
+        await click("setup-generate");
+        assert.equal(node("setup-digest")!.props.value, "");
+        await previous();
+        await flush();
+        assert.ok(!pin());
+        for (const bad of [
+          "",
+          "_a",
+          "-a",
+          ".",
+          "a.candidate.json",
+          "folder/file",
+          "a b",
+          "a$",
+          "a'",
+          "a;",
+          "a\n",
+          "不支持",
+          "a".repeat(65),
+        ]) {
+          await input(field, bad);
+          assert.ok(node("setup-generate")!.props.disabled, bad);
+          await click("setup-generate");
+          assert.ok(!node("setup-output") && !node("setup-digest") && !pin());
+        }
+        for (const valid of ["1", "A".repeat(64)]) {
+          await input(field, valid);
+          await click("setup-generate");
+          assert.ok(
+            node("setup-output")!.text?.includes(
+              "--candidate=" + valid + ".candidate.json ",
+            ),
+          );
+        }
+        assert.equal(await pasteSingleLine(field, "cut\nname"), true);
+        assert.ok(!node("setup-output"));
+        await input(field, stem);
+      }
       await click("setup-generate");
       const stage =
-        'happy smb-profile-stage-dedicated --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" --reviewed-profile-sha256="$REVIEWED_SHA256" --candidate=dedicated.candidate.json --confirm-offline-candidate';
+        'happy smb-profile-stage-dedicated --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" --reviewed-profile-sha256="$REVIEWED_SHA256" --candidate=' +
+        stem +
+        ".candidate.json --confirm-offline-candidate";
       const instructions = new Set();
       for (const locale of [
         "zh-Hans",
@@ -139,6 +198,7 @@ for (const mode of [
         mounted.props.locale = locale;
         await flush();
         assert.equal(node("setup-output")!.text, stage);
+        assert.ok(node("setup-candidate-help")?.text);
         const guidance = node("setup-prepare")!.text!;
         assert.ok(
           guidance.includes("REVIEWED_SHA256") &&

@@ -319,3 +319,30 @@ export const smbListenerCheck: Record<Locale, ListenerCheck> = {
       "Apartaj konektoj por ĉiu konto ne estas raportitaj. Ŝanĝo ne konfirmita.",
   },
 };
+
+export const smbCandidateCopy: Record<Locale, readonly [string, string]> = {
+  "zh-Hans": [
+    "新副本文件名前缀",
+    "执行前，先选原目录中不存在且与原件不同的名称。前缀用 1–64 个英文字母、数字、_ 或 -，以字母或数字开头。网页不能检查文件是否存在；若已执行但结果不明，停止并核对，勿换名重试。",
+  ],
+  "zh-Hant": [
+    "新副本檔名前綴",
+    "執行前，先選原目錄中不存在且與原檔不同的名稱。前綴用 1–64 個英文字母、數字、_ 或 -，以字母或數字開頭。網頁無法檢查檔案是否存在；若執行結果不明，請停止並核對，勿換名重試。",
+  ],
+  "lzh-Hant": [
+    "副本名前綴",
+    "行前，取同目中未有且異於原檔之名。前綴一至六十四位，用英文字母、數、_ 或 -，首用字母或數。此頁不察檔之有無；既行而所成未明，當止而核之，勿更名重試。",
+  ],
+  en: [
+    "New copy filename prefix",
+    "Before running, choose an unused name in the original directory, different from the source. Use 1–64 ASCII letters, digits, _ or -, starting with a letter or digit. This page cannot check files. If a previous result is uncertain, stop and inspect it. Do not retry under a different name.",
+  ],
+  fr: [
+    "Préfixe du nom de la nouvelle copie",
+    "Avant de commencer, choisissez un nom libre dans le dossier d’origine, distinct de la source. Utilisez 1 à 64 lettres ASCII, chiffres, _ ou -, en commençant par une lettre ou un chiffre. Cette page ne vérifie pas les fichiers. Si le résultat est incertain, arrêtez-vous et vérifiez-le sans réessayer sous un autre nom.",
+  ],
+  eo: [
+    "Prefikso de la nomo de la nova kopio",
+    "Antaŭ ol komenci, elektu neuzatan nomon en la origina dosierujo, malsaman ol la fonto. Uzu 1–64 Askiajn literojn, ciferojn, _ aŭ -, komencante per litero aŭ cifero. Ĉi tiu paĝo ne kontrolas dosierojn. Se la rezulto estas necerta, haltu kaj kontrolu ĝin. Ne reprovu per alia nomo.",
+  ],
+};

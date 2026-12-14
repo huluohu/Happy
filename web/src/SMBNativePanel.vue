@@ -20,6 +20,7 @@ import {
   smbSetup,
   nativePort,
   smbListenerCheck,
+  smbCandidateCopy,
 } from "./smb-native-setup";
 import { messages } from "./locales";
 import {
@@ -94,6 +95,7 @@ type SetupKind = "new" | "edit";
 type PinEntry = { digest: string; confirmed: boolean };
 const setup = ref<{
   kind: SetupKind;
+  stem: string;
   port: string;
   management: string;
   accounts: number;
@@ -127,20 +129,68 @@ const beginSetup = computed(() => {
       return;
     clearObservation();
     editExpected("");
-    setup.value = { kind, port: "", management: "", accounts: 1, output: "" };
+    setup.value = {
+      kind,
+      stem: "dedicated",
+      port: "",
+      management: "",
+      accounts: 1,
+      output: "",
+    };
   };
   return { fresh: () => open("new"), edit: () => open("edit") };
+});
+// Match smbCandidateName in smb_native_stage_linux.go. Only the native
+// command can verify the absolute path, original identity and nonexistence.
+const candidateName = computed(() => {
+  const draft = setup.value;
+  return draft?.kind === "edit" &&
+    /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(draft.stem)
+    ? draft.stem + ".candidate.json"
+    : "";
+});
+const candidateEvents = computed(() => {
+  const draft = setup.value;
+  const update = (stem: string) => {
+    if (
+      !draft ||
+      draft !== setup.value ||
+      draft.kind !== "edit" ||
+      !eligible.value ||
+      isHidden()
+    )
+      return;
+    draft.output = "";
+    draft.pin = undefined;
+    draft.stem = stem;
+  };
+  const transfer = (event: TextTransfer) => {
+    if (rejectTransfer(event)) update("");
+  };
+  return {
+    paste: transfer,
+    drop: transfer,
+    input: (event: Event) => {
+      const field = event.target as HTMLInputElement;
+      if (!/^[a-zA-Z0-9_-]{0,64}$/.test(field.value)) field.value = "";
+      update(field.value);
+    },
+  };
 });
 // The original remains the source of the reviewed pin. Every later step
 // addresses the distinct sibling that stage-dedicated creates, never the original.
 const selectedProfile = computed(() =>
   setup.value?.kind === "edit"
-    ? '"${SMB_PROFILE%/*}/dedicated.candidate.json"'
+    ? '"${SMB_PROFILE%/*}/' + candidateName.value + '"'
     : '"$SMB_PROFILE"',
 );
 const template = computed(() =>
   setup.value?.kind === "edit"
-    ? 'happy smb-profile-stage-dedicated --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" --reviewed-profile-sha256="$REVIEWED_SHA256" --candidate=dedicated.candidate.json --confirm-offline-candidate'
+    ? candidateName.value
+      ? 'happy smb-profile-stage-dedicated --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" --reviewed-profile-sha256="$REVIEWED_SHA256" --candidate=' +
+        candidateName.value +
+        " --confirm-offline-candidate"
+      : ""
     : dedicatedTemplate(
         setup.value?.port ?? "",
         setup.value?.management ?? "",
@@ -915,6 +965,26 @@ async function act(mode: "review" | "confirm" | "receipt") {
         </label>
         <p data-testid="native-smb-setup-reader-note">{{ setupCopy[15] }}</p>
         <p v-if="!template" role="status">{{ setupCopy[5] }}</p>
+      </template>
+      <template v-else>
+        <label
+          >{{ smbCandidateCopy[locale][0] }}
+          <input
+            data-testid="native-smb-setup-candidate"
+            :value="setup.stem"
+            aria-describedby="native-smb-candidate-help"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            v-on="candidateEvents"
+          /><code>.candidate.json</code>
+        </label>
+        <p
+          id="native-smb-candidate-help"
+          data-testid="native-smb-setup-candidate-help"
+        >
+          {{ smbCandidateCopy[locale][1] }}
+        </p>
       </template>
       <div class="actions">
         <button
