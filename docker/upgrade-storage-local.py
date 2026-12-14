@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime
 import fcntl
+import hashlib
 import importlib.util
 import ipaddress
 import json
@@ -186,8 +187,12 @@ ZERO_STARTED = "0001-01-01T00:00:00Z"
 RECEIPT_LIMIT = 16384
 
 
+def record_bytes(payload):
+    return (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
 def save_record(directory, name, payload):
-    data = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    data = record_bytes(payload)
     need(len(data) <= RECEIPT_LIMIT, "upgrade_receipt_too_large")
     fd, tmp = tempfile.mkstemp(prefix=".record.", dir=directory)
     try:
@@ -334,17 +339,27 @@ def catalog_options(executable, digest, parent, app, media):
     return {"mounted_catalog": PAIR.trusted_catalog_inspector(executable, digest, preflight=True)}
 
 
-def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None):
+def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None, approved=None):
     """Reconcile without starting, stopping, retagging or changing any mount."""
     location = PAIR.private_parent(path)
     need(RECEIPT_NAMES.fullmatch(location.name), "unexpected_upgrade_receipt")
     PAIR.private_parent(str(location.parent))
-    plan = PAIR.read_json(PAIR.small_file(location / "intent.json", RECEIPT_LIMIT))
-    need(plan["version"] == 1 and PAIR_NAMES.fullmatch(plan["pair"])
+    intent = PAIR.small_file(location / "intent.json", RECEIPT_LIMIT)
+    plan = PAIR.read_json(intent)
+    version = plan["version"]
+    need(type(version) is int and version in (1, 2) and PAIR_NAMES.fullmatch(plan["pair"])
          and PAIR.IDS.fullmatch(plan["manifestSHA256"]) and PROJECT.fullmatch(plan["project"])
          and PAIR.IMAGES.fullmatch(plan["originalImage"]) and PAIR.IMAGES.fullmatch(plan["image"])
          and plan["image"] != plan["originalImage"] and PAIR.IDS.fullmatch(plan["source"]),
          "unexpected_upgrade_receipt")
+    if version == 2:
+        for key in ("applicationIdentity", "storageIdentity"):
+            root = plan[key]
+            need(type(root) is list and len(root) == 2 and all(type(v) is int and 0 <= v < 1 << 64 for v in root)
+                 and root[1] and plan["applicationIdentity"] != plan["storageIdentity"], "invalid_mount_identity")
+        check_stop_epoch(plan["sourceStartedAt"], plan["sourceFinishedAt"])
+    if approved is not None:
+        need(version == 2 and approved[1] == plan["image"], "approved_v2_target_required")
     pair = str(location.parent / plan["pair"])
     need(plan.get("mountedCatalogSHA256") == verifier_sha, "catalog_pin_required_or_changed")
     options = (catalog_options(verifier, verifier_sha, location.parent, plan["app"], plan["media"])
@@ -356,12 +371,15 @@ def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None):
         try:
             pending_bytes = PAIR.small_file(location / "start-pending.json", RECEIPT_LIMIT)
         except FileNotFoundError:
+            need(approved is None, "missing_start_receipt")
             if "sourceFinishedAt" in plan:
                 result["sourceObservation"] = observe_stopped_source(plan, location, execute)
             return result
         pending = PAIR.read_json(pending_bytes)
         target = pending["target"]
-        need(pending["version"] == 1 and pending["phase"] == "start_pending"
+        need(type(pending["version"]) is int and pending["version"] == version
+             and (version == 1 or pending["intentSHA256"] == hashlib.sha256(intent).hexdigest())
+             and (approved is None or approved[0] == target) and pending["phase"] == "start_pending"
              and PAIR.IDS.fullmatch(target) and target != plan["source"]
              and pending["manifestSHA256"] == plan["manifestSHA256"], "unexpected_upgrade_receipt")
         docker, env = docker_connection(execute)
@@ -384,6 +402,31 @@ def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None):
                  and list(host_identity(mv["Source"])) == plan["storageIdentity"], "replacement_identity_changed")
             return obj
 
+        if approved is not None:
+            def snapshot():
+                need(engine_identity(call) == plan["engine"], "different_docker_engine")
+                live = checked_target()
+                project, _, _, app, media = topology(live, target, "running")
+                state = live["State"]
+                started, pid, count = state["StartedAt"], state["Pid"], live["RestartCount"]
+                check_stop_epoch(plan["sourceFinishedAt"], started)
+                need(type(pid) is int and pid > 0 and type(count) is int and count >= 0
+                     and all(state[k] is False for k in ("Paused", "Dead", "OOMKilled"))
+                     and state["Error"] == "", "unexpected_live_target")
+                verify_application_volume(call, app)
+                return started, pid, count, recovery_peer_snapshot(call, target, project, app, media)
+
+            first = snapshot()
+            expected = tuple(plan["applicationIdentity"]), tuple(plan["storageIdentity"])
+            for _ in range(2):
+                need(observe_live_bind(call, target, plan["media"]["Source"], expected[1]) == expected
+                     and snapshot() == first, "running_mount_identity_unverified")
+            need(PAIR.small_file(location / "intent.json", RECEIPT_LIMIT) == intent
+                 and PAIR.small_file(location / "start-pending.json", RECEIPT_LIMIT) == pending_bytes,
+                 "recovery_observation_changed")
+            return dict(status="storage_recovery_target_has_run", container=target,
+                        liveRoots={"status": "both_roots_observed", "startedAt": first[0]})
+
         obj = checked_target()
         result["container"] = target
         started = obj["State"]["StartedAt"]
@@ -397,7 +440,8 @@ def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None):
             # This is a bounded observation, not permission to roll back in place.
             result["status"] = "storage_recovery_target_not_started"
     except (OSError, ValueError, KeyError, AttributeError, TypeError, IndexError, subprocess.SubprocessError):
-        pass
+        if approved is not None:
+            raise ValueError("running_mount_identity_unverified") from None
     return result
 
 
@@ -710,7 +754,8 @@ def upgrade(args, *, execute=run):
                                   "container": source}), flush=True)
             raise
         location = PAIR.make_private(parent, "happy-storage-upgrade.")
-        plan = {"version": 1, "engine": engine, "project": project, "source": source, "sourceStartedAt": started,
+        plan = {"version": 2, "applicationIdentity": list(live_roots[0]),
+                "engine": engine, "project": project, "source": source, "sourceStartedAt": started,
                 "sourceFinishedAt": stopped["FinishedAt"],
                 "originalImage": old_image, "image": image, "app": app, "media": media,
                 "storageIdentity": list(host_stamp), "origin": "https://localhost:" + port,
@@ -748,7 +793,8 @@ def upgrade(args, *, execute=run):
         need(model == rendered() and verify_network() == network
              and (pinned or image_info(tag) == (image, arch)), "upgrade_preflight_changed")
         save_record(location, "start-pending.json",
-                    {"version": 1, "phase": "start_pending", "target": target, "manifestSHA256": digest})
+                    {"version": 2, "phase": "start_pending", "target": target, "manifestSHA256": digest,
+                     "intentSHA256": hashlib.sha256(record_bytes(plan)).hexdigest()})
         pending = check(target, image, "created")
         new = pending["State"]
         need(new["StartedAt"] == ZERO_STARTED and new["Pid"] == 0, "replacement_already_started")
@@ -792,7 +838,15 @@ def main():
     parser.add_argument("--mounted-catalog-verifier", metavar="/absolute/happy",
                         help="For mounted-media-v1: independently approved local Happy outside both mounts and backup")
     parser.add_argument("--mounted-catalog-verifier-sha256", metavar="SHA256")
+    parser.add_argument("--check-running-roots", metavar=("TARGET_ID", "IMAGE_ID"), nargs=2,
+                        help="With --inspect-recovery v2 only: run stat twice in the approved live target")
     args = parser.parse_args()
+    if args.check_running_roots is not None:
+        if (not args.inspect_recovery or not PAIR.IDS.fullmatch(args.check_running_roots[0])
+                or not PAIR.IMAGES.fullmatch(args.check_running_roots[1])
+                or any(sum(a.split("=",1)[0] == flag for a in sys.argv[1:]) != 1
+                       for flag in ("--check-running-roots", "--inspect-recovery"))):
+            parser.error("supply exactly one recovery directory and approved target and image IDs")
     verifier = args.mounted_catalog_verifier
     digest = args.mounted_catalog_verifier_sha256
     if verifier is not None or digest is not None:
@@ -819,7 +873,8 @@ def main():
         if args.check_owner_status is not None:
             result = check_owner_status(args.check_owner_status, args.image)
         else:
-            result = (inspect_recovery(args.inspect_recovery, verifier=verifier, verifier_sha=digest)
+            result = (inspect_recovery(args.inspect_recovery, execute=run, verifier=verifier, verifier_sha=digest,
+                                       approved=args.check_running_roots)
                       if args.inspect_recovery else upgrade(args))
         print(json.dumps(result), flush=True)
     except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, subprocess.SubprocessError) as exc:

@@ -349,6 +349,80 @@ class UpgradePinnedStorage(unittest.TestCase):
                 with self.subTest(mode=mode, fault=fault):
                     self.exercise(mode, phase="roots", fault=fault)
 
+    def test_live_recovery_after_lost_start_result(self):
+        t = upgrade_tool
+        intent, pending, inspect = self.exercise("standard", phase="receipt")
+        encode = lambda x: (json.dumps(x, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        self.assertEqual(intent["version"], 2)
+        self.assertEqual(intent["applicationIdentity"], [10, 21])
+        self.assertEqual(pending["intentSHA256"], hashlib.sha256(encode(intent)).hexdigest())
+        for fault, code, probes in (("ok",0,2), ("app",1,1), ("media",1,1), ("pid",1,1),
+                ("timeout",1,1), ("volume",1,0), ("engine",1,0), ("wrong-image",1,0),
+                ("wrong-target",1,0), ("wrong-pin",1,0), ("missing",1,0), ("legacy",1,0),
+                ("mixed",1,0), ("boolean",1,0), ("late",1,2), ("default",0,0), ("old-default",0,0)):
+            with self.subTest(fault=fault):
+                plan, start = dict(intent), dict(pending)
+                if fault in ("legacy", "old-default"):
+                    plan["version"] = start["version"] = 1
+                    del plan["applicationIdentity"], start["intentSHA256"]
+                if fault == "mixed":
+                    start["version"] = 1
+                if fault == "wrong-pin":
+                    start["intentSHA256"] = "f"*64
+                if fault == "boolean":
+                    plan["applicationIdentity"] = [True, 21]
+                    start["intentSHA256"] = hashlib.sha256(encode(plan)).hexdigest()
+                target = start["target"]
+                calls = []
+
+                def read(path, limit):
+                    if path.name == "intent.json":
+                        return encode(plan) + (b" " if fault == "late" and calls else b"")
+                    self.assertEqual(path.name, "start-pending.json")
+                    if fault == "missing":
+                        raise FileNotFoundError
+                    return encode(start)
+
+                def execute(argv, env, timeout):
+                    op = argv[1:]
+                    if op == ["info", "--format", "{{.ID}}"]:
+                        return b"not-engine" if fault == "engine" else plan["engine"].encode()
+                    if op == ["container", "inspect", target]:
+                        row = json.loads(inspect(argv, env, timeout))[0]
+                        row["RestartCount"] = 1
+                        row["State"].update(StartedAt="2026-12-11T01:10:00Z", Dead=False,
+                            Paused=False, Error="", OOMKilled=False, Pid=44 if fault == "pid" and calls else 43)
+                        return json.dumps([row]).encode()
+                    if op == ["volume", "inspect", plan["app"]["Name"]]:
+                        return b"[{}]" if fault == "volume" else inspect(argv, env, timeout)
+                    if op == ["container", "ls", "-aq", "--no-trunc"]:
+                        return target.encode()
+                    self.assertEqual(op, ["container", "exec", target, "/usr/bin/stat", "-c", "%d:%i", "--", t.STATE, t.MEDIA])
+                    calls.append(target)
+                    if fault == "timeout":
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    return {"app":b"10:99\n10:20\n", "media":b"10:21\n10:99\n"}.get(fault, b"10:21\n10:20\n")
+
+                argv = [UPGRADE.origin, "--inspect-recovery", "/fixture/happy-storage-upgrade.abcdefgh"]
+                if not fault.endswith("default"):
+                    argv += ["--check-running-roots", "8"*64 if fault == "wrong-target" else target,
+                             plan["originalImage"] if fault == "wrong-image" else plan["image"]]
+                output = io.StringIO()
+                with (patch.object(t.PAIR, "private_parent", side_effect=Path),
+                      patch.object(t.PAIR, "small_file", side_effect=read), patch.object(t.PAIR, "validate_pair"),
+                      patch.object(t, "docker_connection", return_value=(["docker"], {})), patch.object(t, "run", execute),
+                      patch.object(t, "host_identity", return_value=(10, 20)), patch.object(t.os, "umask"),
+                      patch.object(sys, "argv", argv), patch.object(sys, "stderr", io.StringIO()), redirect_stdout(output)):
+                    self.assertEqual(t.main(), code)
+                self.assertEqual(len(calls), probes)
+                if code:
+                    self.assertEqual(output.getvalue(), "")
+                elif fault == "ok":
+                    self.assertEqual(json.loads(output.getvalue()), {"status":"storage_recovery_target_has_run",
+                        "container":target, "liveRoots":{"status":"both_roots_observed", "startedAt":"2026-12-11T01:10:00Z"}})
+                else:
+                    self.assertNotIn("liveRoots", json.loads(output.getvalue()))
+
     def test_upgrade_retains_both_live_roots(self):
         for mode in ("standard", "apply"):
             for fault in ("source_root_changed", "target_root_changed"):
@@ -686,7 +760,7 @@ class UpgradePinnedStorage(unittest.TestCase):
 
         def engine(_):
             changed = case == "late-engine" or (phase == "pending" and fault == "engine")
-            return "other" if changed and "pending" in changes else "engine"
+            return "other" if changed and "pending" in changes else "engine-test"
 
         args = SimpleNamespace(source_container=source, image=old if case == "same-image" else new,
                                source_pin=None if standard else before, target_pin=None if standard or case == "missing" else after,
@@ -771,6 +845,8 @@ class UpgradePinnedStorage(unittest.TestCase):
                 self.assertEqual(intent["sourceFinishedAt"], "2026-12-11T00:10:00.123456790Z")
                 self.assertEqual((intent["originalImage"], intent["image"], intent["app"], intent["media"]),
                                  (old, new, app, media))
+                if phase == "receipt":
+                    return intent, save.call_args_list[1].args[2], execute
                 if catalog:
                     return intent
             else:
