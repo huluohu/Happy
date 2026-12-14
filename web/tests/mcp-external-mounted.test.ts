@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setExpectedSession } from "../src/api.ts";
 import { flush, harness } from "./auth-static-harness.ts";
 
 test("external MCP has no ambient requests, binds review to exact session and does not repeat a revocation", async () => {
@@ -2222,6 +2223,126 @@ test("external MCP refresh cannot replay a confirmation or lose an in-flight unk
           ? ["status", "preview", "execute", "status"]
           : ["status", "preview", "status"],
       );
+    });
+  }
+});
+
+test("a changed MCP tool or refused grant retires prior text and queued calls", async (t) => {
+  for (const change of [
+    "changed-tool",
+    "mcp_external_forbidden",
+    "mcp_external_not_enabled",
+    "mcp_external_review_required",
+    "removed-tool",
+    "replaced-tool",
+  ]) {
+    await t.test(change, async (t) => {
+      const context = {
+        owner: "a".repeat(64),
+        session: "b".repeat(64),
+        configVersion: 2,
+        identityVersion: 3,
+      };
+      const endpoint = "https://localhost:19433/mcp";
+      const calls: string[] = [];
+      const original = globalThis.fetch;
+      setExpectedSession(context.session);
+      t.after(() => {
+        globalThis.fetch = original;
+        setExpectedSession("");
+      });
+      const reply = (body: object, status = 200) => {
+        const bytes = new TextEncoder().encode(JSON.stringify(body));
+        return new Response(bytes, {
+          status,
+          headers: {
+            "Content-Length": String(bytes.length),
+            "Content-Type": "application/json",
+          },
+        });
+      };
+      let changed = false;
+      globalThis.fetch = async (url, init) => {
+        const route = String(url).replace("/api/mcp/external", "");
+        calls.push(route || "status");
+        if (!route)
+          return reply({
+            state: "connected",
+            endpoint,
+            tool: !changed
+              ? "version_info"
+              : change === "replaced-tool"
+                ? "other_info"
+                : undefined,
+          });
+        if (route === "/preview") {
+          assert.deepEqual(JSON.parse(String(init?.body)), { action: "call" });
+          if (changed && change.startsWith("mcp_external_"))
+            return reply({ code: change }, 403);
+          return reply({
+            action: "call",
+            target: endpoint,
+            tool: changed ? "other_info" : "version_info",
+            id: (changed ? "e" : "d").repeat(48),
+            expires: "2030-01-01T00:00:00Z",
+          });
+        }
+        assert.equal(route, "/execute");
+        return reply({
+          state: "called",
+          tool: "version_info",
+          text: "OLD BODY",
+        });
+      };
+      const host = harness(async () => assert.fail("no ambient requests"));
+      const panel = host.mount("ExternalMCPPanel.vue", {
+        active: true,
+        blocked: false,
+        locale: "en",
+        context,
+        current: () => context,
+      });
+      t.after(() => panel.app.unmount());
+      const button = (id: string) =>
+        host
+          .nodes()
+          .find((n) => n.props["data-testid"] === "external-mcp-" + id);
+      const body = () => host.nodes().some((n) => n.text?.includes("OLD BODY"));
+      const check = button("check")!.props.onClick;
+      await check();
+      await flush();
+      const call = button("call")!.props.onClick;
+      await call();
+      await flush();
+      await host
+        .nodes()
+        .find((n) => n.type === "button" && n.props.class === "danger")!
+        .props.onClick();
+      await flush();
+      assert.ok(body());
+      changed = true;
+      const refreshOnly =
+        change === "removed-tool" || change === "replaced-tool";
+      if (!refreshOnly) {
+        await call();
+        await flush();
+        assert.ok(!body());
+        assert.ok(!button("call") && !button("list"));
+        await call();
+      }
+      await check();
+      await flush();
+      assert.ok(button("list") && !body());
+      assert.equal(!!button("call"), change === "replaced-tool");
+      await call();
+      await flush();
+      assert.deepEqual(calls, [
+        "status",
+        "/preview",
+        "/execute",
+        ...(refreshOnly ? [] : ["/preview"]),
+        "status",
+      ]);
     });
   }
 });

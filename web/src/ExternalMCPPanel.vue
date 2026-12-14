@@ -333,6 +333,11 @@ function acknowledgeUnconfirmed() {
     return;
   uncertain.value = checkedAfterUncertainty.value = false;
 }
+function previewVisible(item: { action: ExternalAction }, event: MouseEvent) {
+  // A queued click belongs to its displayed grant, not a replacement tool.
+  if (actions.value.some((current) => current === item))
+    return preview(item.action, event);
+}
 async function preview(
   action: ExternalAction,
   event?: MouseEvent,
@@ -402,16 +407,16 @@ async function preview(
       if (retainExpiredConnection(notice.value)) return;
       // Another owner view may have disconnected, or the operation may no
       // longer be offered. Require a fresh check; this is not a revoke receipt.
-      if (notice.value === "mcp_external_not_available") {
-        clearOutput();
-        state.value = null;
-        return;
-      }
       if (
+        notice.value === "mcp_external_not_available" ||
+        notice.value === "mcp_external_forbidden" ||
+        notice.value === "mcp_external_not_enabled" ||
         notice.value === "mcp_external_review_required" ||
         notice.value === "mcp_external_unconfirmed"
-      )
+      ) {
+        clearOutput();
         state.value = null;
+      }
     }
   } finally {
     finish(op);
@@ -628,7 +633,7 @@ watch(
           type="button"
           :disabled="held"
           :data-testid="'external-mcp-' + a.action"
-          @click="preview(a.action, $event)"
+          @click="previewVisible(a, $event)"
         >
           {{ a.label }}
         </button>
