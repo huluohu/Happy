@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Prepare one unsigned-build QDK 2.5.4 project, without invoking the vendor tools."""
 import argparse
+from contextlib import ExitStack, suppress
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
+import secrets
 import stat
 import struct
 import subprocess
@@ -214,29 +216,109 @@ def write_project(project, qbuild_output, stage, files, r):
     if r["format"] == ACTOR_FORMAT:
         roster.update({f"shared/{ACTOR_HOOK}": (0o755, files[ACTOR_HOOK]),
                        f"{selector}/bin/{ACTOR_HELPER}": (0o755, files[ACTOR_HELPER])})
-    project.mkdir(mode=0o700)  # Exclusive: failure never removes an existing tree.
-    try:
-        for name,(mode,raw) in sorted(roster.items()):
-            item = project/name
-            # mkdir(parents=True) applies mode only to the last component.
-            # Every directory must also pass the archived project reader.
-            for parent in reversed(Path(name).parents):
-                if parent != Path("."):
-                    (project/parent).mkdir(mode=0o755, exist_ok=True)
-            with item.open("xb") as f:
-                f.write(raw)
-                os.fchmod(f.fileno(),mode)
-        output = {}
-        for name,(mode,raw) in roster.items():
-            item = project/name
-            with item.open("rb") as f:
-                output[name] = hashlib.file_digest(f, "sha256").hexdigest()
-                need(stat.S_IMODE(os.fstat(f.fileno()).st_mode) == mode and output[name] == digest(raw),
+    return publish_project(project, roster)
+
+
+def publish_project(project, roster):
+    # Keep the requested name absent while staging. Never clean up through
+    # that name, including when a competing builder publishes there first.
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise OSError("QDK project requires Linux renameat2(RENAME_NOREPLACE)")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    with ExitStack() as held:
+        def keep(fd):
+            held.callback(os.close, fd)
+            return fd
+
+        parent = keep(os.open(project.parent, flags))
+        need(not os.fstat(parent).st_mode & 0o022, "unsafe output parent")
+        draft = ".happy-qdk-" + secrets.token_hex(16)
+        created = []
+
+        def directory(base, name, mode):
+            os.mkdir(name, mode, dir_fd=base)
+            fd = keep(os.open(name, flags, dir_fd=base))
+            created.append((base, name, fd, True))
+            return fd
+
+        def unchanged(base, name, fd):
+            return os.path.samestat(os.fstat(fd), os.stat(name, dir_fd=base, follow_symlinks=False))
+
+        try:
+            root = directory(parent, draft, 0o700)
+            dirs = {Path("."):root}
+            members = {}
+            for name,(mode,raw) in sorted(roster.items()):
+                path = Path(name)
+                for d in reversed(path.parents):
+                    if d not in dirs:
+                        dirs[d] = directory(dirs[d.parent], d.name, 0o755)
+                base = dirs[path.parent]
+                fd = keep(os.open(path.name, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC,
+                                  0o600, dir_fd=base))
+                created.append((base, path.name, fd, False))
+                with os.fdopen(fd, "wb", closefd=False) as f:
+                    f.write(raw)
+                os.fchmod(fd, mode)
+                os.fsync(fd)
+                members[name] = fd, stamp(os.fstat(fd))
+
+            output = {}
+            for name,(mode,raw) in roster.items():
+                fd, initial = members[name]
+                os.lseek(fd, 0, os.SEEK_SET)
+                with os.fdopen(fd, "rb", closefd=False) as f:
+                    output[name] = hashlib.file_digest(f, "sha256").hexdigest()
+                info = os.fstat(fd)
+                need(stamp(info) == initial and info.st_nlink == 1
+                     and stat.S_IMODE(info.st_mode) == mode and output[name] == digest(raw),
                      "staged project readback differs")
+            directory_stamps = {fd: stamp(os.fstat(fd)) for fd in dirs.values()}
+            for fd in reversed(dirs.values()):
+                os.fsync(fd)
+
+            def verify(root_name):
+                for fd, initial in directory_stamps.items():
+                    current = stamp(os.fstat(fd))
+                    # Only the root's ctime may change on publication.
+                    need((current[:-1] == initial[:-1] if fd == root else current == initial)
+                         and set(os.listdir(fd)) == {name for base,name,_,_ in created if base == fd},
+                         "QDK project directory changed")
+                need(all(unchanged(base, name, fd) for base,name,fd,_ in created[1:])
+                     and all(stamp(os.fstat(fd)) == initial for fd,initial in members.values())
+                     and unchanged(parent, root_name, root)
+                     and not os.fstat(parent).st_mode & 0o022
+                     and os.path.samestat(os.fstat(parent), project.parent.lstat())
+                     and project.parent.resolve(strict=True) == project.parent, "QDK project changed")
+
+            verify(draft)
+            if rename(parent, os.fsencode(draft), parent, os.fsencode(project.name), 1):
+                raise OSError(ctypes.get_errno(), "QDK project requires new output and renameat2(RENAME_NOREPLACE)")
+        except BaseException:
+            # Preserve unrecognized entries and the original failure. Only
+            # unwind matching private names, never nonempty directories.
+            # A signal can arrive after renameat2 succeeds. Our descriptors
+            # would then refer to the published files. Do nothing unless the
+            # original private directory is still at its own staging name.
+            with suppress(OSError):
+                if created and unchanged(parent, draft, created[0][2]):
+                    for base,name,fd,is_dir in reversed(created):
+                        with suppress(OSError):
+                            if unchanged(base, name, fd):
+                                (os.rmdir if is_dir else os.unlink)(name, dir_fd=base)
+            raise
+
+        # After the rename even a failed sync or changed name is an
+        # uncertain publication. Never roll back through either name.
+        try:
+            os.fsync(parent)
+            verify(project.name)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise OSError("QDK project publication not confirmed; inspect output before retrying") from exc
         return output
-    except BaseException:
-        shutil.rmtree(project)  # Only the newly created, private output.
-        raise
 
 
 def approved_inputs(stage, r):

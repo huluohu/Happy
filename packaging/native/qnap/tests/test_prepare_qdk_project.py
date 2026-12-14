@@ -1,5 +1,9 @@
 """Offline vendor source-layout contract; no qbuild, QTS or executable payload."""
+import ctypes
 import hashlib
+import importlib.util
+from contextlib import ExitStack
+from unittest.mock import patch
 import json
 from pathlib import Path
 import os
@@ -73,6 +77,138 @@ class ProjectFixture(unittest.TestCase):
         self.assertEqual((result.returncode,result.stdout),(1,""),result.stderr)
         self.assertIn(reason,result.stderr)
         self.assertFalse(self.project.exists())
+
+    def test_only_publish_complete_project_and_never_remove_another_build(self):
+        spec = importlib.util.spec_from_file_location("project", TOOL)
+        qdk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(qdk)
+        review = qdk.review(self.review, self.pin())
+        files = qdk.approved_inputs(self.stage, review)
+        real = hashlib.file_digest
+        for fault in ("failed-read", "replacement", "empty", "occupied", "unavailable"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory(dir=self.root) as work:
+                target = Path(work)/"project"
+                displaced = Path(work)/"previous"
+                observed = []
+
+                def readback(*args):
+                    if not observed:
+                        observed.append(target.exists())
+                        if fault in ("replacement", "empty", "occupied"):
+                            if target.exists():
+                                target.rename(displaced)
+                            target.mkdir()
+                            if fault != "empty":
+                                (target/"other").write_bytes(b"other build")
+                        if fault in ("failed-read", "replacement"):
+                            raise OSError("fixture readback failed")
+                    return real(*args)
+
+                with patch.object(hashlib, "file_digest", side_effect=readback), ExitStack() as stack:
+                    if fault == "unavailable":
+                        stack.enter_context(patch("ctypes.CDLL", return_value=object()))
+                    with self.assertRaises(OSError):
+                        qdk.write_project(target, self.qpkg_dir, self.stage, files, review)
+                if fault in ("replacement", "occupied"):
+                    self.assertEqual((target/"other").read_bytes(), b"other build")
+                    self.assertEqual(os.listdir(target), ["other"])
+                elif fault == "empty":
+                    self.assertEqual(os.listdir(target), [])
+                else:
+                    self.assertFalse(target.exists())
+                if fault != "unavailable":
+                    self.assertEqual(observed, [False])
+                self.assertEqual(os.listdir(work), ["project"] if target.exists() else [])
+                self.assertFalse(self.qpkg_dir.exists())
+                self.assertEqual(qdk.approved_inputs(self.stage, review), files)
+
+    def test_interrupted_publish_and_foreign_draft_content_are_preserved(self):
+        spec = importlib.util.spec_from_file_location("project", TOOL)
+        qdk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(qdk)
+        review = qdk.review(self.review, self.pin())
+        files = qdk.approved_inputs(self.stage, review)
+        real = ctypes.CDLL(None, use_errno=True).renameat2
+
+        def interrupted(*args):
+            self.assertEqual(real(*args), 0)
+            raise InterruptedError("interrupted after publication")
+
+        with patch("ctypes.CDLL") as lib, self.assertRaises(InterruptedError):
+            lib.return_value.renameat2.side_effect = interrupted
+            qdk.write_project(self.project, self.qpkg_dir, self.stage, files, review)
+        self.assertEqual((self.project/"x86_64/bin/happy").read_bytes(), files["happy"])
+        self.assertEqual(len([p for p in self.project.rglob("*") if p.is_file()]), 6)
+
+        def other(*args):
+            draft, = self.root.glob(".happy-qdk-*")
+            (draft/"shared/other").write_bytes(b"other build")
+            raise OSError("fixture failure")
+
+        with patch.object(hashlib, "file_digest", side_effect=other), self.assertRaises(OSError):
+            qdk.write_project(self.root/"next", self.qpkg_dir, self.stage, files, review)
+        draft, = self.root.glob(".happy-qdk-*")
+        self.assertEqual((draft/"shared/other").read_bytes(), b"other build")
+        self.assertFalse((self.root/"next").exists())
+        self.assertFalse(self.qpkg_dir.exists())
+
+    def test_last_change_or_failed_sync_never_confirms_or_removes_a_published_project(self):
+        spec = importlib.util.spec_from_file_location("project", TOOL)
+        qdk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(qdk)
+        review = qdk.review(self.review, self.pin())
+        files = qdk.approved_inputs(self.stage, review)
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+        sync = os.fsync
+        for fault in ("root", "parent", "file", "directory", "extra", "sync-parent", "sync-draft", "sync-file"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory(dir=self.root) as work:
+                parent = Path(work)/"out"
+                parent.mkdir()
+                target = parent/"project"
+                published = []
+                synced = []
+
+                def change(*args):
+                    self.assertEqual(rename(*args), 0)
+                    published.append(target)
+                    if fault in ("parent", "root"):
+                        original = target if fault == "root" else parent
+                        original.rename(Path(work)/"kept")
+                        original.mkdir()
+                        (original/"other").write_bytes(b"other build")
+                        published[0] = Path(work)/"kept" if fault == "root" else Path(work)/"kept/project"
+                    elif fault == "file":
+                        (target/"qpkg.cfg").write_bytes(b"changed")
+                    elif fault == "directory":
+                        (target/"shared").chmod(0o700 if (target/"shared").stat().st_mode & 4 else 0o750)
+                    elif fault == "extra":
+                        (target/"other").write_bytes(b"other build")
+                    return 0
+
+                def durability(fd):
+                    kind = "parent" if published else ("draft" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
+                    synced.append(kind)
+                    if fault == "sync-" + kind:
+                        raise OSError("fixture sync failure")
+                    sync(fd)
+
+                with patch("ctypes.CDLL") as lib, patch.object(os, "fsync", side_effect=durability):
+                    lib.return_value.renameat2.side_effect = change
+                    if fault in ("sync-draft", "sync-file"):
+                        with self.assertRaisesRegex(OSError, "fixture sync failure"):
+                            qdk.write_project(target, self.qpkg_dir, self.stage, files, review)
+                        self.assertFalse(published)
+                        self.assertEqual(os.listdir(parent), [])
+                        continue
+                    with self.assertRaisesRegex(OSError, "publication not confirmed"):
+                        qdk.write_project(target, self.qpkg_dir, self.stage, files, review)
+                self.assertEqual(synced.count("file"), 6)
+                self.assertIn("draft", synced)
+                self.assertEqual(synced[-1], "parent")
+                self.assertEqual((published[0]/"x86_64/bin/happy").read_bytes(), files["happy"])
+                if fault in ("parent", "root", "extra"):
+                    self.assertEqual(((parent if fault == "parent" else target)/"other").read_bytes(), b"other build")
+                self.assertFalse(self.qpkg_dir.exists())
 
     def test_duplicate_project_options_do_not_stage_even_when_last_matches(self):
         pin = self.pin()
