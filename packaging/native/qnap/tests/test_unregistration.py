@@ -90,8 +90,15 @@ class Unregister(unittest.TestCase):
         self.service.symlink_to(self.hook)
         self.boot.symlink_to(self.service)
         self.shutdown.symlink_to(self.service)
-        self.hook.write_text('#!/bin/sh\necho "$1"\nif [ "$MODE" = stop ]; then printf "%s" "$NESTED" >> "$MOUNTS"; fi\n')
+        self.hook.write_text("""#!/bin/sh
+echo "$1"
+if [ "$MODE" = stop ]; then printf "%s" "$NESTED" >> "$MOUNTS"; fi
+if [ "$MODE" = "lost-$1" ]; then echo foreign > "$REGISTRY"; fi
+""")
         root = self.package.parent
+        registry = root/"fixture.conf"
+        self.env.update(CMD_GETCFG="read_fixture", SYS_QPKG_CONFIG_FILE=str(registry),
+                        SYS_RSS_IMG_DIR=str(root/"icons"), QPKG_VER="1.2.3", QTS_MINI_VERSION="5.1.0")
         mounts = root/"fixture.mountinfo"
         def row(path, number=8):
             return f"{number} 1 8:2 / {path} rw shared:4 - ext4 /dev/example rw\n"
@@ -99,7 +106,10 @@ class Unregister(unittest.TestCase):
         normal += row(str(root)+r"/Family\040Files/Happy", 4) + row(root/"state", 5)
         nested = row(str(self.package)+r"/My\040Files/Example\134Child")
         template = (guard.CHECKED_CALLBACKS + guard.CHECKED_PRE_REMOVE +
-                    guard.CLEANUP_HEADER + guard.OLD_TREE_CLEANUP + guard.REMOVE_LINKS)
+                    guard.CLEANUP_HEADER + guard.OLD_TREE_CLEANUP + guard.REMOVE_LINKS +
+                    b'$CMD_RM -f "$SYS_RSS_IMG_DIR/${QPKG_NAME}.gif"\n'
+                    b'$CMD_RM -f "$SYS_RSS_IMG_DIR/${QPKG_NAME}_80.gif"\n'
+                    b'$CMD_RM -f "$SYS_RSS_IMG_DIR/${QPKG_NAME}_gray.gif"\n')
         checked = guard.guard_removal_tree(guard.guard_unregistration(template))
         self.assertEqual(checked.count(b'$CMD_RM -fr "$SYS_QPKG_DIR"'), 1)
         self.assertEqual(checked.count(b'rsync -a --delete /tmp/qpkg_blankdir "$SYS_QPKG_DIR"'), 1)
@@ -110,10 +120,40 @@ class Unregister(unittest.TestCase):
         script = subprocess.run(["/bin/sh"], input=generate, env=dict(
             self.env, CMD_MKDIR="trace_mkdir", CMD_SYNC="trace_sync", PKG_PRE_REMOVE="before_cleanup"),
             capture_output=True, check=True, timeout=3).stdout
+        # Registration constants must be rendered at install time. An
+        # independent uninstall shell inherits none of the installer variables.
+        for fixed in (f'registry="{registry}"', 'reader="read_fixture"',
+                      'version="1.2.3"', 'minimum="5.1.0"', f'target="{self.package}"'):
+            self.assertIn(fixed.encode(), script)
+        for name in ("SYS_QPKG_CONFIG_FILE", "CMD_GETCFG", "QPKG_VER", "QTS_MINI_VERSION", "SYS_QPKG_DIR"):
+            self.assertNotIn(("$"+name).encode(), script)
         trace = rb"""
+read_fixture() {
+    [ "$#" = 4 ] && [ "$1" = Happy ] && [ "$3" = -f ] && [ "$4" = "$REGISTRY" ] || return 1
+    read -r owner < "$4" || return 1
+    [ "$owner" = Happy ] || return 1
+    case "$2" in
+        Name) value=Happy ;;
+        Version) value=1.2.3 ;;
+        FW_Ver_Min) value=5.1.0 ;;
+        Install_Path) value=$FIXTURE_TARGET ;;
+        Shell) value=$FIXTURE_TARGET/Happy.sh ;;
+        RC_Number) value=101 ;;
+        *) return 1 ;;
+    esac
+    [ "$MODE" != "wrong-$2" ] || value=wrong
+    [ "$MODE" != "missing-$2" ] || return 0
+    echo "$value"
+    [ "$MODE" != "during-read" ] || { echo changed >> "$4"; }
+    [ "$MODE" != "ambiguous-$2" ] || echo
+    [ "$MODE" != "error-$2" ]
+}
 which(){ [ "$MODE" != no_copy ]; }
 trace_sync(){ [ "$MODE" != sync ]; }
-before_cleanup(){ if [ "$MODE" = late ]; then printf '%s' "$NESTED" >> "$MOUNTS"; fi; }
+before_cleanup(){
+    if [ "$MODE" = lost-remove ]; then echo unexpected-before-cleanup; fi
+    if [ "$MODE" = lost-before ]; then echo foreign > "$REGISTRY"; fi
+    if [ "$MODE" = late ]; then printf '%s' "$NESTED" >> "$MOUNTS"; fi; }
 trace_mkdir(){
     echo mkdir
     if [ "$MODE" = during ]; then printf '%s' "$NESTED" >> "$MOUNTS"; fi
@@ -121,20 +161,30 @@ trace_mkdir(){
 }
 trace_copy(){
     echo copy
+    if [ "$MODE" = lost-copy ]; then echo foreign > "$REGISTRY"; fi
     if [ "$MODE" = after ]; then printf '%s' "$NESTED" >> "$MOUNTS"; fi
     [ "$MODE" != copy ]
 }
-trace_only(){ echo "$1"; [ "$MODE" != tree ]; }
+trace_only(){
+    echo "$1"
+    case "$MODE:$2" in
+        lost-tree:*/Happy|lost-alias:*/QS101Happy|lost-service:*/Happy.sh|lost-icon:*/Happy.gif)
+            echo foreign > "$REGISTRY" ;;
+    esac
+    [ "$MODE" != tree ]
+}
 """
         def check(data, expected, mode="", ok=False):
+            registry.write_text("foreign\n" if mode=="unregistered" else "Happy\n")
             if data is not None:
                 mounts.write_text(data)
             result = subprocess.run(["/bin/sh"], input=trace+script, capture_output=True, timeout=4,
-                                    env=dict(self.env, MODE=mode, MOUNTS=str(mounts), NESTED=nested))
+                                    env=dict(PATH="/bin:/usr/bin", MODE=mode, MOUNTS=str(mounts), NESTED=nested,
+                                             REGISTRY=str(registry), FIXTURE_TARGET=str(self.package)))
             self.assertEqual(result.returncode == 0, ok, result.stderr)
             self.assertEqual(result.stdout.decode().splitlines(), expected)
         callbacks = ["stop", "remove"]
-        tail = ["-fr", "-f", "-f", "-f"]
+        tail = ["-fr"] + ["-f"]*6
         for invalid in (None, "", "broken\n", row(root), normal + row(self.package), normal + nested,
                         normal + row(str(self.package)+r"/bad\999"), normal + "8 1 8:2 / /bad rw\n"):
             with self.subTest(invalid=invalid):
@@ -142,6 +192,19 @@ trace_only(){ echo "$1"; [ "$MODE" != tree ]; }
         check(normal, callbacks + ["mkdir", "copy"] + tail, ok=True)
         check(normal, callbacks + tail, mode="no_copy", ok=True)
         check(normal, ["stop"], mode="stop")
+        for field in ("Name", "Version", "FW_Ver_Min", "Install_Path", "Shell", "RC_Number"):
+            for fault in ("wrong", "missing", "error", "ambiguous"):
+                with self.subTest(field=field, fault=fault):
+                    check(normal, [], mode=fault+"-"+field)
+        for mode, expected in (("unregistered", []), ("during-read", []), ("lost-stop", ["stop"]),
+                               ("lost-remove", callbacks), ("lost-before", callbacks),
+                               ("lost-copy", callbacks + ["mkdir", "copy"]),
+                               ("lost-tree", callbacks + ["mkdir", "copy", "-fr"]),
+                               ("lost-alias", callbacks + ["mkdir", "copy"] + tail[:2]),
+                               ("lost-service", callbacks + ["mkdir", "copy"] + tail[:4]),
+                               ("lost-icon", callbacks + ["mkdir", "copy"] + tail[:5])):
+            with self.subTest(mode=mode):
+                check(normal, expected, mode=mode)
         for mode, events in (("sync", []), ("late", []), ("mkdir", ["mkdir"]), ("during", ["mkdir"]),
                              ("copy", ["mkdir", "copy"]), ("after", ["mkdir", "copy"]),
                              ("tree", ["mkdir", "copy", "-fr"])):

@@ -308,6 +308,39 @@ def guard_unregistration(vendor):
 
 
 
+# Pin the same six ownership fields as fresh registration, not Enable:
+# a legitimate stop can disable a service. Re-read at uninstall time. The
+# surrounding file observations catch visible drift, not an atomic QTS
+# transaction, generation receipt or independent proof of worker shutdown.
+REMOVAL_REGISTRATION = rb"""
+happy_qdk_registration_matches() (
+    registry="$SYS_QPKG_CONFIG_FILE"
+    reader="$CMD_GETCFG"
+    version="$QPKG_VER"
+    minimum="$QTS_MINI_VERSION"
+    target="$SYS_QPKG_DIR"
+""" + rb"""
+    stamp() {
+        [ -f "$registry" ] && [ ! -L "$registry" ] && [ -r "$registry" ] || return 1
+        /bin/stat -c '%d:%i:%s' "$registry" || return 1
+        PATH=/bin:/usr/bin sha256sum < "$registry"
+    }
+    field() {
+        [ -n "$2" ] || return 1
+        # Preserve trailing newlines so a second, empty line isn't ignored.
+        got=$("$reader" Happy "$1" -f "$registry" && printf '.') || return 1
+        [ "$got" = "$2." ] || [ "$got" = "$(printf '%s\n.' "$2")" ]
+    }
+    first=$(stamp) || exit 1
+    field Name Happy && field Version "$version" && field FW_Ver_Min "$minimum" &&
+        field Install_Path "$target" && field Shell "$target/Happy.sh" &&
+        field RC_Number 101 || exit 1
+    last=$(stamp) || exit 1
+    [ "$first" = "$last" ]
+)
+""".replace(b"$", rb"\$")
+
+
 # These tests are embedded in QDK's here-document. Expand the physical
 # installation name and identity once, not the uninstaller's shell variables.
 TREE_BOUNDARY = rb"""
@@ -315,7 +348,7 @@ happy_qdk_removal_ready() (
     root="$SYS_QPKG_DIR"
     installed="$identity"
 """ + rb"""
-    happy_qdk_links_match || exit 1
+    happy_qdk_registration_matches && happy_qdk_links_match || exit 1
     [ -n "$installed" ] && [ -d "$root" ] && [ ! -L "$root" ] &&
         [ "$(CDPATH= cd -P "$root" && pwd -P)" = "$root" ] &&
         [ "$(/bin/stat -c '%d:%i' "$root")" = "$installed" ] || exit 1
@@ -371,10 +404,18 @@ $CMD_RM -fr "$SYS_QPKG_DIR" || exit 1
 """
 
 
+REMOVE_ICONS = rb"""$CMD_RM -f "$SYS_RSS_IMG_DIR/${QPKG_NAME}.gif"
+$CMD_RM -f "$SYS_RSS_IMG_DIR/${QPKG_NAME}_80.gif"
+$CMD_RM -f "$SYS_RSS_IMG_DIR/${QPKG_NAME}_gray.gif"
+"""
+
+
 def guard_removal_tree(vendor):
+    assets = EXACT_REMOVAL + REMOVE_ICONS
     loop = b"for action in stop remove; do\n        happy_qdk_links_match || exit 1\n"
     for old, new in (
-        (LINK_CHECKS, LINK_CHECKS + TREE_BOUNDARY),
+        (LINK_CHECKS, LINK_CHECKS + REMOVAL_REGISTRATION + TREE_BOUNDARY),
+        (assets, assets.replace(b"$CMD_RM", b"happy_qdk_registration_matches || exit 1\n$CMD_RM")),
         (b"\n$CMD_SLEEP 5\n$CMD_SYNC\n", b"\n$CMD_SLEEP 5 || exit 1\n$CMD_SYNC || exit 1\n"),
         (loop, loop.replace(b"happy_qdk_links_match", b"happy_qdk_removal_ready")),
         (CHECKED_PRE_REMOVE, b"\nhappy_qdk_removal_ready || exit 1\n" + CHECKED_PRE_REMOVE),
