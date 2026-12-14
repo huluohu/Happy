@@ -427,6 +427,28 @@ Repeating it with no grant is safe. It does not stop a running service,
 change settings or access user media. To start again, review and grant
 permission again before using the package start action.
 
+An interrupted approval can leave one complete `.launch-xxxxxxxx` but
+**no** `enable`. That blocks upgrade. To decline the unpublished permission
+without first activating it, keep Happy stopped, exclude other package-user
+writers and use the reviewed **installed** tool as that package user.
+Independently review the current binary and the sole private staged file
+(its full contents must be the binary digest and one newline). Record
+decimal device and inode (`stat -c '%d:%i'`) separately for the file
+and the `$SYNOPKG_PKGVAR/happy` directory, not the package var parent.
+
+```sh
+/usr/bin/python3 -IBS /var/packages/Happy/target/share/happy/maintenance/configure-launch.py \
+  --binary-sha256 "$APPROVED_ELF_SHA256" --confirm withdraw-staged-manual-start \
+  --grant-id "$APPROVED_STAGED_DEV_INO" --app-id "$APPROVED_APP_DEV_INO"
+```
+
+Success retains the original 0600 file as
+`$SYNOPKG_PKGVAR/.withdrawn-launch-DEV-INO`, outside Happy's application
+directory. It does not approve the upgrade or change any existing active
+grant. If interrupted, preserve both locations and inspect them before
+retrying. Never remove ambiguous or incomplete files by hand. This does
+not replace a backup or bypass other upgrade checks.
+
 For a **new empty** library on a separate persistent filesystem, keep
 Happy stopped. Use the approved installed Happy executable and the same
 dedicated package account in a private foreground terminal. Verify the

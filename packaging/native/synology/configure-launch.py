@@ -8,6 +8,13 @@ its deployment and the sole complete private .launch-xxxxxxxx file, use
 reviewed decimal device and inode. This grants fresh permission, not proof
 of previous consent. If enable already exists use finish-manual-start only
 to verify that existing grant. Never delete an ambiguous or partial file.
+
+To decline instead, keep the stopped installation exclusive. Independently
+verify the sole complete staged file and its private application directory.
+Use --confirm withdraw-staged-manual-start with --grant-id and --app-id
+(each DEV:INO) plus the installed binary pin. This moves that unpublished
+record into package var as .withdrawn-launch-DEV-INO, never into enable.
+If interrupted, preserve both locations and inspect before any retry.
 """
 import argparse
 from contextlib import ExitStack
@@ -56,6 +63,19 @@ def publish(pending, directory):
     # RENAME_NOREPLACE also protects a late competing file or dangling link.
     if rename(-100, os.fsencode(pending), directory, b"enable", 1):
         raise OSError(ctypes.get_errno(), "cannot publish without replacement")
+
+
+def retain_unpublished(directory, name, parent, archive):
+    # Both names are relative to locked directory descriptors. Keep the
+    # original file for review, never replace another withdrawal record.
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    require(rename is not None)
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(directory, os.fsencode(name), parent, os.fsencode(archive), 1):
+        raise OSError(ctypes.get_errno(), "cannot retain staged grant without replacement")
+    os.fsync(parent)
+    os.fsync(directory)
 
 
 def withdraw(app, directory, pin, check_identity):
@@ -121,13 +141,17 @@ def inspect_inventory(exe, app, registration_pin):
 
 
 def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, approved=None,
-              registration_pin=None):
+              registration_pin=None, withdrawal_app=None):
+    declining = withdrawal_app is not None
+    if declining:
+        require(grant_id is not None and not (revoke or resume or reply or registration_pin or approved)
+                and re.fullmatch(r"(?:0|[1-9][0-9]*):[1-9][0-9]*", withdrawal_app))
     if registration_pin is not None:
         require(not (revoke or grant_id or resume or reply or approved)
                 and re.fullmatch("[a-f0-9]{64}", registration_pin))
     require(not reply or not (revoke or grant_id or resume))
     require(approved is None or reply and re.fullmatch("[a-f0-9]{64}", approved))
-    finish = grant_id is not None and not resume
+    finish = grant_id is not None and not (resume or declining)
     require(not resume or grant_id is not None)
     require(grant_id is None or not revoke and re.fullmatch(r"(?:0|[1-9][0-9]*):[1-9][0-9]*", grant_id))
     require(re.fullmatch("[a-f0-9]{64}", pin))
@@ -235,9 +259,9 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                             and same_source() == (binding, current, marker))
                     return receipt
                 dispatched = False
-                if resume:
-                    # No credential on disk is itself approval. Accept only
-                    # a fresh authorization for this exact unpublished file.
+                if resume or declining:
+                    # Both choices require an independently reviewed,
+                    # complete, unique unpublished file.
                     candidates = [n for n in os.listdir(directory) if n.startswith(".launch-")]
                     require(len(candidates) == 1 and re.fullmatch(r"\.launch-[a-z0-9_]{8}", candidates[0]))
                     pending = Path(f"/proc/self/fd/{directory}")/candidates[0]
@@ -247,6 +271,28 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                     require(grant_id == f"{staged[0]}:{staged[1]}")
                     require(grant.read(66) == (pin+"\n").encode("ascii"))
                     os.fsync(grant_fd)
+                    if declining:
+                        archive = ".withdrawn-launch-"+grant_id.replace(":", "-")
+
+                        def check_withdrawal():
+                            unchanged()
+                            app_info = os.fstat(directory)
+                            require(withdrawal_app == f"{app_info.st_dev}:{app_info.st_ino}"
+                                    and entry("enable") is None and entry("state.json.lock") == stamp(os.fstat(fd))
+                                    and stamp((target/"bin"/"happy").lstat()) == binary == stamp(os.fstat(exe.fileno())))
+
+                        check_withdrawal()
+                        check_fresh_slot(directory, pending.name)
+                        require(entry(pending.name) == staged == stamp(os.fstat(grant_fd)))
+                        retain_unpublished(directory, pending.name, lock, archive)
+                        check_withdrawal()
+                        check_fresh_slot(directory)
+                        held = os.fstat(grant_fd)
+                        require(os.path.samestat(held, os.stat(archive, dir_fd=lock, follow_symlinks=False))
+                                and held.st_nlink == 1 and stat.S_IMODE(held.st_mode) == 0o600
+                                and held.st_uid == actor.pw_uid and held.st_size == 65
+                                and os.pread(grant_fd, 66, 0) == (pin+"\n").encode("ascii"))
+                        return archive
                     inputs = PendingInputs(app, pending)
                 elif finish:
                     grant = scope.enter_context(hooks["regular"](app/"enable", {actor.pw_uid}, 0o600, 65))
@@ -338,27 +384,38 @@ def main(argv=None):
     parser.add_argument("--confirm", action="append", choices=["allow-manual-start", "revoke-manual-start",
                                                              "finish-manual-start", "finish-staged-manual-start",
                                                              "inspect-status-reply", "retire-status-reply",
-                                                             "inspect-stopped-library"], required=True)
+                                                             "withdraw-staged-manual-start", "inspect-stopped-library"], required=True)
     parser.add_argument("--registration-sha256", action="append",
                         help="inspect-stopped-library only: independently approved current external registration; "
                              "no grant or pending permission. Verifies index and inventory, not file content, "
                              "an empty library or permission to restore.")
     parser.add_argument("--status-sha256", action="append", help="reviewed interrupted status reply; retire only")
-    parser.add_argument("--grant-id", action="append", help="reviewed enable or sole staged .launch-* DEV:INO; finish actions only")
+    parser.add_argument("--grant-id", action="append", help="reviewed enable or sole staged .launch-* DEV:INO; finish or withdrawal")
+    parser.add_argument("--app-id", action="append", help="withdrawal only: reviewed happy directory DEV:INO")
     args = parser.parse_args(argv)
     if len(args.binary_sha256) != 1 or len(args.confirm) != 1:
         parser.error("supply each grant argument exactly once")
     revoke = args.confirm[0] == "revoke-manual-start"
     finish = args.confirm[0] == "finish-manual-start"
     resume = args.confirm[0] == "finish-staged-manual-start"
-    if len(args.grant_id or []) != int(finish or resume):
-        parser.error("only finish actions require one --grant-id DEV:INO")
+    declining = args.confirm[0] == "withdraw-staged-manual-start"
+    if len(args.grant_id or []) != int(finish or resume or declining):
+        parser.error("finish or withdrawal requires one --grant-id DEV:INO")
+    if len(args.app_id or []) != int(declining):
+        parser.error("only withdrawal requires one --app-id DEV:INO")
     retire = args.confirm[0] == "retire-status-reply"
     if len(args.status_sha256 or []) != int(retire):
         parser.error("only retire-status-reply requires one --status-sha256")
     inspect = args.confirm[0] == "inspect-stopped-library"
     if len(args.registration_sha256 or []) != int(inspect):
         parser.error("only inspect-stopped-library requires one --registration-sha256")
+    if declining:
+        try:
+            archive = configure(args.binary_sha256[0], grant_id=args.grant_id[0], withdrawal_app=args.app_id[0])
+        except (OSError, KeyError, ValueError, TypeError):
+            parser.exit(1, "Withdrawal unconfirmed. Keep Happy stopped; inspect the staged and withdrawn records.\n")
+        print("Staged permission withdrawn without activation. Retained in package var:", archive)
+        return
     if inspect:
         try:
             digest = configure(args.binary_sha256[0], registration_pin=args.registration_sha256[0])
