@@ -82,12 +82,44 @@ const uncertain = computed(() => unresolved.value.get(key.value));
 function permitsSource(id: string) {
   return props.currentSource === undefined || props.currentSource === id;
 }
+// A freshly entered backup ID has no pending operation attached. Only the
+// exact original path on an explicitly selected source is then comparable.
+// A retained uncertain copy always takes precedence over this shortcut.
+const comparison = computed<DAVRestoreRecord | undefined>(() => {
+  if (uncertain.value) return uncertain.value;
+  const reviewed = preview.value;
+  if (
+    !reviewed?.canRestore ||
+    reviewed.backupId !== key.value ||
+    props.currentSource !== reviewed.sourceId ||
+    copyName.value ||
+    restoreDone.value
+  )
+    return;
+  return { reviewed, target: reviewed.name };
+});
 const verifyAck = ref(false);
 const verified = ref<"match" | "different" | "unavailable" | "">("");
 function clearVerification() {
   verifyAck.value = false;
   verified.value = "";
 }
+// Checking a file and authorizing a restore are mutually exclusive.
+watch(
+  verifyAck,
+  (on) => {
+    if (on) restoreAck.value = false;
+  },
+  { flush: "sync" },
+);
+watch(
+  restoreAck,
+  (on) => {
+    if (on) clearVerification();
+  },
+  { flush: "sync" },
+);
+watch(comparison, clearVerification, { flush: "sync" });
 let pending: AbortController | null = null;
 let deferredReceipt: string | undefined;
 const links = new Map<string, ReturnType<typeof setTimeout>>();
@@ -398,7 +430,7 @@ async function confirmRestore() {
 }
 
 async function verifyTarget() {
-  const record = uncertain.value;
+  const record = comparison.value;
   if (
     !allowed.value ||
     pending ||
@@ -418,18 +450,21 @@ async function verifyTarget() {
     pending === request &&
     !request.signal.aborted &&
     allowed.value &&
-    uncertain.value === record;
+    comparison.value === record;
+  const stop = watch(comparison, () => request.abort(), { flush: "sync" });
   try {
     const same = await verifyDAVRestoreTarget(
       { session: props.session, owner: props.owner },
       request.signal,
       record.reviewed,
       record.target,
+      uncertain.value ? "pending" : "preview",
     );
     if (live()) verified.value = same ? "match" : "different";
   } catch {
     if (live()) verified.value = "unavailable";
   } finally {
+    stop();
     if (pending === request) {
       pending = null;
       busy.value = false;
@@ -609,15 +644,21 @@ async function verifyTarget() {
     <p v-if="restoreDone" role="status" data-testid="dav-restore-done">
       {{ labels.restoreDone }}
     </p>
-    <div v-if="uncertain">
-      <p v-if="!busy" role="alert" data-testid="dav-restore-unknown">
+    <div v-if="comparison">
+      <p v-if="uncertain && !busy" role="alert" data-testid="dav-restore-unknown">
         {{ labels.restoreUnknown }}
         <bdi class="technical-wrap">{{ uncertain.reviewed.sourceId }}</bdi> /
         <bdi class="technical-wrap">{{
           [...uncertain.reviewed.folder, uncertain.target].join(" / ")
         }}</bdi>
       </p>
-      <template v-if="permitsSource(uncertain.reviewed.sourceId)">
+      <template v-if="permitsSource(comparison.reviewed.sourceId)">
+        <p v-if="!uncertain" data-testid="dav-recovery-original">
+          <bdi class="technical-wrap">{{ comparison.reviewed.sourceId }}</bdi> /
+          <bdi class="technical-wrap">{{
+            [...comparison.reviewed.folder, comparison.target].join(" / ")
+          }}</bdi>
+        </p>
         <label class="dav-restore-approval">
           <input
             type="checkbox"

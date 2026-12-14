@@ -4355,3 +4355,148 @@ for (const mode of [
     }
   });
 }
+
+for (const mode of [
+  "match", "different", "rotated", "path", "revoked", "truncated",
+  "source", "owner", "session", "leave", "alias", "reselect", "retarget", "relogin",
+]) {
+  test("Files checks a re-entered DAV backup only at its original path: " + mode, async (t) => {
+    const base = "/api/files/dav-source";
+    const source = "dav-" + "3".repeat(32), other = "dav-" + "4".repeat(32);
+    const record = {
+      backupId: "c".repeat(64), sourceId: source,
+      name: "report.txt", folder: ["项目", "原件"], etag: '"v1"',
+      canRestore: true, bytes: 3,
+      sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    };
+    const gate = deferred<void>(), started = deferred<void>();
+    const calls: string[] = [];
+    let reviews = 0;
+    let session = "a".repeat(64);
+    const json = (value: unknown) => {
+      const text = JSON.stringify(value);
+      return new Response(text, { headers: {
+        "Content-Type": "application/json",
+        "Content-Length": String(Buffer.byteLength(text)),
+        "X-Happy-DAV-Source": mode === "source" ? other : source,
+      } });
+    };
+    const h = setup(t, (path, body, init) => {
+      if (!path.startsWith(base)) return;
+      const headers = new Headers(init.headers);
+      assert.equal(headers.get("X-Happy-Session"), session);
+      const route = path.slice(base.length);
+      calls.push(route);
+      if (route === "") {
+        assert.equal(init.method, "GET");
+        return json([]);
+      }
+      assert.equal(init.method, "POST");
+      if (route === "/write/recovery") {
+        assert.equal(headers.get("X-Happy-Owner"), "b".repeat(64));
+        assert.deepEqual(body, { backupId: record.backupId, download: false });
+        const fresh = ++reviews === 2;
+        if (fresh && mode === "path") return json({ ...record, folder: ["别处"] });
+        if (fresh && mode === "revoked") return json({ ...record, canRestore: false });
+        if (fresh && ["owner", "session", "retarget"].includes(mode)) {
+          started.resolve();
+          return gate.promise.then(() => json(record));
+        }
+        return json(record);
+      }
+      assert.equal(route, "/download");
+      assert.equal(headers.get("X-Happy-DAV-Source"), source);
+      assert.deepEqual(body, { name: record.name, folder: record.folder });
+      const data = new Response(mode === "different" ? "abd" : mode === "truncated" ? "ab" : "abc", {
+        headers: {
+          "Content-Length": "3", "Content-Type": "application/octet-stream",
+          "X-Happy-DAV-Source": mode === "rotated" ? other : source,
+        },
+      });
+      if (mode === "leave") {
+        started.resolve();
+        return gate.promise.then(() => data);
+      }
+      return data;
+    }, ["./FileBrowserDAVPane.vue", "./DAVRecoveryPanel.vue"]);
+    const node = (id: string) =>
+      h.nodes().find((n) => n.props["data-testid"] === "dav-" + id);
+    const check = () => node("restore-verify");
+    await flush();
+    await click(h.id("nav-files"));
+    assert.ok(!node("restore-unknown") && !check());
+    if (mode === "relogin") {
+      await set(node("recovery-id")!, record.backupId);
+      session = h.current.sessionStamp = "e".repeat(64);
+      await h.refresh();
+      assert.equal(node("recovery-id")?.value, "");
+      assert.ok(!node("recovery-reviewed") && !check());
+      assert.deepEqual(calls, []);
+    }
+    await click(node("files-refresh")!);
+    await set(node("recovery-id")!, record.backupId);
+    await click(node("recovery-preview")!);
+    assert.deepEqual(calls, ["", "/write/recovery"]);
+    assert.ok(node("recovery-reviewed"));
+    if (mode === "source") {
+      assert.ok(!check());
+      return;
+    }
+    assert.equal(check()?.props.disabled, true);
+    await click(check()!);
+    assert.equal(reviews, 1);
+    await set(node("restore-ack")!, true);
+    await set(node("restore-verify-ack")!, true);
+    assert.equal(node("restore-confirm")?.props.disabled, true);
+    if (mode === "alias" || mode === "reselect") {
+      const old = check()!;
+      if (mode === "alias") await set(node("restore-copy-name")!, "sibling.txt");
+      else await set(node("recovery-id")!, "e".repeat(64));
+      assert.ok(!check());
+      await click(old);
+      assert.equal(reviews, 1);
+      assert.equal(calls.length, 2);
+      return;
+    }
+    const run = click(check()!);
+    if (mode === "retarget") {
+      await started.promise;
+      await set(node("restore-copy-name")!, "sibling.txt");
+      await set(node("restore-copy-name")!, "");
+      gate.resolve();
+      await run;
+      assert.equal(calls.length, 3);
+      assert.equal(check()?.props.disabled, true);
+      assert.ok(!node("restore-verify-match"));
+      return;
+    }
+    if (["owner", "session", "leave"].includes(mode)) {
+      await started.promise;
+      if (mode === "leave") await click(h.id("nav-overview"));
+      else {
+        if (mode === "owner") h.current.ownerStamp = "d".repeat(64);
+        else h.current.sessionStamp = "d".repeat(64);
+        await h.refresh();
+      }
+      gate.resolve();
+      await run;
+      assert.ok(!node("restore-verify-match") && !node("recovery-reviewed"));
+      assert.equal(calls.length, mode === "leave" ? 4 : 3);
+      return;
+    }
+    await run;
+    assert.deepEqual(calls, [
+      "", "/write/recovery", "/write/recovery",
+      ...(["path", "revoked"].includes(mode) ? [] : ["/download"]),
+    ]);
+    const result = mode === "match" || mode === "relogin"
+      ? "match" : mode === "different" ? "different" : "unavailable";
+    assert.ok(node("restore-verify-" + result));
+    assert.ok(!node("restore-unknown") && !node("restore-done"));
+    assert.equal(check()?.props.disabled, true);
+    assert.equal(node("restore-confirm")?.props.disabled, true);
+    await set(node("restore-copy-name")!, "sibling.txt");
+    assert.ok(!node("restore-verify-" + result) && !check());
+    assert.ok(!calls.includes("/write/recovery/restore"));
+  });
+}

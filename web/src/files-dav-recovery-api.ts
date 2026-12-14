@@ -354,8 +354,10 @@ export async function verifyDAVRestoreTarget(
   signal: AbortSignal,
   review: DAVRecoveryPreview,
   target: string,
+  evidence: "pending" | "preview" = "pending",
 ) {
   if (
+    (evidence === "preview" && target !== review.name) ||
     !validPreview(review, review.backupId) ||
     review.canRestore !== true ||
     (target !== review.name && !validDAVRecoveryCopyName(target, review.name))
@@ -365,6 +367,7 @@ export async function verifyDAVRestoreTarget(
   const folder = [...review.folder];
   const fresh = await previewDAVRecovery(authority, signal, backupId);
   if (
+    (evidence === "preview" && fresh.canRestore !== true) ||
     fresh.sourceId !== sourceId ||
     fresh.name !== name ||
     fresh.etag !== etag ||
@@ -383,12 +386,16 @@ export async function verifyDAVRestoreTarget(
     sourceId,
     bytes,
   );
-  signal.throwIfAborted();
-  const digest = await crypto.subtle.digest("SHA-256", file);
-  signal.throwIfAborted();
-  return (
-    Array.from(new Uint8Array(digest), (b) =>
-      b.toString(16).padStart(2, "0"),
-    ).join("") === sha256
-  );
+  try {
+    signal.throwIfAborted();
+    const digest = await crypto.subtle.digest("SHA-256", file);
+    signal.throwIfAborted();
+    return (
+      Array.from(new Uint8Array(digest), (b) =>
+        b.toString(16).padStart(2, "0"),
+      ).join("") === sha256
+    );
+  } finally {
+    file.fill(0);
+  }
 }
