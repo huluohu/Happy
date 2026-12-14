@@ -90,6 +90,7 @@ const setup = ref<{
   kind: SetupKind;
   port: string;
   management: string;
+  accounts: number;
   output: string;
   pin?: PinEntry;
 }>();
@@ -119,14 +120,18 @@ const beginSetup = computed(() => {
     )
       return;
     clearObservation();
-    setup.value = { kind, port: "", management: "", output: "" };
+    setup.value = { kind, port: "", management: "", accounts: 1, output: "" };
   };
   return { fresh: () => open("new"), edit: () => open("edit") };
 });
 const template = computed(() =>
   setup.value?.kind === "edit"
     ? '"dedicatedAccountTransports": true'
-    : dedicatedTemplate(setup.value?.port ?? "", setup.value?.management ?? ""),
+    : dedicatedTemplate(
+        setup.value?.port ?? "",
+        setup.value?.management ?? "",
+        setup.value?.accounts,
+      ),
 );
 // Single-line fields discard line breaks before the input event. Do
 // not join clipboard lines into a different port or a profile digest.
@@ -149,6 +154,23 @@ function updatePort(name: "port" | "management", value: string) {
   draft.pin = undefined;
   draft[name] = /^[0-9]{0,5}$/.test(value) ? value : "";
 }
+const changeAccounts = computed(() => {
+  const draft = setup.value;
+  return (event: Event) => {
+    if (
+      !draft ||
+      setup.value !== draft ||
+      draft.kind !== "new" ||
+      !eligible.value ||
+      isHidden()
+    )
+      return;
+    const value = (event.target as HTMLSelectElement).value;
+    draft.output = "";
+    draft.pin = undefined;
+    draft.accounts = /^[123]$/.test(value) ? Number(value) : 0;
+  };
+});
 function generateTransport() {
   if (!setup.value || !eligible.value || isHidden()) return;
   setup.value.output = template.value;
@@ -730,6 +752,20 @@ async function act(mode: "review" | "confirm" | "receipt") {
             @paste="pastePort('management', $event)"
             @input="editPort('management', $event)"
         /></label>
+        <label
+          >{{ setupCopy[14] }}
+          <select
+            data-testid="native-smb-setup-accounts"
+            :value="setup.accounts"
+            autocomplete="off"
+            v-on="{ change: changeAccounts }"
+          >
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+          </select>
+        </label>
+        <p data-testid="native-smb-setup-reader-note">{{ setupCopy[15] }}</p>
         <p v-if="!template" role="status">{{ setupCopy[5] }}</p>
       </template>
       <div class="actions">

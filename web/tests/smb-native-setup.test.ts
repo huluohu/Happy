@@ -91,7 +91,9 @@ for (const mode of [
         },
       });
       if (!prevented)
-        field.props.onInput({ target: { value: value.replace(/[\r\n]/g, "") } });
+        field.props.onInput({
+          target: { value: value.replace(/[\r\n]/g, "") },
+        });
       await flush();
       return prevented;
     };
@@ -112,6 +114,7 @@ for (const mode of [
     if (mode === "existing") {
       assert.ok(!node("setup-new"));
       await click("setup-edit");
+      assert.ok(!node("setup-accounts"));
       assert.ok(
         !node("setup-port") && !node("setup-output") && !node("data-open"),
       );
@@ -149,6 +152,53 @@ for (const mode of [
       });
       assert.ok(!output.includes(session) && !output.includes(owner));
       assert.equal(calls.length, 1);
+      if (mode === "fresh") {
+        const count = () => node("setup-accounts")!;
+        assert.equal(String(count()?.props.value), "1");
+        for (const locale of [
+          "zh-Hans",
+          "zh-Hant",
+          "lzh-Hant",
+          "fr",
+          "eo",
+          "en",
+        ]) {
+          mounted.props.locale = locale;
+          await flush();
+          assert.ok(node("setup-reader-note")?.text, locale);
+        }
+        for (const value of ["2", "3", "2", "1", "4", "1"]) {
+          await input("setup-digest", digest);
+          const stale = node("setup-confirm-pin")!.props.onClick;
+          await click("setup-confirm-pin");
+          assert.equal(pin()?.text, parameters);
+          count().props.onChange({ target: { value } });
+          await flush();
+          assert.ok(!node("setup-output") && !node("setup-digest") && !pin());
+          if (value === "4") {
+            assert.ok(node("setup-generate")!.props.disabled);
+            await click("setup-generate");
+            assert.ok(!node("setup-output"));
+            count().props.onChange({ target: { value: "3" } });
+            await flush();
+          }
+          await click("setup-generate");
+          const readers = [
+            "<SMB_READER_1_CREDENTIAL_INPUT>",
+            "<SMB_READER_2_CREDENTIAL_INPUT>",
+          ].slice(0, Number(value) - 1);
+          assert.deepEqual(JSON.parse(node("setup-output")!.text!), {
+            ...JSON.parse(output),
+            ...(readers.length ? { readerCredentialFiles: readers } : {}),
+          });
+          assert.equal(node("setup-digest")!.props.value, "");
+          await input("setup-digest", digest);
+          stale();
+          await flush();
+          assert.ok(!pin());
+        }
+        assert.equal(calls.length, 1);
+      }
       await input("setup-management", "14445");
       assert.ok(!node("setup-output"));
       await click("setup-generate");
@@ -170,7 +220,10 @@ for (const mode of [
           );
           assert.ok(!pin() && !node("setup-output") && !node("setup-digest"));
           await click("setup-generate");
-          assert.ok(!node("setup-output"), "line fragments became a valid port");
+          assert.ok(
+            !node("setup-output"),
+            "line fragments became a valid port",
+          );
           assert.ok(blocked);
           assert.equal(node(field)!.props.value, "");
           assert.equal(await pasteSingleLine(field, valid), false);
