@@ -21,11 +21,18 @@ need = builder.spk.need
 publish = builder.stage.publish
 
 
-def assemble_stage(path, review, output):
+def assemble_stage(path, review, output, *, retained_pin=None):
     # No hook input is executed. Compare the entire generated package, not
     # only the ELF and source marker accepted by the generic SPK reader.
     spk = builder.spk
-    content = spk.read_stage(path, review)
+    if retained_pin is None:
+        content = spk.read_stage(path, review)
+    else:
+        info = path.lstat()
+        need(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+             and info.st_nlink == 1, "private retained package required")
+        content = spk.read_retained(path, retained_pin, review["dsmArch"], review)
+        need(spk.META.stamp(path.lstat()) == spk.META.stamp(info), "retained input changed")
     spk.validate_stage(content, review)
     spk.validate_payload(content["package.tgz"][1], review)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".replay-") as tmp:
@@ -48,6 +55,8 @@ def assemble_stage(path, review, output):
             version=review["version"], minimum_dsm=review["minimumDSM"], dsm_arch=review["dsmArch"],
             revision=review["revision"], tree=review["tree"], output=root/"check"))
         need(generated == review, "approved stage differs from the current Happy DSM profile")
+    if retained_pin is not None:
+        return spk.assemble(output, content, expected=retained_pin)
     return spk.assemble(output, content)
 
 
@@ -92,6 +101,11 @@ def build(args):
          and output.parent.resolve(strict=True) == output.parent and not output.parent.stat().st_mode & 0o022
          and not output.is_relative_to(builder.ROOT), "new private output outside checkout required")
     stages = getattr(args, "reviewed_stages", None)
+    retained = getattr(args, "retained_pair", None)
+    if retained is not None:
+        need(stages is None and args.native_version is None and args.icons is None
+             and len(retained) == 4, "expected only two retained SPK paths and pins")
+        retained = {"amd64": retained[:2], "arm64": retained[2:]}
     if stages is not None:
         need(args.native_version is None and args.icons is None and stages.is_absolute()
              and stages.resolve(strict=True) == stages and not output.is_relative_to(stages),
@@ -113,7 +127,7 @@ def build(args):
         artwork = {name: review["files"][name] for name in builder.spk.ICONS}
         need(icons is None or icons == artwork, "DSM pair icons differ")
         icons = artwork
-        if stages is not None:
+        if stages is not None or retained is not None:
             hashes[arch] = review["binarySHA256"]
             inputs[arch] = argparse.Namespace(dsm_arch=review["dsmArch"], record=review)
             continue
@@ -129,7 +143,11 @@ def build(args):
         for arch, request in inputs.items():
             name = f"Happy-{version}-{request.dsm_arch}.spk"
             request.output = stage/name
-            if stages is None:
+            if retained is not None:
+                path, pin = retained[arch]
+                digest = assemble_stage(Path(path), request.record, request.output, retained_pin=pin)
+                need(digest == pin, "retained DSM package not reproduced")
+            elif stages is None:
                 digest = builder.build(request)
             else:
                 digest = assemble_stage(stages/arch/"stage", request.record, request.output)
@@ -152,6 +170,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--native-version", action=builder.PairInput)
+    mode.add_argument("--retained-pair", nargs=4, action=builder.PairInput,
+                      metavar=("AMD64_SPK", "AMD64_SHA256", "ARM64_SPK", "ARM64_SHA256"),
+                      help="reproduce both approved packages and publish a new local receipt without stages")
     mode.add_argument("--reviewed-stages", type=Path, action=builder.PairInput,
                       help="assemble from both reviewed prepare-pair directories without rechecking Go provenance")
     for arch in ("amd64","arm64"):

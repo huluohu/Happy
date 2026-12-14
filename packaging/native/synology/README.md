@@ -183,6 +183,30 @@ pass `--dsm-pair "$NEW_PRIVATE_DIRECTORY/dsm-pair.json"` to
 It checks the package versions and the INFO targets against the ELF
 architectures. This is not a signature or permission to install.
 
+## Reconstruct a pair after losing the stage directories or paired receipt
+
+Keep both original unsigned SPKs from this assembler (private, mode 0600,
+single-link regular files), their independent whole-file pins and both
+matching approved reviews. From the same clean Git checkout with matching
+Python and compression versions, use absolute paths:
+
+```sh
+python3 -IB packaging/native/synology/build-pair.py \
+  --retained-pair "$AMD64_SPK" "$APPROVED_AMD64_SPK_SHA256" \
+                  "$ARM64_SPK" "$APPROVED_ARM64_SPK_SHA256" \
+  --amd64 "$AMD64_REVIEW" "$APPROVED_AMD64_REVIEW_SHA256" \
+  --arm64 "$ARM64_REVIEW" "$APPROVED_ARM64_REVIEW_SHA256" \
+  --output "$NEW_PRIVATE_DIRECTORY"
+```
+
+This reproduces both package envelopes exactly after replaying their
+generated stage profiles from source. It publishes the pair together,
+without replacing an existing directory. The new dsm-pair.json refers to
+the new local paths; it does not recreate the original receipt or carry
+over its approval. Review that receipt separately before any downstream
+use. No Go build provenance is rechecked, no package code runs, and this
+does not authorize installation, rollback or access to DSM data.
+
 ## Recover an exact retained SPK without rebuilding Happy
 
 If the stage or compiler is no longer available, use a previously retained
