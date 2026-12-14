@@ -691,6 +691,7 @@
       // Read local authority once on termination and once across the deadline;
       // a clock only schedules that observation, never decides authorization.
       let checkedWindow=null;
+      const validWindow=end=>typeof end==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(end)&&Number.isFinite(Date.parse(end));
       async function terminalAuthority(){
         try{
           const reply=await req(provider,"status");
@@ -698,18 +699,18 @@
         }catch{ /* A failed observation cannot attest to the original grant. */ }
       }
       const terminalDirectory=(state,folder)=>state?.available===true&&state.directory===true&&
-        state.folder===folder&&state.baiduScheduleUpload===true;
+        state.folder===folder&&(inboundBaidu||state.baiduScheduleUpload===true);
       const terminalGrant=(state,folder,grant)=>terminalDirectory(state,folder)&&state.connected===true&&
-        state.authorized===true&&state.baiduUpload===true&&typeof grant==="string"&&
+        state.authorized===true&&(inboundBaidu||state.baiduUpload===true)&&typeof grant==="string"&&
         /^[A-Za-z0-9_-]{43}$/.test(grant)&&state.baiduDirectoryGrant===grant;
       async function checkTerminalWindow(result,serverTime,currentRead){
         if(!scheduleConnected||scheduleActive||scheduleMutation||baiduEditFenced()||baiduDisconnect||
-           result.active!==false||!["complete","stopped"].includes(result.state)||
-           typeof result.windowEnds!=="string"||!scheduleGrant)return;
+           result.active!==false||!validWindow(result.windowEnds)||!scheduleGrant)return;
         const end=Date.parse(result.windowEnds);
-        if(!Number.isFinite(end))return;
         const now=Date.parse(serverTime);
-        const due=(Number.isFinite(now)?now:Date.now())>=end;
+        // Only an authenticated local status read may establish authority.
+        // The response Date is a poll hint; the browser clock grants nothing.
+        const due=Number.isFinite(now)&&now>=end;
         if(checkedWindow?.end===end&&(checkedWindow.due||!due))return;
         const grant=scheduleGrant, folder=scheduleFolder, view=paintRequest;
         const state=await terminalAuthority();
@@ -741,7 +742,7 @@
       function offerPairReload(){
         // Keep the original counters and pairing visible. Only an explicit
         // reload may replace this view after an ambiguous or changed grant.
-        const box=schedulePanel.querySelector("[data-baidu-preset]");
+        const box=schedulePanel.querySelector(baiduPair?"[data-baidu-preset]":"[data-schedule-target]");
         if(!box)return;
         box.replaceChildren();
         if(preset)add(box,"p",t("baiduPresetPaused")+" · "+preset.local.name+" ↔ "+preset.remote).dataset.baiduPresetPaused="";
@@ -907,10 +908,12 @@
             // Another tab can finish between polls, even without an error.
             // A changed terminal receipt retires a review even mid-digest.
             // Equal counters do not identify a job or authorize a restart.
-            if(baiduOutbound){
+            const baiduWindow=provider==="baidu"&&result.state!=="idle"&&statusReply.status===200&&
+              !statusReply.redirected&&validWindow(result.windowEnds);
+            if(baiduOutbound||inboundBaidu){
               const finished=result.active===false&&["stopped","complete","incomplete"].includes(result.state);
               const issue=finished||["check-local","check-remote","check-prior","auth-failed","pair-media-unavailable","upload-account-changed"].includes(result.state)?
-                JSON.stringify([result.state,result.source,result.destination,result.rounds,result.copied,result.kept,
+                JSON.stringify([result.state,result.windowEnds,result.source,result.destination,result.rounds,result.copied,result.kept,
                   result.checkUploadName,result.checkUploadReceiptRevision]):null;
               if((result.active===true&&!scheduleActive)||(issue!==null&&issue!==lastUploadIssue)){
                 schedulePick++;
@@ -939,7 +942,7 @@
             info.dataset.kept=result.kept;
             info.dataset.uploaded=result.uploaded;
             info.dataset.imported=result.imported;
-            if ((ali||baiduPair) && result.windowEnds) info.dataset.windowEnds=result.windowEnds;
+            if ((ali&&result.windowEnds)||baiduWindow) info.dataset.windowEnds=result.windowEnds;
             else delete info.dataset.windowEnds;
             if (showJobTotals) {
               info.dataset.totalUploaded=result.totalUploaded;
@@ -955,7 +958,7 @@
               (result.next?" · "+new Date(result.next).toLocaleTimeString():"")+
               (ali&&result.windowEnds?" · "+(result.state==="complete"&&!result.active?t("alipanPairWindowFinished"):
                 t("alipanPairWindowEnds").replace("{time}",new Date(result.windowEnds).toLocaleTimeString())):"")+
-              (baiduPair&&result.active&&result.windowEnds?" · "+t("baiduPairWindowEnds").replace("{time}",new Date(result.windowEnds).toLocaleTimeString()):"");
+              (baiduWindow&&result.active===true?" · "+t("baiduPairWindowEnds").replace("{time}",new Date(result.windowEnds).toLocaleTimeString()):"");
           }
           const rows=schedulePanel.querySelector("[data-quark-outbound-rows]");
           if(rows){
@@ -1063,8 +1066,10 @@
           const stop=schedulePanel.querySelector("[data-schedule-stop]");
           if(start)start.hidden=(alipanPair&&alipanReceipt===null)||restorePending||scheduleActive||!scheduleConnected||baiduEditFenced()||(requireSavedResume&&(!presetLoaded||!!preset));
           if(stop&&provider!=="baidu")stop.hidden=!scheduleActive;
-          if(baiduPair&&statusReply.status===200&&!statusReply.redirected&&
-             (result.state==="complete"||result.state==="stopped")){
+          const terminalOneWay=(baiduOutbound||inboundBaidu)&&
+            ["incomplete","check-local","check-remote-roster","upload-account-changed","pair-media-unavailable"].includes(result.state);
+          if(provider==="baidu"&&statusReply.status===200&&!statusReply.redirected&&
+             (terminalOneWay||result.state==="complete"||result.state==="stopped")){
             await checkTerminalWindow(result,statusReply.headers?.get("Date"),currentRead);
             // A different page can save and run the owner's first pair
             // after we saw an empty preset. Read back once on drain and
@@ -1425,9 +1430,9 @@
                 }finally{lease.fill(0);}
               }finally{bytes.fill(0);input.fill(0);}
               if(!visibilityCurrent()||!grantCurrent()||scheduleMutation)return;
-              if(reviewingSavedBaidu&&checkedWindow){
-                // A finished window is no longer polled for changes of
-                // consent. Recheck locally on this explicit Start only.
+              if(checkedWindow){
+                // The terminal receipt can outlive its grant. Recheck only
+                // Happy's local authority before explicit review or Start.
                 const view=paintRequest;
                 const authority=await terminalAuthority();
                 if(!visibilityCurrent()||!grantCurrent()||scheduleMutation||baiduDisconnect||
@@ -1472,10 +1477,8 @@
               const initial={active:true,state:"waiting",source:inboundBaidu?remote:f.current.name,
                 destination:inboundBaidu?f.current.name:remote,rounds:0,copied:0,uploaded:0,imported:0,
                 totalUploaded:0,totalImported:0,kept:0,skipped:0};
-              if(baiduPair){
-                if(typeof ack?.windowEnds!=="string"||!Number.isFinite(Date.parse(ack.windowEnds)))throw Error();
-                initial.windowEnds=ack.windowEnds;
-              }
+              if(!validWindow(ack?.windowEnds))throw Error();
+              initial.windowEnds=ack.windowEnds;
               if(!ack||Object.keys(ack).length!==Object.keys(initial).length||
                  !Object.entries(initial).every(([key,value])=>ack[key]===value))throw Error();
             }

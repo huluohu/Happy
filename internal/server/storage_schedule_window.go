@@ -1,0 +1,38 @@
+package server
+
+import (
+	"context"
+	"time"
+)
+
+const storageScheduleLifetime = 30 * time.Minute
+const baiduUploadSchedule = "baidu-upload"
+const baiduPairSchedule = "baidu-pair"
+const alipanPairSchedule = "alipan-pair"
+
+func isBaiduSchedule(provider string) bool {
+	return provider == "baidu" || provider == baiduUploadSchedule || provider == baiduPairSchedule
+}
+
+type scheduledSourceBinding interface {
+	Context() context.Context
+	Name() string
+	Active() bool
+}
+
+// The receipt describes the actual worker deadline, never a future renewal.
+// The source may expire before either the local cap or its parent context.
+func newStorageScheduleWindow(source scheduledSourceBinding, provider string) (context.Context, context.CancelFunc, *time.Time) {
+	ends := time.Now().Add(storageScheduleLifetime)
+	if bounded, ok := source.(interface{ Deadline() time.Time }); ok {
+		if grant := bounded.Deadline(); grant.Before(ends) {
+			ends = grant
+		}
+	}
+	ctx, cancel := context.WithDeadline(source.Context(), ends)
+	if provider != alipanPairSchedule && !isBaiduSchedule(provider) {
+		return ctx, cancel, nil
+	}
+	deadline, _ := ctx.Deadline()
+	return ctx, cancel, &deadline
+}

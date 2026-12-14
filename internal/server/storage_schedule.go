@@ -19,14 +19,10 @@ import (
 )
 
 const storageScheduleInterval = 5 * time.Minute
-const storageScheduleLifetime = 30 * time.Minute
 const oneDrivePairSchedule = "onedrive-pair"
 const quarkPairSchedule = "quark-owned-pair"
 const quarkUploadSchedule = "quark-owned-outbound"
-const baiduUploadSchedule = "baidu-upload"
-const baiduPairSchedule = "baidu-pair"
 const reference115PairSchedule = "115-pair"
-const alipanPairSchedule = "alipan-pair"
 
 func storagePaired(provider string) bool {
 	return provider == oneDrivePairSchedule || provider == quarkPairSchedule || provider == baiduPairSchedule || provider == reference115PairSchedule || provider == alipanPairSchedule
@@ -125,11 +121,6 @@ type scheduledPresetAccount interface {
 	PresetAccount(context.Context) (string, error)
 }
 
-type scheduledSourceBinding interface {
-	Context() context.Context
-	Name() string
-	Active() bool
-}
 type scheduledStorageSource interface {
 	scheduledSourceBinding
 	Guard(context.Context, func() bool) context.Context
@@ -744,17 +735,13 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 		}
-		ends := time.Now().Add(storageScheduleLifetime)
-		if bounded, ok := source.(interface{ Deadline() time.Time }); ok && bounded.Deadline().Before(ends) {
-			ends = bounded.Deadline()
-		}
-		ctx, cancel := context.WithDeadline(source.Context(), ends)
+		ctx, cancel, windowEnds := newStorageScheduleWindow(source, provider)
 		from, into := source.Name(), dest
 		if provider == quarkUploadSchedule || provider == baiduUploadSchedule || storagePaired(provider) {
 			from, into = dest, source.Name()
 		}
 		j := &storageScheduleJob{provider: provider, owner: p, source: source, target: in.Destination, localName: dest, localParent: parent, cancel: cancel, done: make(chan struct{}),
-			status: storageScheduleStatus{Active: true, State: "waiting", Source: from, Target: into}}
+			status: storageScheduleStatus{Active: true, State: "waiting", Source: from, Target: into, WindowEnds: windowEnds}}
 		j.baiduGrantFingerprint = grantFingerprint
 		if provider == alipanPairSchedule {
 			j.alipanJobRevision = receiptRevision
@@ -768,11 +755,6 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		if isBaiduSchedule(provider) {
 			j.baiduPairReceiptRevision = receiptRevision
-		}
-		if provider == alipanPairSchedule || provider == baiduPairSchedule {
-			// Operator-facing upper bound for this explicit, non-renewing
-			// job. It is not a credential or an automatic restart time.
-			j.status.WindowEnds = &ends
 		}
 		s.baiduWriteReview = nil
 		s.storageSchedule = j
@@ -808,10 +790,6 @@ func (s *Server) DrainStorageSchedules(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func isBaiduSchedule(provider string) bool {
-	return provider == "baidu" || provider == baiduUploadSchedule || provider == baiduPairSchedule
 }
 
 // Only a successful compare-and-revoke may reach worker cancellation.

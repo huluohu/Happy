@@ -148,6 +148,8 @@ async function scenario(kind){
   let releaseForget;
   const mediaStop=typeof kind==="string"&&kind.startsWith("cold-media-stop-");
   const terminal=typeof kind==="string"&&kind.startsWith("terminal-window-")?kind.slice("terminal-window-".length):"";
+  const singleWindow=typeof kind==="string"&&kind.match(/^(?:cold-inbound|direct-outbound)-window-(.+)$/)?.[1];
+  const timedStatus=state=>({...result(state),headers:{get:key=>key.toLowerCase()==="date"?serverTime:null}});
   let serverTime="Sun, 13 Dec 2026 09:58:00 GMT", redirectRead=false;
   const savedRestart=!!terminal||kind==="cold-app-saved-restart"||forgetting||mediaStop;
   const localProbe=kind?.localProbe;
@@ -198,7 +200,7 @@ async function scenario(kind){
   const startReply=(route,mode)=>{
     const [source,destination]=route==="inbound"?["/approved","root"]:["root","/approved"];
     const waiting={active:true,state:"waiting",source,destination,rounds:0,copied:0,uploaded:0,imported:0,
-      totalUploaded:0,totalImported:0,kept:0,skipped:0,...(route==="pair"?{windowEnds:"2030-05-04T12:34:56Z"}:{})};
+      totalUploaded:0,totalImported:0,kept:0,skipped:0,windowEnds:"2030-05-04T12:34:56.123456789Z"};
     switch(mode){
     case "accepted":return {...result(waiting),status:202};
     case "extra":return result({...waiting,code:"unexpected"});
@@ -549,9 +551,14 @@ async function scenario(kind){
         delayedOriginal=()=>resolve(response);
       });
       if(kind.refreshOriginal==="redirected authority"&&refusedAdmission)response.redirected=true;
-      if(terminal||journalReceipt?.afterEmpty){
+      if(terminal||singleWindow||journalReceipt?.afterEmpty){
         const exact=await response.json();
         exact.baiduUpload=!!grant;
+        if(singleWindow&&inbound&&inboundReceipt){
+          // Directory reads need no upload journal.
+          delete exact.baiduUpload;
+          delete exact.baiduScheduleUpload;
+        }
         response.json=async()=>structuredClone(exact);
         response.redirected=redirectRead;
       }
@@ -885,7 +892,7 @@ async function scenario(kind){
       if(kind==="cold-inbound-unknown")throw Error("lost local receipt");
       return startReply("inbound",kind.split("-ack-")[1]);
     }
-    case "schedule/status":return result(inboundReceipt??{active:inboundStarted,state:inboundStarted?"waiting":"idle"});
+    case "schedule/status":return timedStatus(inboundReceipt??{active:inboundStarted,state:inboundStarted?"waiting":"idle"});
     case "upload-schedule/status":
       if(localReceiptOffline)return result({},503);
       if(stoppedUpload==="retry-late-grant"&&payloadSeen&&!failStatus){
@@ -893,7 +900,7 @@ async function scenario(kind){
         return result({active:false,state:"check-remote",source:"root",destination:"/approved",
           checkUploadName:"local.txt",checkUploadReceiptRevision:"c".repeat(48)});
       }
-      return result(uploadReceipt??(stoppedUpload?
+      return timedStatus(uploadReceipt??(stoppedUpload?
       {active:false,state:stoppedUpload==="prior"||stoppedUpload==="retry-prior"?"check-prior":"check-remote",source:"root",destination:"/approved",
        ...(grant===grantA?{checkUploadName:"local.txt",checkUploadReceiptRevision:stoppedUpload==="no-revision"?undefined:"c".repeat(48)}:{})}:{active:false,state:"idle"}));
     case "pair-schedule/stop":
@@ -1061,7 +1068,7 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(kind?.history||firstView||guarded||compare||stoppedUpload||handoff||journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
+  if(singleWindow||kind?.history||firstView||guarded||compare||stoppedUpload||handoff||journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
@@ -1450,9 +1457,72 @@ async function scenario(kind){
     assert.deepEqual(unexpected,[]);
     return;
   }
+  async function exerciseWindow(pane,section){
+    const initial=grant;
+    const posts=()=>traces.filter(([,method])=>method==="POST").map(([url])=>url.split("/baidu/")[1]);
+    const reads=()=>traces.filter(([url])=>url.endsWith("/baidu/status")).length;
+    const poll=async()=>{for(const refresh of intervals)await refresh();await tick();};
+    const receipt=()=>section.querySelector("[data-schedule-receipt]");
+    const windowEnds="2026-12-13T10:00:00.123456789Z";
+    const update=(state,active=false,end=windowEnds)=>{
+      const wire={state,active,source:inbound?"/approved":"root",destination:inbound?"root":"/approved",
+        rounds:2,copied:1,kept:0,windowEnds:end,...(active?{stopJob:observed}:{})};
+      if(inbound)inboundReceipt=wire;else uploadReceipt=wire;
+    };
+    assert.equal(receipt().dataset.windowEnds,undefined,"idle has no deadline");
+    if(singleWindow==="display"){
+      update("scanning",true);
+      await poll();
+      assert.equal(receipt().dataset.windowEnds,windowEnds);
+      assert.match(receipt().textContent,/本次任务最晚运行至 .*到期不会自动续跑/);
+      update("scanning",true,"not-a-date");
+      await poll();
+      assert.equal(receipt().dataset.windowEnds,undefined);
+      assert.doesNotMatch(receipt().textContent,/Invalid Date|最晚运行/);
+      if(inbound)inboundReceipt=null;else uploadReceipt=null;
+      await poll();
+      assert.equal(receipt().dataset.windowEnds,undefined);
+      assert.equal(receipt().textContent,"");
+      return;
+    }
+    const terminal=["stopped","incomplete","check-local"].includes(singleWindow)?singleWindow:"complete";
+    update(terminal);
+    await poll();
+    const before=reads();
+    await poll();
+    assert.equal(reads(),before);
+    await section.querySelector("[data-schedule-choose]").click();
+    if(!inbound)await section.querySelector("[data-baidu-schedule-review]").click();
+    const start=section.querySelector("[data-schedule-start]");
+    assert.ok(start?.isConnected);
+    const prior=posts(),reviewedReads=reads();
+    if(singleWindow==="offline")failStatus=true;
+    else if(singleWindow==="replaced"||singleWindow==="click")grant=initial===grantA?grantB:grantA;
+    else if(singleWindow!=="current")grant=null;
+    serverTime="Sun, 13 Dec 2026 10:00:01 GMT";
+    if(singleWindow!=="click")await poll();
+    assert.deepEqual(posts(),prior,"a timer cannot submit or renew");
+    if(singleWindow==="current"){
+      assert.equal(reads(),reviewedReads+1,"the authenticated server clock triggers the authority read");
+      assert.equal(section.querySelector("[data-schedule-start]"),start);
+      await poll();
+      assert.equal(reads(),reviewedReads+1);
+      await start.click();
+      await start.listeners.click();
+      assert.deepEqual(posts(),[...prior,inbound?"schedule/start":"upload-schedule/start"]);
+    }else{
+      await start.listeners.click();
+      assert.equal(start.isConnected,false,"old confirmation retired");
+      assert.deepEqual(posts(),prior,"stale or unverified window cannot submit");
+      if(!grant)assert.ok(pane.querySelector("[data-baidu-directory-begin]"));
+      else assert.ok(section.querySelector("[data-baidu-preset-reload]"));
+    }
+    assert.deepEqual(unexpected,[]);
+  }
   if(directSchedule){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const section=pane.querySelector("[data-schedule-direction="+direction+"]");
+    if(singleWindow)return exerciseWindow(pane,section);
     if(stoppedUpload){
       const action=name=>section.querySelector("[data-baidu-"+name+"]");
       if(stoppedUpload==="no-revision"){
@@ -3505,6 +3575,7 @@ async function scenario(kind){
     assert.equal(button("start"),null,"fresh consent does not pick or start a schedule");
     if(inbound){
       const section=pane.querySelector("[data-schedule-direction=inbound]");
+      if(singleWindow)return exerciseWindow(pane,section);
       assert.deepEqual(inboundRequests,[]);
       await section.querySelector("[data-schedule-choose]").click();
       const start=section.querySelector("[data-schedule-start]");
@@ -4571,9 +4642,12 @@ test("Baidu saved review does not submit when the page is hidden during digest",
 
 for(const [which,num] of [["first",1],["second",2]])test(`Baidu saved review rejects hide then show entirely inside WebCrypto await ${num}`,()=>scenario({verify:"equal",suspendStart:which+"-hide-show"}));
 
+for(const route of ["cold-inbound","direct-outbound"])
+  for(const mode of ["display","expired","stopped","incomplete","check-local","offline","replaced","click","current"])
+    test("Baidu one-way deadline "+route+" "+mode,()=>scenario(route+"-window-"+mode));
+
 for(const mode of ["accepted","truncated","other-local","other-remote","old","inactive","extra","no-window"]){
   for(const route of ["pair","outbound","inbound"]){
-    if(mode==="no-window"&&route!=="pair")continue;
     test("Baidu "+route+" uncertain Start receipt: "+mode,()=>scenario((route==="inbound"?"cold-":"direct-")+route+"-ack-"+mode));
   }
   test("Baidu saved pair uncertain Start receipt: "+mode,()=>scenario({verify:"equal",lostStart:mode}));
