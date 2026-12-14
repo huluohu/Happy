@@ -110,8 +110,14 @@ def validate_config(config, image, arch, port, volume):
     mounts, ports = svc["volumes"], svc["ports"]
     require(len(mounts) == 1 and len(ports) == 1)
     mount, binding = mounts[0], ports[0]
-    require(mount.get("type") == "volume" and mount.get("source") == "happy_data"
-            and mount.get("target") == "/var/lib/happy" and not mount.get("read_only"))
+    # A name alone cannot identify the whole initialized application volume.
+    # Compose can render short syntax with absent or empty volume options.
+    options = mount.get("volume", {})
+    require(set(mount) <= {"type", "source", "target", "read_only", "volume"}
+            and mount.get("type") == "volume" and mount.get("source") == "happy_data"
+            and mount.get("target") == "/var/lib/happy" and mount.get("read_only", False) is False
+            and isinstance(options, dict) and set(options) <= {"nocopy"}
+            and options.get("nocopy", False) is False)
     require(binding.get("host_ip") == "127.0.0.1" and str(binding.get("published")) == str(port)
             and binding.get("target") == port and binding.get("protocol") == "tcp")
 

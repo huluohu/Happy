@@ -48,7 +48,8 @@ class InstallLocal(unittest.TestCase):
             with self.subTest(port=port), self.assertRaises(Inspected):
                 MODULE.install(ROOT, PROJECT, port, IMAGE, apply=True, execute=inspect)
 
-    def scenario(self, fault="", apply=False, resume_fault=None, owner_status=None, login=None, tcp=False):
+    def scenario(self, fault="", apply=False, resume_fault=None, owner_status=None, login=None, tcp=False,
+                 volume_options=None):
         events = []
         epoch = "2026-11-30T05:00:00.123456789Z"
         info = {"epoch": epoch, "id": "", "status": "", "nonce": "", "mount": "/var/lib/docker/volumes/pinned/_data"}
@@ -143,6 +144,8 @@ class InstallLocal(unittest.TestCase):
                         return subprocess.run([parser, *argv[2:]], env=env, check=True, text=True,
                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10).stdout
                     mounts = [{"type":"volume", "source":"happy_data", "target":"/var/lib/happy"}]
+                    if volume_options is not None and (login is None or info["status"] == "running"):
+                        mounts[0]["volume"] = volume_options
                     if fault == "extra-effective-bind":
                         mounts.append({"type":"bind", "source":"/outside", "target":"/outside"})
                     return json.dumps({"services":{"happy":{"image":IMAGE, "platform":"linux/amd64",
@@ -213,6 +216,16 @@ class InstallLocal(unittest.TestCase):
             root = Path(work)
             shutil.copyfile(ROOT / "docker-compose.yml", root / "docker-compose.yml")
             base = root / "docker-compose.yml"
+            def render_options():
+                original = "      - happy_data:/var/lib/happy"
+                source = base.read_text()
+                self.assertIn(original, source)
+                changed = ("      - type: volume\n        source: happy_data\n"
+                           "        target: /var/lib/happy\n        volume: " + json.dumps(volume_options))
+                base.write_text(source.replace(original, changed, 1))
+
+            if volume_options is not None and login is None:
+                render_options()
             if fault in ("effective-command", "effective-healthcheck"):
                 originals = {
                     "effective-command": ("- /var/lib/happy/password-policy.json", "- /tmp/wrong-policy.json"),
@@ -243,6 +256,8 @@ class InstallLocal(unittest.TestCase):
                 before = len(events)
                 if login is not None:
                     info["status"] = "running"
+                    if volume_options is not None:
+                        render_options()
                     if tcp:
                         rule_path = root / "expected.json"
                         raw = json.dumps(rule)
@@ -341,6 +356,25 @@ class InstallLocal(unittest.TestCase):
                 self.assertEqual(events, ["image", "config"])
                 self.assertNotIn("install_plan_verified", output)
                 self.assertNotIn("install_container_ready", output)
+
+    def test_whole_application_volume_required_before_install_or_owner_prompt(self):
+        for options in ({"subpath": "alternate"}, {"nocopy": True}):
+            with self.subTest(options=options, phase="install"):
+                events, output = self.scenario(fault="wrong-volume-options", apply=True, volume_options=options)
+                self.assertEqual(events, ["image", "config"])
+                self.assertNotIn("install_plan_verified", output)
+            with self.subTest(options=options, phase="owner"):
+                events, output = self.scenario(resume_fault="running", login="wrong-volume-options",
+                                               volume_options=options)
+                self.assertEqual(events, ["local-context", "image", "config"])
+                self.assertNotIn("install_owner_login_verified", output)
+
+    def test_normal_whole_volume_renderings_remain_supported(self):
+        for options in ({}, {"nocopy": False}):
+            with self.subTest(options=options):
+                events, output = self.scenario(volume_options=options)
+                self.assertEqual(events, ["image", "config", "ps", "list-volume"])
+                self.assertIn("install_plan_verified", output)
 
     def test_existing_override_is_not_overwritten_and_no_volume_is_created(self):
         events, output = self.scenario(fault="existing-override", apply=True)
