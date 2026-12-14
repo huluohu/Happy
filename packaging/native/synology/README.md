@@ -299,6 +299,28 @@ not recover an existing account or start Happy. If enrollment is uncertain,
 keep Happy stopped; do not delete state or retry as another user. Continue
 with the initial TLS import only after Happy confirms enrollment.
 
+To retain an independent review **before** the first publication, optionally
+add `--emit-pair-review` to `--confirm import-initial-tls`. Use a private
+interactive terminal or dedicated stdin/stdout pipes with a trusted controller.
+Do not share the streams with other readers or writers or redirect them to
+regular files. After staging both files, the tool writes one unbuffered stdout
+line and waits with the package locks held. One **180-second** deadline covers
+the entire exchange, including blocked output and a partial line on stdin:
+
+```text
+dsm-tls-prepublish-v1 APP_DEV_INO CA_DEV_INO TLS_DEV_INO REVIEW_SHA256
+```
+
+Check the identities against the private application directory and the
+two staged files, respectively. Save the complete line independently and
+durably outside the installation, source and backup directories. **Only then**
+enter the final digest alone and press Enter. Do not echo it automatically.
+A timeout, incomplete write or wrong acknowledgment leaves both files staged
+before the first rename. There is no automatic cleanup or service restart.
+Keep Happy stopped, review the pending files and follow the staged recovery
+procedure below. This is a plan, not a success receipt. The tool cannot
+verify that you kept it.
+
 If the first `import-management-tls.py` was interrupted, keep Happy stopped
 and **do not grant launch**. Use the same package user, original private
 input directory and independently approved binary, CA and TLS SHA-256 values.
@@ -316,6 +338,24 @@ Repeat the original arguments **except** `--confirm`, choosing one case:
 Neither command repairs truncated files or replaces published files. If
 both final files exist or the layout differs, do not retry either step.
 Keep the package stopped until the installation has been reviewed.
+
+If both final files exist and the final reply was lost, use the retained
+prepublication line from the optional procedure. Repeat the original
+arguments, omitting `--emit-pair-review` and replacing `--confirm` as follows:
+
+```sh
+--confirm inspect-installed-tls --pair-review-sha256 "$REVIEW_SHA256" \
+  --installed-app-id "$APP_DEV_INO" --installed-ca-id "$CA_DEV_INO" \
+  --installed-tls-id "$TLS_DEV_INO"
+```
+
+Use the same approved binary and CA/TLS digests and the same unchanged
+input directory, files and initial account state. Even same-byte input
+replacement can invalidate the review. Never reconstruct it from current
+files. A match describes only the current objects. It cannot prove earlier
+success or durable publication. This check does not write, rename, issue
+certificates or grant launch permission. With no prior independent record,
+do not use it.
 
 Supply the independently approved **installed binary** digest, not the SPK
 digest. The host must support Linux `renameat2(RENAME_NOREPLACE)`.

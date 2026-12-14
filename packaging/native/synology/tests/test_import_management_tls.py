@@ -130,6 +130,119 @@ dir=${{2#--data=}}
         self.assertEqual(self.call(), 0)
         self.assertEqual(self.snapshot(), {**self.state, **self.payload})
 
+    def reviewed_install(self, *, lose=False, acknowledge=True):
+        normal = self.command.read_text()
+        if lose:
+            self.command.write_text(normal.replace("            publish(TLS_PENDING, TLS)",
+                                                   "            publish(TLS_PENDING, TLS)\n            os._exit(46)"))
+        with subprocess.Popen([sys.executable, "-IBS", str(self.command), *self.args, "--emit-pair-review"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env) as p:
+            import select
+            try:
+                self.assertTrue(select.select([p.stdout], [], [], 6)[0])
+                line = p.stdout.readline()
+                kind, app, ca, tls, pin = line.decode("ascii").rstrip("\n").split(" ")
+                self.assertEqual(kind, "dsm-tls-prepublish-v1")
+                self.assertRegex(pin, r"^[0-9a-f]{64}$")
+                def identity(path):
+                    info = path.lstat()
+                    return f"{info.st_dev}:{info.st_ino}"
+                self.assertEqual(app, identity(self.app))
+                self.assertEqual(ca, identity(self.app/".initial-management-ca.pending"))
+                self.assertEqual(tls, identity(self.app/PENDING))
+                self.assertFalse((self.app/CA).exists() or (self.app/TLS).exists())
+                out, err = p.communicate((pin+"\n").encode() if acknowledge else b"", timeout=6)
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                self.command.write_text(normal)
+            self.assertEqual(p.returncode, 1 if not acknowledge else (46 if lose else 0))
+            if not acknowledge:
+                self.assertFalse((self.app/CA).exists() or (self.app/TLS).exists())
+                return
+            self.assertEqual(ca, identity(self.app/CA))
+            self.assertEqual(tls, identity(self.app/TLS))
+            self.assertNotIn(b"synthetic", line+out+err)
+        return self.args[:-1]+["inspect-installed-tls", "--pair-review-sha256", pin,
+                               "--installed-app-id", app, "--installed-ca-id", ca, "--installed-tls-id", tls]
+
+    def test_inspect_after_final_rename_never_replays(self):
+        args = self.reviewed_install(lose=True)
+        before = self.snapshot()
+        self.assertEqual(self.call(*args), 0)
+        for i in (-1, -3, -5, -7):
+            wrong = args.copy()
+            wrong[i] = "9:9" if i != -7 else "0"*64
+            self.assertNotEqual(self.call(*wrong), 0)
+        for invalid in (args[:-2], args+args[-2:], args+["--staged-tls-id",args[-1]],
+                        args+["--emit-pair-review"], self.args+args[-8:]):
+            self.assertNotEqual(self.call(*invalid), 0)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.call(*args), 0)
+
+    def test_review_deadline_includes_partial_line_and_full_pipe(self):
+        import select
+        import time
+        # Shorten the private test copy only, never expose a timeout flag.
+        source = self.command.read_text()
+        self.command.write_text(source.replace("approval, timeout=180):", "approval, timeout=0.3):"))
+        for mode in ("partial", "full"):
+            with self.subTest(mode=mode):
+                rx, tx = os.pipe()
+                try:
+                    if mode == "full":
+                        os.set_blocking(tx, False)
+                        with self.assertRaises(BlockingIOError):
+                            while True:
+                                os.write(tx, b"x"*4096)
+                        os.set_blocking(tx, True)
+                    before = time.monotonic()
+                    with subprocess.Popen([sys.executable, "-IBS", str(self.command), *self.args, "--emit-pair-review"],
+                                          stdin=subprocess.PIPE, stdout=tx, stderr=subprocess.PIPE, env=self.env) as p:
+                        try:
+                            if mode == "partial":
+                                self.assertTrue(select.select([rx], [], [], 3)[0])
+                                plan = os.read(rx, 512)
+                                self.assertTrue(plan.startswith(b"dsm-tls-prepublish-v1 "))
+                                p.stdin.write(plan.split()[-1])  # writer stays open, no LF
+                                p.stdin.flush()
+                            self.assertEqual(p.wait(timeout=4), 1)
+                            self.assertIn(b"Review timed out", p.stderr.read())
+                        finally:
+                            if p.poll() is None:
+                                p.kill()
+                    self.assertGreaterEqual(time.monotonic()-before, 0.29)
+                    self.assertTrue(os.get_blocking(tx))
+                    self.assertEqual(self.snapshot(), {**self.state, PENDING:self.payload[TLS],
+                                                       ".initial-management-ca.pending":self.payload[CA]})
+                    # Only the private fixture is reset between independent trials.
+                    for name in (PENDING, ".initial-management-ca.pending"):
+                        (self.app/name).unlink()
+                finally:
+                    os.close(rx)
+                    os.close(tx)
+
+    def test_no_publication_before_review_acknowledgment(self):
+        self.reviewed_install(acknowledge=False)
+
+    def test_inspect_final_requires_unchanged_identity_and_approval(self):
+        args = self.reviewed_install()
+        for name in (CA, TLS):
+            saved = (self.app/name).rename(self.var/name)
+            (self.app/name).write_bytes(saved.read_bytes())
+            (self.app/name).chmod(0o600)
+            self.assertNotEqual(self.call(*args), 0)
+            saved.replace(self.app/name)
+        (self.app/"enable").touch(mode=0o600)
+        self.assertNotEqual(self.call(*args), 0)
+        (self.app/"enable").unlink()
+        self.assertEqual(self.call(*args), 0)
+        src = self.source/CA
+        src.rename(self.var/CA)
+        src.write_bytes(self.payload[CA])
+        src.chmod(0o600)
+        self.assertNotEqual(self.call(*args), 0)
+
     def test_partial_unrelated_files_never_adopted(self):
         for name in (CA,TLS):
             (self.app/name).write_bytes(self.payload[name])
