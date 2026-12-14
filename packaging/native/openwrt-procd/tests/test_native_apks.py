@@ -281,6 +281,9 @@ class NativeAPKs(unittest.TestCase):
                                         "-rz", self.source["sourceCommit"], "--", *self.docs, self.licenses])
                 self.assertEqual(kwargs["env"]["GIT_NO_LAZY_FETCH"], "1")
                 return self.listing
+            if "fresh_root" in self.options:
+                program = Path(argv[-1])
+                return metadata[str(self.root/"bin/packages"/program.parent.name/"happy")]
             return metadata[argv[-1]]
         self.patch(pair.native.subprocess, "check_output", side_effect=output)
         self.real_build = pair.apk.build
@@ -300,6 +303,108 @@ class NativeAPKs(unittest.TestCase):
         self.assertEqual(binary.read_bytes(), executable(62 if arch == "amd64" else 183))
         dest.write_bytes(b"local fixture " + binary.read_bytes())
         return pair.native.digest(dest)
+
+    def fresh_archives(self):
+        self.transferred_records()
+        root = self.root/"fresh"
+        root.mkdir(mode=0o700)
+        pins = []
+        for arch in ("amd64", "arm64"):
+            target = "linux-" + arch
+            path = self.records[arch]
+            data = json.loads(path.read_bytes())
+            data.update(format="happy-native-build-verification-v2", webDistSHA256="6"*64)
+            path.write_bytes(pair.native.json_bytes(data))
+            binary = self.root/"bin/packages"/("happy-fixture-" + target)/"happy"
+            archive = root/target/"happy.tar.gz"
+            archive.parent.mkdir(mode=0o700)
+            pair.apk.STAGE.build(binary, data["sha256"], target, archive)
+            pins.append(pair.native.digest(archive))
+            binary.unlink()
+        self.options.update(fresh_root=root, fresh_pins=",".join(pins), relocated_product_pins=self.record_pins())
+        return root
+
+    def test_fresh_pair_combined_without_exposed_programs(self):
+        self.combined()
+        self.fresh_archives()
+        output = self.transferred_cli(pair)
+        self.assertIn("openwrt_pair_sha256", output)
+        self.assertIn("openwrt_ipk_pair_sha256", output)
+        self.assertEqual(len(list(self.output.rglob("*.ipk"))), 2)
+        for call in self.builder.call_args_list:
+            self.assertFalse(call.args[0].exists())
+        self.assertEqual(self.builder.call_count, 2)
+        self.assertFalse(list((self.root/"bin/packages").rglob("happy")))
+
+    def test_fresh_pair_apks_standalone(self):
+        self.fresh_archives()
+        self.assertIn("openwrt_pair_sha256", self.transferred_cli(pair))
+        self.assertEqual(len(list(self.output.glob("*.apk"))), 2)
+        self.assertFalse((self.output/"opkg-24.10").exists())
+
+    def test_fresh_pair_ipks_standalone(self):
+        module, _ = self.opkg_pair()
+        self.fresh_archives()
+        self.assertIn("openwrt_ipk_pair_sha256", self.transferred_cli(module))
+        self.assertEqual(len(list(self.output.rglob("*.ipk"))), 2)
+
+    def test_fresh_pair_refuses_ambiguous_or_divergent_inputs(self):
+        root = self.fresh_archives()
+        def refuse():
+            with patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                self.transferred_cli(pair)
+            self.builder.assert_not_called()
+            self.assertFalse(self.output.exists())
+
+        for name in ("fresh_pins", "fresh_root", "relocated_product_pins"):
+            value = self.options.pop(name)
+            refuse()
+            self.options[name] = value
+        archive = root/"linux-amd64/happy.tar.gz"
+        archive.chmod(0o644)
+        refuse()
+        archive.chmod(0o600)
+        raw = self.root/"bin/packages/happy-fixture-linux-amd64/happy"
+        raw.write_bytes(executable(62))
+        refuse()
+        raw.unlink()
+        pins = self.options["fresh_pins"]
+        self.options["fresh_pins"] = ",".join(reversed(pins.split(",")))
+        refuse()
+        self.options["fresh_pins"] = pins
+        record = self.records["arm64"]
+        original = json.loads(record.read_bytes())
+        for change in (dict(webDistSHA256="7"*64), dict(sourceTree="c"*40), dict(sourceCommit="c"*40),
+                       dict(format="happy-native-build-verification-v1")):
+            changed = {**original, **change}
+            if "format" in change:
+                del changed["webDistSHA256"]
+            record.write_bytes(pair.native.json_bytes(changed))
+            self.options["relocated_product_pins"] = self.record_pins()
+            refuse()
+        record.write_bytes(pair.native.json_bytes(original))
+        self.options["relocated_product_pins"] = self.record_pins()
+        bad = root/"linux-arm64/happy.tar.gz"
+        bad.write_bytes(bad.read_bytes()+b"extra bytes")
+        self.options["fresh_pins"] = pins[:65]+pair.native.digest(bad)
+        refuse()
+
+    def test_fresh_pair_input_turnover_blocks_publication(self):
+        root = self.fresh_archives()
+        archive = root/"linux-amd64/happy.tar.gz"
+        def change(*args):
+            digest = self.package(*args)
+            if args[-1] == "linux-arm64":
+                replacement = self.root/"copy"
+                replacement.write_bytes(archive.read_bytes())
+                replacement.chmod(0o600)
+                replacement.replace(archive)
+            return digest
+        self.builder.side_effect = change
+        with patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+            self.transferred_cli(pair)
+        self.assertEqual(self.builder.call_count, 2)
+        self.assertFalse(self.output.exists())
 
     def transferred_records(self):
         for arch, path in self.records.items():

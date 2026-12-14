@@ -82,6 +82,24 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py \
 Go 工具读取程序元数据，核对原命令、提交、树、架构及本地文件；不会访问原机路径。
 不传此项仍要求原构建目录。该选项不改变签名、公钥或设备审批要求。
 
+**直接使用已核准的两份首装归档**：若收到的是下文 `--stage-native-pair` 的
+原始输出而非两份裸程序，不必手工解包。按上文复制两份原始 v2 构建记录，但
+两个 `bin/packages/happy-$NATIVE_VERSION-linux-*/happy` 文件均不得存在。
+在双 APK、双 IPK 或四件组构建命令中保留原版本、提交、两项 ELF 摘要、
+工具及签名参数，并同时提供：
+
+```sh
+  --relocated-product-pins "$AMD64_RECORD_SHA,$ARM64_RECORD_SHA" \
+  --fresh-root "$REVIEWED_STAGE_PAIR" \
+  --fresh-pins "$AMD64_STAGE_SHA256,$ARM64_STAGE_SHA256"
+```
+
+根目录与两个子目录须归当前用户且为 0700，只放 `linux-amd64/happy.tar.gz`
+和 `linux-arm64/happy.tar.gz`（0600）。两项新增摘要是**完整首装归档**的
+独立核准值，顺序固定为 AMD64、ARM64。工具按当前首装文件清单核对归档，在
+私有临时目录读取程序元数据，核对同一提交、源码树和网页输入，发布前再次检查
+原材料。不接受升级归档；任何输入不符时不会回退到裸程序，也不豁免签名或设备核准。
+
 如需固定 **25.12.6** 的构建工具，在 Linux x86-64 上用有 `compression.zstd` 的 Python 3.14+，
 将上例的 `--amd64-host`、`--arm64-host` 一行替换为以下三项（不是追加到原来的 host 参数后）：
 

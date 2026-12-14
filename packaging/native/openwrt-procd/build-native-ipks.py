@@ -26,6 +26,7 @@ def load(name, path):
     return module
 
 
+staged = load("openwrt_staged", HERE / "prepare-package-input.py")
 native = load("openwrt_native", ROOT / "scripts/native-packages.py")
 ipk = load("openwrt_opkg", HERE / "build-signed-ipk-feed.py")
 stage = ipk.STAGE
@@ -62,7 +63,7 @@ def independent_hosts(amd64, arm64):
 
 
 def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sha256, arm64_sha256,
-          signing_key, public_key, public_key_sha256, output, relocated_product_pins=None):
+          signing_key, public_key, public_key_sha256, output, relocated_product_pins=None, fresh=None):
     parent, rename = ipk.publication_target(output)
     native.package_request([native_version])
     source = native.source_identity(ROOT)
@@ -78,7 +79,8 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     native.require(hashlib.sha256(public).hexdigest() == public_key_sha256, "Public key differs")
     hosts = {"amd64": amd64_host, "arm64": arm64_host}
     approved = {"amd64": amd64_sha256, "arm64": arm64_sha256}
-    inputs = native.OpenWrtProducts(ROOT, native_version, source, relocated_product_pins)
+    native.require(fresh is None or fresh.source == source, "Staging checkout differs")
+    inputs = fresh or native.OpenWrtProducts(ROOT, native_version, source, relocated_product_pins)
     programs = {}
     for arch, host in hosts.items():
         tool = ipk.host_usign(host)
@@ -148,6 +150,8 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             os.close(fd)
         fd = os.open(output.parent, flags)
         try:
+            if fresh is not None:
+                fresh.check(final=True)
             current, _ = ipk.publication_target(output)
             native.require(os.path.samestat(parent, current) and os.path.samestat(parent, os.fstat(fd)) and
                            unchanged(), "Pair or inputs changed")
@@ -262,6 +266,10 @@ def main():
         parser.add_argument("--" + name, action="append", required=True)
     for name in ("amd64-host", "arm64-host", "signing-key", "public-key", "output"):
         parser.add_argument("--" + name, action="append", required=True, type=Path)
+    parser.add_argument("--fresh-root", type=Path, action="append", default=argparse.SUPPRESS,
+                        help="private dual-archive root instead of loose transferred programs")
+    parser.add_argument("--fresh-pins", action="append", default=argparse.SUPPRESS,
+                        metavar="AMD64_ARCHIVE_SHA,ARM64_ARCHIVE_SHA")
     parser.add_argument("--relocated-product-pins", action="append", default=argparse.SUPPRESS,
                         metavar="AMD64_RECORD_SHA,ARM64_RECORD_SHA",
                         help="reuse both approved original product records at this checkout")
@@ -269,7 +277,10 @@ def main():
     if any(len(values) != 1 for values in args.values()):
         parser.error("provide each input exactly once")
     try:
-        print("openwrt_ipk_pair_sha256", build(**{key: values[0] for key, values in args.items()}))
+        options = {key: values[0] for key, values in args.items()}
+        with ExitStack() as scope:
+            staged.select_fresh(native, ROOT, options, scope)
+            print("openwrt_ipk_pair_sha256", build(**options))
     except (ValueError, OSError, EOFError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"OpenWrt IPK pair refused ({type(exc).__name__}); inspect output before retrying.\n")
 

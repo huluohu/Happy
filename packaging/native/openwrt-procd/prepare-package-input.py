@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import tarfile
+import tempfile
 import zlib
 
 SPEC = importlib.util.spec_from_file_location("stage", Path(__file__).with_name("stage-openwrt.py"))
@@ -58,6 +59,104 @@ def binary_from_stage(packed, target, approved, *, return_rows=False):
     if len(raw) != cursor + tail or any(raw[cursor:]):
         raise ValueError("invalid terminator or extra content")
     return rows if return_rows else payload
+
+
+class FreshProducts:
+    """Consume exactly the two archived programs; keep native evidence checks unchanged."""
+    def __init__(self, native, root, args, scope, folder, pins):
+        self.native = native
+        self.originals = {}
+        self.dirs = {}
+        self.raw = []
+        arches = ("amd64", "arm64")
+        version = args["native_version"]
+        native.package_request([version])
+        record_pins = args["relocated_product_pins"]
+        archives = pins.split(",")
+        records = record_pins.split(",")
+        values = archives + records + [args[a+"_sha256"] for a in arches]
+        native.require(len(archives) == len(records) == 2 and len(set(values)) == 6
+                       and all(STAGE.SHA256.fullmatch(v) and v != "0"*64 for v in values),
+                       "Expected distinct amd64,arm64 archive, v2 record and program approvals")
+        self.source = native.source_identity(root)
+        native.require(self.source["sourceCommit"] == args["revision"], "Unexpected native revision")
+        native.require(folder not in args["output"].parents and folder != args["output"],
+                       "Keep the input pair separate from the output")
+        self.directory(folder, {"linux-"+arch for arch in arches})
+        # Do not create anything in bin/packages or extract arbitrary members.
+        work = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix=".happy-fresh-"))).resolve()
+        for arch, archive_pin, record_pin in zip(arches, archives, records):
+            target = "linux-"+arch
+            self.directory(folder/target, {"happy.tar.gz"})
+            relative = Path("bin/packages")/("happy-"+version+"-"+target)/"happy"
+            self.raw.append(root/relative)
+            native.require(not os.path.lexists(root/relative), "Do not mix loose programs with staged archives")
+            archive = folder/target/"happy.tar.gz"
+            info = archive.lstat()
+            native.require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600,
+                           "Use private unmodified 0600 staging archives")
+            record = native.record_path(root, version, arch, "product")
+            raw = self.read(record, record_pin, 16 << 20)
+            native.require(native.build_web_pin(native.parse_closed_json(raw), "product") is not None,
+                           "A v2 product record with web input evidence is required")
+            packed = self.read(archive, archive_pin, STAGE.MAX_ARCHIVE)
+            try:
+                program = binary_from_stage(packed, target, args[arch+"_sha256"])
+            except (tarfile.TarError, zlib.error) as exc:
+                raise ValueError("Invalid fresh archive") from exc
+            for path, content in ((work/relative, program), (work/record.relative_to(root), raw)):
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with path.open("xb") as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(content)
+            del packed, program
+        self.products = native.OpenWrtProducts(work, version, self.source, record_pins)
+        self.check()
+
+    def directory(self, path, names):
+        info = path.lstat()
+        self.native.require(path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode)
+                            and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700
+                            and {item.name for item in path.iterdir()} == names, "Unexpected archive directory")
+        self.dirs[path] = STAGE.input_stamp(info)
+
+    def read(self, path, pin, limit):
+        observed = []
+        before = self.native.OpenWrtProducts.stamp(path)
+        data = STAGE.read_input(path, limit, observed=observed)
+        self.native.require(hashlib.sha256(data).hexdigest() == pin and
+                            self.native.OpenWrtProducts.stamp(path) == before and
+                            STAGE.input_stamp(path.lstat()) == observed[0][1], "Archive or record changed")
+        self.originals[path] = (before, pin, limit)
+        return data
+
+    def product(self, arch):
+        self.check()
+        result = self.products.product(arch)
+        self.check()
+        return result
+
+    def check(self, *, final=False):
+        self.products.check()
+        if final:
+            for path, (_, pin, limit) in self.originals.items():
+                self.native.require(hashlib.sha256(STAGE.read_input(path, limit)).hexdigest() == pin,
+                                    "Original archive or record digest differs")
+        self.native.require(all(not os.path.lexists(path) for path in self.raw)
+                            and all(path.resolve(strict=True) == path and STAGE.input_stamp(path.lstat()) == stamp
+                                    for path, stamp in self.dirs.items())
+                            and all(self.native.OpenWrtProducts.stamp(path) == stamp
+                                    for path, (stamp, _, _) in self.originals.items()),
+                            "Fresh pair or original product records changed")
+
+
+def select_fresh(native, root, args, scope):
+    folder = args.pop("fresh_root", None)
+    pins = args.pop("fresh_pins", None)
+    if folder is not None or pins is not None:
+        native.require(folder and pins and args.get("relocated_product_pins"),
+                       "Provide --fresh-root, --fresh-pins and --relocated-product-pins together")
+        args["fresh"] = FreshProducts(native, root, args, scope, folder, pins)
 
 
 def prepare(args):

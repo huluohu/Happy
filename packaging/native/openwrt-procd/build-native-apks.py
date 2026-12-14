@@ -25,6 +25,7 @@ def load(name, path):
     return module
 
 
+staged = load("openwrt_staged", HERE / "prepare-package-input.py")
 native = load("openwrt_native", ROOT / "scripts/native-packages.py")
 apk = load("openwrt_apk", HERE / "build-signed-apk.py")
 
@@ -160,7 +161,7 @@ def publish(ready, output, parent, members, pins, rename):
 def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sha256, arm64_sha256,
           signing_key, public_key, public_key_sha256, output, ipk_host=None,
           ipk_signing_key=None, ipk_public_key=None, ipk_public_key_sha256=None, ipk_target=None,
-          ipk_amd64_host=None, ipk_arm64_host=None, relocated_product_pins=None):
+          ipk_amd64_host=None, ipk_arm64_host=None, relocated_product_pins=None, fresh=None):
     if os.path.lexists(output):
         raise FileExistsError("Output already exists")
     info = output.parent.stat()
@@ -183,7 +184,8 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     native.require(source["sourceCommit"] == revision, "Checkout differs from the approved revision")
     hosts = {"amd64": amd64_host, "arm64": arm64_host}
     # Require both matching product records before either signing request.
-    inputs = native.OpenWrtProducts(ROOT, native_version, source, relocated_product_pins)
+    native.require(fresh is None or fresh.source == source, "Staging checkout differs")
+    inputs = fresh or native.OpenWrtProducts(ROOT, native_version, source, relocated_product_pins)
     products = {arch: inputs.product(arch) for arch in hosts}
     for arch, product in products.items():
         native.require(product["sha256"] == approved[arch], arch + " product differs from approved ELF digest")
@@ -254,7 +256,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             outside_release(output, info, work)
             inputs.check()
             feed_pin = dual.build(**feed_args, native_version=native_version,
-                                  relocated_product_pins=relocated_product_pins,
+                                  relocated_product_pins=relocated_product_pins, fresh=fresh,
                                   signing_key=ipk_signing_key, output=feed)
             members[feed] = {"openwrt-ipk-pair.json", "x86_64", "aarch64_generic"}
             for label in ("x86_64", "aarch64_generic"):
@@ -325,6 +327,8 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
             names.add(feed.name)
             members[feed] = {filename, "Packages.gz", "Packages.sig", "manifest.json"}
         members[ready] = names
+        if fresh is not None:
+            fresh.check(final=True)
         inputs.check()
         publish(ready, output, info, members, pins, rename)
     return BuiltPair(receipt, hashlib.sha256(data).hexdigest(), feed_pin if dual else None)
@@ -842,6 +846,8 @@ def main():
     for name in ("ipk-host", "ipk-signing-key", "ipk-public-key", "ipk-amd64-host", "ipk-arm64-host"):
         option(name, path=True)
     option("ipk-public-key-sha256")
+    option("fresh-root", path=True, help="private dual-archive root instead of loose transferred programs")
+    option("fresh-pins", metavar="AMD64_ARCHIVE_SHA,ARM64_ARCHIVE_SHA")
     option("relocated-product-pins", metavar="AMD64_RECORD_SHA,ARM64_RECORD_SHA",
            help="reuse both approved original product records under the same relative paths in this checkout")
     option("ipk-target", choices=("linux-amd64", "linux-arm64"),
@@ -854,6 +860,7 @@ def main():
             parser.error("provide --amd64-host and --arm64-host or select both official archives")
     try:
         with ExitStack() as scope:
+            staged.select_fresh(native, ROOT, vars(args), scope)
             _official_hosts(vars(args), scope)
             result = build(**vars(args))
         print("openwrt_pair_sha256", result.apk_pin)
