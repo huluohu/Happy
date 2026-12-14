@@ -71,6 +71,11 @@ START_TOOLS = ("packaging/native/qnap/prepare-start-review.py",
                "docs/local-identity.md", "docs/password-policy.md", "docs/native-management-https.md")
 
 
+MEDIA_TOOLS = ("scripts/stage-native-folder-copy.py", "scripts/verify-native-folder-copy.py",
+               "docker/cold-storage-pair.py", "docker/restore-cold-volume.py",
+               "docker/stage-cold-restore.py", "docker/verify-cold-backup.py")
+
+
 def tracked_blob(source, name, limit, label):
     ref = source["sourceCommit"] + ":" + name
     git = ["git", "--no-optional-locks", "--no-replace-objects", "cat-file"]
@@ -82,13 +87,13 @@ def tracked_blob(source, name, limit, label):
     return raw
 
 
-def stage_start_tools(directory, source):
+def stage_start_tools(directory, source, *, media=False):
     # Separate from QDK inputs and approval records. Never include a
     # checkout, external links, generated credentials or a vendor hook.
     limit = 128 << 10
     directory.mkdir(mode=0o700)
     files, parents = {}, {directory}
-    for name in START_TOOLS:
+    for name in START_TOOLS + (MEDIA_TOOLS if media else ()):
         dest = directory/name
         for parent in reversed(Path(name).parents):
             sub = directory/parent
@@ -137,6 +142,8 @@ def reviewed_notices(source, original, product, actor):
 
 def prepare(args):
     with_tools = getattr(args, "with_start_tools", False)
+    media = getattr(args, "with_media_tools", False)
+    need(not media or with_tools, "media tools require start tools")
     need(not with_tools or args.with_local_actor, "start tools require a local actor package")
     selected = getattr(args, "target", None)
     need(selected is None or selected in TARGETS, "unknown QDK target")
@@ -214,7 +221,7 @@ def prepare(args):
             proposal.write_bytes(native.json_bytes(review))
             proposal.chmod(0o600)
         if with_tools:
-            stage_start_tools(ready/"workstation", source)
+            stage_start_tools(ready/"workstation", source, media=media)
         # Check all complete proposals after the last write, before any
         # is visible. Never merge into or replace a competing directory.
         for target, review in proposals.items():
@@ -242,6 +249,8 @@ def main(argv=None):
         parser.add_argument("--"+name, type=Path, required=True, action=Once)
     parser.add_argument("--with-start-tools", action=Once, nargs=0, default=False,
                         help="include offline first-start review tools separately; requires --with-local-actor")
+    parser.add_argument("--with-media-tools", action=Once, nargs=0, default=False,
+                        help="include stage-media dependencies in the offline workstation; requires --with-start-tools")
     parser.add_argument("--include-runtime-notices", action=Once, nargs=0, default=False,
                         help="append tracked frontend and linked-runtime notice evidence for separate review")
     parser.add_argument("--with-local-actor", action=Once, nargs=0, default=False, help="also build the separate local actor; not a QTS bridge")

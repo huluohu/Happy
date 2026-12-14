@@ -31,7 +31,7 @@ class PairArguments(unittest.TestCase):
             expected = argparse.Namespace(version="1.0.0", native_version="v1", minimum_qts="5.1.0",
                 vendor_dir=Path("/vendor"), output=Path("/proposal"), target=None,
                 x86_64="a"*64, arm_64="b"*64, with_local_actor=False, include_runtime_notices=False,
-                with_start_tools=False)
+                with_start_tools=False, with_media_tools=False)
             stage.assert_called_once_with(expected)
             stage.reset_mock()
             pair.main(["--"+k+"="+v for k,v in fields.items()]+["--with-local-actor"])
@@ -895,12 +895,12 @@ class NativePair(unittest.TestCase):
             pair.prepare(self.args)
         self.assertFalse(self.args.output.exists())
 
-    def workstation_source(self):
+    def workstation_source(self, extras=()):
         default = pair.native.metadata_output.side_effect
         members = ("packaging/native/qnap/README.md", "packaging/native/qnap/prepare-start-review.py",
                    "packaging/native/qnap/prepare-qdk-project.py", "docs/local-identity.md",
                    "docs/password-policy.md", "docs/native-management-https.md")
-        tracked = {name:(HERE.parents[2]/name).read_bytes() for name in members}
+        tracked = {name:(HERE.parents[2]/name).read_bytes() for name in members + extras}
 
         def metadata(cmd, **kw):
             if cmd[0] != "git":
@@ -914,6 +914,41 @@ class NativePair(unittest.TestCase):
 
         self.enterContext(patch.object(pair.native, "metadata_output", new=metadata))
         return tracked
+
+    def test_workstation_detached_media_cli(self):
+        import test_start_review
+        files = ("scripts/stage-native-folder-copy.py", "scripts/verify-native-folder-copy.py",
+                 "docker/cold-storage-pair.py", "docker/restore-cold-volume.py",
+                 "docker/stage-cold-restore.py", "docker/verify-cold-backup.py")
+        tracked = self.workstation_source(files)
+        out = self.args.output
+        argv = ["--version","1.0.0","--native-version","v1","--minimum-qts","5.2.0",
+                "--vendor-dir",str(self.f.stage),"--output",str(out),
+                "--x86_64-sha256",self.args.x86_64,"--arm_64-sha256",self.args.arm_64,
+                "--with-local-actor","--with-media-tools"]
+        with patch("sys.stderr", new=io.StringIO()):
+            for invalid in (argv, argv+["--with-start-tools", "--with-media-tools"]):
+                with self.assertRaises(SystemExit):
+                    pair.main(invalid)
+                self.assertFalse(out.exists())
+        with patch("sys.stdout", new=io.StringIO()):
+            pair.main(argv+["--with-start-tools"])
+        detached = (out/"workstation").rename(self.f.root/"detached")
+        self.assertEqual({str(p.relative_to(detached)):p.read_bytes()
+                          for p in detached.rglob("*") if p.is_file()}, tracked)
+        case = test_start_review.StartReview()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        data, args, pins = case.media_args()
+        tool = detached/"packaging/native/qnap/prepare-start-review.py"
+        # The fixture simulates the approved catalog reader only. Exercise
+        # the transferred CLI, archive read and staged file readback.
+        with patch.object(sys, "argv", [str(tool), *args, *pins]), patch("sys.stdout") as stdout:
+            stdout.buffer = io.BytesIO()
+            runpy.run_path(str(tool), run_name="__main__")
+            self.assertEqual(json.loads(stdout.buffer.getvalue())["status"], "offline_media_staged")
+        self.assertGreaterEqual(data.copy.run_reader.call_count, 2)
+        self.assertEqual((data.directory/"private-files-v1"/data.copy.blob).read_bytes(), data.copy.content)
 
     def test_workstation_detached_start_review_cli(self):
         tracked = self.workstation_source()

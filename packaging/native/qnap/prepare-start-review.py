@@ -147,7 +147,13 @@ def check_first_enrollment(raw, obs, registration):
 
 def handoff(args):
     """Copy just the two preapproved records. Never replace a previous generation."""
-    output = args.output
+    checking = args.kind == "check-handoff"
+    if checking:
+        output = args.pair
+        args.owner_review = output/"owner.json"
+        args.actor_review = output/"actor.json"
+    else:
+        output = args.output
     roles = (args.package, args.app, args.user_files)
     keys = ("project_review", "source_marker", "observation", "owner_review", "actor_review")
     if any(v is not None for v in (args.first_enrollment, args.first_enrollment_sha256, args.registration_sha256)):
@@ -159,11 +165,6 @@ def handoff(args):
     need(sys.platform == "linux" and all(canonical(r) and r != "/" for r in roles)
          and all(canonical(str(p)) and p != Path("/") and all(not overlap(str(p), r) for r in roles)
                  for p in paths), "separate canonical Linux workstation locations required")
-    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
-    need(rename is not None, "atomic no-replace handoff required")
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-
     def private(st, mode):
         need((st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (os.geteuid(), os.getegid(), mode),
              "private workstation ownership required")
@@ -226,6 +227,23 @@ def handoff(args):
         files = {"owner.json":owner, "actor.json":actor}
         parent = hold(".", os.O_RDONLY | os.O_DIRECTORY, directory(output.parent))
         private(os.fstat(parent), 0o700)
+        if checking:
+            stage = hold(".", os.O_RDONLY | os.O_DIRECTORY, directory(output))
+            original = qdk["stamp"](os.fstat(stage))
+            private(os.fstat(stage), 0o700)
+            need(set(os.listdir(stage)) == set(files), "expected only the two received records")
+            current_sources()
+            private(os.fstat(parent), 0o700)
+            need(qdk["stamp"](os.fstat(stage)) == original ==
+                 qdk["stamp"](os.stat(output.name, dir_fd=parent, follow_symlinks=False)),
+                 "received directory changed")
+            return
+
+        rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+        need(rename is not None, "atomic no-replace handoff required")
+        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        rename.restype = ctypes.c_int
+
         current_sources()
         try:
             os.stat(output.name, dir_fd=parent, follow_symlinks=False)
@@ -345,6 +363,7 @@ def render(argv):
     commands = parser.add_subparsers(dest="kind", required=True)
     for command, extra in (("owner", ()), ("actor", ("owner-review",)),
                            ("after-reboot", ("prior-owner", "prior-actor")),
+                           ("check-handoff", ()),
                            ("handoff", ("owner-review", "actor-review")),
                            ("stage-media", ("owner-review", "actor-review"))):
         sub = commands.add_parser(command, allow_abbrev=False)
@@ -353,8 +372,13 @@ def render(argv):
                 sub.add_argument("--"+name, action=Once)
             for name in ("copy", "reader", "reader-sha256", "private-parent", "private-parent-id"):
                 sub.add_argument("--"+name, required=True, action=Once)
+        if command == "check-handoff":
+            sub.add_argument("--pair", required=True, type=Path, action=Once)
+            for pin in ("--owner-review-sha256", "--actor-review-sha256"):
+                sub.add_argument(pin, required=True, action=Once)
         if command == "handoff":
             sub.add_argument("--output", required=True, type=Path, action=Once)
+        if command in ("handoff", "check-handoff"):
             sub.add_argument("--first-enrollment", type=Path, action=Once,
                              help="require a new mounted library; supply both SHA-256 approvals")
             sub.add_argument("--first-enrollment-sha256", action=Once)
@@ -366,7 +390,7 @@ def render(argv):
                      "policy-sha256", "state-sha256", "marker-sha256"):
             sub.add_argument("--"+name, required=True, action=Once)
     args = parser.parse_args(argv)
-    if args.kind == "handoff":
+    if args.kind in ("handoff", "check-handoff"):
         return handoff(args)
     if args.kind == "stage-media":
         need((args.registration_sha256 is None) == (args.media_sha256 is None)

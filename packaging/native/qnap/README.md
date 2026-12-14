@@ -109,7 +109,17 @@ handoff, and guides for [initialization](../../../docs/local-identity.md),
 [HTTPS](../../../docs/native-management-https.md). Supply the selected
 project review, observations and approvals separately. These tools are not
 installed in the QPKG and do not include the checkout needed for builds
-or the optional `stage-media` operation.
+or, by default, the optional `stage-media` operation.
+
+For a detached [offline file library](#stage-just-the-offline-file-library)
+workstation, use all three flags: `--with-local-actor --with-start-tools
+--with-media-tools`. This also stages the six tracked Python dependencies
+under `workstation/scripts/` and `workstation/docker/`. Preserve this layout;
+the latter are shared cold-copy libraries and do not require Docker.
+Run only the QNAP `stage-media` command below from `workstation/`. Supply
+the separately approved native reader for this workstation, records, pins
+and offline copy. No binaries, approvals or user data are added to the
+tool bundle. Staging files does not restore the application or enroll them.
 
 Review `input/` and independently approve `review.json` under each of
 `$REVIEW_DIR/x86_64` and `$REVIEW_DIR/arm_64`. Use each matching pair and
@@ -572,6 +582,26 @@ OWNER_REVIEW_FILE="$RECEIVED_PRIVATE_PAIR/owner.json"
 This does not transfer account authority or establish a stopped worker,
 current mounts, installation, upgrade or recovery. If any input changed,
 do not reuse a previous pair to start the service.
+
+### Verify the received pair before a local maintenance review
+
+On the receiving Linux workstation, use the same independently approved
+inputs in `"$@"` and the original two approved digests, not values derived
+from the received directory. Keep that directory and its parent private
+(0700), with only the two original 0600 files. For a first enrollment also
+supply all three enrollment arguments from the original handoff.
+
+```sh
+python3 -IB packaging/native/qnap/prepare-start-review.py check-handoff "$@" \
+  --pair "$RECEIVED_PAIR" --owner-review-sha256 "$APPROVED_OWNER_REVIEW_SHA256" \
+  --actor-review-sha256 "$APPROVED_ACTOR_SHA256"
+```
+
+Require exit 0 with no output. This rechecks the received records against
+the approved installation observation and project without the producer's
+owner and actor files. It never writes a new pair. It cannot prove a live
+manager stopped or remained stopped, authorize a start or upgrade, or
+replace a new review after a reboot.
 
 ### Stage just the offline file library
 

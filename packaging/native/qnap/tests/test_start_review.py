@@ -133,6 +133,45 @@ class StartReview(unittest.TestCase):
         return ["handoff", *self.common, *owner_args, "--actor-review", str(self.actor),
                 "--actor-review-sha256", fixture.digest(actor), "--output", str(self.out)]
 
+    def test_received_pair(self):
+        args = self.approved_pair()
+        initial = self.first_handoff(args, *self.enrollment())
+        self.render(initial)
+        received = self.out.with_name("received")
+        self.out.rename(received)
+        check = ["check-handoff", *self.common, "--pair", str(received),
+                 "--owner-review-sha256", fixture.digest(self.owner.read_bytes()),
+                 "--actor-review-sha256", fixture.digest(self.actor.read_bytes())]
+        self.owner.unlink()
+        self.actor.unlink()
+
+        def verify(argv, ok=False):
+            r = subprocess.run([sys.executable, "-IBS", str(TOOL), *argv], capture_output=True, timeout=5)
+            self.assertEqual(r.stdout, b"")
+            self.assertEqual(r.returncode == 0, ok, r.stderr)
+
+        before = {p:p.stat().st_ctime_ns for p in [received, *received.iterdir()]}
+        verify(check + initial[-6:], True)
+        verify(check + initial[-6:-2])
+        verify(check + initial[-6:-1] + ["a"*64])
+        verify(check + ["--pair", str(received)])
+        verify(check[:-1] + ["d"*64])
+        self.assertEqual(before, {p:p.stat().st_ctime_ns for p in [received, *received.iterdir()]})
+        extra = received/"unexpected"
+        extra.touch()
+        verify(check)
+        extra.unlink()
+        received.chmod(0o755)
+        verify(check)
+        received.chmod(0o700)
+        actor = received/"actor.json"
+        actor.chmod(0o644)
+        verify(check)
+        actor.chmod(0o600)
+        verify(check, True)
+        actor.write_bytes((received/"owner.json").read_bytes())
+        verify(check[:-1] + [fixture.digest(actor.read_bytes())])
+
     def media_args(self):
         stage = runpy.run_path(str(TOOL.parents[3]/"scripts/test-stage-native-folder-copy.py"))
         fixture_copy = stage["StageCopy"]()
