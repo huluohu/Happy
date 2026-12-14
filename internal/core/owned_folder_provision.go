@@ -187,6 +187,36 @@ func (c *LocalIdentity) publishNewFolderVolume(ctx context.Context, b ownedFolde
 	if ctx.Err() != nil {
 		return fail("folders_enrollment_cancelled")
 	}
+	var createErr error
+	create := func() error {
+		createErr = c.initializeFolderVolume(ctx, b, seed, approvedMount, pin)
+		return createErr
+	}
+	if retainRegistrationStage {
+		// Linux: stage the actual approved binding before touching the empty
+		// library. The public registration must still follow media readback.
+		if err := c.publishFolderRegistrationAfter(manifest, receipt, create); err != nil {
+			if createErr != nil {
+				return createErr
+			}
+			return uncertain()
+		}
+		return nil
+	}
+	if err := create(); err != nil {
+		return err
+	}
+	if err := c.publishFolderRegistration(manifest, receipt); err != nil {
+		return uncertain()
+	}
+	return nil
+}
+
+func (c *LocalIdentity) initializeFolderVolume(ctx context.Context, b ownedFolderRegistration, seed []byte, approvedMount os.FileInfo, pin func(*os.File) error) error {
+	uncertain := func() error { return fail("folders_enrollment_incomplete") }
+	if ctx.Err() != nil {
+		return fail("folders_enrollment_cancelled")
+	}
 	if approvedMount == nil {
 		if err := c.root.Mkdir(ownedFolderRootName, 0700); err != nil {
 			return uncertain()
@@ -257,9 +287,6 @@ func (c *LocalIdentity) publishNewFolderVolume(ctx context.Context, b ownedFolde
 			return uncertain()
 		}
 	}
-	if err := c.publishFolderRegistration(manifest, receipt); err != nil {
-		return uncertain()
-	}
 	return nil
 }
 
@@ -274,6 +301,10 @@ func (c *LocalIdentity) folderRegistrationLeaseHeld() bool {
 // Sync the private staging file before no-replace publication. A failed
 // publication never authorizes a retry over an existing registration.
 func (c *LocalIdentity) publishFolderRegistration(raw []byte, receipt *string) error {
+	return c.publishFolderRegistrationAfter(raw, receipt, nil)
+}
+
+func (c *LocalIdentity) publishFolderRegistrationAfter(raw []byte, receipt *string, create func() error) error {
 	tmp := ".folders-enrollment-" + NewID()
 	f, err := c.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -312,6 +343,43 @@ func (c *LocalIdentity) publishFolderRegistration(raw []byte, receipt *string) e
 	}
 	if err = f.Close(); err != nil {
 		return err
+	}
+	if create != nil {
+		checkStage := func() error {
+			if retained == nil || !c.folderRegistrationLeaseHeld() {
+				return fail("local_custody_changed")
+			}
+			if _, e := c.root.Lstat(ownedFolderRegistrationName); !os.IsNotExist(e) {
+				return fail("local_custody_changed")
+			}
+			held, he := retained.Stat()
+			named, ne := c.root.Lstat(tmp)
+			if he != nil || ne != nil || !os.SameFile(info, held) || !os.SameFile(held, named) ||
+				!localPrivateFile(retained, held) || held.Size() != int64(len(raw)) {
+				return fail("local_custody_changed")
+			}
+			staged := make([]byte, len(raw))
+			defer clear(staged)
+			if n, e := retained.ReadAt(staged, 0); e != nil || n != len(raw) || !bytes.Equal(staged, raw) {
+				return fail("local_custody_changed")
+			}
+			return nil
+		}
+		if err = c.syncDirectory(); err != nil {
+			return err
+		}
+		if err = c.checkpoint("folders.registration-staged"); err != nil {
+			return err
+		}
+		if err = checkStage(); err != nil {
+			return err
+		}
+		if err = create(); err != nil {
+			return err
+		}
+		if err = checkStage(); err != nil {
+			return err
+		}
 	}
 	published, err = c.placeFolderRegistration(tmp, retained)
 	if err != nil {

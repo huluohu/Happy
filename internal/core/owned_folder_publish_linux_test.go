@@ -4,12 +4,16 @@ package core
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/unix"
+	"happy.local/happy/internal/identity"
 )
 
 func TestLinuxFolderRegistrationPublication(t *testing.T) {
@@ -109,6 +113,175 @@ func TestLinuxFolderRegistrationPublication(t *testing.T) {
 			}
 			if !moved {
 				t.Fatal("missing registration move")
+			}
+		})
+	}
+}
+
+func TestLinuxFolderRegistrationBeforeMedia(t *testing.T) {
+	for _, mode := range []string{"refused", "cancelled", "changed", "replaced", "success"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Chmod(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			state := filepath.Join(root, "state.json")
+			policy, err := identity.ParsePasswordPolicy([]byte(`{"version":1,"source":"owned staging fixture","license":"CC0","entries":["blocked phrase"]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			const password = "synthetic native media owner phrase"
+			c, err := OpenLocalIdentity(state, policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending, err := c.Preview(LocalIdentityDraft{Operation: "initialize", Username: "media-owner", DisplayName: "Fixture owner"}, password)
+			if err == nil {
+				_, err = c.Execute(pending.ID, true)
+			}
+			c.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := filepath.Join(root, "owner-input.json")
+			if err = os.WriteFile(input, []byte(`{"username":"media-owner","password":"`+password+`"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			c, err = OpenLocalIdentity(state, policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			media := filepath.Join(root, ownedFolderRootName)
+			final := filepath.Join(root, ownedFolderRegistrationName)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var staged string
+			var raw []byte
+			c.fault = func(point string) error {
+				if point != "folders.registration-staged" {
+					return nil
+				}
+				for _, path := range []string{media, final} {
+					if _, e := os.Lstat(path); !os.IsNotExist(e) {
+						t.Fatal("visible before stage completed")
+					}
+				}
+				names, e := filepath.Glob(filepath.Join(root, ".folders-enrollment-*"))
+				if e != nil || len(names) != 1 {
+					t.Fatal("missing private stage")
+				}
+				staged = names[0]
+				raw, e = os.ReadFile(staged)
+				if e != nil || len(raw) == 0 {
+					t.Fatal("empty stage")
+				}
+				switch mode {
+				case "cancelled":
+					cancel()
+				case "refused":
+					return unix.ENOSPC
+				case "changed":
+					return os.WriteFile(staged, bytes.Repeat([]byte("x"), len(raw)), 0600)
+				case "replaced":
+					other := filepath.Join(root, "replacement")
+					if e = os.WriteFile(other, raw, 0600); e != nil {
+						t.Fatal(e)
+					}
+					if e = os.Rename(other, staged); e != nil {
+						t.Fatal(e)
+					}
+				}
+				return nil
+			}
+			err = c.EnrollOwnedFolders(ctx, input, func(LocalFolderEnrollmentPlan) bool { return true })
+			if staged == "" {
+				t.Fatal("no pre-media stage", err)
+			}
+			if mode == "success" {
+				got, e := os.ReadFile(final)
+				if err != nil || e != nil || !bytes.Equal(raw, got) {
+					t.Fatal("wrong registration", err, e)
+				}
+				if _, e = os.Stat(filepath.Join(media, privateFileRootName)); e != nil {
+					t.Fatal(e)
+				}
+			} else {
+				want := "folders_enrollment_incomplete"
+				if mode == "cancelled" {
+					want = "folders_enrollment_cancelled"
+				}
+				if err == nil || err.Error() != want {
+					t.Fatalf("got %v, want %s", err, want)
+				}
+				for _, path := range []string{media, final} {
+					if _, e := os.Lstat(path); !os.IsNotExist(e) {
+						t.Fatal("failed stage touched media or published")
+					}
+				}
+			}
+			if mode == "replaced" {
+				if got, e := os.ReadFile(staged); e != nil || !bytes.Equal(got, raw) {
+					t.Fatal("replacement removed")
+				}
+			} else if _, e := os.Lstat(staged); !os.IsNotExist(e) {
+				t.Fatal("private stage left behind")
+			}
+		})
+	}
+}
+
+// Exercise the actual receipt publisher without claiming a physical mount.
+func TestLinuxRegistrationRechecksStageAfterMedia(t *testing.T) {
+	for _, mode := range []string{"ok", "changed", "lost-lease", "media-refused"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Chmod(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			c, err := OpenLocalIdentity(filepath.Join(root, "state.json"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			final := filepath.Join(root, ownedFolderRegistrationName)
+			raw := []byte("private fixture binding")
+			var receipt string
+			called := false
+			err = c.publishFolderRegistrationAfter(raw, &receipt, func() error {
+				called = true
+				if _, e := os.Lstat(final); !os.IsNotExist(e) || receipt != "" {
+					t.Fatal("early publication")
+				}
+				names, e := filepath.Glob(filepath.Join(root, ".folders-enrollment-*"))
+				if e != nil || len(names) != 1 {
+					t.Fatal("wrong stage count")
+				}
+				switch mode {
+				case "changed":
+					if e = os.WriteFile(names[0], bytes.Repeat([]byte("x"), len(raw)), 0600); e != nil {
+						t.Fatal(e)
+					}
+				case "lost-lease":
+					lock := filepath.Join(root, "state.json.lock")
+					if e = os.Rename(lock, lock+".prior"); e != nil {
+						t.Fatal(e)
+					}
+				case "media-refused":
+					return os.ErrClosed
+				}
+				return nil
+			})
+			if !called {
+				t.Fatal("did not reach media", err)
+			}
+			if mode == "ok" {
+				got, e := os.ReadFile(final)
+				if err != nil || e != nil || !bytes.Equal(got, raw) || receipt != fmt.Sprintf("%x", sha256.Sum256(raw)) {
+					t.Fatal("wrong publication", err, e)
+				}
+			} else if _, e := os.Lstat(final); err == nil || !os.IsNotExist(e) || receipt != "" {
+				t.Fatal("unconfirmed stage published")
 			}
 		})
 	}
