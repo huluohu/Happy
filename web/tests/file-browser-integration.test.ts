@@ -3927,3 +3927,177 @@ for (const delay of [
     assert.ok(h.nodes().some((n) => n.text === "文件已重命名。"));
   });
 }
+
+for (const action of ["trash", "restore"]) {
+  for (const mode of [
+    "fresh",
+    "before review read",
+    "wall",
+    "monotonic",
+    "hold clears",
+    "owner",
+    "close",
+    "library changed",
+    "lost after dispatch",
+    "ack after dispatch",
+  ]) {
+    test(
+      "mounted visibility checks at dispatch: " + action + " / " + mode,
+      async (t) => {
+        const restore = action === "restore";
+        const id = "d-" + "7".repeat(32);
+        const item = {
+          id: "f-" + "8".repeat(32),
+          name: "traffic.wav",
+          bytes: 16_777_220,
+          sha256: "e".repeat(64),
+          revision: 2,
+          trashed: restore,
+        };
+        const changed = { ...item, revision: 3, trashed: !restore };
+        const auth = deferred<void>(),
+          reply = deferred<typeof changed>();
+        let queued = false,
+          waiting = 0,
+          reads = 0,
+          writes = 0;
+        const h = setup(
+          t,
+          (path, body) => {
+            const state = { version: 4 + writes, generation: 6 + writes };
+            const folder = {
+              id,
+              parent: "root",
+              name: "Media",
+              revision: 3 + writes,
+            };
+            if (path === "/api/files/folders?parent=root")
+              return {
+                ...state,
+                current: { id: "root", parent: "", name: "root", revision: 2 },
+                children: [folder],
+              };
+            if (path === "/api/files/folders?parent=" + id) {
+              reads++;
+              if (reads === 2) queued = true;
+              const row = writes ? changed : item;
+              return Response.json(
+                {
+                  ...state,
+                  current: folder,
+                  children: [],
+                  mountedMedia: "mounted-media-v1",
+                  ...(row.trashed ? { trash: [row] } : { items: [row] }),
+                },
+                {
+                  headers: {
+                    "X-Happy-Folder-Observation": (reads > 1 &&
+                    mode === "library changed"
+                      ? "c"
+                      : "b"
+                    ).repeat(64),
+                  },
+                },
+              );
+            }
+            if (path === "/api/files/folders/" + action + "-file") {
+              writes++;
+              assert.equal(body.fileId, item.id);
+              return mode.endsWith("after dispatch") ? reply.promise : changed;
+            }
+          },
+          ["./OwnedFoldersPane.vue"],
+          () => {
+            if (!queued) return;
+            waiting++;
+            return auth.promise;
+          },
+        );
+        await flush();
+        await click(h.id("nav-files"));
+        await click(h.id("owned-folders-toggle"));
+        await click(h.button("Media"));
+        const select = () =>
+          click(h.id("owned-folder-" + action + "-file-" + item.id));
+        await select();
+        const confirm = h.id("owned-folder-trash-confirm").props.onSubmit;
+        const now = Date.now,
+          mono = performance.now.bind(performance);
+        const shown = (s: string) => h.nodes().some((n) => n.text === s);
+        try {
+          if (mode === "before review read") Date.now = () => now() + 76_000;
+          const pending = confirm({ preventDefault() {} });
+          await flush();
+          assert.equal(writes, 0);
+          queued = false;
+          if (mode !== "before review read" && mode !== "library changed")
+            assert.equal(waiting, 1);
+          if (mode === "wall") Date.now = () => now() + 76_000;
+          if (mode === "monotonic")
+            t.mock.method(performance, "now", () => mono() + 76_000);
+          if (mode === "close") await click(h.id("owned-folders-toggle"));
+          if (mode === "owner") {
+            h.current.ownerStamp = "e".repeat(64);
+            await h.refresh();
+          }
+          if (mode === "hold clears") {
+            for (const pending of [true, false]) {
+              h.file().emit("state", {
+                pending,
+                unknown: false,
+                awaiting: false,
+                recovery: null,
+                dirty: false,
+              });
+              await flush();
+            }
+          }
+          if (mode.endsWith("after dispatch")) Date.now = () => now() + 74_000;
+          auth.resolve();
+          if (mode.endsWith("after dispatch")) {
+            await flush();
+            assert.equal(writes, 1);
+            Date.now = () => now() + 76_000;
+            if (mode === "lost after dispatch")
+              reply.reject(Error("lost response"));
+            else reply.resolve(changed);
+          }
+          await pending;
+          await flush();
+        } finally {
+          Date.now = now;
+          t.mock.restoreAll();
+          auth.resolve();
+        }
+        const unknown = "无法确认操作结果。请刷新目录查看。";
+        if (mode === "fresh" || mode === "ack after dispatch") {
+          assert.equal(writes, 1);
+          assert.ok(shown(restore ? "文件已恢复。" : "文件已移入回收站。"));
+        } else if (mode === "lost after dispatch") {
+          assert.equal(writes, 1);
+          assert.ok(shown(unknown));
+          await click(h.button("刷新目录"));
+          assert.ok(
+            shown(
+              restore
+                ? "已核对目录记录：原文件现位于此目录。"
+                : "已核对目录记录：原文件现位于回收站。",
+            ),
+          );
+          assert.equal(writes, 1);
+        } else {
+          assert.equal(writes, 0);
+          assert.ok(!shown(unknown));
+          if (mode === "before review read") assert.equal(reads, 1);
+          if (["before review read", "wall", "monotonic"].includes(mode)) {
+            assert.ok(shown("确认已过期，请重新选择文件。"));
+            await confirm({ preventDefault() {} });
+            assert.equal(writes, 0);
+          }
+          if (mode === "hold clears")
+            assert.ok(shown("本次更改未执行。请刷新目录后重新核对。"));
+        }
+      },
+    );
+  }
+}

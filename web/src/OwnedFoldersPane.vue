@@ -87,6 +87,7 @@ const props = defineProps<{
     signal: AbortSignal,
     mountedView?: FolderView,
     onDispatch?: () => void,
+    reviewLive?: () => boolean,
   ) => Promise<FileItem>;
   upload: (
     input: FolderCreate,
@@ -125,7 +126,7 @@ const copy = computed(() => ({
   ...ownedFileCopy[props.locale],
   ...ownedSingleMoveCopy[props.locale],
   ...ownedRenameCopy[props.locale],
-  renameExpired: mountedMediaCopy[props.locale].expired,
+  reviewExpired: mountedMediaCopy[props.locale].expired,
   ...ownedDirectoryRenameCopy[props.locale],
   ...ownedTrashCopy[props.locale],
 }));
@@ -297,7 +298,7 @@ const mountedRename = computed(() =>
   renameChoice.value?.kind === "file" ? renameChoice.value.mounted : undefined,
 );
 const mediaCopy = computed(() => mountedMediaCopy[props.locale]);
-const mountedRenameLifetime = 75_000;
+const mountedReviewLifetime = 75_000;
 
 // The original POST may have committed without a reply. Only compare the
 // next explicit read, never infer a receipt or retain an executable request.
@@ -389,8 +390,8 @@ async function selectRenameEntry(choice: RenameChoice) {
       row: choice.row,
       mounted: {
         catalog: latest,
-        wallDeadline: Date.now() + mountedRenameLifetime,
-        monotonicDeadline: performance.now() + mountedRenameLifetime,
+        wallDeadline: Date.now() + mountedReviewLifetime,
+        monotonicDeadline: performance.now() + mountedReviewLifetime,
       },
     };
   }
@@ -750,8 +751,8 @@ async function reviewMove() {
   if (largerMove(picked.value) && view.value) {
     mountedMoveReview.value = {
       destination: view.value,
-      wall: Date.now() + mountedRenameLifetime,
-      monotonic: performance.now() + mountedRenameLifetime,
+      wall: Date.now() + mountedReviewLifetime,
+      monotonic: performance.now() + mountedReviewLifetime,
     };
   }
   reviewing.value = true;
@@ -1830,7 +1831,7 @@ async function confirmRename() {
       if (c !== "connection_unknown") renameObservation = null;
       if (expiredInQueue) {
         clearRename();
-        status.value = "renameExpired";
+        status.value = "reviewExpired";
         return;
       }
       needsRead.value = true;
@@ -1870,6 +1871,7 @@ function canReviewVisibility(item: FileItem, catalog: FolderView) {
     return false;
   }
 }
+let trashReview: { wall: number; monotonic: number } | null = null;
 async function selectTrash(item: FileItem) {
   if (
     !props.setFileTrashed ||
@@ -1884,6 +1886,13 @@ async function selectTrash(item: FileItem) {
   )
     return;
   clearPayloadUI();
+  trashReview =
+    item.bytes > MAX_FOLDER_UPLOAD_BYTES
+      ? {
+          wall: Date.now() + mountedReviewLifetime,
+          monotonic: performance.now() + mountedReviewLifetime,
+        }
+      : null;
   trashItem.value = item;
   await nextTick();
   if (trashItem.value === item)
@@ -1920,8 +1929,22 @@ async function confirmTrash() {
   status.value = "";
   let changed: FileItem | undefined;
   let attempt: TrashObservation | undefined;
+  const review = trashReview;
+  let expired = false;
+  const withinReview = () => {
+    expired = !(
+      review &&
+      Date.now() < review.wall &&
+      performance.now() < review.monotonic
+    );
+    return !expired;
+  };
   try {
     if (larger) {
+      if (!withinReview()) {
+        status.value = "reviewExpired";
+        return;
+      }
       // Recheck the reviewed mounted listing without adopting replacement
       // rows. The server retains the actual storage and owner checks.
       const fresh = await props.list(latest.current.id, scope, run.signal);
@@ -1932,6 +1955,7 @@ async function confirmTrash() {
         view.value !== latest ||
         !canReviewVisibility(item, latest) ||
         !canReviewVisibility(item, fresh) ||
+        fresh.observation !== latest.observation ||
         fresh.current.id !== latest.current.id ||
         fresh.current.name !== latest.current.name ||
         fresh.current.parent !== latest.current.parent ||
@@ -1972,6 +1996,15 @@ async function confirmTrash() {
       () => {
         observation.sent = true;
       },
+      larger
+        ? () =>
+            current(run, scope) &&
+            pendingTrashRead === observation &&
+            trashItem.value === item &&
+            view.value === latest &&
+            props.trashReadback !== "held" &&
+            withinReview()
+        : undefined,
     );
     // A successful mutation and a successful directory read are distinct.
     // Closing during readback should retain only the same-folder comparison.
@@ -1980,6 +2013,11 @@ async function confirmTrash() {
       observation.awaitingRead = "acknowledged";
   } catch (error) {
     if (current(run, scope)) {
+      if (expired && !attempt?.sent) {
+        pendingTrashRead = null;
+        status.value = "reviewExpired";
+        return;
+      }
       needsRead.value = true;
       if (!attempt) {
         status.value =

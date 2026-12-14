@@ -2714,8 +2714,9 @@ function setOwnedFileTrashed(
   signal: AbortSignal,
   mountedView?: import("./owned-folders-model.ts").FolderView,
   onDispatch?: () => void,
+  reviewLive?: () => boolean,
 ) {
-  return mutateOwnedFolder(scope, signal, (stamp) =>
+  return mutateOwnedFolder(scope, signal, (stamp, live) =>
     ownedFoldersSetTrashed(
       input,
       current,
@@ -2724,6 +2725,11 @@ function setOwnedFileTrashed(
       signal,
       mountedView,
       onDispatch,
+      () =>
+        live() &&
+        !otherMutationBlocked.value &&
+        !serviceReplacement.value &&
+        reviewLive?.() === true,
     ),
   );
 }

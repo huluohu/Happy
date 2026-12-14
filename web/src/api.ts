@@ -887,6 +887,7 @@ export async function ownedFoldersSetTrashed(
   signal: AbortSignal,
   mountedView?: FolderView,
   onDispatch?: () => void,
+  reviewLive?: () => boolean,
 ) {
   if (!/^[a-f0-9]{64}$/.test(session)) throw new APIError("files_invalid");
   const payload = ownedFolderTrashPayload(input);
@@ -920,7 +921,13 @@ export async function ownedFoldersSetTrashed(
     undefined,
     signal,
     undefined,
-    { session, ordinary, moveBody: JSON.stringify(payload), onDispatch },
+    {
+      session,
+      ordinary,
+      moveBody: JSON.stringify(payload),
+      onDispatch,
+      reviewLive: larger ? reviewLive : undefined,
+    },
   );
   const updated = larger
     ? toTrash
@@ -1628,13 +1635,9 @@ async function fileJSON<T>(
     const headers = managementHeaders(path);
     if (folderProof && headers["X-Happy-Session"] !== folderProof.session)
       throw new APIError("connection_unknown");
-    // A mounted rename can outlive its review in the authentication queue.
+    // A mounted write can outlive its review in the authentication queue.
     // Check before fetch, never while waiting for an already-sent write.
-    if (
-      ordinaryFolder === "rename-file" &&
-      folderProof?.reviewLive &&
-      !folderProof.reviewLive()
-    )
+    if (folderProof?.reviewLive && !folderProof.reviewLive())
       throw new APIError("files_conflict");
     const pending = fetch("/api/" + path, {
       method: serialized === undefined ? "GET" : "POST",
