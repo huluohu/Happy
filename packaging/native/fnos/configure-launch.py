@@ -20,7 +20,7 @@ REVIEW = "launch-review.json"
 WITHDRAWN = "withdrawn-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories", "complete-directories")
-ACTIONS = ("check-enrollment", "install-policy", "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
+ACTIONS = ("enroll-owner", "check-enrollment", "install-policy", "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
            "approve-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS)
 
 
@@ -840,6 +840,79 @@ def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inpu
     return dict(action="install-policy", stopped=True, enabled=False, policySHA256=digest)
 
 
+def enroll_owner(stack, edges, state, cfg, draft, binary, inputs, digest):
+    """Run the native first-owner ceremony only on an untouched, stopped installation."""
+    roots = draft["review"]["roots"]
+    uid, gid = p.actor()
+    app = next(parent for parent, name, child, _ in edges if child == state and name == "happy-lifecycle")
+    lifecycle["private_dir"](app, uid, gid)
+    message = "expected a fresh empty state and independently reviewed installed policy"
+    uncertain = "owner enrollment unconfirmed; keep stopped and check-enrollment before any further action"
+    program = roots["target"]["path"] + "/bin/happy"
+    directory = roots["app"]["path"] + "/state"
+    policy = roots["etc"]["path"] + "/happy/password-policy.json"
+    p.held_path(stack, p.components(inputs[1]), uid, edges, regular=True)
+    mounts = []
+    config = p.held_path(stack, p.components(policy)[:-1], uid, edges)
+    lifecycle["private_dir"](config, uid, gid)
+    lifecycle["private_mount"](p, edges[-1], mounts)
+    leaf = p.held_path(stack, p.components(policy), uid, edges, regular=True)
+    lifecycle["private_mount"](p, edges[-1], mounts)
+    info = os.fstat(leaf)
+    p.need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= 4 << 20
+           and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, 0o600), message)
+    with open(f"/proc/self/fd/{leaf}", "rb") as source:
+        p.need(hashlib.file_digest(source, "sha256").hexdigest() == digest, message)
+    p.need(directory_status(stack, edges, app, "state", uid, gid) == "empty-private", message)
+    # Only this leaf's contents and timestamps may change during enrollment.
+    initial = edges.pop()
+    data = initial[2]
+    lifecycle["private_mount"](p, initial, mounts)
+
+    def unchanged(fresh=True):
+        p.need(stopped_in_app(edges, state) and set(os.listdir(app)) == {"state", "happy-lifecycle"}
+               and os.listdir(cfg) == ["happy"] and os.listdir(config) == ["password-policy.json"], message)
+        p.need(proposal(*inputs, preparing=True, new_approval=True, require_exec=True) == draft, message)
+        lifecycle["private_dir"](data, uid, gid)
+        lifecycle["recheck_mounts"](p, mounts)
+        if fresh:
+            p.need(not os.listdir(data), message)
+            p.unchanged([initial])
+        p.unchanged(edges)
+
+    with open("/dev/tty", "r+b", buffering=0) as tty, open(f"/proc/self/fd/{binary}", "rb") as product:
+        fd = product.fileno()
+        p.need(tty.isatty() and os.fstat(fd).st_size == draft["payloadBytes"]
+               and not os.fstatvfs(fd).f_flag & os.ST_NOEXEC
+               and hashlib.file_digest(product, "sha256").hexdigest() == draft["payloadSHA256"], message)
+        options = dict(executable=f"/proc/self/fd/{fd}", pass_fds=(fd, state), cwd="/",
+                       env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+        unchanged()
+        try:
+            result = subprocess.run([program, "password-policy-check", "--file", policy], **options,
+                                    timeout=5, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL)
+            report = json.loads(result.stdout, object_pairs_hook=p.unique)
+            p.need(result.returncode == 0 and isinstance(report, dict) and set(report) == {"status", "entryCount"}
+                   and report["status"] == "valid" and type(report["entryCount"]) is int
+                   and 1 <= report["entryCount"] <= 50000, message)
+        except (subprocess.SubprocessError, ValueError, RecursionError):
+            raise ValueError("native policy check failed") from None
+        unchanged()
+        # The native process owns confirmation, terminal echo and its deadlines.
+        # Never capture or relay the prompts, plan ID or entered values.
+        try:
+            result = subprocess.run([program, "-data", directory, "-identity-action", "initialize-interactive",
+                                     "-password-policy", policy], **options, stdin=tty, stdout=tty, stderr=tty)
+            p.need(result.returncode == 0, uncertain)
+            unchanged(False)
+            observed = check_enrollment(stack, edges, state, cfg, draft, binary, inputs)
+            unchanged(False)
+            return dict(observed, action="enroll-owner")
+        except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
+            raise ValueError(uncertain) from None
+
+
 def check_enrollment(stack, edges, state, cfg, draft, binary, inputs):
     """Observe an enrolled state before launch approval, never authorize it."""
     roots = draft["review"]["roots"]
@@ -949,6 +1022,9 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
     if action == "install-policy":
         p.need(policy and policy_pin and re.fullmatch("[a-f0-9]{64}", policy_pin),
                "supply --policy and its independently approved --policy-sha256")
+    elif action == "enroll-owner":
+        p.need(policy is None and policy_pin and re.fullmatch("[a-f0-9]{64}", policy_pin),
+               "supply only --policy-sha256 for the installed password policy")
     else:
         p.need(policy is None and policy_pin is None, "policy inputs only for install-policy")
     p.need(not retained_pairs or (action in ("finish-revoke", "withdraw-upgrade-review") and len(retained_pairs) <= 8),
@@ -982,12 +1058,12 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
     with ExitStack() as stack:
         edges = []
         launch = {}
-        draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in (*DIRECTORY_ACTIONS, "install-policy", "check-enrollment"),
-                         require_exec=action in ("check-enrollment", "install-policy", "preview", "prepare-directories", "complete-directories",
+        draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in (*DIRECTORY_ACTIONS, "install-policy", "check-enrollment", "enroll-owner"),
+                         require_exec=action in ("enroll-owner", "check-enrollment", "install-policy", "preview", "prepare-directories", "complete-directories",
                                                  "approve", "verify", "approve-upgrade", "check-upgrade"),
-                         new_approval=action in ("check-enrollment", "install-policy", "preview", "approve", "approve-upgrade"),
+                         new_approval=action in ("enroll-owner", "check-enrollment", "install-policy", "preview", "approve", "approve-upgrade"),
                          verification=(stack, edges, launch) if action in
-                         ("check-enrollment", "install-policy", "verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
+                         ("enroll-owner", "check-enrollment", "install-policy", "verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
         if action == "preview":
             return draft
         if action == "approve":
@@ -1006,7 +1082,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action in ("check-enrollment", "install-policy", "approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS):
+        if action in ("enroll-owner", "check-enrollment", "install-policy", "approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
@@ -1014,6 +1090,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             lifecycle["lock_transition"](state)
             p.need(stopped_in_app(edges, state), "a confirmed stopped package is required")
             p.unchanged(edges)
+            if action == "enroll-owner":
+                return enroll_owner(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin), policy_pin)
             if action == "check-enrollment":
                 return check_enrollment(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin))
             if action == "install-policy":

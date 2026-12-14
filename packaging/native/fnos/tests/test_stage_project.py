@@ -1051,6 +1051,158 @@ class Project(unittest.TestCase):
             self.assertEqual(list(files.iterdir()), [])
             process.assert_not_called()
 
+    def test_first_owner_via_installed_setup_entry(self):
+        import contextlib
+        import sys
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        lock = self.out / "Happy.lock.json"
+        app, cfg, files = (self.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        lib = target / "libexec"
+        lifecycle = runpy.run_path(str(lib / "happy-fnos-lifecycle.py"))["main"]
+        entry = runpy.run_path(str(lib / "installer-input-preflight.py"))["main"]
+        pin = sha(lock.read_bytes())
+        program = target / "bin/happy"
+        data = app / "state"
+        record = data / "state.json"
+        marker = data / "state.json.identity-required"
+        row = {"schema": 36, "format": "enrolled", "services": 0, "enabledServices": 0, "unresolvedJobs": 0}
+        report = {"mode": "read-only", "source": row, "candidate": row, "enrolledFence": True,
+                  "pendingJournal": False, "disposition": "enrolled_backup_untrusted",
+                  "blockers": ["independent_authorization_required", "qualified_apply_unavailable",
+                               "candidate_identity_not_authority"], "grantIssued": False, "applyAvailable": False}
+
+        def write(path, data):
+            path.write_bytes(data)
+            path.chmod(0o600)
+
+        policy = cfg / "happy/password-policy.json"
+        approved = sha(b"private-fixture")
+
+        def invoke(success=False, extra=(), digest=approved):
+            argv = ["preflight", "setup", "enroll-owner", "--files", str(files),
+                    "--lock", str(lock), "--lock-sha256", pin, "--policy-sha256", digest, *extra]
+            with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                if success:
+                    entry()
+                    self.assertEqual(json.loads(out.getvalue()), {
+                        "action": "enroll-owner", "stopped": True, "enabled": False,
+                        "ownerState": "enrolled_login_not_checked"})
+                else:
+                    with self.assertRaises(SystemExit) as result:
+                        entry()
+                    self.assertEqual(result.exception.code, 1)
+                    self.assertFalse(out.getvalue())
+                self.assertNotIn("private-fixture", out.getvalue() + err.getvalue())
+
+        calls = []
+        scenario = "normal"
+
+        def native(argv, **opts):
+            self.assertTrue(program.samefile(opts["executable"]))
+            self.assertEqual(opts["env"], {"PATH": "/usr/bin:/bin", "LANG": "C"})
+            fd = os.open(app / "happy-lifecycle", os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+            if argv[1] == "password-policy-check":
+                self.assertEqual(argv, [str(program), "password-policy-check", "--file", str(policy)])
+                calls.append("policy")
+                if scenario == "policy changed":
+                    write(policy, b"substituted")
+                if scenario == "invalid policy":
+                    return subprocess.CompletedProcess(argv, 1, b"private-fixture")
+                return subprocess.CompletedProcess(argv, 0, b'{"status":"valid","entryCount":1}')
+            if argv[1] == "-data":
+                self.assertEqual(argv, [str(program), "-data", str(data), "-identity-action",
+                                        "initialize-interactive", "-password-policy", str(policy)])
+                self.assertTrue(opts["stdin"].isatty())
+                self.assertIs(opts["stdin"], opts["stdout"])
+                self.assertIs(opts["stdin"], opts["stderr"])
+                calls.append("wizard")
+                if scenario == "cancelled":
+                    return subprocess.CompletedProcess(argv, 1)
+                if scenario == "missing output":
+                    return subprocess.CompletedProcess(argv, 0)
+                write(record, b"private-fixture")
+                write(marker, b"happy-identity-required-v1\n")
+                return subprocess.CompletedProcess(argv, 0)
+            self.assertEqual(argv, [str(program), "--data=" + str(data), "--recovery-inspect=" + str(record),
+                                    "--listen=deliberately-not-a-listener"])
+            calls.append("readback")
+            return subprocess.CompletedProcess(argv, 0, json.dumps(report).encode())
+
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        original_open = open
+
+        def terminal(path, *args, **kwargs):
+            if path == "/dev/tty" and scenario == "no terminal":
+                raise OSError("private-fixture")
+            return original_open(os.dup(slave) if path == "/dev/tty" else path, *args, **kwargs)
+
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run", side_effect=native), \
+                patch("builtins.open", side_effect=terminal):
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(lifecycle("install_callback"), 0)
+            data.mkdir(mode=0o700)
+            policy.parent.mkdir(mode=0o700)
+            invoke()
+            write(policy, b"private-fixture")
+            invoke(extra=("--policy", str(policy)))
+            invoke(digest="0"*64)
+            policy.chmod(0o644)
+            invoke()
+            policy.chmod(0o600)
+            for path in (record, marker, data / "state.json.identity-pending", cfg / "launch-review.json",
+                         cfg / "launch-approval.json", policy.parent / "extra", data / "access-token"):
+                write(path, b"private-fixture")
+                invoke()
+                self.assertEqual(path.read_bytes(), b"private-fixture")
+                path.unlink()
+            stopped = app / "happy-lifecycle/worker.stopped"
+            stopped.rename(self.root / "stopped")
+            invoke()
+            (self.root / "stopped").rename(stopped)
+            fd = os.open(app / "happy-lifecycle", os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                invoke()
+            finally:
+                os.close(fd)
+            scenario = "no terminal"
+            invoke()
+            self.assertFalse(calls)
+            for scenario in ("invalid policy", "policy changed", "cancelled", "missing output"):
+                with self.subTest(scenario=scenario):
+                    invoke()
+                    self.assertEqual(calls, ["policy"] if "policy" in scenario else ["policy", "wizard"])
+                    self.assertEqual(list(data.iterdir()), [])
+                    self.assertEqual(set(cfg.iterdir()), {policy.parent})
+                    write(policy, b"private-fixture")
+                    calls.clear()
+            scenario = "normal"
+            invoke(True)
+            invoke()  # Never initialize twice.
+            self.assertEqual(calls, ["policy", "wizard", "readback"])
+            self.assertEqual(set(data.iterdir()), {record, marker})
+            self.assertEqual(set(cfg.iterdir()), {policy.parent})
+            self.assertEqual(list(policy.parent.iterdir()), [policy])
+            self.assertEqual(list(files.iterdir()), [])
+
     def test_stopped_enrollment_via_installed_setup_entry(self):
         import contextlib
         import sys

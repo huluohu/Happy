@@ -423,26 +423,33 @@ the package stopped and inspect existing files before proceeding. Do not
 remove or replace any unconfirmed record.
 
 If the reviewed 0600 policy was provisioned separately by the package
-administrator, skip installation. Verify the final policy and start the
-native first-owner wizard:
+administrator, skip installation. Obtain the expected policy SHA-256 from
+the independent approval, not the installed file. With the same package
+actor and controlling terminal, run the first-owner wizard once:
 
 ```sh
 happy="$TRIM_APPDEST/bin/happy"
 state="$TRIM_PKGVAR/state"
-policy="$TRIM_PKGETC/happy/password-policy.json"
-"$happy" password-policy-check --file "$policy" &&
-    "$happy" -data "$state" -identity-action initialize-interactive -password-policy "$policy"
+/usr/bin/python3 -IB "$TRIM_APPDEST/libexec/installer-input-preflight.py" \
+  setup enroll-owner --files "$AUTHORIZED_FILES" \
+  --lock "$REVIEWED_LOCK" --lock-sha256 "$TRUSTED_LOCK_SHA256" \
+  --policy-sha256 "$APPROVED_POLICY_SHA256"
 ```
 
-At the controlling terminal, enter the username and display name, then
+The setup command holds the stopped-package lock and requires an empty
+state directory, no launch approval and only the approved policy in the
+private configuration directory. The installed program checks the policy
+then runs `initialize-interactive` directly on the controlling terminal.
+Enter the username and display name, then
 enter the password twice (input is hidden). Review the first-owner plan and type its
 full ID to confirm. No password file is needed for this step. This enrolls
 the owner only; it neither grants launch approval nor starts Happy.
 Never initialize an existing or uncertain installation.
 
-After the wizard exits (including a lost confirmation), keep the package
-stopped and check the original installation **before** granting launch or
-enrolling a file store:
+Setup rechecks the original installation with the offline enrollment reader.
+If the result is lost or the wizard is interrupted, **do not repeat enrollment**.
+Keep Happy stopped and check the original installation before granting launch
+or enrolling a file store:
 
 ```sh
 setup_happy check-enrollment
