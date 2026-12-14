@@ -241,10 +241,12 @@ async function loadStatus() {
         (review.value.operation === "cloudflared.prepare"
           ? review.value.component.sha256
           : review.value.componentSHA256) !== value.component.sha256 ||
-        (review.value.operation === "cloudflared.stop" &&
-          (!value.liveAvailable ||
-            value.services.find((row) => row.name === review.value?.name)
-              ?.runtime !== "not_connected")))
+        (review.value.operation !== "cloudflared.prepare" &&
+          !liveReady(
+            value,
+            value.services.find((row) => row.name === review.value?.name),
+            review.value.operation,
+          )))
     )
       clearReview();
     view.value = value;
@@ -388,7 +390,15 @@ function canLive(
   row: CloudflaredService,
   operation: "cloudflared.start" | "cloudflared.stop",
 ) {
-  if (held.value || !view.value?.liveAvailable) return false;
+  return !held.value && !!view.value && liveReady(view.value, row, operation);
+}
+// Runtime can change independently of the saved configuration version.
+function liveReady(
+  status: CloudflaredStatus,
+  row: CloudflaredService | undefined,
+  operation: "cloudflared.start" | "cloudflared.stop",
+) {
+  if (!status.liveAvailable || !row) return false;
   if (operation === "cloudflared.stop") return row.runtime === "not_connected";
   const source = sourceOptions.value.find((s) => s.name === row.sourceService);
   return (
@@ -440,6 +450,8 @@ async function cancelReview() {
   if (held.value || !review.value) return;
   const value = review.value,
     run = begin();
+  // Withdrawing consent is local even if the cleanup reply is lost.
+  clearReview();
   try {
     const result = await props.transport(
       value.operation === "cloudflared.prepare"
@@ -449,7 +461,7 @@ async function cancelReview() {
       run.context,
       run.signal,
     );
-    if (current(run) && decodeCloudflaredCancelled(result)) clearReview();
+    if (current(run)) decodeCloudflaredCancelled(result);
   } catch (e) {
     report(e, run);
   } finally {

@@ -579,3 +579,103 @@ test("fresh Closed status retires the prior stop approval without dispatch or ca
   assert.ok(!x.calls.some((c) => /\/(execute|cancel|receipt)$/.test(c.action)));
   assert.deepEqual(x.events, []);
 });
+
+for (const phase of ["start", "stop", "prepare"]) {
+  test(
+    "cloudflared lost " +
+      phase +
+      " cancellation cannot re-enable a retired confirmation",
+    async (t) => {
+      const x = setup(t, phase);
+      if (phase === "prepare") await x.prepare();
+      else {
+        const id = "cloudflared-live-" + phase + "-owned-tunnel";
+        await until(() => x.has(id));
+        await click(x.h.id(id));
+      }
+      await until(() => x.has("cloudflared-review"));
+      const approve = x.button(messages.en.execute).props.onClick;
+      x.respond(async (...args: any[]) => {
+        if (args[0].endsWith("/cancel")) throw Error("response lost");
+        return x.base(...args);
+      });
+      await click(x.button(messages.en.cancel));
+      await flush();
+      assert.ok(!x.has("cloudflared-review"));
+      assert.ok(x.has("cloudflared-error"));
+      await approve();
+      await flush();
+      assert.equal(
+        x.calls.filter((c) => c.action.endsWith("/cancel")).length,
+        1,
+      );
+      assert.ok(!x.calls.some((c) => /\/(execute|receipt)$/.test(c.action)));
+      assert.deepEqual(x.events, []);
+    },
+  );
+}
+
+for (const reason of ["active", "source", "unavailable", "unknown"]) {
+  test("cloudflared refreshed start cannot survive " + reason, async (t) => {
+    const x = setup(t, "start");
+    const start = "cloudflared-live-start-owned-tunnel";
+    await until(() => x.has(start));
+    await click(x.h.id(start));
+    await until(() => x.has("cloudflared-review"));
+    await click(x.button("Refresh status"));
+    assert.ok(x.has("cloudflared-review"));
+    const approve = x.button(messages.en.execute).props.onClick;
+    const service = x.state.services[0];
+    if (reason === "active") service.runtime = "not_connected";
+    if (reason === "source")
+      service.blockedReason = "cloudflared_source_invalid";
+    if (reason === "unavailable") {
+      x.state.liveAvailable = false;
+      x.state.blockedReason = "cloudflared_trust_unavailable";
+    }
+    if (reason === "unknown") {
+      service.runtime = "unknown";
+      service.blockedReason = "interrupted";
+    }
+    await click(x.button("Refresh status"));
+    await until(() => x.h.id(start).props.disabled);
+    assert.ok(!x.has("cloudflared-review"));
+    await approve();
+    await flush();
+    assert.ok(
+      !x.calls.some((c) => /\/(execute|cancel|receipt)$/.test(c.action)),
+    );
+    assert.deepEqual(x.events, []);
+  });
+}
+
+test("cloudflared status alone never resolves a lost start reply", async (t) => {
+  const x = setup(t, "start");
+  const start = "cloudflared-live-start-owned-tunnel";
+  await until(() => x.has(start));
+  await click(x.h.id(start));
+  const cancel = x.button(messages.en.cancel).props.onClick;
+  x.respond(async (...args: any[]) => {
+    const result = await x.base(...args);
+    if (args[0] === "live/execute") throw Error("response lost");
+    return result;
+  });
+  await click(x.button(messages.en.execute));
+  const evidence = x.events.at(-1)![0];
+  assert.equal(evidence.planId, golden.startReview.id);
+  x.state.services[0].runtime = "not_connected";
+  await click(x.button("Refresh status"));
+  await cancel();
+  await flush();
+  assert.deepEqual(x.events.at(-1), [evidence]);
+  assert.equal(x.settled.length, 0);
+  await click(x.h.id("cloudflared-receipt-" + evidence.planId));
+  assert.equal(x.settled.length, 1);
+  assert.equal(x.settled[0].j.id, golden.startReceipt.id);
+  assert.deepEqual(
+    x.calls
+      .filter((c) => /\/(execute|cancel|receipt)$/.test(c.action))
+      .map((c) => c.action),
+    ["live/execute", "live/receipt"],
+  );
+});
