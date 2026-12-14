@@ -666,6 +666,7 @@ export const ownedRenameCopy: Record<
     | "renameInvalid"
     | "renaming"
     | "renamed"
+    | "renameObserved"
     | "renameUnknown",
     string
   >
@@ -677,6 +678,8 @@ export const ownedRenameCopy: Record<
     renameInvalid: "Enter a different, valid file name.",
     renaming: "Renaming file…",
     renamed: "File renamed.",
+    renameObserved:
+      "The original item now has the requested name. No receipt was received. Nothing was resubmitted.",
     renameUnknown:
       "Rename not confirmed. Refresh and check the file before trying again.",
   },
@@ -687,6 +690,8 @@ export const ownedRenameCopy: Record<
     renameInvalid: "请输入与原名不同的有效文件名。",
     renaming: "正在重命名文件…",
     renamed: "文件已重命名。",
+    renameObserved:
+      "已核对，原条目现在使用新名称。未收到改名回执，也未重新提交。",
     renameUnknown: "无法确认重命名结果。请刷新并检查文件后再试。",
   },
   "zh-Hant": {
@@ -696,6 +701,8 @@ export const ownedRenameCopy: Record<
     renameInvalid: "請輸入與原名不同的有效檔案名稱。",
     renaming: "正在重新命名檔案…",
     renamed: "檔案已重新命名。",
+    renameObserved:
+      "已核對，原項目現已使用新名稱。未收到更名回執，也未重新提交。",
     renameUnknown: "無法確認重新命名結果。請先重新整理並檢查檔案。",
   },
   "lzh-Hant": {
@@ -705,6 +712,7 @@ export const ownedRenameCopy: Record<
     renameInvalid: "請題異於舊名且合式之新名。",
     renaming: "方易其名…",
     renamed: "檔名已易。",
+    renameObserved: "已核原項，今用新名。未得更名之報，未再呈。",
     renameUnknown: "未能驗其更名。請重覽而核之。",
   },
   fr: {
@@ -714,6 +722,8 @@ export const ownedRenameCopy: Record<
     renameInvalid: "Saisissez un nom valide différent du nom actuel.",
     renaming: "Renommage du fichier…",
     renamed: "Fichier renommé.",
+    renameObserved:
+      "L’élément d’origine porte le nom demandé. Aucun reçu obtenu, aucun nouvel envoi.",
     renameUnknown:
       "Renommage non confirmé. Actualisez et vérifiez le fichier avant de réessayer.",
   },
@@ -724,6 +734,8 @@ export const ownedRenameCopy: Record<
     renameInvalid: "Enigu validan nomon malsaman ol la nuna.",
     renaming: "Alinomado de la dosiero…",
     renamed: "Dosiero alinomita.",
+    renameObserved:
+      "La origina ero nun havas la petitan nomon. Neniu kvitanco ricevita. Nenio resendita.",
     renameUnknown:
       "Alinomado ne konfirmita. Refreŝigu kaj kontrolu la dosieron antaŭ reprovo.",
   },

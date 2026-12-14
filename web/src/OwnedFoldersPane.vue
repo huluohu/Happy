@@ -297,6 +297,60 @@ const mountedRename = computed(() =>
 const mediaCopy = computed(() => mountedMediaCopy[props.locale]);
 const mountedRenameLifetime = 75_000;
 
+// The original POST may have committed without a reply. Only compare the
+// next explicit read, never infer a receipt or retain an executable request.
+type RenameObservation = {
+  scope: string;
+  folder: Folder;
+  row: Folder | FileItem;
+  name: string;
+  version: number;
+  generation: number;
+  marker: string;
+  profile: FolderView["mountedMedia"];
+  wall: number;
+  monotonic: number;
+};
+let renameObservation: RenameObservation | null = null;
+function matchesRename(next: FolderView) {
+  const prior = renameObservation;
+  if (
+    !prior ||
+    !props.canCreate ||
+    props.trashReadback === "held" ||
+    prior.scope !== props.scope ||
+    Date.now() >= prior.wall ||
+    performance.now() >= prior.monotonic ||
+    next.observation !== prior.marker ||
+    next.mountedMedia !== prior.profile ||
+    next.version !== prior.version + 1 ||
+    next.generation !== prior.generation + 1 ||
+    next.current.id !== prior.folder.id ||
+    next.current.parent !== prior.folder.parent ||
+    next.current.name !== prior.folder.name ||
+    next.current.revision !== prior.folder.revision + 1
+  )
+    return false;
+  const { row, name } = prior;
+  const entries = [...next.children, ...next.items, ...(next.trash ?? [])];
+  if (
+    entries.some((x) => x.name === row.name) ||
+    entries.filter((x) => x.name === name).length !== 1
+  )
+    return false;
+  const same = (x: Folder | FileItem) =>
+    x.id === row.id && x.name === name && x.revision === row.revision + 1;
+  return "parent" in row
+    ? next.children.some((x) => same(x) && x.parent === row.parent)
+    : next.items.some(
+        (x) =>
+          same(x) &&
+          !x.trashed &&
+          x.bytes === row.bytes &&
+          x.sha256 === row.sha256,
+      );
+}
+
 const renameName = ref("");
 const renameInput = ref<HTMLInputElement>();
 function clearRename() {
@@ -824,6 +878,7 @@ function showMoveReceipt(next: FolderView) {
     status.value = "fileMoveReceipt";
 }
 function reset() {
+  renameObservation = null;
   forgetMoveReceipt();
   clearSetup();
   clearMediaObservation();
@@ -865,6 +920,7 @@ watch(
       : props.trashReadback !== "available",
   (held) => {
     if (held) {
+      renameObservation = null;
       forgetMoveReceipt();
       pendingTrashRead = null;
       collapsedTrash.value = null;
@@ -933,6 +989,15 @@ async function load(
   // Remember only a direct parent proven by this owner's last listing.
   // Refreshing a failed child may retry its read, never a mutation.
   const previous = view.value;
+  const renameCheck =
+    !saved &&
+    renameChoice.value &&
+    previous?.current.id === id &&
+    needsRead.value &&
+    (status.value === "renameUnknown" || status.value === "folderRenameUnknown")
+      ? status.value
+      : null;
+  if (!renameCheck) renameObservation = null;
   if (
     saved ||
     (acknowledgedMove?.folder.id !== id &&
@@ -1052,6 +1117,10 @@ async function load(
                   : "uploadUnknown";
       needsRead.value = true;
     }
+    if (renameCheck) {
+      status.value = matchesRename(next) ? "renameObserved" : renameCheck;
+      renameObservation = null;
+    }
     if (observed !== undefined) {
       status.value = observed ? "moveObserved" : "moveUnknown";
       needsRead.value = !observed;
@@ -1076,6 +1145,7 @@ async function load(
     }
   } catch (error) {
     if (current(run, scope)) {
+      renameObservation = null;
       const problem = code(error);
       if (problem === "files_not_found" || problem === "files_busy") {
         returnParent.value = parent;
@@ -1681,11 +1751,31 @@ async function confirmRename() {
   working.value = "write";
   status.value = isFolder ? "folderRenaming" : "renaming";
   let renamed: FileItem | Folder | undefined;
+  const requestedName = renameName.value;
+  renameObservation =
+    latest.observation &&
+    props.trashReadback !== "held" &&
+    ![...latest.children, ...latest.items, ...(latest.trash ?? [])].some(
+      (x) => x.name === requestedName,
+    )
+      ? {
+          scope,
+          folder: { ...latest.current },
+          row: { ...item },
+          name: requestedName,
+          version: latest.version,
+          generation: latest.generation,
+          marker: latest.observation,
+          profile: latest.mountedMedia,
+          wall: Date.now() + 60_000,
+          monotonic: performance.now() + 60_000,
+        }
+      : null;
   try {
     const input = {
       parent: latest.current.id,
       parentRevision: latest.current.revision,
-      name: renameName.value,
+      name: requestedName,
       version: latest.version,
       generation: latest.generation,
     };
@@ -1712,9 +1802,11 @@ async function confirmRename() {
             approved?.catalog,
           );
     if (!current(run, scope)) renamed = undefined;
+    else renameObservation = null;
   } catch (error) {
     if (current(run, scope)) {
       const c = code(error);
+      if (c !== "connection_unknown") renameObservation = null;
       needsRead.value = true;
       status.value =
         c === "files_conflict" || c === "files_name_conflict"
