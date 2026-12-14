@@ -835,10 +835,10 @@ async function observeMove(
   return live() && follows(source, original) && absent(original);
 }
 
-// A receipt belongs to the library reviewed before the move. Legacy listings
+// A receipt belongs to the library reviewed before the write. Legacy listings
 // without a marker still match each other, never a marked enrollment.
-type MoveLibrary = Pick<FolderView, "observation" | "mountedMedia">;
-function sameMoveLibrary(before: MoveLibrary, after: MoveLibrary) {
+type ReceiptLibrary = Pick<FolderView, "observation" | "mountedMedia">;
+function sameLibrary(before: ReceiptLibrary, after: ReceiptLibrary) {
   return (
     before.observation === after.observation &&
     before.mountedMedia === after.mountedMedia
@@ -847,7 +847,7 @@ function sameMoveLibrary(before: MoveLibrary, after: MoveLibrary) {
 
 // Only a validated move-file response can create this one-use reminder.
 // A later GET cannot identify the physical volume or prove a lost POST.
-let acknowledgedMove: MoveLibrary & {
+let acknowledgedMove: ReceiptLibrary & {
   scope: string;
   folder: Folder;
   version: number;
@@ -865,7 +865,7 @@ function forgetMoveReceipt() {
 }
 function showMoveReceipt(next: FolderView) {
   const result = acknowledgedMove;
-  if (result && !sameMoveLibrary(result, next)) {
+  if (result && !sameLibrary(result, next)) {
     status.value = "moveUnknown";
     needsRead.value = true;
     return;
@@ -999,7 +999,7 @@ async function load(
     | "trashed"
     | "restored" = "",
   expected?: FileItem | Folder,
-  moveSource?: MoveLibrary,
+  moveSource?: ReceiptLibrary,
 ) {
   const scope = props.scope;
   if (!scope || !opened.value || working.value) return;
@@ -1027,7 +1027,7 @@ async function load(
     previous.current.id === id &&
     saved === "fileMoved" &&
     moveSource &&
-    sameMoveLibrary(moveSource, previous) &&
+    sameLibrary(moveSource, previous) &&
     expected &&
     !("parent" in expected) &&
     props.canCreate &&
@@ -1119,8 +1119,9 @@ async function load(
       (((saved === "fileMoved" || saved === "moved") &&
         (!moveSource ||
           !previous ||
-          !sameMoveLibrary(moveSource, previous) ||
-          !sameMoveLibrary(previous, next))) ||
+          !sameLibrary(moveSource, previous) ||
+          !sameLibrary(previous, next))) ||
+        (saved === "uploaded" && (!previous || !sameLibrary(previous, next))) ||
         ((saved === "trashed" || saved === "restored") && !matchesTrash(next)) ||
         !("parent" in expected
           ? next.children.some(
@@ -1512,6 +1513,7 @@ async function confirmUpload(continuing = false) {
         !props.canCreate ||
         !requireMount.value ||
         epoch !== placementEpoch ||
+        !sameLibrary(latest, next) ||
         next.mountedMedia !== "mounted-media-v1" ||
         next.current.id !== latest.current.id ||
         next.current.revision !== latest.current.revision ||
