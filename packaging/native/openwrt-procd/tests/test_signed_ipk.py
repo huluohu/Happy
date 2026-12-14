@@ -77,6 +77,10 @@ class FreshSourceArchive(unittest.TestCase):
                 self.assertEqual(ipk.verify_split_reader_member(*expected, target), self.digest)
                 self.assertEqual(self.invoke(ipk.APK, target, src), expected_apk)
                 self.assertEqual((root/"usr/sbin/happy").read_bytes(), raw)
+                packaged = members(members(expected[0])["data.tar.gz"][0])
+                init = (ipk.ROOT/"files/happy.init").read_bytes()
+                self.assertEqual(packaged["etc/init.d/happy"][0], init)
+                self.assertEqual((root/"etc/init.d/happy").read_bytes(), init)
                 self.assertEqual((root/"etc/config/happy").read_bytes(),
                                  (ipk.ROOT/"files/happy.config").read_bytes())
                 self.assertEqual(set(self.root.iterdir()), {root, self.archive})

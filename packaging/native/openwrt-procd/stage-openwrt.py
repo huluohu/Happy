@@ -18,7 +18,8 @@ import zlib
 ROOT = Path(__file__).resolve().parent
 MAX_BINARY = 64 * 1024 * 1024
 MAX_ARCHIVE = MAX_BINARY + 256 * 1024
-MAX_INIT = 16384
+MAX_INIT = 20480
+MAX_FIRST_INSTALL = 16384
 MAX_UCI_HELPER = 8192
 UCI_HELPER = "usr/libexec/happy/openwrt-split-uci.uc"
 UCI_HELPER_SOURCE = ROOT / "files" / "openwrt-split-uci.uc"
@@ -71,7 +72,7 @@ def split_reader(init=None):
     # Validate the init bytes already selected for this archive rather than
     # sampling the pathname again after the copy has been captured.
     require_split_reader_pin(init, digest)
-    require_split_reader_pin(read_input(ROOT / "check-first-install.sh", MAX_INIT), digest)
+    require_split_reader_pin(read_input(ROOT / "check-first-install.sh", MAX_FIRST_INSTALL), digest)
     return helper
 
 

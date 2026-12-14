@@ -14,7 +14,7 @@ PROFILES = (("linux-amd64", "x86/64", "x86_64", "x86_64"),
 
 
 class InstalledIPK(unittest.TestCase):
-    def check(self, profile, fault="", layout=""):
+    def check(self, profile, fault="", layout="", init_size=0):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         target, board, arch, machine = profile
 
@@ -29,6 +29,8 @@ class InstalledIPK(unittest.TestCase):
         argv = [target, version]
         for i, name in enumerate(FILES):
             raw = ("not executable: " + name).encode()
+            if i == 1:
+                raw = (ROOT / "files/happy.init").read_bytes().ljust(init_size)
             if layout and i == 2 and fault != "old-reader":
                 raw = (ROOT / "files/openwrt-split-uci.uc").read_bytes()
             put(name, raw, 0o755 if i < 2 else 0o644)
@@ -180,6 +182,10 @@ sleep() {
             self.assertIn(arch.encode(), got.stdout)
             self.assertIn(version.encode(), got.stdout)
             self.assertEqual(b"disabled HTTPS" in got.stdout, bool(layout))
+
+    def test_init_bound(self):
+        self.check(PROFILES[0], init_size=20480)
+        self.check(PROFILES[0], "oversized-init", init_size=20481)
 
     def test_both_stock_targets(self):
         for profile in PROFILES:

@@ -946,6 +946,12 @@ esac
             ))
         return "\n".join(paths)
 
+    def test_incoming_init_limit(self):
+        for size, code in ((20480, 0), (20481, 1)):
+            paths = self.package_paths().replace("size: 16195", f"size: {size}")
+            result = self.invoke(QA_SPACE="100000", QA_APK_PATHS=paths, QA_INSTALLED_SIZE=str(41803636 - 16195 + size))
+            self.assertEqual(result.returncode, code, result.stderr)
+
     def test_signed_incoming_runtime_members_match_regular_root_owned_profile(self):
         body = self.package_paths()
         good = self.invoke(QA_SPACE="100000")

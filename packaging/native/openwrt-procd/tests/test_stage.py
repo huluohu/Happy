@@ -25,6 +25,23 @@ def executable(machine, kind=1):
 
 
 class Artifacts(unittest.TestCase):
+    def test_init_limit_keeps_first_install_reader_separate(self):
+        self.assertEqual(stage.MAX_INIT, 20480)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "files").mkdir()
+            init = (stage.ROOT / "files/happy.init").read_bytes()
+            first = (stage.ROOT / "check-first-install.sh").read_bytes()
+            for n, m in ((20480, 16384), (20481, 16384), (20480, 16385)):
+                (root / "files/happy.init").write_bytes(init.ljust(n))
+                (root / "check-first-install.sh").write_bytes(first.ljust(m))
+                with mock.patch.object(stage, "ROOT", root):
+                    if n == 20480 and m == 16384:
+                        self.assertTrue(stage.split_reader())
+                    else:
+                        with self.assertRaisesRegex(ValueError, "bounded"):
+                            stage.split_reader()
+
     def test_shared_reader_is_identically_bound_by_both_root_callers(self):
         first = stage.ROOT / "files" / "happy.init"
         second = stage.ROOT / "check-first-install.sh"

@@ -79,13 +79,21 @@ def controller_instance(raw, port, *, split=False):
         raise ValueError("missing exact procd pending indicator")
     running = view["running"]
     dynamic = "pid" if running else "exit_code"
-    exact_object(view, ("running", "command", "user", "group", "term_timeout", dynamic))
+    keys = ("running", "command", "user", "group", "term_timeout", dynamic)
+    attempt = None
+    if split and "data" in view:
+        keys += ("data",)
+        attempt = exact_object(view["data"], ("happy_attempt",))["happy_attempt"]
+        if type(attempt) is not str or not re.fullmatch(
+                r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", attempt):
+            raise ValueError("invalid registration attempt")
+    exact_object(view, keys)
     integer = view[dynamic]
     if (view["command"] != expected or view["user"] != "happy" or view["group"] != "happy"
             or type(view["term_timeout"]) is not int or view["term_timeout"] != 5
             or type(integer) is not int or not int(running) <= integer < 2**32):
         raise ValueError("controller settings differ from the reviewed profile")
-    return ("pending" if running else "stopped"), integer
+    return ("pending" if running else "stopped"), integer, attempt
 
 
 class SingleInput(argparse.Action):

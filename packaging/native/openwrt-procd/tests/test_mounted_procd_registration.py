@@ -65,6 +65,17 @@ start_service
                 refused = self.invoke(before, after, split=requested)
                 self.assertEqual((refused.returncode, refused.stdout), (1, ""))
 
+    def test_explicit_attempt_only_matches_the_same_split_registration(self):
+        data = {"happy_attempt": "11111111-2222-4333-8444-555555555555"}
+        def sample(details):
+            return scope(command=ARGS + ["--require-enrolled-media-root=/mnt/happy-user-files"], data=details)
+        a = sample(data)
+        self.assertEqual(self.invoke(a, a, split=True).returncode, 0)
+        for other in (sample({"happy_attempt": "31111111-2222-4333-8444-555555555555"}),
+                      sample(dict(data, extra=True)), sample({"happy_attempt": "no"})):
+            self.assertEqual(self.invoke(a, other, split=True).returncode, 1)
+        self.assertEqual(self.invoke(scope(data=data), scope(data=data)).returncode, 1)
+
     def test_existing_same_endpoint_without_enrollment_flag_is_not_split_registration(self):
         # Both samples report the same running PID, matching endpoint and
         # daemon command except for the required enrolled-media argument.

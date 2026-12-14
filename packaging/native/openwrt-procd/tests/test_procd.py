@@ -61,9 +61,32 @@ happy_user_disk_custody() {
     [ "$TEST_FILES_DISK" = 0 ] || return "$TEST_FILES_DISK"
     printf '%s\n' "${TEST_FILES_MOUNT_ID:-22} 8:2 /dev/vdb"
 }
+initscript=/etc/init.d/happy
+phase=before
+happy_split_lock() { [ "$TEST_HEALTH_MODE" != no-lock ]; }
+procd_open_service() {
+    [ "$*" = "happy $initscript" ] || return 1
+    [ "$TEST_HEALTH_MODE" != registration-drift ] || TEST_FILES_MOUNT_ID=35
+    phase=prepared
+}
+procd_close_service() {
+    [ "$1" = set ] && [ "$phase" = prepared ] || return 1
+    echo submit
+    phase=sent
+}
+happy_split_identity() {
+    [ "$1" = 147 ] || return 1
+    case "$checks:$TEST_HEALTH_MODE" in
+        1:reused) echo '147 42:121 908';;
+        1:gone) return 1;;
+        *) echo '147 42:119 901';;
+    esac
+}
 procd_open_instance() { printf '%s\n' 'open'; }
 procd_close_instance() { printf '%s\n' 'close'; }
-procd_set_param() { printf 'parameter'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'; }
+procd_set_param() {
+    if [ "$1" = data ]; then recorded=${2#happy_attempt=}; fi
+    printf 'parameter'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'; }
 happy_https_custody() { [ "$1" = "/etc/happy/state" ] || [ "$1" = "/mnt/happy-data/state" ] || return 25; return "$TEST_TLS"; }
 if [ "$TEST_HEALTH_MODE" = check-cli ]; then
     mktemp() {
@@ -114,6 +137,37 @@ happy_probe() {
 }
 checks=0
 timeout() {
+    if [ "$*" = '-k 1 3 ubus call service list {"name":"happy"}' ]; then
+        case "$phase:$TEST_HEALTH_MODE" in
+            before:prior-running|prepared:late-prior) echo '{"happy":{"instances":{"instance1":{"running":true}}}}'; return;;
+            before:stopped) echo '{"happy":{"instances":{}}}'; return;;
+            before:unreadable|prepared:late-failed|sent:lost-read) return 124;;
+            before:malformed) echo '{}{}'; return;;
+            sent:*) ;;
+            *) printf '{\n}\n'; return;;
+        esac
+        nonce=${recorded:-none}
+        pid=147
+        extra=
+        case "$checks:$TEST_HEALTH_MODE" in
+            *:foreign|1:swapped) nonce=11111111-2222-4333-8444-555555555555;;
+            1:new-pid) pid=149;;
+            *:duplicate) extra=',"pid":147';;
+            *:wrong-endpoint) TEST_PORT=17008;;
+            *:unconfirmed) echo '{}'; return;;
+        esac
+        cat <<EOF
+{"happy":{"instances":{"instance1":{
+ "running": true, "pid": $pid,
+ "command": ["\/usr\/sbin\/happy","--data","/mnt/happy-data/state","--listen","127.0.0.1:$TEST_PORT",
+ "--password-policy","/mnt/happy-data/state/password-policy.json","--management-origin","https://127.0.0.1:$TEST_PORT",
+ "--management-tls-input","/mnt/happy-data/state/management-tls.json","--management-trust-ca",
+ "--require-enrolled-media-root=/mnt/happy-user-files"],
+ "term_timeout":5, "data":{"happy_attempt":"$nonce"}, "user":"happy", "group":"happy"$extra
+}}}}
+EOF
+        return
+    fi
     if [ "$TEST_HEALTH_MODE" = check-cli ]; then
         checked_data=/mnt/happy-data/state
         [ "$TEST_STORAGE" != overlay ] || checked_data=/etc/happy/state
@@ -261,6 +315,57 @@ class ProcdContract(unittest.TestCase):
         self.assertNotEqual(late.returncode, 0)
         self.assertEqual(late.stdout.count("open\n"), 1)
 
+    def test_explicit_launch_requires_a_new_matching_registration(self):
+        files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        def launch(mode):
+            return invoke("1", "17007", storage="mounted", transport="https", files_uuid=files,
+                          action="start_split_https", args=(UUID, files, "17007"), health_mode=mode)
+        for mode in ("no-lock", "prior-running", "stopped", "unreadable", "malformed", "late-prior", "late-failed"):
+            with self.subTest(mode=mode):
+                result = launch(mode)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("submit", result.stdout)
+                self.assertNotIn("stop\n", result.stdout)
+                if not mode.startswith("late-"):
+                    self.assertEqual(result.stdout, "")
+        for mode in ("foreign", "swapped", "new-pid", "duplicate", "wrong-endpoint",
+                     "lost-read", "unconfirmed", "reused", "gone", "refused"):
+            with self.subTest(mode=mode):
+                result = launch(mode)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(result.stdout.splitlines().count("submit"), 1)
+        seen = set()
+        for mode in ("", "delayed"):
+            result = launch(mode)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines().count("submit"), 1)
+            nonce, = [x.split("=")[1] for x in result.stdout.splitlines()
+                      if x.startswith("parameter|data|happy_attempt=")]
+            seen.add(nonce)
+        self.assertEqual(len(seen), 2)
+
+    def test_split_process_identity_includes_start_tick_and_executable(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            task = root / "147"
+            task.mkdir()
+            binary = root / "happy"
+            binary.write_bytes(b"fixture")
+            exe = task / "exe"
+            exe.symlink_to(binary)
+            script = SCRIPT.read_text().replace("/proc/$1", str(root) + "/$1")
+            script = script.replace("/usr/sbin/happy", str(binary))
+            def check(tick):
+                (task / "stat").write_text("147 (happy) S " + "0 " * 18 + tick + " 42\n")
+                return subprocess.run(["sh", "-c", script + "\nhappy_split_identity 147 ready"],
+                                      text=True, capture_output=True)
+            self.assertTrue(check("901").stdout.endswith(" 901\n"))
+            self.assertTrue(check("902").stdout.endswith(" 902\n"))
+            self.assertNotEqual(check("?").returncode, 0)
+            exe.unlink()
+            exe.symlink_to(task / "stat")
+            self.assertNotEqual(check("901").returncode, 0)
+
     def test_stop_checks_procd_without_changing_boot_intent(self):
         # Both stock rc.common dispatchers call service_stopped after procd_kill.
         # rc.common 24.10.8 / 25.12.6 defines restart before sourcing
@@ -400,7 +505,7 @@ fi
         self.assertEqual((noop.returncode, noop.stdout), (0, ""), noop.stderr)
 
     def test_restart_keeps_the_pre_stop_plan_or_refuses_without_replacement(self):
-        self.assertLessEqual(SCRIPT.stat().st_size, 16384)
+        self.assertLessEqual(SCRIPT.stat().st_size, 20480)
         def restart(mode="", **overrides):
             options = dict(enabled="1", port="17007", storage="mounted", transport="https",
                            files_uuid="cce37de5-d7af-43c4-a847-bd50537e242d")

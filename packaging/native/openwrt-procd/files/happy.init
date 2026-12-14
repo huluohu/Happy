@@ -3,7 +3,7 @@
 START=95
 STOP=10
 USE_PROCD=1
-unset happy_restart
+unset happy_restart happy_attempt
 EXTRA_COMMANDS='health check_storage check_https start_split_https'
 EXTRA_HELP='        health
         Disabled only; LAYOUT = overlay | APP_UUID [FILES_UUID]
@@ -307,12 +307,91 @@ happy_layout() {
 	happy_service_context plan "$want"
 }
 
+# Both supported rc.common versions source procd.sh before dispatch;
+# procd_lock only logs a failed flock. Verify its actual fd before set.
+happy_split_lock() {
+	local lock=/var/lock/procd_happy.lock ref
+	[ -f "$lock" ] && [ ! -L "$lock" ] && flock -n 1000 &&
+		ref=$(stat -c '%d:%i' "$lock") && [ "$(stat -Lc '%d:%i' /proc/self/fd/1000)" = "$ref" ]
+}
+
+happy_split_query() {
+	timeout -k 1 3 ubus call service list '{"name":"happy"}'
+}
+
+happy_split_clear() {
+	local reply
+	reply=$(happy_split_query) && [ "${#reply}" -le 32768 ] && [ "$(printf %s "$reply" | tr -d ' \t\n\r')" = '{}' ]
+}
+
+happy_split_identity() (
+	local proc=/proc/$1 stamp tick exe
+	stamp=$(stat -c '%d:%i' "$proc") || exit 1
+	tick=$(awk -v pid="$1" '
+		$1 == pid && sub(/^.*\) /,"") && $20 ~ /^[0-9]+$/ { print $20; ok++ }
+		END { exit !(NR == 1 && ok == 1) }
+	' "$proc/stat") || exit 1
+	if [ "$2" = ready ]; then
+		[ "$(readlink "$proc/exe")" = /usr/sbin/happy ] &&
+			exe=$(stat -c '%d:%i' /usr/sbin/happy) &&
+			[ "$(stat -Lc '%d:%i' "$proc/exe")" = "$exe" ] || exit 1
+	fi
+	[ "$(stat -c '%d:%i' "$proc")" = "$stamp" ] && echo "$1 $stamp $tick"
+)
+
+# Match only the stock 24.10.8 / 25.12.6 instance_dump order. No generic
+# JSON coercion: duplicate keys, extra instances or changed argv all fail.
+happy_split_receipt() (
+	local reply pid
+	reply=$(happy_split_query) && [ "${#reply}" -le 32768 ] || exit 1
+	pid=$(printf %s "$reply" | LC_ALL=C awk -v id="$happy_attempt" -v port="$1" '
+		{ raw = raw $0 "\n" }
+		END {
+			n = split(raw, a, "\"")
+			for (i=1; i<=n; i+=2) {
+				if (a[i] ~ /[a-z0-9][ \t\r\n]+[a-z0-9]/) exit 1
+				gsub(/[ \t\r\n]/, "", a[i])
+			}
+			text = a[1]
+			for (i=2; i<=n; i++) text = text "\"" a[i]
+			gsub(/\\\//, "/", text)
+			head = "{\"happy\":{\"instances\":{\"instance1\":{\"running\":true,\"pid\":"
+			pid = substr(text, length(head)+1)
+			sub(/,.*/, "", pid)
+			if (pid !~ /^[1-9][0-9]*$/ || pid+0 < 2 || pid+0 > 4194304) exit 1
+			addr = "127.0.0.1:" port
+			dir = "/mnt/happy-data/state"
+			want = head pid ",\"command\":[\"/usr/sbin/happy\",\"--data\",\"" dir "\",\"--listen\",\"" addr \
+				"\",\"--password-policy\",\"" dir "/password-policy.json\",\"--management-origin\",\"https://" addr \
+				"\",\"--management-tls-input\",\"" dir "/management-tls.json\",\"--management-trust-ca\"," \
+				"\"--require-enrolled-media-root=/mnt/happy-user-files\"],\"term_timeout\":5," \
+				"\"data\":{\"happy_attempt\":\"" id "\"},\"user\":\"happy\",\"group\":\"happy\"}}}}"
+			if (text != want) exit 1
+			print pid
+		}
+	') || exit 1
+	happy_split_identity "$pid" "$2"
+)
+
 start_split_https() {
-	local happy_restart=
+	local happy_restart= happy_attempt before
 	[ $# = 3 ] && happy_valid_uuid "$1" && happy_valid_uuid "$2" &&
 		happy_restart=$(happy_service_context 1 "split $1 $2" &&
 			[ "$port:$management_transport" = "$3:https" ] && echo "$happy_plan") || return 1
-	start
+	happy_timeout && happy_split_lock && happy_split_clear || {
+		h_err 'cannot confirm an empty locked procd service; no start sent'
+		return
+	}
+	happy_attempt=$(cat /proc/sys/kernel/random/uuid) && happy_valid_uuid "$happy_attempt" || return 1
+	# rc.common start closes even a rejected request. Only submit a full
+	# plan and never send an empty replacement on a late refusal.
+	procd_open_service happy "$initscript" && start_service &&
+		happy_split_lock && happy_split_clear && procd_close_service set || return 1
+	before=$(happy_split_receipt "$3" pending) && service_started &&
+		[ "$(happy_split_receipt "$3" ready)" = "$before" ] && happy_same_plan || {
+		h_err 'split registration not confirmed; check status before retrying'
+		return
+	}
 }
 
 check_storage() (
@@ -480,6 +559,9 @@ start_service() {
 	procd_set_param command "$@"
 	procd_set_param user happy
 	procd_set_param group happy
+	if [ -n "${happy_attempt:-}" ]; then
+		procd_set_param data "happy_attempt=$happy_attempt" || return 1
+	fi
 	if [ "$storage:$management_transport" = overlay:http ]; then
 		procd_set_param respawn 3600 5 3
 	fi

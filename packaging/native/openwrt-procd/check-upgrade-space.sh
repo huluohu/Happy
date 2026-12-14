@@ -173,7 +173,7 @@ candidate_metadata="$(
 			split("coreutils-stat coreutils-timeout procd uci ucode ucode-mod-uci", required, " ")
 			for (i in required) expected[required[i]] = 1
 			mode["etc/config/happy"] = "0644"; limit["etc/config/happy"] = 4096
-			mode["etc/init.d/happy"] = "0755"; limit["etc/init.d/happy"] = 16384
+			mode["etc/init.d/happy"] = "0755"; limit["etc/init.d/happy"] = 20480
 			mode["usr/sbin/happy"] = "0755"; limit["usr/sbin/happy"] = 67108864
 			mode["usr/libexec/happy/openwrt-split-uci.uc"] = "0644"
 			limit["usr/libexec/happy/openwrt-split-uci.uc"] = 8192
