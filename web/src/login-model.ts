@@ -1,6 +1,12 @@
 export type AuthMode = "bootstrap-token" | "local-account" | "recovery";
 export function parseAuthMode(value: unknown): AuthMode {
-  if (!value || typeof value !== "object" || Array.isArray(value))
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    !Object.hasOwn(value, "kind") ||
+    Object.keys(value).length !== 1
+  )
     throw new Error("login_unavailable");
   const kind = (value as { kind?: unknown }).kind;
   if (

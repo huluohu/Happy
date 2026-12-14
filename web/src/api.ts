@@ -413,6 +413,7 @@ type StrictManagementProfile = {
     | "deviceIdentity"
     | "docker"
     | "certificateCompare"
+    | "authMode"
     | "runningBuild";
   anonymous?: boolean;
   limit: number;
@@ -587,6 +588,7 @@ function managementErrorCode(
     403: ["forbidden", "origin_denied"],
     405: ["method"],
   };
+  if (profile.kind === "authMode") return "login_unavailable";
   const family =
     profile.kind === "runningBuild"
       ? runningBuild
@@ -1871,10 +1873,12 @@ async function ordinaryJSON<T>(
       strictProfile?.kind === "deviceIdentity" ||
       strictProfile?.kind === "docker" ||
       strictProfile?.kind === "certificateCompare" ||
+      strictProfile?.kind === "authMode" ||
       strictProfile?.kind === "runningBuild"
         ? { mode: "same-origin" as const }
         : {}),
       ...(strictProfile?.kind === "certificateCompare" ||
+      strictProfile?.kind === "authMode" ||
       strictProfile?.kind === "runningBuild"
         ? { cache: "no-store" as const }
         : {}),
@@ -2384,6 +2388,15 @@ export async function api<T>(
   signal?: AbortSignal,
   proof?: "wol-cancel" | "wol-state",
 ): Promise<T> {
+  // Initial setup and a post-enrollment refresh must see a final, direct
+  // mode response before switching the form or offering initialization.
+  if (path === "auth/mode" && body === undefined && !proof)
+    return ordinaryJSON<T>(path, undefined, signal, undefined, {
+      kind: "authMode",
+      anonymous: true,
+      session: "",
+      limit: 512,
+    });
   if (fileNamespace.test(path)) return fileJSON<T>(path, body, signal, proof);
   if (!path.startsWith("wol/") && !proof)
     return ordinaryJSON<T>(path, body, signal);
