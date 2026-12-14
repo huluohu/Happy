@@ -156,8 +156,9 @@ def media_setup(args):
     need(all(fields) and check["H"].fullmatch(args.storage_checker_sha256),
          "require both future paths and the independently approved checker SHA-256")
     data = "/var/lib/happy"
-    roles = [Path(data), Path("/var/lib/happy-native"), Path("/opt/happy"),
-             Path("/etc/systemd/system"), args.directory, args.helper_directory]
+    managed = (Path(data), Path("/var/lib/happy-native"), Path("/opt/happy"),
+               Path("/etc/systemd/system"))
+    roles = [*managed, args.directory, args.helper_directory]
     for raw in (args.media_root, args.owner_input):
         path = Path(raw)
         need(path.anchor == "/" and path != Path("/") and str(path) == raw and ".." not in path.parts
@@ -166,7 +167,10 @@ def media_setup(args):
         need(all(used != path and used not in path.parents and path not in used.parents for used in roles),
              "overlapping proposed paths")
         roles.append(path)
-    need(roles[-1].parent != Path("/"), "owner input needs a private parent")
+    # ABI1 custody requires root ownership of managed ancestors, while
+    # folders-enroll needs the immediate input parent owned by the service UID.
+    need(all(roles[-1].parent not in target.parents for target in managed),
+         "owner input needs a separate service-owned private parent")
     # ABI1 Stage selects releaseId + the first 16 hex digits of the
     # independently approved PRODUCT digest, not the helper or bundle.
     product = getattr(args, args.arch+"_product_sha256")
@@ -311,7 +315,8 @@ def parse(argv):
             parser.add_argument("--media-root", action=Once,
                                 help="future separate mounted-media-v1 filesystem; requires both options below")
             parser.add_argument("--owner-input", action=Once,
-                                help="future private JSON path only, never the password; printed, not opened")
+                                help="future JSON file in a separate service-owned 0700 directory, "
+                                     "not directly in a root-owned system directory; printed, not opened; never the password")
             parser.add_argument("--storage-checker-sha256", action=Once,
                                 help="independent SHA-256 of the approved scripts/check-native-storage-layout.py")
         return parser.parse_args(argv[1:])

@@ -402,6 +402,26 @@ for arch in (["amd64"] if "--linux-amd64" in sys.argv else ["amd64","arm64"]):
                     self.assertIs(setup[key], False)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux helper review")
+    def test_review_install_owner_parent_cannot_be_an_abi1_root_ancestor(self):
+        checker = (HERE/"check-native-storage-layout.py").read_bytes()
+        for arch in ("amd64", "arm64"):
+            self.make(arch, checker=checker)
+        flags = ["--media-root=/future-files", "--storage-checker-sha256="+digest(checker)]
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp).resolve()
+            self.stage(dest, "amd64", success=True)
+            for parent in ("/", "/var", "/var/lib", "/opt", "/etc", "/etc/systemd"):
+                with self.subTest(parent=parent):
+                    owner = str(Path(parent)/"owner.json")
+                    self.review(dest, "amd64", *flags, "--owner-input="+owner)
+            # A separate service-owned 0700 child can satisfy both contracts.
+            for parent in ("/var/lib/happy-input", "/opt/private", "/etc/systemd/owner-input"):
+                with self.subTest(parent=parent):
+                    owner = parent+"/owner.json"
+                    report = self.review(dest, "amd64", *flags, "--owner-input="+owner, success=True)
+                    self.assertIn(owner, report["mountedMediaSetup"]["ownerEnrollmentArgv"])
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux helper review")
     def test_review_install_media_requires_matching_checker_and_separate_paths(self):
         checker = (HERE/"check-native-storage-layout.py").read_bytes()
         flags = ["--media-root=/future-files", "--owner-input=/future-private/owner.json",
