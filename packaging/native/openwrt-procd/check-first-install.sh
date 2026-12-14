@@ -65,7 +65,6 @@ account_custody() {
 		END {exit !(names==1 && good==1 && uids==1 && gids==1)}
 	' "$3" || return 1
 	awk -F: -v gid="$groupid" '
-		# Include initgroups memberships.
 		$1 != "happy" && NF==4 && ("," $4 ",") ~ /,happy,/ { extras++ }
 		$3 ~ /^[0-9]+$/ && $3+0 == gid+0 { gids++ }
 		$1 == "happy" {
@@ -150,7 +149,6 @@ verify_stock_package_arch() (
 
 lower_uuid() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
 
-# Pin helper and config via FDs.
 happy_split_uci() (
 	local helper=/usr/libexec/happy/openwrt-split-uci.uc config=/etc/config/happy
 	local shape='%u:%g:%a:%h:%d:%i:%s:%Y:%Z' dir helper_id config_id digest projection
@@ -236,7 +234,8 @@ restored_files() (
 		[ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ] &&
 			[ "$(stat -c '%u:%g:%a:%h' "$f")" = "$3:$4:600:1" ] || exit 1
 	done
-	[ "$(stat -c %s "$reg")" -le 4096 ] || exit 1
+	[ "$(stat -c %s "$reg")" -le 4096 ] &&
+		[ "$(stat -c %s "$dir/index.json")" -le 2097152 ] || exit 1
 	stat -c '%u:%g:%a:%h:%d:%i:%s:%Y:%Z' "$dir" "$reg" "$dir/index.json"
 )
 

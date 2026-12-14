@@ -13,7 +13,7 @@ MAIN = 'if [ "${1:-}" = --verify-split-recovery ]; then'
 
 class RestoreStatePreflightTests(unittest.TestCase):
     def invoke(self, fault=None, recover=True, remount=None, late_block=None, elf=None, arch="aarch64", strict=False,
-               registration_bytes=None):
+               registration_bytes=None, index_bytes=None):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             state = root / "mnt/happy-data/state"
@@ -55,6 +55,9 @@ class RestoreStatePreflightTests(unittest.TestCase):
                 media.mkdir(mode=0o700)
                 registration.write_bytes(registration_body)
                 index.write_bytes(b"opaque fixture index")
+                if index_bytes is not None:
+                    with index.open("r+b") as stream:
+                        stream.truncate(index_bytes)
                 registration.chmod(0o600)
                 index.chmod(0o600)
             if fault == "old-registration":
@@ -240,7 +243,10 @@ stat() {
                                   input=source, text=True, capture_output=True)
 
             if strict:
-                self.assertEqual(index.read_bytes(), b"opaque fixture index")
+                expected = b"opaque fixture index"
+                if index_bytes is not None:
+                    expected = expected[:index_bytes].ljust(index_bytes, b"\0")
+                self.assertEqual(index.read_bytes(), expected)
                 self.assertEqual(registration.read_bytes(), registration_body)
                 self.assertEqual(config.read_bytes(), prepared.stdout + (b"\n" if fault == "other-copy" else b""))
             return result
@@ -324,6 +330,20 @@ stat() {
                         result = self.invoke(arch=arch, strict=strict, elf="exact" if strict else None,
                                              registration_bytes=size)
                         if size == 4096:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            self.assertIn("split-recovery", result.stdout)
+                        else:
+                            self.assertEqual((result.returncode, result.stdout), (1, ""))
+                            self.assertIn("restored file library", result.stderr)
+
+    def test_recovery_checks_index_size_like_procd_before_start(self):
+        for arch in ("x86_64", "aarch64"):
+            for strict in (False, True):
+                for size in (0, 2097152, 2097153):
+                    with self.subTest(arch=arch, strict=strict, size=size):
+                        result = self.invoke(arch=arch, strict=strict, elf="exact" if strict else None,
+                                             index_bytes=size)
+                        if size == 2097152:
                             self.assertEqual(result.returncode, 0, result.stderr)
                             self.assertIn("split-recovery", result.stdout)
                         else:
