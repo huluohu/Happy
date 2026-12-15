@@ -31,7 +31,7 @@
 
 ### Docker 快速启动
 
-在 Linux 上使用 Docker Engine 28.0 或更新版本及 Compose v2，从完整源码目录启动：
+已有[预构建镜像归档](docs/docker-prebuilt.md)？请直接离线加载，不用构建。以下仅用于 Linux 上从完整源码全新安装（Docker Engine 28.0+、Compose v2.24.4+，默认单卷）：
 
 ```sh
 docker compose build

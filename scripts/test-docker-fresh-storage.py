@@ -141,7 +141,7 @@ class FreshProject(unittest.TestCase):
                     self.run_case("next", token=proof, selection=picked)
 
     def test_guide_guards_actual_import_and_preserves_input(self):
-        guide = (Path(__file__).resolve().parents[1] / "docs/docker.md").read_text()
+        guide = (Path(__file__).resolve().parents[1] / "docs/docker-advanced.md").read_text()
         start = "_happy_split_checked() ("
         wrapper = start + guide.split(start, 1)[1].split("\nhappy_split_prepare\n```", 1)[0]
         for name in ("management-tls.json", "management-ca.pem"):
@@ -233,7 +233,7 @@ class FreshProject(unittest.TestCase):
         import sys
         import tempfile
         root = Path(__file__).resolve().parents[1]
-        guide = (root / "docs/docker.md").read_text()
+        guide = (root / "docs/docker-advanced.md").read_text()
         start = "_happy_split_checked() ("
         wrapper = start + guide.split(start, 1)[1].split("\nhappy_split_prepare\n```", 1)[0]
         script = wrapper + r"""
