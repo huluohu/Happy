@@ -109,6 +109,10 @@ parse_openwrt_release() {
 
 same_fd() { [ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ]; }
 
+same_file() {
+	same_fd && [ ! -L "$1" ] && [ "$(stat -c "$shape" "$1")" = "$before" ]
+}
+
 stock_header() {
 	[ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || exit 1
 	shape='%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
@@ -116,11 +120,15 @@ stock_header() {
 	case "$before" in 'regular file:0:0:644:1:'*|'regular file:0:0:444:1:'*|'regular file:0:0:600:1:'*|'regular file:0:0:400:1:'*) ;; *) exit 1 ;; esac
 }
 
+stock_dir() {
+	[ -d "$1" ] && [ ! -L "$1" ] || exit 1
+	case "$(stat -c '%u:%g:%a' "$1")" in 0:0:755|0:0:750|0:0:711|0:0:700) ;; *) exit 1;; esac
+}
+
 read_stock_release() (
 	file=/etc/openwrt_release
 	for dir in / /etc; do
-		[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
-		case "$(stat -c '%u:%g:%a' "$dir")" in 0:0:755|0:0:750|0:0:711|0:0:700) ;; *) exit 1 ;; esac
+		stock_dir "$dir"
 	done
 	stock_header || exit 1
 	bytes=${before##*:}
@@ -129,24 +137,21 @@ read_stock_release() (
 	exec 3< "$file"
 	same_fd || exit 1
 	fields=$(parse_openwrt_release <&3) || exit 1
-	same_fd || exit 1
-	[ ! -L "$file" ] && [ "$(stat -c "$shape" "$file")" = "$before" ] || exit 1
+	same_file "$file" || exit 1
 	printf '%s\n' "$fields"
 )
 
 verify_stock_package_arch() (
 	file=/etc/apk/arch
 	for dir in / /etc /etc/apk; do
-		[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
-		case "$(stat -c '%u:%g:%a' "$dir")" in 0:0:755|0:0:750|0:0:711|0:0:700) ;; *) exit 1 ;; esac
+		stock_dir "$dir"
 	done
 	stock_header || exit 1
 	[ "${before##*:}" = "$(( ${#1} + 1 ))" ] || exit 1
 	exec 3< "$file"
 	same_fd || exit 1
 	printf '%s\n' "$1" | cmp -s - /proc/self/fd/3 || exit 1
-	same_fd &&
-		[ ! -L "$file" ] && [ "$(stat -c "$shape" "$file")" = "$before" ]
+	same_file "$file"
 )
 
 lower_uuid() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
@@ -195,8 +200,7 @@ receipt() (
 	exec 3<"$file"
 	same_fd &&
 	recovery_config "$1" "$2" && sum=$(sha256sum <&3) &&
-	same_fd &&
-	[ "$(stat -c "$shape" "$file")" = "$before" ] || exit 1
+	same_file "$file" || exit 1
 	sum=${sum%% *}
 	[ "${pin:-$sum}" = "$sum" ] && echo "$sum"
 )
@@ -223,9 +227,7 @@ enrollment_ok() (
 	exec 3< "$marker"
 	same_fd || exit 1
 	printf 'happy-identity-required-v1\n' | cmp -s - /proc/self/fd/3 || exit 1
-	same_fd &&
-		[ ! -L "$marker" ] && [ "$(stat -c "$shape" "$marker")" = "$before" ] &&
-		absent "$pending"
+	same_file "$marker" && absent "$pending"
 )
 
 restored_files() (
@@ -249,9 +251,16 @@ elf_stamp() (
 	done
 	s=$(stat -c "$fmt" "$f") || exit 1
 	case "$s" in 0:0:755:1:*) ;; *) exit 1;; esac
-	[ "${s##*:}" -gt 0 ] && [ "${s##*:}" -le 67108864 ] || exit 1
+	[ "${s##*:}" -ge 64 ] && [ "${s##*:}" -le 67108864 ] || exit 1
 	exec 3<"$f"
 	[ "$(stat -Lc "$fmt" "$fd")" = "$s" ] || exit 1
+	# ELF64 LE, ET_EXEC, machine, v1.
+	want=$(printf '\177ELF\002\001\001\002\000%b\000\001\000\000\000' "$em" | sha256sum) || exit 1
+	got=$({
+		dd if="$fd" bs=1 count=7 2>/dev/null || echo error
+		dd if="$fd" bs=1 skip=16 count=8 2>/dev/null || echo error
+	} | sha256sum) || exit 1
+	[ "$got" = "$want" ] || exit 1
 	h=$(timeout -k 1 8 sha256sum "$fd") || exit 1
 	[ "${h%% *}" = "$1" ] && [ "$(stat -Lc "$fmt" "$fd")" = "$s" ] &&
 	[ "$(stat -c "$fmt" "$f")" = "$s" ] || exit 1
@@ -279,14 +288,14 @@ fi
 [ "$#" = 2 ] || [ -n "$elf" ] || refuse 'usage: check-first-install.sh [--verify-split-recovery] APP_EXT4_UUID USER_FILES_EXT4_UUID'
 [ "$(id -u)" = 0 ] || refuse 'run as the authorized administrator'
 command -v stat >/dev/null || refuse 'install the original coreutils-stat package'
-release=$(read_stock_release) || refuse 'cannot establish protected literal stock release metadata'
+release=$(read_stock_release) || refuse 'invalid stock release metadata'
 compiled_arch=$(apk --network=no --print-arch) || refuse 'cannot read compiled stock APK architecture'
 case "$release:$(uname -m):$compiled_arch" in
-	25.12.6:x86/64:x86_64:x86_64:x86_64) abi=x86_64 ;;
-	25.12.6:armsr/armv8:aarch64_generic:aarch64:aarch64) abi=aarch64_generic ;;
+	25.12.6:x86/64:x86_64:x86_64:x86_64) abi=x86_64; em='\0076' ;;
+	25.12.6:armsr/armv8:aarch64_generic:aarch64:aarch64) abi=aarch64_generic; em='\0267' ;;
 	*) refuse 'unsupported firmware target or APK architecture' ;;
 esac
-verify_stock_package_arch "$abi" || refuse 'cannot establish protected stock APK package architecture'
+verify_stock_package_arch "$abi" || refuse 'invalid stock APK architecture'
 app=/mnt/happy-data; state=$app/state; files=/mnt/happy-user-files
 valid_uuid "$1" && valid_uuid "$2" || refuse 'two valid independently approved ext4 UUIDs are required'
 [ "$(lower_uuid "$1")" != "$(lower_uuid "$2")" ] || refuse 'data and user-files UUIDs must differ'
@@ -297,7 +306,7 @@ timeout -k 1 1 /bin/sh -c : >/dev/null 2>&1 || refuse 'working coreutils-timeout
 [ -x /sbin/block ] || refuse 'install the original target block-mount package'
 [ -f /usr/sbin/happy ] && [ ! -L /usr/sbin/happy ] && [ -x /usr/sbin/happy ] || refuse 'missing installed Happy binary'
 [ "$(stat -c '%u:%g:%a' /usr/sbin/happy)" = 0:0:755 ] || refuse 'invalid installed Happy binary ownership'
-[ -z "$elf" ] || elf_before=$(elf_stamp "$elf") || refuse 'installed Happy differs from approved ELF'
+[ -z "$elf" ] || elf_before=$(elf_stamp "$elf") || refuse 'installed Happy differs from approved ELF or target'
 if [ "$check_mode" = split-recovery ]; then
 	uci_id=$(receipt "$1" "$2") || refuse 'restored UCI does not match approval'
 else

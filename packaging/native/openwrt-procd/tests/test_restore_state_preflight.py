@@ -32,7 +32,15 @@ class RestoreStatePreflightTests(unittest.TestCase):
             config.chmod(0o600)
             executable = root / "usr/sbin/happy"
             executable.parent.mkdir(parents=True)
-            elf_payload = fixture_elf(62 if arch == "x86_64" else 183)
+            machine = 62 if arch == "x86_64" else 183
+            if fault == "opposite-elf":
+                machine = 183 if machine == 62 else 62
+            elf_payload = fixture_elf(machine)
+            if fault == "short-elf":
+                elf_payload = elf_payload[:24]
+            if fault in ("elf-class", "elf-endian", "elf-type", "elf-version"):
+                pos = {"elf-class": 4, "elf-endian": 5, "elf-type": 16, "elf-version": 20}[fault]
+                elf_payload = elf_payload[:pos]+b"\0"+elf_payload[pos+1:]
             executable.write_bytes(elf_payload)
             executable.chmod(0o755)
             block = root / "sbin/block"
@@ -292,6 +300,21 @@ stat() {
                 self.assertEqual(registration.read_bytes(), registration_body)
                 self.assertEqual(config.read_bytes(), prepared.stdout + (b"\n" if fault == "other-copy" else b""))
             return result
+
+    def test_matching_pin_from_another_apk_is_not_target_approval(self):
+        # Keep the hash exactly right for the supplied file, including the
+        # opposite target. Firmware, kernel and apk architecture stay fixed.
+        for arch in ("x86_64", "aarch64"):
+            for restore in (False, True):
+                for fault in (None, "opposite-elf", "short-elf", "elf-class", "elf-endian", "elf-type", "elf-version"):
+                    with self.subTest(arch=arch, restore=restore, fault=fault):
+                        got = self.invoke(fault, recover=restore, strict=restore, arch=arch, elf="exact")
+                        if fault is None:
+                            self.assertEqual(got.returncode, 0, got.stderr)
+                            self.assertIn("approved ELF" if not restore else "ELF match", got.stdout)
+                        else:
+                            self.assertEqual((got.returncode, got.stdout), (1, ""), got.stdout)
+                            self.assertIn("installed Happy differs", got.stderr)
 
     def test_final_elf_read_cannot_mask_changed_device_or_uuid_on_same_mount(self):
         for arch in ("x86_64", "aarch64"):
