@@ -12,6 +12,8 @@
 
 ## 先预演，再发布
 
+先确定准备发布的提交。不要给提交消息带 `[skip ci]`、`[skip actions]` 或 `skip-checks: true` 等[跳过指令](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs)的提交打发布标签；它们可能抑制标签的 `push` 工作流。手动预演仍可运行并给出警告。应先选择不带指令的、已经审核的默认分支提交，再对该提交预演、审批，最后由获准发布者向同一提交推送一个未使用的受保护标签。不要移动或重建已有标签，也不要用另一项 GitHub Actions 作业的默认 `GITHUB_TOKEN` 推送该标签：这类推送[不会启动新的工作流](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)。
+
 在 **Actions → Happy release → Run workflow** 选择默认分支，输入如 `v1.2.3`。每段最多四位，不能带前导零，数字与点合计最多十个字符，不接受全零、后缀或分支名。预演不调用发布步骤。检查本次运行中的 `happy-nas-…` 审核材料和 `happy-downloads-…` 下载集合；若 NAS 审批尚未齐备，预演包可以不含相应平台，`release.json` 标为 `dry-run`，OpenWrt 未签名。不能把预演成功当作已发布。
 
 正式发布所需的本次运行工件请求保留 35 天，以覆盖环境审批；预演保留期不变。发布前请核对仓库及上级组织或企业的 GitHub Actions 工件保留上限至少为 35 天。该设置只影响新工件，不会延长已上传的工件；工件已过期时，不能换用其他运行的工件继续审批或发布。

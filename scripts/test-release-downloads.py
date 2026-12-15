@@ -100,6 +100,35 @@ class RetryContract(unittest.TestCase):
         self.assertIn("id: feed_plan",collect)
         self.assertIn("needs.collect.result == 'success'",draft.split("\n  publish:\n",1)[0])
 
+    def test_preview_warns_if_the_exact_commit_may_skip_tag_actions(self):
+        import textwrap
+        name = "Check whether this commit can skip the tag workflow"
+        self.assertIn("- name: " + name, self.workflow)
+        gate = self.workflow.split(name+"\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", gate)
+        command = textwrap.dedent(gate.split("run: |\n", 1)[1])
+        shell = ('git() { if [[ "$1" == "show" ]]; then '
+                 '[[ "${@: -1}" == "$GITHUB_SHA" ]] || return 9; '
+                 'printf "%s\\n" "$TEST_COMMIT_MESSAGE"; else command git "$@"; fi; }\n'+command)
+        cases = [
+            ("Release candidate", False),
+            ("Work in progress [skip ci]", True),
+            ("Maintenance [ci skip]", True),
+            ("Draft [no ci]", True),
+            ("Source only [skip actions]", True),
+            ("Source only [actions skip]", True),
+            ("Title\n\nOther: ok\nskip-checks: true", True),
+            ("Title\n\nskip-checks: false", False),
+            ("Title\n\nExample skip-checks: true in prose.", False),
+        ]
+        for message, should_warn in cases:
+            with self.subTest(message=message):
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", shell],
+                                      env={**os.environ, "GITHUB_SHA": "9"*40, "TEST_COMMIT_MESSAGE": message},
+                                      check=True, capture_output=True, text=True)
+                self.assertEqual("::warning title=Tag release may be skipped::" in result.stdout, should_warn)
+                self.assertNotIn(message, result.stdout)
+
     def test_native_consumers_share_one_producer_without_waiting_for_nas(self):
         import re
         def jobs(yaml):

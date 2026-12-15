@@ -55,6 +55,21 @@ jobs:
             : "${HUB:?Set DOCKERHUB_REPOSITORY}"
             : "${NAS:?Set HAPPY_NAS_APPROVALS; see docs/nas-release.md}"
           fi
+      - name: Check whether this commit can skip the tag workflow
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          message=$(git show --no-notes --no-show-signature -s --format=%B "$GITHUB_SHA")
+          skips=false
+          case "$message" in
+            *'[skip ci]'*|*'[ci skip]'*|*'[no ci]'*|*'[skip actions]'*|*'[actions skip]'*) skips=true ;;
+            *)
+              trailers=$(printf '%s\n' "$message" | git -c trailer.separators=: interpret-trailers --parse)
+              if grep -Eq '^skip-checks:[[:blank:]]*true[[:blank:]]*$' <<< "$trailers"; then skips=true; fi
+              ;;
+          esac
+          if [ "$skips" = true ]; then
+            echo '::warning title=Tag release may be skipped::Preview will continue. Use a reviewed default-branch commit without a GitHub skip directive, then preview and approve that exact commit before tagging.'
+          fi
       - name: Exercise selected HTTPS release and review contracts
         if: steps.plan.outputs.https == 'on'
         run: /usr/bin/python3 -IBS scripts/test-release-linux-https.py
