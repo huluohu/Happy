@@ -1,4 +1,5 @@
 """Exercise Happy's real USTAR packer in memory, without vendor software."""
+from contextlib import nullcontext
 import gzip
 import hashlib
 import importlib.util
@@ -26,7 +27,12 @@ def fixture(arch="x86_64", actor=False, mode=0o755):
         files[arch+"/bin/happy-qnap-owned-start"] = b"owned actor helper"
     roster = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
     dest = io.BytesIO()
-    original = tarfile.open
+    target = Path("owned.data.tar.gz")
+
+    def output(path, mode, *, opener):
+        if path != target or mode != "xb" or not callable(opener):
+            raise AssertionError("expected an exclusive output file")
+        return nullcontext(dest)
 
     def stat(path):
         if path.name == "happy":
@@ -35,8 +41,8 @@ def fixture(arch="x86_64", actor=False, mode=0o755):
 
     with patch.object(builder.qdk, "read_regular", side_effect=lambda p, *_: files[str(p)]), \
             patch.object(Path, "stat", stat), \
-            patch.object(tarfile, "open", lambda _, mode, **kw: original(fileobj=dest, mode=mode, **kw)):
-        builder.pack_data(Path("."), roster, arch, None)
+            patch.object(builder, "open", output, create=True):
+        builder.pack_data(Path("."), roster, arch, target)
     return dest.getvalue(), roster
 
 
