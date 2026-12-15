@@ -921,8 +921,15 @@ func TestReserveStopExecutesAll128Transitions(t *testing.T) {
 			l.Close()
 		}
 	})
+	// Reserve admission counts prior versions, not the number of services
+	// they contain. Keep distinct historical snapshots without cloning a
+	// triangular duplicate of the live fixture on every stop under -race.
 	for i := 0; i < 128; i++ {
-		s.Snapshots = append(s.Snapshots, ConfigSnapshot{Version: uint64(i), Services: append([]Spec{}, s.Services[:i]...)})
+		history := []Spec{}
+		if i > 0 {
+			history = append(history, copySpec(s.Services[i-1]))
+		}
+		s.Snapshots = append(s.Snapshots, ConfigSnapshot{Version: uint64(i), Services: history})
 	}
 	path := filepath.Join(t.TempDir(), "state.json")
 	if err := save(path, s); err != nil {

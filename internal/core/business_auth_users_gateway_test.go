@@ -74,6 +74,12 @@ func usersTLSRejectProofs(t *testing.T, v *visitorReturnGatewayFixture, old []us
 // cancellation and actual product transfer leases are independent barriers.
 func usersTLSActiveTransfers(t *testing.T, v *visitorReturnGatewayFixture, clients []*http.Client) func() {
 	t.Helper()
+	ended, _ := usersTLSActiveTransferLeases(t, v, clients)
+	return ended
+}
+
+func usersTLSActiveTransferLeases(t *testing.T, v *visitorReturnGatewayFixture, clients []*http.Client) (func(), []*httpTransferLease) {
+	t.Helper()
 	entered, cancelled := make(chan struct{}, 2), make(chan struct{}, 2)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/stream" {
@@ -154,7 +160,7 @@ func usersTLSActiveTransfers(t *testing.T, v *visitorReturnGatewayFixture, clien
 				t.Fatal("old upstream request was not cancelled")
 			}
 		}
-	}
+	}, leases
 }
 
 // Removing one runtime-close call or keeping one old session/challenge/return
@@ -456,7 +462,7 @@ func TestBusinessAuthUsersReplacementPrewriteExpiryPreservesAuthority(t *testing
 	v := usersTLSFixture(t, "single", "session")
 	independent := v.independent(t)
 	clients := usersTLSSessions(t, v)
-	ended := usersTLSActiveTransfers(t, v, clients)
+	ended, leases := usersTLSActiveTransferLeases(t, v, clients)
 	old := v.g.businessAuthRuntimes[v.s.Name]
 	plan := userPlan(t, v.g, v.p, v.s, []BusinessAuthUserInput{{"next-first", usersSecret}, {"next-second", secondUsersSecret}})
 	before, e := os.ReadFile(v.g.path)
@@ -489,10 +495,26 @@ func TestBusinessAuthUsersReplacementPrewriteExpiryPreservesAuthority(t *testing
 	f := v.g.forwards[v.s.Name]
 	v.g.mu.Unlock()
 	f.mu.Lock()
-	live := len(f.httpTransfers)
+	// The verification GETs above can still be retiring their own leases.
+	// Check the two original blocked streams rather than counting all requests.
+	live := true
+	for _, lease := range leases {
+		if _, present := f.httpTransfers[lease]; !present {
+			live = false
+		}
+	}
 	f.mu.Unlock()
-	if live != 2 {
-		t.Fatal("pre-write rejection stopped active transfers", live)
+	if !live {
+		t.Fatal("pre-write rejection lost an original active transfer")
+	}
+	for _, lease := range leases {
+		lease.connection.mu.Lock()
+		active := lease.requestActive && !lease.ending && lease.parent.Err() == nil &&
+			lease.reason == "" && !lease.connection.closed && lease.connection.current == lease
+		lease.connection.mu.Unlock()
+		if !active {
+			t.Fatal("pre-write rejection cancelled an original active transfer")
+		}
 	}
 	independent()
 	v.g.Close()
