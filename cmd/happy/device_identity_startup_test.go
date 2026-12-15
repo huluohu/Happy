@@ -79,7 +79,9 @@ func deviceCLIReject(t *testing.T, args []string, want string) {
 }
 
 func TestDeviceAuthorizationCLIRejectsBareBoolTrailingValue(t *testing.T) {
-	deviceCLIReject(t, []string{"--management-origin=https://localhost:16666", "--management-tls-input=must-not-open", "--passkey-origin=https://localhost:16666", "--passkey-rp-id=localhost", "--device-authorization", "false"}, "device_authorization_configuration_invalid")
+	// The common argument gate rejects the trailing positional value before
+	// device-specific checks, storage admission, or TLS loading.
+	deviceCLIReject(t, []string{"--management-origin=https://localhost:16666", "--management-tls-input=must-not-open", "--passkey-origin=https://localhost:16666", "--passkey-rp-id=localhost", "--device-authorization", "false"}, "invalid_service_storage_arguments")
 }
 func TestDeviceAuthorizationNativeBootstrapDoesNotMintCredential(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private-state")

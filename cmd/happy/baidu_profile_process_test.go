@@ -365,7 +365,16 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 				setup(mode, custody, "review-required", true)
 				// Deliberately leave it pending. No finish call with a code.
 			} else {
-				call("POST", base+"disconnect", "{}", 200)
+				// A pending startup grant has no connected revision to approve.
+				// Keep it pending for the process restart instead of revoking
+				// another view's lease through the original unreviewed wire.
+				raw := call("POST", base+"disconnect", "{}", 409)
+				var refusal map[string]string
+				if json.Unmarshal([]byte(raw), &refusal) != nil || len(refusal) != 1 ||
+					refusal["code"] != "baidu_disconnect_review_required" {
+					t.Fatal("pending grant did not refuse unreviewed disconnect")
+				}
+				setup(mode, custody, "pending", true)
 			}
 		} else {
 			call("POST", base+"directory/finish", "{}", 409)
