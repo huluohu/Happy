@@ -110,6 +110,17 @@ def match_receipt(root, name, expected):
     require(files == expected["files"], "Artifact bytes changed: "+name)
 
 
+def nas_plan(identity, raw):
+    # This is the public repository variable only. The producer still checks
+    # artifact bytes against independent approvals and its pinned tool hashes.
+    builder = runpy.run_path(str(Path(__file__).with_name("build-release-nas.py")))
+    config = builder["approvals"](raw, identity["version"], identity)
+    missing = sorted({"dsm", "vendor", "qnap", "fnos"} - config.keys())
+    require(not missing, "HAPPY_NAS_APPROVALS missing: " + ", ".join(missing) + "; see docs/nas-release.md")
+    for pin in (builder["FNPACK"], builder["QDK"]["QDK_ASSET_SHA256"]):
+        require(isinstance(pin, str) and SHA.fullmatch(pin), "Missing NAS producer tool SHA-256 pin")
+
+
 def stcp_plan(identity, selection):
     if not selection:
         return "off"
@@ -426,6 +437,7 @@ def main():
         if e["GITHUB_EVENT_NAME"] == "push":
             require(e.get("EVENT_CREATED") == "true" and e.get("EVENT_DELETED") == "false",
                     "Only a newly created protected tag can publish")
+            nas_plan(identity, e.get("NAS", ""))
             remote_guard(identity)
             subprocess.run(["git","merge-base","--is-ancestor","HEAD","refs/remotes/origin/"+e["DEFAULT_BRANCH"]], check=True)
         else:

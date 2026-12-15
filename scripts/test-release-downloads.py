@@ -15,6 +15,62 @@ m = runpy.run_path(str(Path(__file__).with_name("release-downloads.py")))
 ops = m["publish_assets"].__globals__
 
 
+class NASPlan(unittest.TestCase):
+    identity = dict(version="v1.2.3", sourceCommit="a"*40, sourceTree="b"*40)
+    config = dict(version="v1.2.3", source="a"*40, dsmBuild=1,
+                  dsm=dict(amd64="1"*64, arm64="2"*64),
+                  vendor=dict(repo="owner/hooks", commit="b"*40, minimumQTS="5.1.0"),
+                  qnap=dict(x86_64="3"*64, arm_64="4"*64, lifecycleReviewed=True),
+                  fnos=dict(archive="5"*64, small="6"*64, large="7"*64, allowUnsigned=True,
+                            fnpackURL="https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64"))
+
+    def validate(self, raw, publish, reject=False):
+        with TemporaryDirectory() as temp:
+            output = Path(temp)/"plan"
+            env = dict(RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output), DEFAULT_BRANCH="main",
+                       GITHUB_EVENT_NAME="push" if publish else "workflow_dispatch",
+                       GITHUB_REF="refs/heads/main", EVENT_CREATED="true", EVENT_DELETED="false",
+                       HUB="owner/happy", NAS=raw)
+            with patch.dict(os.environ, env, clear=True), patch("sys.argv", ["release", "validate", "v1.2.3"]), \
+                    patch.dict(ops, source=lambda tag: self.identity, remote_guard=lambda _: None), \
+                    patch("subprocess.run") as git:
+                if reject:
+                    with self.assertRaises(ValueError):
+                        m["main"]()
+                    git.assert_not_called()
+                    self.assertFalse(output.exists())
+                else:
+                    m["main"]()
+                    self.assertEqual(output.read_text(), "version=v1.2.3\nstcp=off\n" + ("hub=owner/happy\n" if publish else ""))
+
+    def test_approved_tag_and_partial_or_empty_preview(self):
+        self.validate("", False)
+        self.validate(json.dumps({k:self.config[k] for k in ("version","source","dsmBuild")}), False)
+        self.validate(json.dumps(self.config), True)
+        self.validate(json.dumps(dict(self.config, dsmReadback="staged-media-v2-read-only")), True)
+
+    def test_require_both_producer_tool_pins(self):
+        builder = runpy.run_path(str(Path(__file__).with_name("build-release-nas.py")))
+        for change in (dict(FNPACK=""), dict(QDK={"QDK_ASSET_SHA256": None})):
+            with self.subTest(change=change), patch("runpy.run_path", return_value=builder | change):
+                with self.assertRaisesRegex(ValueError, "tool SHA-256"):
+                    m["nas_plan"](self.identity, json.dumps(self.config))
+
+    def test_reject_before_tag_builds(self):
+        c = self.config
+        for key in ("dsm", "vendor", "qnap", "fnos"):
+            with self.subTest(missing=key):
+                self.validate(json.dumps({k:v for k,v in c.items() if k != key}), True, True)
+        for change in (dict(source="f"*40), dict(version="v1.2.4"), dict(dsmBuild=True),
+                       dict(dsm={"amd64":"1"*64}), dict(qnap=dict(c["qnap"], lifecycleReviewed=False)),
+                       dict(fnos=dict(c["fnos"], allowUnsigned=False)), dict(fnos=dict(c["fnos"], fnpackURL="http://example.org"))):
+            with self.subTest(change=change):
+                self.validate(json.dumps(c | change), True, True)
+        for raw in ("", "{", '{"source":"bad",' + json.dumps(c)[1:]):
+            with self.subTest(raw=raw):
+                self.validate(raw, True, True)
+
+
 class RetryContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
