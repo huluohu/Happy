@@ -37,6 +37,62 @@ class Foreground(unittest.TestCase):
             self.assertEqual(run.stdout, b"")
         return run.stdout
 
+    def test_detached_inputs_across_first_start_and_reboot(self):
+        self.stage(self.args("x86_64"))
+        out = self.f.root/"x86_64"
+        fixture = review.StartReview()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        app = self.f.root/"app"
+        work = self.f.root/"app-review"
+        app.mkdir()
+        work.mkdir()
+        fixture.roots[1]["Path"] = str(app)
+        common = fixture.common + ["--project-kind", "foreground"]
+        common[common.index("--app")+1] = str(app)
+        marker = work/"source.json"
+        marker.write_bytes((out/"Happy/share/source.json").read_bytes())
+
+        def use(key, path):
+            common[common.index("--"+key)+1] = str(path)
+            common[common.index("--"+key+"-sha256")+1] = review.fixture.digest(path.read_bytes())
+
+        use("project-review", out/"foreground.json")
+        use("source-marker", marker)
+        fixture.obs.write_bytes(fixture.observed())
+        use("observation", fixture.obs)
+        owner = self.cli("owner", *common)
+        fixture.owner.write_bytes(owner)
+        owner_pin = review.fixture.digest(owner)
+        actor_args = ["--owner-review", str(fixture.owner), "--owner-review-sha256", owner_pin]
+        actor = self.cli("actor", *common, *actor_args)
+        actor_file = work/"actor.json"
+        actor_file.write_bytes(actor)
+        next_boot = common.copy()
+        next_obs = work/"new-observation"
+        fixture.identity["boot"] = "b"*8+"-1234-1234-1234-"+"b"*12
+        next_obs.write_bytes(fixture.observed())
+        next_boot[next_boot.index("--observation")+1] = str(next_obs)
+        next_boot[next_boot.index("--observation-sha256")+1] = review.fixture.digest(next_obs.read_bytes())
+        reboot = ["after-reboot", *next_boot, "--prior-owner", str(fixture.owner),
+                  "--prior-owner-sha256", owner_pin, "--prior-actor", str(actor_file),
+                  "--prior-actor-sha256", review.fixture.digest(actor)]
+        self.assertNotEqual(owner, self.cli(*reboot))
+
+        alias = work/"link"
+        alias.symlink_to(app, target_is_directory=True)
+        for command, field, original in ((["owner", *common], "--source-marker", marker),
+                                         (["actor", *common, *actor_args], "--owner-review", fixture.owner),
+                                         (reboot, "--prior-actor", actor_file)):
+            conflicting = app/original.name
+            conflicting.write_bytes(original.read_bytes())
+            for path in (conflicting, alias/original.name):
+                with self.subTest(command=command[0], path=path):
+                    bad = command.copy()
+                    bad[bad.index(field)+1] = str(path)
+                    self.cli(*bad, ok=False)
+            self.assertEqual(conflicting.read_bytes(), original.read_bytes())
+
     def test_foreground_to_independent_actor_pair(self):
         for target in native.pair.TARGETS:
             self.stage(self.args(target))

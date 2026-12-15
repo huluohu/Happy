@@ -50,6 +50,41 @@ class StartReview(unittest.TestCase):
     def observed(self):
         return (json.dumps(self.identity, ensure_ascii=False, separators=(",", ":")).replace("&", r"\u0026")+"\n").encode()
 
+    def test_candidate_roles_rejected_before_first_workstation_lookup(self):
+        reboot = self.reboot_inputs()
+        actor = ["actor", *self.common, "--owner-review", str(self.owner),
+                 "--owner-review-sha256", fixture.digest(self.owner.read_bytes())]
+        for args, extra in ((["owner", *self.common], ()), (actor, ("--owner-review",)),
+                            (reboot, ("--prior-owner", "--prior-actor"))):
+            for flag in ("--project-review", "--source-marker", "--observation", *extra):
+                for role in ("--package", "--app", "--user-files"):
+                    for kind in ("equal", "inside", "above"):
+                        bad = args.copy()
+                        base = bad[bad.index(role)+1]
+                        if kind == "above":
+                            bad[bad.index(role)+1] = base+"/root"
+                        bad[bad.index(flag)+1] = base+"/review" if kind == "inside" else base
+                        with self.subTest(command=args[0], flag=flag, role=role, kind=kind), \
+                                patch.object(Path, "resolve", side_effect=AssertionError("resolved")), \
+                                patch.object(os, "open", side_effect=AssertionError("opened")), \
+                                self.assertRaisesRegex(ValueError, "separate canonical"):
+                            self.render(bad)
+
+    def test_candidate_alias_never_resolved_or_read(self):
+        args = self.reboot_inputs()
+        alias = self.owner.with_name("alias")
+        alias.symlink_to(self.owner.parent, target_is_directory=True)
+        leaf = self.owner.with_name("leaf")
+        leaf.symlink_to(self.owner)
+        for name in (leaf, alias/self.owner.name):
+            bad = args.copy()
+            bad[bad.index("--prior-owner")+1] = str(name)
+            with self.subTest(path=name), patch.object(Path, "resolve", side_effect=AssertionError("resolved")), \
+                    patch.object(os, "pread", side_effect=AssertionError("read")), \
+                    patch.object(os, "fdopen", side_effect=AssertionError("opened for reading")), \
+                    self.assertRaisesRegex(ValueError, "detached review"):
+                self.render(bad)
+
     def test_owner_then_separate_actor_exact_wire(self):
         expected = (b'{"format":"happy-qnap-reviewed-start-v2","identity":'+self.obs.read_bytes()[:-1]+
                     b',"productSHA256":"'+b"c"*64+b'","policySHA256":"'+b"1"*64+

@@ -44,6 +44,37 @@ def overlap(a, b):
     return x.is_relative_to(y) or y.is_relative_to(x)
 
 
+def detached_candidates(args):
+    # On the workstation the three target roles are labels, not places
+    # to fetch observations, markers, or earlier approvals from.
+    roles = (args.package, args.app, args.user_files)
+    paths = [args.project_review, args.source_marker, args.observation]
+    if args.kind == "actor":
+        paths.append(args.owner_review)
+    elif args.kind == "after-reboot":
+        paths.extend((args.prior_owner, args.prior_actor))
+    need(all(canonical(r) and r != "/" for r in roles)
+         and all(canonical(str(p)) and p != Path("/") and all(not overlap(str(p), r) for r in roles)
+                 for p in paths), "separate canonical review inputs required")
+
+    # Do not resolve an alias into a target before rejecting it. Check all
+    # names before reading any input bytes. As with the later pin checks,
+    # keep the offline review directory quiescent throughout the command.
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    for path in paths:
+        with ExitStack() as stack:
+            parent = os.open("/", flags)
+            stack.callback(os.close, parent)
+            for name in path.parts[1:-1]:
+                try:
+                    parent = os.open(name, flags, dir_fd=parent)
+                except NotADirectoryError:
+                    raise ValueError("expected detached review directory") from None
+                stack.callback(os.close, parent)
+            info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+            need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "expected detached review file")
+
+
 def observation(args, raw):
     obs = json.loads(raw, object_pairs_hook=qdk["unique"])
     need(type(obs) is dict and list(obs) == ["format", "uid", "gid", "boot", "roots"]
@@ -497,6 +528,8 @@ def render(argv):
         return check_foreground(args.package, args.project_review, args.project_review_sha256, args.qdk_arch)
     if args.kind in ("handoff", "check-handoff"):
         return handoff(args)
+    if args.kind in ("owner", "actor", "after-reboot"):
+        detached_candidates(args)
     if args.kind == "stage-media":
         need((args.registration_sha256 is None) == (args.media_sha256 is None)
              == (args.approved_manifest_sha256 is not None),

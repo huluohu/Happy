@@ -670,6 +670,11 @@ set -- --observation "$OBSERVATION" --observation-sha256 "$OBSERVATION_SHA256" \
 python3 -IB packaging/native/qnap/prepare-start-review.py owner "$@"
 ```
 
+For `owner`, `actor` and `after-reboot`, keep every review input outside
+all three target paths, including the source marker and prior records.
+Use independent regular files and no symbolic links. Keep these files
+and their parent directories unchanged throughout the review.
+
 Capture stdout privately and exactly, including the final LF. Do not use
 shell command substitution or accept a partial or failed result. Only
 after independent approval of that owner record, in the same shell:
