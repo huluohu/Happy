@@ -457,8 +457,18 @@ dedicated package account in a private foreground terminal. Verify the
 resolved absolute application directory (`APP_DATA` is the installed
 `$SYNOPKG_PKGVAR/happy`) and mounted private user-files directory first.
 Keep the private owner-input file outside both directories; supply only
-its absolute path. The existing owner must review the plan and type its
-exact ID. Do not use this operation on a backup or an existing library.
+its absolute path. As the package user, check the exact new destination
+first. This checks the package's storage rules without granting permission,
+reserving the mount, or creating anything. If the mount changes, recheck.
+
+```sh
+/usr/bin/python3 -IBS /var/packages/Happy/target/share/happy/maintenance/configure-launch.py \
+  --binary-sha256 "$APPROVED_ELF_SHA256" --check-first-library "$PRIVATE_MEDIA_MOUNT"
+```
+
+Continue only on `first-library-path-checked no-approval-or-reservation`.
+The existing owner must review the enrollment plan and type its exact ID.
+Do not use this operation on a backup or an existing library.
 
 ```sh
 /var/packages/Happy/target/bin/happy folders-enroll \

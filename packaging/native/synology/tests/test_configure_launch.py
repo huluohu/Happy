@@ -38,6 +38,80 @@ class ConfigureLaunch(unittest.TestCase):
         return subprocess.run([sys.executable, "-IBS", str(tool or self.command), *args],
                               env=dict(self.f.env, **env), capture_output=True, timeout=10)
 
+    def test_precheck_first_library_keeps_package_roots_and_existing_files_intact(self):
+        f = self.f
+        (f.app/"state.json.lock").touch(mode=0o600)
+        valid = f.base/"fresh independent mount"
+        state_sibling = f.var/"files"
+        target_child = f.worker.parents[1]/"files"
+        for root in (valid, state_sibling, target_child):
+            root.mkdir(mode=0o700)
+            (root/"keep.txt").write_bytes(b"do not touch")
+        def check(root):
+            return self.call("--binary-sha256", f.digest, "--check-first-library", str(root))
+        self.assertIn(b"First library path not confirmed", check(valid).stderr)
+        # The physical-mount input is synthetic. The real command still
+        # checks path roles, held descriptors, stopped state and existing files.
+        staged = f.base/"lifecycle.py"
+        raw = staged.read_text().replace("def check_media_mount(app, root):", "def check_media_mount(app, root):\n    return")
+        staged.write_text(raw)
+        for p in (state_sibling, target_child):
+            with self.subTest(root=p.name):
+                self.assertEqual(check(p).returncode, 1)
+        for path in (self.grant, f.app/".launch-unsettled", f.app/".folders-enrollment-testing",
+                     f.app/"file-folders-enrolled-v1.json", f.app/"private-folders-v1",
+                     valid/"private-files-v1"):
+            path.symlink_to(f.base/"missing")
+            with self.subTest(collision=path.name):
+                self.assertEqual(check(valid).returncode, 1)
+                self.assertTrue(path.is_symlink())
+            path.unlink()
+        with (f.app/"state.json.lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(check(valid).returncode, 1)
+        before = {p:p.stat() for p in (f.app/"state.json", valid/"keep.txt", state_sibling/"keep.txt", target_child/"keep.txt")}
+        result = check(valid)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"first-library-path-checked no-approval-or-reservation\n")
+        for p, expected in before.items():
+            self.assertEqual((p.stat().st_ino, p.stat().st_ctime_ns), (expected.st_ino, expected.st_ctime_ns))
+        self.assertFalse(self.grant.exists())
+        self.assertFalse((f.app/"worker-started").exists())
+        retained = f.base/"retained original destination"
+        staged.write_text(raw.replace("def check_media_mount(app, root):\n    return",
+                                      f"def check_media_mount(app, root):\n    root.rename(Path({str(retained)!r}))\n    root.mkdir(mode=0o700)\n    return"))
+        result = check(valid)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertEqual((retained/"keep.txt").read_bytes(), b"do not touch")
+        self.assertFalse(self.grant.exists())
+
+    def test_existing_external_registration_still_must_match_canonical_bytes(self):
+        from unittest.mock import patch
+
+        root = self.f.base / "user <files>"
+        root.mkdir(mode=0o700)
+        manifest = self.f.registration(root)
+        literal = manifest.read_bytes()
+        canonical = literal.replace(b"<", br"\u003c").replace(b">", br"\u003e")
+        enrolled_media = runpy.run_path(str(HERE/"lifecycle.py"))["enrolled_media"]
+
+        class ReachedVerifiedStore(Exception):
+            pass
+
+        def verified_store(*args, **kwargs):
+            self.assertEqual(args[1], root)
+            raise ReachedVerifiedStore
+
+        # Stop at the existing mount guard without reading a real library.
+        with patch.dict(enrolled_media.__globals__, launch_store=verified_store):
+            manifest.write_bytes(canonical)
+            with self.assertRaises(ReachedVerifiedStore):
+                enrolled_media(self.f.app, self.f.worker.parents[1], None)
+            for alternate in (literal, canonical + b"\n"):
+                manifest.write_bytes(alternate)
+                with self.assertRaises(ValueError):
+                    enrolled_media(self.f.app, self.f.worker.parents[1], None)
+
     def interrupted_status(self):
         f = self.f
         self.assertEqual(self.call(*self.args).returncode, 0)

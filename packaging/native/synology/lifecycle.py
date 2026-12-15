@@ -198,6 +198,16 @@ def hold_reviewed_store(scope, root, snapshot):
             and launch_identity(root.lstat()) == snapshot[0])
 
 
+def library_root(path, app, target):
+    require(type(path) is str and path.startswith("/") and path != "/"
+            and not any(c in path for c in ("\\", "\0", "\n", "\r", "\t")))
+    root = Path(path)
+    require(str(root.resolve(strict=True)) == path)
+    for private in (app.parent, target):
+        require(root != private and root not in private.parents and private not in root.parents)
+    return root
+
+
 def enrolled_media(app, target, exe, *, expected=None, observed=None, maintenance=None):
     manifest = app/"file-folders-enrolled-v1.json"
     try:
@@ -214,17 +224,13 @@ def enrolled_media(app, target, exe, *, expected=None, observed=None, maintenanc
     if "mediaRoot" not in registration:
         return []  # Existing single-volume enrollment.
     path = registration["mediaRoot"]
-    require(list(registration) == [*binding, "mediaRoot"] and type(path) is str and path.startswith("/")
-            and path != "/" and not any(c in path for c in "\\\n\r\t"))
+    require(list(registration) == [*binding, "mediaRoot"])
     # Go's encoding/json escapes HTML-sensitive characters and line separators.
     canonical = json.dumps(registration, ensure_ascii=False, separators=(",", ":"))
     for char in "<>&\u2028\u2029":
         canonical = canonical.replace(char, "\\u%04x" % ord(char))
     require(canonical.encode() == raw)
-    root = Path(path)
-    require(str(root.resolve(strict=True)) == path)
-    for private in (app.parent, target):
-        require(root != private and root not in private.parents and private not in root.parents)
+    root = library_root(path, app, target)
     snapshot = launch_store(app, root, observe=observed is not None)
     if maintenance is not None:
         require(observed is not None)

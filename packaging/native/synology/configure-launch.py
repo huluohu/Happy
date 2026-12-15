@@ -141,7 +141,9 @@ def inspect_inventory(exe, app, registration_pin):
 
 
 def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, approved=None,
-              registration_pin=None, withdrawal_app=None):
+              registration_pin=None, withdrawal_app=None, first_library=None):
+    require(first_library is None or not (revoke or grant_id or resume or reply or approved
+                                          or registration_pin or withdrawal_app))
     declining = withdrawal_app is not None
     if declining:
         require(grant_id is not None and not (revoke or resume or reply or registration_pin or approved)
@@ -239,6 +241,53 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                 unchanged()
                 exe = scope.enter_context(hooks["product"](target, pin))
                 binary = stamp(os.fstat(exe.fileno()))
+                if first_library is not None:
+                    require(state is not None and registration is None)
+                    root = hooks["library_root"](first_library, app, target)
+                    media = os.open(root, flags)
+                    scope.callback(os.close, media)
+
+                    def mounted(fd):
+                        with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
+                            ids = re.findall(rb"(?m)^mnt_id:[ \t]+([1-9][0-9]{0,19})$", info.read(4097))
+                        require(len(ids) == 1)
+                        return stamp(os.fstat(fd)), ids[0]
+
+                    expected = mounted(media)
+
+                    def observe_destination():
+                        unchanged()
+                        check_fresh_slot(directory)
+                        require(entry("enable") is None and entry("state.json.lock") == stamp(os.fstat(fd))
+                                and stamp((target/"bin"/"happy").lstat()) == binary == stamp(os.fstat(exe.fileno()))
+                                and not any(entry(name) is not None for name in
+                                            ("access-token", "state.json.identity-pending", "private-folders-v1", "private-files-v1")))
+                        owner_inputs = []
+                        for name, limit in (("state.json", 8 << 20), ("state.json.identity-required", 128)):
+                            with hooks["regular"](app/name, {actor.pw_uid}, 0o600, limit) as item:
+                                observed = stamp(os.fstat(item.fileno()))
+                                require(entry(name) == observed and observed[-1] > 0)
+                                if name.endswith(".identity-required"):
+                                    require(item.read(limit+1) == b"happy-identity-required-v1\n")
+                                owner_inputs.append(observed)
+                        require(hooks["library_root"](first_library, app, target) == root)
+                        hooks["check_media_mount"](app, root)
+                        selected = os.open(root, flags)
+                        try:
+                            require(mounted(media) == mounted(selected) == expected)
+                            try:
+                                os.stat("private-files-v1", dir_fd=selected, follow_symlinks=False)
+                            except FileNotFoundError:
+                                pass
+                            else:
+                                require(False)
+                        finally:
+                            os.close(selected)
+                        return tuple(owner_inputs)
+
+                    first = observe_destination()
+                    require(observe_destination() == first)
+                    return
                 if registration_pin is not None:
                     require(state is not None and registration is not None)
 
@@ -383,10 +432,13 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--binary-sha256", action="append", required=True, help="approved installed Happy ELF digest")
-    parser.add_argument("--confirm", action="append", choices=["allow-manual-start", "revoke-manual-start",
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--check-first-library", metavar="MEDIA_ROOT", action="append",
+                       help="read-only check of a first library destination; not enrollment or permission")
+    modes.add_argument("--confirm", action="append", choices=["allow-manual-start", "revoke-manual-start",
                                                              "finish-manual-start", "finish-staged-manual-start",
                                                              "inspect-status-reply", "retire-status-reply",
-                                                             "withdraw-staged-manual-start", "inspect-stopped-library"], required=True)
+                                                             "withdraw-staged-manual-start", "inspect-stopped-library"])
     parser.add_argument("--registration-sha256", action="append",
                         help="inspect-stopped-library only: independently approved current external registration; "
                              "no grant or pending permission. Verifies index and inventory, not file content, "
@@ -395,6 +447,16 @@ def main(argv=None):
     parser.add_argument("--grant-id", action="append", help="reviewed enable or sole staged .launch-* DEV:INO; finish or withdrawal")
     parser.add_argument("--app-id", action="append", help="withdrawal only: reviewed happy directory DEV:INO")
     args = parser.parse_args(argv)
+    if args.check_first_library is not None:
+        if len(args.binary_sha256) != 1 or len(args.check_first_library) != 1 or any(
+                item is not None for item in (args.registration_sha256, args.status_sha256, args.grant_id, args.app_id)):
+            parser.error("supply one installed binary pin and one first library destination only")
+        try:
+            configure(args.binary_sha256[0], first_library=args.check_first_library[0])
+        except (OSError, KeyError, ValueError, TypeError):
+            parser.exit(1, "First library path not confirmed. Keep Happy stopped and check the selected destination.\n")
+        print("first-library-path-checked no-approval-or-reservation")
+        return
     if len(args.binary_sha256) != 1 or len(args.confirm) != 1:
         parser.error("supply each grant argument exactly once")
     revoke = args.confirm[0] == "revoke-manual-start"
