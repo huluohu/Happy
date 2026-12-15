@@ -8,9 +8,33 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+func TestCapacityReclaimsSentEntryBeforeWorkerCleanup(t *testing.T) {
+	var output, registry sync.Mutex
+	entry := &requestEntry{}
+	entries := map[string]*requestEntry{
+		"sent": entry, "first": {}, "second": {}, "third": {},
+	}
+	reclaimSentRequests(&output, &registry, entries)
+	if len(entries) != 4 || entries["sent"] != entry {
+		t.Fatal("genuine capacity lost its unfinished request")
+	}
+
+	// Model the exact final output boundary with the worker's registry
+	// cleanup deliberately not run. No sleeps or scheduler assumptions.
+	output.Lock()
+	entry.completed = true
+	output.Unlock()
+	reclaimSentRequests(&output, &registry, entries)
+	if len(entries) != 3 || entries["sent"] != nil ||
+		entries["first"] == nil || entries["second"] == nil || entries["third"] == nil {
+		t.Fatal("only the completed response may free a slot")
+	}
+}
 
 func TestAdmissionAndCompletedIDReuse(t *testing.T) {
 	in, w := io.Pipe()

@@ -16,6 +16,21 @@ type requestEntry struct {
 	completed bool
 }
 
+// reclaimSentRequests waits for at most the existing bounded response write.
+// The caller must not hold registryMu. completed is written under writeMu;
+// cancelled and unfinished entries still hold their slots.
+func reclaimSentRequests(writeMu, registryMu *sync.Mutex, entries map[string]*requestEntry) {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	for key, entry := range entries {
+		if entry.completed {
+			delete(entries, key)
+		}
+	}
+}
+
 // ReaderFunc must honor context cancellation. Inputs and outputs are owned for
 // this run and closed on EOF, cancellation or a terminal transport failure.
 func RunStdio(parent context.Context, in io.ReadCloser, out DeadlineWriter, reader ReaderFunc) error {
@@ -174,6 +189,13 @@ func RunStdio(parent context.Context, in io.ReadCloser, out DeadlineWriter, read
 				write(nil, rpcError(id, -32600, "Duplicate in-flight id", nil))
 				continue
 			}
+		}
+		if len(entries) >= 4 {
+			// A different ID can arrive immediately after the final byte of
+			// a response but before the sender marks or deregisters it.
+			registryMu.Unlock()
+			reclaimSentRequests(&writeMu, &registryMu, entries)
+			registryMu.Lock()
 		}
 		if len(entries) >= 4 {
 			registryMu.Unlock()
