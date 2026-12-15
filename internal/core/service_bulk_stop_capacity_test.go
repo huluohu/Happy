@@ -90,6 +90,23 @@ func TestBulkStopActual128ReservedTransitions(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// The reviewed private indexes are available before the worker disposes
+	// of its items; Job.Key itself is deliberately absent from disk JSON.
+	indexes := make([]string, len(names))
+	g.mu.Lock()
+	batch := g.bulkStops[review.BatchID]
+	if batch == nil || batch.owner.Actor != p.Actor || len(batch.items) != len(indexes) {
+		g.mu.Unlock()
+		t.Fatal("missing exact prepared bulk state")
+	}
+	for i, item := range batch.items {
+		if item.before.Name != names[i] || item.key == "" {
+			g.mu.Unlock()
+			t.Fatal("invalid prepared private child index", i)
+		}
+		indexes[i] = batch.owner.Actor + ":" + item.key
+	}
+	g.mu.Unlock()
 	if _, e = g.StartBulkStop(p, review.BatchID, review.Digest, true); e != nil {
 		t.Fatal(e)
 	}
@@ -117,7 +134,7 @@ func TestBulkStopActual128ReservedTransitions(t *testing.T) {
 		}
 	}
 	t.Logf("actual128 terminal=%s completed=%d elapsed=%s", status.State, status.ExpectedVersion-128, time.Since(started))
-	if status.State != "completed" || status.ExpectedVersion != 256 || len(status.Items) != 128 {
+	if status.State != "completed" || status.ExpectedVersion != 256 || len(status.Items) != 128 || len(review.Items) != 128 {
 		t.Fatal("128 batch did not fully complete; deadline/partial is not a pass", status.State, status.ExpectedVersion)
 	}
 	g.mu.Lock()
@@ -130,6 +147,20 @@ func TestBulkStopActual128ReservedTransitions(t *testing.T) {
 			g.mu.Unlock()
 			t.Fatal("still enabled")
 		}
+	}
+	for i, item := range status.Items {
+		if item.JobID == "" || g.state.Keys[indexes[i]] != item.JobID {
+			g.mu.Unlock()
+			t.Fatal("live private child index mismatch", i)
+		}
+	}
+	// The final job still has its in-process key. Earlier jobs may already
+	// have been normalized by subsequent whole-state JSON snapshots.
+	last := g.state.Jobs[len(g.state.Jobs)-1]
+	if last.ID != status.Items[len(indexes)-1].JobID || last.Key == "" ||
+		last.Actor+":"+last.Key != indexes[len(indexes)-1] {
+		g.mu.Unlock()
+		t.Fatal("latest job's in-process key does not match its private index")
 	}
 	retained, e := json.Marshal(g.state.Snapshots[:128])
 	g.mu.Unlock()
@@ -158,14 +189,41 @@ func TestBulkStopActual128ReservedTransitions(t *testing.T) {
 	if e != nil || !bytes.Equal(retained, ordinary) {
 		t.Fatal("cold reopen changed ordinary history", e)
 	}
-	for i, item := range status.Items {
-		j := reopened.state.Jobs[i]
-		if item.State != "succeeded" || item.Name != names[i] || item.Version != uint64(129+i) ||
-			item.JobID == "" || j.ID != item.JobID || j.PlanID != item.ChildPlanID ||
-			j.Service != item.Name || j.Version != item.Version || j.Status != "succeeded" ||
-			reopened.state.Keys[j.Actor+":"+j.Key] != j.ID {
-			t.Fatal("missing exact durable child receipt", i)
+	jobsByID := make(map[string]Job, len(reopened.state.Jobs))
+	for _, j := range reopened.state.Jobs {
+		if _, exists := jobsByID[j.ID]; j.ID == "" || exists {
+			t.Fatal("invalid or duplicate durable job identity")
 		}
+		jobsByID[j.ID] = j
+	}
+	for i, item := range status.Items {
+		approved := review.Items[i]
+		if item.Name != names[i] || item.ChildPlanID != approved.ChildPlanID {
+			t.Fatal("live child is not the exact reviewed child", i)
+		}
+		if item.State != "succeeded" || item.Version != uint64(129+i) {
+			t.Fatal("live child did not succeed at the expected version", i)
+		}
+		j, ok := jobsByID[item.JobID]
+		if !ok {
+			t.Fatal("exact child job is missing after reopen", i)
+		}
+		delete(jobsByID, item.JobID)
+		if j.PlanID != item.ChildPlanID || j.Service != item.Name || j.Actor != p.Actor || j.Digest != approved.AfterDigest {
+			t.Fatal("durable job binding differs from the reviewed child", i)
+		}
+		if j.Version != item.Version || j.Status != "succeeded" || j.Code != item.Code {
+			t.Fatal("durable child result differs from the live result", i)
+		}
+		if j.Key != "" {
+			t.Fatal("private job key appeared on the decoded job", i)
+		}
+		if reopened.state.Keys[indexes[i]] != item.JobID {
+			t.Fatal("durable private child index mismatch", i)
+		}
+	}
+	if len(jobsByID) != 0 {
+		t.Fatal("durable jobs were not bijectively matched to reviewed children")
 	}
 	// Still check the old dense history shape and byte ceiling once. This
 	// detached read-only model neither changes disk nor replaces any live stop.
