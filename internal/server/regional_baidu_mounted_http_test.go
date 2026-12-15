@@ -995,7 +995,7 @@ func moveBaiduAppLibrary(t *testing.T, dir, from, to string) {
 }
 
 func TestBaiduOrdinaryLibraryHTTPS(t *testing.T) {
-	for _, route := range []string{"upload", "pair"} {
+	for _, route := range []string{"upload", "pair", "inbound"} {
 		t.Run(route, func(t *testing.T) {
 			testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, libraryRoute: route, loseCreateReply: true})
 		})
@@ -1025,6 +1025,10 @@ func testBaiduAppLibrarySwap(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 	}
 	if r := c.call(t, base+"status", nil); r.status != 200 || json.Unmarshal(r.body, &status) != nil || len(status.Grant) != 43 {
 		t.Fatal("no grant")
+	}
+	if route == "inbound" {
+		testBaiduInboundLibrary(t, c, p, first, status.Grant, swap)
+		return
 	}
 	schedule := route + "-schedule"
 	input := map[string]any{"remoteFolder": p.folder, "localSource": first, "confirm": true, "reviewedGrant": baiduHTTPPairReview("happy:baidu:scheduled-"+route+":v1\x00", status.Grant)}
@@ -1111,5 +1115,108 @@ func testBaiduAppLibrarySwap(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 	var result struct{ Result string }
 	if r := c.call(t, action, proof); r.status != 200 || json.Unmarshal(r.body, &result) != nil || result.Result != "equal" || p.writes() != ([3]int32{1, 1, 1}) {
 		t.Fatal("original library did not recover read-only", r.status)
+	}
+}
+
+// Exercise the first listing, admission and actual placement independently.
+// Both owned libraries have matching counters and an identical seed file.
+func testBaiduInboundLibrary(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider, target cloudBatchTarget, grant string, swap func()) {
+	t.Helper()
+	const base = "/api/cloud-storage/baidu/schedule/"
+	listed := baiduListedObservation(t, c, target)
+	input := map[string]any{"sourceFolder": p.folder, "destination": target, "confirm": true,
+		"reviewedGrant": baiduHTTPPairReview("happy:baidu:scheduled-import:v1\x00", grant)}
+	wait := func() storageScheduleStatus {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			var st storageScheduleStatus
+			if r := c.call(t, base+"status", nil); r.status != 200 || json.Unmarshal(r.body, &st) != nil || time.Now().After(deadline) {
+				t.Fatal("inbound status unavailable")
+			}
+			if !st.Active || st.Rounds > 0 {
+				return st
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	stop := func(st storageScheduleStatus) {
+		t.Helper()
+		if st.Active {
+			if r := c.call(t, base+"stop", map[string]string{"job": st.StopJob}); r.status != 200 {
+				t.Fatal("inbound stop", r.status)
+			}
+		}
+	}
+	copied := func() bool {
+		t.Helper()
+		f := listBaiduOwnedPairFolder(t, c, "root", "")
+		for _, item := range f.Items {
+			if item.Name == p.inboundName && item.SHA256 == fmt.Sprintf("%x", sha256.Sum256([]byte(p.inbound))) {
+				return true
+			}
+		}
+		return false
+	}
+	before := p.operations.Load()
+	swap()
+	if baiduListedObservation(t, c, target) == listed {
+		t.Fatal("same library")
+	}
+	reject := func() {
+		t.Helper()
+		r := c.call(t, base+"start", input)
+		if r.status == 200 {
+			st := wait()
+			stop(st)
+			t.Fatal("stale inbound choice accepted", r.status, "confirmed", st.TotalCopied, "matching file on replacement", copied())
+		}
+		if r.status != 409 || !strings.Contains(string(r.body), "baidu_import_review_changed") || p.operations.Load() != before || copied() {
+			t.Fatal("stale listing reached inbound provider or library", r.status)
+		}
+	}
+	reject()
+	input["localObservation"] = listed
+	reject()
+	input["localObservation"] = "invalid"
+	reject()
+	swap()
+	input["localObservation"] = listed
+	// After an accepted Start, change the destination during the provider read.
+	gate := &baiduCreateBarrier{stored: make(chan struct{}), release: make(chan struct{})}
+	p.mu.Lock()
+	p.firstList = gate
+	p.mu.Unlock()
+	start := func() {
+		t.Helper()
+		if r := c.call(t, base+"start", input); r.status != 200 {
+			t.Fatal("original inbound start", r.status)
+		}
+	}
+	start()
+	select {
+	case <-gate.stored:
+		swap()
+		close(gate.release)
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing read")
+	}
+	st := wait()
+	if st.Active || st.State != "check-local" || st.TotalCopied != 0 || st.Next != nil || copied() {
+		t.Fatal("changed destination not stopped", st.State)
+	}
+	swap()
+	if copied() {
+		t.Fatal("unexpected write before explicit restart")
+	}
+	start()
+	st = wait()
+	stop(st)
+	if st.TotalCopied != 1 || !copied() || p.writes() != ([3]int32{}) {
+		t.Fatal("original inbound did not save exact bytes", st.State)
+	}
+	swap()
+	if copied() {
+		t.Fatal("replacement received original transfer")
 	}
 }

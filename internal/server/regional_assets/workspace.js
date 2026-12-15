@@ -1363,14 +1363,14 @@
         const counters=[f?.current?.revision,f?.version,f?.generation];
         const directBaidu=baiduOutbound||(baiduPair&&!prior&&!edit);
         let localObservation;
-        if(open115||directBaidu){
+        if(open115||directBaidu||inboundBaidu){
           localObservation=response.headers?.get?.("X-Happy-Folder-Observation");
           if(response.status!==200||response.redirected!==false||response.url!==window.location.origin+"/api/files/folders?parent="+id||
              typeof localObservation!=="string"||!/^[a-f0-9]{64}$/.test(localObservation)||
              !counters.every(n=>Number.isSafeInteger(n)&&n>0)||
              (originalListing&&(originalListing.observation!==localObservation||originalListing.version!==f.version||
                originalListing.generation!==f.generation||originalListing.grant!==editGrant))){
-            if(directBaidu)return localUnverified();
+            if(directBaidu||inboundBaidu)return localUnverified();
             pick.replaceChildren();
             add(pick,"p",t("official115ReviewChanged"));return;
           }
@@ -1394,7 +1394,7 @@
         }
         if(!prior){
           const navigate=next=>{
-            if((open115||directBaidu)&&(generation!==schedulePick||editPage!==pageGeneration||editGrant!==scheduleGrant||!pick.isConnected||scheduleMutation||scheduleActive))return;
+            if((open115||directBaidu||inboundBaidu)&&(generation!==schedulePick||editPage!==pageGeneration||editGrant!==scheduleGrant||!pick.isConnected||scheduleMutation||scheduleActive))return;
             return chooseScheduleFolder(next,pick,null,edit,false,originalListing);
           };
           if(id!=="root")button(pick,t("rootCompare"),()=>navigate("root"));
@@ -1597,7 +1597,7 @@
             submitted=true;
             const remote=(outbound||pair)?scheduleSelection||scheduleFolder:scheduleFolder;
             const startResponse=await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:remote,localSource:local,...(prior?{presetId:prior.id}:{}),...(reviewedGrant?{reviewedGrant}:{}),...(directBaidu?{accountReview}:{})}:
-              {confirm:true,sourceFolder:remote,destination:local,...(inboundBaidu?{reviewedGrant}:open115?{readRevision:editGrant,previousJob:slot115,localObservation}:{})});
+              {confirm:true,sourceFolder:remote,destination:local,...(inboundBaidu?{reviewedGrant,localObservation}:open115?{readRevision:editGrant,previousJob:slot115,localObservation}:{})});
             if(open115){
               const ack=await startResponse.json();
               if(!current())return;

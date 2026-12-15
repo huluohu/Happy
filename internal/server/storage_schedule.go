@@ -205,6 +205,13 @@ var errOfficial115Library = errors.New("official115_review_changed")
 var errBaiduListingChanged = errors.New("baidu_schedule_review_changed")
 var errBaiduPairMedia = errors.New("baidu_pair_media_unavailable")
 
+// The observation comes from the exact owner-session listing, never
+// from a fresh status poll or a job opened after a library replacement.
+func sameBaiduListing(a fb.Access, expected string) bool {
+	listed, ok := a.(interface{ FolderObservation() string })
+	return ok && len(expected) == 64 && listed.FolderObservation() == expected
+}
+
 // An observed zero scope is an ordinary library, never a fallback for
 // missing mounted-media evidence. Only admission can set the original scope.
 type baiduPairPlacement struct {
@@ -468,14 +475,16 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			in = storageScheduleInput{SourceFolder: inbound.SourceFolder, Destination: inbound.Destination, Confirm: inbound.Confirm}
 		} else if provider == "baidu" {
 			var inbound struct {
-				SourceFolder  string           `json:"sourceFolder"`
-				Destination   cloudBatchTarget `json:"destination"`
-				Confirm       bool             `json:"confirm"`
-				ReviewedGrant string           `json:"reviewedGrant"`
+				SourceFolder     string           `json:"sourceFolder"`
+				Destination      cloudBatchTarget `json:"destination"`
+				Confirm          bool             `json:"confirm"`
+				LocalObservation string           `json:"localObservation"`
+				ReviewedGrant    string           `json:"reviewedGrant"`
 			}
 			if !decodeFrontendTLS(w, r, &inbound) {
 				return
 			}
+			listedObservation = inbound.LocalObservation
 			in = storageScheduleInput{SourceFolder: inbound.SourceFolder, Destination: inbound.Destination,
 				Confirm: inbound.Confirm, ReviewedGrant: inbound.ReviewedGrant}
 		} else if !decodeFrontendTLS(w, r, &in) {
@@ -593,11 +602,8 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				if localErr := s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
 					// Bind the listing the owner actually saw before issuing a
 					// ticket. The review and Start already share the full media proof.
-					if review {
-						listed, ok := a.(interface{ FolderObservation() string })
-						if !ok || len(listedObservation) != 64 || listed.FolderObservation() != listedObservation {
-							return errBaiduListingChanged
-						}
+					if review && !sameBaiduListing(a, listedObservation) {
+						return errBaiduListingChanged
 					}
 					if err := media.observeBaidu(s.gateway.BaiduScheduleScope(a)); err != nil {
 						return err
@@ -754,6 +760,9 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		var dest, parent string
 		e = s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
 			if isBaiduSchedule(provider) {
+				if provider == "baidu" && !sameBaiduListing(a, listedObservation) {
+					return errBaiduListingChanged
+				}
 				if err := media.observeBaidu(s.gateway.BaiduScheduleScope(a)); err != nil {
 					return err
 				}
@@ -772,6 +781,10 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			return e
 		})
 		if e != nil {
+			if errors.Is(e, errBaiduListingChanged) {
+				problem(w, http.StatusConflict, "baidu_import_review_changed")
+				return
+			}
 			if errors.Is(e, errOfficial115Library) {
 				problem(w, 409, "official115_review_changed")
 				return

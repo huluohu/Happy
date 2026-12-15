@@ -215,7 +215,7 @@ async function scenario(kind){
   };
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const observation="f".repeat(64);
-  const library=directSchedule&&kind.split("-library-")[1];
+  const library=(directSchedule||inbound)&&kind.split("-library-")[1];
   const fetch=async(url,init)=>{
     const response=await serve(url,init);
     if(!url.startsWith("/api/files/folders?parent=")||!response.ok)return response;
@@ -3613,7 +3613,26 @@ async function scenario(kind){
       if(singleWindow)return exerciseWindow(pane,section);
       assert.deepEqual(inboundRequests,[]);
       await section.querySelector("[data-schedule-choose]").click();
-      const start=section.querySelector("[data-schedule-start]");
+      let start=section.querySelector("[data-schedule-start]");
+      if(library){
+        if(library==="swapped"||library==="unchanged"){
+          assert.ok(start?.isConnected);
+          await start.parent.children.find(n=>n.textContent===child.name).click();
+          await start.listeners.click();
+          assert.ok(!start.isConnected);
+          start=section.querySelector("[data-schedule-start]");
+        }
+        assert.deepEqual(inboundRequests,[]);
+        if(library==="unchanged"){
+          assert.ok(start?.isConnected);
+          await start.click();
+          assert.equal(inboundRequests.length,1);
+          assert.equal(inboundRequests[0].destination.parent,d);
+          assert.equal(inboundRequests[0].localObservation,observation);
+        }else assert.ok(!start);
+        assert.deepEqual(unexpected,[]);
+        return;
+      }
       assert.ok(start?.isConnected);
       const reviewed=createHash("sha256").update("happy:baidu:scheduled-import:v1\x00")
         .update(createHash("sha256").update(grantB).digest()).digest("hex");
@@ -3632,7 +3651,7 @@ async function scenario(kind){
         await start.listeners.click();
         await attempt;
         await start.listeners.click();
-        assert.deepEqual(inboundRequests,[{confirm:true,sourceFolder:"/approved",reviewedGrant:reviewed,
+        assert.deepEqual(inboundRequests,[{confirm:true,sourceFolder:"/approved",reviewedGrant:reviewed,localObservation:observation,
           destination:{parent:"root",parentRevision:1,version:3,generation:1}}]);
         assert.equal(start.isConnected,false);
         assert.equal(section.querySelector("[data-schedule-receipt]").dataset.state,inboundStarted?"waiting":"idle");
@@ -4941,3 +4960,6 @@ for(const history of ["stored","missing","uncertain","redirect","wrong-file","wr
 for(const direction of ["pair","outbound"])
   for(const mode of ["absent","malformed","swapped","redirected","different-url","unchanged"])
     test("Baidu original local library "+direction+": "+mode,()=>scenario("direct-"+direction+"-library-"+mode));
+
+for(const mode of ["absent","malformed","swapped","redirected","different-url","unchanged"])
+  test("Baidu inbound original library: "+mode,()=>scenario("cold-inbound-library-"+mode));
