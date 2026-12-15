@@ -5,11 +5,8 @@ STOP=10
 USE_PROCD=1
 unset happy_restart happy_attempt
 EXTRA_COMMANDS='health check_storage check_https start_split_https'
-EXTRA_HELP='        health
-        Disabled only; LAYOUT = overlay | APP_UUID [FILES_UUID]
-        check_storage LAYOUT
-        check_https LAYOUT PORT
-        start_split_https APP_UUID FILES_UUID PORT'
+EXTRA_HELP='health; check_storage LAYOUT; check_https LAYOUT PORT
+start_split_https APP_UUID FILES_UUID PORT (LAYOUT: overlay | APP_UUID [FILES_UUID])'
 
 h_err() { echo "Happy: $*" >&2; return 1; }
 
@@ -278,7 +275,7 @@ restart() {
 	trap '' TERM
 	stop "$@" || { trap - TERM; return 1; }
 	trap - TERM
-	happy_same_plan || { h_err 'stop checked; changed plan, no start'; return; }
+	happy_same_plan || { h_err 'stop checked; plan changed'; return; }
 	if [ -n "$old" ]; then
 		happy_prior_gone "${old%% *}" && happy_split_launch "$port" "${old%% *}"
 	else
@@ -312,7 +309,7 @@ happy_layout() {
 		1:*) happy_valid_uuid "$1" && want="legacy mounted $1" ;;
 		2:*) happy_valid_uuid "$1" && happy_valid_uuid "$2" && want="split $1 $2" ;;
 		*) false ;;
-	esac || { h_err 'expected overlay or APP_UUID [FILES_UUID]'; return; }
+	esac || { h_err 'expected overlay or UUIDs'; return; }
 	happy_service_context plan "$want"
 }
 
@@ -389,6 +386,12 @@ happy_split_receipt() (
 	happy_split_identity "${pid%% *}" "$2" && echo "$token"
 )
 
+# Stock rc.common sends even empty start requests.
+boot() {
+	procd_open_service happy "$initscript" && start_service || return 1
+	[ "$happy_start" = disabled ] || { procd_close_service set && service_started; }
+}
+
 start_split_https() {
 	local happy_restart=
 	[ $# = 3 ] && happy_valid_uuid "$1" && happy_valid_uuid "$2" &&
@@ -400,7 +403,7 @@ start_split_https() {
 happy_split_launch() {
 	local happy_attempt before
 	happy_timeout && happy_split_lock && happy_split_clear || {
-		h_err 'procd not empty/locked; no start sent'
+		h_err 'procd not idle; no start sent'
 		return
 	}
 	happy_attempt=$(cat /proc/sys/kernel/random/uuid) && happy_valid_uuid "$happy_attempt" || return 1
@@ -411,7 +414,7 @@ happy_split_launch() {
 	procd_close_service set || return 1
 	before=$(happy_split_receipt "$1" pending) && [ "${before%% *}" != "$2" ] && service_started &&
 		[ "$(happy_split_receipt "$1" ready)" = "$before" ] && happy_same_plan || {
-		h_err 'split registration not confirmed; check status before retrying'
+		h_err 'check status before retrying'
 		return
 	}
 }
@@ -462,18 +465,18 @@ happy_service_context() {
 			happy_valid_uuid "$mount_uuid" || { h_err 'expected ext4 UUID'; return; }
 			need="$(printf 'legacy mounted %s' "$mount_uuid" | tr 'A-F' 'a-f')"
 			;;
-		*) h_err 'storage must be overlay or mounted'; return ;;
+		*) h_err 'expected overlay or mounted'; return ;;
 	esac
 	if [ -n "$files_uuid" ]; then
 		[ "$storage" = mounted ] && happy_valid_uuid "$files_uuid" || {
-			h_err 'user-files need mounted storage and UUID'
+			h_err 'user-files need mounted UUID'
 			return
 		}
 		need="$(printf 'split %s %s' "$mount_uuid" "$files_uuid" | tr 'A-F' 'a-f')"
 	fi
 	config_get management_transport main management_transport http
 	view="$(happy_split_uci "${1:-1}" "$port:$management_transport")" || {
-		h_err 'invalid UCI plan; check pending edits'
+		h_err 'check UCI and pending edits'
 		return
 	}
 	[ "$view" = "$need" ] || {
@@ -481,13 +484,13 @@ happy_service_context() {
 		return
 	}
 	if [ -n "${1-}" ] && [ "$view" != "$(printf '%s' "$2" | tr 'A-F' 'a-f')" ]; then
-		h_err 'check storage, mount_uuid and user_files_uuid'
+		h_err 'check storage and user_files_uuid'
 		return
 	fi
 	case "$storage" in
 		overlay) data=/etc/happy/state ;;
 		mounted)
-			app_mount="$(happy_mounted_custody "$mount_uuid")" || { h_err 'state disk unavailable'; return; }
+			app_mount="$(happy_mounted_custody "$mount_uuid")" || { h_err 'no state disk'; return; }
 			data=/mnt/happy-data/state
 			;;
 	esac
@@ -499,7 +502,7 @@ happy_service_context() {
 	if [ -n "$files_uuid" ]; then
 		[ "$(printf '%s' "$mount_uuid" | tr 'A-F' 'a-f')" != "$(printf '%s' "$files_uuid" | tr 'A-F' 'a-f')" ] &&
 			files_mount="$(happy_user_disk_custody "$app_mount" "$files_uuid")" || {
-			h_err 'separate user-files disk unavailable'
+			h_err 'user-files disk unavailable'
 			return
 		}
 		# Pin roots, not their changing contents.
@@ -510,7 +513,7 @@ happy_service_context() {
 	case "$management_transport" in
 		http) ;;
 		https) happy_https_custody "$data" || { h_err 'private HTTPS inputs are missing or unsafe'; return; } ;;
-		*) h_err 'management_transport must be http or https'; return ;;
+		*) h_err 'expected http or https transport'; return ;;
 	esac
 	happy_plan="$(printf %s "$enabled|$port|$management_transport|$storage|$data|$mount_uuid|$files_uuid|$app_mount|$files_mount${dirs:+|$dirs}" | sha256sum)" || return 1
 	happy_plan=${happy_plan%% *}

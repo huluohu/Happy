@@ -88,6 +88,7 @@ procd_close_service() {
     [ "$1" = set ] && [ "$phase" = prepared ] || return 1
     echo submit
     phase=sent
+    if [ -z "${assembled-}" ]; then phase=empty; fi
 }
 happy_split_identity() {
     if [ "$1" = 143 ]; then
@@ -104,7 +105,7 @@ happy_split_identity() {
         *) echo '147 42:119 901';;
     esac
 }
-procd_open_instance() { printf '%s\n' 'open'; }
+procd_open_instance() { assembled=1; printf '%s\n' 'open'; }
 procd_close_instance() { printf '%s\n' 'close'; }
 procd_set_param() {
     if [ "$1" = data ]; then recorded=${2#happy_attempt=}; fi
@@ -173,6 +174,7 @@ timeout() {
                 esac
                 : >"$TEST_CHANGE"; echo '{}'; return;;
             before:prior-running|prepared:late-prior) echo '{"happy":{"instances":{"instance1":{"running":true}}}}'; return;;
+            empty:*) echo '{"happy":{}}'; return;;
             before:stopped) echo '{"happy":{"instances":{}}}'; return;;
             before:unreadable|prepared:late-failed|sent:lost-read) return 124;;
             before:malformed) echo '{}{}'; return;;
@@ -282,12 +284,29 @@ stock_rc_start_shape() {
     return "$result"
 }
 start() {
+    case "$TEST_ACTION" in
+        boot|boot_then_mount)
+            # Both stock rc.common versions submit even when start_service
+            # refuses. Stock procd reports an empty service as {"happy":{}}.
+            procd_open_service happy "$initscript"
+            start_service "$@"
+            procd_close_service set
+            service_started
+            return;;
+    esac
     if [ "$TEST_ACTION" = start_split_https ]; then
         [ "$#" = 0 ] || return 100
     fi
     [ "$TEST_HEALTH_MODE" != registration-drift ] || TEST_FILES_MOUNT_ID=35
     [ "$TEST_HEALTH_MODE" != registration-enable ] || TEST_TYPED_ACTIVATION=1
     stock_rc_start_shape "$@"
+}
+if ! command -v boot >/dev/null; then boot() { start "$@"; }; fi
+boot_then_mount() {
+    boot
+    printf 'boot=%s\n' "$?"
+    TEST_MOUNTED=0
+    start_split_https "$@"
 }
 stop() {
     phase=before
@@ -425,6 +444,25 @@ class ProcdContract(unittest.TestCase):
                     want = mode == "late-state-write"
                     self.assertEqual(got.stdout.splitlines().count("submit"), int(want))
                     self.assertEqual(got.returncode, int(not want), got.stderr)
+
+    def test_boot_missing_split_volume_does_not_block_later_manual_start(self):
+        files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        opts = dict(storage="mounted", transport="https", files_uuid=files)
+        got = invoke("1", "17007", **opts, action="boot_then_mount", mounted="1",
+                     args=(UUID, files, "17007"))
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(got.stdout.splitlines().count("submit"), 1)
+        self.assertTrue(got.stdout.startswith("boot=1\nopen\n"), got.stdout)
+        for changes, code, sent in (({}, 0, 1), ({"files_disk": "1"}, 1, 0),
+                                    ({"tls_preflight": "1"}, 1, 0)):
+            got = invoke("1", "17007", **opts, action="boot", **changes)
+            self.assertEqual((got.returncode, got.stdout.splitlines().count("submit")), (code, sent))
+        off = invoke("0", "17007", **opts, action="boot", mounted="1")
+        self.assertEqual((off.returncode, off.stdout), (0, ""))
+        for storage in ("mounted", "overlay"):
+            old = invoke("1", "16666", storage=storage, action="boot")
+            self.assertEqual(old.returncode, 0, old.stderr)
+            self.assertEqual(old.stdout.splitlines().count("submit"), 1)
 
     def test_split_process_identity_includes_start_tick_and_executable(self):
         with tempfile.TemporaryDirectory() as work:
