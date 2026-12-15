@@ -104,7 +104,10 @@ def private_file(path, limit):
     return raw
 
 
-def install(reference, arch, project, media, version, private, apply, execute=storage["run"]):
+def install(reference, arch, project, media, version, private, apply, execute=storage["run"], *,
+            check_owner_status=False):
+    need(not (apply and check_owner_status) and (private is not None or not (apply or check_owner_status)),
+         "invalid_install_action")
     compose, settings = selection(reference, arch, project, media)
     need(re.fullmatch(r"v(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}", version)
          and len(version) <= 11 and version != "v0.0.0", "invalid_version")
@@ -135,6 +138,64 @@ def install(reference, arch, project, media, version, private, apply, execute=st
         render(raw, project, media, reference, arch)
         return storage["PAIR"].read_json(raw)
 
+    def inspect():
+        return loaded(call("image", "inspect", "--format", FIELDS, reference), reference, arch, version)
+
+    def verify_service(expected, phase, proof, image):
+        need(model() == expected and inspect() == image, "service_changed")
+        guard(phase, proof, image)
+
+    def confirm_owner(expected, proof, image, checker, tls, authority, stamp, media_id, *, initial_app=None):
+        # Health is not enrollment. Verify only the selected running service.
+        def selected():
+            verify_service(expected, "next", proof, image)
+            ids = call(*compose, "ps", "--all", "--quiet", "happy").decode().splitlines()
+            need(len(ids) == 1 and storage["PAIR"].IDS.fullmatch(ids[0]), "unexpected_project_container")
+            return ids[0]
+
+        cid = selected()
+        engine = proof.split()[1].rsplit(":", 1)[0]
+        subnet = storage["flag_value"](expected["services"]["happy"]["command"], "-container-management-network")
+
+        def verify_roots_and_tls(roots):
+            app, media_root = (":".join(map(str, root)) for root in roots)
+            need(media_root == media_id and (initial_app is None or app == initial_app), "installed_roots_changed")
+            # The receipt's fingerprint binds both root identities and the original
+            # TLS file metadata. Compare the app root from this same observation.
+            script = 'set -eu\ntest "$(stat -c %d:%i /var/lib/happy)" = "$1"\nshift\n' + checker
+            need(call("container", "exec", cid, "/bin/sh", "-c", script, "--", app,
+                      "verify-next", tls, authority, stamp, media_id) == b"", "initial_roots_not_confirmed")
+
+        installation = {
+            "service": (engine, project, media, "16666", subnet),
+            "verify_roots_and_tls": verify_roots_and_tls,
+        }
+        status = storage["check_owner_status"](cid, image, execute=fixed, installation=installation)
+        need(status["status"] == "owner_enrolled_login_not_checked" and selected() == cid, "owner_not_confirmed")
+
+    def receipt_path():
+        need(not storage["overlap"](private, media) and not storage["overlap"](private, ROOT), "input_overlap")
+        return private / (".happy-hub-initial-" + project + ".json")
+
+    if check_owner_status:
+        receipt = receipt_path()
+        tls, authority = ca["inputs"](receipt, False).split()
+        image = inspect()
+        original_receipt = ca["snapshot"](receipt)
+        need(original_receipt is not None, "initial_receipt_missing")
+
+        def read_original():
+            return ca["receipt"]("read", receipt, "", "", project, image, key, media, tls, authority)
+
+        proof, stamp = read_original().rsplit(" ", 1)
+        media_id = proof.split()[2].split(":", 1)[1]
+        checker = (ROOT / "docker/inspect-initial-tls.sh").read_text()
+        confirm_owner(model(), proof, image, checker, tls, authority, stamp, media_id)
+        need(ca["snapshot"](receipt) == original_receipt
+             and ca["inputs"](receipt, False) == tls + " " + authority, "initial_receipt_changed")
+        print("Local account mode confirmed. Sign in at https://localhost:16666 (login not tested).")
+        return
+
     # No credentials, image pull, temporary container or volume during planning.
     plan = guard("probe", "")
     def unused():
@@ -151,8 +212,7 @@ def install(reference, arch, project, media, version, private, apply, execute=st
         return
 
     need(sys.stdin.isatty() and sys.stdout.isatty(), "local_terminal_required")
-    receipt = private / (".happy-hub-initial-" + project + ".json")
-    need(not storage["overlap"](private, media) and not storage["overlap"](private, ROOT), "input_overlap")
+    receipt = receipt_path()
     tls, authority = ca["inputs"](receipt, True).split()
     policy = private_file(private / "password-policy.json", 4 << 20)
     policy_sha = hashlib.sha256(policy).hexdigest()
@@ -165,9 +225,6 @@ def install(reference, arch, project, media, version, private, apply, execute=st
     need(guard("probe", "") == plan, "plan_changed")
     call("image", "pull", "--platform", "linux/" + arch, reference, timeout=900)
     need(guard("probe", "") == plan, "plan_changed")
-
-    def inspect():
-        return loaded(call("image", "inspect", "--format", FIELDS, reference), reference, arch, version)
 
     image = inspect()
     session = guard("probe", "", image)
@@ -182,8 +239,7 @@ def install(reference, arch, project, media, version, private, apply, execute=st
     # Compose run does not universally accept --pull. Recheck the actual
     # service's pull_policy: never, absence of build and local ID before each run.
     def verify(phase, proof):
-        need(model() == expected and inspect() == image, "service_changed")
-        guard(phase, proof, image)
+        verify_service(expected, phase, proof, image)
 
     def shell(phase, proof, script, *args, data=None):
         verify(phase, proof)
@@ -223,31 +279,7 @@ def install(reference, arch, project, media, version, private, apply, execute=st
     verify("reconcile", proof)
     call(*compose, "up", "-d", "--wait", "--no-recreate", "--no-build", "--pull", "never", "happy", timeout=180)
 
-    # Health is not enrollment. Bind the read-only HTTPS mode check to the
-    # same local service, volume generation and roots that received the setup.
-    def selected():
-        verify("next", proof)
-        ids = call(*compose, "ps", "--all", "--quiet", "happy").decode().splitlines()
-        need(len(ids) == 1 and storage["PAIR"].IDS.fullmatch(ids[0]), "unexpected_project_container")
-        return ids[0]
-
-    cid = selected()
-    engine = proof.split()[1].rsplit(":", 1)[0]
-    service = expected["services"]["happy"]
-    subnet = storage["flag_value"](service["command"], "-container-management-network")
-
-    def verify_tls():
-        # The existing verify-next branch exits without invoking a receiver.
-        need(call("container", "exec", cid, "/bin/sh", "-c", checker, "--", "verify-next", *roots) == b"",
-             "initial_roots_not_confirmed")
-
-    installation = {
-        "service": (engine, project, media, "16666", subnet),
-        "roots": tuple(tuple(map(int, root.split(":"))) for root in (app, media_id)),
-        "verify_tls": verify_tls,
-    }
-    status = storage["check_owner_status"](cid, image, execute=fixed, installation=installation)
-    need(status["status"] == "owner_enrolled_login_not_checked" and selected() == cid, "owner_not_confirmed")
+    confirm_owner(expected, proof, image, checker, *roots, initial_app=app)
     print("Local account mode confirmed. Sign in at https://localhost:16666 (login not tested).")
 
 
@@ -255,13 +287,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for key in ("image", "arch", "project", "storage-dir", "version"):
         parser.add_argument("--" + key, required=True)
-    parser.add_argument("--private-dir", type=Path, help="0700 directory; required for --apply")
-    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--private-dir", type=Path, help="0700 directory; required for apply or status")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--apply", action="store_true")
+    actions.add_argument("--check-owner-status", action="store_true",
+                         help="only recheck the original running installation and private receipt; never retry setup")
     args = parser.parse_args()
-    if args.apply and args.private_dir is None:
-        parser.error("--apply requires --private-dir")
+    if (args.apply or args.check_owner_status) and args.private_dir is None:
+        parser.error("apply or status requires --private-dir")
     try:
-        install(args.image, args.arch, args.project, args.storage_dir, args.version, args.private_dir, args.apply)
+        install(args.image, args.arch, args.project, args.storage_dir, args.version, args.private_dir, args.apply,
+                check_owner_status=args.check_owner_status)
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, subprocess.SubprocessError):
         sys.exit("Setup or local account mode not confirmed. The service may be running. "
                  "Verify the approved image, local Engine, project and both directories. "

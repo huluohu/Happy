@@ -542,8 +542,7 @@ def check_owner_status(cid, image, *, execute=None, installation=None):
         path = media["Source"]
         roots = observe_live_bind(call, cid, path, host_identity(path))
         if installation is not None:
-            need(roots == installation["roots"], "installed_roots_changed")
-            installation["verify_tls"]()
+            installation["verify_roots_and_tls"](roots)
         need(inspect_owner() == item and engine_identity(call) == engine, "owner_target_changed")
         return port, engine, item, peers, roots
 

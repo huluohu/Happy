@@ -128,7 +128,19 @@ class Hub(unittest.TestCase):
                 with self.subTest(arch=arch, fault=fault), tempfile.TemporaryDirectory() as tmp:
                     self.run_flow(arch, raw, settings, fault, Path(tmp))
 
-    def run_flow(self, arch, raw, settings, fault, private):
+    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
+    def test_interrupted_owner_status_readback_never_reinstalls(self):
+        for arch in ("amd64", "arm64"):
+            argv, settings = app["selection"](IMAGE, arch, PROJECT, MEDIA)
+            raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
+                                          env={**os.environ, **settings}, cwd=ROOT, timeout=10)
+            faults = (*LIVE_FAULTS, "missing-receipt", "wrong-receipt", "different-ca", "missing-container", "wrong-index", "ok")
+            for fault in faults:
+                with self.subTest(arch=arch, fault=fault), tempfile.TemporaryDirectory() as tmp:
+                    self.run_flow(arch, raw, settings, "unknown", Path(tmp), recover=fault)
+
+    def run_flow(self, arch, raw, settings, fault, private, *, recover=None):
+        checking = False
         events = []
         run_flags = set()
         def running(op):
@@ -159,7 +171,10 @@ class Hub(unittest.TestCase):
                     return b"3:5\n1:2\n" if fault == "changed-root" else b"3:4\n1:2\n"
                 if op[3] == "/bin/sh":
                     self.assertEqual(op[-5], "verify-next")
-                    return b"unexpected" if fault == "changed-tls" else b""
+                    self.assertEqual(op[-1], "1:2")
+                    # The unchanged production checker binds this original app
+                    # inode together with the private TLS/CA receipt stamp.
+                    return b"unconfirmed" if fault == "changed-tls" or op[-6] != "3:4" else b""
                 self.assertEqual(op[3:], ["/usr/local/bin/happy", "owner-enrollment-status", "--listen",
                     "127.0.0.1:16666", "--management-origin", "https://localhost:16666",
                     "--management-ca", "/var/lib/happy/management-ca.pem"])
@@ -178,10 +193,16 @@ class Hub(unittest.TestCase):
                 return json.dumps(LOCAL).encode()
             self.assertEqual(argv[:3], ["docker", "--host", LOCAL])
             op = argv[3:]
+            if checking:
+                self.assertIn(tuple(op[:2]), (
+                    ("container", "inspect"), ("container", "exec"), ("container", "ls"),
+                    ("image", "inspect"), ("volume", "inspect"), ("info", "--format"),
+                    ("compose", "-p"),
+                ))
             if op[0] == "container":
                 return running(op)
             if op[0] == "info":
-                if fault == "changed-engine" and "up" in events:
+                if fault == "changed-engine" and (checking or "up" in events):
                     return b"different-engine"
                 return b"new-engine" if fault == "new-engine" and events else b"local-engine"
             if op[0] == "ps" or op[:2] in (["network", "ls"], ["volume", "ls"]):
@@ -191,7 +212,7 @@ class Hub(unittest.TestCase):
                     return json.dumps([dict(Name=op[-1], Driver="local", Scope="local", Options=None,
                                             Mountpoint="/fixture/app")]).encode()
                 changed = (fault == "replaced-volume" and events.count("inspect") > 0
-                           or fault == "new-generation" and "up" in events)
+                           or fault == "new-generation" and (checking or "up" in events))
                 fields = [PROJECT + "_happy_data", "local", "local", True, PROJECT, "happy_data",
                           "2026-01-01T00:00:01Z" if changed else "2026-01-01T00:00:00Z"]
                 return " ".join(map(json.dumps, fields)).encode()
@@ -221,13 +242,17 @@ class Hub(unittest.TestCase):
                 if op[-3:] == ["config", "--format", "json"]:
                     return raw
                 if op[-4:] == ["ps", "--all", "--quiet", "happy"]:
+                    if fault == "missing-container":
+                        return b""
                     return ("b"*64 if fault == "swapped" and "status" in events else CID).encode()
+                self.assertFalse(checking, "status readback must not start containers")
                 self.assertEqual(op[-4:], ["--no-build", "--pull", "never", "happy"])
                 events.append("up")
                 return b""
             self.fail(op)
 
         def launch(argv, **kwargs):
+            self.assertFalse(checking, "status readback cannot create a one-off container")
             self.assertEqual(argv[:4], ["docker", "--host", LOCAL, "compose"])
             run = argv.index("run")
             run_flags.add(tuple(argv[run+1:argv.index("happy", run)]))
@@ -254,6 +279,7 @@ class Hub(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, reply)
 
         def empty(path):
+            self.assertFalse(checking, "a running installation need not have an empty media root")
             if fault == "host-not-empty":
                 raise ValueError("occupied")
 
@@ -294,7 +320,38 @@ class Hub(unittest.TestCase):
                 else:
                     self.assertNotIn("complete", events)
 
-        if fault == "ok":
+            if recover is not None:
+                proof_file = private / (".happy-hub-initial-" + PROJECT + ".json")
+                self.assertTrue(proof_file.is_file())
+                if recover == "missing-receipt":
+                    proof_file.rename(private / "unavailable-receipt")
+                if recover == "wrong-receipt":
+                    doc = json.loads(proof_file.read_bytes())
+                    doc[0] = "0" * 64
+                    proof_file.write_text(json.dumps(doc))
+                if recover == "different-ca":
+                    (private / "management-ca.pem").write_bytes(b"another synthetic CA")
+                before = {item.name: item.read_bytes() for item in private.iterdir()}
+                fault, checking = recover, True
+                events.clear()
+                out = io.StringIO()
+                args = (IMAGE, arch, PROJECT, MEDIA, "v1.2.3", private, False, engine)
+                with redirect_stdout(out):
+                    if fault == "ok":
+                        app["install"](*args, check_owner_status=True)
+                    else:
+                        with self.assertRaises((ValueError, FileNotFoundError)):
+                            app["install"](*args, check_owner_status=True)
+                self.assertEqual({item.name: item.read_bytes() for item in private.iterdir()}, before)
+                self.assertTrue(set(events) <= {"status"})
+                self.assertEqual("Sign in" in out.getvalue(), fault == "ok")
+                if fault == "ok":
+                    self.assertEqual(events, ["status"])
+                    self.assertIn("login not tested", out.getvalue())
+                    self.assertNotIn("local-engine", out.getvalue())
+                    self.assertNotIn(str(private), out.getvalue())
+
+        if recover is None and fault == "ok":
             self.check_run_flags(run_flags)
 
     def check_run_flags(self, variants):

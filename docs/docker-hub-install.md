@@ -28,4 +28,10 @@ install_happy=(python3 -IB docker/install-hub.py --project happy-home
 
 按提示输入管理员账号、显示名、密码和完整确认编号。密码只在本机隐藏输入。成功后用信任上述 CA 的浏览器打开 <https://localhost:16666> 登录。文件盘已挂载；如需启用文件夹库，另按[文件夹库登记说明](files/owned-folders.md)办理。
 
-此入口只用 `docker-compose.yml` 和 `docker-compose.hub.yml`，不改默认配置。保留项目名、索引引用、架构、路径和私有目录内的安装回执。中途失败请检查已创建的卷、项目和导入结果，不要删卷、重新建户或直接运行默认的 `docker compose up`。两处挂载不等于两块独立物理磁盘。
+此入口只用 `docker-compose.yml` 和 `docker-compose.hub.yml`，不改默认配置。保留项目名、索引引用、架构、路径和私有目录内的安装回执。如果建户和启动后终端断开或未显示完成，但私有目录保留着原安装回执，在同一台主机用原参数只读核对：
+
+```bash
+"${install_happy[@]}" --private-dir /your/private --check-owner-status
+```
+
+它只核对原安装回执、正在运行的服务、两处挂载及本地账号模式，不会登录、启动、拉取镜像或重新建户。如果没有原回执、服务未运行或核对失败，请保留已创建的卷和当前状态，检查项目和导入结果，不要删卷、重新建户或直接运行默认的 `docker compose up`。两处挂载不等于两块独立物理磁盘。
