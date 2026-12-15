@@ -50,13 +50,16 @@ test("provider panel requires explicit consent and does not collect a token", as
   );
 });
 
-for (const outcome of ["succeeded", "unknown"]) {
+for (const outcome of ["succeeded", "unknown", "config-changed"]) {
   test(
     "unknown tuple survives component remount in owner RAM without another execute: " +
       outcome,
     (t) => recoverAndObserve(t, outcome),
   );
 }
+
+test("same-page receipt rejects another hostname and clears the dispatch error only on verified success", (t) =>
+  recoverAndObserve(t, "same-page"));
 
 async function recoverAndObserve(
   t: import("node:test").TestContext,
@@ -127,6 +130,16 @@ async function recoverAndObserve(
       }
       if (action === "receipt") {
         receipts++;
+        if (outcome === "same-page" && receipts === 1)
+          return {
+            job: {
+              ...fixture.receipt,
+              cloudflareDNS: {
+                ...fixture.receipt.cloudflareDNS,
+                recordName: "replacement.example.com",
+              },
+            },
+          };
         return { job: outcome === "unknown" ? unknown : fixture.receipt };
       }
       if (action === "read-current") {
@@ -172,15 +185,50 @@ async function recoverAndObserve(
   assert.ok(h.id("cf-operation-recover"));
   assert.equal(receipts, 0);
   assert.equal(executions, 1);
+  if (outcome === "same-page") {
+    t.after(() => first.app.unmount());
+    const failed = () => h.nodes().some((n) => n.props.role === "alert");
+    assert.ok(failed());
+    await click(h.id("cf-operation-recover"));
+    assert.ok(failed());
+    assert.ok(!h.nodes().some((n) => n.props.id === "cf-operation-finish"));
+    const original = () => h.id("cf-operation-original-target").text!;
+    assert.ok(original().includes(fixture.review.recordName));
+    await click(h.id("cf-operation-recover"));
+    assert.ok(h.id("cf-operation-finish"));
+    assert.equal(failed(), false);
+    assert.ok(original().includes(fixture.review.after));
+    assert.equal(receipts, 2);
+    assert.equal(executions, 1);
+    assert.equal(reads, 0);
+    return;
+  }
   first.app.unmount();
+  if (outcome === "config-changed") {
+    context.configVersion++;
+    props.services = fixture.state.services.map(
+      (s: { cloudflareDNS: object }) => ({
+        ...s,
+        cloudflareDNS: {
+          ...s.cloudflareDNS,
+          content: fixture.review.before,
+          recordName: "replacement.example.com",
+        },
+      }),
+    );
+  }
   const second = h.mount("CloudflareOperation.vue", props);
   t.after(() => second.app.unmount());
   await flush();
   await click(h.id("cf-operation-recover"));
   assert.equal(executions, 1);
   assert.equal(receipts, 1);
-  if (outcome === "succeeded") {
+  if (outcome !== "unknown") {
     assert.ok(h.id("cf-operation-finish"));
+    const target = h.id("cf-operation-original-target").text!;
+    assert.ok(target.includes(fixture.review.recordName));
+    assert.ok(target.includes(fixture.review.after));
+    assert.ok(!target.includes("replacement.example.com"));
     return;
   }
   const read = () => click(h.id("cf-operation-observe"));

@@ -226,6 +226,8 @@ export class CloudflareController {
       throw Error("cloudflare_operation_invalid");
     f.job = j;
     f.uncertain = j.status === "unknown";
+    // A verified terminal receipt supersedes the lost dispatch response.
+    if (j.status === "succeeded") this.error = "";
   }
   async execute() {
     const c = this.current(),

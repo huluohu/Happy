@@ -483,7 +483,7 @@ onBeforeUnmount(() => {
         {{ text.status }}: {{ labels[model.flow.job?.status ?? "unknown"] }}
       </p>
       <p
-        v-if="model.flow.uncertain && active && !blocked && context"
+        v-if="active && !blocked && context"
         id="cf-operation-original-target"
       >
         {{ model.flow.review.service }} · {{ model.flow.review.recordName }} ·
