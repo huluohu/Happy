@@ -1,5 +1,6 @@
 """Run with python3 -IB scripts/test-build-release-nas.py; no network or signing."""
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 import json
 from argparse import Namespace
@@ -40,6 +41,65 @@ class NAS(unittest.TestCase):
                 self.assertEqual(set(report["blocked"]), {"dsm", "qnap", "fnos"})
                 self.assertEqual(set(report["reviews"]["dsm"]), set(pins))
                 self.assertFalse(report["artifacts"])
+
+    def test_three_approved_platforms_build_concurrently_then_collect(self):
+        work, output = Path("/private-work"), Path("/public-output")
+        icons = work/"icons"
+        vendor = dict(repo="vendor/test", commit="c"*40, minimumQTS="5.1.0")
+        cfg = dict(dsm=pins, vendor=vendor, qnap={"x86_64": "1"*64, "arm_64": "2"*64},
+                   fnos=dict(archive="d"*64, small="d"*64, large="d"*64,
+                             fnpackURL="https://developer.fnnas.com/tool"))
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                barrier = Barrier(3)
+                built, checked = [], []
+                def produce(script, *args):
+                    platforms = {"synology/build-pair.py": "dsm", "qnap/build-pair.py": "qnap",
+                                 "fnos/build-fpk.py": "fnos"}
+                    if script not in platforms:
+                        return
+                    platform = platforms[script]
+                    barrier.wait(timeout=2)
+                    if failed and platform == "qnap":
+                        raise ValueError("QPKG build refused")
+                    built.append(platform)
+                def check(root, platform, names, identity, binaries):
+                    self.assertCountEqual(built, ["dsm", "qnap", "fnos"])
+                    self.assertEqual(root, work/platform)
+                    self.assertEqual(identity, source)
+                    self.assertEqual(binaries, {"amd64": pins["amd64"]} if platform == "fnos" else pins)
+                    checked.append(platform)
+                    return {}
+                with patch.dict(nas["assemble"].__globals__, {"produce": produce, "check": check,
+                     "download": lambda *args: None, "reviews": lambda *args: {},
+                     "native": {"archive_names": lambda version: (None, ["native.tar.gz"])},
+                     "sha": lambda path: "d"*64}), patch.object(Path, "mkdir"), patch.object(Path, "chmod"):
+                    if failed:
+                        with self.assertRaisesRegex(ValueError, "QPKG build refused"):
+                            nas["assemble"](tag, work, source, pins, cfg, icons, output, True)
+                        self.assertEqual(checked, [])
+                    else:
+                        report = nas["assemble"](tag, work, source, pins, cfg, icons, output, True)
+                        self.assertEqual(report["state"], "ready")
+                        self.assertEqual(checked, ["dsm", "qnap", "fnos"])
+
+    def test_parallel_preview_keeps_unapproved_platforms_read_only(self):
+        work = Path("/private-work")
+        calls = []
+        cfg = {"dsmReadback": "staged-media-v2-read-only"}
+        def produce(script, *args):
+            calls.append((script, args.count("--stage-readback")))
+        with patch.dict(nas["assemble"].__globals__, {"produce": produce, "reviews": lambda *args: {},
+             "native": {"archive_names": lambda version: (None, ["native.tar.gz"])},
+             "sha": lambda path: "d"*64}):
+            for publish in (False, True):
+                report = nas["assemble"](tag, work, source, pins, cfg, work/"icons", work/"output", publish)
+                self.assertEqual(set(report["blocked"]), {"dsm", "qnap", "fnos"})
+                self.assertEqual(set(report["reviews"]), {"dsm", "fnos"})
+                self.assertEqual(report["dsmReadback"], cfg["dsmReadback"])
+                self.assertEqual(report["state"], "blocked")
+                self.assertFalse(report["artifacts"])
+        self.assertEqual(calls, [("synology/prepare-pair.py", 1)]*2)
 
     def test_closed_approval_schema(self):
         good = dict(version=tag, source=source["sourceCommit"], dsmBuild=2, dsm=pins)

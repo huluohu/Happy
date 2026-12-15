@@ -2,6 +2,7 @@
 """Build NAS assets from this checkout's verified native products. Never sign or upload."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -142,66 +143,83 @@ def assemble(tag, work, source, pins, config, icons, output, publish):
             need(sha(path) == pin, "NAS file changed during collection")
             artifacts[name] = pin
 
-    # Preparation produces proposals only. Never feed their observed digests
-    # back to a build command in place of separately supplied review pins.
-    dsm = work/"dsm-review"
-    dsm_version = f"{version}-{serial}"
-    flags = []
     if config.get("dsmReadback") == DSM_READBACK:
-        flags.append("--stage-readback")
         report["dsmReadback"] = DSM_READBACK
-    produce("synology/prepare-pair.py", *flags, "--native-version", tag, "--version", dsm_version,
-            "--icons", icons, "--amd64", DSM["amd64"], "7.0-40314", pins["amd64"],
-            "--arm64", DSM["arm64"], "7.0-40314", pins["arm64"], "--output", dsm)
-    proposals["dsm"] = reviews(dsm, DSM, config.get("dsm"))
-    if "dsm" in config:
-        produce("synology/build-pair.py", *flags, "--native-version", tag, "--icons", icons,
-                "--amd64", dsm/"amd64/review.json", config["dsm"]["amd64"],
-                "--arm64", dsm/"arm64/review.json", config["dsm"]["arm64"], "--output", work/"dsm")
-        collect("dsm", {a: f"Happy-{dsm_version}-{t}.spk" for a, t in DSM.items()}, pins)
-    else:
-        blocked["dsm"] = "Both DSM review digests are required"
 
-    if "vendor" in config:
-        vendor = config["vendor"]
-        directory, staged = work/"vendor", work/"qnap-review"
-        directory.mkdir(mode=0o700)
-        base = f"https://raw.githubusercontent.com/{vendor['repo']}/{vendor['commit']}/"
-        for name in ("Happy.sh", "package_routines", "THIRD_PARTY_NOTICES.md"):
-            download(base+name, directory/name, QDK["LIMITS"][name])
-        produce("qnap/prepare-native-pair.py", "--native-version", tag, "--version", version,
-                "--minimum-qts", vendor["minimumQTS"], "--vendor-dir", directory, "--include-runtime-notices",
-                "--x86_64-sha256", pins["amd64"], "--arm_64-sha256", pins["arm64"], "--output", staged)
-        proposals["qnap"] = reviews(staged, QNAP.values(), config.get("qnap"))
-        if "qnap" in config:
-            tool = work/"qdk.deb"
-            download(QDK_URL, tool, 4 << 20, QDK["QDK_ASSET_SHA256"])
-            produce("qnap/build-pair.py", "--native-version", tag, "--review-dir", staged,
-                    "--x86_64-review-sha256", config["qnap"]["x86_64"],
-                    "--arm_64-review-sha256", config["qnap"]["arm_64"], "--qdk-deb", tool,
-                    "--output", work/"qnap")
-            collect("qnap", {a: f"Happy_{version}_{t}.qpkg" for a, t in QNAP.items()}, pins)
+    def build_dsm():
+        # Preparation produces proposals only. Never feed their observed digests
+        # back to a build command in place of separately supplied review pins.
+        dsm = work/"dsm-review"
+        dsm_version = f"{version}-{serial}"
+        flags = []
+        if config.get("dsmReadback") == DSM_READBACK:
+            flags.append("--stage-readback")
+        produce("synology/prepare-pair.py", *flags, "--native-version", tag, "--version", dsm_version,
+                "--icons", icons, "--amd64", DSM["amd64"], "7.0-40314", pins["amd64"],
+                "--arm64", DSM["arm64"], "7.0-40314", pins["arm64"], "--output", dsm)
+        proposal = reviews(dsm, DSM, config.get("dsm"))
+        if "dsm" in config:
+            produce("synology/build-pair.py", *flags, "--native-version", tag, "--icons", icons,
+                    "--amd64", dsm/"amd64/review.json", config["dsm"]["amd64"],
+                    "--arm64", dsm/"arm64/review.json", config["dsm"]["arm64"], "--output", work/"dsm")
+            return proposal, {a: f"Happy-{dsm_version}-{t}.spk" for a, t in DSM.items()}, ""
+        return proposal, {}, "Both DSM review digests are required"
+
+    def build_qnap():
+        if "vendor" in config:
+            vendor = config["vendor"]
+            directory, staged = work/"vendor", work/"qnap-review"
+            directory.mkdir(mode=0o700)
+            base = f"https://raw.githubusercontent.com/{vendor['repo']}/{vendor['commit']}/"
+            for name in ("Happy.sh", "package_routines", "THIRD_PARTY_NOTICES.md"):
+                download(base+name, directory/name, QDK["LIMITS"][name])
+            produce("qnap/prepare-native-pair.py", "--native-version", tag, "--version", version,
+                    "--minimum-qts", vendor["minimumQTS"], "--vendor-dir", directory, "--include-runtime-notices",
+                    "--x86_64-sha256", pins["amd64"], "--arm_64-sha256", pins["arm64"], "--output", staged)
+            proposal = reviews(staged, QNAP.values(), config.get("qnap"))
+            if "qnap" in config:
+                tool = work/"qdk.deb"
+                download(QDK_URL, tool, 4 << 20, QDK["QDK_ASSET_SHA256"])
+                produce("qnap/build-pair.py", "--native-version", tag, "--review-dir", staged,
+                        "--x86_64-review-sha256", config["qnap"]["x86_64"],
+                        "--arm_64-review-sha256", config["qnap"]["arm_64"], "--qdk-deb", tool,
+                        "--output", work/"qnap")
+                return proposal, {a: f"Happy_{version}_{t}.qpkg" for a, t in QNAP.items()}, ""
+            return proposal, {}, "Both QDK project review digests are required"
+        return None, {}, "Missing reviewed QTS service, install routines and vendor notices"
+
+    def build_fnos():
+        bundle = ROOT/"bin/packages"/native["archive_names"](tag)[1][0]
+        proposal = dict(archive=sha(bundle), small=sha(icons/"ICON.PNG"),
+                        large=sha(icons/"ICON_256.PNG"))
+        if "fnos" in config:
+            approved = config["fnos"]
+            need(all(approved[k] == v for k, v in proposal.items()), "fnOS reviewed inputs differ")
+            tool = work/"fnpack"
+            download(approved["fnpackURL"], tool, 16 << 20, FNPACK)
+            tool.chmod(0o700)
+            produce("fnos/build-fpk.py", "--native-version", tag, "--revision", source["sourceCommit"],
+                    "--sha256", approved["archive"], "--version", version, "--icons", icons,
+                    "--icon-sha256", approved["small"], "--large-icon-sha256", approved["large"],
+                    "--fnpack", tool, "--output", work/"fnos")
+            return proposal, {"amd64": f"Happy-{version}-x86-unsigned.fpk"}, ""
+        return proposal, {}, "Missing approved native archive, icons or pinned fnpack URL"
+
+    # All three producers read the same verified Linux build and immutable
+    # icons. Each writes only its own private paths. Keep publication of NAS
+    # artifacts single-threaded and wait for all builds before collection.
+    builders = {"dsm": build_dsm, "qnap": build_qnap, "fnos": build_fnos}
+    with ThreadPoolExecutor(max_workers=len(builders)) as pool:
+        pending = {platform: pool.submit(build) for platform, build in builders.items()}
+        results = {platform: job.result() for platform, job in pending.items()}
+    for platform, (proposal, names, reason) in results.items():
+        if proposal is not None:
+            proposals[platform] = proposal
+        if reason:
+            blocked[platform] = reason
         else:
-            blocked["qnap"] = "Both QDK project review digests are required"
-    else:
-        blocked["qnap"] = "Missing reviewed QTS service, install routines and vendor notices"
-
-    bundle = ROOT/"bin/packages"/native["archive_names"](tag)[1][0]
-    proposal = proposals["fnos"] = dict(archive=sha(bundle), small=sha(icons/"ICON.PNG"),
-                                        large=sha(icons/"ICON_256.PNG"))
-    if "fnos" in config:
-        approved = config["fnos"]
-        need(all(approved[k] == v for k, v in proposal.items()), "fnOS reviewed inputs differ")
-        tool = work/"fnpack"
-        download(approved["fnpackURL"], tool, 16 << 20, FNPACK)
-        tool.chmod(0o700)
-        produce("fnos/build-fpk.py", "--native-version", tag, "--revision", source["sourceCommit"],
-                "--sha256", approved["archive"], "--version", version, "--icons", icons,
-                "--icon-sha256", approved["small"], "--large-icon-sha256", approved["large"],
-                "--fnpack", tool, "--output", work/"fnos")
-        collect("fnos", {"amd64": f"Happy-{version}-x86-unsigned.fpk"}, {"amd64": pins["amd64"]})
-    else:
-        blocked["fnos"] = "Missing approved native archive, icons or pinned fnpack URL"
+            products = {"amd64": pins["amd64"]} if platform == "fnos" else pins
+            collect(platform, names, products)
     report["state"] = "blocked" if blocked else ("ready" if publish else "preview")
     return report
 
