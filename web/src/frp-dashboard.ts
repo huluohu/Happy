@@ -4,6 +4,9 @@ export interface FRPDashboardStatus {
   state: string;
   label: string;
   savedListener?: string;
+  // A local navigation hint only. Never carries source configuration or a
+  // password, and cannot establish that a proposed port is otherwise free.
+  savedSharedRelay?: (owner: string, session: string) => boolean;
   clientRoute?: string;
   detail?: string;
   readiness?: "unverified" | "listener-bound" | "probe-match" | "probe-failed";

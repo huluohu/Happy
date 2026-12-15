@@ -801,7 +801,25 @@ watch(
   () => {
     const reading = view.value;
     const current = reading && observationFresh.value;
+    const { owner, session, role } = props;
+    const observed = observationAt;
+    const service = (name?: string) => typeof name === "string" &&
+      /^[a-z][a-z0-9-]{0,31}$/.test(name);
+    const shared =
+      current && isRelay.value && !outcome.value &&
+      reading.state !== "unconfigured" && reading.state !== "revoked" &&
+      reading.namedTLSHost === undefined &&
+      service(reading.serviceName) && service(reading.secondServiceName) &&
+      reading.serviceName !== reading.secondServiceName;
     return {
+      savedSharedRelay: shared
+        ? (currentOwner: string, currentSession: string) =>
+            owner === currentOwner && session === currentSession &&
+            props.owner === owner && props.session === session && props.role === role &&
+            observed !== undefined && observed === observationAt &&
+            reading === view.value && !outcome.value && !pageHidden() &&
+            elapsedSince(observed) < OBSERVATION_MS
+        : undefined,
       title: t.value[0],
       target: prefix.value + "-title",
       state: current

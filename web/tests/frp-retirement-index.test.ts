@@ -8,7 +8,10 @@ const named = "/api/frp-peer/named-pair",
   managed = "/api/frp-peer/managed-stcp";
 const text = (node: N): string =>
   (node.text ?? "") + node.children.map(text).join(" ");
-function dashboard(t: TestContext, legacy = false) {
+function dashboard(t: TestContext, legacy = false, initial?: {
+  relay?: Record<string, unknown>;
+  relayRole?: "relay" | "relay-secondary";
+}) {
   const calls: { path: string; method?: string; action?: string }[] = [];
   const pair = {
     port: 18443,
@@ -33,8 +36,11 @@ function dashboard(t: TestContext, legacy = false) {
     hold?: Promise<void>;
     missing?: boolean;
     actor?: string;
+    relay?: Record<string, unknown>;
+    relayReadFailed?: boolean;
+    relayRole?: "relay" | "relay-secondary";
   } = {
-    stamp: session,
+    stamp: session, ...initial,
   };
   const h = harness(
     async () => {
@@ -59,8 +65,10 @@ function dashboard(t: TestContext, legacy = false) {
             current.actor ?? owner,
           );
           if (legacy) {
-            if (path === "/api/frp-peer/relay")
-              return Response.json({
+            if (path === "/api/frp-peer/" + (current.relayRole ?? "relay")) {
+              if (current.relayReadFailed) return new Response(null, { status: 503 });
+              if (current.hold) await current.hold;
+              return Response.json(current.relay ?? {
                 state: "running",
                 revision: "a".repeat(32),
                 relayIP: "10.42.0.6",
@@ -68,6 +76,7 @@ function dashboard(t: TestContext, legacy = false) {
                 serviceName: "a.fixture.test",
                 secondServiceName: "b.fixture.test",
               });
+            }
             return new Response(null, { status: 404 });
           }
           if (body.confirm) throw Error("response lost");
@@ -422,4 +431,52 @@ test("a manual save requires the selected client's exact receipt and explicit re
       assert.deepEqual(posts, ["files:save"]);
     });
   }
+});
+
+for (const role of ["relay", "relay-secondary"] as const) {
+  test("saved legacy relay supplies a read-only operator pointer: " + role, async (t) => {
+    const x = dashboard(t, true, { relayRole: role, relay: {
+      state: role === "relay" ? "running" : "stopped",
+      revision: "a".repeat(32),
+      relayIP: "127.0.0.1",
+      relayPort: 18443,
+      serviceName: "owned-alpha",
+      secondServiceName: "owned-beta",
+    } });
+    await flush();
+    const guide = () => x.h.nodes().find((n) => n.props["data-frp-migration-guide"] === role);
+    const link = () => x.h.nodes().find((n) => n.props["data-frp-migration-target"] === role);
+    assert.ok(guide() && link());
+    assert.match(text(guide()!), /still reserves its port when stopped/);
+    assert.doesNotMatch(text(guide()!), /18443|127\.0\.0\.1|owned-alpha|owned-beta/);
+    const old = link()!, calls = x.calls.length;
+    await click(old);
+    const originalHeading = x.h.focused;
+    assert.equal(originalHeading, "frp-" + role + "-title");
+    assert.equal(x.calls.length, calls);
+    x.current.relayReadFailed = true;
+    x.h.setVisibility("hidden");
+    await flush();
+    x.h.setVisibility("visible");
+    await flush();
+    assert.ok(!guide() && !link());
+
+    x.current.actor = "c".repeat(64);
+    x.current.stamp = "d".repeat(64);
+    x.current.relayReadFailed = true;
+    x.view.props.owner = x.current.actor;
+    x.view.props.session = x.current.stamp;
+    await flush();
+    assert.ok(!guide() && !link());
+    await click(old);
+    assert.ok(x.calls.every((c) => c.method === "GET"));
+  });
+}
+test("a saved single or invalid shared relay does not offer migration guidance", async (t) => {
+  const x = dashboard(t, true, { relay: {
+    state: "stopped", revision: "a".repeat(32), relayIP: "127.0.0.1",
+    relayPort: 18443, serviceName: "owned-alpha",
+  } });
+  await flush();
+  assert.ok(!x.h.nodes().some((n) => n.props["data-frp-migration-guide"]));
 });

@@ -73,6 +73,23 @@ const clientGuide: Record<Locale, string> = {
   fr: "Saisissez le port local de A et B. Utilisez des identifiants distincts sur l’ancien relais partagé ou des noms TLS distincts sur l’entrée nommée. Pour arrêter un client, choisissez son connecteur ou son visiteur et vérifiez la route. Arrêter l’ancien relais partagé coupe les deux services.",
   eo: "Enigu lokan pordon por A kaj B. Uzu malsamajn servo-identigilojn ĉe malnova komuna relajso aŭ apartajn TLS-nomojn ĉe nomita enirejo. Por haltigi unu klienton, elektu ĝian konektilon aŭ vizitanton kaj kontrolu la vojon. Haltigi la malnovan komunan relajson malkonektas ambaŭ servojn.",
 };
+const migration: Record<Locale, readonly [string, string]> = {
+  "zh-Hans": ["旧共享中继已保存，停着也仍占用配置中的端口。请为命名入口另选空闲端口；若必须沿用旧端口，先备份并安排一次离线切换。旧中继停止会同时断开两项。", "查看这项旧中继"],
+  "zh-Hant": ["舊共用中繼已儲存，停止時仍保留設定的連接埠。請為具名入口另選空閒連接埠；若必須沿用舊埠，請先備份並安排一次離線切換。停止舊中繼會同時中斷兩項。", "查看這項舊中繼"],
+  "lzh-Hant": ["舊共中繼之設定尚存，雖停仍據其埠。具名之門宜另擇空埠；若必仍舊，先備份，乃約一度離線切換。停舊中繼，兩役俱斷。", "察此舊中繼"],
+  en: ["This saved shared relay still reserves its port when stopped. Choose an unused port for named ingress, or back up the configuration and schedule a one-time offline cutover. Stopping the old relay disconnects both services.", "View this legacy relay"],
+  fr: ["Ce relais partagé conserve son port même à l’arrêt. Choisissez un port libre pour l’entrée nommée ou sauvegardez la configuration et prévoyez une bascule hors ligne. Arrêter l’ancien relais coupe les deux services.", "Voir cet ancien relais"],
+  eo: ["Ĉi tiu konservita komuna relajso rezervas sian pordon eĉ haltigita. Elektu liberan pordon por la nomita enirejo, aŭ sekurkopiu la agordon kaj planu unu eksterretan transiron. Haltigi la malnovan relajson malkonektas ambaŭ servojn.", "Vidi ĉi tiun malnovan relajson"],
+};
+function savedSharedRelay(row?: FRPDashboardStatus) {
+  return !!row?.savedListener && row.savedSharedRelay?.(props.owner, props.session) === true;
+}
+function legacyRelayLink(role: FRPManagedRole, row?: FRPDashboardStatus) {
+  return () => {
+    if (observations[role] !== row || !savedSharedRelay(row) || !row) return;
+    focusRole(row.target);
+  };
+}
 const t = computed(() => copy[props.locale]);
 const managed = ref<InstanceType<typeof FRPManagedSTCPPanel>>();
 const named = ref<InstanceType<typeof FRPNamedPairPanel>>();
@@ -97,7 +114,7 @@ function focusReview(row: FRPRetirementLink) {
 function focusRole(id: string) {
   const heading = document.getElementById(id);
   heading?.focus();
-  heading?.scrollIntoView({ block: "start" });
+  heading?.scrollIntoView?.({ block: "start" });
 }
 </script>
 
@@ -148,6 +165,16 @@ function focusRole(id: string) {
               data-frp-saved-listener
             >
               {{ t[2] }}: <code>{{ observations[role]?.savedListener }}</code>
+            </div>
+            <div v-if="savedSharedRelay(observations[role])" :data-frp-migration-guide="role">
+              <p>{{ migration[locale][0] }}</p>
+              <button
+                type="button"
+                :data-frp-migration-target="role"
+                v-on="{ click: legacyRelayLink(role, observations[role]) }"
+              >
+                {{ migration[locale][1] }}
+              </button>
             </div>
             <div v-if="observations[role]?.detail">
               {{ observations[role]?.detail }}
