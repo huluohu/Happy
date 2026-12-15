@@ -3,6 +3,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -41,6 +42,40 @@ def review_pngs(directory):
         PNG["validate"](raw, size)
         result[name] = base64.b64encode(raw).decode("ascii")
     return result
+
+
+def fnos_review_project(path, source, version, proposal, product):
+    maximum = 256 << 10
+    raw, _ = bounded(None, path, maximum=maximum)
+    need(0 < len(raw) <= maximum, "invalid fnOS review lock size")
+    lock = json.loads(raw)
+    need(type(lock) is dict and set(lock) == {
+        "format", "sourceCommit", "sourceTree", "archiveSHA256", "version", "members",
+    } and raw == (json.dumps(lock, sort_keys=True, indent=2)+"\n").encode()
+         and lock["format"] == "happy-fnos-project-v1"
+         and lock["sourceCommit"] == source["sourceCommit"]
+         and lock["sourceTree"] == source["sourceTree"]
+         and lock["archiveSHA256"] == proposal["archive"] and lock["version"] == version,
+         "fnOS review lock differs from this build")
+    members = lock["members"]
+    need(type(members) is dict and 3 <= len(members) <= 2048, "invalid fnOS review member roster")
+    for name, info in members.items():
+        need(len(name) <= 255 and "\\" not in name
+             and not any(ord(char) < 32 or ord(char) == 127 for char in name)
+             and all(part not in {"", ".", ".."} for part in name.split("/"))
+             and type(info) is dict and set(info) == {"sha256", "bytes", "mode"}
+             and type(info["sha256"]) is str and re.fullmatch("[a-f0-9]{64}", info["sha256"])
+             and type(info["bytes"]) is int and 0 <= info["bytes"] <= (128 << 20)
+             and type(info["mode"]) is int and info["mode"] in (0o644, 0o755),
+             "invalid fnOS review member")
+    for name, pin, mode in (("app/bin/happy", product, 0o755),
+                            ("ICON.PNG", proposal["small"], 0o644),
+                            ("ICON_256.PNG", proposal["large"], 0o644)):
+        member = members.get(name)
+        need(member is not None and member["sha256"] == pin and member["mode"] == mode
+             and member["bytes"] > 0, "fnOS review member differs from verified input")
+    return {"status": "review_required", "lockSHA256": hashlib.sha256(raw).hexdigest(),
+            "lockBase64": base64.b64encode(raw).decode("ascii")}
 
 
 def approvals(raw, tag, source):
@@ -206,6 +241,13 @@ def assemble(tag, work, source, pins, config, icons, output, publish):
                     "--icon-sha256", approved["small"], "--large-icon-sha256", approved["large"],
                     "--fnpack", tool, "--output", work/"fnos")
             return proposal, {"amd64": f"Happy-{version}-x86-unsigned.fpk"}, ""
+        if not publish:
+            # Rehearse the exact unsigned project without invoking fnpack or
+            # converting observed preview inputs into release approval.
+            produce("fnos/build-fpk.py", "--stage-only", "--native-version", tag,
+                    "--revision", source["sourceCommit"], "--sha256", proposal["archive"],
+                    "--version", version, "--icons", icons, "--icon-sha256", proposal["small"],
+                    "--large-icon-sha256", proposal["large"], "--output", work/"fnos-review")
         return proposal, {}, "Missing approved native archive, icons or pinned fnpack URL"
 
     # All three producers read the same verified Linux build and immutable
@@ -223,6 +265,9 @@ def assemble(tag, work, source, pins, config, icons, output, publish):
         else:
             products = {"amd64": pins["amd64"]} if platform == "fnos" else pins
             collect(platform, names, products)
+    if not publish and "fnos" not in config:
+        report["fnosReviewProject"] = fnos_review_project(
+            work/"fnos-review/Happy.lock.json", source, version, proposals["fnos"], pins["amd64"])
     report["state"] = "blocked" if blocked else ("ready" if publish else "preview")
     return report
 

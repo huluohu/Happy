@@ -2,6 +2,8 @@
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
+import base64
+import hashlib
 import json
 from argparse import Namespace
 import runpy
@@ -12,6 +14,17 @@ nas = runpy.run_path(str(Path(__file__).with_name("build-release-nas.py")))
 pins = {"amd64": "1"*64, "arm64": "2"*64}
 source = {"sourceCommit": "a"*40, "sourceTree": "b"*40}
 tag = "v1.2.3"
+
+def review_lock(proposal):
+    return dict(format="happy-fnos-project-v1", sourceCommit=source["sourceCommit"],
+                sourceTree=source["sourceTree"], archiveSHA256=proposal["archive"], version=tag[1:],
+                members={"app/bin/happy": dict(sha256=pins["amd64"], bytes=64, mode=0o755),
+                         "ICON.PNG": dict(sha256=proposal["small"], bytes=32, mode=0o644),
+                         "ICON_256.PNG": dict(sha256=proposal["large"], bytes=32, mode=0o644)})
+
+
+def lock_bytes(lock):
+    return (json.dumps(lock, sort_keys=True, indent=2)+"\n").encode()
 
 
 class NAS(unittest.TestCase):
@@ -26,12 +39,21 @@ class NAS(unittest.TestCase):
                 for name in ("ICON.PNG", "ICON_256.PNG"):
                     (folder/"icons"/name).write_bytes(b"icon")
                 def producer(script, *args, **kw):
-                    self.assertEqual(args.count("--stage-readback"), int(bool(config)))
                     if script == "synology/prepare-pair.py":
+                        self.assertEqual(args.count("--stage-readback"), int(bool(config)))
                         for arch in pins:
                             dst = args[-1]/arch
                             dst.mkdir(parents=True)
                             (dst/"review.json").write_text(json.dumps({"elfArch": arch}))
+                    elif script == "fnos/build-fpk.py":
+                        self.assertFalse(publish)
+                        self.assertIn("--stage-only", args)
+                        self.assertNotIn("--fnpack", args)
+                        argv = dict(zip(args[1::2], args[2::2]))
+                        proposal = dict(archive=argv["--sha256"], small=argv["--icon-sha256"],
+                                        large=argv["--large-icon-sha256"])
+                        args[-1].mkdir(mode=0o700)
+                        (args[-1]/"Happy.lock.json").write_bytes(lock_bytes(review_lock(proposal)))
                     else:
                         self.fail("unapproved build invoked")
                 with patch.dict(nas["assemble"].__globals__, {"produce": producer, "ROOT": folder}):
@@ -90,18 +112,64 @@ class NAS(unittest.TestCase):
         calls = []
         cfg = {"dsmReadback": "staged-media-v2-read-only"}
         def produce(script, *args):
-            calls.append((script, args.count("--stage-readback")))
+            calls.append((script, args))
         with patch.dict(nas["assemble"].__globals__, {"produce": produce, "reviews": lambda *args: {},
              "native": {"archive_names": lambda version: (None, ["native.tar.gz"])},
-             "sha": lambda path: "d"*64}):
+             "sha": lambda path: "d"*64,
+             "bounded": lambda _, path, maximum: (lock_bytes(review_lock(
+                 dict(archive="d"*64, small="d"*64, large="d"*64))), None)}):
             for publish in (False, True):
+                calls.clear()
                 report = nas["assemble"](tag, work, source, pins, cfg, work/"icons", work/"output", publish)
                 self.assertEqual(set(report["blocked"]), {"dsm", "qnap", "fnos"})
                 self.assertEqual(set(report["reviews"]), {"dsm", "fnos"})
                 self.assertEqual(report["dsmReadback"], cfg["dsmReadback"])
                 self.assertEqual(report["state"], "blocked")
                 self.assertFalse(report["artifacts"])
-        self.assertEqual(calls, [("synology/prepare-pair.py", 1)]*2)
+                self.assertEqual(report["reviews"]["fnos"],
+                                 dict(archive="d"*64, small="d"*64, large="d"*64))
+                self.assertEqual([script for script, _ in calls].count("synology/prepare-pair.py"), 1)
+                fnos = [args for script, args in calls if script == "fnos/build-fpk.py"]
+                if publish:
+                    self.assertEqual(fnos, [])
+                    self.assertNotIn("fnosReviewProject", report)
+                else:
+                    meta = report["fnosReviewProject"]
+                    original = lock_bytes(review_lock(report["reviews"]["fnos"]))
+                    self.assertEqual(base64.b64decode(meta["lockBase64"], validate=True), original)
+                    self.assertEqual(meta["lockSHA256"], hashlib.sha256(original).hexdigest())
+                    self.assertEqual(meta["status"], "review_required")
+                    self.assertEqual(fnos, [("--stage-only", "--native-version", tag, "--revision",
+                                             source["sourceCommit"], "--sha256", "d"*64,
+                                             "--version", tag[1:], "--icons", work/"icons",
+                                             "--icon-sha256", "d"*64, "--large-icon-sha256", "d"*64,
+                                             "--output", work/"fnos-review")])
+
+    def test_preview_rejects_unbound_or_invalid_fnos_lock(self):
+        proposal = dict(archive="d"*64, small="e"*64, large="f"*64)
+        original = review_lock(proposal)
+        raw = lock_bytes(original)
+        damaged = {
+            "source": lock_bytes(original | {"sourceCommit": "0"*40}),
+            "tree": lock_bytes(original | {"sourceTree": "0"*40}),
+            "archive": lock_bytes(original | {"archiveSHA256": "0"*64}),
+            "version": lock_bytes(original | {"version": "1.2.2"}),
+            "private metadata": lock_bytes(original | {"nativePath": "/synthetic-private"}),
+            "stale ELF": lock_bytes(original | {"members": original["members"] | {
+                "app/bin/happy": dict(sha256="0"*64, bytes=64, mode=0o755)}}),
+            "stale icon": lock_bytes(original | {"members": original["members"] | {
+                "ICON.PNG": dict(sha256="0"*64, bytes=32, mode=0o644)}}),
+            "absolute path": lock_bytes(original | {"members": original["members"] | {
+                "/synthetic-private": dict(sha256="0"*64, bytes=32, mode=0o644)}}),
+            "duplicate field": raw.replace(b'{\n', b'{\n  "version": "1.2.3",\n', 1),
+            "truncated": raw[:-4],
+            "oversized": b" " * ((256 << 10) + 1),
+        }
+        obtain = nas["fnos_review_project"]
+        for name, data in damaged.items():
+            with self.subTest(name=name), patch.dict(obtain.__globals__,
+                 {"bounded": lambda *args, **kw: (data, None)}), self.assertRaises(ValueError):
+                obtain(Path("/private/Happy.lock.json"), source, tag[1:], proposal, pins["amd64"])
 
     def test_closed_approval_schema(self):
         good = dict(version=tag, source=source["sourceCommit"], dsmBuild=2, dsm=pins)
