@@ -1,5 +1,6 @@
 """Exercise the release boundary with small local OCI objects, never a registry."""
 from contextlib import redirect_stdout
+import gzip
 import io
 import json
 import os
@@ -29,7 +30,7 @@ class Release(unittest.TestCase):
     def fixture(self, arches=("amd64", "arm64"), revision="a"*40, count=1, delta=0):
         self.blobs = {}
         def blob(obj):
-            raw = json.dumps(obj).encode()
+            raw = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
             self.blobs[sha(raw)] = raw
             return dict(size=len(raw), digest=sha(raw))
         entries = []
@@ -37,8 +38,17 @@ class Release(unittest.TestCase):
             labels = {"org.opencontainers.image.source":"https://github.com/huluohu/Happy",
                       "org.opencontainers.image.revision":revision, "org.opencontainers.image.version":"v1.2.3"}
             platform = dict(architecture=arch, os="linux")
-            cfg = blob(dict(**platform, config=dict(Entrypoint=["/usr/local/bin/happy"], Labels=labels)))
-            item = blob(dict(config=cfg, layers=[blob({"payload": arch})]))
+            payload = io.BytesIO()
+            with tarfile.open(fileobj=payload, mode="w") as layer:
+                file = tarfile.TarInfo("platform")
+                file.size = len(arch)
+                layer.addfile(file, io.BytesIO(arch.encode()))
+            packed = blob(gzip.compress(payload.getvalue(), mtime=0))
+            packed["mediaType"] = "application/vnd.oci.image.layer.v1.tar+gzip"
+            cfg = blob(dict(**platform, config=dict(Entrypoint=["/usr/local/bin/happy"], Labels=labels),
+                            rootfs=dict(type="layers", diff_ids=[sha(payload.getvalue())])))
+            cfg["mediaType"] = "application/vnd.oci.image.config.v1+json"
+            item = blob(dict(schemaVersion=2, mediaType=hub["MANIFEST"], config=cfg, layers=[packed]))
             entries.append(dict(**item, platform=platform, mediaType=hub["MANIFEST"]))
         self.raw = json.dumps(dict(mediaType=hub["INDEX"], schemaVersion=2, manifests=entries)).encode()
         self.env["INDEX_DIGEST"] = sha(self.raw)
@@ -46,6 +56,12 @@ class Release(unittest.TestCase):
         entry = dict(mediaType=hub["INDEX"], digest=sha(self.raw), size=len(self.raw)+delta)
         self.outer = json.dumps(dict(schemaVersion=2, manifests=[entry]*count)).encode()
         with tarfile.open(self.path, "w") as tar:
+            # Match BuildKit's explicit parent directories. With implicit parents
+            # Skopeo may try to chown them to an unmapped root before inspection.
+            for dirname in ("blobs/", "blobs/sha256/"):
+                directory = tarfile.TarInfo(dirname)
+                directory.type, directory.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(directory)
             for name, data in (("oci-layout", b'{"imageLayoutVersion":"1.0.0"}'), ("index.json", self.outer)):
                 row = tarfile.TarInfo(name)
                 row.size = len(data)
@@ -150,8 +166,10 @@ class Release(unittest.TestCase):
 
     def test_one_corrupt_layer_stops_both_before_login(self):
         raw = self.path.read_bytes()
-        self.assertIn(b'{"payload": "arm64"}', raw)
-        self.path.write_bytes(raw.replace(b'{"payload": "arm64"}', b'{"payload": "arm65"}'))
+        arm = json.loads(self.raw)["manifests"][1]
+        layer = self.blobs[json.loads(self.blobs[arm["digest"]])["layers"][0]["digest"]]
+        self.assertEqual(raw.count(layer), 1)
+        self.path.write_bytes(raw.replace(layer, layer[:-1] + b"!"))
         with self.assertRaisesRegex(ValueError, "layer digest mismatch"):
             self.publish()
         self.assertEqual(self.calls, [])
@@ -173,6 +191,16 @@ class Release(unittest.TestCase):
         self.assertEqual(digest, sha(self.raw))
         self.assertNotEqual(digest, sha(self.outer))
         self.assertEqual(set(pair), {"amd64", "arm64"})
+        # Trust only this synthetic local input for this one offline copy.
+        policy = self.path.parent / "policy.json"
+        policy.write_text(json.dumps({"default": [{"type": "reject"}], "transports": {
+            "oci-archive": {str(self.path.resolve()): [{"type": "insecureAcceptAnything"}]}}}))
+        dest = self.path.parent / "copied"
+        hub["skopeo"]("--policy", str(policy), "copy", "--all", "--preserve-digests",
+                      "oci-archive:" + str(self.path), "oci:" + str(dest))
+        self.assertEqual(hub["skopeo"]("inspect", "--raw", "oci:" + str(dest)), self.raw)
+        for digest, data in self.blobs.items():
+            self.assertEqual((dest / "blobs" / "sha256" / digest[7:]).read_bytes(), data)
 
     def test_unconfirmed_registry_state_blocks_write(self):
         self.tags = None
