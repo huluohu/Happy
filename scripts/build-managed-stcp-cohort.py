@@ -602,7 +602,7 @@ def stage_checker(stage, commit):
     return {'file': name, 'sha256': pin}
 
 
-def assemble(archive, commit, dest, *, clients=None, systemd_checker=False, single=None):
+def assemble(archive, commit, dest, *, clients=None, systemd_checker=False, single=None, existing_web=None):
     arches = targets(single)
     need(single is None or systemd_checker, 'manual kit requires the same source checker')
     dest = dest.absolute()
@@ -611,15 +611,22 @@ def assemble(archive, commit, dest, *, clients=None, systemd_checker=False, sing
     publish = pair['native_publisher'](require_exclusive=systemd_checker)
     tree = source(commit)
     dist = ROOT / 'web/dist'
-    need(not dist.exists() and not dist.is_symlink(), 'use a fresh checkout without web/dist')
+    if existing_web is None:
+        need(not dist.exists() and not dist.is_symlink(), 'use a fresh checkout without web/dist')
+    else:
+        # Only the paired producer supplies this option, after checking the
+        # stock products and their exact V2 frontend and desktop receipts.
+        need(systemd_checker and single is None and web_digest(dist) == existing_web[1],
+             'dedicated build needs the retained desktop frontend')
     pins = {}
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         stage = Path(tmp) / 'cohort'
         stage.mkdir(mode=0o700)
         checker = stage_checker(stage, commit) if systemd_checker else None
         extras = client_payloads(stage, clients, private=systemd_checker, single=single) if clients is not None else {}
-        inputs = frontend(ROOT / 'web')
+        inputs = frontend(ROOT / 'web') if existing_web is None else existing_web[0]
         web = web_digest(dist)
+        need(existing_web is None or web == existing_web[1], 'desktop frontend changed')
         for arch in arches:
             need(source(commit) == tree and web_digest(dist) == web, 'build inputs changed')
             bundle = stage / arch

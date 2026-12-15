@@ -1,8 +1,10 @@
 """Explicit Linux-only build: ordinary portable/ABI1 pair plus a separate STCP v3 service kit.
-Use a fresh private checkout with locked local dependencies. No installation, signing or start.
+Use a fresh private checkout with locked local dependencies, or --reuse-desktop-sha256
+to consume an already verified release build in place. No installation, signing or start.
 """
 import argparse
 from contextlib import ExitStack
+from hashlib import sha256
 import os
 from pathlib import Path
 import runpy
@@ -61,12 +63,12 @@ def standard(version, identity, web):
     return products
 
 
-def retained(version):
+def retained(version, *, desktop=False):
     packages = ROOT/'bin/packages'
     legacy, bundles = native['archive_names'](version, linux_only=True)
     archives = {name:native['archive_observation'](packages/name) for name in legacy + bundles}
     observed = {}
-    paths = [packages/'SHA256SUMS.linux']
+    paths = [packages/('SHA256SUMS' if desktop else 'SHA256SUMS.linux')]
     for arch in cohort['ARCHES']:
         paths += [packages/f'happy-{version}-linux-{arch}/happy',
                   ROOT/f'bin/native-helper/happy-native-{version}-linux-{arch}']
@@ -78,6 +80,37 @@ def retained(version):
              and st.st_uid == os.geteuid() and not st.st_mode & 0o022, 'unsafe build input')
         observed[path] = (st.st_dev, st.st_ino, st.st_size, st.st_ctime_ns)
     return archives, observed
+
+
+def desktop_inputs(args, before):
+    # Only local producer paths; never import paths or commands from desktop.json.
+    version = args.version
+    release = runpy.run_path(str(Path(__file__).with_name('release-downloads.py')))
+    release['numeric'](version)
+    packages = ROOT/'bin/packages'
+    note = packages/'desktop.json'
+    expected = pair['reviewed_pin'](args.reuse_desktop_sha256)
+    first = native['archive_observation'](note)
+    need(first[1] == expected and first[0][2] <= 16384, 'wrong desktop receipt')
+    raw = native['read_build_metadata'](note)
+    need(sha256(raw).hexdigest() == expected, 'desktop receipt changed')
+    row = native['parse_closed_json'](raw)
+    web = native['web_entry_snapshot'](ROOT)
+    need(cohort['web_digest'](ROOT/'web/dist') == web, 'frontend changed')
+    products = standard(version, before[0], web)
+    linux, observed = retained(version, desktop=True)
+    files = dict(linux)
+    for name in (release['linux_names'](version) - set(linux)) | {'SHA256SUMS'}:
+        files[name] = native['archive_observation'](packages/name)
+    for name, (stamp, _) in files.items():
+        path = packages/name
+        need(path.resolve(strict=True) == path and not stamp[3] & 0o022, 'unsafe release input')
+    need(note.resolve(strict=True) == note and not first[0][3] & 0o022 and
+         row == dict(version=version, sourceCommit=args.source_commit, sourceTree=args.source_tree,
+                     products={a:p['sha256'] for a,p in products.items()}, webDistSHA256=web,
+                     files={name:entry[1] for name,entry in files.items()}) and
+         native['archive_observation'](note) == first, 'different desktop products or source')
+    return web, products, linux, observed, files, first
 
 
 def compare(args, before, report, web):
@@ -94,17 +127,22 @@ def produce(args, stage):
     service = stage/'service'
     clients = args.frpc_archives
     pins = [cohort['supplement']['PINS'][a][0] for a in cohort['ARCHES']] if clients else None
-    cohort['assemble'](args.frp_zip, args.source_commit, service, systemd_checker=True, clients=clients)
+    previous = desktop_inputs(args, before) if args.reuse_desktop_sha256 is not None else None
+    options = {'existing_web': (before[1], previous[0])} if previous else {}
+    cohort['assemble'](args.frp_zip, args.source_commit, service, systemd_checker=True, clients=clients, **options)
     receipt = cohort['digest'](service/'cohort.json')
     report = cohort['approved_service'](service, args.source_commit, receipt, clients, pins)
     web = report['webSHA256']
     compare(args, before, report, web)
-    fresh()
-    subprocess.run(['sh', 'scripts/package.sh', '--linux-only', version], cwd=ROOT, check=True)
-    archives, observed = retained(version)
-    products = standard(version, before[0], web)
+    if previous is None:
+        fresh()
+        subprocess.run(['sh', 'scripts/package.sh', '--linux-only', version], cwd=ROOT, check=True)
+        archives, observed = retained(version)
+        products = standard(version, before[0], web)
+    else:
+        _, products, archives, observed, _, _ = previous
     raw = subprocess.check_output(['python3', '-B', 'scripts/verify-packages.py', '--native-handoff',
-                                   '--linux-only', version], cwd=ROOT)
+                                   '--desktop' if previous else '--linux-only', version], cwd=ROOT)
     review = native['parse_closed_json'](raw)
     rows = []
     for arch in cohort['ARCHES']:
@@ -124,11 +162,14 @@ def produce(args, stage):
         out.write(data)
         os.fchmod(out.fileno(), 0o600)
     compare(args, before, report, web)
-    need(standard(version, before[0], web) == products and retained(version) == (archives, observed),
-         'Linux build changed')
+    if previous is None:
+        need(standard(version, before[0], web) == products and retained(version) == (archives, observed),
+             'Linux build changed')
     need(cohort['approved_service'](service, args.source_commit, receipt, clients, pins) == report,
          'service kit changed')
     need(cohort['source'](args.source_commit) == args.source_tree, 'source changed')
+    if previous is not None:
+        need(desktop_inputs(args, before) == previous, 'original desktop build changed')
     info = note.lstat()
     need(set(os.listdir(stage)) == {'service', note.name} and info.st_nlink == 1 and
          stat.S_IMODE(info.st_mode) == 0o600 and native['read_build_metadata'](note) == data,
@@ -142,6 +183,7 @@ def main(argv):
     p.add_argument('--frp-zip', type=Path, required=True)
     p.add_argument('--frpc-archives', nargs=2, type=Path, metavar=('AMD64', 'ARM64'))
     p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--reuse-desktop-sha256', help='pin the original desktop.json in the same producer checkout')
     keys = [arg.split('=',1)[0] for arg in argv if arg.startswith('--')]
     if len(keys) != len(set(keys)):
         p.error('provide each selection only once')
@@ -150,7 +192,8 @@ def main(argv):
     dest = args.output
     need(dest.is_absolute() and dest.parent.resolve(strict=True) == dest.parent
          and not dest.is_relative_to(ROOT) and not os.path.lexists(dest), 'fresh external path required')
-    fresh()
+    if args.reuse_desktop_sha256 is None:
+        fresh()
     publish = pair['native_publisher'](require_exclusive=True)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     require = cohort['require_directory']

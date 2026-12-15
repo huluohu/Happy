@@ -281,9 +281,11 @@ def main():
     args = sys.argv[1:]
     handoff = args[:1] == ['--native-handoff']
     if handoff:
-        require(len(args) == 3 and args[1] in ('--linux-only', '--linux-amd64', '--linux-arm64'),
-                'Expected --native-handoff (--linux-only | --linux-amd64 | --linux-arm64) VERSION')
-        args = args[1:]
+        require(len(args) == 3 and args[1] in ('--desktop', '--linux-only', '--linux-amd64', '--linux-arm64'),
+                'Expected --native-handoff (--desktop | --linux-only | --linux-amd64 | --linux-arm64) VERSION')
+        # A desktop producer retains the original six-file SHA256SUMS.
+        # Validate all entries, still emit only the two native Linux records.
+        args = args[2:] if args[1] == '--desktop' else args[1:]
     version, mode = build.package_selection(args)
     rows = []
     root = pathlib.Path.cwd()

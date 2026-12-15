@@ -73,6 +73,32 @@ python3 -IBS scripts/build-linux-stcp-pair.py \
 安装和逐项确认。若失败，普通版路径可能已有部分输出，不要当作配对成功，不覆盖或
 续拼已有产物，保留原件并改用新的干净检出。
 
+#### 可选：为已完成的桌面发行构建配对，不再编译普通版
+
+此入口只能在原构建机的同一干净源码目录内使用，不接受仅下载的发行包。
+不自动触发发布。与上一节从空目录构建的方式二选一：
+
+1. 保留普通发行流程 `sh scripts/package.sh "$VERSION"`、
+   `python3 scripts/verify-packages.py "$VERSION"` 和
+   `python3 -IB scripts/release-downloads.py inventory "$VERSION"` 的完整输出。
+   使用原生产步骤单独保管的 `bin/packages/desktop.json` SHA-256 作为 `DESKTOP_SHA`。
+   保留原来的六份归档、`SHA256SUMS`、构建记录、程序及 `web/dist`，不要从其他机器补入。
+2. 按上一节准备同一构建的提交、树号、全新私有输出路径、FRP 原始模块及离线依赖，
+   使用完整版本标签（如 `v1.2.3`）运行：
+
+   ```sh
+   python3 -IBS scripts/build-linux-stcp-pair.py \
+     --source-commit "$COMMIT" --source-tree "$TREE" --version "$VERSION" \
+     --reuse-desktop-sha256 "$DESKTOP_SHA" --frp-zip "$FRP_ZIP" --output "$PAIR"
+   ```
+
+   只另编译两架构的专用主程序和辅助程序，不再生成网页或普通包。
+   可用 `python3 scripts/verify-packages.py --native-handoff --desktop "$VERSION"`
+   单独复核全部六份归档并输出两个 Linux 原生包的交接摘要。原材料有变时拒绝配对，
+   不回退到重新构建。配对结果只记录原来的四份 Linux 归档，不把 macOS 当作 FRP 目标。
+3. 单独审核 `$PAIR/pairing.json` 后，按下节分别导出所需架构，并核对选配包。
+   这不会修改 `desktop.json` 或正式下载清单。
+
 #### 可选：只领取普通 Linux 便携版需要的辅助程序
 
 这是手动交接，不是 GitHub Release 的默认附件。需要同一版本的可信源码和 Linux。
