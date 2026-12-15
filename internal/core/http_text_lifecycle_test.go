@@ -400,8 +400,30 @@ func TestHTTPTextUncertainWriteFence(t *testing.T) {
 					g, p := textGateway(t)
 					up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "root") }))
 					defer up.Close()
-					addresses := []string{freeAddress(t), freeAddress(t), freeAddress(t)}
+					// Keep all three ports reserved until handing each to its root.
+					// A closed ephemeral port can be returned by the next allocation.
+					var reserved [3]net.Listener
+					defer func() {
+						for _, listener := range reserved {
+							if listener != nil {
+								_ = listener.Close()
+							}
+						}
+					}()
+					var addresses [len(reserved)]string
+					for i := range reserved {
+						listener, err := net.Listen("tcp4", "127.0.0.1:0")
+						if err != nil {
+							t.Fatal("reserve root listener", i, err)
+						}
+						reserved[i] = listener
+						addresses[i] = listener.Addr().String()
+					}
 					for i, address := range addresses {
+						if err := reserved[i].Close(); err != nil {
+							t.Fatal("release root listener", i, err)
+						}
+						reserved[i] = nil
 						applyShared(t, g, p, Spec{Name: fmt.Sprint("root", i), Kind: "http", Listen: address, Target: strings.TrimPrefix(up.URL, "http://"), Enabled: true}, fmt.Sprint("root", i))
 					}
 					s := textSpecFixture()
