@@ -1,8 +1,10 @@
 """Same-run OpenWrt release handoff. Only the publish command can write a ref."""
 import base64
 import hashlib
+import http.client
 import importlib.util
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -12,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -39,7 +42,7 @@ def git(*args, data=None, index=None, date=None):
         env["GIT_AUTHOR_NAME"] = env["GIT_COMMITTER_NAME"] = BOT_NAME
         env["GIT_AUTHOR_EMAIL"] = env["GIT_COMMITTER_EMAIL"] = BOT_EMAIL
         env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = date
-    return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data).decode().strip()
+    return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data, timeout=120).decode().strip()
 
 
 def checked_event(version, sha, publish):
@@ -436,8 +439,9 @@ def publication_input(tmp, version, sha):
     return digest, files
 
 
-def remote_feed():
-    refs = git("ls-remote", "origin", BRANCH).split()
+def remote_feed(refs=None):
+    if refs is None:
+        refs = git("ls-remote", "origin", BRANCH).split()
     parent = None
     if refs:
         require(len(refs) == 2 and refs[1] == BRANCH, "Unexpected feed ref")
@@ -466,39 +470,137 @@ def prepare_publication(tmp, version, sha):
     output("feed_commit", commit)
 
 
+def public_copy(path, expected, deadline):
+    # Direct HTTPS only. No checkout credentials, redirects, proxies, or body logs.
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return False
+    connection = http.client.HTTPSConnection("raw.githubusercontent.com", timeout=min(20, remaining))
+    try:
+        connection.request("GET", path, headers={"Accept-Encoding": "identity"})
+        with connection.getresponse() as response:
+            if response.status != 200:
+                if response.status in (404, 408, 429) or 500 <= response.status < 600:
+                    return False
+                raise ValueError("unexpected public feed response")
+            if (response.getheader("Content-Encoding", "identity").lower() != "identity"
+                    or response.length not in (None, len(expected))):
+                return False
+            offset = 0
+            while time.monotonic() < deadline:
+                block = response.read1(min(1 << 16, len(expected) - offset + 1))
+                if not block:
+                    return offset == len(expected)
+                if expected[offset:offset + len(block)] != block:
+                    return False
+                offset += len(block)
+            return False
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def public_feed_copies(version, commit, files, deadline):
+    # Release notes advertise both versioned forms. Installed clients may track
+    # stable. Git readback alone cannot confirm the public CDN serves those bytes.
+    channels = (commit+"/"+version, "openwrt-feed/"+version, "openwrt-feed/stable")
+    pending = {"/huluohu/Happy/"+channel+"/"+name: files[name]
+               for channel in channels for name in sorted(layout(version)) if name != "openwrt.json"}
+    for delay in (0, 10, 30, 90, 180):
+        if time.monotonic() + delay >= deadline:
+            break
+        if delay:
+            time.sleep(delay)
+        for path in list(pending):
+            if time.monotonic() >= deadline:
+                break
+            if public_copy(path, pending[path], deadline):
+                del pending[path]
+        if not pending:
+            return
+    raise ValueError("public feed did not match signed bytes")
+
+
+def public_feed_worker(version, commit, files, deadline):
+    try:
+        public_feed_copies(version, commit, files, deadline)
+    except (OSError, ValueError):
+        # Do not send child diagnostics, URLs or response bytes to the runner.
+        raise SystemExit(1) from None
+
+
+def verify_public_feed(version, commit, files, *, timeout=360):
+    # Runs in the single-threaded Ubuntu hosted CLI. An isolated process gives
+    # slow interaction (including DNS and drip-fed headers) a hard wall-clock
+    # limit without replacing socket defaults or the runner's signal handlers.
+    deadline = time.monotonic() + timeout
+    worker = multiprocessing.get_context("fork").Process(
+        target=public_feed_worker, args=(version, commit, files, deadline), daemon=True)
+    worker.start()
+    try:
+        worker.join(max(0, deadline - time.monotonic()))
+        require(not worker.is_alive() and time.monotonic() < deadline, "Public feed readback deadline exceeded")
+        require(worker.exitcode == 0, "public feed did not match signed bytes")
+    finally:
+        if worker.is_alive():
+            worker.kill()
+            worker.join(5)
+        if not worker.is_alive():
+            worker.close()
+
+
 def publish(tmp, version, sha):
     digest, files = publication_input(tmp, version, sha)
+    require(os.environ.get("GITHUB_REPOSITORY") == "huluohu/Happy", "Unexpected public feed repository")
     expected = os.environ["PLANNED_FEED_COMMIT"]
     prior = os.environ["PLANNED_FEED_PARENT"]
     require(re.fullmatch(r"[a-f0-9]{40}", expected) and expected != "0"*40
             and (prior == "none" or re.fullmatch(r"[a-f0-9]{40}", prior) and prior != "0"*40),
             "Missing exact pre-draft feed plan")
-    refs, parent = remote_feed()
-    require(parent == expected or (parent or "none") == prior, "Feed parent differs from draft plan")
-    check_tag(version, sha)
-    commit = commit_feed(parent, version, files, date=plan_date(sha))
-    require(commit == expected, "Signed version commit differs from draft plan")
-    require(git("ls-remote", "origin", BRANCH).split() == refs, "Feed changed before push")
-    if commit != parent:
-        git("push", "origin", commit+":"+BRANCH)
-    require(git("ls-remote", "origin", BRANCH).split() == [commit, BRANCH], "Unconfirmed feed push")
-    # Resolve the remote branch again, then bind the exact versioned paths
-    # (not the moving stable alias) to the already checked transfer.
-    git("fetch", "--depth=1", "--no-tags", "origin", BRANCH)
-    require(git("rev-parse", "FETCH_HEAD") == commit, "Feed changed before remote readback")
-    rows = tree_files("FETCH_HEAD")
-    expected = {version+"/"+name: git("hash-object", "--stdin", data=data) for name, data in files.items()}
-    require({key: oid for key, oid in rows.items() if key.startswith(version+"/")} == expected,
-            "Remote version directory differs from signed feed")
-    check_tag(version, sha)
-    output("base_url", f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/openwrt-feed/{version}")
-    output("feed_sha256", digest)
-    output("feed_commit", commit)
-    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-        for channel in ("openwrt-feed/stable", commit+"/"+version):
-            base = f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{channel}"
-            for label in ARCH.values():
-                print(f"- {base}/25.12/{label}/packages.adb\n- {base}/24.10/{label}", file=f)
+    refs = git("ls-remote", "origin", BRANCH).split()
+    observed = refs == [expected, BRANCH]
+    try:
+        _, parent = remote_feed(refs)
+        require(parent == expected or (parent or "none") == prior, "Feed parent differs from draft plan")
+        check_tag(version, sha)
+        commit = commit_feed(parent, version, files, date=plan_date(sha))
+        require(commit == expected, "Signed version commit differs from draft plan")
+        require(git("ls-remote", "origin", BRANCH).split() == refs, "Feed changed before push")
+        if commit != parent:
+            try:
+                git("push", "origin", commit+":"+BRANCH)
+                require(git("ls-remote", "origin", BRANCH).split() == [commit, BRANCH],
+                        "Unconfirmed feed push")
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise ValueError("Feed push outcome unconfirmed. No rollback performed. "
+                                 "Retry only with the same signed artifacts and plan.") from exc
+            observed = True
+        # Bind the remote commit's versioned tree to the signed transfer. Update
+        # the delivery outputs only after public readback and final ref checks.
+        git("fetch", "--depth=1", "--no-tags", "origin", BRANCH)
+        require(git("rev-parse", "FETCH_HEAD") == commit, "Feed changed before remote readback")
+        rows = tree_files("FETCH_HEAD")
+        pinned = {version+"/"+name: git("hash-object", "--stdin", data=data) for name, data in files.items()}
+        require({key: oid for key, oid in rows.items() if key.startswith(version+"/")} == pinned,
+                "Remote version directory differs from signed feed")
+        check_tag(version, sha)
+        verify_public_feed(version, commit, files)
+        require(git("ls-remote", "origin", BRANCH).split() == [commit, BRANCH], "Feed moved")
+        check_tag(version, sha)
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            for channel in ("openwrt-feed/stable", commit+"/"+version):
+                base = f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{channel}"
+                for label in ARCH.values():
+                    print(f"- {base}/25.12/{label}/packages.adb\n- {base}/24.10/{label}", file=f)
+        output("base_url", f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/openwrt-feed/{version}")
+        output("feed_sha256", digest)
+        output("feed_commit", commit)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if not observed:
+            raise
+        raise ValueError("Feed commit already observed on remote; public delivery unconfirmed. "
+                         "No rollback performed. Retry only with the same signed artifacts and plan.") from exc
 
 
 def main(command):
@@ -543,5 +645,5 @@ if __name__ == "__main__":
         main(sys.argv[1])
     except subprocess.CalledProcessError as exc:
         raise SystemExit(f"OpenWrt {sys.argv[1]} failed in {Path(exc.cmd[0]).name}, exit {exc.returncode}") from None
-    except (ValueError, OSError, KeyError, TypeError) as exc:
+    except (ValueError, OSError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
         raise SystemExit(f"OpenWrt {sys.argv[1]} refused: {exc if type(exc) is ValueError else type(exc).__name__}") from None

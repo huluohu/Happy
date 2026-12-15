@@ -15,6 +15,168 @@ feed = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(feed)
 
 
+class PublicFeedReadback(unittest.TestCase):
+    def test_all_public_paths_and_stale_alias_retry(self):
+        version, commit = "v1.2.3", "7"*40
+        files = {name: name.encode() for name in feed.layout(version)}
+        seen = []
+        def copy(path, data, deadline):
+            seen.append(path)
+            self.assertTrue(path.endswith("/"+data.decode()))
+            return not (path.endswith("/stable/24.10/x86_64/Packages.sig") and seen.count(path) == 1)
+        with patch.object(feed, "public_copy", side_effect=copy), patch.object(feed.time, "sleep") as sleep:
+            feed.public_feed_copies(version, commit, files, feed.time.monotonic()+360)
+            sleep.assert_called_once_with(10)
+        wanted = {"/huluohu/Happy/"+channel+"/"+name
+                  for channel in (commit+"/v1.2.3", "openwrt-feed/v1.2.3", "openwrt-feed/stable")
+                  for name in files if name != "openwrt.json"}
+        self.assertEqual(set(seen), wanted)
+        self.assertEqual((len(wanted), len(seen)), (30, 31))
+        with patch.object(feed, "public_copy", return_value=False) as bad, patch.object(feed.time, "sleep"):
+            with self.assertRaisesRegex(ValueError, "did not match"):
+                feed.public_feed_copies(version, commit, files, feed.time.monotonic()+360)
+            self.assertEqual(bad.call_count, 5*30)
+
+    def test_strict_https_and_exact_body(self):
+        from io import BytesIO
+        path = "/huluohu/Happy/openwrt-feed/stable/25.12/x86_64/packages.adb"
+        for code, data, encoding, success in (
+                (200, b"index", "identity", True), (200, b"inde", "identity", False),
+                (200, b"index+", "identity", False), (200, b"stale", "identity", False),
+                (200, b"index", "gzip", False), (404, b"index", "identity", False),
+                (503, b"index", "identity", False), (302, b"index", "identity", None)):
+            with self.subTest(code=code, data=data, encoding=encoding), \
+                    patch.object(feed.http.client, "HTTPSConnection") as connect:
+                conn = connect.return_value
+                reply = conn.getresponse.return_value.__enter__.return_value
+                reply.status = code
+                reply.length = None
+                reply.getheader.return_value = encoding
+                reply.read1.side_effect = BytesIO(data).read1
+                deadline = feed.time.monotonic()+60
+                if success is None:
+                    with self.assertRaisesRegex(ValueError, "unexpected public feed"):
+                        feed.public_copy(path, b"index", deadline)
+                else:
+                    self.assertIs(feed.public_copy(path, b"index", deadline), success)
+                connect.assert_called_once_with("raw.githubusercontent.com", timeout=20)
+                conn.request.assert_called_once_with("GET", path, headers={"Accept-Encoding": "identity"})
+                conn.close.assert_called_once()
+        with patch.object(feed.http.client, "HTTPSConnection") as connect:
+            self.assertFalse(feed.public_copy(path, b"index", feed.time.monotonic()-1))
+            connect.assert_not_called()
+
+
+    def test_public_worker_reports_success_and_refusal(self):
+        version = "v1.2.3"
+        files = {name: name.encode() for name in feed.layout(version)}
+        with patch.object(feed, "public_copy", return_value=True):
+            feed.verify_public_feed(version, "7"*40, files, timeout=2)
+        with patch.object(feed, "public_copy", side_effect=ValueError("sanitized worker error")):
+            with self.assertRaisesRegex(ValueError, "^public feed did not match signed bytes$"):
+                feed.verify_public_feed(version, "7"*40, files, timeout=2)
+
+    def test_hard_deadline_kills_stuck_http_worker(self):
+        import time
+        def stuck(*args):
+            time.sleep(3)
+        start = time.monotonic()
+        with patch.object(feed, "public_copy", side_effect=stuck):
+            with self.assertRaisesRegex(ValueError, "deadline"):
+                feed.verify_public_feed("v1.2.3", "7"*40,
+                                        {name: b"x" for name in feed.layout("v1.2.3")},
+                                        timeout=0.15)
+        self.assertLess(time.monotonic()-start, 2)
+
+    def test_readback_failures_distinguish_unobserved_and_observed_updates(self):
+        from contextlib import ExitStack
+        from io import StringIO
+        version, commit, sha = "v1.2.3", "7"*40, "8"*40
+        files = {name: name.encode() for name in feed.layout(version)}
+        expected = {version+"/"+name: name for name in files}
+        cases = ("before observation", "push", "push verification", "retry fetch",
+                 "post-write fetch", "wrong fetched commit", "wrong version tree",
+                 "tag before public readback", "public readback", "final ref", "final tag",
+                 "healthy retry", "healthy initial")
+        for stage in cases:
+            with self.subTest(stage=stage), ExitStack() as stack:
+                retry = stage in ("retry fetch", "healthy retry")
+                counts = {"ls": 0, "push": 0, "tag": 0}
+                def timeout(cmd):
+                    raise subprocess.TimeoutExpired([cmd], 120)
+                def git(cmd, *args, data=None, **kwargs):
+                    if cmd == "ls-remote":
+                        counts["ls"] += 1
+                        n = counts["ls"]
+                        if (n == 1 and stage == "before observation"
+                                or n == 3 and stage == "push verification"
+                                or n == 4 and stage == "final ref"):
+                            timeout(cmd)
+                        return commit+" "+feed.BRANCH if retry or n >= 3 else ""
+                    if cmd == "push":
+                        counts["push"] += 1
+                        if stage == "push":
+                            timeout(cmd)
+                        return ""
+                    if cmd == "fetch":
+                        if stage in ("retry fetch", "post-write fetch"):
+                            timeout(cmd)
+                        return ""
+                    if cmd == "rev-parse":
+                        return "9"*40 if stage == "wrong fetched commit" else commit
+                    if cmd == "hash-object":
+                        return data.decode()
+                    self.fail("unexpected Git operation: "+cmd)
+                def tag(*args):
+                    counts["tag"] += 1
+                    if (counts["tag"] == 2 and stage == "tag before public readback"
+                            or counts["tag"] == 3 and stage == "final tag"):
+                        timeout("tag")
+                stack.enter_context(patch.dict(os.environ, GITHUB_REPOSITORY="huluohu/Happy",
+                                               PLANNED_FEED_COMMIT=commit, PLANNED_FEED_PARENT="none",
+                                               GITHUB_STEP_SUMMARY="/unused"))
+                stack.enter_context(patch("builtins.open", return_value=StringIO()))
+                for name, options in {
+                    "publication_input": {"return_value": ("0"*64, files)},
+                    "git": {"side_effect": git},
+                    "check_tag": {"side_effect": tag},
+                    "commit_feed": {"return_value": commit},
+                    "plan_date": {"return_value": "@1 +0000"},
+                    "tree_files": {"return_value": {} if stage == "wrong version tree" else expected},
+                }.items():
+                    stack.enter_context(patch.object(feed, name, **options))
+                out = stack.enter_context(patch.object(feed, "output"))
+                public = stack.enter_context(patch.object(feed, "verify_public_feed",
+                    side_effect=ValueError("public readback failed") if stage == "public readback" else None))
+                if stage.startswith("healthy"):
+                    feed.publish(Path("/unused"), version, sha)
+                    self.assertEqual(out.call_count, 3)
+                    public.assert_called_once()
+                elif stage == "before observation":
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        feed.publish(Path("/unused"), version, sha)
+                    out.assert_not_called()
+                    public.assert_not_called()
+                elif stage in ("push", "push verification"):
+                    with self.assertRaisesRegex(ValueError, "push outcome unconfirmed"):
+                        feed.publish(Path("/unused"), version, sha)
+                    out.assert_not_called()
+                    public.assert_not_called()
+                else:
+                    with self.assertRaisesRegex(ValueError, "already observed on remote; public delivery unconfirmed"):
+                        feed.publish(Path("/unused"), version, sha)
+                    out.assert_not_called()
+                    if stage not in ("public readback", "final ref", "final tag"):
+                        public.assert_not_called()
+                self.assertEqual(counts["push"], 0 if retry or stage == "before observation" else 1)
+
+    def test_git_subprocess_has_a_finite_timeout(self):
+        with patch.object(feed.subprocess, "check_output", return_value=b"") as check:
+            feed.git("ls-remote", "origin", feed.BRANCH)
+        self.assertGreater(check.call_args.kwargs.get("timeout", 0), 0)
+        self.assertLessEqual(check.call_args.kwargs["timeout"], 120)
+
+
 class ReleaseFeed(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -165,7 +327,7 @@ class ReleaseFeed(unittest.TestCase):
             self.assertFalse(set(args).intersection({"push", "commit-tree", "-w"}))
             return real(*args, **kwargs)
 
-        with patch.dict(os.environ, GIT_ALLOW_PROTOCOL="file", GITHUB_REPOSITORY="owner/repo",
+        with patch.dict(os.environ, GIT_ALLOW_PROTOCOL="file", GITHUB_REPOSITORY="huluohu/Happy",
                         PLANNED_FEED_COMMIT=old, PLANNED_FEED_PARENT="none",
                         GITHUB_RUN_ATTEMPT="2", GITHUB_STEP_SUMMARY=str(summary), FEED_SHA256=pin,
                         GITHUB_OUTPUT=str(self.root/"outputs")):
@@ -174,12 +336,13 @@ class ReleaseFeed(unittest.TestCase):
                                 str(self.root), oid+":"+ref], check=True)
             mirror("refs/tags/"+self.v, source)
             mirror(feed.BRANCH, old)
-            with patch.object(feed, "git", side_effect=guard):
+            with patch.object(feed, "git", side_effect=guard), patch.object(feed, "verify_public_feed") as verify:
                 feed.publish(self.root, self.v, source)
+                verify.assert_called_once_with(self.v, old, self.files)
                 self.assertIn(old+"/"+self.v, summary.read_text())
                 self.assertIn("/24.10/x86_64\n", summary.read_text())
                 self.assertEqual((self.root/"outputs").read_text().splitlines(), [
-                    "base_url=https://raw.githubusercontent.com/owner/repo/openwrt-feed/"+self.v,
+                    "base_url=https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.v,
                     "feed_sha256="+pin, "feed_commit="+old])
                 (self.root/"outputs").unlink()
                 read_tree = feed.tree_files
@@ -188,12 +351,14 @@ class ReleaseFeed(unittest.TestCase):
                     if ref == "FETCH_HEAD":
                         files.pop(self.v+"/25.12/x86_64/packages.adb")
                     return files
-                with patch.object(feed, "tree_files", side_effect=altered), self.assertRaisesRegex(ValueError, "Remote version"):
+                with patch.object(feed, "tree_files", side_effect=altered), self.assertRaisesRegex(ValueError, "already observed on remote") as error:
                     feed.publish(self.root, self.v, source)
+                self.assertIn("Remote version", str(error.exception.__cause__))
                 self.assertFalse((self.root/"outputs").exists())
                 subprocess.run(["git", "-C", str(remote), "update-ref", "refs/tags/"+self.v, old], check=True)
-                with self.assertRaisesRegex(ValueError, "tag moved"):
+                with self.assertRaisesRegex(ValueError, "already observed on remote") as error:
                     feed.publish(self.root, self.v, source)
+                self.assertIn("tag moved", str(error.exception.__cause__))
                 subprocess.run(["git", "-C", str(remote), "update-ref", "refs/tags/"+self.v, source], check=True)
                 with patch.dict(os.environ, FEED_SHA256="0"*64), self.assertRaises(ValueError):
                     feed.publish(self.root, self.v, source)
@@ -258,13 +423,20 @@ class ReleaseFeed(unittest.TestCase):
                 subprocess.run(["git","-C",str(self.root/"origin.git"),"fetch","-q","--no-tags",
                                 str(self.root),args[2]],check=True)
                 return ""
-            with patch.object(feed,"git",side_effect=remote), patch.dict(os.environ,
+            with patch.object(feed,"git",side_effect=remote), patch.object(feed,"verify_public_feed") as verify, \
+                    patch.dict(os.environ,
                             PLANNED_FEED_PARENT=first["feed_parent"],PLANNED_FEED_COMMIT=first["feed_commit"],
-                            GITHUB_REPOSITORY="owner/repo",GITHUB_OUTPUT=str(self.root/"out"),
+                            GITHUB_REPOSITORY="huluohu/Happy",GITHUB_OUTPUT=str(self.root/"out"),
                             GITHUB_STEP_SUMMARY=str(self.root/"summary")):
                 with patch.dict(os.environ,PLANNED_FEED_COMMIT="f"*40), self.assertRaises(ValueError):
                     feed.publish(self.root,self.v,source)
                 self.assertEqual(sent,[])
+                verify.side_effect = ValueError("stale public alias")
+                with self.assertRaisesRegex(ValueError,"already observed on remote"):
+                    feed.publish(self.root,self.v,source)
+                self.assertFalse((self.root/"out").exists())
+                self.assertEqual(sent,[first["feed_commit"]+":"+feed.BRANCH])
+                verify.side_effect = None
                 feed.publish(self.root,self.v,source)
                 feed.publish(self.root,self.v,source)
                 self.assertEqual(sent,[first["feed_commit"]+":"+feed.BRANCH])
