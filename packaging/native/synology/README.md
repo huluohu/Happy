@@ -1,5 +1,7 @@
 # DSM 7 SPK staging metadata preflight
 
+Already running? [Open the management page from another computer](#open-the-management-page-from-another-computer).
+
 On the Linux build host, with kernel procfs available at `/proc`, pass the proposed staging directory and the package target
 you intend to build. Use the exact DSM SDK architecture and minimum version
 for your selected device; the preflight does not pick either one.
@@ -486,6 +488,42 @@ binary before starting. A missing disk or invalid catalog refuses launch
 instead of creating a local replacement. Existing app-only registrations
 and installations without folder enrollment need no extra mount. The
 launcher neither mounts nor imports, moves or deletes user files.
+
+### Open the management page from another computer
+
+This package has no desktop shortcut. After an approved start, Happy
+listens on the **NAS** loopback interface. In your browser, the same
+address refers to **your computer**. Keep both ends on IPv4 loopback.
+
+1. Use an existing SSH account authorized for local forwarding to this
+   NAS. Verify the NAS host key independently and ensure it is already in
+   your trusted hosts. If local TCP port 16666 is busy, stop here. On the
+   computer running the browser, replace `user@nas` and keep this running:
+
+   ```sh
+   ssh -N -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
+     -L 127.0.0.1:16666:127.0.0.1:16666 user@nas
+   ```
+
+2. In another terminal on that computer, use the **public CA certificate**
+   for this installation. Verify its fingerprint against the independent
+   enrollment record first. The server certificate must cover the IP
+   address `127.0.0.1` in its subject alternative names. Never copy the
+   server key or TLS JSON. The tunnel alone does not prove readiness.
+
+   ```sh
+   curl -q --noproxy '*' --cacert /path/to/management-ca.pem \
+     --silent --show-error --max-time 5 --write-out '\nHTTP %{http_code}\n' \
+     https://127.0.0.1:16666/health/ready
+   ```
+
+3. Require HTTP 200 and `{"status":"ready"}`. On each client, the browser
+   must separately trust this CA under your approved trust policy. If it
+   uses a system trust store, use your organization's managed trust setup.
+   Use a separate browser profile per NAS to isolate cookies, not CA trust.
+   Open **https://127.0.0.1:16666/** and sign in as the enrolled owner.
+   Do not substitute a hostname, another port or HTTP. Stop on any trust
+   warning. Sign out and close the page before ending the tunnel with Ctrl+C.
 
 ### Create and compare a private stopped backup
 

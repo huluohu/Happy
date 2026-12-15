@@ -1,5 +1,7 @@
 # Happy native package for fnOS (x86-64)
 
+Already running? [Open the management page from another computer](#open-the-management-page-from-another-computer).
+
 ## Prepare just the x86-64 Linux inputs
 
 If you do not already have the native Linux archives, use a clean, private
@@ -595,6 +597,42 @@ or `owner_recovery_required`. The latter two are unexpected for an approved
 launch: reconcile the installation before doing anything else. This does
 not authenticate, initialize or recover an account. A failed check or an
 older supervisor without this operation leaves the mode unknown.
+
+### Open the management page from another computer
+
+This package has no desktop shortcut. After an approved start, Happy
+listens on the **NAS** loopback interface. In your browser, the same
+address refers to **your computer**. Keep both ends on IPv4 loopback.
+
+1. Use an existing SSH account authorized for local forwarding to this
+   NAS. Verify the NAS host key independently and ensure it is already in
+   your trusted hosts. If local TCP port 16666 is busy, stop here. On the
+   computer running the browser, replace `user@nas` and keep this running:
+
+   ```sh
+   ssh -N -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
+     -L 127.0.0.1:16666:127.0.0.1:16666 user@nas
+   ```
+
+2. In another terminal on that computer, use the **public CA certificate**
+   for this installation. Verify its fingerprint against the independent
+   enrollment record first. The server certificate must cover the IP
+   address `127.0.0.1` in its subject alternative names. Never copy the
+   server key or TLS JSON. The tunnel alone does not prove readiness.
+
+   ```sh
+   curl -q --noproxy '*' --cacert /path/to/management-ca.pem \
+     --silent --show-error --max-time 5 --write-out '\nHTTP %{http_code}\n' \
+     https://127.0.0.1:16666/health/ready
+   ```
+
+3. Require HTTP 200 and `{"status":"ready"}`. On each client, the browser
+   must separately trust this CA under your approved trust policy. If it
+   uses a system trust store, use your organization's managed trust setup.
+   Use a separate browser profile per NAS to isolate cookies, not CA trust.
+   Open **https://127.0.0.1:16666/** and sign in as the enrolled owner.
+   Do not substitute a hostname, another port or HTTP. Stop on any trust
+   warning. Sign out and close the page before ending the tunnel with Ctrl+C.
 
 ## Disable future starts before changing a grant, upgrading or uninstalling
 
