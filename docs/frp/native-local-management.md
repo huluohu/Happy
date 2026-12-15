@@ -101,7 +101,20 @@ python3 -IBS scripts/build-linux-stcp-pair.py \
 
 #### 可选：只领取普通 Linux 便携版需要的辅助程序
 
-这是手动交接，不是 GitHub Release 的默认附件。需要同一版本的可信源码和 Linux。
+GitHub Release 默认不带选配包。发布方可在运行 **Happy release** 前设置仓库变量
+`HAPPY_STCP_RELEASE` 为 `v1.2.3@完整的40位小写提交号`（替换为实际版本和提交）。
+默认分支手动运行仍仅演练，正式发布仍要求原有受保护标签和发布环境审批。
+变量留空或指向其他有效版本时维持原清单；同版本提交不符、格式无效、任一架构失败
+都会阻止发布。选配不改普通安装、Compose 或启用状态。
+
+选配时，候选任务从官方 Go 模块代理取得固定的 FRP 模块，核对 ZIP、补丁与依赖清单，
+再复用本次普通包配对。两个 `happy-frp-$VERSION-linux-$ARCH.tar` 均为**未签名**附件。
+先独立核准发布来源和 `SHA256SUMS.release` 的摘要，再核对清单中的 `release.json`、
+普通便携包及选配包。从核对过的 `release.json` 读取 `stcp.pairingSHA256` 作为
+`PAIR_SHA`，用清单中对应的普通便携包与选配包 SHA-256 作为 `PORTABLE_SHA` 和
+`COMPANION_SHA`，直接按接收方步骤核验。摘要不是签名或运行授权。
+
+也可手动交接。两种方式都需要同一版本的可信源码和 Linux。
 下列两条命令中，`VERSION` 使用配对时的完整版本标签（例如 `v1.2.3`），
 `COMMIT`、`TREE` 为完整 Git 提交和树号，`ARCH` 选 `amd64` 或 `arm64`。
 所有输入和输出都用绝对路径。`DROP`、`RECEIVED` 指向仓库外、当前用户独占的

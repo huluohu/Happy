@@ -5,6 +5,8 @@ from tempfile import TemporaryDirectory
 import json
 import os
 import runpy
+import shutil
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -58,7 +60,7 @@ class RetryContract(unittest.TestCase):
 
     def test_all_downloads_bind_run_not_attempt(self):
         downloads = self.workflow.split("- uses: actions/download-artifact@")[1:]
-        self.assertEqual(len(downloads),5)
+        self.assertEqual(len(downloads),6)
         for text in downloads:
             block = text.split("\n      - ",1)[0]
             for binding in ("artifact-ids: ${{ needs.", "run-id: ${{ github.run_id }}",
@@ -66,21 +68,39 @@ class RetryContract(unittest.TestCase):
                 self.assertIn(binding,block)
             self.assertNotIn("github.run_attempt",block)
 
+    def test_selected_stcp_uses_same_candidate_after_retry(self):
+        candidate = (Path(__file__).resolve().parents[1]/".github/workflows/release-candidate.yml").read_text()
+        self.assertIn("stcp: ${{ needs.plan.outputs.stcp == 'on' }}",self.workflow)
+        self.assertEqual(candidate.count("if: inputs.stcp && inputs.version != ''"),2)
+        self.assertLess(candidate.index("release-downloads.py inventory"),candidate.index("release-stcp.py"))
+        self.assertIn("stcp_id: ${{ steps.stcp_upload.outputs.artifact-id }}",candidate)
+        self.assertIn("stcp_pins: ${{ steps.stcp_build.outputs.pins }}",candidate)
+        block = self.workflow.split("path: ${{ runner.temp }}/stcp",1)[0].rsplit("- uses: actions/download-artifact@",1)[1]
+        self.assertIn("if: needs.plan.outputs.stcp == 'on'",block)
+        self.assertIn("artifact-ids: ${{ needs.native.outputs.stcp_id }}",block)
+        self.assertNotIn("name:",block)
+        self.assertNotIn("github.run_attempt",block)
+
     def test_producer_preflight(self):
-        import subprocess
         import textwrap
         gate = self.workflow.split("Require exact same-run artifact IDs",1)[1].split("\n      - ",1)[0]
         self.assertIn("OCI_ID: ${{ needs.docker-build.outputs.artifact_id }}",gate)
         self.assertIn("FEED_ID: ${{ needs.openwrt.outputs.feed_artifact_id }}",gate)
         command = textwrap.dedent(gate.split("run: |\n",1)[1])
         def accepted(**updates):
-            env = dict(GITHUB_EVENT_NAME="push",DESKTOP="71",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",
+            env = dict(GITHUB_EVENT_NAME="push",STCP="off",STCP_ID="",STCP_PINS="",DESKTOP="71",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",
                        OCI="sha256:"+"a"*64,FEED="b"*64)
             env.update(updates)
             return subprocess.run(["bash","-euo","pipefail","-c",command],env=env).returncode == 0
         self.assertTrue(accepted())
         self.assertTrue(accepted(GITHUB_EVENT_NAME="workflow_dispatch",FEED_ID="",FEED=""))
         self.assertFalse(accepted(FEED=""))
+        pins = ":".join(c*64 for c in "abcd")
+        self.assertTrue(accepted(STCP="on",STCP_ID="76",STCP_PINS=pins))
+        for overrides in (dict(STCP="on"),dict(STCP_ID="76"),dict(STCP_PINS=pins),dict(STCP=""),
+                          dict(STCP="on",STCP_ID="0",STCP_PINS=pins),
+                          dict(STCP="on",STCP_ID="76",STCP_PINS=pins[:-1])):
+            self.assertFalse(accepted(**overrides))
         for key in ("OCI_ID","FEED_ID"):
             for bad in ("","0","03","7,8","1234567890123456","*","7\n8","-1"):
                 self.assertFalse(accepted(**{key:bad}), (key,bad))
@@ -95,7 +115,7 @@ class Release(unittest.TestCase):
         for folder in (self.desktop, self.router, self.nas):
             folder.mkdir()
         tag = self.tag = "v1.2.3"
-        source = self.identity = dict(version=tag, sourceCommit="1"*40, sourceTree="2"*40)
+        source = self.identity = dict(version=tag, sourceCommit="1"*40, sourceTree="b"*40)
         products = {"amd64":"3"*64, "arm64":"4"*64}
         for folder, names, receipt, fields in (
             (self.desktop, m["linux_names"](tag)|{"SHA256SUMS"}, "desktop.json", dict(webDistSHA256="5"*64)),
@@ -128,6 +148,120 @@ class Release(unittest.TestCase):
 
     def gather(self, publish=True):
         return m["gather"](self.identity, self.desktop, self.router, self.nas, self.out, publish)
+
+    def test_opt_in_is_bound_to_one_version_and_commit(self):
+        select = m["stcp_plan"]
+        key = self.tag + "@" + self.identity["sourceCommit"]
+        self.assertEqual(select(self.identity,""),"off")
+        self.assertEqual(select(self.identity,key),"on")
+        self.assertEqual(select(self.identity,key.replace("1.2.3","2.0.0")),"off")
+        for bad in ("true","*",key+" ",key[:-1]+"2",key.upper()):
+            with self.assertRaises(ValueError):
+                select(self.identity,bad)
+
+    def pair_fixture(self):
+        module = runpy.run_path(str(Path(__file__).with_name("test-linux-stcp-companion.py")))
+        fixture = module["Companion"]()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.common.update(sourceCommit=self.identity["sourceCommit"])
+        fixture.cohort.update(fixture.common, webSHA256="5"*64)
+        fixture.receipt.update(fixture.common, webDistSHA256="5"*64,
+                               cohortSHA256=module["save"](fixture.service/"cohort.json",fixture.cohort))
+        for arch,pin in (("amd64","3"*64),("arm64","4"*64)):
+            fixture.receipt["products"][arch]["sha256"] = pin
+        fixture.pin = module["save"](fixture.pair/"pairing.json",fixture.receipt)
+        return fixture
+
+    def companions(self):
+        fixture = self.pair_fixture()
+        folder = self.out.parent/"stcp"
+        folder.mkdir()
+        pins = [fixture.pin,m["sha"](self.desktop/"desktop.json")]
+        for arch in m["ARCHES"]:
+            path = fixture.call("export",arch,src=self.identity["sourceCommit"])
+            pins.append(m["sha"](path))
+            path.rename(folder/path.name)
+        return folder,":".join(pins)
+
+    def test_producer_export_and_collect(self):
+        fixture = self.pair_fixture()
+        build = runpy.run_path(str(Path(__file__).with_name("release-stcp.py")))
+        root = self.out.parent
+        packages = root/"bin/packages"
+        shutil.copytree(self.desktop,packages)
+        original = subprocess.run
+        commands = []
+
+        def execute(argv,**kwargs):
+            if argv[2].endswith("/build-linux-stcp-pair.py"):
+                self.assertEqual(argv[argv.index("--reuse-desktop-sha256")+1],m["sha"](self.desktop/"desktop.json"))
+                shutil.copytree(fixture.pair,Path(argv[argv.index("--output")+1]))
+                return
+            commands.append(argv[argv.index("--arch")+1])
+            return original(argv,capture_output=True,**kwargs)
+
+        def download(work):
+            self.assertEqual(os.environ["GOPROXY"],"https://proxy.golang.org")
+            self.assertEqual(os.environ["GOSUMDB"],"sum.golang.org")
+            self.assertFalse(Path(os.environ["GOMODCACHE"]).exists())
+            return work/"example.zip"
+
+        deps = []
+        with patch.dict(build["produce"].__globals__,ROOT=root,download=download,
+                        dependencies=lambda _dir,role,_target,arch:deps.append((role,arch))), \
+             patch.dict(build["pair"],stage=lambda path,work:(work,work)), \
+             patch.dict(build["release"],source=lambda tag:self.identity), \
+             patch.dict(os.environ),patch("subprocess.run",execute),patch("subprocess.check_output",return_value=b"go1.27.4"):
+            pins = build["produce"](self.tag,root)
+        self.assertEqual(deps,[(role,a) for a in m["ARCHES"] for role in ("helper","owner")])
+        self.assertEqual(commands,list(m["ARCHES"]))
+        seal = m["gather"](self.identity,self.desktop,self.router,self.nas,self.out,True,
+                           stcp=(root/"HappySTCP",pins))
+        self.assertEqual(len(m["sealed"](self.identity,self.out,seal,stcp=True)),24)
+
+    def test_stcp_dependencies_require_original_locks(self):
+        build = runpy.run_path(str(Path(__file__).with_name("release-stcp.py")))
+        module = build["pair"]
+        folder = self.out.parent
+        archive = folder/"module.zip"
+        archive.write_bytes(b"not FRP")
+        row = dict(Path=module["MODULE"],Version=module["VERSION"],Zip=str(archive))
+        with patch("subprocess.check_output",return_value=json.dumps(row).encode()):
+            with self.assertRaisesRegex(ValueError,"FRP module"):
+                build["download"](folder)
+        for name in ("go.sum","go.mod"):
+            (folder/name).write_bytes(b"module v1 h1:test\n")
+        for dep,reason in (("golang.org/x/crypto/openpgp/packet","OpenPGP"),
+                           ("import module v1 h1:test","helper graph")):
+            with patch("subprocess.check_output",return_value=dep):
+                with self.assertRaisesRegex(ValueError,reason):
+                    build["dependencies"](folder,"helper","./cmd/happy-frp-managed-helper","amd64")
+
+    def test_stcp_both_or_neither(self):
+        folder,pins = self.companions()
+        def gather(p=pins):
+            return m["gather"](self.identity,self.desktop,self.router,self.nas,self.out,True,stcp=(folder,p))
+        for i in (0,65,130,195):
+            with self.assertRaises(ValueError):
+                gather(pins[:i]+("0" if pins[i]!="0" else "1")+pins[i+1:])
+        archive = next(folder.glob("*arm64.tar"))
+        saved = archive.rename(self.out.parent/"saved")
+        with self.assertRaises(ValueError):
+            gather()
+        archive.write_bytes(next(folder.glob("*amd64.tar")).read_bytes())
+        with self.assertRaises(ValueError):
+            gather(pins.rsplit(":",1)[0]+":"+m["sha"](archive))
+        saved.replace(archive)
+        seal = gather()
+        self.assertEqual(len(m["sealed"](self.identity,self.out,seal,stcp=True)),24)
+        note = m["record"](self.out/"release.json")["stcp"]
+        self.assertEqual(note,dict(signed=False,pairingSHA256=pins[:64]))
+        with self.assertRaises(ValueError):
+            m["sealed"](self.identity,self.out,seal)
+        (self.out/archive.name).write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            m["sealed"](self.identity,self.out,seal,stcp=True)
 
     def test_inventory_requires_one_frontend(self):
         packages = self.out
@@ -230,7 +364,14 @@ class Release(unittest.TestCase):
                     m["remote_guard"](self.identity)
 
     def test_draft_then_publish_retry_and_conflict(self):
-        seal = self.gather()
+        self.check_retry(False)
+
+    def test_retry_pins_selected_artifacts_and_refuses_other_plan(self):
+        self.check_retry(True)
+
+    def check_retry(self, selected):
+        seal = m["gather"](self.identity,self.desktop,self.router,self.nas,self.out,True,
+                           stcp=self.companions() if selected else None)
         state, writes = {}, []
         def api(url, data=None, method=None):
             if data is not None:
@@ -246,15 +387,24 @@ class Release(unittest.TestCase):
         with patch("builtins.print"), patch.dict(ops, api=api, upload=upload, remote_guard=lambda identity:"repos/owned/test"), \
              patch.dict(os.environ,HAPPY_RELEASE_ENABLED="true"), patch("subprocess.check_output",call):
             args = self.identity,self.out,seal
-            self.assertEqual(m["publish_assets"](*args),77)
-            self.assertTrue(state["draft"])
-            m["publish_assets"](*args,77)
-            self.assertFalse(state["draft"])
-            m["publish_assets"](*args)
-            m["publish_assets"](*args,77)
-            state["assets"][0]["digest"] = "sha256:"+"9"*64
+            def publish(*extra):
+                return m["publish_assets"](*args,*extra,stcp=selected)
+            self.assertEqual(publish(),77)
+            self.assertEqual("unsigned, not enabled by default" in state["body"],selected)
             with self.assertRaises(ValueError):
-                m["publish_assets"](*args)
+                m["publish_assets"](*args,77,stcp=not selected)
+            self.assertTrue(state["draft"])
+            publish(77)
+            self.assertFalse(state["draft"])
+            publish()
+            publish(77)
+            if selected:
+                item = next(a for a in state["assets"] if a["name"].endswith("-arm64.tar"))
+            else:
+                item = state["assets"][0]
+            item["digest"] = "sha256:"+"9"*64
+            with self.assertRaises(ValueError):
+                publish()
             self.assertEqual(writes,["POST","PATCH"])
 
 

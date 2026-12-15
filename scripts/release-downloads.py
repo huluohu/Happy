@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
+from types import SimpleNamespace
 import shutil
 import stat
 import subprocess
@@ -105,7 +107,41 @@ def match_receipt(root, name, expected):
     require(files == expected["files"], "Artifact bytes changed: "+name)
 
 
-def gather(identity, desktop, router, nas, output, publish):
+def stcp_plan(identity, selection):
+    if not selection:
+        return "off"
+    tag, _, commit = selection.partition("@")
+    numeric(tag)
+    require(re.fullmatch("[0-9a-f]{40}",commit), "Expected HAPPY_STCP_RELEASE=vX.Y.Z@full-commit")
+    if tag != identity["version"]:
+        return "off"
+    require(commit == identity["sourceCommit"], "Wrong STCP opt-in commit")
+    return "on"
+
+
+def stcp_names(tag):
+    return {a:f"happy-frp-{tag}-linux-{a}.tar" for a in ARCHES}
+
+
+def check_stcp(identity, desktop, base, folder, pins):
+    # Job outputs are independent of the downloaded artifact. Do not execute
+    # any input, extract archives, or infer opt-in from the presence of files.
+    require(re.fullmatch("[0-9a-f]{64}(:[0-9a-f]{64}){3}",pins), "Incomplete STCP pins")
+    pair, original, *digests = pins.split(":")
+    names = stcp_names(identity["version"])
+    files = dict(zip(names.values(),digests))
+    require(sha(desktop/"desktop.json") == original and roster(folder,set(files)) == files,
+            "Different STCP producer outputs")
+    reader = runpy.run_path(str(Path(__file__).with_name("linux-stcp-companion.py")))
+    for arch,name in names.items():
+        args = SimpleNamespace(arch=arch, pair_sha256=pair, version=identity["version"],
+                               source_commit=identity["sourceCommit"], source_tree=identity["sourceTree"])
+        with reader["source"](folder/name,98 << 20) as (src,_):
+            reader["inspect"](args,src,desktop=base)
+    return files,dict(signed=False,pairingSHA256=pair)
+
+
+def gather(identity, desktop, router, nas, output, publish, *, stcp=None):
     tag = identity["version"]
     base = record(desktop/"desktop.json")
     products = base["products"]
@@ -128,9 +164,14 @@ def gather(identity, desktop, router, nas, output, publish):
             and status["binaries"] == products and status["signed"] is False and status["qnapFreshOnly"] is True
             and status["artifacts"] == extras and (not publish or (status["state"] == "ready" and not status["blocked"])),
             "NAS status or approvals differ")
+    sources = [(desktop,base["files"]), (router,packages["files"]), (nas,extras)]
+    optional = {}
+    if stcp is not None:
+        files,optional["stcp"] = check_stcp(identity,desktop,base,*stcp)
+        sources.append((stcp[0],files))
     output.mkdir(mode=0o700)
     expected = {}
-    for folder, files in ((desktop, base["files"]), (router, packages["files"]), (nas, extras)):
+    for folder, files in sources:
         for name, digest in files.items():
             require(name not in expected, "Duplicate release asset")
             shutil.copyfile(folder/name, output/name)
@@ -138,18 +179,24 @@ def gather(identity, desktop, router, nas, output, publish):
             expected[name] = digest
     write(output/"release.json", dict(**identity, products=products, webDistSHA256=base["webDistSHA256"],
                                      files=expected, mode="release" if publish else "dry-run",
-                                     openwrtSigned=publish, nasSigned=False, dsmBuild=build))
+                                     openwrtSigned=publish, nasSigned=False, dsmBuild=build, **optional))
     (output/"SHA256SUMS.release").write_text(checksums(output, set(expected)|{"release.json"}), encoding="ascii")
     return sha(output/"SHA256SUMS.release")
 
 
-def sealed(identity, folder, pin):
+def sealed(identity, folder, pin, *, stcp=False):
     # The seal is the output of the read-only job, never a value supplied by the downloaded set.
     require(sha(folder/"SHA256SUMS.release") == pin, "Release seal changed")
     manifest = record(folder/"release.json")
     require(manifest["mode"] == "release" and manifest["openwrtSigned"] is True
             and all(manifest[k] == identity[k] for k in identity), "Wrong source or dry run")
     expected = linux_names(identity["version"]) | router_names(identity["version"]) | nas_names(identity["version"], manifest["dsmBuild"]) | {"SHA256SUMS"}
+    require(("stcp" in manifest) == stcp, "Changed STCP selection")
+    if stcp:
+        note = manifest["stcp"]
+        require(set(note) == {"signed","pairingSHA256"} and note["signed"] is False
+                and SHA.fullmatch(note["pairingSHA256"]), "Wrong STCP receipt")
+        expected.update(stcp_names(identity["version"]).values())
     require(set(manifest["files"]) == expected, "Incomplete release")
     files = roster(folder, expected | {"release.json","SHA256SUMS.release"})
     require(all(files[n] == manifest["files"][n] for n in expected)
@@ -255,9 +302,9 @@ def verify_remote(row, tag, body, files):
             "Remote release differs or incomplete. Inspect it manually; no overwrite or deletion.")
 
 
-def publish_assets(identity, folder, pin, number=None):
+def publish_assets(identity, folder, pin, number=None, *, stcp=False):
     require(os.environ.get("HAPPY_RELEASE_ENABLED") == "true", "Set HAPPY_RELEASE_ENABLED=true in happy-release")
-    files = sealed(identity, folder, pin)
+    files = sealed(identity, folder, pin, stcp=stcp)
     repo = remote_guard(identity)
     tag = identity["version"]
     releases = repo+"/releases"
@@ -266,6 +313,8 @@ def publish_assets(identity, folder, pin, number=None):
             "NAS: unsigned DSM SPK, fresh-only QNAP QPKG and x86 fnOS FPK; "
             "no vendor signatures, upgrade or device compatibility claims.\n"
             "Verify downloads with SHA256SUMS.release. Docker images are distributed separately.")
+    if stcp:
+        body += "\nOptional Linux managed-STCP helpers (amd64 and arm64): unsigned, not enabled by default."
     if number is None:
         pages = json.loads(subprocess.check_output(["gh","api","--paginate","--slurp",releases+"?per_page=100"]))
         prior = [r for page in pages for r in page if r["tag_name"] == tag]
@@ -306,6 +355,9 @@ def main():
     e = os.environ
     directory = Path(e["RUNNER_TEMP"])
     output = directory/"downloads"
+    if args.operation in ("collect","draft","publish"):
+        require(e.get("STCP") in ("off","on"), "No explicit release plan")
+        selected = e["STCP"] == "on"
     if args.operation == "validate":
         if e["GITHUB_EVENT_NAME"] == "push":
             require(e.get("EVENT_CREATED") == "true" and e.get("EVENT_DELETED") == "false",
@@ -315,15 +367,17 @@ def main():
         else:
             require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch"
                     and e["GITHUB_REF"] == "refs/heads/"+e["DEFAULT_BRANCH"], "Dry run from default branch only")
-        result = "version="+args.tag
+        result = "version="+args.tag+"\nstcp="+stcp_plan(identity,e.get("HAPPY_STCP_RELEASE",""))
     elif args.operation == "inventory":
         return inventory(identity, Path("bin/packages"))
     elif args.operation == "collect":
+        require(selected == bool(e.get("STCP_PINS")), "Inconsistent STCP selection")
         result = "seal="+gather(identity, directory/"desktop", directory/"router", directory/"nas",
-                                output, e["GITHUB_EVENT_NAME"] == "push")
+                                output, e["GITHUB_EVENT_NAME"] == "push",
+                                stcp=(directory/"stcp",e["STCP_PINS"]) if selected else None)
     else:
         ident = int(e["DRAFT_ID"]) if args.operation == "publish" else None
-        result = "release_id="+str(publish_assets(identity, output, e["SEAL"], ident))
+        result = "release_id="+str(publish_assets(identity, output, e["SEAL"], ident, stcp=selected))
     with open(e["GITHUB_OUTPUT"],"a") as f:
         print(result, file=f)
 

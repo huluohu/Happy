@@ -69,8 +69,13 @@ def pairing(args, raw):
     return row
 
 
-def selection(args, raw):
+def selection(args, raw, desktop=None):
     row = pairing(args, raw['pairing.json'])
+    if desktop is not None:
+        need(row['webDistSHA256'] == desktop['webDistSHA256'] and
+             all(desktop['files'][n] == d for n,d in row['archives'].items()) and
+             all(desktop['products'][a] == p['sha256'] for a,p in row['products'].items()),
+             'different desktop build')
     report = parsed(raw['cohort.json'], row['cohortSHA256'])
     cohort['receipt_shape'](report, args.source_commit, None)
     checker = 'build-managed-stcp.py'
@@ -118,7 +123,7 @@ def stream(src, size, out=None, *, arch=None):
     return h.hexdigest()
 
 
-def inspect(args, src, stage=None):
+def inspect(args, src, stage=None, *, desktop=None):
     # Parse only five canonical USTAR headers. No extraction of input paths,
     # extension headers, link resolution or traversal of compressed streams.
     raw = {}
@@ -130,7 +135,7 @@ def inspect(args, src, stage=None):
         if name.endswith('.json'):
             raw[name] = src.read(size)
             if name == 'managed-stcp.json':
-                entry = selection(args, raw)
+                entry = selection(args, raw, desktop)
         else:
             target = stage/name if stage else None
             arch = args.arch if name == HELPER else None

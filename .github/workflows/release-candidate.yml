@@ -5,10 +5,17 @@ on:
       version:
         type: string
         required: true
+      stcp:
+        type: boolean
+        default: false
       publish:
         type: boolean
         required: true
     outputs:
+      stcp_id:
+        value: ${{ jobs.candidate.outputs.stcp_id }}
+      stcp_pins:
+        value: ${{ jobs.candidate.outputs.stcp_pins }}
       desktop_id:
         value: ${{ jobs.candidate.outputs.desktop_id }}
       nas_id:
@@ -25,6 +32,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
+      stcp_id: ${{ steps.stcp_upload.outputs.artifact-id }}
+      stcp_pins: ${{ steps.stcp_build.outputs.pins }}
       desktop_id: ${{ steps.desktop.outputs.artifact-id }}
       nas_id: ${{ steps.nas.outputs.artifact-id }}
     env:
@@ -71,6 +80,20 @@ jobs:
             bin/packages/desktop.json
           if-no-files-found: error
           retention-days: 14
+      - name: Pair unsigned STCP helpers with the original desktop packages
+        id: stcp_build
+        if: inputs.stcp && inputs.version != ''
+        run: |
+          umask 022
+          python3 -IBS scripts/release-stcp.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        id: stcp_upload
+        if: inputs.stcp && inputs.version != ''
+        with:
+          name: happy-stcp-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/HappySTCP/
+          if-no-files-found: error
+          retention-days: 7
       - name: Install stock packaging prerequisites
         if: inputs.version != ''
         run: |

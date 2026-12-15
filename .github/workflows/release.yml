@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.plan.outputs.version }}
+      stcp: ${{ steps.plan.outputs.stcp }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -38,6 +39,7 @@ jobs:
           VERSION: ${{ inputs.version || github.ref_name }}
           EVENT_CREATED: ${{ github.event.created }}
           EVENT_DELETED: ${{ github.event.deleted }}
+          HAPPY_STCP_RELEASE: ${{ vars.HAPPY_STCP_RELEASE }}
           HUB: ${{ vars.DOCKERHUB_REPOSITORY }}
           NAS: ${{ vars.HAPPY_NAS_APPROVALS }}
         run: |
@@ -52,6 +54,7 @@ jobs:
     uses: ./.github/workflows/release-candidate.yml
     with:
       version: ${{ needs.plan.outputs.version }}
+      stcp: ${{ needs.plan.outputs.stcp == 'on' }}
       publish: ${{ github.event_name == 'push' }}
 
   openwrt:
@@ -84,6 +87,9 @@ jobs:
           persist-credentials: false
       - name: Require exact same-run artifact IDs and verified external outputs
         env:
+          STCP: ${{ needs.plan.outputs.stcp }}
+          STCP_ID: ${{ needs.native.outputs.stcp_id }}
+          STCP_PINS: ${{ needs.native.outputs.stcp_pins }}
           DESKTOP: ${{ needs.native.outputs.desktop_id }}
           NAS: ${{ needs.native.outputs.nas_id }}
           ROUTER: ${{ needs.openwrt.outputs.artifact_id }}
@@ -93,6 +99,12 @@ jobs:
           FEED: ${{ needs.openwrt.outputs.feed_sha256 }}
         run: |
           for id in "$DESKTOP" "$NAS" "$ROUTER" "$OCI_ID"; do [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]]; done
+          if [[ "$STCP" == on ]]; then
+            [[ "$STCP_ID" =~ ^[1-9][0-9]{0,14}$ ]]
+            [[ "$STCP_PINS" =~ ^[a-f0-9]{64}(:[a-f0-9]{64}){3}$ ]]
+          else
+            [[ "$STCP" == off && -z "$STCP_ID" && -z "$STCP_PINS" ]]
+          fi
           [[ "$OCI" =~ ^sha256:[a-f0-9]{64}$ ]]
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             [[ "$FEED_ID" =~ ^[1-9][0-9]{0,14}$ ]]
@@ -122,9 +134,20 @@ jobs:
           artifact-ids: ${{ needs.openwrt.outputs.artifact_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/router
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: needs.plan.outputs.stcp == 'on'
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.native.outputs.stcp_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/stcp
       - name: Cross-check sources, architectures, package bytes and release roster
         id: bundle
         env:
+          STCP: ${{ needs.plan.outputs.stcp }}
+          STCP_PINS: ${{ needs.native.outputs.stcp_pins }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: python3 -IBS scripts/release-downloads.py collect "$VERSION"
       - id: keep
@@ -166,6 +189,7 @@ jobs:
         env:
           HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
           GH_TOKEN: ${{ github.token }}
+          STCP: ${{ needs.plan.outputs.stcp }}
           SEAL: ${{ needs.collect.outputs.seal }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: python3 -IBS scripts/release-downloads.py draft "$VERSION"
@@ -202,6 +226,7 @@ jobs:
         env:
           HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
           GH_TOKEN: ${{ github.token }}
+          STCP: ${{ needs.plan.outputs.stcp }}
           SEAL: ${{ needs.collect.outputs.seal }}
           VERSION: ${{ needs.plan.outputs.version }}
           DRAFT_ID: ${{ needs.draft.outputs.release_id }}
