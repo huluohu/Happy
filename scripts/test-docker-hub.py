@@ -180,21 +180,36 @@ class Release(unittest.TestCase):
 
     def test_output_only_after_readback_and_without_credentials_or_namespace(self):
         out = self.path.parent/"output"
-        env = dict(self.env, RUNNER_TEMP=str(self.path.parent), DOCKERHUB_USERNAME="org", GITHUB_OUTPUT=str(out))
-        def publish(path, env):
-            return hub["publish"](path, env, self.transport)
+        pins = ":".join(self.products[arch] for arch in ("amd64", "arm64"))
+        env = dict(self.env, RUNNER_TEMP=str(self.path.parent), DOCKERHUB_USERNAME="org",
+                   GITHUB_OUTPUT=str(out), NATIVE_PRODUCT_PINS=pins)
+
+        publish_real = hub["publish"]
+
+        def publish(path, env, *, expected_products):
+            self.assertEqual(expected_products, self.products)
+            for key in ("DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN"):
+                self.assertNotIn(key, os.environ)
+            return publish_real(path, env, self.transport, expected_products=expected_products)
+
         log = io.StringIO()
         with patch.dict(hub["main"].__globals__, publish=publish), patch("sys.argv", ["cli", "publish"]), redirect_stdout(log):
             self.tags = [env["VERSION"]]
-            self.bad = "index"
-            with patch.dict(os.environ, env), self.assertRaises(ValueError):
-                hub["main"]()
-            self.assertFalse(out.exists())
+            for bad, error in (("tag", "registry index differs"),
+                               ("index", "index is not readable by its planned digest"),
+                               ("child", "registry manifest differs")):
+                with self.subTest(bad=bad), patch.dict(os.environ, env):
+                    self.bad = bad
+                    with self.assertRaisesRegex(ValueError, error):
+                        hub["main"]()
+                    self.assertFalse(out.exists())
             self.bad = ""
             with patch.dict(os.environ, env):
                 hub["main"]()
         ref = hashlib.sha256(("docker.io/org/happy@" + sha(self.raw)).encode()).hexdigest()
-        self.assertEqual(out.read_text().splitlines(), ["ref_sha256="+ref, "digest="+sha(self.raw)])
+        self.assertEqual(out.read_text().splitlines(),
+                         ["ref_sha256="+ref, "digest="+sha(self.raw), "products_sha256="+pins])
+        self.assertNotIn("copy", [c[0] for c in self.calls])
         for forbidden in ("org", "dummy-fixture"):
             self.assertNotIn(forbidden, log.getvalue())
 
