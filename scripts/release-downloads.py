@@ -74,6 +74,15 @@ def linux_names(tag):
         f"happy-native-{tag}-linux-{arch}.tar.gz" for arch in ARCHES}
 
 
+def check_desktop_checksums(tag, files):
+    # The stock package job writes an ASCII sorted desktop-only checksum
+    # manifest. Verify its hash against that exact projection of the already
+    # checked transported archives, rather than trusting a hash of any text.
+    expected = "".join(files[name]+"  "+name+"\n" for name in sorted(linux_names(tag)))
+    require(files["SHA256SUMS"] == hashlib.sha256(expected.encode("ascii")).hexdigest(),
+            "Desktop archive checksums differ")
+
+
 def router_names(tag):
     v = numeric(tag)
     return {name for arch in ("x86_64", "aarch64_generic")
@@ -231,6 +240,7 @@ def gather(identity, desktop, router, nas, output, publish, *, stcp=None, https=
             and base == dict(**identity, products=products, webDistSHA256=base["webDistSHA256"], files=base["files"]),
             "Desktop source or roster differs")
     match_receipt(desktop, "desktop.json", base)
+    check_desktop_checksums(tag, base["files"])
     packages = record(router/"openwrt.json")
     require(set(packages["files"]) == router_names(tag) and packages["signed"] is publish
             and packages == dict(**identity, products=products, files=packages["files"], signed=publish),
@@ -297,6 +307,7 @@ def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False):
     require(all(files[n] == manifest["files"][n] for n in expected)
             and checksums(folder, expected|{"release.json"}).encode() == (folder/"SHA256SUMS.release").read_bytes(),
             "Sealed release contents differ")
+    check_desktop_checksums(identity["version"], files)
     return (files, manifest["dsmBuild"]) if with_build else files
 
 def nas_groups(tag, build):
@@ -564,6 +575,30 @@ def download_url(tag, name):
     return f"https://github.com/huluohu/Happy/releases/download/{tag}/{name}"
 
 
+def native_downloads(tag, files):
+    """Direct Release assets, not package repository or installation claims."""
+    v = numeric(tag)
+    expected = linux_names(tag) | router_names(tag) | {"SHA256SUMS.release", "release.json"}
+    require(expected <= files.keys(), "Missing sealed native download")
+
+    def link(name):
+        require(name in expected, "Unexpected native download")
+        return f"[{name}]({download_url(tag,name)})"
+
+    return (
+        f"\n\n### Linux, macOS and OpenWrt downloads · {tag}\n\n"
+        "| Package | x86-64 | ARM64 |\n"
+        "| --- | --- | --- |\n"
+        f"| Linux portable | {link(f'happy-{tag}-linux-amd64.tar.gz')} | {link(f'happy-{tag}-linux-arm64.tar.gz')} |\n"
+        f"| Linux systemd | {link(f'happy-native-{tag}-linux-amd64.tar.gz')} | {link(f'happy-native-{tag}-linux-arm64.tar.gz')} |\n"
+        f"| macOS portable | {link(f'happy-{tag}-darwin-amd64.tar.gz')} | {link(f'happy-{tag}-darwin-arm64.tar.gz')} |\n"
+        f"| OpenWrt 25.12 APK | {link(f'happy-{v}-r0-x86_64.apk')} | {link(f'happy-{v}-r0-aarch64_generic.apk')} |\n"
+        f"| OpenWrt 24.10 IPK | {link(f'happy_{v}-r0_x86_64.ipk')} | {link(f'happy_{v}-r0_aarch64_generic.ipk')} |\n\n"
+        "IPK authenticity is verified through the signed feed index. "
+        f"Verify downloads against {link('SHA256SUMS.release')} for this tag. Release manifest: {link('release.json')}."
+    )
+
+
 def nas_downloads(tag, build, files):
     groups = nas_groups(tag, build)
 
@@ -580,19 +615,27 @@ def nas_downloads(tag, build, files):
         f"| Synology DSM 7 | {link(groups['dsm']['amd64'])} | {link(groups['dsm']['arm64'])} | {link('dsm-pair.json')} |\n"
         f"| QNAP QTS | {link(groups['qnap']['amd64'])} | {link(groups['qnap']['arm64'])} | {link('qnap-pair.json')} |\n"
         f"| fnOS | {link(groups['fnos']['amd64'])} | — | {link('fnos.json')} · {link('Happy.lock.json')} |\n\n"
-        f"Verify downloads against {link('SHA256SUMS.release')} for this tag. Release manifest: {link('release.json')}."
     )
 
 
-def verify_remote(row, number, tag, body, files):
-    require(row["id"] == number and row["name"] == "Happy "+tag and row["tag_name"] == tag and row["body"] == body
-            and type(row["draft"]) is bool and row["prerelease"] is False and len(row["assets"]) == len(files)
-            and all(a["state"] == "uploaded" for a in row["assets"])
-            and (row["draft"] or all(a.get("browser_download_url") == download_url(tag,a["name"])
-                                     for a in row["assets"]))
-            and {a["name"]:a["digest"] for a in row["assets"]} == {n:"sha256:"+h for n,h in files.items()},
-            "Remote release differs or incomplete. Inspect it manually; no overwrite or deletion.")
-
+def verify_remote(row, number, tag, body, files, *, draft_subset=False):
+    conflict = "Remote release differs or incomplete. Inspect it manually; no overwrite or deletion."
+    require(type(number) is int and number > 0 and isinstance(row, dict)
+            and type(row.get("id")) is int and row["id"] == number
+            and row.get("name") == "Happy "+tag and row.get("tag_name") == tag
+            and row.get("body") == body and type(row.get("draft")) is bool
+            and row.get("prerelease") is False and isinstance(row.get("assets"), list), conflict)
+    confirmed = set()
+    for asset in row["assets"]:
+        require(isinstance(asset, dict) and isinstance(asset.get("name"), str), conflict)
+        name = asset["name"]
+        require(name in files and name not in confirmed and asset.get("state") == "uploaded"
+                and asset.get("digest") == "sha256:"+files[name]
+                and (row["draft"] or asset.get("browser_download_url") == download_url(tag,name)), conflict)
+        confirmed.add(name)
+    missing = set(files) - confirmed
+    require(not missing or (draft_subset and row["draft"]), conflict)
+    return missing
 
 def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None):
     require(os.environ.get("HAPPY_RELEASE_ENABLED") == "true", "Set HAPPY_RELEASE_ENABLED=true in happy-release")
@@ -608,8 +651,10 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
         body += "\nOptional Linux managed-STCP helpers (amd64 and arm64): unsigned, not enabled by default."
     if https is not None:
         body += https_links(tag, files)
-    body += nas_downloads(tag, build, files) + links
-    if number is None:
+    body += native_downloads(tag, files) + nas_downloads(tag, build, files) + links
+    final = number is not None
+    created = False
+    if not final:
         pages = json.loads(subprocess.check_output(["gh","api","--paginate","--slurp",releases+"?per_page=100"]))
         prior = [r for page in pages for r in page if r["tag_name"] == tag]
         require(len(prior) <= 1, "Duplicate release tag")
@@ -619,16 +664,26 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
             draft = api(releases, dict(tag_name=tag, name="Happy "+tag, target_commitish=identity["sourceCommit"],
                                        body=body, draft=True, prerelease=False))
             number = draft["id"]
-            require(draft["draft"] and draft["tag_name"] == tag and not draft["assets"], "Unexpected draft")
+            require(draft.get("draft") is True and draft.get("assets") == [], "Unexpected draft")
+            verify_remote(draft, number, tag, body, files, draft_subset=True)
+            created = True
             print("Created private draft", number, flush=True)
-            for name in sorted(files):
-                upload(repo, number, folder/name)
-        final = False
-    else:
-        final = True
+    require(type(number) is int and number > 0, "Invalid release ID")
     route = releases+"/"+str(number)
     row = api(route)
-    verify_remote(row, number, tag, body, files)
+    missing = verify_remote(row, number, tag, body, files, draft_subset=not final)
+    if created:
+        require(row["draft"] and missing == set(files), "New draft readback differs; no uploads sent")
+    if missing:
+        # A failed upload may leave a starter asset, which cannot pass the subset check.
+        # Never remove or replace it. Resume only entries that were genuinely absent.
+        require(remote_guard(identity) == repo, "Release repository changed")
+        for name in sorted(missing):
+            upload(repo, number, folder/name)
+            missing.remove(name)
+            row = api(route)
+            observed = verify_remote(row, number, tag, body, files, draft_subset=True)
+            require(row["draft"] and observed == missing, "Draft changed during upload; no further uploads sent")
     if final and row["draft"]:
         remote_guard(identity)
         row = api(route, {"draft":False}, "PATCH")

@@ -368,6 +368,8 @@ class Release(unittest.TestCase):
         ):
             for name in names:
                 (folder/name).write_bytes(bundle if name == f"happy-native-{tag}-linux-amd64.tar.gz" else name.encode())
+            if folder == self.desktop:
+                (folder/"SHA256SUMS").write_text(m["checksums"](folder, names - {"SHA256SUMS"}), encoding="ascii")
             files = {name:m["sha"](folder/name) for name in names}
             m["write"](folder/receipt, dict(**source, products=products, files=files, **fields))
         for platform, builds in m["nas_groups"](tag,22).items():
@@ -545,6 +547,45 @@ class Release(unittest.TestCase):
         for tag in ("v0.0.0","main","v1.02.3","v1.2.3\n","v1.2.3-rc1","v1111.2222.3333"):
             with self.assertRaises(ValueError):
                 m["numeric"](tag)
+
+    def test_collection_checks_the_downloadable_desktop_manifest_itself(self):
+        sums = self.desktop/"SHA256SUMS"
+        original = sums.read_bytes()
+        receipt = self.desktop/"desktop.json"
+        approved = m["record"](receipt)
+        for i, invalid in enumerate((b"forged\n", original.splitlines(keepends=True)[0],
+                                     original.replace(b"  happy-", b"  happy-v9.0.0-", 1),
+                                     b"0"*64 + original[64:])):
+            with self.subTest(case=i):
+                self.out = self.out.parent/f"invalid-sums-{i}"
+                sums.write_bytes(invalid)
+                approved["files"]["SHA256SUMS"] = m["sha"](sums)
+                receipt.write_text(json.dumps(approved))
+                with self.assertRaisesRegex(ValueError, "Desktop archive checksums differ"):
+                    self.gather()
+                self.assertFalse(self.out.exists())
+
+    def test_seal_rechecks_desktop_manifest_against_actual_archives(self):
+        seal = self.gather()
+        self.assertIn("SHA256SUMS", m["sealed"](self.identity, self.out, seal))
+        sums = self.out/"SHA256SUMS"
+        original = sums.read_bytes()
+        rows = original.splitlines(keepends=True)
+        linux_arm = next(row for row in rows if b"-linux-arm64." in row)
+        linux_x86 = next(row for row in rows if b"-linux-amd64." in row)
+        manifest = self.out/"release.json"
+        record = m["record"](manifest)
+        for stale in (original.replace(linux_arm, b"", 1),
+                      original.replace(linux_arm, linux_x86[:64]+linux_arm[64:], 1),
+                      original.replace(linux_arm, linux_arm.replace(b"v1.2.3", b"v1.2.4"), 1)):
+            with self.subTest(stale=stale[:80]):
+                sums.write_bytes(stale)
+                record["files"]["SHA256SUMS"] = m["sha"](sums)
+                manifest.write_text(json.dumps(record))
+                envelope = self.out/"SHA256SUMS.release"
+                envelope.write_text(m["checksums"](self.out, set(record["files"]) | {"release.json"}))
+                with self.assertRaisesRegex(ValueError, "Desktop archive checksums differ"):
+                    m["sealed"](self.identity, self.out, m["sha"](envelope))
 
     def test_all_downloads(self):
         seal = self.gather()
@@ -837,7 +878,8 @@ class Release(unittest.TestCase):
             for name in (*pair["names"](self.tag).values(), pair["RECEIPT"]):
                 self.assertEqual(state["body"].count("]("+m["download_url"](self.tag,name)+")"), int(https))
             base = "https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.tag
-            for name in m["nas_names"](self.tag,22) | {"release.json", "SHA256SUMS.release"}:
+            for name in (m["nas_names"](self.tag,22) | m["linux_names"](self.tag) | m["router_names"](self.tag)
+                         | {"release.json", "SHA256SUMS.release"}):
                 url = f"https://github.com/huluohu/Happy/releases/download/{self.tag}/{name}"
                 self.assertEqual(state["body"].count("]("+url+")"), 1, name)
             self.assertIn("All NAS packages are unsigned", state["body"])
@@ -882,6 +924,180 @@ class Release(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publish()
             self.assertEqual(writes,["POST","PATCH"])
+
+
+class DraftResume(unittest.TestCase):
+    tag = "v1.2.3"
+    identity = dict(sourceCommit="a" * 40, version=tag)
+    release = "repos/owned/test/releases"
+    route = release + "/77"
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.files = {}
+        for name in ("Happy.tar.gz", "SHA256SUMS.release", "release.json"):
+            path = self.folder / name
+            path.write_text(name + "\n")
+            self.files[name] = m["sha"](path)
+        self.state = None
+        self.events = []
+        self.cut = None
+        self.created_read = None
+        self.remote_now = True
+        self.guard_count = 0
+        self.change_after_upload = None
+        self.env = dict(HAPPY_RELEASE_ENABLED="true", HUB="owned/happy", OCI="sha256:" + "1"*64,
+                        FEED="2"*64, GITHUB_RUN_ID="200")
+        for operation in (
+            patch.dict(os.environ, self.env, clear=True),
+            patch.dict(ops, api=self.api, remote_guard=self.guard,
+                       sealed=lambda *a, **k: (self.files, 1), nas_downloads=lambda *a: "",
+                       native_downloads=lambda *a: "",
+                       upload=self.upload),
+            patch("subprocess.check_output", self.releases),
+            patch("builtins.print"),
+        ):
+            operation.start()
+            self.addCleanup(operation.stop)
+
+    def guard(self, identity):
+        self.assertEqual(identity, self.identity)
+        self.guard_count += 1
+        if not self.remote_now and self.guard_count >= 2:
+            raise ValueError("tag changed")
+        return "repos/owned/test"
+
+    def releases(self, args, **kwargs):
+        self.assertEqual(args, ["gh", "api", "--paginate", "--slurp", self.release + "?per_page=100"])
+        return json.dumps([[self.state]] if self.state else []).encode()
+
+    def api(self, url, body=None, method=None):
+        if url == self.release:
+            self.assertIsNone(self.state)
+            self.assertIsNone(method)
+            self.events.append(("create", body["tag_name"]))
+            self.state = dict(body, id=77, assets=[])
+        else:
+            self.assertEqual(url, self.route)
+            if body is not None:
+                self.assertEqual((method, body), ("PATCH", {"draft": False}))
+                self.events.append(("publish", 77))
+                self.state.update(body)
+            elif self.created_read is not None:
+                self.state.update(self.created_read)
+                self.created_read = None
+        # Separate API snapshots from subsequent remote mutations.
+        return json.loads(json.dumps(self.state))
+
+    def upload(self, repo, number, path):
+        self.assertEqual((repo, number, path.parent), ("repos/owned/test", 77, self.folder))
+        self.assertIs(self.state["draft"], True)
+        self.assertNotIn(path.name, [x["name"] for x in self.state["assets"]])
+        self.events.append(("send", path.name))
+        if self.cut == (path.name, "before"):
+            raise OSError("test transport cut before remote commit")
+        self.state["assets"].append(dict(name=path.name, state="uploaded", digest="sha256:"+m["sha"](path),
+                                         browser_download_url=m["download_url"](self.tag, path.name)))
+        if self.change_after_upload:
+            self.state["body"] += self.change_after_upload
+        if self.cut == (path.name, "after"):
+            raise OSError("test transport cut after remote commit")
+
+    def stage(self):
+        return m["publish_assets"](self.identity, self.folder, "3"*64)
+
+    def cut_stage(self, cut):
+        self.cut = cut
+        with self.assertRaisesRegex(OSError, "test transport cut"):
+            self.stage()
+        self.cut = None
+
+    def final(self):
+        image = "docker.io/" + self.env["HUB"] + "@" + self.env["OCI"]
+        with patch.dict(os.environ, PUBLISHED_REF_SHA256=hashlib.sha256(image.encode()).hexdigest(),
+                        PUBLISHED_OCI=self.env["OCI"], PUBLISHED_FEED=self.env["FEED"],
+                        PUBLISHED_FEED_URL="https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.tag):
+            return m["publish_assets"](self.identity, self.folder, "3"*64, 77)
+
+    def test_resume_only_missing_when_server_committed_but_receipt_lost(self):
+        self.cut_stage(("SHA256SUMS.release", "after"))
+        first = self.state["assets"][:]
+        self.assertEqual([r["name"] for r in first], ["Happy.tar.gz", "SHA256SUMS.release"])
+        self.assertIs(self.state["draft"], True)
+        self.assertEqual(self.stage(), 77)
+        self.assertEqual(self.state["assets"][:2], first)
+        self.assertEqual(self.stage(), 77)
+        self.assertEqual(self.events, [
+            ("create", self.tag), ("send", "Happy.tar.gz"), ("send", "SHA256SUMS.release"), ("send", "release.json")
+        ])
+        self.assertIs(self.state["draft"], True)
+        self.assertEqual(self.final(), 77)
+        self.assertEqual(self.events[-1], ("publish", 77))
+        self.assertEqual(self.final(), 77)
+        self.assertEqual(self.events.count(("publish", 77)), 1)
+
+    def test_resume_missing_after_confirmed_draft_creation_and_no_first_asset(self):
+        self.cut_stage(("Happy.tar.gz", "before"))
+        self.assertEqual(self.state["assets"], [])
+        self.assertEqual(self.stage(), 77)
+        self.assertEqual([r["name"] for r in self.state["assets"]], sorted(self.files))
+        self.assertEqual(self.events.count(("create", self.tag)), 1)
+
+    def test_ambiguity_never_triggers_a_resume_or_promotes_partial_draft(self):
+        self.cut_stage(("SHA256SUMS.release", "before"))
+        self.assertEqual(len(self.state["assets"]), 1)
+        saved = json.loads(json.dumps(self.state))
+        trials = (
+            dict(assets=[dict(saved["assets"][0], state="starter")]),
+            dict(assets=[dict(saved["assets"][0], digest=None)]),
+            dict(assets=[dict(saved["assets"][0], digest="sha256:"+"f"*64)]),
+            dict(assets=[dict(saved["assets"][0], name="unexpected")]),
+            dict(assets=saved["assets"] * 2),
+            dict(name="wrong title"),
+            dict(body="changed plan"),
+            dict(prerelease=True),
+            dict(draft=False),
+            dict(id="77"),
+        )
+        for changes in trials:
+            with self.subTest(changes=changes):
+                self.state = dict(saved, **changes)
+                before = list(self.events)
+                with self.assertRaises(ValueError):
+                    self.stage()
+                self.assertEqual(self.events, before)
+        self.state = saved
+        with self.assertRaises(ValueError):
+            self.final()
+        self.assertIs(self.state["draft"], True)
+        self.assertEqual(len(self.state["assets"]), 1)
+
+    def test_ambiguous_or_changed_post_create_readback_sends_nothing(self):
+        self.created_read = dict(body="changed before first upload")
+        with self.assertRaises(ValueError):
+            self.stage()
+        self.assertEqual(self.events, [("create", self.tag)])
+        self.assertEqual(self.state["assets"], [])
+
+    def test_tag_drift_after_first_read_stops_resume_before_upload(self):
+        self.cut_stage(("SHA256SUMS.release", "before"))
+        self.guard_count = 0
+        self.remote_now = False
+        before = list(self.events)
+        with self.assertRaisesRegex(ValueError, "tag changed"):
+            self.stage()
+        self.assertEqual(self.events, before)
+
+    def test_mutation_during_resume_stops_without_sending_other_entries(self):
+        self.cut_stage(("SHA256SUMS.release", "before"))
+        self.change_after_upload = "changed during upload"
+        with self.assertRaises(ValueError):
+            self.stage()
+        self.assertEqual(self.events[-1], ("send", "SHA256SUMS.release"))
+        self.assertNotIn(("send", "release.json"), self.events)
+        self.assertIs(self.state["draft"], True)
 
 
 if __name__ == "__main__":
