@@ -10,6 +10,12 @@ Happy 内部已用本机监听器和自有服务演练一次性回调、凭据�
 
 调用单文件接口时，首次列出本地目录的响应头 `X-Happy-Folder-Observation` 是本次选择的文件库标识。打开子目录时必须保持一致。在 `POST /api/cloud-storage/baidu/import-reviewed` 请求中以 `localObservation` 原样提交该值，保留原来的 `review`、`selected`、`destination` 和 `confirm`。只有 HTTP 201、该标识一致且文件回执匹配才算已保存。旧版 `/api/cloud-storage/baidu/import` 或缺少原库标识的请求返回 412，不自动重试。此变更不影响直接下载到浏览器。
 
+## 将所选文件批量存入 Happy
+
+勾选文件，选择目标文件夹，预览后核对每一项，再确认导入。同名项跳过，已有文件不会被覆盖。预览只查本地，不下载内容。每次仅保留当前授权下最近一次尚未提交的预览，两分钟内有效，授权结束会提前失效。
+
+`/api/cloud-storage/baidu/batch/preview` 和 `/api/cloud-storage/baidu/batch/commit` 均需携带原浏览页的 `review`、原库 `localObservation`、相同顺序的 `selected` 和同一 `destination`。确认还需带上预览返回的单次 `selection`。旧页面请刷新重选。批量保存不是整批事务，需逐项核对回执；若连接中断或返回的文件库、预览标识不匹配，先检查原文件夹，不要重发。
+
 ## 原生同机试装
 
 推荐使用[独立原生配置文件](baidu-native-profile.md)，保持密钥、上传记录与正常数据备份隔离。下方环境变量是旧版兼容入口，勿与配置文件混用。

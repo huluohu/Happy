@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -11,10 +12,6 @@ import (
 	"happy.local/happy/internal/core"
 	fb "happy.local/happy/internal/filebrowser"
 )
-
-type regionalBaiduBatchSource interface {
-	WithBaiduBatch(context.Context, string, []cloudstorage.Entry, func(context.Context, []cloudstorage.Download) error) error
-}
 
 type regionalDropboxImportSource interface {
 	PrepareDropboxImport(string, [32]byte) (string, error)
@@ -41,9 +38,10 @@ type cloudBatchRow struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 type cloudBatchResult struct {
-	Destination string          `json:"destination"`
-	Rows        []cloudBatchRow `json:"rows"`
-	Selection   string          `json:"selection,omitempty"`
+	Destination      string          `json:"destination"`
+	Rows             []cloudBatchRow `json:"rows"`
+	Selection        string          `json:"selection,omitempty"`
+	LocalObservation string          `json:"localObservation,omitempty"`
 }
 
 func loadCloudBatchTarget(v *fb.FolderMedia, a fb.Access, target cloudBatchTarget) (fb.FolderListing, error) {
@@ -57,7 +55,7 @@ func loadCloudBatchTarget(v *fb.FolderMedia, a fb.Access, target cloudBatchTarge
 	return current, nil
 }
 func (s *Server) regionalCloudBatch(w http.ResponseWriter, r *http.Request, p core.Principal, provider string, source regionalStorageProvider, commit bool) {
-	baidu, baiduOK := source.(regionalBaiduBatchSource)
+	baidu, baiduOK := source.(*cloudstorage.BrowserConnection)
 	google, googleOK := source.(regionalGoogleImportSource)
 	dropbox, dropboxOK := source.(regionalDropboxImportSource)
 	if (provider == "baidu" && !baiduOK) || (provider == "google" && !googleOK) || (provider == "dropbox" && !dropboxOK) {
@@ -75,11 +73,27 @@ func (s *Server) regionalCloudBatch(w http.ResponseWriter, r *http.Request, p co
 		problem(w, 415, "content_type")
 		return
 	}
-	if !decodeFrontendTLS(w, r, &in) {
+	var review cloudstorage.BaiduImportReview
+	var observation string
+	if provider == "baidu" {
+		var wire struct {
+			Selected         []cloudstorage.Entry           `json:"selected"`
+			Destination      cloudBatchTarget               `json:"destination"`
+			Confirm          bool                           `json:"confirm"`
+			Selection        string                         `json:"selection,omitempty"`
+			Review           cloudstorage.BaiduImportReview `json:"review"`
+			LocalObservation string                         `json:"localObservation"`
+		}
+		if !decodeFrontendTLS(w, r, &wire) {
+			return
+		}
+		in.Selected, in.Destination, in.Confirm, in.Selection = wire.Selected, wire.Destination, wire.Confirm, wire.Selection
+		review, observation = wire.Review, wire.LocalObservation
+	} else if !decodeFrontendTLS(w, r, &in) {
 		return
 	}
 	if commit != in.Confirm || !folderIDWire.MatchString(in.Destination.Parent) || in.Destination.Revision == 0 ||
-		(provider == "baidu" && (in.Selection != "" || cloudstorage.ValidateBaiduBatch(in.Selected) != nil)) ||
+		(provider == "baidu" && ((!commit && in.Selection != "") || cloudstorage.ValidateBaiduBatch(in.Selected) != nil)) ||
 		(provider == "google" && (commit != (len(in.Selection) == 43) || (!commit && in.Selection != "") || cloudstorage.ValidateGoogleImport(in.Selected) != nil)) ||
 		(provider == "dropbox" && (commit != (len(in.Selection) == 43) || (!commit && in.Selection != "") || cloudstorage.ValidateDropboxImport(in.Selected) != nil)) {
 		problem(w, 400, "invalid_input")
@@ -94,12 +108,31 @@ func (s *Server) regionalCloudBatch(w http.ResponseWriter, r *http.Request, p co
 		}
 		names[key]++
 	}
-	if !source.Status(p.Session).Connected {
+	changed := func() { problem(w, http.StatusPreconditionFailed, "baidu_import_review_changed") }
+	var original *cloudstorage.ReviewedBaiduImport
+	var batch *cloudstorage.ReviewedBaiduBatch
+	var proof [32]byte
+	if provider == "baidu" {
+		var err error
+		original, err = baidu.BindBaiduImport(p.Session, review)
+		if err != nil || len(observation) != 64 {
+			changed()
+			return
+		}
+		wire, _ := json.Marshal([]any{review, observation, in.Destination, in.Selected})
+		proof = sha256.Sum256(wire)
+		if commit {
+			batch, err = original.ClaimBatch(in.Selection, proof)
+			if err != nil {
+				changed()
+				return
+			}
+		}
+	} else if !source.Status(p.Session).Connected {
 		problem(w, 409, "cloud_storage_operation_refused")
 		return
 	}
 	var scope string
-	var proof [32]byte
 	if provider == "google" || provider == "dropbox" {
 		wire, _ := json.Marshal(struct {
 			Selected    []cloudstorage.Entry
@@ -125,11 +158,17 @@ func (s *Server) regionalCloudBatch(w http.ResponseWriter, r *http.Request, p co
 	defer writer.SetWriteDeadline(time.Time{})
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
-	out := cloudBatchResult{Rows: make([]cloudBatchRow, len(in.Selected))}
+	out := cloudBatchResult{Rows: make([]cloudBatchRow, len(in.Selected)), LocalObservation: observation}
+	load := func(v *fb.FolderMedia, a fb.Access) (fb.FolderListing, error) {
+		if original != nil && !sameBaiduListing(a, observation) {
+			return fb.FolderListing{}, errBaiduListingChanged
+		}
+		return loadCloudBatchTarget(v, a, in.Destination)
+	}
 	var missing []cloudstorage.Entry
 	var destinations []int
 	e := s.gateway.WithEnrolledFolderMedia(ctx, p, func(v *fb.FolderMedia, a fb.Access) error {
-		current, e := loadCloudBatchTarget(v, a, in.Destination)
+		current, e := load(v, a)
 		if e != nil {
 			return e
 		}
@@ -158,9 +197,28 @@ func (s *Server) regionalCloudBatch(w http.ResponseWriter, r *http.Request, p co
 		}
 		return nil
 	})
+	if errors.Is(e, errBaiduListingChanged) {
+		changed()
+		return
+	}
 	if e != nil {
 		fileInitializationProblem(w, e)
 		return
+	}
+	if original != nil {
+		if !commit {
+			out.Selection, e = original.PrepareBatch(proof)
+			if e != nil {
+				if errors.Is(e, cloudstorage.ErrScope) {
+					changed()
+					return
+				}
+				s.regionalAfterProvider(w, r, p, e)
+				return
+			}
+		} else {
+			out.Selection = in.Selection
+		}
 	}
 	// Preview and entirely occupied repeats never ask Baidu for even metadata.
 	if !commit || len(missing) == 0 {
@@ -184,6 +242,7 @@ func (s *Server) regionalCloudBatch(w http.ResponseWriter, r *http.Request, p co
 		return
 	}
 	var localErr error
+	var publish cloudstorage.BaiduImportPublish
 	save := func(call context.Context, files []cloudstorage.Download) error {
 		if s.runningBuildAuthority(r, p) != 200 || call.Err() != nil {
 			return cloudstorage.ErrScope
@@ -192,7 +251,7 @@ func (s *Server) regionalCloudBatch(w http.ResponseWriter, r *http.Request, p co
 			out.Rows[i].Status = "not-run"
 		}
 		localErr = s.gateway.WithEnrolledFolderMedia(call, p, func(v *fb.FolderMedia, a fb.Access) error {
-			expected, e := loadCloudBatchTarget(v, a, in.Destination)
+			expected, e := load(v, a)
 			if e != nil {
 				return e
 			}
@@ -205,9 +264,15 @@ func (s *Server) regionalCloudBatch(w http.ResponseWriter, r *http.Request, p co
 					row.Status = "source-unavailable"
 					continue
 				}
-				item, e := v.Upload(a, fb.FolderUploadRequest{
+				req := fb.FolderUploadRequest{
 					Parent: in.Destination.Parent, Name: row.Name, ParentRevision: expected.Current.Revision, Version: expected.Version, Generation: expected.Generation,
-				}, f.Data)
+				}
+				var item fb.Item
+				if batch != nil {
+					item, e = v.UploadGuarded(a, req, f.Data, f.SHA256, publish)
+				} else {
+					item, e = v.Upload(a, req, f.Data)
+				}
 				if e != nil {
 					// Never guess that an interrupted filesystem operation did not commit.
 					row.Status = "check-destination"
@@ -234,7 +299,14 @@ func (s *Server) regionalCloudBatch(w http.ResponseWriter, r *http.Request, p co
 	} else if provider == "dropbox" {
 		e = dropbox.WithDropboxImport(ctx, p.Session, in.Selection, proof, missing, save)
 	} else {
-		e = baidu.WithBaiduBatch(ctx, p.Session, missing, save)
+		e = batch.Read(ctx, missing, func(call context.Context, files []cloudstorage.Download, guard cloudstorage.BaiduImportPublish) error {
+			publish = guard
+			return save(call, files)
+		})
+	}
+	if errors.Is(localErr, errBaiduListingChanged) {
+		changed()
+		return
 	}
 	if localErr != nil {
 		fileInitializationProblem(w, localErr)

@@ -1009,7 +1009,7 @@ func renameBaiduAppLibrary(dir, from, to string) error {
 }
 
 func TestBaiduOrdinaryLibraryHTTPS(t *testing.T) {
-	for _, route := range []string{"upload", "pair", "inbound", "single"} {
+	for _, route := range []string{"upload", "pair", "inbound", "single", "batch"} {
 		t.Run(route, func(t *testing.T) {
 			testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, libraryRoute: route, loseCreateReply: true})
 		})
@@ -1039,6 +1039,10 @@ func testBaiduAppLibrarySwap(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 	}
 	if r := c.call(t, base+"status", nil); r.status != 200 || json.Unmarshal(r.body, &status) != nil || len(status.Grant) != 43 {
 		t.Fatal("no grant")
+	}
+	if route == "batch" {
+		testBaiduBatchLibrary(t, c, p, first, dir, swap)
+		return
 	}
 	if route == "single" {
 		testBaiduSingleLibrary(t, c, p, first, dir, swap)

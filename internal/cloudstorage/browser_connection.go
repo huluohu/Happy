@@ -116,6 +116,7 @@ type browserLease struct {
 	dropReview             *dropboxFillDraft
 	baiduUploadReview      *baiduUploadReview
 	baiduDeviceBatchReview *baiduDeviceBatchReview
+	baiduImportBatch       *baiduBatchApproval
 	baiduFillReview        *baiduFillReview
 	reference115PairReview *reference115PairReview
 	reference115Review     *reference115Review

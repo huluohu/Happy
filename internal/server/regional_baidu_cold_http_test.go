@@ -963,6 +963,12 @@ func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOw
 	}
 	dst := target("reviewed")
 	old, selected := read()
+	targetBefore := cloudBatchTarget{Parent: dst.Parent, Revision: dst.ParentRevision, Version: dst.Version, Generation: dst.Generation}
+	pending := map[string]any{"selected": []cloudstorage.Entry{selected}, "destination": targetBefore, "review": old, "localObservation": baiduListedObservation(t, c, targetBefore), "confirm": false}
+	var batch cloudBatchResult
+	if w := c.call(t, base+"batch/preview", pending); w.status != 200 || json.Unmarshal(w.body, &batch) != nil || len(batch.Selection) != 43 {
+		t.Fatal("no initial batch approval", w.status)
+	}
 	if w := c.call(t, base+"disconnect", map[string]string{"revision": old.Revision}); w.status != 200 {
 		t.Fatal("disconnect", w.status)
 	}
@@ -974,6 +980,13 @@ func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOw
 	listed := baiduListedObservation(t, c, cloudBatchTarget{Parent: dst.Parent, Revision: dst.ParentRevision, Version: dst.Version, Generation: dst.Generation})
 	request := map[string]any{"selected": selected, "confirm": true, "destination": dst, "localObservation": listed}
 	before := p.operations.Load()
+	pending["confirm"], pending["selection"] = true, batch.Selection
+	for _, source := range []cloudstorage.BaiduImportReview{old, fresh} {
+		pending["review"] = source
+		if w := c.call(t, base+"batch/commit", pending); w.status != 412 || p.operations.Load() != before {
+			t.Fatal("reconnected grant inherited batch", w.status)
+		}
+	}
 	for _, review := range []any{nil, old, cloudstorage.BaiduImportReview{Folder: fresh.Folder, Grant: old.Grant, Revision: fresh.Revision}} {
 		if review != nil {
 			request["review"] = review
@@ -1159,17 +1172,7 @@ func testBaiduSingleLibrary(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPai
 	request["localObservation"] = listed
 	// The original library was valid at submission. Replace it only after
 	// the provider has accepted the file read and before local publication.
-	p.mu.Lock()
-	p.beforeBody = func() error {
-		if err := renameBaiduAppLibrary(dir, "", "holding-"); err != nil {
-			return err
-		}
-		if err := renameBaiduAppLibrary(dir, "spare-", ""); err != nil {
-			return err
-		}
-		return renameBaiduAppLibrary(dir, "holding-", "spare-")
-	}
-	p.mu.Unlock()
+	swapBeforeBaiduBody(p, dir)
 	if w := c.call(t, route, request); w.status != 412 || p.inboundBodies.Load() != 1 || imported().ID != "" || baiduListedObservation(t, c, target) == listed {
 		t.Fatal("late change not fenced", w.status)
 	}
@@ -1188,5 +1191,134 @@ func testBaiduSingleLibrary(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPai
 	swap()
 	if imported().ID != "" {
 		t.Fatal("replacement received the original transfer")
+	}
+}
+
+func swapBeforeBaiduBody(p *baiduOwnedPairProvider, dir string) {
+	p.mu.Lock()
+	p.beforeBody = func() error {
+		if err := renameBaiduAppLibrary(dir, "", "holding-"); err != nil {
+			return err
+		}
+		if err := renameBaiduAppLibrary(dir, "spare-", ""); err != nil {
+			return err
+		}
+		return renameBaiduAppLibrary(dir, "holding-", "spare-")
+	}
+	p.mu.Unlock()
+}
+
+func testBaiduBatchLibrary(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider, target cloudBatchTarget, dir string, swap func()) {
+	t.Helper()
+	const base = "/api/cloud-storage/baidu/"
+	review, _ := readBaiduImportSelection(t, c, p)
+	// In addition to the new file, expose a second remote entry that already
+	// exists locally. The occupied item must never be fetched or replaced.
+	p.mu.Lock()
+	p.stored = true
+	p.mu.Unlock()
+	var catalog cloudstorage.Catalog
+	if w := c.call(t, base+"list", nil); w.status != 200 || json.Unmarshal(w.body, &catalog) != nil || len(catalog.Entries) != 2 {
+		t.Fatal("missing batch rows", w.status)
+	}
+	entries := catalog.Entries
+	if entries[0].Name != p.inboundName {
+		entries[0], entries[1] = entries[1], entries[0]
+	}
+	listed := baiduListedObservation(t, c, target)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(p.inbound)))
+	stored := func() bool {
+		t.Helper()
+		for _, item := range listBaiduOwnedPairFolder(t, c, target.Parent, "").Items {
+			if item.Name == p.inboundName {
+				if item.SHA256 != digest {
+					t.Fatal("wrong local bytes")
+				}
+				return true
+			}
+		}
+		return false
+	}
+	request := map[string]any{"destination": target, "selected": entries, "confirm": false}
+	old := c.call(t, base+"batch/preview", request)
+	swap()
+	if baiduListedObservation(t, c, target) == listed {
+		t.Fatal("same library")
+	}
+	request["confirm"] = true
+	if w := c.call(t, base+"batch/commit", request); old.status != 412 || w.status != 412 || stored() {
+		t.Fatal("legacy preview/commit", old.status, w.status, "body reads", p.inboundBodies.Load(), "matching file on replacement", stored())
+	}
+	request["review"], request["localObservation"] = review, listed
+	refuse := func(route string) {
+		t.Helper()
+		before := p.operations.Load()
+		if w := c.call(t, base+"batch/"+route, request); w.status != 412 || !strings.Contains(string(w.body), "baidu_import_review_changed") || p.operations.Load() != before || stored() {
+			t.Fatal("stale batch touched provider or destination", route, w.status)
+		}
+	}
+	request["confirm"] = false
+	refuse("preview")
+	swap()
+	preview := func() string {
+		t.Helper()
+		delete(request, "selection")
+		request["confirm"] = false
+		before := p.operations.Load()
+		var out cloudBatchResult
+		w := c.call(t, base+"batch/preview", request)
+		if w.status != 200 || w.tls == 0 || json.Unmarshal(w.body, &out) != nil || len(out.Selection) != 43 || len(out.Rows) != 2 || out.Rows[0].Status != "available" || out.Rows[1].Status != "exists" || p.operations.Load() != before {
+			t.Fatal("batch preview", w.status)
+		}
+		request["confirm"], request["selection"] = true, out.Selection
+		return out.Selection
+	}
+	preview()
+	swap()
+	refuse("commit")
+	swap()
+	refuse("commit")
+	retired := preview()
+	newer := preview()
+	if retired == newer {
+		t.Fatal("preview not replaced")
+	}
+	request["selection"] = retired
+	refuse("commit")
+	request["selection"] = newer
+	request["selected"] = entries[:1]
+	refuse("commit")
+	request["selected"] = entries
+	refuse("commit")
+	preview()
+	changed := target
+	changed.Version++
+	request["destination"] = changed
+	refuse("commit")
+	request["destination"] = target
+	refuse("commit")
+	preview()
+	swapBeforeBaiduBody(p, dir)
+	if w := c.call(t, base+"batch/commit", request); w.status != 412 || p.inboundBodies.Load() != 1 || stored() || baiduListedObservation(t, c, target) == listed {
+		t.Fatal("late batch change", w.status)
+	}
+	swap()
+	refuse("commit")
+	token := preview()
+	var receipt struct {
+		cloudBatchResult
+		Observation string `json:"localObservation"`
+	}
+	w := c.call(t, base+"batch/commit", request)
+	if w.status != 200 || w.tls == 0 || json.Unmarshal(w.body, &receipt) != nil || receipt.Observation != listed || receipt.Selection != token || len(receipt.Rows) != 2 || receipt.Rows[0].Status != "stored" || receipt.Rows[0].SHA256 != digest || receipt.Rows[1].Status != "exists" || !stored() || p.inboundBodies.Load() != 2 || p.writes() != ([3]int32{}) {
+		t.Fatal("original batch receipt", w.status)
+	}
+	before := p.operations.Load()
+	if w := c.call(t, base+"batch/commit", request); w.status != 412 || p.operations.Load() != before {
+		t.Fatal("batch replay", w.status)
+	}
+	swap()
+	if stored() {
+		t.Fatal("batch reached replacement")
 	}
 }

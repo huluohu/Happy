@@ -2,9 +2,13 @@ package cloudstorage
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,17 +34,76 @@ func ValidateBaiduBatch(selected []Entry) error {
 	return nil
 }
 
-// WithBaiduBatch verifies live read access to each selected member. It returns
-// empty entries for files that cannot be verified, retains none after return,
-// and ties local custody work to the same active read lease.
-func (c *BrowserConnection) WithBaiduBatch(ctx context.Context, session string, selected []Entry, save func(context.Context, []Download) error) error {
-	if c.provider != "baidu" || save == nil {
-		return ErrInvalid
+// Only a digest of the last preview remains on the original reader lease.
+// A new preview retires an unsubmitted one, not an in-flight receipt.
+type baiduBatchApproval struct {
+	ticket, proof [32]byte
+	expires       time.Time
+}
+
+func (r *ReviewedBaiduImport) PrepareBatch(proof [32]byte) (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", ErrProvider
 	}
-	if e := ValidateBaiduBatch(selected); e != nil {
-		return e
+	token := base64.RawURLEncoding.EncodeToString(raw[:])
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	if !r.currentLocked() {
+		return "", ErrScope
 	}
-	return c.withReviewedRegionalBatch(ctx, session, selected, save, nil)
+	r.lease.baiduImportBatch = &baiduBatchApproval{sha256.Sum256([]byte(token)), proof, minTimeBaidu(r.lease.expires, r.c.clock().Add(2*time.Minute))}
+	return token, nil
+}
+
+type ReviewedBaiduBatch struct {
+	source *ReviewedBaiduImport
+	used   atomic.Bool
+}
+
+// Claim before opening the destination, so restoring a replaced library
+// cannot make a rejected confirmation reusable.
+func (r *ReviewedBaiduImport) ClaimBatch(token string, proof [32]byte) (*ReviewedBaiduBatch, error) {
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	if !r.currentLocked() || len(token) != 43 {
+		return nil, ErrScope
+	}
+	approval := r.lease.baiduImportBatch
+	key := sha256.Sum256([]byte(token))
+	if approval == nil || subtle.ConstantTimeCompare(approval.ticket[:], key[:]) != 1 {
+		return nil, ErrScope
+	}
+	r.lease.baiduImportBatch = nil
+	if !r.c.clock().Before(approval.expires) || subtle.ConstantTimeCompare(approval.proof[:], proof[:]) != 1 {
+		return nil, ErrScope
+	}
+	return &ReviewedBaiduBatch{source: r}, nil
+}
+
+func (batch *ReviewedBaiduBatch) Read(ctx context.Context, selected []Entry, save func(context.Context, []Download, BaiduImportPublish) error) error {
+	if batch == nil || batch.source == nil || save == nil || !batch.used.CompareAndSwap(false, true) {
+		return ErrScope
+	}
+	if err := ValidateBaiduBatch(selected); err != nil {
+		return err
+	}
+	r := batch.source
+	return r.c.withReviewedRegionalBatch(ctx, r.owner, selected, func(call context.Context, files []Download) error {
+		// Only terminal metadata commits hold the lease lock. Never keep
+		// publication open after the synchronous writer has returned.
+		remaining := len(files)
+		defer func() { r.c.mu.Lock(); remaining = 0; r.c.mu.Unlock() }()
+		return save(call, files, func(commit func() error) error {
+			r.c.mu.Lock()
+			defer r.c.mu.Unlock()
+			if remaining == 0 || commit == nil || call.Err() != nil || !r.currentLocked() {
+				return ErrScope
+			}
+			remaining--
+			return commit()
+		})
+	}, r.lease)
 }
 
 func (c *BrowserConnection) withReviewedRegionalBatch(ctx context.Context, session string, selected []Entry, save func(context.Context, []Download) error, expectedLease *browserLease) error {

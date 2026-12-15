@@ -44,8 +44,8 @@
           failure.read115Refused=detail?.code==="cloud_storage_operation_refused"&&Object.keys(detail).length===1;
         } catch { /* Neither a generic conflict nor a transport error establishes expiry. */ }
       }
-      if(provider==="baidu"&&action==="import-reviewed"&&r.status===412&&r.redirected===false&&
-          r.url===window.location.origin+"/api/cloud-storage/baidu/import-reviewed"){
+      if(provider==="baidu"&&["import-reviewed","batch/preview","batch/commit"].includes(action)&&r.status===412&&r.redirected===false&&
+          r.url===window.location.origin+"/api/cloud-storage/baidu/"+action){
         try {
           const detail=await r.json();
           failure.changedBaiduImport=detail?.code==="baidu_import_review_changed"&&Object.keys(detail).length===1;
@@ -2318,6 +2318,14 @@
         (!Object.hasOwn(dir,"mountedMedia")||dir.mountedMedia==="mounted-media-v1")&&
         (from.parent==="root"||dir.mountedMedia===from.profile);
     };
+    const baiduImportListing=(response,dir,folder,review)=>{
+      const localObservation=response.headers?.get?.("X-Happy-Folder-Observation");
+      if(response.redirected!==false||response.url!==window.location.origin+"/api/files/folders?parent="+folder||
+         typeof localObservation!=="string"||!/^[a-f0-9]{64}$/.test(localObservation)||
+         (review.localObservation&&(review.localObservation!==localObservation||
+          review.version!==dir.version||review.generation!==dir.generation)))return null;
+      return {...review,localObservation,version:dir.version,generation:dir.generation};
+    };
     const renderSingleImport = async (folder, lineage, file, listed, remoteFolder, from=null, verifySource=null) => {
       if (!/^(root|d-[a-f0-9]{32})$/.test(folder) || listed !== pageGeneration) return;
       const generation = ++importLoad;
@@ -2355,15 +2363,11 @@
         return;
       }
       if(baiduImports){
-        const localObservation=rsp.headers?.get?.("X-Happy-Folder-Observation");
-        if(rsp.redirected!==false||rsp.url!==window.location.origin+"/api/files/folders?parent="+folder||
-           typeof localObservation!=="string"||!/^[a-f0-9]{64}$/.test(localObservation)||
-           (verifySource.localObservation&&(verifySource.localObservation!==localObservation||
-            verifySource.version!==dir.version||verifySource.generation!==dir.generation))){
+        verifySource=baiduImportListing(rsp,dir,folder,verifySource);
+        if(!verifySource){
           add(importPanel,"p",t("importUnavailable"));
           return;
         }
-        verifySource={...verifySource,localObservation,version:dir.version,generation:dir.generation};
       }
       if(open115||openAli){
         if(rsp.redirected!==false||rsp.url!==window.location.origin+"/api/cloud-storage/"+provider+"/import-target"||
@@ -2544,7 +2548,7 @@
     // An unsent Baidu batch belongs to the exact file selection it previewed.
     // Once sent, preserve its receipt even if the user selects the next files.
     let pendingBaiduBatch=null;
-    const renderCloudBatch = async (folder, lineage, selected, listed, from=null) => {
+    const renderCloudBatch = async (folder, lineage, selected, listed, from=null, source=null) => {
       if (!/^(root|d-[a-f0-9]{32})$/.test(folder) || listed !== pageGeneration) return;
       const generation = ++importLoad;
       if(provider==="baidu")pendingBaiduBatch=generation;
@@ -2563,10 +2567,14 @@
       if (!res.ok) { add(importPanel,"p",t("importUnavailable")); return; }
       const dir=await res.json();
       if (!current()) return;
-      if(provider==="baidu"&&!validImportTarget(res,dir,folder,from)){
-        add(importPanel,"p",t("importUnavailable"));
-        return;
+      if(baiduImports){
+        source=validImportTarget(res,dir,folder,from)&&baiduImportListing(res,dir,folder,source);
+        if(!source){
+          add(importPanel,"p",t("importUnavailable"));
+          return;
+        }
       }
+      const original=baiduImports?{review:source.review,localObservation:source.localObservation}:{};
       if (dir.current?.id!==folder || !Array.isArray(dir.children) ||
           ![dir.current.revision,dir.version,dir.generation].every(Number.isSafeInteger)) throw Error();
       const folderPath=[...lineage,dir.current.name || folder];
@@ -2575,8 +2583,8 @@
       add(importPanel,"p",folderPath.join(" / "));
       const choices=add(importPanel,"div");
       choices.className="actions";
-      if(folder!=="root")button(choices,t("rootCompare"),()=>reviewing(choices)&&renderCloudBatch("root",[],selected,listed));
-      for(const child of dir.children) button(choices,child.name,()=>reviewing(choices)&&renderCloudBatch(child.id,folderPath,selected,listed,importChildPin(dir,child)));
+      if(folder!=="root")button(choices,t("rootCompare"),()=>reviewing(choices)&&renderCloudBatch("root",[],selected,listed,null,source));
+      for(const child of dir.children) button(choices,child.name,()=>reviewing(choices)&&renderCloudBatch(child.id,folderPath,selected,listed,importChildPin(dir,child),source));
       // Validate the entire reply before painting even one stored row.
       // A check-destination or not-run ends the writable suffix; existing
       // names are skipped independently, including after a partial failure.
@@ -2585,7 +2593,10 @@
         if(reply.status!==200||reply.redirected!==false||
            reply.url!==window.location.origin+"/api/cloud-storage/baidu/batch/"+action)throw Error();
         const payload=await reply.json();
-        if(payload?.destination!==dir.current.name||Object.keys(payload).length!==2||
+        if(payload?.destination!==dir.current.name||Object.keys(payload).length!==4||
+           payload.localObservation!==original.localObservation||
+           typeof payload.selection!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(payload.selection)||
+           (review&&payload.selection!==review.selection)||
            !Array.isArray(payload.rows)||payload.rows.length!==selected.length)throw Error();
         let ended=false;
         for(const [i,row] of payload.rows.entries()){
@@ -2618,10 +2629,22 @@
         });
       };
       button(choices,t("cancelFill"),()=>cancel(choices));
+      let previewing=false;
       button(choices,t("batchPreview"),async()=>{
-        if (!reviewing(choices))return;
-        const response=await req(provider,"batch/preview",{selected,destination,confirm:false});
-        const preview=baiduImports?await baiduRows(response,null):await response.json();
+        if (!reviewing(choices)||previewing)return;
+        previewing=!!baiduImports;
+        let preview;
+        try{
+          const response=await req(provider,"batch/preview",{selected,destination,confirm:false,...original});
+          preview=baiduImports?await baiduRows(response,null):await response.json();
+        }catch(error){
+          if(!baiduImports)throw error;
+          if(reviewing(choices)){
+            importPanel.replaceChildren();
+            add(importPanel,"p",t(error?.changedBaiduImport?"baiduManualImportChanged":"importUnavailable"));
+          }
+          return;
+        }
         if(!reviewing(choices))return;
         table(preview,t("batchPreview"));
         add(importPanel,"p",t("batchBoundary"));
@@ -2650,15 +2673,15 @@
               for(const file of selected)add(pending,"li",file.name);
               const notice=add(save,"p",t("checking"));
               try{
-                const reply=await req(provider,"batch/commit",{selected,destination,confirm:true});
+                const reply=await req(provider,"batch/commit",{selected,destination,confirm:true,...original,selection:preview.selection});
                 const result=await baiduRows(reply,preview);
                 if(!save.isConnected)return;
                 table(result,t("batchReceipt"),save);
                 save.dataset.baiduBatchReceipt=result.rows.some(row=>row.status==="check-destination")?"unconfirmed":"settled";
-              }catch{
+              }catch(error){
                 if(!save.isConnected)return;
-                save.dataset.baiduBatchReceipt="unconfirmed";
-                notice.textContent=t("importCheck");
+                save.dataset.baiduBatchReceipt=error?.changedBaiduImport?"settled":"unconfirmed";
+                notice.textContent=t(error?.changedBaiduImport?"baiduManualImportChanged":"importCheck");
               }
               return;
             }
@@ -4031,6 +4054,7 @@
             if(stillSelected())retireAttachments(false);
             return false;
           }:null;
+          const importReview=baiduImports?Object.freeze({folder:s.folder,revision:disconnectRevision(s),grant:s.baiduDirectoryGrant||""}):null;
           const selected = new Map();
           const checkboxes = [];
           let busy = false;
@@ -4071,7 +4095,7 @@
                 });
                 if (provider === "baidu") button(row,t("importChoose"),()=>attachmentCurrent()&&row.isConnected&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder,null,{
                   check:checkAttachment,
-                  review:Object.freeze({folder:s.folder,revision:disconnectRevision(s),grant:s.baiduDirectoryGrant||""})
+                  review:importReview
                 })).dataset.action="baidu-import-choose";
               } else add(row, "span", file.name);
               if(openAli && (typeof file.id!=="string" || !file.id || typeof file.name!=="string" || !file.name ||
@@ -4201,7 +4225,7 @@
             if (provider==="baidu" || provider==="dropbox" || (provider==="google"&&s.googleImport)) {
               if(provider==="google"){batchScope=add(exportPanel,"p",t("googleBatchScope")); batchScope.hidden=true;}
               batchButton=button(exportPanel,t("batchOpen"),
-                ()=>(!baiduImports||attachmentCurrent())&&renderCloudBatch("root",[],[...selected.values()],generation));
+                ()=>(!baiduImports||attachmentCurrent())&&renderCloudBatch("root",[],[...selected.values()],generation,null,{review:importReview}));
             }
             updateSelection();
           }

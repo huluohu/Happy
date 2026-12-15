@@ -86,7 +86,7 @@ async function scenario(kind){
   let releaseImportGate;
   const save=kind?.save||(target&&!kind.multi?"target":"");
   let finishSave;
-  const batchAck=kind?.batchAck, deliver=[];
+  const batchAck=kind?.batchAck, deliver=[], batches=[];
   const batch=!!batchAck||!!target||!!save||typeof kind==="string"&&kind.startsWith("baidu-batch-");
   const entries=[{id:"71",name:"keep.txt",bytes:4,kind:"binary"},{id:"72",name:"remove.txt",bytes:6,kind:"binary"}];
   if(batchAck)entries.push({id:"73",name:"last.txt",bytes:2,kind:"binary"});
@@ -554,7 +554,7 @@ async function scenario(kind){
       if(invalidGrant==="owner")return result({code:"cloud_storage_owner_required"},403);
       if(invalidGrant)return result({available:true,connected:true,authorized:true,directory:true,folder:"/approved"});
       if(plainBaidu)return result({available:true,connected:!!grant,authorized:!!grant,folder:setupFolder,baiduDisconnectRevision:connectionRevision});
-      const response=result({...((disconnecting||handoff||save)&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
+      const response=result({...((disconnecting||handoff||batch)&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
         ...(disconnecting&&awaiting?{awaiting:true,ready:false,baiduDirectoryReview:reviewID}:{}),
         available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:compare==="incomplete"||directSchedule&&kind.endsWith("-missing")?undefined:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
@@ -651,8 +651,16 @@ async function scenario(kind){
     case "batch/commit":{
       const payload=JSON.parse(init.body);
       const committing=route==="batch/commit";
+      batches.push(payload);
       assert.equal(payload.confirm,committing);
-      const respond=data=>({...result(data),url:"https://happy.test/api/cloud-storage/baidu/"+route,redirected:false});
+      const respond=data=>{
+        data.localObservation=observation;
+        data.selection=committing?payload.selection:"p".repeat(43);
+        if(batchAck==="fake-ticket"&&!committing)delete data.selection;
+        if(batchAck==="fake-library"&&!committing||batchAck==="wrong-library"&&committing)data.localObservation="d".repeat(64);
+        if(batchAck==="wrong-ticket"&&committing)data.selection="q".repeat(43);
+        return {...result(data),url:"https://happy.test/api/cloud-storage/baidu/"+route,redirected:false};
+      };
       const row=({name,bytes})=>committing?{name,bytes,status:"stored",sha256:createHash("sha256").update(name).digest("hex")}:{name,bytes,status:"available"};
       if(batchAck){
         const local=payload.destination.parent===d;
@@ -663,6 +671,7 @@ async function scenario(kind){
           delete rows[2].sha256;
         }
         if(!committing){
+          if(batchAck==="fake-stale")return {...respond({code:"baidu_import_review_changed"}),ok:false,status:412,json:async()=>({code:"baidu_import_review_changed"})};
           if(batchAck==="fake-stored")rows[0].status="stored";
           if(batchAck==="fake-dir")data.destination="another";
           return respond(data);
@@ -679,6 +688,11 @@ async function scenario(kind){
           if(batchAck==="read-lost")reply.json=async()=>{throw Error("partial body");};
           if(batchAck==="unavailable")mark(0,"source-unavailable");
           if(batchAck==="revoked"){reply.ok=false;reply.status=403;}
+          if(batchAck==="retired"||batchAck==="ambiguous"){
+            reply.ok=false;reply.status=412;
+            reply.json=async()=>({code:"baidu_import_review_changed"});
+            if(batchAck==="ambiguous")reply.redirected=true;
+          }
           if(batchAck==="202")reply.status=202;
           if(batchAck==="redirect")reply.redirected=true;
           if(batchAck==="url")reply.url+="2";
@@ -2631,7 +2645,29 @@ async function scenario(kind){
       const rows=node=>all(node).filter(x=>x.dataset.batchStatus).map(x=>x.dataset.batchStatus);
       const receipts=()=>pane.querySelectorAll("[data-baidu-batch-receipt]");
       const lines=node=>all(node).map(x=>x.textContent||"").join(" ");
+      if(kind.importLibrary){
+        await control("batchOpen").click();
+        if(kind.importLibrary==="swapped")await all(pane).find(x=>x.tag==="button"&&x.textContent===child.name).click();
+        assert.ok(!control("batchPreview"),"offered a different library");
+        assert.deepEqual(batches,[]);
+        return;
+      }
       const first=await stage(true);
+      if(batchAck==="pinned"){
+        assert.ok(first);
+        const pending=first.click();
+        deliver[0]();
+        await pending;
+        assert.equal(batches.length,2);
+        for(const body of batches){
+          assert.deepEqual(body.review,{folder:"/approved",revision:revisionA,grant:grantA});
+          assert.equal(body.localObservation,observation);
+        }
+        assert.equal(batches[0].selection,undefined);
+        assert.equal(batches[1].selection,"p".repeat(43));
+        assert.deepEqual(rows(pane),["stored","stored","stored"]);
+        return;
+      }
       if(batchAck.startsWith("fake-")){
         assert.ok(!first);
         assert.deepEqual(rows(pane),[]);
@@ -2691,7 +2727,10 @@ async function scenario(kind){
       assert.ok(saved?.isConnected);
       assert.ok(lines(saved).includes("root / new folder"));
       for(const entry of entries)assert.ok(lines(saved).includes(entry.name));
-      if(!want.length){
+      if(batchAck==="retired"){
+        assert.equal(saved.dataset.baiduBatchReceipt,"settled");
+        assert.ok(lines(saved).includes(env.window.happyRegionalTranslate("baiduManualImportChanged")));
+      }else if(!want.length){
         assert.equal(saved.dataset.baiduBatchReceipt,"unconfirmed");
         assert.ok(lines(saved).includes(env.window.happyRegionalTranslate("importCheck")));
         assert.ok(!lines(saved).includes("SHA-256"));
@@ -4962,7 +5001,10 @@ for(const save of ["missing-library","other-library","stored","next-stored","nex
 for(const multi of [false,true])for(const target of ["mounted","ordinary","moved","ancestor","renamed","revision","generation","profile","unsupported","partial","redirect"])
   test("Baidu import destination lineage "+(multi?"batch":"single")+": "+target,()=>scenario({target,multi}));
 
-for(const batchAck of ["reverse","ok","partial","unavailable","lost","202","redirect","url","destination","short","order","repeat","size","missing","hash","unexpected","exists","preview","after-break","fake-stored","fake-dir","detach","capacity","recycle","skipped","changed-review","read-lost","reverse-lost","cap-pending","revoked"])
+for(const importLibrary of ["absent","malformed","different-url","swapped"])
+  test("Baidu batch library continuity: "+importLibrary,()=>scenario({batchAck:"ok",importLibrary}));
+
+for(const batchAck of ["pinned","retired","ambiguous","fake-stale","fake-ticket","fake-library","wrong-ticket","wrong-library","reverse","ok","partial","unavailable","lost","202","redirect","url","destination","short","order","repeat","size","missing","hash","unexpected","exists","preview","after-break","fake-stored","fake-dir","detach","capacity","recycle","skipped","changed-review","read-lost","reverse-lost","cap-pending","revoked"])
   test("Baidu exact local batch receipt: "+batchAck,()=>scenario({batchAck}));
 
 for(const history of ["stored","missing","uncertain","redirect","wrong-file","wrong-id","wrong-preset","changed-input","changed-grant","replaced","forgotten","offline","overflow","owner-gone","double","hidden-input","hidden-reply","current-good","current-double","current-conflict","current-missing","current-grant","current-moved","current-revision","current-stale-file","current-receipt","current-denied","current-redirect","current-hidden","current-changed"]){
