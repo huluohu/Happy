@@ -1,0 +1,391 @@
+"""Same-run OpenWrt release handoff. Only the publish command can write a ref."""
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+ARCH = {"amd64": "x86_64", "arm64": "aarch64_generic"}
+BOARDS = {"amd64": "x86/64", "arm64": "armsr/armv8"}
+BRANCH = "refs/heads/openwrt-feed"
+MARKER = b"happy-openwrt-feed-v1\n"
+VERSION = re.compile(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}")
+KEYS = ("APK", "INDEX", "IPK")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def git(*args, data=None, index=None):
+    env = dict(os.environ)
+    if index:
+        env["GIT_INDEX_FILE"] = str(index)
+    return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data).decode().strip()
+
+
+def checked_event(version, sha, publish):
+    require(VERSION.fullmatch(version) and re.fullmatch("[a-f0-9]{40}", sha) and
+            git("rev-parse", "HEAD") == sha, "Expected vX.Y.Z and the exact event commit")
+    if publish:
+        require(os.environ.get("PROTECTED") == "true" and os.environ["GITHUB_EVENT_NAME"] == "push"
+                and os.environ["GITHUB_REF"] == "refs/tags/" + version, "Only protected release tag pushes")
+
+
+def output(name, value):
+    with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+        print(name + "=" + value, file=f)
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def regular(path, limit=80 << 20):
+    info = path.lstat()
+    require(path.resolve(strict=True) == path and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            and 0 < info.st_size <= limit, "Unexpected input file")
+    return path.read_bytes()
+
+
+def write(path, data):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with path.open("xb") as f:
+        f.write(data)
+
+
+def run(script, *args):
+    # Never forward raw tool output (including signer diagnostics) to the runner.
+    return subprocess.check_output([sys.executable, "-IB", HERE/script, *args], cwd=ROOT,
+                                   stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL).decode().strip()
+
+
+def locations(version):
+    for arch in ARCH:
+        yield arch, ROOT/"bin/packages"/f"happy-{version}-linux-{arch}"/"happy"
+        yield arch+"-product.json", ROOT/"bin/packages/native-evidence"/f"happy-{version}"/f"{arch}-product.json"
+
+
+def native(tmp, version):
+    folder = tmp/"openwrt-native"
+    folder.mkdir(mode=0o700)
+    for arch in ARCH:
+        program = dict(locations(version))[arch]
+        program.parent.mkdir(mode=0o700, parents=True)
+        subprocess.run([sys.executable, "-IB", "scripts/native-packages.py", "product",
+                        version, program, "linux", arch], cwd=ROOT, check=True)
+    pins = {}
+    for name, path in locations(version):
+        data = regular(path)
+        write(folder/name, data)
+        pins[name] = sha256(data)
+    output("pins", json.dumps(pins, separators=(",", ":")))
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+        print("OpenWrt native inputs:", version, git("rev-parse", "HEAD"), file=f)
+        for name, pin in pins.items():
+            print(f"- {name}: `{pin}`", file=f)
+
+
+def builders(work, signed, download=False):
+    spec = importlib.util.spec_from_file_location("pair", HERE/"build-native-apks.py")
+    pair = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pair)
+    options = {}
+    for release, entries in (("25.12.6", pair.OFFICIAL), ("24.10.8", pair.IPK_OFFICIAL)):
+        if not signed and release == "24.10.8":
+            continue
+        args = ["--imagebuilder-release", release]
+        for arch, (name, digest) in entries.items():
+            dest = work/name
+            if download:
+                url = f"https://downloads.openwrt.org/releases/{release}/targets/{BOARDS[arch]}/{name}"
+                subprocess.run(["curl", "--disable", "--fail", "--silent", "--show-error", "--proto", "=https",
+                                "--max-filesize", str(48 << 20), "--max-time", "240", "--retry", "2",
+                                "--output", dest, url], check=True)
+            require(sha256(regular(dest, 48 << 20)) == digest, "ImageBuilder digest mismatch")
+            args += ["--"+arch+"-imagebuilder", dest]
+        options[release] = args
+    return options
+
+
+def transfer(tmp, version, pins, prepare):
+    files = dict(locations(version))
+    stage = tmp/"openwrt-native"
+    require(set(pins) == set(files) == {p.name for p in stage.iterdir()}
+            and len(set(pins.values())) == 4, "Missing or duplicate native inputs")
+    for name, path in files.items():
+        data = regular(stage/name if prepare else path)
+        require(sha256(data) == pins[name], "Native input differs from build job")
+        if name.endswith(".json"):
+            row = json.loads(data)
+            require(row["format"] == "happy-native-build-verification-v2"
+                    and row["sourceCommit"] == os.environ["GITHUB_SHA"]
+                    and row["sourceTree"] == git("rev-parse", "HEAD^{tree}"), "Wrong native product record")
+        if prepare:
+            write(path, data)
+    return files
+
+
+def package_name(version, label, kind):
+    release = version[1:]+"-r0"
+    return f"happy-{release}-{label}.apk" if kind == "apk" else f"happy_{release}_{label}.ipk"
+
+
+def layout(version):
+    names = {"openwrt.json"}
+    for label in ARCH.values():
+        names.add(f"25.12/{label}/"+package_name(version, label, "apk"))
+        names.add(f"25.12/{label}/packages.adb")
+        names.add(f"24.10/{label}/"+package_name(version, label, "ipk"))
+        names.update(f"24.10/{label}/"+item for item in ("Packages.gz", "Packages.sig"))
+    return names
+
+
+def receipt(text, title, path):
+    digest = sha256(regular(path, 32768))
+    require(text.split() == [title, digest], "Unconfirmed package receipt")
+    return digest
+
+
+def signing_options(keys, raw):
+    require(len(set(raw.values())) == 3 and len({os.environ[k+"_PIN"] for k in KEYS}) == 3,
+            "APK, index and IPK require independent key pairs")
+    options = {}
+    for role in KEYS:
+        public = keys/role/("operator.pub" if role == "IPK" else "operator.pem")
+        private = keys/(role+".key")
+        material = base64.b64decode(os.environ[role+"_PUBLIC"], validate=True)
+        secret = base64.b64decode(raw[role], validate=True)
+        pin = os.environ[role+"_PIN"]
+        require(sha256(material) == pin and secret != material and 0 < len(secret) <= 65536,
+                "Wrong signing inputs")
+        write(public, material)
+        write(private, secret)
+        options[role] = (private, ["--public-key", public, "--public-key-sha256", pin])
+    return options
+
+
+def signed_packages(work, tools, common, build, tree, programs, keys):
+    apk, ipk = work/"apks", work/"ipks"
+    repositories = work/"indexes"
+    apk_tool, ipk_tool = "build-native-apks.py", "build-native-ipks.py"
+    apk_key, apk_pub = keys["APK"]
+    ipk_key, ipk_pub = keys["IPK"]
+    index_key, index_pub = keys["INDEX"]
+    apk_args = [*common, *tools["25.12.6"], *apk_pub]
+    ipk_args = [*common, *tools["24.10.8"], *ipk_pub]
+    a = run(apk_tool, *apk_args, *build, "--signing-key", apk_key, "--output", apk)
+    a_pin = receipt(a, "openwrt_pair_sha256", apk/"openwrt-pair.json")
+    b = run(ipk_tool, *ipk_args, *build, "--signing-key", ipk_key, "--output", ipk)
+    b_pin = receipt(b, "openwrt_ipk_pair_sha256", ipk/"openwrt-ipk-pair.json")
+    require(run(ipk_tool, "--verify", *ipk_args, "--tree", tree, "--pair", ipk,
+                "--receipt-sha256", b_pin).split() == ["verified_openwrt_ipk_pair_sha256", b_pin],
+            "IPK pair not verified")
+    verify = [*apk_args, "--tree", tree, "--pair", apk, "--receipt-sha256", a_pin,
+              "--amd64-binary", programs["amd64"], "--arm64-binary", programs["arm64"],
+              "--index-public-key", index_pub[1], "--index-public-key-sha256", index_pub[3]]
+    result = run(apk_tool, "--build-apk-indexes", *verify, "--index-signing-key", index_key,
+                 "--output", repositories)
+    pins = {a: sha256(regular(repositories/label/"packages.adb", 8 << 20)) for a, label in ARCH.items()}
+    expected = [f"{label} {pins[a]}" for a, label in ARCH.items()]
+    require(sorted(result.splitlines()) == sorted("openwrt_index_sha256 "+x for x in expected),
+            "Unexpected signed index receipts")
+    checked = run(apk_tool, "--verify-apk-indexes", *verify, "--repositories", repositories,
+                  "--amd64-index-sha256", pins["amd64"], "--arm64-index-sha256", pins["arm64"])
+    require(sorted(checked.splitlines()) == sorted(["verified_openwrt_pair_sha256 "+a_pin] +
+            ["verified_openwrt_index_sha256 "+x for x in expected]), "APK indexes not verified")
+    return repositories, ipk
+
+
+def package(tmp, version, sha, signed, raw):
+    work = tmp/"openwrt-work"
+    pins = json.loads(os.environ["PINS"])
+    programs = transfer(tmp, version, pins, False)
+    tools = builders(work, signed)
+    tree = git("rev-parse", "HEAD^{tree}")
+    products = {a: pins[a] for a in ARCH}
+    pair = ["--revision", sha, "--amd64-sha256", products["amd64"], "--arm64-sha256", products["arm64"]]
+    build = ["--native-version", version, "--relocated-product-pins",
+             ",".join(pins[a+"-product.json"] for a in ARCH)]
+    common = [*pair, "--version", version[1:]+"-r0"]
+    if signed:
+        with tempfile.TemporaryDirectory(dir=work) as directory:
+            apk, ipk = signed_packages(work, tools, common, build, tree, programs,
+                                       signing_options(Path(directory), raw))
+    else:
+        fresh = work/"fresh"
+        run("build-from-source.py", "--stage-native-pair", *pair, *build, "--output", fresh)
+        for arch in ARCH:
+            shutil.move(programs[arch], work/("preview-only-"+arch))
+        archives = ",".join(sha256(regular(fresh/("linux-"+a)/"happy.tar.gz")) for a in ARCH)
+        apk = ipk = work/"unsigned"
+        result = run("stage-unsigned-apks.py", *common, *build, *tools["25.12.6"], "--tree", tree,
+                     "--fresh-root", fresh, "--fresh-pins", archives, "--include-ipks", "24.10", "--output", apk)
+        receipt(result, "unsigned_openwrt_apks_ipks_sha256", apk/"review/UNSIGNED.json")
+    release, feed = tmp/"openwrt-release", tmp/"openwrt-feed"
+    release.mkdir(mode=0o700)
+    hashes = {}
+    for label in ARCH.values():
+        for family, kind, root, indexes in (("25.12", "apk", apk, ("packages.adb",)),
+                                            ("24.10", "ipk", ipk, ("Packages.gz", "Packages.sig"))):
+            name = package_name(version, label, kind)
+            folder = root/(label if signed else kind+"-"+label)
+            data = regular(folder/name)
+            hashes[name] = sha256(data)
+            write(release/name, data)
+            if signed:
+                write(feed/family/label/name, data)
+                for item in indexes:
+                    write(feed/family/label/item, regular(folder/item, 8 << 20))
+    manifest = json.dumps(dict(version=version, sourceCommit=sha, sourceTree=tree, products=products,
+                               files=hashes, signed=signed), sort_keys=True).encode()+b"\n"
+    write(release/"openwrt.json", manifest)
+    if signed:
+        write(feed/"openwrt.json", manifest)
+        output("feed_sha256", bundle(feed, version, sha)[0])
+
+
+def bundle(feed, version, sha):
+    names = layout(version)
+    folders = {str(parent) for name in names for parent in Path(name).parents if str(parent) != "."}
+    require(feed.resolve(strict=True) == feed and {str(p.relative_to(feed)) for p in feed.rglob("*")} ==
+            names | folders, "Unexpected feed layout")
+    files = {name: regular(feed/name) for name in names}
+    hashes = {name: sha256(data) for name, data in files.items()}
+    manifest = json.loads(files["openwrt.json"])
+    require(set(manifest) == {"version", "sourceCommit", "sourceTree", "products", "files", "signed"} and
+            manifest["version"] == version and manifest["signed"] is True and manifest["sourceCommit"] == sha
+            and manifest["sourceTree"] == git("rev-parse", "HEAD^{tree}")
+            and set(manifest["products"]) == set(ARCH)
+            and all(re.fullmatch("[0-9a-f]{64}", pin) for pin in manifest["products"].values())
+            and manifest["files"] == {Path(k).name: h for k, h in hashes.items() if k.endswith((".apk", ".ipk"))},
+            "Feed differs from signed release")
+    return sha256(json.dumps(hashes, sort_keys=True).encode()), files
+
+
+def semver(version):
+    require(VERSION.fullmatch(version), "Expected stable version")
+    return tuple(map(int, version[1:].split(".")))
+
+
+def tree_files(revision):
+    rows = {}
+    for row in git("ls-tree", "-r", revision).splitlines():
+        meta, path = row.split("\t")
+        mode, kind, oid = meta.split()
+        require(mode == "100644" and kind == "blob", "Unexpected feed branch member")
+        rows[path] = oid
+    return rows
+
+
+def plan(previous, version, new):
+    """Stable points to actual files, never symlinks. Preserve every prior version verbatim."""
+    marker = git("hash-object", "-w", "--stdin", data=MARKER)
+    require(set(new) == layout(version), "Incomplete new release")
+    versions = {p.split("/")[0] for p in previous if p not in {"FORMAT"} and not p.startswith("stable/")}
+    if previous:
+        require(previous.get("FORMAT") == marker and versions, "Not a managed feed branch")
+        latest = max(versions, key=semver)
+        require(semver(version) > semver(latest), "Duplicate or older feed version")
+        expected = {"FORMAT"} | {f"{v}/{name}" for v in versions for name in layout(v)}
+        expected |= {"stable/"+name for name in layout(latest)}
+        require(set(previous) == expected and all(previous["stable/"+name] == previous[latest+"/"+name]
+                for name in layout(latest)), "Unexpected existing feed or inconsistent stable channel")
+    rows = {p: oid for p, oid in previous.items() if not p.startswith("stable/")}
+    rows["FORMAT"] = marker
+    for name, content in new.items():
+        oid = git("hash-object", "-w", "--stdin", data=content)
+        rows[version+"/"+name] = rows["stable/"+name] = oid
+    return rows
+
+
+def commit_feed(parent, version, files):
+    previous = tree_files(parent) if parent else {}
+    require(not parent or previous, "Refusing unrelated empty branch")
+    rows = plan(previous, version, files)
+    with tempfile.TemporaryDirectory() as tmp:
+        index = Path(tmp)/"index"
+        git("read-tree", "--empty", index=index)
+        git("update-index", "--index-info", index=index,
+            data="".join(f"100644 {oid}\t{p}\n" for p, oid in sorted(rows.items())).encode())
+        tree = git("write-tree", index=index)
+    require(tree_files(tree) == rows, "Published tree differs from plan")
+    parents = ["-p", parent] if parent else []
+    return git("-c", "user.name=github-actions[bot]", "-c",
+               "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+               "commit-tree", tree, *parents, "-m", "OpenWrt " + version)
+
+
+def check_tag(version, sha):
+    tag = "refs/tags/"+version
+    tags = dict((ref, oid) for oid, ref in (line.split() for line in
+                git("ls-remote", "origin", tag, tag+"^{}").splitlines()))
+    require(tags.get(tag+"^{}", tags.get(tag)) == sha, "Release tag moved")
+
+
+def publish(tmp, version, sha):
+    digest, files = bundle(tmp/"openwrt-feed", version, sha)
+    require(digest == os.environ["FEED_SHA256"], "Wrong run or feed digest")
+    refs = git("ls-remote", "origin", BRANCH).split()
+    parent = None
+    if refs:
+        require(len(refs) == 2 and refs[1] == BRANCH, "Unexpected feed ref")
+        git("fetch", "--depth=1", "--no-tags", "origin", BRANCH)
+        parent = git("rev-parse", "FETCH_HEAD")
+        require(parent == refs[0], "Feed branch changed")
+    commit = commit_feed(parent, version, files)
+    check_tag(version, sha)
+    require(git("ls-remote", "origin", BRANCH).split() == refs, "Feed changed before push")
+    git("push", "origin", commit+":"+BRANCH)
+    require(git("ls-remote", "origin", BRANCH).split() == [commit, BRANCH], "Unconfirmed feed push")
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+        for channel in ("openwrt-feed/stable", commit+"/"+version):
+            base = f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{channel}"
+            for label in ARCH.values():
+                print(f"- {base}/25.12/{label}/packages.adb\n- {base}/24.10/{label}/", file=f)
+
+
+def main(command):
+    os.umask(0o077)
+    raw = {k: os.environ.pop(k+"_PRIVATE") for k in KEYS} if command == "sign" else None
+    version, sha = os.environ["VERSION"], os.environ["GITHUB_SHA"]
+    tmp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    publish_flag = os.environ.get("PUBLISH", "false")
+    require(publish_flag in ("true", "false"), "Invalid mode")
+    signed = publish_flag == "true"
+    checked_event(version, sha, signed)
+    if command == "check":
+        return
+    if command == "native":
+        native(tmp, version)
+    elif command == "prepare":
+        transfer(tmp, version, json.loads(os.environ["PINS"]), True)
+        (tmp/"openwrt-work").mkdir(mode=0o700)
+        builders(tmp/"openwrt-work", signed, download=True)
+        if signed:
+            check_tag(version, sha)
+    elif command == "publish" and signed:
+        publish(tmp, version, sha)
+    elif command == ("sign" if signed else "preview"):
+        package(tmp, version, sha, signed, raw)
+    else:
+        raise ValueError("Unexpected command or mode")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1])
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"OpenWrt {sys.argv[1]} failed in {Path(exc.cmd[0]).name}, exit {exc.returncode}") from None
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        raise SystemExit(f"OpenWrt {sys.argv[1]} refused: {exc if type(exc) is ValueError else type(exc).__name__}") from None

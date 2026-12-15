@@ -1,0 +1,37 @@
+name: Publish verified OpenWrt feeds
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      feed_sha256:
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: openwrt-feed-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event_name == 'push' && github.ref_protected && github.ref == format('refs/tags/{0}', inputs.version)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: openwrt-feed
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: true
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: openwrt-feed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/openwrt-feed
+      - name: Check exact signed bundle and append one immutable feed directory
+        env:
+          VERSION: ${{ inputs.version }}
+          FEED_SHA256: ${{ inputs.feed_sha256 }}
+          PUBLISH: 'true'
+          PROTECTED: ${{ github.ref_protected }}
+        run: python3 -IB packaging/native/openwrt-procd/release-feed.py publish

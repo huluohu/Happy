@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""Collect only this run's verified non-container downloads, then seal and publish once."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+
+SHA = re.compile("[0-9a-f]{64}")
+ARCHES = ("amd64", "arm64")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def numeric(tag):
+    require(bool(re.fullmatch(r"v(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}", tag))
+            and tag != "v0.0.0" and len(tag) <= 11, "Expected a supported nonzero vMAJOR.MINOR.PATCH tag")
+    return tag[1:]
+
+
+def source(tag):
+    numeric(tag)
+    commit, tree = subprocess.check_output(["git", "rev-parse", "HEAD", "HEAD^{tree}"], text=True).split()
+    require(commit == os.environ["GITHUB_SHA"], "Checkout differs from the triggering commit")
+    return dict(version=tag, sourceCommit=commit, sourceTree=tree)
+
+
+def unique(items):
+    result = dict(items)
+    require(len(result) == len(items), "Duplicate receipt key")
+    return result
+
+
+def regular(path, limit=1 << 30):
+    s = path.lstat()
+    require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and 0 < s.st_size <= limit, "Unsafe asset: "+path.name)
+
+
+def record(path):
+    regular(path, 4 << 20)
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def sha(path):
+    regular(path)
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def write(path, value):
+    with path.open("x", encoding="ascii") as f:
+        json.dump(value, f, indent=2, sort_keys=True)
+        f.write("\n")
+
+
+def checksums(directory, names):
+    return "".join(sha(directory/name)+"  "+name+"\n" for name in sorted(names))
+
+
+def linux_names(tag):
+    return {f"happy-{tag}-{system}-{arch}.tar.gz" for system in ("linux", "darwin") for arch in ARCHES} | {
+        f"happy-native-{tag}-linux-{arch}.tar.gz" for arch in ARCHES}
+
+
+def router_names(tag):
+    v = numeric(tag)
+    return {name for arch in ("x86_64", "aarch64_generic")
+            for name in (f"happy-{v}-r0-{arch}.apk", f"happy_{v}-r0_{arch}.ipk")}
+
+
+def inventory(identity, packages):
+    # Invoked only after stock verify-packages.py has checked both archives per architecture.
+    tag = identity["version"]
+    linux = linux_names(tag)
+    products, web = {}, set()
+    for arch in ARCHES:
+        row = record(packages/f"native-evidence/happy-{tag}/{arch}-product.json")
+        require(row["format"] == "happy-native-build-verification-v2" and row["kind"] == "product"
+                and all(row[k] == identity[k] for k in ("sourceCommit","sourceTree"))
+                and row["sha256"] == sha(packages/f"happy-{tag}-linux-{arch}/happy")
+                and SHA.fullmatch(row["webDistSHA256"]), "Native product provenance differs")
+        products[arch] = row["sha256"]
+        web.add(row["webDistSHA256"])
+    require(len(web) == 1, "Mixed frontend generations")
+    write(packages/"desktop.json", dict(**identity, products=products, webDistSHA256=web.pop(),
+                                        files={name:sha(packages/name) for name in linux|{"SHA256SUMS"}}))
+
+
+def roster(folder, expected):
+    require(folder.is_dir() and not folder.is_symlink() and {p.name for p in folder.iterdir()} == expected,
+            "Missing or unexpected files in "+folder.name)
+    return {name:sha(folder/name) for name in expected}
+
+
+def match_receipt(root, name, expected):
+    files = roster(root, set(expected["files"])|{name})
+    del files[name]
+    require(files == expected["files"], "Artifact bytes changed: "+name)
+
+
+def gather(identity, desktop, router, nas, output, publish):
+    tag = identity["version"]
+    base = record(desktop/"desktop.json")
+    products = base["products"]
+    require(set(products) == set(ARCHES) and len(set(products.values())) == 2
+            and all(SHA.fullmatch(p) for p in products.values()) and SHA.fullmatch(base["webDistSHA256"])
+            and set(base["files"]) == linux_names(tag)|{"SHA256SUMS"}
+            and base == dict(**identity, products=products, webDistSHA256=base["webDistSHA256"], files=base["files"]),
+            "Desktop source or roster differs")
+    match_receipt(desktop, "desktop.json", base)
+    packages = record(router/"openwrt.json")
+    require(set(packages["files"]) == router_names(tag) and packages["signed"] is publish
+            and packages == dict(**identity, products=products, files=packages["files"], signed=publish),
+            "OpenWrt source, products, signing mode or roster differs")
+    match_receipt(router, "openwrt.json", packages)
+    status = record(nas/"nas-status.json")
+    build = status["dsmBuild"]
+    extras = check_nas(identity, nas, products, base, publish, build)
+    require(status["format"] == "happy-nas-release-v1" and status["version"] == tag
+            and status["source"] == identity["sourceCommit"] and status["tree"] == identity["sourceTree"]
+            and status["binaries"] == products and status["signed"] is False and status["qnapFreshOnly"] is True
+            and status["artifacts"] == extras and (not publish or (status["state"] == "ready" and not status["blocked"])),
+            "NAS status or approvals differ")
+    output.mkdir(mode=0o700)
+    expected = {}
+    for folder, files in ((desktop, base["files"]), (router, packages["files"]), (nas, extras)):
+        for name, digest in files.items():
+            require(name not in expected, "Duplicate release asset")
+            shutil.copyfile(folder/name, output/name)
+            require(sha(output/name) == digest, "Asset changed during assembly")
+            expected[name] = digest
+    write(output/"release.json", dict(**identity, products=products, webDistSHA256=base["webDistSHA256"],
+                                     files=expected, mode="release" if publish else "dry-run",
+                                     openwrtSigned=publish, nasSigned=False, dsmBuild=build))
+    (output/"SHA256SUMS.release").write_text(checksums(output, set(expected)|{"release.json"}), encoding="ascii")
+    return sha(output/"SHA256SUMS.release")
+
+
+def sealed(identity, folder, pin):
+    # The seal is the output of the read-only job, never a value supplied by the downloaded set.
+    require(sha(folder/"SHA256SUMS.release") == pin, "Release seal changed")
+    manifest = record(folder/"release.json")
+    require(manifest["mode"] == "release" and manifest["openwrtSigned"] is True
+            and all(manifest[k] == identity[k] for k in identity), "Wrong source or dry run")
+    expected = linux_names(identity["version"]) | router_names(identity["version"]) | nas_names(identity["version"], manifest["dsmBuild"]) | {"SHA256SUMS"}
+    require(set(manifest["files"]) == expected, "Incomplete release")
+    files = roster(folder, expected | {"release.json","SHA256SUMS.release"})
+    require(all(files[n] == manifest["files"][n] for n in expected)
+            and checksums(folder, expected|{"release.json"}).encode() == (folder/"SHA256SUMS.release").read_bytes(),
+            "Sealed release contents differ")
+    return files
+
+def nas_groups(tag, build):
+    require(type(build) is int and 0 < build < 2**31, "Invalid DSM build")
+    v = numeric(tag)
+    return {
+        "dsm":dict(amd64=f"Happy-{v}-{build}-x86_64.spk", arm64=f"Happy-{v}-{build}-armv8.spk"),
+        "qnap":dict(amd64=f"Happy_{v}_x86_64.qpkg", arm64=f"Happy_{v}_arm_64.qpkg"),
+        "fnos":dict(amd64=f"Happy-{v}-x86-unsigned.fpk"),
+    }
+
+
+def nas_names(tag, build):
+    return {n for group in nas_groups(tag, build).values() for n in group.values()} | {
+        "dsm-pair.json", "qnap-pair.json", "fnos.json", "Happy.lock.json"}
+
+
+def check_nas(identity, folder, products, base, publish, build):
+    tag = identity["version"]
+    names = {p.name for p in folder.iterdir()}
+    require(names <= nas_names(tag, build) | {"nas-status.json"},
+            "Unexpected NAS files")
+    result = {}
+    for platform, builds in nas_groups(tag, build).items():
+        receipt = "fnos.json" if platform == "fnos" else platform+"-pair.json"
+        group = set(builds.values()) | {receipt}
+        if platform == "fnos":
+            group.add("Happy.lock.json")
+        if not publish and names.isdisjoint(group):
+            continue
+        require(group <= names, "Incomplete NAS set: "+platform)
+        row = record(folder/receipt)
+        require(row["source"] == identity["sourceCommit"] and row["tree"] == identity["sourceTree"]
+                and row["binaries"] == {arch:products[arch] for arch in builds}
+                and len(row["artifacts"]) == len(builds), "Wrong NAS source or architecture")
+        if platform == "fnos":
+            require(row["signed"] is False and row["version"] == numeric(tag)
+                    and row["nativeArchiveSHA256"] == base["files"][f"happy-native-{tag}-linux-amd64.tar.gz"]
+                    and row["lockSHA256"] == sha(folder/"Happy.lock.json"), "Wrong fnOS input")
+        remaining = builds.copy()
+        for item in row["artifacts"]:
+            name = remaining.pop(item["architecture"])
+            require(item["platform"] == platform and Path(item["path"]).name == name
+                    and item["sha256"] == sha(folder/name), "Wrong NAS asset")
+        result.update({n:sha(folder/n) for n in group})
+    return result
+
+def api(endpoint, payload=None, method=None):
+    args = ["gh", "api", endpoint]
+    if payload is not None:
+        args += ["--method",method or "POST","--input","-"]
+    return json.loads(subprocess.check_output(args, input=json.dumps(payload).encode() if payload is not None else None))
+
+
+def remote_guard(identity):
+    e = os.environ
+    tag = identity["version"]
+    require(e["GITHUB_REPOSITORY"] == "huluohu/Happy" and e["GITHUB_EVENT_NAME"] == "push"
+            and e["GITHUB_REF_PROTECTED"] == "true"
+            and e["GITHUB_REF"] == "refs/tags/"+tag, "Protected version tag required")
+    repo = "repos/"+e["GITHUB_REPOSITORY"]
+    from urllib.parse import quote
+    default = quote(e["DEFAULT_BRANCH"], safe="")
+    branch = api(repo+"/branches/"+default)
+    require(branch["protected"], "Protect the default branch before publishing")
+    require(api(repo+"/compare/"+identity["sourceCommit"]+"..."+branch["commit"]["sha"]+"?per_page=1")["status"]
+            in ("identical","ahead"), "Release is no longer on the default branch")
+    ref = api(repo+"/git/ref/tags/"+tag)
+    require(ref["ref"] == "refs/tags/"+tag, "Remote tag name differs")
+    target = ref["object"]
+    if target["type"] == "tag":
+        target = api(repo+"/git/tags/"+target["sha"])["object"]
+    require(target["type"] == "commit" and target["sha"] == identity["sourceCommit"], "Remote tag changed")
+    return repo
+
+
+def upload(repo, number, path):
+    import http.client
+    regular(path)
+    conn = http.client.HTTPSConnection("uploads.github.com", timeout=180)
+    try:
+        with path.open("rb") as data:
+            conn.request("POST", f"/{repo}/releases/{number}/assets?name={path.name}", data,
+                         {"Authorization":"Bearer "+os.environ["GH_TOKEN"], "Content-Type":"application/octet-stream",
+                          "Content-Length":str(path.stat().st_size), "User-Agent":"happy-release"})
+            resp = conn.getresponse()
+            require(resp.status == 201, "Upload not confirmed: "+path.name)
+            require(json.loads(resp.read())["name"] == path.name, "Unexpected remote name")
+    finally:
+        conn.close()
+
+
+def verify_remote(row, tag, body, files):
+    require(row["tag_name"] == tag and row["body"].replace("\r\n","\n") == body
+            and not row["prerelease"] and len(row["assets"]) == len(files)
+            and all(a["state"] == "uploaded" for a in row["assets"])
+            and {a["name"]:a["digest"] for a in row["assets"]} == {n:"sha256:"+h for n,h in files.items()},
+            "Remote release differs or incomplete. Inspect it manually; no overwrite or deletion.")
+
+
+def publish_assets(identity, folder, pin, number=None):
+    require(os.environ.get("HAPPY_RELEASE_ENABLED") == "true", "Set HAPPY_RELEASE_ENABLED=true in happy-release")
+    files = sealed(identity, folder, pin)
+    repo = remote_guard(identity)
+    tag = identity["version"]
+    releases = repo+"/releases"
+    body = (f"Source: {identity['sourceCommit']}\nSHA256SUMS.release: {pin}\n"
+            "Linux: portable + systemd. macOS: portable. OpenWrt: signed APK / signed IPK feed.\n"
+            "NAS: unsigned DSM SPK, fresh-only QNAP QPKG and x86 fnOS FPK; "
+            "no vendor signatures, upgrade or device compatibility claims.\n"
+            "Verify downloads with SHA256SUMS.release. Docker images are distributed separately.")
+    if number is None:
+        pages = json.loads(subprocess.check_output(["gh","api","--paginate","--slurp",releases+"?per_page=100"]))
+        prior = [r for page in pages for r in page if r["tag_name"] == tag]
+        require(len(prior) <= 1, "Duplicate release tag")
+        if prior:
+            number = prior[0]["id"]
+        else:
+            draft = api(releases, dict(tag_name=tag, name="Happy "+tag, target_commitish=identity["sourceCommit"],
+                                       body=body, draft=True, prerelease=False))
+            number = draft["id"]
+            require(draft["draft"] and draft["tag_name"] == tag and not draft["assets"], "Unexpected draft")
+            print("Created private draft", number, flush=True)
+            for name in sorted(files):
+                upload(repo, number, folder/name)
+        final = False
+    else:
+        final = True
+    route = releases+"/"+str(number)
+    row = api(route)
+    verify_remote(row, tag, body, files)
+    if final and row["draft"]:
+        remote_guard(identity)
+        row = api(route, {"draft":False}, "PATCH")
+        verify_remote(row, tag, body, files)
+        row = api(route)
+        verify_remote(row, tag, body, files)
+    require(not final or not row["draft"], "Release is still private")
+    print("Verified draft" if row["draft"] else "Verified published release",number,pin)
+    return number
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("operation", choices=("validate","inventory","collect","draft","publish"))
+    parser.add_argument("tag")
+    args = parser.parse_args()
+    identity = source(args.tag)
+    e = os.environ
+    directory = Path(e["RUNNER_TEMP"])
+    output = directory/"downloads"
+    if args.operation == "validate":
+        if e["GITHUB_EVENT_NAME"] == "push":
+            require(e.get("EVENT_CREATED") == "true" and e.get("EVENT_DELETED") == "false",
+                    "Only a newly created protected tag can publish")
+            remote_guard(identity)
+            subprocess.run(["git","merge-base","--is-ancestor","HEAD","refs/remotes/origin/"+e["DEFAULT_BRANCH"]], check=True)
+        else:
+            require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+                    and e["GITHUB_REF"] == "refs/heads/"+e["DEFAULT_BRANCH"], "Dry run from default branch only")
+        result = "version="+args.tag
+    elif args.operation == "inventory":
+        return inventory(identity, Path("bin/packages"))
+    elif args.operation == "collect":
+        result = "seal="+gather(identity, directory/"desktop", directory/"router", directory/"nas",
+                                output, e["GITHUB_EVENT_NAME"] == "push")
+    else:
+        ident = int(e["DRAFT_ID"]) if args.operation == "publish" else None
+        result = "release_id="+str(publish_assets(identity, output, e["SEAL"], ident))
+    with open(e["GITHUB_OUTPUT"],"a") as f:
+        print(result, file=f)
+
+
+if __name__ == "__main__":
+    main()

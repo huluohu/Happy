@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Build NAS assets from this checkout's verified native products. Never sign or upload."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+NATIVE = ROOT / "packaging/native"
+native = runpy.run_path(str(ROOT / "scripts/native-packages.py"))
+sha, read, need = (native[key] for key in ("digest", "closed_json", "require"))
+DSM = {"amd64": "x86_64", "arm64": "armv8"}
+QNAP = {"amd64": "x86_64", "arm64": "arm_64"}
+QDK_URL = "https://github.com/qnap-dev/QDK/releases/download/v2.5.4/qdk_2.5.4_amd64.deb"
+FNPACK = runpy.run_path(str(NATIVE / "fnos/build-fpk.py"))["FNPACK"]
+QDK = runpy.run_path(str(NATIVE / "qnap/prepare-qdk-project.py"))
+
+
+def approvals(raw, tag, source):
+    if not raw:
+        return {}
+    doc = native["parse_closed_json"](raw)
+    need(type(doc) is dict and {"source", "version", "dsmBuild"} <= doc.keys()
+         <= {"source", "version", "dsmBuild", "dsm", "qnap", "vendor", "fnos"}
+         and doc["source"] == source["sourceCommit"] and doc["version"] == tag
+         and type(doc["dsmBuild"]) is int and 1 <= doc["dsmBuild"] < 2**31,
+         "HAPPY_NAS_APPROVALS must match this commit, version and DSM build")
+    for name, keys in (("dsm", DSM), ("qnap", QNAP.values()), ("fnos", ("archive", "small", "large"))):
+        if name not in doc:
+            continue
+        values = doc[name]
+        expected = set(keys)
+        if name == "fnos":
+            expected.update(("fnpackURL", "allowUnsigned"))
+        if name == "qnap":
+            expected.add("lifecycleReviewed")
+        need(type(values) is dict and set(values) == expected and
+             all(isinstance(values[k], str) and re.fullmatch("[0-9a-f]{64}", values[k]) for k in keys),
+             "incomplete or malformed independent NAS approvals: " + name)
+    if "qnap" in doc:
+        need(doc["qnap"]["lifecycleReviewed"] is True, "QTS lifecycle has not been reviewed")
+    if "fnos" in doc:
+        need(doc["fnos"]["allowUnsigned"] is True, "unsigned fnOS FPK not authorized")
+        url = doc["fnos"]["fnpackURL"]
+        need(isinstance(url, str) and re.fullmatch(
+            r"https://(?:(?:[a-z0-9-]+\.)*fnnas\.com|github\.com)/[a-zA-Z0-9._/-]+", url),
+            "fnpack must use a public HTTPS vendor or GitHub artifact URL")
+    need("qnap" not in doc or "vendor" in doc, "missing QNAP service source")
+    if "vendor" in doc:
+        vendor = doc["vendor"]
+        need(type(vendor) is dict and set(vendor) == {"repo", "commit", "minimumQTS"}
+             and all(isinstance(v, str) for v in vendor.values())
+             and re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", vendor["repo"])
+             and re.fullmatch("[0-9a-f]{40}", vendor["commit"])
+             and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){2}", vendor["minimumQTS"]),
+             "expected immutable QNAP vendor repository, commit and minimumQTS")
+    return doc
+
+
+def download(url, target, limit, digest=None):
+    subprocess.run(["/usr/bin/curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                    "--max-redirs", "4", "--max-time", "120", "--max-filesize", str(limit),
+                    "--output", target, "--", url], check=True, env={"PATH": "/usr/bin:/bin"})
+    need(0 < target.stat().st_size <= limit and (digest is None or sha(target) == digest),
+         "unexpected vendor input or tool SHA-256")
+
+
+def produce(script, *args):
+    subprocess.run([sys.executable, "-IB", NATIVE/script, *args], cwd=ROOT, check=True)
+
+
+def reviews(root, targets, approved):
+    result = {}
+    for target in targets:
+        file = root/target/"review.json"
+        pin = sha(file)
+        need(approved is None or approved[target] == pin, "independent review differs: " + target)
+        result[target] = {"sha256": pin, "proposal": read(file)}
+    return result
+
+
+def check(root, platform, names, source, binaries):
+    sidecar = "fnos.json" if platform == "fnos" else platform+"-pair.json"
+    receipt = read(root/sidecar)
+    need(receipt["source"] == source["sourceCommit"] and receipt["tree"] == source["sourceTree"]
+         and receipt["binaries"] == binaries and len(receipt["artifacts"]) == len(names),
+         "NAS receipt source, binaries or count differ")
+    files = {sidecar: sha(root/sidecar)}
+    if platform == "fnos":
+        files["Happy.lock.json"] = sha(root/"Happy.lock.json")
+        need(receipt["signed"] is False and receipt["lockSHA256"] == files["Happy.lock.json"]
+             and receipt["fnpackSHA256"] == FNPACK, "unexpected fnOS lock or producer")
+    for row in receipt["artifacts"]:
+        name = names[row["architecture"]]
+        need(row["platform"] == platform and name not in files and row["path"] == str(root/name)
+             and sha(root/name) == row["sha256"], "NAS artifact changed")
+        files[name] = row["sha256"]
+    need(set(os.listdir(root)) == set(files), "unexpected NAS producer output")
+    return files
+
+
+def assemble(tag, work, source, pins, config, icons, output, publish):
+    version, serial = tag[1:], config.get("dsmBuild", 1)
+    blocked, proposals, artifacts = {}, {}, {}
+    report = dict(format="happy-nas-release-v1", version=tag, source=source["sourceCommit"],
+                  tree=source["sourceTree"], dsmBuild=serial, binaries=pins, signed=False,
+                  qnapFreshOnly=True, reviews=proposals, artifacts=artifacts, blocked=blocked)
+
+    def collect(platform, names, products):
+        root = work/platform
+        for name, pin in check(root, platform, names, source, products).items():
+            path = output/name
+            with (root/name).open("rb") as src, path.open("xb") as dst:
+                os.fchmod(dst.fileno(), 0o600)
+                shutil.copyfileobj(src, dst)
+            need(sha(path) == pin, "NAS file changed during collection")
+            artifacts[name] = pin
+
+    # Preparation produces proposals only. Never feed their observed digests
+    # back to a build command in place of separately supplied review pins.
+    dsm = work/"dsm-review"
+    dsm_version = f"{version}-{serial}"
+    produce("synology/prepare-pair.py", "--native-version", tag, "--version", dsm_version,
+            "--icons", icons, "--amd64", DSM["amd64"], "7.0-40314", pins["amd64"],
+            "--arm64", DSM["arm64"], "7.0-40314", pins["arm64"], "--output", dsm)
+    proposals["dsm"] = reviews(dsm, DSM, config.get("dsm"))
+    if "dsm" in config:
+        produce("synology/build-pair.py", "--native-version", tag, "--icons", icons,
+                "--amd64", dsm/"amd64/review.json", config["dsm"]["amd64"],
+                "--arm64", dsm/"arm64/review.json", config["dsm"]["arm64"], "--output", work/"dsm")
+        collect("dsm", {a: f"Happy-{dsm_version}-{t}.spk" for a, t in DSM.items()}, pins)
+    else:
+        blocked["dsm"] = "Both DSM review digests are required"
+
+    if "vendor" in config:
+        vendor = config["vendor"]
+        directory, staged = work/"vendor", work/"qnap-review"
+        directory.mkdir(mode=0o700)
+        base = f"https://raw.githubusercontent.com/{vendor['repo']}/{vendor['commit']}/"
+        for name in ("Happy.sh", "package_routines", "THIRD_PARTY_NOTICES.md"):
+            download(base+name, directory/name, QDK["LIMITS"][name])
+        produce("qnap/prepare-native-pair.py", "--native-version", tag, "--version", version,
+                "--minimum-qts", vendor["minimumQTS"], "--vendor-dir", directory, "--include-runtime-notices",
+                "--x86_64-sha256", pins["amd64"], "--arm_64-sha256", pins["arm64"], "--output", staged)
+        proposals["qnap"] = reviews(staged, QNAP.values(), config.get("qnap"))
+        if "qnap" in config:
+            tool = work/"qdk.deb"
+            download(QDK_URL, tool, 4 << 20, QDK["QDK_ASSET_SHA256"])
+            produce("qnap/build-pair.py", "--native-version", tag, "--review-dir", staged,
+                    "--x86_64-review-sha256", config["qnap"]["x86_64"],
+                    "--arm_64-review-sha256", config["qnap"]["arm_64"], "--qdk-deb", tool,
+                    "--output", work/"qnap")
+            collect("qnap", {a: f"Happy_{version}_{t}.qpkg" for a, t in QNAP.items()}, pins)
+        else:
+            blocked["qnap"] = "Both QDK project review digests are required"
+    else:
+        blocked["qnap"] = "Missing reviewed QTS service, install routines and vendor notices"
+
+    bundle = ROOT/"bin/packages"/native["archive_names"](tag)[1][0]
+    proposal = proposals["fnos"] = dict(archive=sha(bundle), small=sha(icons/"ICON.PNG"),
+                                        large=sha(icons/"ICON_256.PNG"))
+    if "fnos" in config:
+        approved = config["fnos"]
+        need(all(approved[k] == v for k, v in proposal.items()), "fnOS reviewed inputs differ")
+        tool = work/"fnpack"
+        download(approved["fnpackURL"], tool, 16 << 20, FNPACK)
+        tool.chmod(0o700)
+        produce("fnos/build-fpk.py", "--native-version", tag, "--revision", source["sourceCommit"],
+                "--sha256", approved["archive"], "--version", version, "--icons", icons,
+                "--icon-sha256", approved["small"], "--large-icon-sha256", approved["large"],
+                "--fnpack", tool, "--output", work/"fnos")
+        collect("fnos", {"amd64": f"Happy-{version}-x86-unsigned.fpk"}, {"amd64": pins["amd64"]})
+    else:
+        blocked["fnos"] = "Missing approved native archive, icons or pinned fnpack URL"
+    report["state"] = "blocked" if blocked else ("ready" if publish else "preview")
+    return report
+
+
+def gate(report, publish):
+    need(not publish or not report["blocked"], "incomplete NAS release; see nas-status.json")
+
+
+def main(args):
+    tag, output = args.version, args.output
+    need(re.fullmatch(r"v(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}", tag)
+         and tag != "v0.0.0" and len(tag) <= 11, "expected vX.Y.Z within QDK's 10-character numeric version limit")
+    need(output.is_absolute() and output.parent.resolve(strict=True) == output.parent
+         and output.name not in ("", ".", "..") and not output.is_relative_to(ROOT)
+         and not os.path.lexists(output), "use a fresh canonical directory outside checkout")
+    source = native["source_identity"]()
+    config = approvals(os.environ.get("HAPPY_NAS_APPROVALS"), tag, source)
+    pins, web = {}, set()
+    for arch in DSM:
+        product = native["verified_program"](ROOT, tag, arch, "product", source)
+        pins[arch] = product["sha256"]
+        web.add(native["product_web_pin"](ROOT, tag, arch, product))
+    need(len(web) == 1 and None not in web, "expected one verified frontend across both Linux products")
+    output.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="happy-release-") as tmp:
+        work = Path(tmp)
+        icons = work/"icons"
+        subprocess.run(["/usr/bin/python3", "-IB", ROOT/"scripts/prepare-nas-icons.py", icons], check=True)
+        report = assemble(tag, work, source, pins, config, icons, output, args.publish)
+    need(native["source_identity"]() == source and set(os.listdir(output)) == set(report["artifacts"]),
+         "unexpected source or NAS output change")
+    with (output/"nas-status.json").open("x", encoding="utf-8") as file:
+        json.dump(report, file, indent=2, sort_keys=True)
+        file.write("\n")
+    for platform, reason in report["blocked"].items():
+        level = "error" if args.publish else "warning"
+        print(f"::{level}::{platform}: {reason}")
+    gate(report, args.publish)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--publish", action="store_true")
+    try:
+        main(parser.parse_args())
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"NAS release refused: {exc}\n")

@@ -1,0 +1,115 @@
+name: Docker Hub dual architecture
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version for a local OCI build only (v1.2.3)"
+        type: string
+        required: true
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        default: false
+      digest:
+        description: Index digest from the prepare call in this run
+        type: string
+        default: ''
+    outputs:
+      digest:
+        description: Verified multi-platform index digest
+        value: ${{ jobs.build.outputs.digest || jobs.publish.outputs.digest }}
+      image:
+        description: Docker Hub reference after successful registry verification
+        value: ${{ jobs.publish.outputs.image }}
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  INDEX_DIGEST: ${{ inputs.digest }}
+  REF_PROTECTED: ${{ github.ref_protected }}
+
+jobs:
+  build:
+    if: ${{ !inputs.publish }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PUBLISH: 'false'
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check tag, source and requested mode
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -IB scripts/docker-hub.py check
+          skopeo --version
+      - name: Build Linux amd64 and arm64 without registry writes
+        run: |
+          REQUIRE_SKOPEO=1 python3 -IB scripts/test-docker-hub.py
+          docker buildx create --name happy-oci --driver docker-container
+          docker buildx build --builder happy-oci --platform linux/amd64,linux/arm64 \
+            --provenance=false --sbom=false \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --output "type=oci,dest=$RUNNER_TEMP/happy.oci.tar" .
+      - name: Verify both platforms and bind the index to this commit
+        id: verify
+        run: python3 -IB scripts/docker-hub.py verify
+      - name: Keep the verified OCI image for the release gate
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: happy-docker-oci-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/happy.oci.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  publish:
+    if: inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy'
+    environment: happy-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PUBLISH: 'true'
+      HUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
+      image: ${{ steps.verify.outputs.image }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check tag, source and requested mode
+        env:
+          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -IB scripts/docker-hub.py check
+          skopeo --version
+      - name: Fetch only the prepared image from this run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: happy-docker-oci-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+      - name: Verify both platforms and bind the index to this commit
+        id: verify
+        env:
+          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
+        run: python3 -IB scripts/docker-hub.py verify
+      - name: Publish one immutable version and verify Docker Hub by digest
+        env:
+          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: python3 -IB scripts/docker-hub.py publish

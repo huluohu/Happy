@@ -6,6 +6,55 @@ Set the example variables to your own reviewed inputs or output locations before
 仅准备静态 Linux amd64（x86-64 v1）与 arm64（ARMv8.0）两个候选。支持情况仍需在
 指定固件和设备上验证。旧 32 位设备不在本候选范围内。
 
+## GitHub Actions
+
+由仓库主发布流程调用 `openwrt.yml`。手动预演只按 `vX.Y.Z` 构建未签名的两份 APK 和两份 IPK，
+`openwrt.json` 的 `signed` 为 `false`；不接触私钥，不更新源，也不能用预演产物安装。
+正式流程只接受受保护、不可移动的稳定版标签推送，包版本为 `X.Y.Z-r0`。
+无签名权限的任务先从标签提交独立编译 Linux amd64 和 arm64，摘要列在任务摘要中。
+签名任务从同一运行的工件 ID 获取原始程序和记录，核对两份程序、两份记录及其来源、
+前端和架构；主流程还要将四包与同一提交的 Linux 发布物逐项比对，才能调用 `openwrt-feed.yml`。
+
+发布前，限制受保护的标签创建者，禁止标签更新和删除。设置以下 GitHub Environments：
+
+- `openwrt-preview`：不设置密钥。
+- `openwrt-signing`：仅允许受保护的版本标签，设置审核人。审核时以独立可信的源码和编译结果
+  核对本次提交及程序摘要，并核实本目录打包器中 OpenWrt 25.12.6 和 24.10.8 四份
+  ImageBuilder 的固定摘要与已验签的官方清单一致。工作流按 HTTPS 下载并检查固定摘要，不代替清单验签。
+- `openwrt-feed`：同样限制标签，不配置签名密钥。仅这个发布任务需要 `contents: write`。
+  仓库须公开，允许 Actions 创建及快进更新专用的 `openwrt-feed` 分支；禁止强推、删除和人工混入文件。
+  不使用 GitHub Pages。
+
+仅在 `openwrt-signing` 中配置以下三组独立的运营方材料。Secret 是私钥文件原始字节的单行 Base64；
+Variable 分别是公钥文件原始字节的单行 Base64 和独立批准的公钥文件 SHA-256（小写十六进制）。
+保留文件末尾换行并使用无人值守工具可读取的密钥格式。
+
+| 用途 | Secret | Variables |
+| --- | --- | --- |
+| APK 包签名（PEM） | `OPENWRT_APK_PRIVATE_B64` | `OPENWRT_APK_PUBLIC_B64`、`OPENWRT_APK_PUBLIC_SHA256` |
+| APK 索引签名（PEM） | `OPENWRT_INDEX_PRIVATE_B64` | `OPENWRT_INDEX_PUBLIC_B64`、`OPENWRT_INDEX_PUBLIC_SHA256` |
+| IPK 软件源（usign） | `OPENWRT_IPK_PRIVATE_B64` | `OPENWRT_IPK_PUBLIC_B64`、`OPENWRT_IPK_PUBLIC_SHA256` |
+
+**首次正式发布成功后**，从独立可信渠道核对并导入相应公钥，25.12 需要包与索引两把公钥。
+按本机架构只使用下列一条；保留原固件依赖源。25.12 可在自定义 APK 源文件中添加：
+
+```text
+https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/x86_64/packages.adb
+https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/aarch64_generic/packages.adb
+```
+
+24.10 在 `/etc/opkg/customfeeds.conf` 添加对应的一行：
+
+```text
+src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/x86_64/
+src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/aarch64_generic/
+```
+
+每次新版本以同一个 Git 提交更新 `stable` 的包和签名索引，并保留原版本目录。固定版本可将
+`openwrt-feed/stable` 换为发布摘要中的 `<源提交号>/vX.Y.Z`，不是源码提交号。重发同版、旧版或
+非正式版不会覆盖现有源。仓库改名或使用分叉时替换组织和仓库名。源更新不会自动安装或停止服务；
+升级前仍须按下文核对设备。若缓存导致索引与包不一致，请重试刷新或切换固定版本，切勿跳过验签。
+
 ## OpenWrt 25.12 的离线签名 APK
 
 已在真正运行固件的 OpenWrt 25.12.6 x86-64 和 ARM64 参考虚拟机 验证；不代表实体路由器或其他固件版本。

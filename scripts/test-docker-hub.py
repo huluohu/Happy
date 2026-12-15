@@ -1,0 +1,171 @@
+"""Exercise the release boundary with small local OCI objects, never a registry."""
+from contextlib import redirect_stdout
+import io
+import json
+import os
+import shutil
+from pathlib import Path
+import runpy
+import tarfile
+import tempfile
+import unittest
+
+hub = runpy.run_path(str(Path(__file__).with_name("docker-hub.py")))
+sha = hub["sha"]
+
+
+class Release(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "happy.oci.tar"
+        self.env = dict(VERSION="v1.2.3", GITHUB_SHA="a"*40, GITHUB_REF="refs/tags/v1.2.3",
+                        GITHUB_REPOSITORY="huluohu/Happy", GITHUB_EVENT_NAME="push",
+                        REF_PROTECTED="true", HAPPY_RELEASE_ENABLED="true", PUBLISH="true", HUB_REPOSITORY="org/happy",
+                        DOCKERHUB_USERNAME="robot", DOCKERHUB_TOKEN="dummy-fixture")
+        self.calls, self.tags, self.bad = [], [], ""
+        self.fixture()
+
+    def fixture(self, arches=("amd64", "arm64"), revision="a"*40, count=1, delta=0):
+        self.blobs = {}
+        def blob(obj):
+            raw = json.dumps(obj).encode()
+            self.blobs[sha(raw)] = raw
+            return dict(size=len(raw), digest=sha(raw))
+        entries = []
+        for arch in arches:
+            labels = {"org.opencontainers.image.source":"https://github.com/huluohu/Happy",
+                      "org.opencontainers.image.revision":revision, "org.opencontainers.image.version":"v1.2.3"}
+            platform = dict(architecture=arch, os="linux")
+            cfg = blob(dict(**platform, config=dict(Entrypoint=["/usr/local/bin/happy"], Labels=labels)))
+            item = blob(dict(config=cfg, layers=[blob({"payload": arch})]))
+            entries.append(dict(**item, platform=platform, mediaType=hub["MANIFEST"]))
+        self.raw = json.dumps(dict(mediaType=hub["INDEX"], schemaVersion=2, manifests=entries)).encode()
+        self.env["INDEX_DIGEST"] = sha(self.raw)
+        self.blobs[sha(self.raw)] = self.raw
+        entry = dict(mediaType=hub["INDEX"], digest=sha(self.raw), size=len(self.raw)+delta)
+        self.outer = json.dumps(dict(schemaVersion=2, manifests=[entry]*count)).encode()
+        with tarfile.open(self.path, "w") as tar:
+            for name, data in (("oci-layout", b'{"imageLayoutVersion":"1.0.0"}'), ("index.json", self.outer)):
+                row = tarfile.TarInfo(name)
+                row.size = len(data)
+                tar.addfile(row, io.BytesIO(data))
+            for digest, data in self.blobs.items():
+                row = tarfile.TarInfo("blobs/sha256/" + digest[7:])
+                row.size = len(data)
+                tar.addfile(row, io.BytesIO(data))
+
+    def transport(self, *cmd, stdin=b""):
+        self.calls.append(cmd)
+        self.assertNotIn("dummy-fixture", " ".join(cmd))
+        if cmd[0] == "login":
+            self.assertEqual(stdin, b"dummy-fixture")
+            self.assertIn("--password-stdin", cmd)
+            self.assertEqual(cmd[-1], "docker.io")
+        elif cmd[0] == "list-tags":
+            self.assertEqual(cmd[-1], "docker://docker.io/org/happy")
+            return json.dumps({"Tags": self.tags})
+        elif cmd[0] == "copy":
+            self.assertIn("--all", cmd)
+            self.assertIn("--preserve-digests", cmd)
+            self.assertEqual(cmd[-1], "docker://docker.io/org/happy:v1.2.3")
+        elif cmd[0] == "inspect":
+            self.assertIn("--raw", cmd)
+            ref = cmd[-1]
+            if ref.startswith("oci-archive:"):
+                return self.raw
+            if "@" in ref:
+                return b"bad" if self.bad == "child" else self.blobs[ref.split("@")[1]]
+            return b"bad" if self.bad == "tag" else self.raw
+        else:
+            self.fail(cmd)
+
+    def publish(self):
+        with redirect_stdout(io.StringIO()):
+            hub["publish"](self.path, self.env, self.transport)
+
+    def test_protected_tag_only(self):
+        for key, value in (("HAPPY_RELEASE_ENABLED", "false"), ("GITHUB_REF", "refs/heads/main"), ("GITHUB_EVENT_NAME", "pull_request"),
+                           ("GITHUB_EVENT_NAME", "workflow_dispatch"), ("REF_PROTECTED", "false"),
+                           ("GITHUB_REPOSITORY", "another/Happy"), ("VERSION", "latest"),
+                           ("VERSION", "v0.0.0"), ("VERSION", "v1.01.2"), ("VERSION", "v1.2.4"),
+                           ("HUB_REPOSITORY", "host.invalid/org/other"), ("HUB_REPOSITORY", "org/name:tag"),
+                           ("HUB_REPOSITORY", ""), ("INDEX_DIGEST", ""), ("DOCKERHUB_USERNAME", ""),
+                           ("DOCKERHUB_TOKEN", "")):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                hub["publish"](self.path, {**self.env, key:value}, self.transport)
+        self.assertEqual(self.calls, [])
+
+    def test_dry_run_does_not_need_credentials(self):
+        env = dict(self.env, PUBLISH="false", INDEX_DIGEST="", GITHUB_EVENT_NAME="workflow_dispatch")
+        for key in ("DOCKERHUB_TOKEN", "DOCKERHUB_USERNAME", "HUB_REPOSITORY"):
+            del env[key]
+        self.assertEqual(hub["validate"](env), "")
+        self.assertEqual(hub["verify"](self.path, env, self.transport)[0], sha(self.raw))
+        self.assertEqual([c[0] for c in self.calls], ["inspect"])
+        with self.assertRaises(ValueError):
+            hub["publish"](self.path, env, self.transport)
+
+    def test_incomplete_or_replaced_input_never_logs_in(self):
+        for arches in (("amd64",), ("arm64", "arm64"), ("amd64", "386")):
+            self.fixture(arches)
+            with self.assertRaises(ValueError):
+                self.publish()
+        self.fixture(revision="b"*40)
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.fixture()
+        self.env["INDEX_DIGEST"] = sha(b"other")
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.assertTrue(all(c[0] == "inspect" for c in self.calls))
+
+    def test_one_corrupt_layer_stops_both_before_login(self):
+        raw = self.path.read_bytes()
+        self.assertIn(b'{"payload": "arm64"}', raw)
+        self.path.write_bytes(raw.replace(b'{"payload": "arm64"}', b'{"payload": "arm65"}'))
+        with self.assertRaisesRegex(ValueError, "layer digest mismatch"):
+            self.publish()
+        self.assertEqual(self.calls, [])
+
+    def test_outer_descriptor_is_unique_and_matches_transport(self):
+        for args in ({"count": 2}, {"count": 0}, {"delta": 1}):
+            self.fixture(**args)
+            with self.assertRaises(ValueError):
+                self.publish()
+        self.assertEqual(self.calls, [])
+        self.fixture()
+        with self.assertRaisesRegex(ValueError, "transport selected"):
+            hub["verify"](self.path, self.env, lambda *args: self.outer)
+
+    @unittest.skipUnless(shutil.which("skopeo") or os.environ.get("REQUIRE_SKOPEO"),
+                         "real Skopeo is required on the release runner")
+    def test_real_oci_archive_transport_selects_inner_index(self):
+        digest, pair = hub["verify"](self.path, self.env)
+        self.assertEqual(digest, sha(self.raw))
+        self.assertNotEqual(digest, sha(self.outer))
+        self.assertEqual(set(pair), {"amd64", "arm64"})
+
+    def test_unconfirmed_registry_state_blocks_write(self):
+        self.tags = None
+        with self.assertRaisesRegex(ValueError, "cannot confirm"):
+            self.publish()
+        self.assertNotIn("copy", [c[0] for c in self.calls])
+
+    def test_copy_once_then_read_back_tag_and_both_children(self):
+        self.publish()
+        self.assertEqual([c[0] for c in self.calls],
+                         ["inspect", "login", "list-tags", "copy", "inspect", "inspect", "inspect"])
+        self.assertEqual(len({c[-1] for c in self.calls[-2:]}), 2)
+
+    def test_existing_version_never_written_even_if_different(self):
+        self.tags = ["v1.2.3"]
+        self.publish()
+        for self.bad in ("tag", "child"):
+            with self.assertRaises(ValueError):
+                self.publish()
+        self.assertNotIn("copy", [c[0] for c in self.calls])
+
+
+if __name__ == "__main__":
+    unittest.main()

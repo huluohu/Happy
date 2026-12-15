@@ -1,0 +1,125 @@
+name: Build OpenWrt APK and IPK repositories
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      publish:
+        required: true
+        type: boolean
+    outputs:
+      artifact_id:
+        value: ${{ jobs.packages.outputs.artifact_id }}
+      feed_sha256:
+        value: ${{ jobs.packages.outputs.feed_sha256 }}
+permissions:
+  contents: read
+env:
+  VERSION: ${{ inputs.version }}
+  GOTOOLCHAIN: local
+  TOOL: packaging/native/openwrt-procd/release-feed.py
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      pins: ${{ steps.build.outputs.pins }}
+      artifact_id: ${{ steps.stage.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate version and publication event
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          PROTECTED: ${{ github.ref_protected }}
+        run: python3 -IB "$TOOL" check
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Build the two native products without signing authority
+        id: build
+        run: |
+          if [ "$(npm --version)" != 11.19.1 ]; then npm install -g --ignore-scripts npm@11.19.1; fi
+          test "$(npm --version)" = 11.19.1
+          (cd web && npm ci --ignore-scripts && npm run build)
+          python3 -IB "$TOOL" native
+      - id: stage
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: openwrt-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/openwrt-native/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  packages:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ${{ inputs.publish && 'openwrt-signing' || 'openwrt-preview' }}
+    outputs:
+      artifact_id: ${{ steps.release.outputs.artifact-id }}
+      feed_sha256: ${{ steps.sign.outputs.feed_sha256 }}
+    env:
+      PINS: ${{ needs.native.outputs.pins }}
+      PUBLISH: ${{ inputs.publish }}
+      PROTECTED: ${{ github.ref_protected }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          artifact-ids: ${{ needs.native.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/openwrt-native
+      - name: Check transferred programs and fetch SHA-pinned ImageBuilders
+        run: python3 -IB "$TOOL" prepare
+      - name: Unsigned internal preview only
+        if: ${{ !inputs.publish }}
+        run: python3 -IB "$TOOL" preview
+      - name: Sign and verify the APKs, APK indexes and opkg feeds
+        id: sign
+        if: inputs.publish && github.event_name == 'push' && github.ref_protected && github.ref == format('refs/tags/{0}', inputs.version)
+        env:
+          APK_PRIVATE: ${{ secrets.OPENWRT_APK_PRIVATE_B64 }}
+          INDEX_PRIVATE: ${{ secrets.OPENWRT_INDEX_PRIVATE_B64 }}
+          IPK_PRIVATE: ${{ secrets.OPENWRT_IPK_PRIVATE_B64 }}
+          APK_PUBLIC: ${{ vars.OPENWRT_APK_PUBLIC_B64 }}
+          INDEX_PUBLIC: ${{ vars.OPENWRT_INDEX_PUBLIC_B64 }}
+          IPK_PUBLIC: ${{ vars.OPENWRT_IPK_PUBLIC_B64 }}
+          APK_PIN: ${{ vars.OPENWRT_APK_PUBLIC_SHA256 }}
+          INDEX_PIN: ${{ vars.OPENWRT_INDEX_PUBLIC_SHA256 }}
+          IPK_PIN: ${{ vars.OPENWRT_IPK_PUBLIC_SHA256 }}
+        run: python3 -IB "$TOOL" sign
+      - if: inputs.publish
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: openwrt-feed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/openwrt-feed/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - id: release
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: happy-openwrt-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/openwrt-release/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

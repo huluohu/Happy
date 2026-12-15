@@ -1,7 +1,18 @@
 name: Release candidate artifacts
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        required: true
+    outputs:
+      desktop_id:
+        value: ${{ jobs.candidate.outputs.desktop_id }}
+      nas_id:
+        value: ${{ jobs.candidate.outputs.nas_id }}
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,10 +23,13 @@ jobs:
   candidate:
     if: (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 90
+    outputs:
+      desktop_id: ${{ steps.desktop.outputs.artifact-id }}
+      nas_id: ${{ steps.nas.outputs.artifact-id }}
     env:
       GOTOOLCHAIN: local
-      CANDIDATE_REF: ${{ github.ref_name }}
+      CANDIDATE_REF: ${{ inputs.version || github.ref_name }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -28,7 +42,9 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - run: npm ci --ignore-scripts
+      - run: |
+          test "$(npm --version)" = 11.19.1
+          npm ci --ignore-scripts
         working-directory: web
       - run: sh scripts/check.sh
       - name: Security gates
@@ -37,13 +53,43 @@ jobs:
           sh scripts/go.sh run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/... ./internal/... ./web
       - name: Build unsigned review artifacts
         run: |
+          umask 022
           sh scripts/package.sh "$CANDIDATE_REF"
           python3 scripts/verify-packages.py "$CANDIDATE_REF"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+          if [ -n "$RELEASE_VERSION" ]; then
+            python3 -IB scripts/release-downloads.py inventory "$CANDIDATE_REF"
+          fi
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+      - id: desktop
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: happy-candidate-${{ github.sha }}
+          name: happy-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             bin/packages/*.tar.gz
             bin/packages/SHA256SUMS
+            bin/packages/desktop.json
           if-no-files-found: error
           retention-days: 14
+      - name: Install stock packaging prerequisites
+        if: inputs.version != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends inkscape python3-pil dpkg curl
+      - name: Prepare native NAS packages or offline review material
+        if: inputs.version != ''
+        env:
+          HAPPY_NAS_APPROVALS: ${{ vars.HAPPY_NAS_APPROVALS }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          flags=()
+          if [[ "$PUBLISH" == "true" ]]; then flags+=(--publish); fi
+          /usr/bin/python3 -IB scripts/build-release-nas.py --version "$CANDIDATE_REF" --output "$RUNNER_TEMP/HappyNAS" "${flags[@]}"
+      - id: nas
+        if: inputs.version != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: happy-nas-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/HappyNAS/
+          if-no-files-found: error
+          retention-days: 7

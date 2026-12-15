@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Build handoff for the Happy multi-platform Docker Hub release."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+PART = r"(?:0|[1-9][0-9]{0,3})"
+INDEX = "application/vnd.oci.image.index.v1+json"
+MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+
+
+def need(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def validate(env):
+    version = env["VERSION"]
+    need(re.fullmatch(fr"v{PART}\.{PART}\.{PART}", version) and len(version) <= 11
+         and version != "v0.0.0", "invalid release version")
+    need(re.fullmatch("[0-9a-f]{40}", env["GITHUB_SHA"]), "invalid revision")
+    if env["PUBLISH"] == "false":
+        need(not env.get("INDEX_DIGEST"), "unexpected prepared digest")
+        return ""
+    need(env["PUBLISH"] == "true" and env["GITHUB_REPOSITORY"] == "huluohu/Happy"
+         and env["GITHUB_EVENT_NAME"] == "push" and env["REF_PROTECTED"] == "true"
+         and env["GITHUB_REF"] == "refs/tags/" + version, "protected version tag required")
+    need(env.get("HAPPY_RELEASE_ENABLED") == "true", "enable the protected happy-release environment")
+    need(DIGEST.fullmatch(env["INDEX_DIGEST"]), "prepared digest required")
+    target = env["HUB_REPOSITORY"]
+    need(len(target) <= 255 and re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*", target),
+         "set DOCKERHUB_REPOSITORY to a Docker Hub namespace/repository")
+    return "docker.io/" + target + ":" + version
+
+
+def sha(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def skopeo(*args, stdin=b""):
+    result = subprocess.run(["skopeo", *args], input=stdin, capture_output=True, timeout=900)
+    need(result.returncode == 0, "skopeo " + args[0] + " failed; check repository access and registry state")
+    return result.stdout
+
+
+def verify(path, env, run=skopeo):
+    # BuildKit exports one outer descriptor for our single unnamed OCI image.
+    # Do not silently select an entry if another exporter supplies multiple names.
+    platforms = {}
+    with tarfile.open(path, "r:") as archive:
+        checked_layers = set()
+        members = archive.getmembers()
+        need(len({m.name for m in members}) == len(members), "duplicate OCI member")
+        outer = archive.getmember("index.json")
+        need(outer.isfile() and 0 < outer.size <= 4 << 20, "invalid OCI directory index")
+        layout = json.load(archive.extractfile(outer))
+        need(layout["schemaVersion"] == 2 and len(layout["manifests"]) == 1, "ambiguous OCI image")
+        selected = layout["manifests"][0]
+        need(selected["mediaType"] == INDEX, "expected image index")
+
+        def blob(desc):
+            need(DIGEST.fullmatch(desc["digest"]), "invalid descriptor")
+            entry = archive.getmember("blobs/sha256/" + desc["digest"][7:])
+            need(entry.isfile() and entry.size == desc["size"] and entry.size > 0, "invalid blob size or type")
+            return entry
+
+        def read(desc):
+            entry = blob(desc)
+            need(entry.size <= 4 << 20, "oversized manifest or config")
+            data = archive.extractfile(entry).read()
+            need(sha(data) == desc["digest"], "blob digest mismatch")
+            return json.loads(data)
+
+        index = read(selected)
+        digest = selected["digest"]
+        need(not env.get("INDEX_DIGEST") or env["INDEX_DIGEST"] == digest, "prepared image changed")
+        need(index["mediaType"] == INDEX and index["schemaVersion"] == 2 and len(index["manifests"]) == 2,
+             "expected one two-platform OCI index")
+        for row in index["manifests"]:
+            arch = row["platform"]["architecture"]
+            need(row["mediaType"] == MANIFEST and row["platform"]["os"] == "linux"
+                 and arch in ("amd64", "arm64") and arch not in platforms, "invalid platform pair")
+            manifest = read(row)
+            config = read(manifest["config"])
+            labels = config["config"]["Labels"]
+            need(manifest["layers"] and config["architecture"] == arch and config["os"] == "linux"
+                 and config["config"]["Entrypoint"] == ["/usr/local/bin/happy"]
+                 and labels["org.opencontainers.image.version"] == env["VERSION"]
+                 and labels["org.opencontainers.image.revision"] == env["GITHUB_SHA"]
+                 and labels["org.opencontainers.image.source"] == "https://github.com/" + env["GITHUB_REPOSITORY"],
+                 "image platform, application or revision differs")
+            for layer in manifest["layers"]:
+                entry = blob(layer)
+                if layer["digest"] not in checked_layers:
+                    hasher = hashlib.sha256()
+                    with archive.extractfile(entry) as stream:
+                        for block in iter(lambda: stream.read(1 << 20), b""):
+                            hasher.update(block)
+                    need("sha256:" + hasher.hexdigest() == layer["digest"], "layer digest mismatch")
+                    checked_layers.add(layer["digest"])
+            platforms[arch] = row["digest"]
+    raw = run("inspect", "--raw", "oci-archive:" + str(path))
+    need(len(raw) == selected["size"] and sha(raw) == digest, "OCI transport selected a different image")
+    return digest, platforms
+
+
+def publish(path, env, run=skopeo):
+    image = validate(env)
+    need(image, "publication not requested")
+    username, token = env.get("DOCKERHUB_USERNAME"), env.get("DOCKERHUB_TOKEN")
+    need(username and token, "missing DOCKERHUB_USERNAME or DOCKERHUB_TOKEN")
+    digest, platforms = verify(path, env, run)
+    repo = "docker://" + image.split(":")[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        auth = ("--authfile", str(Path(tmp) / "auth.json"))
+        run("login", *auth, "--username", username, "--password-stdin", "docker.io", stdin=token.encode())
+        tags = json.loads(run("list-tags", *auth, repo))["Tags"]
+        need(isinstance(tags, list) and all(isinstance(tag, str) for tag in tags), "cannot confirm existing tags")
+        # An identical retry may read back the existing tag, never replace it.
+        if env["VERSION"] not in tags:
+            run("copy", *auth, "--all", "--preserve-digests", "oci-archive:" + str(path), "docker://" + image)
+        need(sha(run("inspect", *auth, "--raw", "docker://" + image)) == digest, "registry index differs")
+        for arch, expected in platforms.items():
+            need(sha(run("inspect", *auth, "--raw", repo + "@" + expected)) == expected,
+                 "registry manifest differs: " + arch)
+        print("Verified Docker Hub index and both Linux manifests:", digest)
+
+
+def main():
+    env = dict(os.environ)
+    for name in ("DOCKERHUB_TOKEN", "DOCKERHUB_USERNAME"):
+        os.environ.pop(name, None)
+    image = validate(env)
+    path = Path(env["RUNNER_TEMP"]) / "happy.oci.tar"
+    if sys.argv[1:] == ["publish"]:
+        publish(path, env)
+    elif sys.argv[1:] == ["verify"]:
+        digest, platforms = verify(path, env)
+        with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("digest=" + digest, "image=" + image, sep="\n", file=output)
+        print("Local OCI index:", digest, platforms)
+    else:
+        need(sys.argv[1:] == ["check"], "expected check, verify or publish")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ValueError as exc:
+        sys.exit(str(exc))
+    except (OSError, KeyError, TypeError, AttributeError, tarfile.TarError, subprocess.SubprocessError):
+        sys.exit("Docker Hub release could not be verified")

@@ -1,0 +1,216 @@
+name: Happy release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Dry run only, e.g. v1.2.3 (default branch)'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: happy-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -IBS scripts/test-release-downloads.py
+      - name: Verify the triggering commit, protected tag and branch ancestry
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || github.ref_name }}
+          EVENT_CREATED: ${{ github.event.created }}
+          EVENT_DELETED: ${{ github.event.deleted }}
+          HUB: ${{ vars.DOCKERHUB_REPOSITORY }}
+          NAS: ${{ vars.HAPPY_NAS_APPROVALS }}
+        run: |
+          python3 -IBS scripts/release-downloads.py validate "$VERSION"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            : "${HUB:?Set DOCKERHUB_REPOSITORY}"
+            : "${NAS:?Set HAPPY_NAS_APPROVALS; see docs/nas-release.md}"
+          fi
+
+  native:
+    needs: plan
+    uses: ./.github/workflows/release-candidate.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      publish: ${{ github.event_name == 'push' }}
+
+  openwrt:
+    needs: plan
+    uses: ./.github/workflows/openwrt.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      publish: ${{ github.event_name == 'push' }}
+
+  docker-build:
+    needs: plan
+    uses: ./.github/workflows/docker-hub.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      publish: false
+
+  collect:
+    needs: [plan, native, openwrt, docker-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      seal: ${{ steps.bundle.outputs.seal }}
+      artifact_id: ${{ steps.keep.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require exact same-run artifact IDs and verified external outputs
+        env:
+          DESKTOP: ${{ needs.native.outputs.desktop_id }}
+          NAS: ${{ needs.native.outputs.nas_id }}
+          ROUTER: ${{ needs.openwrt.outputs.artifact_id }}
+          OCI: ${{ needs.docker-build.outputs.digest }}
+          FEED: ${{ needs.openwrt.outputs.feed_sha256 }}
+        run: |
+          for id in "$DESKTOP" "$NAS" "$ROUTER"; do [[ "$id" =~ ^[1-9][0-9]*$ ]]; done
+          [[ "$OCI" =~ ^sha256:[a-f0-9]{64}$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then [[ "$FEED" =~ ^[a-f0-9]{64}$ ]]; fi
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.native.outputs.desktop_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/desktop
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.native.outputs.nas_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/nas
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.openwrt.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/router
+      - name: Cross-check sources, architectures, package bytes and release roster
+        id: bundle
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: python3 -IBS scripts/release-downloads.py collect "$VERSION"
+      - id: keep
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: happy-downloads-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/downloads/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  draft:
+    needs: [plan, collect]
+    if: github.event_name == 'push'
+    environment: happy-release
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.collect.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/downloads
+      - name: Stage a private release and verify every remote digest
+        id: release
+        env:
+          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
+          GH_TOKEN: ${{ github.token }}
+          SEAL: ${{ needs.collect.outputs.seal }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: python3 -IBS scripts/release-downloads.py draft "$VERSION"
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+
+  publish:
+    needs: [plan, collect, draft, docker-publish, feed]
+    if: github.event_name == 'push'
+    environment: happy-release
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.collect.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/downloads
+      - name: Recheck every remote digest and publish this draft
+        id: release
+        env:
+          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
+          GH_TOKEN: ${{ github.token }}
+          SEAL: ${{ needs.collect.outputs.seal }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          DRAFT_ID: ${{ needs.draft.outputs.release_id }}
+        run: python3 -IBS scripts/release-downloads.py publish "$VERSION"
+
+  docker-publish:
+    needs: [plan, draft, docker-build]
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/docker-hub.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      publish: true
+      digest: ${{ needs.docker-build.outputs.digest }}
+
+  feed:
+    needs: [plan, draft, openwrt]
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/openwrt-feed.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      feed_sha256: ${{ needs.openwrt.outputs.feed_sha256 }}
+
+  status:
+    needs: [plan, native, openwrt, docker-build, collect, draft, docker-publish, feed, publish]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Record individual outcomes; never roll back a remote write automatically
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          jobs = json.loads(os.environ["JOBS"])
+          print("### Happy release" if os.environ["GITHUB_EVENT_NAME"] == "push" else "### Dry run (no publication)")
+          for job, data in sorted(jobs.items()):
+              print("-", job, data["result"])
+          for job, key in (("docker-build","digest"),("openwrt","feed_sha256"),("collect","seal"),("draft","release_id")):
+              print("-", key, jobs[job].get("outputs", {}).get(key, "not available"))
+          print("If a write failed, inspect the remote destination before retrying. No automatic rollback.")
+          PY
