@@ -29,7 +29,7 @@ class Release(unittest.TestCase):
         self.calls, self.tags, self.bad = [], [], ""
         self.fixture()
 
-    def fixture(self, arches=("amd64", "arm64"), revision="a"*40, count=1, delta=0, layer_case="gzip"):
+    def fixture(self, arches=("amd64", "arm64"), revision="a"*40, count=1, delta=0, layer_case="gzip", broken=""):
         self.blobs = {}
         def blob(obj):
             raw = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
@@ -63,10 +63,66 @@ class Release(unittest.TestCase):
                 if layer_case == "extra": root["diff_ids"].append(sha(b"extra"))
                 if layer_case == "unknown": packed["mediaType"] = "application/octet-stream"
                 if layer_case == "shared-type": packed["mediaType"] = "application/vnd.oci.image.layer.v1.tar"
-            cfg = blob(dict(**platform, config=dict(Entrypoint=["/usr/local/bin/happy"], Labels=labels),
-                            rootfs=root))
+            layers = [packed]
+            runtime = dict(Entrypoint=["/usr/local/bin/happy"], Labels=labels, User="10001:10001",
+                           Cmd=["-data", "/var/lib/happy", "-listen", "127.0.0.1:16666", "-container-bind",
+                                "0.0.0.0:16666", "-password-policy", "/var/lib/happy/password-policy.json"],
+                           StopSignal="SIGTERM", WorkingDir="/var/lib/happy",
+                           Healthcheck={"Test": ["CMD", "/usr/local/bin/happy", "-healthcheck"]})
+            fault = broken if arch == "arm64" else ""
+            if fault in runtime:
+                del runtime[fault]
+            if fault == "wrong-command":
+                runtime["Cmd"] = ["-data", "/wrong"]
+            if fault == "root":
+                runtime["User"] = "0:0"
+
+            def add_layer(files):
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w") as archive:
+                    for name, data, mode in files:
+                        member = tarfile.TarInfo(name)
+                        member.mode = mode
+                        if data is None:
+                            member.type = tarfile.DIRTYPE
+                            member.uid = member.gid = 10001 if fault != "wrong-directory-owner" else 0
+                        else:
+                            member.size = len(data)
+                        archive.addfile(member, io.BytesIO(data or b""))
+                content = buf.getvalue()
+                meta = blob(content if plain else gzip.compress(content, mtime=0))
+                layers.append(dict(**meta, mediaType=hub["TAR"] + ("" if plain else "+gzip")))
+                root["diff_ids"].append(sha(content))
+
+            def elf(role):
+                machine = 183 if arch == "arm64" and fault != "arch-" + role else 62
+                return b"\x7fELF\x02\x01\x01" + bytes(9) + bytes([2, 0, machine, 0]) + bytes(44) + role.encode()
+            helpers = "usr/local/libexec/happy/"
+            assets = [("var/lib/happy", None, 0o700), ("var/lib/happy-storage", None, 0o700)]
+            for name in ("frpc", "frps"):
+                data = elf(name)
+                if fault != "missing-" + name:
+                    assets.append((helpers + name, data, 0o644 if fault == "mode-" + name else 0o755))
+                sidecar = sha(b"other" if fault == "digest-" + name else data)[7:].encode() + b"\n"
+                if fault != "missing-hash":
+                    assets.append((helpers + name + ".sha256", sidecar, 0o644))
+            if fault != "empty":
+                add_layer(assets)
+                product = [] if fault == "missing-happy" else [
+                    ("usr/local/bin/happy", elf("happy"), 0o644 if fault == "mode-happy" else 0o755)]
+                product.append(("var/lib/happy", None, 0o700))
+                if fault == "whiteout":
+                    product.append(("usr/local/libexec/.wh.happy", b"", 0o644))
+                if fault == "opaque":
+                    product.append((helpers + ".wh..wh..opq", b"", 0o644))
+                if fault == "replace":
+                    product.append((helpers + "frpc", elf("frpc"), 0o755))
+                if fault == "parent":
+                    product.append(("usr/local/libexec", b"oops", 0o644))
+                add_layer(product)
+            cfg = blob(dict(**platform, config=runtime, rootfs=root))
             cfg["mediaType"] = "application/vnd.oci.image.config.v1+json"
-            item = blob(dict(schemaVersion=2, mediaType=hub["MANIFEST"], config=cfg, layers=[packed]))
+            item = blob(dict(schemaVersion=2, mediaType=hub["MANIFEST"], config=cfg, layers=layers))
             entries.append(dict(**item, platform=platform, mediaType=hub["MANIFEST"]))
         self.raw = json.dumps(dict(mediaType=hub["INDEX"], schemaVersion=2, manifests=entries)).encode()
         self.env["INDEX_DIGEST"] = sha(self.raw)
@@ -207,6 +263,19 @@ class Release(unittest.TestCase):
             self.publish()
         self.assertTrue(all(c[0] == "inspect" for c in self.calls))
 
+    def test_runtime_required_before_transport(self):
+        for case in ("empty", "root", "wrong-command", "User", "WorkingDir", "StopSignal", "Cmd", "Healthcheck",
+                     "wrong-directory-owner", "missing-happy", "arch-happy", "mode-happy",
+                     "missing-frpc", "missing-frps", "mode-frps", "arch-frpc", "digest-frps",
+                     "missing-hash", "replace", "parent", "whiteout", "opaque"):
+            with self.subTest(case=case):
+                self.fixture(broken=case)
+                with self.assertRaises(ValueError):
+                    hub["verify"](self.path, self.env, self.transport)
+                with self.assertRaises(ValueError):
+                    hub["publish"](self.path, self.env, self.transport)
+                self.assertEqual(self.calls, [])
+
     def test_one_corrupt_layer_stops_both_before_login(self):
         raw = self.path.read_bytes()
         arm = json.loads(self.raw)["manifests"][1]
@@ -232,7 +301,7 @@ class Release(unittest.TestCase):
                 self.assertEqual(hub["verify"](self.path, self.env, self.transport)[0], sha(self.raw))
                 # Each synthetic tar is exactly 10 KiB. Both references count
                 # against the expansion budget even when sharing a blob.
-                with patch.dict(hub["verify"].__globals__, MAX_EXPANDED=20479), self.assertRaises(ValueError):
+                with patch.dict(hub["verify"].__globals__, MAX_EXPANDED=6*10240-1), self.assertRaises(ValueError):
                     hub["verify"](self.path, self.env, self.transport)
 
     def test_outer_descriptor_is_unique_and_matches_transport(self):

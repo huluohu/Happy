@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Build handoff for the Happy multi-platform Docker Hub release."""
+from contextlib import ExitStack
 import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -92,6 +94,68 @@ def verify_layer(archive, entry, layer, remaining):
     return "sha256:" + plain.hexdigest(), size
 
 
+def verify_runtime(archive, layers, arch, runtime):
+    # Same fixed Dockerfile contract as the native Docker-save cohort. Only
+    # inspect the local release archive, never files from a running container.
+    startup = runpy.run_path(str(Path(__file__).with_name("verify-platform-cohort.py")))
+    startup["verify_docker_startup"](runtime)
+    helpers = {"usr/local/libexec/happy/" + name for name in ("frpc", "frps")}
+    programs = helpers | {"usr/local/bin/happy"}
+    roots = {"var/lib/happy", "var/lib/happy-storage"}
+    required = programs | roots | {name + ".sha256" for name in helpers}
+    # Like build-docker-native.verify_frp_payload, require one unmasked
+    # installation per path rather than guessing which overlay entry wins.
+    parents = {str(parent) for name in required for parent in Path(name).parents}
+    masks = {str(Path(name).with_name(".wh." + Path(name).name))
+             for name in required | parents if name != "."}
+    masks.update(str(Path(name) / ".wh..wh..opq") for name in parents)
+    seen = {}
+    for layer, encoding in layers:
+        # verify_layer already bounded and hashed these complete streams.
+        # gzip.GzipFile limits expansion per read even for highly compressed data.
+        with ExitStack() as stack:
+            raw = stack.enter_context(archive.extractfile(layer))
+            if encoding == TAR + "+gzip":
+                raw = stack.enter_context(gzip.GzipFile(fileobj=raw, mode="rb"))
+            items = stack.enter_context(tarfile.open(fileobj=raw, mode="r|"))
+            for i, item in enumerate(items):
+                path = Path(item.name)
+                name = str(path)
+                need(i < 200000 and not path.is_absolute() and ".." not in path.parts
+                     and name not in masks, "masked or ambiguous image content")
+                if name in parents:
+                    need(item.isdir() and item.mode & 1, "non-traversable runtime directory")
+                if name not in required:
+                    continue
+                # BuildKit can repeat a parent directory in a later layer.
+                # Every occurrence must still have precisely the same owner/mode.
+                if name in roots:
+                    need(item.isdir() and item.mode == 0o700 and item.uid == item.gid == 10001,
+                         "unexpected runtime data directory")
+                    seen[name] = None
+                    continue
+                need(name not in seen, "overwritten runtime entry")
+                need(item.isreg() and not item.issparse() and item.uid == item.gid == 0,
+                     "invalid runtime file")
+                with items.extractfile(item) as stream:
+                    if name in programs:
+                        need(item.mode == 0o755 and 64 <= item.size <= 128 << 20, "invalid executable")
+                        header = stream.read(64)
+                        need(header[:7] == b"\x7fELF\x02\x01\x01"
+                             and int.from_bytes(header[16:18], "little") in (2, 3)
+                             and int.from_bytes(header[18:20], "little") == {"amd64": 62, "arm64": 183}[arch],
+                             "wrong runtime ELF architecture")
+                        digest = hashlib.sha256(header)
+                        for chunk in iter(lambda: stream.read(1 << 20), b""):
+                            digest.update(chunk)
+                        seen[name] = digest.hexdigest().encode("ascii") + b"\n"
+                    else:
+                        need(item.mode == 0o644 and item.size == 65, "invalid FRP digest file")
+                        seen[name] = stream.read(65)
+    need(seen.keys() == required, "incomplete runtime payload")
+    need(all(seen[name] == seen[name + ".sha256"] for name in helpers), "FRP digest differs")
+
+
 def verify(path, env, run=skopeo):
     # BuildKit exports one outer descriptor for our single unnamed OCI image.
     # Do not silently select an entry if another exporter supplies multiple names.
@@ -143,6 +207,7 @@ def verify(path, env, run=skopeo):
             diffs = root["diff_ids"]
             need(root["type"] == "layers" and isinstance(diffs, list) and isinstance(manifest["layers"], list)
                  and len(diffs) == len(manifest["layers"]), "invalid OCI layer chain")
+            layers = []
             for layer, expected in zip(manifest["layers"], diffs):
                 entry = blob(layer)
                 key = (layer["digest"], layer["mediaType"])
@@ -152,6 +217,8 @@ def verify(path, env, run=skopeo):
                 need(actual == expected, "uncompressed layer digest mismatch")
                 remaining -= size
                 need(remaining >= 0, "oversized expanded image")
+                layers.append((entry, layer["mediaType"]))
+            verify_runtime(archive, layers, arch, config["config"])
             platforms[arch] = row["digest"]
     raw = run("inspect", "--raw", "oci-archive:" + str(path))
     need(len(raw) == selected["size"] and sha(raw) == digest, "OCI transport selected a different image")
