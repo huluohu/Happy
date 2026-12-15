@@ -302,7 +302,7 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
   const pane=()=>root.all().find(n=>n.id==="provider-alipan-open");
   const button=(label,index=0)=>pane().all().filter(n=>n.textContent===label&&n.tag==="button")[index];
   const fetch=async(url,init)=>{
-   if(url==="/api/state")return reply({sessionStamp:"owned"});
+   if(url==="/api/state")return {...reply({sessionStamp:"owned"}),url:origin+url};
    if(url===prefix+"import-target"&&mode==="detached")calls.push("stale-chooser");
    if(url===prefix+"import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
    if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
@@ -315,7 +315,7 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
    if(op==="complete"){
     if(mode==="wrong-folder")return reply({code:"cloud_storage_operation_refused"},409);
     assert.deepEqual(data,{state,code:"owned"});
-    connected=true; return reply({available:true,connected,folder,authorized:true});
+    connected=true; return {...reply({available:true,connected,folder,authorized:true,officialAlipanReadRevision:revision}),url:origin+url};
    }
    if(!connected)throw Error("not connected");
    if(op==="list")return reply({coverage:"authorized-subset",entries:[row,extra]});
@@ -353,16 +353,17 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
   await button("authorize").click();
   assert.deepEqual(nav,["https://openapi.alipan.com/oauth/authorize?state="+state]);
   const params=mode==="refused"?"error=access_denied":mode==="bad-state"?"code=owned&state=short":mode==="duplicate"?"state="+state+"&code=owned&code=twice":"state="+state+"&code=owned";
+  notice.after=node=>notice.parent.append(node);
   await vm.runInNewContext(callback,{fetch,URL,location:{href:"https://happy.example"+cb+"?"+params,pathname:cb,replace:x=>nav.push(x)},
-   history:{replaceState:(_a,_b,url)=>nav.push(url)},window:{},document:{getElementById:()=>notice}});
+   history:{replaceState:(_a,_b,url)=>nav.push(url)},window:{},document:{getElementById:()=>notice,createElement:tag=>new Element(tag)}});
   if(["refused","bad-state","duplicate","wrong-folder"].includes(mode)){
-   assert.equal(notice.textContent,"consentfail");
-   assert.deepEqual(calls,mode==="wrong-folder"?["status","status","begin","complete"]:["status","status","begin"]);
+   assert.equal(notice.textContent,mode==="wrong-folder"?"alipanReturnIdle":"consentfail");
+   assert.deepEqual(calls,mode==="wrong-folder"?["status","status","begin","complete","status"]:["status","status","begin"]);
    assert.equal(nav.at(-1),cb);return;
   }
   assert.equal(nav.at(-1),"/cloud-storage");
   await mount();
-  assert.deepEqual(calls,["status","status","begin","complete","status"]);
+  assert.deepEqual(calls,["status","status","begin","complete","status","status"]);
   await button("browse").click();
   const old=button("download");
   if(mode==="detached"||mode==="prior-receipt"){
@@ -384,7 +385,7 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
   assert.ok(pane().all().some(n=>n.textContent?.startsWith(mode==="conflict"?"importCheck":"importSuccess")));
   await button("disconnect").click();
   await old.click();
-  assert.deepEqual(calls,["status","status","begin","complete","status","list","status","download-pinned","status","import-reviewed","disconnect","status"]);
+  assert.deepEqual(calls,["status","status","begin","complete","status","status","list","status","download-pinned","status","import-reviewed","disconnect","status"]);
   assert.ok(button("authorize"));
  });
 }
@@ -488,7 +489,7 @@ for(const mode of ["ack","invalid-folder","missing-grant","lost","still-connecte
 
 test("Alipan connection checks are localized",()=>{
  const translations=fs.readFileSync(new URL("../internal/server/regional_assets/locales.js",import.meta.url),"utf8");
- for(const key of ["alipanOpenDisconnectUnknown","alipanOpenRecheck","alipanOpenStillConnected","alipanOpenPending"]){
+ for(const key of ["alipanOpenDisconnectUnknown","alipanOpenRecheck","alipanOpenStillConnected","alipanOpenPending","alipanReturnConnected","alipanReturnPending","alipanReturnIdle","alipanReturnUnknown"]){
   const labels=new Set();
   for(const locale of ["zh-Hans","zh-Hant","lzh-Hant","en","fr","eo"]){
    const window={};
@@ -857,4 +858,95 @@ for(const mode of ["original","renewed","new-pending","legacy","malformed","lost
     }else assert.ok(button("authorize"));
     assert.deepEqual(calls,expected);
   });
+}
+
+// The callback code is single-use. Local status can describe the current
+// account, but cannot retroactively confirm a lost exchange.
+for(const mode of ["ok","lost","malformed","wrong-url","redirect","accepted","refused","unreadable",
+  "replacement","folder-changed","missing-revision","pending","idle","late","canceled","wrong-owner",
+  "status-redirect","status-url","status-extra","bad-folder","session-ended","double-check","other-provider","left-before","left-after"]){
+ test("Alipan callback readback: "+mode,async()=>{
+  const provider=mode==="other-provider"?"115-open":"alipan-open";
+  const prefix="/api/cloud-storage/"+provider+"/",cb=prefix+"oauth/callback";
+  const state="s".repeat(43),code="fixture-approval",stamp="fixture-local";
+  const calls=[],nav=[],body=new Element("body"),message=new Element("p");
+  body.append(message);
+  message.after=node=>body.append(node);
+  const location={origin,pathname:cb,href:origin+cb+"?"+(mode==="canceled"?"error=access_denied":"state="+state+"&code="+code),
+    replace:dest=>nav.push(dest)};
+  const current={available:true,connected:true,authorized:true,folder:"approved",officialAlipanReadRevision:revision};
+  const idle={available:true,connected:false,folder:"approved"};
+  let release,paused=false,leave;
+  const pause=new Promise(done=>{release=done;});
+  const fetch=async(url,init)=>{
+   const reply=(value,status=200)=>({url:origin+url,status,ok:status>=200&&status<300,redirected:false,json:async()=>structuredClone(value)});
+   calls.push([url,init]);
+   if(mode==="left-before"&&url==="/api/state")leave?.();
+   if(mode==="left-after"&&url===prefix+"complete")leave?.();
+   if(url==="/api/state")return mode==="wrong-owner"?reply({},401):reply({sessionStamp:stamp});
+   if(url===prefix+"complete"){
+    if(mode==="lost")throw Error("lost");
+    if(mode==="malformed")return reply({...current,extra:true});
+    if(mode==="wrong-url")return {...reply(current),url:origin+"/other"};
+    if(mode==="redirect")return {...reply(current),redirected:true};
+    if(mode==="accepted")return reply(current,202);
+    if(mode==="refused")return reply({code:"cloud_storage_operation_refused"},409);
+    return reply(current);
+   }
+   if(url!==prefix+"status")throw Error("unexpected");
+   if(calls.length>3){
+    if(mode==="double-check"){paused=true;await pause;}
+    return reply(current);
+   }
+   if(mode==="unreadable"||mode==="double-check")throw Error("offline");
+   if(mode==="session-ended")return reply({},401);
+   if(mode==="late")message.remove();
+   if(mode==="replacement")return reply({...current,officialAlipanReadRevision:"b".repeat(64)});
+   if(mode==="folder-changed")return reply({...current,folder:"other"});
+   if(mode==="missing-revision")return reply({...idle,connected:true,authorized:true});
+   if(mode==="pending")return reply({...idle,awaiting:true});
+   if(mode==="idle")return reply(idle);
+   if(mode==="status-redirect")return {...reply(current),redirected:true};
+   if(mode==="status-url")return {...reply(current),url:origin+"/other"};
+   if(mode==="status-extra")return reply({...current,another:true});
+   if(mode==="bad-folder")return reply({...current,folder:"root"});
+   return reply(current);
+  };
+  await vm.runInNewContext(callback,{fetch,URL,location,history:{replaceState:(_a,_b,path)=>nav.push(path)},
+    window:{addEventListener:(name,fn)=>{if(name==="pagehide")leave=fn;}},document:{getElementById:()=>message,createElement:tag=>new Element(tag)}});
+  const paths=()=>calls.map(([url])=>url);
+  const check=()=>body.all().find(n=>n.tag==="button"&&n.textContent==="alipanOpenRecheck");
+  if(mode==="left-before"||mode==="left-after"){
+   assert.deepEqual(paths(),mode==="left-before"?["/api/state"]:["/api/state",prefix+"complete"]);
+   assert.deepEqual(nav,[cb]);assert.equal(check(),undefined);return;
+  }
+  if(mode==="canceled"||mode==="wrong-owner"){
+   assert.deepEqual(paths(),mode==="canceled"?[]:["/api/state"]);
+   assert.deepEqual(nav,[cb]);assert.equal(message.textContent,"consentfail");return;
+  }
+  const expected=["/api/state",prefix+"complete"];
+  if(mode!=="other-provider")expected.push(prefix+"status");
+  assert.deepEqual(paths(),expected);
+  assert.equal(calls[1][1].method,"POST");
+  assert.deepEqual(JSON.parse(calls[1][1].body),{state,code});
+  if(mode==="ok"||mode==="other-provider"){assert.deepEqual(nav,[cb,"/cloud-storage"]);return;}
+  assert.deepEqual(nav,[cb]);
+  if(mode==="late"){assert.equal(check(),undefined);return;}
+  const connected=["lost","malformed","wrong-url","redirect","accepted","refused","replacement","folder-changed"];
+  assert.equal(message.textContent,connected.includes(mode)?"alipanReturnConnected":
+    mode==="pending"?"alipanReturnPending":mode==="idle"?"alipanReturnIdle":"alipanReturnUnknown");
+  const button=check();
+  assert.ok(button?.isConnected);
+  const run=button.click();
+  if(mode==="double-check"){assert.ok(paused);await button.click();release();}
+  await run;
+  assert.deepEqual(paths(),[...expected,prefix+"status"]);
+  for(const [,init] of calls.slice(2)){
+   assert.equal(init.method||"GET","GET");assert.equal(init.body,undefined);
+   assert.equal(init.headers["X-Happy-Session"],stamp);
+   assert.equal(init.cache,"no-store");assert.equal(init.redirect,"error");
+  }
+  assert.deepEqual(nav,[cb]);
+  assert.equal(message.textContent,"alipanReturnConnected");
+ });
 }

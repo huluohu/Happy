@@ -702,6 +702,13 @@ translations["lzh-Hant"].push("阿里雲藏斷否未明，請復查。","惟查�
 translations.en.push("Could not confirm whether Alipan is disconnected. Check the connection again.","Check connection only","This session is still connected to Alipan. Review the connection before deciding whether to disconnect.");
 translations.fr.push("Impossible de confirmer la déconnexion d’Alipan. Vérifiez à nouveau la connexion.","Vérifier la connexion uniquement","Cette session est toujours connectée à Alipan. Vérifiez la connexion avant de décider de la couper.");
 translations.eo.push("Ne eblis konfirmi la malkonekton de Alipan. Kontrolu la konekton denove.","Nur kontroli la konekton","Ĉi tiu seanco ankoraŭ estas konektita al Alipan. Kontrolu la konekton antaŭ ol decidi ĉu malkonekti.");
+keys.push("alipanReturnConnected","alipanReturnPending","alipanReturnIdle","alipanReturnUnknown");
+translations["zh-Hans"].push("Happy 当前已连接阿里云盘，但无法确认是否来自这次授权。请返回网盘核对。","Happy 仍在等待阿里云盘授权。请稍后核对状态，不要重复提交。","Happy 当前未连接阿里云盘。这次授权结果未确认。","暂时无法核对阿里云盘连接，请稍后只查状态。");
+translations["zh-Hant"].push("Happy 目前已連接阿里雲盤，但無法確認是否來自這次授權。請返回網盤核對。","Happy 仍在等待阿里雲盤授權。請稍後核對狀態，不要重複提交。","Happy 目前未連接阿里雲盤。這次授權結果未確認。","暫時無法核對阿里雲盤連線，請稍後只查狀態。");
+translations["lzh-Hant"].push("阿里雲藏今已通，未可知是否由此授權。請返雲藏察之。","尚候阿里雲藏授權，稍後復察，勿重送。","阿里雲藏今未通，此番授權之果未明。","阿里雲藏通否未明，稍後惟查其況。");
+translations.en.push("Happy is connected to Alipan, but this authorization could not be confirmed. Return to cloud storage to check.","Happy is still waiting for Alipan authorization. Check again later without resubmitting.","Happy is not connected to Alipan. This authorization could not be confirmed.","Alipan status is unavailable. Check the connection again later.");
+translations.fr.push("Happy est connecté à Alipan, sans confirmation de cette autorisation. Vérifiez la connexion dans le stockage en ligne.","Happy attend encore l’autorisation Alipan. Vérifiez plus tard sans renvoyer la demande.","Happy n’est pas connecté à Alipan. Cette autorisation n’a pas été confirmée.","État d’Alipan indisponible. Vérifiez la connexion plus tard.");
+translations.eo.push("Happy estas konektita al Alipan, sed ĉi tiu rajtigo ne estas konfirmita. Kontrolu en la nuba konservejo.","Happy ankoraŭ atendas rajtigon de Alipan. Kontrolu poste sen resendo.","Happy ne estas konektita al Alipan. Ĉi tiu rajtigo ne estas konfirmita.","La stato de Alipan ne haveblas. Kontrolu la konekton poste.");
 keys.push("alipanOpenPending");
 translations["zh-Hans"].push("授权正在进行。请在原页面完成。若已取消，请在发起授权 5 分钟后核对状态，再重新授权。");
 translations["zh-Hant"].push("授權進行中。請在原頁面完成。若已取消，請在發起授權 5 分鐘後核對狀態，再重新授權。");
