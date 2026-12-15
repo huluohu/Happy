@@ -39,6 +39,16 @@ class Hub(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 app["selection"](IMAGE, "amd64", PROJECT, invalid)
 
+    def test_publisher_compatible_names_keep_the_exact_index_reference(self):
+        for name in ("happy--home", "happy__home", "happy---home"):
+            reference = IMAGE.replace("/happy@", "/"+name+"@")
+            with self.subTest(reference=reference):
+                _, settings = app["selection"](reference, "arm64", PROJECT, MEDIA)
+                self.assertEqual(settings["HAPPY_HUB_IMAGE"], reference)
+        for name in ("happy___home", "happy-__home", "happy..home", "extra/happy", "x"*248):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                app["selection"](IMAGE.replace("/happy@", "/"+name+"@"), "amd64", PROJECT, MEDIA)
+
     def test_index_is_approved_raw_bytes_and_both_platforms(self):
         verify = app["verify_index"]
         verify(PAYLOAD, IMAGE.split("@")[1])

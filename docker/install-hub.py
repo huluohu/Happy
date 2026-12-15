@@ -43,7 +43,10 @@ ln -T -- "$tmp" /var/lib/happy/password-policy.json
 
 
 def selection(image, arch, project, media):
-    need(re.fullmatch(r"docker\.io/[a-z0-9]+(?:[-_][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*@sha256:[0-9a-f]{64}", image)
+    repository = image.removeprefix("docker.io/").partition("@")[0]
+    # Match the registry path component accepted by the release publisher.
+    need(len(repository) <= 255 and re.fullmatch(
+         r"docker\.io/[a-z0-9]+(?:[-_][a-z0-9]+)*/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*@sha256:[0-9a-f]{64}", image)
          and arch in ("amd64", "arm64") and storage["PROJECT"].fullmatch(project), "invalid_selection")
     need(media.startswith("/") and not media.startswith("//") and media not in ("/", "/dev/null")
          and os.path.normpath(media) == media and not any(c in media for c in ',":\n\r\0'), "invalid_directory")

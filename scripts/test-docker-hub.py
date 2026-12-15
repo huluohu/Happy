@@ -207,6 +207,20 @@ class Release(unittest.TestCase):
                 hub["publish"](self.path, {**self.env, key:value}, self.transport)
         self.assertEqual(self.calls, [])
 
+    def test_registry_repository_separators_keep_the_exact_planned_target(self):
+        for target in ("org/happy--home", "org/happy__home", "org/happy---home"):
+            with self.subTest(target=target):
+                self.assertEqual(hub["repository"](target), target)
+                self.assertEqual(hub["validate"](dict(self.env, HUB_REPOSITORY=target, PLANNED_HUB=target)),
+                                 "docker.io/"+target+":"+self.env["VERSION"])
+                with self.assertRaises(ValueError):
+                    hub["validate"](dict(self.env, HUB_REPOSITORY=target, PLANNED_HUB="org/happy"))
+        for target in ("org/happy___home", "org/happy-__home", "org/happy..home", "org//happy",
+                       "docker.io/org/happy", "org/happy:stable", "org/happy@sha256:"+"a"*64, "org/"+"a"*252):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                hub["repository"](target)
+        self.assertEqual(self.calls, [])
+
     def test_one_exact_safe_artifact_id_only(self):
         for bad in ("", "0", "01", "5,6", "2.0", "12x", "1\n", "-1", " 7", "９", "9007199254740992"):
             with self.subTest(value=bad), self.assertRaises(ValueError):

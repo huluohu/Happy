@@ -28,7 +28,9 @@ def need(ok, message):
 
 
 def repository(target):
-    need(len(target) <= 255 and re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*", target),
+    # Distribution name components allow one dot, one or two underscores, or a run of dashes.
+    need(len(target) <= 255 and re.fullmatch(
+         r"[a-z0-9]+(?:[-_][a-z0-9]+)*/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*", target),
          "set DOCKERHUB_REPOSITORY to a Docker Hub namespace/repository")
     return target
 
