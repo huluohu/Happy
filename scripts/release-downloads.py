@@ -390,7 +390,8 @@ def check_dsm(path, pin, identity, arch, binary, status):
         versioned, lifecycle = spk.predecessor_lifecycle(content, doc)
         require(versioned and lifecycle == spk.pinned(spk.regular_at(
             directory/"lifecycle.py", None, spk.META.MAX_INPUT)), "Expected current DSM lifecycle")
-        spk.validate_payload(content["package.tgz"][1], doc, generated_lifecycle=lifecycle)
+        spk.validate_payload(content["package.tgz"][1], doc, generated_lifecycle=lifecycle,
+                             current_maintenance=stage["current_maintenance_pins"]())
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError,
             OverflowError, tarfile.TarError, EOFError, zlib.error) as exc:
         raise ValueError("Unverified DSM handoff: "+arch) from exc

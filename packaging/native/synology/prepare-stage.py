@@ -40,13 +40,22 @@ READBACK = ("scripts/export-dsm-folder-copy.py", "scripts/verify-native-folder-c
             "docker/restore-cold-volume.py", "docker/stage-cold-restore.py", "docker/verify-cold-backup.py")
 
 
+SETUP_TOOLS = ("import-password-policy.py", "import-management-tls.py", "configure-launch.py")
+
+
+def current_maintenance_pins():
+    return {"share/happy/maintenance/"+name: SPK.pinned(SPK.regular_at(
+        Path(__file__).with_name(name), None, SPK.META.MAX_INPUT))
+        for name in ("lifecycle.py", "backup-pair.py", *SETUP_TOOLS)}
+
+
 def payload(product, review, code, backup, *, stage_readback=False):
     source = encode(dict(revision=review["revision"], tree=review["tree"], sha256=review["binarySHA256"]))
     # These manual commands use the same sibling lifecycle.py as the backup
     # tool. They are ordinary payload files, never DSM lifecycle callbacks.
     setup = tuple(("share/happy/maintenance/"+name, 0o644,
                    SPK.regular_at(Path(__file__).with_name(name), None, SPK.META.MAX_INPUT))
-                  for name in ("import-password-policy.py", "import-management-tls.py", "configure-launch.py"))
+                  for name in SETUP_TOOLS)
     extra = ()
     if stage_readback:
         root = Path(__file__).resolve().parents[3]

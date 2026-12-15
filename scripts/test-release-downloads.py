@@ -650,6 +650,58 @@ class Release(unittest.TestCase):
                     for p, data in original.items():
                         p.write_bytes(data)
 
+    def test_dsm_requires_the_current_maintenance_tools_after_transport(self):
+        # Rehash the altered inner tar, SPK and approval. The current source
+        # still independently determines which maintenance tools may ship.
+        import gzip
+        import io
+        import tarfile
+
+        spk = self.stage["SPK"]
+        status = m["record"](self.nas/"nas-status.json")
+        helper = "share/happy/maintenance/configure-launch.py"
+        backup = "share/happy/maintenance/backup-pair.py"
+        for arch in ("amd64", "arm64"):
+            name = m["nas_groups"](self.tag,22)["dsm"][arch]
+            path = self.nas/name
+            original = path.read_bytes()
+            approved = status["reviews"]["dsm"][arch]
+            m["check_dsm"](path, m["sha"](path), self.identity, arch, self.products[arch], status)
+            for fault in ("missing", "missing_backup", "bytes", "mode", "owner"):
+                with self.subTest(arch=arch, fault=fault):
+                    try:
+                        files = spk.read_pinned_archive(path, m["sha"](path), generated=True)
+                        inner = io.BytesIO()
+                        with tarfile.open(fileobj=io.BytesIO(files["package.tgz"][1]), mode="r:gz") as src, \
+                             tarfile.open(fileobj=inner, mode="w", format=tarfile.USTAR_FORMAT) as out:
+                            for member in src:
+                                payload = src.extractfile(member).read() if member.isreg() else None
+                                if fault == "missing_backup" and member.name == backup:
+                                    continue
+                                if member.name == helper:
+                                    if fault == "missing":
+                                        continue
+                                    if fault == "bytes":
+                                        payload += b"\n"
+                                        member.size = len(payload)
+                                    elif fault == "mode":
+                                        member.mode = 0o755
+                                    elif fault == "owner":
+                                        member.uid = 1234
+                                out.addfile(member, io.BytesIO(payload) if payload is not None else None)
+                        files["package.tgz"] = (0o644, gzip.compress(inner.getvalue(), mtime=0))
+                        doc = dict(approved["proposal"], files={k:spk.pinned(raw) for k, (_,raw) in files.items()})
+                        _, lifecycle = spk.predecessor_lifecycle(files, doc)
+                        spk.validate_payload(files["package.tgz"][1], doc, generated_lifecycle=lifecycle)
+                        status["reviews"]["dsm"][arch] = dict(proposal=doc, sha256=spk.pinned(self.stage["encode"](doc)))
+                        with path.open("wb") as output:
+                            spk.write_envelope(output, files)
+                        with self.assertRaisesRegex(ValueError, "Unverified DSM handoff"):
+                            m["check_dsm"](path, m["sha"](path), self.identity, arch, self.products[arch], status)
+                    finally:
+                        path.write_bytes(original)
+                        status["reviews"]["dsm"][arch] = approved
+
     def test_dry_run_requires_dsm_proposals_only_when_packaged(self):
         router = self.router/"openwrt.json"
         router.write_text(json.dumps(dict(m["record"](router), signed=False)))
