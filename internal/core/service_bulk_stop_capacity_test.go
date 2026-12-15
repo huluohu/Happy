@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -35,9 +37,17 @@ func TestBulkStopActual128ReservedTransitions(t *testing.T) {
 	}
 	seed.Version = 128
 	seed.AppliedVersion = 128
-	seed.Snapshots = nil
-	for i := 0; i < 128; i++ {
-		seed.Snapshots = append(seed.Snapshots, ConfigSnapshot{Version: uint64(i), Services: append([]Spec(nil), seed.Services...)})
+	// Occupy every ordinary slot, preserving a full-width image at the
+	// reserve boundary. Earlier synthetic history need not repeat all 128
+	// services on each write to exercise the live reserved transitions.
+	seed.Snapshots = []ConfigSnapshot{{Version: 0, Services: []Spec{}}}
+	for i := 1; i < 127; i++ {
+		seed.Snapshots = append(seed.Snapshots, ConfigSnapshot{Version: uint64(i), Services: []Spec{copySpec(seed.Services[i-1])}})
+	}
+	seed.Snapshots = append(seed.Snapshots, ConfigSnapshot{Version: 127, Services: append([]Spec(nil), seed.Services...)})
+	ordinary, e := json.Marshal(seed.Snapshots)
+	if e != nil {
+		t.Fatal(e)
 	}
 	if e := save(path, seed); e != nil {
 		t.Fatal(e)
@@ -107,7 +117,7 @@ func TestBulkStopActual128ReservedTransitions(t *testing.T) {
 		}
 	}
 	t.Logf("actual128 terminal=%s completed=%d elapsed=%s", status.State, status.ExpectedVersion-128, time.Since(started))
-	if status.State != "completed" || status.ExpectedVersion != 256 {
+	if status.State != "completed" || status.ExpectedVersion != 256 || len(status.Items) != 128 {
 		t.Fatal("128 batch did not fully complete; deadline/partial is not a pass", status.State, status.ExpectedVersion)
 	}
 	g.mu.Lock()
@@ -121,7 +131,11 @@ func TestBulkStopActual128ReservedTransitions(t *testing.T) {
 			t.Fatal("still enabled")
 		}
 	}
+	retained, e := json.Marshal(g.state.Snapshots[:128])
 	g.mu.Unlock()
+	if e != nil || !bytes.Equal(retained, ordinary) {
+		t.Fatal("reserved worker changed ordinary history", e)
+	}
 	for _, s := range seed.Services {
 		capacityStopAssertClosed(t, s.Listen)
 	}
@@ -132,7 +146,38 @@ func TestBulkStopActual128ReservedTransitions(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer reopened.Close()
-	if !configurationHistoryValid(reopened.state) || reopened.state.Version != 256 {
-		t.Fatal("full chain not durable")
+	reopened.mu.Lock()
+	defer reopened.mu.Unlock()
+	if !configurationHistoryValid(reopened.state) || reopened.state.Version != 256 ||
+		len(reopened.state.Snapshots) != 256 || len(reopened.state.Snapshots[128].Services) != 128 ||
+		len(reopened.state.Jobs) != 128 || len(reopened.state.Keys) != 128 || len(reopened.forwards) != 0 ||
+		len(reopened.bulkStops) != 0 {
+		t.Fatal("full chain not durable or work resumed after restart")
+	}
+	retained, e = json.Marshal(reopened.state.Snapshots[:128])
+	if e != nil || !bytes.Equal(retained, ordinary) {
+		t.Fatal("cold reopen changed ordinary history", e)
+	}
+	for i, item := range status.Items {
+		j := reopened.state.Jobs[i]
+		if item.State != "succeeded" || item.Name != names[i] || item.Version != uint64(129+i) ||
+			item.JobID == "" || j.ID != item.JobID || j.PlanID != item.ChildPlanID ||
+			j.Service != item.Name || j.Version != item.Version || j.Status != "succeeded" ||
+			reopened.state.Keys[j.Actor+":"+j.Key] != j.ID {
+			t.Fatal("missing exact durable child receipt", i)
+		}
+	}
+	// Still check the old dense history shape and byte ceiling once. This
+	// detached read-only model neither changes disk nor replaces any live stop.
+	dense := reopened.state
+	dense.Snapshots = append([]ConfigSnapshot(nil), dense.Snapshots...)
+	for i := 0; i < 127; i++ {
+		dense.Snapshots[i].Services = seed.Services
+	}
+	if !configurationHistoryValid(dense) {
+		t.Fatal("dense ordinary history at the full reserve boundary is invalid")
+	}
+	if e = stateCapacity(dense); e != nil {
+		t.Fatal("dense ordinary history no longer fits at the full reserve boundary", e)
 	}
 }
