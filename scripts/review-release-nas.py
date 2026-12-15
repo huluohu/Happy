@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Extract only unapproved DSM reviews and icons from matched offline CI artifacts."""
+import argparse
+import base64
+import gzip
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import stat
+import struct
+import tarfile
+import tempfile
+import zlib
+
+HERE = Path(__file__).resolve().parent
+builder = runpy.run_path(str(HERE/"build-release-nas.py"))
+release = runpy.run_path(str(HERE/"release-downloads.py"))
+stage = runpy.run_path(str(builder["NATIVE"]/"synology/prepare-stage.py"))
+native, spk, icons, dsm = builder["native"], stage["SPK"], builder["ICON_SIZES"], builder["DSM"]
+need, parse = spk.need, native["parse_closed_json"]
+
+
+def verify_archive(raw, arch, source, binary):
+    # No extraction, no execution, and no producer path lookups.
+    seen, manifest = set(), None
+    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+        bounded = spk.Expanded(stream)
+        with tarfile.open(fileobj=bounded, mode="r|") as archive:
+            for member in archive:
+                need(len(seen) < 1024 and member.name not in seen and member.isreg()
+                     and not member.issparse() and not member.pax_headers, "unexpected native archive entry")
+                seen.add(member.name)
+                if member.name == "manifest.json":
+                    need(0 < member.size <= 256 << 10, "native manifest too large")
+                    with archive.extractfile(member) as file:
+                        manifest = parse(file.read())
+                if member.name == "happy":
+                    need(member.mode == 0o755 and 64 <= member.size <= 64 << 20, "invalid native product")
+                    with archive.extractfile(member) as file:
+                        data = file.read()
+                    need(data[:7] == b"\x7fELF\x02\x01\x01" and len(data) == member.size
+                         and struct.unpack_from("<HHI", data, 16) == (2, spk.MACHINES[arch], 1)
+                         and struct.unpack_from("<H", data, 52)[0] == 64
+                         and spk.pinned(data) == binary, "wrong native product or architecture")
+                    spk.META.check_loadable_entry(data[:64], len(data), lambda n, pos: data[pos:pos+n])
+        while block := bounded.read(65536):
+            need(not block.strip(b"\0"), "unexpected native archive tail")
+    need("happy" in seen and manifest and manifest["format"] == "happy-native-linux-v1"
+         and manifest["os"] == "linux" and manifest["arch"] == arch
+         and all(manifest[k] == source[k] for k in ("sourceCommit", "sourceTree"))
+         and [m["sha256"] for m in manifest["files"] if m["path"] == "happy"] == [binary],
+         "native archive source, platform or product differs")
+
+
+def write(path, raw):
+    with path.open("xb") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(raw)
+
+
+def review(args):
+    tag, output = args.version, args.output
+    version = release["numeric"](tag)
+    source = native["source_identity"]()
+    for path in (args.desktop, args.nas, output.parent):
+        need(path.is_absolute() and path.resolve(strict=True) == path and path.is_dir()
+             and path.stat().st_uid == os.geteuid() and not path.stat().st_mode & 0o022,
+             "expected canonical private input and output directories")
+    need(output.name not in ("", ".", "..") and not os.path.lexists(output)
+         and stat.S_IMODE(output.parent.stat().st_mode) == 0o700
+         and not output.is_relative_to(builder["ROOT"])
+         and not any(output.is_relative_to(p) for p in (args.desktop, args.nas)), "choose a new private output")
+    observed = {}
+
+    def read(path, limit=4 << 20):
+        data, observed[path] = spk.META.read_bounded(None, path, maximum=limit)
+        return data
+
+    status = parse(read(args.nas/"nas-status.json"))
+    desktop = parse(read(args.desktop/"desktop.json"))
+    products = desktop["products"]
+    serial = status["dsmBuild"]
+    need(status["format"] == "happy-nas-release-v1" and status["version"] == desktop["version"] == tag
+         and status["source"] == desktop["sourceCommit"] == source["sourceCommit"]
+         and status["tree"] == desktop["sourceTree"] == source["sourceTree"]
+         and status["binaries"] == products and set(products) == set(dsm) and len(set(products.values())) == 2
+         and type(serial) is int and 0 < serial < 2**31, "NAS and desktop identity mismatch")
+    proposals = status["reviews"]
+    need(set(proposals["dsm"]) == set(dsm) and set(status["reviewPNGs"]) == set(icons),
+         "expected both DSM proposals and exactly four preview PNGs")
+    result = dict(version=tag, source=status["source"], dsmBuild=serial, dsm={}, fnos={})
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        pending = Path(tmp)/"review"
+        pending.mkdir(mode=0o700)
+        image_pins = {}
+        for name, size in icons.items():
+            text = status["reviewPNGs"][name]
+            need(type(text) is str and 0 < len(text) <= 4*((builder["ICON_LIMIT"]+2)//3), "oversized preview")
+            data = base64.b64decode(text, validate=True)
+            need(len(data) <= builder["ICON_LIMIT"], "oversized PNG")
+            builder["PNG"]["validate"](data, size)
+            image_pins[name] = spk.pinned(data)
+            write(pending/name, data)
+        need(image_pins["ICON_256.PNG"] == image_pins["PACKAGE_ICON_256.PNG"], "256px icons differ")
+        for arch, target in dsm.items():
+            name = f"happy-native-{tag}-linux-{arch}.tar.gz"
+            raw = read(args.desktop/name, 128 << 20)
+            need(spk.pinned(raw) == desktop["files"][name], "native archive digest differs")
+            verify_archive(raw, arch, source, products[arch])
+            del raw
+            item = proposals["dsm"][arch]
+            path = pending/(arch+"-review.json")
+            write(path, stage["encode"](item["proposal"]))
+            doc = spk.review_input(path, item["sha256"])
+            need(doc["version"] == f"{version}-{serial}" and doc["minimumDSM"] == "7.0-40314"
+                 and doc["revision"] == status["source"] and doc["tree"] == status["tree"]
+                 and doc["elfArch"] == arch and doc["dsmArch"] == target and doc["binarySHA256"] == products[arch]
+                 and all(doc["files"][key] == image_pins[key] for key in spk.ICONS), "DSM review mismatch")
+            result["dsm"][arch] = item["sha256"]
+        result["fnos"] = dict(small=image_pins["ICON.PNG"], large=image_pins["ICON_256.PNG"],
+                              archive=desktop["files"][f"happy-native-{tag}-linux-amd64.tar.gz"])
+        need(proposals["fnos"] == result["fnos"], "fnOS review inputs differ")
+        need(native["source_identity"]() == source and
+             all(path.resolve(strict=True) == path and spk.META.stamp(path.lstat()) == original
+                 for path, original in observed.items()), "source or inputs replaced during review")
+        stage["publish"](pending, output)
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--version", required=True)
+    for role in ("nas", "desktop", "output"):
+        parser.add_argument("--"+role, required=True, type=Path)
+    try:
+        print(json.dumps({"unapproved": review(parser.parse_args())}, indent=2))
+    except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, zlib.error) as exc:
+        parser.exit(1, f"NAS review refused: {exc}\n")

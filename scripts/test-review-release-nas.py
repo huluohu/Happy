@@ -1,0 +1,157 @@
+"""Offline fixtures only. No credentials, network, vendor binary or release."""
+import argparse
+import io
+import json
+from pathlib import Path
+import runpy
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from PIL import Image
+
+tool = runpy.run_path(str(Path(__file__).with_name("review-release-nas.py")))
+sha = tool["spk"].pinned
+review = tool["review"]
+inert_elf = runpy.run_path(str(tool["builder"]["NATIVE"]/"synology/tests/test_source_pair.py"))["product"]
+source = dict(sourceCommit="1"*40, sourceTree="2"*40)
+tag = "v1.2.3"
+
+
+class TestNASReview(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.dest = root/"review"
+        self.nas, self.desktop, icons = root/"nas", root/"desktop", root/"icons"
+        for directory in self.nas, self.desktop, icons:
+            directory.mkdir()
+        for name, size in tool["icons"].items():
+            image = Image.new("RGBA", (size, size))
+            image.putpixel((0, 0), (1, 2, 3, 255))
+            image.save(icons/name)
+        products, archives, reviews = {}, {}, {}
+        for arch, target in tool["dsm"].items():
+            elf = inert_elf(tool["spk"].MACHINES[arch], 4)
+            products[arch] = sha(elf)
+            path = self.desktop/f"happy-native-{tag}-linux-{arch}.tar.gz"
+            with tarfile.open(path, "w:gz") as tar:
+                for name, data in (("manifest.json", json.dumps(dict(**source, os="linux", arch=arch,
+                              format="happy-native-linux-v1", files=[dict(path="happy", sha256=sha(elf))])).encode()),
+                                   ("happy", elf)):
+                    header = tarfile.TarInfo(name)
+                    header.mode = 0o755 if name == "happy" else 0o644
+                    header.size = len(data)
+                    tar.addfile(header, io.BytesIO(data))
+            archives[path.name] = sha(path.read_bytes())
+            product = root/(arch+"-fixture")
+            product.write_bytes(elf)
+            product.chmod(0o755)
+            proposal = tool["stage"]["prepare"](argparse.Namespace(
+                binary=product, binary_sha256=products[arch], icons=icons, output=root/arch,
+                version="1.2.3-9", dsm_arch=target, minimum_dsm="7.0-40314",
+                revision=source["sourceCommit"], tree=source["sourceTree"]))
+            reviews[arch] = dict(proposal=proposal, sha256=sha(tool["stage"]["encode"](proposal)))
+        fnos = dict(small=sha((icons/"ICON.PNG").read_bytes()), large=sha((icons/"ICON_256.PNG").read_bytes()),
+                    archive=archives[f"happy-native-{tag}-linux-amd64.tar.gz"])
+        self.status = dict(format="happy-nas-release-v1", version=tag, dsmBuild=9, source=source["sourceCommit"],
+                           tree=source["sourceTree"], binaries=products, reviews=dict(dsm=reviews, fnos=fnos),
+                           reviewPNGs=tool["builder"]["review_pngs"](icons))
+        self.base = dict(**source, version=tag, products=products, files=archives)
+        self.args = argparse.Namespace(version=tag, desktop=self.desktop, nas=self.nas, output=self.dest)
+
+    def run_review(self):
+        (self.nas/"nas-status.json").write_text(json.dumps(self.status))
+        (self.desktop/"desktop.json").write_text(json.dumps(self.base))
+        with patch.dict(tool["native"], {"source_identity": lambda: source}):
+            return review(self.args)
+
+    def test_roundtrip(self):
+        result = self.run_review()
+        self.assertEqual(result["fnos"], self.status["reviews"]["fnos"])
+        self.assertNotIn("allowUnsigned", result["fnos"])
+        self.assertNotIn("qnap", result)
+        # Test the workflow's real variable parser only; never fetch or approve.
+        with self.assertRaises(ValueError):
+            tool["builder"]["approvals"](json.dumps(result), tag, source)
+        example = dict(result, fnos=dict(result["fnos"], allowUnsigned=True,
+                                         fnpackURL="https://developer.fnnas.com/fixture"))
+        self.assertEqual(tool["builder"]["approvals"](json.dumps(example), tag, source), example)
+        self.assertEqual(set(p.name for p in self.dest.iterdir()), {*tool["icons"], "amd64-review.json", "arm64-review.json"})
+        for arch in tool["dsm"]:
+            self.assertEqual(sha((self.dest/(arch+"-review.json")).read_bytes()), result["dsm"][arch])
+        with self.assertRaises((OSError, ValueError)):
+            self.run_review()
+
+    def test_rejects_changed_input_during_review(self):
+        original = tool["verify_archive"]
+        def replace(*args):
+            original(*args)
+            path = self.nas/"nas-status.json"
+            path.rename(self.nas/"old")
+            path.write_bytes((self.nas/"old").read_bytes())
+        with patch.dict(review.__globals__, {"verify_archive": replace}), self.assertRaises((ValueError, OSError)):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+
+    def test_rejects_oversized_png(self):
+        self.status["reviewPNGs"]["ICON.PNG"] = "AAAA" * 45000
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+
+    def test_rejects_replacement(self):
+        self.status["reviewPNGs"]["ICON.PNG"] = self.status["reviewPNGs"]["ICON_256.PNG"]
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+
+    def test_rejects_extra_path(self):
+        self.status["reviewPNGs"]["../untrusted"] = "AAAA"
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+
+    def test_rejects_stale_source(self):
+        self.status["source"] = "a"*40
+        with self.assertRaises(ValueError):
+            self.run_review()
+
+    def test_rejects_changed_review(self):
+        self.status["reviews"]["dsm"]["amd64"]["proposal"]["files"]["INFO"] = "9"*64
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+
+    def test_rejects_mismatched_fnos_digest(self):
+        self.status["reviews"]["fnos"]["small"] = "9"*64
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+
+    def test_rejects_archive_swap_even_with_changed_outer_hash(self):
+        arm = self.desktop/f"happy-native-{tag}-linux-arm64.tar.gz"
+        arm.write_bytes((self.desktop/arm.name.replace("arm64", "amd64")).read_bytes())
+        self.base["files"][arm.name] = sha(arm.read_bytes())
+        with self.assertRaises(ValueError):
+            self.run_review()
+
+    def test_rejects_symlink(self):
+        archive = next(self.desktop.glob("*.tar.gz"))
+        archive.rename(self.desktop/"moved")
+        archive.symlink_to(self.desktop/"moved")
+        with self.assertRaises((ValueError, OSError)):
+            self.run_review()
+
+    def test_rejects_noncanonical_directory(self):
+        link = self.nas.parent/"alias"
+        link.symlink_to(self.desktop)
+        self.args.desktop = link
+        with self.assertRaises((ValueError, OSError)):
+            self.run_review()
+
+
+if __name__ == "__main__":
+    unittest.main()

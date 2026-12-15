@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build NAS assets from this checkout's verified native products. Never sign or upload."""
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,23 @@ QNAP = {"amd64": "x86_64", "arm64": "arm_64"}
 QDK_URL = "https://github.com/qnap-dev/QDK/releases/download/v2.5.4/qdk_2.5.4_amd64.deb"
 FNPACK = runpy.run_path(str(NATIVE / "fnos/build-fpk.py"))["FNPACK"]
 QDK = runpy.run_path(str(NATIVE / "qnap/prepare-qdk-project.py"))
+
+
+PNG = runpy.run_path(str(ROOT/"scripts/prepare-nas-icons.py"))
+ICON_SIZES = {name: size for size, names in PNG["SIZES"].items() for name in names}
+ICON_LIMIT = 128 << 10
+bounded = runpy.run_path(str(NATIVE/"synology/build-input-preflight.py"))["read_bounded"]
+
+
+def review_pngs(directory):
+    # Only the four known, locally rendered PNGs. No file glob, review URL
+    # or external lifecycle input may contribute bytes to this section.
+    result = {}
+    for name, size in ICON_SIZES.items():
+        raw, _ = bounded(None, directory/name, maximum=ICON_LIMIT)
+        PNG["validate"](raw, size)
+        result[name] = base64.b64encode(raw).decode("ascii")
+    return result
 
 
 def approvals(raw, tag, source):
@@ -207,6 +225,8 @@ def main(args):
         icons = work/"icons"
         subprocess.run(["/usr/bin/python3", "-IB", ROOT/"scripts/prepare-nas-icons.py", icons], check=True)
         report = assemble(tag, work, source, pins, config, icons, output, args.publish)
+        if not args.publish:
+            report["reviewPNGs"] = review_pngs(icons)
     need(native["source_identity"]() == source and set(os.listdir(output)) == set(report["artifacts"]),
          "unexpected source or NAS output change")
     with (output/"nas-status.json").open("x", encoding="utf-8") as file:
