@@ -2425,3 +2425,58 @@ test("accepted-only stop of a single managed client remains unconfirmed even if 
     b.app.unmount();
   }
 });
+
+test("default unnamed client reviews only B's two endpoints before stopping it", async (t) => {
+  for (const role of ["visitor", "connector"] as const) {
+    await t.test(role, async () => {
+      const posts: string[] = [];
+      let bLocal = 18004;
+      const fetcher: typeof fetch = async (url, init) => {
+        const path = String(url);
+        const secondary = path.endsWith("-secondary");
+        const local = secondary ? bLocal : 18002;
+        const stop = init?.method === "POST";
+        if (stop) {
+          posts.push(path);
+          assert.deepEqual(JSON.parse(String(init.body)), {
+            action: "stop", revision: rev1, confirm: true,
+          });
+        }
+        return Response.json({
+          state: stop ? "stopped" : "running",
+          revision: stop ? rev2 : rev1,
+          ...(stop ? { stoppedFromRevision: rev1 } : {}),
+          relayIP: "127.0.0.1",
+          relayPort: secondary ? 18003 : 18001,
+          ...(role === "visitor" ? { visitorPort: local } : { targetPort: local }),
+        });
+      };
+      const a = mount(role, fetcher);
+      const b = mount(`${role}-secondary`, fetcher);
+      try {
+        await flush();
+        await b.click("stop");
+        const scope = readText(b.get("action-scope"));
+        assert.match(scope, / B.*127\.0\.0\.1:18003.*127\.0\.0\.1:18004/s);
+        assert.doesNotMatch(scope, /18001|18002/);
+        bLocal = 18005;
+        await b.click("confirm");
+        assert.deepEqual(posts, []);
+        assert.ok(!b.get("confirm"));
+        await b.click("stop");
+        assert.match(readText(b.get("action-scope")), /127\.0\.0\.1:18005/);
+        await b.click("confirm");
+        assert.deepEqual(posts, [`/api/frp-peer/${role}-secondary`]);
+        assert.equal(a.get("state")?.props["data-state"], "running");
+        assert.equal(b.get("state")?.props["data-state"], "stopped");
+        assert.ok(!b.get("outcome"));
+        await b.click("start");
+        assert.match(readText(b.get("action-scope")), / B.*127\.0\.0\.1:18003.*127\.0\.0\.1:18005/s);
+        assert.equal(posts.length, 1);
+      } finally {
+        a.app.unmount();
+        b.app.unmount();
+      }
+    });
+  }
+});

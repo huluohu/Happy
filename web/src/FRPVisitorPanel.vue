@@ -1764,7 +1764,7 @@ async function change(action: FRPOperatorAction) {
         <p
           v-else-if="
             !isRelay &&
-            (view.serviceName || view.namedTLSHost) &&
+            (view.serviceName || view.namedTLSHost || (view.relayIP && view.relayPort)) &&
             (pending === 'start' || pending === 'stop')
           "
           :id="prefix + '-action-scope'"
