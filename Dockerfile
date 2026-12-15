@@ -8,7 +8,7 @@ COPY internal/core/service_bulk_stop.go /build/internal/core/service_bulk_stop.g
 COPY internal/server/oidc_callback_page.go /build/internal/server/oidc_callback_page.go
 RUN npm run lint && npm run typecheck && npm run test:product && npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS toolchain
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS toolchain
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /build
 

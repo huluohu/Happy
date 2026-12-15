@@ -56,7 +56,7 @@ def produce(version, temp):
                           GOPROXY="https://proxy.golang.org",GOSUMDB="sum.golang.org",
                           GOVCS="*:off",GOAUTH="off",GOPRIVATE="",GONOPROXY="",GONOSUMDB="",
                           GOINSECURE="",GOTELEMETRY="off",GOMODCACHE=str(work/"modules"))
-        need(subprocess.check_output(["go","env","GOVERSION"]).strip() == b"go1.27.4","Wrong Go")
+        need(subprocess.check_output(["go","env","GOVERSION"]).strip() == b"go1.27.5","Wrong Go")
         archive = download(work)
         source,_ = pair["stage"](archive,work)
         for arch in release["ARCHES"]:

@@ -82,7 +82,7 @@ function dependencyInputs(cwd, commit, buildPlatform) {
   };
   const bases = {
     frontend:image(/^FROM --platform=\$BUILDPLATFORM (node:24-bookworm-slim@sha256:[a-f0-9]{64}) AS frontend$/gm),
-    toolchain:image(/^FROM --platform=\$BUILDPLATFORM (golang:1\.27\.4-bookworm@sha256:[a-f0-9]{64}) AS toolchain$/gm),
+    toolchain:image(/^FROM --platform=\$BUILDPLATFORM (golang:1\.27\.5-bookworm@sha256:[a-f0-9]{64}) AS toolchain$/gm),
     runtime:image(/^FROM (debian:trixie-slim@sha256:[a-f0-9]{64})$/gm),
   };
   check(recipe.startsWith("ARG HAPPY_PRODUCT_STAGE=source-product\n"));
@@ -119,7 +119,7 @@ function dependencyInputs(cwd, commit, buildPlatform) {
   const local = [], modules = [], replacements = new Set();
   let block = false;
   for (const line of mod.split("\n")) {
-    if (!line || line === "module happy.local/happy" || line === "go 1.27.4") continue;
+    if (!line || line === "module happy.local/happy" || line === "go 1.27.5") continue;
     if (line === "require (") { check(!block); block=true; continue; }
     if (line === ")") { check(block); block=false; continue; }
     if (!block) {
@@ -509,7 +509,7 @@ function verifyReport(raw, arch, commit, selectionSHA256, expected) {
     schema:"happy-docker-source-evidence/v2", target:"linux/"+arch, happySHA256,
     frontend:{node,builderArch,lockSHA256:expected.lock,
       installed:installed.map(({path,version,integrity})=>({path,version,integrity}))},
-    go:{version:"go1.27.4",modSHA256:expected.mod,sumSHA256:expected.sum,linked},
+    go:{version:"go1.27.5",modSHA256:expected.mod,sumSHA256:expected.sum,linked},
     frp:{source:"https://github.com/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_"+arch+".tar.gz",
       archivePinSHA256:pin.archive, installerSHA256:expected.installer, frpcSHA256:pin.frpc, frpsSHA256:pin.frps,
       licenseSHA256:"c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"},

@@ -15,7 +15,7 @@ function fixture(arch) {
   const [, archive, frpc, frps] = native.match(new RegExp('"' + arch + '": \\(\\s*"(\\w+)",\\s*\\d+,\\s*"(\\w+)",\\s*"(\\w+)"'));
   const local = {"github.com/fclairamb/ftpserverlib":"ftpserverlib", "github.com/go-filesystems/smb":"smb"};
   const info = {
-    GoVersion: "go1.27.4", Path: "happy.local/happy/cmd/happy", Main: {Path:"happy.local/happy"},
+    GoVersion: "go1.27.5", Path: "happy.local/happy/cmd/happy", Main: {Path:"happy.local/happy"},
     Settings: [{Key:"GOOS",Value:"linux"},{Key:"GOARCH", Value:arch},{Key:"CGO_ENABLED",Value:"0"},
       {Key:"-ldflags",Value:"not-for-export"}],
     Deps: [...mod.matchAll(/^\t(\S+) (v\S+)/gm)].map(([,Path,Version]) => {
@@ -360,7 +360,7 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
         const tag=name+" "+version;
         return {name,stem,contents,info,raw,sums:tag+" "+hash(key)+"\n"+tag+"/go.mod "+hash("go.mod")+"\n"};
       });
-      put("go.mod","module happy.local/happy\n\ngo 1.27.4\n\nrequire (\n"+
+      put("go.mod","module happy.local/happy\n\ngo 1.27.5\n\nrequire (\n"+
         "\tgithub.com/go-filesystems/smb v0.22.0\n\tgithub.com/fclairamb/ftpserverlib v0.33.2\n"+
         rows.map(row=>"\t"+row.name+" "+version+"\n").join("")+")\n\n"+
         mod.split("\n").filter(line=>line.startsWith("replace ")).join("\n")+"\n");

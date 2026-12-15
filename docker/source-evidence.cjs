@@ -49,7 +49,7 @@ function report(arch, file, tree) {
   check(npm.length > 0);
 
   const info = file("/inputs/happy.modules").json();
-  check(info.GoVersion === "go1.27.4" && info.Path === "happy.local/happy/cmd/happy"
+  check(info.GoVersion === "go1.27.5" && info.Path === "happy.local/happy/cmd/happy"
     && info.Main.Path === "happy.local/happy");
   for (const [key, value] of [["GOOS","linux"], ["GOARCH",arch], ["CGO_ENABLED","0"]]) {
     const settings = info.Settings.filter(s => s.Key === key);

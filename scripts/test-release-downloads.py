@@ -471,7 +471,7 @@ class Release(unittest.TestCase):
                         dependencies=lambda _dir,role,_target,arch:deps.append((role,arch))), \
              patch.dict(build["pair"],stage=lambda path,work:(work,work)), \
              patch.dict(build["release"],source=lambda tag:self.identity), \
-             patch.dict(os.environ),patch("subprocess.run",execute),patch("subprocess.check_output",return_value=b"go1.27.4"):
+             patch.dict(os.environ),patch("subprocess.run",execute),patch("subprocess.check_output",return_value=b"go1.27.5"):
             pins = build["produce"](self.tag,root)
         self.assertEqual(deps,[(role,a) for a in m["ARCHES"] for role in ("helper","owner")])
         self.assertEqual(commands,list(m["ARCHES"]))

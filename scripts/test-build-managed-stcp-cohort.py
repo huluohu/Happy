@@ -153,7 +153,7 @@ class Cohort(unittest.TestCase):
                 settings.pop('-tags')
             if self.bad == 'isa':
                 settings['GOARM64'] = 'v8.2'
-        info = {'Path':'happy.local/happy/cmd/'+path.name, 'GoVersion':'go1.27.4',
+        info = {'Path':'happy.local/happy/cmd/'+path.name, 'GoVersion':'go1.27.5',
                 'Settings':[{'Key': k, 'Value': v} for k,v in settings.items()]}
         if owner:
             dep = dict(zip(('Path', 'Version', 'Sum'), FIXTURE_DEPS[0]))
@@ -260,7 +260,7 @@ class Cohort(unittest.TestCase):
         def inputs(argv, **kw):
             if argv[0] == 'go':
                 self.assertEqual(argv, ['go', 'env', 'GOVERSION'])
-                return b'go1.27.4'
+                return b'go1.27.5'
             self.assertEqual(argv, ['git', '--no-optional-locks', '--no-replace-objects',
                                     'ls-tree', '-rz', self.commit, '--', *folders])
             self.assertEqual(kw['cwd'], self.checkout)
@@ -922,7 +922,7 @@ class Cohort(unittest.TestCase):
             seen.append((program.name, args[4], args[5]))
             fixture_program(program, 'arm64')
         with patch.dict(cohort.build_pair.__globals__, {'stage':stage}), \
-             patch.object(cohort.subprocess, 'check_output', return_value=b'go1.27.4'), \
+             patch.object(cohort.subprocess, 'check_output', return_value=b'go1.27.5'), \
              patch.object(cohort.subprocess, 'run', record):
             for stamp in (False, True):
                 seen.clear()
@@ -980,7 +980,7 @@ class Cohort(unittest.TestCase):
         previous = os.umask(0o002)
         try:
             with patch.dict(cohort.build_pair.__globals__, {'stage': lambda archive, work: (work, vendor)}), \
-                 patch.object(cohort.subprocess, 'check_output', return_value=b'go1.27.4'), \
+                 patch.object(cohort.subprocess, 'check_output', return_value=b'go1.27.5'), \
                  patch.object(cohort.subprocess, 'run', stub_build):
                 for arch in ('amd64', 'arm64'):
                     with self.subTest(arch=arch):

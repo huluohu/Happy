@@ -42,7 +42,7 @@ class OfflineInputs(unittest.TestCase):
             self.assertEqual({k: env[k] for k in expected}, expected)
             calls.append((argv[1], env['GOAMD64'], env['GOARM64']))
             if argv[1] == 'env':
-                return b'go1.27.4'
+                return b'go1.27.5'
             self.assertIn('-mod=readonly', argv)
             stamped = stamp and argv[-1] == './cmd/happy'
             self.assertIn('-buildvcs=true' if stamped else '-buildvcs=false', argv)

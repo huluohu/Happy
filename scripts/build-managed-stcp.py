@@ -880,8 +880,8 @@ def build_pair(archive, arch, output, *, check_inputs=False, stamp_owner=False, 
     if stamp_owner:
         # Go obtains its VCS stamp through Git subprocesses.
         env.update(GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1')
-    if subprocess.check_output(['go', 'env', 'GOVERSION'], env=env).strip() != b'go1.27.4':
-        raise ValueError('requires Go 1.27.4')
+    if subprocess.check_output(['go', 'env', 'GOVERSION'], env=env).strip() != b'go1.27.5':
+        raise ValueError('requires Go 1.27.5')
     dest = output.absolute() if output else None
     if dest and (dest.exists() or dest.is_symlink() or not dest.parent.is_dir()):
         raise ValueError('output must be a fresh directory under an existing directory')

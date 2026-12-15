@@ -1,6 +1,6 @@
 module happy.local/happy
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/fclairamb/ftpserverlib v0.33.2

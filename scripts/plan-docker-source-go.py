@@ -28,7 +28,7 @@ PLAN = runpy.run_path(str(ROOT / 'scripts/plan-docker-release.py'))
 require = PLAN['require']
 NAME = 'HappySourceGo.Dockerfile'
 PINS = {
-    'Dockerfile': 'a3e12dca64aa9263402ff2c8ee12962b767b9783513763cafe35ca7714c0ae53',
+    'Dockerfile': 'd5a4f18d9a044a8b06aecf2a86bfaa9dace4128988b231555cfbc98483adbc0d',
     'docker/source-go.Dockerfile.inc': '88f48b3e71de9bb84741626efaae484f508ee27a63bf250a156ed52cde9843ad',
 }
 

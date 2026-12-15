@@ -69,7 +69,7 @@ def web_digest(dist):
     return sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
-# For both Linux targets, Go 1.27.4 links the same dependency set.
+# Require the reviewed linked dependency set independently of the compiler patch.
 # Pin the sorted [Path,Version,Sum] rows from go version -m -json, checked
 # against the pinned upstream go.sum. The local FRP replacement has no Sum:
 # stage() verifies its exact archive, patch and projected bytes separately.
@@ -152,7 +152,7 @@ def inspect(program, arch, commit):
     info = json.loads(subprocess.check_output(
         ['go', 'version', '-m', '-json', str(program)], cwd=ROOT, env=env))
     owner = program.name == 'happy'
-    need(info.get('GoVersion') == 'go1.27.4' and
+    need(info.get('GoVersion') == 'go1.27.5' and
          info.get('Path') == 'happy.local/happy/cmd/' + program.name, 'wrong binary role or compiler')
     rows = info.get('Settings', [])
     settings = {row['Key']: row.get('Value') for row in rows}

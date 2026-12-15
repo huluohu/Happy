@@ -43,8 +43,8 @@ def inputs(args):
     npm = cohort['sbom']['PINNED_NPM']
     need(subprocess.check_output(['node', '--version'], cwd=web).strip() == ('v'+node).encode()
          and subprocess.check_output(['npm', '--offline', '--version'], cwd=web).strip() == npm.encode()
-         and (ROOT/'.go-version').read_text().strip() == '1.27.4'
-         and subprocess.check_output(['go', 'env', 'GOVERSION'], cwd=ROOT).strip() == b'go1.27.4',
+         and (ROOT/'.go-version').read_text().strip() == '1.27.5'
+         and subprocess.check_output(['go', 'env', 'GOVERSION'], cwd=ROOT).strip() == b'go1.27.5',
          'unexpected toolchain')
     return identity, dict(node=node, npm=npm, lockSHA256=cohort['digest'](lock))
 
@@ -54,7 +54,7 @@ def standard(version, identity, web):
     for arch in cohort['ARCHES']:
         actual = native['verified_program'](ROOT, version, arch, 'product', identity)
         need(native['product_web_pin'](ROOT, version, arch, actual) == web and
-             actual['goVersion'] == 'go1.27.4', 'missing or different V2 frontend evidence')
+             actual['goVersion'] == 'go1.27.5', 'missing or different V2 frontend evidence')
         record = native['closed_json'](native['record_path'](ROOT, version, arch, 'product'))
         need(record['command'] == ['sh', 'scripts/go.sh', 'build', '-trimpath', '-buildvcs=true',
                                     '-ldflags', '-s -w', '-o', actual['path'], './cmd/happy'],

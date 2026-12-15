@@ -36,7 +36,7 @@ class Pair(unittest.TestCase):
         self.mode = ''
         self.steps = []
         self.native = paired.native
-        (self.root/'.go-version').write_text('1.27.4\n')
+        (self.root/'.go-version').write_text('1.27.5\n')
         targets = self.native['archive_names'](self.version, linux_only=True)
         self.portable, self.bundles = targets
         self.evidence = self.native['evidence_dir'](self.root, self.version)
@@ -74,7 +74,7 @@ class Pair(unittest.TestCase):
                           command=['sh', 'scripts/go.sh', 'build', '-trimpath', '-buildvcs=true',
                                    '-ldflags', '-s -w', '-o', str(program), './cmd/happy'],
                           environment=self.native['target_environment']('linux', arch), exit=0,
-                          sha256=product, size=program.stat().st_size, goVersion='go1.27.4',
+                          sha256=product, size=program.stat().st_size, goVersion='go1.27.5',
                           buildSettings={'arch':arch}, webDistSHA256=web)
             if i == 1:
                 if self.mode == 'wrong-web':
@@ -99,7 +99,7 @@ class Pair(unittest.TestCase):
 
     def output(self, args, **kwargs):
         if args[0] == 'go' and args[1] == 'env':
-            return b'go1.27.4\n'
+            return b'go1.27.5\n'
         if 'scripts/verify-packages.py' not in args:
             return self.f.git(args, **kwargs)
         mode = '--desktop' if '--reuse-desktop-sha256' in self.args else '--linux-only'
@@ -142,7 +142,7 @@ class Pair(unittest.TestCase):
     def invoke(self):
         def metadata(program, system, arch, identity, role):
             self.assertEqual((system, identity, role), ('linux', self.identity, 'product'))
-            return 'go1.27.4', {'arch':arch}
+            return 'go1.27.5', {'arch':arch}
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(paired, 'ROOT', self.root))
             stack.enter_context(patch.dict(paired.cohort['assemble'].__globals__, {

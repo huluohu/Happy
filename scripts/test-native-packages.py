@@ -538,7 +538,7 @@ def owned_package(helper_dependencies=None, *, arch=ARCH):
             inodes[path.stat().st_ino] = kind
             products[kind] = {'path': str(path), 'sha256': hashlib.sha256(data).hexdigest(),
                               'sourceCommit': NOTICE_SOURCE['sourceCommit'], 'sourceTree': NOTICE_SOURCE['sourceTree'],
-                              'goVersion': 'go1.27.4', 'os': 'linux', 'arch': arch,
+                              'goVersion': 'go' + GO_VERSION, 'os': 'linux', 'arch': arch,
                               'isa': 'v1' if arch == 'amd64' else 'v8.0',
                               'cgoEnabled': False, 'verificationSHA256': '1' * 64}
         raw_index = (REPO / RETAINED / 'inventory.json').read_bytes()
@@ -580,7 +580,7 @@ def owned_package(helper_dependencies=None, *, arch=ARCH):
                 raise AssertionError('metadata did not use the held binary')
             kind = inodes[os.fstat(fd).st_ino]
             actual = dependencies if kind == 'product' or helper_dependencies is None else helper_dependencies
-            return ('\n'.join([args[-1]+': go1.27.4', '\tpath\tcommand-line-arguments'] +
+            return ('\n'.join([args[-1]+': go'+GO_VERSION, '\tpath\tcommand-line-arguments'] +
                               ['\tdep\t'+name+'\t'+version+'\th1:synthetic' for name,version in sorted(actual.items())]) + '\n')
 
         with patch.object(build, 'verified_program', side_effect=lambda root, version, arch, kind, source: products[kind]), \
