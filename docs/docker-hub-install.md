@@ -1,6 +1,6 @@
 # 从 Docker Hub 首次安装
 
-用于 **Linux 全新项目**：只拉取已发布镜像，不构建。需要 Docker Engine 28+、Buildx、Compose 2.24.4+ 和 Python 3.11+。在对应版本的完整项目目录中运行。已有实例请看[升级与恢复](docker-advanced.md)，持有两份离线 tar 请看[离线首装](docker-prebuilt.md)。
+用于 **Linux 全新项目**：只拉取已发布镜像，不构建。需要 Docker Engine 28+、Buildx、Compose 2.24.4+ 和 Python 3.11+。在对应版本的完整项目目录中运行。已有实例请看[更新前核对](docker-advanced.md#docker-hub-更新前核对)，持有两份离线 tar 请看[离线首装](docker-prebuilt.md)。
 
 ## 准备
 

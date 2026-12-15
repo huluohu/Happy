@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Read-only comparison of a running Hub installation and an already loaded candidate.
+Reads Hub manifest metadata. Never pulls, stops, starts, or authorizes an upgrade.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+
+hub = runpy.run_path(str(Path(__file__).with_name('install-hub.py')))
+st, ca, need = hub['storage'], hub['ca'], hub['need']
+pair = st['PAIR']
+# Preserve the narrow owner observation, adding the reference and mount specifications.
+FIELDS = st['OWNER_FIELDS'].replace('"Config":{', '"Config":{"Image":{{json .Config.Image}},')
+
+FIELDS = FIELDS.replace('"HostConfig":{', '"HostConfig":{"Mounts":{{json .HostConfig.Mounts}},')
+
+
+def check_specs(live, app, media):
+    # topology() checks resolved roots and rejects VolumeOptions.Subpath.
+    # Legacy bind strings may not appear here. Every explicit spec must
+    # also identify one of the observed mounts, without duplicate targets.
+    seen = set()
+    expected = {st['STATE']: ('volume', app['Name']), st['MEDIA']: ('bind', media['Source'])}
+    if any(m['Destination'] == '/tmp' for m in live['Mounts']):
+        expected['/tmp'] = ('tmpfs', '')
+    for spec in live['HostConfig']['Mounts'] or []:
+        target = spec['Target']
+        need(target not in seen and expected.get(target) == (spec['Type'], spec.get('Source', ''))
+             and spec.get('ReadOnly', False) is False, 'unexpected_host_mount')
+        seen.add(target)
+
+
+def version(selection):
+    _, tag, revision = selection
+    need(re.fullmatch(r'v(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}', tag)
+         and len(tag) <= 11 and tag != 'v0.0.0' and re.fullmatch('[a-f0-9]{40}', revision),
+         'invalid_release')
+    return tuple(map(int, tag[1:].split('.')))
+
+
+def compare_index(call, reference, arch, image):
+    repo, digest = reference.split('@')
+
+    def read(ref):
+        return call('buildx', '--builder', 'default', 'imagetools', 'inspect', '--raw', ref, timeout=120)
+
+    raw = read(reference)
+    hub['verify_index'](raw, digest)
+    child, = [row for row in pair.read_json(raw)['manifests'] if row['platform']['architecture'] == arch]
+    body = read(repo + '@' + child['digest'])
+    need(len(body) == child['size'] and 'sha256:' + hashlib.sha256(body).hexdigest() == child['digest'],
+         'child_digest_mismatch')
+    manifest = pair.read_json(body)
+    need(manifest['schemaVersion'] == 2 and manifest['mediaType'] == child['mediaType']
+         and manifest['config']['mediaType'] == 'application/vnd.oci.image.config.v1+json'
+         and manifest['config']['digest'] == image, 'config_id_not_confirmed')
+
+
+def review(cid, project, arch, directory, private, source, target, execute=st['run']):
+    choices = [hub['selection'](x[0], arch, project, directory) for x in (source, target)]
+    need(pair.IDS.fullmatch(cid) and version(source) < version(target) and source[0] != target[0]
+         and source[0].split('@')[0] == target[0].split('@')[0], 'not_a_forward_same_repository_pair')
+    need({'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'}.isdisjoint(os.environ), 'context_override')
+    docker, base = st['docker_connection'](execute)
+    base = {k: v for k, v in base.items() if not k.startswith(('BUILDX_', 'BUILDKIT_'))}
+    receipt = private / ('.happy-hub-initial-' + project + '.json')
+    verifier = Path(__file__).with_name('inspect-initial-tls.sh').read_text()
+
+    def call(*args, env=base, timeout=35):
+        return execute([*docker, *args], env, timeout)
+
+    def local(item):
+        ref, tag, commit = item
+        raw = call('image', 'inspect', '--format', hub['FIELDS'], ref)
+        image = hub['loaded'](raw, ref, arch, tag)
+        need(pair.read_json(raw)[-1] == commit, 'wrong_release_revision')
+        return image
+
+    host = st['host_identity'](directory)
+
+    def observe():
+        engine = st['engine_identity'](call)
+        old, new = local(source), local(target)
+        live = st['singular'](call('container', 'inspect', '--format', FIELDS, cid))
+        name, port, subnet, app, media = st['topology'](live, cid, 'running')
+        check_specs(live, app, media)
+        cfg = live['Config']
+        need(old != new and live['Image'] == old and cfg['Image'] in (source[0], source[0][10:])
+             and name == project and media['Source'] == directory, 'unexpected_source')
+        st['engine_timestamp'](live['State']['StartedAt'])
+        need(not any(st['overlap'](private, m['Source']) for m in (app, media)), 'receipt_overlap')
+        generation = st['upgrade_volume_generation'](call, app, project)
+        token = source[0].split(':')[-1]
+        key, root = hub['fresh']['media_selection'](directory, old, token)
+        proof = f'{docker[-1]} {engine}:{key} {project}:{root} {generation}'
+        tls, authority = ca['inputs'](receipt, False).split()
+        saved, stamp = ca['receipt']('read', receipt, '', '', project, old, token, directory, tls, authority).rsplit(' ', 1)
+        need(saved == proof, 'initial_installation_changed')
+        network = project + '_happy_storage_management'
+        net = st['singular'](call('network', 'inspect', network))
+        need(net['Driver'] == 'bridge' and pair.IDS.fullmatch(net['Id'])
+             and net['Id'] == live['NetworkSettings']['Networks'][network]['NetworkID']
+             and net['Labels']['com.docker.compose.project'] == project
+             and net['Labels']['com.docker.compose.network'] == 'happy_storage_management'
+             and [c['Subnet'] for c in net['IPAM']['Config']] == [subnet], 'wrong_network')
+        models = []
+        for (compose, settings), item in zip(choices, (source, target)):
+            env = {**base, **settings}
+            raw = call(*compose, 'config', '--format', 'json', env=env)
+            hub['render'](raw, project, directory, item[0], arch)
+            model = pair.read_json(raw)
+            st['validate_render'](model, project, port, subnet, directory, cfg['Cmd'], cfg['Healthcheck']['Test'])
+            need(call(*compose, 'ps', '--all', '--quiet', 'happy', env=env).decode().splitlines() == [cid],
+                 'unexpected_project_container')
+            del model['services']['happy']['image']
+            models.append(model)
+        need(models[0] == models[1], 'deployment_changed')
+        peers = st['recovery_peer_snapshot'](call, cid, project, app, media)
+        roots = st['observe_live_bind'](call, cid, directory, host)
+        # This branch verifies the original root/TLS fingerprint and exits before any receiver.
+        need(call('container', 'exec', cid, '/bin/sh', '-c', verifier, '--', 'verify-next',
+                  tls, authority, stamp, root) == b'', 'unexpected_verifier_output')
+        need(engine == st['engine_identity'](call), 'engine_changed')
+        return old, new, live, proof, stamp, peers, roots, models[0]
+
+    with st['storage_lock'](directory, host):
+        before = observe()
+        for item, image in zip((source, target), before[:2]):
+            compare_index(call, item[0], arch, image)
+        need(before == observe(), 'observations_changed')
+    return {'status': 'hub_references_match_only', 'project': project, 'arch': arch,
+            'source': source[0], 'sourceID': before[0], 'target': target[0], 'targetID': before[1],
+            'upgradeAuthorized': False}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for key in ('source-container', 'project', 'arch', 'storage-dir'):
+        parser.add_argument('--' + key, required=True)
+    parser.add_argument('--private-dir', type=Path, required=True)
+    for key in ('source', 'target'):
+        parser.add_argument('--' + key, nargs=3, metavar=('INDEX', 'VERSION', 'COMMIT'), required=True)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(review(args.source_container, args.project, args.arch, args.storage_dir,
+                                args.private_dir, args.source, args.target)))
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError,
+            subprocess.SubprocessError) as exc:
+        reason = exc.args[0] if type(exc) is ValueError and exc.args else None
+        safe = reason if isinstance(reason, str) and re.fullmatch('[a-z0-9_]+', reason) else 'check_failed'
+        sys.exit('Hub comparison refused: ' + safe + '. Keep the original deployment running.')
+
+
+if __name__ == '__main__':
+    main()

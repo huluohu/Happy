@@ -2,6 +2,24 @@
 
 全新安装：[源码单卷](docker.md) · [预构建镜像](docker-prebuilt.md) · [独立文件盘](#独立文件目录可选仍用这份-compose)。
 
+## Docker Hub 更新前核对
+
+[从 Hub 首装](docker-hub-install.md)的实例用的是仓库索引引用，不是项目标签或本地镜像 ID。**不要**用下方本地升级命令、改标签或直接执行 `compose up`。旧升级器要求原容器的镜像引用与项目标签或本地 ID 一致；失联核对还需要已停机并完成成对冷备后生成的升级记录，不能用首装回执代替。
+
+如果同一 Linux 本地 Engine 已有新旧两版镜像，且原容器仍健康运行，可在新版项目目录中核对两套证据。保留首装的私有目录、原始 TLS 和 CA 文件、安装回执，以及原项目名和文件目录。按可信发布记录分别填入同一仓库的完整 `docker.io/命名空间/仓库@sha256:…` 双架构索引、版本号（如 `v1.2.3`）和 40 位提交号。新版本必须更高。ARM64 将 `amd64` 换成 `arm64`。
+
+```bash
+python3 -IB docker/review-hub-update.py \
+  --source-container "${SOURCE_ID:?原容器完整 ID}" --project happy-home \
+  --storage-dir /srv/happy-files --private-dir /your/private --arch amd64 \
+  --source "${OLD_IMAGE:?}" "${OLD_VERSION:?}" "${OLD_COMMIT:?}" \
+  --target "${NEW_IMAGE:?}" "${NEW_VERSION:?}" "${NEW_COMMIT:?}"
+```
+
+核对期间请独占项目。工具通过 Buildx 读取 Hub 的索引和当前架构清单，在原容器内只读检查双挂载根与证书指纹，前后核对项目、网络、卷代次、本地镜像和 Compose 配置。不会拉取镜像、停机、备份或重建。若本机镜像 ID 不是对应架构的配置摘要，或首装后挂载身份、证书等发生变化，检查会拒绝，保留原实例运行。
+
+`hub_references_match_only` **只说明两套引用与现场观测相符**。未验证这两版的配置迁移、文件库兼容及成对恢复；没有升级授权，也没有 `--apply`。
+
 ## 本地升级
 
 从新目录升级时，不要直接执行 `docker compose up`，否则目录名可能被当成新项目名。用
