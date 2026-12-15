@@ -73,6 +73,57 @@ python3 -IBS scripts/build-linux-stcp-pair.py \
 安装和逐项确认。若失败，普通版路径可能已有部分输出，不要当作配对成功，不覆盖或
 续拼已有产物，保留原件并改用新的干净检出。
 
+#### 可选：只领取普通 Linux 便携版需要的辅助程序
+
+这是手动交接，不是 GitHub Release 的默认附件。需要同一版本的可信源码和 Linux。
+下列两条命令中，`VERSION` 使用配对时的完整版本标签（例如 `v1.2.3`），
+`COMMIT`、`TREE` 为完整 Git 提交和树号，`ARCH` 选 `amd64` 或 `arm64`。
+所有输入和输出都用绝对路径。`DROP`、`RECEIVED` 指向仓库外、当前用户独占的
+0700 目录；不要放到程序目录、账号目录、配对目录或运行中的服务目录内。输出不能已存在。
+
+**交付方**：在上一节核对过的双架构配对目录中，使用独立审核得到的
+`pairing.json` SHA-256（`PAIR_SHA`）。若原配对包含客户端，请在命令末尾另加
+`--frpc-archives "$FRPC_AMD64_TAR_GZ" "$FRPC_ARM64_TAR_GZ"`，以便复核原件。
+
+```sh
+python3 -IBS scripts/linux-stcp-companion.py export \
+  --source-commit "$COMMIT" --source-tree "$TREE" --version "$VERSION" --arch "$ARCH" \
+  --pair "$PAIR" --pair-sha256 "$PAIR_SHA" \
+  --output "$DROP/happy-frp-$VERSION-linux-$ARCH.tar"
+```
+
+导出前后均复查两架构原套件。仅分发所选架构的辅助程序、FRP 许可证和三份原始记录，
+不含另一份主程序、客户端、配置或密钥。独立审核并传递选配包摘要 `COMPANION_SHA`、
+配对摘要 `PAIR_SHA` 和所选普通便携包摘要 `PORTABLE_SHA`。不要把同目录的摘要当作批准。
+
+**接收方**：先核对普通便携包 `happy-$VERSION-linux-$ARCH.tar.gz` 的实际 SHA-256
+与 `PORTABLE_SHA` 相同，解到新的独立目录 `PORTABLE`，保持其中的 `happy` 为 0755。
+接收命令只核对传入的归档摘要与配对记录，并直接读取已解压的普通主程序核对架构和字节；
+它不读取原来的便携压缩包。无需领取专用主程序。不要自行解包选配 tar。
+
+```sh
+python3 -IBS scripts/linux-stcp-companion.py receive \
+  --source-commit "$COMMIT" --source-tree "$TREE" --version "$VERSION" --arch "$ARCH" \
+  --pair-sha256 "$PAIR_SHA" --portable-sha256 "$PORTABLE_SHA" --program "$PORTABLE/happy" \
+  --archive "$DROP/happy-frp-$VERSION-linux-$ARCH.tar" --archive-sha256 "$COMPANION_SHA" \
+  --output "$RECEIVED/companion"
+```
+
+成功后只生成私有的 `companion/` 目录，包含 `happy-frp-managed-helper`（0500）、
+`FRP-LICENSE`、`companion.json`。核对结果后，保持原件不动，将前两项另存到
+`$PORTABLE/happy` 旁边，不覆盖旧文件。对照独立审核的 `programSHA256`、
+`helperSHA256` 和 `licenseSHA256` 重验三份文件。失败时检查现有目录，不覆盖重试。
+
+此单独领取方式不使用专用套件的 `review --bundle`。按第 2 步准备六份私有材料，
+用核准的辅助程序摘要 `HELPER_SHA`，把
+`--frp-managed-stcp-prepare-pins="$HELPER_SHA,$CA_SHA,$SERVER_SHA,$A_SHA,$B_SHA"`
+和 `--frp-managed-stcp-dir="$PROFILE"` 加到普通主程序的原生本机 HTTPS 启动参数。
+第 2 步登录确认后停服，核对 `approved.json` 的实际摘要与原页面保存的
+`APPROVED_SHA` 一致；保留目录参数，把准备参数替换为
+`--frp-managed-stcp-sha256="$APPROVED_SHA"`。按第 3 步重新登录并逐项预览、确认。
+程序仍会检查所有者、凭据、辅助程序和撤销记录。该交接不处理恢复或专用 systemd 服务，
+不启动监听，也不会自动导入原外置 FRP 配置。
+
 #### 可选：只为一台 Linux 主机构建和核对
 
 只需要一个架构时，可用以下步骤**替代**上面的前端及双程序构建。使用装好锁定依赖且尚无
