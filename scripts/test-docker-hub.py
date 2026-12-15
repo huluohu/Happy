@@ -21,7 +21,7 @@ class Release(unittest.TestCase):
         self.path = Path(tmp.name) / "happy.oci.tar"
         self.env = dict(VERSION="v1.2.3", GITHUB_SHA="a"*40, GITHUB_REF="refs/tags/v1.2.3",
                         GITHUB_REPOSITORY="huluohu/Happy", GITHUB_EVENT_NAME="push",
-                        REF_PROTECTED="true", HAPPY_RELEASE_ENABLED="true", PUBLISH="true", HUB_REPOSITORY="org/happy",
+                        REF_PROTECTED="true", HAPPY_RELEASE_ENABLED="true", PUBLISH="true", OCI_ARTIFACT_ID="23456", HUB_REPOSITORY="org/happy",
                         DOCKERHUB_USERNAME="robot", DOCKERHUB_TOKEN="dummy-fixture")
         self.calls, self.tags, self.bad = [], [], ""
         self.fixture()
@@ -96,8 +96,36 @@ class Release(unittest.TestCase):
                 hub["publish"](self.path, {**self.env, key:value}, self.transport)
         self.assertEqual(self.calls, [])
 
+    def test_one_exact_safe_artifact_id_only(self):
+        for bad in ("", "0", "01", "5,6", "2.0", "12x", "1\n", "-1", " 7", "９", "9007199254740992"):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                hub["validate"](dict(self.env, OCI_ARTIFACT_ID=bad))
+        with self.assertRaises(ValueError):
+            hub["validate"](dict(self.env, PUBLISH="false", INDEX_DIGEST=""))
+
+    def test_publisher_retry_uses_the_original_upload_id(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/docker-hub.yml"
+        build, publish = workflow.read_text().split("\n  publish:\n")
+        self.assertIn("value: ${{ jobs.build.outputs.artifact_id }}", build)
+        self.assertIn("artifact_id: ${{ steps.keep.outputs.artifact-id }}", build)
+        self.assertIn("id: keep\n        uses: actions/upload-artifact@", build)
+        self.assertIn("OCI_ARTIFACT_ID: ${{ inputs.artifact_id }}", publish)
+        self.assertIn("artifact-ids: ${{ inputs.artifact_id }}", publish)
+        self.assertNotIn("github.run_attempt", publish)
+        self.assertNotIn("happy-docker-oci-", publish)
+        self.assertIn("run-id: ${{ github.run_id }}", publish)
+        self.assertIn("repository: ${{ github.repository }}", publish)
+        self.assertIn("github-token: ${{ github.token }}", publish)
+        self.assertNotIn("pattern:", publish)
+        self.env.update(GITHUB_RUN_ATTEMPT="2", GITHUB_RUN_ID="111")
+        self.publish()
+        self.env["INDEX_DIGEST"] = sha(b"different build")
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.assertEqual([c[0] for c in self.calls].count("copy"), 1)
+
     def test_dry_run_does_not_need_credentials(self):
-        env = dict(self.env, PUBLISH="false", INDEX_DIGEST="", GITHUB_EVENT_NAME="workflow_dispatch")
+        env = dict(self.env, PUBLISH="false", INDEX_DIGEST="", OCI_ARTIFACT_ID="", GITHUB_EVENT_NAME="workflow_dispatch")
         for key in ("DOCKERHUB_TOKEN", "DOCKERHUB_USERNAME", "HUB_REPOSITORY"):
             del env[key]
         self.assertEqual(hub["validate"](env), "")

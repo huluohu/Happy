@@ -69,6 +69,9 @@ jobs:
       publish: false
 
   collect:
+    permissions:
+      actions: read
+      contents: read
     needs: [plan, native, openwrt, docker-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -84,24 +87,38 @@ jobs:
           DESKTOP: ${{ needs.native.outputs.desktop_id }}
           NAS: ${{ needs.native.outputs.nas_id }}
           ROUTER: ${{ needs.openwrt.outputs.artifact_id }}
+          OCI_ID: ${{ needs.docker-build.outputs.artifact_id }}
+          FEED_ID: ${{ needs.openwrt.outputs.feed_artifact_id }}
           OCI: ${{ needs.docker-build.outputs.digest }}
           FEED: ${{ needs.openwrt.outputs.feed_sha256 }}
         run: |
-          for id in "$DESKTOP" "$NAS" "$ROUTER"; do [[ "$id" =~ ^[1-9][0-9]*$ ]]; done
+          for id in "$DESKTOP" "$NAS" "$ROUTER" "$OCI_ID"; do [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]]; done
           [[ "$OCI" =~ ^sha256:[a-f0-9]{64}$ ]]
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then [[ "$FEED" =~ ^[a-f0-9]{64}$ ]]; fi
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$FEED_ID" =~ ^[1-9][0-9]{0,14}$ ]]
+            [[ "$FEED" =~ ^[a-f0-9]{64}$ ]]
+          fi
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
           artifact-ids: ${{ needs.native.outputs.desktop_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/desktop
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
           artifact-ids: ${{ needs.native.outputs.nas_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/nas
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
           artifact-ids: ${{ needs.openwrt.outputs.artifact_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/router
@@ -125,14 +142,22 @@ jobs:
     environment: happy-release
     permissions:
       contents: write
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Refuse a missing or ambiguous collection before download
+        env:
+          DOWNLOAD_ID: ${{ needs.collect.outputs.artifact_id }}
+        run: '[[ "$DOWNLOAD_ID" =~ ^[1-9][0-9]{0,14}$ ]]'
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
           artifact-ids: ${{ needs.collect.outputs.artifact_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/downloads
@@ -153,14 +178,22 @@ jobs:
     environment: happy-release
     permissions:
       contents: write
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Refuse a missing or ambiguous collection before download
+        env:
+          DOWNLOAD_ID: ${{ needs.collect.outputs.artifact_id }}
+        run: '[[ "$DOWNLOAD_ID" =~ ^[1-9][0-9]{0,14}$ ]]'
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
           artifact-ids: ${{ needs.collect.outputs.artifact_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/downloads
@@ -175,6 +208,9 @@ jobs:
         run: python3 -IBS scripts/release-downloads.py publish "$VERSION"
 
   docker-publish:
+    permissions:
+      actions: read
+      contents: read
     needs: [plan, draft, docker-build]
     if: github.event_name == 'push'
     uses: ./.github/workflows/docker-hub.yml
@@ -182,16 +218,19 @@ jobs:
       version: ${{ needs.plan.outputs.version }}
       publish: true
       digest: ${{ needs.docker-build.outputs.digest }}
+      artifact_id: ${{ needs.docker-build.outputs.artifact_id }}
 
   feed:
     needs: [plan, draft, openwrt]
     if: github.event_name == 'push'
     permissions:
       contents: write
+      actions: read
     uses: ./.github/workflows/openwrt-feed.yml
     with:
       version: ${{ needs.plan.outputs.version }}
       feed_sha256: ${{ needs.openwrt.outputs.feed_sha256 }}
+      feed_artifact_id: ${{ needs.openwrt.outputs.feed_artifact_id }}
 
   status:
     needs: [plan, native, openwrt, docker-build, collect, draft, docker-publish, feed, publish]

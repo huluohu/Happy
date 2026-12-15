@@ -290,17 +290,26 @@ def tree_files(revision):
 
 def plan(previous, version, new):
     """Stable points to actual files, never symlinks. Preserve every prior version verbatim."""
-    marker = git("hash-object", "-w", "--stdin", data=MARKER)
+    marker = git("hash-object", "--stdin", data=MARKER)
     require(set(new) == layout(version), "Incomplete new release")
     versions = {p.split("/")[0] for p in previous if p not in {"FORMAT"} and not p.startswith("stable/")}
     if previous:
         require(previous.get("FORMAT") == marker and versions, "Not a managed feed branch")
         latest = max(versions, key=semver)
-        require(semver(version) > semver(latest), "Duplicate or older feed version")
+        require(semver(version) >= semver(latest), "Older feed version")
         expected = {"FORMAT"} | {f"{v}/{name}" for v in versions for name in layout(v)}
         expected |= {"stable/"+name for name in layout(latest)}
         require(set(previous) == expected and all(previous["stable/"+name] == previous[latest+"/"+name]
                 for name in layout(latest)), "Unexpected existing feed or inconsistent stable channel")
+        if version == latest:
+            # The push may have succeeded before the previous runner lost its
+            # acknowledgement. Match every blob, including openwrt.json and
+            # both sets of signed indexes, before accepting a read-only retry.
+            require(all(previous[version+"/"+name] == git("hash-object", "--stdin", data=data)
+                        for name, data in new.items()), "Existing version differs from signed feed")
+            return previous
+    else:
+        git("hash-object", "-w", "--stdin", data=MARKER)
     rows = {p: oid for p, oid in previous.items() if not p.startswith("stable/")}
     rows["FORMAT"] = marker
     for name, content in new.items():
@@ -313,6 +322,8 @@ def commit_feed(parent, version, files):
     previous = tree_files(parent) if parent else {}
     require(not parent or previous, "Refusing unrelated empty branch")
     rows = plan(previous, version, files)
+    if rows == previous:
+        return parent
     with tempfile.TemporaryDirectory() as tmp:
         index = Path(tmp)/"index"
         git("read-tree", "--empty", index=index)
@@ -346,7 +357,8 @@ def publish(tmp, version, sha):
     commit = commit_feed(parent, version, files)
     check_tag(version, sha)
     require(git("ls-remote", "origin", BRANCH).split() == refs, "Feed changed before push")
-    git("push", "origin", commit+":"+BRANCH)
+    if commit != parent:
+        git("push", "origin", commit+":"+BRANCH)
     require(git("ls-remote", "origin", BRANCH).split() == [commit, BRANCH], "Unconfirmed feed push")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
         for channel in ("openwrt-feed/stable", commit+"/"+version):

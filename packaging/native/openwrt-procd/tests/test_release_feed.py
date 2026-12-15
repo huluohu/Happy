@@ -45,9 +45,85 @@ class ReleaseFeed(unittest.TestCase):
             self.assertIn(f"stable/25.12/{arch}/happy-1.10.0-r0-{arch}.apk", new)
             self.assertIn(f"stable/24.10/{arch}/happy_1.10.0-r0_{arch}.ipk", new)
             self.assertNotIn(f"stable/24.10/{arch}/happy_1.2.3-r0_{arch}.ipk", new)
-        for bad in ("v1.10.0", "v1.9.9", "v1.10.1-rc1", "v02.1.0", "v1000000.0.0"):
+        self.assertEqual(feed.commit_feed(second, "v1.10.0", self.fixture("v1.10.0")), second)
+        for bad in ("v1.9.9", "v1.10.1-rc1", "v02.1.0", "v1000000.0.0"):
             with self.assertRaises(ValueError):
                 feed.commit_feed(second, bad, self.fixture(bad))
+
+    def test_mixed_attempt_retry_reads_the_exact_remote_commit_without_push(self):
+        # This private file remote already contains the first attempt's commit.
+        # Keep the real git fetch / ls-remote / object checks; never run git push.
+        remote = self.root/"origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+        feed.git("remote", "add", "origin", str(remote))
+        source = feed.commit_feed(None, self.v, self.files)
+        feed.git("update-ref", "HEAD", source)
+        tree = feed.git("rev-parse", "HEAD^{tree}")
+        folder = self.root/"openwrt-feed"
+        meta = dict(sourceCommit=source, sourceTree=tree, signed=True, version=self.v,
+                    products={"amd64":"1"*64, "arm64":"2"*64},
+                    files={Path(n).name:feed.sha256(b) for n,b in self.files.items()
+                           if n.endswith((".apk", ".ipk"))})
+        self.files["openwrt.json"] = json.dumps(meta).encode()
+        for name, data in self.files.items():
+            feed.write(folder/name, data)
+        old = feed.commit_feed(None, self.v, self.files)
+        pin, _ = feed.bundle(folder, self.v, source)
+        summary = self.root/"summary"
+        real = feed.git
+
+        def guard(*args, **kwargs):
+            self.assertFalse(set(args).intersection({"push", "commit-tree", "-w"}))
+            return real(*args, **kwargs)
+
+        with patch.dict(os.environ, GIT_ALLOW_PROTOCOL="file", GITHUB_REPOSITORY="owner/repo",
+                        GITHUB_RUN_ATTEMPT="2", GITHUB_STEP_SUMMARY=str(summary), FEED_SHA256=pin):
+            def mirror(ref, oid):
+                subprocess.run(["git", "-C", str(remote), "fetch", "-q", "--no-tags",
+                                str(self.root), oid+":"+ref], check=True)
+            mirror("refs/tags/"+self.v, source)
+            mirror(feed.BRANCH, old)
+            with patch.object(feed, "git", side_effect=guard):
+                feed.publish(self.root, self.v, source)
+                self.assertIn(old+"/"+self.v, summary.read_text())
+                subprocess.run(["git", "-C", str(remote), "update-ref", "refs/tags/"+self.v, old], check=True)
+                with self.assertRaisesRegex(ValueError, "tag moved"):
+                    feed.publish(self.root, self.v, source)
+                subprocess.run(["git", "-C", str(remote), "update-ref", "refs/tags/"+self.v, source], check=True)
+                with patch.dict(os.environ, FEED_SHA256="0"*64), self.assertRaises(ValueError):
+                    feed.publish(self.root, self.v, source)
+                # Even a new, matching transfer pin cannot bless changed bytes at the same version.
+                signature = folder/"24.10/x86_64/Packages.sig"
+                signature.write_bytes(b"other")
+                alternate, _ = feed.bundle(folder, self.v, source)
+                with patch.dict(os.environ, FEED_SHA256=alternate), self.assertRaises(ValueError):
+                    feed.publish(self.root, self.v, source)
+                signature.write_bytes(self.files["24.10/x86_64/Packages.sig"])
+            later = feed.commit_feed(old, "v1.2.4", self.fixture("v1.2.4"))
+            mirror(feed.BRANCH, later)
+            with patch.object(feed, "git", side_effect=guard), self.assertRaises(ValueError):
+                feed.publish(self.root, self.v, source)
+            self.assertEqual(feed.git("ls-remote", "origin", feed.BRANCH).split()[0], later)
+
+    def test_retry_downloads_one_named_output_id_not_the_publisher_attempt(self):
+        workflows = SCRIPT.parents[3]/".github/workflows"
+        producer = (workflows/"openwrt.yml").read_text()
+        consumer = (workflows/"openwrt-feed.yml").read_text()
+        self.assertIn("steps.feed.outputs.artifact-id", producer)
+        self.assertIn("jobs.packages.outputs.feed_artifact_id", producer)
+        self.assertIn("artifact-ids: ${{ inputs.feed_artifact_id }}", consumer)
+        self.assertIn("run-id: ${{ github.run_id }}", consumer)
+        self.assertNotIn("github.run_attempt", consumer)
+        self.assertNotIn("name: openwrt-feed-", consumer)
+        self.assertIn("repository: ${{ github.repository }}", consumer)
+        self.assertIn("github-token: ${{ github.token }}", consumer)
+        gate = next(line.strip() for line in consumer.splitlines() if line.strip().startswith('[[ "$FEED_ID"'))
+        for artifact, seal, accepted in (("314", "a"*64, True), ("", "a"*64, False),
+                                         ("314,315", "a"*64, False), ("314x", "a"*64, False),
+                                         ("314", "", False), ("0", "a"*64, False)):
+            result = subprocess.run(["bash", "-c", gate], env=dict(FEED_ID=artifact, SEAL=seal,
+                                    GITHUB_RUN_ID="777", GITHUB_RUN_ATTEMPT="2"))
+            self.assertEqual(result.returncode == 0, accepted)
 
     def test_unrelated_or_incomplete_ref_rejected(self):
         rows = feed.plan({}, self.v, self.files)

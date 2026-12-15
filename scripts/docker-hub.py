@@ -27,12 +27,16 @@ def validate(env):
          and version != "v0.0.0", "invalid release version")
     need(re.fullmatch("[0-9a-f]{40}", env["GITHUB_SHA"]), "invalid revision")
     if env["PUBLISH"] == "false":
-        need(not env.get("INDEX_DIGEST"), "unexpected prepared digest")
+        need(not env.get("INDEX_DIGEST") and not env.get("OCI_ARTIFACT_ID"), "unexpected prepared input")
         return ""
     need(env["PUBLISH"] == "true" and env["GITHUB_REPOSITORY"] == "huluohu/Happy"
          and env["GITHUB_EVENT_NAME"] == "push" and env["REF_PROTECTED"] == "true"
          and env["GITHUB_REF"] == "refs/tags/" + version, "protected version tag required")
     need(env.get("HAPPY_RELEASE_ENABLED") == "true", "enable the protected happy-release environment")
+    # download-artifact parses IDs as JavaScript numbers and accepts comma-separated lists.
+    artifact = env.get("OCI_ARTIFACT_ID", "")
+    need(re.fullmatch(r"[1-9][0-9]{0,15}", artifact) and int(artifact) < 2**53,
+         "one exact prepared OCI artifact ID required")
     need(DIGEST.fullmatch(env["INDEX_DIGEST"]), "prepared digest required")
     target = env["HUB_REPOSITORY"]
     need(len(target) <= 255 and re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*", target),

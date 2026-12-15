@@ -11,6 +11,8 @@ on:
     outputs:
       artifact_id:
         value: ${{ jobs.packages.outputs.artifact_id }}
+      feed_artifact_id:
+        value: ${{ jobs.packages.outputs.feed_artifact_id }}
       feed_sha256:
         value: ${{ jobs.packages.outputs.feed_sha256 }}
 permissions:
@@ -66,6 +68,7 @@ jobs:
     environment: ${{ inputs.publish && 'openwrt-signing' || 'openwrt-preview' }}
     outputs:
       artifact_id: ${{ steps.release.outputs.artifact-id }}
+      feed_artifact_id: ${{ steps.feed.outputs.artifact-id }}
       feed_sha256: ${{ steps.sign.outputs.feed_sha256 }}
     env:
       PINS: ${{ needs.native.outputs.pins }}
@@ -107,7 +110,8 @@ jobs:
           INDEX_PIN: ${{ vars.OPENWRT_INDEX_PUBLIC_SHA256 }}
           IPK_PIN: ${{ vars.OPENWRT_IPK_PUBLIC_SHA256 }}
         run: python3 -IB "$TOOL" sign
-      - if: inputs.publish
+      - id: feed
+        if: inputs.publish
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: openwrt-feed-${{ github.run_id }}-${{ github.run_attempt }}

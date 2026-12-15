@@ -12,6 +12,80 @@ m = runpy.run_path(str(Path(__file__).with_name("release-downloads.py")))
 ops = m["publish_assets"].__globals__
 
 
+class RetryContract(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = (Path(__file__).resolve().parents[1]/".github/workflows/release.yml").read_text()
+
+    def test_pass_exact_producer_ids_alongside_digests(self):
+        for job, producer, pin, key in (("docker-publish","docker-build","digest","artifact_id"),
+                                        ("feed","openwrt","feed_sha256","feed_artifact_id")):
+            section = self.workflow.split("\n  "+job+":\n",1)[1].split("\n\n",1)[0]
+            self.assertIn("actions: read",section)
+            self.assertIn("if: github.event_name == 'push'",section)
+            for name in (key,pin):
+                self.assertIn("      "+name+": ${{ needs."+producer+".outputs."+name+" }}",section)
+            self.assertNotIn("github.run_attempt", section)
+
+    def test_retry_from_earlier_attempt_has_only_required_authority(self):
+        # Re-run the publish jobs in the same run after the build jobs succeeded.
+        folder = Path(__file__).resolve().parents[1]/".github/workflows"
+        for caller, producer, child, param, access in (
+            ("docker-publish","docker-build","docker-hub","artifact_id","read"),
+            ("feed","openwrt","openwrt-feed","feed_artifact_id","write"),
+        ):
+            call = self.workflow.split("\n  "+caller+":\n",1)[1].split("\n\n",1)[0]
+            self.assertIn("uses: ./.github/workflows/"+child+".yml",call)
+            self.assertIn("      contents: "+access,call)
+            self.assertIn("      actions: read",call)
+            code = (folder/(child+".yml")).read_text()
+            publish = code.split("\n  publish:\n",1)[1]
+            scope = publish if child == "docker-hub" else code.split("\njobs:")[0]
+            self.assertIn("actions: read", scope)
+            self.assertIn("contents: "+access, scope)
+            self.assertIn("github.ref_protected",publish)
+            block = publish.split("actions/download-artifact@",1)[1].split("\n      - ",1)[0]
+            self.assertIn("github-token: ${{ github.token }}",block)
+            self.assertIn("repository: ${{ github.repository }}",block)
+            output = "${{ needs."+producer+".outputs."+param+" }}"
+            passed = call.split("\n      "+param+": ",1)[1].splitlines()[0].replace(output,"7101")
+            for attempt in (1,2):
+                rendered = block.replace("${{ inputs."+param+" }}",passed).replace(
+                    "${{ github.run_id }}","9000").replace("${{ github.run_attempt }}",str(attempt))
+                self.assertIn("run-id: 9000", [x.strip() for x in rendered.splitlines()])
+                self.assertIn("artifact-ids: 7101", [x.strip() for x in rendered.splitlines()])
+                self.assertNotIn("name:", rendered)
+
+    def test_all_downloads_bind_run_not_attempt(self):
+        downloads = self.workflow.split("- uses: actions/download-artifact@")[1:]
+        self.assertEqual(len(downloads),5)
+        for text in downloads:
+            block = text.split("\n      - ",1)[0]
+            for binding in ("artifact-ids: ${{ needs.", "run-id: ${{ github.run_id }}",
+                            "repository: ${{ github.repository }}","github-token: ${{ github.token }}"):
+                self.assertIn(binding,block)
+            self.assertNotIn("github.run_attempt",block)
+
+    def test_producer_preflight(self):
+        import subprocess
+        import textwrap
+        gate = self.workflow.split("Require exact same-run artifact IDs",1)[1].split("\n      - ",1)[0]
+        self.assertIn("OCI_ID: ${{ needs.docker-build.outputs.artifact_id }}",gate)
+        self.assertIn("FEED_ID: ${{ needs.openwrt.outputs.feed_artifact_id }}",gate)
+        command = textwrap.dedent(gate.split("run: |\n",1)[1])
+        def accepted(**updates):
+            env = dict(GITHUB_EVENT_NAME="push",DESKTOP="71",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",
+                       OCI="sha256:"+"a"*64,FEED="b"*64)
+            env.update(updates)
+            return subprocess.run(["bash","-euo","pipefail","-c",command],env=env).returncode == 0
+        self.assertTrue(accepted())
+        self.assertTrue(accepted(GITHUB_EVENT_NAME="workflow_dispatch",FEED_ID="",FEED=""))
+        self.assertFalse(accepted(FEED=""))
+        for key in ("OCI_ID","FEED_ID"):
+            for bad in ("","0","03","7,8","1234567890123456","*","7\n8","-1"):
+                self.assertFalse(accepted(**{key:bad}), (key,bad))
+
+
 class Release(unittest.TestCase):
     def setUp(self):
         work = TemporaryDirectory()

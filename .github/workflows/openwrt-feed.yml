@@ -5,11 +5,15 @@ on:
       version:
         required: true
         type: string
+      feed_artifact_id:
+        required: true
+        type: string
       feed_sha256:
         required: true
         type: string
 permissions:
   contents: write
+  actions: read
 concurrency:
   group: openwrt-feed-publication
   cancel-in-progress: false
@@ -24,9 +28,20 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: true
+      - name: Require one exact signer artifact and its feed digest
+        env:
+          FEED_ID: ${{ inputs.feed_artifact_id }}
+          SEAL: ${{ inputs.feed_sha256 }}
+        shell: bash
+        run: |
+          [[ "$FEED_ID" =~ ^[1-9][0-9]{0,14}$ && "$SEAL" =~ ^[0-9a-f]{64}$ ]]
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
         with:
-          name: openwrt-feed-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ inputs.feed_artifact_id }}
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
           path: ${{ runner.temp }}/openwrt-feed
       - name: Check exact signed bundle and append one immutable feed directory
         env:

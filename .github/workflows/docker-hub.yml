@@ -15,11 +15,18 @@ on:
       publish:
         type: boolean
         default: false
+      artifact_id:
+        description: Exact OCI upload ID from the prepare call in this run
+        type: string
+        default: ''
       digest:
         description: Index digest from the prepare call in this run
         type: string
         default: ''
     outputs:
+      artifact_id:
+        description: Uploaded OCI archive ID for this build
+        value: ${{ jobs.build.outputs.artifact_id }}
       digest:
         description: Verified multi-platform index digest
         value: ${{ jobs.build.outputs.digest || jobs.publish.outputs.digest }}
@@ -43,6 +50,7 @@ jobs:
     env:
       PUBLISH: 'false'
     outputs:
+      artifact_id: ${{ steps.keep.outputs.artifact-id }}
       digest: ${{ steps.verify.outputs.digest }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -67,6 +75,7 @@ jobs:
         id: verify
         run: python3 -IB scripts/docker-hub.py verify
       - name: Keep the verified OCI image for the release gate
+        id: keep
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: happy-docker-oci-${{ github.sha }}-${{ github.run_attempt }}
@@ -78,10 +87,14 @@ jobs:
   publish:
     if: inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy'
     environment: happy-release
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       PUBLISH: 'true'
+      OCI_ARTIFACT_ID: ${{ inputs.artifact_id }}
       HUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
     outputs:
       digest: ${{ steps.verify.outputs.digest }}
@@ -100,7 +113,11 @@ jobs:
       - name: Fetch only the prepared image from this run
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: happy-docker-oci-${{ github.sha }}-${{ github.run_attempt }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ inputs.artifact_id }}
+          merge-multiple: true
           path: ${{ runner.temp }}
       - name: Verify both platforms and bind the index to this commit
         id: verify
