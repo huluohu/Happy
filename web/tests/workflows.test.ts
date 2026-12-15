@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 const root = new URL("../../.github/workflows/", import.meta.url);
 const policy = {
   "ci.yml": [[], []],
+  "core-race.yml": [[], []],
   "docker-hub.yml": [[], ["DOCKERHUB_TOKEN", "DOCKERHUB_USERNAME"]],
   "extended.yml": [[], []],
   "openwrt-feed.yml": [["workflow"], []],
@@ -89,6 +90,11 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
           match[1],
           /^\.\/\.github\/workflows\/(?:release-candidate|docker-hub|openwrt)\.yml$/,
         );
+      } else if (
+        (file === "ci.yml" || file === "release-candidate.yml") &&
+        match[1].startsWith("./")
+      ) {
+        assert.equal(match[1], "./.github/workflows/core-race.yml");
       } else assert.match(match[1], /^actions\/[a-z-]+@[a-f0-9]{40}$/);
     }
     const checkouts = source.match(/uses: actions\/checkout@/g)?.length ?? 0;

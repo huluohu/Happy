@@ -42,7 +42,7 @@ class ReleasePreview(unittest.TestCase):
 
     def test_main_preview_event_matrix(self):
         plan = self.blocks["plan"].split("    if: >-\n", 1)[1].split("\n    runs-on:", 1)[0]
-        candidate = self.candidate.split("  candidate:\n", 1)[1].split("    runs-on:", 1)[0]
+        candidate = jobs(self.candidate)["eligible"].split("    runs-on:", 1)[0]
         caller = candidate.rsplit(" ||\n", 1)[1]
         original = {
             "github.event_name": "push", "github.repository": "huluohu/Happy",
@@ -122,12 +122,47 @@ class ReleasePreview(unittest.TestCase):
                 self.assertIn("      publish: false", self.blocks[name])
         self.assertIn("      main_preview: true", self.blocks["native"])
         self.assertNotIn("main_preview: true", self.formal)
-        gated = self.candidate.split("  candidate:\n", 1)[1].split("    runs-on:", 1)[0]
+        gated = jobs(self.candidate)["eligible"].split("    runs-on:", 1)[0]
         self.assertIn("!inputs.main_preview", gated)
         self.assertIn("inputs.main_preview && !inputs.publish && !inputs.stcp && !inputs.https_pair", gated)
         for key in ("github.event.after == github.sha", "github.ref == 'refs/heads/main'",
                     "!github.event.created", "!github.event.deleted", "!github.event.forced"):
             self.assertIn(key, gated)
+
+    def test_native_artifacts_wait_for_every_same_run_core_lane(self):
+        race = (WORKFLOWS / "core-race.yml").read_text()
+        self.assertEqual(set(jobs(race)), {"race"})
+        self.assertIn("  workflow_call:\n", race)
+        self.assertNotRegex(race, r"\b(workflow_dispatch|secrets|continue-on-error|upload-artifact)\b")
+        self.assertIn("runs-on: ubuntu-24.04", race)
+        self.assertIn("fail-fast: false", race)
+        self.assertIn("max-parallel: 4", race)
+        self.assertIn("lane: [0, 1, 2, 3]", race)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', race)
+        self.assertIn('python3 -B scripts/core-race.py --lane "$LANE"', race)
+        candidate = jobs(self.candidate)
+        self.assertEqual(set(candidate), {"eligible", "core-race", "candidate"})
+        self.assertIn("needs: eligible", candidate["core-race"])
+        self.assertIn("uses: ./.github/workflows/core-race.yml", candidate["core-race"])
+        self.assertIn("needs: [eligible, core-race]", candidate["candidate"])
+        self.assertIn("needs.eligible.result == 'success'", candidate["candidate"])
+        self.assertIn("needs.core-race.result == 'success'", candidate["candidate"])
+        self.assertIn("sh scripts/check.sh --hosted-core-complete", candidate["candidate"])
+        self.assertNotIn("upload-artifact", candidate["eligible"])
+        for workflow in (self.blocks, jobs(self.formal)):
+            self.assertIn("uses: ./.github/workflows/release-candidate.yml", workflow["native"])
+            for consumer in ("docker-build", "nas", "openwrt"):
+                self.assertIn("needs.native.result == 'success'", workflow[consumer])
+        ci = jobs((WORKFLOWS / "ci.yml").read_text())
+        self.assertIn("uses: ./.github/workflows/core-race.yml", ci["core-race"])
+        checks = ci["checks"]
+        self.assertIn("needs: core-race", checks)
+        self.assertIn("always() && !cancelled()", checks)
+        self.assertIn("CORE_RACE_RESULT: ${{ needs.core-race.result }}", checks)
+        guard = 'test "$CORE_RACE_RESULT" = success'
+        self.assertIn(guard, checks)
+        self.assertLess(checks.index(guard), checks.index("sh scripts/check.sh --hosted-core-complete"))
+        self.assertIn("needs: checks", ci["docker-preview"])
 
     def test_reuses_the_same_runner_outputs_for_all_three_consumers(self):
         for name in ("openwrt", "docker-build", "nas"):

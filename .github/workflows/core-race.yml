@@ -1,0 +1,40 @@
+name: Exact core race shards
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  race:
+    name: Core race lane ${{ matrix.lane }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        lane: [0, 1, 2, 3]
+    env:
+      GOTOOLCHAIN: local
+      GOENV: 'off'
+      GOWORK: 'off'
+      GOFLAGS: '-mod=readonly'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the current workflow source
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Run exact race inventory lane
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          dependencies=$(sh scripts/go.sh list -test -deps -race ./internal/core)
+          if printf '%s\n' "$dependencies" | grep -Eq '^happy[.]local/happy/web($|[ /])'; then
+            printf '%s\n' 'Core race lane unexpectedly needs generated web assets' >&2
+            exit 1
+          fi
+          python3 -B scripts/core-race.py --lane "$LANE"

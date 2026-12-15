@@ -10,13 +10,22 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  core-race:
+    uses: ./.github/workflows/core-race.yml
+    permissions:
+      contents: read
   checks:
+    needs: core-race
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
-    # Four bounded Go test invocations plus frontend, gRPC and build gates.
     timeout-minutes: 110
     env:
       GOTOOLCHAIN: local
     steps:
+      - name: Require all same-run core race lanes
+        env:
+          CORE_RACE_RESULT: ${{ needs.core-race.result }}
+        run: test "$CORE_RACE_RESULT" = success
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6; verified 2026-10-29
         with:
           persist-credentials: false
@@ -54,7 +63,7 @@ jobs:
       - run: npm ci --ignore-scripts
         working-directory: web
       - name: Quality, permissions, recovery and typed account/session boundaries
-        run: sh scripts/check.sh
+        run: sh scripts/check.sh --hosted-core-complete
       - name: Official gRPC interoperability (owned loopback)
         working-directory: tests/grpc-interop
         env:

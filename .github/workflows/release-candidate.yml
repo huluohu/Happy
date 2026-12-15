@@ -41,7 +41,7 @@ concurrency:
   group: ${{ inputs.main_preview && 'candidate-main-build-preview' || 'candidate' }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  candidate:
+  eligible:
     if: >-
       (!inputs.main_preview &&
        ((github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
@@ -52,7 +52,21 @@ jobs:
        !github.event.created && !github.event.deleted && !github.event.forced &&
        github.event.after == github.sha)
     runs-on: ubuntu-24.04
-    # Allow the bounded Go test invocations to finish before packaging.
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - run: echo 'Release candidate source admitted'
+
+  core-race:
+    needs: eligible
+    uses: ./.github/workflows/core-race.yml
+    permissions:
+      contents: read
+
+  candidate:
+    needs: [eligible, core-race]
+    if: ${{ !cancelled() && needs.eligible.result == 'success' && needs.core-race.result == 'success' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 110
     outputs:
       https_id: ${{ steps.https_upload.outputs.artifact-id }}
@@ -82,7 +96,7 @@ jobs:
           test "$(npm --version)" = 11.19.1
           npm ci --ignore-scripts
         working-directory: web
-      - run: sh scripts/check.sh
+      - run: sh scripts/check.sh --hosted-core-complete
       - name: Security gates
         run: |
           (cd web && npm audit --audit-level=high)
