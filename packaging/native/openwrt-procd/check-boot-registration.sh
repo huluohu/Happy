@@ -12,7 +12,7 @@ export PATH LC_ALL
 umask 077
 
 refuse() { printf 'Happy boot registration check refused: %s\n' "$1" >&2; exit 1; }
-mode=boot prior_pid=
+mode=boot prior_pid= firmware=no
 activated=no
 legacy=no
 if [ "${1:-}" = --manual-split ] || [ "${1:-}" = --activated-split ] || [ "${1:-}" = --maintenance-legacy ]; then
@@ -70,6 +70,15 @@ if [ "${1:-}" = --manual-split ] || [ "${1:-}" = --activated-split ] || [ "${1:-
         required=$(printf 'split %s %s' "$5" "$6" | tr 'A-F' 'a-f') || refuse 'invalid UUID'
     fi
     approved=$2
+elif [ "${1:-}" = --after-sysupgrade-apk ]; then
+    [ "$#" = 3 ] || refuse 'expected --after-sysupgrade-apk CONFIG_SHA256 FSTAB_SHA256'
+    mode=removed firmware=yes
+    config_pin=$2 fstab_pin=$3
+    for digest in "$config_pin" "$fstab_pin"; do
+        case "$digest" in *[!0-9a-f]*) refuse 'invalid saved configuration SHA-256';; esac
+        [ "${#digest}" = 64 ] || refuse 'invalid saved configuration SHA-256'
+    done
+    [ "$config_pin" != "$fstab_pin" ] || refuse 'separate saved files required'
 elif [ "${1:-}" = --after-removal-apk ]; then
     [ "$#" = 2 ] || refuse 'expected --after-removal-apk PRIOR_PID'
     prior_pid=$2 mode=removed
@@ -236,7 +245,12 @@ prior_pid_clear() (
 
 removed_apk() (
     local row status
-    prior_pid_clear || exit 1
+    # A PID from before a firmware reboot has no meaning in this boot.
+    if [ "$firmware" = yes ]; then
+        [ "$(id -u)" = 0 ] || exit 1
+    else
+        prior_pid_clear || exit 1
+    fi
     # apk list returns zero for an empty database too. Require the stock
     # 25.12.6 base-files and procd rows (both targets), newline and no warnings.
     row=$(timeout -k 1 5 apk --no-network --no-cache --no-logfile list --installed --manifest base-files happy procd 2>&1 &&
@@ -249,16 +263,39 @@ procd 2026.03.13~58eb263d-r1
     else
         printf 'exit:%s' "$?"
     fi)
-    [ "$status" = exit:1 ] && prior_pid_clear || exit 1
+    [ "$status" = exit:1 ] || exit 1
+    [ "$firmware" = yes ] || prior_pid_clear || exit 1
     printf '%s\n' "$row"
 )
 
+# Original bytes only. No execution, libuci projection or mount access.
+saved_config() (
+    local dir=/etc/config file before size value
+    protected_dir "$dir" || exit 1
+    file=$dir/$1
+    absent "$file.apk-new" && [ -f "$file" ] && [ ! -L "$file" ] || exit 1
+    before=$(stat -c "$fmt" "$file") || exit 1
+    case "$before" in 0:0:600:1:*|0:0:644:1:*) ;; *) exit 1;; esac
+    size=$(stat -c %s "$file") || exit 1
+    [ "$size" -gt 0 ] && [ "$size" -le 1048576 ] || exit 1
+    exec 3<"$file"
+    [ "$(stat -Lc "$fmt" /proc/self/fd/3)" = "$before" ] || exit 1
+    value=$(sha256sum /proc/self/fd/3) && [ "${value%% *}" = "$2" ] &&
+        [ "$(stat -Lc "$fmt" /proc/self/fd/3)" = "$before" ] &&
+        [ ! -L "$file" ] && [ "$(stat -c "$fmt" "$file")" = "$before" ] &&
+        absent "$file.apk-new" || exit 1
+    printf '%s\n' "$before"
+)
+
 removed_snapshot() {
-    [ -z "$prior_pid" ] || removed_apk || return 1
+    if [ -n "$prior_pid" ] || [ "$firmware" = yes ]; then removed_apk || return 1; fi
     local usr=/usr
     protected_dir /etc && protected_dir /etc/rc.d && protected_dir /etc/init.d || return 1
     protected_dir "$usr" && protected_dir "$usr/sbin" || return 1
     unique_happy_aliases && absent "$init" && absent "$usr/sbin/happy" || return 1
+    if [ "$firmware" = yes ]; then
+        saved_config happy "$config_pin" && saved_config fstab "$fstab_pin" || return 1
+    fi
     # Package managers may remove now-empty helper directories. Never follow
     # a leftover link or infer absence through an untrusted parent.
     absent "$usr/libexec" && return 0
@@ -273,6 +310,10 @@ if [ "$mode" = removed ]; then
         refuse 'cannot confirm removal of the Happy procd registration'
     after=$(removed_snapshot) && [ "$before" = "$after" ] ||
         refuse 'installation paths changed during observation'
+    if [ "$firmware" = yes ]; then
+        printf '%s\n' 'No Happy APK, standard startup entries or procd registration observed; saved Happy and fstab bytes match. Review trusted reinstallation; do not initialize. Effective settings, processes, disks, owner and TLS not verified.'
+        exit 0
+    fi
     if [ -n "$prior_pid" ]; then
         printf '%s\n' 'No Happy APK row, standard entry, procd registration or prior PID observed (other processes, database integrity and data not verified).'
         exit 0

@@ -1,4 +1,5 @@
 """Read-only post-removal checks on local package paths with a stand-in procd."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -88,10 +89,21 @@ echo '{}'
                     self.assertEqual((result.returncode, result.stdout), (1, ""))
 
     def test_apk_removal_requires_absent_original_pid_and_coherent_local_queries(self):
-        for case in ("clear", "prior", "reused", "hidden", "missing-proc", "alias", "disabled",
-                     "registered", "wrong-pid", "empty", "both", "late-both", "late-version",
-                     "truncated", "partial", "warning", "list-error", "info-error", "info-present",
-                     "info-output", "extra", "late-link", "late-pid", "missing-arg"):
+        self.check_apk(False)
+
+    def test_firmware_reboot_requires_missing_package_and_both_saved_files(self):
+        self.check_apk(True)
+
+    def check_apk(self, firmware):
+        cases = ("clear", "alias", "disabled", "registered", "empty", "both", "late-both",
+                 "late-version", "truncated", "partial", "warning", "list-error", "info-error",
+                 "info-present", "info-output", "extra", "late-link", "missing-arg")
+        if firmware:
+            cases += ("no-fstab", "no-happy", "wrong-happy", "wrong-fstab", "late-happy", "late-fstab",
+                      "same-pin", "conflict", "mutable", "init", "binary", "helper", "reused")
+        else:
+            cases += ("prior", "reused", "hidden", "missing-proc", "wrong-pid", "late-pid")
+        for case in cases:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 etc, usr, proc = root/"etc", root/"usr", root/"proc"
@@ -103,6 +115,33 @@ echo '{}'
                 for path in retained:
                     path.parent.mkdir(parents=True)
                     path.write_bytes(b"untouched")
+                if firmware:
+                    happy = retained[0]
+                    fstab = etc/"config/fstab"
+                    happy.parent.chmod(0o755)
+                    fstab.write_bytes(b"private fstab copy")
+                    happy.chmod(0o600)
+                    fstab.chmod(0o644)
+                    config_pin = hashlib.sha256(happy.read_bytes()).hexdigest()
+                    fstab_pin = hashlib.sha256(fstab.read_bytes()).hexdigest()
+                    if case == "no-fstab":
+                        fstab.unlink()
+                    if case == "no-happy":
+                        happy.unlink()
+                    if case == "mutable":
+                        happy.chmod(0o666)
+                    if case == "conflict":
+                        (etc/"config/happy.apk-new").touch()
+                    if case in ("init", "binary", "helper"):
+                        item = {"init": etc/"init.d/happy", "binary": usr/"sbin/happy",
+                                "helper": usr/"libexec/happy/openwrt-split-uci.uc"}[case]
+                        item.parent.mkdir(parents=True, exist_ok=True)
+                        item.touch()
+                    retained = retained[1:]
+                    if case not in ("no-happy", "late-happy"):
+                        retained.append(happy)
+                    if case not in ("no-fstab", "late-fstab"):
+                        retained.append(fstab)
                 before = shape(retained)
                 if case in ("prior", "reused"):
                     (proc/"173").mkdir()
@@ -149,6 +188,8 @@ esac
 echo query >> "$QUERIES"
 if [ "$(wc -l < "$QUERIES")" = 2 ]; then
     case "$TEST" in
+        late-happy) echo changed > "$FIXTURE/etc/config/happy" ;;
+        late-fstab) echo changed > "$FIXTURE/etc/config/fstab" ;;
         late-pid) mkdir "$FIXTURE/proc/173" ;;
         late-link) ln -s ../init.d/happy "$FIXTURE/etc/rc.d/K10happy" ;;
         registered) echo '{"happy":{}}'; exit 0 ;;
@@ -167,13 +208,18 @@ echo '{}'
                 args = ["--after-removal-apk"]
                 if case != "missing-arg":
                     args.append("0173" if case == "wrong-pid" else "173")
+                if firmware:
+                    args = ["--after-sysupgrade-apk", "a"*64 if case == "wrong-happy" else config_pin]
+                    if case != "missing-arg":
+                        args.append({"wrong-fstab": "b"*64, "same-pin": config_pin}.get(case, fstab_pin))
                 result = subprocess.run(["/bin/sh", "-s", "--", *args], input=source, text=True, timeout=5,
                     capture_output=True, env={**os.environ, "TRACE": str(trace), "QUERIES": str(queries),
                                               "TEST": case, "FIXTURE": str(root)})
                 self.assertEqual(shape(retained), before)
-                if case == "clear":
+                self.assertNotIn("private fstab copy", result.stdout + result.stderr)
+                if case == "clear" or (firmware and case == "reused"):
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn("prior PID", result.stdout)
+                    self.assertIn("saved Happy and fstab" if firmware else "prior PID", result.stdout)
                     self.assertIn("not verified", result.stdout)
                     self.assertEqual(trace.read_text().splitlines(),
                         ["list --installed --manifest base-files happy procd", "info --installed happy"]*2)
