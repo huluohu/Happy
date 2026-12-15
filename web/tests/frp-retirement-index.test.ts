@@ -243,3 +243,183 @@ test("an owner replacement with no new inventory cannot inherit old shortcuts", 
   assert.ok(![target, a, b].includes(x.h.focused ?? ""));
   assert.ok(x.calls.every((c) => c.method === "GET"));
 });
+
+function ordinaryClients(
+  t: TestContext,
+  mode: "service" | "sni" | "dedicated" = "service",
+  saveReply: Record<string, unknown> = {},
+) {
+  const slots = ["frp-managed", "frp-visitor-secondary"];
+  const names = ["files", "media"];
+  const revisions = ["a", "b"].map((x) => x.repeat(32));
+  const savedRoute = (i: number) => ({
+    relayIP: "127.0.0.1",
+    relayPort: mode === "dedicated" ? 17441 + i : 17441,
+    visitorPort: 17500 + i,
+    ...(mode === "service" ? { serviceName: names[i] } : {}),
+    ...(mode === "sni" ? { namedTLSHost: names[i] + ".fixture.test" } : {}),
+  });
+  const states = ["unconfigured", "unconfigured"];
+  const posts: string[] = [];
+  const polls = new Set<() => void>();
+  let offline = false;
+  const h = harness(async () => { throw Error("unexpected API"); }, undefined, {
+    components: ["./FRPVisitorPanel.vue"],
+    origin: "https://127.0.0.1:8443",
+    api: { managementHeaders: () => ({ "X-Happy-Session": session }) },
+    globals: {
+      AbortSignal,
+      setTimeout(fn: () => void, ms: number) {
+        if (ms === 1400) polls.add(fn);
+        return fn;
+      },
+      clearTimeout(fn: () => void) { polls.delete(fn); },
+      fetch: async (path: string, r: RequestInit) => {
+        const slot = ["/api/frp-peer/visitor", "/api/frp-peer/visitor-secondary"].indexOf(path);
+        if (slot < 0) {
+          assert.equal(r.method, "GET");
+          return Response.json({ state: "unconfigured", revision: "f".repeat(32) });
+        }
+        const before = revisions[slot]!;
+        const name = names[slot]!;
+        const profile = savedRoute(slot);
+        if (r.method === "POST") {
+          const body = JSON.parse(String(r.body));
+          posts.push(name + ":" + body.action);
+          assert.equal(body.revision, before);
+          assert.equal(body.confirm, true);
+          if (body.action === "save") {
+            assert.equal(states[slot], "unconfigured");
+            for (const [k, v] of Object.entries(profile)) assert.equal(body.profile[k], v);
+            states[slot] = "stopped";
+          } else if (body.action === "start") {
+            assert.equal(states[slot], "stopped");
+            states[slot] = "running";
+          } else {
+            assert.equal(body.action, "stop");
+            assert.equal(states[slot], "running");
+            states[slot] = "stopped";
+          }
+          revisions[slot] = String(posts.length).repeat(32);
+          return Response.json({
+            ...profile, revision: revisions[slot], state: states[slot],
+            ...(body.action === "stop" ? { stoppedFromRevision: before } : {}),
+            ...(body.action === "save" ? saveReply : {}),
+          });
+        }
+        if (offline && slot === 1) return new Response("", { status: 503 });
+        return Response.json({
+          state: states[slot], revision: before,
+          ...(states[slot] === "unconfigured" ? {} : profile),
+          ...(states[slot] === "running" ? { readiness: "listener-bound", readinessValidForMS: 2500 } : {}),
+        });
+      },
+    },
+  });
+  const view = h.mount("FRPDashboard.vue", { owner, session, locale: "en" });
+  t.after(() => view.app.unmount());
+  const id = (i: number, key: string) => h.id(slots[i] + "-" + key);
+  const row = (i: number) => h.nodes().find(n => n.props["data-frp-role"] === (i ? "visitor-secondary" : "visitor"))!;
+  async function save(i: number) {
+    const saved = savedRoute(i);
+    for (const [k, v] of Object.entries({
+      relay: saved.relayIP, "relay-port": saved.relayPort, "local-port": saved.visitorPort,
+      service: saved.serviceName ?? "", "named-tls-host": saved.namedTLSHost ?? "",
+      ca: "owned CA", cert: "owned certificate", key: "private material",
+      token: "1".repeat(64), secret: (i ? "3" : "2").repeat(64), review: true,
+    })) {
+      const input = id(i, k);
+      input.props["onUpdate:modelValue"](v);
+      input.props.onInput?.();
+    }
+    await flush();
+    assert.equal(id(i, "save").props.disabled, false);
+    await id(i, "save").parent!.props.onSubmit({ preventDefault() {} });
+    await flush();
+  }
+  async function poll(fail = false) {
+    offline = fail;
+    const active = [...polls];
+    polls.clear();
+    assert.ok(active.length);
+    for (const refresh of active) refresh();
+    await flush();
+  }
+  return { h, row, id, save, poll, posts, revisions };
+}
+
+test("first-run clients on one relay retain their own saved routes and status through a single stop", async (t) => {
+  const { h, row, id, save, poll, posts, revisions } = ordinaryClients(t);
+  await flush();
+  await save(0);
+  await save(1);
+  await poll();
+  assert.deepEqual(posts, ["files:save", "media:save"]);
+  assert.match(text(row(0)), /files.*127\.0\.0\.1:17441.*127\.0\.0\.1:17500/s);
+  assert.match(text(row(1)), /media.*127\.0\.0\.1:17441.*127\.0\.0\.1:17501/s);
+  assert.doesNotMatch(text(row(0)), /media|17501|private material|111111111/);
+  for (const slot of [0, 1]) {
+    await click(id(slot, "start"));
+    await click(id(slot, "confirm"));
+  }
+  await poll();
+  const sibling = revisions[1];
+  const link = h.nodes().find(n => n.type === "a" && row(0).contains(n))!;
+  Object.assign(id(0, "title"), { scrollIntoView() {} });
+  await click(link);
+  assert.equal(h.focused, "frp-managed-title");
+  await click(id(0, "stop"));
+  assert.match(text(id(0, "action-scope")), /files/);
+  assert.equal(posts.length, 4);
+  await click(id(0, "confirm"));
+  await poll();
+  assert.deepEqual(posts, ["files:save", "media:save", "files:start", "media:start", "files:stop"]);
+  assert.equal(sibling, revisions[1]);
+  assert.match(text(row(0)), /Stopped/);
+  assert.match(text(row(1)), /media/);
+  assert.match(text(row(1)), /local listener verified.*remote service not checked/i);
+  await poll(true);
+  assert.doesNotMatch(text(row(1)), /media|17501|listener verified/i);
+  assert.match(text(row(0)), /files/);
+});
+
+test("dedicated and SNI clients retain distinct saved routes without requiring a service ID", async (t) => {
+  for (const mode of ["dedicated", "sni"] as const) {
+    await t.test(mode, async (t) => {
+      const { row, save, posts } = ordinaryClients(t, mode);
+      await flush();
+      await save(0);
+      await save(1);
+      assert.match(text(row(0)), mode === "sni" ? /SNI: files\.fixture\.test/ : /127\.0\.0\.1:17441/);
+      assert.match(text(row(1)), mode === "sni" ? /SNI: media\.fixture\.test/ : /127\.0\.0\.1:17442/);
+      assert.deepEqual(posts, ["files:save", "media:save"]);
+    });
+  }
+});
+
+test("a manual save requires the selected client's exact receipt and explicit recovery on mismatch", async (t) => {
+  for (const [mode, change] of [
+    ["service", { serviceName: "media" }],
+    ["sni", { namedTLSHost: "media.fixture.test" }],
+    ["service", { relayPort: 17443 }],
+    ["service", { visitorPort: 17501 }],
+    ["dedicated", { targetPort: 17501 }],
+    ["service", { state: "running" }],
+    ["service", { revision: "a".repeat(32) }],
+  ] as const) {
+    await t.test(Object.keys(change)[0]!, async (t) => {
+      const { id, row, posts, save } = ordinaryClients(t, mode, change);
+      await flush();
+      await save(0);
+      assert.equal(id(0, "outcome").props["data-action"], "save");
+      assert.equal(id(0, "review-outcome").props.disabled, true);
+      assert.doesNotMatch(text(row(0)), /files|media|17500/);
+      await click(id(0, "retry-state"));
+      assert.equal(id(0, "review-outcome").props.disabled, false);
+      await click(id(0, "review-outcome"));
+      assert.match(text(row(0)), /127\.0\.0\.1:17500/);
+      assert.ok(id(0, "start"));
+      assert.deepEqual(posts, ["files:save"]);
+    });
+  }
+});

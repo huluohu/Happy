@@ -65,6 +65,14 @@ const copy: Record<Locale, DashboardCopy> = {
     "Konservi",
   ],
 };
+const clientGuide: Record<Locale, string> = {
+  "zh-Hans": "在 A、B 分别填写本机端口。共用旧中继时，用不同的服务标识；具名入口用各自的 TLS 名称。只想停止一端，请点对应的连接端或访客核对后停止。停止旧共享中继会同时断开两项。",
+  "zh-Hant": "在 A、B 分別填入本機連接埠。共用舊中繼時用不同的服務識別碼；具名入口用各自的 TLS 名稱。只停一端，請點選對應的連接端或訪客核對後停止。停止舊共用中繼會同時中斷兩項。",
+  "lzh-Hant": "甲乙各錄本機埠。共一舊中繼者，各別其役名；具名者，各用其 TLS 名。欲止一端，請擇所屬接端或訪客，核之乃止。若止舊共用中繼，二役俱斷。",
+  en: "Enter the local port for each slot, A and B. Use distinct service IDs on a legacy shared relay or separate TLS names on named ingress. To stop one client, select its connector or visitor and verify the route. Stopping the legacy shared relay disconnects both services.",
+  fr: "Saisissez le port local de A et B. Utilisez des identifiants distincts sur l’ancien relais partagé ou des noms TLS distincts sur l’entrée nommée. Pour arrêter un client, choisissez son connecteur ou son visiteur et vérifiez la route. Arrêter l’ancien relais partagé coupe les deux services.",
+  eo: "Enigu lokan pordon por A kaj B. Uzu malsamajn servo-identigilojn ĉe malnova komuna relajso aŭ apartajn TLS-nomojn ĉe nomita enirejo. Por haltigi unu klienton, elektu ĝian konektilon aŭ vizitanton kaj kontrolu la vojon. Haltigi la malnovan komunan relajson malkonektas ambaŭ servojn.",
+};
 const t = computed(() => copy[props.locale]);
 const managed = ref<InstanceType<typeof FRPManagedSTCPPanel>>();
 const named = ref<InstanceType<typeof FRPNamedPairPanel>>();
@@ -97,6 +105,7 @@ function focusRole(id: string) {
   <section class="surface" aria-labelledby="frp-dashboard-heading">
     <h2 id="frp-dashboard-heading">{{ t[0] }}</h2>
     <p>{{ t[1] }}</p>
+    <p>{{ clientGuide[locale] }}</p>
     <template v-if="retirements.length">
       <h3>{{ t[3] }}</h3>
       <ul class="fields">
@@ -124,6 +133,9 @@ function focusRole(id: string) {
               @click.prevent="focusRole(observations[role]!.target)"
             >
               {{ observations[role]?.title }}
+              <bdi v-if="observations[role]?.clientRoute" data-frp-client-route>
+                {{ observations[role]?.clientRoute }}
+              </bdi>
             </a>
           </dt>
           <dd
@@ -174,6 +186,10 @@ function focusRole(id: string) {
 [data-retirement-target] {
   max-width: 100%;
   white-space: normal;
+}
+[data-frp-client-route] {
+  display: block;
+  overflow-wrap: anywhere;
 }
 li bdi {
   overflow-wrap: anywhere;

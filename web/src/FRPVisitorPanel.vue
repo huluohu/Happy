@@ -769,6 +769,34 @@ function observationIsCurrent() {
   }
   return true;
 }
+// Show only saved public routing fields. Keep the role and its own local
+// endpoint distinct even when two clients use the same relay IP and port.
+function clientRoute(v: View) {
+  const local = isConnector.value ? v.targetPort : v.visitorPort;
+  const port = (n?: number) =>
+    n !== undefined && Number.isInteger(n) && n >= 1024 && n <= 65535;
+  if (
+    isRelay.value || v.state === "unconfigured" || v.state === "revoked" ||
+    v.secondServiceName !== undefined ||
+    (isConnector.value ? v.visitorPort : v.targetPort) !== undefined ||
+    typeof v.relayIP !== "string" ||
+    !/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(v.relayIP) ||
+    !v.relayIP.split(".").every((part) => Number(part) <= 255) ||
+    !port(v.relayPort) || !port(local) || local === v.relayPort ||
+    (v.serviceName !== undefined &&
+      (typeof v.serviceName !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(v.serviceName))) ||
+    (v.namedTLSHost !== undefined &&
+      (typeof v.namedTLSHost !== "string" || v.namedTLSHost.length > 253 ||
+        !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(v.namedTLSHost) ||
+        v.relayIP !== "127.0.0.1"))
+  ) return;
+  return [
+    v.serviceName,
+    v.namedTLSHost && 'SNI: ' + v.namedTLSHost,
+    t.value[2] + ': ' + v.relayIP + ':' + v.relayPort,
+    t.value[4] + ': 127.0.0.1:' + local,
+  ].filter(Boolean).join(" · ");
+}
 watch(
   () => {
     const reading = view.value;
@@ -790,6 +818,7 @@ watch(
           : awaitingFirstObservation.value
             ? messages[props.locale].pending
             : frpPeerCopy[props.locale][3],
+      clientRoute: current && !outcome.value ? clientRoute(reading) : undefined,
       savedListener:
         current &&
         isRelay.value &&
@@ -986,21 +1015,28 @@ function reset() {
 }
 async function request(
   operation: AbortController,
-  command?: { action: FRPOperatorAction; revision: string },
+  command?: {
+    action: FRPOperatorAction;
+    revision: string;
+    profile?: Pick<View, "relayIP" | "relayPort" | "serviceName" | "namedTLSHost" |
+      "visitorPort" | "targetPort" | "probeSHA256">;
+  },
 ) {
   const reviewed = view.value;
-  // Freeze only the public endpoint when submitting an imported plan.
-  // The role's AbortController fences a replaced owner, session or slot.
-  const plan = command?.action === "save" ? imported.value : undefined;
-  const plannedSave: View | undefined = plan && {
-    revision: plan.revision,
+  // Freeze public fields from the submitted client command, not the mutable
+  // draft. The role's AbortController fences a replaced owner, session or slot.
+  const client = command?.action === "save" && !isRelay.value ? command.profile : undefined;
+  const plan = client && imported.value;
+  const plannedSave: View | undefined = command && client && {
+    revision: plan?.revision ?? command.revision,
     state: "stopped",
-    relayIP: plan.relayIP,
-    relayPort: plan.relayPort,
-    serviceName: plan.serviceName,
-    ...(isConnector.value
-      ? { targetPort: visitorPort.value }
-      : { visitorPort: visitorPort.value, probeSHA256: probeSHA256.value || undefined }),
+    relayIP: plan?.relayIP ?? client.relayIP,
+    relayPort: plan?.relayPort ?? client.relayPort,
+    serviceName: plan?.serviceName ?? (client.serviceName || undefined),
+    namedTLSHost: client.namedTLSHost,
+    targetPort: client.targetPort,
+    visitorPort: client.visitorPort,
+    probeSHA256: client.probeSHA256,
   };
   const ongoing = ++sequence;
   const started = readClocks();
