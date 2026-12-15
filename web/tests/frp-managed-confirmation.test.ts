@@ -2480,3 +2480,55 @@ test("default unnamed client reviews only B's two endpoints before stopping it",
     });
   }
 });
+
+test("a stop receipt cannot stand in for the lost operation's read-only recovery", async () => {
+  const writes: string[] = [];
+  let receiptInRead = true;
+  const fetcher: typeof fetch = async (url, init) => {
+    const role = String(url).split("/").at(-1)!;
+    const a = role === "connector";
+    if (init?.method === "POST") {
+      writes.push(role);
+      throw Error("reply lost");
+    }
+    const stopped = a && writes.length > 0;
+    return Response.json({
+      relayIP: "127.0.0.1",
+      relayPort: 18001,
+      serviceName: a ? "files" : "media",
+      targetPort: a ? 18002 : 18003,
+      revision: stopped ? rev2 : rev1,
+      state: stopped ? "stopped" : "running",
+      ...(stopped && receiptInRead ? { stoppedFromRevision: rev1 } : {}),
+    });
+  };
+  const actor = "3e".repeat(32);
+  const a = mount("connector", fetcher, actor);
+  const b = mount("connector-secondary", fetcher, actor);
+  try {
+    await flush();
+    await a.click("stop");
+    await a.click("confirm");
+    assert.equal(a.get("outcome")?.props["data-action"], "stop");
+    const autoReadState = a.get("state");
+    await a.click("retry-state");
+    if (!a.get("review-outcome")?.props.disabled)
+      await a.click("review-outcome");
+    assert.equal(a.get("outcome")?.props["data-action"], "stop");
+    assert.equal(a.get("review-outcome")?.props.disabled, true);
+    assert.ok(!autoReadState);
+    assert.ok(!a.get("state") && !a.get("start"));
+    assert.equal(b.get("state")?.props["data-state"], "running");
+    assert.ok(!b.get("outcome"));
+    receiptInRead = false;
+    await a.click("retry-state");
+    assert.equal(a.get("state")?.props["data-state"], "stopped");
+    assert.equal(a.get("review-outcome")?.props.disabled, false);
+    await a.click("review-outcome");
+    assert.ok(!a.get("outcome") && a.get("start"));
+    assert.deepEqual(writes, ["connector"]);
+  } finally {
+    a.app.unmount();
+    b.app.unmount();
+  }
+});

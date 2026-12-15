@@ -1044,6 +1044,8 @@ async function request(
     return;
   if (
     !result ||
+    // A stop receipt belongs only to its POST, never to a fresh status GET.
+    (!command && result.stoppedFromRevision !== undefined) ||
     !states.includes(result.state) ||
     !/^[a-f0-9]{32}$/.test(result.revision)
   )
