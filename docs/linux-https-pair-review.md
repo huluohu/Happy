@@ -26,3 +26,11 @@ python3 -IB scripts/review-linux-https-pair.py check \
 ```
 
 只有退出码 0 且状态为 offline-review-matched 才表示当前文件与指定审核记录一致。该结果不是发布许可，也不是设备验证、签名安装包或跨版本升级许可。
+
+## 在 GitHub Release 中显式选择
+
+- 默认关闭。只有仓库变量 `HAPPY_LINUX_HTTPS_RELEASE=vX.Y.Z@完整40位提交` 精确匹配时才选用。其他版本沿用默认包，同版本错提交或格式不对则拒绝。手动预演仅生成单独的待审产物，不访问审核环境、不上传到公开 Release。提案产生在默认六包上传之后，不能替代它们。
+- 正式发布前，分别从可信渠道设置仓库变量 `HAPPY_LINUX_HTTPS_REVIEW_KEY` 和 `HAPPY_LINUX_HTTPS_REVIEW_SHA256`（审核公钥及其经独立核准的指纹）。保护专用环境 `linux-https-review`，仅准受保护版本标签，要求独立审核、禁自审及管理员绕过。不要在组织或仓库设置同名签名 secret。审核环境与最终发布环境 `happy-release` 分开。选中时，Ubuntu 24.04 作业使用 `/usr/bin/openssl` 3 对同样的 Ed25519 消息验签，不安装 Python 第三方依赖；工具缺失或版本不合即拒绝。
+- 版本标签触发后，在原生构建摘要取本次运行及两个产物 ID，独立下载并执行上文审核。保留期内，在审核 job **等待中**将本次记录的分离签名（128 个小写十六进制字符）写入该专用环境的 secret `HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE`，确认保存后再放行。审核人没有写入权限时，请有环境管理权限的人代存签名；私钥不交给 GitHub。不要用仓库变量临时传值。[环境 secret 在引用它的作业启动时读取](https://docs.github.com/en/actions/reference/security/secrets#when-github-actions-reads-secrets)。
+- 签名缺失、错误或前次运行残留，一律不能发布选中的版本。只重跑下游仍按同一 run 的原始两个 ID 核对；若重做原生构建或产物已过期，不能套用原审批。不同版本不要并发更换同一环境的签名。已发布资产不会被替换。
+- 总清单附加两个 HTTPS 包及 `restart-https-v2.json`，其 `release:false` 仅表示候选清单本身不授权发行。核对 `SHA256SUMS.release` 及发布说明里的独立总摘要。下载仍是未签名的新装包；审核记录不是厂商安装签名。

@@ -41,7 +41,7 @@ class NASPlan(unittest.TestCase):
                     self.assertFalse(output.exists())
                 else:
                     m["main"]()
-                    self.assertEqual(output.read_text(), "version=v1.2.3\nstcp=off\n" + ("hub=owner/happy\n" if publish else ""))
+                    self.assertEqual(output.read_text(), "version=v1.2.3\nhttps=off\nstcp=off\n" + ("hub=owner/happy\n" if publish else ""))
 
     def test_approved_tag_and_partial_or_empty_preview(self):
         self.validate("", False)
@@ -130,7 +130,7 @@ class RetryContract(unittest.TestCase):
 
     def test_all_downloads_bind_run_not_attempt(self):
         downloads = self.workflow.split("- uses: actions/download-artifact@")[1:]
-        self.assertEqual(len(downloads),6)
+        self.assertEqual(len(downloads),9)
         for text in downloads:
             block = text.split("\n      - ",1)[0]
             for binding in ("artifact-ids: ${{ needs.", "run-id: ${{ github.run_id }}",
@@ -158,11 +158,15 @@ class RetryContract(unittest.TestCase):
         self.assertIn("FEED_ID: ${{ needs.openwrt.outputs.feed_artifact_id }}",gate)
         command = textwrap.dedent(gate.split("run: |\n",1)[1])
         def accepted(**updates):
-            env = dict(GITHUB_EVENT_NAME="push",STCP="off",STCP_ID="",STCP_PINS="",DESKTOP="71",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",
+            env = dict(GITHUB_EVENT_NAME="push",HTTPS_PAIR="off",HTTPS_ID="",STCP="off",STCP_ID="",STCP_PINS="",DESKTOP="71",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",
                        OCI="sha256:"+"a"*64,FEED="b"*64)
             env.update(updates)
             return subprocess.run(["bash","-euo","pipefail","-c",command],env=env).returncode == 0
         self.assertTrue(accepted())
+        self.assertTrue(accepted(HTTPS_PAIR="on", HTTPS_ID="81"))
+        self.assertFalse(accepted(HTTPS_ID="81"))
+        for bad in ("", "71", "0", "x"):
+            self.assertFalse(accepted(HTTPS_PAIR="on", HTTPS_ID=bad))
         self.assertTrue(accepted(GITHUB_EVENT_NAME="workflow_dispatch",FEED_ID="",FEED=""))
         self.assertFalse(accepted(FEED=""))
         pins = ":".join(c*64 for c in "abcd")
@@ -759,9 +763,55 @@ class Release(unittest.TestCase):
     def test_retry_pins_selected_artifacts_and_refuses_other_plan(self):
         self.check_retry(True)
 
-    def check_retry(self, selected):
+    def test_https_only_release_retry(self):
+        self.check_retry(False, True)
+
+    def test_https_and_stcp_release_retry(self):
+        self.check_retry(True, True)
+
+    def https_receipt(self):
+        # Collection and publication fixture only. Real signed readback and
+        # synthetic ABI 1/2 tar comparisons run separately before this gate.
+        tools = m["https_tools"]()
+        pair = tools["pair"]
+        folder = self.desktop.parent/"https"
+        folder.mkdir()
+        rows = {}
+        for arch, name in pair["names"](self.tag).items():
+            (folder/name).write_bytes(name.encode())
+            rows[arch] = dict(name=name, archiveSHA256=m["sha"](folder/name),
+                              manifestSHA256="4"*64, helperSHA256="6"*64, happySHA256=self.products[arch])
+        doc = pair["receipt"](self.identity, m["sha"](self.desktop/"desktop.json"), "5"*64, rows)
+        path = folder / pair["RECEIPT"]
+        path.write_bytes(pair["build"].json_bytes(doc))
+        raw = tools["statement"]("101", "202", "303", m["sha"](path), doc)
+        return "202:303:"+hashlib.sha256(raw).hexdigest()
+
+    def test_changed_https_policy_even_with_new_release_seal(self):
+        with patch.dict(os.environ, GITHUB_REPOSITORY="huluohu/Happy", GITHUB_RUN_ID="101"):
+            context = self.https_receipt()
+            seal = m["gather"](self.identity,self.desktop,self.router,self.nas,self.out,True,https=context)
+            for changed in (None, context.replace("303:", "305:"), context[:-2]):
+                with self.assertRaises(ValueError):
+                    m["sealed"](self.identity,self.out,seal,https=changed)
+            with patch.dict(os.environ,GITHUB_RUN_ID="102"), self.assertRaises(ValueError):
+                m["sealed"](self.identity,self.out,seal,https=context)
+            path = self.out/"release.json"
+            doc = m["record"](path)
+            for flag in ("signed", "freshOnly", "upgradeAuthorized", "rollbackAuthorized", "sameReleaseRestartOnly"):
+                doc["httpsRestart"][flag] = not doc["httpsRestart"][flag]
+                path.write_text(json.dumps(doc))
+                sums = self.out/"SHA256SUMS.release"
+                sums.write_text(m["checksums"](self.out,set(doc["files"])|{"release.json"}))
+                with self.assertRaises(ValueError):
+                    m["sealed"](self.identity,self.out,m["sha"](sums),https=context)
+                doc["httpsRestart"][flag] = not doc["httpsRestart"][flag]
+
+    @patch.dict(os.environ, GITHUB_REPOSITORY="huluohu/Happy", GITHUB_RUN_ID="101")
+    def check_retry(self, selected, https=False):
+        context = self.https_receipt() if https else None
         seal = m["gather"](self.identity,self.desktop,self.router,self.nas,self.out,True,
-                           stcp=self.companions() if selected else None)
+                           stcp=self.companions() if selected else None, https=context)
         state, writes = {}, []
         def api(url, data=None, method=None):
             if data is not None:
@@ -780,8 +830,12 @@ class Release(unittest.TestCase):
                         FEED="b"*64), patch("subprocess.check_output",call):
             args = self.identity,self.out,seal
             def publish(*extra):
-                return m["publish_assets"](*args,*extra,stcp=selected)
+                return m["publish_assets"](*args,*extra,stcp=selected,https=context)
             self.assertEqual(publish(),77)
+            self.assertEqual("Unsigned, fresh installation" in state["body"], https)
+            pair = m["https_tools"]()["pair"]
+            for name in (*pair["names"](self.tag).values(), pair["RECEIPT"]):
+                self.assertEqual(state["body"].count("]("+m["download_url"](self.tag,name)+")"), int(https))
             base = "https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.tag
             for name in m["nas_names"](self.tag,22) | {"release.json", "SHA256SUMS.release"}:
                 url = f"https://github.com/huluohu/Happy/releases/download/{self.tag}/{name}"
@@ -814,7 +868,7 @@ class Release(unittest.TestCase):
             self.assertEqual(writes,["POST"])
             self.assertEqual("unsigned, not enabled by default" in state["body"],selected)
             with self.assertRaises(ValueError):
-                m["publish_assets"](*args,77,stcp=not selected)
+                m["publish_assets"](*args,77,stcp=not selected,https=context)
             self.assertTrue(state["draft"])
             publish(77)
             self.assertFalse(state["draft"])

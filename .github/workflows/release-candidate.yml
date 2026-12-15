@@ -5,6 +5,9 @@ on:
       version:
         type: string
         required: true
+      https_pair:
+        type: boolean
+        default: false
       stcp:
         type: boolean
         default: false
@@ -12,6 +15,8 @@ on:
         type: boolean
         required: true
     outputs:
+      https_id:
+        value: ${{ jobs.candidate.outputs.https_id }}
       stcp_id:
         value: ${{ jobs.candidate.outputs.stcp_id }}
       stcp_pins:
@@ -32,6 +37,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
+      https_id: ${{ steps.https_upload.outputs.artifact-id }}
       stcp_id: ${{ steps.stcp_upload.outputs.artifact-id }}
       stcp_pins: ${{ steps.stcp_build.outputs.pins }}
       desktop_id: ${{ steps.desktop.outputs.artifact-id }}
@@ -116,3 +122,27 @@ jobs:
           path: ${{ runner.temp }}/HappyNAS/
           if-no-files-found: error
           retention-days: 7
+      - name: Rebuild and stage unsigned HTTPS proposals after all default uploads
+        if: inputs.https_pair && inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          umask 022
+          python3 -IBS scripts/release-linux-https.py propose
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        id: https_upload
+        if: inputs.https_pair && inputs.version != ''
+        with:
+          name: happy-https-proposal-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/HappyHTTPS/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Show immutable IDs for independent offline review
+        if: inputs.https_pair && inputs.version != ''
+        env:
+          DESKTOP_ID: ${{ steps.desktop.outputs.artifact-id }}
+          PAIR_ID: ${{ steps.https_upload.outputs.artifact-id }}
+        run: |
+          printf 'Unsigned HTTPS proposal: %s@%s; run %s, desktop %s, pair %s. See docs/linux-https-pair-review.md.\n' \
+            "$CANDIDATE_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$DESKTOP_ID" "$PAIR_ID" >> "$GITHUB_STEP_SUMMARY"

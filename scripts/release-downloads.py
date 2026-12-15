@@ -155,7 +155,73 @@ def check_stcp(identity, desktop, base, folder, pins):
     return files,dict(signed=False,pairingSHA256=pair)
 
 
-def gather(identity, desktop, router, nas, output, publish, *, stcp=None):
+
+def https_plan(identity, raw):
+    if not raw:
+        return "off"
+    tag, _, commit = raw.partition("@")
+    numeric(tag)
+    require(re.fullmatch("[0-9a-f]{40}", commit), "Expected HAPPY_LINUX_HTTPS_RELEASE=vX.Y.Z@full-commit")
+    if tag != identity["version"]:
+        return "off"
+    require(commit == identity["sourceCommit"], "Different Linux HTTPS commit")
+    return "on"
+
+
+def https_tools():
+    return runpy.run_path(str(Path(__file__).with_name("review-linux-https-pair.py")))
+
+
+def https_observe(identity, desktop, folder, ids):
+    selection = identity["version"] + "@" + identity["sourceCommit"]
+    require(os.environ["GITHUB_REPOSITORY"] == "huluohu/Happy", "Unexpected repository")
+    return https_tools()["observation"](selection, os.environ["GITHUB_RUN_ID"], *ids, desktop, folder)
+
+
+def https_assets(identity, folder, products, web, context):
+    # Works on both a separate proposal and the final flattened release.
+    tools = https_tools()
+    pair = tools["pair"]
+    desktop_id, pair_id, approved = context.split(":")
+    path = folder / pair["RECEIPT"]
+    pin = sha(path)
+    doc = record(path)
+    files = pair["receipt_files"](identity, doc, pin)
+    statement = tools["statement"](os.environ["GITHUB_RUN_ID"], desktop_id, pair_id, pin, doc)
+    require(os.environ["GITHUB_REPOSITORY"] == "huluohu/Happy"
+            and hashlib.sha256(statement).hexdigest() == approved
+            and doc["webDistSHA256"] == web
+            and {k:v["happySHA256"] for k,v in doc["archives"].items()} == products
+            and all(sha(folder / name) == digest for name, digest in files.items()),
+            "HTTPS pair differs from the review")
+    return files, dict(profile=pair["PROFILE"], statementSHA256=approved,
+                       signed=False, freshOnly=True, sameReleaseRestartOnly=True,
+                       upgradeAuthorized=False, rollbackAuthorized=False)
+
+
+def https_collect(identity, desktop, folder, ids, approved, publish):
+    observed = hashlib.sha256(https_observe(identity, desktop, folder, ids)).hexdigest()
+    if not publish:
+        require(not approved, "Preview may not use a release review")
+        return None  # Keep proposal artifacts separate on manual dry runs.
+    require(approved == observed, "Missing or mismatched independent HTTPS review")
+    return ":".join((*ids, approved))
+
+
+def https_links(tag, files):
+    pair = https_tools()["pair"]
+    def link(name):
+        require(name in files, "Missing HTTPS download")
+        return f"[{name}]({download_url(tag, name)})"
+    return ("\n\n### Linux systemd HTTPS (optional ABI 2)\n\n"
+            "Unsigned, fresh installation and same-release restart only. "
+            "Not an ABI 1 upgrade, migration or rollback. Enroll the owner and provision "
+            "loopback TLS before starting. Verify all three files against SHA256SUMS.release.\n\n"
+            + "\n".join("- " + link(name) for name in [*pair["names"](tag).values(), pair["RECEIPT"]])
+            + f"\n\n[Setup and limitations](https://github.com/huluohu/Happy/blob/{tag}/docs/linux-https-pair.md)\n")
+
+
+def gather(identity, desktop, router, nas, output, publish, *, stcp=None, https=None):
     tag = identity["version"]
     base = record(desktop/"desktop.json")
     products = base["products"]
@@ -183,6 +249,12 @@ def gather(identity, desktop, router, nas, output, publish, *, stcp=None):
     if stcp is not None:
         files,optional["stcp"] = check_stcp(identity,desktop,base,*stcp)
         sources.append((stcp[0],files))
+    if https is not None:
+        require(publish, "HTTPS downloads require a reviewed tag")
+        folder = desktop.parent / "https"
+        files, optional["httpsRestart"] = https_assets(identity, folder, products, base["webDistSHA256"], https)
+        require(roster(folder, set(files)) == files, "Different HTTPS proposal")
+        sources.append((folder, files))
     output.mkdir(mode=0o700)
     expected = {}
     for folder, files in sources:
@@ -200,7 +272,7 @@ def gather(identity, desktop, router, nas, output, publish, *, stcp=None):
     return sha(output/"SHA256SUMS.release")
 
 
-def sealed(identity, folder, pin, *, stcp=False, with_build=False):
+def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False):
     # The seal is the output of the read-only job, never a value supplied by the downloaded set.
     require(sha(folder/"SHA256SUMS.release") == pin, "Release seal changed")
     manifest = record(folder/"release.json")
@@ -214,6 +286,12 @@ def sealed(identity, folder, pin, *, stcp=False, with_build=False):
         require(set(note) == {"signed","pairingSHA256"} and note["signed"] is False
                 and SHA.fullmatch(note["pairingSHA256"]), "Wrong STCP receipt")
         expected.update(stcp_names(identity["version"]).values())
+    require(("httpsRestart" in manifest) == (https is not None), "Changed Linux HTTPS selection")
+    if https is not None:
+        assets, note = https_assets(identity, folder, manifest["products"], manifest["webDistSHA256"], https)
+        require(json.dumps(manifest["httpsRestart"], sort_keys=True) == json.dumps(note, sort_keys=True),
+                "Changed Linux HTTPS support policy")
+        expected.update(assets)
     require(set(manifest["files"]) == expected, "Incomplete release")
     files = roster(folder, expected | {"release.json","SHA256SUMS.release"})
     require(all(files[n] == manifest["files"][n] for n in expected)
@@ -516,9 +594,9 @@ def verify_remote(row, number, tag, body, files):
             "Remote release differs or incomplete. Inspect it manually; no overwrite or deletion.")
 
 
-def publish_assets(identity, folder, pin, number=None, *, stcp=False):
+def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None):
     require(os.environ.get("HAPPY_RELEASE_ENABLED") == "true", "Set HAPPY_RELEASE_ENABLED=true in happy-release")
-    files, build = sealed(identity, folder, pin, stcp=stcp, with_build=True)
+    files, build = sealed(identity, folder, pin, stcp=stcp, https=https, with_build=True)
     tag = identity["version"]
     links = distribution_links(tag, number is not None)
     repo = remote_guard(identity)
@@ -528,6 +606,8 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False):
             "Docker images are distributed separately.")
     if stcp:
         body += "\nOptional Linux managed-STCP helpers (amd64 and arm64): unsigned, not enabled by default."
+    if https is not None:
+        body += https_links(tag, files)
     body += nas_downloads(tag, build, files) + links
     if number is None:
         pages = json.loads(subprocess.check_output(["gh","api","--paginate","--slurp",releases+"?per_page=100"]))
@@ -572,6 +652,8 @@ def main():
     if args.operation in ("collect","draft","publish"):
         require(e.get("STCP") in ("off","on"), "No explicit release plan")
         selected = e["STCP"] == "on"
+        require(e.get("HTTPS_PAIR") in ("off", "on"), "Missing Linux HTTPS plan")
+        https = e["HTTPS_PAIR"] == "on"
     if args.operation == "validate":
         if e["GITHUB_EVENT_NAME"] == "push":
             require(e.get("EVENT_CREATED") == "true" and e.get("EVENT_DELETED") == "false",
@@ -582,19 +664,28 @@ def main():
         else:
             require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch"
                     and e["GITHUB_REF"] == "refs/heads/"+e["DEFAULT_BRANCH"], "Dry run from default branch only")
-        result = "version="+args.tag+"\nstcp="+stcp_plan(identity,e.get("HAPPY_STCP_RELEASE",""))
+        result = "version="+args.tag+"\nhttps="+https_plan(identity, e.get("HAPPY_LINUX_HTTPS_RELEASE", ""))+"\nstcp="+stcp_plan(identity,e.get("HAPPY_STCP_RELEASE",""))
         if e["GITHUB_EVENT_NAME"] == "push":
             result += "\nhub="+hub_repository()
     elif args.operation == "inventory":
         return inventory(identity, Path("bin/packages"))
     elif args.operation == "collect":
         require(selected == bool(e.get("STCP_PINS")), "Inconsistent STCP selection")
+        ids = (e["DESKTOP"], e.get("HTTPS_ID", ""))
+        approved = e.get("HTTPS_APPROVED", "")
+        require(bool(ids[1]) == https and (https or not approved), "Inconsistent HTTPS selection")
+        context = https_collect(identity, directory/"desktop", directory/"https", ids, approved,
+                                e["GITHUB_EVENT_NAME"] == "push") if https else None
         result = "seal="+gather(identity, directory/"desktop", directory/"router", directory/"nas",
                                 output, e["GITHUB_EVENT_NAME"] == "push",
-                                stcp=(directory/"stcp",e["STCP_PINS"]) if selected else None)
+                                stcp=(directory/"stcp",e["STCP_PINS"]) if selected else None, https=context)
+        if context:
+            result += "\nhttps_context="+context
     else:
+        context = e.get("HTTPS_CONTEXT") or None
+        require(https == bool(context), "Inconsistent reviewed HTTPS selection")
         ident = int(e["DRAFT_ID"]) if args.operation == "publish" else None
-        result = "release_id="+str(publish_assets(identity, output, e["SEAL"], ident, stcp=selected))
+        result = "release_id="+str(publish_assets(identity, output, e["SEAL"], ident, stcp=selected, https=context))
     with open(e["GITHUB_OUTPUT"],"a") as f:
         print(result, file=f)
 

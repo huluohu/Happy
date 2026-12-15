@@ -81,9 +81,15 @@ def inspect(path, source, arch, row, https):
         return files
 
 
-def observation(selection, run_id, desktop_id, pair_id, desktop, folder):
+def statement(run_id, desktop_id, pair_id, pin, doc):
     require(all(re.fullmatch("[1-9][0-9]{0,19}", v) for v in (run_id, desktop_id, pair_id))
             and desktop_id != pair_id, "Expected run and distinct producer artifact IDs")
+    return canonical(dict(format="happy-linux-https-review-v1", repository="huluohu/Happy",
+                          runId=run_id, desktopArtifactId=desktop_id, pairArtifactId=pair_id,
+                          pairReceiptSHA256=pin, pair=doc))
+
+
+def observation(selection, run_id, desktop_id, pair_id, desktop, folder):
     source = pair["identity"](selection)
     tag = source["version"]
     path = desktop / "desktop.json"
@@ -113,9 +119,7 @@ def observation(selection, run_id, desktop_id, pair_id, desktop, folder):
     downloads["match_receipt"](desktop, "desktop.json", base)
     require(downloads["sha"](path) == desktop_pin and source == pair["identity"](selection),
             "Changed desktop or checkout")
-    return canonical(dict(format="happy-linux-https-review-v1", repository="huluohu/Happy",
-                          runId=run_id, desktopArtifactId=desktop_id, pairArtifactId=pair_id,
-                          pairReceiptSHA256=pin, pair=doc))
+    return statement(run_id, desktop_id, pair_id, pin, doc)
 
 
 def main(argv=None):

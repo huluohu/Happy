@@ -27,6 +27,9 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       hub: ${{ steps.plan.outputs.hub }}
       stcp: ${{ steps.plan.outputs.stcp }}
+      https: ${{ steps.plan.outputs.https }}
+      reviewer: ${{ steps.authority.outputs.key }}
+      fingerprint: ${{ steps.authority.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -40,6 +43,7 @@ jobs:
           VERSION: ${{ inputs.version || github.ref_name }}
           EVENT_CREATED: ${{ github.event.created }}
           EVENT_DELETED: ${{ github.event.deleted }}
+          HAPPY_LINUX_HTTPS_RELEASE: ${{ vars.HAPPY_LINUX_HTTPS_RELEASE }}
           HAPPY_STCP_RELEASE: ${{ vars.HAPPY_STCP_RELEASE }}
           HUB: ${{ vars.DOCKERHUB_REPOSITORY }}
           NAS: ${{ vars.HAPPY_NAS_APPROVALS }}
@@ -49,6 +53,18 @@ jobs:
             : "${HUB:?Set DOCKERHUB_REPOSITORY}"
             : "${NAS:?Set HAPPY_NAS_APPROVALS; see docs/nas-release.md}"
           fi
+      - name: Exercise selected HTTPS release and review contracts
+        if: steps.plan.outputs.https == 'on'
+        run: /usr/bin/python3 -IBS scripts/test-release-linux-https.py
+      - name: Pin independent HTTPS reviewer and reject signature fallback
+        id: authority
+        if: github.event_name == 'push' && steps.plan.outputs.https == 'on'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          FALLBACK: ${{ secrets.HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE != '' }}
+          REVIEW_KEY: ${{ vars.HAPPY_LINUX_HTTPS_REVIEW_KEY }}
+          REVIEW_FINGERPRINT: ${{ vars.HAPPY_LINUX_HTTPS_REVIEW_SHA256 }}
+        run: python3 -IBS scripts/release-linux-https.py authority
 
   native:
     needs: plan
@@ -56,6 +72,7 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
       stcp: ${{ needs.plan.outputs.stcp == 'on' }}
+      https_pair: ${{ needs.plan.outputs.https == 'on' }}
       publish: ${{ github.event_name == 'push' }}
 
   openwrt:
@@ -72,23 +89,82 @@ jobs:
       version: ${{ needs.plan.outputs.version }}
       publish: false
 
+  https-review:
+    needs: [plan, native]
+    if: github.event_name == 'push' && needs.plan.outputs.https == 'on'
+    environment: linux-https-review
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      approved: ${{ steps.review.outputs.approved }}
+    env:
+      DESKTOP: ${{ needs.native.outputs.desktop_id }}
+      HTTPS_ID: ${{ needs.native.outputs.https_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require both exact artifact IDs before download
+        run: |
+          [[ "$DESKTOP" =~ ^[1-9][0-9]{0,14}$ && "$HTTPS_ID" =~ ^[1-9][0-9]{0,14}$ && "$HTTPS_ID" != "$DESKTOP" ]]
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.native.outputs.desktop_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/desktop
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.native.outputs.https_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/https
+      - name: Match the detached review to the downloaded proposals
+        id: review
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVIEW_KEY: ${{ needs.plan.outputs.reviewer }}
+          REVIEW_FINGERPRINT: ${{ needs.plan.outputs.fingerprint }}
+          REVIEW_SIGNATURE: ${{ secrets.HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE }}
+        run: /usr/bin/python3 -IBS scripts/release-linux-https.py approve
+
   collect:
     permissions:
       actions: read
       contents: read
-    needs: [plan, native, openwrt, docker-build]
+    needs: [plan, native, openwrt, docker-build, https-review]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.native.result == 'success' &&
+      needs.openwrt.result == 'success' && needs.docker-build.result == 'success' &&
+      ((github.event_name == 'push' && needs.plan.outputs.https == 'on' && needs.https-review.result == 'success') ||
+       ((github.event_name == 'workflow_dispatch' || needs.plan.outputs.https == 'off') && needs.https-review.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       seal: ${{ steps.bundle.outputs.seal }}
+      https_context: ${{ steps.bundle.outputs.https_context }}
       artifact_id: ${{ steps.keep.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Refuse fallback on a later rerun of the protected path
+        if: github.event_name == 'push' && needs.plan.outputs.https == 'on'
+        env:
+          FALLBACK: ${{ secrets.HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE != '' }}
+        run: '[[ "$FALLBACK" == false ]]'
       - name: Require exact same-run artifact IDs and verified external outputs
         env:
           STCP: ${{ needs.plan.outputs.stcp }}
+          HTTPS_PAIR: ${{ needs.plan.outputs.https }}
+          HTTPS_ID: ${{ needs.native.outputs.https_id }}
           STCP_ID: ${{ needs.native.outputs.stcp_id }}
           STCP_PINS: ${{ needs.native.outputs.stcp_pins }}
           DESKTOP: ${{ needs.native.outputs.desktop_id }}
@@ -100,6 +176,11 @@ jobs:
           FEED: ${{ needs.openwrt.outputs.feed_sha256 }}
         run: |
           for id in "$DESKTOP" "$NAS" "$ROUTER" "$OCI_ID"; do [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]]; done
+          if [[ "$HTTPS_PAIR" == on ]]; then
+            [[ "$HTTPS_ID" =~ ^[1-9][0-9]{0,14}$ && "$HTTPS_ID" != "$DESKTOP" ]]
+          else
+            [[ "$HTTPS_PAIR" == off && -z "$HTTPS_ID" ]]
+          fi
           if [[ "$STCP" == on ]]; then
             [[ "$STCP_ID" =~ ^[1-9][0-9]{0,14}$ ]]
             [[ "$STCP_PINS" =~ ^[a-f0-9]{64}(:[a-f0-9]{64}){3}$ ]]
@@ -144,9 +225,22 @@ jobs:
           artifact-ids: ${{ needs.native.outputs.stcp_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/stcp
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: needs.plan.outputs.https == 'on'
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.native.outputs.https_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/https
       - name: Cross-check sources, architectures, package bytes and release roster
         id: bundle
         env:
+          HTTPS_PAIR: ${{ needs.plan.outputs.https }}
+          DESKTOP: ${{ needs.native.outputs.desktop_id }}
+          HTTPS_ID: ${{ needs.native.outputs.https_id }}
+          HTTPS_APPROVED: ${{ needs.https-review.outputs.approved }}
           STCP: ${{ needs.plan.outputs.stcp }}
           STCP_PINS: ${{ needs.native.outputs.stcp_pins }}
           VERSION: ${{ needs.plan.outputs.version }}
@@ -191,6 +285,8 @@ jobs:
           HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
           GH_TOKEN: ${{ github.token }}
           STCP: ${{ needs.plan.outputs.stcp }}
+          HTTPS_PAIR: ${{ needs.plan.outputs.https }}
+          HTTPS_CONTEXT: ${{ needs.collect.outputs.https_context }}
           SEAL: ${{ needs.collect.outputs.seal }}
           HUB: ${{ needs.plan.outputs.hub }}
           OCI: ${{ needs.docker-build.outputs.digest }}
@@ -231,6 +327,8 @@ jobs:
           HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
           GH_TOKEN: ${{ github.token }}
           STCP: ${{ needs.plan.outputs.stcp }}
+          HTTPS_PAIR: ${{ needs.plan.outputs.https }}
+          HTTPS_CONTEXT: ${{ needs.collect.outputs.https_context }}
           SEAL: ${{ needs.collect.outputs.seal }}
           HUB: ${{ needs.plan.outputs.hub }}
           OCI: ${{ needs.docker-build.outputs.digest }}
@@ -270,7 +368,7 @@ jobs:
       feed_artifact_id: ${{ needs.openwrt.outputs.feed_artifact_id }}
 
   status:
-    needs: [plan, native, openwrt, docker-build, collect, draft, docker-publish, feed, publish]
+    needs: [plan, native, openwrt, docker-build, https-review, collect, draft, docker-publish, feed, publish]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3

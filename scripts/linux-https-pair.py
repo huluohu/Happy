@@ -80,10 +80,7 @@ def receipt(expected, desktop_pin, web, rows):
                 desktopSHA256=desktop_pin, webDistSHA256=web, archives=rows)
 
 
-def check(expected, folder, pin):
-    path = folder / RECEIPT
-    require(folder.resolve() == folder and sha(path) == pin, "Different pair receipt")
-    doc = record(path)
+def receipt_files(expected, doc, pin):
     rows = doc["archives"]
     require(set(rows) == set(ARCHES) and build.HASH.fullmatch(doc["desktopSHA256"])
             and build.HASH.fullmatch(doc["webDistSHA256"])
@@ -96,6 +93,13 @@ def check(expected, folder, pin):
         require(set(row) == hashes | {"name"} and row["name"] == name
                 and all(build.HASH.fullmatch(row[key]) for key in hashes), "Wrong architecture")
         files[name] = row["archiveSHA256"]
+    return files
+
+
+def check(expected, folder, pin):
+    path = folder / RECEIPT
+    require(folder.resolve() == folder and sha(path) == pin, "Different pair receipt")
+    files = receipt_files(expected, record(path), pin)
     require(downloads["roster"](folder, set(files)) == files, "Transferred bytes changed")
     return {"receiptSHA256": pin, "profile": PROFILE, "release": False}
 
@@ -105,6 +109,20 @@ def collect(expected, desktop_pin, pins, folder):
             "Expected a new directory outside the build checkout")
     require(set(pins) == set(ARCHES) and len(set(pins.values())) == 2
             and all(build.HASH.fullmatch(p) for p in pins.values()), "Expected distinct approved pins")
+    return rebuild_and_copy(expected, desktop_pin, pins, folder)
+
+
+def propose(expected, folder):
+    """CI observations only. No independent pins or approval issued by this step."""
+    require(folder.resolve() == folder and not folder.exists() and not folder.is_relative_to(build.ROOT),
+            "Expected a new directory outside the build checkout")
+    observed = sha(build.ROOT / "bin/packages/desktop.json")
+    hashes = produce(expected, observed)
+    rebuild_and_copy(expected, observed, hashes, folder)
+    require(build.source_identity()["sourceCommit"] == expected["sourceCommit"], "Checkout changed")
+
+
+def rebuild_and_copy(expected, desktop_pin, pins, folder):
     desktop, helpers = inputs(expected, desktop_pin)
     tag = expected["version"]
     packages = build.ROOT / "bin/packages"
