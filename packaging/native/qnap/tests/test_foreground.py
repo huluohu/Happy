@@ -20,6 +20,7 @@ class Foreground(unittest.TestCase):
         self.addCleanup(self.producer.doCleanups)
         self.f = self.producer.f
         self.enterContext(patch.dict(self.stage.__globals__, pair=native.pair))
+        self.read_blob = native.pair.tracked_blob
         self.enterContext(patch.object(native.pair, "tracked_blob", return_value=b"notice\n"))
         self.enterContext(patch.object(native.pair, "reviewed_notices", return_value=b"full notices\n"))
         self.enterContext(patch("sys.stdout", new=io.StringIO()))
@@ -223,6 +224,74 @@ class Foreground(unittest.TestCase):
         self.cli(*verify)
         helper.write_bytes(helper.read_bytes()+b"changed")
         self.cli(*verify, ok=False)
+
+    def test_detached_workstation(self):
+        tracked = self.producer.workstation_source()
+        tracked[native.pair.NOTICE] = b"notice\n"
+        expected = {k:review.fixture.digest(v) for k,v in tracked.items() if k != native.pair.NOTICE}
+        with patch.object(native.pair, "tracked_blob", self.read_blob):
+            for target in ("x86_64", "arm_64"):
+                self.stage(self.args(target)+["--with-start-tools"])
+                out = self.f.root/target
+                self.assertEqual({p.name for p in out.iterdir()}, {"Happy","foreground.json","workstation"})
+                moved = (out/"workstation").rename(self.f.root/("offline-"+target))
+                self.assertEqual({str(p.relative_to(moved)):review.fixture.digest(p.read_bytes())
+                                  for p in moved.rglob("*") if p.is_file()}, expected)
+                project = out/"foreground.json"
+                command = [sys.executable, "-IBS", "packaging/native/qnap/prepare-start-review.py",
+                           "check-foreground", "--package", out/"Happy", "--project-review", project,
+                           "--project-review-sha256", review.fixture.digest(project.read_bytes()),
+                           "--qdk-arch", target]
+                result = subprocess.run(command, cwd=moved, capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0,b"",b""))
+                command[-1] = "arm_64" if target == "x86_64" else "x86_64"
+                self.assertNotEqual(subprocess.run(command, cwd=moved, capture_output=True,
+                                                   timeout=5).returncode, 0)
+                with self.assertRaises(SystemExit):
+                    self.stage(self.args(target)+["--with-start-tools"])
+                self.assertFalse((out/"workstation").exists())
+
+    def test_workstation_failure_before_publication(self):
+        args = self.args("arm_64")+["--with-start-tools"]
+        out = self.f.root/"arm_64"
+        with self.assertRaises(SystemExit) as duplicate:
+            self.stage(args+["--with-start-tools"])
+        self.assertEqual(duplicate.exception.code, 2)
+        original = native.pair.stage_start_tools
+        for change in ("extra", "different", "missing"):
+            def stage(directory, source):
+                verify = original(directory, source)
+                path = directory/native.pair.START_TOOLS[0]
+                if change == "extra":
+                    (directory/"unreviewed").write_bytes(b"extra")
+                elif change == "different":
+                    path.write_bytes(b"another generation")
+                else:
+                    path.unlink()
+                return verify
+            with patch.object(native.pair, "stage_start_tools", stage), self.assertRaises(SystemExit) as err:
+                self.stage(args)
+            self.assertEqual(err.exception.code, 1)
+            self.assertFalse(out.exists())
+        source = self.producer.source
+        self.producer.identity.side_effect = [source, dict(source, sourceCommit="2"*40)]
+        with self.assertRaises(SystemExit):
+            self.stage(args)
+        self.assertFalse(out.exists())
+
+    def test_workstation_change_after_rename_not_confirmed_or_replaced(self):
+        args = self.args("x86_64")+["--with-start-tools"]
+        out = self.f.root/"x86_64"
+        publish = native.pair.publish_pair
+        def changed(ready, target):
+            publish(ready, target)
+            (target/"workstation"/"unexpected").write_bytes(b"preserve")
+        with patch.object(native.pair, "publish_pair", changed), self.assertRaises(SystemExit) as err:
+            self.stage(args)
+        self.assertEqual(err.exception.code, 1)
+        with self.assertRaises(SystemExit):
+            self.stage(args)
+        self.assertEqual((out/"workstation"/"unexpected").read_bytes(), b"preserve")
 
     def test_no_publication_on_wrong_pin_or_existing_directory(self):
         args = self.args("arm_64")

@@ -572,6 +572,21 @@ python3 -IB packaging/native/qnap/prepare-foreground.py \
   --product-sha256 "$APPROVED_ELF_SHA256" --output "$NEW_DIRECTORY"
 ```
 
+For a Linux review workstation without a checkout, optionally add
+`--with-start-tools` to this command. This creates a separate
+`$NEW_DIRECTORY/workstation/` next to `Happy/` and `foreground.json`;
+the default still emits only those latter two entries. Transfer the
+workstation directory separately. Before using it, compare its full roster
+and each file byte for byte against an independently trusted copy of
+the approved source commit, **not** a checksum supplied by the transfer.
+Expect only `packaging/native/qnap/{prepare-start-review.py,prepare-qdk-project.py,README.md}`
+and `docs/{local-identity,password-policy,native-management-https}.md`,
+regular 0644 files under private 0700 directories. Reject missing, extra
+or different files. Run the review commands from that directory with
+Python 3.11+. It is not part of the runtime, does not include media staging
+tools and grants no approval. On failure leave all existing outputs alone
+and use a new output name for any subsequent attempt.
+
 **Verify before executing anything.** Independently review
 `foreground.json` against the source commit and tree, native build record,
 both executables, notices and source marker. Keep its approved SHA-256

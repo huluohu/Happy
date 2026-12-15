@@ -105,13 +105,21 @@ def stage_start_tools(directory, source, *, media=False):
         with dest.open("xb") as stream:
             need(stream.write(files[dest]) == len(files[dest]), "short workstation write")
             os.fchmod(stream.fileno(), 0o644)
-    for path in parents:
-        mode = path.lstat().st_mode
-        need(stat.S_ISDIR(mode) and stat.S_IMODE(mode) == 0o700, "private tool directory required")
-    need(set(directory.rglob("*")) == (parents-{directory}) | set(files)
-         and all((path.lstat().st_mode & 0o7777) == 0o644
-                 and qdk.read_regular(path, None, limit) == data for path, data in files.items()),
-         "workstation toolset differs")
+    # The foreground producer also verifies after moving the complete
+    # directory. Keep the expected bytes from the original Git read.
+    def verify(root):
+        dirs = {root / path.relative_to(directory) for path in parents}
+        expected = {root / path.relative_to(directory):data for path, data in files.items()}
+        for path in sorted(dirs, key=lambda p:len(p.parts)):
+            mode = path.lstat().st_mode
+            need(stat.S_ISDIR(mode) and stat.S_IMODE(mode) == 0o700, "private tool directory required")
+        need(set(root.rglob("*")) == (dirs-{root}) | set(expected)
+             and all((path.lstat().st_mode & 0o7777) == 0o644
+                     and qdk.read_regular(path, None, limit) == data for path, data in expected.items()),
+             "workstation toolset differs")
+
+    verify(directory)
+    return verify
 
 
 def reviewed_notices(source, original, product, actor):

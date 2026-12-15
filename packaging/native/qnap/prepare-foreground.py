@@ -71,10 +71,17 @@ def stage(args):
             write(ready/"foreground.json", raw, 0o600)
             pin = qdk.digest(raw)
 
+            roster = {"Happy", "foreground.json"}
+            if args.with_start_tools:
+                roster.add("workstation")
+                verify_tools = pair.stage_start_tools(ready/"workstation", source)
+
             def verify(folder):
-                need(set(folder.iterdir()) == {folder/"Happy", folder/"foreground.json"},
+                need({p.name for p in folder.iterdir()} == roster,
                      "unexpected foreground roster")
                 review["check_foreground"](folder/"Happy", folder/"foreground.json", pin, args.target)
+                if args.with_start_tools:
+                    verify_tools(folder/"workstation")
                 local.check()
 
             need(native.source_identity() == source, "source changed during staging")
@@ -89,6 +96,8 @@ def main(argv=None):
         parser.add_argument("--"+name, required=True, action=pair.Once)
     parser.add_argument("--target", required=True, choices=sorted(pair.TARGETS), action=pair.Once)
     parser.add_argument("--output", required=True, type=Path, action=pair.Once)
+    parser.add_argument("--with-start-tools", action=pair.Once, nargs=0, default=False,
+                        help="stage separate offline review scripts and guides; verify against trusted source before use")
     args = parser.parse_args(argv)
     try:
         stage(args)
