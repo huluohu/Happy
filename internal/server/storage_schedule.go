@@ -146,6 +146,7 @@ type storageScheduleJob struct {
 
 	alipanJobRevision string
 
+	// Baidu and official 115 share only this local placement guard, not receipts.
 	baiduPairMedia baiduPairPlacement // private to this run; released with the source
 
 	// Kept after source is cleared; it does not authorize provider access.
@@ -672,7 +673,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		var dest, parent string
 		e = s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
-			if isBaiduSchedule(provider) {
+			if isBaiduSchedule(provider) || provider == cloudstorage.Official115Provider {
 				if err := media.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
 					return err
 				}
@@ -684,6 +685,10 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			return e
 		})
 		if e != nil {
+			if provider == cloudstorage.Official115Provider && errors.Is(e, errBaiduPairMedia) {
+				problem(w, http.StatusServiceUnavailable, "files_storage_unavailable")
+				return
+			}
 			pairAdmissionProblem(w, e)
 			return
 		}
@@ -761,8 +766,10 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		if provider == baiduPairSchedule || provider == baiduUploadSchedule {
 			j.baiduPairReceiptAccount = receiptAccount
 		}
-		if isBaiduSchedule(provider) {
+		if isBaiduSchedule(provider) || provider == cloudstorage.Official115Provider {
 			j.baiduPairMedia = media
+		}
+		if isBaiduSchedule(provider) {
 			j.baiduPairReceiptRevision = receiptRevision
 		}
 		s.baiduWriteReview = nil
@@ -951,7 +958,8 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 		}
 		// A local mutation can race a stop or owner retirement. Do not
 		// turn an uncertain write into an ordinary cancellation receipt.
-		if j.provider == "baidu" && (errors.Is(e, errStorageScheduleWrite) || errors.Is(e, errBaiduPairMedia)) {
+		if (j.provider == "baidu" || j.provider == cloudstorage.Official115Provider) &&
+			(errors.Is(e, errStorageScheduleWrite) || errors.Is(e, errBaiduPairMedia)) {
 			set("check-local", false, nil, &result)
 			return
 		}
@@ -1153,7 +1161,7 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 		return out, cloudstorage.ErrScope
 	}
 	checkTarget := func(v *fb.FolderMedia, a fb.Access) (fb.FolderListing, error) {
-		if j.provider == "baidu" {
+		if j.provider == "baidu" || j.provider == cloudstorage.Official115Provider {
 			if err := j.baiduPairMedia.verifyInbound(s.gateway.PairedFolderMediaScope(a)); err != nil {
 				return fb.FolderListing{}, err
 			}
