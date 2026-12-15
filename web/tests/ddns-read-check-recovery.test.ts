@@ -741,3 +741,50 @@ test("DDNS keeps the shared slot while a known check awaits status, without reta
     });
   }
 });
+
+test("DDNS explicit status displays only complete read-only evidence", async (t) => {
+  const calls: string[] = [];
+  const { completedUTC: omitted, ...missing } = scheduled;
+  assert.equal(omitted, "");
+  const replies = [
+    { ...history, unexpected: "not part of the status DTO" },
+    missing,
+    { ...scheduled, state: "read_failed", scheduleId: "" },
+    history,
+  ];
+  const h = harness(async (path) => {
+    calls.push(path);
+    assert.equal(path, "ddns/read-check/status");
+    return replies.shift();
+  });
+  const m = h.mount("DDNSReadCheck.vue", {
+    name: review.service,
+    recordName: review.recordName,
+    recordType: review.recordType,
+    enabled: true,
+    blocked: false,
+    locale: "en",
+    state: { version: 1, identityVersion: 1, canManageAccounts: true },
+  });
+  t.after(() => m.app.unmount());
+  await flush();
+  const button = (label: string) =>
+    h.nodes().find((x) => x.type === "button" && x.text === label);
+  const has = (value: string) => h.nodes().some((x) => x.text?.includes(value));
+  await click(button(status)!);
+  assert.equal(has(history.address), false);
+  assert.ok(h.nodes().some((n) => n.props.role === "alert"));
+  await click(button(status)!);
+  assert.equal(button("Cancel scheduled check"), undefined);
+  assert.ok(h.nodes().some((n) => n.props.role === "alert"));
+  await click(button(status)!);
+  assert.equal(has(history.address), false);
+  assert.equal(
+    h.nodes().some((n) => n.props.role === "alert"),
+    false,
+  );
+  await click(button(status)!);
+  assert.ok(has(history.address));
+  assert.ok(has(history.completedUTC));
+  assert.deepEqual(calls, Array(4).fill("ddns/read-check/status"));
+});

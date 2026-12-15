@@ -582,7 +582,7 @@ async function call(
       if (request !== controller || !acceptsRead()) return;
       if (
         !exactStatus(next) ||
-        (awaitingStatus.value && !completeStatus(next)) ||
+        !completeStatus(next) ||
         (action === "enable" &&
           (next.state !== "scheduled_read_only" ||
             next.dueUTC !== held?.dueUTC ||
