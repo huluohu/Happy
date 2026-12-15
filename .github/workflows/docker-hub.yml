@@ -129,6 +129,18 @@ jobs:
         env:
           HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
         run: python3 -IB scripts/docker-hub.py verify
+      - name: Recheck the protected tag before Docker Hub publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python3 -IBS - <<'PY'
+          import os
+          import runpy
+
+          release = runpy.run_path("scripts/release-downloads.py")
+          release["remote_guard"](release["source"](os.environ["VERSION"]))
+          PY
       - name: Publish one immutable version and verify Docker Hub by digest
         id: readback
         env:
