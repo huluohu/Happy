@@ -435,6 +435,53 @@ class Pair(unittest.TestCase):
         self.assertFalse(args.output.exists())
         self.assertFalse(list(args.output.parent.glob(".happy-dsm-review-*")))
 
+    def test_explicit_readback_pair_replays_both_approved_payloads(self):
+        prepare, args = self.prepare_inputs()
+        command = ["--stage-readback", "--version", args.version, "--native-version", "v1",
+                   "--icons", str(args.icons), "--output", str(args.output)]
+        for arch in ("amd64", "arm64"):
+            command += ["--"+arch, *getattr(args, arch)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            prepare.main(command)
+        plan = runpy.run_path(str(HERE.parents[2]/"scripts/prepare-dsm-readback-plan.py"))
+        build = ["--native-version", "v1", "--icons", str(args.icons)]
+        pins = []
+        for arch in ("amd64", "arm64"):
+            proposed = args.output/arch/"review.json"
+            pin = self.native.digest(proposed)
+            self.assertNotEqual(pin, getattr(self.args, arch)[1])
+            pins += ["--"+arch, str(proposed), pin]
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            pair.main(build+pins+["--output", str(self.args.output)])
+        self.assertFalse(self.args.output.exists())
+        previous = self.f.base/"previous"
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            pair.main(build+["--stage-readback", "--amd64", *self.args.amd64,
+                             "--arm64", *self.args.arm64, "--output", str(previous)])
+        self.assertFalse(previous.exists())
+        with contextlib.redirect_stdout(io.StringIO()):
+            pair.main(build+pins+["--stage-readback", "--output", str(self.args.output)])
+        receipt = json.loads((self.args.output/"dsm-pair.json").read_bytes())
+        for row in receipt["artifacts"]:
+            arch = row["architecture"]
+            reviewed = json.loads((args.output/arch/"review.json").read_bytes())
+            package = self.f.base/(arch+".tgz")
+            with tarfile.open(row["path"], "r:") as spk:
+                package.write_bytes(spk.extractfile("package.tgz").read())
+            approved = argparse.Namespace(package=str(package), package_sha256=reviewed["files"]["package.tgz"],
+                       reader_sha256=receipt["binaries"][arch], tool_sha256=self.native.digest(HERE/"backup-pair.py"))
+            self.assertEqual(set(plan["approved_sources"](approved)), set(pair.builder.stage.READBACK))
+        replay = self.f.base/"replayed"
+        with contextlib.redirect_stdout(io.StringIO()):
+            pair.main(["--reviewed-stages", str(args.output), "--stage-readback", "--output", str(replay)]+pins)
+        retained = self.f.base/"retained"
+        originals = [value for row in receipt["artifacts"] for value in (row["path"],row["sha256"])]
+        with contextlib.redirect_stdout(io.StringIO()):
+            pair.main(["--retained-pair", *originals, "--stage-readback", "--output", str(retained)]+pins)
+        for row in receipt["artifacts"]:
+            for destination in (replay, retained):
+                self.assertEqual(self.native.digest(destination/Path(row["path"]).name), row["sha256"])
+
     def test_prepared_pair_enters_existing_reviewed_assembler_without_editing(self):
         prepare, args = self.prepare_inputs()
         prepare.prepare(args)
@@ -497,7 +544,8 @@ class Pair(unittest.TestCase):
             inv = dict(format="happy-native-inventory-v1", sourceDateEpoch=100,
                        payloadFiles=[], compatibilityFiles=[], predecessors=[])
             files = {"happy":product, "happy-native":product+b"helper", "happy.service.in":b"unit\n"}
-            manifest = dict(identity, files=[])
+            manifest = dict(identity, files=[], format="happy-native-linux-v1", adapterABI=1,
+                            releaseSequence=1, releaseId="candidate-"+fixture.REV)
             for name, data in files.items():
                 mode = 0o644 if name == "happy.service.in" else 0o755
                 item = dict(path=name, mode=mode, size=len(data), sha256=fixture.sha(data))

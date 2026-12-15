@@ -26,6 +26,7 @@ QDK = runpy.run_path(str(NATIVE / "qnap/prepare-qdk-project.py"))
 PNG = runpy.run_path(str(ROOT/"scripts/prepare-nas-icons.py"))
 ICON_SIZES = {name: size for size, names in PNG["SIZES"].items() for name in names}
 ICON_LIMIT = 128 << 10
+DSM_READBACK = "staged-media-v2-read-only"
 bounded = runpy.run_path(str(NATIVE/"synology/build-input-preflight.py"))["read_bounded"]
 
 
@@ -45,10 +46,11 @@ def approvals(raw, tag, source):
         return {}
     doc = native["parse_closed_json"](raw)
     need(type(doc) is dict and {"source", "version", "dsmBuild"} <= doc.keys()
-         <= {"source", "version", "dsmBuild", "dsm", "qnap", "vendor", "fnos"}
+         <= {"source", "version", "dsmBuild", "dsm", "dsmReadback", "qnap", "vendor", "fnos"}
          and doc["source"] == source["sourceCommit"] and doc["version"] == tag
          and type(doc["dsmBuild"]) is int and 1 <= doc["dsmBuild"] < 2**31,
          "HAPPY_NAS_APPROVALS must match this commit, version and DSM build")
+    need("dsmReadback" not in doc or doc["dsmReadback"] == DSM_READBACK, "unknown DSM readback profile")
     for name, keys in (("dsm", DSM), ("qnap", QNAP.values()), ("fnos", ("archive", "small", "large"))):
         if name not in doc:
             continue
@@ -144,12 +146,16 @@ def assemble(tag, work, source, pins, config, icons, output, publish):
     # back to a build command in place of separately supplied review pins.
     dsm = work/"dsm-review"
     dsm_version = f"{version}-{serial}"
-    produce("synology/prepare-pair.py", "--native-version", tag, "--version", dsm_version,
+    flags = []
+    if config.get("dsmReadback") == DSM_READBACK:
+        flags.append("--stage-readback")
+        report["dsmReadback"] = DSM_READBACK
+    produce("synology/prepare-pair.py", *flags, "--native-version", tag, "--version", dsm_version,
             "--icons", icons, "--amd64", DSM["amd64"], "7.0-40314", pins["amd64"],
             "--arm64", DSM["arm64"], "7.0-40314", pins["arm64"], "--output", dsm)
     proposals["dsm"] = reviews(dsm, DSM, config.get("dsm"))
     if "dsm" in config:
-        produce("synology/build-pair.py", "--native-version", tag, "--icons", icons,
+        produce("synology/build-pair.py", *flags, "--native-version", tag, "--icons", icons,
                 "--amd64", dsm/"amd64/review.json", config["dsm"]["amd64"],
                 "--arm64", dsm/"arm64/review.json", config["dsm"]["arm64"], "--output", work/"dsm")
         collect("dsm", {a: f"Happy-{dsm_version}-{t}.spk" for a, t in DSM.items()}, pins)

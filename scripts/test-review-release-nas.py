@@ -21,6 +21,9 @@ tag = "v1.2.3"
 
 class TestNASReview(unittest.TestCase):
     def setUp(self):
+        self.fixture(False)
+
+    def fixture(self, readback):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -52,13 +55,15 @@ class TestNASReview(unittest.TestCase):
             proposal = tool["stage"]["prepare"](argparse.Namespace(
                 binary=product, binary_sha256=products[arch], icons=icons, output=root/arch,
                 version="1.2.3-9", dsm_arch=target, minimum_dsm="7.0-40314",
-                revision=source["sourceCommit"], tree=source["sourceTree"]))
+                revision=source["sourceCommit"], tree=source["sourceTree"], stage_readback=readback))
             reviews[arch] = dict(proposal=proposal, sha256=sha(tool["stage"]["encode"](proposal)))
         fnos = dict(small=sha((icons/"ICON.PNG").read_bytes()), large=sha((icons/"ICON_256.PNG").read_bytes()),
                     archive=archives[f"happy-native-{tag}-linux-amd64.tar.gz"])
         self.status = dict(format="happy-nas-release-v1", version=tag, dsmBuild=9, source=source["sourceCommit"],
                            tree=source["sourceTree"], binaries=products, reviews=dict(dsm=reviews, fnos=fnos),
                            reviewPNGs=tool["builder"]["review_pngs"](icons))
+        if readback:
+            self.status["dsmReadback"] = "staged-media-v2-read-only"
         self.base = dict(**source, version=tag, products=products, files=archives)
         self.args = argparse.Namespace(version=tag, desktop=self.desktop, nas=self.nas, output=self.dest)
 
@@ -67,6 +72,21 @@ class TestNASReview(unittest.TestCase):
         (self.desktop/"desktop.json").write_text(json.dumps(self.base))
         with patch.dict(tool["native"], {"source_identity": lambda: source}):
             return review(self.args)
+
+    def test_readback_requires_exact_rebuilt_payload_and_explicit_intent(self):
+        self.fixture(True)
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.args.stage_readback = True
+        result = self.run_review()
+        self.assertEqual(result["dsmReadback"], "staged-media-v2-read-only")
+
+    def test_standard_payload_cannot_be_relabelled_for_readback(self):
+        self.status["dsmReadback"] = "staged-media-v2-read-only"
+        self.args.stage_readback = True
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
 
     def test_roundtrip(self):
         result = self.run_review()

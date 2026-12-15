@@ -53,6 +53,8 @@ def payload(product, review, code, backup, *, stage_readback=False):
         extra = tuple(("share/happy/readback-v1/"+path, 0o644,
                        backup if path == "packaging/native/synology/backup-pair.py"
                        else SPK.regular_at(root/path, None, SPK.META.MAX_INPUT)) for path in READBACK)
+        # The installed reader and offline plan issuer use this same ceiling.
+        need(all(0 < len(data) <= 65536 for _, _, data in extra), "oversized DSM readback source")
     output = io.BytesIO()
     # Reviewed payloads must replay across the Python 3.15 default change (9 to 6).
     with gzip.GzipFile(fileobj=output, mode="wb", compresslevel=9, mtime=0) as gz:

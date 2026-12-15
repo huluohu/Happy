@@ -21,7 +21,7 @@ need = builder.spk.need
 publish = builder.stage.publish
 
 
-def assemble_stage(path, review, output, *, retained_pin=None):
+def assemble_stage(path, review, output, *, retained_pin=None, stage_readback=False):
     # No hook input is executed. Compare the entire generated package, not
     # only the ELF and source marker accepted by the generic SPK reader.
     spk = builder.spk
@@ -53,7 +53,7 @@ def assemble_stage(path, review, output, *, retained_pin=None):
         generated = builder.stage.prepare(argparse.Namespace(
             binary=binary, binary_sha256=review["binarySHA256"], icons=root,
             version=review["version"], minimum_dsm=review["minimumDSM"], dsm_arch=review["dsmArch"],
-            revision=review["revision"], tree=review["tree"], output=root/"check"))
+            revision=review["revision"], tree=review["tree"], output=root/"check", stage_readback=stage_readback))
         need(generated == review, "approved stage differs from the current Happy DSM profile")
     if retained_pin is not None:
         return spk.assemble(output, content, expected=retained_pin)
@@ -96,6 +96,7 @@ def publish_pair(stage, output, rows, raw, packages):
 
 def build(args):
     native = builder.native
+    readback = bool(getattr(args, "stage_readback", False))
     output = args.output
     need(output.is_absolute() and not os.path.lexists(output)
          and output.parent.resolve(strict=True) == output.parent and not output.parent.stat().st_mode & 0o022
@@ -160,16 +161,17 @@ def build(args):
         for arch, request in inputs.items():
             name = f"Happy-{version}-{request.dsm_arch}.spk"
             request.output = stage/name
+            request.stage_readback = readback
             if retained is not None:
                 path, pin = retained[arch]
-                digest = assemble_stage(Path(path), request.record, request.output, retained_pin=pin)
+                digest = assemble_stage(Path(path), request.record, request.output, retained_pin=pin, stage_readback=readback)
                 need(digest == pin, "retained DSM package not reproduced")
             elif compile_pair:
                 digest = builder.build(request, paired_web_pin=web_pin)
             elif stages is None:
                 digest = builder.build(request)
             else:
-                digest = assemble_stage(stages/arch/"stage", request.record, request.output)
+                digest = assemble_stage(stages/arch/"stage", request.record, request.output, stage_readback=readback)
             # Keep the original private SPK through assembly of its sibling.
             # A byte-identical hard link would not be a usable predecessor.
             original = request.output.lstat()
@@ -201,7 +203,11 @@ def main(argv=None):
         parser.add_argument("--"+arch, nargs=2, action=builder.PairInput, required=True, metavar=("REVIEW_JSON","APPROVED_SHA256"))
     parser.add_argument("--icons", type=Path, action=builder.PairInput)
     parser.add_argument("--output", type=Path, action=builder.PairInput, required=True)
+    parser.add_argument("--stage-readback", action="count", default=0,
+                        help="include the seven read-only DSM verification sources in both reviewed payloads")
     args = parser.parse_args(argv)
+    if args.stage_readback > 1:
+        parser.error("provide --stage-readback only once")
     if (args.icons is not None) != (args.native_version is not None or args.from_source is not None):
         parser.error("--icons is required only with --native-version or --from-source")
     try:

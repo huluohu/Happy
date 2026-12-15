@@ -52,6 +52,7 @@ def verify_archive(raw, arch, source, binary):
          and all(manifest[k] == source[k] for k in ("sourceCommit", "sourceTree"))
          and [m["sha256"] for m in manifest["files"] if m["path"] == "happy"] == [binary],
          "native archive source, platform or product differs")
+    return data
 
 
 def write(path, raw):
@@ -91,6 +92,12 @@ def review(args):
     need(set(proposals["dsm"]) == set(dsm) and set(status["reviewPNGs"]) == set(icons),
          "expected both DSM proposals and exactly four preview PNGs")
     result = dict(version=tag, source=status["source"], dsmBuild=serial, dsm={}, fnos={})
+    readback = getattr(args, "stage_readback", False)
+    if readback:
+        need(status.get("dsmReadback") == builder["DSM_READBACK"], "expected an explicit read-only DSM preview")
+        result["dsmReadback"] = builder["DSM_READBACK"]
+    else:
+        need("dsmReadback" not in status, "explicit --stage-readback required for this profile")
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         pending = Path(tmp)/"review"
         pending.mkdir(mode=0o700)
@@ -108,7 +115,7 @@ def review(args):
             name = f"happy-native-{tag}-linux-{arch}.tar.gz"
             raw = read(args.desktop/name, 128 << 20)
             need(spk.pinned(raw) == desktop["files"][name], "native archive digest differs")
-            verify_archive(raw, arch, source, products[arch])
+            binary = verify_archive(raw, arch, source, products[arch])
             del raw
             item = proposals["dsm"][arch]
             path = pending/(arch+"-review.json")
@@ -118,6 +125,16 @@ def review(args):
                  and doc["revision"] == status["source"] and doc["tree"] == status["tree"]
                  and doc["elfArch"] == arch and doc["dsmArch"] == target and doc["binarySHA256"] == products[arch]
                  and all(doc["files"][key] == image_pins[key] for key in spk.ICONS), "DSM review mismatch")
+            if readback:
+                # Reconstruct both payloads from trusted checkout files and the
+                # verified ELF, not the preview label or a supplied tool tree.
+                root = builder["NATIVE"]/"synology"
+                code = spk.regular_at(root/"lifecycle.py", None, 65536)
+                backup = spk.regular_at(root/"backup-pair.py", None, 65536)
+                payload = stage["payload"](binary, doc, code, backup, stage_readback=True)
+                need(spk.pinned(payload) == doc["files"]["package.tgz"], "wrong DSM read-only payload")
+                del payload
+            del binary
             result["dsm"][arch] = item["sha256"]
         result["fnos"] = dict(small=image_pins["ICON.PNG"], large=image_pins["ICON_256.PNG"],
                               archive=desktop["files"][f"happy-native-{tag}-linux-amd64.tar.gz"])
@@ -132,6 +149,8 @@ def review(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--stage-readback", action="store_true",
+                        help="require and reconstruct both readback-enabled DSM payloads")
     for role in ("nas", "desktop", "output"):
         parser.add_argument("--"+role, required=True, type=Path)
     try:

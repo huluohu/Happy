@@ -273,6 +273,7 @@ def prepare(args):
         proposals = {}
         for arch, request in inputs.items():
             request.output = ready/arch
+            request.stage_readback = bool(getattr(args, "stage_readback", False))
             # Compare with the original generator's result, not the first
             # observation of a potentially replaced proposal on disk.
             proposals[arch] = builder.stage.encode(builder.stage.prepare(request))
@@ -322,7 +323,11 @@ def main(argv=None):
     icons.add_argument("--reuse-predecessor-icons", action="count",
                        help="take matching icons from both SPKs of the approved predecessor")
     parser.add_argument("--output", type=Path, action=builder.PairInput, required=True)
+    parser.add_argument("--stage-readback", action="count", default=0,
+                        help="include the seven read-only DSM verification sources in both reviewed payloads")
     args = parser.parse_args(argv)
+    if args.stage_readback > 1:
+        parser.error("provide --stage-readback only once")
     if args.reuse_predecessor_icons and (args.reuse_predecessor_icons != 1 or args.version is not None):
         parser.error("--reuse-predecessor-icons requires one predecessor and may only appear once")
     if args.next_feature is not None and not (args.next_after or args.relocated_predecessor):

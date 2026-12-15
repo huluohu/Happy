@@ -15,7 +15,8 @@ tag = "v1.2.3"
 
 class NAS(unittest.TestCase):
     def test_unapproved_previews_and_publish(self):
-        for publish in (False, True):
+        profile = {"dsmReadback": "staged-media-v2-read-only"}
+        for publish, config in ((False, {}), (True, {}), (False, profile), (True, profile)):
             with tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 (folder/"bin/packages").mkdir(parents=True)
@@ -24,6 +25,7 @@ class NAS(unittest.TestCase):
                 for name in ("ICON.PNG", "ICON_256.PNG"):
                     (folder/"icons"/name).write_bytes(b"icon")
                 def producer(script, *args, **kw):
+                    self.assertEqual(args.count("--stage-readback"), int(bool(config)))
                     if script == "synology/prepare-pair.py":
                         for arch in pins:
                             dst = args[-1]/arch
@@ -32,7 +34,8 @@ class NAS(unittest.TestCase):
                     else:
                         self.fail("unapproved build invoked")
                 with patch.dict(nas["assemble"].__globals__, {"produce": producer, "ROOT": folder}):
-                    report = nas["assemble"](tag, folder, source, pins, {}, folder/"icons", folder, publish)
+                    report = nas["assemble"](tag, folder, source, pins, config, folder/"icons", folder, publish)
+                self.assertEqual(report.get("dsmReadback"), config.get("dsmReadback"))
                 self.assertEqual(report["dsmBuild"], 1)
                 self.assertEqual(set(report["blocked"]), {"dsm", "qnap", "fnos"})
                 self.assertEqual(set(report["reviews"]["dsm"]), set(pins))
@@ -48,6 +51,17 @@ class NAS(unittest.TestCase):
                 parse(json.dumps(good | diff), tag, source)
         with self.assertRaises(ValueError):
             parse('{"version":"v1.2.3","version":"v1.2.3"}', tag, source)
+
+    def test_readback_requires_exact_source_version_and_explicit_profile(self):
+        base = dict(version=tag, source=source["sourceCommit"], dsmBuild=4)
+        parse = nas["approvals"]
+        self.assertNotIn("dsmReadback", parse(json.dumps(base), tag, source))
+        profile = dict(base, dsmReadback="staged-media-v2-read-only")
+        self.assertEqual(parse(json.dumps(profile), tag, source), profile)
+        for change in (dict(version="v1.2.4"), dict(source="f"*40), dict(dsmReadback=True),
+                       dict(dsmReadback="write"), dict(dsmReadback=None)):
+            with self.assertRaises(ValueError):
+                parse(json.dumps(profile | change), tag, source)
 
     def test_vendor_alone_or_fake_qpkg_never_enables_publishing(self):
         vendor = dict(repo="vendor/test", commit="c"*40, minimumQTS="5.1.0")
