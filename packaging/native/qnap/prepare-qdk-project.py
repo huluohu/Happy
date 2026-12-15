@@ -321,13 +321,17 @@ def publish_project(project, roster):
         return output
 
 
-def approved_inputs(stage, r):
-    files = inputs(stage,r)
-    validate_elf(files["happy"],r["qdkArch"])
+def validate_vendor(files, profile):
+    # Stock QDK 2.5.4 shared/init.sh (including qbuild --create-env)
+    # reports success for these unimplemented actions. Detect the exact
+    # placeholders, not arbitrary shell commands. Absence proves no behavior.
+    actions = (b": ADD START ACTIONS HERE", b": ADD STOP ACTIONS HERE")
+    need(not any(line.strip() in actions for line in files["Happy.sh"].splitlines()),
+         "QDK service placeholder: implement both start and stop before review")
     validate_hooks(files["Happy.sh"],files["package_routines"])
     # Reject an accidental profile mismatch before qbuild. Independent
     # approval and the runtime profile checks remain mandatory.
-    need(r["format"] == ACTOR_FORMAT or
+    need(profile == ACTOR_FORMAT or
          not files["package_routines"].startswith(b"# happy-qdk-disabled-install-v1\n"),
          "disabled installation routines require the local actor profile")
     # Both profiles register Happy.sh with QTS. Only the separate local
@@ -341,6 +345,19 @@ def approved_inputs(stage, r):
     }
     need(files["Happy.sh"] != expected and digest(files["Happy.sh"]) not in prior_actors,
          "local actor hook is not a vendor lifecycle hook")
+    return expected
+
+
+def vendor_inputs(path, profile):
+    files = directory_inputs(path, {k:v for k,v in LIMITS.items() if k != "happy"})
+    actor = validate_vendor(files, profile)
+    return files, actor
+
+
+def approved_inputs(stage, r):
+    files = inputs(stage,r)
+    validate_elf(files["happy"],r["qdkArch"])
+    expected = validate_vendor(files, r["format"])
     if r["format"] == ACTOR_FORMAT:
         validate_elf(files[ACTOR_HELPER],r["qdkArch"])
         need(files[ACTOR_HELPER] != files["happy"], "local actor helper must be distinct from Happy")

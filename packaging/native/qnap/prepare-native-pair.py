@@ -209,11 +209,8 @@ def prepare_local(args, local):
     need(qdk.match(qdk.VERSION, args.version) and len(args.version) <= 10
          and qdk.match(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", args.minimum_qts),
          "invalid QDK version or minimum QTS")
-    shared = qdk.directory_inputs(vendor, {k:v for k,v in qdk.LIMITS.items() if k != "happy"})
-    actor = qdk.read_regular(HERE/"Happy.sh", None, qdk.LIMITS["Happy.sh"])
-    need(shared["Happy.sh"] != actor, "local actor cannot replace the vendor service")
-    qdk.validate_hooks(shared["Happy.sh"], shared["package_routines"])
     profile = qdk.ACTOR_FORMAT if args.with_local_actor else qdk.FORMAT
+    shared, actor = qdk.vendor_inputs(vendor, profile)
     if args.with_local_actor:
         shared[qdk.ACTOR_HOOK] = actor
     source = native.source_identity()

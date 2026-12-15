@@ -1391,6 +1391,18 @@ class NativePair(unittest.TestCase):
             pair.prepare(args)
         self.assertFalse(args.output.exists())
 
+    def test_template_action_rejected_before_review_or_build(self):
+        for actor in (False, True):
+            self.args.with_local_actor = actor
+            for action in (b"START", b"STOP"):
+                with self.subTest(actor=actor, action=action):
+                    self.f.put("Happy.sh", self.f.service + b"    : ADD " + action + b" ACTIONS HERE\n")
+                    with self.assertRaisesRegex(ValueError, "QDK service placeholder"):
+                        pair.prepare(self.args)
+                    self.identity.assert_not_called()
+                    self.compile.assert_not_called()
+                    self.assertFalse(self.args.output.exists())
+
     def test_vendor_hook_cannot_be_actor_and_private_files_are_not_packaged(self):
         (self.f.stage/"Happy.sh").write_bytes((HERE/"Happy.sh").read_bytes())
         with self.assertRaises(ValueError):
