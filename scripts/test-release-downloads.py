@@ -349,9 +349,12 @@ class Release(unittest.TestCase):
             receipt = platform+"-pair.json"
             m["write"](self.nas/receipt, row)
 
+        members = m["record"](self.nas/"Happy.lock.json")["members"]
+        proposal = dict(archive=fnos["nativeArchiveSHA256"], small=members["ICON.PNG"]["sha256"],
+                        large=members["ICON_256.PNG"]["sha256"])
         m["write"](self.nas/"nas-status.json", dict(dsmBuild=22, format="happy-nas-release-v1",
                  version=tag, source=source["sourceCommit"], tree=source["sourceTree"], binaries=products,
-                 qnapFreshOnly=True, signed=False, state="ready", blocked={}, reviews=dict(dsm=reviews),
+                 qnapFreshOnly=True, signed=False, state="ready", blocked={}, reviews=dict(dsm=reviews, fnos=proposal),
                  artifacts={p.name:m["sha"](p) for p in self.nas.iterdir()}))
 
     def gather(self, publish=True):
@@ -571,6 +574,43 @@ class Release(unittest.TestCase):
         status.write_text(json.dumps(dict(summary, state="preview")))
         self.gather(False)
         self.assertIn("Happy-1.2.3-22-x86_64.spk", m["record"](self.out/"release.json")["files"])
+
+    def test_fnos_matches_the_actual_native_distribution_and_proposed_icons(self):
+        # The same FPK and ELF must not be relabelled for a different native
+        # distribution even when all receipt, lock and archive labels agree.
+        from types import SimpleNamespace
+        fixture = runpy.run_path(str(Path(__file__).resolve().parents[1]/
+                                     "packaging/native/fnos/tests/test_stage_project.py"))
+        package = fixture["Project"].package
+        bundle = self.desktop/f"happy-native-{self.tag}-linux-amd64.tar.gz"
+        fp, lp = self.nas/"fnos.json", self.nas/"Happy.lock.json"
+        lock, receipt = m["record"](lp), m["record"](fp)
+        elf = fixture["elf_fixture"]("good", "x86_64")
+        binary = self.products["amd64"]
+        self.assertEqual(hashlib.sha256(elf).hexdigest(), binary)
+        for case in ("matched", "core.cdx.json", "licenses/Vue-MIT.txt", "small", "large"):
+            with self.subTest(case=case):
+                files = fixture["DISTRIBUTION"].copy()
+                if case in files:
+                    files[case] += b" "
+                with patch.dict(package.__globals__, DISTRIBUTION=files):
+                    package(SimpleNamespace(args=[bundle, None], elf=elf),
+                            profile=dict(sourceTree=self.identity["sourceTree"]))
+                pin = m["sha"](bundle)
+                lock["archiveSHA256"] = receipt["nativeArchiveSHA256"] = pin
+                lp.write_text(json.dumps(lock))
+                receipt["lockSHA256"] = m["sha"](lp)
+                fp.write_text(json.dumps(receipt))
+                proposal = dict(archive=pin, small=lock["members"]["ICON.PNG"]["sha256"],
+                                large=lock["members"]["ICON_256.PNG"]["sha256"])
+                if case in ("small","large"):
+                    proposal[case] = "0"*64
+                args = (self.nas, next(self.nas.glob("*.fpk")).name, self.identity, binary, pin, bundle, proposal)
+                if case == "matched":
+                    self.assertEqual(m["check_fnos"](*args)["fnos.json"], m["sha"](fp))
+                else:
+                    with self.assertRaisesRegex(ValueError, "fnOS"):
+                        m["check_fnos"](*args)
 
     def test_fnos_rechecks_after_transport(self):
         # Keep the outer inventory and receipt hashes consistent, as when

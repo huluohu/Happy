@@ -172,7 +172,7 @@ def gather(identity, desktop, router, nas, output, publish, *, stcp=None):
     match_receipt(router, "openwrt.json", packages)
     status = record(nas/"nas-status.json")
     build = status["dsmBuild"]
-    extras = check_nas(identity, nas, products, base, publish, status)
+    extras = check_nas(identity, nas, products, base, publish, status, desktop=desktop)
     require(status["format"] == "happy-nas-release-v1" and status["version"] == tag
             and status["source"] == identity["sourceCommit"] and status["tree"] == identity["sourceTree"]
             and status["binaries"] == products and status["signed"] is False and status["qnapFreshOnly"] is True
@@ -233,7 +233,7 @@ def nas_names(tag, build):
         "dsm-pair.json", "qnap-pair.json", "fnos.json", "Happy.lock.json"}
 
 
-def check_fnos(folder, name, identity, binary, archive):
+def check_fnos(folder, name, identity, binary, archive, bundle, proposal):
     # The NAS artifact also carries DSM/QNAP files. Isolate just the fixed
     # trio so the stock verifier can keep its closed-directory contract.
     root = Path(__file__).resolve().parents[1]
@@ -249,6 +249,22 @@ def check_fnos(folder, name, identity, binary, archive):
         try:
             checked = verifier["verify_received"](str(private), sha(private/"fnos.json"),
                                                    include_native_archive=True)
+            # The transported FPK lock only claims an archive digest. Re-project
+            # the separately pinned native distribution with the producer's
+            # input and expanded-size limits, never extracting or running files.
+            project = verifier["project"]
+            regular(bundle, 128 << 20)
+            native = project["reviewed"](bundle, archive, 128 << 20)
+            tree, files, _ = project["project_native"](native, identity["sourceCommit"])
+            del native
+            lock = record(private/"Happy.lock.json")["members"]
+            expected = {k:dict(mode=mode, bytes=len(data), sha256=project["digest"](data))
+                        for k, (data,mode) in files.items()}
+            require(tree == identity["sourceTree"] and expected == {
+                k:v for k,v in lock.items() if k.startswith(("app/share/", "app/bin/"))},
+                "fnOS distribution differs from native inputs")
+            require(proposal == dict(archive=archive, small=lock["ICON.PNG"]["sha256"],
+                                     large=lock["ICON_256.PNG"]["sha256"]), "fnOS proposal differs")
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError,
                 OverflowError, tarfile.TarError, EOFError, zlib.error) as exc:
             raise ValueError("Unverified fnOS handoff") from exc
@@ -345,7 +361,7 @@ def check_qnap(folder, identity, products, status, pins):
         raise ValueError("Unverified QNAP handoff") from exc
 
 
-def check_nas(identity, folder, products, base, publish, status):
+def check_nas(identity, folder, products, base, publish, status, *, desktop=None):
     build = status["dsmBuild"]
     tag = identity["version"]
     names = {p.name for p in folder.iterdir()}
@@ -361,8 +377,10 @@ def check_nas(identity, folder, products, base, publish, status):
             continue
         require(group <= names, "Incomplete NAS set: "+platform)
         if platform == "fnos":
+            bundle = f"happy-native-{tag}-linux-amd64.tar.gz"
+            require(desktop is not None and isinstance(status.get("reviews"), dict), "Missing fnOS inputs")
             result.update(check_fnos(folder, builds["amd64"], identity, products["amd64"],
-                                     base["files"][f"happy-native-{tag}-linux-amd64.tar.gz"]))
+                                     base["files"][bundle], desktop/bundle, status["reviews"].get("fnos")))
             continue
         row = record(folder/receipt)
         require(row["source"] == identity["sourceCommit"] and row["tree"] == identity["sourceTree"]
