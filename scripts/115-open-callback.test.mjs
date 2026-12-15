@@ -383,7 +383,14 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
   });
 }
 
-for(const mode of ["fresh","device","wrong","missing","hidden","replaced","lost","late","failure","denied"]){
+const library115="c".repeat(64);
+const child115={id:"d-"+"3".repeat(32),name:"Documents",revision:1,parent:"root"};
+const localFolder115=(current={name:"library",id:"root",parent:"",revision:5},value=library115)=>({
+  ...result({current,version:6,generation:7,children:[]}),
+  url:"https://happy.test/api/files/folders?parent="+current.id,
+  headers:{get:key=>key==="X-Happy-Folder-Observation"?value:null}
+});
+for(const mode of ["fresh","device","wrong","missing","no-library","invalid-library","foreign-library","swapped-library","same-library","hidden","replaced","lost","late","failure","denied"]){
   test("115 scheduled read original authorization: "+mode,async()=>{
     const body=new Element("body"), root=new Element("main"), feedback=new Element("p");
     body.append(root);body.append(feedback);
@@ -400,7 +407,16 @@ for(const mode of ["fresh","device","wrong","missing","hidden","replaced","lost"
       if(url==="/api/state")return result({sessionStamp:"local"});
       if(url==="/api/files/folders?parent=root"){
         calls.push("folders");
-        return result({current:{name:"library",id:"root",revision:5},version:6,generation:7,children:[]});
+        const rsp=localFolder115();
+        if(mode==="no-library")delete rsp.headers;
+        if(mode==="invalid-library")rsp.headers={get:()=>"z".repeat(64)};
+        if(mode==="foreign-library")rsp.url="https://other.test"+url;
+        if(mode.endsWith("-library"))rsp.json=async()=>({...await localFolder115().json(),children:[child115]});
+        return rsp;
+      }
+      if(url==="/api/files/folders?parent="+child115.id){
+        calls.push("child");
+        return localFolder115(child115,mode==="swapped-library"?"d".repeat(64):library115);
       }
       if(!url.startsWith(prefix))return result({available:false});
       const action=url.slice(prefix.length);
@@ -420,7 +436,7 @@ for(const mode of ["fresh","device","wrong","missing","hidden","replaced","lost"
       throw Error("unexpected action");
     };
     await vm.runInNewContext(source,{
-      document:page,window:{setInterval(){}},crypto:webcrypto,fetch,queueMicrotask,setTimeout,URL,
+      document:page,window:{location:{origin:"https://happy.test"},setInterval(){}},crypto:webcrypto,fetch,queueMicrotask,setTimeout,URL,
     },{contextCodeGeneration:{strings:false,wasm:false}});
     await tick();
     const pane=root.all().find(node=>node.id==="provider-115-open");
@@ -432,6 +448,24 @@ for(const mode of ["fresh","device","wrong","missing","hidden","replaced","lost"
     }
     assert.ok(pick?.isConnected&&!pick.hidden);
     await pick.click();
+    if(["no-library","invalid-library","foreign-library"].includes(mode)){
+      assert.ok(!pane.querySelector("[data-schedule-start]"));
+      assert.deepEqual(starts,[]);return;
+    }
+    if(["swapped-library","same-library"].includes(mode)){
+      const child=pane.all().find(n=>n.textContent===child115.name);
+      await child.click();
+      const start=pane.querySelector("[data-schedule-start]");
+      if(mode==="same-library"){
+        await start.click();
+        assert.equal(starts[0].localObservation,library115);
+        assert.equal(starts[0].destination.parent,child115.id);
+      }else{
+        assert.ok(!start);
+        assert.deepEqual(starts,[]);
+      }
+      return;
+    }
     const start=pane.querySelector("[data-schedule-start]");
     assert.ok(start?.isConnected);
     assert.deepEqual(calls,["status","folders"]);
@@ -462,7 +496,7 @@ for(const mode of ["fresh","device","wrong","missing","hidden","replaced","lost"
       return;
     }
     assert.deepEqual(calls,["status","schedule/start"]);
-    assert.deepEqual(starts,[{sourceFolder:"0",confirm:true,readRevision:revision,previousJob:"idle",destination:{parent:"root",parentRevision:5,version:6,generation:7}}]);
+    assert.deepEqual(starts,[{sourceFolder:"0",confirm:true,readRevision:revision,previousJob:"idle",localObservation:library115,destination:{parent:"root",parentRevision:5,version:6,generation:7}}]);
     if(mode==="failure")assert.equal(feedback.textContent,"official115StartUnknown");
     if(mode==="denied")assert.equal(feedback.textContent,"official115ReviewChanged");
   });
@@ -484,7 +518,7 @@ for(const mode of ["start","stop","lost-start","lost-stop","expired-poll","hidde
     let release,status=before,hold=false,finish;
     const fetch=async(url,init)=>{
       if(url==="/api/state")return result({sessionStamp:"local"});
-      if(url==="/api/files/folders?parent=root")return result({current:{name:"library",id:"root",revision:5},version:6,generation:7,children:[]});
+      if(url==="/api/files/folders?parent=root")return localFolder115();
       if(!url.startsWith(prefix))return result({available:false});
       const op=url.slice(prefix.length);
       calls.push(op);
@@ -506,7 +540,7 @@ for(const mode of ["start","stop","lost-start","lost-stop","expired-poll","hidde
       }
       throw Error("unexpected");
     };
-    await vm.runInNewContext(source,{document:page,window:{setInterval:fn=>polls.push(fn)},fetch,queueMicrotask,setTimeout,URL});
+    await vm.runInNewContext(source,{document:page,window:{location:{origin:"https://happy.test"},setInterval:fn=>polls.push(fn)},fetch,queueMicrotask,setTimeout,URL});
     await tick();
     const pane=root.all().find(node=>node.id==="provider-115-open");
     const control=key=>pane.querySelector("[data-schedule-"+key+"]");
@@ -695,7 +729,7 @@ for(const device of [false,true])for(const mode of ["swap","same","lost","malfor
     let status=idle;
     const fetch=async(url,init)=>{
       if(url==="/api/state")return result({sessionStamp:"local"});
-      if(url==="/api/files/folders?parent=root")return result({current:{name:"library",id:"root",revision:5},version:6,generation:7,children:[]});
+      if(url==="/api/files/folders?parent=root")return localFolder115();
       if(!url.startsWith("/api/cloud-storage/115-open/"))return result({available:false});
       const action=url.slice("/api/cloud-storage/115-open/".length);
       if(init.method!=="POST"){
@@ -714,7 +748,7 @@ for(const device of [false,true])for(const mode of ["swap","same","lost","malfor
       }
       throw Error("unexpected request");
     };
-    await vm.runInNewContext(source,{document:page,window:{setInterval:fn=>polls.push(fn)},fetch,queueMicrotask,setTimeout,URL});
+    await vm.runInNewContext(source,{document:page,window:{location:{origin:"https://happy.test"},setInterval:fn=>polls.push(fn)},fetch,queueMicrotask,setTimeout,URL});
     const poll=async()=>{for(const fn of polls)fn();await tick()};
     await tick();
     const pane=root.all().find(n=>n.id==="provider-115-open");
@@ -775,7 +809,7 @@ for(const device of [false,true])for(const mode of ["fast","slow","expired","mis
     let status=mode==="idle-end"?{...idle,windowEnds:end}:idle,disconnected=false;
     const fetch=async(url,init)=>{
       if(url==="/api/state")return result({sessionStamp:"local"});
-      if(url==="/api/files/folders?parent=root")return result({current:{name:"library",id:"root",revision:5},version:6,generation:7,children:[]});
+      if(url==="/api/files/folders?parent=root")return localFolder115();
       if(!url.startsWith("/api/cloud-storage/115-open/"))return result({available:false});
       const action=url.slice("/api/cloud-storage/115-open/".length);
       if(init.method!=="POST"){
@@ -795,7 +829,7 @@ for(const device of [false,true])for(const mode of ["fast","slow","expired","mis
       return result(waiting);
     };
     class Clock extends Date { static now(){return mode==="fast"?4102444800000:0;} }
-    await vm.runInNewContext(source,{document:page,window:{happyRegionalTranslate:k=>k==="baiduPairWindowEnds"?"{time}":k,setInterval:fn=>polls.push(fn)},fetch,Date:Clock,queueMicrotask,setTimeout,URL});
+    await vm.runInNewContext(source,{document:page,window:{location:{origin:"https://happy.test"},happyRegionalTranslate:k=>k==="baiduPairWindowEnds"?"{time}":k,setInterval:fn=>polls.push(fn)},fetch,Date:Clock,queueMicrotask,setTimeout,URL});
     const poll=async()=>{for(const fn of polls)fn();await tick()};
     await tick();
     const pane=root.all().find(n=>n.id==="provider-115-open"),get=key=>pane.querySelector("[data-schedule-"+key+"]");

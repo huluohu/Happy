@@ -146,7 +146,8 @@ type storageScheduleJob struct {
 	done        chan struct{}
 	status      storageScheduleStatus // all access under storageScheduleMu
 
-	alipanJobRevision string
+	alipanJobRevision      string
+	official115Observation string // original local enrollment, private to the active job
 
 	// Baidu and official 115 share only this local placement guard, not receipts.
 	baiduPairMedia baiduPairPlacement // private to this run; released with the source
@@ -199,6 +200,7 @@ func readBaiduPairReceiptRevision(random io.Reader) (string, error) {
 	return hex.EncodeToString(opaque[:]), nil
 }
 
+var errOfficial115Library = errors.New("official115_review_changed")
 var errBaiduPairMedia = errors.New("baidu_pair_media_unavailable")
 
 // An observed zero scope is an ordinary library, never a fallback for
@@ -383,7 +385,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			return
 		}
 		var in storageScheduleInput
-		var read115Revision, previous115Job string
+		var read115Revision, previous115Job, local115Observation string
 		var accountReview string
 		var previous *storageScheduleJob
 		var ticket *baiduScheduledWriteReview
@@ -423,16 +425,18 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			in = storageScheduleInput{SourceFolder: out.Remote, Destination: out.Local, Confirm: out.Confirm, Preset: out.Preset, ReviewedGrant: out.ReviewedGrant}
 		} else if provider == cloudstorage.Official115Provider {
 			var inbound struct {
-				SourceFolder string           `json:"sourceFolder"`
-				Destination  cloudBatchTarget `json:"destination"`
-				Confirm      bool             `json:"confirm"`
-				ReadRevision string           `json:"readRevision"`
-				PreviousJob  *string          `json:"previousJob,omitempty"`
+				SourceFolder     string           `json:"sourceFolder"`
+				Destination      cloudBatchTarget `json:"destination"`
+				Confirm          bool             `json:"confirm"`
+				ReadRevision     string           `json:"readRevision"`
+				PreviousJob      *string          `json:"previousJob,omitempty"`
+				LocalObservation string           `json:"localObservation"`
 			}
 			if !decodeFrontendTLS(w, r, &inbound) {
 				return
 			}
 			read115Revision = inbound.ReadRevision
+			local115Observation = inbound.LocalObservation
 			if inbound.PreviousJob != nil {
 				previous115Job = *inbound.PreviousJob
 				if previous115Job != "idle" && len(previous115Job) != 48 {
@@ -646,7 +650,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 			source, e = c.BindOfficial115ScheduledRead(p.Session, in.SourceFolder, read115Revision)
-			if e != nil {
+			if e != nil || len(local115Observation) != 64 {
 				problem(w, 409, "official115_review_changed")
 				return
 			}
@@ -721,6 +725,9 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 					return err
 				}
 			}
+			if provider == cloudstorage.Official115Provider && !same115Observation(a, local115Observation) {
+				return errOfficial115Library
+			}
 			f, e := loadCloudBatchTarget(v, a, in.Destination)
 			if e == nil {
 				dest, parent = f.Current.Name, f.Current.Parent
@@ -728,6 +735,10 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			return e
 		})
 		if e != nil {
+			if errors.Is(e, errOfficial115Library) {
+				problem(w, 409, "official115_review_changed")
+				return
+			}
 			if provider == cloudstorage.Official115Provider && errors.Is(e, errBaiduPairMedia) {
 				problem(w, http.StatusServiceUnavailable, "files_storage_unavailable")
 				return
@@ -808,6 +819,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		j := &storageScheduleJob{provider: provider, owner: p, source: source, target: in.Destination, localName: dest, localParent: parent, cancel: cancel, done: make(chan struct{}),
 			status: storageScheduleStatus{Active: true, State: "waiting", Source: from, Target: into, WindowEnds: windowEnds}}
 		if provider == cloudstorage.Official115Provider {
+			j.official115Observation = local115Observation
 			j.status.Official115Job = receiptRevision
 			j.status.Official115ReadRevision = read115Revision
 		}
@@ -935,6 +947,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 		s.storageScheduleMu.Lock()
 		j.source = nil
 		j.baiduPairMedia = baiduPairPlacement{}
+		j.official115Observation = ""
 		s.storageScheduleMu.Unlock()
 	}()
 	set := func(state string, active bool, next *time.Time, result *storageScheduleStatus) {
@@ -1236,6 +1249,9 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			if err := j.baiduPairMedia.verifyInbound(s.gateway.PairedFolderMediaScope(a)); err != nil {
 				return fb.FolderListing{}, err
 			}
+		}
+		if j.provider == cloudstorage.Official115Provider && !same115Observation(a, j.official115Observation) {
+			return fb.FolderListing{}, errBaiduPairMedia
 		}
 		return loadCloudBatchTarget(v, a, j.target)
 	}

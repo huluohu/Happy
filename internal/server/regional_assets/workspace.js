@@ -1314,7 +1314,7 @@
         }
         queueMicrotask(()=>showScheduledImport().catch(()=>{}));
       }
-      async function chooseScheduleFolder(id,pick,prior=null,edit=null,denied=false) {
+      async function chooseScheduleFolder(id,pick,prior=null,edit=null,denied=false,original115=null) {
         if(alipanPair&&(!alipanReady()||!presetLoaded||preset!==prior||!pick.isConnected))return;
         if(baiduPair&&(restorePending||!baiduScheduleKnown||scheduleActive||scheduleMutation||baiduEditFenced()))return;
         if(!/^(root|d-[a-f0-9]{32})$/.test(id)||!scheduleConnected||scheduleSelection===null)throw Error();
@@ -1361,6 +1361,19 @@
         // Browsing, replacing and reopening a pair must all use the same
         // current folder evidence. Omission never proves a storage type.
         const counters=[f?.current?.revision,f?.version,f?.generation];
+        let localObservation;
+        if(open115){
+          localObservation=response.headers?.get?.("X-Happy-Folder-Observation");
+          if(response.status!==200||response.redirected!==false||response.url!==window.location.origin+"/api/files/folders?parent="+id||
+             typeof localObservation!=="string"||!/^[a-f0-9]{64}$/.test(localObservation)||
+             !counters.every(n=>Number.isSafeInteger(n)&&n>0)||
+             (original115&&(original115.observation!==localObservation||original115.version!==f.version||
+               original115.generation!==f.generation||original115.grant!==editGrant))){
+            pick.replaceChildren();
+            add(pick,"p",t("official115ReviewChanged"));return;
+          }
+          original115={observation:localObservation,version:f.version,generation:f.generation,grant:editGrant};
+        }
         if(f?.current?.id!==id||!Array.isArray(f.children)||!counters.every(Number.isSafeInteger)||
            (baiduPair&&(response.status!==200||response.redirected||!supportedBaiduListing(f,id)||
              counters.some(n=>n<1)||typeof f.current.name!=="string"||typeof f.current.parent!=="string"))){
@@ -1378,8 +1391,12 @@
           add(pick,"p",t(rule)).dataset.baiduPairLocation="";
         }
         if(!prior){
-          if(id!=="root")button(pick,t("rootCompare"),()=>chooseScheduleFolder("root",pick,null,edit));
-          for(const child of f.children)button(pick,child.name,()=>chooseScheduleFolder(child.id,pick,null,edit));
+          const navigate=next=>{
+            if(open115&&(generation!==schedulePick||editPage!==pageGeneration||editGrant!==scheduleGrant||!pick.isConnected||scheduleMutation||scheduleActive))return;
+            return chooseScheduleFolder(next,pick,null,edit,false,original115);
+          };
+          if(id!=="root")button(pick,t("rootCompare"),()=>navigate("root"));
+          for(const child of f.children)button(pick,child.name,()=>navigate(child.id));
           if(edit){
             const denial=add(pick,"p",denied?t("baiduPresetDenied"):"");denial.dataset.baiduPresetEditDenied="";denial.setAttribute("role","status");
             button(pick,t("baiduPresetApplyEdit"),()=>withReviewedBaiduPresetSave(editGrant,()=>{
@@ -1579,7 +1596,7 @@
             submitted=true;
             const remote=(outbound||pair)?scheduleSelection||scheduleFolder:scheduleFolder;
             const startResponse=await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:remote,localSource:local,...(prior?{presetId:prior.id}:{}),...(reviewedGrant?{reviewedGrant}:{}),...(directBaidu?{accountReview}:{})}:
-              {confirm:true,sourceFolder:remote,destination:local,...(inboundBaidu?{reviewedGrant}:open115?{readRevision:editGrant,previousJob:slot115}:{})});
+              {confirm:true,sourceFolder:remote,destination:local,...(inboundBaidu?{reviewedGrant}:open115?{readRevision:editGrant,previousJob:slot115,localObservation}:{})});
             if(open115){
               const ack=await startResponse.json();
               if(!current())return;

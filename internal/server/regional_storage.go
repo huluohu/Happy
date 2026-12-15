@@ -421,7 +421,13 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.regionalSingleImport(w, r, p, provider, c)
 		return
 	}
-	if (provider == "baidu" || provider == "alipan-reference" || provider == cloudstorage.OfficialAlipanProvider || provider == cloudstorage.Reference115Provider || provider == cloudstorage.Official115Provider || provider == cloudstorage.QuarkOwnedProvider) && action == "import" {
+	// The old 115 request cannot carry either original review. Never
+	// implicitly authorize a fresh grant or library for it.
+	if provider == cloudstorage.Official115Provider && action == "import" {
+		problem(w, 412, "official115_import_changed")
+		return
+	}
+	if (provider == "baidu" || provider == "alipan-reference" || provider == cloudstorage.OfficialAlipanProvider || provider == cloudstorage.Reference115Provider || provider == cloudstorage.QuarkOwnedProvider) && action == "import" {
 		s.regionalSingleImport(w, r, p, provider, c)
 		return
 	}

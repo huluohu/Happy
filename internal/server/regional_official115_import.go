@@ -25,14 +25,32 @@ var official115StoredID = regexp.MustCompile(`^f-[0-9a-f]{32}$`)
 var official115SelectedID = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 var official115SelectedVersion = regexp.MustCompile(`^[0-9a-f]{40}:-?(0|[1-9][0-9]{0,18})$`)
 
+// Ordinary libraries intentionally have no native mount scope. Bind their
+// registration as well, without changing the shared placement semantics.
+func official115Observation(a fb.Access) string {
+	source, ok := a.(interface{ FolderObservation() string })
+	if !ok {
+		return ""
+	}
+	observed := source.FolderObservation()
+	if len(observed) != 64 {
+		return ""
+	}
+	return observed
+}
+
+func same115Observation(a fb.Access, expected string) bool {
+	return len(expected) == 64 && hmac.Equal([]byte(official115Observation(a)), []byte(expected))
+}
+
 // The browser receives comparisons only, never raw storage identity. The
 // first stays stable during folder navigation; the second binds the exact
 // displayed target. Neither substitutes for the owner or original lease.
-func (s *Server) official115Target(p core.Principal, source official115Selection, scope core.MountedFolderMediaReviewScope, view fb.FolderListing) (string, string) {
+func (s *Server) official115Target(p core.Principal, source official115Selection, registration string, scope core.MountedFolderMediaReviewScope, view fb.FolderListing) (string, string) {
 	mac := hmac.New(sha256.New, s.stampKey[:])
-	mac.Write([]byte("happy:115-open:local-import:v1\x00"))
+	mac.Write([]byte("happy:115-open:local-import:v2\x00"))
 	enc := json.NewEncoder(mac)
-	_ = enc.Encode([]any{p.Actor, p.Session, p.IdentityEpoch, p.AuthVersion, source, scope, view.Version, view.Generation})
+	_ = enc.Encode([]any{p.Actor, p.Session, p.IdentityEpoch, p.AuthVersion, source, registration, scope, view.Version, view.Generation})
 	library := hex.EncodeToString(mac.Sum(nil))
 	_ = enc.Encode(view.Current)
 	return library, hex.EncodeToString(mac.Sum(nil))
@@ -106,7 +124,11 @@ func (s *Server) reviewed115Import(w http.ResponseWriter, r *http.Request, p cor
 		if e != nil {
 			return e
 		}
-		library, target = s.official115Target(p, source, scope, listing)
+		registration := official115Observation(a)
+		if registration == "" {
+			return &fb.Error{Code: "files_storage_unavailable"}
+		}
+		library, target = s.official115Target(p, source, registration, scope, listing)
 		if preview {
 			return nil
 		}

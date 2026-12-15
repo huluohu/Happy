@@ -90,6 +90,9 @@ func TestOfficial115ScheduledSameDirectoryHTTPS(t *testing.T) {
 		{fresh, 503, "files_storage_unavailable"},
 	} {
 		in := map[string]any{"sourceFolder": folder, "destination": cloudBatchTarget{Parent: "root", Revision: 1, Version: 1, Generation: 1}, "confirm": true}
+		if tc.status == 503 {
+			in["localObservation"] = strings.Repeat("a", 64)
+		}
 		if tc.review != "" {
 			in["readRevision"] = tc.review
 		}
