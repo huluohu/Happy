@@ -45,12 +45,14 @@ func TestAutoDNSLateReadReservationAckSettlesWithoutAuthority(t *testing.T) {
 			if mode == "rollback" {
 				after = due.Add(-time.Nanosecond)
 			}
+			g.mu.Lock()
 			if mode == "owner-expired" {
 				p.authority.expires = after
 			}
 			g.now = func() time.Time { return sample }
 			writer := &delayedAutoReadReservationAck{base: fileStateWriter{g.path}, sample: &sample, after: after, failTerminal: mode == "settlement-uncertain"}
 			g.writer = writer
+			g.mu.Unlock()
 			if token, e := g.reserveAutoDDNSDue(p, q.ID); e == nil || token != nil {
 				t.Fatal("late ACK minted a read", token, e)
 			}

@@ -12,7 +12,7 @@ import (
 func TestDDNSConsoleDiscardExactBeforeEnable(t *testing.T) {
 	g, p, probe := autoManualFixture(t)
 	initial, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
-	g.now = func() time.Time { return initial }
+	setSchedulerClock(g, initial)
 	a, e := g.PrepareDDNSCheck(p, "cloud-home")
 	if e != nil {
 		t.Fatal(e)
@@ -64,7 +64,7 @@ func TestDDNSConsoleDiscardExactBeforeEnable(t *testing.T) {
 func TestDDNSConsoleDiscardCannotCancelAnEnabledCheck(t *testing.T) {
 	g, p, probe := autoManualFixture(t)
 	sample, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
-	g.now = func() time.Time { return sample }
+	setSchedulerClock(g, sample)
 	r, e := g.PrepareDDNSCheck(p, "cloud-home")
 	if e != nil {
 		t.Fatal(e)

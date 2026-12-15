@@ -22,7 +22,7 @@ func TestAutoDNSReviewedRearmProcessLocalAndNoDispatch(t *testing.T) {
 	if got, err := g.checkAutoDDNSRearm(p, q.ID); err != nil || !got.Equal(next) {
 		t.Fatal(got, err)
 	}
-	g.now = func() time.Time { return t0.Add(20 * time.Minute) }
+	setSchedulerClock(g, t0.Add(20*time.Minute))
 	if at, err := g.checkAutoDDNSRearm(p, q.ID); err != nil || !at.Equal(next) {
 		t.Fatal("exact due envelope lost", at, err)
 	}
@@ -33,7 +33,7 @@ func TestAutoDNSReviewedRearmProcessLocalAndNoDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fresh.Close()
-	fresh.now = func() time.Time { return t0.Add(18 * time.Minute) }
+	setSchedulerClock(fresh, t0.Add(18*time.Minute))
 	owner, err := fresh.AuthenticateIdentity("auto-owner", localSyntheticPassword, "fresh-rearm")
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +65,7 @@ func TestAutoDNSReviewedRearmDriftAndAmbiguousSave(t *testing.T) {
 				g.state.Services[0].CloudflareDNS.Content = "192.0.2.84"
 				g.mu.Unlock()
 			case "elapsed-grid":
-				g.now = func() time.Time { return t0.Add(20 * time.Minute) }
+				setSchedulerClock(g, t0.Add(20*time.Minute))
 			case "ack-loss":
 				fault = &autoFailWriter{base: fileStateWriter{g.path}, after: true}
 				g.writer = fault
@@ -74,7 +74,7 @@ func TestAutoDNSReviewedRearmDriftAndAmbiguousSave(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "rollback":
-				g.now = func() time.Time { return t0.Add(16 * time.Minute) }
+				setSchedulerClock(g, t0.Add(16*time.Minute))
 			}
 			before, err := os.ReadFile(g.path)
 			if err != nil {

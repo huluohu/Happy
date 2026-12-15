@@ -33,7 +33,7 @@ func TestAutoDNSOwnedReadOnlyDispatchNoReplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			g.now = func() time.Time { return eligible }
+			setSchedulerClock(g, eligible)
 			attempt, err := g.reserveAutoDDNSDue(p, q.ID)
 			if err != nil || attempt == nil {
 				t.Fatal(attempt, err)
@@ -75,7 +75,7 @@ func TestAutoDNSOwnedObservationAckLossNoDispatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			g.now = func() time.Time { return eligible }
+			setSchedulerClock(g, eligible)
 			attempt, err := g.reserveAutoDDNSDue(p, q.ID)
 			if err != nil || attempt == nil {
 				t.Fatal(attempt, err)

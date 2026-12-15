@@ -10,7 +10,7 @@ import (
 func TestDDNSConsoleCredentialClosureBeforeWakeDoesNotReserve(t *testing.T) {
 	g, p, provider := autoManualFixture(t)
 	now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
-	g.now = func() time.Time { return now }
+	setSchedulerClock(g, now)
 	var wake func()
 	g.autoDNSConsoleTestTimer = func(_ time.Duration, callback func()) *time.Timer {
 		wake = callback
@@ -38,6 +38,7 @@ func TestDDNSConsoleCredentialClosureBeforeWakeDoesNotReserve(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	setSchedulerClock(g, now)
 	wake()
 	wake() // A stale callback retry cannot manufacture a lease or evidence.
 	v, e := decodeAutoDomain(g.state.AutoDNS)
@@ -64,7 +65,7 @@ func TestDDNSConsoleCredentialClosureBeforeWakeDoesNotReserve(t *testing.T) {
 func TestDDNSConsoleCredentialClosureLateStillRecordsClock(t *testing.T) {
 	g, p, provider := autoManualFixture(t)
 	now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
-	g.now = func() time.Time { return now }
+	setSchedulerClock(g, now)
 	var wake func()
 	g.autoDNSConsoleTestTimer = func(_ time.Duration, callback func()) *time.Timer {
 		wake = callback
@@ -86,6 +87,7 @@ func TestDDNSConsoleCredentialClosureLateStillRecordsClock(t *testing.T) {
 		t.Fatal(e)
 	}
 	now = now.Add(autoDDNSFirstWindow)
+	setSchedulerClock(g, now)
 	if status, e := g.DDNSReadOnlyStatus(p, "cloud-home"); e != nil || status.State != "expired_before_read" || status.ScheduleID != "" {
 		t.Fatal("late, closed work did not give the closed window precedence", status, e)
 	}

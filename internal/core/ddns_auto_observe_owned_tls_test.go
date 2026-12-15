@@ -110,7 +110,7 @@ func TestAutoDNSOwnedTLSReadOnlyDispatch(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	g.now = func() time.Time { return due }
+	setSchedulerClock(g, due)
 	token, e := g.reserveAutoDDNSDue(p, q.ID)
 	if e != nil || token == nil {
 		t.Fatal(token, e)

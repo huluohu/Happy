@@ -10,7 +10,7 @@ import (
 func TestDDNSConsoleExpiredBeforeDelayedTimerIsNotCancellable(t *testing.T) {
 	g, p, driver := autoManualFixture(t)
 	initial, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
-	g.now = func() time.Time { return initial }
+	setSchedulerClock(g, initial)
 	var callback func()
 	g.autoDNSConsoleTestTimer = func(_ time.Duration, run func()) *time.Timer {
 		callback = run

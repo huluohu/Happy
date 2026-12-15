@@ -27,7 +27,7 @@ func TestDDNSConsoleClosedCredentialCannotArmDuringConfirmation(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			g, p, probe := autoManualFixture(t)
 			now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
-			g.now = func() time.Time { return now }
+			setSchedulerClock(g, now)
 			timers := 0
 			g.autoDNSConsoleTestTimer = func(_ time.Duration, run func()) *time.Timer {
 				timers++
@@ -91,7 +91,9 @@ func TestDDNSConsoleExpiredReviewCannotArmAfterKnownAcknowledgement(t *testing.T
 	g, p, probe := autoManualFixture(t)
 	made, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
 	now := made
+	g.mu.Lock()
 	g.now = func() time.Time { return now }
+	g.mu.Unlock()
 	timers := 0
 	g.autoDNSConsoleTestTimer = func(_ time.Duration, _ func()) *time.Timer {
 		timers++
