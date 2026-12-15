@@ -20,3 +20,5 @@
 授权仅在当前管理会话内有效，最长 30 分钟，不保存或使用刷新令牌。已断开、重启或恢复备份时，必须重新授权才会访问网盘。本模块未开放远端写入、双向同步或后台续期。参见[正式运行验收边界](alipan-official-qualification.md)；自建隔离验收不代表实际服务商审批、签名下载来源或联通通过。
 
 接口依据：[官方 SDK（授权与文件接口）](https://github.com/alibaba/aliyunpan-ios-sdk/tree/main/Sources/AliyunpanSDK/AliyunpanScope)。
+
+断开连接时，向 `/api/cloud-storage/alipan-open/disconnect` 提交原连接状态中的 `folder` 和 `revision`（取自 `officialAlipanReadRevision`）。旧页面缺少标识、目录或授权已变、仍在等待授权时均返回 HTTP 412，不会中断另一个页面的新授权。未收到回执时只查询 Happy 的连接状态，不要重发；若显示等待授权，请回到原授权页面完成操作，或等请求过期后重新检查。

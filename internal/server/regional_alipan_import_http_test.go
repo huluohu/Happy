@@ -132,7 +132,7 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	}
 
 	old, row := connect()
-	call("disconnect", struct{}{}, 200)
+	call("disconnect", old, 200)
 	fresh, same := connect()
 	if old == fresh || row != same || f.exchanges.Load() != 2 {
 		t.Fatal("expected identical entry under a different lease")
@@ -245,7 +245,7 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	if f.calls.Load() != before {
 		t.Fatal("invalid target reached provider")
 	}
-	call("disconnect", struct{}{}, 200)
+	call("disconnect", fresh, 200)
 	next, again := connect()
 	if next == fresh || again != row {
 		t.Fatal("renewal")
@@ -299,6 +299,9 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 		t.Fatal("second owner login")
 	}
 	separate.refresh(t)
+	if got := separate.call(t, base+"disconnect", fresh); got.status != 412 {
+		t.Fatalf("other session disconnected grant: %d", got.status)
+	}
 	if got := separate.call(t, base+observe, probe); got.status != 412 {
 		t.Fatalf("separate session got %d", got.status)
 	}
@@ -324,7 +327,7 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	}
 	delete(request, "review")
 	check("import", 3)
-	call("disconnect", struct{}{}, 200)
+	call("disconnect", fresh, 200)
 	before = f.calls.Load()
 	call(observe, probe, 412)
 	if f.calls.Load() != before {

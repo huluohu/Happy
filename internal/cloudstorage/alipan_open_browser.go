@@ -248,3 +248,16 @@ func (r *ReviewedAlipanImport) Read(ctx context.Context, selected Entry, use fun
 	})
 	return err
 }
+
+// DisconnectOfficialAlipanReviewed retires only the reader the user saw.
+// A pending OAuth challenge is not a reader and is never canceled here.
+func (c *BrowserConnection) DisconnectOfficialAlipanReviewed(owner string, review AlipanImportReview) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := ReviewedAlipanImport{c, c.lease, owner, review}
+	if !r.currentLocked() {
+		return false
+	}
+	c.clear()
+	return true
+}

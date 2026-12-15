@@ -2284,11 +2284,11 @@
       typeof s.folder==="string"&&/^[A-Za-z0-9_-]{1,192}$/.test(s.folder)&&s.folder!=="root"&&
       typeof s.officialAlipanReadRevision==="string"&&/^[0-9a-f]{64}$/.test(s.officialAlipanReadRevision)?
       {folder:s.folder,revision:s.officialAlipanReadRevision}:null;
-    const readAlipanGrant = async (folder, includeConnected=false, includePending=false, exactDownload=false) => {
+    const readAlipanGrant = async (folder, includeConnected=false, includePending=false, exactRoute=false) => {
       try {
         const response=await req(provider,"status");
         if(response.status!==200||response.redirected)return;
-        if(exactDownload&&(response.redirected!==false||response.url!==window.location.origin+"/api/cloud-storage/alipan-open/status"))return;
+        if(exactRoute&&(response.redirected!==false||response.url!==window.location.origin+"/api/cloud-storage/alipan-open/status"))return;
         const now=await response.json();
         if(now?.available!==true||typeof folder!=="string"||!folder||now.folder!==folder)return;
         if(includePending&&alipanPending(now))return now;
@@ -4295,6 +4295,7 @@
               report(t("alipanOpenDisconnectUnknown"));
               return;
             }
+            const review=aliReviewFor(s);
             // Retire this view synchronously. An acknowledgement alone says
             // nothing about a later grant, and a lost reply is not a retry.
             clearCurrentView();
@@ -4302,12 +4303,12 @@
             context.textContent=t("checking");
             report(t("checking"));
             const check=async()=>{
-              const now=await readAlipanGrant(s.folder,true);
+              const now=await readAlipanGrant(s.folder,true,true,true);
               if(generation!==pageGeneration)return;
-              if(now){
+              if(now&&(!now.connected||aliReviewFor(now))){
                 await paint(null,now);
                 if(pageGeneration===generation+1){
-                  report(t(now.connected?"alipanOpenStillConnected":"alipanOpenReconnect"));
+                  report(t(now.connected?"alipanOpenStillConnected":now.awaiting?"alipanOpenPending":"alipanOpenReconnect"));
                 }
                 return;
               }
@@ -4320,7 +4321,9 @@
                 await check();
               });
             };
-            try{await req(provider,"disconnect",{});}catch{ /* Query Happy, not the provider. */ }
+            if(review){
+              try{await req(provider,"disconnect",review);}catch{ /* Query Happy, not the provider. */ }
+            }
             if(generation===pageGeneration)await check();
             return;
           }

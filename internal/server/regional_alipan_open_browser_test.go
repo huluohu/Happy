@@ -329,6 +329,10 @@ func TestOfficialAlipanPinnedDownloadHTTPS(t *testing.T) {
 		}
 		return w.body
 	}
+	review := func(revision string) cloudstorage.AlipanImportReview {
+		return cloudstorage.AlipanImportReview{Folder: alipanOpenFolder, Revision: revision}
+	}
+	var previous string
 	connect := func() (string, cloudstorage.Entry) {
 		t.Helper()
 		var start cloudstorage.BrowserStart
@@ -340,6 +344,14 @@ func TestOfficialAlipanPinnedDownloadHTTPS(t *testing.T) {
 			t.Fatal("consent")
 		}
 		state := u.Query().Get("state")
+		if previous != "" {
+			call("disconnect", struct{}{}, 412)
+			call("disconnect", review(previous), 412)
+			var pending cloudstorage.BrowserStatus
+			if json.Unmarshal(call("status", nil, 200), &pending) != nil || !pending.Awaiting || pending.Connected {
+				t.Fatal("stale disconnect canceled pending approval")
+			}
+		}
 		f.consent(t, httptest.NewRequest(http.MethodGet, start.URL, nil), httptest.NewRecorder())
 		call("complete", map[string]string{"state": state, "code": "owned-" + state[:12]}, 200)
 		var st cloudstorage.BrowserStatus
@@ -359,8 +371,22 @@ func TestOfficialAlipanPinnedDownloadHTTPS(t *testing.T) {
 		return "", cloudstorage.Entry{}
 	}
 	old, row := connect()
-	call("disconnect", struct{}{}, 200)
+	previous = old
+	call("disconnect", review(old), 200)
 	fresh, same := connect()
+	priorCalls := f.calls.Load()
+	call("disconnect", review(old), 412)
+	call("disconnect", cloudstorage.AlipanImportReview{Folder: "other", Revision: fresh}, 412)
+	call("disconnect", map[string]string{"folder": alipanOpenFolder, "revision": fresh, "extra": "unexpected"}, 400)
+
+	stale := c.call(t, base+"disconnect", struct{}{})
+	var snapshot cloudstorage.BrowserStatus
+	if json.Unmarshal(call("status", nil, 200), &snapshot) != nil || stale.status != 412 || !snapshot.Connected || snapshot.OfficialAlipanReadRevision != fresh {
+		t.Fatal("stale disconnect", stale.status, "replacement connected", snapshot.Connected, "replacement intact", snapshot.OfficialAlipanReadRevision == fresh)
+	}
+	if f.calls.Load() != priorCalls {
+		t.Fatal("rejected disconnect reached provider")
+	}
 	if old == fresh || row != same {
 		t.Fatal("expected identical listing with different authorization")
 	}
@@ -426,7 +452,7 @@ func TestOfficialAlipanPinnedDownloadHTTPS(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("missing provider byte")
 	}
-	call("disconnect", struct{}{}, 200)
+	call("disconnect", review(fresh), 200)
 	select {
 	case ok := <-done:
 		if !ok || f.bytes.Load() != 3 {

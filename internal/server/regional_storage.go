@@ -512,6 +512,23 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			write(w, 200, c.Status(p.Session))
 		}
 	case "begin", "disconnect":
+		if provider == cloudstorage.OfficialAlipanProvider && action == "disconnect" {
+			var review cloudstorage.AlipanImportReview
+			if !decodeFrontendTLS(w, r, &review) {
+				return
+			}
+			if status := s.runningBuildAuthority(r, p); status != 200 {
+				problem(w, status, "cloud_storage_owner_required")
+				return
+			}
+			profile, ok := c.(*cloudstorage.BrowserConnection)
+			if !ok || r.Context().Err() != nil || !profile.DisconnectOfficialAlipanReviewed(p.Session, review) {
+				problem(w, http.StatusPreconditionFailed, "alipan_disconnect_review_changed")
+				return
+			}
+			write(w, 200, map[string]bool{"disconnected": true})
+			return
+		}
 		if provider == cloudstorage.Official115Provider && action == "disconnect" {
 			s.disconnectOfficial115(w, r, p, c)
 			return
