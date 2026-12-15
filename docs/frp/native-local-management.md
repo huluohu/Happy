@@ -36,6 +36,29 @@ python3 scripts/build-managed-stcp.py --frp-zip "$FRP_ZIP" --arch arm64 --output
 从可信交付记录单独取得已审核的 `managed-stcp.json` 文件 SHA-256，赋给
 `BUNDLE_SHA`。不要把收到的目录自带的摘要当作独立批准。下文用 amd64 举例。
 
+#### 可选：一次构建普通 Linux 包和独立的 STCP 专用套件
+
+需要两种架构的普通版和专用版时，用下列命令**替代**上面的构建步骤。在 Linux 上使用
+新的干净检出，预先备好锁定的前端依赖、Go 依赖和工具链缓存，不提前构建网页。
+`web/dist` 必须不存在，`bin/packages` 和 `bin/native-helper` 须不存在或为空。
+`COMMIT`、`TREE` 是独立核对的完整提交号及其根树号；`PAIR` 是仓库外、自己独占的
+0700 目录下尚不存在的绝对路径。本例另带原版客户端；不需要客户端请删除最后一行
+和前一行末尾的反斜线。
+
+```sh
+python3 -IBS scripts/build-linux-stcp-pair.py \
+  --source-commit "$COMMIT" --source-tree "$TREE" --version "$VERSION" \
+  --frp-zip "$FRP_ZIP" --output "$PAIR" \
+  --frpc-archives "$FRPC_AMD64_TAR_GZ" "$FRPC_ARM64_TAR_GZ"
+```
+
+普通版仍由 `package.sh --linux-only` 输出到 `bin/packages`，不含专用构建标签。
+仅当普通版四个归档、两份 V2 产品记录、同一网页输入和双架构专用套件都核对通过后，
+才一并生成 `$PAIR/pairing.json` 与 `$PAIR/service/`。前者仅记录构建对应关系，不是
+签名或授权。后者可作为下文 `verify-service` 的 `OUT`，仍需独立审核摘要并按原流程
+安装和逐项确认。若失败，普通版路径可能已有部分输出，不要当作配对成功，不覆盖或
+续拼已有产物，保留原件并改用新的干净检出。
+
 #### 可选：只为一台 Linux 主机构建和核对
 
 只需要一个架构时，可用以下步骤**替代**上面的前端及双程序构建。使用装好锁定依赖且尚无
