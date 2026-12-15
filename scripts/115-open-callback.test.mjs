@@ -93,7 +93,7 @@ for (const mode of ["fresh","waiting","waiting-done","waiting-timeout","late-wai
 }
 
 for (const mode of ["fresh","changed","expired","device-expired","wrong-folder","unrelated","timeout","name","version","sha1","sha256","length","late-list","late-status","old-target","import-lost","import-refused","import-done","list-expired","import-ambiguous","import-late","import-201-redirect",
-  "import-path-ok","import-path-classic","import-path-move","import-path-rename","import-path-revision",
+  "import-wrong-target","import-no-target","import-path-library","import-preview-lost","import-preview-invalid","import-replaced","import-device","import-path-ok","import-path-classic","import-path-move","import-path-rename","import-path-revision",
   "import-path-version","import-path-generation","import-path-profile","import-path-redirect","import-path-stale",
   "import-wrong-url","import-no-id","import-revised","import-trashed","import-bad-sha","import-extra",
   "import-parallel","import-parallel-lost","import-new-grant","import-new-folder","import-new-device","import-new-missing"]) {
@@ -107,7 +107,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       return el;
     };
     const prefix="/api/cloud-storage/115-open/";
-    const folder="9007199254740993",device=mode==="device-expired"?{official115Device:true}:{};
+    const folder="9007199254740993",device=(mode==="device-expired"||mode==="import-device")?{official115Device:true}:{};
     const connected={available:true,authorized:true,connected:true,folder,official115ReadRevision:"a".repeat(64),...device};
     const disconnected={available:true,connected:false,folder,...device};
     const data=Buffer.from("one"), sha=algorithm=>createHash(algorithm).update(data).digest("hex");
@@ -115,10 +115,10 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
     const origin="https://happy.test";
     const another={...file,name:"two.txt",id:"52",version:createHash("sha1").update("two").digest("hex")+":21"};
     const created=(other=false,edit={})=>({
-      ...result({id:"f-"+(other?"b":"a").repeat(32),revision:1,trashed:false,
+      ...result({target:(other?"c":"f").repeat(64),id:"f-"+(other?"b":"a").repeat(32),revision:1,trashed:false,
         name:other?another.name:file.name,bytes:3,
         sha256:other?createHash("sha256").update("two").digest("hex"):sha("sha256"),...edit},201),
-      url:origin+prefix+"import",
+      url:origin+prefix+"import-reviewed",
     });
     const pathCase=mode.startsWith("import-path-");
     const parent={id:"d-"+"1".repeat(32),name:"parent",revision:3,parent:"root"};
@@ -131,28 +131,39 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
     const hold=()=>new Promise(resolve=>{release=resolve;ready();});
     const fetch=async(url,init)=>{
       if(url==="/api/state")return result({sessionStamp:"local"});
-      if(url==="/api/files/folders?parent=root"){
-        actions.push("folders");
-        return result({current:{id:"root",name:"library",parent:"",revision:1},version:2,generation:4,children:pathCase?[parent]:[]});
-      }
-      if(pathCase&&url==="/api/files/folders?parent="+parent.id){
-        actions.push("parent");
-        return result({current:parent,children:[child],version:2,generation:4,...mounted});
-      }
-      if(pathCase&&url==="/api/files/folders?parent="+child.id){
-        actions.push("target");
-        const dir={current:{...child},children:[],version:2,generation:4,...mounted};
-        switch(mode){
-          case "import-path-move":
-            dir.current.parent="root";dir.current.revision++;dir.version++;dir.generation++;break;
-          case "import-path-rename":dir.current.name="elsewhere";break;
-          case "import-path-revision":dir.current.revision++;break;
-          case "import-path-version":dir.version++;break;
-          case "import-path-generation":dir.generation++;break;
-          case "import-path-profile":delete dir.mountedMedia;break;
-          case "import-path-redirect":return {...result(dir),redirected:true};
+      if(url===prefix+"import-target"){
+        const {source,parent:parentID}=JSON.parse(init.body);
+        assert.equal(init.method,"POST");
+        assert.deepEqual(source,{folder:status.folder,readRevision:status.official115ReadRevision,selected:source.selected.id===file.id?file:another});
+        const preview=dir=>{
+          if(mode==="import-preview-lost")throw Error();
+          return {...result({library:"d".repeat(64),target:mode==="import-preview-invalid"?"":(source.selected.id===file.id?"f":"c").repeat(64),...dir}),url:origin+url};
+        };
+        if(parentID==="root"){
+          actions.push("folders");
+          return preview({current:{id:"root",name:"library",parent:"",revision:1},version:2,generation:4,children:pathCase?[parent]:[]});
         }
-        return result(dir);
+        if(pathCase&&parentID===parent.id){
+          actions.push("parent");
+          return preview({current:parent,children:[child],version:2,generation:4,...mounted});
+        }
+        if(pathCase&&parentID===child.id){
+          actions.push("target");
+          const dir={current:{...child},children:[],version:2,generation:4,...mounted};
+          switch(mode){
+            case "import-path-library":dir.library="e".repeat(64);break;
+            case "import-path-move":
+              dir.current.parent="root";dir.current.revision++;dir.version++;dir.generation++;break;
+            case "import-path-rename":dir.current.name="elsewhere";break;
+            case "import-path-revision":dir.current.revision++;break;
+            case "import-path-version":dir.version++;break;
+            case "import-path-generation":dir.generation++;break;
+            case "import-path-profile":delete dir.mountedMedia;break;
+            case "import-path-redirect":return {...preview(dir),redirected:true};
+          }
+          return preview(dir);
+        }
+        throw Error("unexpected folder");
       }
       if(!url.startsWith(prefix))return result({available:false});
       const action=url.slice(prefix.length);
@@ -163,15 +174,18 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       if(action==="disconnect")return result({disconnected:true});
       if(action==="list"&&parallel)return result({coverage:"authorized-subset",entries:[file,another]});
       if(action==="list")return result({coverage:"authorized-subset",entries:[{...file,name:first?"one.txt":"new.txt"}]});
-      if(action==="import"){
+      if(action==="import-reviewed"){
         if(pathCase)review=JSON.parse(init.body);
-        if(parallel)return JSON.parse(init.body).selected.id===file.id?hold():created(true);
+        if(parallel)return JSON.parse(init.body).source.selected.id===file.id?hold():created(true);
+        if(mode==="import-wrong-target")return created(false,{target:"c".repeat(64)});
+        if(mode==="import-no-target"){const item=await created().json();delete item.target;return {...result(item,201),url:origin+url};}
         if(mode==="import-wrong-url")return {...created(),url:origin+"/api/cloud-storage/baidu/import"};
         if(mode==="import-no-id")return created(false,{id:""});
         if(mode==="import-revised")return created(false,{revision:2});
         if(mode==="import-trashed")return created(false,{trashed:true});
         if(mode==="import-bad-sha")return created(false,{sha256:[sha("sha256")]});
         if(mode==="import-extra")return created(false,{other:true});
+        if(mode==="import-replaced")return {...result({code:"official115_import_changed"},412),url:origin+url};
         if(mode==="import-refused")return denied();
         if(mode==="import-lost")throw Error();
         if(mode==="import-ambiguous")return result({code:"files_conflict"},409);
@@ -214,7 +228,19 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
     assert.ok(download&&choose);
     if(mode==="old-target"||mode.startsWith("import-"))await choose.click();
     const confirm=control("import-confirm");
+    if(mode.startsWith("import-preview-")){
+      assert.ok(!confirm&&!show("importSuccess"));
+      assert.deepEqual(actions.slice(-2),["list","folders"]);
+      return;
+    }
     actions.length=0;
+    if(mode==="import-replaced"||mode==="import-device"){
+      await confirm.click();await confirm.click();
+      assert.deepEqual(actions,["import-reviewed"]);
+      if(mode==="import-device")assert.ok(show("importSuccess"));
+      else assert.ok(!show("importSuccess")&&!control("import-confirm")&&!control("import-choose"));
+      return;
+    }
     if(pathCase){
       const folderButton=name=>pane.all().find(n=>n.tag==="button"&&n.textContent===name);
       await folderButton("parent").click();
@@ -241,9 +267,9 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       }
       assert.ok(show("one.txt → library / parent / target"));
       await accepted.click();
-      assert.deepEqual(review,{selected:file,destination:{parent:child.id,name:file.name,parentRevision:4,version:2,generation:4},confirm:true});
+      assert.deepEqual(review,{source:{folder,readRevision:connected.official115ReadRevision,selected:file},target:"f".repeat(64),destination:{parent:child.id,name:file.name,parentRevision:4,version:2,generation:4},confirm:true});
       assert.ok(show("importSuccess")&&show("SHA-256 "+sha("sha256")));
-      assert.deepEqual(actions,["parent","target","import"]);
+      assert.deepEqual(actions,["parent","target","import-reviewed"]);
       return;
     }
     if(mode==="import-refused")status=disconnected;
@@ -258,10 +284,11 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
         await control("browse").click();
         assert.ok(!show("one.txt → library"));
         if(mode==="import-new-missing"){
+          assert.ok(!control("import-choose"));
           release(created());
           await saving;
           assert.ok(!show("importSuccess")&&!show("SHA-256 "+sha("sha256")));
-          assert.deepEqual(actions,["import","disconnect","status","list"]);
+          assert.deepEqual(actions,["import-reviewed","disconnect","status","list"]);
           return;
         }
       }
@@ -290,7 +317,7 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
           assert.ok(original.includes("importCheck")&&!original.includes("importSuccess")&&!original.includes("SHA-256"));
         }else assert.ok(original.includes("importSuccess")&&original.includes("ID f-"+"a".repeat(32))&&original.includes(sha("sha256")));
       }
-      assert.deepEqual(actions,["import",...(mode.startsWith("import-new-")?["disconnect","status","list"]:[]),"folders","import"]);
+      assert.deepEqual(actions,["import-reviewed",...(mode.startsWith("import-new-")?["disconnect","status","list"]:[]),"folders","import-reviewed"]);
       return;
     }
     if(mode==="import-late"){
@@ -301,13 +328,13 @@ for (const mode of ["fresh","changed","expired","device-expired","wrong-folder",
       release(created());
       await saving;
       assert.ok(show("SHA-256 "+sha("sha256"))&&show("authorize"));
-      assert.deepEqual(actions,["import","status","download-pinned","status"]);
+      assert.deepEqual(actions,["import-reviewed","status","download-pinned","status"]);
       return;
     }
     if(mode.startsWith("import-")){
       await confirm.click();
       await confirm.click();
-      assert.deepEqual(actions,mode==="import-refused"?["import","status"]:["import"]);
+      assert.deepEqual(actions,mode==="import-refused"?["import-reviewed","status"]:["import-reviewed"]);
       if(mode==="import-refused")assert.ok(show("authorize"));
       if(mode==="import-done"){
         assert.ok(show("SHA-256 "+sha("sha256")));

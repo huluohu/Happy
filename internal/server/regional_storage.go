@@ -405,6 +405,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.regionalBaiduUpload(w, r, p, c, action == "upload/commit")
 		return
 	}
+	if provider == cloudstorage.Official115Provider && (action == "import-target" || action == "import-reviewed") {
+		s.reviewed115Import(w, r, p, c, action == "import-target")
+		return
+	}
 	if (provider == "baidu" || provider == cloudstorage.OfficialAlipanProvider) && action == "import-reviewed" {
 		s.regionalSingleImport(w, r, p, provider, c)
 		return

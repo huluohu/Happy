@@ -38,11 +38,18 @@
           failure.stale115Review=detail?.code==="official115_review_changed"&&Object.keys(detail).length===1;
         } catch { /* A lost response does not prove the job was refused. */ }
       }
-      if(provider==="115-open"&&["list","download-pinned","import"].includes(action)&&r.status===409&&!r.redirected){
+      if(provider==="115-open"&&["list","download-pinned","import","import-target","import-reviewed"].includes(action)&&r.status===409&&!r.redirected){
         try {
           const detail=await r.json();
           failure.read115Refused=detail?.code==="cloud_storage_operation_refused"&&Object.keys(detail).length===1;
         } catch { /* Neither a generic conflict nor a transport error establishes expiry. */ }
+      }
+      if(provider==="115-open"&&action==="import-reviewed"&&r.status===412&&r.redirected===false&&
+          r.url===window.location.origin+"/api/cloud-storage/115-open/import-reviewed"){
+        try {
+          const detail=await r.json();
+          failure.changed115Import=detail?.code==="official115_import_changed"&&Object.keys(detail).length===1;
+        } catch { /* Unknown outcome: never submit again. */ }
       }
       if(provider==="alipan-open"&&action==="import-reviewed"&&r.status===412&&r.redirected===false&&
           r.url===window.location.origin+"/api/cloud-storage/alipan-open/import-reviewed"){
@@ -2252,16 +2259,33 @@
       if(baiduImports)pendingBaiduSingle=generation;
       importPanel.replaceChildren();
       add(importPanel, "p", t("checking"));
-      const rsp = await fetch("/api/files/folders?parent=" + folder,
-        {...base, headers:{"X-Happy-Session":stamp}});
-      if (generation !== importLoad || listed !== pageGeneration) return;
-      importPanel.replaceChildren();
-      if (!rsp.ok) { add(importPanel,"p",t("importUnavailable")); return; }
-      const dir = await rsp.json();
+      const source115=open115?{folder:remoteFolder,readRevision:verifySource.readRevision,selected:file}:null;
+      let rsp,dir;
+      try{
+        rsp=open115?await req(provider,"import-target",{source:source115,parent:folder}):
+          await fetch("/api/files/folders?parent=" + folder,{...base,headers:{"X-Happy-Session":stamp}});
+        if(generation!==importLoad||listed!==pageGeneration)return;
+        importPanel.replaceChildren();
+        if(!rsp.ok){add(importPanel,"p",t("importUnavailable"));return;}
+        dir=await rsp.json();
+      }catch(error){
+        if(!open115)throw error;
+        if(generation===importLoad)return retire115(listed,remoteFolder,error,"importUnavailable");
+        return;
+      }
       if (generation !== importLoad || listed !== pageGeneration) return;
       if(pinSingleImport&&!validImportTarget(rsp,dir,folder,from)){
         add(importPanel,"p",t("importUnavailable"));
         return;
+      }
+      if(open115){
+        if(rsp.redirected!==false||rsp.url!==window.location.origin+"/api/cloud-storage/115-open/import-target"||
+            ![dir.library,dir.target].every(x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x))||
+            (verifySource.library&&verifySource.library!==dir.library)){
+          add(importPanel,"p",t("importUnavailable"));
+          return;
+        }
+        verifySource={...verifySource,library:dir.library};
       }
       if (dir.current?.id !== folder || !Array.isArray(dir.children) ||
           ![dir.current.revision,dir.version,dir.generation].every(Number.isSafeInteger)) throw Error();
@@ -2326,16 +2350,16 @@
           add(importPanel,"p",t("checking"));
         }
         try {
-          const response = await req(provider,save||copy?"import-reviewed":"import",{
+          const response = await req(provider,save||copy||open115?"import-reviewed":"import",{
             ...(save||copy?{review:verifySource.review}:{}),
-            selected:file,
+            ...(open115?{source:source115,target:dir.target}:{selected:file}),
             destination:{parent:folder,name:file.name,parentRevision:dir.current.revision,version:dir.version,generation:dir.generation},
             confirm:true,
           });
           if(save&&(response.status!==201||response.redirected!==false||
              response.url!==window.location.origin+"/api/cloud-storage/baidu/import-reviewed"))throw Error();
           if(open115&&(response.status!==201||response.redirected!==false||
-             response.url!==window.location.origin+"/api/cloud-storage/115-open/import"))throw Error();
+             response.url!==window.location.origin+"/api/cloud-storage/115-open/import-reviewed"))throw Error();
           // A successful fetch is not necessarily this import's creation receipt.
           if(openAli&&(response.status!==201||response.redirected!==false||
              response.url!==window.location.origin+"/api/cloud-storage/alipan-open/import-reviewed"))throw Error();
@@ -2352,7 +2376,7 @@
           }
           if(open115){
             if(!save115.isConnected)return;
-            if(Object.keys(item).length!==6||typeof item.id!=="string"||!/^f-[0-9a-f]{32}$/.test(item.id)||
+            if(item.target!==dir.target||Object.keys(item).length!==7||typeof item.id!=="string"||!/^f-[0-9a-f]{32}$/.test(item.id)||
                item.revision!==1||item.trashed!==false||typeof item.sha256!=="string")throw Error();
             receipt.textContent=t("importSuccess");
             add(save115,"p","ID "+item.id);
@@ -2398,9 +2422,10 @@
             }
             setAliCopy(copy,"unconfirmed",t("importCheck"));
           }
-          if(open115&&receipt.isConnected)receipt.textContent=t("importCheck");
+          const notice115=error?.changed115Import?"official115ReviewChanged":"importCheck";
+          if(open115&&receipt.isConnected)receipt.textContent=t(notice115);
           if (generation !== importLoad || listed !== pageGeneration) return;
-          if(open115)return retire115(listed,remoteFolder,error,"importCheck");
+          if(open115)return retire115(listed,remoteFolder,error,notice115);
           if (provider === "baidu" && error?.status === 410) {
             // Refresh Happy's status only. A fresh grant requires explicit consent.
             await paint();
@@ -3967,7 +3992,13 @@
                 typeof file.name!=="string" || !file.name || typeof file.version!=="string" ||
                 !/^[0-9a-f]{40}:-?[0-9]+$/.test(file.version) || !Number.isSafeInteger(size) ||
                 size<0 || size>16*1024*1024)) continue;
-              if((provider==="alipan-reference"||openAli&&aliReviewFor(s)||open115||ref115||quark) && file.id && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)
+              if(open115&&callback115Status(s,s.folder,device115Mode)&&s.connected&&s.official115ReadRevision){
+                const selected={id:file.id,name:file.name,kind:file.kind,bytes:size,version:file.version};
+                const approval={readRevision:s.official115ReadRevision};
+                button(row,t("importChoose"),()=>row.isConnected&&
+                  renderSingleImport("root",[],selected,generation,s.folder,null,approval)).dataset.action=provider+"-import-choose";
+              }
+              if((provider==="alipan-reference"||openAli&&aliReviewFor(s)||ref115||quark) && file.id && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)
                 button(row,t("importChoose"),()=> (!(openAli||open115)||row.isConnected)&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder,null,openAli?{review:aliReviewFor(s)}:null)).dataset.action=provider+"-import-choose";
               if ((!quark || file.id) && (!openAli || aliReviewFor(s) && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)) button(row, t("download"), async () => {
                 if (generation !== pageGeneration || ((openAli||open115)&&!row.isConnected)) return;

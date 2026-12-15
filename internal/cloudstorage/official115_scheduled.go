@@ -89,3 +89,36 @@ func (s *Official115ScheduledRead) Read(ctx context.Context, want Entry) (Downlo
 	}
 	return got, nil
 }
+
+// ReadImport uses the same exact ephemeral reader as a scheduled read. Only
+// the final, local publication competes with disconnect; never hold the lease
+// lock across a provider request, staging write or owner lookup.
+func (s *Official115ScheduledRead) ReadImport(ctx context.Context, selected Entry, use func(Download, func(func() error) error) error) error {
+	if s == nil || s.c == nil || use == nil {
+		return ErrInvalid
+	}
+	call, cancel := context.WithTimeout(ctx, s.deadline.Sub(s.c.clock()))
+	defer cancel()
+	file, err := s.Read(call, selected)
+	defer clear(file.Data)
+	if err != nil {
+		return err
+	}
+	if !official115ReadAllowed(call) || !s.Active() {
+		return ErrScope
+	}
+	available := true
+	defer func() { s.c.mu.Lock(); available = false; s.c.mu.Unlock() }()
+	return use(file, func(commit func() error) error {
+		if commit == nil || !official115ReadAllowed(call) {
+			return ErrScope
+		}
+		s.c.mu.Lock()
+		defer s.c.mu.Unlock()
+		if !available || call.Err() != nil || s.c.lease != s.l || s.l.ctx.Err() != nil || !s.c.clock().Before(s.deadline) {
+			return ErrScope
+		}
+		available = false
+		return commit()
+	})
+}
