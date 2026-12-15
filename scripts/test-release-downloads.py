@@ -56,6 +56,18 @@ class NASPlan(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "tool SHA-256"):
                     m["nas_plan"](self.identity, json.dumps(self.config))
 
+    def test_guard_source_drift_is_checked_before_formal_native_builds(self):
+        config = json.dumps(self.config)
+        plan = m["nas_plan"]
+        plan(self.identity, config)
+        actual = ops["sha"]
+        for member in ("prepare-fresh-qinstall.py", "fresh-install-guard.sh"):
+            def drift(path):
+                return "0"*64 if path.name == member else actual(path)
+            with self.subTest(member=member), patch.dict(ops, sha=drift):
+                with self.assertRaisesRegex(ValueError, "QNAP guard inputs changed"):
+                    plan(self.identity, config)
+
     def test_reject_before_tag_builds(self):
         c = self.config
         for key in ("dsm", "vendor", "qnap", "fnos"):

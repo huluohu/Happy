@@ -128,6 +128,10 @@ def nas_plan(identity, raw):
     require(not missing, "HAPPY_NAS_APPROVALS missing: " + ", ".join(missing) + "; see docs/nas-release.md")
     for pin in (builder["FNPACK"], builder["QDK"]["QDK_ASSET_SHA256"]):
         require(isinstance(pin, str) and SHA.fullmatch(pin), "Missing NAS producer tool SHA-256 pin")
+    # Check the same independently pinned QDK guard inputs that collection
+    # will require, before the runner builds a cohort that cannot be collected.
+    qnap = Path(__file__).resolve().parents[1]/"packaging/native/qnap/build-pair.py"
+    release_guard_pin(runpy.run_path(str(qnap)))
 
 
 def stcp_plan(identity, selection):
@@ -408,10 +412,10 @@ def release_guard_pin(pair):
     root = pair["HERE"]
     require((guard.INSTALLER_SHA256, sha(root/"prepare-fresh-qinstall.py"), sha(root/"fresh-install-guard.sh")) == (
         "273f0f46fc18620680e67d6096c59fc8cbe81359877147045a424d7d79dd86b1",
-        "a6353ba29362b2b02bfc4266b47cc8c4fcdf492aebb310349dcf78c4805b3e85",
+        "730914beeecd5c882302501d16e15b0b123f98af355ef8c37b19bf19b974db9b",
         "1fe5d2e7cc67cdf9a9038640f90b7c93e4682be2c88495a844ac22f2fdab6e71"),
         "QNAP guard inputs changed: review patch_approved with the pinned QDK and refresh release guard pins")
-    return "575947ac44066e7a0ff0ccdad022a6c24d6ed2f68ad0b543ca8a8c604dff8f69"
+    return "0e10d19ec96e40be494cb1219124539e5f2d01b052527cbf0d2417b99a59cd5d"
 
 
 def check_qnap(folder, identity, products, status, pins):
