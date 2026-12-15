@@ -6,8 +6,9 @@ Use --data APP_DATA --media-root FILES_MOUNT for ordinary folders. Pass
 different filesystems. For portable Linux use --require-data-mount when
 APP_DATA must itself be mounted, not a directory on its parent filesystem.
 A match is not proof of distinct physical disks,
-registration, write authorization or successful I/O. This tool never enrolls,
-mounts, starts Happy or opens any application or user file.
+registration, usable ancestor ACLs, write authorization or successful I/O.
+The product still checks ancestor ACLs when opening the private state.
+This tool never enrolls, mounts, starts Happy or opens application or user files.
 """
 import argparse
 import errno
@@ -100,6 +101,14 @@ def select(data, media, profile, records):
     return app, files
 
 
+def check_ancestor(fd):
+    # The product also checks ancestor ACLs at enrollment. Here mirror only
+    # its owner/mode gate, avoiding an ACL-support guess for covering mounts.
+    info = os.fstat(fd)
+    require(info.st_uid in (0, os.geteuid()) and
+            (not (info.st_mode & 0o022) or info.st_mode & stat.S_ISVTX), "unsafe_ancestry")
+
+
 @contextmanager
 def open_root(path):
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -108,6 +117,7 @@ def open_root(path):
         # fgetxattr requires a readable leaf descriptor, not O_PATH.
         names = path[1:].split("/")
         for index, name in enumerate(names):
+            check_ancestor(fd)
             access = os.O_RDONLY if index == len(names) - 1 else os.O_PATH
             nxt = os.open(name, flags | access, dir_fd=fd)
             os.close(fd)

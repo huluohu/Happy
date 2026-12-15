@@ -250,6 +250,36 @@ class Layout(unittest.TestCase):
             self.assertEqual(run(changed), (1, {"status": "not_verified",
                                                 "reason": "private_acl_unverified"}))
 
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() != 0, "Linux service account")
+    def test_directory_ancestry_must_be_usable_for_owner_enrollment(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp) / "parent"
+            leaf = parent / "state"
+            parent.mkdir(mode=0o700)
+            leaf.mkdir(mode=0o700)
+            for mode in (0o700, 0o750, 0o1777):
+                parent.chmod(mode)
+                with layout.open_root(str(leaf)) as fd:
+                    self.assertTrue(os.path.samestat(os.fstat(fd), leaf.stat()))
+            for mode in (0o720, 0o757, 0o777):
+                parent.chmod(mode)
+                with self.subTest(mode=oct(mode)), self.assertRaisesRegex(layout.Refused, "unsafe_ancestry"):
+                    with layout.open_root(str(leaf)):
+                        self.fail("a private leaf must not hide a writable ancestor")
+            parent.chmod(0o700)
+
+    def test_ancestry_owner_and_sticky_are_independent(self):
+        for uid, mode, ok in ((0, 0o755, True), (0, 0o1777, True), (10, 0o700, True),
+                              (20, 0o700, False), (20, 0o1777, False), (10, 0o777, False)):
+            with self.subTest(uid=uid, mode=oct(mode)):
+                info = SimpleNamespace(st_uid=uid, st_mode=mode)
+                with patch.object(os, "fstat", return_value=info), patch.object(os, "geteuid", return_value=10):
+                    if ok:
+                        layout.check_ancestor(42)
+                    else:
+                        with self.assertRaisesRegex(layout.Refused, "unsafe_ancestry"):
+                            layout.check_ancestor(42)
+
     def test_cli_refuses_repeated_layout_choices_before_opening_roots(self):
         with tempfile.TemporaryDirectory() as private:
             state, library = (str(Path(private)/name) for name in ("state", "library"))
