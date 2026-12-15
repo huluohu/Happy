@@ -31,6 +31,7 @@ class Release(unittest.TestCase):
 
     def fixture(self, arches=("amd64", "arm64"), revision="a"*40, count=1, delta=0, layer_case="gzip", broken=""):
         self.blobs = {}
+        self.products = {}
         def blob(obj):
             raw = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
             self.blobs[sha(raw)] = raw
@@ -106,10 +107,12 @@ class Release(unittest.TestCase):
                 sidecar = sha(b"other" if fault == "digest-" + name else data)[7:].encode() + b"\n"
                 if fault != "missing-hash":
                     assets.append((helpers + name + ".sha256", sidecar, 0o644))
+            happy = elf("happy") + (b"changed" if fault == "changed-happy-bytes" else b"")
+            self.products[arch] = sha(happy)[7:]
             if fault != "empty":
                 add_layer(assets)
                 product = [] if fault == "missing-happy" else [
-                    ("usr/local/bin/happy", elf("happy"), 0o644 if fault == "mode-happy" else 0o755)]
+                    ("usr/local/bin/happy", happy, 0o644 if fault == "mode-happy" else 0o755)]
                 product.append(("var/lib/happy", None, 0o700))
                 if fault == "whiteout":
                     product.append(("usr/local/libexec/.wh.happy", b"", 0o644))
@@ -171,9 +174,9 @@ class Release(unittest.TestCase):
         else:
             self.fail(cmd)
 
-    def publish(self):
+    def publish(self, **checks):
         with redirect_stdout(io.StringIO()):
-            return hub["publish"](self.path, self.env, self.transport)
+            return hub["publish"](self.path, self.env, self.transport, **checks)
 
     def test_output_only_after_readback_and_without_credentials_or_namespace(self):
         out = self.path.parent/"output"
@@ -289,6 +292,46 @@ class Release(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     hub["publish"](self.path, self.env, self.transport)
                 self.assertEqual(self.calls, [])
+
+    def test_independent_native_products_bind_both_runtime_executables(self):
+        expected = self.products.copy()
+        for layer_case in ("plain", "gzip"):
+            with self.subTest(layer_case=layer_case):
+                self.fixture(layer_case=layer_case)
+                self.assertEqual(hub["verify"](self.path, self.env, self.transport,
+                                               expected_products=expected)[0], sha(self.raw))
+        self.assertEqual(self.publish(expected_products=expected)[1], sha(self.raw))
+        self.fixture(broken="changed-happy-bytes")
+        self.assertNotEqual(self.products["arm64"], expected["arm64"])
+        self.assertEqual(hub["verify"](self.path, self.env, self.transport)[0], sha(self.raw))
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "native Happy bytes differ: arm64"):
+            self.publish(expected_products=expected)
+        self.assertEqual(self.calls, [])
+        swapped = {arch: self.products[other] for arch, other in (("amd64", "arm64"), ("arm64", "amd64"))}
+        with self.assertRaisesRegex(ValueError, "native Happy bytes differ: amd64"):
+            hub["verify"](self.path, self.env, self.transport, expected_products=swapped)
+        self.assertEqual(self.calls, [])
+
+    def test_publish_cli_pin_token_cannot_be_empty_or_ambiguous(self):
+        check = hub["native_product_pin_map"]
+        pairs = self.products
+        joined = ":".join(pairs[arch] for arch in ("amd64", "arm64"))
+        self.assertEqual(check(joined, required=True), pairs)
+        self.assertIsNone(check("", required=False))
+        for invalid in (None, "", joined + ":", joined.upper(), "0"*64 + ":" + pairs["arm64"],
+                        pairs["amd64"] + ":" + pairs["amd64"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                check(invalid, required=True)
+
+    def test_native_product_pin_map_is_closed_and_complete(self):
+        pins = self.products.copy()
+        for bad in ({}, [], {"amd64": pins["amd64"]}, {**pins, "arm": pins["arm64"]},
+                    {**pins, "arm64": pins["amd64"]}, {**pins, "arm64": "F"*64},
+                    {**pins, "arm64": "sha256:"+pins["arm64"]}, {**pins, "arm64": None}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "invalid native Happy product pins"):
+                self.publish(expected_products=bad)
+            self.assertEqual(self.calls, [])
 
     def test_one_corrupt_layer_stops_both_before_login(self):
         raw = self.path.read_bytes()

@@ -25,6 +25,10 @@ on:
         value: ${{ jobs.candidate.outputs.desktop_id }}
       nas_id:
         value: ${{ jobs.candidate.outputs.nas_id }}
+      docker_native_id:
+        value: ${{ jobs.candidate.outputs.docker_native_id }}
+      docker_native_sha256:
+        value: ${{ jobs.candidate.outputs.docker_native_sha256 }}
   workflow_dispatch:
 permissions:
   contents: read
@@ -42,6 +46,8 @@ jobs:
       stcp_pins: ${{ steps.stcp_build.outputs.pins }}
       desktop_id: ${{ steps.desktop.outputs.artifact-id }}
       nas_id: ${{ steps.nas.outputs.artifact-id }}
+      docker_native_id: ${{ steps.docker_native_upload.outputs.artifact-id }}
+      docker_native_sha256: ${{ steps.docker_native_pins.outputs.sha256 }}
     env:
       GOTOOLCHAIN: local
       CANDIDATE_REF: ${{ inputs.version || github.ref_name }}
@@ -86,6 +92,24 @@ jobs:
             bin/packages/desktop.json
           if-no-files-found: error
           retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 14 }}
+      - name: Seal the original native programs for Docker
+        id: docker_native_pins
+        if: inputs.version != ''
+        run: |
+          desktop=$(sha256sum bin/packages/desktop.json)
+          desktop=${desktop%% *}
+          seal=$(python3 -IBS scripts/prepare-docker-native-evidence.py --version "$CANDIDATE_REF" \
+            --desktop-sha256 "$desktop" --output "$RUNNER_TEMP/HappyDockerNative")
+          [[ "$seal" =~ ^[0-9a-f]{64}$ ]]
+          printf 'sha256=%s\n' "$seal" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        id: docker_native_upload
+        if: inputs.version != ''
+        with:
+          name: happy-docker-native-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/HappyDockerNative/
+          if-no-files-found: error
+          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
       - name: Pair unsigned STCP helpers with the original desktop packages
         id: stcp_build
         if: inputs.stcp && inputs.version != ''

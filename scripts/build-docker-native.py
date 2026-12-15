@@ -127,6 +127,58 @@ def write_context(root, revision, arch, product, context, *, frp=None):
     context.seek(0)
 
 
+def write_cohort_context(root, revision, products, context, *, source_epoch):
+    """Feed one reviewed two-platform Buildx request, with no source-product fallback."""
+    arches = ("amd64", "arm64")
+    require(type(products) is dict and set(products) == set(arches)
+            and type(source_epoch) is int and 0 <= source_epoch < (1 << 33),
+            "Expected exact native product pair and source epoch")
+    entries = PLANNER["tracked"](root, revision)
+    require(not any(p == "docker/happy-native" or p.startswith("docker/happy-native/") for p in entries),
+            "Unexpected native payload in tracked source")
+    for arch in arches:
+        row = products[arch]
+        require(row.get("arch") == arch and row.get("os") == "linux" and row.get("sourceCommit") == revision
+                and isinstance(row.get("sha256"), str) and re.fullmatch("[0-9a-f]{64}", row["sha256"])
+                and row["sha256"] != "0"*64,
+                "Unverified native product in build context")
+    require(products["amd64"]["sha256"] != products["arm64"]["sha256"],
+            "Expected distinct platform binaries")
+    require(context.seek(0, os.SEEK_END) == 0, "Expected fresh native cohort context")
+    subprocess.run([*PLANNER["ARCHIVE"], revision], cwd=root, stdout=context, check=True)
+    context.seek(0)
+    native = {}
+    stamp = NATIVE["OpenWrtProducts"].stamp
+    with tarfile.open(fileobj=context, mode="a:") as archive:
+        for arch in arches:
+            product = products[arch]
+            path = Path(product["path"])
+            before = stamp(path)
+            require(0 < before[2] <= 64 << 20, "Unbounded native product")
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+                observed = os.fstat(stream.fileno())
+                require((observed.st_dev, observed.st_ino, observed.st_size) == before[:3],
+                        "Native product changed before context read")
+                binary = stream.read(observed.st_size + 1)
+            require(len(binary) == before[2] and stamp(path) == before
+                    and hashlib.sha256(binary).hexdigest() == product["sha256"], "Native product changed")
+            name = f"docker/happy-native/{arch}/happy"
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode, entry.mtime = len(binary), 0o400, source_epoch
+            archive.addfile(entry, io.BytesIO(binary))
+            blob = hashlib.sha1(b"blob " + str(len(binary)).encode() + b"\0", usedforsecurity=False)
+            blob.update(binary)
+            entries[name] = (entry.mode, blob.hexdigest())
+            native[arch] = name
+            del binary
+    context.seek(0)
+    with tarfile.open(fileobj=context, mode="r:") as archive:
+        for arch, name in native.items():
+            COHORT["binary"](archive, name, arch, products[arch]["sha256"])
+        PLANNER["inspect_entries"](archive, entries)
+    context.seek(0)
+
+
 def build_argv(revision, source, arch, product, *, source_epoch, bundled=False):
     # Buildx otherwise inherits SOURCE_DATE_EPOCH from the invoking host.
     # Bind generated image metadata to the verified native source, without
@@ -347,16 +399,28 @@ def portable_program(raw, prefix):
             return member.read()
 
 
-def portable_transfer(scope, version, source, pins, approved):
+def portable_transfer(scope, version, source, pins, approved, *, detached_inputs=None):
     NATIVE['package_request']([version])
     archives, records = approved.split(','), pins.split(',')
     hashes = archives + records
     require(len(archives) == len(records) == 2 and len(set(hashes)) == 4
             and all(re.fullmatch('[a-f0-9]{64}', pin) and pin != '0'*64 for pin in hashes),
             'Expected distinct portable and product record pins in amd64,arm64 order')
-    packages = ROOT / 'bin/packages'
-    require(packages.resolve(strict=True) == packages, 'Expected canonical package inputs')
-    work = Path(scope.enter_context(tempfile.TemporaryDirectory(dir=packages, prefix='.happy-input-')))
+    if detached_inputs is None:
+        packages = ROOT / 'bin/packages'
+        records_dir, scratch = None, packages
+        require(packages.resolve(strict=True) == packages, 'Expected canonical package inputs')
+    else:
+        packages, records_dir, scratch = detached_inputs
+        dirs = (packages, records_dir, scratch)
+        require(all(not left.is_relative_to(right) for i, left in enumerate(dirs)
+                    for j, right in enumerate(dirs) if i != j), 'Detached input paths overlap')
+        for directory in dirs:
+            st = directory.lstat()
+            require(directory.resolve(strict=True) == directory and stat.S_ISDIR(st.st_mode)
+                    and st.st_uid == os.geteuid() and not st.st_mode & 0o022,
+                    'Expected separately controlled detached Docker transfer directories')
+    work = Path(scope.enter_context(tempfile.TemporaryDirectory(dir=scratch, prefix='.happy-input-')))
     originals, loose = {}, []
     stamp = NATIVE['OpenWrtProducts'].stamp
 
@@ -382,11 +446,12 @@ def portable_transfer(scope, version, source, pins, approved):
         program = packages / prefix / 'happy'
         loose.append(program)
         unchanged()
-        record = NATIVE['record_path'](ROOT, version, arch, 'product')
-        raw = read(record, receipt, 16 << 20)
+        record = (NATIVE['record_path'](ROOT, version, arch, 'product') if records_dir is None
+                  else records_dir / (arch + '-product.json'))
+        raw = read(record, receipt, (16 if records_dir is None else 1) << 20)
         binary = portable_program(read(packages / (prefix + '.tar.gz'), digest, 96 << 20), prefix)
-        for path, content in ((record, raw), (program, binary)):
-            dest = work / path.relative_to(ROOT)
+        for dest, content in ((NATIVE['record_path'](work, version, arch, 'product'), raw),
+                              (work / 'bin/packages' / prefix / 'happy', binary)):
             dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with dest.open('xb') as out:
                 os.fchmod(out.fileno(), 0o600)

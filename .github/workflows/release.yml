@@ -83,11 +83,19 @@ jobs:
       publish: ${{ github.event_name == 'push' }}
 
   docker-build:
-    needs: plan
+    needs: [plan, native]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.native.result == 'success'"
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/docker-hub.yml
     with:
       version: ${{ needs.plan.outputs.version }}
       publish: false
+      use_native: true
+      desktop_id: ${{ needs.native.outputs.desktop_id }}
+      native_evidence_id: ${{ needs.native.outputs.docker_native_id }}
+      native_evidence_sha256: ${{ needs.native.outputs.docker_native_sha256 }}
 
   https-review:
     needs: [plan, native]
@@ -291,6 +299,7 @@ jobs:
           SEAL: ${{ needs.collect.outputs.seal }}
           HUB: ${{ needs.plan.outputs.hub }}
           OCI: ${{ needs.docker-build.outputs.digest }}
+          PREPARED_OCI_PRODUCTS: ${{ needs.docker-build.outputs.products_sha256 }}
           FEED: ${{ needs.openwrt.outputs.feed_sha256 }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: python3 -IBS scripts/release-downloads.py draft "$VERSION"
@@ -335,11 +344,13 @@ jobs:
           SEAL: ${{ needs.collect.outputs.seal }}
           HUB: ${{ needs.plan.outputs.hub }}
           OCI: ${{ needs.docker-build.outputs.digest }}
+          PREPARED_OCI_PRODUCTS: ${{ needs.docker-build.outputs.products_sha256 }}
           FEED: ${{ needs.openwrt.outputs.feed_sha256 }}
           VERSION: ${{ needs.plan.outputs.version }}
           DRAFT_ID: ${{ needs.draft.outputs.release_id }}
           PUBLISHED_REF_SHA256: ${{ needs.docker-publish.outputs.ref_sha256 }}
           PUBLISHED_OCI: ${{ needs.docker-publish.outputs.digest }}
+          PUBLISHED_OCI_PRODUCTS: ${{ needs.docker-publish.outputs.products_sha256 }}
           PUBLISHED_FEED: ${{ needs.feed.outputs.feed_sha256 }}
           PUBLISHED_FEED_URL: ${{ needs.feed.outputs.base_url }}
         run: python3 -IBS scripts/release-downloads.py publish "$VERSION"
@@ -358,6 +369,7 @@ jobs:
       repository: ${{ needs.plan.outputs.hub }}
       digest: ${{ needs.docker-build.outputs.digest }}
       artifact_id: ${{ needs.docker-build.outputs.artifact_id }}
+      native_products: ${{ needs.docker-build.outputs.products_sha256 }}
 
   feed:
     needs: [plan, draft, openwrt]

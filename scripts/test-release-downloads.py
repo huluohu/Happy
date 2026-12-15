@@ -920,7 +920,7 @@ class Release(unittest.TestCase):
             return json.dumps([[state]] if state else []).encode()
         with patch("builtins.print"), patch.dict(ops, api=api, upload=upload, remote_guard=lambda identity:"repos/owned/test"), \
              patch.dict(os.environ,HAPPY_RELEASE_ENABLED="true", HUB="owned/happy", OCI="sha256:"+"a"*64,
-                        FEED="b"*64), patch("subprocess.check_output",call):
+                        FEED="b"*64, PREPARED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"])), patch("subprocess.check_output",call):
             args = self.identity,self.out,seal
             def publish(*extra):
                 return m["publish_assets"](*args,*extra,stcp=selected,https=context)
@@ -950,7 +950,8 @@ class Release(unittest.TestCase):
                     publish()
             evidence = dict(PUBLISHED_REF_SHA256=hashlib.sha256(("docker.io/owned/happy@"+os.environ["OCI"]).encode()).hexdigest(),
                             PUBLISHED_OCI=os.environ["OCI"],
-                            PUBLISHED_FEED=os.environ["FEED"], PUBLISHED_FEED_URL=base)
+                            PUBLISHED_FEED=os.environ["FEED"], PUBLISHED_FEED_URL=base,
+                            PUBLISHED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"]))
             os.environ.update(evidence)
             for key in evidence:
                 for bad in ("", evidence[key]+"x"):
@@ -1000,12 +1001,14 @@ class DraftResume(unittest.TestCase):
         self.remote_now = True
         self.guard_count = 0
         self.change_after_upload = None
+        self.products = dict(amd64="a"*64, arm64="b"*64)
         self.env = dict(HAPPY_RELEASE_ENABLED="true", HUB="owned/happy", OCI="sha256:" + "1"*64,
-                        FEED="2"*64, GITHUB_RUN_ID="200")
+                        FEED="2"*64, GITHUB_RUN_ID="200",
+                        PREPARED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"]))
         for operation in (
             patch.dict(os.environ, self.env, clear=True),
             patch.dict(ops, api=self.api, remote_guard=self.guard,
-                       sealed=lambda *a, **k: (self.files, 1), nas_downloads=lambda *a: "",
+                       sealed=lambda *a, **k: (self.files, 1, self.products), nas_downloads=lambda *a: "",
                        native_downloads=lambda *a: "",
                        upload=self.upload),
             patch("subprocess.check_output", self.releases),
@@ -1070,6 +1073,7 @@ class DraftResume(unittest.TestCase):
         image = "docker.io/" + self.env["HUB"] + "@" + self.env["OCI"]
         with patch.dict(os.environ, PUBLISHED_REF_SHA256=hashlib.sha256(image.encode()).hexdigest(),
                         PUBLISHED_OCI=self.env["OCI"], PUBLISHED_FEED=self.env["FEED"],
+                        PUBLISHED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"]),
                         PUBLISHED_FEED_URL="https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.tag):
             return m["publish_assets"](self.identity, self.folder, "3"*64, 77)
 
@@ -1089,6 +1093,20 @@ class DraftResume(unittest.TestCase):
         self.assertEqual(self.events[-1], ("publish", 77))
         self.assertEqual(self.final(), 77)
         self.assertEqual(self.events.count(("publish", 77)), 1)
+
+    def test_mismatched_prepared_index_native_programs_never_create_or_publish_a_release(self):
+        exact = self.env["PREPARED_OCI_PRODUCTS"]
+        for invalid in ("", ":".join(reversed(exact.split(":"))), exact + ":"):
+            with patch.dict(os.environ, PREPARED_OCI_PRODUCTS=invalid), self.assertRaises(ValueError):
+                self.stage()
+            self.assertEqual(self.events, [])
+        self.assertEqual(self.stage(), 77)
+        old = self.events[:]
+        with patch.dict(os.environ, PREPARED_OCI_PRODUCTS="0" * 64 + ":" + exact.split(":")[1]):
+            with self.assertRaises(ValueError):
+                self.final()
+        self.assertIs(self.state["draft"], True)
+        self.assertEqual(self.events, old)
 
     def test_public_docker_first_install_uses_same_sealed_index_version_and_source(self):
         self.assertEqual(self.stage(), 77)

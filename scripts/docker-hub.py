@@ -156,9 +156,18 @@ def verify_runtime(archive, layers, arch, runtime):
                         seen[name] = stream.read(65)
     need(seen.keys() == required, "incomplete runtime payload")
     need(all(seen[name] == seen[name + ".sha256"] for name in helpers), "FRP digest differs")
+    return seen["usr/local/bin/happy"][:-1].decode("ascii")
 
 
-def verify(path, env, run=skopeo):
+def verify(path, env, run=skopeo, *, expected_products=None):
+    # An explicit pair is independent native build evidence, not OCI labels.
+    # Omitting it retains the standalone digest/runtime-only check.
+    if expected_products is not None:
+        need(type(expected_products) is dict and set(expected_products) == {"amd64", "arm64"}
+             and all(isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin) and pin != "0"*64
+                     for pin in expected_products.values())
+             and len(set(expected_products.values())) == 2, "invalid native Happy product pins")
+        expected_products = expected_products.copy()
     # BuildKit exports one outer descriptor for our single unnamed OCI image.
     # Do not silently select an entry if another exporter supplies multiple names.
     platforms = {}
@@ -220,19 +229,21 @@ def verify(path, env, run=skopeo):
                 remaining -= size
                 need(remaining >= 0, "oversized expanded image")
                 layers.append((entry, layer["mediaType"]))
-            verify_runtime(archive, layers, arch, config["config"])
+            product = verify_runtime(archive, layers, arch, config["config"])
+            if expected_products is not None:
+                need(product == expected_products[arch], "native Happy bytes differ: " + arch)
             platforms[arch] = row["digest"]
     raw = run("inspect", "--raw", "oci-archive:" + str(path))
     need(len(raw) == selected["size"] and sha(raw) == digest, "OCI transport selected a different image")
     return digest, platforms
 
 
-def publish(path, env, run=skopeo):
+def publish(path, env, run=skopeo, *, expected_products=None):
     image = validate(env)
     need(image, "publication not requested")
     username, token = env.get("DOCKERHUB_USERNAME"), env.get("DOCKERHUB_TOKEN")
     need(username and token, "missing DOCKERHUB_USERNAME or DOCKERHUB_TOKEN")
-    digest, platforms = verify(path, env, run)
+    digest, platforms = verify(path, env, run, expected_products=expected_products)
     repo = "docker://" + image.split(":")[0]
     with tempfile.TemporaryDirectory() as tmp:
         auth = ("--authfile", str(Path(tmp) / "auth.json"))
@@ -253,18 +264,31 @@ def publish(path, env, run=skopeo):
         return hashlib.sha256(ref.encode("ascii")).hexdigest(), digest
 
 
+def native_product_pin_map(token, *, required=False):
+    if not token:
+        need(not required, "Missing approved native Happy pair")
+        return None
+    parts = token.split(":")
+    need(len(parts) == 2 and len(set(parts)) == 2
+         and all(re.fullmatch(r"[0-9a-f]{64}", pin) and pin != "0"*64 for pin in parts),
+         "Invalid approved native Happy pair")
+    return dict(zip(("amd64", "arm64"), parts))
+
+
 def main():
     env = dict(os.environ)
     for name in ("DOCKERHUB_TOKEN", "DOCKERHUB_USERNAME"):
         os.environ.pop(name, None)
     validate(env)
+    products = native_product_pin_map(env.get("NATIVE_PRODUCT_PINS"), required=env["PUBLISH"] == "true")
     path = Path(env["RUNNER_TEMP"]) / "happy.oci.tar"
     if sys.argv[1:] == ["publish"]:
-        ref_sha256, digest = publish(path, env)
+        ref_sha256, digest = publish(path, env, expected_products=products)
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            print("ref_sha256=" + ref_sha256, "digest=" + digest, sep="\n", file=output)
+            print("ref_sha256=" + ref_sha256, "digest=" + digest,
+                  "products_sha256=" + ":".join(products[arch] for arch in ("amd64", "arm64")), sep="\n", file=output)
     elif sys.argv[1:] == ["verify"]:
-        digest, platforms = verify(path, env)
+        digest, platforms = verify(path, env, expected_products=products)
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print("digest=" + digest, file=output)
         print("Local OCI index:", digest, platforms)

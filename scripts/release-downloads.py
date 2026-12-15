@@ -282,7 +282,7 @@ def gather(identity, desktop, router, nas, output, publish, *, stcp=None, https=
     return sha(output/"SHA256SUMS.release")
 
 
-def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False):
+def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False, with_products=False):
     # The seal is the output of the read-only job, never a value supplied by the downloaded set.
     require(sha(folder/"SHA256SUMS.release") == pin, "Release seal changed")
     manifest = record(folder/"release.json")
@@ -308,6 +308,9 @@ def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False):
             and checksums(folder, expected|{"release.json"}).encode() == (folder/"SHA256SUMS.release").read_bytes(),
             "Sealed release contents differ")
     check_desktop_checksums(identity["version"], files)
+    if with_products:
+        require(with_build, "Expected both build and native products")
+        return files, manifest["dsmBuild"], manifest["products"]
     return (files, manifest["dsmBuild"]) if with_build else files
 
 def nas_groups(tag, build):
@@ -647,9 +650,21 @@ def verify_remote(row, number, tag, body, files, *, draft_subset=False):
     require(not missing or (draft_subset and row["draft"]), conflict)
     return missing
 
+def require_docker_native_products(expected, observed):
+    require(type(expected) is dict and set(expected) == set(ARCHES)
+            and all(isinstance(pin, str) and SHA.fullmatch(pin) and pin != "0"*64 for pin in expected.values())
+            and len(set(expected.values())) == 2, "Missing sealed native Linux product pins")
+    require(observed == ":".join(expected[arch] for arch in ARCHES),
+            "Docker Hub did not verify the same released native Linux products")
+
+
 def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None):
     require(os.environ.get("HAPPY_RELEASE_ENABLED") == "true", "Set HAPPY_RELEASE_ENABLED=true in happy-release")
-    files, build = sealed(identity, folder, pin, stcp=stcp, https=https, with_build=True)
+    files, build, native = sealed(identity, folder, pin, stcp=stcp, https=https,
+                                  with_build=True, with_products=True)
+    require_docker_native_products(native, os.environ.get("PREPARED_OCI_PRODUCTS", ""))
+    if number is not None:
+        require_docker_native_products(native, os.environ.get("PUBLISHED_OCI_PRODUCTS", ""))
     tag = identity["version"]
     links = distribution_links(identity, number is not None)
     repo = remote_guard(identity)

@@ -27,6 +27,21 @@ on:
         description: Index digest from the prepare call in this run
         type: string
         default: ''
+      use_native:
+        type: boolean
+        default: false
+      desktop_id:
+        type: string
+        default: ''
+      native_evidence_id:
+        type: string
+        default: ''
+      native_evidence_sha256:
+        type: string
+        default: ''
+      native_products:
+        type: string
+        default: ''
     outputs:
       artifact_id:
         description: Uploaded OCI archive ID for this build
@@ -37,6 +52,9 @@ on:
       ref_sha256:
         description: SHA-256 of Docker Hub reference after successful registry verification
         value: ${{ jobs.publish.outputs.ref_sha256 }}
+      products_sha256:
+        description: Exact native AMD64 and ARM64 program checksums checked inside the OCI archive
+        value: ${{ jobs.build.outputs.products_sha256 || jobs.publish.outputs.products_sha256 }}
 
 permissions:
   contents: read
@@ -51,11 +69,16 @@ jobs:
     if: ${{ !inputs.publish }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
     env:
       PUBLISH: 'false'
+      USE_NATIVE: ${{ inputs.use_native }}
     outputs:
       artifact_id: ${{ steps.keep.outputs.artifact-id }}
-      digest: ${{ steps.verify.outputs.digest }}
+      digest: ${{ steps.cohort.outputs.digest || steps.verify.outputs.digest }}
+      products_sha256: ${{ steps.cohort.outputs.products_sha256 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -65,7 +88,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -IB scripts/docker-hub.py check
           skopeo --version
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then [[ "$USE_NATIVE" == true ]]; fi
       - name: Build Linux amd64 and arm64 without registry writes
+        if: ${{ !inputs.use_native }}
         run: |
           REQUIRE_SKOPEO=1 python3 -IB scripts/test-docker-hub.py
           docker buildx create --name happy-oci --driver docker-container
@@ -77,7 +102,50 @@ jobs:
             --output "type=oci,dest=$RUNNER_TEMP/happy.oci.tar" .
       - name: Verify both platforms and bind the index to this commit
         id: verify
+        if: ${{ !inputs.use_native }}
         run: python3 -IB scripts/docker-hub.py verify
+      - name: Require two original native artifact IDs and independent seal
+        if: inputs.use_native
+        env:
+          DESKTOP_ID: ${{ inputs.desktop_id }}
+          EVIDENCE_ID: ${{ inputs.native_evidence_id }}
+          EVIDENCE_SHA: ${{ inputs.native_evidence_sha256 }}
+        run: |
+          [[ "$DESKTOP_ID" =~ ^[1-9][0-9]{0,14}$ && "$EVIDENCE_ID" =~ ^[1-9][0-9]{0,14}$ &&
+             "$DESKTOP_ID" != "$EVIDENCE_ID" && "$EVIDENCE_SHA" =~ ^[0-9a-f]{64}$ ]]
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: inputs.use_native
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: inputs.use_native
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ inputs.desktop_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/happy-docker-desktop
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: inputs.use_native
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ inputs.native_evidence_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/happy-docker-evidence
+      - name: Package both independently verified native Happy programs
+        id: cohort
+        if: inputs.use_native
+        env:
+          EVIDENCE_SHA: ${{ inputs.native_evidence_sha256 }}
+        run: |
+          REQUIRE_SKOPEO=1 python3 -IB scripts/test-docker-hub.py
+          docker buildx create --name happy-oci --driver docker-container
+          python3 -IBS scripts/build-release-native-oci.py --version "$VERSION" --seal "$EVIDENCE_SHA" \
+            --desktop "$RUNNER_TEMP/happy-docker-desktop" --detached "$RUNNER_TEMP/happy-docker-evidence"
       - name: Keep the verified OCI image for the release gate
         id: keep
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -101,9 +169,11 @@ jobs:
       OCI_ARTIFACT_ID: ${{ inputs.artifact_id }}
       HUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
       PLANNED_HUB: ${{ inputs.repository }}
+      NATIVE_PRODUCT_PINS: ${{ inputs.native_products }}
     outputs:
       digest: ${{ steps.readback.outputs.digest }}
       ref_sha256: ${{ steps.readback.outputs.ref_sha256 }}
+      products_sha256: ${{ steps.readback.outputs.products_sha256 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
