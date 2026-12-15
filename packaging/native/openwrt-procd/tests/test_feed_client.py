@@ -33,9 +33,9 @@ class FeedClient(unittest.TestCase):
                                  capture_output=True, check=True)
         return self.key(role, subprocess.check_output(["openssl", "pkey", "-pubout"], input=process.stdout))
 
-    def prepare(self, keys, series="24.10", arch="x86_64", channel="stable", reject=False):
+    def prepare(self, keys, series="24.10", arch="x86_64", channel="stable", reject=False, feed_commit=()):
         result = subprocess.run([sys.executable, "-IBS", SCRIPT, "--output", self.out, "--series", series,
-                                 "--arch", arch, "--channel", channel, *keys], capture_output=True)
+                                 "--arch", arch, "--channel", channel, *feed_commit, *keys], capture_output=True)
         self.assertEqual(result.returncode == 0, not reject, result.stderr)
         if not reject:
             return {str(p.relative_to(self.out)): p.read_bytes() for p in self.out.rglob("*") if p.is_file()}
@@ -108,6 +108,26 @@ class FeedClient(unittest.TestCase):
                     with self.assertRaises(SystemExit) as error:
                         main()
                     self.assertEqual(error.exception.code, 2)
+
+    def test_commit_urls_match_published_pins_without_changing_key_custody(self):
+        commit = "a"*40
+        valid = ("--feed-commit", commit)
+        for pin in (commit[:39], commit.upper(), "0"*40, commit+"/v1.2.3", ""):
+            self.prepare(self.ipk, channel="v1.2.3", feed_commit=("--feed-commit", pin), reject=True)
+        self.prepare(self.ipk, feed_commit=valid, reject=True)
+        self.prepare(self.ipk, channel="v1.2.3", feed_commit=valid+valid, reject=True)
+        self.prepare(self.ipk[:2]+["0"*64], channel="v1.2.3", feed_commit=valid, reject=True)
+        self.assertFalse(self.out.exists())
+        base = URL.removesuffix("openwrt-feed/")+commit+"/v1.2.3/"
+        ipk = self.prepare(self.ipk, channel="v1.2.3", feed_commit=valid)
+        self.assertEqual(ipk["etc/opkg/happy.conf"], ("src/gz happy "+base+"24.10/x86_64\n").encode())
+        self.assertEqual(ipk["etc/opkg/keys/0001020304050607"], Path(self.ipk[1]).read_bytes())
+        self.out = self.root/"apk-client"
+        apk, index = self.pem("apk"), self.pem("index")
+        cfg = self.prepare(apk+index, "25.12", "aarch64_generic", "v1.2.3", feed_commit=valid)
+        self.assertEqual(cfg["etc/apk/repositories.d/happy.list"], (base+"25.12/aarch64_generic/packages.adb\n").encode())
+        self.assertEqual(cfg["etc/apk/keys/happy-apk.pem"], Path(apk[1]).read_bytes())
+        self.assertEqual(cfg["etc/apk/keys/happy-index.pem"], Path(index[1]).read_bytes())
 
     def test_opkg_fingerprint_and_no_override(self):
         self.assertEqual(self.prepare(self.ipk), {

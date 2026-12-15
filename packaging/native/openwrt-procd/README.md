@@ -46,6 +46,9 @@ SHA-256，不能把刚下载的文件自行算出的摘要当成批准值。导�
 在 Linux 工作站以普通用户进入本目录，使用 Python 3.11+、支持 renameat2 的 libc，25.12 还需要
 OpenSSL。把下面变量换为已核准的本地文件路径与对应摘要，按设备**只选一条**准备命令。
 `stable` 随正式版本更新；只跟随某一版时改为已发布的完整标签（如 `v1.2.3`）。
+要使用正式发布后 GitHub Actions 软件源任务摘要里的固定地址，从该地址复制 `raw.githubusercontent.com/huluohu/Happy/` 后的
+40 位小写提交号，并在选中的命令加上 `--feed-commit "$FEED_COMMIT"`。它只可与明确的版本标签同用，
+不是 Happy 源码的提交号，也不代替下面的公钥和索引签名核对。
 
 ```sh
 work=$(mktemp -d) || exit 1

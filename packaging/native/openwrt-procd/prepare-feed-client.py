@@ -4,6 +4,7 @@ import ctypes
 import hashlib
 import os
 from pathlib import Path
+import re
 import runpy
 import stat
 import subprocess
@@ -27,7 +28,12 @@ def files(args):
     require(channel == "stable" or (feed["VERSION"].fullmatch(channel) and len(channel) <= 11
                                      and max(map(int, channel[1:].split("."))) in range(1, 10000)),
             "expected stable or a published vX.Y.Z")
-    base = f"https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/{channel}/{args.series}/{args.arch}"
+    ref = "openwrt-feed"
+    if args.feed_commit is not None:
+        require(channel != "stable" and re.fullmatch(r"[0-9a-f]{40}", args.feed_commit)
+                and args.feed_commit != "0"*40, "--feed-commit requires a full lowercase feed SHA and explicit version")
+        ref = args.feed_commit
+    base = f"https://raw.githubusercontent.com/huluohu/Happy/{ref}/{channel}/{args.series}/{args.arch}"
     if args.series == "25.12":
         require(args.apk and args.index and not args.ipk, "25.12 requires only --apk and --index")
         apk, index = approved(args.apk), approved(args.index)
@@ -67,6 +73,7 @@ def main():
     parser.add_argument("--series", action=once, required=True, choices=("25.12", "24.10"))
     parser.add_argument("--arch", action=once, required=True, choices=tuple(feed["ARCH"].values()))
     parser.add_argument("--channel", action=once, required=True, help="stable or a published vX.Y.Z")
+    parser.add_argument("--feed-commit", action=once, help="full feed Git commit, only with a versioned --channel")
     for role in ("apk", "index", "ipk"):
         parser.add_argument("--"+role, action=once, nargs=2, metavar=("PUBLIC_KEY", "APPROVED_SHA256"))
     parser.add_argument("--output", action=once, type=Path, required=True)
