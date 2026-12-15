@@ -144,9 +144,8 @@ test("actual Settings shows running build only for fresh enrolled owners and dis
   await flush();
   host.setVisibility("visible");
   await flush();
-  const showsRevision = () => host.nodes().some(
-    (n) => n.props.id === "running-build-revision",
-  );
+  const showsRevision = () =>
+    host.nodes().some((n) => n.props.id === "running-build-revision");
   assert.equal(showsRevision(), false);
   assert.equal(calls, 1);
   await click(host.id("running-build-read"));

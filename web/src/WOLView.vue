@@ -172,7 +172,8 @@ const held = computed(
 );
 // Preview is an upsert. The group filter must never hide a name collision.
 const nameTaken = computed(
-  () => !selected.value && props.state.services.some((s) => s.name === draft.name),
+  () =>
+    !selected.value && props.state.services.some((s) => s.name === draft.name),
 );
 const field = computed(() =>
   tried.value ? (nameTaken.value ? "name" : wolField(draft)) : null,
@@ -451,7 +452,9 @@ async function prepare(s?: Spec, send = false) {
       const requested = s ?? wolPayload(draft);
       if (!s && !currentSelection()) throw new APIError("config_conflict");
       const editing = s?.name ?? selected.value?.name;
-      const saved = props.state.services.find((row) => row.name === requested.name);
+      const saved = props.state.services.find(
+        (row) => row.name === requested.name,
+      );
       if (
         p.wol ||
         p.operation !== "wol.configure" ||
@@ -603,11 +606,13 @@ async function cancel() {
 // State and the typed result use the same public actor, not the private
 // actor from preview. A state candidate is never itself a receipt.
 async function readSendResult(c: WOLReadContext, candidate?: Job) {
-  const lookup = !c.jobId && candidate
-    ? { ...c, jobId: candidate.id, at: candidate.at }
-    : c;
+  const lookup =
+    !c.jobId && candidate ? { ...c, jobId: candidate.id, at: candidate.at } : c;
   const actor = candidate?.actor;
-  if (candidate && (!actor || candidate.id !== lookup.jobId || candidate.at !== lookup.at))
+  if (
+    candidate &&
+    (!actor || candidate.id !== lookup.jobId || candidate.at !== lookup.at)
+  )
     throw new APIError("wol_receipt_invalid");
   const receipt = wolReceipt(
     lookup,
@@ -750,7 +755,12 @@ async function checkOriginal(j?: Job) {
     if (!c) return;
     let candidate: Job | undefined;
     if (!c.jobId) {
-      const state = await api<State>("state", undefined, undefined, "wol-state");
+      const state = await api<State>(
+        "state",
+        undefined,
+        undefined,
+        "wol-state",
+      );
       if (!alive || g !== generation) return;
       const current = props.state;
       if (
@@ -769,13 +779,19 @@ async function checkOriginal(j?: Job) {
       const found = wolDiscover(c, state.jobs);
       if (!found) throw new APIError("wol_receipt_invalid");
       if (cancelOrigin.value) cancelOrigin.value.observed = true;
-      if (j && (found.id !== j.id || found.at !== j.at || found.actor !== j.actor))
+      if (
+        j &&
+        (found.id !== j.id || found.at !== j.at || found.actor !== j.actor)
+      )
         throw new APIError("wol_receipt_invalid");
       candidate = found;
     }
     if (j && result.value && j.actor !== result.value.actor)
       throw new APIError("wol_receipt_invalid");
-    const r = await readSendResult(c, candidate ?? j ?? result.value ?? undefined);
+    const r = await readSendResult(
+      c,
+      candidate ?? j ?? result.value ?? undefined,
+    );
     if (alive && g === generation) {
       if (!approval.accept(r.job)) throw new APIError("wol_receipt_invalid");
       result.value = r.job;

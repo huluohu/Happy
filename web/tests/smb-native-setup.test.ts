@@ -2,13 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, symlinkSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  symlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setExpectedSession } from "../src/api.ts";
 import { flush, harness } from "./auth-static-harness.ts";
 
-const command = '[[ "$HAPPY_BIN" == /* && -f "$HAPPY_BIN" && -x "$HAPPY_BIN" && ! -L "$HAPPY_BIN" ]] && "$HAPPY_BIN"';
+const command =
+  '[[ "$HAPPY_BIN" == /* && -f "$HAPPY_BIN" && -x "$HAPPY_BIN" && ! -L "$HAPPY_BIN" ]] && "$HAPPY_BIN"';
 
 for (const mode of [
   "fresh",
@@ -196,7 +203,8 @@ for (const mode of [
       }
       await click("setup-generate");
       const stage =
-        command + ' smb-profile-stage-dedicated --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" --reviewed-profile-sha256="$REVIEWED_SHA256" --candidate=' +
+        command +
+        ' smb-profile-stage-dedicated --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" --reviewed-profile-sha256="$REVIEWED_SHA256" --candidate=' +
         stem +
         ".candidate.json --confirm-offline-candidate";
       const instructions = new Set();
@@ -263,32 +271,45 @@ for (const mode of [
         const trap = join(dir, "happy");
         const link = join(dir, "link");
         symlinkSync(approved, link);
-        writeFileSync(trap, '#!/bin/bash\n: > "$MARK"\nexit 3\n', { mode: 0o700 });
-        const receipt = "smb_dedicated_pair_matches approval_not_checked listeners_not_checked";
-        writeFileSync(approved, [
-          "#!/bin/bash",
-          'if [[ $1 == smb-profile-stage-dedicated ]]; then',
-          '  [[ $# == 7 && $2 == "--profile=$SMB_PROFILE" &&',
-          '     $3 == --data=/app && $4 == --management-listen=127.0.0.1:8443 &&',
-          '     $5 == "--reviewed-profile-sha256=$REVIEWED_SHA256" &&',
-          '     $6 == --candidate=dedicated.candidate.json && $7 == --confirm-offline-candidate ]] || exit 2',
-          '  echo staged; exit 0',
-          'fi',
-          "[[ $# == 8 && $1 == smb-profile-check &&",
-          "  $2 == --require-dedicated-account-transports &&",
-          '  $3 == "--profile=$COPY" && $4 == --data=/app &&',
-          "  $5 == --management-listen=127.0.0.1:8443 &&",
-          '  $6 == "--original-profile=$SMB_PROFILE" &&',
-          '  $7 == "--original-sha256=$REVIEWED_SHA256" &&',
-          '  $8 == "--candidate-sha256=$EXPECTED" ]] || exit 2',
-          'case "$CHECK" in',
-          "  legacy) echo smb_profile_snapshot_verified; exit 0;;",
-          "  silent) exit 0;;",
-          "esac",
-          "echo " + receipt,
-          'exit "$CHECK"',
-        ].join("\n"), { mode: 0o700 });
-        const run = (input: string, check = "0", path = source, bin = approved, snippet = saved) =>
+        writeFileSync(trap, '#!/bin/bash\n: > "$MARK"\nexit 3\n', {
+          mode: 0o700,
+        });
+        const receipt =
+          "smb_dedicated_pair_matches approval_not_checked listeners_not_checked";
+        writeFileSync(
+          approved,
+          [
+            "#!/bin/bash",
+            "if [[ $1 == smb-profile-stage-dedicated ]]; then",
+            '  [[ $# == 7 && $2 == "--profile=$SMB_PROFILE" &&',
+            "     $3 == --data=/app && $4 == --management-listen=127.0.0.1:8443 &&",
+            '     $5 == "--reviewed-profile-sha256=$REVIEWED_SHA256" &&',
+            "     $6 == --candidate=dedicated.candidate.json && $7 == --confirm-offline-candidate ]] || exit 2",
+            "  echo staged; exit 0",
+            "fi",
+            "[[ $# == 8 && $1 == smb-profile-check &&",
+            "  $2 == --require-dedicated-account-transports &&",
+            '  $3 == "--profile=$COPY" && $4 == --data=/app &&',
+            "  $5 == --management-listen=127.0.0.1:8443 &&",
+            '  $6 == "--original-profile=$SMB_PROFILE" &&',
+            '  $7 == "--original-sha256=$REVIEWED_SHA256" &&',
+            '  $8 == "--candidate-sha256=$EXPECTED" ]] || exit 2',
+            'case "$CHECK" in',
+            "  legacy) echo smb_profile_snapshot_verified; exit 0;;",
+            "  silent) exit 0;;",
+            "esac",
+            "echo " + receipt,
+            'exit "$CHECK"',
+          ].join("\n"),
+          { mode: 0o700 },
+        );
+        const run = (
+          input: string,
+          check = "0",
+          path = source,
+          bin = approved,
+          snippet = saved,
+        ) =>
           spawnSync("bash", ["--noprofile", "--norc", "-c", snippet], {
             input,
             encoding: "utf8",
@@ -308,9 +329,19 @@ for (const mode of [
           });
         const yes = reviewed + "\nREVIEWED\n";
         assert.equal(run("", "0", source, approved, stage).stdout, "staged\n");
-        assert.equal(run("", "0", source, approved, checkPair).stdout, receipt + "\n");
+        assert.equal(
+          run("", "0", source, approved, checkPair).stdout,
+          receipt + "\n",
+        );
         for (const snippet of [stage, checkPair, saved]) {
-          for (const bad of ["", "happy", link, source, dir, join(dir, "absent")]) {
+          for (const bad of [
+            "",
+            "happy",
+            link,
+            source,
+            dir,
+            join(dir, "absent"),
+          ]) {
             const failed = run(yes, "0", source, bad, snippet);
             assert.notEqual(failed.status, 0);
             assert.equal(failed.stdout, "");
@@ -426,7 +457,8 @@ for (const mode of [
           const expected = readers.length + 1;
           assert.equal(
             node("setup-check")!.text?.replace(/\s+/g, " "),
-            command + ' smb-profile-check --require-dedicated-account-transports --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"' +
+            command +
+              ' smb-profile-check --require-dedicated-account-transports --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"' +
               (expected === 1 ? "" : " --expected-accounts=" + expected),
           );
           assert.deepEqual(JSON.parse(node("setup-output")!.text!), {
@@ -505,7 +537,8 @@ for (const mode of [
     assert.equal(calls.length, 1);
     assert.equal(
       node("setup-check")!.text?.replace(/\s+/g, " "),
-      command + " smb-profile-check --require-dedicated-account-transports --profile=" +
+      command +
+        " smb-profile-check --require-dedicated-account-transports --profile=" +
         selected +
         ' --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"' +
         (editing

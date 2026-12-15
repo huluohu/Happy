@@ -47,27 +47,39 @@ export async function readFRPValidationRejection(
   response: Response,
   action: FRPOperatorAction,
 ): Promise<FRPValidationCode | undefined> {
-  if (response.status !== 400 &&
-      (response.status !== 409 || (action !== "save" && action !== "start")))
+  if (
+    response.status !== 400 &&
+    (response.status !== 409 || (action !== "save" && action !== "start"))
+  )
     return;
   return readRoleProblem(response, validationRejections);
 }
 
 // Only a missing manager emits this exact GET problem. An intervening 404
 // is not evidence that Happy skipped this role during startup.
-export async function readFRPRoleUnavailable(response: Response): Promise<boolean> {
-  if (response.status !== 404 || response.redirected ||
-      response.headers.get("Cache-Control") !== "no-store")
+export async function readFRPRoleUnavailable(
+  response: Response,
+): Promise<boolean> {
+  if (
+    response.status !== 404 ||
+    response.redirected ||
+    response.headers.get("Cache-Control") !== "no-store"
+  )
     return false;
-  return (await readRoleProblem(response, [[404, "frp_visitor_unavailable"]])) ===
-    "frp_visitor_unavailable";
+  return (
+    (await readRoleProblem(response, [[404, "frp_visitor_unavailable"]])) ===
+    "frp_visitor_unavailable"
+  );
 }
 
 async function readRoleProblem<T extends string>(
   response: Response,
   codes: readonly (readonly [number, T])[],
 ): Promise<T | undefined> {
-  if (response.headers.get("Content-Type") !== "application/json" || !response.body)
+  if (
+    response.headers.get("Content-Type") !== "application/json" ||
+    !response.body
+  )
     return;
   const declared = response.headers.get("Content-Length");
   const candidates = codes

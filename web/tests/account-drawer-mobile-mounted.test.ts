@@ -6,7 +6,12 @@ import { messages } from "../src/locales.ts";
 
 async function mobile(
   t: test.TestContext,
-  variant: "owner" | "viewer" | "writeBlocked" | "unverified" | "bootstrap" = "owner",
+  variant:
+    | "owner"
+    | "viewer"
+    | "writeBlocked"
+    | "unverified"
+    | "bootstrap" = "owner",
 ) {
   const style = { overflow: "auto" };
   const calls: string[] = [];
@@ -99,7 +104,14 @@ async function mobile(
           },
         },
       },
-      expose: ["prefs", "busy", "tab", "fileView", "fileDiscardResult", "refresh"],
+      expose: [
+        "prefs",
+        "busy",
+        "tab",
+        "fileView",
+        "fileDiscardResult",
+        "refresh",
+      ],
       globals: {
         document: doc,
         HTMLElement: { [Symbol.hasInstance]: () => true },

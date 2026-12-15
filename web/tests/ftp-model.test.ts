@@ -124,16 +124,21 @@ test("FTPS fractional seconds round-trip only from the selected restart-locked i
   });
   assert.throws(() => ftpPayload(form, 1, h(48), h(48)));
   assert.throws(() => ftpPayload(form, 2, h(48), h(48), source));
-  assert.throws(() => ftpPayload(form, 1, h(48), h(48), {
-    inventory, selected: { ...selected, resourceId: "ftp-" + h(32, "7") },
-  }));
+  assert.throws(() =>
+    ftpPayload(form, 1, h(48), h(48), {
+      inventory,
+      selected: { ...selected, resourceId: "ftp-" + h(32, "7") },
+    }),
+  );
   for (const patch of [
     { idleSeconds: "1.5" },
     { transferSeconds: "2.000000005" },
     { sessionSeconds: "2.000000002" },
     { listen: "127.0.0.1:24100" },
   ])
-    assert.throws(() => ftpPayload({ ...form, ...patch }, 1, h(48), h(48), source));
+    assert.throws(() =>
+      ftpPayload({ ...form, ...patch }, 1, h(48), h(48), source),
+    );
   selected.runtime = "stopped";
   assert.throws(() => ftpPayload(form, 1, h(48), h(48), source));
 });

@@ -89,51 +89,68 @@ for (const loss of ["hold", "owner replacement", "queued hold"] as const) {
   });
 }
 
-for (const loss of ["hold", "owner replacement", "unmount", "natural expiry", "click failure"] as const) {
+for (const loss of [
+  "hold",
+  "owner replacement",
+  "unmount",
+  "natural expiry",
+  "click failure",
+] as const) {
   test(`device PFX Blob URL is retired on ${loss}`, async () => {
-    const live = new Set<string>(), revocations: string[] = [];
+    const live = new Set<string>(),
+      revocations: string[] = [];
     const timers: (() => void)[] = [];
     let writes = 0;
     const state = { devices: [], revision: 1 };
-    const h = harness(async (_path, body) => {
-      if (!body) return state;
-      assert.equal(body.action, "issue");
-      assert.equal(body.confirm, true);
-      writes++;
-      return { state: { ...state, revision: 2 }, pfx: "ZmFrZQ==" };
-    }, undefined, {
-      globals: {
-        atob,
-        URL: {
-          createObjectURL() {
-            live.add("blob:owned-test");
-            return "blob:owned-test";
-          },
-          revokeObjectURL(url: string) {
-            revocations.push(url);
-            live.delete(url);
-          },
-        },
-        document: {
-          createElement: () => ({
-            click() {
-              assert.deepEqual([...live], ["blob:owned-test"]);
-              if (loss === "click failure") throw new Error("owned click failure");
-            },
-          }),
-        },
-        window: { setTimeout: (f: () => void) => timers.push(f) },
+    const h = harness(
+      async (_path, body) => {
+        if (!body) return state;
+        assert.equal(body.action, "issue");
+        assert.equal(body.confirm, true);
+        writes++;
+        return { state: { ...state, revision: 2 }, pfx: "ZmFrZQ==" };
       },
-    });
+      undefined,
+      {
+        globals: {
+          atob,
+          URL: {
+            createObjectURL() {
+              live.add("blob:owned-test");
+              return "blob:owned-test";
+            },
+            revokeObjectURL(url: string) {
+              revocations.push(url);
+              live.delete(url);
+            },
+          },
+          document: {
+            createElement: () => ({
+              click() {
+                assert.deepEqual([...live], ["blob:owned-test"]);
+                if (loss === "click failure")
+                  throw new Error("owned click failure");
+              },
+            }),
+          },
+          window: { setTimeout: (f: () => void) => timers.push(f) },
+        },
+      },
+    );
     const view = h.mount("FrontendDeviceGate.vue", {
-      locale: "en", active: true, blocked: false, authority: "owner-1",
+      locale: "en",
+      active: true,
+      blocked: false,
+      authority: "owner-1",
     });
     try {
       await flush();
       await set(h.id("frontend-device-label"), "Test device");
       await set(h.id("frontend-device-password"), "owned fixture password");
       await set(h.id("frontend-device-approve-issue"), true);
-      h.id("frontend-device-issue").parent!.props.onSubmit({ preventDefault() {} });
+      h.id("frontend-device-issue").parent!.props.onSubmit({
+        preventDefault() {},
+      });
       await flush();
       assert.equal(writes, 1);
       if (loss !== "click failure") assert.equal(live.size, 1);

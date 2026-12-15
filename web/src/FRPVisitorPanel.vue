@@ -188,9 +188,12 @@ const copy: Record<Locale, readonly string[]> = {
   ],
 };
 const runtimeHelp: Record<Locale, string> = {
-  "zh-Hans": "Linux 原生版请核对上面的程序、同名 .sha256 文件和权限。Docker 发布镜像应自带该程序。请检查管理 HTTPS 和角色配置，修正后重启大喜并刷新。",
-  "zh-Hant": "Linux 原生版請核對上述程式、同名 .sha256 檔案及權限。Docker 發行映像應內含該程式。請檢查管理 HTTPS 和角色設定，修正後重新啟動大喜並重新整理。",
-  "lzh-Hant": "Linux 原生版當核上列程式、同名 .sha256 檔及權限。Docker 發行映像當備此程式。察管理 HTTPS 與此役之設，正之，重啟大喜而刷新。",
+  "zh-Hans":
+    "Linux 原生版请核对上面的程序、同名 .sha256 文件和权限。Docker 发布镜像应自带该程序。请检查管理 HTTPS 和角色配置，修正后重启大喜并刷新。",
+  "zh-Hant":
+    "Linux 原生版請核對上述程式、同名 .sha256 檔案及權限。Docker 發行映像應內含該程式。請檢查管理 HTTPS 和角色設定，修正後重新啟動大喜並重新整理。",
+  "lzh-Hant":
+    "Linux 原生版當核上列程式、同名 .sha256 檔及權限。Docker 發行映像當備此程式。察管理 HTTPS 與此役之設，正之，重啟大喜而刷新。",
   en: "On native Linux, check this program, its .sha256 file and their permissions. Docker release images should include the program. Check management HTTPS and role settings. After corrections, restart Happy and refresh.",
   fr: "Sous Linux natif, vérifiez ce programme, son fichier .sha256 et leurs permissions. Les images Docker de publication devraient contenir le programme. Vérifiez HTTPS pour l’administration et la configuration du rôle. Après correction, redémarrez Happy et actualisez.",
   eo: "En denaska Linux kontrolu ĉi tiun programon, ĝian dosieron .sha256 kaj iliajn permesojn. Eldonitaj Docker-bildoj devus enhavi la programon. Kontrolu administran HTTPS kaj la agordojn de la rolo. Post korektoj rekomencu Happy kaj reŝargu la paĝon.",
@@ -660,13 +663,31 @@ const readinessDisplay = computed(() =>
 );
 const probeSHA256 = ref("");
 const namedTLSHost = ref("");
-const namedTLSCopy: Record<Locale,[string,string]> = {
-  "zh-Hans": ["共享入口 TLS 名称（可选）","仅用于本机 127.0.0.1。填写为该服务单独配置的证书 DNS 名称；留空保留旧模式。"],
-  "zh-Hant": ["共用入口 TLS 名稱（選填）","僅限本機 127.0.0.1。請填該服務專用的憑證 DNS 名稱；留白維持舊模式。"],
-  "lzh-Hant": ["共門 TLS 之名（可闕）","惟本機 127.0.0.1 可用。書其役專證之 DNS 名；闕則仍舊。"],
-  en: ["Shared ingress TLS name (optional)","Only for local 127.0.0.1. Enter this service’s certificate DNS name. Leave blank to keep legacy mode."],
-  fr: ["Nom TLS de l’entrée partagée (facultatif)","Uniquement pour 127.0.0.1. Saisissez le nom DNS du certificat du service. Laissez vide pour conserver l’ancien mode."],
-  eo: ["TLS-nomo de komuna enirejo (nedeviga)","Nur por loka 127.0.0.1. Enigu la DNS-nomon de la serva atestilo. Lasu malplena por la malnova reĝimo."],
+const namedTLSCopy: Record<Locale, [string, string]> = {
+  "zh-Hans": [
+    "共享入口 TLS 名称（可选）",
+    "仅用于本机 127.0.0.1。填写为该服务单独配置的证书 DNS 名称；留空保留旧模式。",
+  ],
+  "zh-Hant": [
+    "共用入口 TLS 名稱（選填）",
+    "僅限本機 127.0.0.1。請填該服務專用的憑證 DNS 名稱；留白維持舊模式。",
+  ],
+  "lzh-Hant": [
+    "共門 TLS 之名（可闕）",
+    "惟本機 127.0.0.1 可用。書其役專證之 DNS 名；闕則仍舊。",
+  ],
+  en: [
+    "Shared ingress TLS name (optional)",
+    "Only for local 127.0.0.1. Enter this service’s certificate DNS name. Leave blank to keep legacy mode.",
+  ],
+  fr: [
+    "Nom TLS de l’entrée partagée (facultatif)",
+    "Uniquement pour 127.0.0.1. Saisissez le nom DNS du certificat du service. Laissez vide pour conserver l’ancien mode.",
+  ],
+  eo: [
+    "TLS-nomo de komuna enirejo (nedeviga)",
+    "Nur por loka 127.0.0.1. Enigu la DNS-nomon de la serva atestilo. Lasu malplena por la malnova reĝimo.",
+  ],
 };
 let readinessTimer: ReturnType<typeof setTimeout> | undefined;
 function setReadiness(result?: View, elapsed = 0) {
@@ -776,26 +797,37 @@ function clientRoute(v: View) {
   const port = (n?: number) =>
     n !== undefined && Number.isInteger(n) && n >= 1024 && n <= 65535;
   if (
-    isRelay.value || v.state === "unconfigured" || v.state === "revoked" ||
+    isRelay.value ||
+    v.state === "unconfigured" ||
+    v.state === "revoked" ||
     v.secondServiceName !== undefined ||
     (isConnector.value ? v.visitorPort : v.targetPort) !== undefined ||
     typeof v.relayIP !== "string" ||
     !/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(v.relayIP) ||
     !v.relayIP.split(".").every((part) => Number(part) <= 255) ||
-    !port(v.relayPort) || !port(local) || local === v.relayPort ||
+    !port(v.relayPort) ||
+    !port(local) ||
+    local === v.relayPort ||
     (v.serviceName !== undefined &&
-      (typeof v.serviceName !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(v.serviceName))) ||
+      (typeof v.serviceName !== "string" ||
+        !/^[a-z][a-z0-9-]{0,31}$/.test(v.serviceName))) ||
     (v.namedTLSHost !== undefined &&
-      (typeof v.namedTLSHost !== "string" || v.namedTLSHost.length > 253 ||
-        !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(v.namedTLSHost) ||
+      (typeof v.namedTLSHost !== "string" ||
+        v.namedTLSHost.length > 253 ||
+        !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+          v.namedTLSHost,
+        ) ||
         v.relayIP !== "127.0.0.1"))
-  ) return;
+  )
+    return;
   return [
     v.serviceName,
-    v.namedTLSHost && 'SNI: ' + v.namedTLSHost,
-    t.value[2] + ': ' + v.relayIP + ':' + v.relayPort,
-    t.value[4] + ': 127.0.0.1:' + local,
-  ].filter(Boolean).join(" · ");
+    v.namedTLSHost && "SNI: " + v.namedTLSHost,
+    t.value[2] + ": " + v.relayIP + ":" + v.relayPort,
+    t.value[4] + ": 127.0.0.1:" + local,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 watch(
   () => {
@@ -803,21 +835,31 @@ watch(
     const current = reading && observationFresh.value;
     const { owner, session, role } = props;
     const observed = observationAt;
-    const service = (name?: string) => typeof name === "string" &&
-      /^[a-z][a-z0-9-]{0,31}$/.test(name);
+    const service = (name?: string) =>
+      typeof name === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(name);
     const shared =
-      current && isRelay.value && !outcome.value &&
-      reading.state !== "unconfigured" && reading.state !== "revoked" &&
+      current &&
+      isRelay.value &&
+      !outcome.value &&
+      reading.state !== "unconfigured" &&
+      reading.state !== "revoked" &&
       reading.namedTLSHost === undefined &&
-      service(reading.serviceName) && service(reading.secondServiceName) &&
+      service(reading.serviceName) &&
+      service(reading.secondServiceName) &&
       reading.serviceName !== reading.secondServiceName;
     return {
       savedSharedRelay: shared
         ? (currentOwner: string, currentSession: string) =>
-            owner === currentOwner && session === currentSession &&
-            props.owner === owner && props.session === session && props.role === role &&
-            observed !== undefined && observed === observationAt &&
-            reading === view.value && !outcome.value && !pageHidden() &&
+            owner === currentOwner &&
+            session === currentSession &&
+            props.owner === owner &&
+            props.session === session &&
+            props.role === role &&
+            observed !== undefined &&
+            observed === observationAt &&
+            reading === view.value &&
+            !outcome.value &&
+            !pageHidden() &&
             elapsedSince(observed) < OBSERVATION_MS
         : undefined,
       title: t.value[0],
@@ -934,27 +976,87 @@ function resetSecrets() {
   secondServiceSecret.value = "";
 }
 const planCopy: Record<Locale, readonly string[]> = {
-  "zh-Hans": ["在此粘贴已核对的 --client-plan JSON，仅填本角色的本机中继与服务名。不要粘贴凭据。", "计划不匹配，未填入配置。", "客户端证书 SHA-256", "请填入匹配的客户端证书。", "清空导入及凭据草稿", "本机端口不能与中继端口相同。"],
-  "zh-Hant": ["在此貼上已核對的 --client-plan JSON，僅填本角色的本機中繼與服務名稱。勿貼上憑證資料。", "計畫不符，未填入設定。", "用戶端憑證 SHA-256", "請填入相符的用戶端憑證。", "清空匯入及憑證草稿", "本機連接埠不可與中繼相同。"],
-  "lzh-Hant": ["貼已核之 --client-plan JSON，惟錄本機中繼與此職之役名。勿貼密鑰。", "所錄不合，未填。", "客端憑證 SHA-256", "請錄相符之客端憑證。", "清所錄及憑證草稿", "本機之埠不得與中繼同。"],
-  en: ["Paste reviewed --client-plan JSON here. Only this role’s loopback relay and service name are filled. No credentials.", "Plan mismatch. No fields changed.", "Client certificate SHA-256", "Enter the matching client certificate.", "Clear imported settings and credential draft", "Choose a local port different from the relay port."],
-  fr: ["Collez le JSON --client-plan vérifié, sans identifiants. Seuls le relais local et le nom du service de ce rôle seront saisis.", "Plan incompatible. Aucun champ modifié.", "SHA-256 du certificat client", "Saisissez le certificat client correspondant.", "Effacer l’import et les identifiants saisis", "Le port local doit être distinct de celui du relais."],
-  eo: ["Algluu kontrolitan JSON de --client-plan sen sekretoj. Nur la loka relajso kaj servonomo de tiu rolo estos plenigitaj.", "La plano ne kongruas. Neniu ŝanĝo.", "SHA-256 de la klienta atestilo", "Enigu la kongruan klientan atestilon.", "Forigi importon kaj malneton de akreditaĵoj", "Elektu lokan pordon malsaman al tiu de la relajso."],
+  "zh-Hans": [
+    "在此粘贴已核对的 --client-plan JSON，仅填本角色的本机中继与服务名。不要粘贴凭据。",
+    "计划不匹配，未填入配置。",
+    "客户端证书 SHA-256",
+    "请填入匹配的客户端证书。",
+    "清空导入及凭据草稿",
+    "本机端口不能与中继端口相同。",
+  ],
+  "zh-Hant": [
+    "在此貼上已核對的 --client-plan JSON，僅填本角色的本機中繼與服務名稱。勿貼上憑證資料。",
+    "計畫不符，未填入設定。",
+    "用戶端憑證 SHA-256",
+    "請填入相符的用戶端憑證。",
+    "清空匯入及憑證草稿",
+    "本機連接埠不可與中繼相同。",
+  ],
+  "lzh-Hant": [
+    "貼已核之 --client-plan JSON，惟錄本機中繼與此職之役名。勿貼密鑰。",
+    "所錄不合，未填。",
+    "客端憑證 SHA-256",
+    "請錄相符之客端憑證。",
+    "清所錄及憑證草稿",
+    "本機之埠不得與中繼同。",
+  ],
+  en: [
+    "Paste reviewed --client-plan JSON here. Only this role’s loopback relay and service name are filled. No credentials.",
+    "Plan mismatch. No fields changed.",
+    "Client certificate SHA-256",
+    "Enter the matching client certificate.",
+    "Clear imported settings and credential draft",
+    "Choose a local port different from the relay port.",
+  ],
+  fr: [
+    "Collez le JSON --client-plan vérifié, sans identifiants. Seuls le relais local et le nom du service de ce rôle seront saisis.",
+    "Plan incompatible. Aucun champ modifié.",
+    "SHA-256 du certificat client",
+    "Saisissez le certificat client correspondant.",
+    "Effacer l’import et les identifiants saisis",
+    "Le port local doit être distinct de celui du relais.",
+  ],
+  eo: [
+    "Algluu kontrolitan JSON de --client-plan sen sekretoj. Nur la loka relajso kaj servonomo de tiu rolo estos plenigitaj.",
+    "La plano ne kongruas. Neniu ŝanĝo.",
+    "SHA-256 de la klienta atestilo",
+    "Enigu la kongruan klientan atestilon.",
+    "Forigi importon kaj malneton de akreditaĵoj",
+    "Elektu lokan pordon malsaman al tiu de la relajso.",
+  ],
 };
-const imported = ref<(NonNullable<ReturnType<typeof selectClientPlan>> & { revision: string })>();
+const imported = ref<
+  NonNullable<ReturnType<typeof selectClientPlan>> & { revision: string }
+>();
 const planInvalid = ref(false);
 const planCertMatches = ref(false);
-const canPastePlan = computed(() =>
-  !isRelay.value && !editing.value && !busy.value && !outcome.value &&
-  view.value?.state === "unconfigured" && !imported.value &&
-  !relayIP.value && relayPort.value === defaultRelayPort.value &&
-  visitorPort.value === defaultLocalPort.value && !namedTLSHost.value &&
-  !serviceName.value && !probeSHA256.value && !ca.value && !certificate.value &&
-  !privateKey.value && !token.value && !visitorSecret.value && !approved.value,
+const canPastePlan = computed(
+  () =>
+    !isRelay.value &&
+    !editing.value &&
+    !busy.value &&
+    !outcome.value &&
+    view.value?.state === "unconfigured" &&
+    !imported.value &&
+    !relayIP.value &&
+    relayPort.value === defaultRelayPort.value &&
+    visitorPort.value === defaultLocalPort.value &&
+    !namedTLSHost.value &&
+    !serviceName.value &&
+    !probeSHA256.value &&
+    !ca.value &&
+    !certificate.value &&
+    !privateKey.value &&
+    !token.value &&
+    !visitorSecret.value &&
+    !approved.value,
 );
 function pasteClientPlan(event: ClipboardEvent) {
   if (!canPastePlan.value || !observationIsCurrent() || !view.value) return;
-  const selected = selectClientPlan(event.clipboardData?.getData("text/plain") ?? "", role.value);
+  const selected = selectClientPlan(
+    event.clipboardData?.getData("text/plain") ?? "",
+    role.value,
+  );
   if (!selected) {
     planInvalid.value = true;
     return;
@@ -966,22 +1068,35 @@ function pasteClientPlan(event: ClipboardEvent) {
   relayPort.value = selected.relayPort;
   serviceName.value = selected.serviceName;
 }
-watch([imported, certificate], ([plan, pem], _, onCleanup) => {
-  planCertMatches.value = false;
-  if (!plan) return;
-  invalidate();
-  let current = true;
-  onCleanup(() => { current = false; });
-  void matchesPlannedCertificate(pem, plan.certificateSHA256).then((ok) => {
-    if (current) planCertMatches.value = ok;
-  });
-}, { flush: "sync" });
+watch(
+  [imported, certificate],
+  ([plan, pem], _, onCleanup) => {
+    planCertMatches.value = false;
+    if (!plan) return;
+    invalidate();
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    void matchesPlannedCertificate(pem, plan.certificateSHA256).then((ok) => {
+      if (current) planCertMatches.value = ok;
+    });
+  },
+  { flush: "sync" },
+);
 const planReady = computed(() => {
   const p = imported.value;
-  return !p || (planCertMatches.value && view.value?.state === "unconfigured" &&
-    view.value.revision === p.revision && p.serviceName === serviceName.value &&
-    p.relayIP === relayIP.value && p.relayPort === relayPort.value &&
-    p.relayPort !== visitorPort.value && !namedTLSHost.value);
+  return (
+    !p ||
+    (planCertMatches.value &&
+      view.value?.state === "unconfigured" &&
+      view.value.revision === p.revision &&
+      p.serviceName === serviceName.value &&
+      p.relayIP === relayIP.value &&
+      p.relayPort === relayPort.value &&
+      p.relayPort !== visitorPort.value &&
+      !namedTLSHost.value)
+  );
 });
 // A retired relay slot keeps its ledger marker after a replacement profile
 // is removed. Its current bind candidates are not a saved listener.
@@ -989,8 +1104,12 @@ function clearedRole(v: View) {
   return (
     (v.state === "unconfigured" || (isRelay.value && v.state === "revoked")) &&
     Object.keys(v).every(
-      (key) => key === "state" || key === "revision" ||
-        (isRelay.value && key === "bindAddresses" && Array.isArray(v.bindAddresses)),
+      (key) =>
+        key === "state" ||
+        key === "revision" ||
+        (isRelay.value &&
+          key === "bindAddresses" &&
+          Array.isArray(v.bindAddresses)),
     )
   );
 }
@@ -1036,26 +1155,36 @@ async function request(
   command?: {
     action: FRPOperatorAction;
     revision: string;
-    profile?: Pick<View, "relayIP" | "relayPort" | "serviceName" | "namedTLSHost" |
-      "visitorPort" | "targetPort" | "probeSHA256">;
+    profile?: Pick<
+      View,
+      | "relayIP"
+      | "relayPort"
+      | "serviceName"
+      | "namedTLSHost"
+      | "visitorPort"
+      | "targetPort"
+      | "probeSHA256"
+    >;
   },
 ) {
   const reviewed = view.value;
   // Freeze public fields from the submitted client command, not the mutable
   // draft. The role's AbortController fences a replaced owner, session or slot.
-  const client = command?.action === "save" && !isRelay.value ? command.profile : undefined;
+  const client =
+    command?.action === "save" && !isRelay.value ? command.profile : undefined;
   const plan = client && imported.value;
-  const plannedSave: View | undefined = command && client && {
-    revision: plan?.revision ?? command.revision,
-    state: "stopped",
-    relayIP: plan?.relayIP ?? client.relayIP,
-    relayPort: plan?.relayPort ?? client.relayPort,
-    serviceName: plan?.serviceName ?? (client.serviceName || undefined),
-    namedTLSHost: client.namedTLSHost,
-    targetPort: client.targetPort,
-    visitorPort: client.visitorPort,
-    probeSHA256: client.probeSHA256,
-  };
+  const plannedSave: View | undefined = command &&
+    client && {
+      revision: plan?.revision ?? command.revision,
+      state: "stopped",
+      relayIP: plan?.relayIP ?? client.relayIP,
+      relayPort: plan?.relayPort ?? client.relayPort,
+      serviceName: plan?.serviceName ?? (client.serviceName || undefined),
+      namedTLSHost: client.namedTLSHost,
+      targetPort: client.targetPort,
+      visitorPort: client.visitorPort,
+      probeSHA256: client.probeSHA256,
+    };
   const ongoing = ++sequence;
   const started = readClocks();
   const headers = managementHeaders(route.value);
@@ -1081,7 +1210,8 @@ async function request(
   if (operation.signal.aborted || life !== operation || ongoing !== sequence)
     return;
   if (!command && res.status === 404) {
-    if (!(await readFRPRoleUnavailable(res))) throw Error("frp_visitor_unavailable");
+    if (!(await readFRPRoleUnavailable(res)))
+      throw Error("frp_visitor_unavailable");
     if (operation.signal.aborted || life !== operation || ongoing !== sequence)
       return;
     awaitingFirstObservation.value = false;
@@ -1175,22 +1305,30 @@ async function request(
       result.stoppedFromRevision !== command.revision)
   )
     throw Error("frp_stop_receipt_unconfirmed");
-  if (!isRelay.value && result.state === "unconfigured" &&
-      result.revision === savedClientRevision)
+  if (
+    !isRelay.value &&
+    result.state === "unconfigured" &&
+    result.revision === savedClientRevision
+  )
     throw Error("frp_client_scope_unconfirmed");
   if (view.value && !sameDecision(view.value, result)) invalidateDecision();
-  if (imported.value && (result.state !== "unconfigured" || result.revision !== imported.value.revision))
+  if (
+    imported.value &&
+    (result.state !== "unconfigured" ||
+      result.revision !== imported.value.revision)
+  )
     resetProfileDraft();
   if (
     !outcome.value &&
     clearedRole(result) &&
-    (command?.action === "clear" || savedClientRevision || (reviewed && !clearedRole(reviewed)))
+    (command?.action === "clear" ||
+      savedClientRevision ||
+      (reviewed && !clearedRole(reviewed)))
   )
     resetProfileDraft();
   if (!isRelay.value && result.state !== "unconfigured")
     savedClientRevision = result.revision;
-  else if (!outcome.value)
-    savedClientRevision = undefined;
+  else if (!outcome.value) savedClientRevision = undefined;
   if (reviewedView.value && !sameDecision(reviewedView.value, result))
     clearManualReview();
   unavailable.value = false;
@@ -1313,7 +1451,10 @@ function acknowledgeOutcome() {
     !sameDecision(view.value, reviewedView.value)
   )
     return;
-  if ((outcome.value === "clear" || savedClientRevision) && clearedRole(view.value)) {
+  if (
+    (outcome.value === "clear" || savedClientRevision) &&
+    clearedRole(view.value)
+  ) {
     resetProfileDraft();
     savedClientRevision = undefined;
   }
@@ -1376,7 +1517,10 @@ async function change(action: FRPOperatorAction) {
       return;
     }
     if (action === "start" && savedRelayBindUnavailable.value) return;
-    if (action === "save" && (approval !== approvalEpoch || !approved.value || !planReady.value))
+    if (
+      action === "save" &&
+      (approval !== approvalEpoch || !approved.value || !planReady.value)
+    )
       return;
     if (action !== "save" && pending.value !== action) return;
     const command = {
@@ -1396,7 +1540,9 @@ async function change(action: FRPOperatorAction) {
               ...(isVisitor.value && probeSHA256.value
                 ? { probeSHA256: probeSHA256.value }
                 : {}),
-              ...(!isRelay.value && namedTLSHost.value ? { namedTLSHost: namedTLSHost.value } : {}),
+              ...(!isRelay.value && namedTLSHost.value
+                ? { namedTLSHost: namedTLSHost.value }
+                : {}),
               ca: ca.value,
               certificate: certificate.value,
               privateKey: privateKey.value,
@@ -1577,10 +1723,20 @@ async function change(action: FRPOperatorAction) {
           </span>
         </label>
         <div v-if="imported">
-          <p>{{ planCopy[locale][2] }}: <code class="client-pin">{{ imported.certificateSHA256 }}</code></p>
-          <p v-if="imported.relayPort === visitorPort" role="alert">{{ planCopy[locale][5] }}</p>
+          <p>
+            {{ planCopy[locale][2] }}:
+            <code class="client-pin">{{ imported.certificateSHA256 }}</code>
+          </p>
+          <p v-if="imported.relayPort === visitorPort" role="alert">
+            {{ planCopy[locale][5] }}
+          </p>
           <p v-if="!planCertMatches" role="status">{{ planCopy[locale][3] }}</p>
-          <button :id="prefix + '-discard-plan'" type="button" :disabled="busy" @click="resetProfileDraft">
+          <button
+            :id="prefix + '-discard-plan'"
+            type="button"
+            :disabled="busy"
+            @click="resetProfileDraft"
+          >
             {{ planCopy[locale][4] }}
           </button>
         </div>
@@ -1647,7 +1803,9 @@ async function change(action: FRPOperatorAction) {
             @input="invalidate"
           />
         </label>
-        <small v-if="!isRelay" :id="prefix + '-named-tls-help'">{{ namedTLSCopy[locale][1] }}</small>
+        <small v-if="!isRelay" :id="prefix + '-named-tls-help'">{{
+          namedTLSCopy[locale][1]
+        }}</small>
         <label v-if="isVisitor">
           {{ readinessCopy[locale][1] }}
           <input
@@ -1836,7 +1994,9 @@ async function change(action: FRPOperatorAction) {
         <p
           v-else-if="
             !isRelay &&
-            (view.serviceName || view.namedTLSHost || (view.relayIP && view.relayPort)) &&
+            (view.serviceName ||
+              view.namedTLSHost ||
+              (view.relayIP && view.relayPort)) &&
             (pending === 'start' || pending === 'stop')
           "
           :id="prefix + '-action-scope'"
@@ -1847,7 +2007,11 @@ async function change(action: FRPOperatorAction) {
           <code v-if="view.serviceName"> · {{ view.serviceName }}</code>
           <template v-if="isConnector ? view.targetPort : view.visitorPort">
             · {{ t[4] }}
-            <code>127.0.0.1:{{ isConnector ? view.targetPort : view.visitorPort }}</code>
+            <code
+              >127.0.0.1:{{
+                isConnector ? view.targetPort : view.visitorPort
+              }}</code
+            >
           </template>
         </p>
         <p v-else>

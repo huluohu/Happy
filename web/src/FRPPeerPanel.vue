@@ -27,7 +27,9 @@ function reset() {
   view.value = undefined;
   failed.value = false;
 }
-const visible = ref(typeof document !== "undefined" && document.visibilityState !== "hidden");
+const visible = ref(
+  typeof document !== "undefined" && document.visibilityState !== "hidden",
+);
 function visibilityChanged() {
   visible.value = document.visibilityState !== "hidden";
 }
@@ -70,7 +72,9 @@ watch(
   },
   { immediate: true, flush: "sync" },
 );
-onMounted(() => document.addEventListener("visibilitychange", visibilityChanged));
+onMounted(() =>
+  document.addEventListener("visibilitychange", visibilityChanged),
+);
 onUnmounted(() => {
   document.removeEventListener("visibilitychange", visibilityChanged);
   reset();

@@ -839,7 +839,9 @@ test("SMB unknown execution stays read-only through listener refresh and lost re
   assert.equal(row("account")!.props.value, "alice");
   assert.ok(!row("recheck"));
   assert.ok(
-    host.nodes().some((n) => n.text?.includes("No disconnect request was sent")),
+    host
+      .nodes()
+      .some((n) => n.text?.includes("No disconnect request was sent")),
   );
   assert.deepEqual([writes, reviews, reads], [0, 1, 0]);
   await click("review");
@@ -1132,7 +1134,12 @@ test("SMB explains dedicated account transport before confirmation and after los
   await flush();
   assert.equal(row("suspension-help"), undefined);
   assert.doesNotMatch(content(), /alice/);
-  assert.deepEqual(calls, ["review", "alice:fresh-review", "receipt", "receipt"]);
+  assert.deepEqual(calls, [
+    "review",
+    "alice:fresh-review",
+    "receipt",
+    "receipt",
+  ]);
 });
 
 test("SMB checks the age of the unsent review on click, not just on timer delivery", async (t) => {
@@ -2612,104 +2619,136 @@ for (const mode of [
 }
 
 for (const mode of [
-  "html", "wrong-code", "malformed", "missing-cache", "extra",
-  "status-proxy", "status-refusal", "receipt-refusal", "session",
+  "html",
+  "wrong-code",
+  "malformed",
+  "missing-cache",
+  "extra",
+  "status-proxy",
+  "status-refusal",
+  "receipt-refusal",
+  "session",
 ]) {
-  test("SMB dedicated disconnect: distinguish missing route from proxy 404 " + mode, async (t) => {
-    const original = globalThis.fetch;
-    const session = "1".repeat(64);
-    const host = harness(async () => assert.fail("unexpected request"));
-    const mounted = host.mount("SMBNativePanel.vue", {
-      active: true, session, owner: "2".repeat(64), locale: "en",
-    });
-    setExpectedSession(session);
-    t.after(() => {
-      mounted.app.unmount();
-      globalThis.fetch = original;
-      setExpectedSession("");
-    });
-    const calls: string[] = [];
-    const targets: string[] = [];
-    let issue = "";
-    function response(raw: string, status = 200) {
-      return new Response(raw, {
-        status,
-        headers: {
-          "Content-Type": issue === "html" ? "text/html" : "application/json",
-          "Content-Length": String(Buffer.byteLength(raw)),
-          "Cache-Control": issue === "missing-cache" ? "public" : "no-store",
-        },
+  test(
+    "SMB dedicated disconnect: distinguish missing route from proxy 404 " +
+      mode,
+    async (t) => {
+      const original = globalThis.fetch;
+      const session = "1".repeat(64);
+      const host = harness(async () => assert.fail("unexpected request"));
+      const mounted = host.mount("SMBNativePanel.vue", {
+        active: true,
+        session,
+        owner: "2".repeat(64),
+        locale: "en",
       });
-    }
-    let resume = () => {};
-    globalThis.fetch = async (url, init) => {
-      const route = String(url).split("/").at(-1)!;
-      calls.push(route);
-      if (init?.body) targets.push(JSON.parse(String(init.body)).account);
-      if (issue) {
-        if (issue === "session") await new Promise<void>((ok) => { resume = ok; });
-        if (issue === "html") return response("<html>Not found</html>", 404);
-        if (issue === "malformed") return response("{", 404);
-        const code = issue === "status-refusal" || issue === "wrong-code"
-          ? "smb_native_not_enabled"
-          : "smb_retirement_unavailable";
-        return response(JSON.stringify({ code, ...(issue === "extra" ? { note: 1 } : {}) }), 404);
+      setExpectedSession(session);
+      t.after(() => {
+        mounted.app.unmount();
+        globalThis.fetch = original;
+        setExpectedSession("");
+      });
+      const calls: string[] = [];
+      const targets: string[] = [];
+      let issue = "";
+      function response(raw: string, status = 200) {
+        return new Response(raw, {
+          status,
+          headers: {
+            "Content-Type": issue === "html" ? "text/html" : "application/json",
+            "Content-Length": String(Buffer.byteLength(raw)),
+            "Cache-Control": issue === "missing-cache" ? "public" : "no-store",
+          },
+        });
       }
-      if (route === "status")
-        return response(JSON.stringify({
-          enabled: true, listening: true, readOnly: true, signingRequired: true,
-          share: "happy", address: "127.0.0.1:1445", dedicatedAccountTransports: true,
-        }));
-      if (route === "preview")
-        return response(JSON.stringify({ review: "1900000000." + "3".repeat(64) }));
-      return response(JSON.stringify({ state: "settled", untilRestart: true }));
-    };
-    const row = (id: string) =>
-      host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
-    async function click(id: string) {
-      assert.ok(row(id), id);
-      await row(id)!.props.onClick();
+      let resume = () => {};
+      globalThis.fetch = async (url, init) => {
+        const route = String(url).split("/").at(-1)!;
+        calls.push(route);
+        if (init?.body) targets.push(JSON.parse(String(init.body)).account);
+        if (issue) {
+          if (issue === "session")
+            await new Promise<void>((ok) => {
+              resume = ok;
+            });
+          if (issue === "html") return response("<html>Not found</html>", 404);
+          if (issue === "malformed") return response("{", 404);
+          const code =
+            issue === "status-refusal" || issue === "wrong-code"
+              ? "smb_native_not_enabled"
+              : "smb_retirement_unavailable";
+          return response(
+            JSON.stringify({ code, ...(issue === "extra" ? { note: 1 } : {}) }),
+            404,
+          );
+        }
+        if (route === "status")
+          return response(
+            JSON.stringify({
+              enabled: true,
+              listening: true,
+              readOnly: true,
+              signingRequired: true,
+              share: "happy",
+              address: "127.0.0.1:1445",
+              dedicatedAccountTransports: true,
+            }),
+          );
+        if (route === "preview")
+          return response(
+            JSON.stringify({ review: "1900000000." + "3".repeat(64) }),
+          );
+        return response(
+          JSON.stringify({ state: "settled", untilRestart: true }),
+        );
+      };
+      const row = (id: string) =>
+        host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+      async function click(id: string) {
+        assert.ok(row(id), id);
+        await row(id)!.props.onClick();
+        await flush();
+      }
+      await click("read");
+      await click("retire");
+      row("account")!.props.onInput({ target: { value: "alice" } });
       await flush();
-    }
-    await click("read");
-    await click("retire");
-    row("account")!.props.onInput({ target: { value: "alice" } });
-    await flush();
-    await click("review");
-    if (mode === "html") issue = mode;
-    await click("confirm");
-    if (mode !== "html") {
-      assert.ok(row("suspension-help"));
-      await click("receipt");
-      assert.equal(row("last-check")!.text, "Sessions ended");
-      issue = mode;
-      const check = click(mode.startsWith("status-") ? "read" : "receipt");
-      if (mode === "session") {
-        await flush();
-        mounted.props.session = "5".repeat(64);
-        await flush();
-        resume();
+      await click("review");
+      if (mode === "html") issue = mode;
+      await click("confirm");
+      if (mode !== "html") {
+        assert.ok(row("suspension-help"));
+        await click("receipt");
+        assert.equal(row("last-check")!.text, "Sessions ended");
+        issue = mode;
+        const check = click(mode.startsWith("status-") ? "read" : "receipt");
+        if (mode === "session") {
+          await flush();
+          mounted.props.session = "5".repeat(64);
+          await flush();
+          resume();
+        }
+        await check;
       }
-      await check;
-    }
-    assert.ok(!row("suspension-help"));
-    assert.notEqual(row("last-check")?.text, "Sessions ended");
-    if (["wrong-code", "malformed", "missing-cache", "extra"].includes(mode))
-      assert.equal(row("last-check")!.text, "Unverified");
-    if (mode.endsWith("-refusal") || mode === "session") {
-      assert.ok(!row("account") && !row("recheck"));
-      return;
-    }
-    issue = "";
-    await click("read");
-    assert.ok(row("recheck") && !row("confirm") && !row("review"));
-    assert.equal(row("account")!.props.value, "alice");
-    await click("recheck");
-    assert.ok(row("suspension-help"));
-    assert.equal(calls.filter((r) => r === "execute").length, 1);
-    assert.equal(calls.filter((r) => r === "preview").length, 1);
-    assert.equal(calls.at(-1), "receipt");
-    assert.equal(row("last-check")!.text, "Sessions ended");
-    assert.ok(targets.every((name) => name === "alice"));
-  });
+      assert.ok(!row("suspension-help"));
+      assert.notEqual(row("last-check")?.text, "Sessions ended");
+      if (["wrong-code", "malformed", "missing-cache", "extra"].includes(mode))
+        assert.equal(row("last-check")!.text, "Unverified");
+      if (mode.endsWith("-refusal") || mode === "session") {
+        assert.ok(!row("account") && !row("recheck"));
+        return;
+      }
+      issue = "";
+      await click("read");
+      assert.ok(row("recheck") && !row("confirm") && !row("review"));
+      assert.equal(row("account")!.props.value, "alice");
+      await click("recheck");
+      assert.ok(row("suspension-help"));
+      assert.equal(calls.filter((r) => r === "execute").length, 1);
+      assert.equal(calls.filter((r) => r === "preview").length, 1);
+      assert.equal(calls.at(-1), "receipt");
+      assert.equal(row("last-check")!.text, "Sessions ended");
+      assert.ok(targets.every((name) => name === "alice"));
+    },
+  );
 }

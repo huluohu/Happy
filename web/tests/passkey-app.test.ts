@@ -377,7 +377,10 @@ test("lost passkey reply can find a later original job without repeating the cha
   x.state.jobs = [copy(golden.job)];
   await click(x.h.id(button));
   await flush();
-  assert.deepEqual(x.calls.slice(before).map((c) => c.path), ["state", "state"]);
+  assert.deepEqual(
+    x.calls.slice(before).map((c) => c.path),
+    ["state", "state"],
+  );
   assert.equal(x.h.id(read).props.disabled, false);
   assert.equal(x.root().mutations.unknown, true);
   await click(x.h.id(read));
@@ -407,7 +410,10 @@ for (const mode of ["confirmed", "pending", "other owner"] as const)
       await flush();
       const before = x.calls.length;
       assert.ok(!x.h.nodes().some((n) => n.props.id === "passkey-prepare"));
-      assert.equal(text(x.h.id("passkey-refresh-devices")), "Check current session");
+      assert.equal(
+        text(x.h.id("passkey-refresh-devices")),
+        "Check current session",
+      );
       await click(x.h.id("passkey-refresh-devices"));
       await flush();
       assert.deepEqual(

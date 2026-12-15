@@ -1226,7 +1226,9 @@ onUnmounted(() => {
       <p v-if="inventoryError" class="danger" role="alert">
         {{ copy.inventoryFailed }}
       </p>
-      <p v-if="!serviceFilter && list && !list.items.length">{{ copy.empty }}</p>
+      <p v-if="!serviceFilter && list && !list.items.length">
+        {{ copy.empty }}
+      </p>
       <div v-if="inventory.length" class="table-scroll">
         <table>
           <thead>

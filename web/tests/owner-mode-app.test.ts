@@ -7,7 +7,11 @@ import { harness, click, flush, set } from "./auth-static-harness.ts";
 function reply(raw: string, status = 200, extra: Record<string, string> = {}) {
   return new Response(raw, {
     status,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...extra },
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+      ...extra,
+    },
   });
 }
 
@@ -44,7 +48,8 @@ test("an incomplete owner recheck must not switch bootstrap to account login", a
   await flush();
   const present = (id: string) => h.nodes().some((n) => n.props.id === id);
   const recheck = () => click(h.id("owner-enrollment-recheck"));
-  const guide = () => h.nodes().some((n) => n.props.class === "local-identity-guide");
+  const guide = () =>
+    h.nodes().some((n) => n.props.class === "local-identity-guide");
   assert.ok(present("token") && guide());
   for (const failure of ["accepted", "not modified", "offline"]) {
     await recheck();
@@ -75,10 +80,14 @@ test("owner mode reads reject nonfinal, ambiguous and redirected replies", async
   Object.defineProperty(moved, "redirected", { value: true });
   let current = reply(raw);
   const requests: RequestInit[] = [];
-  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
-    requests.push(init);
-    return current;
-  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, init: RequestInit) => {
+      requests.push(init);
+      return current;
+    },
+  );
   const read = async () => parseAuthMode(await api("auth/mode"));
   for (const bad of [
     reply(raw, 202),

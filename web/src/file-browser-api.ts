@@ -240,7 +240,9 @@ function scopedFileTransport(
         typeof location !== "undefined" &&
         location.protocol === "https:" &&
         response.url ===
-          location.origin + "/api/files/folders/download" + (range ? "-range" : "")
+          location.origin +
+            "/api/files/folders/download" +
+            (range ? "-range" : "")
       )
         throw new FolderSessionEnded(result.code);
       // Only the decoded refusal of this exact directory read invalidates

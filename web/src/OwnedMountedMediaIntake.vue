@@ -65,12 +65,16 @@ watch(
   (held) => {
     // A dispatched write sets the parent busy itself. Never discard its
     // receipt or stop control. Only withdraw not-yet-submitted selections.
-    if (!held || phase.value === "writing" || phase.value === "canceling") return;
+    if (!held || phase.value === "writing" || phase.value === "canceling")
+      return;
     comparison.value = "";
     if (review.value) {
       // The server has one short-lived slot. Keep only the option to
       // release that exact review, not the file, target or write authority.
-      cancelOnly.value = { id: review.value.id, requestedAt: review.value.requestedAt };
+      cancelOnly.value = {
+        id: review.value.id,
+        requestedAt: review.value.requestedAt,
+      };
       review.value = null;
       file.value = null;
     } else if (file.value) reset();
@@ -116,15 +120,30 @@ async function compare() {
   const selected = file.value;
   const before = props.view;
   const scope = props.scope;
-  if (!selected || props.disabled || phase.value || review.value || cancelOnly.value ||
-      !scope || !before.observation || before.mountedMedia !== "mounted-media-v1" ||
-      before.current.id === "root" || !isMountedMedia(selected.name, selected.size)) return;
+  if (
+    !selected ||
+    props.disabled ||
+    phase.value ||
+    review.value ||
+    cancelOnly.value ||
+    !scope ||
+    !before.observation ||
+    before.mountedMedia !== "mounted-media-v1" ||
+    before.current.id === "root" ||
+    !isMountedMedia(selected.name, selected.size)
+  )
+    return;
 
   const work = new AbortController();
   active = work;
   phase.value = "hashing";
-  const current = () => active === work && !work.signal.aborted &&
-    scope === props.scope && props.view === before && !props.disabled && file.value === selected;
+  const current = () =>
+    active === work &&
+    !work.signal.aborted &&
+    scope === props.scope &&
+    props.view === before &&
+    !props.disabled &&
+    file.value === selected;
   let matched = false;
   try {
     // As with preview, the picker caps WAV/MP4 at 32 MiB before allocation.
@@ -138,12 +157,18 @@ async function compare() {
     }
     if (!current()) return;
     const next = await props.list(before.current.id, scope, work.signal);
-    if (!current() || next.observation !== before.observation ||
-        next.version !== before.version || next.generation !== before.generation ||
-        next.current.id !== before.current.id || next.current.name !== before.current.name ||
-        next.current.parent !== before.current.parent ||
-        next.current.revision !== before.current.revision ||
-        next.mountedMedia !== before.mountedMedia) return;
+    if (
+      !current() ||
+      next.observation !== before.observation ||
+      next.version !== before.version ||
+      next.generation !== before.generation ||
+      next.current.id !== before.current.id ||
+      next.current.name !== before.current.name ||
+      next.current.parent !== before.current.parent ||
+      next.current.revision !== before.current.revision ||
+      next.mountedMedia !== before.mountedMedia
+    )
+      return;
     const sameName = (row: FileItem) => row.name === selected.name;
     const rows = before.items.filter(sameName);
     if (rows.length !== 1 || next.items.filter(sameName).length !== 1) return;
@@ -179,7 +204,8 @@ function expireReview() {
 
 async function previewSelected() {
   const f = file.value;
-  if (!f || phase.value || props.disabled || review.value || cancelOnly.value) return;
+  if (!f || phase.value || props.disabled || review.value || cancelOnly.value)
+    return;
   const { current, version, generation } = props.view;
   const scope = props.scope;
   const work = new AbortController();
@@ -259,7 +285,9 @@ async function submitReviewed() {
   try {
     const item = await props.write(plan, f, scope, work.signal, {
       current: () =>
-        active === work && !work.signal.aborted && !!queued &&
+        active === work &&
+        !work.signal.aborted &&
+        !!queued &&
         remainingReviewTime(queued) > 0,
       sent: () => {
         if (active === work) queued = null;
@@ -275,7 +303,12 @@ async function submitReviewed() {
 }
 
 async function discard(original: ReleaseRef) {
-  if (original !== (review.value ?? cancelOnly.value) || props.disabled || phase.value) return;
+  if (
+    original !== (review.value ?? cancelOnly.value) ||
+    props.disabled ||
+    phase.value
+  )
+    return;
   if (remainingReviewTime(original) <= 0) return expireReview();
   const id = original.id;
   const scope = props.scope;

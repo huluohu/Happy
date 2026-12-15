@@ -158,23 +158,43 @@ test("a new copy name clears approval and an uncertain copy identifies the revie
 test("WebDAV copy never offers restore for the native same-name sharp-S fold", async (t) => {
   const id = "a".repeat(64);
   const calls: string[] = [];
-  const host = harness(async () => { throw Error("unexpected management request"); }, undefined, {
-    imports: {
-      "./files-dav-recovery-api": {
-        validDAVBackupId: (value: unknown) => value === id,
-        validDAVRecoveryCopyName,
-        previewDAVRecovery: async () => ({
-          backupId: id, sourceId: "dav-" + "f".repeat(32), folder: ["Owned"],
-          name: "Straße.txt", sha256: "e".repeat(64), bytes: 3, canRestore: true,
-        }),
-        restoreDAVRecovery: async (_a: unknown, _s: unknown, _r: unknown, name: string) => {
-          calls.push(name);
+  const host = harness(
+    async () => {
+      throw Error("unexpected management request");
+    },
+    undefined,
+    {
+      imports: {
+        "./files-dav-recovery-api": {
+          validDAVBackupId: (value: unknown) => value === id,
+          validDAVRecoveryCopyName,
+          previewDAVRecovery: async () => ({
+            backupId: id,
+            sourceId: "dav-" + "f".repeat(32),
+            folder: ["Owned"],
+            name: "Straße.txt",
+            sha256: "e".repeat(64),
+            bytes: 3,
+            canRestore: true,
+          }),
+          restoreDAVRecovery: async (
+            _a: unknown,
+            _s: unknown,
+            _r: unknown,
+            name: string,
+          ) => {
+            calls.push(name);
+          },
         },
       },
     },
-  });
+  );
   const mounted = host.mount("DAVRecoveryPanel.vue", {
-    active: true, session: "b".repeat(64), owner: "c".repeat(64), locale: "en", receipt: id,
+    active: true,
+    session: "b".repeat(64),
+    owner: "c".repeat(64),
+    locale: "en",
+    receipt: id,
   });
   t.after(() => mounted.app.unmount());
   const byId = (id: string) => {

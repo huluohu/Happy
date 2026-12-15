@@ -436,11 +436,18 @@ function retainedTimeouts(f: FTPForm, source?: RestartSource) {
   )
     return;
   const original = ftpForm(selected);
-  if ((Object.keys(original) as (keyof FTPForm)[]).every((k) => f[k] === original[k]))
+  if (
+    (Object.keys(original) as (keyof FTPForm)[]).every(
+      (k) => f[k] === original[k],
+    )
+  )
     return selected.config;
 }
 
-export function ftpField(f: FTPForm, source?: RestartSource): keyof FTPForm | null {
+export function ftpField(
+  f: FTPForm,
+  source?: RestartSource,
+): keyof FTPForm | null {
   if (!named(f.name)) return "name";
   const port = ftpPortField(f);
   if (port) return port === "portConflict" ? "listen" : port;

@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import { listenerCode, validListenerCode, migrationLabels } from "./smb-native-migration";
+import {
+  listenerCode,
+  validListenerCode,
+  migrationLabels,
+} from "./smb-native-migration";
 import type { Locale } from "./preferences";
 import {
   smbNativeCopy,
@@ -195,7 +199,8 @@ const reviewedBinary =
   '[[ "$HAPPY_BIN" == /* && -f "$HAPPY_BIN" && -x "$HAPPY_BIN" && ! -L "$HAPPY_BIN" ]] && "$HAPPY_BIN"';
 // Saved before shutdown. Take the operator's reviewed digest as input;
 // never substitute a hash of whatever file happens to be present at launch.
-const offlinePin = computed(() => String.raw`(
+const offlinePin = computed(
+  () => String.raw`(
   export LC_ALL=C &&
   set -o pipefail &&
   (( UID == EUID && EUID != 0 )) &&
@@ -226,7 +231,8 @@ const offlinePin = computed(() => String.raw`(
   happy_match_pair &&
   builtin printf '%s=%q %s=%q\n' --smb-native-profile "$happy_copy" \
     --smb-native-profile-sha256 "$happy_pin"
-)`);
+)`,
+);
 const template = computed(() =>
   setup.value?.kind === "edit"
     ? candidateName.value
@@ -521,7 +527,9 @@ const verifyListener = computed(() => {
 const migration = computed(() => migrationLabels[props.locale]);
 const migrationInput = ref({ code: "" });
 const originalCode = ref("");
-const migrationResult = ref<"" | "notShared" | "different" | "unavailable" | "matched">("");
+const migrationResult = ref<
+  "" | "notShared" | "different" | "unavailable" | "matched"
+>("");
 function editMigration(code: string) {
   migrationResult.value = "";
   originalCode.value = "";
@@ -530,8 +538,10 @@ function editMigration(code: string) {
 function inputMigration(event: Event) {
   const field = event.target as HTMLInputElement;
   // Reject pasted profile data rather than trimming, truncating, or repairing it.
-  if (!"HAPPY-SMB-1-".startsWith(field.value) &&
-      !/^HAPPY-SMB-1-[a-f0-9]{0,64}$/.test(field.value))
+  if (
+    !"HAPPY-SMB-1-".startsWith(field.value) &&
+    !/^HAPPY-SMB-1-[a-f0-9]{0,64}$/.test(field.value)
+  )
     field.value = "";
   editMigration(field.value);
 }
@@ -554,8 +564,13 @@ const migrationActions = computed(() => {
     !setup.value &&
     !dialog.value;
   const check = async (capture: boolean) => {
-    if (!active() || pending.value || running.value ||
-        (!capture && !validListenerCode(entry.code))) return;
+    if (
+      !active() ||
+      pending.value ||
+      running.value ||
+      (!capture && !validListenerCode(entry.code))
+    )
+      return;
     const status = await read();
     const live = () =>
       active() &&
@@ -575,7 +590,8 @@ const migrationActions = computed(() => {
       const code = await listenerCode(status);
       if (!live()) return;
       if (capture) originalCode.value = code;
-      else migrationResult.value = code === entry.code ? "matched" : "different";
+      else
+        migrationResult.value = code === entry.code ? "matched" : "different";
     } catch {
       if (live()) unavailable.value = "smb_native_unavailable";
     }
@@ -583,14 +599,15 @@ const migrationActions = computed(() => {
   return {
     capture: () => check(true),
     verify: () => check(false),
-    input: (event: Event) => { if (active()) inputMigration(event); },
+    input: (event: Event) => {
+      if (active()) inputMigration(event);
+    },
     transfer: (event: TextTransfer) => {
       if (active()) transferMigration(event);
       else event.preventDefault();
     },
   };
 });
-
 
 const dialog = ref(false);
 const dataOnly = ref(false);
@@ -1031,7 +1048,9 @@ async function act(mode: "review" | "confirm" | "receipt") {
       </button>
       <p v-if="originalCode">
         {{ migration.original }}
-        <code class="technical-wrap" data-testid="native-smb-original-code">{{ originalCode }}</code>
+        <code class="technical-wrap" data-testid="native-smb-original-code">{{
+          originalCode
+        }}</code>
       </p>
       <label>
         {{ migration.original }}
@@ -1051,7 +1070,9 @@ async function act(mode: "review" | "confirm" | "receipt") {
       <button
         type="button"
         data-testid="native-smb-compare-read"
-        :disabled="pending || running || !validListenerCode(migrationInput.code)"
+        :disabled="
+          pending || running || !validListenerCode(migrationInput.code)
+        "
         v-on="{ click: migrationActions.verify }"
       >
         {{ migration.verify }}
@@ -1061,7 +1082,9 @@ async function act(mode: "review" | "confirm" | "receipt") {
         role="status"
         data-testid="native-smb-compare-result"
         :data-outcome="migrationResult"
-      >{{ migration[migrationResult] }}</p>
+      >
+        {{ migration[migrationResult] }}
+      </p>
     </details>
 
     <p v-if="pending" role="status">{{ common.pending }}</p>
@@ -1190,9 +1213,11 @@ async function act(mode: "review" | "confirm" | "receipt") {
         </template>
         <p v-else>{{ setupCopy[9] }}</p>
         <code class="technical-wrap" data-testid="native-smb-setup-check"
-          >{{ reviewedBinary }} smb-profile-check --require-dedicated-account-transports
-          --profile={{ selectedProfile }} --data="$HAPPY_APP_DATA"
-          --management-listen="$HAPPY_HTTPS_LISTEN"{{
+          >{{ reviewedBinary }} smb-profile-check
+          --require-dedicated-account-transports --profile={{
+            selectedProfile
+          }}
+          --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"{{
             setup.kind === "edit"
               ? ' --original-profile="$SMB_PROFILE" --original-sha256="$REVIEWED_SHA256" --candidate-sha256="$CANDIDATE_SHA256"'
               : setup.accounts > 1
@@ -1204,7 +1229,8 @@ async function act(mode: "review" | "confirm" | "receipt") {
           v-if="setup.kind === 'edit'"
           class="technical-wrap"
           data-testid="native-smb-setup-pair-receipt"
-          >smb_dedicated_pair_matches approval_not_checked listeners_not_checked</code
+          >smb_dedicated_pair_matches approval_not_checked
+          listeners_not_checked</code
         >
         <p v-else>{{ setupCopy[10] }}</p>
         <template
@@ -1212,15 +1238,17 @@ async function act(mode: "review" | "confirm" | "receipt") {
           :key="pinIndex"
         >
           <code
-          v-if="setup.kind === 'new'"
-          class="technical-wrap"
-          data-testid="native-smb-setup-sum"
+            v-if="setup.kind === 'new'"
+            class="technical-wrap"
+            data-testid="native-smb-setup-sum"
             >sha256sum -- {{ selectedProfile }}</code
           >
           <details v-if="setup.kind === 'edit'" open>
             <summary>{{ setupCopy[16] }} · Bash + GNU sha256sum</summary>
             <p>{{ smbOfflinePin[locale] }}</p>
-            <pre class="technical-wrap"><code data-testid="native-smb-setup-offline-pin">{{ offlinePin }}</code></pre>
+            <pre
+              class="technical-wrap"
+            ><code data-testid="native-smb-setup-offline-pin">{{ offlinePin }}</code></pre>
           </details>
           <label
             >{{ setupCopy[11]

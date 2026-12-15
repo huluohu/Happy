@@ -412,7 +412,10 @@ for (const action of ["mkdir", "upload"]) {
           await Promise.race([
             sent.promise,
             new Promise<never>((_, reject) => {
-              deadline = setTimeout(() => reject(Error("write not dispatched")), 3000);
+              deadline = setTimeout(
+                () => reject(Error("write not dispatched")),
+                3000,
+              );
             }),
           ]);
         } finally {

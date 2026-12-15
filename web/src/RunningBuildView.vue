@@ -32,7 +32,9 @@ watch(() => [props.scope, props.currentScope()], clear, { flush: "sync" });
 function visibilityChanged() {
   if (document.visibilityState === "hidden") clear();
 }
-onMounted(() => document.addEventListener("visibilitychange", visibilityChanged));
+onMounted(() =>
+  document.addEventListener("visibilitychange", visibilityChanged),
+);
 onUnmounted(() => {
   document.removeEventListener("visibilitychange", visibilityChanged);
   clear();

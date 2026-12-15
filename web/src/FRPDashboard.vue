@@ -8,7 +8,12 @@ import type { FRPDashboardStatus, FRPRetirementLink } from "./frp-dashboard";
 import type { FRPManagedRole } from "./frp-operator-outcome";
 import type { Locale } from "./preferences";
 
-const props = defineProps<{ owner: string; session: string; identityVersion?: number; locale: Locale }>();
+const props = defineProps<{
+  owner: string;
+  session: string;
+  identityVersion?: number;
+  locale: Locale;
+}>();
 const roles = [
   "relay",
   "connector",
@@ -66,23 +71,47 @@ const copy: Record<Locale, DashboardCopy> = {
   ],
 };
 const clientGuide: Record<Locale, string> = {
-  "zh-Hans": "在 A、B 分别填写本机端口。共用旧中继时，用不同的服务标识；具名入口用各自的 TLS 名称。只想停止一端，请点对应的连接端或访客核对后停止。停止旧共享中继会同时断开两项。",
-  "zh-Hant": "在 A、B 分別填入本機連接埠。共用舊中繼時用不同的服務識別碼；具名入口用各自的 TLS 名稱。只停一端，請點選對應的連接端或訪客核對後停止。停止舊共用中繼會同時中斷兩項。",
-  "lzh-Hant": "甲乙各錄本機埠。共一舊中繼者，各別其役名；具名者，各用其 TLS 名。欲止一端，請擇所屬接端或訪客，核之乃止。若止舊共用中繼，二役俱斷。",
+  "zh-Hans":
+    "在 A、B 分别填写本机端口。共用旧中继时，用不同的服务标识；具名入口用各自的 TLS 名称。只想停止一端，请点对应的连接端或访客核对后停止。停止旧共享中继会同时断开两项。",
+  "zh-Hant":
+    "在 A、B 分別填入本機連接埠。共用舊中繼時用不同的服務識別碼；具名入口用各自的 TLS 名稱。只停一端，請點選對應的連接端或訪客核對後停止。停止舊共用中繼會同時中斷兩項。",
+  "lzh-Hant":
+    "甲乙各錄本機埠。共一舊中繼者，各別其役名；具名者，各用其 TLS 名。欲止一端，請擇所屬接端或訪客，核之乃止。若止舊共用中繼，二役俱斷。",
   en: "Enter the local port for each slot, A and B. Use distinct service IDs on a legacy shared relay or separate TLS names on named ingress. To stop one client, select its connector or visitor and verify the route. Stopping the legacy shared relay disconnects both services.",
   fr: "Saisissez le port local de A et B. Utilisez des identifiants distincts sur l’ancien relais partagé ou des noms TLS distincts sur l’entrée nommée. Pour arrêter un client, choisissez son connecteur ou son visiteur et vérifiez la route. Arrêter l’ancien relais partagé coupe les deux services.",
   eo: "Enigu lokan pordon por A kaj B. Uzu malsamajn servo-identigilojn ĉe malnova komuna relajso aŭ apartajn TLS-nomojn ĉe nomita enirejo. Por haltigi unu klienton, elektu ĝian konektilon aŭ vizitanton kaj kontrolu la vojon. Haltigi la malnovan komunan relajson malkonektas ambaŭ servojn.",
 };
 const migration: Record<Locale, readonly [string, string]> = {
-  "zh-Hans": ["旧共享中继已保存，停着也仍占用配置中的端口。请为命名入口另选空闲端口；若必须沿用旧端口，先备份并安排一次离线切换。旧中继停止会同时断开两项。", "查看这项旧中继"],
-  "zh-Hant": ["舊共用中繼已儲存，停止時仍保留設定的連接埠。請為具名入口另選空閒連接埠；若必須沿用舊埠，請先備份並安排一次離線切換。停止舊中繼會同時中斷兩項。", "查看這項舊中繼"],
-  "lzh-Hant": ["舊共中繼之設定尚存，雖停仍據其埠。具名之門宜另擇空埠；若必仍舊，先備份，乃約一度離線切換。停舊中繼，兩役俱斷。", "察此舊中繼"],
-  en: ["This saved shared relay still reserves its port when stopped. Choose an unused port for named ingress, or back up the configuration and schedule a one-time offline cutover. Stopping the old relay disconnects both services.", "View this legacy relay"],
-  fr: ["Ce relais partagé conserve son port même à l’arrêt. Choisissez un port libre pour l’entrée nommée ou sauvegardez la configuration et prévoyez une bascule hors ligne. Arrêter l’ancien relais coupe les deux services.", "Voir cet ancien relais"],
-  eo: ["Ĉi tiu konservita komuna relajso rezervas sian pordon eĉ haltigita. Elektu liberan pordon por la nomita enirejo, aŭ sekurkopiu la agordon kaj planu unu eksterretan transiron. Haltigi la malnovan relajson malkonektas ambaŭ servojn.", "Vidi ĉi tiun malnovan relajson"],
+  "zh-Hans": [
+    "旧共享中继已保存，停着也仍占用配置中的端口。请为命名入口另选空闲端口；若必须沿用旧端口，先备份并安排一次离线切换。旧中继停止会同时断开两项。",
+    "查看这项旧中继",
+  ],
+  "zh-Hant": [
+    "舊共用中繼已儲存，停止時仍保留設定的連接埠。請為具名入口另選空閒連接埠；若必須沿用舊埠，請先備份並安排一次離線切換。停止舊中繼會同時中斷兩項。",
+    "查看這項舊中繼",
+  ],
+  "lzh-Hant": [
+    "舊共中繼之設定尚存，雖停仍據其埠。具名之門宜另擇空埠；若必仍舊，先備份，乃約一度離線切換。停舊中繼，兩役俱斷。",
+    "察此舊中繼",
+  ],
+  en: [
+    "This saved shared relay still reserves its port when stopped. Choose an unused port for named ingress, or back up the configuration and schedule a one-time offline cutover. Stopping the old relay disconnects both services.",
+    "View this legacy relay",
+  ],
+  fr: [
+    "Ce relais partagé conserve son port même à l’arrêt. Choisissez un port libre pour l’entrée nommée ou sauvegardez la configuration et prévoyez une bascule hors ligne. Arrêter l’ancien relais coupe les deux services.",
+    "Voir cet ancien relais",
+  ],
+  eo: [
+    "Ĉi tiu konservita komuna relajso rezervas sian pordon eĉ haltigita. Elektu liberan pordon por la nomita enirejo, aŭ sekurkopiu la agordon kaj planu unu eksterretan transiron. Haltigi la malnovan relajson malkonektas ambaŭ servojn.",
+    "Vidi ĉi tiun malnovan relajson",
+  ],
 };
 function savedSharedRelay(row?: FRPDashboardStatus) {
-  return !!row?.savedListener && row.savedSharedRelay?.(props.owner, props.session) === true;
+  return (
+    !!row?.savedListener &&
+    row.savedSharedRelay?.(props.owner, props.session) === true
+  );
 }
 function legacyRelayLink(role: FRPManagedRole, row?: FRPDashboardStatus) {
   return () => {
@@ -166,7 +195,10 @@ function focusRole(id: string) {
             >
               {{ t[2] }}: <code>{{ observations[role]?.savedListener }}</code>
             </div>
-            <div v-if="savedSharedRelay(observations[role])" :data-frp-migration-guide="role">
+            <div
+              v-if="savedSharedRelay(observations[role])"
+              :data-frp-migration-guide="role"
+            >
               <p>{{ migration[locale][0] }}</p>
               <button
                 type="button"

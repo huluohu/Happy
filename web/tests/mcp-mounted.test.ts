@@ -1240,11 +1240,22 @@ test("cancelling an unrelated revoke review preserves the current uncollected co
     .find((n) => n.type === "button" && n.text?.includes("Cancel"));
   assert.ok(cancel);
   await click(cancel);
-  assert.equal(x.calls.length, before, "opening and cancelling a review cannot revoke");
-  assert.ok(text(x).includes(x.credential.token), "the other approved connector is still collectable");
+  assert.equal(
+    x.calls.length,
+    before,
+    "opening and cancelling a review cannot revoke",
+  );
+  assert.ok(
+    text(x).includes(x.credential.token),
+    "the other approved connector is still collectable",
+  );
   await click(x.host.id("mcp-copy"));
   assert.equal(x.copied.length, 1);
-  assert.equal(x.calls.length, before, "copy is local and never issues a replacement");
+  assert.equal(
+    x.calls.length,
+    before,
+    "copy is local and never issues a replacement",
+  );
 });
 
 test("revoke confirmation names the exact grant when its visible scope matches a sibling", async (t) => {
@@ -1267,19 +1278,30 @@ test("revoke confirmation names the exact grant when its visible scope matches a
   await flush();
   const reviewCodes = () => {
     const dialog = x.host.id("mcp-review");
-    return x.host.nodes().filter((n) => dialog.contains(n) && n.type === "code");
+    return x.host
+      .nodes()
+      .filter((n) => dialog.contains(n) && n.type === "code");
   };
   await click(x.host.id("mcp-revoke-" + first.id));
-  assert.deepEqual(reviewCodes().map((n) => n.text), [first.id]);
-  const dialog = x.host.id("mcp-review");
-  const cancel = x.host.nodes().find(
-    (n) => dialog.contains(n) && n.type === "button" && n.text?.includes("Cancel"),
+  assert.deepEqual(
+    reviewCodes().map((n) => n.text),
+    [first.id],
   );
+  const dialog = x.host.id("mcp-review");
+  const cancel = x.host
+    .nodes()
+    .find(
+      (n) =>
+        dialog.contains(n) && n.type === "button" && n.text?.includes("Cancel"),
+    );
   assert.ok(cancel);
   await click(cancel);
   assert.equal(x.calls.filter((c) => c.action === "revoke").length, 0);
   await click(x.host.id("mcp-revoke-" + second.id));
-  assert.deepEqual(reviewCodes().map((n) => n.text), [second.id]);
+  assert.deepEqual(
+    reviewCodes().map((n) => n.text),
+    [second.id],
+  );
   await execute(x);
   assert.deepEqual(
     x.calls.filter((c) => c.action === "revoke").map((c) => c.body.grantId),

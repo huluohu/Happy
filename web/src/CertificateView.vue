@@ -30,8 +30,14 @@ import {
   certificateFileInput,
   type CertificateFormat,
 } from "./certificate-input";
-import { compareCertificateRef, pairedCertificateRow } from "./certificate-compare-model";
-import { certificateCompareCopy, leafReceiptCopy } from "./certificate-compare-locales";
+import {
+  compareCertificateRef,
+  pairedCertificateRow,
+} from "./certificate-compare-model";
+import {
+  certificateCompareCopy,
+  leafReceiptCopy,
+} from "./certificate-compare-locales";
 import CertificateReport from "./CertificateReport.vue";
 import CertificateCompare from "./CertificateCompare.vue";
 const props = defineProps<{
@@ -90,7 +96,11 @@ const draft = reactive({
   filePhase = ref<"idle" | "reading" | "sent">("idle"),
   selection = reactive({ name: "", hostname: "", version: "" });
 watch(
-  [() => props.state.ownerStamp, () => props.state.sessionStamp, () => props.state.identityVersion],
+  [
+    () => props.state.ownerStamp,
+    () => props.state.sessionStamp,
+    () => props.state.identityVersion,
+  ],
   () => {
     selection.name = "";
     selection.hostname = "";
@@ -183,7 +193,13 @@ watch(
   [busy, filePhase, uncertain, plan],
   // App reflects a pending mutation back as blocked. Local file reading
   // and waiting for the auth lock are not yet a dispatched operation.
-  () => emit("mutation-state", busy.value && filePhase.value !== "reading", !!uncertain.value, !!plan.value),
+  () =>
+    emit(
+      "mutation-state",
+      busy.value && filePhase.value !== "reading",
+      !!uncertain.value,
+      !!plan.value,
+    ),
   { immediate: true },
 );
 function invalidatePreview() {
@@ -204,18 +220,36 @@ const selectedRow = computed(() => {
   return rows.length === 1 ? rows[0] : undefined;
 });
 const inspectionScope = computed(() => {
-  const { sessionStamp, ownerStamp, identityVersion, version, writeBlocked } = props.state;
-  if (!props.active || props.blocked || writeBlocked || props.readStatus !== "current" ||
-      !/^[a-f0-9]{64}$/.test(sessionStamp ?? "") || !/^[a-f0-9]{64}$/.test(ownerStamp ?? "")) return "";
+  const { sessionStamp, ownerStamp, identityVersion, version, writeBlocked } =
+    props.state;
+  if (
+    !props.active ||
+    props.blocked ||
+    writeBlocked ||
+    props.readStatus !== "current" ||
+    !/^[a-f0-9]{64}$/.test(sessionStamp ?? "") ||
+    !/^[a-f0-9]{64}$/.test(ownerStamp ?? "")
+  )
+    return "";
   return JSON.stringify([sessionStamp, ownerStamp, identityVersion, version]);
 });
-const canReview = computed(() => !!inspectionScope.value && props.state.canWrite === true);
+const canReview = computed(
+  () => !!inspectionScope.value && props.state.canWrite === true,
+);
 watch(
-  [() => props.readStatus, () => props.state.canWrite, () => props.state.writeBlocked],
+  [
+    () => props.readStatus,
+    () => props.state.canWrite,
+    () => props.state.writeBlocked,
+  ],
   ([status, writable, blocked]) => {
     // A normal same-version refresh only pauses confirmation. A failed read
     // or lost authority retires the review, never an uncertain execution.
-    if ((status !== "current" && status !== "reading") || writable !== true || blocked)
+    if (
+      (status !== "current" && status !== "reading") ||
+      writable !== true ||
+      blocked
+    )
       invalidatePreview();
   },
   { flush: "sync" },
@@ -228,16 +262,33 @@ const leafFingerprint = computed(() => {
   const first = inspected.report.certificates[0];
   return first?.isCA === false ? first.sha256 : "";
 });
-watch(result, () => { leafResult.value = ""; }, { flush: "sync" });
+watch(
+  result,
+  () => {
+    leafResult.value = "";
+  },
+  { flush: "sync" },
+);
 const compareLeafReceipt = computed(() => {
-  const snapshot = result.value, fingerprint = leafFingerprint.value;
+  const snapshot = result.value,
+    fingerprint = leafFingerprint.value;
   return (event: ClipboardEvent) => {
     event.preventDefault();
-    if (!alive || !fingerprint || snapshot !== result.value || fingerprint !== leafFingerprint.value) return;
+    if (
+      !alive ||
+      !fingerprint ||
+      snapshot !== result.value ||
+      fingerprint !== leafFingerprint.value
+    )
+      return;
     // Do not put clipboard text in the DOM, reactive state or a request.
     const line = event.clipboardData?.getData("text/plain") ?? "";
     const match = /^live-leaf-confirmed ([a-f0-9]{64})(?:\r?\n)?$/.exec(line);
-    leafResult.value = !match ? "invalid" : match[1] === fingerprint ? "match" : "different";
+    leafResult.value = !match
+      ? "invalid"
+      : match[1] === fingerprint
+        ? "match"
+        : "different";
   };
 });
 function clearLeafInput(event: Event) {
@@ -245,16 +296,28 @@ function clearLeafInput(event: Event) {
   leafResult.value = "";
 }
 let inventoryAbort: AbortController | undefined;
-watch([draft, file, () => selection.version], invalidatePreview, { deep: true, flush: "sync" });
+watch([draft, file, () => selection.version], invalidatePreview, {
+  deep: true,
+  flush: "sync",
+});
 watch(
-  [() => props.active, () => props.readStatus, () => props.state.writeBlocked,
-    () => props.state.canWrite, () => props.state.version],
-  () => { if (filePhase.value !== "idle") previewGate.invalidate(); },
+  [
+    () => props.active,
+    () => props.readStatus,
+    () => props.state.writeBlocked,
+    () => props.state.canWrite,
+    () => props.state.version,
+  ],
+  () => {
+    if (filePhase.value !== "idle") previewGate.invalidate();
+  },
   { flush: "sync" },
 );
 watch(
   () => props.blocked,
-  () => { if (filePhase.value === "reading") previewGate.invalidate(); },
+  () => {
+    if (filePhase.value === "reading") previewGate.invalidate();
+  },
   { flush: "sync" },
 );
 watch(
@@ -262,7 +325,9 @@ watch(
     () => selection.name,
     () => selection.hostname,
     inspectionScope,
-    () => selectedRow.value && JSON.stringify(compareCertificateRef(selectedRow.value)),
+    () =>
+      selectedRow.value &&
+      JSON.stringify(compareCertificateRef(selectedRow.value)),
     file,
     () => draft.hostname,
     () => draft.format,
@@ -325,7 +390,8 @@ async function prepare(spec?: Spec, restore = false) {
     }
   }
   const request = previewGate.begin(props.state.version);
-  const current = () => alive && previewGate.accepts(request, props.state.version);
+  const current = () =>
+    alive && previewGate.accepts(request, props.state.version);
   const canSend = () => current() && canReview.value;
   if (!spec && !restore) filePhase.value = "reading";
   busy.value = true;
@@ -353,14 +419,14 @@ async function prepare(spec?: Spec, restore = false) {
       if (!canSend()) return;
       prepared = await authenticationTransaction(() => {
         filePhase.value = "sent";
-        return api<Plan>("certificates/preview", { name, ...input, enabled: true });
+        return api<Plan>("certificates/preview", {
+          name,
+          ...input,
+          enabled: true,
+        });
       }, canSend);
     }
-    if (
-      !current() ||
-      prepared.version !== props.state.version
-    )
-      return;
+    if (!current() || prepared.version !== props.state.version) return;
     plan.value = prepared;
     key = crypto.randomUUID();
     await nextTick();
@@ -375,13 +441,7 @@ async function prepare(spec?: Spec, restore = false) {
   }
 }
 async function execute() {
-  if (
-    !canReview.value ||
-    busy.value ||
-    !plan.value ||
-    uncertain.value
-  )
-    return;
+  if (!canReview.value || busy.value || !plan.value || uncertain.value) return;
   const id = plan.value.id;
   busy.value = true;
   error.value = "";
@@ -412,12 +472,7 @@ async function execute() {
   }
 }
 async function cancel() {
-  if (
-    !canReview.value ||
-    busy.value ||
-    !plan.value
-  )
-    return;
+  if (!canReview.value || busy.value || !plan.value) return;
   busy.value = true;
   try {
     await api("cancel", { planId: plan.value.id });
@@ -444,11 +499,16 @@ async function inspectFile() {
   result.value = null;
   try {
     const hostname = draft.hostname;
-    const current = () => alive && !!inspectionScope.value && readGate.accepts(request);
+    const current = () =>
+      alive && !!inspectionScope.value && readGate.accepts(request);
     const input = await certificateFileInput(selected, draft.format);
     if (!current()) return;
     const response = await authenticationTransaction(
-      () => api<CertificateReportData>("certificates/inspect", { ...input, hostname }),
+      () =>
+        api<CertificateReportData>("certificates/inspect", {
+          ...input,
+          hostname,
+        }),
       current,
     );
     if (current()) {
@@ -469,8 +529,16 @@ async function inspectFile() {
 function inspectRow(row: Spec) {
   const scope = inspectionScope.value;
   return () => {
-    if (!scope || inspectionScope.value !== scope || reading.value || busy.value ||
-        plan.value || uncertain.value || !visibleCertificates.value.includes(row)) return;
+    if (
+      !scope ||
+      inspectionScope.value !== scope ||
+      reading.value ||
+      busy.value ||
+      plan.value ||
+      uncertain.value ||
+      !visibleCertificates.value.includes(row)
+    )
+      return;
     selection.name = row.name;
     selection.hostname = "";
     return inspect();
@@ -486,34 +554,44 @@ async function inspect() {
     return;
   }
   const request = readGate.begin();
-  const session = props.state.sessionStamp!, version = props.state.version;
+  const session = props.state.sessionStamp!,
+    version = props.state.version;
   const hostname = selection.hostname;
   const controller = new AbortController();
   inventoryAbort = controller;
-  const current = () => alive && readGate.accepts(request) && !controller.signal.aborted;
+  const current = () =>
+    alive && readGate.accepts(request) && !controller.signal.aborted;
   reading.value = true;
   error.value = "";
   result.value = null;
   try {
     const response = await authenticationTransaction(
-      () => readComparedCertificate(row.name, session, controller.signal, hostname),
+      () =>
+        readComparedCertificate(row.name, session, controller.signal, hostname),
       current,
     );
     if (!current()) return;
     const inspected = response as CertificateInventoryReport;
-    if (!pairedCertificateRow(row, version, response) ||
-        (hostname ? !["matched", "mismatch"].includes(inspected.report.hostnameStatus)
-          : inspected.report.hostnameStatus !== "not_checked")) {
+    if (
+      !pairedCertificateRow(row, version, response) ||
+      (hostname
+        ? !["matched", "mismatch"].includes(inspected.report.hostnameStatus)
+        : inspected.report.hostnameStatus !== "not_checked")
+    ) {
       error.value = "config_conflict";
       emit("refresh");
       return;
     }
     result.value = {
-      source: "inventory", name: row.name, enabled: row.enabled, version,
+      source: "inventory",
+      name: row.name,
+      enabled: row.enabled,
+      version,
       report: inspected.report,
     };
     await nextTick();
-    if (current()) document.getElementById("certificate-inspection-result")?.focus();
+    if (current())
+      document.getElementById("certificate-inspection-result")?.focus();
   } catch (e) {
     if (current()) report(e);
   } finally {
@@ -709,7 +787,9 @@ onUnmounted(() => {
                 <button
                   :id="'certificate-inspect-' + s.name"
                   type="button"
-                  :disabled="!inspectionScope || reading || busy || !!plan || !!uncertain"
+                  :disabled="
+                    !inspectionScope || reading || busy || !!plan || !!uncertain
+                  "
                   :onClick="inspectRow(s)"
                 >
                   {{ t("certificateInspect") }} · {{ s.name }}
@@ -860,7 +940,9 @@ onUnmounted(() => {
           }}</span></label
         >
         <div class="actions">
-          <button :disabled="!inspectionScope || reading || !certificates.length">
+          <button
+            :disabled="!inspectionScope || reading || !certificates.length"
+          >
             {{ t("certificateInspect") }}
           </button>
         </div>
@@ -896,10 +978,20 @@ onUnmounted(() => {
             @drop.prevent="leafResult = ''"
             @input="clearLeafInput"
           />
-          <p v-if="leafResult" id="certificate-leaf-comparison" role="status" :data-result="leafResult">
+          <p
+            v-if="leafResult"
+            id="certificate-leaf-comparison"
+            role="status"
+            :data-result="leafResult"
+          >
             {{ leafCopy[leafResult] }}
           </p>
-          <button v-if="leafResult" id="certificate-leaf-clear" type="button" @click="leafResult = ''">
+          <button
+            v-if="leafResult"
+            id="certificate-leaf-clear"
+            type="button"
+            @click="leafResult = ''"
+          >
             {{ certificateCompareCopy[locale][4] }}
           </button>
         </div>

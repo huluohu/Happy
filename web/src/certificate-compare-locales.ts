@@ -121,20 +121,24 @@ export const leafReceiptCopy: Record<Locale, LeafCopy> = {
     hint: "This page compares the first leaf’s DER fingerprint locally. The line refers to a past connection. Its source and the current deployment are not verified. Never paste a private key.",
     match: "The pasted fingerprint matches this leaf.",
     different: "The pasted fingerprint differs from this leaf.",
-    invalid: "Paste one live-leaf-confirmed line with the full lowercase SHA-256.",
+    invalid:
+      "Paste one live-leaf-confirmed line with the full lowercase SHA-256.",
   },
   fr: {
     prompt: "Collez la ligne de succès complète de tls-confirm local",
     hint: "Comparaison locale de l’empreinte DER du premier certificat feuille. La ligne concerne une connexion passée. Ni sa source ni le déploiement actuel ne sont vérifiés. Ne collez jamais de clé privée.",
     match: "L’empreinte collée correspond à ce certificat feuille.",
     different: "L’empreinte collée diffère de celle de ce certificat feuille.",
-    invalid: "Collez une ligne live-leaf-confirmed avec le SHA-256 complet en minuscules.",
+    invalid:
+      "Collez une ligne live-leaf-confirmed avec le SHA-256 complet en minuscules.",
   },
   eo: {
     prompt: "Algluu la tutan sukceslinion de la loka tls-confirm",
     hint: "Loka komparo de la DER-fingrospuro de la unua fina atestilo. La linio rilatas al antaŭa konekto. Nek ĝia fonto nek la nuna deplojo estas kontrolataj. Neniam algluu privatan ŝlosilon.",
     match: "La algluita fingrospuro kongruas kun tiu de ĉi tiu fina atestilo.",
-    different: "La algluita fingrospuro malsamas al tiu de ĉi tiu fina atestilo.",
-    invalid: "Algluu unu linion live-leaf-confirmed kun la plena minuskla SHA-256.",
+    different:
+      "La algluita fingrospuro malsamas al tiu de ĉi tiu fina atestilo.",
+    invalid:
+      "Algluu unu linion live-leaf-confirmed kun la plena minuskla SHA-256.",
   },
 };

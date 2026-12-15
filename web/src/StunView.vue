@@ -84,8 +84,7 @@ function appendGap(service: string, key: string) {
   const previous = comparisonGaps.get(service) ?? [];
   const candidate = previous.at(-1);
   const prior = candidate && freshGap(candidate) ? candidate : undefined;
-  for (const row of previous)
-    if (row !== prior) row.cancel();
+  for (const row of previous) if (row !== prior) row.cancel();
   comparisonGaps.delete(service);
   if (comparisonGaps.size >= 16) dropGap(comparisonGaps.keys().next().value!);
   const expiry = setTimeout(() => {
@@ -127,7 +126,8 @@ watch(
   },
   (next, prior) => {
     for (const service of comparisonGaps.keys())
-      if (!next.has(service) || next.get(service) !== prior.get(service)) dropGap(service);
+      if (!next.has(service) || next.get(service) !== prior.get(service))
+        dropGap(service);
   },
   { flush: "sync" },
 );
@@ -154,11 +154,15 @@ const recentBinding = ref("");
 const recentReceipt = computed(() => {
   if (!recentBinding.value || !props.state.canWrite) return;
   const receipt = observedJobs.value.find(
-    (j) => bindingKey(j) === recentBinding.value &&
+    (j) =>
+      bindingKey(j) === recentBinding.value &&
       (j.status === "succeeded" || j.status === "failed"),
   );
-  if (receipt && !history.value.rows.some((j) => j.id === receipt.id) &&
-      !history.value.pinned.some((j) => j.id === receipt.id))
+  if (
+    receipt &&
+    !history.value.rows.some((j) => j.id === receipt.id) &&
+    !history.value.pinned.some((j) => j.id === receipt.id)
+  )
     return receipt;
 });
 const jobs = computed(() => [
@@ -166,9 +170,13 @@ const jobs = computed(() => [
   ...(recentReceipt.value ? [recentReceipt.value] : []),
   ...history.value.rows,
 ]);
-watch([historyService, historyPage], () => {
-  recentBinding.value = "";
-}, { flush: "sync" });
+watch(
+  [historyService, historyPage],
+  () => {
+    recentBinding.value = "";
+  },
+  { flush: "sync" },
+);
 watch(
   historyService,
   () => {
@@ -182,11 +190,16 @@ const pending = computed(() =>
   ),
 );
 const owner = computed(() => props.state.canWrite === true);
-let submittedHere = owner.value && approval.submitted ? approval.plan?.id : undefined;
-watch(owner, () => {
-  submittedHere = undefined;
-  recentBinding.value = "";
-}, { flush: "sync" });
+let submittedHere =
+  owner.value && approval.submitted ? approval.plan?.id : undefined;
+watch(
+  owner,
+  () => {
+    submittedHere = undefined;
+    recentBinding.value = "";
+  },
+  { flush: "sync" },
+);
 const held = computed(
   () =>
     !props.active ||
@@ -375,10 +388,12 @@ const comparison = computed(() => {
       rows: [],
     };
   const gap = comparisonGaps.get(s.name);
-  const end = gap?.at(-1), start = gap?.at(-2);
+  const end = gap?.at(-1),
+    start = gap?.at(-2);
   const last = end && freshGap(end) && verifiedTerminals.value.get(end.key);
   if (last && last.service === s.name) {
-    const prior = start && freshGap(start) && verifiedTerminals.value.get(start.key);
+    const prior =
+      start && freshGap(start) && verifiedTerminals.value.get(start.key);
     if (prior) return stunComparison(s, props.state.version, [prior, last]);
   }
   // A delayed history can omit a failed probe or a success whose short
@@ -387,9 +402,12 @@ const comparison = computed(() => {
   const latest = last || earlyTerminal.value;
   const missing = new Set<string>();
   for (const [key, row] of verifiedTerminals.value)
-    if (row.service === s.name && row.version === props.state.version &&
-        (row.status === "failed" ||
-          (row.status === "succeeded" && (!latest || !sameBinding(row, latest)))))
+    if (
+      row.service === s.name &&
+      row.version === props.state.version &&
+      (row.status === "failed" ||
+        (row.status === "succeeded" && (!latest || !sameBinding(row, latest))))
+    )
       missing.add(key);
   if (missing.size) {
     for (const row of props.state.jobs)
@@ -399,7 +417,10 @@ const comparison = computed(() => {
       return stunComparison(s, props.state.version, latest ? [latest] : []);
   }
   if (last && last.service === s.name && earlyTerminal.value?.id !== last.id)
-    return stunComparison(s, props.state.version, [...observedJobs.value, last]);
+    return stunComparison(s, props.state.version, [
+      ...observedJobs.value,
+      last,
+    ]);
   return stunComparison(s, props.state.version, observedJobs.value);
 });
 function formMatches(plan: Plan) {
@@ -514,17 +535,26 @@ function accept(j: Job) {
     rememberVerifiedTerminal(j);
     earlyTerminal.value = j;
     if (
-      owner.value && props.state.sessionStamp && props.state.ownerStamp &&
+      owner.value &&
+      props.state.sessionStamp &&
+      props.state.ownerStamp &&
       submittedHere === plan.id &&
-      j.status === "succeeded" && plan.digest === j.digest &&
-      plan.version === j.version && props.state.version === j.version &&
+      j.status === "succeeded" &&
+      plan.digest === j.digest &&
+      plan.version === j.version &&
+      props.state.version === j.version &&
       routeMatches(reviewed.name, reviewed)
-    ) appendGap(reviewed.name, bindingKey(j));
+    )
+      appendGap(reviewed.name, bindingKey(j));
     else dropGap(reviewed.name);
   }
   result.value = j;
-  const ownProbe = submittedHere === approval.plan.id && approval.submitted &&
-    owner.value && reviewed.kind === "stun" && j.operation === "stun.binding";
+  const ownProbe =
+    submittedHere === approval.plan.id &&
+    approval.submitted &&
+    owner.value &&
+    reviewed.kind === "stun" &&
+    j.operation === "stun.binding";
   if (approval.resolve(j)) {
     if (ownProbe) recentBinding.value = bindingKey(j);
     submittedHere = undefined;
@@ -587,33 +617,30 @@ async function execute() {
   approval.submitted = true;
   evidence();
   try {
-    const j = await authenticationTransaction(
-      async () => {
-        // Only a never-dispatched request can be released here. An
-        // observed job belongs to receipt recovery, not a second execute.
-        if (!sameSubmission() || approval.jobId) return;
-        const expires = Date.parse(plan.expires);
-        const expired = !Number.isFinite(expires) || Date.now() >= expires;
-        if (
-          expired ||
-          !props.active ||
-          !owner.value ||
-          props.blocked ||
-          props.state.writeBlocked ||
-          pending.value ||
-          !gate.accepts(queued, props.state.version, identityVersion ?? 0) ||
-          !routeMatches(plan.after.name, probe ? plan.after : plan.before) ||
-          (probe ? !plan.after.enabled : !formMatches(plan))
-        ) {
-          clear();
-          error.value = expired ? "approval_expired" : "stunChanged";
-          return;
-        }
-        enteredAPI = true;
-        return api<Job>(probe ? "stun/probe-execute" : "execute", payload);
-      },
-      sameSubmission,
-    );
+    const j = await authenticationTransaction(async () => {
+      // Only a never-dispatched request can be released here. An
+      // observed job belongs to receipt recovery, not a second execute.
+      if (!sameSubmission() || approval.jobId) return;
+      const expires = Date.parse(plan.expires);
+      const expired = !Number.isFinite(expires) || Date.now() >= expires;
+      if (
+        expired ||
+        !props.active ||
+        !owner.value ||
+        props.blocked ||
+        props.state.writeBlocked ||
+        pending.value ||
+        !gate.accepts(queued, props.state.version, identityVersion ?? 0) ||
+        !routeMatches(plan.after.name, probe ? plan.after : plan.before) ||
+        (probe ? !plan.after.enabled : !formMatches(plan))
+      ) {
+        clear();
+        error.value = expired ? "approval_expired" : "stunChanged";
+        return;
+      }
+      enteredAPI = true;
+      return api<Job>(probe ? "stun/probe-execute" : "execute", payload);
+    }, sameSubmission);
     if (!j || !sameSubmission()) return;
     const direct = probe && !approval.jobId;
     accept(j);
@@ -631,10 +658,15 @@ async function execute() {
     // additionally requires the transport's exact first-party 400 envelope.
     const capacity = code === "capacity" || code === "storage_limit";
     if (probe && (code === "cancelled" || capacity)) {
-      if (capacity && !(e instanceof APIError && "status" in e && e.status === 400))
+      if (
+        capacity &&
+        !(e instanceof APIError && "status" in e && e.status === 400)
+      )
         return;
       if (
-        enteredAPI && props.active && owner.value &&
+        enteredAPI &&
+        props.active &&
+        owner.value &&
         gate.accepts(queued, props.state.version, identityVersion ?? 0) &&
         routeMatches(plan.after.name, plan.after) &&
         !approval.jobId &&
@@ -765,7 +797,9 @@ function withVerifiedTerminal(job: Job) {
   // Never override a terminal history row or attribute a receipt elsewhere.
   if (job.status !== "running" && job.status !== "unknown") return job;
   const receipt = verifiedTerminals.value.get(bindingKey(job));
-  return receipt && receipt.digest === job.digest && receipt.version === job.version
+  return receipt &&
+    receipt.digest === job.digest &&
+    receipt.version === job.version
     ? receipt
     : job;
 }
@@ -778,13 +812,19 @@ async function check(job?: Job, stillRequested?: () => boolean) {
     ownerStamp = props.state.ownerStamp;
   // A partial dashboard refresh can hide the original row while this
   // explicit read is in flight. Keep its identity, not a second history row.
-  const issued = job && owner.value && session && ownerStamp &&
+  const issued =
+    job &&
+    owner.value &&
+    session &&
+    ownerStamp &&
     (job.status === "running" || job.status === "unknown") &&
     props.state.jobs.some((row) => row === job) &&
-    /^[0-9a-f]{48}$/.test(job.id) && /^[0-9a-f]{48}$/.test(job.planId) &&
-    /^[0-9a-f]{64}$/.test(job.digest) && Number.isSafeInteger(job.version)
-    ? { key: bindingKey(job), digest: job.digest, version: job.version }
-    : null;
+    /^[0-9a-f]{48}$/.test(job.id) &&
+    /^[0-9a-f]{48}$/.test(job.planId) &&
+    /^[0-9a-f]{64}$/.test(job.digest) &&
+    Number.isSafeInteger(job.version)
+      ? { key: bindingKey(job), digest: job.digest, version: job.version }
+      : null;
   const token = resultGate.begin(
     props.state.version,
     props.state.identityVersion ?? 0,
@@ -800,7 +840,12 @@ async function check(job?: Job, stillRequested?: () => boolean) {
       props.state.identityVersion ?? 0,
     );
   let release!: () => void;
-  receiptRead = { id, done: new Promise<void>((resolve) => { release = resolve; }) };
+  receiptRead = {
+    id,
+    done: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  };
   reading.value = true;
   approval.verifiedUnknown = null;
   error.value = "";
@@ -818,9 +863,12 @@ async function check(job?: Job, stillRequested?: () => boolean) {
       if (j.id !== id) throw new Error("outcome_unknown");
       const original = props.state.jobs.find((item) => item.id === id);
       const plan = approval.plan;
-      if (approval.submitted && plan?.operation === "stun.binding" &&
-          (id === approval.jobId || j.planId === plan.id) &&
-          (!matchesProbe(plan, j) || (original && !matchesProbe(plan, original))))
+      if (
+        approval.submitted &&
+        plan?.operation === "stun.binding" &&
+        (id === approval.jobId || j.planId === plan.id) &&
+        (!matchesProbe(plan, j) || (original && !matchesProbe(plan, original)))
+      )
         throw new Error("outcome_unknown");
       if (original) {
         approval.verifyUnknown(original, j);
@@ -828,12 +876,16 @@ async function check(job?: Job, stillRequested?: () => boolean) {
           (original.status === "running" || original.status === "unknown") &&
           (j.status === "succeeded" || j.status === "failed") &&
           sameBinding(original, j) &&
-          original.digest === j.digest && original.version === j.version
+          original.digest === j.digest &&
+          original.version === j.version
         )
           rememberVerifiedTerminal(j);
       } else if (
-        issued?.key && owner.value && issued.key === bindingKey(j) &&
-        issued.digest === j.digest && issued.version === j.version &&
+        issued?.key &&
+        owner.value &&
+        issued.key === bindingKey(j) &&
+        issued.digest === j.digest &&
+        issued.version === j.version &&
         (j.status === "succeeded" || j.status === "failed")
       ) {
         rememberVerifiedTerminal(j);
@@ -865,24 +917,41 @@ const stopEarly = computed(() => {
 });
 watch(
   () => {
-    const j = earlyRun.value, p = approval.plan, latest = result.value;
+    const j = earlyRun.value,
+      p = approval.plan,
+      latest = result.value;
     if (!j) return true;
     return !!(
-      props.active && owner.value && !props.state.writeBlocked &&
-      approval.submitted && p && p.operation === "stun.binding" &&
-      p.after.kind === "stun" && p.after.name === j.service &&
-      p.id === j.planId && approval.jobId === j.id &&
-      /^[a-f0-9]{48}$/.test(j.id) && /^[a-f0-9]{48}$/.test(p.id) &&
-      /^[a-f0-9]{64}$/.test(p.digest) && p.digest === j.digest &&
-      props.state.version === p.version && p.version === j.version &&
-      j.status === "running" && latest?.status === "running" &&
-      sameBinding(j, latest) && latest.digest === j.digest &&
+      props.active &&
+      owner.value &&
+      !props.state.writeBlocked &&
+      approval.submitted &&
+      p &&
+      p.operation === "stun.binding" &&
+      p.after.kind === "stun" &&
+      p.after.name === j.service &&
+      p.id === j.planId &&
+      approval.jobId === j.id &&
+      /^[a-f0-9]{48}$/.test(j.id) &&
+      /^[a-f0-9]{48}$/.test(p.id) &&
+      /^[a-f0-9]{64}$/.test(p.digest) &&
+      p.digest === j.digest &&
+      props.state.version === p.version &&
+      p.version === j.version &&
+      j.status === "running" &&
+      latest?.status === "running" &&
+      sameBinding(j, latest) &&
+      latest.digest === j.digest &&
       latest.version === j.version &&
       !verifiedTerminals.value.has(bindingKey(j)) &&
-      !props.state.jobs.some((row) => row.id === j.id || row.planId === j.planId)
+      !props.state.jobs.some(
+        (row) => row.id === j.id || row.planId === j.planId,
+      )
     );
   },
-  (valid) => { if (!valid) earlyRun.value = null; },
+  (valid) => {
+    if (!valid) earlyRun.value = null;
+  },
   { flush: "sync" },
 );
 // The tab uses v-show. A queued stop must not revive after navigating
@@ -896,28 +965,36 @@ watch(
     () => props.state.sessionStamp,
     () => props.state.ownerStamp,
   ],
-  () => { stopScope++; },
+  () => {
+    stopScope++;
+  },
   { flush: "sync" },
 );
 async function stop(job: Job | null, early = false) {
   if (!job) return;
   const expected = { ...job };
   const runningHere = () => {
-    if (!sameBinding(expected, job) || expected.digest !== job.digest ||
-        expected.version !== job.version) return false;
+    if (
+      !sameBinding(expected, job) ||
+      expected.digest !== job.digest ||
+      expected.version !== job.version
+    )
+      return false;
     if (early) return !props.blocked && earlyRun.value === job;
     const matches = observedJobs.value.filter((j) => sameBinding(job, j));
-    return matches.length === 1 && matches[0]?.status === "running" &&
-      matches[0].version === expected.version && matches[0].digest === expected.digest;
+    return (
+      matches.length === 1 &&
+      matches[0]?.status === "running" &&
+      matches[0].version === expected.version &&
+      matches[0].digest === expected.digest
+    );
   };
   if (!props.active || !owner.value || busy.value || !runningHere()) return;
 
-  const scope = stopScope, version = props.state.version;
+  const scope = stopScope,
+    version = props.state.version;
   const current = () =>
-    alive &&
-    props.active &&
-    owner.value &&
-    scope === stopScope;
+    alive && props.active && owner.value && scope === stopScope;
   busy.value = true;
   error.value = "";
   try {
@@ -970,7 +1047,8 @@ function acknowledge(job: Job) {
 }
 // Eight half-second checks cover the maximum 3000ms probe plus two
 // persistence ticks. This is a read budget, not a deadline or a result.
-let pollJob = "", pollsLeft = 0;
+let pollJob = "",
+  pollsLeft = 0;
 function stopPolling(id?: string) {
   if (!id || id !== approval.jobId) return;
   clearTimeout(timer);
@@ -994,9 +1072,16 @@ function schedulePoll() {
   }
   if (!pollsLeft) return;
   timer = setTimeout(() => {
-    if (!alive || !props.active || reading.value || !pollsLeft ||
-        !approval.submitted || id !== approval.jobId ||
-        result.value?.status !== "running") return;
+    if (
+      !alive ||
+      !props.active ||
+      reading.value ||
+      !pollsLeft ||
+      !approval.submitted ||
+      id !== approval.jobId ||
+      result.value?.status !== "running"
+    )
+      return;
     pollsLeft--;
     void check();
   }, 500);
@@ -1147,8 +1232,14 @@ onUnmounted(() => {
           <p class="caption">{{ t("stunCompareHelp") }}</p>
           <strong role="status">{{ t(comparison.label) }}</strong>
           <ol v-if="comparison.rows.length">
-            <li v-for="row in comparison.rows" :key="row.id" class="technical-wrap">
-              <time :datetime="row.stun!.observedAt">{{ date(row.stun!.observedAt) }}</time>
+            <li
+              v-for="row in comparison.rows"
+              :key="row.id"
+              class="technical-wrap"
+            >
+              <time :datetime="row.stun!.observedAt">{{
+                date(row.stun!.observedAt)
+              }}</time>
               · {{ t("stunMapped") }}: <code>{{ row.stun!.mapped }}</code>
             </li>
           </ol>

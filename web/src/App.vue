@@ -1244,7 +1244,9 @@ const forwardingConflict = computed(() => {
       row.enabled &&
       row.name !== editingName.value &&
       row.listen === form.listen &&
-      !["wol", "ipdb", "certificate", "ddns", "stun"].includes(row.kind ?? "tcp"),
+      !["wol", "ipdb", "certificate", "ddns", "stun"].includes(
+        row.kind ?? "tcp",
+      ),
   );
 });
 const canKeepForwardDisabled = computed(
@@ -1450,7 +1452,11 @@ watch(
   { flush: "sync" },
 );
 watch(
-  [assistantReadableServices, sessionViewKey, () => state.value.identityVersion],
+  [
+    assistantReadableServices,
+    sessionViewKey,
+    () => state.value.identityVersion,
+  ],
   ([rows, session, identity], [, oldSession, oldIdentity]) => {
     if (session !== oldSession || identity !== oldIdentity) {
       assistantStatusServiceName.value = "";
@@ -1589,7 +1595,11 @@ const frontendPairDecision = ref<{ binding: string; revision: number }>();
 let frontendPairEpoch = 0;
 // Local to this authenticated session, not restored from an owner's old login.
 watch(
-  [() => state.value.sessionStamp, () => state.value.ownerStamp, () => state.value.identityVersion],
+  [
+    () => state.value.sessionStamp,
+    () => state.value.ownerStamp,
+    () => state.value.identityVersion,
+  ],
   () => {
     frontendPairEpoch++;
     frontendPairDecision.value = undefined;
@@ -2183,8 +2193,10 @@ function publishState(loaded: State) {
   sessionViewKey.value = workspace.stamp + "." + workspace.owner;
   setExpectedSession(workspace.stamp);
   if (
-    editingName.value && !assistantService.value &&
-    serviceDraftSnapshot.value === null && loaded.version !== state.value.version
+    editingName.value &&
+    !assistantService.value &&
+    serviceDraftSnapshot.value === null &&
+    loaded.version !== state.value.version
   ) {
     // A later refresh must not silently rebase an old stop/edit onto a
     // different upstream or access policy. Keep the draft until explicit reload.
@@ -2193,8 +2205,11 @@ function publishState(loaded: State) {
     const result = lastServiceResult.value;
     if (
       previous !== null &&
-      !(result?.outcome === "succeeded" && result.receipt.service === name &&
-        result.receipt.version === loaded.version) &&
+      !(
+        result?.outcome === "succeeded" &&
+        result.receipt.service === name &&
+        result.receipt.version === loaded.version
+      ) &&
       previous !== proxyRouteKey(loaded.services.find((s) => s.name === name))
     )
       proxyDraftConflict = true;
@@ -2719,11 +2734,17 @@ function renameOwnedFile(
   reviewLive?: () => boolean,
 ) {
   return mutateOwnedFolder(scope, signal, (stamp, live) =>
-    ownedFoldersRenameFile(input, current, stamp, signal, mountedView, () =>
-      live() &&
-      !otherMutationBlocked.value &&
-      !serviceReplacement.value &&
-      reviewLive?.() === true,
+    ownedFoldersRenameFile(
+      input,
+      current,
+      stamp,
+      signal,
+      mountedView,
+      () =>
+        live() &&
+        !otherMutationBlocked.value &&
+        !serviceReplacement.value &&
+        reviewLive?.() === true,
     ),
   );
 }
@@ -2788,7 +2809,13 @@ const ownedMediaIntake = {
         !controls.current()
       )
         throw Error("cancelled");
-      return writeMountedMedia(review, file, stamp, signal, controls.dispatched);
+      return writeMountedMedia(
+        review,
+        file,
+        stamp,
+        signal,
+        controls.dispatched,
+      );
     });
   },
   cancel(id: string, scope: string, signal: AbortSignal) {
@@ -5491,7 +5518,9 @@ const rcloneAdapters = computed(() => {
       )
         return false;
       mutations.rejectEvidence(rcloneEvidence(bound));
-      rcloneRecoveries.value = rcloneRecoveries.value.filter((r) => r !== bound);
+      rcloneRecoveries.value = rcloneRecoveries.value.filter(
+        (r) => r !== bound,
+      );
       return true;
     },
     loadFiles: (signal?: AbortSignal) => checked(() => loadRcloneFiles(signal)),
@@ -5503,9 +5532,11 @@ function frontendTLSEvents() {
   const epoch = frontendPairEpoch;
   return {
     ...moduleEvents("frontend-tls"),
-    "pair-decision": workspace.bind((value: typeof frontendPairDecision.value) => {
-      if (epoch === frontendPairEpoch) frontendPairDecision.value = value;
-    }),
+    "pair-decision": workspace.bind(
+      (value: typeof frontendPairDecision.value) => {
+        if (epoch === frontendPairEpoch) frontendPairDecision.value = value;
+      },
+    ),
     recovery: workspace.bind((evidence: FrontendTLSRecovery | null) => {
       frontendTLSRecovery.value = evidence;
     }),
@@ -7697,7 +7728,10 @@ const serviceGrantHandoff = computed<(() => void) | null>(() => {
     state.value.canManageMCPGrants !== true ||
     assistantExternalMCP.value ||
     mcpBlocked.value ||
-    !mcpManagementView.value?.canFilterService?.(answer.name, mcpViewContext.value)
+    !mcpManagementView.value?.canFilterService?.(
+      answer.name,
+      mcpViewContext.value,
+    )
   )
     return null;
   const context = mcpViewContext.value;
@@ -7758,7 +7792,9 @@ function openAssistantExternalMCP(mode: AssistantExternalMode) {
 const assistantOtherLanguage = ref(false);
 watch(
   [query, () => prefs.locale, assistantOpen],
-  () => { assistantOtherLanguage.value = false; },
+  () => {
+    assistantOtherLanguage.value = false;
+  },
   { flush: "sync" },
 );
 function isLocalAssistantCommand(text: string, locale: Locale) {
@@ -7846,7 +7882,8 @@ async function ask() {
   }
   if (
     locales.some(
-      (locale) => locale !== prefs.locale && isLocalAssistantCommand(query.value, locale),
+      (locale) =>
+        locale !== prefs.locale && isLocalAssistantCommand(query.value, locale),
     )
   ) {
     assistantOtherLanguage.value = true;
@@ -8083,7 +8120,9 @@ onUnmounted(() => {
         :key="sessionViewKey + String(state.identityVersion ?? 0)"
         :session-stamp="sessionStamp"
         :sign-out-disabled="logoutHeld"
-        :can-manage-passkeys="passkeyContext().allowed && stateReadStatus === 'current'"
+        :can-manage-passkeys="
+          passkeyContext().allowed && stateReadStatus === 'current'
+        "
         v-on="accountEvents()"
       />
     </NavigationShell>
@@ -8260,7 +8299,10 @@ onUnmounted(() => {
                   )
                 }}
               </p>
-              <button v-if="authMode === 'unknown'" @click="retryAuthentication">
+              <button
+                v-if="authMode === 'unknown'"
+                @click="retryAuthentication"
+              >
                 {{ t("authRetry") }}
               </button>
             </template>
@@ -9275,11 +9317,14 @@ onUnmounted(() => {
                           id="listen"
                           v-model="form.listen"
                           :aria-invalid="
-                            networkFieldInvalid('listen') || !!forwardingConflict
+                            networkFieldInvalid('listen') ||
+                            !!forwardingConflict
                           "
                           :aria-describedby="
                             networkFieldDescription('listen') ??
-                            (forwardingConflict ? 'forward-listen-conflict' : undefined)
+                            (forwardingConflict
+                              ? 'forward-listen-conflict'
+                              : undefined)
                           "
                           inputmode="url"
                           spellcheck="false"
@@ -12179,7 +12224,11 @@ onUnmounted(() => {
             {{ assistantBuildText }}
           </button>
         </details>
-        <p v-if="assistantOtherLanguage" id="assistant-other-language" role="status">
+        <p
+          v-if="assistantOtherLanguage"
+          id="assistant-other-language"
+          role="status"
+        >
           {{ operationText.otherLanguage }}
         </p>
         <form novalidate @submit.prevent="ask">

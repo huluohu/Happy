@@ -173,7 +173,8 @@ const selectionCurrent = computed(() => {
     return false;
   const existing = props.state.services.find((s) => s.name === r.service);
   return existing
-    ? JSON.stringify(decodeWebDAVSpec(existing)) === JSON.stringify(source.value)
+    ? JSON.stringify(decodeWebDAVSpec(existing)) ===
+        JSON.stringify(source.value)
     : !source.value;
 });
 // A later healthy read is not a renewal of an interrupted approval.

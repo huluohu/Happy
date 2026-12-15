@@ -355,9 +355,7 @@ onBeforeUnmount(() => {
           >
             {{ text.observed }}: {{ historyObservation.content }} ·
             {{ historyObservation.observedAt }} ·
-            {{
-              historyObservation.matchesTarget ? text.matches : text.differs
-            }}
+            {{ historyObservation.matchesTarget ? text.matches : text.differs }}
             ·
             {{ labels.unknown }}
           </p>
@@ -482,10 +480,7 @@ onBeforeUnmount(() => {
       <p>
         {{ text.status }}: {{ labels[model.flow.job?.status ?? "unknown"] }}
       </p>
-      <p
-        v-if="active && !blocked && context"
-        id="cf-operation-original-target"
-      >
+      <p v-if="active && !blocked && context" id="cf-operation-original-target">
         {{ model.flow.review.service }} · {{ model.flow.review.recordName }} ·
         {{ model.flow.review.recordType }} · {{ model.flow.review.zoneId }} /
         {{ model.flow.review.recordId }} · {{ text.target }}:

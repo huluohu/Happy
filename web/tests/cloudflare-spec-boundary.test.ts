@@ -92,7 +92,9 @@ test("schemas 35 and 36 retain closed current and snapshot DNS configs without a
       {
         schema,
         services: [],
-        snapshots: [{ version: 1, services: [{ ...spec, cloudflareDNS: null }] }],
+        snapshots: [
+          { version: 1, services: [{ ...spec, cloudflareDNS: null }] },
+        ],
       },
     ])
       assert.throws(() => assertCloudflareDNSStateBoundary(s));

@@ -23,7 +23,8 @@ const spec = f.state.services.find(
   (s: { name: string }) => s.name === f.review.service,
 );
 test("explicit read consent precedes bound review and only one execute can dispatch", async () => {
-  let executes = 0, reads = 0;
+  let executes = 0,
+    reads = 0;
   const controller = new CloudflareController(
     () => c,
     () => true,
@@ -148,17 +149,24 @@ test("typed stale execute needs a fresh explicit review; ambiguous execute stays
             executes++;
             if (response === "lost") throw Error("transport lost");
             status =
-              response === "plan_missing" || response === "cloudflare_dns_receipt_missing" ? 400
-              : response === "cloudflare_dns_request_expired"
-                ? 408
-                : response === "wrong-status" || response === "wrong-fence-status"
-                  ? 503
-                  : 409;
+              response === "plan_missing" ||
+              response === "cloudflare_dns_receipt_missing"
+                ? 400
+                : response === "cloudflare_dns_request_expired"
+                  ? 408
+                  : response === "wrong-status" ||
+                      response === "wrong-fence-status"
+                    ? 503
+                    : 409;
             value = {
-              code: response === "missing-wrong-status" ? "plan_missing"
-                : response === "wrong-status" ? "approval_stale"
-                : response === "wrong-fence-status" ? "cloudflare_dns_unknown_fenced"
-                : response,
+              code:
+                response === "missing-wrong-status"
+                  ? "plan_missing"
+                  : response === "wrong-status"
+                    ? "approval_stale"
+                    : response === "wrong-fence-status"
+                      ? "cloudflare_dns_unknown_fenced"
+                      : response,
             };
           }
           return new Response(JSON.stringify(value), {
@@ -188,12 +196,12 @@ test("typed stale execute needs a fresh explicit review; ambiguous execute stays
           null,
           "must never reuse the consumed UI review",
         );
-        if (response === "approval_stale" || response === "cloudflare_dns_unknown_fenced" || response === "plan_missing") {
-          assert.equal(
-            controller.flow,
-            null,
-            "known pre-admission refusal",
-          );
+        if (
+          response === "approval_stale" ||
+          response === "cloudflare_dns_unknown_fenced" ||
+          response === "plan_missing"
+        ) {
+          assert.equal(controller.flow, null, "known pre-admission refusal");
           await controller.execute();
           assert.equal(executes, 1);
           await controller.prepare(spec, true);

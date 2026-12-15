@@ -138,8 +138,7 @@ for (const mode of ["ack", "lost", "scope", "finish", "lost chunk"] as const) {
           .nodes()
           .some(
             (n) =>
-              n.text ===
-              (released ? copy.uploadReleased : copy.uploadUnknown),
+              n.text === (released ? copy.uploadReleased : copy.uploadUnknown),
           ),
       );
       assert.equal(node("upload-input")!.props.disabled, !released);
@@ -849,7 +848,9 @@ for (const transition of [
         assert.equal(host.focused, "owned-folder-upload-input");
         assert.equal(host.id("owned-media-file").props.disabled, false);
         assert.ok(
-          !host.nodes().some((n) => n.props.id === "owned-folder-clear-selection"),
+          !host
+            .nodes()
+            .some((n) => n.props.id === "owned-folder-clear-selection"),
         );
         await choose(prior, old);
         await click(host.id("owned-folder-upload"));
@@ -894,7 +895,10 @@ for (const transition of [
       await click(host.id("owned-folder-upload"));
       assert.deepEqual(sent, ["start:" + child.id, "chunk:new", "finish"]);
       assert.notEqual(prior, picker());
-      assert.equal(item?.sha256, await fileModel.fileSHA256(new Uint8Array(await fresh.arrayBuffer())));
+      assert.equal(
+        item?.sha256,
+        await fileModel.fileSHA256(new Uint8Array(await fresh.arrayBuffer())),
+      );
     },
   );
 }

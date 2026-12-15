@@ -493,27 +493,57 @@ test("an over-budget mounted directory can review explicit exact members without
 });
 
 test("refresh preserves an exact DLNA selection while an unrelated folder browse is pending", async () => {
-  const a = { id: "d-" + "4".repeat(32), parent: "root", name: "A", revision: 5 };
-  const b = { id: "d-" + "6".repeat(32), parent: "root", name: "B", revision: 6 };
+  const a = {
+    id: "d-" + "4".repeat(32),
+    parent: "root",
+    name: "A",
+    revision: 5,
+  };
+  const b = {
+    id: "d-" + "6".repeat(32),
+    parent: "root",
+    name: "B",
+    revision: 6,
+  };
   const other = { ...source, id: "f-" + "e".repeat(32), name: "other.wav" };
-  const response = (current: typeof a, items: (typeof source)[], children: (typeof a)[] = []) => ({
-    version: 7, generation: 7, current, children, items, excluded: 0,
-    overLimit: false, ...(current.id === "root" ? {} : { mountedMedia: "mounted-media-v1" }),
+  const response = (
+    current: typeof a,
+    items: (typeof source)[],
+    children: (typeof a)[] = [],
+  ) => ({
+    version: 7,
+    generation: 7,
+    current,
+    children,
+    items,
+    excluded: 0,
+    overLimit: false,
+    ...(current.id === "root" ? {} : { mountedMedia: "mounted-media-v1" }),
   });
   let release = () => {};
   const x = setup({
     items: [source, other],
     previewItems: [source],
     folder: (target: string) => {
-      if (target === "root") return response({ id: "root", parent: "", name: "root", revision: 3 }, [], [a, b]);
+      if (target === "root")
+        return response(
+          { id: "root", parent: "", name: "root", revision: 3 },
+          [],
+          [a, b],
+        );
       if (target === a.id) return response(a, [source]);
       assert.equal(target, b.id);
-      return new Promise((resolve) => { release = () => resolve(response(b, [other])); });
+      return new Promise((resolve) => {
+        release = () => resolve(response(b, [other]));
+      });
     },
   });
   try {
     const member = (id: string) => "dlna-folder-member-" + id;
-    const paths = () => x.calls.filter((row) => row.path === "dlna/preview" || row.path === "dlna/execute");
+    const paths = () =>
+      x.calls.filter(
+        (row) => row.path === "dlna/preview" || row.path === "dlna/execute",
+      );
     await flush();
     await set(x.host.id("dlna-name"), "media");
     await click(x.host.id("dlna-folder-root"));
@@ -526,15 +556,27 @@ test("refresh preserves an exact DLNA selection while an unrelated folder browse
     release();
     await late;
     assert.ok(!x.host.nodes().some((row) => row.props.id === member(other.id)));
-    assert.deepEqual(paths(), [], "browse and refresh do not send a preview or start request");
+    assert.deepEqual(
+      paths(),
+      [],
+      "browse and refresh do not send a preview or start request",
+    );
     await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
     await flush();
     assert.equal(paths().length, 1);
     assert.deepEqual(x.review().folderScope, {
-      mode: "exact-members", folderId: a.id, folderRevision: a.revision,
+      mode: "exact-members",
+      folderId: a.id,
+      folderRevision: a.revision,
     });
-    assert.deepEqual(x.review().selections.map((row: any) => [row.fileId, row.folderId]), [[source.id, a.id]]);
-    assert.equal(x.calls.filter((row) => row.path === "dlna/execute").length, 0);
+    assert.deepEqual(
+      x.review().selections.map((row: any) => [row.fileId, row.folderId]),
+      [[source.id, a.id]],
+    );
+    assert.equal(
+      x.calls.filter((row) => row.path === "dlna/execute").length,
+      0,
+    );
   } finally {
     release();
     x.view.app.unmount();
@@ -1830,10 +1872,21 @@ test("refresh replaces an unfinished unselected DLNA folder browse before a memb
   const id = "d-" + "4".repeat(32);
   const folder = { id, parent: "root", name: "Music", revision: 5 };
   const removed = { ...source, name: "removed.wav" };
-  const fresh = { ...source, id: "f-" + "e".repeat(32), name: "current.wav", revision: 2 };
+  const fresh = {
+    ...source,
+    id: "f-" + "e".repeat(32),
+    name: "current.wav",
+    revision: 2,
+  };
   const reply = (item: typeof source, revision: number) => ({
-    version: 7, generation: 7, current: { ...folder, revision }, children: [],
-    items: [item], excluded: 0, overLimit: false, mountedMedia: "mounted-media-v1",
+    version: 7,
+    generation: 7,
+    current: { ...folder, revision },
+    children: [],
+    items: [item],
+    excluded: 0,
+    overLimit: false,
+    mountedMedia: "mounted-media-v1",
   });
   let count = 0;
   let releaseOld = () => {};
@@ -1841,12 +1894,21 @@ test("refresh replaces an unfinished unselected DLNA folder browse before a memb
     items: [fresh],
     previewItems: [fresh],
     folder: (target: string) => {
-      if (target === "root") return {
-        version: 7, generation: 7, current: { id: "root", parent: "", name: "root", revision: 2 },
-        children: [folder], items: [], excluded: 0, overLimit: false,
-      };
+      if (target === "root")
+        return {
+          version: 7,
+          generation: 7,
+          current: { id: "root", parent: "", name: "root", revision: 2 },
+          children: [folder],
+          items: [],
+          excluded: 0,
+          overLimit: false,
+        };
       assert.equal(target, id);
-      if (++count === 1) return new Promise((resolve) => { releaseOld = () => resolve(reply(removed, 5)); });
+      if (++count === 1)
+        return new Promise((resolve) => {
+          releaseOld = () => resolve(reply(removed, 5));
+        });
       return reply(fresh, 6);
     },
   });
@@ -1860,13 +1922,29 @@ test("refresh replaces an unfinished unselected DLNA folder browse before a memb
     await click(x.host.id("dlna-refresh"));
     releaseOld();
     await oldBrowse;
-    assert.equal(count, 2, "refresh must re-read the browsed folder even before its first selection");
-    assert.ok(!x.host.nodes().some((row) => row.props.id === "dlna-folder-member-" + removed.id));
+    assert.equal(
+      count,
+      2,
+      "refresh must re-read the browsed folder even before its first selection",
+    );
+    assert.ok(
+      !x.host
+        .nodes()
+        .some((row) => row.props.id === "dlna-folder-member-" + removed.id),
+    );
     await click(x.host.id("dlna-folder-select"));
     await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
     await flush();
-    assert.deepEqual(x.review().selections.map((member: any) => [member.fileId, member.revision]), [[fresh.id, 2]]);
-    assert.equal(x.calls.filter((row) => row.path === "dlna/execute").length, 0);
+    assert.deepEqual(
+      x
+        .review()
+        .selections.map((member: any) => [member.fileId, member.revision]),
+      [[fresh.id, 2]],
+    );
+    assert.equal(
+      x.calls.filter((row) => row.path === "dlna/execute").length,
+      0,
+    );
   } finally {
     releaseOld();
     x.view.app.unmount();
@@ -1946,9 +2024,12 @@ test("DLNA status outage is visible beside a pending original receipt", async (t
   });
   t.after(() => x.view.app.unmount());
   await fill(x);
-  const apply = x.host.nodes().find(
-    (node) => node.type === "button" && node.text?.trim() === messages.en.execute,
-  );
+  const apply = x.host
+    .nodes()
+    .find(
+      (node) =>
+        node.type === "button" && node.text?.trim() === messages.en.execute,
+    );
   assert.ok(apply);
   await click(apply);
   await flush();
@@ -1961,16 +2042,23 @@ test("DLNA status outage is visible beside a pending original receipt", async (t
   assert.ok(shows(dlnaMessages.en.pending));
   assert.ok(shows(dlnaMessages.en.statusReadError));
   assert.ok(
-    !x.host.nodes().some(
-      (node) => node.props.role === "alert" && node.text === dlnaMessages.en.receiptUnverified,
-    ),
+    !x.host
+      .nodes()
+      .some(
+        (node) =>
+          node.props.role === "alert" &&
+          node.text === dlnaMessages.en.receiptUnverified,
+      ),
   );
 
   unavailable = false;
   await click(x.host.id("dlna-refresh"));
   assert.ok(shows(dlnaMessages.en.pending));
   assert.ok(!shows(dlnaMessages.en.statusReadError));
-  assert.equal(x.calls.filter((call) => call.path === "dlna/execute").length, 1);
+  assert.equal(
+    x.calls.filter((call) => call.path === "dlna/execute").length,
+    1,
+  );
 });
 
 test("reopening a selected DLNA folder invalidates stale media without replacing its draft", async (t) => {
@@ -2029,7 +2117,10 @@ test("reopening a selected DLNA folder invalidates stale media without replacing
   await recheck;
   assert.equal(x.host.id("dlna-prepare").props.disabled, true);
   assert.equal(disabledWhileReading, true);
-  assert.ok(x.host.id("dlna-title-" + source.id), "keep the operator's existing draft");
+  assert.ok(
+    x.host.id("dlna-title-" + source.id),
+    "keep the operator's existing draft",
+  );
   assert.equal(x.host.id("dlna-name").value, "media");
   await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
   await flush();
@@ -2037,19 +2128,24 @@ test("reopening a selected DLNA folder invalidates stale media without replacing
   await click(x.host.id("dlna-folder-select"));
   await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
   await flush();
-  assert.deepEqual(x.review().selections.map((item: any) => item.revision), [2]);
+  assert.deepEqual(
+    x.review().selections.map((item: any) => item.revision),
+    [2],
+  );
   assert.equal(x.calls.filter((r) => r.path === "dlna/execute").length, 0);
 });
-
 
 test("a lost DLNA cancel reply cannot leave a cancelled review actionable", async (t) => {
   const x = setup({ loseCancel: true });
   t.after(() => x.view.app.unmount());
   await fill(x);
   const old = x.host.id("dlna-review");
-  const cancel = x.host.nodes().find(
-    (n) => old.contains(n) && n.type === "button" && n.text === messages.en.cancel,
-  );
+  const cancel = x.host
+    .nodes()
+    .find(
+      (n) =>
+        old.contains(n) && n.type === "button" && n.text === messages.en.cancel,
+    );
   assert.ok(cancel);
   await click(cancel);
   await flush();
@@ -2387,7 +2483,10 @@ test("DLNA preserves a hidden item instead of silently clipping a 17-file group"
     x.host.id("dlna-folder-member-" + media[0].id).props.checked,
     false,
   );
-  assert.equal(x.host.id("dlna-folder-member-" + media[1].id).props.checked, true);
+  assert.equal(
+    x.host.id("dlna-folder-member-" + media[1].id).props.checked,
+    true,
+  );
   await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
   await flush();
   assert.ok(x.host.id("dlna-review"));
@@ -3677,7 +3776,9 @@ for (const initial of ["loaded", "refreshed"]) {
           "a newly missing mount retires the old read",
         );
         assert.ok(
-          !x.host.nodes().some((n) => n.props.id === "dlna-folder-member-" + neighbor.id),
+          !x.host
+            .nodes()
+            .some((n) => n.props.id === "dlna-folder-member-" + neighbor.id),
         );
         await submit();
         mounted = true;

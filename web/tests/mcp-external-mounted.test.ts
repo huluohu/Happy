@@ -443,23 +443,17 @@ test("external MCP confirms listing resource metadata and renders names without 
 });
 
 test("external MCP reads a selected resource only after two explicit approvals and clears the literal text with the identity", () =>
-  exerciseApprovedMCPResourceRead(false),
-);
+  exerciseApprovedMCPResourceRead(false));
 test("an MCP management hold fences an approved resource body even after release", () =>
-  exerciseApprovedMCPResourceRead("late"),
-);
+  exerciseApprovedMCPResourceRead("late"));
 test("an MCP management hold clears an already displayed approved body", () =>
-  exerciseApprovedMCPResourceRead("shown"),
-);
+  exerciseApprovedMCPResourceRead("shown"));
 test("explicit MCP expiry during a fresh preview clears the resource list and retires its controls", () =>
-  exerciseApprovedMCPResourceRead(false, "listing"),
-);
+  exerciseApprovedMCPResourceRead(false, "listing"));
 test("explicit MCP expiry after a two-step assistant read clears the displayed resource body", () =>
-  exerciseApprovedMCPResourceRead(false, "body"),
-);
+  exerciseApprovedMCPResourceRead(false, "body"));
 test("a late MCP expiry from the previous session cannot clear a freshly approved list", () =>
-  exerciseApprovedMCPResourceRead(false, "previous"),
-);
+  exerciseApprovedMCPResourceRead(false, "previous"));
 async function exerciseApprovedMCPResourceRead(
   interruptWithHold: false | "late" | "shown",
   expireOn?: "listing" | "body" | "previous",
@@ -729,7 +723,10 @@ async function exerciseApprovedMCPResourceRead(
       await flush();
       mounted.props.blocked = false;
       await flush();
-      assert.equal(host.nodes().some((n) => n.text === literal), false);
+      assert.equal(
+        host.nodes().some((n) => n.text === literal),
+        false,
+      );
     }
     assert.equal(
       host.nodes().some((n) => n.type === "strong" && n.text === "not markup"),
@@ -2042,7 +2039,9 @@ test("a second owner tab revokes access: a refused preview retires the old list 
         button(id) ??
         host
           .nodes()
-          .find((n) => n.type === "button" && n.text === id && !n.props.disabled);
+          .find(
+            (n) => n.type === "button" && n.text === id && !n.props.disabled,
+          );
       assert.ok(b, id);
       assert.ok(!b.props.disabled);
       await b.props.onClick();

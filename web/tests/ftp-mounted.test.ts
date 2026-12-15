@@ -967,12 +967,17 @@ test("selecting a replacement FTPS key never reports it as staged before explici
   const selectKey = async () => {
     const input = x.host.id("ftp-key");
     await input.props.onChange({
-      target: { files: [{ size: bytes.length, arrayBuffer: async () => bytes.slice().buffer }],
-        value: "fixture.pem" },
+      target: {
+        files: [
+          { size: bytes.length, arrayBuffer: async () => bytes.slice().buffer },
+        ],
+        value: "fixture.pem",
+      },
     });
     await flush();
   };
-  const has = (value: string) => x.host.nodes().some((n) => n.text?.trim() === value);
+  const has = (value: string) =>
+    x.host.nodes().some((n) => n.text?.trim() === value);
   const calls = () => x.calls.filter((c) => c.path === "ftp/stage-tls").length;
   try {
     await flush();
@@ -986,7 +991,10 @@ test("selecting a replacement FTPS key never reports it as staged before explici
     assert.equal(calls(), 1);
     await selectKey();
     assert.ok(has(ftpMessages.en.keySelected));
-    assert.ok(!has(ftpMessages.en.staged), "superseded TLS staging must not describe a newly picked file");
+    assert.ok(
+      !has(ftpMessages.en.staged),
+      "superseded TLS staging must not describe a newly picked file",
+    );
     assert.equal(calls(), 1, "selecting a local file is not transmission");
     assert.equal(x.host.id("ftp-prepare").props.disabled, true);
   } finally {
@@ -1006,7 +1014,9 @@ test("FTPS read-only refresh keeps unsent password input only for the unchanged 
   const x = setup();
   const status = (runtime: string) => ({
     version: 1,
-    services: [{ ...record, revision: 1, phase: "ready", enabled: true, runtime }],
+    services: [
+      { ...record, revision: 1, phase: "ready", enabled: true, runtime },
+    ],
     credentialMode: "transient-business-verifiers",
     tlsMode: "short-term-sealed-memory",
   });
@@ -1020,12 +1030,23 @@ test("FTPS read-only refresh keeps unsent password input only for the unchanged 
     await set(field(), input);
     const before = x.calls.length;
     await click(x.host.id("ftp-refresh"));
-    assert.equal(field().value, input, "refresh of the same record must not erase a local draft");
+    assert.equal(
+      field().value,
+      input,
+      "refresh of the same record must not erase a local draft",
+    );
     assert.equal(x.host.id("ftp-user-0").props.readonly, true);
     x.setModule(status("failed"));
     await click(x.host.id("ftp-refresh"));
-    assert.equal(field().value, "", "different runtime must not inherit old unsent credentials");
-    assert.deepEqual(x.calls.slice(before).map((call) => call.path), ["ftp/status", "ftp/status"]);
+    assert.equal(
+      field().value,
+      "",
+      "different runtime must not inherit old unsent credentials",
+    );
+    assert.deepEqual(
+      x.calls.slice(before).map((call) => call.path),
+      ["ftp/status", "ftp/status"],
+    );
   } finally {
     x.view.app.unmount();
   }
@@ -1107,62 +1128,81 @@ const savedStatus = (record: any) => ({
 });
 
 for (const replaced of [false, true]) {
-  test("FTPS restart uses the exact retained nanoseconds, replaced=" + replaced, async (t) => {
-    const saved = await savedFixture();
-    const row = {
-      ...saved,
-      enabled: true,
-      runtime: "restart_locked",
-      config: {
-        ...saved.config,
-        IdleTimeout: 1_000_000_001,
-        TransferTimeout: 2_000_000_003,
-        SessionTimeout: 2_000_000_004,
-      },
-    };
-    const x = setup();
-    t.after(() => x.view.app.unmount());
-    await flush();
-    x.setModule(savedStatus(row));
-    await click(x.host.id("ftp-refresh"));
-    await click(x.host.id("ftp-load-owned-ftps"));
-    assert.equal(x.host.id("ftp-idleSeconds").value, "1.000000001");
-    assert.equal(x.host.id("ftp-prepare").props.disabled, true);
-    assert.equal(x.host.nodes().filter((n) => n.type === "fieldset")[0].props.disabled, true);
-    await set(x.host.id("ftp-password-0"), "synthetic-only FTPS password 93!");
-    await click(x.host.id("ftp-credentials"));
-    await stageFixtureKey(x);
-    assert.equal(x.host.id("ftp-prepare").props.disabled, false);
-    if (replaced) {
-      const resourceId = "ftp-" + "7".repeat(32);
-      x.setModule(savedStatus({
-        ...row,
-        resourceId,
-        revision: 2,
-        digest: "8".repeat(64),
-        config: { ...row.config, ServiceID: resourceId },
-      }));
+  test(
+    "FTPS restart uses the exact retained nanoseconds, replaced=" + replaced,
+    async (t) => {
+      const saved = await savedFixture();
+      const row = {
+        ...saved,
+        enabled: true,
+        runtime: "restart_locked",
+        config: {
+          ...saved.config,
+          IdleTimeout: 1_000_000_001,
+          TransferTimeout: 2_000_000_003,
+          SessionTimeout: 2_000_000_004,
+        },
+      };
+      const x = setup();
+      t.after(() => x.view.app.unmount());
+      await flush();
+      x.setModule(savedStatus(row));
       await click(x.host.id("ftp-refresh"));
+      await click(x.host.id("ftp-load-owned-ftps"));
+      assert.equal(x.host.id("ftp-idleSeconds").value, "1.000000001");
       assert.equal(x.host.id("ftp-prepare").props.disabled, true);
-    }
-    await x.host.nodes().find((n) => n.type === "form")!.props.onSubmit({ preventDefault() {} });
-    await flush();
-    const previews = x.calls.filter((c) => c.path === "ftp/preview");
-    assert.equal(previews.length, replaced ? 0 : 1);
-    assert.ok(!x.calls.some((c) => c.path === "ftp/execute"));
-    if (replaced) return;
-    assert.deepEqual(previews[0].body.config, { ...row.config, ServiceID: "" });
-    assert.deepEqual(x.review().record.config, row.config);
-    assert.deepEqual(x.review().record.subjects, row.subjects);
-    assert.ok(x.host.id("ftp-review"));
-    const confirm = x.host.nodes().find(
-      (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
-    );
-    assert.ok(confirm);
-    await click(confirm);
-    await flush();
-    assert.equal(x.calls.filter((c) => c.path === "ftp/execute").length, 1);
-  });
+      assert.equal(
+        x.host.nodes().filter((n) => n.type === "fieldset")[0].props.disabled,
+        true,
+      );
+      await set(
+        x.host.id("ftp-password-0"),
+        "synthetic-only FTPS password 93!",
+      );
+      await click(x.host.id("ftp-credentials"));
+      await stageFixtureKey(x);
+      assert.equal(x.host.id("ftp-prepare").props.disabled, false);
+      if (replaced) {
+        const resourceId = "ftp-" + "7".repeat(32);
+        x.setModule(
+          savedStatus({
+            ...row,
+            resourceId,
+            revision: 2,
+            digest: "8".repeat(64),
+            config: { ...row.config, ServiceID: resourceId },
+          }),
+        );
+        await click(x.host.id("ftp-refresh"));
+        assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+      }
+      await x.host
+        .nodes()
+        .find((n) => n.type === "form")!
+        .props.onSubmit({ preventDefault() {} });
+      await flush();
+      const previews = x.calls.filter((c) => c.path === "ftp/preview");
+      assert.equal(previews.length, replaced ? 0 : 1);
+      assert.ok(!x.calls.some((c) => c.path === "ftp/execute"));
+      if (replaced) return;
+      assert.deepEqual(previews[0].body.config, {
+        ...row.config,
+        ServiceID: "",
+      });
+      assert.deepEqual(x.review().record.config, row.config);
+      assert.deepEqual(x.review().record.subjects, row.subjects);
+      assert.ok(x.host.id("ftp-review"));
+      const confirm = x.host
+        .nodes()
+        .find(
+          (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+        );
+      assert.ok(confirm);
+      await click(confirm);
+      await flush();
+      assert.equal(x.calls.filter((c) => c.path === "ftp/execute").length, 1);
+    },
+  );
 }
 
 test("two reads of a same-name FTPS replacement do not rebind the previous selection or its credentials", async (t) => {
@@ -1280,7 +1320,11 @@ test("same FTPS resource refresh preserves typed and staged credentials and an e
 test("an old FTPS Stop action cannot preview a replacement or already stopped share", async (t) => {
   for (const change of ["replaced", "stopped"] as const) {
     await t.test(change, async (t) => {
-      const original = { ...(await savedFixture()), enabled: true, runtime: "restart_locked" };
+      const original = {
+        ...(await savedFixture()),
+        enabled: true,
+        runtime: "restart_locked",
+      };
       const x = setup();
       t.after(() => x.view.app.unmount());
       await flush();
@@ -1290,16 +1334,27 @@ test("an old FTPS Stop action cannot preview a replacement or already stopped sh
       assert.equal(x.host.id("ftp-stop-owned-ftps").props.disabled, false);
 
       const resourceId = "ftp-" + "8".repeat(32);
-      x.setModule(savedStatus(change === "stopped"
-        ? { ...original, enabled: false, runtime: "stopped" }
-        : { ...original, revision: 2, resourceId,
-            config: { ...original.config, ServiceID: resourceId } }));
+      x.setModule(
+        savedStatus(
+          change === "stopped"
+            ? { ...original, enabled: false, runtime: "stopped" }
+            : {
+                ...original,
+                revision: 2,
+                resourceId,
+                config: { ...original.config, ServiceID: resourceId },
+              },
+        ),
+      );
       await click(x.host.id("ftp-refresh"));
       const sinceRefresh = x.calls.length;
       await oldStop();
       await flush();
       assert.deepEqual(x.calls.slice(sinceRefresh), []);
-      assert.equal(x.host.nodes().some((node) => node.props.id === "ftp-review"), false);
+      assert.equal(
+        x.host.nodes().some((node) => node.props.id === "ftp-review"),
+        false,
+      );
 
       if (change === "replaced") {
         await click(x.host.id("ftp-stop-owned-ftps"));
@@ -1308,11 +1363,13 @@ test("an old FTPS Stop action cannot preview a replacement or already stopped sh
       } else {
         assert.equal(x.host.id("ftp-stop-owned-ftps").props.disabled, true);
       }
-      assert.equal(x.calls.some((entry) => entry.path === "ftp/execute"), false);
+      assert.equal(
+        x.calls.some((entry) => entry.path === "ftp/execute"),
+        false,
+      );
     });
   }
 });
-
 
 test("a lost FTPS cleanup reply cannot leave a saved service review actionable", async (t) => {
   const saved = await savedFixture();
@@ -1324,12 +1381,14 @@ test("a lost FTPS cleanup reply cannot leave a saved service review actionable",
   await click(x.host.id("ftp-load-owned-ftps"));
   await fill(x);
   const review = x.host.id("ftp-review");
-  const cancel = x.host.nodes().find(
-    (n) =>
-      review.contains(n) &&
-      n.type === "button" &&
-      n.text?.trim() === messages.en.cancel,
-  );
+  const cancel = x.host
+    .nodes()
+    .find(
+      (n) =>
+        review.contains(n) &&
+        n.type === "button" &&
+        n.text?.trim() === messages.en.cancel,
+    );
   assert.ok(cancel);
   await click(cancel);
   await flush();
@@ -1669,7 +1728,10 @@ test("FTPS expires only the earlier stage, then accepts its replacement", async 
     request(path: string) {
       if (path === "ftp/stage-credentials" && first) {
         first = false;
-        return { id: "a".repeat(48), expires: new Date(now + 50).toISOString() };
+        return {
+          id: "a".repeat(48),
+          expires: new Date(now + 50).toISOString(),
+        };
       }
     },
   });
@@ -1710,18 +1772,32 @@ for (const step of ["preview", "execute", "sent"]) {
     await fill(x, step !== "preview");
     delayed = true;
     if (step === "preview") {
-      await x.host.nodes().find((n) => n.type === "form")!.props.onSubmit({
-        preventDefault() {},
-      });
+      await x.host
+        .nodes()
+        .find((n) => n.type === "form")!
+        .props.onSubmit({
+          preventDefault() {},
+        });
       assert.equal(x.calls.filter((c) => c.path === "ftp/preview").length, 0);
     } else {
-      await click(x.host.nodes().find(
-        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
-      )!);
+      await click(
+        x.host
+          .nodes()
+          .find(
+            (n) =>
+              n.type === "button" && n.text?.trim() === messages.en.execute,
+          )!,
+      );
     }
     await flush();
-    assert.equal(x.calls.filter((c) => c.path === "ftp/execute").length, step === "sent" ? 1 : 0);
-    assert.equal(x.events.some((e) => e.recovery?.receipts.length), step === "sent");
+    assert.equal(
+      x.calls.filter((c) => c.path === "ftp/execute").length,
+      step === "sent" ? 1 : 0,
+    );
+    assert.equal(
+      x.events.some((e) => e.recovery?.receipts.length),
+      step === "sent",
+    );
     assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-review"));
     if (step === "sent") assert.ok(x.host.id("ftp-check-" + x.review().id));
   });
@@ -1747,16 +1823,22 @@ test("FTPS expired key leaves the separately staged password set valid", async (
   t.after(() => x.view.app.unmount());
   await fill(x, false);
   now += 1000;
-  await x.host.nodes().find((n) => n.type === "form")!.props.onSubmit({
-    preventDefault() {},
-  });
+  await x.host
+    .nodes()
+    .find((n) => n.type === "form")!
+    .props.onSubmit({
+      preventDefault() {},
+    });
   await flush();
   assert.equal(x.host.id("ftp-prepare").props.disabled, true);
   assert.equal(x.calls.filter((c) => c.path === "ftp/preview").length, 0);
   assert.ok(x.host.nodes().some((n) => n.text === ftpMessages.en.expired));
   await stageFixtureKey(x);
   assert.equal(x.host.id("ftp-prepare").props.disabled, false);
-  assert.equal(x.calls.filter((c) => c.path === "ftp/stage-credentials").length, 1);
+  assert.equal(
+    x.calls.filter((c) => c.path === "ftp/stage-credentials").length,
+    1,
+  );
 });
 
 test("FTPS exact Stop also expires inside the owner queue without creating evidence", async (t) => {
@@ -2271,7 +2353,8 @@ async function subjectFixture(
     },
     request: async (path: string, body: any) => {
       if (path === "ftp/account-state") {
-        if (body.username === "bob") return { ...body, runId, state: "available" };
+        if (body.username === "bob")
+          return { ...body, runId, state: "available" };
         if (sibling && body.name === "second")
           return { ...body, runId: "3".repeat(48), state: "available" };
         const snapshot = { ...status };
@@ -2439,90 +2522,109 @@ test("FTPS account approval expiration is checked at dispatch", async (t) => {
 });
 
 for (const first of ["lost", "draining", "suspended"]) {
-  test("FTPS user reselection keeps only exact suspension evidence: " + first, async (t) => {
-    const { x, step, calls, present, update, lose, runId, reviewId } =
-      await subjectFixture(t);
-    const select = (name: string) => set(x.host.id("ftp-subject-scope"), name);
-    if (first === "lost") lose();
-    await step("suspend");
-    if (first === "suspended") {
-      update({ state: "suspended" });
-      await step("state");
-    }
-    assert.ok(present(first === "lost" ? "unknown" : first));
-    for (const result of [
-      { runId: "4".repeat(48), reviewId },
-      { runId, reviewId: "5".repeat(48) },
-      { runId, reviewId },
-    ]) {
-      const count = calls().length;
-      await select("bob");
-      assert.ok(!present("unknown") && !present("suspended"));
+  test(
+    "FTPS user reselection keeps only exact suspension evidence: " + first,
+    async (t) => {
+      const { x, step, calls, present, update, lose, runId, reviewId } =
+        await subjectFixture(t);
+      const select = (name: string) =>
+        set(x.host.id("ftp-subject-scope"), name);
+      if (first === "lost") lose();
+      await step("suspend");
+      if (first === "suspended") {
+        update({ state: "suspended" });
+        await step("state");
+      }
+      assert.ok(present(first === "lost" ? "unknown" : first));
+      for (const result of [
+        { runId: "4".repeat(48), reviewId },
+        { runId, reviewId: "5".repeat(48) },
+        { runId, reviewId },
+      ]) {
+        const count = calls().length;
+        await select("bob");
+        assert.ok(!present("unknown") && !present("suspended"));
+        await step("state");
+        assert.ok(present("preview") && !present("suspend"));
+        await select("alice");
+        assert.equal(calls().length, count + 1);
+        assert.ok(
+          !present("preview") && !present("suspend") && !present("suspended"),
+        );
+        update({ ...result, state: "suspended" });
+        await step("state");
+        const matches = result.runId === runId && result.reviewId === reviewId;
+        assert.equal(present("suspended"), matches);
+        assert.equal(present("unknown"), !matches);
+      }
+      assert.equal(
+        calls().filter((c) => c.path !== "ftp/account-state").length,
+        2,
+      );
+      if (first === "lost") {
+        x.context.allowed = false;
+        await flush();
+        assert.ok(!present("state") && !present("suspended"));
+        x.context.allowed = true;
+        await flush();
+      } else await click(x.host.id("ftp-refresh"));
+      await select("alice");
+      update({ state: "available", runId: "4".repeat(48) });
       await step("state");
       assert.ok(present("preview") && !present("suspend"));
-      await select("alice");
-      assert.equal(calls().length, count + 1);
-      assert.ok(!present("preview") && !present("suspend") && !present("suspended"));
-      update({ ...result, state: "suspended" });
-      await step("state");
-      const matches = result.runId === runId && result.reviewId === reviewId;
-      assert.equal(present("suspended"), matches);
-      assert.equal(present("unknown"), !matches);
-    }
-    assert.equal(calls().filter((c) => c.path !== "ftp/account-state").length, 2);
-    if (first === "lost") {
-      x.context.allowed = false;
-      await flush();
-      assert.ok(!present("state") && !present("suspended"));
-      x.context.allowed = true;
-      await flush();
-    } else await click(x.host.id("ftp-refresh"));
-    await select("alice");
-    update({ state: "available", runId: "4".repeat(48) });
-    await step("state");
-    assert.ok(present("preview") && !present("suspend"));
-  });
+    },
+  );
 }
 
 for (const first of ["lost", "draining", "suspended"]) {
-  test("FTPS sibling read retains only original suspension evidence: " + first, async (t) => {
-    const { x, step, calls, present, update, lose, runId, reviewId, target } =
-      await subjectFixture(t, true);
-    const confirm = x.host.id("ftp-account-suspend-" + target.name).props.onClick;
-    if (first === "lost") lose();
-    await step("suspend");
-    if (first === "suspended") {
-      update({ state: "suspended" });
+  test(
+    "FTPS sibling read retains only original suspension evidence: " + first,
+    async (t) => {
+      const { x, step, calls, present, update, lose, runId, reviewId, target } =
+        await subjectFixture(t, true);
+      const confirm = x.host.id("ftp-account-suspend-" + target.name).props
+        .onClick;
+      if (first === "lost") lose();
+      await step("suspend");
+      if (first === "suspended") {
+        update({ state: "suspended" });
+        await step("state");
+      }
+      assert.ok(present(first === "lost" ? "unknown" : first));
+      const other = async () => {
+        await click(x.host.id("ftp-account-state-second"));
+        assert.equal(
+          x.host.id("ftp-account-preview-second").props.disabled,
+          false,
+        );
+        assert.ok(!present("suspend") && !present("suspended"));
+      };
+      await other();
+      update({ state: "suspended", runId: "4".repeat(48) });
       await step("state");
-    }
-    assert.ok(present(first === "lost" ? "unknown" : first));
-    const other = async () => {
-      await click(x.host.id("ftp-account-state-second"));
-      assert.equal(x.host.id("ftp-account-preview-second").props.disabled, false);
-      assert.ok(!present("suspend") && !present("suspended"));
-    };
-    await other();
-    update({ state: "suspended", runId: "4".repeat(48) });
-    await step("state");
-    assert.ok(present("unknown") && !present("suspended"));
-    await other();
-    update({ runId, reviewId: "5".repeat(48) });
-    await step("state");
-    assert.ok(present("unknown") && !present("suspended"));
-    await other();
-    update({ reviewId });
-    await step("state");
-    assert.ok(present("suspended") && !present("preview"));
-    await confirm();
-    await flush();
-    assert.equal(calls().filter((c) => c.path !== "ftp/account-state").length, 2);
-    // An explicit inventory refresh starts a new observation, never a replay.
-    await click(x.host.id("ftp-refresh"));
-    await set(x.host.id("ftp-subject-scope"), "alice");
-    update({ state: "available", runId: "4".repeat(48) });
-    await step("state");
-    assert.ok(present("preview") && !present("suspend"));
-  });
+      assert.ok(present("unknown") && !present("suspended"));
+      await other();
+      update({ runId, reviewId: "5".repeat(48) });
+      await step("state");
+      assert.ok(present("unknown") && !present("suspended"));
+      await other();
+      update({ reviewId });
+      await step("state");
+      assert.ok(present("suspended") && !present("preview"));
+      await confirm();
+      await flush();
+      assert.equal(
+        calls().filter((c) => c.path !== "ftp/account-state").length,
+        2,
+      );
+      // An explicit inventory refresh starts a new observation, never a replay.
+      await click(x.host.id("ftp-refresh"));
+      await set(x.host.id("ftp-subject-scope"), "alice");
+      update({ state: "available", runId: "4".repeat(48) });
+      await step("state");
+      assert.ok(present("preview") && !present("suspend"));
+    },
+  );
 }
 for (const change of [
   "policy",

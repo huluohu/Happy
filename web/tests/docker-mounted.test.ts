@@ -513,13 +513,20 @@ test("independent Docker review historical capsule is readonly and only fresh or
     await flush();
     await verify.props.onClick();
     await flush();
-    assert.equal(x.settled.length, 0, "an old capsule alone cannot identify the original container");
-    const refresh = x.host.nodes().find(
-      (n) => n.type === "button" && n.text === "Refresh status",
+    assert.equal(
+      x.settled.length,
+      0,
+      "an old capsule alone cannot identify the original container",
     );
+    const refresh = x.host
+      .nodes()
+      .find((n) => n.type === "button" && n.text === "Refresh status");
     assert.ok(refresh);
-    options.statusReply = { ...golden.configured, version: golden.startReceipt.moduleVersion,
-                            receipts: [golden.startReceipt] };
+    options.statusReply = {
+      ...golden.configured,
+      version: golden.startReceipt.moduleVersion,
+      receipts: [golden.startReceipt],
+    };
     await refresh.props.onClick();
     await flush();
     await verify.props.onClick();
@@ -914,25 +921,39 @@ test("Docker failed explicit refresh withdraws stale observation and approval wi
     assert.ok(x.host.id("docker-observation"));
     assert.ok(x.host.id("docker-review"));
     const refresh = () =>
-      x.host.nodes().find((n: any) => n.type === "button" && n.text === "Refresh status");
+      x.host
+        .nodes()
+        .find((n: any) => n.type === "button" && n.text === "Refresh status");
     const button = refresh();
     assert.ok(button);
     options.statusFail = true;
     await button.props.onClick();
     await flush();
     assert.ok(x.host.id("docker-error"));
-    assert.equal(x.host.nodes().some((n: any) => n.props.id === "docker-observation"), false);
-    assert.equal(x.host.nodes().some((n: any) => n.props.id === "docker-review"), false);
+    assert.equal(
+      x.host.nodes().some((n: any) => n.props.id === "docker-observation"),
+      false,
+    );
+    assert.equal(
+      x.host.nodes().some((n: any) => n.props.id === "docker-review"),
+      false,
+    );
     assert.equal(x.host.id("docker-inspect").props.disabled, true);
     await x.host.id("docker-inspect").props.onClick(); // even a stale host callback does not send
-    assert.deepEqual(x.calls.map((c) => c.action), ["status", "inspect", "preview", "status"]);
+    assert.deepEqual(
+      x.calls.map((c) => c.action),
+      ["status", "inspect", "preview", "status"],
+    );
     options.statusFail = false;
     const retry = refresh();
     assert.ok(retry);
     await retry.props.onClick();
     await flush();
     assert.equal(x.host.id("docker-inspect").props.disabled, false);
-    assert.deepEqual(x.calls.map((c) => c.action), ["status", "inspect", "preview", "status", "status"]);
+    assert.deepEqual(
+      x.calls.map((c) => c.action),
+      ["status", "inspect", "preview", "status", "status"],
+    );
   } finally {
     x.view.app.unmount();
   }
@@ -943,17 +964,24 @@ test("Docker failed status read preserves the exact durable unknown without auth
   const x = setup(options);
   try {
     await flush();
-    const known = golden.blocked.receipts.find((r: any) => r.job.status === "unknown");
+    const known = golden.blocked.receipts.find(
+      (r: any) => r.job.status === "unknown",
+    );
     const id = "docker-durable-unknown-" + known.job.id;
     assert.ok(x.host.id(id));
     options.statusFail = true;
-    const button = x.host.nodes().find((n: any) => n.type === "button" && n.text === "Refresh status");
+    const button = x.host
+      .nodes()
+      .find((n: any) => n.type === "button" && n.text === "Refresh status");
     assert.ok(button);
     await button.props.onClick();
     await flush();
     assert.ok(x.host.id(id));
     assert.equal(x.host.id("docker-preview").props.disabled, true);
-    assert.deepEqual(x.calls.map((c) => c.action), ["status", "status"]);
+    assert.deepEqual(
+      x.calls.map((c) => c.action),
+      ["status", "status"],
+    );
     assert.equal(x.settled.length, 0);
   } finally {
     x.view.app.unmount();
@@ -1059,7 +1087,9 @@ test("cancelling an explicit Docker status refresh does not restore a stale obse
   const options = {
     statusWait: () =>
       park
-        ? new Promise<void>((resolve) => { release = resolve; })
+        ? new Promise<void>((resolve) => {
+            release = resolve;
+          })
         : Promise.resolve(),
   };
   const x = setup(options);
@@ -1070,9 +1100,9 @@ test("cancelling an explicit Docker status refresh does not restore a stale obse
   assert.ok(x.host.id("docker-observed-state"));
   assert.equal(x.host.id("docker-preview").props.disabled, false);
 
-  const refresh = x.host.nodes().find(
-    (node) => node.type === "button" && node.text === "Refresh status",
-  );
+  const refresh = x.host
+    .nodes()
+    .find((node) => node.type === "button" && node.text === "Refresh status");
   assert.ok(refresh);
   park = true;
   const flight = refresh.props.onClick();
@@ -1083,12 +1113,17 @@ test("cancelling an explicit Docker status refresh does not restore a stale obse
   await flight;
   await flush();
 
-  assert.ok(!x.host.nodes().some((node) => node.props.id === "docker-observed-state"));
+  assert.ok(
+    !x.host.nodes().some((node) => node.props.id === "docker-observed-state"),
+  );
   assert.equal(x.host.id("docker-inspect").props.disabled, true);
   assert.equal(x.host.id("docker-preview").props.disabled, true);
   await x.host.id("docker-inspect").props.onClick();
   await x.host.id("docker-preview").props.onClick();
-  assert.deepEqual(x.calls.map((call) => call.action), ["status", "inspect", "status"]);
+  assert.deepEqual(
+    x.calls.map((call) => call.action),
+    ["status", "inspect", "status"],
+  );
 
   await refresh.props.onClick();
   await flush();
@@ -1393,80 +1428,95 @@ for (const stage of [
 }
 
 for (const stage of ["review", "queued", "dispatched"]) {
-  test("Docker old local cancel cannot interrupt another container: " + stage, async (t) => {
-    const first = golden.configured.descriptor.targets[0];
-    const other = {
-      ...first,
-      Name: "owned-secondary",
-      ContainerID: "c".repeat(64),
-    };
-    const read = deferred(), wait = deferred();
-    const options: any = {
-      statusReply: {
-        ...golden.configured,
-        descriptor: { ...golden.configured.descriptor, targets: [first, other] },
-      },
-      inspectReply: read.promise.then(() => ({
-        ...golden.snapshot,
-        target: other.Name,
-        containerId: other.ContainerID,
-      })),
-      beforeDispatch: stage === "queued" ? () => wait.promise : undefined,
-      afterDispatch: stage === "dispatched" ? () => wait.promise : undefined,
-    };
-    const x = setup(options);
-    t.after(() => {
-      wait.resolve();
+  test(
+    "Docker old local cancel cannot interrupt another container: " + stage,
+    async (t) => {
+      const first = golden.configured.descriptor.targets[0];
+      const other = {
+        ...first,
+        Name: "owned-secondary",
+        ContainerID: "c".repeat(64),
+      };
+      const read = deferred(),
+        wait = deferred();
+      const options: any = {
+        statusReply: {
+          ...golden.configured,
+          descriptor: {
+            ...golden.configured.descriptor,
+            targets: [first, other],
+          },
+        },
+        inspectReply: read.promise.then(() => ({
+          ...golden.snapshot,
+          target: other.Name,
+          containerId: other.ContainerID,
+        })),
+        beforeDispatch: stage === "queued" ? () => wait.promise : undefined,
+        afterDispatch: stage === "dispatched" ? () => wait.promise : undefined,
+      };
+      const x = setup(options);
+      t.after(() => {
+        wait.resolve();
+        read.resolve();
+        x.view.app.unmount();
+      });
+      await flush();
+      await set(x.host.id("docker-target"), other.Name);
+      const inspect = x.host.id("docker-inspect").props.onClick();
+      await flush();
+      const old = x.host.id("docker-cancel-pending").props.onClick;
       read.resolve();
-      x.view.app.unmount();
-    });
-    await flush();
-    await set(x.host.id("docker-target"), other.Name);
-    const inspect = x.host.id("docker-inspect").props.onClick();
-    await flush();
-    const old = x.host.id("docker-cancel-pending").props.onClick;
-    read.resolve();
-    await inspect;
-    await flush();
-    assert.equal(x.host.id("docker-observed-container").text, other.ContainerID);
-    await set(x.host.id("docker-target"), first.Name);
-    options.inspectReply = golden.snapshot;
-    await prepare(x);
-    assert.equal(x.host.id("docker-observed-container").text, first.ContainerID);
-    assert.equal(x.calls.at(-1).body.target, first.Name);
-    if (stage === "review") {
+      await inspect;
+      await flush();
+      assert.equal(
+        x.host.id("docker-observed-container").text,
+        other.ContainerID,
+      );
+      await set(x.host.id("docker-target"), first.Name);
+      options.inspectReply = golden.snapshot;
+      await prepare(x);
+      assert.equal(
+        x.host.id("docker-observed-container").text,
+        first.ContainerID,
+      );
+      assert.equal(x.calls.at(-1).body.target, first.Name);
+      if (stage === "review") {
+        await old();
+        await flush();
+        assert.ok(!x.calls.some((c) => c.action === "cancel"));
+        const cancel = x.host
+          .nodes()
+          .find((n) => n.type === "button" && n.text === messages.en.cancel);
+        assert.ok(cancel);
+        await cancel.props.onClick();
+        await flush();
+        assert.deepEqual(
+          x.calls
+            .filter((c) => c.action === "cancel")
+            .map((c) => ({ ...c.body })),
+          [{ planId: golden.startReview.id }],
+        );
+        assert.equal(x.dispatched, false);
+        return;
+      }
+      const flight = execute(x);
+      await flush();
+      assert.equal(x.dispatched, stage === "dispatched");
       await old();
       await flush();
-      assert.ok(!x.calls.some((c) => c.action === "cancel"));
-      const cancel = x.host.nodes().find(
-        (n) => n.type === "button" && n.text === messages.en.cancel,
-      );
-      assert.ok(cancel);
-      await cancel.props.onClick();
+      wait.resolve();
+      await flight;
       await flush();
       assert.deepEqual(
-        x.calls.filter((c) => c.action === "cancel").map((c) => ({ ...c.body })),
-        [{ planId: golden.startReview.id }],
+        x.calls.map((c) => c.action),
+        ["status", "inspect", "inspect", "preview", "execute", "receipt"],
       );
-      assert.equal(x.dispatched, false);
-      return;
-    }
-    const flight = execute(x);
-    await flush();
-    assert.equal(x.dispatched, stage === "dispatched");
-    await old();
-    await flush();
-    wait.resolve();
-    await flight;
-    await flush();
-    assert.deepEqual(
-      x.calls.map((c) => c.action),
-      ["status", "inspect", "inspect", "preview", "execute", "receipt"],
-    );
-    assert.equal(x.settled.length, 1);
-    assert.equal(x.settled[0][0].target, first.Name);
-    assert.equal(x.settled[0][0].planId, golden.startReview.id);
-  });
+      assert.equal(x.settled.length, 1);
+      assert.equal(x.settled[0][0].target, first.Name);
+      assert.equal(x.settled[0][0].planId, golden.startReview.id);
+    },
+  );
 }
 
 for (const stale of ["cancel", "execute"] as const) {
@@ -1476,13 +1526,13 @@ for (const stale of ["cancel", "execute"] as const) {
     const x = setup(options);
     t.after(() => x.view.app.unmount());
     await prepare(x);
-    const old = x.host.nodes().find(
-      (n) => n.type === "button" && n.text === messages.en[stale],
-    );
+    const old = x.host
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en[stale]);
     assert.ok(old);
-    const refresh = x.host.nodes().find(
-      (n) => n.type === "button" && n.text === "Refresh status",
-    );
+    const refresh = x.host
+      .nodes()
+      .find((n) => n.type === "button" && n.text === "Refresh status");
     assert.ok(refresh);
     await refresh.props.onClick();
     options.previewReply = golden.startReview;
@@ -1496,31 +1546,34 @@ for (const stale of ["cancel", "execute"] as const) {
   });
 }
 for (const action of ["execute", "cancel"] as const) {
-  test("Docker delayed preview cannot replace the plan for " + action, async (t) => {
-    const options = { previewReply: golden.startReview };
-    const x = setup(options);
-    t.after(() => x.view.app.unmount());
-    await flush();
-    await x.host.id("docker-inspect").props.onClick();
-    await flush();
-    const preview = x.host.id("docker-preview").props.onClick;
-    await preview();
-    await flush();
-    const old = x.host.nodes().find(
-      (n) => n.type === "button" && n.text === messages.en[action],
-    );
-    assert.ok(old);
-    options.previewReply = { ...golden.startReview, id: "f".repeat(48) };
-    await preview();
-    await flush();
-    await old.props.onClick();
-    await flush();
-    assert.deepEqual(
-      x.calls.filter((c) => c.action === action).map((c) => c.body.planId),
-      [golden.startReview.id],
-    );
-    assert.equal(x.calls.filter((c) => c.action === "preview").length, 1);
-  });
+  test(
+    "Docker delayed preview cannot replace the plan for " + action,
+    async (t) => {
+      const options = { previewReply: golden.startReview };
+      const x = setup(options);
+      t.after(() => x.view.app.unmount());
+      await flush();
+      await x.host.id("docker-inspect").props.onClick();
+      await flush();
+      const preview = x.host.id("docker-preview").props.onClick;
+      await preview();
+      await flush();
+      const old = x.host
+        .nodes()
+        .find((n) => n.type === "button" && n.text === messages.en[action]);
+      assert.ok(old);
+      options.previewReply = { ...golden.startReview, id: "f".repeat(48) };
+      await preview();
+      await flush();
+      await old.props.onClick();
+      await flush();
+      assert.deepEqual(
+        x.calls.filter((c) => c.action === action).map((c) => c.body.planId),
+        [golden.startReview.id],
+      );
+      assert.equal(x.calls.filter((c) => c.action === "preview").length, 1);
+    },
+  );
 }
 
 for (const outcome of [
@@ -1712,49 +1765,63 @@ test("Docker owner history rereads the complete status and retains the next runn
 });
 
 for (const stale of ["older", "missing", "replaced", "edited", "global"]) {
-  test("Docker refresh retains an unresolved action across a contradictory inventory: " + stale, async (t) => {
-    const known = golden.blocked.receipts.find((row: any) => row.job.status === "unknown");
-    const options: any = {
-      statusReply: stale === "global" ? { ...golden.blocked, receipts: [] } : golden.blocked,
-      receiptReply: known,
-    };
-    const x = setup(options);
-    t.after(() => x.view.app.unmount());
-    await flush();
-    const id = known.job.id;
-    const refresh = x.host.nodes().find(
-      (n: any) => n.type === "button" && n.text === "Refresh status",
-    );
-    assert.ok(refresh);
-    const retry = async () => {
-      await refresh.props.onClick();
+  test(
+    "Docker refresh retains an unresolved action across a contradictory inventory: " +
+      stale,
+    async (t) => {
+      const known = golden.blocked.receipts.find(
+        (row: any) => row.job.status === "unknown",
+      );
+      const options: any = {
+        statusReply:
+          stale === "global"
+            ? { ...golden.blocked, receipts: [] }
+            : golden.blocked,
+        receiptReply: known,
+      };
+      const x = setup(options);
+      t.after(() => x.view.app.unmount());
       await flush();
-    };
-    const failed = structuredClone(golden.blocked);
-    if (stale === "missing") failed.receipts.pop();
-    if (stale === "replaced") failed.receipts.at(-1).job.id = "e".repeat(48);
-    if (stale === "edited") failed.receipts[0].before.stateSHA256 = "f".repeat(64);
-    if (stale === "global") {
-      failed.receipts = [];
-      failed.blocked = false;
-    }
-    options.statusReply = stale === "older" ? golden.configured : failed;
-    await retry();
-    assert.equal(x.host.id("docker-inspect").props.disabled, true);
-    assert.ok(x.host.id("docker-error"));
-    if (stale !== "global") assert.ok(x.host.id("docker-durable-unknown-" + id));
-    assert.equal(x.host.id("docker-preview").props.disabled, true);
-    // An authentic locked restart can still return the original owner history.
-    options.statusReply = golden.restartLocked;
-    await retry();
-    assert.ok(!x.host.nodes().some((n) => n.props.id === "docker-error"));
-    await x.host.id("docker-durable-check-" + id).props.onClick();
-    await flush();
-    assert.ok(x.host.id("docker-durable-checked-" + id));
-    assert.deepEqual(x.calls.map((c) => c.action), ["status", "status", "status", "receipt"]);
-    assert.deepEqual(x.settled, []);
-    assert.deepEqual(x.events, []);
-  });
+      const id = known.job.id;
+      const refresh = x.host
+        .nodes()
+        .find((n: any) => n.type === "button" && n.text === "Refresh status");
+      assert.ok(refresh);
+      const retry = async () => {
+        await refresh.props.onClick();
+        await flush();
+      };
+      const failed = structuredClone(golden.blocked);
+      if (stale === "missing") failed.receipts.pop();
+      if (stale === "replaced") failed.receipts.at(-1).job.id = "e".repeat(48);
+      if (stale === "edited")
+        failed.receipts[0].before.stateSHA256 = "f".repeat(64);
+      if (stale === "global") {
+        failed.receipts = [];
+        failed.blocked = false;
+      }
+      options.statusReply = stale === "older" ? golden.configured : failed;
+      await retry();
+      assert.equal(x.host.id("docker-inspect").props.disabled, true);
+      assert.ok(x.host.id("docker-error"));
+      if (stale !== "global")
+        assert.ok(x.host.id("docker-durable-unknown-" + id));
+      assert.equal(x.host.id("docker-preview").props.disabled, true);
+      // An authentic locked restart can still return the original owner history.
+      options.statusReply = golden.restartLocked;
+      await retry();
+      assert.ok(!x.host.nodes().some((n) => n.props.id === "docker-error"));
+      await x.host.id("docker-durable-check-" + id).props.onClick();
+      await flush();
+      assert.ok(x.host.id("docker-durable-checked-" + id));
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["status", "status", "status", "receipt"],
+      );
+      assert.deepEqual(x.settled, []);
+      assert.deepEqual(x.events, []);
+    },
+  );
 }
 
 test("Docker full ledger retains inspection, health and receipt reads but cannot preview", async (t) => {
@@ -1815,56 +1882,64 @@ test("Docker still accepts a review for the last available ledger slot", async (
 });
 
 for (const changed of ["container", "image", "engine", "owner", "missing"]) {
-  test("Docker lost stop keeps the original target after refresh: " + changed, async (t) => {
-    const options: any = {
-      statusReply: { ...golden.configured, version: golden.stopReview.version },
-      inspectReply: golden.stopReview.before,
-      previewReply: golden.stopReview,
-      receiptReply: golden.stopReceipt,
-      fail: true,
-      receiptFail: true,
-    };
-    const x = setup(options);
-    t.after(() => x.view.app.unmount());
-    await prepare(x);
-    await execute(x);
-    const evidence = JSON.stringify(x.events.at(-1));
-    assert.ok(!evidence.includes(golden.stopReview.before.containerId));
-    assert.ok(!evidence.includes(golden.stopReview.before.imageId));
-    const refresh = x.host.nodes().find(
-      (n) => n.type === "button" && n.text === "Refresh status",
-    );
-    assert.ok(refresh);
-    const next = structuredClone(options.statusReply);
-    const target = next.descriptor.targets[0];
-    if (changed === "container") target.ContainerID = "8".repeat(64);
-    if (changed === "image") target.ImageID = "sha256:" + "7".repeat(64);
-    if (changed === "engine") next.descriptor.binding = "6".repeat(64);
-    if (changed === "owner") next.descriptor.ownerId = "5".repeat(64);
-    if (changed === "missing") target.Name = "other-container";
-    const approved = options.statusReply;
-    options.statusReply = next;
-    options.receiptFail = false;
-    await refresh.props.onClick();
-    await flush();
-    assert.equal(x.host.id("docker-inspect").props.disabled, true);
-    await x.host.id("docker-inspect").props.onClick();
-    const verify = x.host.nodes().find(
-      (n) => n.type === "button" && n.text === "Check original receipt",
-    );
-    assert.ok(verify);
-    await verify.props.onClick();
-    await flush();
-    assert.equal(x.settled.length, 0);
-    assert.equal(JSON.stringify(x.events.at(-1)), evidence);
-    options.statusReply = approved;
-    await refresh.props.onClick();
-    await flush();
-    await verify.props.onClick();
-    await flush();
-    assert.equal(x.settled.length, 1);
-    for (const step of ["inspect", "preview", "execute"])
-      assert.equal(x.calls.filter((c) => c.action === step).length, 1);
-    assert.equal(x.calls.filter((c) => c.action === "receipt").length, 3);
-  });
+  test(
+    "Docker lost stop keeps the original target after refresh: " + changed,
+    async (t) => {
+      const options: any = {
+        statusReply: {
+          ...golden.configured,
+          version: golden.stopReview.version,
+        },
+        inspectReply: golden.stopReview.before,
+        previewReply: golden.stopReview,
+        receiptReply: golden.stopReceipt,
+        fail: true,
+        receiptFail: true,
+      };
+      const x = setup(options);
+      t.after(() => x.view.app.unmount());
+      await prepare(x);
+      await execute(x);
+      const evidence = JSON.stringify(x.events.at(-1));
+      assert.ok(!evidence.includes(golden.stopReview.before.containerId));
+      assert.ok(!evidence.includes(golden.stopReview.before.imageId));
+      const refresh = x.host
+        .nodes()
+        .find((n) => n.type === "button" && n.text === "Refresh status");
+      assert.ok(refresh);
+      const next = structuredClone(options.statusReply);
+      const target = next.descriptor.targets[0];
+      if (changed === "container") target.ContainerID = "8".repeat(64);
+      if (changed === "image") target.ImageID = "sha256:" + "7".repeat(64);
+      if (changed === "engine") next.descriptor.binding = "6".repeat(64);
+      if (changed === "owner") next.descriptor.ownerId = "5".repeat(64);
+      if (changed === "missing") target.Name = "other-container";
+      const approved = options.statusReply;
+      options.statusReply = next;
+      options.receiptFail = false;
+      await refresh.props.onClick();
+      await flush();
+      assert.equal(x.host.id("docker-inspect").props.disabled, true);
+      await x.host.id("docker-inspect").props.onClick();
+      const verify = x.host
+        .nodes()
+        .find(
+          (n) => n.type === "button" && n.text === "Check original receipt",
+        );
+      assert.ok(verify);
+      await verify.props.onClick();
+      await flush();
+      assert.equal(x.settled.length, 0);
+      assert.equal(JSON.stringify(x.events.at(-1)), evidence);
+      options.statusReply = approved;
+      await refresh.props.onClick();
+      await flush();
+      await verify.props.onClick();
+      await flush();
+      assert.equal(x.settled.length, 1);
+      for (const step of ["inspect", "preview", "execute"])
+        assert.equal(x.calls.filter((c) => c.action === step).length, 1);
+      assert.equal(x.calls.filter((c) => c.action === "receipt").length, 3);
+    },
+  );
 }

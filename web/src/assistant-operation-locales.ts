@@ -154,8 +154,7 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     serviceListenerUnavailable: "未得其記",
     storageChanged: "他頁已易本機偏好，請重載後審；未施此變。",
     storageUnreadable: "未能讀本機偏好，未施此變。",
-    otherLanguage:
-      "此乃他語之本機令，未發。請復原語，或以今語另擇其令。",
+    otherLanguage: "此乃他語之本機令，未發。請復原語，或以今語另擇其令。",
     commands: "可用之令（唯填輸入欄）",
     local: "唯易本機助手之偏好，不易帳戶身分。",
     review: "審本機偏好之變",

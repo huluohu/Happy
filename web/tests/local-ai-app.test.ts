@@ -244,7 +244,17 @@ function setup(
   }
   const v = h.mount("App.vue");
   t.after(() => v.app.unmount());
-  return { h, v, calls, state, delayCancel, failRead, pauseRefresh, delayAdmission, root: () => v.exposed.value.testState };
+  return {
+    h,
+    v,
+    calls,
+    state,
+    delayCancel,
+    failRead,
+    pauseRefresh,
+    delayAdmission,
+    root: () => v.exposed.value.testState,
+  };
 }
 async function prepareSuggestion(t: test.TestContext) {
   const x = setup(t, { suggest: true });
@@ -579,17 +589,26 @@ test("locale changes never turn an exact local selection into AI preparation", a
     assert.equal(prepared().length, 0, lang);
     assert.equal(shown(), true, lang);
     assert.ok(x.h.id("assistant-other-language").text?.trim());
-    assert.equal(x.h.nodes().some((n) => n.props.id === "assistant-preference-review"), false);
+    assert.equal(
+      x.h.nodes().some((n) => n.props.id === "assistant-preference-review"),
+      false,
+    );
   }
   app.prefs.locale = "eo";
   await flush();
   assert.equal(shown(), false);
-  assert.equal(x.h.nodes().some((n) => n.props.id === "assistant-preference-review"), false);
+  assert.equal(
+    x.h.nodes().some((n) => n.props.id === "assistant-preference-review"),
+    false,
+  );
   await app.ask();
   await flush();
   assert.ok(x.h.id("assistant-preference-review"));
   assert.equal(prepared().length, 0);
-  assert.equal(x.calls.some((c) => c.action === "execute"), false);
+  assert.equal(
+    x.calls.some((c) => c.action === "execute"),
+    false,
+  );
 });
 
 test("old service and navigation commands stay local, but a similar question still prepares normally", async (t) => {
@@ -620,13 +639,20 @@ test("old service and navigation commands stay local, but a similar question sti
     await flush();
     await app.ask();
     await flush();
-    assert.equal(x.calls.some((c) => c.action !== "descriptor"), false, id);
+    assert.equal(
+      x.calls.some((c) => c.action !== "descriptor"),
+      false,
+      id,
+    );
     assert.equal(app.query.value, selected);
   }
   app.query.value = "Set TCP idle timeout alpha 30";
   await app.ask();
   await flush();
-  assert.equal(x.calls.some((c) => c.action !== "descriptor"), false);
+  assert.equal(
+    x.calls.some((c) => c.action !== "descriptor"),
+    false,
+  );
   const question = "Enable service alpha or leave it stopped?";
   app.query.value = question;
   app.prefs.locale = "eo";
@@ -634,9 +660,15 @@ test("old service and navigation commands stay local, but a similar question sti
   assert.equal(app.query.value, question);
   await app.ask();
   await flush();
-  assert.deepEqual(x.calls.filter((c) => c.action === "preview").map((c) => c.body.question), [question]);
+  assert.deepEqual(
+    x.calls.filter((c) => c.action === "preview").map((c) => c.body.question),
+    [question],
+  );
   assert.ok(x.h.id("local-ai-review"));
-  assert.equal(x.calls.some((c) => c.action === "execute"), false);
+  assert.equal(
+    x.calls.some((c) => c.action === "execute"),
+    false,
+  );
 });
 
 test("actual floating App keeps deterministic preference commands separate from inference", async (t) => {

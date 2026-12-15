@@ -585,7 +585,12 @@ if (exists) {
       async () => {
         const { h, calls } = setup((path, body) =>
           path === "preview"
-            ? { ...plan(), operation: "wol.configure", wol: undefined, after: body }
+            ? {
+                ...plan(),
+                operation: "wol.configure",
+                wol: undefined,
+                after: body,
+              }
             : path === "execute"
               ? {
                   ...job("succeeded"),
@@ -1065,7 +1070,13 @@ test("separate history inspection keeps pending distinct without altering the un
 test("WoL view filters devices and edits or clears a persistent group without sending a packet", async () => {
   const { h, v, calls } = setup((path, body) =>
     path === "preview"
-      ? { ...plan(), operation: "wol.configure", wol: undefined, before: plain, after: body }
+      ? {
+          ...plan(),
+          operation: "wol.configure",
+          wol: undefined,
+          before: plain,
+          after: body,
+        }
       : undefined,
   );
   const grouped = { ...plan().after, wol: { ...config, group: "家庭实验室" } };
@@ -1237,19 +1248,31 @@ test("submitted WoL receipt names the originally reviewed device group after a s
   await h.id("wol-send-synthetic").props.onClick();
   await flush();
   assert.ok(h.id("wol-review"));
-  const confirm = h.nodes().find((n) => n.type === "button" && n.text === messages.en.execute)!;
+  const confirm = h
+    .nodes()
+    .find((n) => n.type === "button" && n.text === messages.en.execute)!;
   await confirm.props.onClick();
   await flush();
-  v.props.state.services = [{ ...reviewed.after, wol: { ...config, group: newGroup } }];
+  v.props.state.services = [
+    { ...reviewed.after, wol: { ...config, group: newGroup } },
+  ];
   v.props.state.version += 1;
   await flush();
   const receiptTarget = h.id("wol-original-device");
-  assert.ok(receiptTarget, "original send receipt identifies the approved device and group");
-  const evidence = [receiptTarget, ...receiptTarget.children].map((n) => n.text ?? "").join(" ");
+  assert.ok(
+    receiptTarget,
+    "original send receipt identifies the approved device and group",
+  );
+  const evidence = [receiptTarget, ...receiptTarget.children]
+    .map((n) => n.text ?? "")
+    .join(" ");
   assert.match(evidence, /synthetic/);
   assert.match(evidence, /Owner Lab/);
   assert.doesNotMatch(evidence, /Renamed Group/);
-  assert.deepEqual(calls.map((c) => c.path), ["wol/send-preview", "wol/send-execute"]);
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["wol/send-preview", "wol/send-execute"],
+  );
 });
 
 test("new WoL device cannot silently edit a name hidden by the group filter", async () => {
@@ -1350,19 +1373,34 @@ test("WoL save only accepts the requested configuration for this owner revision"
       .find((n) => n.type === "form")!
       .props.onSubmit({ preventDefault() {} });
     await flush();
-    assert.deepEqual(calls.map((c) => c.path), ["preview"]);
+    assert.deepEqual(
+      calls.map((c) => c.path),
+      ["preview"],
+    );
     assert.ok(!h.nodes().some((n) => n.props.id === "wol-review"));
-    assert.ok(h.nodes().some((n) => n.text === messages.en.wol_receipt_invalid));
+    assert.ok(
+      h.nodes().some((n) => n.text === messages.en.wol_receipt_invalid),
+    );
   }
 });
 
-for (const drift of ["group", "same name", "removed and recreated", "unrelated", "after review"]) {
+for (const drift of [
+  "group",
+  "same name",
+  "removed and recreated",
+  "unrelated",
+  "after review",
+]) {
   test("WoL group edit keeps its original device: " + drift, async () => {
     const { h, v, calls } = setup((path, body) =>
       path === "preview"
         ? {
-            ...plan(), operation: "wol.configure", wol: undefined,
-            version: v.props.state.version, before: v.props.state.services[0], after: body,
+            ...plan(),
+            operation: "wol.configure",
+            wol: undefined,
+            version: v.props.state.version,
+            before: v.props.state.services[0],
+            after: body,
           }
         : undefined,
     );
@@ -1373,7 +1411,10 @@ for (const drift of ["group", "same name", "removed and recreated", "unrelated",
       await flush();
     };
     const submit = async () => {
-      await h.nodes().find((n) => n.type === "form")!.props.onSubmit({ preventDefault() {} });
+      await h
+        .nodes()
+        .find((n) => n.type === "form")!
+        .props.onSubmit({ preventDefault() {} });
       await flush();
     };
     const reviewed = () => h.nodes().some((n) => n.props.id === "wol-review");
@@ -1392,13 +1433,19 @@ for (const drift of ["group", "same name", "removed and recreated", "unrelated",
     } else if (drift === "unrelated") {
       v.props.state.services.push({ ...plan().after, name: "other" });
     } else {
-      v.props.state.services = [{ ...plan().after, wol: { ...config, mac: "02:11:22:33:44:66" } }];
+      v.props.state.services = [
+        { ...plan().after, wol: { ...config, mac: "02:11:22:33:44:66" } },
+      ];
     }
     if (drift !== "after review") v.props.state.version++;
     await flush();
     if (drift !== "after review") await submit();
     if (drift !== "unrelated") {
-      assert.equal(reviewed(), false, "a stale edit must not become a new review");
+      assert.equal(
+        reviewed(),
+        false,
+        "a stale edit must not become a new review",
+      );
       assert.ok(h.nodes().some((n) => n.text === messages.en.config_conflict));
       assert.equal(calls.length, drift === "after review" ? 1 : 0);
       await edit();
@@ -1416,71 +1463,101 @@ test("a confirmed WoL group save becomes the baseline for the next draft edit", 
   const { h, v, calls } = setup((path, body) => {
     if (path === "preview")
       return {
-        ...plan(), operation: "wol.configure", wol: undefined,
-        version: v.props.state.version, before: saved, after: body,
+        ...plan(),
+        operation: "wol.configure",
+        wol: undefined,
+        version: v.props.state.version,
+        before: saved,
+        after: body,
       };
     if (path === "execute")
-      return { ...job("succeeded"), operation: "wol.configure", version: 4, wol: undefined };
+      return {
+        ...job("succeeded"),
+        operation: "wol.configure",
+        version: 4,
+        wol: undefined,
+      };
   });
   await h.id("wol-edit-synthetic").props.onClick();
   await flush();
   const submit = async (group: string) => {
     h.id("wol-group").props["onUpdate:modelValue"](group);
     await flush();
-    await h.nodes().find((n) => n.type === "form")!.props.onSubmit({ preventDefault() {} });
+    await h
+      .nodes()
+      .find((n) => n.type === "form")!
+      .props.onSubmit({ preventDefault() {} });
     await flush();
     assert.ok(h.id("wol-review"));
   };
   await submit("Office");
-  await h.nodes().find((n) => n.type === "button" && n.text === messages.en.execute)!.props.onClick();
+  await h
+    .nodes()
+    .find((n) => n.type === "button" && n.text === messages.en.execute)!
+    .props.onClick();
   await flush();
   saved = calls[0]!.body;
   v.props.state.services = [saved];
   v.props.state.version++;
   await flush();
   await submit("Workshop");
-  assert.deepEqual(calls.map((c) => c.path), ["preview", "execute", "preview"]);
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["preview", "execute", "preview"],
+  );
   assert.equal(calls.at(-1)?.body.wol.group, "Workshop");
 });
 
 for (const name of ["other", "synthetic"]) {
-  test("WoL unknown acknowledgement stays with its MAC when previewing " + name, async () => {
-    const base = plan();
-    const other = { ...config, mac: "02:11:22:33:44:66" };
-    const device = { ...base.after, name, wol: other };
-    const otherPlan = {
-      ...base,
-      id: "f".repeat(48),
-      before: device,
-      after: device,
-      wol: { ...base.wol, target: { ...base.wol.target, config: other } },
-    };
-    const { h, v, calls } = setup((path, body) => {
-      if (path !== "wol/send-preview") return;
-      // No unknown result belongs to this MAC. The gateway rejects a foreign ack.
-      if (body.acknowledgmentId) throw new Error("wol_ack_stale");
-      return otherPlan;
-    });
-    v.props.state.services = [device];
-    v.props.state.jobs = [job("unknown", "interrupted")];
-    await flush();
-    await h.id("wol-read-" + jobId).props.onClick();
-    await flush();
-    await h.id("wol-acknowledge").props.onClick();
-    await flush();
-    await h.id("wol-send-" + name).props.onClick();
-    await flush();
-    assert.equal(calls.at(-1)?.path, "wol/send-preview");
-    assert.deepEqual({ ...calls.at(-1)?.body }, { name });
-    assert.ok(h.id("wol-review"));
-    await h.nodes().find((n) => n.type === "button" && n.text === messages.en.cancel)!.props.onClick();
-    await flush();
-    assert.deepEqual({ ...calls.at(-1)?.body }, { planId: otherPlan.id });
-    assert.deepEqual(calls.map((c) => c.path), [
-      "wol/send-result", "wol/unknown-acknowledge", "wol/send-preview", "cancel",
-    ]);
-    assert.equal(v.props.state.jobs[0].status, "unknown");
-  });
+  test(
+    "WoL unknown acknowledgement stays with its MAC when previewing " + name,
+    async () => {
+      const base = plan();
+      const other = { ...config, mac: "02:11:22:33:44:66" };
+      const device = { ...base.after, name, wol: other };
+      const otherPlan = {
+        ...base,
+        id: "f".repeat(48),
+        before: device,
+        after: device,
+        wol: { ...base.wol, target: { ...base.wol.target, config: other } },
+      };
+      const { h, v, calls } = setup((path, body) => {
+        if (path !== "wol/send-preview") return;
+        // No unknown result belongs to this MAC. The gateway rejects a foreign ack.
+        if (body.acknowledgmentId) throw new Error("wol_ack_stale");
+        return otherPlan;
+      });
+      v.props.state.services = [device];
+      v.props.state.jobs = [job("unknown", "interrupted")];
+      await flush();
+      await h.id("wol-read-" + jobId).props.onClick();
+      await flush();
+      await h.id("wol-acknowledge").props.onClick();
+      await flush();
+      await h.id("wol-send-" + name).props.onClick();
+      await flush();
+      assert.equal(calls.at(-1)?.path, "wol/send-preview");
+      assert.deepEqual({ ...calls.at(-1)?.body }, { name });
+      assert.ok(h.id("wol-review"));
+      await h
+        .nodes()
+        .find((n) => n.type === "button" && n.text === messages.en.cancel)!
+        .props.onClick();
+      await flush();
+      assert.deepEqual({ ...calls.at(-1)?.body }, { planId: otherPlan.id });
+      assert.deepEqual(
+        calls.map((c) => c.path),
+        [
+          "wol/send-result",
+          "wol/unknown-acknowledge",
+          "wol/send-preview",
+          "cancel",
+        ],
+      );
+      assert.equal(v.props.state.jobs[0].status, "unknown");
+    },
+  );
 }
 
 test("WoL rejected unrelated preview leaves the acknowledged MAC available for explicit review", async () => {
@@ -1489,7 +1566,9 @@ test("WoL rejected unrelated preview leaves the acknowledged MAC available for e
       throw new Error("wol_ack_required");
   });
   v.props.state.services.push({
-    ...plan().after, name: "other", wol: { ...config, mac: "02:11:22:33:44:66" },
+    ...plan().after,
+    name: "other",
+    wol: { ...config, mac: "02:11:22:33:44:66" },
   });
   v.props.state.jobs = [job("unknown", "interrupted")];
   await flush();
@@ -1500,10 +1579,16 @@ test("WoL rejected unrelated preview leaves the acknowledged MAC available for e
   await h.id("wol-send-other").props.onClick();
   await flush();
   assert.deepEqual({ ...calls.at(-1)?.body }, { name: "other" });
-  assert.equal(h.nodes().some((n) => n.props.id === "wol-review"), false);
+  assert.equal(
+    h.nodes().some((n) => n.props.id === "wol-review"),
+    false,
+  );
   await h.id("wol-send-synthetic").props.onClick();
   await flush();
-  assert.deepEqual({ ...calls.at(-1)?.body }, { name: "synthetic", acknowledgmentId: "e".repeat(48) });
+  assert.deepEqual(
+    { ...calls.at(-1)?.body },
+    { name: "synthetic", acknowledgmentId: "e".repeat(48) },
+  );
   assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 0);
 });
 

@@ -244,7 +244,10 @@ test("named pane reviews exact A/B, performs one scoped revoke and rejects an ol
       confirm: true,
     });
     assert.equal(posts.length, 3);
-    assert.match(h.read("pane"), /A\s*·\s*files\.frp\.test\s*·\s*Retirement saved/);
+    assert.match(
+      h.read("pane"),
+      /A\s*·\s*files\.frp\.test\s*·\s*Retirement saved/,
+    );
     assert.match(
       h.read("pane"),
       /B\s*·\s*photos\.frp\.test\s*·\s*Worker running/,
@@ -405,8 +408,13 @@ test("a matching partial durable receipt remains manually unresolved after a reo
     v.services[0].revision = "";
     v.services[1].revision = "3".repeat(32);
     return Response.json({
-      status: "unconfirmed", slot: "a", host: preview.host, durable: true,
-      drained: false, workerStopped: false, sameSiblingObserved: false,
+      status: "unconfirmed",
+      slot: "a",
+      host: preview.host,
+      durable: true,
+      drained: false,
+      workerStopped: false,
+      sameSiblingObserved: false,
     });
   });
   try {
@@ -431,7 +439,10 @@ test("a matching partial durable receipt remains manually unresolved after a reo
       h.read("pane"),
       /A\s*·\s*files\.frp\.test\s*·\s*Retirement saved; old connections not verified by status/,
     );
-    assert.match(h.read("pane"), /B\s*·\s*photos\.frp\.test\s*·\s*Worker running/);
+    assert.match(
+      h.read("pane"),
+      /B\s*·\s*photos\.frp\.test\s*·\s*Worker running/,
+    );
     assert.doesNotMatch(h.read("pane"), /Durably retired|Stop (all|relay)/i);
   } finally {
     h.unmount();
@@ -443,9 +454,21 @@ test("named retirement explains the unavailable prerequisite without dispatching
     ["zh-Hans", "A 和 B 的进程都在运行", "整体停止不是替代"],
     ["zh-Hant", "A 和 B 的程序都在執行", "整體停止不能替代"],
     ["lzh-Hant", "A、B 兩程序皆行", "盡止舊中繼，非此事之替"],
-    ["en", "Both A and B workers must be running", "entire old relay is a different action"],
-    ["fr", "Les processus A et B doivent être actifs", "ancien relais entier est une autre action"],
-    ["eo", "procezoj A kaj B devas funkcii", "tutan malnovan relajson estas alia ago"],
+    [
+      "en",
+      "Both A and B workers must be running",
+      "entire old relay is a different action",
+    ],
+    [
+      "fr",
+      "Les processus A et B doivent être actifs",
+      "ancien relais entier est une autre action",
+    ],
+    [
+      "eo",
+      "procezoj A kaj B devas funkcii",
+      "tutan malnovan relajson estas alia ago",
+    ],
   ] as const) {
     await t.test(locale, async () => {
       const v = fixture();
@@ -510,7 +533,10 @@ test("named durable retirement fences conflicting reads without pinning the sibl
         await h.click("preview-" + slot);
         await h.click("confirm");
         await h.click("refresh");
-        assert.match(h.read("receipt"), complete ? /Durably retired/ : /Retirement was saved/);
+        assert.match(
+          h.read("receipt"),
+          complete ? /Durably retired/ : /Retirement was saved/,
+        );
         assert.equal(Boolean(h.get("start-" + slot)), false);
         assert.equal(Boolean(h.get("ack")), false);
         h.unmount();

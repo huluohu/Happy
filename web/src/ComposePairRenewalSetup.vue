@@ -177,7 +177,8 @@ const review = ref<Review & ReviewWindow>();
 function remaining(shown: Review & ReviewWindow) {
   const wall = Date.now() - shown.wall;
   const mono = performance.now() - shown.mono;
-  if (wall < 0 || mono < 0 || !Number.isFinite(Date.parse(shown.expires))) return 0;
+  if (wall < 0 || mono < 0 || !Number.isFinite(Date.parse(shown.expires)))
+    return 0;
   return 180_000 - Math.max(wall, mono);
 }
 watch(review, (shown, _, cleanup) => {
@@ -207,7 +208,9 @@ const renewalDays = ref<number | string>("");
 const grantCopy = computed(() => renewalGrantCopy[props.locale]);
 const file = ref<HTMLInputElement>();
 let epoch = 0;
-let pending: { install: boolean; sent: boolean; interrupted: boolean } | undefined;
+let pending:
+  | { install: boolean; sent: boolean; interrupted: boolean }
+  | undefined;
 function forget() {
   ++epoch;
   pending = undefined;
@@ -238,21 +241,34 @@ function reviewedAction(action: "install" | "cancel") {
   };
 }
 async function run(action?: "preview" | "install" | "cancel") {
-  if (!props.active || !props.authority || busy.value || (action && props.blocked)) return;
+  if (
+    !props.active ||
+    !props.authority ||
+    busy.value ||
+    (action && props.blocked)
+  )
+    return;
   if (action && setup.value?.phase !== "ready") return;
   const checkingUnknown = !action && setup.value?.phase === "unknown";
   const stamp = ++epoch;
   busy.value = true;
   if (setup.value) problem.value = false;
   const authority = props.authority;
-  const request = { install: action === "install", sent: false, interrupted: false };
+  const request = {
+    install: action === "install",
+    sent: false,
+    interrupted: false,
+  };
   if (action) {
     pending = request;
     notSubmitted.value = false;
   }
-  const attached = () => stamp === epoch && props.active && authority === props.authority;
-  const current = () => attached() && (!action || (!request.interrupted && !props.blocked));
-  const shown = action === "install" || action === "cancel" ? review.value : undefined;
+  const attached = () =>
+    stamp === epoch && props.active && authority === props.authority;
+  const current = () =>
+    attached() && (!action || (!request.interrupted && !props.blocked));
+  const shown =
+    action === "install" || action === "cancel" ? review.value : undefined;
   try {
     let body: Record<string, unknown> | undefined;
     const started: ReviewWindow = { wall: 0, mono: 0 };
@@ -271,7 +287,9 @@ async function run(action?: "preview" | "install" | "cancel") {
               issuerSubnet: subnet.value.trim(),
               accountURL: account.value.trim(),
               profileJSON: await source.text(),
-              ...(renewalDays.value && Number(renewalDays.value) ? { renewalDays: Number(renewalDays.value) } : {}),
+              ...(renewalDays.value && Number(renewalDays.value)
+                ? { renewalDays: Number(renewalDays.value) }
+                : {}),
             }),
       };
       if (!current()) return;
@@ -286,18 +304,15 @@ async function run(action?: "preview" | "install" | "cancel") {
       review.value = undefined;
     }
     const dispatchable = () => current() && (!shown || remaining(shown) > 0);
-    const value = await authenticationTransaction(
-      () => {
-        if (!dispatchable()) throw new Error("review_not_current");
-        if (action === "preview") {
-          started.wall = Date.now();
-          started.mono = performance.now();
-        }
-        request.sent = true;
-        return api<Setup>(path, body);
-      },
-      dispatchable,
-    );
+    const value = await authenticationTransaction(() => {
+      if (!dispatchable()) throw new Error("review_not_current");
+      if (action === "preview") {
+        started.wall = Date.now();
+        started.mono = performance.now();
+      }
+      request.sent = true;
+      return api<Setup>(path, body);
+    }, dispatchable);
     if (!current()) return;
     if (!request.sent) {
       if (request.install) notSubmitted.value = true;
@@ -305,16 +320,24 @@ async function run(action?: "preview" | "install" | "cancel") {
     }
     // A disabled or unreachable provider cannot establish what happened to
     // an earlier save. Only a current setup status can reopen the editor.
-    if (checkingUnknown &&
-        (Object.keys(value).length !== 1 ||
-         !["ready", "configured", "unknown"].includes(value.phase)))
+    if (
+      checkingUnknown &&
+      (Object.keys(value).length !== 1 ||
+        !["ready", "configured", "unknown"].includes(value.phase))
+    )
       throw Error("setup_unconfirmed");
     if (request.install && value.phase !== "configured")
       throw Error("setup_unconfirmed");
     problem.value = false;
     setup.value = { phase: value.phase };
-    review.value = action === "preview" && value.review ? { ...value.review, ...started } : undefined;
-    if (value.phase === "configured" && (action === "install" || checkingUnknown)) {
+    review.value =
+      action === "preview" && value.review
+        ? { ...value.review, ...started }
+        : undefined;
+    if (
+      value.phase === "configured" &&
+      (action === "install" || checkingUnknown)
+    ) {
       account.value = "";
       emit("configured");
     }
@@ -324,7 +347,8 @@ async function run(action?: "preview" | "install" | "cancel") {
       emit("unauthorized");
       return;
     }
-    if (action === "cancel" && !request.sent && shown && remaining(shown) <= 0) return;
+    if (action === "cancel" && !request.sent && shown && remaining(shown) <= 0)
+      return;
     if (request.install) {
       if (request.sent) unresolvedSave();
       else {
@@ -345,7 +369,9 @@ watch(
   ([active, authority], [, previous]) => {
     // Only retain the need for a manual status check in this same session.
     // Drop the preview, profile inputs and any late completion on every exit.
-    const unresolved = authority && authority === previous &&
+    const unresolved =
+      authority &&
+      authority === previous &&
       (setup.value?.phase === "unknown" || (pending?.install && pending.sent));
     forget();
     if (unresolved) setup.value = { phase: "unknown" };
@@ -373,13 +399,23 @@ onUnmounted(forget);
 
 <template>
   <section
-    v-if="active && ((!setup && problem) || setup?.phase === 'ready' || setup?.phase === 'unknown')"
+    v-if="
+      active &&
+      ((!setup && problem) ||
+        setup?.phase === 'ready' ||
+        setup?.phase === 'unknown')
+    "
     aria-labelledby="compose-pair-heading"
   >
     <h3 id="compose-pair-heading">{{ t[0] }}</h3>
     <template v-if="!setup || setup.phase === 'unknown'">
       <p v-if="setup" role="status">{{ t[12] }}</p>
-      <button id="compose-renewal-status-refresh" type="button" :disabled="busy || !active" @click="run()">
+      <button
+        id="compose-renewal-status-refresh"
+        type="button"
+        :disabled="busy || !active"
+        @click="run()"
+      >
         {{ messages[locale].refresh }}
       </button>
     </template>
@@ -430,9 +466,19 @@ onUnmounted(forget);
           /></label>
           <label v-if="!receiverMode" for="compose-renewal-days">
             {{ grantCopy[0] }}
-            <input id="compose-renewal-days" v-model.number="renewalDays" type="number" min="0" max="730" step="1" aria-describedby="compose-renewal-duration-hint" />
+            <input
+              id="compose-renewal-days"
+              v-model.number="renewalDays"
+              type="number"
+              min="0"
+              max="730"
+              step="1"
+              aria-describedby="compose-renewal-duration-hint"
+            />
           </label>
-          <small v-if="!receiverMode" id="compose-renewal-duration-hint">{{ grantCopy[1] }}</small>
+          <small v-if="!receiverMode" id="compose-renewal-duration-hint">{{
+            grantCopy[1]
+          }}</small>
           <button type="submit">{{ t[8] }}</button>
         </fieldset>
       </form>
@@ -457,10 +503,15 @@ onUnmounted(forget);
           {{ grantCopy[2] }}: <bdi>{{ review.maxRenewals }}</bdi>
           <template v-if="review.grantExpires">
             · {{ grantCopy[3] }}:
-            <time :datetime="review.grantExpires">{{ new Date(review.grantExpires).toLocaleString() }}</time>
+            <time :datetime="review.grantExpires">{{
+              new Date(review.grantExpires).toLocaleString()
+            }}</time>
           </template>
         </p>
-        <button :disabled="blocked || busy" :onClick="reviewedAction('install')">
+        <button
+          :disabled="blocked || busy"
+          :onClick="reviewedAction('install')"
+        >
           {{ t[9] }}
         </button>
         <button :disabled="blocked || busy" :onClick="reviewedAction('cancel')">

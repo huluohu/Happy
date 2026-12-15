@@ -154,8 +154,7 @@ export const dockerMessages: Record<Locale, Copy> = {
     cancel: "取消等待步驟",
   },
   "lzh-Hant": {
-    ledgerFull:
-      "Docker 操作之錄已滿。仍可察容器、核回執，惟不可於此啟停。",
+    ledgerFull: "Docker 操作之錄已滿。仍可察容器、核回執，惟不可於此啟停。",
     resourceRead: "取用量一次",
     resourceTitle: "用量之錄",
     resourceUsage: "憶體原用量（位元組）",

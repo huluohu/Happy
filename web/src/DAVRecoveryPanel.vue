@@ -645,7 +645,11 @@ async function verifyTarget() {
       {{ labels.restoreDone }}
     </p>
     <div v-if="comparison">
-      <p v-if="uncertain && !busy" role="alert" data-testid="dav-restore-unknown">
+      <p
+        v-if="uncertain && !busy"
+        role="alert"
+        data-testid="dav-restore-unknown"
+      >
         {{ labels.restoreUnknown }}
         <bdi class="technical-wrap">{{ uncertain.reviewed.sourceId }}</bdi> /
         <bdi class="technical-wrap">{{

@@ -136,9 +136,11 @@ for (const outcome of [
       let observed: any;
       let replacement: any;
       let retained: any;
-      let queue = false, entered = 0;
+      let queue = false,
+        entered = 0;
       const lock = Promise.withResolvers<void>();
-      const cancelled = outcome === "left-before-dispatch" || outcome === "lock-unavailable";
+      const cancelled =
+        outcome === "left-before-dispatch" || outcome === "lock-unavailable";
       const queued = cancelled || outcome === "lost";
       t.mock.method(globalThis, "fetch", async (url, init) => {
         const action = String(url).split("/").pop()!;
@@ -160,27 +162,40 @@ for (const outcome of [
           const body = JSON.parse(String(init?.body));
           observed = { saved, body };
           if (outcome === "lost") throw Error("lost");
-          if (outcome.endsWith("new-key") || outcome.endsWith("other-session")) {
+          if (
+            outcome.endsWith("new-key") ||
+            outcome.endsWith("other-session")
+          ) {
             replacement = {
               ...saved,
-              key: outcome.endsWith("new-key") ? "other-pending-key" : saved.key,
+              key: outcome.endsWith("new-key")
+                ? "other-pending-key"
+                : saved.key,
               context: {
                 ...saved.context,
-                session:
-                  outcome.endsWith("other-session")
-                    ? "f".repeat(64)
-                    : saved.context.session,
+                session: outcome.endsWith("other-session")
+                  ? "f".repeat(64)
+                  : saved.context.session,
               },
             };
             retained.value = { [state.ownerStamp]: replacement };
           }
-          const missing = outcome === "plan_missing" || outcome.startsWith("missing-");
-          status = missing ? (outcome === "missing-wrong-status" ? 409 : 400)
-            : outcome === "wrong-status" || outcome === "wrong-fence-status" ? 503 : 409;
+          const missing =
+            outcome === "plan_missing" || outcome.startsWith("missing-");
+          status = missing
+            ? outcome === "missing-wrong-status"
+              ? 409
+              : 400
+            : outcome === "wrong-status" || outcome === "wrong-fence-status"
+              ? 503
+              : 409;
           raw = {
-            code:
-              missing ? "plan_missing" : outcome === "other-409" ? "outcome_unknown"
-                : outcome.startsWith("fenced-") || outcome === "wrong-fence-status" ||
+            code: missing
+              ? "plan_missing"
+              : outcome === "other-409"
+                ? "outcome_unknown"
+                : outcome.startsWith("fenced-") ||
+                    outcome === "wrong-fence-status" ||
                     outcome === "cloudflare_dns_unknown_fenced"
                   ? "cloudflare_dns_unknown_fenced"
                   : "approval_stale",
@@ -209,7 +224,8 @@ for (const outcome of [
                     if (queue) {
                       entered++;
                       await lock.promise;
-                      if (outcome === "lock-unavailable") throw Error("no lock");
+                      if (outcome === "lock-unavailable")
+                        throw Error("no lock");
                     }
                     return enter();
                   },
@@ -254,7 +270,9 @@ for (const outcome of [
       if (queued) {
         await flush();
         const premature = !!retained.value[state.ownerStamp];
-        const phantom = h.nodes().some((n) => n.props.id === "cf-operation-recover");
+        const phantom = h
+          .nodes()
+          .some((n) => n.props.id === "cf-operation-recover");
         if (outcome === "left-before-dispatch") {
           view.navigate("overview");
           await flush();
@@ -274,10 +292,17 @@ for (const outcome of [
         await flush();
         assert.deepEqual(calls, ["descriptor", "preview"]);
         assert.ok(!retained.value[state.ownerStamp]);
-        assert.ok(h.nodes().every((n) => n.props.id !== "cf-operation-recover"));
+        assert.ok(
+          h.nodes().every((n) => n.props.id !== "cf-operation-recover"),
+        );
         await prepare();
         assert.ok(h.id("cf-operation-review"));
-        assert.deepEqual(calls, ["descriptor", "preview", "descriptor", "preview"]);
+        assert.deepEqual(calls, [
+          "descriptor",
+          "preview",
+          "descriptor",
+          "preview",
+        ]);
         return;
       }
       assert.equal(observed.saved.key, observed.body.key);
@@ -292,7 +317,11 @@ for (const outcome of [
         .nodes()
         .some((n) => n.props.id === "cf-operation-recover");
       assert.deepEqual(calls, ["descriptor", "preview", "execute"]);
-      if (outcome === "approval_stale" || outcome === "cloudflare_dns_unknown_fenced" || outcome === "plan_missing") {
+      if (
+        outcome === "approval_stale" ||
+        outcome === "cloudflare_dns_unknown_fenced" ||
+        outcome === "plan_missing"
+      ) {
         assert.equal(recover, false);
         assert.equal(retained.value[state.ownerStamp], undefined);
         await prepare();

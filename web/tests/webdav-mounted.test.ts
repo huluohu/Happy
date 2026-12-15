@@ -864,44 +864,55 @@ test("WebDAV stop cannot target another retained resource and a blocked read ret
   assert.ok(!x.calls.some((c) => c.path.startsWith("http/auth/")));
 });
 
-for (const change of ["blocked", "inactive", "stale", "version", "owner", "write hold"] as const) {
-  test("WebDAV keeps an interrupted initialization unsent after " + change, async (t) => {
-    const { host, view, calls, recoveries, queueNext } = await setup();
-    t.after(() => view.app.unmount());
-    await set(host.id("webdav-init-service"), "private-dav");
-    await set(host.id("webdav-init-users"), "alice");
-    await submit(host, "webdav-init-preview");
-    const gate = Promise.withResolvers<void>();
-    queueNext(gate.promise);
-    const pending = click(confirmation(host));
-    await flush();
-    const update = (hold: boolean) => {
-      if (change === "blocked") view.props.blocked = hold;
-      if (change === "inactive") view.props.active = !hold;
-      if (change === "stale") view.props.readStatus = hold ? "stale" : "current";
-      if (change === "version")
-        view.props.state = { ...state, version: hold ? 1 : 0 };
-      if (change === "write hold")
-        view.props.state = { ...state, writeBlocked: hold };
-      if (change === "owner")
-        view.props.state = { ...state, canManageAccounts: !hold };
-    };
-    update(true);
-    await flush();
-    update(false);
-    await flush();
-    gate.resolve();
-    await pending;
-    await flush();
-    assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 0);
-    assert.equal(recoveries.flat().length, 0);
-    assert.ok(!host.nodes().some((n) => n.props.id === "webdav-review"));
-    await submit(host, "webdav-init-preview");
-    await click(confirmation(host));
-    assert.equal(calls.filter((c) => c.path.endsWith("/preview")).length, 2);
-    assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 1);
-    assert.equal(calls.filter((c) => c.path.endsWith("/receipt")).length, 1);
-  });
+for (const change of [
+  "blocked",
+  "inactive",
+  "stale",
+  "version",
+  "owner",
+  "write hold",
+] as const) {
+  test(
+    "WebDAV keeps an interrupted initialization unsent after " + change,
+    async (t) => {
+      const { host, view, calls, recoveries, queueNext } = await setup();
+      t.after(() => view.app.unmount());
+      await set(host.id("webdav-init-service"), "private-dav");
+      await set(host.id("webdav-init-users"), "alice");
+      await submit(host, "webdav-init-preview");
+      const gate = Promise.withResolvers<void>();
+      queueNext(gate.promise);
+      const pending = click(confirmation(host));
+      await flush();
+      const update = (hold: boolean) => {
+        if (change === "blocked") view.props.blocked = hold;
+        if (change === "inactive") view.props.active = !hold;
+        if (change === "stale")
+          view.props.readStatus = hold ? "stale" : "current";
+        if (change === "version")
+          view.props.state = { ...state, version: hold ? 1 : 0 };
+        if (change === "write hold")
+          view.props.state = { ...state, writeBlocked: hold };
+        if (change === "owner")
+          view.props.state = { ...state, canManageAccounts: !hold };
+      };
+      update(true);
+      await flush();
+      update(false);
+      await flush();
+      gate.resolve();
+      await pending;
+      await flush();
+      assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 0);
+      assert.equal(recoveries.flat().length, 0);
+      assert.ok(!host.nodes().some((n) => n.props.id === "webdav-review"));
+      await submit(host, "webdav-init-preview");
+      await click(confirmation(host));
+      assert.equal(calls.filter((c) => c.path.endsWith("/preview")).length, 2);
+      assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 1);
+      assert.equal(calls.filter((c) => c.path.endsWith("/receipt")).length, 1);
+    },
+  );
 }
 
 test("WebDAV retires a displayed initialization before confirmation on a brief hold", async (t) => {
@@ -1060,7 +1071,10 @@ for (const enabled of [false, true]) {
     assert.ok(
       !x.host.nodes().some((n) => n.props.id === "business-auth-local-review"),
     );
-    assert.equal(x.calls.filter((c) => c.path === "http/auth/discard").length, 0);
+    assert.equal(
+      x.calls.filter((c) => c.path === "http/auth/discard").length,
+      0,
+    );
     assert.ok(x.host.id("webdav-config-preview"));
     if (enabled) assert.equal(x.host.id("business-auth-password").value, "");
   });

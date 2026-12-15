@@ -3562,7 +3562,12 @@ const rows = {
     "Antaŭaŭskultado kaj fontoj restas eksplicita RFC1918 IPv4. HTTP-fontoj uzas aprobitan nomadresaron aŭ laŭvortan IP de elektitaj familioj, kun aparta IPv6-limo. Antaŭvido ne kontaktas privatajn celojn; kontrolo sekvas aprobon.",
   ],
   reviewSourceCIDRs: [
-    "允许的来源网段", "允許的來源網段", "許入之源網", "Allowed source CIDRs", "CIDR sources autorisés", "Permesataj fontaj CIDR-oj",
+    "允许的来源网段",
+    "允許的來源網段",
+    "許入之源網",
+    "Allowed source CIDRs",
+    "CIDR sources autorisés",
+    "Permesataj fontaj CIDR-oj",
   ],
   reviewAddedSources: [
     "该规则在此监听端点新增允许的来源 IPv4 地址数",

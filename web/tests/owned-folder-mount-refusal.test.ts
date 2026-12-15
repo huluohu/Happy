@@ -280,55 +280,98 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
 });
 
 test("a verified read-only enrolled location suppresses first-use commands after disconnection", async (t) => {
-  for (const scenario of ["verified", "wrong-status", "code-only", "message-only", "late"] as const) {
+  for (const scenario of [
+    "verified",
+    "wrong-status",
+    "code-only",
+    "message-only",
+    "late",
+  ] as const) {
     await t.test(scenario, async (sub) => {
       const session = "7".repeat(64);
       setExpectedSession(session);
       let first = true;
       let release: (() => void) | undefined;
       const reports: string[] = [];
-      const fetchCalls = sub.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
-        assert.equal(path, "/api/files/folders?parent=root");
-        assert.equal(init.method, "GET");
-        const code = first ? "files_storage_read_only" : "files_storage_unavailable";
-        const status = first && scenario === "wrong-status" ? 409 : 503;
-        first = false;
-        if (scenario === "late" && code === "files_storage_read_only") {
-          await new Promise<void>((resolve) => { release = resolve; });
-        }
-        return new Response(JSON.stringify({ code }), {
-          status, headers: { "Content-Type": "application/json" },
-        });
-      });
-      const host = harness(async () => { throw Error("unexpected generic API call"); }, undefined, {
-        api: { APIError },
-        imports: {
-          "./file-browser-model.ts": fileModel,
-          "./owned-folders-model.ts": folderModel,
-          "./owned-folders-locales.ts": folderCopy,
-          "./owned-mounted-media-locales.ts": mediaCopy,
-          "./download-artifact.ts": artifact,
+      const fetchCalls = sub.mock.method(
+        globalThis,
+        "fetch",
+        async (path: string, init: RequestInit) => {
+          assert.equal(path, "/api/files/folders?parent=root");
+          assert.equal(init.method, "GET");
+          const code = first
+            ? "files_storage_read_only"
+            : "files_storage_unavailable";
+          const status = first && scenario === "wrong-status" ? 409 : 503;
+          first = false;
+          if (scenario === "late" && code === "files_storage_read_only") {
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+          }
+          return new Response(JSON.stringify({ code }), {
+            status,
+            headers: { "Content-Type": "application/json" },
+          });
         },
-      });
-      const noWrite = () => { throw Error("unexpected write"); };
+      );
+      const host = harness(
+        async () => {
+          throw Error("unexpected generic API call");
+        },
+        undefined,
+        {
+          api: { APIError },
+          imports: {
+            "./file-browser-model.ts": fileModel,
+            "./owned-folders-model.ts": folderModel,
+            "./owned-folders-locales.ts": folderCopy,
+            "./owned-mounted-media-locales.ts": mediaCopy,
+            "./download-artifact.ts": artifact,
+          },
+        },
+      );
+      const noWrite = () => {
+        throw Error("unexpected write");
+      };
       const mount = host.mount("OwnedFoldersPane.vue", {
-        locale: "en", scope: "owner-visit-1", canCreate: true, librarySeen: false,
+        locale: "en",
+        scope: "owner-visit-1",
+        canCreate: true,
+        librarySeen: false,
         onLibrarySeen: (scope: string) => reports.push(scope),
-        create: noWrite, move: noWrite, moveFile: noWrite, renameFolder: noWrite, renameFile: noWrite,
-        upload: noWrite, download: noWrite,
+        create: noWrite,
+        move: noWrite,
+        moveFile: noWrite,
+        renameFolder: noWrite,
+        renameFile: noWrite,
+        upload: noWrite,
+        download: noWrite,
         list: (id: string, _scope: string, signal: AbortSignal) => {
-          if (first && (scenario === "message-only" || scenario === "code-only")) {
+          if (
+            first &&
+            (scenario === "message-only" || scenario === "code-only")
+          ) {
             first = false;
-            return Promise.reject(scenario === "message-only" ? new Error("files_storage_read_only")
-              : { code: "files_storage_read_only" });
+            return Promise.reject(
+              scenario === "message-only"
+                ? new Error("files_storage_read_only")
+                : { code: "files_storage_read_only" },
+            );
           }
           return ownedFoldersList(id, session, signal);
         },
       });
-      sub.after(() => { mount.app.unmount(); setExpectedSession(""); });
-      const { open, refresh, close, storageUnavailable } = folderCopy.ownedFolderCopy.en;
+      sub.after(() => {
+        mount.app.unmount();
+        setExpectedSession("");
+      });
+      const { open, refresh, close, storageUnavailable } =
+        folderCopy.ownedFolderCopy.en;
       const button = (name: string) => {
-        const candidate = host.nodes().find((n) => n.type === "button" && n.text === name);
+        const candidate = host
+          .nodes()
+          .find((n) => n.type === "button" && n.text === name);
         assert.ok(candidate, name);
         return candidate;
       };
@@ -345,12 +388,27 @@ test("a verified read-only enrolled location suppresses first-use commands after
         await initial;
         await click(button(refresh));
       }
-      assert.ok(host.nodes().some((n) => n.props.role === "status" && n.text === storageUnavailable));
-      const firstUse = () => host.nodes().find((n) => n.props.id === "owned-folder-new-library");
+      assert.ok(
+        host
+          .nodes()
+          .some(
+            (n) => n.props.role === "status" && n.text === storageUnavailable,
+          ),
+      );
+      const firstUse = () =>
+        host.nodes().find((n) => n.props.id === "owned-folder-new-library");
       const verified = scenario === "verified";
-      assert.equal(!!firstUse(), !verified, "only original scoped evidence rules out first use");
+      assert.equal(
+        !!firstUse(),
+        !verified,
+        "only original scoped evidence rules out first use",
+      );
       assert.deepEqual(reports, verified ? ["owner-visit-1"] : []);
-      assert.ok(!host.nodes().some((n) => n.props.id === "owned-folder-local-setup-linux"));
+      assert.ok(
+        !host
+          .nodes()
+          .some((n) => n.props.id === "owned-folder-local-setup-linux"),
+      );
       if (verified) {
         await click(button(close));
         // Simulate App preserving only the existing boolean across its visit key.
@@ -359,9 +417,20 @@ test("a verified read-only enrolled location suppresses first-use commands after
         await flush();
         await click(button(open));
         assert.equal(firstUse(), undefined);
-        assert.ok(!host.nodes().some((n) => n.props.id === "owned-folder-local-setup-linux"));
+        assert.ok(
+          !host
+            .nodes()
+            .some((n) => n.props.id === "owned-folder-local-setup-linux"),
+        );
       }
-      assert.equal(fetchCalls.mock.callCount(), verified ? 3 : scenario === "message-only" || scenario === "code-only" ? 1 : 2);
+      assert.equal(
+        fetchCalls.mock.callCount(),
+        verified
+          ? 3
+          : scenario === "message-only" || scenario === "code-only"
+            ? 1
+            : 2,
+      );
     });
   }
 });

@@ -1434,101 +1434,135 @@ test("Rclone stop action belongs only to a currently verified running copy", asy
 });
 
 for (const mode of [
-  "exact", "catalog advanced", "catalog rollback", "state rollback",
-  "other owner", "new session", "new identity", "deactivated",
-  "absent", "store", "source", "blocked", "offline", "duplicate", "newer",
-  "different actor", "different run", "different time", "unqualified",
-  "changed during read", "owner during read", "newer after", "later regression",
+  "exact",
+  "catalog advanced",
+  "catalog rollback",
+  "state rollback",
+  "other owner",
+  "new session",
+  "new identity",
+  "deactivated",
+  "absent",
+  "store",
+  "source",
+  "blocked",
+  "offline",
+  "duplicate",
+  "newer",
+  "different actor",
+  "different run",
+  "different time",
+  "unqualified",
+  "changed during read",
+  "owner during read",
+  "newer after",
+  "later regression",
 ]) {
-  test("Rclone historical download after configuration refresh: " + mode, async (t) => {
-    const plan = await fixture();
-    const original = receipt(plan);
-    const newer = receipt(await fixture("b"));
-    const attempts: string[] = [];
-    const x = setup(t, {
-      jobs: [original],
-      download: async (job: typeof original) => {
-        attempts.push(job.id);
-        throw Error("controlled read boundary");
-      },
-    });
-    const history = () => x.h.nodes().find((n) => n.type === "li");
-    await until(() => !!history());
-    x.respond(async (action) => {
-      if (action === "capability") return structuredClone(capability);
-      if (action === "receipt") return original;
-      throw Error("unexpected request");
-    });
-    if (mode !== "unqualified") {
-      await click(history()!.children.find((n) => n.type === "button")!);
-      await until(() => x.has("rclone-download"));
-    }
-    const stale = x.has("rclone-download")
-      ? x.h.id("rclone-download").props.onClick
-      : undefined;
-    const props = x.v.props;
-    const load = props.loadFiles;
-    const next = await load();
-    const gate = Promise.withResolvers<unknown>();
-    let reads = 0;
-    props.loadFiles = async () => {
-      reads++;
-      return gate.promise;
-    };
-    if (mode === "absent") props.jobs = [];
-    if (mode === "duplicate") props.jobs = [original, original];
-    if (mode === "newer") props.jobs = [original, newer];
-    if (mode === "different actor") props.jobs = [{ ...original, actor: "actor-" + "7".repeat(24) }];
-    if (mode === "different time") props.jobs = [{ ...original, at: "2025-07-03T12:35:02Z" }];
-    if (mode === "different run") props.jobs = [{
-      ...original, rclone: { ...original.rclone, componentJobId: "c".repeat(32) },
-    }];
-    if (mode === "other owner") props.ownerStamp = "d".repeat(64);
-    if (mode === "new session") props.sessionStamp = "e".repeat(64);
-    if (mode === "new identity") props.identityVersion++;
-    if (mode === "deactivated") props.active = false;
-    props.version = mode === "state rollback" ? 1 : 3;
-    await flush();
-    assert.ok(!x.has("rclone-download"));
-    await stale?.();
-    if (mode !== "deactivated") await until(() => reads === 1);
-    if (mode === "changed during read") props.jobs = [original, newer];
-    if (mode === "owner during read") props.ownerStamp = "d".repeat(64);
-    if (mode === "store") next.storeId = "fs-" + "d".repeat(32);
-    if (mode === "source") next.items = [{ ...file, revision: 2 }];
-    if (mode === "catalog advanced") next.version++;
-    if (mode === "catalog rollback") next.version--;
-    if (mode === "blocked") next.blocked = true;
-    if (mode === "offline") gate.reject(Error("no catalog"));
-    else gate.resolve(next);
-    await flush();
-    await until(() => !x.h.id("rclone-refresh").props.disabled || !props.active);
-    const keep = ["exact", "catalog advanced", "newer after", "later regression"].includes(mode);
-    await stale?.();
-    assert.deepEqual(attempts, []);
-    assert.equal(x.has("rclone-download"), keep);
-    if (mode === "newer after" || mode === "later regression") {
-      const earlier = x.h.id("rclone-download").props.onClick;
-      if (mode === "newer after") props.jobs = [original, newer];
-      else {
-        props.loadFiles = async () => ({ ...next, version: 0 });
-        await click(x.h.id("rclone-refresh"));
+  test(
+    "Rclone historical download after configuration refresh: " + mode,
+    async (t) => {
+      const plan = await fixture();
+      const original = receipt(plan);
+      const newer = receipt(await fixture("b"));
+      const attempts: string[] = [];
+      const x = setup(t, {
+        jobs: [original],
+        download: async (job: typeof original) => {
+          attempts.push(job.id);
+          throw Error("controlled read boundary");
+        },
+      });
+      const history = () => x.h.nodes().find((n) => n.type === "li");
+      await until(() => !!history());
+      x.respond(async (action) => {
+        if (action === "capability") return structuredClone(capability);
+        if (action === "receipt") return original;
+        throw Error("unexpected request");
+      });
+      if (mode !== "unqualified") {
+        await click(history()!.children.find((n) => n.type === "button")!);
+        await until(() => x.has("rclone-download"));
       }
+      const stale = x.has("rclone-download")
+        ? x.h.id("rclone-download").props.onClick
+        : undefined;
+      const props = x.v.props;
+      const load = props.loadFiles;
+      const next = await load();
+      const gate = Promise.withResolvers<unknown>();
+      let reads = 0;
+      props.loadFiles = async () => {
+        reads++;
+        return gate.promise;
+      };
+      if (mode === "absent") props.jobs = [];
+      if (mode === "duplicate") props.jobs = [original, original];
+      if (mode === "newer") props.jobs = [original, newer];
+      if (mode === "different actor")
+        props.jobs = [{ ...original, actor: "actor-" + "7".repeat(24) }];
+      if (mode === "different time")
+        props.jobs = [{ ...original, at: "2025-07-03T12:35:02Z" }];
+      if (mode === "different run")
+        props.jobs = [
+          {
+            ...original,
+            rclone: { ...original.rclone, componentJobId: "c".repeat(32) },
+          },
+        ];
+      if (mode === "other owner") props.ownerStamp = "d".repeat(64);
+      if (mode === "new session") props.sessionStamp = "e".repeat(64);
+      if (mode === "new identity") props.identityVersion++;
+      if (mode === "deactivated") props.active = false;
+      props.version = mode === "state rollback" ? 1 : 3;
       await flush();
-      await earlier();
-      assert.deepEqual(attempts, []);
       assert.ok(!x.has("rclone-download"));
-    } else if (keep) {
-      assert.match(text(x.h.id("rclone-job-status")), /verified/);
-      await click(x.h.id("rclone-download"));
-      assert.deepEqual(attempts, [original.id]);
-    }
-    assert.deepEqual(
-      x.calls.filter((c) => c.action !== "capability").map((c) => c.action),
-      mode === "unqualified" ? [] : ["receipt"],
-    );
-    assert.equal(x.settled.length, 0);
-  });
+      await stale?.();
+      if (mode !== "deactivated") await until(() => reads === 1);
+      if (mode === "changed during read") props.jobs = [original, newer];
+      if (mode === "owner during read") props.ownerStamp = "d".repeat(64);
+      if (mode === "store") next.storeId = "fs-" + "d".repeat(32);
+      if (mode === "source") next.items = [{ ...file, revision: 2 }];
+      if (mode === "catalog advanced") next.version++;
+      if (mode === "catalog rollback") next.version--;
+      if (mode === "blocked") next.blocked = true;
+      if (mode === "offline") gate.reject(Error("no catalog"));
+      else gate.resolve(next);
+      await flush();
+      await until(
+        () => !x.h.id("rclone-refresh").props.disabled || !props.active,
+      );
+      const keep = [
+        "exact",
+        "catalog advanced",
+        "newer after",
+        "later regression",
+      ].includes(mode);
+      await stale?.();
+      assert.deepEqual(attempts, []);
+      assert.equal(x.has("rclone-download"), keep);
+      if (mode === "newer after" || mode === "later regression") {
+        const earlier = x.h.id("rclone-download").props.onClick;
+        if (mode === "newer after") props.jobs = [original, newer];
+        else {
+          props.loadFiles = async () => ({ ...next, version: 0 });
+          await click(x.h.id("rclone-refresh"));
+        }
+        await flush();
+        await earlier();
+        assert.deepEqual(attempts, []);
+        assert.ok(!x.has("rclone-download"));
+      } else if (keep) {
+        assert.match(text(x.h.id("rclone-job-status")), /verified/);
+        await click(x.h.id("rclone-download"));
+        assert.deepEqual(attempts, [original.id]);
+      }
+      assert.deepEqual(
+        x.calls.filter((c) => c.action !== "capability").map((c) => c.action),
+        mode === "unqualified" ? [] : ["receipt"],
+      );
+      assert.equal(x.settled.length, 0);
+    },
+  );
 }
 
 for (const other of [false, true]) {

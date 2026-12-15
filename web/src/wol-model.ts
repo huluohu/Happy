@@ -227,7 +227,10 @@ function equal(a: unknown, b: unknown): boolean {
     )
   );
 }
-export function sameWOLConfiguration(actual: unknown, expected: unknown): boolean {
+export function sameWOLConfiguration(
+  actual: unknown,
+  expected: unknown,
+): boolean {
   return (
     validSpec(actual) &&
     validSpec(expected) &&

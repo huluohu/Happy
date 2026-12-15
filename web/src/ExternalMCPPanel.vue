@@ -258,7 +258,10 @@ function statusObservation(op: AbortController) {
   const visit = statusVisit;
   const fence = reviewFence;
   return () =>
-    live(op) && visit === statusVisit && fence === reviewFence && !props.blocked;
+    live(op) &&
+    visit === statusVisit &&
+    fence === reviewFence &&
+    !props.blocked;
 }
 function finish(op: AbortController) {
   if (pending !== op) return;

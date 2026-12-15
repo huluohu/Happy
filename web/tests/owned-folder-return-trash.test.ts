@@ -98,19 +98,31 @@ for (const mode of [
           if (changed && mode === "changed parent")
             current.parent = "d-" + "1".repeat(32);
           if (changed && mode === "changed hash") item.sha256 = "e".repeat(64);
-          return Response.json({
-            current,
-            version,
-            generation:
-              version + Number(changed && mode === "changed generation"),
-            children: [],
-            [item.trashed ? "trash" : "items"]: [item],
-            ...(changed && mode === "changed profile"
-              ? {}
-              : { mountedMedia: "mounted-media-v1" }),
-          }, { headers: !changed && mode === "missing original" ? {} : {
-            "X-Happy-Folder-Observation": (changed && mode === "rotated grant" ? "c" : "b").repeat(64),
-          } });
+          return Response.json(
+            {
+              current,
+              version,
+              generation:
+                version + Number(changed && mode === "changed generation"),
+              children: [],
+              [item.trashed ? "trash" : "items"]: [item],
+              ...(changed && mode === "changed profile"
+                ? {}
+                : { mountedMedia: "mounted-media-v1" }),
+            },
+            {
+              headers:
+                !changed && mode === "missing original"
+                  ? {}
+                  : {
+                      "X-Happy-Folder-Observation": (changed &&
+                      mode === "rotated grant"
+                        ? "c"
+                        : "b"
+                      ).repeat(64),
+                    },
+            },
+          );
         }
         const body = JSON.parse(String(init.body));
         if (url === base + "/download") {
@@ -237,7 +249,8 @@ for (const mode of [
         pane.props.trashReadback = "available";
         await flush();
       }
-      if (mode === "hold" || mode === "new owner") assert.equal(status(), undefined);
+      if (mode === "hold" || mode === "new owner")
+        assert.equal(status(), undefined);
       await toggle();
       await submit({ preventDefault() {} });
       await flush();

@@ -178,38 +178,56 @@ test("a configuration revision cannot release a dispatched DDNS read-check revie
   const dueUTC = "2026-12-11T05:10:00.000000000Z";
   const id = "c".repeat(48);
   const review = {
-    id, dueUTC, service: cf.name,
+    id,
+    dueUTC,
+    service: cf.name,
     recordName: cf.cloudflareDNS.recordName,
     recordType: cf.cloudflareDNS.recordType,
   };
   const scheduled = {
-    service: cf.name, dueUTC, state: "scheduled_read_only", scheduleId: id,
-    address: "", recordContent: "", completedUTC: "",
+    service: cf.name,
+    dueUTC,
+    state: "scheduled_read_only",
+    scheduleId: id,
+    address: "",
+    recordContent: "",
+    completedUTC: "",
   };
   let finish: (x: unknown) => void = () => {};
   let enableSignal: AbortSignal | undefined;
   let reads = 0;
-  const h = harness(async (path, _body, signal) => {
-    paths.push(path);
-    if (path === "ddns/read-check/prepare") return review;
-    if (path === "ddns/read-check/enable") {
-      enableSignal = signal;
-      return new Promise((resolve) => { finish = resolve; });
-    }
-    if (path === "ddns/read-check/status") {
-      if (++reads === 1)
-        return { ...scheduled, scheduleId: "d".repeat(48) };
-      return scheduled;
-    }
-    assert.fail("unexpected request: " + path);
-  }, undefined, { components: ["./DDNSReadCheck.vue"] });
+  const h = harness(
+    async (path, _body, signal) => {
+      paths.push(path);
+      if (path === "ddns/read-check/prepare") return review;
+      if (path === "ddns/read-check/enable") {
+        enableSignal = signal;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      }
+      if (path === "ddns/read-check/status") {
+        if (++reads === 1) return { ...scheduled, scheduleId: "d".repeat(48) };
+        return scheduled;
+      }
+      assert.fail("unexpected request: " + path);
+    },
+    undefined,
+    { components: ["./DDNSReadCheck.vue"] },
+  );
   const m = h.mount("DDNSView.vue", {
     locale: "en",
     blocked: false,
     state: {
-      sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
-      version: 4, identityVersion: 2, services: [cf], jobs: [],
-      writeBlocked: false, canWrite: true, canManageAccounts: true,
+      sessionStamp: "a".repeat(64),
+      ownerStamp: "b".repeat(64),
+      version: 4,
+      identityVersion: 2,
+      services: [cf],
+      jobs: [],
+      writeBlocked: false,
+      canWrite: true,
+      canManageAccounts: true,
     },
   });
   t.after(() => m.app.unmount());
@@ -226,14 +244,28 @@ test("a configuration revision cannot release a dispatched DDNS read-check revie
   finish(scheduled);
   await flush();
   assert.equal(button("Schedule one read-only check")?.props.disabled, true);
-  assert.equal(button("Cancel scheduled check"), undefined, "late response is not presented as truth");
+  assert.equal(
+    button("Cancel scheduled check"),
+    undefined,
+    "late response is not presented as truth",
+  );
   await click(button("Check status")!);
-  assert.equal(button("Cancel scheduled check")?.props.disabled, true, "unrelated queue entry is not actionable");
+  assert.equal(
+    button("Cancel scheduled check")?.props.disabled,
+    true,
+    "unrelated queue entry is not actionable",
+  );
   await click(button("Check status")!);
-  assert.equal(button("Cancel scheduled check")?.props.disabled, false, "fresh exact status restores cancellation");
+  assert.equal(
+    button("Cancel scheduled check")?.props.disabled,
+    false,
+    "fresh exact status restores cancellation",
+  );
   assert.deepEqual(paths, [
-    "ddns/read-check/prepare", "ddns/read-check/enable",
-    "ddns/read-check/status", "ddns/read-check/status",
+    "ddns/read-check/prepare",
+    "ddns/read-check/enable",
+    "ddns/read-check/status",
+    "ddns/read-check/status",
   ]);
 });
 
@@ -399,9 +431,12 @@ test("a new IPv6-only fixture can be reviewed disabled without changing a saved 
   await flush();
   const field = (id: string) => h.nodes().find((n) => n.props.id === id);
   const submit = async () => {
-    await h.nodes().find((n) => n.type === "form")!.props.onSubmit({
-      preventDefault() {},
-    });
+    await h
+      .nodes()
+      .find((n) => n.type === "form")!
+      .props.onSubmit({
+        preventDefault() {},
+      });
     await flush();
   };
   await set(field("ddns-name")!, "new-v6");
@@ -619,111 +654,167 @@ test("a running check has no cancellation ID; an idle pass is not a running resu
 });
 
 for (const scenario of [
-  "expired", "old address", "different session", "different owner",
-  "different identity", "detached", "inactive", "header replaced", "conflict", "offline", "wrong code",
+  "expired",
+  "old address",
+  "different session",
+  "different owner",
+  "different identity",
+  "detached",
+  "inactive",
+  "header replaced",
+  "conflict",
+  "offline",
+  "wrong code",
 ]) {
-  test("one read-only DDNS row handles " + scenario + " without replay", async (t) => {
-    const state = {
-      sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
-      version: 4, identityVersion: 2, services: [cf], jobs: [],
-      writeBlocked: false, canWrite: true, canManageAccounts: true,
-    };
-    let current: typeof state | null = state, expired = 0;
-    const dueUTC = "2026-12-11T05:10:00.000000000Z";
-    const address = "203.0.113.17";
-    const paths: string[] = [];
-    const original = globalThis.fetch;
-    const pending = Promise.withResolvers<Response>();
-    setExpectedSession(state.sessionStamp);
-    globalThis.fetch = async (url) => {
-      paths.push(String(url));
-      if (paths.length === 1)
-        return Response.json(scenario === "old address" ? {
-          service: cf.name, state: "matches", address, recordContent: address,
-          dueUTC, completedUTC: dueUTC, scheduleId: "",
-        } : {
-          service: cf.name, id: "d".repeat(48), dueUTC,
-          recordName: cf.cloudflareDNS.recordName, recordType: "A",
-        });
-      if (paths.length === 3 && scenario === "inactive")
-        return Response.json({
-          service: cf.name, state: "idle", scheduleId: "", dueUTC: "",
-          address: "", recordContent: "", completedUTC: "",
-        });
-      if (scenario === "offline") throw Error("offline");
-      return pending.promise;
-    };
-    t.after(() => {
-      globalThis.fetch = original;
-      setExpectedSession("");
-    });
-    const h = harness(api, undefined, {
-      components: ["./DDNSReadCheck.vue"], api: { APIError },
-    });
-    const m = h.mount("DDNSView.vue", {
-      locale: "en", blocked: false, state, currentState: () => current,
-      onUnauthorized: () => { expired++; },
-    });
-    t.after(() => { if (scenario !== "detached") m.app.unmount(); });
-    const button = (label: string) =>
-      h.nodes().find((row) => row.type === "button" && row.text === label);
-    const observed = () => h.nodes().some((n) => n.text === address);
-    const start = "Schedule one read-only check", status = "Check status";
-    const confirm = "Confirm read-only check";
-    await flush();
-    const previous = scenario === "old address";
-    await click(button(previous ? status : start)!);
-    const stale = button(confirm);
-    if (previous) assert.ok(observed());
-    else assert.ok(stale);
-    const receiving = click(button(previous ? start : status)!);
-    await flush();
-    assert.equal(paths.length, 2);
-    if (scenario === "different session") {
-      current = { ...state, sessionStamp: "e".repeat(64) };
-      setExpectedSession(current.sessionStamp);
-      m.props.state = current;
-    }
-    if (scenario === "inactive") current = null;
-    if (scenario === "header replaced") setExpectedSession("c".repeat(64));
-    if (scenario === "different owner") current = { ...state, ownerStamp: "f".repeat(64) };
-    if (scenario === "different identity") current = { ...state, identityVersion: 3 };
-    if (scenario === "detached") m.app.unmount();
-    await flush();
-    pending.resolve(Response.json({
-      code: scenario === "wrong code" ? "unavailable" : "unauthorized",
-    }, { status: scenario === "conflict" ? 409 : 401 }));
-    await receiving;
-    await flush();
-    assert.equal(expired, scenario === "expired" || previous ? 1 : 0);
-    if (expired) {
-      assert.equal(observed(), false);
-      assert.ok(!button(confirm));
-      assert.equal(button(start)?.props.disabled, true);
-      await stale?.props.onClick();
-      await button(status)?.props.onClick();
-    }
-    if (scenario === "header replaced") {
-      assert.ok(!button(confirm));
-      await stale?.props.onClick();
-    }
-    if (scenario === "different session")
-      assert.equal(button(start)?.props.disabled, false);
-    if (["offline", "conflict", "wrong code"].includes(scenario))
-      assert.ok(h.nodes().some((n) => n.props.role === "alert"));
-    assert.deepEqual(paths, (previous ? ["status", "prepare"] : ["prepare", "status"])
-      .map((action) => "/api/ddns/read-check/" + action));
-    if (scenario === "inactive") {
-      current = state;
-      assert.ok(!button(confirm));
-      await stale?.props.onClick();
+  test(
+    "one read-only DDNS row handles " + scenario + " without replay",
+    async (t) => {
+      const state = {
+        sessionStamp: "a".repeat(64),
+        ownerStamp: "b".repeat(64),
+        version: 4,
+        identityVersion: 2,
+        services: [cf],
+        jobs: [],
+        writeBlocked: false,
+        canWrite: true,
+        canManageAccounts: true,
+      };
+      let current: typeof state | null = state,
+        expired = 0;
+      const dueUTC = "2026-12-11T05:10:00.000000000Z";
+      const address = "203.0.113.17";
+      const paths: string[] = [];
+      const original = globalThis.fetch;
+      const pending = Promise.withResolvers<Response>();
+      setExpectedSession(state.sessionStamp);
+      globalThis.fetch = async (url) => {
+        paths.push(String(url));
+        if (paths.length === 1)
+          return Response.json(
+            scenario === "old address"
+              ? {
+                  service: cf.name,
+                  state: "matches",
+                  address,
+                  recordContent: address,
+                  dueUTC,
+                  completedUTC: dueUTC,
+                  scheduleId: "",
+                }
+              : {
+                  service: cf.name,
+                  id: "d".repeat(48),
+                  dueUTC,
+                  recordName: cf.cloudflareDNS.recordName,
+                  recordType: "A",
+                },
+          );
+        if (paths.length === 3 && scenario === "inactive")
+          return Response.json({
+            service: cf.name,
+            state: "idle",
+            scheduleId: "",
+            dueUTC: "",
+            address: "",
+            recordContent: "",
+            completedUTC: "",
+          });
+        if (scenario === "offline") throw Error("offline");
+        return pending.promise;
+      };
+      t.after(() => {
+        globalThis.fetch = original;
+        setExpectedSession("");
+      });
+      const h = harness(api, undefined, {
+        components: ["./DDNSReadCheck.vue"],
+        api: { APIError },
+      });
+      const m = h.mount("DDNSView.vue", {
+        locale: "en",
+        blocked: false,
+        state,
+        currentState: () => current,
+        onUnauthorized: () => {
+          expired++;
+        },
+      });
+      t.after(() => {
+        if (scenario !== "detached") m.app.unmount();
+      });
+      const button = (label: string) =>
+        h.nodes().find((row) => row.type === "button" && row.text === label);
+      const observed = () => h.nodes().some((n) => n.text === address);
+      const start = "Schedule one read-only check",
+        status = "Check status";
+      const confirm = "Confirm read-only check";
+      await flush();
+      const previous = scenario === "old address";
+      await click(button(previous ? status : start)!);
+      const stale = button(confirm);
+      if (previous) assert.ok(observed());
+      else assert.ok(stale);
+      const receiving = click(button(previous ? start : status)!);
+      await flush();
       assert.equal(paths.length, 2);
-      assert.equal(button(start)?.props.disabled, true);
-      await click(button(status)!);
-      assert.equal(paths[2], "/api/ddns/read-check/status");
-      assert.equal(button(start)?.props.disabled, false);
-    }
-  });
+      if (scenario === "different session") {
+        current = { ...state, sessionStamp: "e".repeat(64) };
+        setExpectedSession(current.sessionStamp);
+        m.props.state = current;
+      }
+      if (scenario === "inactive") current = null;
+      if (scenario === "header replaced") setExpectedSession("c".repeat(64));
+      if (scenario === "different owner")
+        current = { ...state, ownerStamp: "f".repeat(64) };
+      if (scenario === "different identity")
+        current = { ...state, identityVersion: 3 };
+      if (scenario === "detached") m.app.unmount();
+      await flush();
+      pending.resolve(
+        Response.json(
+          {
+            code: scenario === "wrong code" ? "unavailable" : "unauthorized",
+          },
+          { status: scenario === "conflict" ? 409 : 401 },
+        ),
+      );
+      await receiving;
+      await flush();
+      assert.equal(expired, scenario === "expired" || previous ? 1 : 0);
+      if (expired) {
+        assert.equal(observed(), false);
+        assert.ok(!button(confirm));
+        assert.equal(button(start)?.props.disabled, true);
+        await stale?.props.onClick();
+        await button(status)?.props.onClick();
+      }
+      if (scenario === "header replaced") {
+        assert.ok(!button(confirm));
+        await stale?.props.onClick();
+      }
+      if (scenario === "different session")
+        assert.equal(button(start)?.props.disabled, false);
+      if (["offline", "conflict", "wrong code"].includes(scenario))
+        assert.ok(h.nodes().some((n) => n.props.role === "alert"));
+      assert.deepEqual(
+        paths,
+        (previous ? ["status", "prepare"] : ["prepare", "status"]).map(
+          (action) => "/api/ddns/read-check/" + action,
+        ),
+      );
+      if (scenario === "inactive") {
+        current = state;
+        assert.ok(!button(confirm));
+        await stale?.props.onClick();
+        assert.equal(paths.length, 2);
+        assert.equal(button(start)?.props.disabled, true);
+        await click(button(status)!);
+        assert.equal(paths[2], "/api/ddns/read-check/status");
+        assert.equal(button(start)?.props.disabled, false);
+      }
+    },
+  );
 }
 
 for (const action of ["status", "prepare"])
@@ -862,7 +953,11 @@ for (const action of ["enable", "discard-review", "cancel"] as const)
       const replies = {
         enable: scheduled,
         "discard-review": { ...review, discarded: true },
-        cancel: { ...scheduled, scheduleId: "", state: "cancelled_before_read" },
+        cancel: {
+          ...scheduled,
+          scheduleId: "",
+          state: "cancelled_before_read",
+        },
       };
       const controls = {
         enable: "Confirm read-only check",
@@ -876,15 +971,22 @@ for (const action of ["enable", "discard-review", "cancel"] as const)
       };
       const pending = Promise.withResolvers<unknown>();
       const calls: string[] = [];
-      const h = harness(async (path) => {
-        calls.push(path);
-        if (path === "ddns/read-check/prepare") return review;
-        if (path === "ddns/read-check/status") return scheduled;
-        assert.equal(path, "ddns/read-check/" + action);
-        return pending.promise;
-      }, undefined, { components: ["./DDNSReadCheck.vue"], api: { APIError } });
+      const h = harness(
+        async (path) => {
+          calls.push(path);
+          if (path === "ddns/read-check/prepare") return review;
+          if (path === "ddns/read-check/status") return scheduled;
+          assert.equal(path, "ddns/read-check/" + action);
+          return pending.promise;
+        },
+        undefined,
+        { components: ["./DDNSReadCheck.vue"], api: { APIError } },
+      );
       const m = h.mount("DDNSView.vue", {
-        locale: "en", blocked: false, state, currentState: () => current,
+        locale: "en",
+        blocked: false,
+        state,
+        currentState: () => current,
       });
       t.after(() => m.app.unmount());
       const button = (label: string) =>
@@ -903,29 +1005,44 @@ for (const action of ["enable", "discard-review", "cancel"] as const)
       if (change === "during") replace();
       if (change === "late refusal") {
         current.appliedVersion++;
-        pending.reject(new APIError({
-          enable: "connection_unknown",
-          cancel: "auto_check_expired",
-          "discard-review": "auto_check_review_already_enabled",
-        }[action]));
+        pending.reject(
+          new APIError(
+            {
+              enable: "connection_unknown",
+              cancel: "auto_check_expired",
+              "discard-review": "auto_check_review_already_enabled",
+            }[action],
+          ),
+        );
       } else pending.resolve(replies[action]);
       await dispatched;
       await flush();
       assert.equal(calls.length, change === "before" ? 1 : 2);
-      const text = h.nodes().map((n) => n.text ?? "").join(" ");
+      const text = h
+        .nodes()
+        .map((n) => n.text ?? "")
+        .join(" ");
       assert.equal(text.includes(repliesShown[action]), change === "unchanged");
       if (change === "unchanged") return;
       assert.equal(button(controls[action]), undefined);
-      assert.doesNotMatch(text, /The check expired|This check was already scheduled/);
-      if (action === "cancel" || change === "late refusal" ||
-          (action === "enable" && change === "during")) {
+      assert.doesNotMatch(
+        text,
+        /The check expired|This check was already scheduled/,
+      );
+      if (
+        action === "cancel" ||
+        change === "late refusal" ||
+        (action === "enable" && change === "during")
+      ) {
         assert.equal(button(prepare)?.props.disabled, true);
         Object.assign(current, structuredClone(state));
         await click(button("Check status")!);
         assert.equal(button("Cancel scheduled check")?.props.disabled, false);
         assert.equal(calls.at(-1), "ddns/read-check/status");
       }
-      assert.equal(calls.filter((p) => p.endsWith("/" + action)).length,
-        change === "before" ? 0 : 1);
+      assert.equal(
+        calls.filter((p) => p.endsWith("/" + action)).length,
+        change === "before" ? 0 : 1,
+      );
     });
   }

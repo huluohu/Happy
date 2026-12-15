@@ -948,7 +948,13 @@ export async function ownedFoldersSetTrashed(
   return updated;
 }
 const folderUploadChunkBytes = 512 * 1024;
-type FolderResumeAction = "start" | "continue" | "chunk" | "status" | "finish" | "cancel";
+type FolderResumeAction =
+  | "start"
+  | "continue"
+  | "chunk"
+  | "status"
+  | "finish"
+  | "cancel";
 type FolderResumeReceipt = {
   id: string;
   offset: number;
@@ -1285,7 +1291,8 @@ export async function ownedFoldersUpload(
     throw new APIError("files_invalid");
   id = started.id;
   try {
-    if (!continuing && started.offset !== 0) throw new APIError("files_invalid");
+    if (!continuing && started.offset !== 0)
+      throw new APIError("files_invalid");
     offset = started.offset;
     controls?.progress(offset, false);
     checkpoint();
@@ -1768,7 +1775,9 @@ async function fileJSON<T>(
       throw new APIError(code);
     }
     if (ordinaryFolder === "list")
-      folderProof?.observe?.(response.headers.get("X-Happy-Folder-Observation"));
+      folderProof?.observe?.(
+        response.headers.get("X-Happy-Folder-Observation"),
+      );
     complete = true;
     // The controller still validates closed DTOs and semantic relationships.
     return value as T;
@@ -2007,10 +2016,12 @@ async function ordinaryJSON<T>(
           response.url !== location.origin + "/api/" + path ||
           response.headers.get("Cache-Control") !== "no-store" ||
           response.headers.has("Content-Range") ||
-          response.headers.get("Content-Type")?.split(";")[0]?.trim() !== "application/json" ||
+          response.headers.get("Content-Type")?.split(";")[0]?.trim() !==
+            "application/json" ||
           Object.keys(value).length !== 1 ||
           !expectedSessionStamp ||
-          (ownedHeaders as Record<string, string>)["X-Happy-Session"] !== expectedSessionStamp
+          (ownedHeaders as Record<string, string>)["X-Happy-Session"] !==
+            expectedSessionStamp
         )
           throw new APIError("connection_unknown");
         parseWOLJSON(content, 128);
@@ -2018,17 +2029,23 @@ async function ordinaryJSON<T>(
       // The STUN execution route checks cancellation and operationCapacity
       // before admitting a job. Never interpret a generic upstream refusal
       // or a different route's capacity error as proof of non-admission.
-      const stunCapacity = path === "stun/probe-execute" &&
+      const stunCapacity =
+        path === "stun/probe-execute" &&
         (value.code === "capacity" || value.code === "storage_limit");
-      if (path === "stun/probe-execute" && (value.code === "cancelled" || stunCapacity)) {
+      if (
+        path === "stun/probe-execute" &&
+        (value.code === "cancelled" || stunCapacity)
+      ) {
         if (
           response.status !== 400 ||
           response.redirected ||
           response.headers.has("Content-Range") ||
-          response.headers.get("Content-Type")?.split(";")[0]?.trim() !== "application/json" ||
+          response.headers.get("Content-Type")?.split(";")[0]?.trim() !==
+            "application/json" ||
           Object.keys(value).length !== 1 ||
           !expectedSessionStamp ||
-          (ownedHeaders as Record<string, string>)["X-Happy-Session"] !== expectedSessionStamp
+          (ownedHeaders as Record<string, string>)["X-Happy-Session"] !==
+            expectedSessionStamp
         )
           throw new APIError("connection_unknown");
         parseWOLJSON(content, 128); // Reject duplicate JSON fields as well.
@@ -2045,14 +2062,21 @@ async function ordinaryJSON<T>(
       // A rejected check can expire the active console. A conflicting
       // response, redirect or another session's denial cannot do that.
       if (
-        /^ddns\/read-check\/(prepare|enable|status|cancel|discard-review)$/.test(path) &&
+        /^ddns\/read-check\/(prepare|enable|status|cancel|discard-review)$/.test(
+          path,
+        ) &&
         value.code === "unauthorized"
       ) {
-        if (response.status !== 401 || response.redirected || Object.keys(value).length !== 1)
+        if (
+          response.status !== 401 ||
+          response.redirected ||
+          Object.keys(value).length !== 1
+        )
           throw new APIError("connection_unknown");
         if (
           !expectedSessionStamp ||
-          (ownedHeaders as Record<string, string>)["X-Happy-Session"] !== expectedSessionStamp
+          (ownedHeaders as Record<string, string>)["X-Happy-Session"] !==
+            expectedSessionStamp
         )
           throw new APIError("session_state_invalid");
       }

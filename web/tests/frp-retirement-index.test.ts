@@ -8,10 +8,14 @@ const named = "/api/frp-peer/named-pair",
   managed = "/api/frp-peer/managed-stcp";
 const text = (node: N): string =>
   (node.text ?? "") + node.children.map(text).join(" ");
-function dashboard(t: TestContext, legacy = false, initial?: {
-  relay?: Record<string, unknown>;
-  relayRole?: "relay" | "relay-secondary";
-}) {
+function dashboard(
+  t: TestContext,
+  legacy = false,
+  initial?: {
+    relay?: Record<string, unknown>;
+    relayRole?: "relay" | "relay-secondary";
+  },
+) {
   const calls: { path: string; method?: string; action?: string }[] = [];
   const pair = {
     port: 18443,
@@ -40,7 +44,8 @@ function dashboard(t: TestContext, legacy = false, initial?: {
     relayReadFailed?: boolean;
     relayRole?: "relay" | "relay-secondary";
   } = {
-    stamp: session, ...initial,
+    stamp: session,
+    ...initial,
   };
   const h = harness(
     async () => {
@@ -66,16 +71,19 @@ function dashboard(t: TestContext, legacy = false, initial?: {
           );
           if (legacy) {
             if (path === "/api/frp-peer/" + (current.relayRole ?? "relay")) {
-              if (current.relayReadFailed) return new Response(null, { status: 503 });
+              if (current.relayReadFailed)
+                return new Response(null, { status: 503 });
               if (current.hold) await current.hold;
-              return Response.json(current.relay ?? {
-                state: "running",
-                revision: "a".repeat(32),
-                relayIP: "10.42.0.6",
-                relayPort: 18443,
-                serviceName: "a.fixture.test",
-                secondServiceName: "b.fixture.test",
-              });
+              return Response.json(
+                current.relay ?? {
+                  state: "running",
+                  revision: "a".repeat(32),
+                  relayIP: "10.42.0.6",
+                  relayPort: 18443,
+                  serviceName: "a.fixture.test",
+                  secondServiceName: "b.fixture.test",
+                },
+              );
             }
             return new Response(null, { status: 404 });
           }
@@ -272,70 +280,105 @@ function ordinaryClients(
   const posts: string[] = [];
   const polls = new Set<() => void>();
   let offline = false;
-  const h = harness(async () => { throw Error("unexpected API"); }, undefined, {
-    components: ["./FRPVisitorPanel.vue"],
-    origin: "https://127.0.0.1:8443",
-    api: { managementHeaders: () => ({ "X-Happy-Session": session }) },
-    globals: {
-      AbortSignal,
-      setTimeout(fn: () => void, ms: number) {
-        if (ms === 1400) polls.add(fn);
-        return fn;
-      },
-      clearTimeout(fn: () => void) { polls.delete(fn); },
-      fetch: async (path: string, r: RequestInit) => {
-        const slot = ["/api/frp-peer/visitor", "/api/frp-peer/visitor-secondary"].indexOf(path);
-        if (slot < 0) {
-          assert.equal(r.method, "GET");
-          return Response.json({ state: "unconfigured", revision: "f".repeat(32) });
-        }
-        const before = revisions[slot]!;
-        const name = names[slot]!;
-        const profile = savedRoute(slot);
-        if (r.method === "POST") {
-          const body = JSON.parse(String(r.body));
-          posts.push(name + ":" + body.action);
-          assert.equal(body.revision, before);
-          assert.equal(body.confirm, true);
-          if (body.action === "save") {
-            assert.equal(states[slot], "unconfigured");
-            for (const [k, v] of Object.entries(profile)) assert.equal(body.profile[k], v);
-            states[slot] = "stopped";
-          } else if (body.action === "start") {
-            assert.equal(states[slot], "stopped");
-            states[slot] = "running";
-          } else {
-            assert.equal(body.action, "stop");
-            assert.equal(states[slot], "running");
-            states[slot] = "stopped";
+  const h = harness(
+    async () => {
+      throw Error("unexpected API");
+    },
+    undefined,
+    {
+      components: ["./FRPVisitorPanel.vue"],
+      origin: "https://127.0.0.1:8443",
+      api: { managementHeaders: () => ({ "X-Happy-Session": session }) },
+      globals: {
+        AbortSignal,
+        setTimeout(fn: () => void, ms: number) {
+          if (ms === 1400) polls.add(fn);
+          return fn;
+        },
+        clearTimeout(fn: () => void) {
+          polls.delete(fn);
+        },
+        fetch: async (path: string, r: RequestInit) => {
+          const slot = [
+            "/api/frp-peer/visitor",
+            "/api/frp-peer/visitor-secondary",
+          ].indexOf(path);
+          if (slot < 0) {
+            assert.equal(r.method, "GET");
+            return Response.json({
+              state: "unconfigured",
+              revision: "f".repeat(32),
+            });
           }
-          revisions[slot] = String(posts.length).repeat(32);
+          const before = revisions[slot]!;
+          const name = names[slot]!;
+          const profile = savedRoute(slot);
+          if (r.method === "POST") {
+            const body = JSON.parse(String(r.body));
+            posts.push(name + ":" + body.action);
+            assert.equal(body.revision, before);
+            assert.equal(body.confirm, true);
+            if (body.action === "save") {
+              assert.equal(states[slot], "unconfigured");
+              for (const [k, v] of Object.entries(profile))
+                assert.equal(body.profile[k], v);
+              states[slot] = "stopped";
+            } else if (body.action === "start") {
+              assert.equal(states[slot], "stopped");
+              states[slot] = "running";
+            } else {
+              assert.equal(body.action, "stop");
+              assert.equal(states[slot], "running");
+              states[slot] = "stopped";
+            }
+            revisions[slot] = String(posts.length).repeat(32);
+            return Response.json({
+              ...profile,
+              revision: revisions[slot],
+              state: states[slot],
+              ...(body.action === "stop"
+                ? { stoppedFromRevision: before }
+                : {}),
+              ...(body.action === "save" ? saveReply : {}),
+            });
+          }
+          if (offline && slot === 1) return new Response("", { status: 503 });
           return Response.json({
-            ...profile, revision: revisions[slot], state: states[slot],
-            ...(body.action === "stop" ? { stoppedFromRevision: before } : {}),
-            ...(body.action === "save" ? saveReply : {}),
+            state: states[slot],
+            revision: before,
+            ...(states[slot] === "unconfigured" ? {} : profile),
+            ...(states[slot] === "running"
+              ? { readiness: "listener-bound", readinessValidForMS: 2500 }
+              : {}),
           });
-        }
-        if (offline && slot === 1) return new Response("", { status: 503 });
-        return Response.json({
-          state: states[slot], revision: before,
-          ...(states[slot] === "unconfigured" ? {} : profile),
-          ...(states[slot] === "running" ? { readiness: "listener-bound", readinessValidForMS: 2500 } : {}),
-        });
+        },
       },
     },
-  });
+  );
   const view = h.mount("FRPDashboard.vue", { owner, session, locale: "en" });
   t.after(() => view.app.unmount());
   const id = (i: number, key: string) => h.id(slots[i] + "-" + key);
-  const row = (i: number) => h.nodes().find(n => n.props["data-frp-role"] === (i ? "visitor-secondary" : "visitor"))!;
+  const row = (i: number) =>
+    h
+      .nodes()
+      .find(
+        (n) =>
+          n.props["data-frp-role"] === (i ? "visitor-secondary" : "visitor"),
+      )!;
   async function save(i: number) {
     const saved = savedRoute(i);
     for (const [k, v] of Object.entries({
-      relay: saved.relayIP, "relay-port": saved.relayPort, "local-port": saved.visitorPort,
-      service: saved.serviceName ?? "", "named-tls-host": saved.namedTLSHost ?? "",
-      ca: "owned CA", cert: "owned certificate", key: "private material",
-      token: "1".repeat(64), secret: (i ? "3" : "2").repeat(64), review: true,
+      relay: saved.relayIP,
+      "relay-port": saved.relayPort,
+      "local-port": saved.visitorPort,
+      service: saved.serviceName ?? "",
+      "named-tls-host": saved.namedTLSHost ?? "",
+      ca: "owned CA",
+      cert: "owned certificate",
+      key: "private material",
+      token: "1".repeat(64),
+      secret: (i ? "3" : "2").repeat(64),
+      review: true,
     })) {
       const input = id(i, k);
       input.props["onUpdate:modelValue"](v);
@@ -373,7 +416,7 @@ test("first-run clients on one relay retain their own saved routes and status th
   }
   await poll();
   const sibling = revisions[1];
-  const link = h.nodes().find(n => n.type === "a" && row(0).contains(n))!;
+  const link = h.nodes().find((n) => n.type === "a" && row(0).contains(n))!;
   Object.assign(id(0, "title"), { scrollIntoView() {} });
   await click(link);
   assert.equal(h.focused, "frp-managed-title");
@@ -382,11 +425,20 @@ test("first-run clients on one relay retain their own saved routes and status th
   assert.equal(posts.length, 4);
   await click(id(0, "confirm"));
   await poll();
-  assert.deepEqual(posts, ["files:save", "media:save", "files:start", "media:start", "files:stop"]);
+  assert.deepEqual(posts, [
+    "files:save",
+    "media:save",
+    "files:start",
+    "media:start",
+    "files:stop",
+  ]);
   assert.equal(sibling, revisions[1]);
   assert.match(text(row(0)), /Stopped/);
   assert.match(text(row(1)), /media/);
-  assert.match(text(row(1)), /local listener verified.*remote service not checked/i);
+  assert.match(
+    text(row(1)),
+    /local listener verified.*remote service not checked/i,
+  );
   await poll(true);
   assert.doesNotMatch(text(row(1)), /media|17501|listener verified/i);
   assert.match(text(row(0)), /files/);
@@ -399,8 +451,14 @@ test("dedicated and SNI clients retain distinct saved routes without requiring a
       await flush();
       await save(0);
       await save(1);
-      assert.match(text(row(0)), mode === "sni" ? /SNI: files\.fixture\.test/ : /127\.0\.0\.1:17441/);
-      assert.match(text(row(1)), mode === "sni" ? /SNI: media\.fixture\.test/ : /127\.0\.0\.1:17442/);
+      assert.match(
+        text(row(0)),
+        mode === "sni" ? /SNI: files\.fixture\.test/ : /127\.0\.0\.1:17441/,
+      );
+      assert.match(
+        text(row(1)),
+        mode === "sni" ? /SNI: media\.fixture\.test/ : /127\.0\.0\.1:17442/,
+      );
       assert.deepEqual(posts, ["files:save", "media:save"]);
     });
   }
@@ -434,49 +492,66 @@ test("a manual save requires the selected client's exact receipt and explicit re
 });
 
 for (const role of ["relay", "relay-secondary"] as const) {
-  test("saved legacy relay supplies a read-only operator pointer: " + role, async (t) => {
-    const x = dashboard(t, true, { relayRole: role, relay: {
-      state: role === "relay" ? "running" : "stopped",
+  test(
+    "saved legacy relay supplies a read-only operator pointer: " + role,
+    async (t) => {
+      const x = dashboard(t, true, {
+        relayRole: role,
+        relay: {
+          state: role === "relay" ? "running" : "stopped",
+          revision: "a".repeat(32),
+          relayIP: "127.0.0.1",
+          relayPort: 18443,
+          serviceName: "owned-alpha",
+          secondServiceName: "owned-beta",
+        },
+      });
+      await flush();
+      const guide = () =>
+        x.h.nodes().find((n) => n.props["data-frp-migration-guide"] === role);
+      const link = () =>
+        x.h.nodes().find((n) => n.props["data-frp-migration-target"] === role);
+      assert.ok(guide() && link());
+      assert.match(text(guide()!), /still reserves its port when stopped/);
+      assert.doesNotMatch(
+        text(guide()!),
+        /18443|127\.0\.0\.1|owned-alpha|owned-beta/,
+      );
+      const old = link()!,
+        calls = x.calls.length;
+      await click(old);
+      const originalHeading = x.h.focused;
+      assert.equal(originalHeading, "frp-" + role + "-title");
+      assert.equal(x.calls.length, calls);
+      x.current.relayReadFailed = true;
+      x.h.setVisibility("hidden");
+      await flush();
+      x.h.setVisibility("visible");
+      await flush();
+      assert.ok(!guide() && !link());
+
+      x.current.actor = "c".repeat(64);
+      x.current.stamp = "d".repeat(64);
+      x.current.relayReadFailed = true;
+      x.view.props.owner = x.current.actor;
+      x.view.props.session = x.current.stamp;
+      await flush();
+      assert.ok(!guide() && !link());
+      await click(old);
+      assert.ok(x.calls.every((c) => c.method === "GET"));
+    },
+  );
+}
+test("a saved single or invalid shared relay does not offer migration guidance", async (t) => {
+  const x = dashboard(t, true, {
+    relay: {
+      state: "stopped",
       revision: "a".repeat(32),
       relayIP: "127.0.0.1",
       relayPort: 18443,
       serviceName: "owned-alpha",
-      secondServiceName: "owned-beta",
-    } });
-    await flush();
-    const guide = () => x.h.nodes().find((n) => n.props["data-frp-migration-guide"] === role);
-    const link = () => x.h.nodes().find((n) => n.props["data-frp-migration-target"] === role);
-    assert.ok(guide() && link());
-    assert.match(text(guide()!), /still reserves its port when stopped/);
-    assert.doesNotMatch(text(guide()!), /18443|127\.0\.0\.1|owned-alpha|owned-beta/);
-    const old = link()!, calls = x.calls.length;
-    await click(old);
-    const originalHeading = x.h.focused;
-    assert.equal(originalHeading, "frp-" + role + "-title");
-    assert.equal(x.calls.length, calls);
-    x.current.relayReadFailed = true;
-    x.h.setVisibility("hidden");
-    await flush();
-    x.h.setVisibility("visible");
-    await flush();
-    assert.ok(!guide() && !link());
-
-    x.current.actor = "c".repeat(64);
-    x.current.stamp = "d".repeat(64);
-    x.current.relayReadFailed = true;
-    x.view.props.owner = x.current.actor;
-    x.view.props.session = x.current.stamp;
-    await flush();
-    assert.ok(!guide() && !link());
-    await click(old);
-    assert.ok(x.calls.every((c) => c.method === "GET"));
+    },
   });
-}
-test("a saved single or invalid shared relay does not offer migration guidance", async (t) => {
-  const x = dashboard(t, true, { relay: {
-    state: "stopped", revision: "a".repeat(32), relayIP: "127.0.0.1",
-    relayPort: 18443, serviceName: "owned-alpha",
-  } });
   await flush();
   assert.ok(!x.h.nodes().some((n) => n.props["data-frp-migration-guide"]));
 });

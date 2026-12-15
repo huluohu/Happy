@@ -30,8 +30,20 @@ test("explicit comparison uses only fixed same-origin saved certificate read and
     await assert.rejects(
       readComparedCertificate("local-synthetic", "b".repeat(64), signal),
     );
-    await readComparedCertificate("local-synthetic", session, signal, "edge.invalid");
-    await assert.rejects(readComparedCertificate("local-synthetic", session, signal, "a".repeat(254)));
+    await readComparedCertificate(
+      "local-synthetic",
+      session,
+      signal,
+      "edge.invalid",
+    );
+    await assert.rejects(
+      readComparedCertificate(
+        "local-synthetic",
+        session,
+        signal,
+        "a".repeat(254),
+      ),
+    );
     assert.equal(calls, 2);
     globalThis.fetch = async () =>
       Response.json({ code: "certificate_hostname" }, { status: 400 });

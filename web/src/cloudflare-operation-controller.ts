@@ -290,11 +290,13 @@ export class CloudflareController {
       // Execute checks existing keys before pruning expired plans. Its exact
       // 400 plan_missing is a refusal, unlike a failed receipt lookup.
       // The target fence belongs to an earlier operation.
-      const refused = failure instanceof APIError &&
+      const refused =
+        failure instanceof APIError &&
         (failure.code === "approval_stale" ||
           ((failure.code === "cloudflare_dns_unknown_fenced" ||
             failure.code === "plan_missing") &&
-            !f.job && this.valid(c, e)));
+            !f.job &&
+            this.valid(c, e)));
       if (f.dispatched && !refused) f.uncertain = true;
       else if (this.flow === f) this.flow = null;
       if (this.valid(c, e)) this.error = "request_failed";

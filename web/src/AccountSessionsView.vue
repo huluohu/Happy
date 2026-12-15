@@ -73,16 +73,19 @@ let alive = true,
   reviewReturn = "sessions-mode";
 // Both Go revoke operations atomically advance the identity book. A
 // matching but earlier pair of reads must not restore revoked session rows.
-let confirmedFloor: { session: string | undefined; owner: string | undefined; version: number } | undefined;
+let confirmedFloor:
+  | { session: string | undefined; owner: string | undefined; version: number }
+  | undefined;
 function versionFloor() {
   return confirmedFloor?.session === props.state.sessionStamp &&
     confirmedFloor?.owner === props.state.ownerStamp
-    ? confirmedFloor?.version ?? 0
+    ? (confirmedFloor?.version ?? 0)
     : 0;
 }
 function currentBrowserSession() {
   const { sessionStamp, ownerStamp } = props.state;
-  return () => alive &&
+  return () =>
+    alive &&
     props.state.sessionStamp === sessionStamp &&
     props.state.ownerStamp === ownerStamp;
 }
@@ -198,7 +201,11 @@ async function restoreFocus(
   )
     document.getElementById(id)?.focus();
 }
-function settle(approval: SessionPlan, result: "succeeded" | "failed", endsCurrent: boolean) {
+function settle(
+  approval: SessionPlan,
+  result: "succeeded" | "failed",
+  endsCurrent: boolean,
+) {
   if (result === "succeeded") {
     confirmedFloor = {
       session: props.state.sessionStamp,
@@ -253,9 +260,7 @@ async function read() {
       api<unknown>(
         "account/sessions" + (id ? "?accountId=" + encodeURIComponent(id) : ""),
       ),
-      managed
-        ? api<unknown>("account/list")
-        : Promise.resolve(null),
+      managed ? api<unknown>("account/list") : Promise.resolve(null),
     ]);
     if (!sameSession() || !props.active || !readGate.accepts(request)) return;
     const value = parseSessionsState(raw);
@@ -265,7 +270,11 @@ async function read() {
     const result = pending
       ? sessionRevokeOutcome(pending, value.jobs)
       : "unknown";
-    if (pending && result !== "unknown" && settle(pending, result, uncertainEndsCurrent))
+    if (
+      pending &&
+      result !== "unknown" &&
+      settle(pending, result, uncertainEndsCurrent)
+    )
       return;
     if (value.identityVersion < versionFloor()) {
       emit("refresh");
@@ -464,7 +473,9 @@ watch(
     () => props.state.writeBlocked,
     target,
   ],
-  () => { cancelViewEpoch++; },
+  () => {
+    cancelViewEpoch++;
+  },
   { flush: "sync" },
 );
 async function cancel() {

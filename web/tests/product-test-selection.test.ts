@@ -62,7 +62,10 @@ test("the real product launcher limits workers without dropping test files", () 
   const directory = mkdtempSync(join(tmpdir(), "happy-product-launch-"));
   try {
     const launcher = join(directory, "select-product-tests.mts");
-    copyFileSync(new URL("./select-product-tests.ts", import.meta.url), launcher);
+    copyFileSync(
+      new URL("./select-product-tests.ts", import.meta.url),
+      launcher,
+    );
     writeFileSync(
       join(directory, "workflows.test.ts"),
       'throw new Error("hosted audit must remain separate");',

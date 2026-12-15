@@ -30,17 +30,22 @@ const props = defineProps<{ owner: string; session: string; locale: Locale }>();
 const route = "frp-peer/named-pair";
 const localPreviewWindow = 55_000;
 const partialDurable: Record<Locale, string> = {
-  "zh-Hans": "撤销已持久保存。旧连接是否全部关闭、另一中继是否仍为原进程，均未完整确认。请先只读核查；不会重发请求。",
-  "zh-Hant": "撤銷已持久儲存。舊連線是否全部關閉、另一中繼是否仍為原程序，均未完整確認。請先唯讀查核；不會重送請求。",
-  "lzh-Hant": "撤權已久存；舊接是否盡絕、他驛是否仍舊，未盡驗。請唯讀核之，不復發令。",
+  "zh-Hans":
+    "撤销已持久保存。旧连接是否全部关闭、另一中继是否仍为原进程，均未完整确认。请先只读核查；不会重发请求。",
+  "zh-Hant":
+    "撤銷已持久儲存。舊連線是否全部關閉、另一中繼是否仍為原程序，均未完整確認。請先唯讀查核；不會重送請求。",
+  "lzh-Hant":
+    "撤權已久存；舊接是否盡絕、他驛是否仍舊，未盡驗。請唯讀核之，不復發令。",
   en: "Retirement was saved. Closure of old connections and continuity of the other relay are not fully confirmed. Check current status read-only; the request will not be sent again.",
   fr: "Le retrait est enregistré. La fermeture des anciennes connexions et la continuité de l’autre relais ne sont pas entièrement confirmées. Vérifiez l’état en lecture seule ; la demande ne sera pas renvoyée.",
   eo: "La revoko estas konservita. Fermo de la malnovaj konektoj kaj daŭro de la alia relajso ne estas plene konfirmitaj. Kontrolu la staton nurlege; la peto ne estos resendita.",
 };
 
 const retirementPrerequisite: Record<Locale, string> = {
-  "zh-Hans": "只有 A 和 B 的进程都在运行时，才能预览只撤销其中一项。旧中继的整体停止不是替代操作。",
-  "zh-Hant": "只有 A 和 B 的程序都在執行時，才能預覽只撤銷其中一項。舊中繼的整體停止不能替代這項操作。",
+  "zh-Hans":
+    "只有 A 和 B 的进程都在运行时，才能预览只撤销其中一项。旧中继的整体停止不是替代操作。",
+  "zh-Hant":
+    "只有 A 和 B 的程序都在執行時，才能預覽只撤銷其中一項。舊中繼的整體停止不能替代這項操作。",
   "lzh-Hant": "A、B 兩程序皆行，方可預覽獨撤其一。盡止舊中繼，非此事之替。",
   en: "Both A and B workers must be running to review retirement of just one. Stopping the entire old relay is a different action.",
   fr: "Les processus A et B doivent être actifs pour examiner le retrait d’un seul service. Arrêter l’ancien relais entier est une autre action.",
@@ -342,7 +347,8 @@ async function observe(s: Scope) {
   // A durable retirement advances the ledger once. A contradictory read
   // cannot authorize a restart, another preview or dismissal of uncertainty.
   // The sibling's worker state and revision, however, can legitimately change.
-  const saved = outstanding?.actor === s.actor ? outstanding.retired : undefined;
+  const saved =
+    outstanding?.actor === s.actor ? outstanding.retired : undefined;
   if (
     result &&
     saved &&
@@ -472,7 +478,12 @@ async function review(slot: NamedSlot) {
       // A disabled native button cannot receive focus before this render.
       if (ready) {
         await nextTick();
-        if (valid(s) && !busy.value && plan.value === ready && fresh(ready.at)) {
+        if (
+          valid(s) &&
+          !busy.value &&
+          plan.value === ready &&
+          fresh(ready.at)
+        ) {
           confirmButton.value?.focus?.();
         }
       }

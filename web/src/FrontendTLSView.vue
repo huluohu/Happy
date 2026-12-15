@@ -89,7 +89,9 @@ const approval = reactive(new FrontendTLSApproval());
 if (props.recovery) approval.restore(props.recovery);
 // A listener without a file source unmounts its sibling editor. Keep only
 // transient readback flags for the exact inventory objects on this TLS page.
-const fileReadbacks = ref({ rows: new WeakMap<FrontendTLSItem, "writing" | "check">() });
+const fileReadbacks = ref({
+  rows: new WeakMap<FrontendTLSItem, "writing" | "check">(),
+});
 const status = ref<FrontendTLSState | null>(null),
   busy = ref(false),
   reading = ref(false),
@@ -174,9 +176,18 @@ const stageCopy: Record<Locale, [string, string]> = {
   "zh-Hans": ["暂存已到期，请重新选择文件并暂存。", "沿用当前配对"],
   "zh-Hant": ["暫存已到期，請重新選取檔案並暫存。", "沿用目前配對"],
   "lzh-Hant": ["暫藏已逾期，請重擇檔而暫藏。", "仍用原配"],
-  en: ["Staging expired. Choose the file and stage it again.", "Reuse current pairing"],
-  fr: ["Préparation expirée. Sélectionnez et préparez à nouveau le fichier.", "Conserver la paire actuelle"],
-  eo: ["La provizora paro eksvalidiĝis. Reelektu kaj preparu la dosieron.", "Reuzi la nunan paron"],
+  en: [
+    "Staging expired. Choose the file and stage it again.",
+    "Reuse current pairing",
+  ],
+  fr: [
+    "Préparation expirée. Sélectionnez et préparez à nouveau le fichier.",
+    "Conserver la paire actuelle",
+  ],
+  eo: [
+    "La provizora paro eksvalidiĝis. Reelektu kaj preparu la dosieron.",
+    "Reuzi la nunan paron",
+  ],
 };
 const reviewLimit = ref<number>();
 let reviewedMaterials: Material[] = [];
@@ -185,11 +196,19 @@ function checkExpiry() {
   for (const m of materials.values()) {
     if (Date.parse(m.expires) <= now) {
       m.elapsed = true;
-      if (m.certificate === certificate.value && notice.value === "frontendTLSStaged")
+      if (
+        m.certificate === certificate.value &&
+        notice.value === "frontendTLSStaged"
+      )
         notice.value = null;
     }
   }
-  if (approval.plan && !approval.unknown && reviewLimit.value !== undefined && now >= reviewLimit.value)
+  if (
+    approval.plan &&
+    !approval.unknown &&
+    reviewLimit.value !== undefined &&
+    now >= reviewLimit.value
+  )
     clearApproval();
 }
 watch(
@@ -198,7 +217,8 @@ watch(
     if (!pending.length) return;
     let timer: ReturnType<typeof setTimeout>;
     const wake = () => {
-      const left = Math.min(...pending.map((m) => Date.parse(m.expires))) - Date.now();
+      const left =
+        Math.min(...pending.map((m) => Date.parse(m.expires))) - Date.now();
       if (left <= 0) checkExpiry();
       else timer = setTimeout(wake, Math.min(left, 2147483647));
     };
@@ -208,8 +228,12 @@ watch(
 );
 function stageFor(name: string) {
   const value = materials.get(name);
-  return value && !value.elapsed && value.version === props.state.version &&
-    Date.parse(value.expires) > Date.now() ? value : null;
+  return value &&
+    !value.elapsed &&
+    value.version === props.state.version &&
+    Date.parse(value.expires) > Date.now()
+    ? value
+    : null;
 }
 function currentBinding(name: string) {
   const item = bound.value;
@@ -221,12 +245,22 @@ function available(name: string) {
 }
 function canReuse(name: string) {
   const fingerprint = currentBinding(name)?.fingerprint;
-  return !!fingerprint && /^[a-f0-9]{64}$/.test(fingerprint) && certificates.value.some(
-    (c) => c.name === name && c.certificateSHA256 === fingerprint,
+  return (
+    !!fingerprint &&
+    /^[a-f0-9]{64}$/.test(fingerprint) &&
+    certificates.value.some(
+      (c) => c.name === name && c.certificateSHA256 === fingerprint,
+    )
   );
 }
 function reuse(name: string) {
-  if (held.value || approval.plan || !materials.get(name)?.elapsed || !canReuse(name)) return;
+  if (
+    held.value ||
+    approval.plan ||
+    !materials.get(name)?.elapsed ||
+    !canReuse(name)
+  )
+    return;
   materials.delete(name);
   clearFile();
   error.value = "";
@@ -318,18 +352,28 @@ function knownDecision(next: FrontendPairRenewal) {
     Number.isSafeInteger(next.revision) &&
     /^[a-f0-9]{64}$/.test(next.activeLeafSHA256) &&
     (next.enabled === true
-      ? ["scheduled", "completed", "stopped", "profile_changed"].includes(next.phase)
-      : next.enabled === false && ["paused", "profile_changed"].includes(next.phase))
+      ? ["scheduled", "completed", "stopped", "profile_changed"].includes(
+          next.phase,
+        )
+      : next.enabled === false &&
+        ["paused", "profile_changed"].includes(next.phase))
   );
 }
 function reconcileDecision(value: FrontendTLSState) {
   const next = value.pairRenewal;
   if (pendingDecision) {
     if (
-      busy.value || props.blocked || props.state.writeBlocked || props.state.canManageAccounts !== true ||
-      value.canManage !== true || !next || next.binding !== pendingDecision.binding ||
-      !knownDecision(next) || next.revision <= pendingDecision.revision
-    ) return;
+      busy.value ||
+      props.blocked ||
+      props.state.writeBlocked ||
+      props.state.canManageAccounts !== true ||
+      value.canManage !== true ||
+      !next ||
+      next.binding !== pendingDecision.binding ||
+      !knownDecision(next) ||
+      next.revision <= pendingDecision.revision
+    )
+      return;
     retainDecision();
   }
   pairUncertain.value = next?.phase === "unknown";
@@ -348,8 +392,7 @@ watch(
       const remaining = Date.parse(expires) - Date.now();
       if (!(remaining > 0)) {
         pairGrantElapsed.value = true;
-        if (pairReview.value?.action === "enable")
-          pairReview.value = undefined;
+        if (pairReview.value?.action === "enable") pairReview.value = undefined;
         return;
       }
       timer = setTimeout(check, Math.min(remaining, 2147483647));
@@ -364,13 +407,27 @@ watch(
   () => {
     const current = pair.value;
     return JSON.stringify([
-      operatorAuthority.value, props.state.version, props.state.writeBlocked,
-      props.active, props.blocked, reading.value, needsActualReload.value,
-      !!approval.plan, status.value?.canManage, pairUncertain.value,
-      current?.binding, current?.revision, current?.enabled, current?.phase,
-      current?.activeLeafSHA256, current?.grantExpires, current?.grantExpired,
-      current?.mappingDirectory, current?.handoff?.label,
-      current?.handoff?.service, current?.handoff?.renewals,
+      operatorAuthority.value,
+      props.state.version,
+      props.state.writeBlocked,
+      props.active,
+      props.blocked,
+      reading.value,
+      needsActualReload.value,
+      !!approval.plan,
+      status.value?.canManage,
+      pairUncertain.value,
+      current?.binding,
+      current?.revision,
+      current?.enabled,
+      current?.phase,
+      current?.activeLeafSHA256,
+      current?.grantExpires,
+      current?.grantExpired,
+      current?.mappingDirectory,
+      current?.handoff?.label,
+      current?.handoff?.service,
+      current?.handoff?.renewals,
       current?.handoff?.phase === "revoked",
     ]);
   },
@@ -447,7 +504,8 @@ function reviewPair(revoke = false) {
     approval.plan ||
     pairUncertain.value ||
     current.phase === "unknown" ||
-    (!current.enabled && !revoke &&
+    (!current.enabled &&
+      !revoke &&
       (current.grantExpired ||
         pairGrantElapsed.value ||
         !renewalGrantOpen(current.grantExpires))) ||
@@ -498,25 +556,24 @@ async function applyPair() {
   error.value = "";
   let dispatched = false;
   try {
-    const value = await authenticationTransaction(
-      () => {
-        dispatched = true;
-        retainDecision({ binding: review.binding, revision: review.revision });
-        return api<FrontendPairRenewal>("http/tls/pair-renewal", {
-          action: review.action,
-          binding: review.binding,
-          revision: review.revision,
-          confirm: true,
-          ...(review.action === "enable" && review.mappingDirectory
-            ? { confirmMapping: true }
-            : {}),
-          ...(review.action === "enable" && review.handoff && !review.handoff.revoked
-            ? { confirmHandoff: true }
-            : {}),
-        });
-      },
-      dispatchable,
-    );
+    const value = await authenticationTransaction(() => {
+      dispatched = true;
+      retainDecision({ binding: review.binding, revision: review.revision });
+      return api<FrontendPairRenewal>("http/tls/pair-renewal", {
+        action: review.action,
+        binding: review.binding,
+        revision: review.revision,
+        confirm: true,
+        ...(review.action === "enable" && review.mappingDirectory
+          ? { confirmMapping: true }
+          : {}),
+        ...(review.action === "enable" &&
+        review.handoff &&
+        !review.handoff.revoked
+          ? { confirmHandoff: true }
+          : {}),
+      });
+    }, dispatchable);
     if (!dispatched) return;
     if (!current() || !status.value) {
       reconcileOriginal();
@@ -543,8 +600,14 @@ async function applyPair() {
     retainDecision();
     status.value = { ...status.value, pairRenewal: value };
   } catch (e) {
-    if (dispatched) reconcileOriginal(e instanceof APIError && knownRejection(e.code));
-    if (alive && props.active && operatorAuthority.value === review.authority && !props.blocked)
+    if (dispatched)
+      reconcileOriginal(e instanceof APIError && knownRejection(e.code));
+    if (
+      alive &&
+      props.active &&
+      operatorAuthority.value === review.authority &&
+      !props.blocked
+    )
       report(e);
   } finally {
     if (alive) busy.value = false;
@@ -915,12 +978,17 @@ function accept(j: Job, knownVersion = props.state.version) {
   if (!approval.resolve(j)) return false;
   clearApproval();
   clearStage();
-  const sameListener = j.status === "succeeded" && confirmedListen === listen.value;
+  const sameListener =
+    j.status === "succeeded" && confirmedListen === listen.value;
   // A valid receipt settles its own change, not the current listener draft.
   const historical = sameListener && knownVersion > j.version;
   if (historical) {
     receiptFloor = Math.max(receiptFloor, knownVersion);
-    if (observed.value && status.value?.canManage && props.state.version >= receiptFloor) {
+    if (
+      observed.value &&
+      status.value?.canManage &&
+      props.state.version >= receiptFloor
+    ) {
       loadCurrentDraft();
     } else {
       needsActualReload.value = true;
@@ -936,12 +1004,7 @@ function accept(j: Job, knownVersion = props.state.version) {
     redirectHostText.value = confirmedRedirect.join(", ");
     transportListener = listen.value;
   }
-  if (
-    sameListener &&
-    !historical &&
-    confirmed &&
-    confirmed.length > 1
-  ) {
+  if (sameListener && !historical && confirmed && confirmed.length > 1) {
     sni.value = true;
     sniRows.value = confirmed.map((c) => ({
       uid: ++rowSequence,
@@ -1111,19 +1174,22 @@ watch(
   },
   { deep: true },
 );
-watch([() => props.state.version, operatorAuthority], ([, owner], [, priorOwner]) => {
-  gate.invalidate();
-  fileReadbacks.value = { rows: new WeakMap() };
-  if (owner !== priorOwner) {
-    status.value = null;
-    receiptFloor = 0;
-    pendingDecision = undefined;
-    pairUncertain.value = false;
-  }
-  clearStage();
-  if (!approval.unknown) approval.clear();
-  if (props.active) void read();
-});
+watch(
+  [() => props.state.version, operatorAuthority],
+  ([, owner], [, priorOwner]) => {
+    gate.invalidate();
+    fileReadbacks.value = { rows: new WeakMap() };
+    if (owner !== priorOwner) {
+      status.value = null;
+      receiptFloor = 0;
+      pendingDecision = undefined;
+      pairUncertain.value = false;
+    }
+    clearStage();
+    if (!approval.unknown) approval.clear();
+    if (props.active) void read();
+  },
+);
 watch(
   () => props.active,
   (active) => {
@@ -1171,11 +1237,19 @@ onUnmounted(() => {
         {{ t("refresh") }}
       </button>
     </div>
-    <FrontendDeviceGate :active="active" :blocked="held || !!approval.plan" :locale="locale"
+    <FrontendDeviceGate
+      :active="active"
+      :blocked="held || !!approval.plan"
+      :locale="locale"
       :authority="operatorAuthority"
-      @unauthorized="emit('unauthorized')" />
+      @unauthorized="emit('unauthorized')"
+    />
     <ComposePairRenewalSetup
-      :authority="state.sessionStamp && state.ownerStamp && state.identityVersion ? operatorAuthority : ''"
+      :authority="
+        state.sessionStamp && state.ownerStamp && state.identityVersion
+          ? operatorAuthority
+          : ''
+      "
       :active="active"
       :blocked="pairControlsHeld"
       :locale="locale"
@@ -1206,7 +1280,11 @@ onUnmounted(() => {
       @unauthorized="emit('unauthorized')"
       @paired="read"
     />
-    <p v-if="!pair && pairUncertain" id="frontend-pair-renewal-status" role="status">
+    <p
+      v-if="!pair && pairUncertain"
+      id="frontend-pair-renewal-status"
+      role="status"
+    >
       {{ t("frontendRenewalUnknown") }}
     </p>
     <section
@@ -1225,8 +1303,12 @@ onUnmounted(() => {
       </p>
       <p v-if="pair.grantExpires" id="frontend-pair-grant-expiry">
         {{ renewalGrantCopy[locale][3] }}:
-        <time :datetime="pair.grantExpires">{{ new Date(pair.grantExpires).toLocaleString() }}</time>
-        <span v-if="pair.grantExpired || pairGrantElapsed"> · {{ renewalGrantCopy[locale][4] }}</span>
+        <time :datetime="pair.grantExpires">{{
+          new Date(pair.grantExpires).toLocaleString()
+        }}</time>
+        <span v-if="pair.grantExpired || pairGrantElapsed">
+          · {{ renewalGrantCopy[locale][4] }}</span
+        >
       </p>
       <p
         v-if="pair.mappingDirectory"
@@ -1237,17 +1319,21 @@ onUnmounted(() => {
         {{ mappingLabel }}
       </p>
       <ComposePairGrantExtension
-      :authority="operatorAuthority"
-      v-if="pair.grantExtendable"
-      :pair="pair"
-      :active="active"
-      :blocked="pairControlsHeld || !!pairReview"
-      :locale="locale"
-      @changed="read"
-      @unauthorized="emit('unauthorized')"
-    />
-    <ComposePairMapping
-        :authority="state.sessionStamp && state.ownerStamp && state.identityVersion ? operatorAuthority : ''"
+        :authority="operatorAuthority"
+        v-if="pair.grantExtendable"
+        :pair="pair"
+        :active="active"
+        :blocked="pairControlsHeld || !!pairReview"
+        :locale="locale"
+        @changed="read"
+        @unauthorized="emit('unauthorized')"
+      />
+      <ComposePairMapping
+        :authority="
+          state.sessionStamp && state.ownerStamp && state.identityVersion
+            ? operatorAuthority
+            : ''
+        "
         v-if="pair.mappingEditable"
         :active="active"
         :blocked="pairControlsHeld || !!pairReview"
@@ -1292,7 +1378,8 @@ onUnmounted(() => {
           }}
         </p>
         <p id="frontend-pair-renewal-review-leaf" class="technical-wrap">
-          {{ t("frontendRenewalLeaf") }}: <code>{{ pairReview.activeLeafSHA256 }}</code>
+          {{ t("frontendRenewalLeaf") }}:
+          <code>{{ pairReview.activeLeafSHA256 }}</code>
         </p>
         <p
           v-if="pairReview.action === 'enable' && pairReview.mappingDirectory"
@@ -1381,7 +1468,9 @@ onUnmounted(() => {
     <FrontendFileSource
       :readbacks="fileReadbacks"
       :hidden="!observed"
-      v-if="bound && (bound.manualEligible || bound.fileSlots?.length) && status"
+      v-if="
+        bound && (bound.manualEligible || bound.fileSlots?.length) && status
+      "
       :item="bound"
       :version="status.version"
       :active="active"
@@ -1486,11 +1575,20 @@ onUnmounted(() => {
           </p>
         </details>
         <p class="technical-wrap">{{ group?.services.join(" · ") }}</p>
-        <p v-if="materials.get(certificate)?.elapsed && !approval.plan"
-           id="frontend-tls-expired" role="alert">
+        <p
+          v-if="materials.get(certificate)?.elapsed && !approval.plan"
+          id="frontend-tls-expired"
+          role="alert"
+        >
           {{ stageCopy[locale][0] }}
-          <button v-if="canReuse(certificate)" type="button" id="frontend-tls-reuse"
-            @click="reuse(certificate)">{{ stageCopy[locale][1] }}</button>
+          <button
+            v-if="canReuse(certificate)"
+            type="button"
+            id="frontend-tls-reuse"
+            @click="reuse(certificate)"
+          >
+            {{ stageCopy[locale][1] }}
+          </button>
         </p>
         <p id="frontend-tls-file-help" class="muted">
           {{ t("frontendTLSFileInvalid") }}
@@ -1678,8 +1776,13 @@ onUnmounted(() => {
       :locale="locale"
       :busy="busy || held"
       :uncertain="approval.unknown"
-      :expires="reviewLimit === undefined || approval.unknown ? approval.plan.expires :
-        new Date(Math.min(Date.parse(approval.plan.expires), reviewLimit)).toISOString()"
+      :expires="
+        reviewLimit === undefined || approval.unknown
+          ? approval.plan.expires
+          : new Date(
+              Math.min(Date.parse(approval.plan.expires), reviewLimit),
+            ).toISOString()
+      "
       :version="approval.plan.version"
       :identity-version="state.identityVersion"
       @cancel="cancel"

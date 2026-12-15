@@ -75,7 +75,8 @@ const status = ref<DockerStatus | null>(null),
   targetInput = ref<HTMLSelectElement | null>(null),
   reviewContext = ref<DockerContext | null>(null);
 // One write at a time. This copy belongs to the live component only.
-let dispatched: { key: string; owner: string; before: DockerSnapshot } | null = null;
+let dispatched: { key: string; owner: string; before: DockerSnapshot } | null =
+  null;
 const epoch = ref(0);
 let alive = true,
   controller: AbortController | null = null;
@@ -196,18 +197,25 @@ function originalTarget(e: DockerEvidence) {
     target.SecuritySHA256 !== e.securitySHA256 ||
     target.ContainerID !== before.containerId ||
     target.ImageID !== before.imageId ||
-    (row && (row.job.digest !== e.digest || row.job.actor !== descriptor.ownerId ||
-      row.job.operation !== e.operation || row.job.version !== e.configVersion ||
-      row.moduleVersion !== e.version + 1 || (e.jobId && row.job.id !== e.jobId) ||
-      JSON.stringify(row.before) !== JSON.stringify(before)))
-  ) return null;
+    (row &&
+      (row.job.digest !== e.digest ||
+        row.job.actor !== descriptor.ownerId ||
+        row.job.operation !== e.operation ||
+        row.job.version !== e.configVersion ||
+        row.moduleVersion !== e.version + 1 ||
+        (e.jobId && row.job.id !== e.jobId) ||
+        JSON.stringify(row.before) !== JSON.stringify(before)))
+  )
+    return null;
   return { before, owner: descriptor.ownerId, row };
 }
 const canInspect = computed(() => {
   if (!observable.value) return false;
-  if (pending.value.length && !pending.value.some(
-    (e) => e.target === selected.value && originalTarget(e),
-  )) return false;
+  if (
+    pending.value.length &&
+    !pending.value.some((e) => e.target === selected.value && originalTarget(e))
+  )
+    return false;
   const r = review.value;
   if (!r) return true;
   return (
@@ -401,7 +409,8 @@ async function readStatus(
     // The owner-scoped ledger is append-only. An explicit refresh must
     // not clear a durable hold just because no receipt check triggered it.
     (status.value &&
-      (next.version < status.value.version || (status.value.blocked && !next.blocked))) ||
+      (next.version < status.value.version ||
+        (status.value.blocked && !next.blocked))) ||
     (expected &&
       (!status.value ||
         pending.value.some((e) => e.planId === expected.job.planId) ||
@@ -508,7 +517,12 @@ async function sampleResources() {
   }
 }
 async function preview() {
-  if (review.value || !writable.value || !observed.value || !status.value?.available)
+  if (
+    review.value ||
+    !writable.value ||
+    !observed.value ||
+    !status.value?.available
+  )
     return;
   const before = observed.value,
     version = status.value.version,
@@ -624,9 +638,10 @@ async function receipt(e: DockerEvidence) {
       !pin ||
       pin.owner !== r.job.actor ||
       JSON.stringify(pin.before) !== JSON.stringify(r.before) ||
-      (pin.row && !(pin.row.job.status === "running"
-        ? continuesRun(pin.row, r)
-        : JSON.stringify(pin.row) === JSON.stringify(r))) ||
+      (pin.row &&
+        !(pin.row.job.status === "running"
+          ? continuesRun(pin.row, r)
+          : JSON.stringify(pin.row) === JSON.stringify(r))) ||
       !dockerReceiptMatches(original, r)
     )
       throw Error("docker_receipt_unresolved");
@@ -635,7 +650,9 @@ async function receipt(e: DockerEvidence) {
     );
     if (!local || (local.jobId && local.jobId !== r.job.id))
       throw Error("docker_receipt_unresolved");
-    withDockerSettlement(original, r, () => emit("settled", { ...original }, r));
+    withDockerSettlement(original, r, () =>
+      emit("settled", { ...original }, r),
+    );
     dispatched = null;
     evidence.value = evidence.value.filter(
       (x) => dockerEvidenceKey(x) !== dockerEvidenceKey(original),
@@ -692,7 +709,11 @@ async function execute() {
       const owner = status.value?.descriptor?.ownerId;
       if (!owner) throw Error("docker_context_changed");
       evidence.value = mergeDockerRecovery(evidence.value, [e]);
-      dispatched = { key: dockerEvidenceKey(e), owner, before: { ...r.before } };
+      dispatched = {
+        key: dockerEvidenceKey(e),
+        owner,
+        before: { ...r.before },
+      };
       sent = true;
       // A lost response cannot prove that the engine stayed in its old state.
       clearObservation();

@@ -277,7 +277,10 @@ test("an explicit UDP profile belongs only to its original service", () => {
   const saved = stunPayload(draft);
   saved.stun!.transport = "udp";
   assert.equal(stunPayload(draft, saved).stun?.transport, "udp");
-  assert.equal(stunPayload({ ...draft, name: "new" }, saved).stun?.transport, undefined);
+  assert.equal(
+    stunPayload({ ...draft, name: "new" }, saved).stun?.transport,
+    undefined,
+  );
   assert.equal(stunPayload(draft).stun?.transport, undefined);
   assert.equal(saved.stun!.transport, "udp");
 });

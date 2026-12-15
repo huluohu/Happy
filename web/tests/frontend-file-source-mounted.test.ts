@@ -558,7 +558,10 @@ for (const at of ["settled", "pending", "owner", "generation"]) {
       await set(h.id("frontend-tls-listen"), plain);
       assert.ok(!has("frontend-file-source"));
       await set(h.id("frontend-tls-listen"), other);
-      assert.ok(has("frontend-file-source-disable-auto"), "independent listener");
+      assert.ok(
+        has("frontend-file-source-disable-auto"),
+        "independent listener",
+      );
       if (at === "owner" || at === "generation") {
         if (at === "owner") v.props.state.ownerStamp = "another";
         else v.props.state.version = ++version;

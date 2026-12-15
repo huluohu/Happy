@@ -1165,42 +1165,52 @@ for (const change of [
 }
 
 for (const mode of ["enable", "stop", "edit"] as const) {
-  test("a refreshed private proxy allowlist cannot be undone by a stale " + mode, async (t) => {
-    const x = setup([
-      service("one", {
-        kind: "http",
-        enabled: mode !== "enable",
-        listen: "10.77.0.2:18080",
-        network: {
-          mode: "private-v1",
-          sourceCIDRs: ["10.77.0.0/24"],
-          targetCIDR: "127.0.0.1/32",
-          httpAuthority: "10.77.0.2:18080",
-        },
-      }),
-    ]);
-    t.after(() => x.v.app.unmount());
-    await flush();
-    const load = () => click(x.h.id(mode === "edit" ? "service-edit-one" : "service-toggle-one"));
-    await load();
-    if (mode === "edit") await set(x.h.id("target"), "127.0.0.1:19191");
-    const current = x.current.services[0];
-    current.network.sourceCIDRs = ["10.77.0.4/32"];
-    x.current.version = x.current.appliedVersion = 4;
-    await click(x.button(m.refresh));
-    const writes = () => x.calls.filter((c) => c.path === "preview" || c.path === "execute");
-    await x.submit();
-    assert.deepEqual(writes(), []);
-    await load();
-    await click(x.h.id("service-draft-keep"));
-    await x.submit();
-    assert.deepEqual(writes(), []);
-    await load();
-    await click(x.h.id("service-draft-discard"));
-    await x.submit();
-    assert.deepEqual(writes().map((c) => c.path), ["preview"]);
-    assert.deepEqual(writes()[0]!.body.network.sourceCIDRs, ["10.77.0.4/32"]);
-  });
+  test(
+    "a refreshed private proxy allowlist cannot be undone by a stale " + mode,
+    async (t) => {
+      const x = setup([
+        service("one", {
+          kind: "http",
+          enabled: mode !== "enable",
+          listen: "10.77.0.2:18080",
+          network: {
+            mode: "private-v1",
+            sourceCIDRs: ["10.77.0.0/24"],
+            targetCIDR: "127.0.0.1/32",
+            httpAuthority: "10.77.0.2:18080",
+          },
+        }),
+      ]);
+      t.after(() => x.v.app.unmount());
+      await flush();
+      const load = () =>
+        click(
+          x.h.id(mode === "edit" ? "service-edit-one" : "service-toggle-one"),
+        );
+      await load();
+      if (mode === "edit") await set(x.h.id("target"), "127.0.0.1:19191");
+      const current = x.current.services[0];
+      current.network.sourceCIDRs = ["10.77.0.4/32"];
+      x.current.version = x.current.appliedVersion = 4;
+      await click(x.button(m.refresh));
+      const writes = () =>
+        x.calls.filter((c) => c.path === "preview" || c.path === "execute");
+      await x.submit();
+      assert.deepEqual(writes(), []);
+      await load();
+      await click(x.h.id("service-draft-keep"));
+      await x.submit();
+      assert.deepEqual(writes(), []);
+      await load();
+      await click(x.h.id("service-draft-discard"));
+      await x.submit();
+      assert.deepEqual(
+        writes().map((c) => c.path),
+        ["preview"],
+      );
+      assert.deepEqual(writes()[0]!.body.network.sourceCIDRs, ["10.77.0.4/32"]);
+    },
+  );
 }
 
 test("own confirmed proxy target becomes the next draft baseline", async (t) => {

@@ -402,7 +402,9 @@ async function refresh() {
           previous?.storeId !== next.storeId ||
           !next.ids.has(job.value.rclone.source.id) ||
           (carriedResult &&
-            (!previous || next.version < previous.version || !recovery.value ||
+            (!previous ||
+              next.version < previous.version ||
+              !recovery.value ||
               !latestVerifiedCopy(job.value, recovery.value))))
       ) {
         job.value = recovery.value = null;
@@ -1084,12 +1086,22 @@ function inspectRecovery(value: RcloneRecovery) {
   void readOriginal();
 }
 let carriedResult = false;
-watch(job, () => { carriedResult = false; }, { flush: "sync" });
+watch(
+  job,
+  () => {
+    carriedResult = false;
+  },
+  { flush: "sync" },
+);
 watch(
   () => props.jobs,
   () => {
-    if (carriedResult && job.value && recovery.value &&
-        !latestVerifiedCopy(job.value, recovery.value)) {
+    if (
+      carriedResult &&
+      job.value &&
+      recovery.value &&
+      !latestVerifiedCopy(job.value, recovery.value)
+    ) {
       job.value = null;
       uncertain.value = true;
     }
@@ -1153,15 +1165,24 @@ function latestVerifiedCopy(receipt: RcloneJob, original: RcloneRecordContext) {
     return false;
   let found = false;
   for (const value of props.jobs) {
-    if (!value || typeof value !== "object" || !("operation" in value) ||
-        value.operation !== receipt.operation) continue;
+    if (
+      !value ||
+      typeof value !== "object" ||
+      !("operation" in value) ||
+      value.operation !== receipt.operation
+    )
+      continue;
     // Jobs are appended, not reordered when settled. An ambiguous match
     // or a later copy requires a fresh explicit receipt read.
     if (found) return false;
     try {
       const row = decodeRcloneJob(value);
-      if (row.id !== receipt.id && row.planId !== receipt.planId &&
-          row.rclone.componentJobId !== receipt.rclone.componentJobId) continue;
+      if (
+        row.id !== receipt.id &&
+        row.planId !== receipt.planId &&
+        row.rclone.componentJobId !== receipt.rclone.componentJobId
+      )
+        continue;
       const exact = decodeRcloneJob(row, original);
       if (
         exact.status !== "succeeded" ||
@@ -1194,13 +1215,19 @@ watch(
     const prior = downloadable.value;
     const original = recovery.value;
     const keep =
-      prior && original &&
-      readable.value && props.filesInitialized &&
-      !reading.value && !busy.value && !review.value && !records.value.length &&
+      prior &&
+      original &&
+      readable.value &&
+      props.filesInitialized &&
+      !reading.value &&
+      !busy.value &&
+      !review.value &&
+      !records.value.length &&
       previousOwner === props.ownerStamp &&
       previousSession === props.sessionStamp &&
       previousIdentity === props.identityVersion &&
-      Number.isSafeInteger(props.version) && props.version > previousVersion &&
+      Number.isSafeInteger(props.version) &&
+      props.version > previousVersion &&
       latestVerifiedCopy(prior.receipt, original);
     previousVersion = props.version;
     stop();
@@ -1238,11 +1265,17 @@ watch(
         void loaded.then(() => {
           const next = catalog.value;
           if (
-            !current(epoch, c) || !next || next.owner !== c.owner ||
+            !current(epoch, c) ||
+            !next ||
+            next.owner !== c.owner ||
             next.storeId !== prior.proof.storeId ||
             next.version < prior.proof.version ||
-            recovery.value !== original || !selectionMatches.value ||
-            records.value.length || job.value || reading.value || busy.value ||
+            recovery.value !== original ||
+            !selectionMatches.value ||
+            records.value.length ||
+            job.value ||
+            reading.value ||
+            busy.value ||
             !latestVerifiedCopy(prior.receipt, original)
           )
             return;

@@ -216,7 +216,8 @@ async function run(
       else {
         if (apply) last.value = null;
         if (code === "dav_sync_disabled") error.value = "disabled";
-        else if (code === "dav_source_revision_changed") error.value = "changed";
+        else if (code === "dav_source_revision_changed")
+          error.value = "changed";
         else error.value = "denied";
       }
     }

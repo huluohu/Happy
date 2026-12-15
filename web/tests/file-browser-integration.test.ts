@@ -1790,154 +1790,172 @@ test("mounted Files independently moves one file after review, with verified des
 });
 
 for (const delay of ["wall", "monotonic", "fresh", "lost after dispatch"])
-test("mounted Files rejects stale large move and verifies same-profile destination readback: " + delay, async (t) => {
-  const from = "d-" + "1".repeat(32);
-  const to = "d-" + "2".repeat(32);
-  const file = {
-    id: "f-" + "a".repeat(32),
-    name: "录音.wav",
-    bytes: 16_777_220,
-    sha256: "b".repeat(64),
-    revision: 1,
-    trashed: false,
-  };
-  const moved = { ...file, revision: 2 };
-  let writes = 0, queued = false;
-  const auth = deferred<void>(), reply = deferred<void>();
-  const h = setup(
-    t,
-    (path, body, init) => {
-      const state = {
-        version: 4 + writes,
-        generation: 5 + writes,
-        children: [],
+  test(
+    "mounted Files rejects stale large move and verifies same-profile destination readback: " +
+      delay,
+    async (t) => {
+      const from = "d-" + "1".repeat(32);
+      const to = "d-" + "2".repeat(32);
+      const file = {
+        id: "f-" + "a".repeat(32),
+        name: "录音.wav",
+        bytes: 16_777_220,
+        sha256: "b".repeat(64),
+        revision: 1,
+        trashed: false,
       };
-      const parent = {
-        id: from,
-        name: "Source",
-        parent: "root",
-        revision: 2 + writes,
-      };
-      const target = {
-        id: to,
-        name: "Destination",
-        parent: "root",
-        revision: 1 + writes,
-      };
-      if (path === "/api/files/folders?parent=root")
-        return {
-          ...state,
-          current: { id: "root", name: "root", parent: "", revision: 3 },
-          children: [parent, target],
-        };
-      if (path === "/api/files/folders?parent=" + from)
-        return {
-          ...state,
-          current: parent,
-          mountedMedia: "mounted-media-v1",
-          ...(!writes ? { items: [file] } : {}),
-        };
-      if (path === "/api/files/folders?parent=" + to)
-        return {
-          ...state,
-          current: target,
-          mountedMedia: "mounted-media-v1",
-          ...(writes ? { items: [moved] } : {}),
-        };
-      if (path === "/api/files/folders/move-file") {
-        assert.equal(init.method, "POST");
-        assert.deepEqual(body, {
-          from,
-          to,
-          fileId: file.id,
-          fileRevision: 1,
-          fromRevision: 2,
-          toRevision: 1,
-          version: 4,
-          generation: 5,
-        });
-        writes++;
-        if (delay === "lost after dispatch") return reply.promise;
-        return moved;
-      }
-    },
-    ["./OwnedFoldersPane.vue"],
-    () => queued ? auth.promise : undefined,
-  );
-  await flush();
-  await click(h.id("nav-files"));
-  await click(h.id("owned-folders-toggle"));
-  await click(h.button("Source"));
-  await click(h.id("owned-folder-move-file-" + file.id));
-  await click(h.button("上一级"));
-  assert.equal(h.id("owned-folder-review").props.disabled, true);
-  await click(h.button("Destination"));
-  await click(h.id("owned-folder-review"));
-  assert.equal(writes, 0);
-  const realNow = Date.now;
-  const start = realNow();
-  try {
-    Date.now = () => start + 76_000;
-    await click(h.id("owned-folder-confirm"));
-  } finally {
-    Date.now = realNow;
-  }
-  assert.equal(writes, 0);
-  await click(h.button("上一级"));
-  await click(h.button("Source"));
-  await click(h.id("owned-folder-move-file-" + file.id));
-  await click(h.button("上一级"));
-  await click(h.button("Destination"));
-  await click(h.id("owned-folder-review"));
-  queued = true;
-  const pending = click(h.id("owned-folder-confirm"));
-  await flush();
-  assert.equal(writes, 0);
-  queued = false;
-  const expired = () => h.nodes().some((n) => n.text === "确认已过期，请重新选择文件。");
-  const uncertain = () => h.nodes().some((n) => n.text === "无法确认移动结果。请先刷新，核对原目录和目标目录。");
-  const mono = performance.now.bind(performance);
-  try {
-    if (delay === "wall") Date.now = () => realNow() + 76_000;
-    if (delay === "monotonic") t.mock.method(performance, "now", () => mono() + 76_000);
-    auth.resolve();
-    if (delay === "lost after dispatch") {
+      const moved = { ...file, revision: 2 };
+      let writes = 0,
+        queued = false;
+      const auth = deferred<void>(),
+        reply = deferred<void>();
+      const h = setup(
+        t,
+        (path, body, init) => {
+          const state = {
+            version: 4 + writes,
+            generation: 5 + writes,
+            children: [],
+          };
+          const parent = {
+            id: from,
+            name: "Source",
+            parent: "root",
+            revision: 2 + writes,
+          };
+          const target = {
+            id: to,
+            name: "Destination",
+            parent: "root",
+            revision: 1 + writes,
+          };
+          if (path === "/api/files/folders?parent=root")
+            return {
+              ...state,
+              current: { id: "root", name: "root", parent: "", revision: 3 },
+              children: [parent, target],
+            };
+          if (path === "/api/files/folders?parent=" + from)
+            return {
+              ...state,
+              current: parent,
+              mountedMedia: "mounted-media-v1",
+              ...(!writes ? { items: [file] } : {}),
+            };
+          if (path === "/api/files/folders?parent=" + to)
+            return {
+              ...state,
+              current: target,
+              mountedMedia: "mounted-media-v1",
+              ...(writes ? { items: [moved] } : {}),
+            };
+          if (path === "/api/files/folders/move-file") {
+            assert.equal(init.method, "POST");
+            assert.deepEqual(body, {
+              from,
+              to,
+              fileId: file.id,
+              fileRevision: 1,
+              fromRevision: 2,
+              toRevision: 1,
+              version: 4,
+              generation: 5,
+            });
+            writes++;
+            if (delay === "lost after dispatch") return reply.promise;
+            return moved;
+          }
+        },
+        ["./OwnedFoldersPane.vue"],
+        () => (queued ? auth.promise : undefined),
+      );
       await flush();
+      await click(h.id("nav-files"));
+      await click(h.id("owned-folders-toggle"));
+      await click(h.button("Source"));
+      await click(h.id("owned-folder-move-file-" + file.id));
+      await click(h.button("上一级"));
+      assert.equal(h.id("owned-folder-review").props.disabled, true);
+      await click(h.button("Destination"));
+      await click(h.id("owned-folder-review"));
+      assert.equal(writes, 0);
+      const realNow = Date.now;
+      const start = realNow();
+      try {
+        Date.now = () => start + 76_000;
+        await click(h.id("owned-folder-confirm"));
+      } finally {
+        Date.now = realNow;
+      }
+      assert.equal(writes, 0);
+      await click(h.button("上一级"));
+      await click(h.button("Source"));
+      await click(h.id("owned-folder-move-file-" + file.id));
+      await click(h.button("上一级"));
+      await click(h.button("Destination"));
+      await click(h.id("owned-folder-review"));
+      queued = true;
+      const pending = click(h.id("owned-folder-confirm"));
+      await flush();
+      assert.equal(writes, 0);
+      queued = false;
+      const expired = () =>
+        h.nodes().some((n) => n.text === "确认已过期，请重新选择文件。");
+      const uncertain = () =>
+        h
+          .nodes()
+          .some(
+            (n) =>
+              n.text === "无法确认移动结果。请先刷新，核对原目录和目标目录。",
+          );
+      const mono = performance.now.bind(performance);
+      try {
+        if (delay === "wall") Date.now = () => realNow() + 76_000;
+        if (delay === "monotonic")
+          t.mock.method(performance, "now", () => mono() + 76_000);
+        auth.resolve();
+        if (delay === "lost after dispatch") {
+          await flush();
+          assert.equal(writes, 1);
+          Date.now = () => realNow() + 76_000;
+          reply.reject(Error("lost after sending MOVE"));
+        }
+        await pending;
+        await flush();
+      } finally {
+        Date.now = realNow;
+        t.mock.restoreAll();
+      }
+      if (delay === "lost after dispatch") {
+        assert.equal(writes, 1);
+        assert.ok(uncertain() && !expired());
+        return;
+      }
+      if (delay !== "fresh") {
+        assert.equal(writes, 0, "queued confirmation expired before dispatch");
+        assert.ok(expired() && !uncertain());
+        assert.ok(
+          !h.nodes().some((n) => n.props.id === "owned-folder-confirm"),
+        );
+        await click(h.button("上一级"));
+        await click(h.button("Source"));
+        await click(h.id("owned-folder-move-file-" + file.id));
+        await click(h.button("上一级"));
+        await click(h.button("Destination"));
+        await click(h.id("owned-folder-review"));
+        await click(h.id("owned-folder-confirm"));
+      }
       assert.equal(writes, 1);
-      Date.now = () => realNow() + 76_000;
-      reply.reject(Error("lost after sending MOVE"));
-    }
-    await pending;
-    await flush();
-  } finally {
-    Date.now = realNow;
-    t.mock.restoreAll();
-  }
-  if (delay === "lost after dispatch") {
-    assert.equal(writes, 1);
-    assert.ok(uncertain() && !expired());
-    return;
-  }
-  if (delay !== "fresh") {
-    assert.equal(writes, 0, "queued confirmation expired before dispatch");
-    assert.ok(expired() && !uncertain());
-    assert.ok(!h.nodes().some((n) => n.props.id === "owned-folder-confirm"));
-    await click(h.button("上一级"));
-    await click(h.button("Source"));
-    await click(h.id("owned-folder-move-file-" + file.id));
-    await click(h.button("上一级"));
-    await click(h.button("Destination"));
-    await click(h.id("owned-folder-review"));
-    await click(h.id("owned-folder-confirm"));
-  }
-  assert.equal(writes, 1);
-  assert.ok(h.id("owned-folder-download-" + file.id));
-  await click(h.button("上一级"));
-  await click(h.button("Source"));
-  assert.ok(
-    !h.nodes().some((n) => n.props.id === "owned-folder-download-" + file.id),
+      assert.ok(h.id("owned-folder-download-" + file.id));
+      await click(h.button("上一级"));
+      await click(h.button("Source"));
+      assert.ok(
+        !h
+          .nodes()
+          .some((n) => n.props.id === "owned-folder-download-" + file.id),
+      );
+    },
   );
-});
 
 test("mounted Files renames only after explicit submit and confirms the renamed file readback", async (t) => {
   const parent = "d-" + "1".repeat(32);
@@ -2034,18 +2052,21 @@ for (const operation of ["trash", "restore", "overlapping hold"]) {
             const row = writes
               ? { ...item, trashed: !restore, revision: 2 }
               : item;
-            return Response.json({
-              version: 2 + writes,
-              generation: 2 + writes,
-              current: {
-                id: "root",
-                name: "root",
-                parent: "",
-                revision: 2 + writes,
+            return Response.json(
+              {
+                version: 2 + writes,
+                generation: 2 + writes,
+                current: {
+                  id: "root",
+                  name: "root",
+                  parent: "",
+                  revision: 2 + writes,
+                },
+                children: [],
+                ...(row.trashed ? { trash: [row] } : { items: [row] }),
               },
-              children: [],
-              ...(row.trashed ? { trash: [row] } : { items: [row] }),
-            }, { headers: { "X-Happy-Folder-Observation": "a".repeat(64) } });
+              { headers: { "X-Happy-Folder-Observation": "a".repeat(64) } },
+            );
           }
           if (
             path ===
@@ -2139,18 +2160,21 @@ test("mounted Files moves a file to recycle bin only after confirmation, then re
     t,
     (path, body, transport) => {
       if (path === "/api/files/folders?parent=root")
-        return Response.json({
-          version: 2 + writes,
-          generation: 2 + writes,
-          current: {
-            id: "root",
-            name: "root",
-            parent: "",
-            revision: 2 + writes,
+        return Response.json(
+          {
+            version: 2 + writes,
+            generation: 2 + writes,
+            current: {
+              id: "root",
+              name: "root",
+              parent: "",
+              revision: 2 + writes,
+            },
+            children: [],
+            ...(writes === 1 ? { trash: [current()] } : { items: [current()] }),
           },
-          children: [],
-          ...(writes === 1 ? { trash: [current()] } : { items: [current()] }),
-        }, { headers: { "X-Happy-Folder-Observation": "a".repeat(64) } });
+          { headers: { "X-Happy-Folder-Observation": "a".repeat(64) } },
+        );
       if (
         path === "/api/files/folders/trash-file" ||
         path === "/api/files/folders/restore-file"
@@ -2415,16 +2439,19 @@ test("mounted Files reviews one larger same-folder rename without sending stale 
         };
       if (path === "/api/files/folders?parent=" + doc) {
         listingReads++;
-        return Response.json({
-          version: 3 + writes,
-          generation: 4 + writes,
-          current: folder(),
-          children: [],
-          ...(writes === 2
-            ? { trash: [recycled] }
-            : { items: [writes === 3 ? restored : writes ? renamed : item] }),
-          mountedMedia: "mounted-media-v1",
-        }, { headers: { "X-Happy-Folder-Observation": "b".repeat(64) } });
+        return Response.json(
+          {
+            version: 3 + writes,
+            generation: 4 + writes,
+            current: folder(),
+            children: [],
+            ...(writes === 2
+              ? { trash: [recycled] }
+              : { items: [writes === 3 ? restored : writes ? renamed : item] }),
+            mountedMedia: "mounted-media-v1",
+          },
+          { headers: { "X-Happy-Folder-Observation": "b".repeat(64) } },
+        );
       }
       if (
         path === "/api/files/folders/trash-file" ||
@@ -2784,8 +2811,18 @@ test("history reviews and restores the current recycled ID, never the reused his
 });
 
 for (const mode of [
-  "ack", "stop", "lost", "lost closed", "lost rotated", "queued", "owner", "sync",
-  "queued stop", "sync reject", "queued role", "queued target",
+  "ack",
+  "stop",
+  "lost",
+  "lost closed",
+  "lost rotated",
+  "queued",
+  "owner",
+  "sync",
+  "queued stop",
+  "sync reject",
+  "queued role",
+  "queued target",
 ]) {
   test(
     "App keeps dispatched mounted media in its reviewed directory: " + mode,
@@ -2837,16 +2874,25 @@ for (const mode of [
           if (path === "/api/files/folders?parent=" + folder.id) {
             reads++;
             const published = elsewhere ? 1 : writes;
-            return Response.json({
-              version: 3 + published,
-              generation: 4 + 2 * published,
-              current: { ...folder, revision: 2 + published },
-              children: [],
-              items: published ? [item()] : [],
-              mountedMedia: "mounted-media-v1",
-            }, { headers: {
-              "X-Happy-Folder-Observation": (mode === "lost rotated" && published ? "8" : "9").repeat(64),
-            } });
+            return Response.json(
+              {
+                version: 3 + published,
+                generation: 4 + 2 * published,
+                current: { ...folder, revision: 2 + published },
+                children: [],
+                items: published ? [item()] : [],
+                mountedMedia: "mounted-media-v1",
+              },
+              {
+                headers: {
+                  "X-Happy-Folder-Observation": (mode === "lost rotated" &&
+                  published
+                    ? "8"
+                    : "9"
+                  ).repeat(64),
+                },
+              },
+            );
           }
           if (path === "/api/files/folders/media-intake/preview") {
             digest = body.sha256;
@@ -2858,7 +2904,9 @@ for (const mode of [
             });
           }
           if (path === "/api/files/folders/media-intake/cancel") {
-            released.push(new Headers(init.headers).get("X-Happy-Media-Review")!);
+            released.push(
+              new Headers(init.headers).get("X-Happy-Media-Review")!,
+            );
             return json({ cancelled: true });
           }
           if (path === "/api/files/folders/media-intake/write") {
@@ -2897,7 +2945,11 @@ for (const mode of [
       }
       const done = click(h.id("owned-media-confirm"));
       await flush();
-      if (["queued stop", "sync reject", "queued role", "queued target"].includes(mode)) {
+      if (
+        ["queued stop", "sync reject", "queued role", "queued target"].includes(
+          mode,
+        )
+      ) {
         if (queue) await click(h.id("owned-media-stop"));
         queue = false;
         auth.resolve();
@@ -2906,10 +2958,17 @@ for (const mode of [
         assert.equal(writes, 0);
         assert.equal(reads, 1);
         assert.deepEqual(released, []);
-        assert.ok(!h.nodes().some((n) =>
-          n.text === "上传结果未确认。请先刷新目录，不要直接重试。" ||
-          n.text === "无法确认上传结果。请先刷新并检查此目录。" ||
-          n.props.id === "owned-media-confirm" || n.text === file.name));
+        assert.ok(
+          !h
+            .nodes()
+            .some(
+              (n) =>
+                n.text === "上传结果未确认。请先刷新目录，不要直接重试。" ||
+                n.text === "无法确认上传结果。请先刷新并检查此目录。" ||
+                n.props.id === "owned-media-confirm" ||
+                n.text === file.name,
+            ),
+        );
         const cancel = h.id("owned-media-cancel");
         if (mode === "queued role" || mode === "queued target") {
           if (mode === "queued role") {
@@ -2931,7 +2990,9 @@ for (const mode of [
         await flush();
         assert.equal(reads, 2);
         assert.ok(h.id("owned-folder-download-" + item().id));
-        assert.ok(!h.nodes().some((n) => n.props.id === "owned-media-readback"));
+        assert.ok(
+          !h.nodes().some((n) => n.props.id === "owned-media-readback"),
+        );
         assert.equal(writes, 0);
         return;
       }
@@ -2987,15 +3048,21 @@ for (const mode of [
           assert.equal(h.calls.length, count);
           await click(h.id("owned-folders-toggle"));
           assert.equal(h.calls.length, count + 1);
-          assert.equal(h.calls.at(-1)?.path, "/api/files/folders?parent=" + folder.id);
+          assert.equal(
+            h.calls.at(-1)?.path,
+            "/api/files/folders?parent=" + folder.id,
+          );
           assert.deepEqual(released, []);
         } else await click(h.button("刷新目录"));
         if (mode === "lost rotated")
-          assert.ok(!h.nodes().some((n) => n.props.id === "owned-media-readback"));
-        else assert.equal(
-          h.id("owned-media-readback").props["data-result"],
-          "matches",
-        );
+          assert.ok(
+            !h.nodes().some((n) => n.props.id === "owned-media-readback"),
+          );
+        else
+          assert.equal(
+            h.id("owned-media-readback").props["data-result"],
+            "matches",
+          );
       } else assert.ok(h.id("owned-folder-download-" + item().id));
       assert.equal(reads, 2);
       assert.equal(writes, 1);
@@ -3064,32 +3131,51 @@ for (const mode of [
         }
         if (path === "/api/files/folders?parent=" + folder.id) {
           reads.push(folder.id);
-          if (writes && reads.length === 3 && [
-            "lost then unavailable", "lost then read only", "lost then denied",
-          ].includes(mode)) {
-            const code = mode === "lost then unavailable"
-              ? "files_storage_unavailable"
-              : mode === "lost then read only" ? "files_storage_read_only" : "files_forbidden";
+          if (
+            writes &&
+            reads.length === 3 &&
+            [
+              "lost then unavailable",
+              "lost then read only",
+              "lost then denied",
+            ].includes(mode)
+          ) {
+            const code =
+              mode === "lost then unavailable"
+                ? "files_storage_unavailable"
+                : mode === "lost then read only"
+                  ? "files_storage_read_only"
+                  : "files_forbidden";
             return new Response(JSON.stringify({ code }), {
               status: code === "files_forbidden" ? 403 : 503,
               headers: { "Content-Type": "application/json" },
             });
           }
-          const row = !writes || mode === "lost then unchanged"
-            ? item
-            : mode === "different" || mode === "lost then mismatch"
-              ? { ...changed, sha256: "c".repeat(64) }
-              : changed;
+          const row =
+            !writes || mode === "lost then unchanged"
+              ? item
+              : mode === "different" || mode === "lost then mismatch"
+                ? { ...changed, sha256: "c".repeat(64) }
+                : changed;
           const delta = mode === "lost then unchanged" ? 0 : writes;
-          return Response.json({
-            version: 3 + delta,
-            generation: 4 + delta,
-            current: { ...folder, revision: 2 + delta },
-            children: [],
-            ...(row.trashed ? { trash: [row] } : { items: [row] }),
-          }, { headers: {
-            "X-Happy-Folder-Observation": (writes && mode === "lost then replaced" ? "c" : "a").repeat(64),
-          } });
+          return Response.json(
+            {
+              version: 3 + delta,
+              generation: 4 + delta,
+              current: { ...folder, revision: 2 + delta },
+              children: [],
+              ...(row.trashed ? { trash: [row] } : { items: [row] }),
+            },
+            {
+              headers: {
+                "X-Happy-Folder-Observation": (writes &&
+                mode === "lost then replaced"
+                  ? "c"
+                  : "a"
+                ).repeat(64),
+              },
+            },
+          );
         }
         if (path === action) {
           writes++;
@@ -3126,15 +3212,24 @@ for (const mode of [
     }
     if (lost || mode === "conflict") {
       if (lost) reply.reject(Error("lost response after dispatch"));
-      else reply.resolve(new Response('{"code":"files_conflict"}', {
-        status: 409,
-        headers: { "Content-Type": "application/json" },
-      }));
+      else
+        reply.resolve(
+          new Response('{"code":"files_conflict"}', {
+            status: 409,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
       await pending;
       await flush();
       assert.deepEqual(reads, ["root", folder.id]);
       assert.equal(shown(unknown), lost);
-      if (["lost then unavailable", "lost then read only", "lost then denied"].includes(mode)) {
+      if (
+        [
+          "lost then unavailable",
+          "lost then read only",
+          "lost then denied",
+        ].includes(mode)
+      ) {
         await click(h.button("刷新目录"));
         await flush();
         assert.deepEqual(reads, ["root", folder.id, folder.id]);
@@ -3151,9 +3246,19 @@ for (const mode of [
     await pending;
     await flush();
     assert.deepEqual(reads, before);
-    const interrupted = !["queued", "finished", "conflict", "lost then denied"].includes(mode);
+    const interrupted = ![
+      "queued",
+      "finished",
+      "conflict",
+      "lost then denied",
+    ].includes(mode);
     assert.equal(shown(unknown), interrupted);
-    const departed = ["owner", "lost then held", "lost then departed", "lost then auth changed"].includes(mode);
+    const departed = [
+      "owner",
+      "lost then held",
+      "lost then departed",
+      "lost then auth changed",
+    ].includes(mode);
     if (mode === "lost then held") {
       h.current.canWrite = false;
       await h.refresh();
@@ -3178,7 +3283,11 @@ for (const mode of [
     await toggle();
     await flush();
     const observe = interrupted && !departed;
-    const mismatch = ["different", "lost then mismatch", "lost then unchanged"].includes(mode);
+    const mismatch = [
+      "different",
+      "lost then mismatch",
+      "lost then unchanged",
+    ].includes(mode);
     assert.deepEqual(reads, [...before, observe ? folder.id : "root"]);
     assert.equal(
       shown(
@@ -3405,24 +3514,37 @@ for (const mode of [
       trashed: restore,
     };
     const changed = { ...item, revision: 3, trashed: !restore };
-    const action = "/api/files/folders/" + (restore ? "restore-file" : "trash-file");
-    let reads = 0, writes = 0, queued = false;
+    const action =
+      "/api/files/folders/" + (restore ? "restore-file" : "trash-file");
+    let reads = 0,
+      writes = 0,
+      queued = false;
     const h = setup(
       t,
       (path) => {
         if (path === "/api/files/folders?parent=root") {
           // Another page can make exactly the same change after a refusal.
           const delta = reads++ ? 1 : 0;
-          const row = !delta ? item : mode === "same name"
-            ? { ...changed, id: "f-" + "4".repeat(32) }
-            : changed;
-          return Response.json({
-            version: 3 + delta,
-            generation: 4 + delta,
-            current: { id: "root", name: "root", parent: "", revision: 2 + delta },
-            children: [],
-            ...(row.trashed ? { trash: [row] } : { items: [row] }),
-          }, { headers: { "X-Happy-Folder-Observation": "a".repeat(64) } });
+          const row = !delta
+            ? item
+            : mode === "same name"
+              ? { ...changed, id: "f-" + "4".repeat(32) }
+              : changed;
+          return Response.json(
+            {
+              version: 3 + delta,
+              generation: 4 + delta,
+              current: {
+                id: "root",
+                name: "root",
+                parent: "",
+                revision: 2 + delta,
+              },
+              children: [],
+              ...(row.trashed ? { trash: [row] } : { items: [row] }),
+            },
+            { headers: { "X-Happy-Folder-Observation": "a".repeat(64) } },
+          );
         }
         if (path === action) {
           writes++;
@@ -3430,25 +3552,43 @@ for (const mode of [
           if (mode === "invalid") return { ...changed, revision: 1 };
           if (["lost", "owner", "same name"].includes(mode))
             return Promise.reject(Error("lost"));
-          const code = mode === "conflict" ? "files_conflict"
-            : mode === "busy" ? "files_busy"
-            : mode === "uncertain" ? "files_storage_uncertain" : "files_forbidden";
+          const code =
+            mode === "conflict"
+              ? "files_conflict"
+              : mode === "busy"
+                ? "files_busy"
+                : mode === "uncertain"
+                  ? "files_storage_uncertain"
+                  : "files_forbidden";
           return new Response(JSON.stringify({ code }), {
-            status: mode === "refused" ? 403 : mode === "conflict" ? 409
-              : mode === "busy" ? 429 : mode === "uncertain" ? 503 : 502,
+            status:
+              mode === "refused"
+                ? 403
+                : mode === "conflict"
+                  ? 409
+                  : mode === "busy"
+                    ? 429
+                    : mode === "uncertain"
+                      ? 503
+                      : 502,
             headers: { "Content-Type": "application/json" },
           });
         }
       },
       ["./OwnedFoldersPane.vue"],
-      () => queued ? Promise.reject(Error("queue closed")) : undefined,
+      () => (queued ? Promise.reject(Error("queue closed")) : undefined),
     );
     const shown = (text: string) =>
       h.nodes().some((n) => n.props.role === "status" && n.text === text);
     await flush();
     await click(h.id("nav-files"));
     await click(h.id("owned-folders-toggle"));
-    await click(h.id((restore ? "owned-folder-restore-file-" : "owned-folder-trash-file-") + item.id));
+    await click(
+      h.id(
+        (restore ? "owned-folder-restore-file-" : "owned-folder-trash-file-") +
+          item.id,
+      ),
+    );
     queued = mode === "queued";
     if (mode === "sync") {
       const send = globalThis.fetch;
@@ -3474,10 +3614,17 @@ for (const mode of [
     await flush();
     assert.equal(reads, 2);
     assert.equal(
-      shown(restore ? "已核对目录记录：原文件现位于此目录。" : "已核对目录记录：原文件现位于回收站。"),
+      shown(
+        restore
+          ? "已核对目录记录：原文件现位于此目录。"
+          : "已核对目录记录：原文件现位于回收站。",
+      ),
       ["gateway", "invalid", "uncertain", "lost"].includes(mode),
     );
-    assert.equal(shown("当前目录记录与预期不符，无法确认原操作。未重复提交。"), mode === "same name");
+    assert.equal(
+      shown("当前目录记录与预期不符，无法确认原操作。未重复提交。"),
+      mode === "same name",
+    );
     assert.equal(stopped, refused);
     if (mode === "ack") assert.ok(shown("文件已移入回收站。"));
     await confirm({ preventDefault() {} });
@@ -4000,12 +4147,17 @@ for (const action of ["trash", "restore"]) {
                   ...(row.trashed ? { trash: [row] } : { items: [row] }),
                 },
                 {
-                  headers: reads === 3 && mode.startsWith("missing") ? {} : {
-                    "X-Happy-Folder-Observation": (
-                      (reads > 1 && mode === "library changed") ||
-                      (reads === 3 && mode.startsWith("rotated")) ? "c" : "b"
-                    ).repeat(64),
-                  },
+                  headers:
+                    reads === 3 && mode.startsWith("missing")
+                      ? {}
+                      : {
+                          "X-Happy-Folder-Observation": ((reads > 1 &&
+                            mode === "library changed") ||
+                          (reads === 3 && mode.startsWith("rotated"))
+                            ? "c"
+                            : "b"
+                          ).repeat(64),
+                        },
                 },
               );
             }
@@ -4083,13 +4235,17 @@ for (const action of ["trash", "restore"]) {
           assert.equal(writes, 1);
           assert.ok(shown(restore ? "文件已恢复。" : "文件已移入回收站。"));
         } else if (mode.startsWith("rotated") || mode.startsWith("missing")) {
-          if (mode.endsWith("lost after dispatch")) await click(h.button("刷新目录"));
+          if (mode.endsWith("lost after dispatch"))
+            await click(h.button("刷新目录"));
           const found = restore
             ? "已核对目录记录：原文件现位于此目录。"
             : "已核对目录记录：原文件现位于回收站。";
           assert.equal(reads, 3);
           assert.ok(shown(unknown));
-          assert.ok(!shown(found) && !shown(restore ? "文件已恢复。" : "文件已移入回收站。"));
+          assert.ok(
+            !shown(found) &&
+              !shown(restore ? "文件已恢复。" : "文件已移入回收站。"),
+          );
           // A subsequent GET returns the former grant: the comparison is retired.
           await click(h.button("刷新目录"));
           await confirm({ preventDefault() {} });
@@ -4267,236 +4423,335 @@ for (const mode of [
 }
 
 for (const mode of [
-  "same", "digest", "replacement", "revision", "rotated", "generation",
-  "missing", "duplicate", "absent", "owner", "late", "oversize",
+  "same",
+  "digest",
+  "replacement",
+  "revision",
+  "rotated",
+  "generation",
+  "missing",
+  "duplicate",
+  "absent",
+  "owner",
+  "late",
+  "oversize",
 ]) {
-  test("mounted media current catalog comparison never uploads: " + mode, async (t) => {
-    const folder = { id: "d-" + "1".repeat(32), name: "Audio", parent: "root", revision: 4 };
-    const size = 16 * 1024 * 1024 + 1;
-    const file = new File([new Uint8Array(size)], "clip.wav");
-    const known = "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced";
-    const wait = deferred(), started = deferred();
-    let reads = 0, hashes = 0;
-    const read = file.arrayBuffer.bind(file);
-    file.arrayBuffer = async () => {
-      hashes++;
-      if (mode === "owner") {
-        started.resolve();
-        await wait.promise;
-      }
-      return read();
-    };
-    if (mode === "oversize")
-      Object.defineProperty(file, "size", { value: 32 * 1024 * 1024 + 1 });
-    const h = setup(t, (path, body, init) => {
-      if (path === "/api/files/folders?parent=root")
-        return {
-          version: 5, generation: 7,
-          current: { id: "root", name: "root", parent: "", revision: 2 },
-          children: [folder],
-        };
-      if (path !== "/api/files/folders?parent=" + folder.id) return;
-      assert.equal(init.method, "GET");
-      assert.equal(body, undefined);
-      const fresh = ++reads > 1;
-      const row = {
-        id: "f-" + (fresh && mode === "replacement" ? "4" : "3").repeat(32),
-        revision: fresh && mode === "revision" ? 2 : 1,
-        name: file.name, bytes: size, trashed: false,
-        sha256: mode === "digest" ? "6".repeat(64) : known,
+  test(
+    "mounted media current catalog comparison never uploads: " + mode,
+    async (t) => {
+      const folder = {
+        id: "d-" + "1".repeat(32),
+        name: "Audio",
+        parent: "root",
+        revision: 4,
       };
-      const response = Response.json({
-        current: folder, children: [], version: 5,
-        generation: fresh && mode === "generation" ? 8 : 7,
-        mountedMedia: "mounted-media-v1",
-        items: mode === "absent" ? [] : mode === "duplicate"
-          ? [row, { ...row, id: "f-" + "7".repeat(32) }] : [row],
-      }, { headers: fresh && mode === "missing" ? {} : {
-        "X-Happy-Folder-Observation": (fresh && mode === "rotated" ? "8" : "9").repeat(64),
-      } });
-      if (fresh && mode === "late") {
-        started.resolve();
-        return wait.promise.then(() => response);
+      const size = 16 * 1024 * 1024 + 1;
+      const file = new File([new Uint8Array(size)], "clip.wav");
+      const known =
+        "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced";
+      const wait = deferred(),
+        started = deferred();
+      let reads = 0,
+        hashes = 0;
+      const read = file.arrayBuffer.bind(file);
+      file.arrayBuffer = async () => {
+        hashes++;
+        if (mode === "owner") {
+          started.resolve();
+          await wait.promise;
+        }
+        return read();
+      };
+      if (mode === "oversize")
+        Object.defineProperty(file, "size", { value: 32 * 1024 * 1024 + 1 });
+      const h = setup(
+        t,
+        (path, body, init) => {
+          if (path === "/api/files/folders?parent=root")
+            return {
+              version: 5,
+              generation: 7,
+              current: { id: "root", name: "root", parent: "", revision: 2 },
+              children: [folder],
+            };
+          if (path !== "/api/files/folders?parent=" + folder.id) return;
+          assert.equal(init.method, "GET");
+          assert.equal(body, undefined);
+          const fresh = ++reads > 1;
+          const row = {
+            id: "f-" + (fresh && mode === "replacement" ? "4" : "3").repeat(32),
+            revision: fresh && mode === "revision" ? 2 : 1,
+            name: file.name,
+            bytes: size,
+            trashed: false,
+            sha256: mode === "digest" ? "6".repeat(64) : known,
+          };
+          const response = Response.json(
+            {
+              current: folder,
+              children: [],
+              version: 5,
+              generation: fresh && mode === "generation" ? 8 : 7,
+              mountedMedia: "mounted-media-v1",
+              items:
+                mode === "absent"
+                  ? []
+                  : mode === "duplicate"
+                    ? [row, { ...row, id: "f-" + "7".repeat(32) }]
+                    : [row],
+            },
+            {
+              headers:
+                fresh && mode === "missing"
+                  ? {}
+                  : {
+                      "X-Happy-Folder-Observation": (fresh && mode === "rotated"
+                        ? "8"
+                        : "9"
+                      ).repeat(64),
+                    },
+            },
+          );
+          if (fresh && mode === "late") {
+            started.resolve();
+            return wait.promise.then(() => response);
+          }
+          return response;
+        },
+        ["./OwnedFoldersPane.vue", "./OwnedMountedMediaIntake.vue"],
+      );
+      await flush();
+      await click(h.id("nav-files"));
+      await click(h.id("owned-folders-toggle"));
+      await click(h.button("Audio"));
+      h.id("owned-media-file").props.onChange({
+        target: { files: [file], value: "" },
+      });
+      await flush();
+      const check = h.id("owned-media-compare");
+      if (mode === "oversize") {
+        assert.ok(check.props.disabled);
+        await click(check);
+        assert.equal(hashes, 0);
+        assert.equal(reads, 1);
+        return;
       }
-      return response;
-    }, ["./OwnedFoldersPane.vue", "./OwnedMountedMediaIntake.vue"]);
-    await flush();
-    await click(h.id("nav-files"));
-    await click(h.id("owned-folders-toggle"));
-    await click(h.button("Audio"));
-    h.id("owned-media-file").props.onChange({ target: { files: [file], value: "" } });
-    await flush();
-    const check = h.id("owned-media-compare");
-    if (mode === "oversize") {
-      assert.ok(check.props.disabled);
-      await click(check);
-      assert.equal(hashes, 0);
-      assert.equal(reads, 1);
-      return;
-    }
-    const done = click(check);
-    if (mode === "owner" || mode === "late") {
-      await started.promise;
-      h.current.ownerStamp = "d".repeat(64);
-      await h.refresh();
-      wait.resolve();
-    }
-    await done;
-    await flush();
-    assert.equal(hashes, 1);
-    assert.equal(reads, mode === "owner" ? 1 : 2);
-    assert.equal(h.calls.filter((c) => c.path.includes("media-intake/")).length, 0);
-    assert.ok(!h.nodes().some((n) => n.props.id === "owned-media-confirm"));
-    const result = h.nodes().find((n) => n.props.id === "owned-media-comparison");
-    if (mode === "owner" || mode === "late") assert.equal(result, undefined);
-    else {
-      assert.equal(result?.props["data-result"], mode === "same" ? "matches" : "unverified");
-      assert.ok(h.id("owned-media-preview").props.disabled);
-    }
-  });
+      const done = click(check);
+      if (mode === "owner" || mode === "late") {
+        await started.promise;
+        h.current.ownerStamp = "d".repeat(64);
+        await h.refresh();
+        wait.resolve();
+      }
+      await done;
+      await flush();
+      assert.equal(hashes, 1);
+      assert.equal(reads, mode === "owner" ? 1 : 2);
+      assert.equal(
+        h.calls.filter((c) => c.path.includes("media-intake/")).length,
+        0,
+      );
+      assert.ok(!h.nodes().some((n) => n.props.id === "owned-media-confirm"));
+      const result = h
+        .nodes()
+        .find((n) => n.props.id === "owned-media-comparison");
+      if (mode === "owner" || mode === "late") assert.equal(result, undefined);
+      else {
+        assert.equal(
+          result?.props["data-result"],
+          mode === "same" ? "matches" : "unverified",
+        );
+        assert.ok(h.id("owned-media-preview").props.disabled);
+      }
+    },
+  );
 }
 
 for (const mode of [
-  "match", "different", "rotated", "path", "revoked", "truncated",
-  "source", "owner", "session", "leave", "alias", "reselect", "retarget", "relogin",
+  "match",
+  "different",
+  "rotated",
+  "path",
+  "revoked",
+  "truncated",
+  "source",
+  "owner",
+  "session",
+  "leave",
+  "alias",
+  "reselect",
+  "retarget",
+  "relogin",
 ]) {
-  test("Files checks a re-entered DAV backup only at its original path: " + mode, async (t) => {
-    const base = "/api/files/dav-source";
-    const source = "dav-" + "3".repeat(32), other = "dav-" + "4".repeat(32);
-    const record = {
-      backupId: "c".repeat(64), sourceId: source,
-      name: "report.txt", folder: ["项目", "原件"], etag: '"v1"',
-      canRestore: true, bytes: 3,
-      sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-    };
-    const gate = deferred<void>(), started = deferred<void>();
-    const calls: string[] = [];
-    let reviews = 0;
-    let session = "a".repeat(64);
-    const json = (value: unknown) => {
-      const text = JSON.stringify(value);
-      return new Response(text, { headers: {
-        "Content-Type": "application/json",
-        "Content-Length": String(Buffer.byteLength(text)),
-        "X-Happy-DAV-Source": mode === "source" ? other : source,
-      } });
-    };
-    const h = setup(t, (path, body, init) => {
-      if (!path.startsWith(base)) return;
-      const headers = new Headers(init.headers);
-      assert.equal(headers.get("X-Happy-Session"), session);
-      const route = path.slice(base.length);
-      calls.push(route);
-      if (route === "") {
-        assert.equal(init.method, "GET");
-        return json([]);
-      }
-      assert.equal(init.method, "POST");
-      if (route === "/write/recovery") {
-        assert.equal(headers.get("X-Happy-Owner"), "b".repeat(64));
-        assert.deepEqual(body, { backupId: record.backupId, download: false });
-        const fresh = ++reviews === 2;
-        if (fresh && mode === "path") return json({ ...record, folder: ["别处"] });
-        if (fresh && mode === "revoked") return json({ ...record, canRestore: false });
-        if (fresh && ["owner", "session", "retarget"].includes(mode)) {
-          started.resolve();
-          return gate.promise.then(() => json(record));
-        }
-        return json(record);
-      }
-      assert.equal(route, "/download");
-      assert.equal(headers.get("X-Happy-DAV-Source"), source);
-      assert.deepEqual(body, { name: record.name, folder: record.folder });
-      const data = new Response(mode === "different" ? "abd" : mode === "truncated" ? "ab" : "abc", {
-        headers: {
-          "Content-Length": "3", "Content-Type": "application/octet-stream",
-          "X-Happy-DAV-Source": mode === "rotated" ? other : source,
+  test(
+    "Files checks a re-entered DAV backup only at its original path: " + mode,
+    async (t) => {
+      const base = "/api/files/dav-source";
+      const source = "dav-" + "3".repeat(32),
+        other = "dav-" + "4".repeat(32);
+      const record = {
+        backupId: "c".repeat(64),
+        sourceId: source,
+        name: "report.txt",
+        folder: ["项目", "原件"],
+        etag: '"v1"',
+        canRestore: true,
+        bytes: 3,
+        sha256:
+          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      };
+      const gate = deferred<void>(),
+        started = deferred<void>();
+      const calls: string[] = [];
+      let reviews = 0;
+      let session = "a".repeat(64);
+      const json = (value: unknown) => {
+        const text = JSON.stringify(value);
+        return new Response(text, {
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(Buffer.byteLength(text)),
+            "X-Happy-DAV-Source": mode === "source" ? other : source,
+          },
+        });
+      };
+      const h = setup(
+        t,
+        (path, body, init) => {
+          if (!path.startsWith(base)) return;
+          const headers = new Headers(init.headers);
+          assert.equal(headers.get("X-Happy-Session"), session);
+          const route = path.slice(base.length);
+          calls.push(route);
+          if (route === "") {
+            assert.equal(init.method, "GET");
+            return json([]);
+          }
+          assert.equal(init.method, "POST");
+          if (route === "/write/recovery") {
+            assert.equal(headers.get("X-Happy-Owner"), "b".repeat(64));
+            assert.deepEqual(body, {
+              backupId: record.backupId,
+              download: false,
+            });
+            const fresh = ++reviews === 2;
+            if (fresh && mode === "path")
+              return json({ ...record, folder: ["别处"] });
+            if (fresh && mode === "revoked")
+              return json({ ...record, canRestore: false });
+            if (fresh && ["owner", "session", "retarget"].includes(mode)) {
+              started.resolve();
+              return gate.promise.then(() => json(record));
+            }
+            return json(record);
+          }
+          assert.equal(route, "/download");
+          assert.equal(headers.get("X-Happy-DAV-Source"), source);
+          assert.deepEqual(body, { name: record.name, folder: record.folder });
+          const data = new Response(
+            mode === "different" ? "abd" : mode === "truncated" ? "ab" : "abc",
+            {
+              headers: {
+                "Content-Length": "3",
+                "Content-Type": "application/octet-stream",
+                "X-Happy-DAV-Source": mode === "rotated" ? other : source,
+              },
+            },
+          );
+          if (mode === "leave") {
+            started.resolve();
+            return gate.promise.then(() => data);
+          }
+          return data;
         },
-      });
-      if (mode === "leave") {
-        started.resolve();
-        return gate.promise.then(() => data);
-      }
-      return data;
-    }, ["./FileBrowserDAVPane.vue", "./DAVRecoveryPanel.vue"]);
-    const node = (id: string) =>
-      h.nodes().find((n) => n.props["data-testid"] === "dav-" + id);
-    const check = () => node("restore-verify");
-    await flush();
-    await click(h.id("nav-files"));
-    assert.ok(!node("restore-unknown") && !check());
-    if (mode === "relogin") {
-      await set(node("recovery-id")!, record.backupId);
-      session = h.current.sessionStamp = "e".repeat(64);
-      await h.refresh();
-      assert.equal(node("recovery-id")?.value, "");
-      assert.ok(!node("recovery-reviewed") && !check());
-      assert.deepEqual(calls, []);
-    }
-    await click(node("files-refresh")!);
-    await set(node("recovery-id")!, record.backupId);
-    await click(node("recovery-preview")!);
-    assert.deepEqual(calls, ["", "/write/recovery"]);
-    assert.ok(node("recovery-reviewed"));
-    if (mode === "source") {
-      assert.ok(!check());
-      return;
-    }
-    assert.equal(check()?.props.disabled, true);
-    await click(check()!);
-    assert.equal(reviews, 1);
-    await set(node("restore-ack")!, true);
-    await set(node("restore-verify-ack")!, true);
-    assert.equal(node("restore-confirm")?.props.disabled, true);
-    if (mode === "alias" || mode === "reselect") {
-      const old = check()!;
-      if (mode === "alias") await set(node("restore-copy-name")!, "sibling.txt");
-      else await set(node("recovery-id")!, "e".repeat(64));
-      assert.ok(!check());
-      await click(old);
-      assert.equal(reviews, 1);
-      assert.equal(calls.length, 2);
-      return;
-    }
-    const run = click(check()!);
-    if (mode === "retarget") {
-      await started.promise;
-      await set(node("restore-copy-name")!, "sibling.txt");
-      await set(node("restore-copy-name")!, "");
-      gate.resolve();
-      await run;
-      assert.equal(calls.length, 3);
-      assert.equal(check()?.props.disabled, true);
-      assert.ok(!node("restore-verify-match"));
-      return;
-    }
-    if (["owner", "session", "leave"].includes(mode)) {
-      await started.promise;
-      if (mode === "leave") await click(h.id("nav-overview"));
-      else {
-        if (mode === "owner") h.current.ownerStamp = "d".repeat(64);
-        else h.current.sessionStamp = "d".repeat(64);
+        ["./FileBrowserDAVPane.vue", "./DAVRecoveryPanel.vue"],
+      );
+      const node = (id: string) =>
+        h.nodes().find((n) => n.props["data-testid"] === "dav-" + id);
+      const check = () => node("restore-verify");
+      await flush();
+      await click(h.id("nav-files"));
+      assert.ok(!node("restore-unknown") && !check());
+      if (mode === "relogin") {
+        await set(node("recovery-id")!, record.backupId);
+        session = h.current.sessionStamp = "e".repeat(64);
         await h.refresh();
+        assert.equal(node("recovery-id")?.value, "");
+        assert.ok(!node("recovery-reviewed") && !check());
+        assert.deepEqual(calls, []);
       }
-      gate.resolve();
+      await click(node("files-refresh")!);
+      await set(node("recovery-id")!, record.backupId);
+      await click(node("recovery-preview")!);
+      assert.deepEqual(calls, ["", "/write/recovery"]);
+      assert.ok(node("recovery-reviewed"));
+      if (mode === "source") {
+        assert.ok(!check());
+        return;
+      }
+      assert.equal(check()?.props.disabled, true);
+      await click(check()!);
+      assert.equal(reviews, 1);
+      await set(node("restore-ack")!, true);
+      await set(node("restore-verify-ack")!, true);
+      assert.equal(node("restore-confirm")?.props.disabled, true);
+      if (mode === "alias" || mode === "reselect") {
+        const old = check()!;
+        if (mode === "alias")
+          await set(node("restore-copy-name")!, "sibling.txt");
+        else await set(node("recovery-id")!, "e".repeat(64));
+        assert.ok(!check());
+        await click(old);
+        assert.equal(reviews, 1);
+        assert.equal(calls.length, 2);
+        return;
+      }
+      const run = click(check()!);
+      if (mode === "retarget") {
+        await started.promise;
+        await set(node("restore-copy-name")!, "sibling.txt");
+        await set(node("restore-copy-name")!, "");
+        gate.resolve();
+        await run;
+        assert.equal(calls.length, 3);
+        assert.equal(check()?.props.disabled, true);
+        assert.ok(!node("restore-verify-match"));
+        return;
+      }
+      if (["owner", "session", "leave"].includes(mode)) {
+        await started.promise;
+        if (mode === "leave") await click(h.id("nav-overview"));
+        else {
+          if (mode === "owner") h.current.ownerStamp = "d".repeat(64);
+          else h.current.sessionStamp = "d".repeat(64);
+          await h.refresh();
+        }
+        gate.resolve();
+        await run;
+        assert.ok(!node("restore-verify-match") && !node("recovery-reviewed"));
+        assert.equal(calls.length, mode === "leave" ? 4 : 3);
+        return;
+      }
       await run;
-      assert.ok(!node("restore-verify-match") && !node("recovery-reviewed"));
-      assert.equal(calls.length, mode === "leave" ? 4 : 3);
-      return;
-    }
-    await run;
-    assert.deepEqual(calls, [
-      "", "/write/recovery", "/write/recovery",
-      ...(["path", "revoked"].includes(mode) ? [] : ["/download"]),
-    ]);
-    const result = mode === "match" || mode === "relogin"
-      ? "match" : mode === "different" ? "different" : "unavailable";
-    assert.ok(node("restore-verify-" + result));
-    assert.ok(!node("restore-unknown") && !node("restore-done"));
-    assert.equal(check()?.props.disabled, true);
-    assert.equal(node("restore-confirm")?.props.disabled, true);
-    await set(node("restore-copy-name")!, "sibling.txt");
-    assert.ok(!node("restore-verify-" + result) && !check());
-    assert.ok(!calls.includes("/write/recovery/restore"));
-  });
+      assert.deepEqual(calls, [
+        "",
+        "/write/recovery",
+        "/write/recovery",
+        ...(["path", "revoked"].includes(mode) ? [] : ["/download"]),
+      ]);
+      const result =
+        mode === "match" || mode === "relogin"
+          ? "match"
+          : mode === "different"
+            ? "different"
+            : "unavailable";
+      assert.ok(node("restore-verify-" + result));
+      assert.ok(!node("restore-unknown") && !node("restore-done"));
+      assert.equal(check()?.props.disabled, true);
+      assert.equal(node("restore-confirm")?.props.disabled, true);
+      await set(node("restore-copy-name")!, "sibling.txt");
+      assert.ok(!node("restore-verify-" + result) && !check());
+      assert.ok(!calls.includes("/write/recovery/restore"));
+    },
+  );
 }

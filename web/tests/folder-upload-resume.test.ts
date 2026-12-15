@@ -133,7 +133,10 @@ for (const boundary of ["queued", "chunk", "cancel", "finish"] as const) {
         ),
       );
       assert.notEqual(initial, app.ownedFoldersScope());
-      assert.deepEqual(JSON.parse(initial).slice(0, 4), JSON.parse(app.ownedFoldersScope()).slice(0, 4));
+      assert.deepEqual(
+        JSON.parse(initial).slice(0, 4),
+        JSON.parse(app.ownedFoldersScope()).slice(0, 4),
+      );
       assert.equal(ownedFolderPending.value, replacement);
       assert.deepEqual(
         actions,
@@ -163,68 +166,84 @@ const appReads = stripTypeScriptTypes(
 
 for (const boundary of ["tab", "permission"] as const) {
   for (const operation of ["list", "download"] as const) {
-    test("App folder read cannot outlive a same-tick " + boundary + " change: " + operation, async (t) => {
-      const tab = ref("files");
-      const state = ref({
-        canManageAccounts: true,
-        canWrite: true,
-        ownerStamp: "owner",
-        identityVersion: 1,
-      });
-      const cross = () => {
-        if (boundary === "tab") {
-          tab.value = "overview";
-          tab.value = "files";
-        } else {
-          state.value.canManageAccounts = false;
-          state.value.canManageAccounts = true;
-        }
-      };
-      let phase = "queued";
-      const calls: string[] = [];
-      const record = (name: string, identity: string) => {
-        calls.push(name);
-        assert.equal(identity, stamp);
-        if (phase === "sent") cross();
-        return "owned fixture";
-      };
-      const scope = effectScope();
-      t.after(() => scope.stop());
-      const app = scope.run(() =>
-        runInNewContext(appReads, {
-          ref, watch, tab, state, APIError,
-          ownedFolderPending: ref(null),
-          authenticated: ref(true),
-          authMode: ref("local-account"),
-          sessionViewKey: ref("view"),
-          sessionStamp: ref(stamp),
-          workspace: { ticket: () => 1, accepts: () => true },
-          authenticationTransaction: async (action: () => Promise<unknown>) => {
-            if (phase === "queued") cross();
-            return action();
-          },
-          ownedFoldersList: (_: string, identity: string) => record("list", identity),
-          ownedFoldersDownload: (_: string, _item: unknown, identity: string) =>
-            record("download", identity),
-        }),
-      );
-      const read = (visit: string) => {
-        const signal = new AbortController().signal;
-        return operation === "list"
-          ? app.listOwnedFolders("root", visit, signal)
-          : app.downloadOwnedFolder("root", item, visit, signal);
-      };
-      const initial = app.ownedFoldersScope();
-      await assert.rejects(read(initial), /cancelled/);
-      assert.deepEqual(calls, []);
-      phase = "sent";
-      await assert.rejects(read(app.ownedFoldersScope()), /cancelled/);
-      assert.deepEqual(calls, [operation]);
-      phase = "current";
-      await assert.rejects(read(initial), /cancelled/);
-      assert.equal(await read(app.ownedFoldersScope()), "owned fixture");
-      assert.deepEqual(calls, [operation, operation]);
-    });
+    test(
+      "App folder read cannot outlive a same-tick " +
+        boundary +
+        " change: " +
+        operation,
+      async (t) => {
+        const tab = ref("files");
+        const state = ref({
+          canManageAccounts: true,
+          canWrite: true,
+          ownerStamp: "owner",
+          identityVersion: 1,
+        });
+        const cross = () => {
+          if (boundary === "tab") {
+            tab.value = "overview";
+            tab.value = "files";
+          } else {
+            state.value.canManageAccounts = false;
+            state.value.canManageAccounts = true;
+          }
+        };
+        let phase = "queued";
+        const calls: string[] = [];
+        const record = (name: string, identity: string) => {
+          calls.push(name);
+          assert.equal(identity, stamp);
+          if (phase === "sent") cross();
+          return "owned fixture";
+        };
+        const scope = effectScope();
+        t.after(() => scope.stop());
+        const app = scope.run(() =>
+          runInNewContext(appReads, {
+            ref,
+            watch,
+            tab,
+            state,
+            APIError,
+            ownedFolderPending: ref(null),
+            authenticated: ref(true),
+            authMode: ref("local-account"),
+            sessionViewKey: ref("view"),
+            sessionStamp: ref(stamp),
+            workspace: { ticket: () => 1, accepts: () => true },
+            authenticationTransaction: async (
+              action: () => Promise<unknown>,
+            ) => {
+              if (phase === "queued") cross();
+              return action();
+            },
+            ownedFoldersList: (_: string, identity: string) =>
+              record("list", identity),
+            ownedFoldersDownload: (
+              _: string,
+              _item: unknown,
+              identity: string,
+            ) => record("download", identity),
+          }),
+        );
+        const read = (visit: string) => {
+          const signal = new AbortController().signal;
+          return operation === "list"
+            ? app.listOwnedFolders("root", visit, signal)
+            : app.downloadOwnedFolder("root", item, visit, signal);
+        };
+        const initial = app.ownedFoldersScope();
+        await assert.rejects(read(initial), /cancelled/);
+        assert.deepEqual(calls, []);
+        phase = "sent";
+        await assert.rejects(read(app.ownedFoldersScope()), /cancelled/);
+        assert.deepEqual(calls, [operation]);
+        phase = "current";
+        await assert.rejects(read(initial), /cancelled/);
+        assert.equal(await read(app.ownedFoldersScope()), "owned fixture");
+        assert.deepEqual(calls, [operation, operation]);
+      },
+    );
   }
 }
 

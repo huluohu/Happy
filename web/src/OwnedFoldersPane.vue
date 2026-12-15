@@ -11,7 +11,11 @@ import {
   type FileItem,
 } from "./file-browser-model.ts";
 import { BlobArtifact } from "./download-artifact.ts";
-import { APIError, type FolderUploadControls, type MountedMediaReview } from "./api";
+import {
+  APIError,
+  type FolderUploadControls,
+  type MountedMediaReview,
+} from "./api";
 import OwnedMountedMediaIntake from "./OwnedMountedMediaIntake.vue";
 import {
   isSameMountedMediaKind,
@@ -847,15 +851,17 @@ function sameLibrary(before: ReceiptLibrary, after: ReceiptLibrary) {
 
 // Only a validated move-file response can create this one-use reminder.
 // A later GET cannot identify the physical volume or prove a lost POST.
-let acknowledgedMove: ReceiptLibrary & {
-  scope: string;
-  folder: Folder;
-  version: number;
-  generation: number;
-  item: FileItem;
-  wall: number;
-  monotonic: number;
-} | null = null;
+let acknowledgedMove:
+  | (ReceiptLibrary & {
+      scope: string;
+      folder: Folder;
+      version: number;
+      generation: number;
+      item: FileItem;
+      wall: number;
+      monotonic: number;
+    })
+  | null = null;
 let moveReceiptTimer: ReturnType<typeof setTimeout> | undefined;
 function forgetMoveReceipt() {
   uncertainMove = null;
@@ -1122,7 +1128,8 @@ async function load(
           !sameLibrary(moveSource, previous) ||
           !sameLibrary(previous, next))) ||
         (saved === "uploaded" && (!previous || !sameLibrary(previous, next))) ||
-        ((saved === "trashed" || saved === "restored") && !matchesTrash(next)) ||
+        ((saved === "trashed" || saved === "restored") &&
+          !matchesTrash(next)) ||
         !("parent" in expected
           ? next.children.some(
               (folder) =>
@@ -1258,7 +1265,8 @@ async function toggle() {
         (working.value === "write" && trashItem.value))
         ? {
             ...pendingTrashRead,
-            awaitingRead: pendingTrashRead.awaitingRead ?? ("unconfirmed" as const),
+            awaitingRead:
+              pendingTrashRead.awaitingRead ?? ("unconfirmed" as const),
           }
         : null;
     // Once a dispatched media upload loses its reply, keep only the
@@ -1431,7 +1439,9 @@ async function confirmMove() {
         choice.row,
         scope,
         run.signal,
-        large ? { from: choice.from, to: destination, beforeDispatch } : undefined,
+        large
+          ? { from: choice.from, to: destination, beforeDispatch }
+          : undefined,
       );
     } else {
       movedFolder = await props.move(
@@ -1690,9 +1700,13 @@ function writeReviewedMedia(
   };
   const original = pendingMedia;
   let sent = false;
-  signal.addEventListener("abort", () => {
-    if (!sent && pendingMedia === original) pendingMedia = null;
-  }, { once: true });
+  signal.addEventListener(
+    "abort",
+    () => {
+      if (!sent && pendingMedia === original) pendingMedia = null;
+    },
+    { once: true },
+  );
   // The browser may queue the request behind another authentication action.
   // Only a dispatched write owns the directory until a reply or explicit stop.
   return props.mediaIntake.write(review, file, scope, signal, {
@@ -2279,7 +2293,9 @@ async function prepareDownload(item: FileItem) {
           : copy.trashUnknown
       }}
     </p>
-    <p v-if="!opened && collapsedMedia" role="status">{{ copy.uploadUnknown }}</p>
+    <p v-if="!opened && collapsedMedia" role="status">
+      {{ copy.uploadUnknown }}
+    </p>
     <div v-if="opened" id="owned-folders-content" class="owned-folder-content">
       <p v-if="status" role="status" aria-live="polite">{{ copy[status] }}</p>
       <p
@@ -2906,7 +2922,8 @@ async function prepareDownload(item: FileItem) {
             v-if="uploadFile && uploadFile.size > 0"
             id="owned-folder-continue-hint"
             class="muted"
-          >{{ copy.continueHint }}</small>
+            >{{ copy.continueHint }}</small
+          >
         </div>
         <div v-if="uploadProgress" class="owned-folder-create">
           <label for="owned-folder-upload-progress">

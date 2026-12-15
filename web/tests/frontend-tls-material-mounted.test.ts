@@ -185,16 +185,26 @@ for (const scenario of [
       scenario === "failed refresh with review" ||
       scenario === "failed refresh after send"
     ) {
-      const displayedLeaf = () => h.nodes().some((n) =>
-        n.type === "p" && n.props.class === "technical-wrap" &&
-        h.nodes().some((parent) => parent.type === "form" && parent.contains(n)) &&
-        n.children.some((child) => child.text?.includes(fingerprint)),
-      );
+      const displayedLeaf = () =>
+        h
+          .nodes()
+          .some(
+            (n) =>
+              n.type === "p" &&
+              n.props.class === "technical-wrap" &&
+              h
+                .nodes()
+                .some(
+                  (parent) => parent.type === "form" && parent.contains(n),
+                ) &&
+              n.children.some((child) => child.text?.includes(fingerprint)),
+          );
       const sentAlready = scenario === "failed refresh after send";
       const reviewed = scenario !== "failed refresh";
       const approve = () =>
-        h.id("frontend-tls-review").children.find((n) => n.props.class === "actions")!
-          .children[1]!;
+        h
+          .id("frontend-tls-review")
+          .children.find((n) => n.props.class === "actions")!.children[1]!;
       if (reviewed) await preview();
       if (sentAlready) await click(approve());
       assert.ok(exists("frontend-tls-stop"));
@@ -203,7 +213,8 @@ for (const scenario of [
       const pendingRead = click(h.id("frontend-tls-refresh"));
       await flush();
       assert.ok(releaseRead);
-      const checkHeld = sentAlready && h.id("frontend-tls-check").props.disabled;
+      const checkHeld =
+        sentAlready && h.id("frontend-tls-check").props.disabled;
       releaseRead();
       await pendingRead;
       await flush();

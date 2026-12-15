@@ -102,7 +102,8 @@ function setup(t: test.TestContext, opts: any = {}) {
         finish: "unspecified",
         modelId: LOCAL_AI_MODEL.ID,
       };
-    if (action === "cancel" && opts.loseCancel) throw Error("lost cancel reply");
+    if (action === "cancel" && opts.loseCancel)
+      throw Error("lost cancel reply");
     if (action === "cancel")
       return {
         jobId: "d".repeat(48),
@@ -289,10 +290,10 @@ test("the actual review shows the configured brief generation limit", async (t) 
   );
 });
 
-
 test("a lost cancellation reply stays uncertain without repeating inference", async (t) => {
   const x = setup(t, { loseCancel: true });
-  const notice = (value: string) => x.host.nodes().some((n) => n.text === value);
+  const notice = (value: string) =>
+    x.host.nodes().some((n) => n.text === value);
   await prepare(x);
   await confirm(x);
   const cancel = x.host

@@ -228,7 +228,11 @@ async function dispatchUncertainSessionRevoke(
           ...sessions(subject),
           identityVersion: subjectVersion,
           jobs: readJobs,
-          ...(afterCommit ? { sessions: [] } : chosen ? { sessions: [second] } : {}),
+          ...(afterCommit
+            ? { sessions: [] }
+            : chosen
+              ? { sessions: [second] }
+              : {}),
         };
       if (path === "account/sessions-selective-preview") {
         assert.equal(body.targetId, account.id);
@@ -236,7 +240,10 @@ async function dispatchUncertainSessionRevoke(
         return {
           id: planId,
           actor: owner.id,
-          operation: account === owner ? "identity.sessions.selected.self" : "identity.sessions.selected.admin",
+          operation:
+            account === owner
+              ? "identity.sessions.selected.self"
+              : "identity.sessions.selected.admin",
           version: 2,
           identityVersion: 7,
           before: account,
@@ -283,7 +290,9 @@ async function dispatchUncertainSessionRevoke(
           throw new FixtureAPIError();
         }
         if (cancelReply === "wrong-visit") {
-          await new Promise<void>((resolve) => { resolveCancel = resolve; });
+          await new Promise<void>((resolve) => {
+            resolveCancel = resolve;
+          });
           throw Object.assign(new FixtureAPIError(), { code: "unauthorized" });
         }
         return {};
@@ -380,7 +389,8 @@ async function dispatchUncertainSessionRevoke(
     await click(execute); // detached or still-present old button, never re-review
   } else {
     await click(execute);
-    if (!earlyReceipt && !replyMode) assert.deepEqual(events, ["receipt:" + planId]);
+    if (!earlyReceipt && !replyMode)
+      assert.deepEqual(events, ["receipt:" + planId]);
   }
   const writes = () => calls.filter(({ body }) => body !== undefined);
   const refresh = async (rows: TestJob[], version = 7) => {
@@ -401,7 +411,13 @@ async function dispatchUncertainSessionRevoke(
   async function advance(replacement = false) {
     subject = replacement
       ? { ...other, id: "f".repeat(64) }
-      : chosen ? other : { ...other, authVersion: other.authVersion + 1, revision: other.revision + 1 };
+      : chosen
+        ? other
+        : {
+            ...other,
+            authVersion: other.authVersion + 1,
+            revision: other.revision + 1,
+          };
     listVersion = subjectVersion = 8;
     afterCommit = true;
     v.props.state = { ...v.props.state, identityVersion: 8 };
@@ -591,7 +607,10 @@ test("a managed target needs a matching account list", async (t) => {
     ["newer", { ...valid, identityVersion: 8 }],
     ["missing target", { ...valid, accounts: [owner] }],
     ["role", { ...valid, accounts: [owner, { ...other, role: "owner" }] }],
-    ["label", { ...valid, accounts: [owner, { ...other, displayName: "New" }] }],
+    [
+      "label",
+      { ...valid, accounts: [owner, { ...other, displayName: "New" }] },
+    ],
   ] as const) {
     await t.test(name, async (t) => {
       let reply: unknown = valid;
@@ -618,10 +637,14 @@ test("a managed target needs a matching account list", async (t) => {
 
 test("a late list cannot replace the current self view after a role change", async (t) => {
   let finish!: (raw: unknown) => void;
-  const pending = new Promise((resolve) => { finish = resolve; });
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
   const valid = { accounts: [owner, other], identityVersion: 7 };
   let wait = false;
-  const x = await setup(t, true, undefined, false, () => wait ? pending : valid);
+  const x = await setup(t, true, undefined, false, () =>
+    wait ? pending : valid,
+  );
   wait = true;
   await selectOther(x.h);
   x.v.props.state = { ...x.v.props.state, canManageAccounts: false };

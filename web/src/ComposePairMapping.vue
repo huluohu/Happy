@@ -111,21 +111,40 @@ let epoch = 0;
 let attached = true;
 // A separate renewal review can hold the form but cannot unsend a mapping.
 // Keep only the dispatch identity; never retain the approval for reuse.
-let installing: { stamp: number; authority: string; binding: string } | undefined;
+let installing:
+  | { stamp: number; authority: string; binding: string }
+  | undefined;
 function clearLocal() {
-  if (!attached || !props.active || !installing || installing.authority !== props.authority ||
-      installing.binding !== props.pair.binding) installing = undefined;
+  if (
+    !attached ||
+    !props.active ||
+    !installing ||
+    installing.authority !== props.authority ||
+    installing.binding !== props.pair.binding
+  )
+    installing = undefined;
   ++epoch;
   busy.value = installing !== undefined;
   review.value = undefined;
   problem.value = expired.value = false;
   name.value = "";
 }
-const scope = computed(() => JSON.stringify([
-  props.authority, props.active, props.blocked, props.pair.listen, props.pair.hosts,
-  props.pair.binding, props.pair.revision, props.pair.activeLeafSHA256,
-  props.pair.mappingEditable, props.pair.mappingDirectory, props.pair.enabled, props.pair.phase,
-]));
+const scope = computed(() =>
+  JSON.stringify([
+    props.authority,
+    props.active,
+    props.blocked,
+    props.pair.listen,
+    props.pair.hosts,
+    props.pair.binding,
+    props.pair.revision,
+    props.pair.activeLeafSHA256,
+    props.pair.mappingEditable,
+    props.pair.mappingDirectory,
+    props.pair.enabled,
+    props.pair.phase,
+  ]),
+);
 watch(scope, clearLocal, { flush: "sync" });
 onUnmounted(() => {
   attached = false;
@@ -133,43 +152,78 @@ onUnmounted(() => {
 });
 function usable() {
   const p = props.pair;
-  return attached && !!props.authority && props.active && !props.blocked &&
-    /^[0-9a-f]{64}$/.test(p.binding) && Number.isSafeInteger(p.revision) &&
-    p.revision >= 0 && p.revision < Number.MAX_SAFE_INTEGER &&
-    p.mappingEditable === true && p.phase === "paused" && p.enabled === false;
+  return (
+    attached &&
+    !!props.authority &&
+    props.active &&
+    !props.blocked &&
+    /^[0-9a-f]{64}$/.test(p.binding) &&
+    Number.isSafeInteger(p.revision) &&
+    p.revision >= 0 &&
+    p.revision < Number.MAX_SAFE_INTEGER &&
+    p.mappingEditable === true &&
+    p.phase === "paused" &&
+    p.enabled === false
+  );
 }
 function withinWindow(value: Review) {
   return Date.parse(value.expires) > Date.now();
 }
-watch(review, (value, _, cleanup) => {
-  if (!value) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  cleanup(() => clearTimeout(timer));
-  const check = () => {
-    if (review.value !== value) return;
-    const remaining = Date.parse(value.expires) - Date.now();
-    if (!(remaining > 0)) {
-      review.value = undefined;
-      expired.value = true;
-      return;
-    }
-    timer = setTimeout(check, Math.min(remaining, 2147483647));
-  };
-  check();
-}, { flush: "sync" });
+watch(
+  review,
+  (value, _, cleanup) => {
+    if (!value) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    cleanup(() => clearTimeout(timer));
+    const check = () => {
+      if (review.value !== value) return;
+      const remaining = Date.parse(value.expires) - Date.now();
+      if (!(remaining > 0)) {
+        review.value = undefined;
+        expired.value = true;
+        return;
+      }
+      timer = setTimeout(check, Math.min(remaining, 2147483647));
+    };
+    check();
+  },
+  { flush: "sync" },
+);
 function checkedPreview(reply: Reply, remove: boolean, folder: string) {
-  const p = props.pair, r = reply.renewal, v = reply.review;
-  if (!v || !r || r.enabled !== false || r.phase !== "paused" || !r.mappingEditable ||
-      r.binding !== p.binding || r.revision !== p.revision || r.listen !== p.listen ||
-      JSON.stringify(r.hosts) !== JSON.stringify(p.hosts) ||
-      r.mappingDirectory !== p.mappingDirectory || r.activeLeafSHA256 !== p.activeLeafSHA256 ||
-      !/^[a-f0-9]{64}$/.test(p.activeLeafSHA256) || v.leafSHA256 !== p.activeLeafSHA256 ||
-      !/^[a-f0-9]{48}$/.test(v.token) || v.remove !== remove || typeof v.expires !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(v.expires) ||
-      typeof v.directory !== "string" || !v.directory.startsWith("/") ||
-      v.directory.slice(1).split("/").some((part) => !part || part === "." || part === "..") ||
-      (remove ? v.directory !== p.mappingDirectory :
-        !!p.mappingDirectory || !v.directory.endsWith("/certificate-exports/" + folder)))
+  const p = props.pair,
+    r = reply.renewal,
+    v = reply.review;
+  if (
+    !v ||
+    !r ||
+    r.enabled !== false ||
+    r.phase !== "paused" ||
+    !r.mappingEditable ||
+    r.binding !== p.binding ||
+    r.revision !== p.revision ||
+    r.listen !== p.listen ||
+    JSON.stringify(r.hosts) !== JSON.stringify(p.hosts) ||
+    r.mappingDirectory !== p.mappingDirectory ||
+    r.activeLeafSHA256 !== p.activeLeafSHA256 ||
+    !/^[a-f0-9]{64}$/.test(p.activeLeafSHA256) ||
+    v.leafSHA256 !== p.activeLeafSHA256 ||
+    !/^[a-f0-9]{48}$/.test(v.token) ||
+    v.remove !== remove ||
+    typeof v.expires !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      v.expires,
+    ) ||
+    typeof v.directory !== "string" ||
+    !v.directory.startsWith("/") ||
+    v.directory
+      .slice(1)
+      .split("/")
+      .some((part) => !part || part === "." || part === "..") ||
+    (remove
+      ? v.directory !== p.mappingDirectory
+      : !!p.mappingDirectory ||
+        !v.directory.endsWith("/certificate-exports/" + folder))
+  )
     throw Error("mapping_review_mismatch");
   return v;
 }
@@ -187,10 +241,14 @@ async function command(
   if ((action === "install" || action === "cancel") !== !!approved) return;
   const stamp = ++epoch;
   const current = () => stamp === epoch && usable();
-  const dispatchable = () => current() && (!approved ||
-    (approved === review.value && withinWindow(approved)));
+  const dispatchable = () =>
+    current() &&
+    (!approved || (approved === review.value && withinWindow(approved)));
   const folder = name.value.trim();
-  if (action === "preview" && !/^[a-z0-9]([a-z0-9-]{0,46}[a-z0-9])?$/.test(folder)) {
+  if (
+    action === "preview" &&
+    !/^[a-z0-9]([a-z0-9-]{0,46}[a-z0-9])?$/.test(folder)
+  ) {
     problem.value = true;
     return;
   }
@@ -209,7 +267,11 @@ async function command(
     const result = await authenticationTransaction(() => {
       sent = true;
       if (action === "install")
-        installing = { stamp, authority: props.authority, binding: body.binding };
+        installing = {
+          stamp,
+          authority: props.authority,
+          binding: body.binding,
+        };
       if (approved) review.value = undefined;
       return api<Reply>("http/tls/compose-pair-mapping", body);
     }, dispatchable);
@@ -252,9 +314,12 @@ async function command(
         {{ review.remove ? t[9] : t[8] }}
         <bdi>{{ review.directory }}</bdi
         ><br />
-        TLS SHA-256: <code>{{ review.leafSHA256 }}</code><br />
+        TLS SHA-256: <code>{{ review.leafSHA256 }}</code
+        ><br />
         {{ messages[locale].expires }}:
-        <time :datetime="review.expires">{{ new Date(review.expires).toLocaleString(formatLocale(locale)) }}</time>
+        <time :datetime="review.expires">{{
+          new Date(review.expires).toLocaleString(formatLocale(locale))
+        }}</time>
       </p>
       <button
         id="compose-mapping-install"

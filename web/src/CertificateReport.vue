@@ -72,15 +72,9 @@ const renewal = computed(() => {
     >
       <p>
         {{ t("certificateRenewalWindow") }}:
-        <time :datetime="renewal.startsAt">{{
-          date(renewal.startsAt)
-        }}</time>
+        <time :datetime="renewal.startsAt">{{ date(renewal.startsAt) }}</time>
         ·
-        {{
-          t(
-            `certificateRenewalWindow_${renewal.status}` as MessageKey,
-          )
-        }}
+        {{ t(`certificateRenewalWindow_${renewal.status}` as MessageKey) }}
       </p>
       <p class="caption">{{ t("certificateRenewalWindowHint") }}</p>
     </div>

@@ -226,8 +226,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "仅比较已保存的元数据和当前自有文件列表，不检查播放，也不更改共享。",
     checkSavedFolder: "核对已批准的目录",
     savedFolderMatches: "目录选择与已保存的记录一致。",
-    savedFolderChanged:
-      "目录版本或可共享文件已变化，原共享选择未改动。",
+    savedFolderChanged: "目录版本或可共享文件已变化，原共享选择未改动。",
     savedSourceMatches: "与已批准版本一致",
     savedSourceChanged: "当前元数据不同",
     savedSourceAbsent: "不在当前活动目录",
@@ -393,8 +392,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "僅比較已儲存的中繼資料與目前自有檔案清單，不檢查播放，也不變更分享。",
     checkSavedFolder: "核對已核准的目錄",
     savedFolderMatches: "目錄選擇與已儲存的記錄一致。",
-    savedFolderChanged:
-      "目錄版本或可共享檔案已變更，原共享選擇未改動。",
+    savedFolderChanged: "目錄版本或可共享檔案已變更，原共享選擇未改動。",
     savedSourceMatches: "與已核准版本一致",
     savedSourceChanged: "目前中繼資料不同",
     savedSourceAbsent: "不在目前作用中的目錄",
@@ -529,14 +527,12 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "下列檔既易或不可取。僅留未易者，再核目錄新版。不刪原檔，不納新檔。",
     folderRenewalHelp:
       "目已易，所選之檔未變。惟改稿中目版，不添新檔。欲共之，須復審。",
-    folderReloadShare:
-      "所存與稿不合。請重載今策，或別名新建。",
+    folderReloadShare: "所存與稿不合。請重載今策，或別名新建。",
     folderReselect: "重啟而擇此目，乃可審共用。",
     folderUp: "上一目",
     folderEligible: "可入之檔",
     folderExcluded: "未支之直屬檔",
-    folderOverLimit:
-      "全目逾十六件或 128 MiB。可擇小目，或於可分選處另擇數件。",
+    folderOverLimit: "全目逾十六件或 128 MiB。可擇小目，或於可分選處另擇數件。",
     folderChoose: "擇此目",
     folderMembersHelp: "可逐一擇此目之件。欲易其目或版，先清所擇。",
     folderMembersReview: "此回唯共所勾之件。",
@@ -556,8 +552,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     savedSourcesHelp: "惟較已存之資料與今自有檔錄；不驗播映，亦不易共享。",
     checkSavedFolder: "核已准之目",
     savedFolderMatches: "所選與所存相符。",
-    savedFolderChanged:
-      "目版或可共之檔已易，原選未改。",
+    savedFolderChanged: "目版或可共之檔已易，原選未改。",
     savedSourceMatches: "與所允版同",
     savedSourceChanged: "今資料異",
     savedSourceAbsent: "不見於今用之錄",
@@ -679,7 +674,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     previewRefreshAgain:
       "L’actualisation a annulé la révision en attente. Si nécessaire, resélectionnez les fichiers, puis relancez la révision.",
     folderPinOriginal: "Passer à une sélection limitée aux fichiers d’origine",
-    folderKeepMembers: "Conserver la sélection et actualiser la révision du dossier",
+    folderKeepMembers:
+      "Conserver la sélection et actualiser la révision du dossier",
     folderDropStale: "Retirer du brouillon les fichiers indiqués",
     folderStaleHelp:
       "Ces fichiers ont changé ou sont indisponibles. Gardez uniquement les sélections inchangées, puis vérifiez la nouvelle version du dossier. Aucun fichier ne sera supprimé ni remplacé.",
@@ -715,7 +711,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     savedSourcesHelp:
       "Compare les métadonnées enregistrées à la liste actuelle. Ne vérifie pas la lecture et ne modifie pas le partage.",
     checkSavedFolder: "Vérifier le dossier approuvé",
-    savedFolderMatches: "La sélection du dossier correspond aux métadonnées enregistrées.",
+    savedFolderMatches:
+      "La sélection du dossier correspond aux métadonnées enregistrées.",
     savedFolderChanged:
       "Révision du dossier ou fichiers admissibles modifiés. La sélection enregistrée reste inchangée.",
     savedSourceMatches: "Conforme à la révision approuvée",
@@ -861,7 +858,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     previewRefreshAgain:
       "La refreŝigo nuligis la atendatan revizion. Se necese, reelektu la dosierojn kaj denove elektu revizii.",
     folderPinOriginal: "Elekti nur la originajn dosierojn",
-    folderKeepMembers: "Konservi la elekton kaj ĝisdatigi la revizion de la dosierujo",
+    folderKeepMembers:
+      "Konservi la elekton kaj ĝisdatigi la revizion de la dosierujo",
     folderDropStale: "Forigi la listigitajn erojn el la malneto",
     folderStaleHelp:
       "Tiuj dosieroj ŝanĝiĝis aŭ ne plu disponeblas. Konservu nur senŝanĝajn elektojn, poste kontrolu la novan version de la dosierujo. Neniu dosiero estos forigita aŭ anstataŭigita.",

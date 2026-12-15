@@ -239,7 +239,11 @@ const states: Record<string, number> = {
 const denied = ref(false);
 const disabled = computed(
   () =>
-    denied.value || props.blocked || busy.value || props.state.writeBlocked || !props.enabled,
+    denied.value ||
+    props.blocked ||
+    busy.value ||
+    props.state.writeBlocked ||
+    !props.enabled,
 );
 function indicatesActiveCheck(state?: string) {
   return state === "scheduled_read_only" || state === "reading_read_only";
@@ -252,7 +256,10 @@ const activeCheck = computed(
 );
 watch(
   () =>
-    reserving.value || !!review.value || !!unconfirmedEnable.value || activeCheck.value,
+    reserving.value ||
+    !!review.value ||
+    !!unconfirmedEnable.value ||
+    activeCheck.value,
   (occupied) => emit("check-state", props.name, occupied),
   { flush: "sync" },
 );
@@ -260,9 +267,11 @@ watch(
 // lookup, not the approval deadline. Start conservatively before dispatch
 // and recheck on click even if the page suspended its timer.
 function approvalWindow() {
-  const wall = Date.now(), mono = performance.now();
+  const wall = Date.now(),
+    mono = performance.now();
   return () => {
-    const a = Date.now() - wall, b = performance.now() - mono;
+    const a = Date.now() - wall,
+      b = performance.now() - mono;
     return a >= 0 && b >= 0 ? 60_000 - Math.max(a, b) : 0;
   };
 }
@@ -405,11 +414,7 @@ async function locate(signal: AbortSignal) {
     { name: props.name },
     signal,
   );
-  if (
-    signal.aborted ||
-    !exactStatus(next) ||
-    !completeStatus(next)
-  )
+  if (signal.aborted || !exactStatus(next) || !completeStatus(next))
     throw Error("invalid check status");
   return indicatesActiveCheck(next.state);
 }
@@ -459,15 +464,28 @@ function readScope(state?: State | null) {
   const row = rows[0];
   const dns = row?.cloudflareDNS;
   if (
-    rows.length !== 1 || !row?.enabled || row.kind !== "ddns" ||
+    rows.length !== 1 ||
+    !row?.enabled ||
+    row.kind !== "ddns" ||
     dns?.provider !== "cloudflare-v1" ||
-    dns.recordName !== props.recordName || dns.recordType !== props.recordType
-  ) return null;
+    dns.recordName !== props.recordName ||
+    dns.recordType !== props.recordType
+  )
+    return null;
   return JSON.stringify([
-    state.sessionStamp, state.ownerStamp, state.identityVersion,
-    state.version, state.appliedVersion, row.name, dns.provider,
-    dns.credentialRef, dns.zoneId, dns.recordId, dns.recordName,
-    dns.recordType, dns.content,
+    state.sessionStamp,
+    state.ownerStamp,
+    state.identityVersion,
+    state.version,
+    state.appliedVersion,
+    row.name,
+    dns.provider,
+    dns.credentialRef,
+    dns.zoneId,
+    dns.recordId,
+    dns.recordName,
+    dns.recordType,
+    dns.content,
   ]);
 }
 async function call(
@@ -477,7 +495,10 @@ async function call(
     disabled.value ||
     !props.state.canManageAccounts ||
     (action === "prepare" &&
-      (unknown.value || activeCheck.value || review.value || otherService.value))
+      (unknown.value ||
+        activeCheck.value ||
+        review.value ||
+        otherService.value))
   )
     return;
   const held = review.value,
@@ -503,7 +524,11 @@ async function call(
   const scope = props.currentState ? readScope(props.state) : undefined;
   function acceptsRead() {
     if (scope === undefined) return true;
-    if (scope && readScope(props.currentState?.()) === scope && readScope(props.state) === scope)
+    if (
+      scope &&
+      readScope(props.currentState?.()) === scope &&
+      readScope(props.state) === scope
+    )
       return true;
     retireRead();
     return false;
@@ -690,7 +715,9 @@ async function call(
     <div class="row-actions">
       <button
         type="button"
-        :disabled="disabled || unknown || activeCheck || !!review || !!otherService"
+        :disabled="
+          disabled || unknown || activeCheck || !!review || !!otherService
+        "
         @click="call('prepare')"
       >
         {{ text[0] }}
@@ -714,7 +741,11 @@ async function call(
         <code>{{ review.recordName }} · {{ review.recordType }}</code> ·
         <time :datetime="review.dueUTC">{{ review.dueUTC }}</time>
       </p>
-      <button type="button" :disabled="disabled" :onClick="forReview('enable', review)">
+      <button
+        type="button"
+        :disabled="disabled"
+        :onClick="forReview('enable', review)"
+      >
         {{ text[1] }}
       </button>
       <button

@@ -92,7 +92,11 @@ test("foregrounding during the first named FRP read recovers only with a fresh G
   );
 });
 
-type FixtureResponse = { ok: boolean; status: number; json: () => Promise<unknown> };
+type FixtureResponse = {
+  ok: boolean;
+  status: number;
+  json: () => Promise<unknown>;
+};
 
 function setup(t: TestContext) {
   const calls: {
@@ -266,7 +270,11 @@ test("a late retirement preview cannot reappear after foregrounding", async (t) 
 });
 
 test("a named retirement receipt stays bound to its original operator across foregrounding", async (t) => {
-  for (const scenario of ["confirmed", "partially confirmed", "replaced owner"] as const) {
+  for (const scenario of [
+    "confirmed",
+    "partially confirmed",
+    "replaced owner",
+  ] as const) {
     await t.test(scenario, async (t) => {
       const f = setup(t);
       await flush();
@@ -293,7 +301,10 @@ test("a named retirement receipt stays bound to its original operator across for
       await flush();
       f.calls[3]!.finish(reply("running"));
       await flush();
-      assert.deepEqual(f.calls.map((r) => r.method), ["GET", "GET", "POST", "GET", "POST"]);
+      assert.deepEqual(
+        f.calls.map((r) => r.method),
+        ["GET", "GET", "POST", "GET", "POST"],
+      );
 
       f.cycle();
       if (scenario === "replaced owner") {
@@ -315,17 +326,30 @@ test("a named retirement receipt stays bound to its original operator across for
         }),
       });
       await flush();
-      assert.deepEqual(f.calls.map((r) => r.method), ["GET", "GET", "POST", "GET", "POST", "GET"]);
+      assert.deepEqual(
+        f.calls.map((r) => r.method),
+        ["GET", "GET", "POST", "GET", "POST", "GET"],
+      );
       f.calls[5]!.finish(reply("stopped"));
       await flush();
 
-      assert.equal(f.exists("frp-named-ack"), false, "a foreground read cannot approve anything");
+      assert.equal(
+        f.exists("frp-named-ack"),
+        false,
+        "a foreground read cannot approve anything",
+      );
       if (scenario === "replaced owner") {
         assert.equal(f.exists("frp-named-receipt"), false);
       } else {
         const receipt = f.host.id("frp-named-receipt");
-        const text = [receipt.text, ...receipt.children.map((n) => n.text)].join(" ");
-        assert.match(text, confirmed ? /Durably retired/ : /Retirement was saved/);
+        const text = [
+          receipt.text,
+          ...receipt.children.map((n) => n.text),
+        ].join(" ");
+        assert.match(
+          text,
+          confirmed ? /Durably retired/ : /Retirement was saved/,
+        );
         assert.doesNotMatch(text, /Outcome unconfirmed/);
       }
     });

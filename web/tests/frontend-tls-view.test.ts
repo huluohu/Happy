@@ -559,7 +559,9 @@ test("TLS original-result reads cannot publish after config, navigation or block
           ownerStamp: "original-owner",
           canManageAccounts: true,
           writeBlocked: false,
-          services: [{ ...plan.after, kind: "http", httpHost: "business.test" }],
+          services: [
+            { ...plan.after, kind: "http", httpHost: "business.test" },
+          ],
           jobs: [job],
         },
         onReceipt: (id: string) => receipts.push(id),

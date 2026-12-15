@@ -11,8 +11,10 @@ const en = {
   name: "Service ID",
   certificate: "Approved public certificate",
   openCertificates: "Open certificates",
-  firstCertificate: "Prepare an enabled certificate before entering business passwords. Changing the certificate clears staged credentials.",
-  discardForCertificates: "Discard this FTP draft, including passwords, the key selection and local staging references? Saved services and files stay unchanged.",
+  firstCertificate:
+    "Prepare an enabled certificate before entering business passwords. Changing the certificate clears staged credentials.",
+  discardForCertificates:
+    "Discard this FTP draft, including passwords, the key selection and local staging references? Saved services and files stay unchanged.",
   discardAndOpen: "Discard and open certificates",
   new: "New service",
   load: "Load saved configuration",
@@ -31,7 +33,8 @@ const en = {
   alsoStops: "Other accounts on this service",
   accountRead: "Check account",
   accountPreview: "Review suspension",
-  accountImpact: "Disconnect this account and its transfers, and deny new logins on this listener until the service is started again. Other accounts and stored files remain unchanged.",
+  accountImpact:
+    "Disconnect this account and its transfers, and deny new logins on this listener until the service is started again. Other accounts and stored files remain unchanged.",
   accountCancel: "Cancel review",
   accountConfirm: "Confirm suspension",
   accountPending: "A review is pending. Check again after two minutes.",
@@ -78,7 +81,8 @@ const en = {
     "Correct the indicated field. Network values are exact; no trimming or automatic widening.",
   invalidCredentials:
     "Use 1–8 unique valid usernames and fresh 15–128 character passwords. Anonymous is forbidden; the server password policy is authoritative.",
-  expired: "Review or staged input expired. Restage only the missing items, then review again.",
+  expired:
+    "Review or staged input expired. Restage only the missing items, then review again.",
   insecure:
     "Private-key and password entry requires a protected browser context.",
   pending:
@@ -93,8 +97,10 @@ const en = {
   approve:
     "Only the explicit Apply action starts or stops this exact service. Review itself creates no listener/resource.",
   stopIfIdle: "Recheck for idle before stopping",
-  idleHelp: "Stop only if the latest check reports no control connections or reserved passive ports. New clients can still connect after this check.",
-  idleRefused: "Stop not sent. The service is busy or the idle check was inconclusive. No automatic retry.",
+  idleHelp:
+    "Stop only if the latest check reports no control connections or reserved passive ports. New clients can still connect after this check.",
+  idleRefused:
+    "Stop not sent. The service is busy or the idle check was inconclusive. No automatic retry.",
   stopImpact:
     "Stop this exact service and its control/data transfers. Preserve private content and policy; no automatic restart.",
   initializationUnknown:
@@ -130,8 +136,10 @@ const translations: Record<
     name: "服务标识",
     certificate: "已批准的公有证书",
     openCertificates: "打开证书",
-    firstCertificate: "请先准备并选好已启用的证书，再填写业务密码。更换证书后需重新暂存凭据。",
-    discardForCertificates: "放弃当前 FTP 草稿、已填密码、私钥文件选择和本地暂存引用？已保存的服务和文件不变。",
+    firstCertificate:
+      "请先准备并选好已启用的证书，再填写业务密码。更换证书后需重新暂存凭据。",
+    discardForCertificates:
+      "放弃当前 FTP 草稿、已填密码、私钥文件选择和本地暂存引用？已保存的服务和文件不变。",
     discardAndOpen: "放弃草稿并打开证书",
     new: "新建服务",
     load: "载入已存配置",
@@ -140,8 +148,7 @@ const translations: Record<
     stop: "审阅精确停止",
     check: "核对原回执",
     stopUnconfirmed: "停止结果待核对，请查看原回执。",
-    stopChanged:
-      "目标服务已变更，请核对当前记录后重新审阅停止操作。",
+    stopChanged: "目标服务已变更，请核对当前记录后重新审阅停止操作。",
     saved: "已存服务",
     scope: "跨服务核对已存用户名",
     chooseSubject: "选择完整用户名（区分大小写）",
@@ -150,7 +157,8 @@ const translations: Record<
     alsoStops: "本服务的其他账号",
     accountRead: "核对账号状态",
     accountPreview: "预览本次停用",
-    accountImpact: "仅断开本账号及其传输，拒绝新登录，直至重新启动此服务。不影响其他账号，不删除文件。",
+    accountImpact:
+      "仅断开本账号及其传输，拒绝新登录，直至重新启动此服务。不影响其他账号，不删除文件。",
     accountCancel: "取消审批",
     accountConfirm: "确认停用",
     accountPending: "已有待确认操作，请两分钟后再核对。",
@@ -201,7 +209,8 @@ const translations: Record<
     review: "精确批准的资源、主体、网络、证书与预算",
     approve: "仅下方明确应用才启动或停止此服务。审阅本身不创建监听或资源。",
     stopIfIdle: "停止前复查空闲状态",
-    idleHelp: "只有复查时控制连接和被动端口占用均为零，才提交停止请求。复查后仍可能有新连接。",
+    idleHelp:
+      "只有复查时控制连接和被动端口占用均为零，才提交停止请求。复查后仍可能有新连接。",
     idleRefused: "未发送停止请求。服务仍有占用或无法确认空闲，不会自动重试。",
     stopImpact:
       "仅停止此服务及其控制/数据传输，保留私有内容及策略，不自动重启。",
@@ -230,8 +239,10 @@ const translations: Record<
     name: "服務識別",
     certificate: "已批准公有憑證",
     openCertificates: "開啟憑證",
-    firstCertificate: "請先準備並選好已啟用的憑證，再填寫業務密碼。更換憑證後需重新暫存憑據。",
-    discardForCertificates: "放棄目前的 FTP 草稿、已填密碼、私鑰檔案選擇和本機暫存參照？已儲存的服務與檔案不變。",
+    firstCertificate:
+      "請先準備並選好已啟用的憑證，再填寫業務密碼。更換憑證後需重新暫存憑據。",
+    discardForCertificates:
+      "放棄目前的 FTP 草稿、已填密碼、私鑰檔案選擇和本機暫存參照？已儲存的服務與檔案不變。",
     discardAndOpen: "放棄草稿並開啟憑證",
     new: "新增服務",
     load: "載入已存設定",
@@ -240,8 +251,7 @@ const translations: Record<
     stop: "審閱精確停止",
     check: "核對原回執",
     stopUnconfirmed: "停止結果待核對，請查看原回執。",
-    stopChanged:
-      "目標服務已變更，請核對目前記錄後重新審閱停止操作。",
+    stopChanged: "目標服務已變更，請核對目前記錄後重新審閱停止操作。",
     saved: "已存服務",
     scope: "跨服務核對已存使用者名稱",
     chooseSubject: "選擇完整名稱（區分大小寫）",
@@ -250,7 +260,8 @@ const translations: Record<
     alsoStops: "本服務的其他帳號",
     accountRead: "核對帳號狀態",
     accountPreview: "預覽本次停用",
-    accountImpact: "僅中斷此帳號與其傳輸，拒絕新登入，直至重新啟動此服務。不影響其他帳號，不刪除檔案。",
+    accountImpact:
+      "僅中斷此帳號與其傳輸，拒絕新登入，直至重新啟動此服務。不影響其他帳號，不刪除檔案。",
     accountCancel: "取消審核",
     accountConfirm: "確認停用",
     accountPending: "已有待確認操作，請兩分鐘後再核對。",
@@ -301,7 +312,8 @@ const translations: Record<
     review: "精確批准的資源、主體、網路、憑證與預算",
     approve: "僅下方明確套用才啟動或停止此服務，審閱本身不建立監聽或資源。",
     stopIfIdle: "停止前複查閒置狀態",
-    idleHelp: "只有複查時控制連線和被動連接埠占用均為零，才送出停止要求。複查後仍可能有新連線。",
+    idleHelp:
+      "只有複查時控制連線和被動連接埠占用均為零，才送出停止要求。複查後仍可能有新連線。",
     idleRefused: "未送出停止要求。服務仍有占用或無法確認閒置，不會自動重試。",
     stopImpact: "僅停止此服務及控制/資料傳輸，保留私有內容與政策，不自動重啟。",
     initializationUnknown: "初次資源建立未確認，不可接管、重試或按名稱重建。",
@@ -329,7 +341,8 @@ const translations: Record<
     certificate: "已准公有憑證",
     openCertificates: "開憑證",
     firstCertificate: "先備已啟之憑證，擇之而後填密語。易證須重暫存憑據。",
-    discardForCertificates: "棄此 FTP 稿、所填密語、所選私鑰檔及本機暫存之引乎？已存之務與檔不變。",
+    discardForCertificates:
+      "棄此 FTP 稿、所填密語、所選私鑰檔及本機暫存之引乎？已存之務與檔不變。",
     discardAndOpen: "棄稿開憑證",
     new: "新建服務",
     load: "載入存設",
@@ -338,8 +351,7 @@ const translations: Record<
     stop: "審精確停止",
     check: "核原回執",
     stopUnconfirmed: "停否未明，請核原回執。",
-    stopChanged:
-      "所選之役已易，請核今錄，復審其停。",
+    stopChanged: "所選之役已易，請核今錄，復審其停。",
     saved: "已存服務",
     scope: "按名查諸已存服務",
     chooseSubject: "擇其全名，別大小寫",
@@ -347,7 +359,8 @@ const translations: Record<
     alsoStops: "此役餘戶",
     accountRead: "察此戶",
     accountPreview: "審暫停",
-    accountImpact: "獨斷此戶連線與傳送，禁其再入，俟此役重啟乃解。餘戶及存檔不動。",
+    accountImpact:
+      "獨斷此戶連線與傳送，禁其再入，俟此役重啟乃解。餘戶及存檔不動。",
     accountCancel: "撤審",
     accountConfirm: "准停",
     accountPending: "已有待決之議，二分後再察。",
@@ -378,8 +391,7 @@ const translations: Record<
     stageKey: "暫存私鑰",
     keySelected: "已選本地私鑰，未傳。",
     cancelPending: "止本地暫存等待",
-    reselectSaved:
-      "此所存服務或已亡，或身分、規制有變。欲更改，先自今錄重載。",
+    reselectSaved: "此所存服務或已亡，或身分、規制有變。欲更改，先自今錄重載。",
     reading: "正讀現錄…",
     stale: "所留為舊錄，變更須先重讀。",
     blocked: "須現有無範圍限制主者權、現錄，且無他變更或未決回執。",
@@ -424,8 +436,10 @@ const translations: Record<
     name: "Identifiant du service",
     certificate: "Certificat public approuvé",
     openCertificates: "Ouvrir les certificats",
-    firstCertificate: "Choisissez un certificat actif avant de saisir les mots de passe. Un changement de certificat annule la préparation des identifiants.",
-    discardForCertificates: "Abandonner le brouillon FTP, les mots de passe saisis, la sélection de clé et les références temporaires locales ? Les services et fichiers enregistrés restent inchangés.",
+    firstCertificate:
+      "Choisissez un certificat actif avant de saisir les mots de passe. Un changement de certificat annule la préparation des identifiants.",
+    discardForCertificates:
+      "Abandonner le brouillon FTP, les mots de passe saisis, la sélection de clé et les références temporaires locales ? Les services et fichiers enregistrés restent inchangés.",
     discardAndOpen: "Abandonner et ouvrir les certificats",
     new: "Nouveau service",
     load: "Charger la configuration",
@@ -444,13 +458,17 @@ const translations: Record<
     alsoStops: "Autres comptes de ce service",
     accountRead: "Vérifier le compte",
     accountPreview: "Examiner la suspension",
-    accountImpact: "Fermer les connexions et transferts de ce compte et bloquer sa reconnexion jusqu’au redémarrage de ce service. Aucun autre compte ni fichier enregistré ne sera modifié.",
+    accountImpact:
+      "Fermer les connexions et transferts de ce compte et bloquer sa reconnexion jusqu’au redémarrage de ce service. Aucun autre compte ni fichier enregistré ne sera modifié.",
     accountCancel: "Annuler l’examen",
     accountConfirm: "Confirmer la suspension",
-    accountPending: "Un examen est en attente. Vérifiez à nouveau dans deux minutes.",
-    accountDraining: "Nouvelles connexions bloquées. Fermeture des connexions en cours.",
+    accountPending:
+      "Un examen est en attente. Vérifiez à nouveau dans deux minutes.",
+    accountDraining:
+      "Nouvelles connexions bloquées. Fermeture des connexions en cours.",
     accountSuspended: "Compte suspendu jusqu’au redémarrage de ce service.",
-    accountUnknown: "Résultat incertain. Vérifiez ce compte, sans nouvel essai automatique.",
+    accountUnknown:
+      "Résultat incertain. Vérifiez ce compte, sans nouvel essai automatique.",
     empty: "Aucun service FTP",
     enabled: "Intention d’activation enregistrée",
     runtime: "État réel",
@@ -491,7 +509,8 @@ const translations: Record<
       "Corrigez le champ indiqué. Les valeurs réseau sont exactes, sans correction ni élargissement automatique.",
     invalidCredentials:
       "Utilisez 1–8 noms uniques valides et des mots de passe neufs de 15–128 caractères. Anonyme interdit ; la politique serveur fait autorité.",
-    expired: "Le délai a expiré. Saisissez uniquement les éléments manquants, puis vérifiez à nouveau.",
+    expired:
+      "Le délai a expiré. Saisissez uniquement les éléments manquants, puis vérifiez à nouveau.",
     insecure: "Un contexte protégé est requis pour les mots de passe et clés.",
     pending:
       "Opération originale en cours. Vérifiez son reçu, sans nouvel envoi.",
@@ -505,8 +524,10 @@ const translations: Record<
     approve:
       "Seule l’action Appliquer démarre ou arrête ce service exact. L’examen ne crée rien.",
     stopIfIdle: "Vérifier l’inactivité avant l’arrêt",
-    idleHelp: "L’arrêt exige zéro connexion de contrôle et zéro port passif réservé lors de la vérification. Des clients peuvent encore se connecter ensuite.",
-    idleRefused: "Arrêt non demandé : service occupé ou inactivité non confirmée. Aucun nouvel essai automatique.",
+    idleHelp:
+      "L’arrêt exige zéro connexion de contrôle et zéro port passif réservé lors de la vérification. Des clients peuvent encore se connecter ensuite.",
+    idleRefused:
+      "Arrêt non demandé : service occupé ou inactivité non confirmée. Aucun nouvel essai automatique.",
     stopImpact:
       "Arrêter ce seul service et ses transferts. Contenu et politique conservés, sans redémarrage automatique.",
     initializationUnknown:
@@ -537,8 +558,10 @@ const translations: Record<
     name: "Serva identigilo",
     certificate: "Aprobita publika atestilo",
     openCertificates: "Malfermi atestilojn",
-    firstCertificate: "Elektu aktivan atestilon antaŭ ol enigi pasvortojn. Ŝanĝo de atestilo nuligas la preparitajn akreditaĵojn.",
-    discardForCertificates: "Ĉu forĵeti la FTP-malneton, enigitajn pasvortojn, elekton de ŝlosilo kaj lokajn provizorajn referencojn? Konservitaj servoj kaj dosieroj ne ŝanĝiĝos.",
+    firstCertificate:
+      "Elektu aktivan atestilon antaŭ ol enigi pasvortojn. Ŝanĝo de atestilo nuligas la preparitajn akreditaĵojn.",
+    discardForCertificates:
+      "Ĉu forĵeti la FTP-malneton, enigitajn pasvortojn, elekton de ŝlosilo kaj lokajn provizorajn referencojn? Konservitaj servoj kaj dosieroj ne ŝanĝiĝos.",
     discardAndOpen: "Forĵeti kaj malfermi atestilojn",
     new: "Nova servo",
     load: "Ŝargi konservitan agordon",
@@ -557,13 +580,15 @@ const translations: Record<
     alsoStops: "Aliaj kontoj de tiu servo",
     accountRead: "Kontroli konton",
     accountPreview: "Revizii suspendon",
-    accountImpact: "Fermi la konektojn kaj transigojn de ĉi tiu konto kaj malpermesi novajn ensalutojn ĝis restartigo de la servo. Aliaj kontoj kaj stokitaj dosieroj restas netuŝitaj.",
+    accountImpact:
+      "Fermi la konektojn kaj transigojn de ĉi tiu konto kaj malpermesi novajn ensalutojn ĝis restartigo de la servo. Aliaj kontoj kaj stokitaj dosieroj restas netuŝitaj.",
     accountCancel: "Nuligi revizion",
     accountConfirm: "Konfirmi suspendon",
     accountPending: "Revizio atendas. Rekontrolu post du minutoj.",
     accountDraining: "Novaj ensalutoj blokitaj. Konektoj ankoraŭ fermiĝas.",
     accountSuspended: "Konto suspendita ĝis restartigo de la servo.",
-    accountUnknown: "Rezulto nekonfirmita. Rekontrolu la konton. Neniu aŭtomata reprovo.",
+    accountUnknown:
+      "Rezulto nekonfirmita. Rekontrolu la konton. Neniu aŭtomata reprovo.",
     empty: "Neniu FTP-servo",
     enabled: "Konservita ŝaltintenco",
     runtime: "Efektiva stato",
@@ -604,7 +629,8 @@ const translations: Record<
       "Korektu la indikitan kampon. Retvaloroj estas precizaj, sen aŭtomata spacforigo aŭ vastigo.",
     invalidCredentials:
       "Uzu 1–8 validajn unikajn nomojn kaj novajn pasvortojn de 15–128 signoj. Anonimeco estas malpermesita ; la servila politiko decidas.",
-    expired: "La revizio aŭ provizora enigo eksvalidiĝis. Reenigu nur la mankantajn erojn kaj reviziu denove.",
+    expired:
+      "La revizio aŭ provizora enigo eksvalidiĝis. Reenigu nur la mankantajn erojn kaj reviziu denove.",
     insecure:
       "Ŝlosiloj kaj pasvortoj bezonas protektitan retumilan kuntekston.",
     pending:
@@ -619,8 +645,10 @@ const translations: Record<
     approve:
       "Nur la eksplicita Apliki startas aŭ haltigas ĉi tiun servon. Revizio kreas nenion.",
     stopIfIdle: "Rekontroli senokupecon antaŭ halto",
-    idleHelp: "Petu halton nur se estas nek regkonektoj nek rezervitaj pasivaj pordoj. Novaj klientoj ankoraŭ povas konektiĝi post la kontrolo.",
-    idleRefused: "Halto ne petita. La servo estas okupata aŭ senokupeco ne konfirmiĝis. Neniu aŭtomata reprovo.",
+    idleHelp:
+      "Petu halton nur se estas nek regkonektoj nek rezervitaj pasivaj pordoj. Novaj klientoj ankoraŭ povas konektiĝi post la kontrolo.",
+    idleRefused:
+      "Halto ne petita. La servo estas okupata aŭ senokupeco ne konfirmiĝis. Neniu aŭtomata reprovo.",
     stopImpact:
       "Haltigi nur ĉi tiun servon kaj ĝiajn reg-/datumtransigojn. Enhavo kaj politiko restas, sen aŭtomata restartigo.",
     initializationUnknown:

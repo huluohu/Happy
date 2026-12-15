@@ -21,14 +21,16 @@ function setup(t: test.TestContext, options: any = {}) {
     canWrite: true,
     canManageAccounts: !options.scoped,
     writeBlocked: false,
-    services: options.first ? [] : [
-      {
-        name: "fixture-cert",
-        kind: "certificate",
-        enabled: true,
-        certificateSHA256: "3".repeat(64),
-      },
-    ],
+    services: options.first
+      ? []
+      : [
+          {
+            name: "fixture-cert",
+            kind: "certificate",
+            enabled: true,
+            certificateSHA256: "3".repeat(64),
+          },
+        ],
     snapshots: [],
     jobs: [],
     audit: [],
@@ -175,7 +177,9 @@ function setup(t: test.TestContext, options: any = {}) {
   }
 
   const h = harness(request, options.transaction, {
-    components: options.first ? ["./FTPManagement.vue", "./CertificateView.vue"] : ["./FTPManagement.vue"],
+    components: options.first
+      ? ["./FTPManagement.vue", "./CertificateView.vue"]
+      : ["./FTPManagement.vue"],
     routes: ["ftp", "waf"],
     api: {
       APIError,
@@ -384,14 +388,27 @@ for (const dirty of [false, true]) {
     x.root().prefs.locale = "en";
     await click(x.h.id("nav-ftp"));
     await click(x.h.id("ftp-refresh"));
-    const open = () => x.h.nodes().find(
-      (n) => n.type === "button" && n.text?.trim() === ftpMessages.en.openCertificates,
-    )!;
-    const inspect = () => x.h.nodes().find(
-      (n) => n.type === "button" && n.text?.trim() === messages.en.certificateInspectFile,
-    )!;
+    const open = () =>
+      x.h
+        .nodes()
+        .find(
+          (n) =>
+            n.type === "button" &&
+            n.text?.trim() === ftpMessages.en.openCertificates,
+        )!;
+    const inspect = () =>
+      x.h
+        .nodes()
+        .find(
+          (n) =>
+            n.type === "button" &&
+            n.text?.trim() === messages.en.certificateInspectFile,
+        )!;
     assert.equal(inspect().props.disabled, true);
-    assert.equal(x.h.id("ftp-first-certificate").text?.trim(), ftpMessages.en.firstCertificate);
+    assert.equal(
+      x.h.id("ftp-first-certificate").text?.trim(),
+      ftpMessages.en.firstCertificate,
+    );
     if (dirty) {
       await set(x.h.id("ftp-name"), "first-ftps");
       await set(x.h.id("ftp-user-0"), "reader");
@@ -404,7 +421,10 @@ for (const dirty of [false, true]) {
       await click(old);
       assert.equal(x.root().tab.value, "ftp");
       assert.equal(x.h.id("ftp-name").value, "first-ftps");
-      assert.equal(x.h.id("ftp-password-0").value, "synthetic-only FTPS password 93!");
+      assert.equal(
+        x.h.id("ftp-password-0").value,
+        "synthetic-only FTPS password 93!",
+      );
       await click(open());
       assert.equal(x.root().tab.value, "ftp");
       const stale = x.h.id("ftp-discard-for-certificates");
@@ -414,11 +434,20 @@ for (const dirty of [false, true]) {
       assert.equal(x.h.id("ftp-name").value, "second-ftps");
       await click(x.h.id("ftp-credentials"));
       await x.h.id("ftp-key").props.onChange({
-        target: { files: [{ size: 12, arrayBuffer: () => assert.fail("unexpected key read") }], value: "test.pem" },
+        target: {
+          files: [
+            { size: 12, arrayBuffer: () => assert.fail("unexpected key read") },
+          ],
+          value: "test.pem",
+        },
       });
       await flush();
-      assert.ok(x.h.nodes().some((n) => n.text?.trim() === ftpMessages.en.staged));
-      assert.ok(x.h.nodes().some((n) => n.text?.trim() === ftpMessages.en.keySelected));
+      assert.ok(
+        x.h.nodes().some((n) => n.text?.trim() === ftpMessages.en.staged),
+      );
+      assert.ok(
+        x.h.nodes().some((n) => n.text?.trim() === ftpMessages.en.keySelected),
+      );
       await click(open());
       await click(x.h.id("ftp-discard-for-certificates"));
     } else {
@@ -429,19 +458,31 @@ for (const dirty of [false, true]) {
     assert.equal(inspect().props.disabled, false);
     assert.equal(x.h.id("ftp-name").value, "");
     assert.equal(x.h.id("ftp-prepare").props.disabled, true);
-    assert.ok(!x.h.nodes().some((n) => n.text?.trim() === ftpMessages.en.staged));
-    assert.ok(!x.h.nodes().some((n) => n.text?.trim() === ftpMessages.en.keySelected));
-    assert.deepEqual(x.calls.filter((r) => r.path.startsWith("ftp/") && r.path !== "ftp/status").map((r) => r.path),
-      dirty ? ["ftp/stage-credentials"] : []);
+    assert.ok(
+      !x.h.nodes().some((n) => n.text?.trim() === ftpMessages.en.staged),
+    );
+    assert.ok(
+      !x.h.nodes().some((n) => n.text?.trim() === ftpMessages.en.keySelected),
+    );
+    assert.deepEqual(
+      x.calls
+        .filter((r) => r.path.startsWith("ftp/") && r.path !== "ftp/status")
+        .map((r) => r.path),
+      dirty ? ["ftp/stage-credentials"] : [],
+    );
   });
 }
 
 test("FTPS certificate handoff cannot retire a review or an unresolved receipt", async (t) => {
   const x = setup(t, { lost: true });
   await fill(x);
-  const open = x.h.nodes().find(
-    (n) => n.type === "button" && n.text?.trim() === ftpMessages.en.openCertificates,
-  )!;
+  const open = x.h
+    .nodes()
+    .find(
+      (n) =>
+        n.type === "button" &&
+        n.text?.trim() === ftpMessages.en.openCertificates,
+    )!;
   assert.equal(open.props.disabled, true);
   await click(open);
   assert.equal(x.root().tab.value, "ftp");

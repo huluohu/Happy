@@ -11,7 +11,9 @@ type ManagedIntent = {
   version: number;
 };
 let unresolvedRetirement: ManagedIntent | undefined;
-let pendingEnrollment: (ManagedIntent & { identityVersion?: number }) | undefined;
+let pendingEnrollment:
+  | (ManagedIntent & { identityVersion?: number })
+  | undefined;
 </script>
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
@@ -20,7 +22,12 @@ import { managementHeaders } from "./api";
 import type { Locale } from "./preferences";
 import type { FRPRetirementLink } from "./frp-dashboard";
 
-const props = defineProps<{ owner: string; session: string; identityVersion?: number; locale: Locale }>();
+const props = defineProps<{
+  owner: string;
+  session: string;
+  identityVersion?: number;
+  locale: Locale;
+}>();
 const route = "frp-peer/managed-stcp";
 const copy: Record<Locale, readonly string[]> = {
   "zh-Hans": [
@@ -332,7 +339,8 @@ async function readManagedState(response: Response) {
   if (result?.status === "stopped" && unresolvedRetirement) {
     // A reaped helper reports the original approval revision, not the
     // incremented ledger revision. This is NOT a retirement receipt.
-    const { service, otherService, digest, version, port } = unresolvedRetirement;
+    const { service, otherService, digest, version, port } =
+      unresolvedRetirement;
     exactReceiptWire(
       response,
       { status: "stopped", service, otherService, digest, version, port },
@@ -416,7 +424,10 @@ async function send(kind: "read" | "review" | "confirm") {
         version,
       };
       if (enrolling)
-        pendingEnrollment = { ...intent, identityVersion: props.identityVersion };
+        pendingEnrollment = {
+          ...intent,
+          identityVersion: props.identityVersion,
+        };
       else unresolvedRetirement = intent;
     }
     const request = fetch("/api/" + route, {
@@ -434,7 +445,8 @@ async function send(kind: "read" | "review" | "confirm") {
     });
     // A fresh login may lose the very first transport before any pair was
     // observed. Offer only a GET, never a presumed resume or an old review.
-    const initialRead = kind === "read" && !observedOwner && !unresolvedRetirement;
+    const initialRead =
+      kind === "read" && !observedOwner && !unresolvedRetirement;
     let response: Response;
     try {
       response = await request;
@@ -471,7 +483,10 @@ async function send(kind: "read" | "review" | "confirm") {
       return;
     }
     if (!response.ok) throw Error();
-    const read = kind === "read" || enrolling ? await readManagedState(response) : undefined;
+    const read =
+      kind === "read" || enrolling
+        ? await readManagedState(response)
+        : undefined;
     const result = retiring
       ? await retirementReceipt(response, before!)
       : read
@@ -492,10 +507,13 @@ async function send(kind: "read" | "review" | "confirm") {
         // Navigation can abort the original response before the owner has
         // committed. Only an exact view of the same registration can unlock.
         const { status, version } = result;
-        const current = ["enrolled", "bound", "stopped"].includes(status)
-          && version === enrollment.version;
-        const advanced = ["resume", "recorded"].includes(status)
-          && [2, 3].includes(version) && version > enrollment.version;
+        const current =
+          ["enrolled", "bound", "stopped"].includes(status) &&
+          version === enrollment.version;
+        const advanced =
+          ["resume", "recorded"].includes(status) &&
+          [2, 3].includes(version) &&
+          version > enrollment.version;
         if ((!current && !advanced) || !sameScope(result, enrollment))
           throw Error();
         if (!result.receipt) {
@@ -687,11 +705,12 @@ async function send(kind: "read" | "review" | "confirm") {
   }
 }
 function reset() {
-  if (pendingEnrollment && (
-    pendingEnrollment.session !== props.session ||
-    pendingEnrollment.identityVersion !== props.identityVersion ||
-    pendingEnrollment.owner !== props.owner
-  )) {
+  if (
+    pendingEnrollment &&
+    (pendingEnrollment.session !== props.session ||
+      pendingEnrollment.identityVersion !== props.identityVersion ||
+      pendingEnrollment.owner !== props.owner)
+  ) {
     if (
       pendingEnrollment.session === props.session &&
       pendingEnrollment.owner !== props.owner

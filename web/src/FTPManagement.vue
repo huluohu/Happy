@@ -182,7 +182,9 @@ const baseHeld = computed(
     evidence.value.length > 0 ||
     recoveryInvalid.value,
 );
-const held = computed(() => baseHeld.value || accountBusy.value || reviewing.value);
+const held = computed(
+  () => baseHeld.value || accountBusy.value || reviewing.value,
+);
 const live = computed(
   () =>
     !!loaded.value &&
@@ -197,7 +199,8 @@ const editingHeld = computed(
 // service needs its saved subjects and resource ID before staging.
 const conflicting = computed(() =>
   data.value?.services.find(
-    (s) => s.name === draft.name && (!loaded.value || s.phase === "initializing"),
+    (s) =>
+      s.name === draft.name && (!loaded.value || s.phase === "initializing"),
   ),
 );
 watch(
@@ -262,7 +265,11 @@ const bindings = computed(() =>
             runtime: s.runtime,
             resource: s.resourceId,
             subject: target.subjectId,
-            live: s.enabled && s.phase === "ready" && s.runtime === "listening" && !stopNotice(s),
+            live:
+              s.enabled &&
+              s.phase === "ready" &&
+              s.runtime === "listening" &&
+              !stopNotice(s),
             target: {
               name: s.name,
               revision: s.revision,
@@ -327,11 +334,15 @@ function clearAccount() {
   accountReads.clear();
   clearSelection();
 }
-watch(scopeName, () => {
-  clearSelection();
-  for (const [key, result] of accountReads)
-    if (result.state === "available") accountReads.delete(key);
-}, { flush: "sync" });
+watch(
+  scopeName,
+  () => {
+    clearSelection();
+    for (const [key, result] of accountReads)
+      if (result.state === "available") accountReads.delete(key);
+  },
+  { flush: "sync" },
+);
 watch([baseHeld, plan], clearAccount, { flush: "sync" });
 onUnmounted(clearAccount);
 async function accountCall(
@@ -457,13 +468,18 @@ function publish() {
   }
   emit(
     "mutation-state",
-    busy.value || accountBusy.value || evidence.value.some((r) => r.state === "pending"),
+    busy.value ||
+      accountBusy.value ||
+      evidence.value.some((r) => r.state === "pending"),
     recoveryInvalid.value || evidence.value.some((r) => r.state === "unknown"),
     !!plan.value || reviewing.value,
   );
   emit("dirty", dirty.value);
 }
-watch([evidence, busy, plan, dirty, accountBusy, reviewing], publish, { deep: true, immediate: true });
+watch([evidence, busy, plan, dirty, accountBusy, reviewing], publish, {
+  deep: true,
+  immediate: true,
+});
 function clearFile() {
   selectedFile = null;
   keySelected.value = false;
@@ -496,7 +512,10 @@ function expireStale() {
   clearTimeout(expiry);
   const now = Date.now();
   let expired = false;
-  if (credentialStage.value && Date.parse(credentialStage.value.expires) <= now) {
+  if (
+    credentialStage.value &&
+    Date.parse(credentialStage.value.expires) <= now
+  ) {
     credentialStage.value = null;
     stagedUsers = [];
     expired = true;
@@ -516,14 +535,18 @@ function expireStale() {
     retire(review, origin);
     expired = true;
   }
-  if (expired && !evidence.value.length && !plan.value) notice.value = "expired";
+  if (expired && !evidence.value.length && !plan.value)
+    notice.value = "expired";
   const next = Math.min(
     ...[credentialStage.value, tlsStage.value, plan.value].map((item) =>
       item ? Date.parse(item.expires) : Infinity,
     ),
   );
   if (Number.isFinite(next))
-    expiry = setTimeout(expireStale, Math.min(125_000, Math.max(1, next - now)));
+    expiry = setTimeout(
+      expireStale,
+      Math.min(125_000, Math.max(1, next - now)),
+    );
 }
 watch([credentialStage, tlsStage, plan], expireStale);
 function stagesReady() {
@@ -631,7 +654,8 @@ function report(e: unknown, origin: FTPContext) {
 }
 async function read() {
   if (
-    accountBusy.value || reviewing.value ||
+    accountBusy.value ||
+    reviewing.value ||
     !sameOwner() ||
     !props.active ||
     !allowed.value ||
@@ -663,7 +687,10 @@ async function read() {
       replacement.value = loadCandidate(pendingLoad) ?? null;
     page.value = Math.min(page.value, pages.value);
     fresh.value = true;
-    if (plan.value?.operation === "ftp.stop" && !currentStop(plan.value.record)) {
+    if (
+      plan.value?.operation === "ftp.stop" &&
+      !currentStop(plan.value.record)
+    ) {
       clearPlan();
       notice.value = "stopChanged";
     } else if (plan.value && plan.value.version !== status.version) clearPlan();
@@ -1034,11 +1061,14 @@ function stopNotice(service: FTPService): FTPMessageKey | null {
     : null;
 }
 function currentStop(service: FTPRecord) {
-  const current = data.value?.services.find((item) => item.name === service.name);
+  const current = data.value?.services.find(
+    (item) => item.name === service.name,
+  );
   return (
     !!current &&
     stopEligible(current) &&
-    JSON.stringify(publicRecord(current)) === JSON.stringify(publicRecord(service))
+    JSON.stringify(publicRecord(current)) ===
+      JSON.stringify(publicRecord(service))
   );
 }
 async function preview(stop?: FTPService) {
@@ -1151,7 +1181,9 @@ function accept(r: FTPReceipt, raw: unknown) {
   emit("settled", ftpEvidenceKey(r), ftpCopy(j));
   notice.value = started
     ? null
-    : j.status === "succeeded" ? "success" : "failed";
+    : j.status === "succeeded"
+      ? "success"
+      : "failed";
   fresh.value = false;
   clearStages();
   if (focusLease) focusLease.ready = true;
@@ -1537,7 +1569,15 @@ onUnmounted(() => {
     <div class="actions">
       <button
         id="ftp-refresh"
-        :disabled="!allowed || !active || reading || busy || checking || accountBusy || reviewing"
+        :disabled="
+          !allowed ||
+          !active ||
+          reading ||
+          busy ||
+          checking ||
+          accountBusy ||
+          reviewing
+        "
         @click="read"
       >
         {{ t("refresh") }}</button
@@ -1546,7 +1586,15 @@ onUnmounted(() => {
       </button>
     </div>
     <section v-if="replacement" class="surface">
-      <p>{{ t(replacement === "certificates" ? "discardForCertificates" : "replaceHelp") }}</p>
+      <p>
+        {{
+          t(
+            replacement === "certificates"
+              ? "discardForCertificates"
+              : "replaceHelp",
+          )
+        }}
+      </p>
       <div class="actions">
         <button id="ftp-keep" @click="replacement = null">
           {{ t("keep") }}</button
@@ -1558,7 +1606,11 @@ onUnmounted(() => {
         >
           {{ t("discardAndOpen") }}
         </button>
-        <button v-else :disabled="held || !!plan" @click="replacement && adopt(replacement)">
+        <button
+          v-else
+          :disabled="held || !!plan"
+          @click="replacement && adopt(replacement)"
+        >
           {{ t("replace") }}
         </button>
       </div>
@@ -1649,7 +1701,11 @@ onUnmounted(() => {
       >
         {{ t(portConflict ? "portConflict" : "budgetHelp") }}
       </p>
-      <p v-if="!certificates.length && !loaded" id="ftp-first-certificate" role="status">
+      <p
+        v-if="!certificates.length && !loaded"
+        id="ftp-first-certificate"
+        role="status"
+      >
         {{ t("firstCertificate") }}
       </p>
       <button
@@ -1680,7 +1736,11 @@ onUnmounted(() => {
           {{ t("load") }}
         </button>
         <span v-else>{{
-          t(conflicting.runtime === "starting" ? "pending" : "initializationUnknown")
+          t(
+            conflicting.runtime === "starting"
+              ? "pending"
+              : "initializationUnknown",
+          )
         }}</span>
       </p>
       <p v-if="!secure()" class="danger">{{ t("insecure") }}</p>
@@ -1865,7 +1925,11 @@ onUnmounted(() => {
       <h3>{{ t("saved") }}</h3>
       <div v-if="!baseHeld && scopeUsers.length">
         <label for="ftp-subject-scope">{{ t("scope") }}</label>
-        <select id="ftp-subject-scope" v-model="scopeName" :disabled="accountBusy || reviewing || !!plan">
+        <select
+          id="ftp-subject-scope"
+          v-model="scopeName"
+          :disabled="accountBusy || reviewing || !!plan"
+        >
           <option value="">{{ t("chooseSubject") }}</option>
           <option v-for="name in scopeUsers" :key="name" :value="name">
             {{ JSON.stringify(name) }}
@@ -1891,25 +1955,64 @@ onUnmounted(() => {
                   :id="'ftp-account-state-' + row.name"
                   :disabled="accountBusy || reviewing"
                   @click="accountCall(row, 'state')"
-                >{{ t("accountRead") }}</button>
-                <p v-if="accountUnknown === row.subject"
-                  :id="'ftp-account-unknown-' + row.name" role="alert">{{ t("accountUnknown") }}</p>
+                >
+                  {{ t("accountRead") }}
+                </button>
+                <p
+                  v-if="accountUnknown === row.subject"
+                  :id="'ftp-account-unknown-' + row.name"
+                  role="alert"
+                >
+                  {{ t("accountUnknown") }}
+                </p>
                 <template
-                  v-for="item in !accountUnknown && account?.subjectId === row.subject ? [account] : []"
+                  v-for="item in !accountUnknown &&
+                  account?.subjectId === row.subject
+                    ? [account]
+                    : []"
                   :key="item.reviewId ?? item.runId"
                 >
-                  <button v-if="item.state === 'available'"
-                    :id="'ftp-account-preview-' + row.name" :disabled="accountBusy"
-                    @click="accountCall(row, 'preview', item)">{{ t("accountPreview") }}</button>
+                  <button
+                    v-if="item.state === 'available'"
+                    :id="'ftp-account-preview-' + row.name"
+                    :disabled="accountBusy"
+                    @click="accountCall(row, 'preview', item)"
+                  >
+                    {{ t("accountPreview") }}
+                  </button>
                   <div v-else-if="item.state === 'review'">
-                    <p><strong>{{ JSON.stringify(item.username) }} · {{ item.name }}</strong> {{ t("accountImpact") }}</p>
-                    <button :id="'ftp-account-cancel-' + row.name" :disabled="accountBusy"
-                      @click="accountCall(row, 'cancel', item)">{{ t("accountCancel") }}</button>
-                    <button :id="'ftp-account-suspend-' + row.name" :disabled="accountBusy"
-                      @click="accountCall(row, 'suspend', item)">{{ t("accountConfirm") }}</button>
+                    <p>
+                      <strong
+                        >{{ JSON.stringify(item.username) }} ·
+                        {{ item.name }}</strong
+                      >
+                      {{ t("accountImpact") }}
+                    </p>
+                    <button
+                      :id="'ftp-account-cancel-' + row.name"
+                      :disabled="accountBusy"
+                      @click="accountCall(row, 'cancel', item)"
+                    >
+                      {{ t("accountCancel") }}
+                    </button>
+                    <button
+                      :id="'ftp-account-suspend-' + row.name"
+                      :disabled="accountBusy"
+                      @click="accountCall(row, 'suspend', item)"
+                    >
+                      {{ t("accountConfirm") }}
+                    </button>
                   </div>
                   <p v-else :id="'ftp-account-' + item.state + '-' + row.name">
-                    {{ t(item.state === "pending" ? "accountPending" : item.state === "draining" ? "accountDraining" : "accountSuspended") }}
+                    {{
+                      t(
+                        item.state === "pending"
+                          ? "accountPending"
+                          : item.state === "draining"
+                            ? "accountDraining"
+                            : "accountSuspended",
+                      )
+                    }}
                   </p>
                 </template>
               </div>
@@ -1956,7 +2059,13 @@ onUnmounted(() => {
                   {{ t("restartLocked") }}
                 </p>
                 <p v-if="s.phase === 'initializing'">
-                  {{ t(s.runtime === "starting" ? "pending" : "initializationUnknown") }}
+                  {{
+                    t(
+                      s.runtime === "starting"
+                        ? "pending"
+                        : "initializationUnknown",
+                    )
+                  }}
                 </p>
               </td>
               <td>
@@ -1969,11 +2078,7 @@ onUnmounted(() => {
                     {{ t("load") }}</button
                   ><button
                     :id="'ftp-stop-' + s.name"
-                    :disabled="
-                      held ||
-                      !!plan ||
-                      !stopEligible(s)
-                    "
+                    :disabled="held || !!plan || !stopEligible(s)"
                     @click="preview(s)"
                   >
                     {{ t("stop") }}

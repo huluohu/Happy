@@ -42,7 +42,10 @@ const props = defineProps<{
   current: () => LocalAIContext | null;
   liveActive: () => boolean;
   suggestionBlocked?: boolean;
-  handoffSuggestion?: (intent: ServiceIntent, context: LocalAIContext) => boolean;
+  handoffSuggestion?: (
+    intent: ServiceIntent,
+    context: LocalAIContext,
+  ) => boolean;
 }>();
 const emit = defineEmits<{
   pending: [boolean];
@@ -433,7 +436,12 @@ function schedule(f: Flow) {
 }
 async function check() {
   const f = flow.value;
-  if (!currentState.value || !f?.jobId || pending.value || !authority(f.context))
+  if (
+    !currentState.value ||
+    !f?.jobId ||
+    pending.value ||
+    !authority(f.context)
+  )
     return;
   const e = epoch;
   try {
@@ -554,7 +562,11 @@ async function execute(recover = false) {
         { planId: original.planId, key: original.key, confirm: true },
         original.context,
         () => {
-          if (!currentState.value || !valid(original.context, e) || !owned(original))
+          if (
+            !currentState.value ||
+            !valid(original.context, e) ||
+            !owned(original)
+          )
             throw Error("stale");
           // Authentication can wait behind another tab. Only the very first
           // send needs unused approval; recovery keeps the original key.

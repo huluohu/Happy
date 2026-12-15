@@ -80,8 +80,16 @@ test("historical or unrelated status cannot resolve a lost exact DDNS enable ack
   );
   assert.equal(button("Cancel scheduled check").props.disabled, true);
   await click(button(status));
-  assert.equal(button(prepare).props.disabled, true, "an exact queued check cannot be prepared again");
-  assert.equal(button("Cancel scheduled check").props.disabled, false, "exact status resolves the enable uncertainty");
+  assert.equal(
+    button(prepare).props.disabled,
+    true,
+    "an exact queued check cannot be prepared again",
+  );
+  assert.equal(
+    button("Cancel scheduled check").props.disabled,
+    false,
+    "exact status resolves the enable uncertainty",
+  );
   assert.deepEqual(
     calls.map((p) => p.split("/").at(-1)),
     ["prepare", "enable", "status", "status", "status"],
@@ -243,7 +251,11 @@ test("acknowledging an unrelated queued check does not authorize its cancellatio
     false,
     "acknowledging the lost attempt does not authorize cancellation of another check",
   );
-  assert.equal(button(prepare)?.props.disabled, true, "the observed check is still active");
+  assert.equal(
+    button(prepare)?.props.disabled,
+    true,
+    "the observed check is still active",
+  );
   await button(prepare)?.props.onClick();
   await flush();
   assert.deepEqual(calls, ["prepare", "enable", "status"]);
@@ -267,7 +279,11 @@ test("a known queued DDNS check keeps only status or cancellation available unti
     assert.fail("unexpected request: " + path);
   });
   const view = h.mount("DDNSReadCheck.vue", {
-    ...review, name: review.service, enabled: true, blocked: false, locale: "en",
+    ...review,
+    name: review.service,
+    enabled: true,
+    blocked: false,
+    locale: "en",
     state: { version: 1, identityVersion: 1, canManageAccounts: true },
   });
   t.after(() => view.app.unmount());
@@ -278,21 +294,36 @@ test("a known queued DDNS check keeps only status or cancellation available unti
   };
   await flush();
   await click(button(status));
-  assert.equal(button(prepare).props.disabled, true, "the exact queued check cannot be scheduled again");
+  assert.equal(
+    button(prepare).props.disabled,
+    true,
+    "the exact queued check cannot be scheduled again",
+  );
   assert.equal(button("Cancel scheduled check").props.disabled, false);
   await button(prepare).props.onClick();
   await flush();
   assert.deepEqual(calls, [["status", { name: review.service }]]);
   read = { ...scheduled, state: "expired_before_read", scheduleId: "" };
   await click(button(status));
-  assert.ok(h.nodes().some((x) => x.text?.includes("The check expired before it started")));
+  assert.ok(
+    h
+      .nodes()
+      .some((x) => x.text?.includes("The check expired before it started")),
+  );
   assert.equal(button(prepare).props.disabled, false);
   await click(button(prepare));
-  assert.deepEqual(calls.map(([action]) => action), ["status", "status", "prepare"]);
+  assert.deepEqual(
+    calls.map(([action]) => action),
+    ["status", "status", "prepare"],
+  );
 });
 
 test("DDNS permission changes retire reviews without replaying a dispatched enable", async (t) => {
-  for (const gate of ["blocked", "writeBlocked", "canManageAccounts"] as const) {
+  for (const gate of [
+    "blocked",
+    "writeBlocked",
+    "canManageAccounts",
+  ] as const) {
     for (const phase of ["review", "submitted"] as const) {
       await t.test(gate + ":" + phase, async (t) => {
         const calls: string[] = [];
@@ -303,7 +334,9 @@ test("DDNS permission changes retire reviews without replaying a dispatched enab
           if (path.endsWith("/prepare")) return review;
           if (path.endsWith("/enable")) {
             signal = requestSignal as AbortSignal | undefined;
-            await new Promise<void>((resolve) => { finish = resolve; });
+            await new Promise<void>((resolve) => {
+              finish = resolve;
+            });
             return scheduled;
           }
           if (path.endsWith("/status")) return scheduled;
@@ -316,7 +349,10 @@ test("DDNS permission changes retire reviews without replaying a dispatched enab
           blocked: false,
           locale: "en",
           state: {
-            version: 1, identityVersion: 1, canManageAccounts: true, writeBlocked: false,
+            version: 1,
+            identityVersion: 1,
+            canManageAccounts: true,
+            writeBlocked: false,
           },
         });
         t.after(() => m.app.unmount());
@@ -333,13 +369,21 @@ test("DDNS permission changes retire reviews without replaying a dispatched enab
         }
         const restrict = (value: boolean) => {
           if (gate === "blocked") m.props.blocked = value;
-          else m.props.state = { ...m.props.state, [gate]: gate === "canManageAccounts" ? !value : value };
+          else
+            m.props.state = {
+              ...m.props.state,
+              [gate]: gate === "canManageAccounts" ? !value : value,
+            };
         };
         restrict(true);
         await flush();
         restrict(false);
         await flush();
-        assert.equal(Boolean(button(confirm)), false, "old confirmation survived authority hold");
+        assert.equal(
+          Boolean(button(confirm)),
+          false,
+          "old confirmation survived authority hold",
+        );
         if (phase === "review") {
           assert.deepEqual(calls, ["ddns/read-check/prepare"]);
           assert.notEqual(button(prepare)?.props.disabled, true);
@@ -348,11 +392,23 @@ test("DDNS permission changes retire reviews without replaying a dispatched enab
         assert.equal(signal?.aborted, true);
         finish!();
         await flush();
-        assert.equal(button(prepare)?.props.disabled, true, "unresolved exact enable must stay fenced");
-        assert.equal(Boolean(button("Cancel scheduled check")), false, "late enable receipt was rendered");
+        assert.equal(
+          button(prepare)?.props.disabled,
+          true,
+          "unresolved exact enable must stay fenced",
+        );
+        assert.equal(
+          Boolean(button("Cancel scheduled check")),
+          false,
+          "late enable receipt was rendered",
+        );
         await click(button(status)!);
         assert.equal(button("Cancel scheduled check")?.props.disabled, false);
-        assert.deepEqual(calls, ["ddns/read-check/prepare", "ddns/read-check/enable", "ddns/read-check/status"]);
+        assert.deepEqual(calls, [
+          "ddns/read-check/prepare",
+          "ddns/read-check/enable",
+          "ddns/read-check/status",
+        ]);
       });
     }
   }
@@ -371,7 +427,11 @@ test("active DDNS status retires an obsolete review without granting cancellatio
         assert.fail("unexpected operation: " + action);
       });
       const m = h.mount("DDNSReadCheck.vue", {
-        ...review, name: review.service, enabled: true, blocked: false, locale: "en",
+        ...review,
+        name: review.service,
+        enabled: true,
+        blocked: false,
+        locale: "en",
         state: { version: 1, identityVersion: 1, canManageAccounts: true },
       });
       t.after(() => m.app.unmount());
@@ -382,8 +442,16 @@ test("active DDNS status retires an obsolete review without granting cancellatio
       const obsolete = button(confirm);
       assert.ok(obsolete);
       await click(button(status)!);
-      assert.equal(button(prepare)?.props.disabled, true, "active work need not carry a cancel ID");
-      assert.equal(Boolean(button(confirm)), false, "active work from another tab superseded the local review");
+      assert.equal(
+        button(prepare)?.props.disabled,
+        true,
+        "active work need not carry a cancel ID",
+      );
+      assert.equal(
+        Boolean(button(confirm)),
+        false,
+        "active work from another tab superseded the local review",
+      );
       assert.equal(button("Cancel scheduled check"), undefined);
       await obsolete.props.onClick();
       await button(prepare)!.props.onClick();
@@ -392,7 +460,11 @@ test("active DDNS status retires an obsolete review without granting cancellatio
       response = { ...scheduled, state: "idle", scheduleId: "", dueUTC: "" };
       await click(button(status)!);
       assert.equal(button(prepare)?.props.disabled, false);
-      assert.equal(Boolean(button(confirm)), false, "the obsolete review cannot reappear after completion");
+      assert.equal(
+        Boolean(button(confirm)),
+        false,
+        "the obsolete review cannot reappear after completion",
+      );
       await click(button(prepare)!);
       assert.deepEqual(calls, ["prepare", "status", "status", "prepare"]);
     });
@@ -405,15 +477,23 @@ test("DDNS withdraws prior addresses while refreshing and after failed status re
   const h = harness(async (path) => {
     assert.equal(path, "ddns/read-check/status");
     if (++reads === 1) return history;
-    return new Promise((_, fail) => { reject = fail; });
+    return new Promise((_, fail) => {
+      reject = fail;
+    });
   });
   const m = h.mount("DDNSReadCheck.vue", {
-    ...review, name: review.service, enabled: true, blocked: false, locale: "en",
+    ...review,
+    name: review.service,
+    enabled: true,
+    blocked: false,
+    locale: "en",
     state: { version: 1, identityVersion: 1, canManageAccounts: true },
   });
   t.after(() => m.app.unmount());
-  const button = () => h.nodes().find((n) => n.type === "button" && n.text === status)!;
-  const visible = () => h.nodes().some((n) => n.text?.includes(history.address));
+  const button = () =>
+    h.nodes().find((n) => n.type === "button" && n.text === status)!;
+  const visible = () =>
+    h.nodes().some((n) => n.text?.includes(history.address));
   await flush();
   await click(button());
   assert.ok(visible());
@@ -423,7 +503,10 @@ test("DDNS withdraws prior addresses while refreshing and after failed status re
   reject!(new Error("status unavailable"));
   await flush();
   assert.deepEqual([during, visible()], [false, false]);
-  assert.equal(h.nodes().some((n) => n.text?.includes("Address and record matched")), false);
+  assert.equal(
+    h.nodes().some((n) => n.text?.includes("Address and record matched")),
+    false,
+  );
   assert.equal(reads, 2);
 });
 
@@ -434,22 +517,36 @@ test("DDNS reports only canonical A or AAAA comparisons consistent with the outc
   ] as const) {
     await t.test(type, async (t) => {
       const current = { ...history, address: value, recordContent: value };
-      const changed = { ...current, state: "manual_review_required", recordContent: other };
+      const changed = {
+        ...current,
+        state: "manual_review_required",
+        recordContent: other,
+      };
       let next = current;
       const h = harness(async (path) => {
         assert.equal(path, "ddns/read-check/status");
         return next;
       });
       const m = h.mount("DDNSReadCheck.vue", {
-        ...review, name: review.service, recordType: type, enabled: true, blocked: false, locale: "en",
+        ...review,
+        name: review.service,
+        recordType: type,
+        enabled: true,
+        blocked: false,
+        locale: "en",
         state: { version: 1, identityVersion: 1, canManageAccounts: true },
       });
       t.after(() => m.app.unmount());
       await flush();
       const read = async (v: typeof current) => {
         next = v;
-        await click(h.nodes().find((n) => n.type === "button" && n.text === status)!);
-        return h.nodes().filter((n) => n.type === "code").map((n) => n.text);
+        await click(
+          h.nodes().find((n) => n.type === "button" && n.text === status)!,
+        );
+        return h
+          .nodes()
+          .filter((n) => n.type === "code")
+          .map((n) => n.text);
       };
       assert.deepEqual(await read(current), [value, value]);
       assert.deepEqual(await read(changed), [value, other]);
@@ -459,52 +556,87 @@ test("DDNS reports only canonical A or AAAA comparisons consistent with the outc
         { ...current, recordContent: other },
         { ...changed, recordContent: value },
         { ...current, address: "dead", recordContent: "dead" },
-        { ...current, address: "::ffff:c000:201", recordContent: "::ffff:c000:201" },
-      ]) assert.deepEqual(await read(invalid), []);
+        {
+          ...current,
+          address: "::ffff:c000:201",
+          recordContent: "::ffff:c000:201",
+        },
+      ])
+        assert.deepEqual(await read(invalid), []);
       assert.deepEqual(await read(current), [value, value]);
     });
   }
 });
 
 test("a DDNS review cannot outlive its one-minute confirmation window or applied configuration", async (t) => {
-  for (const fault of ["expiry", "throttled", "suspended", "late prepare", "applied", "in flight"]) {
+  for (const fault of [
+    "expiry",
+    "throttled",
+    "suspended",
+    "late prepare",
+    "applied",
+    "in flight",
+  ]) {
     await t.test(fault, async (t) => {
       const calls: string[] = [];
       const slots: boolean[] = [];
-      let mono = 0, wall = 0, delay = 0;
+      let mono = 0,
+        wall = 0,
+        delay = 0;
       let expire: (() => void) | undefined;
       let finish: (() => void) | undefined;
-      const h = harness(async (path) => {
-        calls.push(path);
-        if (path.endsWith("/prepare")) {
-          mono = wall = fault === "late prepare" ? 60000 : 700;
-          return review;
-        }
-        if (path.endsWith("/enable")) {
-          if (fault === "in flight") await new Promise<void>((done) => { finish = done; });
-          return scheduled;
-        }
-        assert.fail("unexpected request: " + path);
-      }, undefined, { globals: {
-        performance: { now: () => mono },
-        Date: { now: () => wall },
-        setTimeout: (fn: () => void, ms: number) => {
-          expire = fn;
-          delay = ms;
-          return 1;
+      const h = harness(
+        async (path) => {
+          calls.push(path);
+          if (path.endsWith("/prepare")) {
+            mono = wall = fault === "late prepare" ? 60000 : 700;
+            return review;
+          }
+          if (path.endsWith("/enable")) {
+            if (fault === "in flight")
+              await new Promise<void>((done) => {
+                finish = done;
+              });
+            return scheduled;
+          }
+          assert.fail("unexpected request: " + path);
         },
-        clearTimeout: () => { expire = undefined; },
-      } });
+        undefined,
+        {
+          globals: {
+            performance: { now: () => mono },
+            Date: { now: () => wall },
+            setTimeout: (fn: () => void, ms: number) => {
+              expire = fn;
+              delay = ms;
+              return 1;
+            },
+            clearTimeout: () => {
+              expire = undefined;
+            },
+          },
+        },
+      );
       const m = h.mount("DDNSReadCheck.vue", {
-        ...review, name: review.service, enabled: true, blocked: false, locale: "en",
-        state: { version: 2, appliedVersion: 1, identityVersion: 1, canManageAccounts: true },
+        ...review,
+        name: review.service,
+        enabled: true,
+        blocked: false,
+        locale: "en",
+        state: {
+          version: 2,
+          appliedVersion: 1,
+          identityVersion: 1,
+          canManageAccounts: true,
+        },
         onCheckState: (name: string, occupied: boolean) => {
           assert.equal(name, review.service);
           slots.push(occupied);
         },
       });
       t.after(() => m.app.unmount());
-      const button = (label: string) => h.nodes().find((x) => x.type === "button" && x.text === label);
+      const button = (label: string) =>
+        h.nodes().find((x) => x.type === "button" && x.text === label);
       await flush();
       await click(button(prepare)!);
       if (fault === "expiry") {
@@ -526,7 +658,10 @@ test("a DDNS review cannot outlive its one-minute confirmation window or applied
         await flush();
         assert.ok(button("Cancel scheduled check"));
         assert.equal(slots.at(-1), true);
-        assert.deepEqual(calls, ["ddns/read-check/prepare", "ddns/read-check/enable"]);
+        assert.deepEqual(calls, [
+          "ddns/read-check/prepare",
+          "ddns/read-check/enable",
+        ]);
         return;
       } else if (fault !== "late prepare") {
         if (fault === "throttled") mono = 60000;
@@ -556,25 +691,55 @@ test("a stale DDNS action cannot confirm, discard or cancel the next check with 
       let expire: (() => void) | undefined;
       const calls: string[] = [];
       const sent: unknown[] = [];
-      const h = harness(async (path, body) => {
-        calls.push(path);
-        if (path.endsWith("/prepare")) return { ...review, id };
-        if (path.endsWith("/status")) return { ...scheduled, scheduleId: id };
-        sent.push({ ...body });
-        if (action === "enable") return { ...scheduled, scheduleId: id };
-        if (action === "cancel")
-          return { ...scheduled, state: "cancelled_before_read", scheduleId: "" };
-        return { service: review.service, dueUTC: review.dueUTC, id, discarded: true };
-      }, undefined, { globals: {
-        setTimeout: (fn: () => void) => { expire = fn; return 1; },
-        clearTimeout: () => { expire = undefined; },
-      } });
+      const h = harness(
+        async (path, body) => {
+          calls.push(path);
+          if (path.endsWith("/prepare")) return { ...review, id };
+          if (path.endsWith("/status")) return { ...scheduled, scheduleId: id };
+          sent.push({ ...body });
+          if (action === "enable") return { ...scheduled, scheduleId: id };
+          if (action === "cancel")
+            return {
+              ...scheduled,
+              state: "cancelled_before_read",
+              scheduleId: "",
+            };
+          return {
+            service: review.service,
+            dueUTC: review.dueUTC,
+            id,
+            discarded: true,
+          };
+        },
+        undefined,
+        {
+          globals: {
+            setTimeout: (fn: () => void) => {
+              expire = fn;
+              return 1;
+            },
+            clearTimeout: () => {
+              expire = undefined;
+            },
+          },
+        },
+      );
       const m = h.mount("DDNSReadCheck.vue", {
-        ...review, name: review.service, enabled: true, blocked: false, locale: "en",
-        state: { version: 2, appliedVersion: 2, identityVersion: 1, canManageAccounts: true },
+        ...review,
+        name: review.service,
+        enabled: true,
+        blocked: false,
+        locale: "en",
+        state: {
+          version: 2,
+          appliedVersion: 2,
+          identityVersion: 1,
+          canManageAccounts: true,
+        },
       });
       t.after(() => m.app.unmount());
-      const button = (text: string) => h.nodes().find((n) => n.type === "button" && n.text === text)!;
+      const button = (text: string) =>
+        h.nodes().find((n) => n.type === "button" && n.text === text)!;
       await flush();
       const load = action === "cancel" ? status : prepare;
       await click(button(load));
@@ -589,13 +754,23 @@ test("a stale DDNS action cannot confirm, discard or cancel the next check with 
       const current = button(label);
       assert.ok(current);
       await click(old);
-      assert.deepEqual(sent, [], "the old click must not target the replacement");
+      assert.deepEqual(
+        sent,
+        [],
+        "the old click must not target the replacement",
+      );
       assert.equal(calls.length, 2);
       assert.equal(current.props.disabled, false);
       await click(current);
       assert.equal(calls.at(-1), "ddns/read-check/" + action);
-      const expected = action === "enable" ? { id, confirm: id }
-        : { name: review.service, dueUTC: review.dueUTC, [action === "cancel" ? "scheduleId" : "id"]: id };
+      const expected =
+        action === "enable"
+          ? { id, confirm: id }
+          : {
+              name: review.service,
+              dueUTC: review.dueUTC,
+              [action === "cancel" ? "scheduleId" : "id"]: id,
+            };
       assert.deepEqual(sent, [expected]);
     });
   }
@@ -611,21 +786,32 @@ test("a new DDNS enable retires an earlier idle or matched status even if its re
       let reject!: (error: Error) => void;
       const h = harness(async (path) => {
         calls.push(path.split("/").at(-1)!);
-        if (path.endsWith("/status")) return calls.length === 1 ? previous : scheduled;
+        if (path.endsWith("/status"))
+          return calls.length === 1 ? previous : scheduled;
         if (path.endsWith("/prepare")) return review;
         if (path.endsWith("/enable"))
-          return new Promise((_, fail) => { reject = fail; });
+          return new Promise((_, fail) => {
+            reject = fail;
+          });
         assert.fail("unexpected request: " + path);
       });
       const m = h.mount("DDNSReadCheck.vue", {
-        ...review, name: review.service, enabled: true, blocked: false, locale: "en",
+        ...review,
+        name: review.service,
+        enabled: true,
+        blocked: false,
+        locale: "en",
         state: { version: 1, identityVersion: 1, canManageAccounts: true },
       });
       t.after(() => m.app.unmount());
       const button = (label: string) =>
         h.nodes().find((n) => n.type === "button" && n.text === label)!;
-      const has = (text: string) => h.nodes().some((n) => n.text?.includes(text));
-      const stale = () => has("No check scheduled") || has("Address and record matched") || has(history.address);
+      const has = (text: string) =>
+        h.nodes().some((n) => n.text?.includes(text));
+      const stale = () =>
+        has("No check scheduled") ||
+        has("Address and record matched") ||
+        has(history.address);
       await flush();
       await click(button(status));
       assert.equal(stale(), true);
@@ -651,48 +837,90 @@ test("a new DDNS enable retires an earlier idle or matched status even if its re
 test("DDNS keeps the shared slot while a known check awaits status, without retaining cancel rights", async (t) => {
   class Fault extends Error {
     code: string;
-    constructor(code: string) { super(code); this.code = code; }
+    constructor(code: string) {
+      super(code);
+      this.code = code;
+    }
   }
-  for (const mode of ["late", "enabled", "refresh", "lost cancel", "expired", "cancelled", "session", "owner", "hold"]) {
+  for (const mode of [
+    "late",
+    "enabled",
+    "refresh",
+    "lost cancel",
+    "expired",
+    "cancelled",
+    "session",
+    "owner",
+    "hold",
+  ]) {
     await t.test(mode, async (t) => {
       const calls: string[] = [];
-      let read: unknown = scheduled, unavailable = false;
-      const h = harness(async (path, body) => {
-        const action = path.split("/").at(-1)!;
-        calls.push(action);
-        assert.equal(body.name, review.service);
-        if (action === "prepare") return review;
-        if (action === "discard-review") throw new Fault("auto_check_review_already_enabled");
-        if (action === "cancel") {
-          if (mode === "cancelled") return { ...scheduled, state: "cancelled_before_read", scheduleId: "" };
-          if (mode === "lost cancel") throw Error("lost");
-          throw new Fault(mode === "expired" ? "auto_check_expired" : "auto_check_too_late");
-        }
-        assert.equal(action, "status");
-        if (unavailable) throw Error("lost");
-        return read;
-      }, undefined, { components: ["./DDNSReadCheck.vue"], api: { APIError: Fault } });
+      let read: unknown = scheduled,
+        unavailable = false;
+      const h = harness(
+        async (path, body) => {
+          const action = path.split("/").at(-1)!;
+          calls.push(action);
+          assert.equal(body.name, review.service);
+          if (action === "prepare") return review;
+          if (action === "discard-review")
+            throw new Fault("auto_check_review_already_enabled");
+          if (action === "cancel") {
+            if (mode === "cancelled")
+              return {
+                ...scheduled,
+                state: "cancelled_before_read",
+                scheduleId: "",
+              };
+            if (mode === "lost cancel") throw Error("lost");
+            throw new Fault(
+              mode === "expired" ? "auto_check_expired" : "auto_check_too_late",
+            );
+          }
+          assert.equal(action, "status");
+          if (unavailable) throw Error("lost");
+          return read;
+        },
+        undefined,
+        { components: ["./DDNSReadCheck.vue"], api: { APIError: Fault } },
+      );
       const view = h.mount("DDNSView.vue", {
-        locale: "en", blocked: false,
+        locale: "en",
+        blocked: false,
         state: {
-          version: 1, identityVersion: 1, canManageAccounts: true, jobs: [],
-          sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
+          version: 1,
+          identityVersion: 1,
+          canManageAccounts: true,
+          jobs: [],
+          sessionStamp: "a".repeat(64),
+          ownerStamp: "b".repeat(64),
           services: [review.service, "cf-b"].map((name) => ({
-            name, enabled: true, kind: "ddns", cloudflareDNS: {
-              recordName: review.recordName, recordType: "A", content: history.address,
+            name,
+            enabled: true,
+            kind: "ddns",
+            cloudflareDNS: {
+              recordName: review.recordName,
+              recordType: "A",
+              content: history.address,
             },
           })),
         },
       });
       t.after(() => view.app.unmount());
-      const buttons = (name: string) => h.nodes().filter((x) => x.type === "button" && x.text === name);
+      const buttons = (name: string) =>
+        h.nodes().filter((x) => x.type === "button" && x.text === name);
       const blocked = (value: boolean) =>
-        assert.deepEqual(buttons(prepare).map((n) => n.props.disabled), [value, value]);
+        assert.deepEqual(
+          buttons(prepare).map((n) => n.props.disabled),
+          [value, value],
+        );
       await flush();
       blocked(false);
       await click(buttons(mode === "enabled" ? prepare : status)[0]);
       blocked(true);
-      const stale = buttons(mode === "enabled" ? "Cancel" : "Cancel scheduled check")[0];
+      const stale = buttons(
+        mode === "enabled" ? "Cancel" : "Cancel scheduled check",
+      )[0];
       if (mode === "refresh") {
         unavailable = true;
         await click(buttons(status)[0]);
@@ -712,7 +940,10 @@ test("DDNS keeps the shared slot while a known check awaits status, without reta
       await flush();
       assert.deepEqual(calls, before);
       if (mode === "session" || mode === "owner") {
-        view.props.state = { ...view.props.state, [mode+"Stamp"]: "c".repeat(64) };
+        view.props.state = {
+          ...view.props.state,
+          [mode + "Stamp"]: "c".repeat(64),
+        };
         await flush();
         blocked(false);
         return;
@@ -728,7 +959,13 @@ test("DDNS keeps the shared slot while a known check awaits status, without reta
       await click(buttons(status)[0]);
       blocked(true);
       unavailable = false;
-      read = { ...scheduled, state: "idle", dueUTC: "", scheduleId: "", completedUTC: null };
+      read = {
+        ...scheduled,
+        state: "idle",
+        dueUTC: "",
+        scheduleId: "",
+        completedUTC: null,
+      };
       await click(buttons(status)[0]);
       blocked(true);
       read = { ...scheduled, state: "reading_read_only", scheduleId: "" };
@@ -737,7 +974,13 @@ test("DDNS keeps the shared slot while a known check awaits status, without reta
       read = { ...scheduled, state: "idle", dueUTC: "", scheduleId: "" };
       await click(buttons(status)[0]);
       blocked(false);
-      assert.deepEqual(calls, [...before, "status", "status", "status", "status"]);
+      assert.deepEqual(calls, [
+        ...before,
+        "status",
+        "status",
+        "status",
+        "status",
+      ]);
     });
   }
 });

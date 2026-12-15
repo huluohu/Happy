@@ -223,32 +223,36 @@ test("a changed mapping invalidates confirmation before it can be sent", async (
 });
 
 for (const recovered of [false, true]) {
-  test("same panel can recheck the saved plan after backgrounding, recovered=" + recovered, async (t) => {
-    const saved = async () => receipt();
-    const f = fixture(t, false, recovered ? saved : undefined, saved);
-    await f.fill();
-    await click(f.h.id("stcp-prepare-confirm"));
-    if (recovered) await click(f.h.id("stcp-prepare-check"));
-    await click(f.h.id("stcp-plan-show"));
-    assert.ok(f.exists("stcp-plan-json"));
-    const before = f.reads.length;
-    f.h.setVisibility("hidden");
-    await flush();
-    assert.equal(f.exists("stcp-plan-json"), false);
-    f.h.setVisibility("visible");
-    await flush();
-    assert.equal(f.reads.length, before + 1);
-    assert.equal(f.exists("stcp-plan-json"), false);
-    assert.equal(f.exists("stcp-prepare-confirm"), false);
-    assert.ok(f.exists("stcp-plan-show"));
-    await click(f.h.id("stcp-plan-show"));
-    const plan = JSON.parse(f.h.id("stcp-plan-json").props.value ?? "");
-    assert.equal(plan.clients[1].serviceName, "beta");
-    assert.equal(plan.clients[1].retirementTarget, true);
-    assert.equal(f.reads.length, before + 2);
-    assert.ok(f.reads.every((r) => r.method === "GET" && !r.body));
-    assert.equal(f.calls.length, 2);
-  });
+  test(
+    "same panel can recheck the saved plan after backgrounding, recovered=" +
+      recovered,
+    async (t) => {
+      const saved = async () => receipt();
+      const f = fixture(t, false, recovered ? saved : undefined, saved);
+      await f.fill();
+      await click(f.h.id("stcp-prepare-confirm"));
+      if (recovered) await click(f.h.id("stcp-prepare-check"));
+      await click(f.h.id("stcp-plan-show"));
+      assert.ok(f.exists("stcp-plan-json"));
+      const before = f.reads.length;
+      f.h.setVisibility("hidden");
+      await flush();
+      assert.equal(f.exists("stcp-plan-json"), false);
+      f.h.setVisibility("visible");
+      await flush();
+      assert.equal(f.reads.length, before + 1);
+      assert.equal(f.exists("stcp-plan-json"), false);
+      assert.equal(f.exists("stcp-prepare-confirm"), false);
+      assert.ok(f.exists("stcp-plan-show"));
+      await click(f.h.id("stcp-plan-show"));
+      const plan = JSON.parse(f.h.id("stcp-plan-json").props.value ?? "");
+      assert.equal(plan.clients[1].serviceName, "beta");
+      assert.equal(plan.clients[1].retirementTarget, true);
+      assert.equal(f.reads.length, before + 2);
+      assert.ok(f.reads.every((r) => r.method === "GET" && !r.body));
+      assert.equal(f.calls.length, 2);
+    },
+  );
 }
 
 test("a saved plan cannot survive changed authority or a different foreground receipt", async (t) => {

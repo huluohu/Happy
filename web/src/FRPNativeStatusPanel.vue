@@ -76,7 +76,8 @@ function reset(next: "unavailable" | "stale" = "unavailable") {
   operationState.value = next;
 }
 async function refresh() {
-  if (typeof document === "undefined" || document.visibilityState === "hidden") return reset("stale");
+  if (typeof document === "undefined" || document.visibilityState === "hidden")
+    return reset("stale");
   reset();
   if (!props.owner || !props.session) return;
   const owner = props.owner,
@@ -106,7 +107,9 @@ watch(() => [props.owner, props.session], refresh, {
 function visibilityChanged() {
   if (document.visibilityState === "hidden") reset("stale");
 }
-onMounted(() => document.addEventListener("visibilitychange", visibilityChanged));
+onMounted(() =>
+  document.addEventListener("visibilitychange", visibilityChanged),
+);
 onUnmounted(() => {
   document.removeEventListener("visibilitychange", visibilityChanged);
   reset();

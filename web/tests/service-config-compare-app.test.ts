@@ -602,7 +602,10 @@ test("compare two saved reports without generating or transmitting a current art
   });
   const originalDownload = x.id("service-config-saved-download");
   assert.equal(originalDownload.props.href, "blob:synthetic-1");
-  assert.equal(originalDownload.props.download, "happy-service-field-diff.json");
+  assert.equal(
+    originalDownload.props.download,
+    "happy-service-field-diff.json",
+  );
   let stopped = false;
   const useOriginal = () =>
     originalDownload.props.onClick({
@@ -632,7 +635,12 @@ test("compare two saved reports without generating or transmitting a current art
   x.s.state.value = { ...x.s.state.value, ownerStamp: "c".repeat(64) };
   const link = x.id("service-config-saved-download");
   stopped = false;
-  link.props.onClick({ target: link, preventDefault() { stopped = true; } });
+  link.props.onClick({
+    target: link,
+    preventDefault() {
+      stopped = true;
+    },
+  });
   assert.ok(stopped);
   await flush();
   assert.ok(!has(x, "service-config-saved-results"));

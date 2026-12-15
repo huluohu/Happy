@@ -640,7 +640,8 @@ export function currentDockerSettlement(
   return (
     typeof event === "object" &&
     event !== null &&
-    settling.get(event) === JSON.stringify([dockerEvidenceKey(original), receipt]) &&
+    settling.get(event) ===
+      JSON.stringify([dockerEvidenceKey(original), receipt]) &&
     dockerReceiptMatches(original, receipt)
   );
 }
