@@ -11,7 +11,7 @@ import {
   type FileItem,
 } from "./file-browser-model.ts";
 import { BlobArtifact } from "./download-artifact.ts";
-import type { FolderUploadControls, MountedMediaReview } from "./api.ts";
+import { APIError, type FolderUploadControls, type MountedMediaReview } from "./api";
 import OwnedMountedMediaIntake from "./OwnedMountedMediaIntake.vue";
 import {
   isSameMountedMediaKind,
@@ -1184,6 +1184,18 @@ async function load(
     if (current(run, scope)) {
       renameObservation = null;
       const problem = code(error);
+      // Only the scoped list transport can supply this typed refusal. The
+      // server verified enrollment for this owner before checking the mount's
+      // read-only state. It did not verify the disk or any pending write.
+      if (
+        !knownLibrary.value &&
+        props.canCreate &&
+        error instanceof APIError &&
+        error.code === "files_storage_read_only"
+      ) {
+        knownLibrary.value = true;
+        emit("library-seen", scope);
+      }
       if (problem === "files_not_found" || problem === "files_busy") {
         returnParent.value = parent;
       } else {
