@@ -15,7 +15,8 @@ tool = runpy.run_path(str(Path(__file__).with_name("review-release-nas.py")))
 sha = tool["spk"].pinned
 review = tool["review"]
 inert_elf = runpy.run_path(str(tool["builder"]["NATIVE"]/"synology/tests/test_source_pair.py"))["product"]
-source = dict(sourceCommit="1"*40, sourceTree="2"*40)
+fnos_package = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/fnos/tests/test_stage_project.py"))["Project"].package
+source = dict(sourceCommit="1"*40, sourceTree="2"*40, sourceDateEpoch=0)
 tag = "v1.2.3"
 
 
@@ -23,7 +24,7 @@ class TestNASReview(unittest.TestCase):
     def setUp(self):
         self.fixture(False)
 
-    def fixture(self, readback):
+    def fixture(self, readback, **fnos_inputs):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -40,14 +41,18 @@ class TestNASReview(unittest.TestCase):
             elf = inert_elf(tool["spk"].MACHINES[arch], 4)
             products[arch] = sha(elf)
             path = self.desktop/f"happy-native-{tag}-linux-{arch}.tar.gz"
-            with tarfile.open(path, "w:gz") as tar:
-                for name, data in (("manifest.json", json.dumps(dict(**source, os="linux", arch=arch,
-                              format="happy-native-linux-v1", files=[dict(path="happy", sha256=sha(elf))])).encode()),
-                                   ("happy", elf)):
-                    header = tarfile.TarInfo(name)
-                    header.mode = 0o755 if name == "happy" else 0o644
-                    header.size = len(data)
-                    tar.addfile(header, io.BytesIO(data))
+            if arch == "amd64":
+                # Match the native distribution projected by the real fnOS producer.
+                fnos_package(argparse.Namespace(elf=elf, args=[path, None]), **fnos_inputs)
+            else:
+                with tarfile.open(path, "w:gz") as tar:
+                    for name, data in (("manifest.json", json.dumps(dict(**source, os="linux", arch=arch,
+                                  format="happy-native-linux-v1", files=[dict(path="happy", sha256=sha(elf))])).encode()),
+                                       ("happy", elf)):
+                        header = tarfile.TarInfo(name)
+                        header.mode = 0o755 if name == "happy" else 0o644
+                        header.size = len(data)
+                        tar.addfile(header, io.BytesIO(data))
             archives[path.name] = sha(path.read_bytes())
             product = root/(arch+"-fixture")
             product.write_bytes(elf)
@@ -162,6 +167,23 @@ class TestNASReview(unittest.TestCase):
     def test_rejects_changed_review(self):
         self.status["reviews"]["dsm"]["amd64"]["proposal"]["files"]["INFO"] = "9"*64
         with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+
+    def test_fnos_producer_must_accept_reviewed_native_inputs(self):
+        # Each proposal has matching archive hashes, source and executable.
+        for change in (dict(profile={"adapterABI": 2}), dict(profile={"adapterABI": True}),
+                       dict(profile={"isa": "v3"}), dict(profile={"cgoEnabled": True}),
+                       dict(profile={"cliProfile": "restart-v2"}), dict(omit="core.cdx.json"),
+                       dict(corrupt="licenses/runtime/module/LICENSE")):
+            with self.subTest(change=change):
+                self.fixture(False, **change)
+                with self.assertRaises(ValueError):
+                    self.run_review()
+                self.assertFalse(self.dest.exists())
+
+    def test_fnos_source_epoch_must_match_checkout(self):
+        with patch.dict(source, sourceDateEpoch=1), self.assertRaises(ValueError):
             self.run_review()
         self.assertFalse(self.dest.exists())
 

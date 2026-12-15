@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract only unapproved DSM reviews and icons from matched offline CI artifacts."""
+"""Check unapproved DSM and fnOS inputs from matched offline CI artifacts."""
 import argparse
 import base64
 import gzip
@@ -52,6 +52,14 @@ def verify_archive(raw, arch, source, binary):
          and all(manifest[k] == source[k] for k in ("sourceCommit", "sourceTree"))
          and [m["sha256"] for m in manifest["files"] if m["path"] == "happy"] == [binary],
          "native archive source, platform or product differs")
+    if arch == "amd64":
+        # Reuse the fnOS producer on the same bytes, without extracting or
+        # invoking fnpack. An ELF alone cannot establish ABI or notice parity.
+        project = runpy.run_path(str(builder["NATIVE"]/"fnos/stage-project.py"))
+        tree, members, epoch = project["project_native"](raw, source["sourceCommit"])
+        need(tree == source["sourceTree"] and members["app/bin/happy"][0] == data
+             and type(source["sourceDateEpoch"]) is int and epoch == source["sourceDateEpoch"],
+             "fnOS native inputs differ from checkout")
     return data
 
 
