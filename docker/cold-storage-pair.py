@@ -267,6 +267,36 @@ def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mount
     return layout
 
 
+def backup_mount_specs(record, app, media):
+    # Engine .Mounts can hide a volume subdirectory. Inspect the raw
+    # specification too, on every freeze. Legacy Binds do not have one.
+    specs = record["HostConfig"].get("Mounts")
+    if specs is None:
+        return None
+    need(isinstance(specs, list))
+    expected = {STATE: ("volume", app["Name"]), MEDIA: ("bind", media["Source"])}
+    if any(m["Destination"] == "/tmp" for m in record["Mounts"]):
+        expected["/tmp"] = ("tmpfs", "")
+    for spec in specs:
+        need(isinstance(spec, dict) and isinstance(spec.get("Target"), str))
+        target = spec["Target"]
+        need(expected.pop(target, None) == (spec.get("Type"), spec.get("Source", ""))
+             and spec.get("ReadOnly", False) is False)
+        if target != STATE:
+            need("VolumeOptions" not in spec)
+            continue
+        need(set(spec) <= {"Type", "Source", "Target", "ReadOnly", "Consistency", "VolumeOptions"})
+        options = spec.get("VolumeOptions", {})
+        need(isinstance(options, dict) and set(options) <= {"NoCopy", "Labels", "Subpath", "DriverConfig"}
+             and options.get("Subpath", "") == "" and type(options.get("NoCopy", False)) is bool)
+        labels = options.get("Labels", {})
+        driver = options.get("DriverConfig", {})
+        need(isinstance(labels, dict) and all(isinstance(v, str) for v in labels.values())
+             and isinstance(driver, dict) and set(driver) <= {"Name", "Options"}
+             and driver.get("Name", "local") == "local" and driver.get("Options", {}) == {})
+    return specs
+
+
 def backup(container, parent, *, execute=None, capture=None, mounted_catalog=None):
     need(IDS.fullmatch(container))
     if execute is None:
@@ -297,6 +327,7 @@ def backup(container, parent, *, execute=None, capture=None, mounted_catalog=Non
         need(cfg["User"] == UID and record["HostConfig"]["Privileged"] is False and cfg["Labels"]["com.docker.compose.service"] == "happy"
              and cfg["Labels"].get("com.docker.compose.project"))
         app, media = fs_record(record)
+        specs = backup_mount_specs(record, app, media)
         host_path = media["Source"]
         media_fs = os.stat(host_path, follow_symlinks=False)
         need(host_path == os.path.realpath(host_path) and stat.S_ISDIR(media_fs.st_mode)
@@ -323,7 +354,7 @@ def backup(container, parent, *, execute=None, capture=None, mounted_catalog=Non
                         for owned_path in (app_path, host_path):
                             need(os.path.commonpath((owned_path, source)) not in (owned_path, source))
         stamp = (record["Image"], cfg["Labels"], state["StartedAt"], state["FinishedAt"], app, media,
-                 media_fs.st_dev, media_fs.st_ino)
+                 media_fs.st_dev, media_fs.st_ino, specs)
         return stamp
 
     parent = private_parent(parent)

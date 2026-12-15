@@ -139,7 +139,11 @@ class PairedBackupInventory(unittest.TestCase):
         class ReachedCopy(Exception):
             pass
 
-        for case in ("app_alias", "media_alias", "missing_peer", "wrong_peer", "unrelated"):
+        allowed = ("unrelated", "full", "local", "legacy-bind", "omitted-options")
+        for case in (*allowed, "app_alias", "media_alias", "missing_peer", "wrong_peer",
+                     "subpath", "late-subpath", "bad-subpath", "unknown", "bad-options", "bad-mounts",
+                     "wrong-source", "wrong-target", "duplicate", "bind-options", "driver", "nocopy",
+                     "unexpected-raw", "late-options", "null-options", "bad-labels", "bad-driver"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
                 root = Path(root)
                 app, media, dest = (root / key for key in ("app", "media", "destination"))
@@ -159,15 +163,44 @@ class PairedBackupInventory(unittest.TestCase):
                          "Source": str(media), "RW": True},
                     ],
                 }
+                spec = {"Type": "volume", "Source": "fixture_happy_data", "Target": pair_tool.STATE}
+                bind = {"Type": "bind", "Source": str(media), "Target": pair_tool.MEDIA}
+                options = {"Subpath": "", "NoCopy": False}
+                if case == "local":
+                    options.update(Labels={"owner": "fixture"}, DriverConfig={"Name": "local", "Options": {}})
+                if case == "subpath": options["Subpath"] = "other"
+                if case == "bad-subpath": options["Subpath"] = None
+                if case == "unknown": options["SubPath"] = "other"
+                if case == "driver": options["DriverConfig"] = {"Name": "local", "Options": {"device": "/other"}}
+                if case == "nocopy": options["NoCopy"] = "false"
+                if case == "bad-labels": options["Labels"] = {"owner": 1}
+                if case == "bad-driver": options["DriverConfig"] = "local"
+                if case == "unexpected-raw": spec["Subpath"] = "other"
+                if case == "wrong-source": spec["Source"] = "other_data"
+                if case == "wrong-target": spec["Target"] = "/other"
+                if case == "bind-options": bind["VolumeOptions"] = {"Subpath": "other"}
+                if case != "omitted-options": spec["VolumeOptions"] = [] if case == "bad-options" else options
+                if case == "null-options": spec["VolumeOptions"] = None
+                if case == "legacy-bind":
+                    record["HostConfig"]["Binds"] = ["fixture_happy_data:" + pair_tool.STATE + ":rw"]
+                    record["HostConfig"]["Mounts"] = [bind]
+                elif case != "unrelated":
+                    record["HostConfig"]["Mounts"] = {} if case == "bad-mounts" else [spec, bind]
+                    if case == "duplicate": record["HostConfig"]["Mounts"].append(spec)
+                observations = 0
                 peer_source = {"app_alias": app / "data", "media_alias": media,
                                "unrelated": root / "unrelated"}.get(case, root / "unused")
                 peer = {"Id": other_id if case != "wrong_peer" else "6" * 64,
                         "Mounts": [{"Type": "bind", "Source": str(peer_source)}]}
 
                 def execute(args):
+                    nonlocal observations
                     if args == ["container", "ls", "-aq", "--no-trunc"]:
                         return (source_id + "\n" + other_id + "\n").encode()
                     if args == ["container", "inspect", source_id]:
+                        observations += 1
+                        if case == "late-subpath" and observations == 2: options["Subpath"] = "changed"
+                        if case == "late-options" and observations == 2: options["NoCopy"] = True
                         return json.dumps([record]).encode()
                     self.assertEqual(args, ["container", "inspect", other_id])
                     return json.dumps([] if case == "missing_peer" else [peer]).encode()
@@ -184,7 +217,7 @@ class PairedBackupInventory(unittest.TestCase):
                     return SimpleNamespace(st_mode=st.st_mode, st_uid=int(pair_tool.UID.split(":")[0]),
                                            st_dev=st.st_dev, st_ino=st.st_ino)
 
-                expected = ReachedCopy if case == "unrelated" else ValueError
+                expected = ReachedCopy if case in allowed else ValueError
                 with patch.object(pair_tool.os, "stat", side_effect=stat_with_fixture_uid):
                     with self.assertRaises(expected):
                         pair_tool.backup(source_id, str(dest), execute=execute, capture=capture)
