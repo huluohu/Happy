@@ -1,5 +1,7 @@
 import type { Locale } from "./preferences";
 const en = {
+  ledgerFull:
+    "The Docker action log is full. You can still inspect containers and check receipts, but cannot start or stop containers here.",
   resourceRead: "Read one resource sample",
   resourceTitle: "Resource snapshot",
   resourceUsage: "Raw memory usage (bytes)",
@@ -54,6 +56,8 @@ type Copy = typeof en;
 export const dockerMessages: Record<Locale, Copy> = {
   en,
   "zh-Hans": {
+    ledgerFull:
+      "Docker 操作记录已满。仍可检查容器、核对回执，无法在此启动或停止容器。",
     resourceRead: "读取一次资源用量",
     resourceTitle: "资源快照",
     resourceUsage: "内存原始用量（字节）",
@@ -101,6 +105,8 @@ export const dockerMessages: Record<Locale, Copy> = {
     cancel: "取消等待步骤",
   },
   "zh-Hant": {
+    ledgerFull:
+      "Docker 操作紀錄已滿。仍可檢查容器、核對回執，無法在此啟動或停止容器。",
     resourceRead: "讀取一次資源用量",
     resourceTitle: "資源快照",
     resourceUsage: "記憶體原始用量（位元組）",
@@ -148,6 +154,8 @@ export const dockerMessages: Record<Locale, Copy> = {
     cancel: "取消等待步驟",
   },
   "lzh-Hant": {
+    ledgerFull:
+      "Docker 操作之錄已滿。仍可察容器、核回執，惟不可於此啟停。",
     resourceRead: "取用量一次",
     resourceTitle: "用量之錄",
     resourceUsage: "憶體原用量（位元組）",
@@ -195,6 +203,8 @@ export const dockerMessages: Record<Locale, Copy> = {
     cancel: "撤待行步驟",
   },
   fr: {
+    ledgerFull:
+      "Le journal des actions Docker est plein. Vous pouvez encore inspecter les conteneurs et vérifier les reçus, mais plus démarrer ou arrêter les conteneurs ici.",
     resourceRead: "Lire un relevé de ressources",
     resourceTitle: "Instantané des ressources",
     resourceUsage: "Mémoire brute utilisée (octets)",
@@ -246,6 +256,8 @@ export const dockerMessages: Record<Locale, Copy> = {
     cancel: "Annuler l’étape en attente",
   },
   eo: {
+    ledgerFull:
+      "La protokolo de Docker-agoj estas plena. Vi ankoraŭ povas kontroli ujojn kaj kvitancojn, sed ne startigi aŭ haltigi ujojn ĉi tie.",
     resourceRead: "Legi unu resursan mezuron",
     resourceTitle: "Resursa momentfoto",
     resourceUsage: "Kruda memoruzo (bajtoj)",

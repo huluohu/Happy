@@ -1,3 +1,5 @@
+// A persisted Docker revision is exactly one retained action record.
+export const dockerRecordLimit = 64;
 export type DockerOperation = "docker.start" | "docker.stop";
 export interface DockerContext {
   sessionStamp: string;
@@ -305,7 +307,7 @@ export function decodeDockerReview(v: unknown): DockerReview {
     id: hex(r.id, 48),
     operation: op,
     target,
-    version: integer(r.version, 0, 63),
+    version: integer(r.version, 0, dockerRecordLimit - 1),
     configVersion: integer(r.configVersion),
     identityVersion: integer(r.identityVersion, 1),
     expires: date(r.expires),
@@ -399,7 +401,7 @@ export function decodeDockerReceipt(v: unknown): DockerReceipt {
   return {
     job,
     target,
-    moduleVersion: integer(r.moduleVersion, 1, 64),
+    moduleVersion: integer(r.moduleVersion, 1, dockerRecordLimit),
     before,
     ...(after ? { after } : {}),
   };
@@ -469,7 +471,7 @@ export function decodeDockerStatus(v: unknown): DockerStatus {
     ["descriptor"],
   );
   const available = bool(r.available),
-    version = integer(r.version, 0, 64),
+    version = integer(r.version, 0, dockerRecordLimit),
     blocked = bool(r.blocked);
   if (
     r.runtime !== (available ? "configured_not_observed" : "restart_locked") ||
@@ -545,7 +547,7 @@ export function decodeDockerEvidence(v: unknown): DockerEvidence {
     digest: hex(r.digest),
     operation: operation(r.operation),
     target: name(r.target),
-    version: integer(r.version, 0, 63),
+    version: integer(r.version, 0, dockerRecordLimit - 1),
     configVersion: integer(r.configVersion),
     identityVersion: integer(r.identityVersion, 1),
     ownerStamp: hex(r.ownerStamp),

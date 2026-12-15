@@ -5,6 +5,7 @@ import { formatLocale, type Locale } from "./preferences";
 import { messages } from "./locales";
 import { dockerMessages } from "./docker-locales";
 import {
+  dockerRecordLimit,
   decodeDockerStatus,
   decodeDockerCancelled,
   decodeDockerSnapshot,
@@ -185,9 +186,12 @@ const canInspect = computed(() => {
     )
   );
 });
+// Status receipts are owner-filtered; only the module revision counts all records.
+const ledgerFull = computed(() => status.value?.version === dockerRecordLimit);
 const writable = computed(
   () =>
     observable.value &&
+    !ledgerFull.value &&
     !pending.value.length &&
     !status.value?.blocked &&
     !serverRunning.value,
@@ -319,6 +323,7 @@ function check(a: ReturnType<typeof start>, write = false) {
         invalidRecovery.value ||
         pending.value.length > 0 ||
         status.value?.blocked ||
+        ledgerFull.value ||
         serverRunning.value))
   )
     throw Error("docker_context_changed");
@@ -745,6 +750,13 @@ onUnmounted(() => {
       </button>
     </div>
     <p v-if="status && !status.available">{{ t("disabled") }}</p>
+    <p
+      v-if="visibleAuthority && statusFresh && status?.available && ledgerFull"
+      id="docker-ledger-full"
+      role="status"
+    >
+      {{ t("ledgerFull") }}
+    </p>
     <template v-if="status?.available"
       ><label for="docker-target">{{ t("target") }}</label
       ><select

@@ -1745,3 +1745,60 @@ for (const stale of ["older", "missing", "replaced", "edited", "global"]) {
     assert.deepEqual(x.events, []);
   });
 }
+
+test("Docker full ledger retains inspection, health and receipt reads but cannot preview", async (t) => {
+  // Status exposes only this owner's receipts. Its version counts the whole ledger.
+  const inspect = golden.stopReview.before;
+  const x = setup({
+    statusReply: {
+      ...golden.configured,
+      version: 64,
+      receipts: [golden.startReceipt],
+    },
+    inspectReply: inspect,
+    statsReply: () => ({
+      target: inspect.target,
+      containerId: inspect.containerId,
+      stateSHA256: inspect.stateSHA256,
+      sampledAt: inspect.observedAt,
+      healthStatus: "healthy",
+    }),
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await x.host.id("docker-inspect").props.onClick();
+  await flush();
+  await x.host.id("docker-resource-sample").props.onClick();
+  await flush();
+  assert.equal(x.host.id("docker-preview").props.disabled, true);
+  await x.host.id("docker-preview").props.onClick();
+  await flush();
+  const labels = new Set<string>();
+  for (const locale of ["en", "zh-Hans", "zh-Hant", "lzh-Hant", "eo", "fr"]) {
+    x.view.props.locale = locale;
+    await flush();
+    const label = x.host.id("docker-ledger-full").text;
+    assert.ok(label);
+    labels.add(label);
+  }
+  assert.equal(labels.size, 6);
+  const job = golden.startReceipt.job.id;
+  await x.host.id("docker-history-check-" + job).props.onClick();
+  await flush();
+  assert.ok(x.host.id("docker-history-proof-" + job));
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["status", "inspect", "stats", "receipt"],
+  );
+});
+
+test("Docker still accepts a review for the last available ledger slot", async (t) => {
+  const x = setup({
+    statusReply: { ...golden.configured, version: 63 },
+    previewReply: { ...golden.startReview, version: 63 },
+  });
+  t.after(() => x.view.app.unmount());
+  await prepare(x);
+  assert.ok(x.host.id("docker-review"));
+  assert.equal(x.calls.at(-1).body.version, 63);
+});
