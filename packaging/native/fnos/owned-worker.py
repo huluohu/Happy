@@ -68,6 +68,7 @@ class OwnedWorker:
     def __init__(self, process, pidfd):
         self.process = process
         self.pidfd = pidfd
+        self.stop_requested = False
 
     @classmethod
     def spawn(cls, executable_fd, argv, *, deadline=None):
@@ -99,11 +100,15 @@ class OwnedWorker:
 
     def stop(self, timeout_ms=4000):
         if not exited(self.pidfd):
-            try:
-                signal.pidfd_send_signal(self.pidfd, signal.SIGTERM)
-            except ProcessLookupError:
-                if not exited(self.pidfd):
-                    raise
+            if not self.stop_requested:
+                try:
+                    signal.pidfd_send_signal(self.pidfd, signal.SIGTERM)
+                except ProcessLookupError:
+                    if not exited(self.pidfd):
+                        raise
+                # A successful submission survives a timeout or lost reply.
+                # Later requests only await this same retained child.
+                self.stop_requested = True
             if not exited(self.pidfd, timeout_ms):
                 return 1
         return 0 if self.status() == 3 else 1

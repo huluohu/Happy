@@ -639,6 +639,106 @@ class OwnedWorkerTest(unittest.TestCase):
             opened.assert_not_called()
             forked.assert_not_called()
 
+    def test_timed_out_stop_is_not_sent_again_to_the_retained_child(self):
+        # A slow but responsive fixture acknowledges TERM without exiting.
+        # A second signal makes it fail, exposing an accidental stop retry.
+        outer = r"""
+import os, signal, sys
+stops = 0
+def term(signum, frame):
+    global stops
+    stops += 1
+    os.write(1, b'S')
+    if stops != 1:
+        os._exit(7)
+signal.signal(signal.SIGTERM, term)
+os.write(1, b'R')
+if sys.stdin.buffer.read(1) != b'x' or stops != 1:
+    os._exit(8)
+"""
+        import select
+        import subprocess
+        process = subprocess.Popen(
+            [sys.executable, "-IBS", "-c", outer], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        try:
+            self.assertTrue(select.select([process.stdout], [], [], 2)[0])
+            self.assertEqual(os.read(process.stdout.fileno(), 1), b"R")
+            with os.fdopen(os.pidfd_open(process.pid), "rb") as fd:
+                worker = OwnedWorker(process, fd.fileno())
+                stop = worker.stop
+                worker.stop = lambda: stop(timeout_ms=60)
+
+                def request(command):
+                    left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                    with left, right:
+                        left.settimeout(2)
+                        left.sendall(command)
+                        serve_one(right, worker)
+                        return left.recv(1)
+
+                with patch.object(signal, "pidfd_send_signal", wraps=signal.pidfd_send_signal) as send:
+                    self.assertEqual(request(b"status"), b"\x00")
+                    self.assertEqual(request(b"stop"), b"\x01")
+                    self.assertTrue(select.select([process.stdout], [], [], 2)[0])
+                    self.assertEqual(os.read(process.stdout.fileno(), 1), b"S")
+                    send.assert_called_once_with(worker.pidfd, signal.SIGTERM)
+                    second = request(b"stop")
+                    send.assert_called_once_with(worker.pidfd, signal.SIGTERM)
+                    self.assertEqual(second, b"\x01")
+                    self.assertEqual(request(b"status"), b"\x00")
+                    process.stdin.write(b"x")
+                    process.stdin.flush()
+                    self.assertEqual(process.wait(timeout=2), 0)
+                    self.assertEqual(request(b"stop"), b"\x00")
+                    self.assertEqual(request(b"status"), b"\x03")
+                    send.assert_called_once_with(worker.pidfd, signal.SIGTERM)
+        finally:
+            if process.poll() is None:
+                process.stdin.close()  # Close only our fixture's input pipe.
+                process.wait(timeout=2)
+            if not process.stdin.closed:
+                process.stdin.close()
+            process.stdout.close()
+
+    def test_failed_signal_submission_does_not_consume_stop(self):
+        exe = os.open(os.path.realpath(sys.executable), os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            worker = OwnedWorker.spawn(exe, [sys.executable, "-IBS", "-c", "import time; time.sleep(30)"])
+        finally:
+            os.close(exe)
+        send = signal.pidfd_send_signal
+        attempts = []
+
+        def deny_once(fd, sig):
+            attempts.append((fd, sig))
+            if len(attempts) == 1:
+                raise PermissionError(errno.EPERM, "fixture refused the first submission")
+            return send(fd, sig)
+
+        def request(command):
+            left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with left, right:
+                left.settimeout(2)
+                left.sendall(command)
+                serve_one(right, worker)
+                return left.recv(1)
+
+        try:
+            with patch.object(signal, "pidfd_send_signal", side_effect=deny_once):
+                self.assertEqual(request(b"stop"), b"\x01")
+                self.assertEqual(request(b"status"), b"\x00")
+                self.assertEqual(request(b"stop"), b"\x00")
+                self.assertEqual(request(b"status"), b"\x03")
+                self.assertEqual(attempts, [(worker.pidfd, signal.SIGTERM)]*2)
+        finally:
+            # The fixture owns this exact pidfd, even if the assertions fail.
+            if worker.status() == 0:
+                send(worker.pidfd, signal.SIGTERM)
+                worker.process.wait(timeout=2)
+            worker.close()
+
     def test_actual_worker_status_and_stop_via_peer_checked_ipc(self):
         exe = os.open(os.path.realpath(sys.executable), os.O_RDONLY | os.O_CLOEXEC)
         try:
