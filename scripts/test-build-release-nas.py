@@ -47,8 +47,7 @@ class NAS(unittest.TestCase):
         icons = work/"icons"
         vendor = dict(repo="vendor/test", commit="c"*40, minimumQTS="5.1.0")
         cfg = dict(dsm=pins, vendor=vendor, qnap={"x86_64": "1"*64, "arm_64": "2"*64},
-                   fnos=dict(archive="d"*64, small="d"*64, large="d"*64,
-                             fnpackURL="https://developer.fnnas.com/tool"))
+                   fnos=dict(archive="d"*64, small="d"*64, large="d"*64, allowUnsigned=True))
         for failed in (False, True):
             with self.subTest(failed=failed):
                 barrier = Barrier(3)
@@ -70,8 +69,11 @@ class NAS(unittest.TestCase):
                     self.assertEqual(binaries, {"amd64": pins["amd64"]} if platform == "fnos" else pins)
                     checked.append(platform)
                     return {}
+                def download(url, path, limit, digest=None):
+                    if path.name == "fnpack":
+                        self.assertEqual((url, limit, digest), (nas["FNPACK_URL"], 16 << 20, nas["FNPACK"]))
                 with patch.dict(nas["assemble"].__globals__, {"produce": produce, "check": check,
-                     "download": lambda *args: None, "reviews": lambda *args: {},
+                     "download": download, "reviews": lambda *args: {},
                      "native": {"archive_names": lambda version: (None, ["native.tar.gz"])},
                      "sha": lambda path: "d"*64}), patch.object(Path, "mkdir"), patch.object(Path, "chmod"):
                     if failed:
@@ -139,6 +141,15 @@ class NAS(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fresh canonical"):
                 nas["main"](Namespace(output=root, version=tag, publish=True))
             self.assertEqual(fake.read_bytes(), b"not a package")
+
+    def test_fnos_default_vendor_url_preserves_exact_approval(self):
+        fn = dict(archive="1"*64, small="2"*64, large="3"*64, allowUnsigned=True)
+        config = dict(version=tag, source=source["sourceCommit"], dsmBuild=2, fnos=fn)
+        self.assertEqual(nas["approvals"](json.dumps(config), tag, source), config)
+        self.assertEqual(nas["FNPACK_URL"], "https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64")
+        for invalid in (None, "", "http://developer.fnnas.com/tool", "https://example.com/tool"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                nas["approvals"](json.dumps(config | {"fnos": fn | {"fnpackURL": invalid}}), tag, source)
 
     def test_fnos_requires_unsigned_opt_in(self):
         fn = dict(archive="1"*64, small="2"*64, large="3"*64,

@@ -20,6 +20,7 @@ sha, read, need = (native[key] for key in ("digest", "closed_json", "require"))
 DSM = {"amd64": "x86_64", "arm64": "armv8"}
 QNAP = {"amd64": "x86_64", "arm64": "arm_64"}
 QDK_URL = "https://github.com/qnap-dev/QDK/releases/download/v2.5.4/qdk_2.5.4_amd64.deb"
+FNPACK_URL = "https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64"
 FNPACK = runpy.run_path(str(NATIVE / "fnos/build-fpk.py"))["FNPACK"]
 QDK = runpy.run_path(str(NATIVE / "qnap/prepare-qdk-project.py"))
 
@@ -58,7 +59,9 @@ def approvals(raw, tag, source):
         values = doc[name]
         expected = set(keys)
         if name == "fnos":
-            expected.update(("fnpackURL", "allowUnsigned"))
+            expected.add("allowUnsigned")
+            if type(values) is dict and "fnpackURL" in values:
+                expected.add("fnpackURL")
         if name == "qnap":
             expected.add("lifecycleReviewed")
         need(type(values) is dict and set(values) == expected and
@@ -68,7 +71,7 @@ def approvals(raw, tag, source):
         need(doc["qnap"]["lifecycleReviewed"] is True, "QTS lifecycle has not been reviewed")
     if "fnos" in doc:
         need(doc["fnos"]["allowUnsigned"] is True, "unsigned fnOS FPK not authorized")
-        url = doc["fnos"]["fnpackURL"]
+        url = doc["fnos"].get("fnpackURL", FNPACK_URL)
         need(isinstance(url, str) and re.fullmatch(
             r"https://(?:(?:[a-z0-9-]+\.)*fnnas\.com|github\.com)/[a-zA-Z0-9._/-]+", url),
             "fnpack must use a public HTTPS vendor or GitHub artifact URL")
@@ -196,7 +199,7 @@ def assemble(tag, work, source, pins, config, icons, output, publish):
             approved = config["fnos"]
             need(all(approved[k] == v for k, v in proposal.items()), "fnOS reviewed inputs differ")
             tool = work/"fnpack"
-            download(approved["fnpackURL"], tool, 16 << 20, FNPACK)
+            download(approved.get("fnpackURL", FNPACK_URL), tool, 16 << 20, FNPACK)
             tool.chmod(0o700)
             produce("fnos/build-fpk.py", "--native-version", tag, "--revision", source["sourceCommit"],
                     "--sha256", approved["archive"], "--version", version, "--icons", icons,
