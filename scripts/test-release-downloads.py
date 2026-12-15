@@ -189,7 +189,8 @@ class Release(unittest.TestCase):
         # Use the actual FPK layout and readback. Source, native inputs and
         # packing are synthetic, not a vendor invocation or signing proof.
         tests = Path(__file__).resolve().parents[1]/"packaging/native/fnos/tests/test_build_fpk.py"
-        fixture = runpy.run_path(str(tests))["BuildFPK"]()
+        support = runpy.run_path(str(tests))
+        fixture = support["BuildFPK"]()
         fixture.setUp()
         try:
             fixture.source["sourceTree"] = source["sourceTree"]
@@ -201,7 +202,16 @@ class Release(unittest.TestCase):
             bundle = fixture.bundle.read_bytes()
         finally:
             fixture.doCleanups()
-        products = self.products = {"amd64":fnos["binaries"]["amd64"], "arm64":"4"*64}
+        # Use stock DSM envelopes and reviewed content with inert ELF fixtures.
+        directory = tests.parents[2]/"synology"
+        self.stage = runpy.run_path(str(directory/"prepare-stage.py"))
+        spk = self.stage["SPK"]
+        product = runpy.run_path(str(directory/"tests/test_source_pair.py"))["product"]
+        binaries = {"amd64":fixture.project.elf, "arm64":product(183, 4)}
+        products = self.products = {a:spk.pinned(data) for a,data in binaries.items()}
+        reviews = {}
+        for name, pixels in spk.ICONS.items():
+            (root/name).write_bytes(support["fixture"]["png"](pixels))
         for folder, names, receipt, fields in (
             (self.desktop, m["linux_names"](tag)|{"SHA256SUMS"}, "desktop.json", dict(webDistSHA256="5"*64)),
             (self.router, m["router_names"](tag), "openwrt.json", dict(signed=True)),
@@ -215,7 +225,17 @@ class Release(unittest.TestCase):
                 continue
             rows = []
             for arch,name in builds.items():
-                (self.nas/name).write_bytes(name.encode())
+                if platform == "dsm":
+                    doc = dict(format=spk.FORMAT, package="Happy", version="1.2.3-22", minimumDSM="7.0-40314",
+                               dsmArch={"amd64":"x86_64","arm64":"armv8"}[arch], elfArch=arch,
+                               revision=source["sourceCommit"], tree=source["sourceTree"], binarySHA256=products[arch])
+                    content = self.stage["generated_content"](binaries[arch],doc,root)
+                    doc["files"] = {k:spk.pinned(raw) for k, (_,raw) in content.items()}
+                    reviews[arch] = dict(proposal=doc, sha256=spk.pinned(self.stage["encode"](doc)))
+                    with (self.nas/name).open("xb") as stream:
+                        spk.write_envelope(stream, content)
+                else:
+                    (self.nas/name).write_bytes(name.encode())
                 rows.append(dict(platform=platform, architecture=arch, path="/prior/"+name,
                                  sha256=m["sha"](self.nas/name)))
             row = dict(source=source["sourceCommit"], tree=source["sourceTree"],
@@ -225,7 +245,7 @@ class Release(unittest.TestCase):
 
         m["write"](self.nas/"nas-status.json", dict(dsmBuild=22, format="happy-nas-release-v1",
                  version=tag, source=source["sourceCommit"], tree=source["sourceTree"], binaries=products,
-                 qnapFreshOnly=True, signed=False, state="ready", blocked={},
+                 qnapFreshOnly=True, signed=False, state="ready", blocked={}, reviews=dict(dsm=reviews),
                  artifacts={p.name:m["sha"](p) for p in self.nas.iterdir()}))
 
     def gather(self, publish=True):
@@ -383,6 +403,68 @@ class Release(unittest.TestCase):
         (self.out/"Happy_1.2.3_arm_64.qpkg").write_bytes(b"replacement")
         with self.assertRaises(ValueError):
             m["sealed"](self.identity,self.out,seal)
+
+    def test_dsm_rechecks_after_transport(self):
+        # Even a self-consistent outer receipt cannot authorize a different
+        # target, payload, or a package absent from the original review.
+        receipt = self.nas/"dsm-pair.json"
+        status = self.nas/"nas-status.json"
+        spk = self.stage["SPK"]
+        for arch, case in (("amd64","stub"), ("arm64","padding"), ("amd64","target"),
+                           ("arm64","product"), ("amd64","hook"), ("arm64","proposal")):
+            with self.subTest(case=case):
+                name = m["nas_groups"](self.tag,22)["dsm"][arch]
+                path = self.nas/name
+                summary, pair = m["record"](status), m["record"](receipt)
+                record = summary["reviews"]["dsm"][arch]
+                original = {p:p.read_bytes() for p in (receipt, status, path)}
+                try:
+                    content = spk.read_pinned_archive(path, m["sha"](path), generated=True)
+                    if case == "stub":
+                        path.write_bytes(name.encode())
+                    elif case == "padding":
+                        path.write_bytes(original[path]+bytes(512))
+                    elif case == "proposal":
+                        record["sha256"] = "0"*64
+                    else:
+                        if case == "target":
+                            content["INFO"] = (0o644, content["INFO"][1].replace(b"1.2.3-22", b"1.2.3-21"))
+                        elif case == "product":
+                            other = self.nas/m["nas_groups"](self.tag,22)["dsm"]["amd64"]
+                            content["package.tgz"] = spk.read_pinned_archive(other, m["sha"](other))["package.tgz"]
+                        else:
+                            content["scripts/postinst"] = (0o755, b"#!/bin/sh\nexit 0\n")
+                        with path.open("wb") as stream:
+                            spk.write_envelope(stream, content)
+                        if case != "hook":
+                            doc = record["proposal"]
+                            doc["files"] = {k:spk.pinned(raw) for k, (_,raw) in content.items()}
+                            record["sha256"] = spk.pinned(self.stage["encode"](doc))
+                    row, = (x for x in pair["artifacts"] if x["architecture"] == arch)
+                    row["sha256"] = m["sha"](path)
+                    receipt.write_text(json.dumps(pair))
+                    summary["artifacts"].update({p.name:m["sha"](p) for p in (receipt,path)})
+                    status.write_text(json.dumps(summary))
+                    self.out = self.out.parent/("rejected-"+case)
+                    with self.assertRaisesRegex(ValueError, "DSM"):
+                        self.gather()
+                    self.assertFalse(self.out.exists())
+                finally:
+                    for p, data in original.items():
+                        p.write_bytes(data)
+
+    def test_dry_run_requires_dsm_proposals_only_when_packaged(self):
+        router = self.router/"openwrt.json"
+        router.write_text(json.dumps(dict(m["record"](router), signed=False)))
+        status = self.nas/"nas-status.json"
+        summary = m["record"](status)
+        status.write_text(json.dumps(dict(summary, reviews={})))
+        with self.assertRaisesRegex(ValueError, "DSM"):
+            self.gather(False)
+        self.assertFalse(self.out.exists())
+        status.write_text(json.dumps(dict(summary, state="preview")))
+        self.gather(False)
+        self.assertIn("Happy-1.2.3-22-x86_64.spk", m["record"](self.out/"release.json")["files"])
 
     def test_fnos_rechecks_after_transport(self):
         # Keep the outer inventory and receipt hashes consistent, as when

@@ -172,7 +172,7 @@ def gather(identity, desktop, router, nas, output, publish, *, stcp=None):
     match_receipt(router, "openwrt.json", packages)
     status = record(nas/"nas-status.json")
     build = status["dsmBuild"]
-    extras = check_nas(identity, nas, products, base, publish, build)
+    extras = check_nas(identity, nas, products, base, publish, status)
     require(status["format"] == "happy-nas-release-v1" and status["version"] == tag
             and status["source"] == identity["sourceCommit"] and status["tree"] == identity["sourceTree"]
             and status["binaries"] == products and status["signed"] is False and status["qnapFreshOnly"] is True
@@ -261,7 +261,35 @@ def check_fnos(folder, name, identity, binary, archive):
                 "fnos.json":checked["receiptSHA256"]}
 
 
-def check_nas(identity, folder, products, base, publish, build):
+def check_dsm(path, pin, identity, arch, binary, status):
+    # No extraction, callbacks or producer paths. Reconstruct this run's exact
+    # proposal from the transported files and the independently checked ELF pin.
+    root = Path(__file__).resolve().parents[1]
+    directory = root/"packaging/native/synology"
+    stage = runpy.run_path(str(directory/"prepare-stage.py"))
+    spk = stage["SPK"]
+    try:
+        reviews, build = status["reviews"]["dsm"], status["dsmBuild"]
+        content = spk.read_pinned_archive(path, pin, generated=True)
+        require(spk.envelope_digest(content) == pin, "Noncanonical DSM envelope")
+        doc = dict(format=spk.FORMAT, package="Happy", version=f'{numeric(identity["version"])}-{build}',
+                   minimumDSM="7.0-40314", dsmArch={"amd64":"x86_64","arm64":"armv8"}[arch], elfArch=arch,
+                   revision=identity["sourceCommit"], tree=identity["sourceTree"], binarySHA256=binary,
+                   files={k:spk.pinned(raw) for k, (_,raw) in content.items()})
+        require(set(reviews) == set(ARCHES) and reviews[arch] == dict(
+            proposal=doc, sha256=spk.pinned(stage["encode"](doc))), "DSM review differs")
+        spk.validate_stage(content, doc)
+        versioned, lifecycle = spk.predecessor_lifecycle(content, doc)
+        require(versioned and lifecycle == spk.pinned(spk.regular_at(
+            directory/"lifecycle.py", None, spk.META.MAX_INPUT)), "Expected current DSM lifecycle")
+        spk.validate_payload(content["package.tgz"][1], doc, generated_lifecycle=lifecycle)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError,
+            OverflowError, tarfile.TarError, EOFError, zlib.error) as exc:
+        raise ValueError("Unverified DSM handoff: "+arch) from exc
+
+
+def check_nas(identity, folder, products, base, publish, status):
+    build = status["dsmBuild"]
     tag = identity["version"]
     names = {p.name for p in folder.iterdir()}
     require(names <= nas_names(tag, build) | {"nas-status.json"},
@@ -285,10 +313,15 @@ def check_nas(identity, folder, products, base, publish, build):
                 and len(row["artifacts"]) == len(builds), "Wrong NAS source or architecture")
         remaining = builds.copy()
         for item in row["artifacts"]:
-            name = remaining.pop(item["architecture"])
-            require(item["platform"] == platform and Path(item["path"]).name == name
-                    and item["sha256"] == sha(folder/name), "Wrong NAS asset")
-        result.update({n:sha(folder/n) for n in group})
+            arch = item["architecture"]
+            name = remaining.pop(arch)
+            require(item["platform"] == platform and Path(item["path"]).name == name, "Wrong NAS asset")
+            if platform == "dsm":
+                check_dsm(folder/name, item["sha256"], identity, arch, products[arch], status)
+            else:
+                require(item["sha256"] == sha(folder/name), "Wrong NAS asset")
+            result[name] = item["sha256"]
+        result[receipt] = sha(folder/receipt)
     return result
 
 def api(endpoint, payload=None, method=None):
