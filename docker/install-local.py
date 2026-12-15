@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Preview or apply a fresh default Happy Compose install from a local image ID."""
+"""Preview or apply a fresh default Happy Compose install from a local image ID.
+
+Requires the active Linux system or current user's rootless Docker socket.
+Unset DOCKER_HOST, DOCKER_CONTEXT and DOCKER_CONFIG before running.
+"""
 import argparse
 import getpass
 import importlib.util
@@ -151,19 +155,18 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
     require(os.pathsep not in str(base) and "\n" not in str(base) and "\r" not in str(base))
     volume = project + "_happy_data"
     require(re.fullmatch(MOUNT.VOLUME, volume))
-    env = {key: value for key, value in os.environ.items() if not key.startswith("COMPOSE_")}
+    require(sys.platform == "linux" and {"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"}.isdisjoint(os.environ))
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("COMPOSE_", "DOCKER_"))}
     env.update(COMPOSE_FILE=str(base), COMPOSE_PROJECT_NAME=project,
                COMPOSE_DISABLE_ENV_FILE="1", HAPPY_PORT=str(port))
     compose = ["docker", "compose", "--project-directory", str(root), "-p", project, "-f", str(base)]
     binding = {f"{port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}
 
-    docker = ["docker"]
-    if check_owner_status or check_owner_login:
-        require(not env.get("DOCKER_HOST") and not env.get("DOCKER_CONTEXT"))
-        socket = json.loads(execute(["docker", "context", "inspect", "--format",
-                                     "{{json .Endpoints.docker.Host}}"], env=env, timeout=5))
-        require(socket in ("unix:///var/run/docker.sock", f"unix:///run/user/{os.getuid()}/docker.sock"))
-        docker += ["--host", socket]
+    # Resolve the selected context once; never follow a later CLI context switch.
+    socket = json.loads(execute(["docker", "context", "inspect", "--format",
+                                 "{{json .Endpoints.docker.Host}}"], env=env, timeout=5))
+    require(socket in ("unix:///var/run/docker.sock", f"unix:///run/user/{os.getuid()}/docker.sock"))
+    docker = ["docker", "--host", socket]
 
     def call(args, timeout=15):
         return execute([*docker, *args[1:]], env=env, timeout=timeout)

@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 import unittest
@@ -16,6 +17,9 @@ SPEC = importlib.util.spec_from_file_location("install_local", ROOT / "docker/in
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 PROJECT, PORT = "happy-new", 16670
+SYSTEM = "unix:///var/run/docker.sock"
+ROOTLESS = f"unix:///run/user/{os.getuid()}/docker.sock"
+CONTEXT = ["docker", "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"]
 VOLUME = PROJECT + "_happy_data"
 IMAGE, CONTAINER = "sha256:" + "a" * 64, "b" * 64
 
@@ -40,7 +44,9 @@ class InstallLocal(unittest.TestCase):
             pass
 
         def inspect(argv, *, env, timeout):
-            self.assertEqual(argv, ["docker", "image", "inspect", "--format", MODULE.IMAGE_FIELDS, IMAGE])
+            if argv == CONTEXT:
+                return json.dumps(SYSTEM)
+            self.assertEqual(argv, ["docker", "--host", SYSTEM, "image", "inspect", "--format", MODULE.IMAGE_FIELDS, IMAGE])
             self.assertEqual(env["HAPPY_PORT"], str(port))
             raise Inspected
 
@@ -48,28 +54,82 @@ class InstallLocal(unittest.TestCase):
             with self.subTest(port=port), self.assertRaises(Inspected):
                 MODULE.install(ROOT, PROJECT, port, IMAGE, apply=True, execute=inspect)
 
+    def test_cli_refuses_nonlocal_before_image_or_install(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            script = root / "docker/install-local.py"
+            script.parent.mkdir()
+            for name in ("install-local.py", "local-image-pin.py", "verify-restore-mount.py"):
+                shutil.copyfile(ROOT / "docker" / name, script.parent / name)
+            fake = root / "bin/docker"
+            fake.parent.mkdir()
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$TRACE"\nprintf "%s\\n" "$ENDPOINT"\n')
+            fake.chmod(0o700)
+            trace = root / "trace"
+            cli = [sys.executable, "-IB", str(script)]
+            env = dict(PATH=str(fake.parent), TRACE=str(trace))
+            result = subprocess.run(cli + ["--help"], env=env, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0)
+            self.assertFalse(trace.exists())
+            for flags in ([], ["--apply"], ["--resume-start"], ["--resume-start", "--apply"]):
+                for endpoint, override in (("ssh://other", {}), ("tcp://127.0.0.1:2375", {}),
+                        (f"unix:///run/user/{os.getuid()+1}/docker.sock", {}),
+                        (SYSTEM, {"DOCKER_HOST": SYSTEM}), (SYSTEM, {"DOCKER_CONTEXT": "default"}),
+                        (SYSTEM, {"DOCKER_CONFIG": str(root)})):
+                    with self.subTest(flags=flags, endpoint=endpoint, override=override):
+                        trace.write_text("")
+                        result = subprocess.run(cli + ["--project", PROJECT, "--image", IMAGE, *flags],
+                            env=dict(env, ENDPOINT=json.dumps(endpoint), **override), capture_output=True, timeout=5)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(b"install_refused_or_unverified", result.stderr)
+                        self.assertEqual(trace.read_text().splitlines(),
+                                         [] if override else [" ".join(CONTEXT[1:])])
+                        self.assertFalse(list(root.glob("docker-*.local-*")))
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_bad_context_precedes_temporary_directory(self):
+        def reject(argv, *, env, timeout):
+            self.assertEqual(argv, CONTEXT)
+            return json.dumps("ssh://other")
+        with patch.object(tempfile, "TemporaryDirectory", side_effect=AssertionError):
+            for mode in ({}, {"apply": True}, {"resume_start": True}, {"resume_start": True, "apply": True}):
+                with self.subTest(mode=mode), self.assertRaises(ValueError):
+                    MODULE.install(ROOT, PROJECT, PORT, IMAGE, execute=reject, **mode)
+
+    def test_local_socket_pinned_for_both_architectures(self):
+        for endpoint in (SYSTEM, ROOTLESS):
+            for arch in ("amd64", "arm64"):
+                for mode in ({}, {"apply": True}, {"resume_fault": ""}):
+                    with self.subTest(endpoint=endpoint, arch=arch, mode=mode):
+                        events, _ = self.scenario(endpoint=endpoint, arch=arch, **mode)
+                        self.assertEqual(events.count("local-context"), 2 if "resume_fault" in mode else 1)
+                        self.assertEqual(events.count("start-exact"), int(bool(mode)))
+
+    @patch.dict(os.environ)
     def scenario(self, fault="", apply=False, resume_fault=None, owner_status=None, login=None, tcp=False,
-                 volume_options=None):
+                 volume_options=None, endpoint=SYSTEM, arch="amd64"):
+        for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"):
+            os.environ.pop(key, None)
         events = []
         epoch = "2026-11-30T05:00:00.123456789Z"
         info = {"epoch": epoch, "id": "", "status": "", "nonce": "", "mount": "/var/lib/docker/volumes/pinned/_data"}
         binding = {f"{PORT}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(PORT)}]}
 
         def driver(argv, *, env, timeout):
+            self.assertFalse(any(key.startswith("DOCKER_") for key in env))
             self.assertNotIn("COMPOSE_PROFILES", env)
             self.assertEqual(env["COMPOSE_DISABLE_ENV_FILE"], "1")
             self.assertEqual(env["HAPPY_PORT"], str(PORT))
-            role = tuple(argv[:3])
-            if role == ("docker", "context", "inspect"):
+            if argv == CONTEXT:
+                remote = "start-exact" in events and (login == "remote" or owner_status == "remote-context")
                 events.append("local-context")
-                return json.dumps("ssh://other" if login == "remote" or owner_status == "remote-context"
-                                  else "unix:///var/run/docker.sock")
-            if argv[:3] == ["docker", "--host", "unix:///var/run/docker.sock"]:
-                argv = ["docker", *argv[3:]]
-                role = tuple(argv[:3])
+                return json.dumps("ssh://other" if remote else endpoint)
+            self.assertEqual(argv[:3], ["docker", "--host", endpoint])
+            argv = ["docker", *argv[3:]]
+            role = tuple(argv[:3])
             if role == ("docker", "image", "inspect"):
                 events.append("image")
-                return json.dumps([IMAGE, "10001:10001", "linux", "amd64", ["/usr/local/bin/happy"]])
+                return json.dumps([IMAGE, "10001:10001", "linux", arch, ["/usr/local/bin/happy"]])
             if role == ("docker", "volume", "ls"):
                 events.append("list-volume")
                 return VOLUME + "\n" if fault == "existing-volume" else ""
@@ -148,7 +208,7 @@ class InstallLocal(unittest.TestCase):
                         mounts[0]["volume"] = volume_options
                     if fault == "extra-effective-bind":
                         mounts.append({"type":"bind", "source":"/outside", "target":"/outside"})
-                    return json.dumps({"services":{"happy":{"image":IMAGE, "platform":"linux/amd64",
+                    return json.dumps({"services":{"happy":{"image":IMAGE, "platform":"linux/" + arch,
                         "pull_policy":"never", "user":"10001:10001", "read_only":True, "volumes":mounts,
                         "command": ["-data", "/var/lib/happy", "-listen", f"127.0.0.1:{PORT}",
                                     "-container-bind", f"0.0.0.0:{PORT}", "-password-policy",
@@ -191,7 +251,7 @@ class InstallLocal(unittest.TestCase):
             return payload
 
         def login_check(argv, *, env, timeout, payload):
-            self.assertEqual(argv, ["docker", "--host", "unix:///var/run/docker.sock", "container", "exec",
+            self.assertEqual(argv, ["docker", "--host", endpoint, "container", "exec",
                                    "-i", CONTAINER, "/usr/local/bin/happy", "owner-login-check",
                                    "--listen", f"127.0.0.1:{PORT}"])
             if tcp:
@@ -329,7 +389,7 @@ class InstallLocal(unittest.TestCase):
 
     def test_preview_never_creates_volume_or_container(self):
         events, output = self.scenario()
-        self.assertEqual(events, ["image", "config", "ps", "list-volume"])
+        self.assertEqual(events, ["local-context", "image", "config", "ps", "list-volume"])
         self.assertIn("install_plan_verified", output)
 
     def test_apply_verifies_fresh_volume_and_starts_without_claiming_login(self):
@@ -353,7 +413,7 @@ class InstallLocal(unittest.TestCase):
         for fault in ("effective-command", "effective-healthcheck"):
             with self.subTest(fault=fault):
                 events, output = self.scenario(fault=fault, apply=True)
-                self.assertEqual(events, ["image", "config"])
+                self.assertEqual(events, ["local-context", "image", "config"])
                 self.assertNotIn("install_plan_verified", output)
                 self.assertNotIn("install_container_ready", output)
 
@@ -361,7 +421,7 @@ class InstallLocal(unittest.TestCase):
         for options in ({"subpath": "alternate"}, {"nocopy": True}):
             with self.subTest(options=options, phase="install"):
                 events, output = self.scenario(fault="wrong-volume-options", apply=True, volume_options=options)
-                self.assertEqual(events, ["image", "config"])
+                self.assertEqual(events, ["local-context", "image", "config"])
                 self.assertNotIn("install_plan_verified", output)
             with self.subTest(options=options, phase="owner"):
                 events, output = self.scenario(resume_fault="running", login="wrong-volume-options",
@@ -373,7 +433,7 @@ class InstallLocal(unittest.TestCase):
         for options in ({}, {"nocopy": False}):
             with self.subTest(options=options):
                 events, output = self.scenario(volume_options=options)
-                self.assertEqual(events, ["image", "config", "ps", "list-volume"])
+                self.assertEqual(events, ["local-context", "image", "config", "ps", "list-volume"])
                 self.assertIn("install_plan_verified", output)
 
     def test_existing_override_is_not_overwritten_and_no_volume_is_created(self):
