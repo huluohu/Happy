@@ -20,7 +20,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Release workflow input and permission boundaries
-        run: python3 -IBS scripts/test-release-downloads.py RetryContract NASPlan
+        run: |
+          python3 -IBS scripts/test-release-downloads.py RetryContract NASPlan
+          python3 -IBS scripts/test-release-preview.py
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: .go-version

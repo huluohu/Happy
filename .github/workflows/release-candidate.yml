@@ -14,6 +14,9 @@ on:
       publish:
         type: boolean
         required: true
+      main_preview:
+        type: boolean
+        default: false
     outputs:
       https_id:
         value: ${{ jobs.candidate.outputs.https_id }}
@@ -35,11 +38,19 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: candidate-${{ github.ref }}
+  group: ${{ inputs.main_preview && 'candidate-main-build-preview' || 'candidate' }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   candidate:
-    if: (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      (!inputs.main_preview &&
+       ((github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+        startsWith(github.ref, 'refs/tags/v'))) ||
+      (inputs.main_preview && !inputs.publish && !inputs.stcp && !inputs.https_pair &&
+       github.event_name == 'push' && github.repository == 'huluohu/Happy' &&
+       github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+       !github.event.created && !github.event.deleted && !github.event.forced &&
+       github.event.after == github.sha)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:

@@ -16,6 +16,7 @@ const policy = {
     ],
   ],
   "release-candidate.yml": [[], []],
+  "release-preview.yml": [[], []],
   "release.yml": [
     ["draft", "feed", "publish"],
     ["HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE"],
@@ -83,6 +84,11 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
           match[1],
           /^\.\/\.github\/workflows\/(?:release-candidate|docker-hub|openwrt|openwrt-feed)\.yml$/,
         );
+      } else if (file === "release-preview.yml" && match[1].startsWith("./")) {
+        assert.match(
+          match[1],
+          /^\.\/\.github\/workflows\/(?:release-candidate|docker-hub|openwrt)\.yml$/,
+        );
       } else assert.match(match[1], /^actions\/[a-z-]+@[a-f0-9]{40}$/);
     }
     const checkouts = source.match(/uses: actions\/checkout@/g)?.length ?? 0;
@@ -99,6 +105,20 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
       node,
       file,
     );
+  }
+  const preview = jobs(workflow("release-preview.yml"));
+  assert.match(preview.workflow, /push:\n {4}branches: \[main\]/);
+  assert.deepEqual(Object.keys(preview).sort(), [
+    "docker-build",
+    "nas",
+    "native",
+    "openwrt",
+    "plan",
+    "workflow",
+  ]);
+  for (const name of ["native", "openwrt", "docker-build"]) {
+    assert.match(preview[name], /publish: false/);
+    assert.doesNotMatch(preview[name], /publish: true|secrets\./);
   }
   const release = jobs(workflow("release.yml"));
   assert.match(release.workflow, /push:\n {4}tags: \['v\*'\]/);

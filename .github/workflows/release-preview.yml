@@ -1,0 +1,135 @@
+name: Automatic release build preview
+on:
+  push:
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: happy-build-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'huluohu/Happy' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.default_branch == 'main' &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.after == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - name: Choose a preview-only build label (not a release tag)
+        id: plan
+        shell: bash
+        run: |
+          [[ "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]{0,6}$ ]]
+          n=$((10#$GITHUB_RUN_NUMBER))
+          printf 'version=v0.%d.%d\n' "$((n / 10000))" "$((n % 10000))" >> "$GITHUB_OUTPUT"
+
+  native:
+    needs: plan
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-candidate.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      main_preview: true
+      publish: false
+      https_pair: false
+      stcp: false
+
+  openwrt:
+    needs: [plan, native]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.native.result == 'success'"
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/openwrt.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      publish: false
+      native_artifact_id: ${{ needs.native.outputs.openwrt_input_id }}
+      native_pins: ${{ needs.native.outputs.openwrt_input_pins }}
+
+  docker-build:
+    needs: [plan, native]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.native.result == 'success'"
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/docker-hub.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      publish: false
+      use_native: true
+      desktop_id: ${{ needs.native.outputs.desktop_id }}
+      native_evidence_id: ${{ needs.native.outputs.docker_native_id }}
+      native_evidence_sha256: ${{ needs.native.outputs.docker_native_sha256 }}
+
+  nas:
+    needs: [plan, native]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.native.result == 'success'"
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+      VERSION: ${{ needs.plan.outputs.version }}
+      NATIVE_SEAL: ${{ needs.native.outputs.docker_native_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require both exact native inputs
+        env:
+          DESKTOP: ${{ needs.native.outputs.desktop_id }}
+          DETACHED: ${{ needs.native.outputs.docker_native_id }}
+        run: '[[ "$DESKTOP" =~ ^[1-9][0-9]{0,14}$ && "$DETACHED" =~ ^[1-9][0-9]{0,14}$ && "$DESKTOP" != "$DETACHED" && "$NATIVE_SEAL" =~ ^[0-9a-f]{64}$ ]]'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.native.outputs.desktop_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/nas-desktop
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.native.outputs.docker_native_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/nas-evidence
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Verify and restore the original NAS inputs
+        run: |
+          /usr/bin/python3 -IBS scripts/stage-release-nas-inputs.py --version "$VERSION" \
+            --desktop "$RUNNER_TEMP/nas-desktop" --detached "$RUNNER_TEMP/nas-evidence" \
+            --seal "$NATIVE_SEAL"
+      - name: Install stock packaging prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends inkscape python3-pil dpkg curl
+      - name: Generate unapproved NAS review material only
+        env:
+          HAPPY_NAS_APPROVALS: ''
+        run: |
+          /usr/bin/python3 -IB scripts/build-release-nas.py --version "$VERSION" --output "$RUNNER_TEMP/HappyNAS"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: happy-preview-nas-review-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/HappyNAS/
+          if-no-files-found: error
+          retention-days: 7
