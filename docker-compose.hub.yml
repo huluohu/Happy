@@ -1,0 +1,7 @@
+# Fresh two-mount installs only. Use with docker-compose.yml via docker/install-hub.py.
+services:
+  happy:
+    build: !reset null
+    image: ${HAPPY_HUB_IMAGE:?Expected a reviewed Docker Hub index digest}
+    platform: linux/${HAPPY_HUB_ARCH:?Expected amd64 or arm64}
+    pull_policy: never

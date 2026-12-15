@@ -1,0 +1,227 @@
+"""No registry or daemon. Render the production files with a local Compose CLI."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+app = runpy.run_path(str(ROOT / "docker/install-hub.py"))
+INDEX = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+         "manifests": [{"mediaType": "application/vnd.oci.image.manifest.v1+json", "size": 42,
+                        "platform": {"os": "linux", "architecture": arch}, "digest": "sha256:" + c*64}
+                       for arch, c in (("amd64", "c"), ("arm64", "d"))]}
+PAYLOAD = json.dumps(INDEX).encode()
+IMAGE = "docker.io/example/happy@sha256:" + hashlib.sha256(PAYLOAD).hexdigest()
+ID = "sha256:" + "b" * 64
+LOCAL = "unix:///var/run/docker.sock"
+PROJECT = "happy-fresh"
+MEDIA = "/srv/happy-files"
+
+
+class Hub(unittest.TestCase):
+    def test_pinned_reference_only(self):
+        for invalid in ("example/happy:latest", "example/happy", IMAGE[:-1], IMAGE + ":v1",
+                        IMAGE.replace("docker.io", "example.com"), IMAGE.replace("happy@", "happy:v1@")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                app["selection"](invalid, "amd64", PROJECT, MEDIA)
+        for invalid in ("/", "/dev/null", "files", "/home/../data", "/tmp/data,readonly"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                app["selection"](IMAGE, "amd64", PROJECT, invalid)
+
+    def test_index_is_approved_raw_bytes_and_both_platforms(self):
+        verify = app["verify_index"]
+        verify(PAYLOAD, IMAGE.split("@")[1])
+        with self.assertRaises(ValueError):
+            verify(PAYLOAD + b"\n", IMAGE.split("@")[1])
+        rows = INDEX["manifests"]
+        for wrong in (dict(INDEX, mediaType=rows[0]["mediaType"]), dict(INDEX, manifests=rows[:1]),
+                      dict(INDEX, manifests=rows*2), dict(INDEX, manifests=[rows[1], rows[1]])):
+            raw = json.dumps(wrong).encode()
+            with self.assertRaises(ValueError):
+                verify(raw, "sha256:" + hashlib.sha256(raw).hexdigest())
+
+    def test_empty_directory_checked_without_creating_anything(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            info = os.stat(tmp)
+            with patch.dict(app["storage"], {"host_identity": lambda path: (info.st_dev, info.st_ino)}):
+                app["empty_media"](tmp)
+                old = Path(tmp) / ".keep"
+                old.write_bytes(b"untouched")
+                with self.assertRaises(ValueError):
+                    app["empty_media"](tmp)
+                self.assertEqual(old.read_bytes(), b"untouched")
+
+    def test_image_binding(self):
+        row = [ID, [IMAGE[10:]], "10001:10001", "linux", "amd64", ["/usr/local/bin/happy"],
+               "https://github.com/huluohu/Happy", "v1.2.3", "f" * 40]
+        check = lambda: app["loaded"](json.dumps(row).encode(), IMAGE, "amd64", "v1.2.3")
+        self.assertEqual(check(), ID)
+        for i, bad in enumerate(["short", [IMAGE[:-1]], "0", "windows", "arm64", [], "other", "v2.0.0", ""]):
+            old, row[i] = row[i], bad
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                check()
+            row[i] = old
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_no_remote_or_existing_deployment(self):
+        for fault in ("remote", "occupied", "volume", "socket", "context", "config"):
+            events = []
+            def run(argv, env, timeout):
+                events.append(argv)
+                if argv[1] == "context":
+                    return json.dumps("ssh://other" if fault == "remote" else LOCAL).encode()
+                self.assertEqual(argv[:3], ["docker", "--host", LOCAL])
+                if argv[3] == "info":
+                    return b"local-engine"
+                if argv[3] == "ps":
+                    return b"container" if fault == "occupied" else b""
+                if argv[3:5] == ["volume", "ls"] and fault == "volume":
+                    return (PROJECT + "_happy_data").encode()
+                self.fail(argv)
+            var = {"socket": "DOCKER_HOST", "context": "DOCKER_CONTEXT", "config": "DOCKER_CONFIG"}.get(fault)
+            with patch.dict(os.environ, {var: "test"} if var else {}), self.subTest(fault=fault), \
+                    patch.dict(app["fresh"]["verify"].__globals__, {"media_selection": lambda *a: ("x", "1:2")}), \
+                    self.assertRaises(ValueError):
+                app["install"](IMAGE, "amd64", PROJECT, MEDIA, "v1.2.3", Path("/private"), True, run)
+            if var:
+                self.assertFalse(events)
+
+    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
+    def test_real_render_and_drift(self):
+        for arch in ("amd64", "arm64"):
+            argv, env = app["selection"](IMAGE, arch, PROJECT, MEDIA)
+            raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
+                                          env={**os.environ, **env}, cwd=ROOT, timeout=10)
+            app["render"](raw, PROJECT, MEDIA, IMAGE, arch)
+            for drift in ("build", "image", "disk", "volume", "public", "pull_policy"):
+                model = json.loads(raw)
+                service = model["services"]["happy"]
+                if drift == "disk":
+                    service["volumes"][1]["source"] += "-replaced"
+                elif drift == "volume":
+                    service["volumes"][0]["volume"] = {"subpath": "other"}
+                elif drift == "public":
+                    service["ports"][0]["host_ip"] = "0.0.0.0"
+                else:
+                    service[drift] = "bad"
+                with self.subTest(drift=drift, arch=arch), self.assertRaises(ValueError):
+                    app["render"](json.dumps(model).encode(), PROJECT, MEDIA, IMAGE, arch)
+
+    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
+    def test_fresh_sequence_with_real_render(self):
+        for arch in ("amd64", "arm64"):
+            argv, settings = app["selection"](IMAGE, arch, PROJECT, MEDIA)
+            raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
+                                          env={**os.environ, **settings}, cwd=ROOT, timeout=10)
+            for fault in ("preview", "host-not-empty", "manifest", "occupied-disk", "wrong-index", "new-engine", "replaced-volume", "ok"):
+                with self.subTest(arch=arch, fault=fault), tempfile.TemporaryDirectory() as tmp:
+                    self.run_flow(arch, raw, settings, fault, Path(tmp))
+
+    def run_flow(self, arch, raw, settings, fault, private):
+        events = []
+        for name in ("management-tls.json", "management-ca.pem", "password-policy.json"):
+            path = private / name
+            path.write_bytes(b"fixture:" + name.encode())
+            path.chmod(0o600)
+
+        def engine(argv, env, timeout):
+            if argv == ["docker", "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"]:
+                return json.dumps(LOCAL).encode()
+            self.assertEqual(argv[:3], ["docker", "--host", LOCAL])
+            op = argv[3:]
+            if op[0] == "info":
+                return b"new-engine" if fault == "new-engine" and events else b"local-engine"
+            if op[0] == "ps" or op[:2] in (["network", "ls"], ["volume", "ls"]):
+                return b""
+            if op[:2] == ["volume", "inspect"]:
+                changed = fault == "replaced-volume" and events.count("inspect") > 0
+                fields = [PROJECT + "_happy_data", "local", "local", True, PROJECT, "happy_data",
+                          "2026-01-01T00:00:01Z" if changed else "2026-01-01T00:00:00Z"]
+                return " ".join(map(json.dumps, fields)).encode()
+            if op[0] == "buildx":
+                self.assertEqual(op[1:], ["--builder", "default", "imagetools", "inspect", "--raw", IMAGE])
+                return b"{}" if fault == "manifest" else PAYLOAD
+            if op[:2] == ["image", "pull"]:
+                self.assertEqual(op[2:], ["--platform", "linux/" + arch, IMAGE])
+                events.append("pull")
+                return b""
+            if op[:2] == ["image", "inspect"]:
+                base = [ID, "10001:10001", "linux", arch, ["/usr/local/bin/happy"]]
+                if op[-1] == ID:
+                    return json.dumps(base).encode()
+                self.assertEqual(op[-1], IMAGE)
+                base.insert(1, [] if fault == "wrong-index" else [IMAGE])
+                return json.dumps(base + ["https://github.com/huluohu/Happy", "v1.2.3", "c"*40]).encode()
+            if op[0] == "run":
+                self.assertIn("type=bind,src=" + MEDIA + ",dst=/var/lib/happy-storage,readonly", op)
+                events.append("disk")
+                if fault == "occupied-disk":
+                    raise ValueError("not empty")
+                return b""
+            if op[0] == "compose":
+                self.assertTrue(settings.items() <= env.items())
+                if op[-3:] == ["config", "--format", "json"]:
+                    return raw
+                self.assertEqual(op[-4:], ["--no-build", "--pull", "never", "happy"])
+                events.append("up")
+                return b""
+            self.fail(op)
+
+        def launch(argv, **kwargs):
+            self.assertEqual(argv[:4], ["docker", "--host", LOCAL, "compose"])
+            self.assertEqual(argv[argv.index("--pull")+1], "never")
+            self.assertIn("--rm", argv)
+            if "-it" in argv:
+                self.assertIn("initialize-interactive", argv)
+                self.assertNotIn("input", kwargs)
+                events.append("owner")
+                return subprocess.CompletedProcess(argv, 0)
+            args = argv[argv.index("--")+1:]
+            event = "policy" if len(args) == 1 else args[0]
+            events.append(event)
+            reply = b""
+            if event == "1:2":
+                self.assertEqual(kwargs["input"], b"fixture:management-tls.json")
+                reply = b"3:4"
+            if event == "inspect":
+                reply = (b"present " if "complete" in events else b"missing ") + b"f"*64
+            if event == "complete":
+                self.assertEqual(kwargs["input"], b"fixture:management-ca.pem")
+            if event == "policy":
+                self.assertEqual(kwargs["input"], b"fixture:password-policy.json")
+            return subprocess.CompletedProcess(argv, 0, reply)
+
+        def empty(path):
+            if fault == "host-not-empty":
+                raise ValueError("occupied")
+
+        with patch.dict(app["install"].__globals__, {"empty_media": empty}), \
+                patch.dict(os.environ, {}, clear=True), patch("sys.stdin.isatty", return_value=True), \
+                patch("sys.stdout.isatty", return_value=True), patch("subprocess.run", launch), \
+                patch.dict(app["fresh"]["verify"].__globals__, {"media_selection": lambda *a: ("fixture", "1:2")}):
+            args = (IMAGE, arch, PROJECT, MEDIA, "v1.2.3", private, fault != "preview", engine)
+            if fault in ("preview", "ok"):
+                app["install"](*args)
+                expected = ["pull", "disk", "1:2", "inspect", "complete", "inspect", "verify-policy",
+                            "policy", "verify-owner", "owner", "verify-next", "up"]
+                self.assertEqual(events, expected if fault == "ok" else [])
+            else:
+                with self.assertRaises(ValueError):
+                    app["install"](*args)
+                self.assertNotIn("up", events)
+                self.assertNotIn("owner", events)
+                if fault in ("host-not-empty", "manifest"):
+                    self.assertEqual(events, [])
+                if fault != "replaced-volume":
+                    self.assertNotIn("1:2", events)
+                else:
+                    self.assertNotIn("complete", events)
+
+
+if __name__ == "__main__":
+    unittest.main()

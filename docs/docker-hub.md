@@ -1,4 +1,6 @@
-# 发布 Docker Hub 双架构镜像
+# Docker Hub 双架构镜像
+
+从正式发行版首次安装，请看[按索引摘要首装](docker-hub-install.md)。
 
 在 GitHub Actions 中单独运行 **Docker Hub dual architecture**，输入如 `v1.2.3`，只会构建并核对 Linux amd64 和 arm64。无需提供 Docker Hub 凭据，也不会发布标签。下载的 `happy.oci.tar` 是多架构 OCI 归档，不是[离线首装](docker-prebuilt.md)使用的两份单架构 tar。
 
@@ -12,13 +14,6 @@
 
 ## 获取和复核
 
-把示例路径和版本换成已发布的值：
-
-```sh
-docker buildx imagetools inspect docker.io/namespace/repository:v1.2.3
-docker pull docker.io/namespace/repository:v1.2.3
-```
-
-主机会选择匹配架构。需要严格固定版本时，用发布记录中的完整索引摘要替换标签，例如 `docker.io/namespace/repository@sha256:…`。配置和用户文件不随镜像分发。
+在正式发布记录中核对完整版本和 `docker.io/命名空间/仓库@sha256:…`。首装助手会在拉取前校验双架构索引，并在拉取后核对本机镜像；不要把可变标签、单架构清单或 OCI 归档文件的 SHA-256 当作索引摘要。配置和用户文件不随镜像分发。
 
 如发布中断，先核对远端标签，再决定是否重跑。同一版本已存在时只复核，不覆盖、不删除；摘要不同请使用新版本号。只重跑发布任务时，工作流按同一次运行中构建任务返回的产物 ID 取回原归档，并复核索引摘要。若归档已过期或丢失，请重跑完整工作流。不要把仅构建成功视为发布成功。
