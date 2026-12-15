@@ -320,7 +320,7 @@ def distribution_links(tag, final):
         "| Architecture | 25.12 APK index | 24.10 opkg source |\n"
         "| --- | --- | --- |\n"
         + "".join(f"| {arch} | [packages.adb]({base}/25.12/{arch}/packages.adb) | "
-                  f"`src/gz happy {base}/24.10/{arch}/` |\n" for arch in ("x86_64", "aarch64_generic"))
+                  f"`src/gz happy {base}/24.10/{arch}` |\n" for arch in ("x86_64", "aarch64_generic"))
         + f"\nSigned feed inventory SHA-256: `{feed}`"
     )
 

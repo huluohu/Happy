@@ -375,7 +375,7 @@ def publish(tmp, version, sha):
         for channel in ("openwrt-feed/stable", commit+"/"+version):
             base = f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{channel}"
             for label in ARCH.values():
-                print(f"- {base}/25.12/{label}/packages.adb\n- {base}/24.10/{label}/", file=f)
+                print(f"- {base}/25.12/{label}/packages.adb\n- {base}/24.10/{label}", file=f)
 
 
 def main(command):

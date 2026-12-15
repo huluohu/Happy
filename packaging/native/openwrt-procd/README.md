@@ -35,19 +35,50 @@ Variable 分别是公钥文件原始字节的单行 Base64 和独立批准的公
 | APK 索引签名（PEM） | `OPENWRT_INDEX_PRIVATE_B64` | `OPENWRT_INDEX_PUBLIC_B64`、`OPENWRT_INDEX_PUBLIC_SHA256` |
 | IPK 软件源（usign） | `OPENWRT_IPK_PRIVATE_B64` | `OPENWRT_IPK_PUBLIC_B64`、`OPENWRT_IPK_PUBLIC_SHA256` |
 
-**首次正式发布成功后**，从独立可信渠道核对并导入相应公钥，25.12 需要包与索引两把公钥。
-按本机架构只使用下列一条；保留原固件依赖源。25.12 可在自定义 APK 源文件中添加：
+### 为一台设备准备软件源
+
+**仅在正式发布后使用。** 先确认设备的固件系列与包架构：25.12 查看 `/etc/apk/arch`，
+24.10 查看 `opkg print-architecture`。这里只支持 `x86_64` 或 `aarch64_generic`，
+不能凭 CPU 名称替换包架构。再从运营方取得**公钥文件**，通过独立可信渠道核准每个文件的
+SHA-256，不能把刚下载的文件自行算出的摘要当成批准值。导入公钥会影响设备包管理器对其他源的
+信任，不是只为 Happy 授权；不能确认时不要导入。
+
+在 Linux 工作站以普通用户进入本目录，使用 Python 3.11+、支持 renameat2 的 libc，25.12 还需要
+OpenSSL。把下面变量换为已核准的本地文件路径与对应摘要，按设备**只选一条**准备命令。
+`stable` 随正式版本更新；只跟随某一版时改为已发布的完整标签（如 `v1.2.3`）。
+
+```sh
+work=$(mktemp -d) || exit 1
+arch=x86_64   # 或 aarch64_generic
+channel=stable
+
+# 25.12：包和索引分别使用两把独立公钥
+python3 -IBS prepare-feed-client.py --output "$work/client" --arch "$arch" --channel "$channel" \
+  --series 25.12 --apk "$APK_PEM" "$APK_SHA256" --index "$INDEX_PEM" "$INDEX_SHA256"
+
+# 24.10：使用 usign 公钥；不要与上面一条同时执行
+python3 -IBS prepare-feed-client.py --output "$work/client" --arch "$arch" --channel "$channel" \
+  --series 24.10 --ipk "$IPK_PUB" "$IPK_SHA256"
+```
+
+只在新的 `$work/client` 目录生成下列文件，不联网、不修改系统、不安装软件。
+审核内容后，逐个将所需文件复制到路由器对应的绝对路径（先公钥、后源配置，由 root 管理，
+普通文件权限 0644）。保留原有固件源与配置；如已有同名文件或其他 Happy 源，先停下核对，
+不要合并整棵目录或覆盖现有文件。
+
+- **25.12**：`/etc/apk/keys/happy-apk.pem`、`/etc/apk/keys/happy-index.pem` 和
+  `/etc/apk/repositories.d/happy.list`。源文件只含一条以 `/packages.adb` 结尾的 URL。
+  运行 `apk update`，确认该索引没有下载或签名错误；用 `apk search -x happy` 核对候选版本。
+- **24.10**：`/etc/opkg/keys/<16位指纹>`（应与 `usign -F -p "$IPK_PUB"` 一致）和
+  `/etc/opkg/happy.conf`。确认原有 `/etc/opkg.conf` 已启用 `option check_signature`。
+  运行 `opkg update`，逐项确认 Happy 源出现 `Signature check passed.`，再用 `opkg list happy`
+  核对版本。不能只看命令退出码。opkg 自行补斜杠，源地址末尾不要加 `/`。
+
+例如，x86_64 的两个系列分别使用下列内容（不要混写或重复添加）：
 
 ```text
 https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/x86_64/packages.adb
-https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/aarch64_generic/packages.adb
-```
-
-24.10 在 `/etc/opkg/customfeeds.conf` 添加对应的一行：
-
-```text
-src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/x86_64/
-src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/aarch64_generic/
+src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/x86_64
 ```
 
 每次新版本以同一个 Git 提交更新 `stable` 的包和签名索引，并保留原版本目录。固定版本可将

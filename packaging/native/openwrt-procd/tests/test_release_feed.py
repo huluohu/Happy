@@ -87,6 +87,7 @@ class ReleaseFeed(unittest.TestCase):
             with patch.object(feed, "git", side_effect=guard):
                 feed.publish(self.root, self.v, source)
                 self.assertIn(old+"/"+self.v, summary.read_text())
+                self.assertIn("/24.10/x86_64\n", summary.read_text())
                 self.assertEqual((self.root/"outputs").read_text().splitlines(), [
                     "base_url=https://raw.githubusercontent.com/owner/repo/openwrt-feed/"+self.v,
                     "feed_sha256="+pin])

@@ -409,7 +409,7 @@ class Release(unittest.TestCase):
             self.assertIn("docker pull docker.io/owned/happy@sha256:"+"a"*64, state["body"])
             for arch in ("x86_64", "aarch64_generic"):
                 self.assertIn(base+"/25.12/"+arch+"/packages.adb", state["body"])
-                self.assertIn(base+"/24.10/"+arch+"/", state["body"])
+                self.assertIn("src/gz happy "+base+"/24.10/"+arch+"`", state["body"])
             self.assertNotIn("/stable/", state["body"])
             self.assertIn("b"*64,state["body"])
             self.assertFalse(any(a["name"].endswith(".oci.tar") for a in state["assets"]))
