@@ -17,6 +17,7 @@ import {
   dockerEvidenceKey,
   mergeDockerRecovery,
   dockerReceiptMatches,
+  withDockerSettlement,
   sameDockerContext,
   type DockerContext,
   type DockerRequest,
@@ -73,6 +74,8 @@ const status = ref<DockerStatus | null>(null),
   evidence = ref<DockerEvidence[]>([]),
   targetInput = ref<HTMLSelectElement | null>(null),
   reviewContext = ref<DockerContext | null>(null);
+// One write at a time. This copy belongs to the live component only.
+let dispatched: { key: string; owner: string; before: DockerSnapshot } | null = null;
 const epoch = ref(0);
 let alive = true,
   controller: AbortController | null = null;
@@ -173,8 +176,38 @@ const observable = computed(() => !busy.value && observationAllowed());
 // A dispatched review remains visible as the original intent, not as a
 // current observation. Only its pinned target may be re-read while waiting
 // for the exact receipt. A draft or an abandoned review still blocks reads.
+function originalTarget(e: DockerEvidence) {
+  const descriptor = statusFresh.value && status.value?.descriptor;
+  if (!descriptor || descriptor.binding !== e.binding) return null;
+  const target = descriptor.targets.find((t) => t.Name === e.target);
+  const row = status.value?.receipts.find((r) => r.job.planId === e.planId);
+  // After re-entry a same-name configuration is not an independent record.
+  // Recover only from a fresh, owner-scoped ledger and matching live pins.
+  const pin = dispatched?.key === dockerEvidenceKey(e) ? dispatched : null;
+  const before = pin?.before ?? row?.before;
+  if (
+    !before ||
+    !target ||
+    (pin?.owner ?? row?.job.actor) !== descriptor.ownerId ||
+    before.binding !== e.binding ||
+    before.target !== e.target ||
+    before.securitySHA256 !== e.securitySHA256 ||
+    before.stateSHA256 !== e.stateSHA256 ||
+    target.SecuritySHA256 !== e.securitySHA256 ||
+    target.ContainerID !== before.containerId ||
+    target.ImageID !== before.imageId ||
+    (row && (row.job.digest !== e.digest || row.job.actor !== descriptor.ownerId ||
+      row.job.operation !== e.operation || row.job.version !== e.configVersion ||
+      row.moduleVersion !== e.version + 1 || (e.jobId && row.job.id !== e.jobId) ||
+      JSON.stringify(row.before) !== JSON.stringify(before)))
+  ) return null;
+  return { before, owner: descriptor.ownerId, row };
+}
 const canInspect = computed(() => {
   if (!observable.value) return false;
+  if (pending.value.length && !pending.value.some(
+    (e) => e.target === selected.value && originalTarget(e),
+  )) return false;
   const r = review.value;
   if (!r) return true;
   return (
@@ -247,6 +280,7 @@ watch(
   { flush: "sync" },
 );
 function invalidate() {
+  dispatched = null;
   epoch.value++;
   controller?.abort();
   controller = null;
@@ -585,14 +619,24 @@ async function receipt(e: DockerEvidence) {
       ),
     );
     if (!current(a) || !readScope(a.c, original)) return;
-    if (!dockerReceiptMatches(original, r))
+    const pin = originalTarget(original);
+    if (
+      !pin ||
+      pin.owner !== r.job.actor ||
+      JSON.stringify(pin.before) !== JSON.stringify(r.before) ||
+      (pin.row && !(pin.row.job.status === "running"
+        ? continuesRun(pin.row, r)
+        : JSON.stringify(pin.row) === JSON.stringify(r))) ||
+      !dockerReceiptMatches(original, r)
+    )
       throw Error("docker_receipt_unresolved");
     const local = evidence.value.find(
       (x) => dockerEvidenceKey(x) === dockerEvidenceKey(original),
     );
     if (!local || (local.jobId && local.jobId !== r.job.id))
       throw Error("docker_receipt_unresolved");
-    emit("settled", { ...original }, r);
+    withDockerSettlement(original, r, () => emit("settled", { ...original }, r));
+    dispatched = null;
     evidence.value = evidence.value.filter(
       (x) => dockerEvidenceKey(x) !== dockerEvidenceKey(original),
     );
@@ -645,7 +689,10 @@ async function execute() {
         expireUnsent(r);
         throw Error("docker_expired");
       }
+      const owner = status.value?.descriptor?.ownerId;
+      if (!owner) throw Error("docker_context_changed");
       evidence.value = mergeDockerRecovery(evidence.value, [e]);
+      dispatched = { key: dockerEvidenceKey(e), owner, before: { ...r.before } };
       sent = true;
       // A lost response cannot prove that the engine stayed in its old state.
       clearObservation();

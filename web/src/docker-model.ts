@@ -617,6 +617,34 @@ export function dockerReceiptMatches(
   );
 }
 
+// Only the synchronous settlement event from the verified receipt read may
+// reach the parent. Never serialize an identity pin into a recovery capsule.
+const settling = new WeakMap<object, string>();
+export function withDockerSettlement(
+  original: DockerEvidence,
+  receipt: DockerReceipt,
+  send: () => void,
+) {
+  settling.set(receipt, JSON.stringify([dockerEvidenceKey(original), receipt]));
+  try {
+    send();
+  } finally {
+    settling.delete(receipt);
+  }
+}
+export function currentDockerSettlement(
+  original: DockerEvidence,
+  event: unknown,
+  receipt: DockerReceipt,
+) {
+  return (
+    typeof event === "object" &&
+    event !== null &&
+    settling.get(event) === JSON.stringify([dockerEvidenceKey(original), receipt]) &&
+    dockerReceiptMatches(original, receipt)
+  );
+}
+
 export function decodeDockerCancelled(v: unknown): true {
   const r = object(v, ["cancelled"]);
   if (r.cancelled !== true) return bad();

@@ -513,6 +513,17 @@ test("independent Docker review historical capsule is readonly and only fresh or
     await flush();
     await verify.props.onClick();
     await flush();
+    assert.equal(x.settled.length, 0, "an old capsule alone cannot identify the original container");
+    const refresh = x.host.nodes().find(
+      (n) => n.type === "button" && n.text === "Refresh status",
+    );
+    assert.ok(refresh);
+    options.statusReply = { ...golden.configured, version: golden.startReceipt.moduleVersion,
+                            receipts: [golden.startReceipt] };
+    await refresh.props.onClick();
+    await flush();
+    await verify.props.onClick();
+    await flush();
     assert.equal(x.settled.length, 1);
     assert.deepEqual(JSON.parse(JSON.stringify(x.settled[0][0])), original);
     const request = x.calls.filter((v: any) => v.action === "receipt").at(-1);
@@ -1802,3 +1813,58 @@ test("Docker still accepts a review for the last available ledger slot", async (
   assert.ok(x.host.id("docker-review"));
   assert.equal(x.calls.at(-1).body.version, 63);
 });
+
+for (const changed of ["container", "image", "engine", "owner", "missing"]) {
+  test("Docker lost stop keeps the original target after refresh: " + changed, async (t) => {
+    const options: any = {
+      statusReply: { ...golden.configured, version: golden.stopReview.version },
+      inspectReply: golden.stopReview.before,
+      previewReply: golden.stopReview,
+      receiptReply: golden.stopReceipt,
+      fail: true,
+      receiptFail: true,
+    };
+    const x = setup(options);
+    t.after(() => x.view.app.unmount());
+    await prepare(x);
+    await execute(x);
+    const evidence = JSON.stringify(x.events.at(-1));
+    assert.ok(!evidence.includes(golden.stopReview.before.containerId));
+    assert.ok(!evidence.includes(golden.stopReview.before.imageId));
+    const refresh = x.host.nodes().find(
+      (n) => n.type === "button" && n.text === "Refresh status",
+    );
+    assert.ok(refresh);
+    const next = structuredClone(options.statusReply);
+    const target = next.descriptor.targets[0];
+    if (changed === "container") target.ContainerID = "8".repeat(64);
+    if (changed === "image") target.ImageID = "sha256:" + "7".repeat(64);
+    if (changed === "engine") next.descriptor.binding = "6".repeat(64);
+    if (changed === "owner") next.descriptor.ownerId = "5".repeat(64);
+    if (changed === "missing") target.Name = "other-container";
+    const approved = options.statusReply;
+    options.statusReply = next;
+    options.receiptFail = false;
+    await refresh.props.onClick();
+    await flush();
+    assert.equal(x.host.id("docker-inspect").props.disabled, true);
+    await x.host.id("docker-inspect").props.onClick();
+    const verify = x.host.nodes().find(
+      (n) => n.type === "button" && n.text === "Check original receipt",
+    );
+    assert.ok(verify);
+    await verify.props.onClick();
+    await flush();
+    assert.equal(x.settled.length, 0);
+    assert.equal(JSON.stringify(x.events.at(-1)), evidence);
+    options.statusReply = approved;
+    await refresh.props.onClick();
+    await flush();
+    await verify.props.onClick();
+    await flush();
+    assert.equal(x.settled.length, 1);
+    for (const step of ["inspect", "preview", "execute"])
+      assert.equal(x.calls.filter((c) => c.action === step).length, 1);
+    assert.equal(x.calls.filter((c) => c.action === "receipt").length, 3);
+  });
+}

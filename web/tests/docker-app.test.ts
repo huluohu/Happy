@@ -397,6 +397,9 @@ test("actual Docker App genuine EOF unknown Receipt stays unknown despite automa
 // These are actual compiled App/component calls, not a browser or daemon claim.
 test("independent Docker actual App refuses each coherent raw Receipt mismatch until exact original fresh read", async (t) => {
   for (const mismatch of [
+    "containerId",
+    "imageId",
+    "actor",
     "binding",
     "securitySHA256",
     "stateSHA256",
@@ -406,10 +409,11 @@ test("independent Docker actual App refuses each coherent raw Receipt mismatch u
     await t.test(mismatch, async (child) => {
       const invalid = copy(wire.startReceipt);
       if (mismatch === "moduleVersion") invalid.moduleVersion++;
+      else if (mismatch === "actor") invalid.job.actor = "e".repeat(64);
       else if (mismatch !== "job-only") {
-        invalid.before[mismatch] = "e".repeat(64);
+        invalid.before[mismatch] = (mismatch === "imageId" ? "sha256:" : "") + "e".repeat(64);
         if (invalid.after && mismatch !== "stateSHA256")
-          invalid.after[mismatch] = "e".repeat(64);
+          invalid.after[mismatch] = invalid.before[mismatch];
       }
       let exact = false;
       const x = setup(child, {

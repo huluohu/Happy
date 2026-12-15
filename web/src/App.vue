@@ -214,7 +214,7 @@ import {
   mergeDockerRecovery,
   dockerEvidenceKey,
   decodeDockerReceipt,
-  dockerReceiptMatches,
+  currentDockerSettlement,
   decodeDockerJob,
   type DockerContext,
   type DockerRequest,
@@ -4322,7 +4322,7 @@ function dockerEvents() {
       try {
         expected = mergeDockerRecovery([bound], [event])[0]!;
         receipt = decodeDockerReceipt(value);
-        if (!dockerReceiptMatches(expected, receipt)) return;
+        if (!currentDockerSettlement(expected, value, receipt)) return;
       } catch {
         return;
       }
