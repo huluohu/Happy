@@ -156,7 +156,19 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	original := preview(fresh, row, "root")
 	rootRequest := map[string]any{"selected": row, "review": fresh, "target": original, "destination": root, "confirm": true}
 	switchStore := func(from, to string) { t.Helper(); move("", to); move(from, "") }
+	const observe = "import-observe"
+	lookup := func(grant cloudstorage.AlipanImportReview, target any, dest fb.FolderUploadRequest) map[string]any {
+		return map[string]any{"review": grant, "target": target, "destination": dest, "selected": row}
+	}
+	firstProbe := lookup(fresh, original, root)
+	var empty map[string]any
+	if json.Unmarshal(call(observe, firstProbe, 200), &empty) != nil || len(empty) != 1 || empty["target"] != original {
+		t.Fatal("empty folder is not a negative receipt")
+	}
+	call(observe, rootRequest, 400)
+	call(observe, lookup(old, original, root), 412)
 	switchStore("spare-", "first-")
+	call(observe, firstProbe, 409)
 	other := listBaiduOwnedPairFolder(t, c, "root", "")
 	if initial.Current != other.Current || initial.Generation != other.Generation || initial.Version != other.Version || preview(fresh, row, "root") == original {
 		t.Fatal("same counters must not authorize a different library")
@@ -239,6 +251,8 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 		t.Fatal("renewal")
 	}
 	before = f.calls.Load()
+	call(observe, lookup(fresh, targetSeal, dst), 412)
+	call(observe, lookup(next, targetSeal, dst), 409)
 	request["review"] = next
 	call(route, request, 409)
 	request["target"] = preview(next, row, dst.Parent)
@@ -272,6 +286,29 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	check(route, 2)
 	// Reusing a consumed target must not fetch the object a second time.
 	before = f.calls.Load()
+	probe := lookup(fresh, request["target"], dst)
+	var result struct {
+		Target    string  `json:"target"`
+		Candidate fb.Item `json:"candidate"`
+	}
+	// A separate owner login has no authority to inspect this grant.
+	otherClient := *client
+	otherClient.Jar, _ = cookiejar.New(nil)
+	separate := &deviceHTTPSClient{client: &otherClient, origin: origin}
+	if separate.call(t, "/api/auth/mode", nil).status != 200 || separate.call(t, "/api/login", map[string]string{"username": user, "password": password}).status != 200 {
+		t.Fatal("second owner login")
+	}
+	separate.refresh(t)
+	if got := separate.call(t, base+observe, probe); got.status != 412 {
+		t.Fatalf("separate session got %d", got.status)
+	}
+	for i := 0; i < 2; i++ {
+		result.Candidate = fb.Item{}
+		result.Target = ""
+		if json.Unmarshal(call(observe, probe, 200), &result) != nil || result.Target != request["target"] || result.Candidate != listBaiduOwnedPairFolder(t, c, dst.Parent, "").Items[0] {
+			t.Fatal("wrong local observation")
+		}
+	}
 	call(route, request, 409)
 	if f.calls.Load() != before {
 		t.Fatal("stale confirmation redownloaded object")
@@ -281,7 +318,16 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	}
 	delete(request, "target")
 	dst = target("legacy")
+	call(observe, probe, 409)
+	if f.calls.Load() != before {
+		t.Fatal("local lookup contacted the provider")
+	}
 	delete(request, "review")
 	check("import", 3)
 	call("disconnect", struct{}{}, 200)
+	before = f.calls.Load()
+	call(observe, probe, 412)
+	if f.calls.Load() != before {
+		t.Fatal("ended lease reached provider")
+	}
 }

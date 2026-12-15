@@ -2209,8 +2209,48 @@
     };
     const retireAliCopies=()=>{
       for(const copy of aliCopies){
+        copy.inspector?.remove();
+        delete copy.inspector;
         if(copy.state==="pending")setAliCopy(copy,"unconfirmed",t("importCheck"));
       }
+    };
+    // A local name/size match cannot establish who wrote the file. Never
+    // promote an observation to a receipt or replay the original request.
+    const inspectAliCopy=(copy,original)=>{
+      const inspector=copy.inspector=add(copy.panel,"div");
+      let busy=false;
+      const live=()=>copy.state==="unconfirmed"&&copy.inspector===inspector&&inspector.isConnected;
+      const check=button(inspector,t("alipanInspectLocal"),async()=>{
+        if(busy||!live()||document.hidden)return;
+        busy=true;
+        evidence.replaceChildren();
+        add(evidence,"p",t("checking"));
+        const currentPage=pageGeneration;
+        try{
+          const response=await req(provider,"import-observe",original);
+          if(response.status!==200||response.redirected!==false||
+             response.url!==window.location.origin+"/api/cloud-storage/alipan-open/import-observe")throw Error();
+          const result=await response.json();
+          const item=result?.candidate;
+          if(currentPage!==pageGeneration||document.hidden||result?.target!==original.target||
+             Object.keys(result).length!==2||!item||Object.keys(item).length!==6||
+             typeof item.id!=="string"||!/^f-[0-9a-f]{32}$/.test(item.id)||
+             item.name!==original.selected.name||item.bytes!==original.selected.bytes||
+             item.revision!==1||item.trashed!==false||typeof item.sha256!=="string"||
+             !/^[0-9a-f]{64}$/.test(item.sha256))throw Error();
+          if(!live())return;
+          evidence.replaceChildren();
+          add(evidence,"p",t("alipanCandidate"));
+          add(evidence,"p","ID "+item.id);
+          add(evidence,"p","SHA-256 "+item.sha256);
+        }catch{
+          if(!live())return;
+          evidence.replaceChildren();
+          add(evidence,"p",t("alipanNoEvidence"));
+        }finally{busy=false;}
+      });
+      check.dataset.action="alipan-open-import-observe";
+      const evidence=add(inspector,"div");
     };
     const alipanPending = status => status?.available===true&&status.connected===false&&status.awaiting===true&&
       typeof status.folder==="string"&&/^[A-Za-z0-9_-]{1,192}$/.test(status.folder)&&status.folder!=="root"&&
@@ -2360,12 +2400,13 @@
           choices.replaceChildren();
           add(importPanel,"p",t("checking"));
         }
+        const destination={parent:folder,name:file.name,parentRevision:dir.current.revision,version:dir.version,generation:dir.generation};
         try {
           const response = await req(provider,save||copy||open115?"import-reviewed":"import",{
             ...(save||copy?{review:verifySource.review}:{}),
             ...(copy?{target:dir.target}:{}),
             ...(open115?{source:source115,target:dir.target}:{selected:file}),
-            destination:{parent:folder,name:file.name,parentRevision:dir.current.revision,version:dir.version,generation:dir.generation},
+            destination,
             confirm:true,
           });
           if(save&&(response.status!==201||response.redirected!==false||
@@ -2433,6 +2474,7 @@
               return;
             }
             setAliCopy(copy,"unconfirmed",t("importCheck"));
+            inspectAliCopy(copy,{review:verifySource.review,selected:file,target:dir.target,destination});
           }
           const notice115=error?.changed115Import?"official115ReviewChanged":"importCheck";
           if(open115&&receipt.isConnected)receipt.textContent=t(notice115);

@@ -280,6 +280,8 @@ test("Alipan reconnect instructions are localized",()=>{
     const window={};
     vm.runInNewContext(translations,{window,document:{documentElement:{},querySelectorAll:()=>[],querySelector:()=>null},
       localStorage:{getItem:()=>JSON.stringify({locale})}});
+    for(const key of ["alipanInspectLocal","alipanCandidate","alipanNoEvidence"])
+      assert.notEqual(window.happyRegionalTranslate(key),key);
     const text=window.happyRegionalTranslate("alipanOpenReconnect");
     assert.notEqual(text,"alipanOpenReconnect");
     labels.add(text);
@@ -711,5 +713,84 @@ for(const mode of ["confirmed-first","reverse","refresh","lost","unknown-before-
         assert.ok(receipt.all().some(x=>x.textContent===i+".txt → root"));
       }
     }
+  });
+}
+
+for(const mode of ["found","missing","retry","wrong-target","redirect","bad-item","extra","lost","new-page","retired","disconnected","old-evidence"]){
+  test("Alipan local-only observation after lost receipt: "+mode,async()=>{
+    const root=new Element("main"),body=new Element("body"),notice=new Element("p");
+    body.append(root);body.append(notice);
+    const pane=()=>root.all().find(n=>n.id==="provider-alipan-open");
+    const button=name=>pane().all().find(n=>n.tag==="button"&&n.textContent===name);
+    const has=line=>pane().all().some(n=>n.textContent===line);
+    const file={id:"owned-file",kind:"binary",name:"data.txt",bytes:5,version:"ali-v1."+"f".repeat(64)};
+    const dest={parent:"root",name:file.name,parentRevision:3,version:2,generation:1};
+    const candidate={id:"f-"+"8".repeat(32),name:file.name,bytes:5,sha256:"b".repeat(64),revision:1,trashed:false};
+    const calls=[],prefix="/api/cloud-storage/alipan-open/";
+    let probes=0,release,started;
+    const waiting=new Promise(done=>{started=done;});
+    const reply=v=>({ok:true,status:200,redirected:false,json:async()=>structuredClone(v)});
+    const fetch=async(url,init)=>{
+      if(url==="/api/state")return reply({sessionStamp:"owned"});
+      if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
+      const op=url.slice(prefix.length);
+      calls.push(op);
+      if(op==="status")return reply({available:true,connected:true,authorized:true,folder:review.folder,officialAlipanReadRevision:revision});
+      if(op==="list")return reply({coverage:"authorized-subset",entries:[file]});
+      if(op==="import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
+      if(op==="import-reviewed")throw Error("lost");
+      if(op==="disconnect")return reply({disconnected:true});
+      if(op==="import-observe"){
+        probes++;
+        assert.deepEqual(JSON.parse(init.body),{review,selected:file,target,destination:dest});
+        assert.equal(init.headers["X-Happy-Session"],"owned");
+        if(mode==="lost"||mode==="retry"&&probes===1||mode==="old-evidence"&&probes===2)throw Error("read failed");
+        if(mode==="retired")await new Promise(done=>{release=done;started();});
+        const result={target,candidate};
+        if(mode==="missing")delete result.candidate;
+        if(mode==="bad-item")result.candidate={...candidate,bytes:6};
+        if(mode==="extra")result.stored=true;
+        if(mode==="wrong-target")result.target="a".repeat(64);
+        return {...reply(result),url:origin+url,redirected:mode==="redirect"};
+      }
+      throw Error(op);
+    };
+    await vm.runInNewContext(source,{fetch,URL,structuredClone,window:{location:{origin},setInterval(){}},
+      document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)}});
+    for(const name of ["browse","importChoose","importConfirm"])await button(name).click();
+    const check=button("alipanInspectLocal");
+    assert.ok(check);
+    const expected=["status","list","import-target","import-reviewed"];
+    assert.deepEqual(calls,expected);
+    if(mode==="new-page"){
+      root.replaceChildren();
+      await vm.runInNewContext(source,{fetch,URL,structuredClone,window:{location:{origin},setInterval(){}},
+        document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)}});
+      await check.click();
+      assert.equal(button("alipanInspectLocal"),undefined);
+      assert.deepEqual(calls,[...expected,"status"]);return;
+    }
+    if(mode==="disconnected"){
+      await button("disconnect").click();await check.click();
+      assert.equal(probes,0);assert.equal(button("alipanInspectLocal"),undefined);return;
+    }
+    const pending=check.click();
+    if(mode==="retired"){await waiting;await check.click();root.replaceChildren();release();await pending;assert.equal(probes,1);assert.ok(!check.parent.all().some(n=>n.textContent==="ID "+candidate.id));return;}
+    await pending;
+    expected.push("import-observe");
+    if(mode==="retry"){
+      assert.ok(has("alipanNoEvidence"));
+      await check.click();expected.push("import-observe");
+    }
+    if(mode==="old-evidence"){
+      assert.ok(has("ID "+candidate.id));await check.click();expected.push("import-observe");
+    }
+    const found=mode==="found"||mode==="retry";
+    assert.deepEqual(calls,expected);
+    assert.equal(has("ID "+candidate.id),found);
+    assert.equal(has("SHA-256 "+candidate.sha256),found);
+    assert.ok(has(found?"alipanCandidate":"alipanNoEvidence"));
+    assert.ok(has("importCheck"));
+    assert.equal(pane().all().find(n=>n.dataset.alipanImportReceipt).dataset.alipanImportReceipt,"unconfirmed");
   });
 }

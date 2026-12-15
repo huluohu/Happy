@@ -716,6 +716,13 @@ translations["lzh-Hant"].push("惟核今所許之同名檔。文雖同，不補�
 translations.en.push("Read-only comparison with the same name in the authorized folder now. A match does not restore the original receipt, start a schedule or upload again.");
 translations.fr.push("Comparaison en lecture seule avec le fichier homonyme du dossier autorisé. Même en cas de correspondance, aucun reçu initial ne sera rétabli, aucune tâche lancée ni aucun fichier renvoyé.");
 translations.eo.push("Nurlega komparo kun la samnoma dosiero en la nun rajtigita dosierujo. Eĉ kongruo ne restarigas la originan kvitancon, lanĉas planon aŭ realŝutas la dosieron.");
+keys.push("alipanInspectLocal","alipanCandidate","alipanNoEvidence");
+translations["zh-Hans"].push("只核对 Happy 目标文件夹","找到同名、同大小的候选文件。无法确认它是这次导入的，原操作结果仍未知。","本次核对没有足够证据。文件仍可能已保存，请勿重复导入。");
+translations["zh-Hant"].push("只核對 Happy 目的資料夾","找到名稱與大小相同的候選檔案。無法確認是否由這次匯入建立，原操作結果仍未知。","本次核對證據不足。檔案仍可能已儲存，請勿重複匯入。");
+translations["lzh-Hant"].push("惟察大喜所定之目","見同名同量之檔。未可斷為此番所藏，成否猶未明。","所證不足，或已藏之，勿復傳。");
+translations.en.push("Check only the Happy destination folder","A file has the same name and size. It may be unrelated. The original import is still unconfirmed.","Not enough evidence. The file may have been saved. Do not import it again.");
+translations.fr.push("Vérifier uniquement le dossier cible dans Happy","Un fichier porte le même nom et a la même taille. Rien ne prouve qu’il provient de cet import. Le résultat reste inconnu.","Preuves insuffisantes. Le fichier a pu être enregistré. Ne relancez pas l’import.");
+translations.eo.push("Kontroli nur la celan dosierujon en Happy","Dosiero havas la saman nomon kaj grandon. Ĝi eble ne rilatas al la importo. La rezulto restas nekonata.","Mankas pruvoj. La dosiero eble estas konservita. Ne importu ĝin denove.");
 let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";
