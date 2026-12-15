@@ -10,7 +10,8 @@ import subprocess
 import tempfile
 
 feed = runpy.run_path(str(Path(__file__).with_name("release-feed.py")))
-read_input = runpy.run_path(str(Path(__file__).with_name("stage-openwrt.py")))["read_input"]
+staging = runpy.run_path(str(Path(__file__).with_name("stage-openwrt.py")))
+read_input = staging["read_input"]
 require = feed["require"]
 
 
@@ -62,12 +63,13 @@ def stage(target, contents):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--series", required=True, choices=("25.12", "24.10"))
-    parser.add_argument("--arch", required=True, choices=tuple(feed["ARCH"].values()))
-    parser.add_argument("--channel", required=True, help="stable or a published vX.Y.Z")
+    once = staging["SingleInput"]
+    parser.add_argument("--series", action=once, required=True, choices=("25.12", "24.10"))
+    parser.add_argument("--arch", action=once, required=True, choices=tuple(feed["ARCH"].values()))
+    parser.add_argument("--channel", action=once, required=True, help="stable or a published vX.Y.Z")
     for role in ("apk", "index", "ipk"):
-        parser.add_argument("--"+role, nargs=2, metavar=("PUBLIC_KEY", "APPROVED_SHA256"))
-    parser.add_argument("--output", type=Path, required=True)
+        parser.add_argument("--"+role, action=once, nargs=2, metavar=("PUBLIC_KEY", "APPROVED_SHA256"))
+    parser.add_argument("--output", action=once, type=Path, required=True)
     args = parser.parse_args()
     try:
         stage(args.output, files(args))

@@ -90,6 +90,25 @@ class FeedClient(unittest.TestCase):
             self.assertEqual(args[1].read_bytes(), Path(key[1]).read_bytes())
             self.assertEqual(args[3], key[2])
 
+    def test_arguments_are_single_use_before_reading_keys_or_staging(self):
+        main = runpy.run_path(str(SCRIPT))["main"]
+        base = ["--series", "24.10", "--arch", "x86_64", "--channel", "v1.2.3", "--output", str(self.out)]
+        pairs = [(["--series", "25.12"], ["--series", "24.10"]),
+                 (["--arch", "x86_64"], ["--arch", "aarch64_generic"]),
+                 (["--channel", "v1.2.3"], ["--channel=stable"]),
+                 (["--output", str(self.out)], ["--output", str(self.root/"other")])]
+        for role in ("--ipk", "--apk", "--index"):
+            pairs.append(([role, self.ipk[1], "0"*64], [role, *self.ipk[1:]]))
+        for first, replacement in pairs:
+            for second in (first, replacement):
+                rest = [x for i in range(0, len(base), 2) if base[i] != first[0] for x in base[i:i+2]]
+                with self.subTest(option=first[0], same=first == second), \
+                        patch.object(sys, "argv", [str(SCRIPT), *rest, *first, *second]), \
+                        patch.object(sys, "stderr"), patch.dict(main.__globals__, files=self.fail, stage=self.fail):
+                    with self.assertRaises(SystemExit) as error:
+                        main()
+                    self.assertEqual(error.exception.code, 2)
+
     def test_opkg_fingerprint_and_no_override(self):
         self.assertEqual(self.prepare(self.ipk), {
             "etc/opkg/happy.conf": ("src/gz happy "+URL+"stable/24.10/x86_64\n").encode(),
