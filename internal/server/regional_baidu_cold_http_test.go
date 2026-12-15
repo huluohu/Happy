@@ -931,22 +931,26 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 	}
 }
 
+func readBaiduImportSelection(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider) (cloudstorage.BaiduImportReview, cloudstorage.Entry) {
+	t.Helper()
+	const base = "/api/cloud-storage/baidu/"
+	var status cloudstorage.BrowserStatus
+	w := c.call(t, base+"status", nil)
+	if w.status != 200 || json.Unmarshal(w.body, &status) != nil || !status.Connected || status.Folder != p.folder || len(status.BaiduGrantID) != 43 || len(status.BaiduDisconnectRevision) != 64 {
+		t.Fatal("directory status")
+	}
+	var list cloudstorage.Catalog
+	w = c.call(t, base+"list", nil)
+	if w.status != 200 || json.Unmarshal(w.body, &list) != nil || len(list.Entries) != 1 || list.Entries[0].Name != p.inboundName {
+		t.Fatal("listed selection")
+	}
+	return cloudstorage.BaiduImportReview{Folder: status.Folder, Revision: status.BaiduDisconnectRevision, Grant: status.BaiduGrantID}, list.Entries[0]
+}
+
 func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider, reauthorize func()) {
 	t.Helper()
 	const base = "/api/cloud-storage/baidu/"
-	read := func() (cloudstorage.BaiduImportReview, cloudstorage.Entry) {
-		var status cloudstorage.BrowserStatus
-		w := c.call(t, base+"status", nil)
-		if w.status != 200 || json.Unmarshal(w.body, &status) != nil || !status.Connected || status.Folder != p.folder || len(status.BaiduGrantID) != 43 || len(status.BaiduDisconnectRevision) != 64 {
-			t.Fatal("directory status")
-		}
-		var list cloudstorage.Catalog
-		w = c.call(t, base+"list", nil)
-		if w.status != 200 || json.Unmarshal(w.body, &list) != nil || len(list.Entries) != 1 || list.Entries[0].Name != p.inboundName {
-			t.Fatal("listed selection")
-		}
-		return cloudstorage.BaiduImportReview{Folder: status.Folder, Revision: status.BaiduDisconnectRevision, Grant: status.BaiduGrantID}, list.Entries[0]
-	}
+	read := func() (cloudstorage.BaiduImportReview, cloudstorage.Entry) { return readBaiduImportSelection(t, c, p) }
 	target := func(name string) fb.FolderUploadRequest {
 		root := listBaiduOwnedPairFolder(t, c, "root", "")
 		w := c.call(t, "/api/files/folders/create", fb.FolderCreateRequest{Parent: "root", ParentRevision: root.Current.Revision, Name: name, Version: root.Version, Generation: root.Generation})
@@ -967,7 +971,8 @@ func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOw
 	if old.Revision == fresh.Revision || old.Grant == fresh.Grant || selected != same {
 		t.Fatal("expected new lease for identical entry")
 	}
-	request := map[string]any{"selected": selected, "confirm": true, "destination": dst}
+	listed := baiduListedObservation(t, c, cloudBatchTarget{Parent: dst.Parent, Revision: dst.ParentRevision, Version: dst.Version, Generation: dst.Generation})
+	request := map[string]any{"selected": selected, "confirm": true, "destination": dst, "localObservation": listed}
 	before := p.operations.Load()
 	for _, review := range []any{nil, old, cloudstorage.BaiduImportReview{Folder: fresh.Folder, Grant: old.Grant, Revision: fresh.Revision}} {
 		if review != nil {
@@ -977,16 +982,17 @@ func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOw
 			t.Fatal("unreviewed selection reached import", w.status)
 		}
 	}
-	if w := c.call(t, base+"import", request); w.status != 400 {
+	if w := c.call(t, base+"import", request); w.status != 412 {
 		t.Fatal("legacy route ignored review", w.status)
 	}
 	if p.operations.Load() != before || len(listBaiduOwnedPairFolder(t, c, dst.Parent, "").Items) != 0 {
 		t.Fatal("stale review touched storage")
 	}
-	check := func(route string, want int32) {
+	check := func() {
+		const route = "import-reviewed"
 		w := c.call(t, base+route, request)
 		var item fb.Item
-		if w.status != 201 || w.tls == 0 || json.Unmarshal(w.body, &item) != nil || item.Name != p.inboundName || item.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(p.inbound))) || p.inboundBodies.Load() != want {
+		if w.status != 201 || w.tls == 0 || json.Unmarshal(w.body, &item) != nil || item.Name != p.inboundName || item.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(p.inbound))) || p.inboundBodies.Load() != 1 {
 			t.Fatal("missing exact imported item", w.status)
 		}
 		l := listBaiduOwnedPairFolder(t, c, dst.Parent, "")
@@ -1005,11 +1011,13 @@ func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOw
 		}
 	}
 	request["review"] = fresh
-	check("import-reviewed", 1)
-	delete(request, "review")
+	check()
 	dst = target("legacy")
-	request["destination"] = dst
-	check("import", 2)
+	legacy := map[string]any{"selected": selected, "confirm": true, "destination": dst}
+	before = p.operations.Load()
+	if w := c.call(t, base+"import", legacy); w.status != 412 || p.operations.Load() != before || len(listBaiduOwnedPairFolder(t, c, dst.Parent, "").Items) != 0 {
+		t.Fatal("legacy import was not retired", w.status)
+	}
 }
 
 // Only the owned app-local cold fixture calls this helper. Add an unrelated
@@ -1113,5 +1121,72 @@ func baiduOwnedReplaceLibrary(t *testing.T, state string) func() {
 		if err := os.Rename(original, dir); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func testBaiduSingleLibrary(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider, target cloudBatchTarget, dir string, swap func()) {
+	t.Helper()
+	const route = "/api/cloud-storage/baidu/import-reviewed"
+	review, selected := readBaiduImportSelection(t, c, p)
+	listed := baiduListedObservation(t, c, target)
+	request := map[string]any{"selected": selected, "confirm": true, "review": review,
+		"destination": fb.FolderUploadRequest{Parent: target.Parent, ParentRevision: target.Revision, Name: selected.Name, Version: target.Version, Generation: target.Generation}}
+	imported := func() fb.Item {
+		t.Helper()
+		for _, x := range listBaiduOwnedPairFolder(t, c, target.Parent, "").Items {
+			if x.Name == selected.Name {
+				return x
+			}
+		}
+		return fb.Item{}
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(p.inbound)))
+	before := p.operations.Load()
+	swap()
+	if baiduListedObservation(t, c, target) == listed {
+		t.Fatal("not independent libraries")
+	}
+	for _, value := range []string{"", listed, "broken"} {
+		if value != "" {
+			request["localObservation"] = value
+		}
+		w := c.call(t, route, request)
+		if w.status != 412 || !strings.Contains(string(w.body), "baidu_import_review_changed") || p.operations.Load() != before || imported().ID != "" {
+			t.Fatal("stale single import", w.status, "body reads", p.inboundBodies.Load(), "matching bytes on replacement", imported().SHA256 == digest)
+		}
+	}
+	swap()
+	request["localObservation"] = listed
+	// The original library was valid at submission. Replace it only after
+	// the provider has accepted the file read and before local publication.
+	p.mu.Lock()
+	p.beforeBody = func() error {
+		if err := renameBaiduAppLibrary(dir, "", "holding-"); err != nil {
+			return err
+		}
+		if err := renameBaiduAppLibrary(dir, "spare-", ""); err != nil {
+			return err
+		}
+		return renameBaiduAppLibrary(dir, "holding-", "spare-")
+	}
+	p.mu.Unlock()
+	if w := c.call(t, route, request); w.status != 412 || p.inboundBodies.Load() != 1 || imported().ID != "" || baiduListedObservation(t, c, target) == listed {
+		t.Fatal("late change not fenced", w.status)
+	}
+	swap()
+	if imported().ID != "" {
+		t.Fatal("unexpected write on original")
+	}
+	w := c.call(t, route, request)
+	var receipt struct {
+		fb.Item
+		Observation string `json:"localObservation"`
+	}
+	if w.status != 201 || w.tls == 0 || json.Unmarshal(w.body, &receipt) != nil || receipt.Observation != listed || receipt.SHA256 != digest || receipt.Item != imported() || p.inboundBodies.Load() != 2 || p.writes() != ([3]int32{}) {
+		t.Fatal("original target receipt mismatch", w.status)
+	}
+	swap()
+	if imported().ID != "" {
+		t.Fatal("replacement received the original transfer")
 	}
 }

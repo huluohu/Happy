@@ -44,6 +44,13 @@
           failure.read115Refused=detail?.code==="cloud_storage_operation_refused"&&Object.keys(detail).length===1;
         } catch { /* Neither a generic conflict nor a transport error establishes expiry. */ }
       }
+      if(provider==="baidu"&&action==="import-reviewed"&&r.status===412&&r.redirected===false&&
+          r.url===window.location.origin+"/api/cloud-storage/baidu/import-reviewed"){
+        try {
+          const detail=await r.json();
+          failure.changedBaiduImport=detail?.code==="baidu_import_review_changed"&&Object.keys(detail).length===1;
+        } catch { /* Unknown outcome: never submit again. */ }
+      }
       if(provider==="115-open"&&action==="import-reviewed"&&r.status===412&&r.redirected===false&&
           r.url===window.location.origin+"/api/cloud-storage/115-open/import-reviewed"){
         try {
@@ -2347,6 +2354,17 @@
         add(importPanel,"p",t("importUnavailable"));
         return;
       }
+      if(baiduImports){
+        const localObservation=rsp.headers?.get?.("X-Happy-Folder-Observation");
+        if(rsp.redirected!==false||rsp.url!==window.location.origin+"/api/files/folders?parent="+folder||
+           typeof localObservation!=="string"||!/^[a-f0-9]{64}$/.test(localObservation)||
+           (verifySource.localObservation&&(verifySource.localObservation!==localObservation||
+            verifySource.version!==dir.version||verifySource.generation!==dir.generation))){
+          add(importPanel,"p",t("importUnavailable"));
+          return;
+        }
+        verifySource={...verifySource,localObservation,version:dir.version,generation:dir.generation};
+      }
       if(open115||openAli){
         if(rsp.redirected!==false||rsp.url!==window.location.origin+"/api/cloud-storage/"+provider+"/import-target"||
             ![dir.library,dir.target].every(x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x))||
@@ -2422,6 +2440,7 @@
         try {
           const response = await req(provider,save||copy||open115?"import-reviewed":"import",{
             ...(save||copy?{review:verifySource.review}:{}),
+            ...(save?{localObservation:verifySource.localObservation}:{}),
             ...(copy?{target:dir.target}:{}),
             ...(open115?{source:source115,target:dir.target}:{selected:file}),
             destination,
@@ -2438,7 +2457,7 @@
           if (item.name!==file.name || item.bytes!==file.bytes || !/^[a-f0-9]{64}$/.test(item.sha256)) throw Error();
           if(save){
             if(!save.isConnected)return;
-            if(typeof item.id!=="string"||!/^f-[0-9a-f]{32}$/.test(item.id)||item.revision!==1||
+            if(item.localObservation!==verifySource.localObservation||Object.keys(item).length!==7||typeof item.id!=="string"||!/^f-[0-9a-f]{32}$/.test(item.id)||item.revision!==1||
                item.trashed!==false||typeof item.sha256!=="string")throw Error();
             receipt.textContent=t("importSuccess");
             add(save,"p","ID "+item.id);
@@ -2476,7 +2495,7 @@
         } catch (error) {
           if(save){
             if(!save.isConnected)return;
-            receipt.textContent=t("importCheck");
+            receipt.textContent=t(error?.changedBaiduImport?"baiduManualImportChanged":"importCheck");
             if(error?.status!==410)return;
           }
           if(copy){

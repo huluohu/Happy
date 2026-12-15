@@ -215,7 +215,7 @@ async function scenario(kind){
   };
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const observation="f".repeat(64);
-  const library=(directSchedule||inbound)&&kind.split("-library-")[1];
+  const library=kind?.importLibrary||((directSchedule||inbound)&&kind.split("-library-")[1]);
   const fetch=async(url,init)=>{
     const response=await serve(url,init);
     if(!url.startsWith("/api/files/folders?parent=")||!response.ok)return response;
@@ -619,20 +619,22 @@ async function scenario(kind){
     case "import-reviewed":{
       const review={folder:"/approved",revision:revisionA,grant:plainBaidu||importGate?.startsWith("plain-")?"":grantA};
       assert.deepEqual(JSON.parse(init.body).review,review);
+      if(importGate==="changed-library")return {...result({code:"baidu_import_review_changed"},412),redirected:false,url:"https://happy.test/api/cloud-storage/baidu/import-reviewed"};
       if(importGate==="replaced-at-post")return result({code:"baidu_import_review_changed"},412);
       if(importGate==="unsupported")return result({code:"not_found"},404);
       if(target){
-        assert.deepEqual(JSON.parse(init.body),{selected:entries[0],review,confirm:true,
+        assert.deepEqual(JSON.parse(init.body),{selected:entries[0],review,localObservation:observation,confirm:true,
           destination:{name:"keep.txt",parent:leaf.id,parentRevision:3,...expectedTree}});
-        return {...result({id:"f-"+"3".repeat(32),name:"keep.txt",bytes:4,
+        return {...result({localObservation:observation,id:"f-"+"3".repeat(32),name:"keep.txt",bytes:4,
           sha256:createHash("sha256").update("keep").digest("hex"),revision:1,trashed:false}),
           status:201,redirected:false,url:"https://happy.test/api/cloud-storage/baidu/import-reviewed"};
       }
-      assert.deepEqual(JSON.parse(init.body),{selected:entries[0],review,confirm:true,
+      assert.deepEqual(JSON.parse(init.body),{selected:entries[0],review,localObservation:observation,confirm:true,
         destination:{name:"keep.txt",parent:d,parentRevision:2,version:3,generation:1}});
       return new Promise((resolve,reject)=>{finishSave=()=>{
         if(save.endsWith("lost"))return reject(Error("missing owned local reply"));
         const item={id:"f-"+"3".repeat(32),name:"keep.txt",bytes:4,sha256:createHash("sha256").update("keep").digest("hex"),revision:1,trashed:false};
+        if(save!=="missing-library")item.localObservation=save==="other-library"?"d".repeat(64):observation;
         if(save==="missing-id")delete item.id;
         if(save==="wrong-id")item.id=d;
         if(save==="trashed")item.trashed=true;
@@ -2745,13 +2747,20 @@ async function scenario(kind){
     if(save){
       const choose=pane.querySelectorAll("[data-action=baidu-import-choose]");
       await choose[0].click();
-      await all(pane).find(x=>x.tag==="button"&&x.textContent===child.name).click();
+      if(!kind.importLibrary||kind.importLibrary==="swapped")
+        await all(pane).find(x=>x.tag==="button"&&x.textContent===child.name).click();
+      if(kind.importLibrary){
+        assert.ok(!pane.querySelector("[data-action=baidu-import-confirm]"));
+        assert.ok(all(pane).some(x=>x.textContent===env.window.happyRegionalTranslate("importUnavailable")));
+        assert.deepEqual(traces.filter(([,method])=>method==="POST"),[]);
+        return;
+      }
       const confirm=pane.querySelector("[data-action=baidu-import-confirm]");
       const trace=traces.length;
       const pending=confirm.click();
       if(importGate){
         const ok=importGate==="same"||importGate==="plain-same";
-        const refused=importGate==="replaced-at-post"||importGate==="unsupported";
+        const refused=importGate==="changed-library"||importGate==="replaced-at-post"||importGate==="unsupported";
         await confirm.listeners.click();
         if(importGate==="cancel"||importGate==="next"){
           assert.equal(typeof releaseImportGate,"function");
@@ -2770,7 +2779,7 @@ async function scenario(kind){
         assert.equal(confirm.isConnected,false);
         if(ok)assert.ok(all(pane).some(n=>n.textContent===env.window.happyRegionalTranslate("importSuccess")));
         else if(refused){
-          assert.ok(all(pane).some(n=>n.textContent===env.window.happyRegionalTranslate("importCheck")));
+          assert.ok(all(pane).some(n=>n.textContent===env.window.happyRegionalTranslate(importGate==="changed-library"?"baiduManualImportChanged":"importCheck")));
           assert.ok(!all(pane).some(n=>n.textContent===env.window.happyRegionalTranslate("importSuccess")));
         }else if(importGate==="next"){
           assert.ok(all(pane).some(n=>n.textContent?.includes("remove.txt → root")));
@@ -4749,7 +4758,7 @@ test("Baidu stale batch check discards the first result and sends no second dige
 
 test("Baidu single upload does not repeat an in-flight or detached uncertain confirmation",()=>scenario("manual-upload-uncertain"));
 
-for(const importGate of ["replaced-at-post","unsupported","revision","plain-revision","grant","directory","owner","blocked","redirect","next","cancel","same","plain-same"])
+for(const importGate of ["changed-library","replaced-at-post","unsupported","revision","plain-revision","grant","directory","owner","blocked","redirect","next","cancel","same","plain-same"])
   test("Baidu single import rechecks original listing before saving: "+importGate,()=>scenario({save:"stored",importGate}));
 
 for(const singleGate of ["reconnected","missing","revoked","revision","policy","moved","blocked","owner","offline","redirect","replace","cancel","same","manual","double"])
@@ -4943,7 +4952,10 @@ for(const singleReceipt of ["stored","lost","reserved","conflict","cancel","draf
 for(const settling of ["stored","lost","cancel","partial","accepted","redirected","draft","checking"])
   test("Baidu device upload keeps the dispatched batch until settlement: "+settling,()=>scenario({settling}));
 
-for(const save of ["stored","next-stored","next-lost","lost","generic","accepted","redirect","other",
+for(const importLibrary of ["absent","malformed","different-url","redirected","swapped"])
+  test("Baidu manual import requires original library: "+importLibrary,()=>scenario({save:"stored",importLibrary}));
+
+for(const save of ["missing-library","other-library","stored","next-stored","next-lost","lost","generic","accepted","redirect","other",
   "wrong-id","missing-id","no-trash","trashed","revision","hash","name","length","detach"])
   test("Baidu manual import keeps the exact local creation receipt: "+save,()=>scenario({save}));
 

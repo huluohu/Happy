@@ -36,6 +36,13 @@ translations["lzh-Hant"].push("下載所擇 ZIP","每次不逾八檔，合計不
 translations["en"].push("Download selected as ZIP","Up to 8 files and 32 MiB total. Includes a SHA-256 manifest.","No ZIP was generated. Browse the folder and select the files again.");
 translations["fr"].push("Télécharger la sélection en ZIP","8 fichiers et 32 Mio maximum. Liste de contrôle SHA-256 incluse.","Aucun ZIP n’a été créé. Parcourez le dossier puis sélectionnez de nouveau les fichiers.");
 translations["eo"].push("Elŝuti elektitajn kiel ZIP","Ĝis 8 dosieroj kaj 32 MiB entute. Inkluzivas SHA-256-liston.","Neniu ZIP kreiĝis. Foliumu la dosierujon kaj denove elektu la dosierojn.");
+keys.push("baiduManualImportChanged");
+translations["zh-Hans"].push("原授权、文件或目标文件库已变化，未保存。请刷新页面，重新选择文件和目标文件夹。");
+translations["zh-Hant"].push("原授權、檔案或目標檔案庫已變更，未儲存。請重新整理頁面，重新選擇檔案和目標資料夾。");
+translations["lzh-Hant"].push("原許、檔或所入之庫已異，未存。請重載此頁，復擇檔與所入之目。");
+translations.en.push("The authorization, file or destination library changed. Nothing was saved. Reload the page and reselect the file and destination folder.");
+translations.fr.push("L’autorisation, le fichier ou la bibliothèque de destination a changé. Aucun fichier enregistré. Rechargez la page et sélectionnez à nouveau le fichier et le dossier.");
+translations.eo.push("La rajtigo, la dosiero aŭ la cela biblioteko ŝanĝiĝis. Nenio konserviĝis. Reŝargu la paĝon kaj reelektu la dosieron kaj la celan dosierujon.");
 keys.push("importChoose","importTitle","importNoOverwrite","importConfirm","importUnavailable","importSuccess","importCheck");
 translations["zh-Hans"].push("存入 Happy","选择 Happy 文件夹","从已授权的网盘读取，仅在 Happy 新建文件，不覆盖同名文件。","确认存入此文件夹","Happy 文件库未启用或目录不可用。","已核对并保存：","未收到成功回执。请先到目标文件夹核对；同名文件不会被覆盖。");
 translations["zh-Hant"].push("存入 Happy","選擇 Happy 資料夾","從已授權的網路磁碟讀取，只在 Happy 新建檔案，不覆蓋同名檔案。","確認存入此資料夾","Happy 檔案庫尚未啟用，或資料夾無法使用。","已驗證並儲存：","未收到成功回執。請先檢查目標資料夾；不會覆蓋同名檔案。");

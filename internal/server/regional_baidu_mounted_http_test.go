@@ -29,6 +29,7 @@ const baiduOwnedPairOutName = "local-出站.txt"
 const baiduOwnedPairOut = "local retained exact bytes 本地\n"
 
 type baiduOwnedPairProvider struct {
+	beforeBody                                                        func() error
 	firstList                                                         *baiduCreateBarrier
 	coldComparison                                                    bool
 	compareOnly                                                       bool
@@ -156,6 +157,13 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 			return nil, false
 		}
 		p.inboundBodies.Add(1)
+		if p.beforeBody != nil {
+			change := p.beforeBody
+			p.beforeBody = nil
+			if change() != nil {
+				return nil, false
+			}
+		}
 		response = p.inbound
 	case "d.pcs.baidu.com/file/mounted-out":
 		if r.Method != "GET" || !p.stored || (gen != 3 && !(gen == 4 && p.coldComparison)) {
@@ -987,15 +995,21 @@ func seedBaiduLocal(t *testing.T, c *deviceHTTPSClient, l fb.FolderListing) fb.I
 
 func moveBaiduAppLibrary(t *testing.T, dir, from, to string) {
 	t.Helper()
+	if err := renameBaiduAppLibrary(dir, from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+func renameBaiduAppLibrary(dir, from, to string) error {
 	for _, name := range []string{"file-folders-enrolled-v1.json", "private-folders-v1"} {
 		if err := os.Rename(filepath.Join(dir, from+name), filepath.Join(dir, to+name)); err != nil {
-			t.Fatal(err)
+			return err
 		}
 	}
+	return nil
 }
 
 func TestBaiduOrdinaryLibraryHTTPS(t *testing.T) {
-	for _, route := range []string{"upload", "pair", "inbound"} {
+	for _, route := range []string{"upload", "pair", "inbound", "single"} {
 		t.Run(route, func(t *testing.T) {
 			testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, libraryRoute: route, loseCreateReply: true})
 		})
@@ -1025,6 +1039,10 @@ func testBaiduAppLibrarySwap(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 	}
 	if r := c.call(t, base+"status", nil); r.status != 200 || json.Unmarshal(r.body, &status) != nil || len(status.Grant) != 43 {
 		t.Fatal("no grant")
+	}
+	if route == "single" {
+		testBaiduSingleLibrary(t, c, p, first, dir, swap)
+		return
 	}
 	if route == "inbound" {
 		testBaiduInboundLibrary(t, c, p, first, status.Grant, swap)

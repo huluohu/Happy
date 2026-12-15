@@ -12,10 +12,6 @@ import (
 	fb "happy.local/happy/internal/filebrowser"
 )
 
-type regionalBaiduSource interface {
-	WithBaiduImportSource(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
-}
-
 type regionalAlipanReferenceImportSource interface {
 	WithAlipanReferenceImportSource(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
 }
@@ -23,11 +19,6 @@ type regionalAlipanReferenceImportSource interface {
 func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p core.Principal, providerName string, provider regionalStorageProvider) {
 	// The caller binds the concrete provider before any local or remote work.
 	var source func(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
-	if providerName == "baidu" {
-		if impl, ok := provider.(regionalBaiduSource); ok {
-			source = impl.WithBaiduImportSource
-		}
-	}
 	if providerName == "alipan-reference" {
 		if impl, ok := provider.(regionalAlipanReferenceImportSource); ok {
 			source = impl.WithAlipanReferenceImportSource
@@ -62,7 +53,7 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			source = impl.WithQuarkOwnedImportSource
 		}
 	}
-	if source == nil {
+	if source == nil && providerName != "baidu" {
 		problem(w, 404, "cloud_storage_unavailable")
 		return
 	}
@@ -77,18 +68,22 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 	}
 	var ali *cloudstorage.ReviewedAlipanImport
 	var aliSource alipanImportSelection
-	var aliTarget string
+	var aliTarget, baiduObservation string
 	var bound interface {
 		Read(context.Context, cloudstorage.Entry, func(context.Context, cloudstorage.Download, cloudstorage.BaiduImportPublish) error) error
 	}
-	if providerName == "baidu" && r.URL.Path == regionalPrefix+"baidu/import-reviewed" {
-		// An old client uses the original strict /import schema. The reviewed
-		// route never accepts that body or falls back to the current lease.
+	if providerName == "baidu" {
+		// The legacy route has neither a source review nor a listed library.
+		if r.URL.Path != regionalPrefix+"baidu/import-reviewed" {
+			problem(w, http.StatusPreconditionFailed, "baidu_import_review_changed")
+			return
+		}
 		var wire struct {
-			Selected    cloudstorage.Entry             `json:"selected"`
-			Destination fb.FolderUploadRequest         `json:"destination"`
-			Confirm     bool                           `json:"confirm"`
-			Review      cloudstorage.BaiduImportReview `json:"review"`
+			Selected         cloudstorage.Entry             `json:"selected"`
+			Destination      fb.FolderUploadRequest         `json:"destination"`
+			Confirm          bool                           `json:"confirm"`
+			Review           cloudstorage.BaiduImportReview `json:"review"`
+			LocalObservation string                         `json:"localObservation"`
 		}
 		if !decodeFrontendTLS(w, r, &wire) {
 			return
@@ -99,8 +94,9 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			return
 		}
 		var err error
+		baiduObservation = wire.LocalObservation
 		bound, err = c.BindBaiduImport(p.Session, wire.Review)
-		if err != nil {
+		if err != nil || len(baiduObservation) != 64 {
 			problem(w, http.StatusPreconditionFailed, "baidu_import_review_changed")
 			return
 		}
@@ -154,6 +150,9 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 	// Read the exact destination before spending a provider download. A new
 	// mutation at any point is checked again by the atomically guarded Upload.
 	check := func(v *fb.FolderMedia, a fb.Access) error {
+		if providerName == "baidu" && !sameBaiduListing(a, baiduObservation) {
+			return cloudstorage.ErrScope
+		}
 		info, e := v.List(a, in.Destination.Parent)
 		if e != nil {
 			return e
@@ -183,6 +182,10 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 		return nil
 	}
 	e := s.gateway.WithEnrolledFolderMedia(ctx, p, check)
+	if providerName == "baidu" && errors.Is(e, cloudstorage.ErrScope) {
+		problem(w, http.StatusPreconditionFailed, "baidu_import_review_changed")
+		return
+	}
 	if e != nil {
 		fileInitializationProblem(w, e)
 		return
@@ -194,39 +197,26 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			return cloudstorage.ErrScope
 		}
 		mediaCtx := call
-		if bound != nil && providerName == cloudstorage.OfficialAlipanProvider {
+		if bound != nil {
 			// Keep the request deadline and local owner authority. A provider
 			// disconnect during staging must still allow private stage cleanup;
 			// the original call and grant are checked again by publish.
 			mediaCtx = ctx
 		}
 		localFailure = s.gateway.WithEnrolledFolderMedia(mediaCtx, p, func(v *fb.FolderMedia, a fb.Access) error {
-			if bound != nil && providerName == cloudstorage.OfficialAlipanProvider {
-				var uploadErr error
+			var uploadErr error
+			if bound != nil {
 				if err := check(v, a); err != nil {
 					return err
 				}
 				imported, uploadErr = v.UploadGuarded(a, in.Destination, file.Data, file.SHA256, publish)
-				if uploadErr == nil && imported.SHA256 != file.SHA256 {
-					return &fb.Error{Code: "files_storage_uncertain"}
-				}
-				return uploadErr
-			}
-			commit := func() error {
-				var uploadErr error
+			} else {
 				imported, uploadErr = v.Upload(a, in.Destination, file.Data)
-				if uploadErr == nil && imported.SHA256 != file.SHA256 {
-					return &fb.Error{Code: "files_storage_uncertain"}
-				}
-				return uploadErr
 			}
-			if bound != nil {
-				if publish == nil {
-					return cloudstorage.ErrScope
-				}
-				return publish(commit)
+			if uploadErr == nil && imported.SHA256 != file.SHA256 {
+				return &fb.Error{Code: "files_storage_uncertain"}
 			}
-			return commit()
+			return uploadErr
 		})
 		return localFailure
 	}
@@ -263,6 +253,13 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			fb.Item
 			Target string `json:"target"`
 		}{imported, aliTarget})
+		return
+	}
+	if providerName == "baidu" {
+		write(w, http.StatusCreated, struct {
+			fb.Item
+			LocalObservation string `json:"localObservation"`
+		}{imported, baiduObservation})
 		return
 	}
 	write(w, 201, imported)
