@@ -256,7 +256,8 @@ jobs:
 
   draft:
     needs: [plan, collect, docker-build, openwrt]
-    if: github.event_name == 'push'
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.plan.result == 'success' && needs.collect.result == 'success' && needs.docker-build.result == 'success' && needs.openwrt.result == 'success'
     environment: happy-release
     permissions:
       contents: write
@@ -298,7 +299,9 @@ jobs:
 
   publish:
     needs: [plan, collect, draft, docker-build, openwrt, docker-publish, feed]
-    if: github.event_name == 'push'
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.plan.result == 'success' && needs.collect.result == 'success' && needs.draft.result == 'success' &&
+      needs.docker-build.result == 'success' && needs.openwrt.result == 'success' && needs.docker-publish.result == 'success' && needs.feed.result == 'success'
     environment: happy-release
     permissions:
       contents: write
@@ -346,7 +349,8 @@ jobs:
       actions: read
       contents: read
     needs: [plan, draft, docker-build]
-    if: github.event_name == 'push'
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.plan.result == 'success' && needs.draft.result == 'success' && needs.docker-build.result == 'success'
     uses: ./.github/workflows/docker-hub.yml
     with:
       version: ${{ needs.plan.outputs.version }}
@@ -357,7 +361,8 @@ jobs:
 
   feed:
     needs: [plan, draft, openwrt]
-    if: github.event_name == 'push'
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.plan.result == 'success' && needs.draft.result == 'success' && needs.openwrt.result == 'success'
     permissions:
       contents: write
       actions: read
