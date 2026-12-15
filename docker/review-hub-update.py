@@ -21,6 +21,21 @@ FIELDS = st['OWNER_FIELDS'].replace('"Config":{', '"Config":{"Image":{{json .Con
 FIELDS = FIELDS.replace('"HostConfig":{', '"HostConfig":{"Mounts":{{json .HostConfig.Mounts}},')
 
 
+def inspect_record(raw):
+    # Unlike unformatted inspect, --format renders the object itself.
+    need(0 < len(raw) <= 1 << 20, 'invalid_container_status')
+    line = raw.removesuffix(b'\n')
+    need(line.startswith(b'{') and line.endswith(b'}') and b'\n' not in line and b'\r' not in line,
+         'invalid_container_status')
+    live = pair.read_json(line.decode('utf-8'))
+    json.dumps(live, allow_nan=False)
+    # Engine assembles Mounts from a map. Validate before normalizing only
+    # their order; keep every field for the second observation.
+    pair.fs_record(live)
+    live['Mounts'].sort(key=lambda m: m['Destination'])
+    return live
+
+
 def check_specs(live, app, media):
     # topology() checks resolved roots and rejects VolumeOptions.Subpath.
     # Legacy bind strings may not appear here. Every explicit spec must
@@ -87,7 +102,7 @@ def review(cid, project, arch, directory, private, source, target, execute=st['r
     def observe():
         engine = st['engine_identity'](call)
         old, new = local(source), local(target)
-        live = st['singular'](call('container', 'inspect', '--format', FIELDS, cid))
+        live = inspect_record(call('container', 'inspect', '--format', FIELDS, cid))
         name, port, subnet, app, media = st['topology'](live, cid, 'running')
         check_specs(live, app, media)
         cfg = live['Config']

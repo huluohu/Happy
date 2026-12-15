@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import tempfile
@@ -41,7 +42,35 @@ def release(number, arch):
         repo + digest(index): index, repo + digest(manifest): manifest}
 
 
+def formatted(template, record):
+    # docker container inspect --format emits one rendered object per line,
+    # not the array returned by unformatted inspect.
+    def render(match):
+        path, label = match.groups()
+        if label:
+            value = record['Config']['Labels'][label]
+        else:
+            value = record
+            for field in path.split('.'):
+                value = value[field]
+        return json.dumps(value)
+    return re.sub(r'{{json (?:\.([.a-zA-Z]+)|\(index \.Config.Labels "([^"]+)"\))}}', render, template).encode() + b'\n'
+
+
 class Review(unittest.TestCase):
+    def test_formatted_container(self):
+        inspect = review['inspect_record']
+        mounts = [dict(Type='volume', Driver='local', Source='/app', Name='home_happy_data',
+                       Destination=storage['STATE'], RW=True),
+                  dict(Type='bind', Source='/media', Destination=storage['MEDIA'], RW=True, Propagation='rprivate')]
+        line = wire(dict(Mounts=mounts))
+        for suffix in (b'', b'\n'):
+            self.assertEqual(inspect(line + suffix)['Mounts'], mounts)
+        for bad in (b'', b'[' + line + b']', line + b'\n' + line, line[:-1], b'{"a":1,"a":2,' + line[1:],
+                    b'{"a":NaN,' + line[1:], b'{"a":"\xff",' + line[1:], b'{' + b' '*(1 << 20) + line[1:]):
+            with self.assertRaises(ValueError):
+                inspect(bad)
+
     def test_selection(self):
         old, new = (release(n, 'amd64')[0] for n in (1, 2))
         for bad in ([new[0].replace('example', 'other'), *new[1:]], old,
@@ -77,7 +106,9 @@ class Review(unittest.TestCase):
                     proof = f'{LOCAL} {ENGINE}:{key} home:{root} {CREATED}'
                     hub['ca']['receipt']('save', receipt, proof, 'c'*64, PROJECT, iid, token, str(media),
                                           *hub['ca']['inputs'](receipt, True).split())
-                    for fault in ('ok', 'project', 'disk', 'volume', 'subpath', 'extra', 'duplicate', 'alias', 'root', 'tag', 'platform', 'revision', 'digest',
+                    for fault in ('ok', 'reordered', 'array', 'two-lines', 'invalid', 'duplicate-key', 'nonfinite',
+                                  'changed-mount', 'project', 'disk', 'volume', 'subpath', 'extra', 'duplicate', 'alias', 'root',
+                                  'tag', 'platform', 'revision', 'digest',
                                   'config-id', 'manifest', 'index', 'engine', 'render', 'tls', 'network', 'peer'):
                         with self.subTest(fault=fault, arch=arch):
                             self.flow(fault, str(media), private, root, models, arch, old, new, iid, candidate, raw)
@@ -122,15 +153,27 @@ class Review(unittest.TestCase):
                 if fault == 'extra': mounts.append(dict(Type='bind', Source=media, Target='/other'))
                 if fault == 'duplicate': mounts.append(mounts[0])
                 if fault == 'alias': mounts[0]['Source'] = 'other'
-                if '.HostConfig.Mounts' not in op[3]: mounts = None
-                return wire([dict(Id=CID, Image=iid, RestartCount=0, Config=cfg,
+                self.assertEqual(op[2], '--format')
+                self.assertIn('.HostConfig.Mounts', op[3])
+                cfg['ExposedPorts'] = {'16666/tcp': {}}
+                record = dict(Id=CID, Image=iid, RestartCount=0, Config=cfg,
                     HostConfig=dict(Mounts=mounts, Privileged=False, ReadonlyRootfs=True, PortBindings=ports),
                     NetworkSettings=dict(Ports=ports, Networks={net: {'NetworkID': 'f'*64}}),
                     State=dict(StartedAt=CREATED, Running=True, Status='running', Restarting=False, Pid=11,
                                Health={'Status': 'healthy'}),
                     Mounts=[dict(Name=volume, Type='volume', Driver='local', Source='/fixture/app',
                                  Destination=storage['STATE'], RW=True),
-                            dict(Type='bind', Source=media, Destination=storage['MEDIA'], RW=True, Propagation='rprivate')])])
+                            dict(Type='bind', Source=media, Destination=storage['MEDIA'], RW=True, Propagation='rprivate')])
+                if checks > 1:
+                    if fault == 'reordered': record['Mounts'].reverse()
+                    if fault == 'changed-mount': record['Mounts'][1]['Mode'] = 'rw'
+                line = formatted(op[3], record)
+                if fault == 'array': return wire([record])
+                if fault == 'two-lines': return line * 2
+                if fault == 'invalid': return line[:-2]
+                if fault == 'duplicate-key': return b'{"RestartCount":0,' + line[1:]
+                if fault == 'nonfinite': return line.replace(b'"RestartCount":0', b'"RestartCount":NaN')
+                return line
             if op[:2] == ['container', 'ls']:
                 return (CID+'\n'+(CID+'\n' if fault == 'peer' else '')).encode()
             if op[:2] == ['container', 'exec']:
@@ -160,7 +203,7 @@ class Review(unittest.TestCase):
             self.fail(op)
         def check():
             return review['review'](CID, PROJECT, arch, media, private, old, new, execute)
-        if fault == 'ok':
+        if fault in ('ok', 'reordered'):
             self.assertEqual(check()['status'], 'hub_references_match_only')
             self.assertGreaterEqual(checks, 2)
         else:
