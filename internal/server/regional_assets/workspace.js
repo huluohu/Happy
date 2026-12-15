@@ -2263,6 +2263,12 @@
              item.name!==original.selected.name||item.bytes!==original.selected.bytes||
              item.revision!==1||item.trashed!==false||typeof item.sha256!=="string"||
              !/^[0-9a-f]{64}$/.test(item.sha256))throw Error();
+          // The local observation can arrive after another tab has replaced
+          // this grant. Recheck it before showing even a tentative match.
+          if(!live())return;
+          const now=await readAlipanGrant(original.review.folder,true,true,true);
+          if(currentPage!==pageGeneration||document.hidden||
+             aliReviewFor(now)?.revision!==original.review.revision)throw Error();
           if(!live())return;
           evidence.replaceChildren();
           add(evidence,"p",t("alipanCandidate"));

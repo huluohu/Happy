@@ -722,7 +722,8 @@ for(const mode of ["confirmed-first","reverse","refresh","lost","unknown-before-
   });
 }
 
-for(const mode of ["found","missing","retry","wrong-target","redirect","bad-item","extra","lost","new-page","retired","disconnected","old-evidence"]){
+for(const mode of ["found","missing","retry","wrong-target","redirect","bad-item","extra","lost","new-page","retired","disconnected","old-evidence",
+  "after-renewal","after-disconnect","after-folder","after-lost","after-url","after-malformed","after-detach","after-retry","partial-receipt"]){
   test("Alipan local-only observation after lost receipt: "+mode,async()=>{
     const root=new Element("main"),body=new Element("body"),notice=new Element("p");
     body.append(root);body.append(notice);
@@ -741,9 +742,22 @@ for(const mode of ["found","missing","retry","wrong-target","redirect","bad-item
       if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
       const op=url.slice(prefix.length);
       calls.push(op);
+      if(op==="status"&&probes){
+        assert.equal(init.method??"GET","GET");
+        assert.equal(init.headers["X-Happy-Session"],"owned");
+        const current={available:true,connected:true,authorized:true,folder:review.folder,officialAlipanReadRevision:revision};
+        if(mode==="after-renewal")current.officialAlipanReadRevision="d".repeat(64);
+        if(mode==="after-folder")current.folder="changed";
+        if(mode==="after-malformed")delete current.officialAlipanReadRevision;
+        if(mode==="after-disconnect")return {...reply({available:true,connected:false,folder:review.folder}),url:origin+url};
+        if(mode==="after-lost"||mode==="after-retry"&&probes===1)throw Error("unavailable");
+        if(mode==="after-detach")await new Promise(done=>{release=done;started();});
+        return {...reply(current),url:mode==="after-url"?origin+"/other":origin+url};
+      }
       if(op==="status")return {...reply({available:true,connected:true,authorized:true,folder:review.folder,officialAlipanReadRevision:revision}),url:origin+url};
       if(op==="list")return {...reply({coverage:"authorized-subset",entries:[file]}),url:origin+url};
       if(op==="import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
+      if(op==="import-reviewed"&&mode==="partial-receipt")return {...reply(candidate),status:201,url:origin+url};
       if(op==="import-reviewed")throw Error("lost");
       if(op==="disconnect")return reply({disconnected:true});
       if(op==="import-observe"){
@@ -781,17 +795,18 @@ for(const mode of ["found","missing","retry","wrong-target","redirect","bad-item
       assert.equal(probes,0);assert.equal(button("alipanInspectLocal"),undefined);return;
     }
     const pending=check.click();
-    if(mode==="retired"){await waiting;await check.click();root.replaceChildren();release();await pending;assert.equal(probes,1);assert.ok(!check.parent.all().some(n=>n.textContent==="ID "+candidate.id));return;}
+    if(mode==="retired"||mode==="after-detach"){await Promise.race([waiting,pending.then(()=>assert.fail("expected held read"))]);await check.click();root.replaceChildren();release();await pending;assert.equal(probes,1);assert.ok(!check.parent.all().some(n=>n.textContent==="ID "+candidate.id));return;}
     await pending;
     expected.push("import-observe");
-    if(mode==="retry"){
+    if(["found","old-evidence","partial-receipt"].includes(mode)||mode.startsWith("after-"))expected.push("status");
+    if(mode==="retry"||mode==="after-retry"){
       assert.ok(has("alipanNoEvidence"));
-      await check.click();expected.push("import-observe");
+      await check.click();expected.push("import-observe","status");
     }
     if(mode==="old-evidence"){
       assert.ok(has("ID "+candidate.id));await check.click();expected.push("import-observe");
     }
-    const found=mode==="found"||mode==="retry";
+    const found=["found","retry","after-retry","partial-receipt"].includes(mode);
     assert.deepEqual(calls,expected);
     assert.equal(has("ID "+candidate.id),found);
     assert.equal(has("SHA-256 "+candidate.sha256),found);
