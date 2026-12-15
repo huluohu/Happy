@@ -12,8 +12,8 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-24.04
-    # The outer job also runs frontend, gRPC and build gates around the Go race suite.
-    timeout-minutes: 45
+    # Four bounded Go test invocations plus frontend, gRPC and build gates.
+    timeout-minutes: 110
     env:
       GOTOOLCHAIN: local
     steps:

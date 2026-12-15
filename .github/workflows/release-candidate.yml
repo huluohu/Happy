@@ -52,7 +52,8 @@ jobs:
        !github.event.created && !github.event.deleted && !github.event.forced &&
        github.event.after == github.sha)
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # Allow the bounded Go test invocations to finish before packaging.
+    timeout-minutes: 110
     outputs:
       https_id: ${{ steps.https_upload.outputs.artifact-id }}
       stcp_id: ${{ steps.stcp_upload.outputs.artifact-id }}
