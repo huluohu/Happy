@@ -35,7 +35,9 @@ happy_split_uci() {
     elif [ "$TEST_STORAGE" = mounted ]; then printf 'legacy mounted %s\n' "$TEST_UUID" | tr 'A-F' 'a-f'
     else printf 'legacy overlay\n'; fi
 }
-config_load() { [ "$1" = happy ] && [ "$TEST_CONFIG_CUSTODY" = 0 ]; }
+config_load() {
+    if [ -f "$TEST_CHANGE" ] && [ "$TEST_HEALTH_MODE" = late-config-change ]; then TEST_PORT=17008; fi
+    [ "$1" = happy ] && [ "$TEST_CONFIG_CUSTODY" = 0 ]; }
 config_get() {
     case "$1" in
         enabled) enabled="$TEST_ENABLED";;
@@ -57,6 +59,7 @@ happy_mounted_custody() {
     printf '%s\n' "${TEST_APP_MOUNT_ID:-21} 8:1 /dev/vda"
 }
 happy_user_disk_custody() {
+    if [ -f "$TEST_CHANGE" ] && [ "$TEST_HEALTH_MODE" = late-files-change ]; then TEST_FILES_MOUNT_ID=36; fi
     [ "$1" = "${TEST_APP_MOUNT_ID:-21} 8:1 /dev/vda" ] && [ "$2" = "$TEST_FILES_UUID" ] || return 31
     [ "$TEST_FILES_DISK" = 0 ] || return "$TEST_FILES_DISK"
     printf '%s\n' "${TEST_FILES_MOUNT_ID:-22} 8:2 /dev/vdb"
@@ -152,6 +155,8 @@ checks=0
 timeout() {
     if [ "$*" = '-k 1 3 ubus call service list {"name":"happy"}' ]; then
         case "$phase:$TEST_HEALTH_MODE" in
+            prepared:late-config-change|prepared:late-files-change)
+                : >"$TEST_CHANGE"; echo '{}'; return;;
             before:prior-running|prepared:late-prior) echo '{"happy":{"instances":{"instance1":{"running":true}}}}'; return;;
             before:stopped) echo '{"happy":{"instances":{}}}'; return;;
             before:unreadable|prepared:late-failed|sent:lost-read) return 124;;
@@ -306,13 +311,15 @@ if [ "$TEST_ACTION" = check_https ]; then
 fi
 "$TEST_ACTION" "$@"
 """
-    return subprocess.run(
-        ["sh", "-c", shell, "scope-test", str(SCRIPT), *args],
-        env={**os.environ, "TEST_HEALTH_MODE": health_mode, "TEST_EXPECTED_CHECKS": "" if expected_checks is None else str(expected_checks), "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
-             "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid,
-             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_PLAN_DRIFT": plan_drift, "TEST_ACTION": action, "TEST_TLS_PREFLIGHT": tls_preflight, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk, "TEST_SPLIT_PROJECTION": split_projection or "AUTO", "TEST_TYPED_ACTIVATION": typed_activation},
-        capture_output=True, text=True, check=False,
-    )
+    with tempfile.TemporaryDirectory() as d:
+        return subprocess.run(
+            ["sh", "-c", shell, "scope-test", str(SCRIPT), *args],
+            env={**os.environ, "TEST_CHANGE": str(Path(d)/"changed"), "TEST_HEALTH_MODE": health_mode, "TEST_EXPECTED_CHECKS": "" if expected_checks is None else str(expected_checks), "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
+                 "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid,
+                 "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_PLAN_DRIFT": plan_drift, "TEST_ACTION": action, "TEST_TLS_PREFLIGHT": tls_preflight, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk, "TEST_SPLIT_PROJECTION": split_projection or "AUTO", "TEST_TYPED_ACTIVATION": typed_activation},
+            capture_output=True, text=True, check=False,
+        )
+
 
 
 class ProcdContract(unittest.TestCase):
@@ -378,6 +385,17 @@ class ProcdContract(unittest.TestCase):
                       if x.startswith("parameter|data|happy_attempt=")]
             seen.add(nonce)
         self.assertEqual(len(seen), 2)
+
+    def test_late_empty_manager_reply_does_not_submit_a_changed_split_plan(self):
+        files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        for action, args in (("start_split_https", (UUID, files, "17007")), ("restart", ())):
+            for change in ("", "late-config-change", "late-files-change"):
+                with self.subTest(action=action, change=change):
+                    got = invoke("1", "17007", storage="mounted", transport="https", files_uuid=files,
+                                 action=action, args=args, health_mode=change)
+                    self.assertEqual(got.stdout.splitlines().count("stop"), int(action == "restart"))
+                    self.assertEqual(got.stdout.splitlines().count("submit"), int(not change))
+                    self.assertEqual(got.returncode, int(bool(change)), got.stderr)
 
     def test_split_process_identity_includes_start_tick_and_executable(self):
         with tempfile.TemporaryDirectory() as work:

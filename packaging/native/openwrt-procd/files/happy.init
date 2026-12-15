@@ -407,7 +407,10 @@ happy_split_launch() {
 	happy_attempt=$(cat /proc/sys/kernel/random/uuid) && happy_valid_uuid "$happy_attempt" || return 1
 	# rc.common start closes even rejected requests. Never submit those.
 	procd_open_service happy "$initscript" && start_service &&
-		happy_split_lock && happy_split_clear && procd_close_service set || return 1
+		happy_split_lock && happy_split_clear || return 1
+	[ "$(happy_service_context && echo "$happy_plan")" = "$happy_restart" ] && [ -n "$happy_restart" ] ||
+		{ h_err 'plan changed; no start sent'; return; }
+	procd_close_service set || return 1
 	before=$(happy_split_receipt "$1" pending) && [ "${before%% *}" != "$2" ] && service_started &&
 		[ "$(happy_split_receipt "$1" ready)" = "$before" ] && happy_same_plan || {
 		h_err 'split registration not confirmed; check status before retrying'
