@@ -78,6 +78,7 @@ if args[0]=='volume':
     sys.exit(0)
 assert args[:3]==['container','inspect','--format'] and len(args)==5
 assert '.Config.Env' not in args[3]
+assert 'index .HostConfig "Mounts"' in args[3]
 # Docker 28 may omit the Health key entirely for a created container.
 assert '{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}}' in args[3]
 root=Path(os.environ['FIXTURE'])
@@ -115,6 +116,14 @@ print(json.dumps(record))
                 for record, source_dir in ((source,'/owned/old-files'),(restore,'/owned/fresh-files')):
                     record['mounts'].append(dict(Type='bind',Source=source_dir,Destination='/var/lib/happy-storage',
                                                  RW=True,Propagation='rprivate'))
+            source['specs'] = None  # Legacy Binds.
+            restore['specs'] = [dict(Type='volume', Target='/var/lib/happy', Source=FRESH,
+                                     VolumeOptions={'Subpath': '', 'NoCopy': False})]
+            if split:
+                restore['specs'].append(dict(Type='bind', Target='/var/lib/happy-storage', Source='/owned/fresh-files'))
+            if flaw == 'subpath': restore['specs'][0]['VolumeOptions']['Subpath'] = 'other'
+            if flaw == 'raw-duplicate': restore['specs'].append(restore['specs'][0])
+            if flaw == 'raw-bind': restore['specs'][1]['Source'] = '/owned/old-files'
             if flaw == 'null-mount-list':
                 restore['mounts'] = None
             if flaw == 'nonobject-mount':
@@ -186,7 +195,7 @@ print(json.dumps(record))
                 self.assertEqual(result.stdout.strip(), f'restore_mount_verified phase={phase}')
 
     def test_refuses_shared_moved_wrong_or_exposed_mount_and_wrong_identity(self):
-        for flaw in ('original-volume', 'old-volume-moved', 'extra-mount', 'new-image', 'same-project', 'wide-port'):
+        for flaw in ('subpath', 'raw-duplicate', 'original-volume', 'old-volume-moved', 'extra-mount', 'new-image', 'same-project', 'wide-port'):
             with self.subTest(flaw=flaw):
                 result = self.invoke(flaw)
                 self.assertEqual(result.returncode, 1)
@@ -199,7 +208,7 @@ print(json.dumps(record))
                 result=self.invoke(phase=phase,split=True)
                 self.assertEqual(result.returncode,0,result.stderr)
                 self.assertEqual(result.stdout.strip(),f'restore_split_mount_metadata_verified phase={phase}')
-        for unsafe in ('missing-media','readonly-media','same-media','media-under-original','bad-propagation',
+        for unsafe in ('subpath','raw-duplicate','raw-bind','missing-media','readonly-media','same-media','media-under-original','bad-propagation',
                        'shared-app-path','extra-mounted-files','half-opt-in','original-volume','new-image',
                        'nonlocal-app','media_changed_during_check','null-mount-list','nonobject-mount',
                        'numeric-write-intent','volume-as-media','missing-app-source',

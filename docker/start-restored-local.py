@@ -22,7 +22,7 @@ RESTORE_SPEC.loader.exec_module(RESTORE)
 MOUNT = INSTALL.MOUNT
 require = INSTALL.require
 RESTORE_VOLUME_FIELDS = INSTALL.VOLUME_FIELDS[:-1] + ',{{json .Options}},{{json .CreatedAt}}]'
-RESTORE_INSPECT = (MOUNT.INSPECT[:-1] + ',"started_at":{{json .State.StartedAt}}'
+RESTORE_INSPECT = (MOUNT.RESTORE_INSPECT[:-1] + ',"started_at":{{json .State.StartedAt}}'
                    ',"entrypoint":{{json .Config.Entrypoint}},"command":{{json .Config.Cmd}}'
                    ',"healthcheck_test":{{with .Config.Healthcheck}}{{json .Test}}{{else}}null{{end}}}')
 STARTED_AT = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z"
@@ -90,7 +90,7 @@ def start_restored(root, args, *, apply=False, resume_start=False, check_owner_s
         return execute(command, env=env, timeout=timeout)
 
     def inspect(container, volume, timeout=15):
-        item = json.loads(call(["docker", "container", "inspect", "--format", RESTORE_INSPECT, container], timeout))
+        item = MOUNT.restore_record(call(["docker", "container", "inspect", "--format", RESTORE_INSPECT, container], timeout))
         require(item["id"] == container and item["service"] == "happy" and item["user"] == "10001:10001"
                 and re.fullmatch(MOUNT.PROJECT, item["project"]))
         MOUNT.verify_mount(item, volume)

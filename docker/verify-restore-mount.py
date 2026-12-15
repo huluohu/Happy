@@ -18,6 +18,9 @@ INSPECT = (
     '"health":{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}},'
     '"bindings":{{json .HostConfig.PortBindings}},"actual":{{json .NetworkSettings.Ports}}}'
 )
+# The raw options are needed for recovery only. Older Engines can omit
+# HostConfig.Mounts entirely for a container created with legacy Binds.
+RESTORE_INSPECT = INSPECT[:-1] + ',"specs":{{json (index .HostConfig "Mounts")}}}'
 CONTAINER = r"[a-f0-9]{64}"
 VOLUME = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}"
 PROJECT = r"[a-z0-9][a-z0-9_-]{0,127}"
@@ -26,15 +29,58 @@ RESTORE_VOLUME = r"happy-restore-[a-f0-9]{32}"
 
 def inspect(identity):
     proc = subprocess.run(
-        ["docker", "container", "inspect", "--format", INSPECT, identity],
+        ["docker", "container", "inspect", "--format", RESTORE_INSPECT, identity],
         check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
     )
-    result = json.loads(proc.stdout)
+    result = restore_record(proc.stdout)
     if (not isinstance(result, dict) or result.get("id") != identity
             or result.get("service") != "happy" or result.get("user") != "10001:10001"
             or not re.fullmatch(PROJECT, result.get("project") or "")):
         raise ValueError
     return result
+
+
+def restore_record(raw):
+    # Docker's resolved mount can report the expected volume name and
+    # source even when the container was given only a subdirectory.
+    item = json.loads(raw)
+    specs = item["specs"]
+    if specs is None:
+        return item
+    if not isinstance(specs, list) or not isinstance(item["mounts"], list):
+        raise ValueError
+    by_target = {mount["Destination"]: mount for mount in item["mounts"]}
+    common = {"Type", "Source", "Target", "ReadOnly", "Consistency"}
+    for spec in specs:
+        mount = by_target.pop(spec["Target"])
+        kind = mount["Type"]
+        source = mount["Name"] if kind == "volume" else mount.get("Source", "")
+        if (spec["Type"] != kind or spec.get("Source", "") != source
+                or spec.get("ReadOnly", False) is not False
+                or spec.get("Consistency", "") not in ("", "default", "consistent")):
+            raise ValueError
+        if kind == "volume":
+            opts = spec.get("VolumeOptions", {})
+            if (not set(spec) <= common | {"VolumeOptions"} or not isinstance(opts, dict)
+                    or not set(opts) <= {"NoCopy", "Subpath", "Labels", "DriverConfig"}
+                    or opts.get("Subpath", "") != "" or opts.get("NoCopy", False) is not False):
+                raise ValueError
+            labels, driver = opts.get("Labels", {}), opts.get("DriverConfig", {})
+            if (not isinstance(labels, dict) or not all(isinstance(v, str) for v in labels.values())
+                    or not isinstance(driver, dict) or not set(driver) <= {"Name", "Options"}
+                    or driver.get("Name", "local") != "local" or driver.get("Options", {}) != {}):
+                raise ValueError
+        elif kind == "bind":
+            opts = spec.get("BindOptions", {})
+            if (not set(spec) <= common | {"BindOptions"} or not isinstance(opts, dict)
+                    or not set(opts) <= {"Propagation", "CreateMountpoint", "NonRecursive",
+                                        "ReadOnlyNonRecursive", "ReadOnlyForceRecursive"}
+                    or opts.get("Propagation", "") not in ("", "rprivate")
+                    or any(v is not False for k, v in opts.items() if k != "Propagation")):
+                raise ValueError
+        elif kind != "tmpfs" or not set(spec) <= common | {"TmpfsOptions"}:
+            raise ValueError
+    return item
 
 
 def verify_mount(record, volume):

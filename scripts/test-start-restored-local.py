@@ -129,7 +129,22 @@ class RestoreStart(unittest.TestCase):
                 if not target or runtime_fault == "runtime-healthcheck":
                     health = ["CMD", "/bin/true"]
 
+                self.assertIn('index .HostConfig "Mounts"', argv[4])
+                opts = {"NoCopy": False, "Subpath": ""}
+                if (not target and fault == "source-subpath" or target and
+                        (fault == "target-subpath" or runtime_fault == "resume-subpath" or
+                         archive_fault == "late-subpath" and "readback" in events)):
+                    opts["Subpath"] = "other"
+                raw = [{"Type": "volume", "Target": "/var/lib/happy",
+                        "Source": VOLUME if target else SOURCE_VOLUME, "VolumeOptions": opts}]
+                if target and fault == "wrong-raw-name": raw[0]["Source"] = SOURCE_VOLUME
+                if target and fault == "unknown-option": opts["SubPath"] = "other"
+                if target and fault == "nocopy": opts["NoCopy"] = True
+                if target and fault == "mapped": opts["DriverConfig"] = {"Name": "local", "Options": {"o": "bind"}}
+                if target and fault == "bad-options": raw[0]["VolumeOptions"] = []
+                if target and fault == "legacy": raw = None
                 return json.dumps({
+                    "specs": raw,
                     "id": TARGET if target else SOURCE,
                     "image": IMAGE, "project": PROJECT if target or fault == "source-project" else "existing",
                     "service": "happy", "user": "10001:10001", "status": state if target else "running",
@@ -225,7 +240,7 @@ class RestoreStart(unittest.TestCase):
                                 self.mod.start_restored(work, options, apply=True, resume_start=True, execute=runner)
                         else:
                             self.mod.start_restored(work, options, apply=True, resume_start=True, execute=runner)
-                    elif archive_fault == "wrong-bytes":
+                    elif archive_fault in ("wrong-bytes", "late-subpath"):
                         with self.assertRaises(ValueError):
                             self.mod.start_restored(work, options, apply=True, execute=runner)
                     else:
@@ -291,7 +306,7 @@ class RestoreStart(unittest.TestCase):
                 output.truncate(0)
                 output.seek(0)
                 if resume_fault in ("new-volume", "second-consumer", "exited", "tampered", "missing", "config-changed",
-                                    "runtime-entrypoint", "runtime-command", "runtime-healthcheck"):
+                                    "runtime-entrypoint", "runtime-command", "runtime-healthcheck", "resume-subpath"):
                     with self.assertRaises(ValueError):
                         self.mod.start_restored(work, options, apply=True, resume_start=True, execute=runner)
                 else:
@@ -299,7 +314,7 @@ class RestoreStart(unittest.TestCase):
                     self.assertNotIn("start", events[before:])
                     self.mod.start_restored(work, options, apply=True, resume_start=True, execute=runner)
                 events = events[before:]
-            elif fault and fault not in ("starting", "same-prefix"):
+            elif fault and fault not in ("starting", "same-prefix", "legacy"):
                 with self.assertRaises(ValueError):
                     self.mod.start_restored(work, options, apply=apply, execute=runner)
             else:
@@ -307,6 +322,24 @@ class RestoreStart(unittest.TestCase):
             if fault == "starting":
                 wait.assert_called_once()
         return events, output.getvalue()
+
+    def test_restore_requires_whole_source_and_target(self):
+        for fault in ("source-subpath", "target-subpath", "wrong-raw-name", "unknown-option", "bad-options",
+                      "nocopy", "mapped"):
+            with self.subTest(fault=fault):
+                events, output = self.scenario(fault=fault, apply=True)
+                if fault == "source-subpath":
+                    self.assertNotIn("create", events)
+                self.assertNotIn("restore_start_receipt_saved", output)
+                self.assertNotIn("start", events)
+        self.assertIn("start", self.scenario(fault="legacy", apply=True)[0])
+
+    def test_restore_rechecks_whole_volume_before_start(self):
+        for args in (dict(archive_fault="late-subpath"), dict(resume_fault="resume-subpath")):
+            with self.subTest(args=args):
+                events, output = self.scenario(apply=True, **args)
+                self.assertNotIn("start", events)
+                self.assertNotIn("restore_container_ready", output)
 
     def test_restore_login_requires_current_enrollment_before_prompt(self):
         enrolled = "owner_enrolled_login_not_checked\n"
