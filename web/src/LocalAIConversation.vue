@@ -368,6 +368,22 @@ function choose(name: string, event: Event) {
   wantsSuggestion.value = false;
   invalidateDraft();
 }
+// Keep the admitted job for explicit readback, never the answer or its
+// service suggestion after the owner can no longer confirm that job.
+function unconfirmedJob(f: Flow) {
+  const live = flow.value;
+  if (!live?.jobId || !owned(f) || f.jobId !== live.jobId) return;
+  output.value = "";
+  publish({ ...live, unknown: true });
+}
+// A detached button must not resolve against a replacement owner or job.
+const readAnswer = computed(() => {
+  const f = flow.value;
+  return () => {
+    if (f && f === flow.value && f.status?.status === "succeeded")
+      return result(f);
+  };
+});
 async function result(f: Flow, automatic = false) {
   if (
     !currentState.value ||
@@ -392,7 +408,9 @@ async function result(f: Flow, automatic = false) {
     f.unknown = false;
     publish(f);
     output.value = r.status === "succeeded" ? r.text! : "";
+    if (notice.value === t.value.requestFailed) notice.value = "";
   } catch (err) {
+    unconfirmedJob(f);
     error(f.context, e, err);
   }
 }
@@ -423,6 +441,7 @@ async function check() {
     );
     if (s.jobId !== f.jobId) throw Error("invalid_response");
     if (!owned(f) || !authority(f.context)) return;
+    if (s.status !== "succeeded") output.value = "";
     f.status = s;
     f.unknown = false;
     publish(f);
@@ -436,10 +455,7 @@ async function check() {
       await result(f, true);
     else schedule(f);
   } catch (err) {
-    if (owned(f)) {
-      f.unknown = true;
-      publish(f);
-    }
+    unconfirmedJob(f);
     error(f.context, e, err);
   }
 }
@@ -455,15 +471,13 @@ async function cancel(f = flow.value) {
     );
     if (s.jobId !== f.jobId) throw Error("invalid_response");
     if (!owned(f) || !authority(f.context)) return;
+    if (s.status !== "succeeded") output.value = "";
     f.status = s;
     f.unknown = false;
     publish(f);
     if (valid(f.context, e)) schedule(f);
   } catch (err) {
-    if (owned(f)) {
-      f.unknown = true;
-      publish(f);
-    }
+    unconfirmedJob(f);
     error(f.context, e, err, t.value.cancelUnknown);
   }
 }
@@ -746,7 +760,7 @@ defineExpose({ prepare, invalidateDraft });
         ><button
           v-if="flow.status?.status === 'succeeded' && !flow.retired"
           :disabled="!!pending"
-          @click="result(flow)"
+          v-on="{ click: readAnswer }"
         >
           {{ t.read }}
         </button></template

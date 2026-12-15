@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { harness, flush, click, set } from "./auth-static-harness.ts";
+import { localAIText } from "../src/local-ai-locales.ts";
 import { LOCAL_AI_MODEL } from "../src/local-ai-model.ts";
 const budget = {
   maxConcurrent: 1,
@@ -38,6 +39,10 @@ function setup(
     audit: [],
     runtime: { alpha: "stopped" },
   };
+  let fail = "";
+  function failRead(action: string) {
+    fail = action;
+  }
   let pendingExecute: Promise<void> | undefined;
   let admit!: () => void;
   function delayAdmission() {
@@ -126,6 +131,10 @@ function setup(
           ) => {
             calls.push({ action, body: structuredClone(body), context });
             dispatch?.();
+            if (action === fail) {
+              fail = "";
+              throw Error("controlled read interruption");
+            }
             if (action === "descriptor")
               return {
                 available: true,
@@ -222,7 +231,7 @@ function setup(
   }
   const v = h.mount("App.vue");
   t.after(() => v.app.unmount());
-  return { h, v, calls, state, pauseRefresh, delayAdmission, root: () => v.exposed.value.testState };
+  return { h, v, calls, state, failRead, pauseRefresh, delayAdmission, root: () => v.exposed.value.testState };
 }
 async function prepareSuggestion(t: test.TestContext) {
   const x = setup(t, { suggest: true });
@@ -274,6 +283,83 @@ async function prepareSuggestion(t: test.TestContext) {
     x.calls.filter((c) => c.action === name).length;
   return { x, app, proposal, original, approve, count };
 }
+for (const lost of ["status", "result"]) {
+  test(
+    "unconfirmed " +
+      lost +
+      " removes the answer and suggestion until explicit readback",
+    async (t) => {
+      const { x, proposal, original, count } = await prepareSuggestion(t);
+      const answer = () =>
+        x.h.nodes().some((n) => n.props.id === "local-ai-answer");
+      const read = () =>
+        x.h
+          .nodes()
+          .find((n) => n.type === "button" && n.text === localAIText.en.read)!;
+      assert.ok(answer());
+      x.failRead(lost);
+      await click(lost === "status" ? x.h.id("local-ai-check") : read());
+      await flush();
+      assert.ok(!answer() && !proposal());
+      assert.ok(x.h.nodes().some((n) => n.text === localAIText.en.unknown));
+      await click(original);
+      await flush();
+      assert.equal(count("service-preview"), 0);
+      assert.equal(count("service-execute"), 0);
+      assert.equal(count("result"), lost === "status" ? 1 : 2);
+      await click(x.h.id("local-ai-check"));
+      await flush();
+      assert.ok(!answer() && !proposal(), "a status read cannot restore text");
+      assert.equal(count("result"), lost === "status" ? 1 : 2);
+      await click(read());
+      await flush();
+      assert.ok(answer() && proposal());
+      assert.ok(
+        !x.h.nodes().some((n) => n.text === localAIText.en.requestFailed),
+      );
+      assert.equal(count("preview"), 1);
+      assert.equal(count("execute"), 1);
+      assert.equal(count("cancel"), 0);
+      assert.equal(count("result"), lost === "status" ? 2 : 3);
+      for (const item of x.calls.filter((c) =>
+        ["status", "result"].includes(c.action),
+      ))
+        assert.deepEqual(item.body, { jobId: "d".repeat(48) });
+    },
+  );
+}
+test("unconfirmed result is not recoverable by a replacement session", async (t) => {
+  const { x, app, proposal, original, count } = await prepareSuggestion(t);
+  x.failRead("status");
+  await click(x.h.id("local-ai-check"));
+  await flush();
+  const read = x.h
+    .nodes()
+    .find((n) => n.type === "button" && n.text === localAIText.en.read)!;
+  assert.ok(read);
+  app.state.value.sessionStamp = "4".repeat(64);
+  await flush();
+  await click(read);
+  await click(original);
+  await flush();
+  assert.ok(!proposal());
+  assert.ok(
+    !x.h
+      .nodes()
+      .some((n) =>
+        [
+          "local-ai-answer",
+          "local-ai-check",
+          "local-ai-original-input",
+          "local-ai-recover",
+        ].includes(n.props.id),
+      ),
+  );
+  assert.equal(count("result"), 1);
+  assert.equal(count("execute"), 1);
+  assert.equal(count("service-preview"), 0);
+  assert.equal(count("cancel"), 0);
+});
 test("manual service suggestion survives a temporary write hold without authorizing a change", async (t) => {
   const { x, app, proposal, original, approve, count } =
     await prepareSuggestion(t);
