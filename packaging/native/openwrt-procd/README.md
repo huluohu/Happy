@@ -889,6 +889,31 @@ python3 -B packaging/native/openwrt-procd/build-signed-ipk-feed.py --verify-reta
 此命令不查询设备、不推断 opkg 实际选包、不安装或回滚，也不生成 APK 专用的 Q1。
 缺少原签名索引、原件或审批依据时，不能只凭包名或版本号替代。
 
+### 24.10.8 固件重启后，核对 IPK 缺席与保留配置
+
+仅用于已独立确认的官方 24.10.8（`r29233-443ec4032a`）、默认 opkg 根目的地，
+无另设的安装位置。固件维护前，除两盘冷备份外，另存已核验的 IPK、对应签名索引、
+独立信任的公钥，以及 `/etc/config/happy` 和 `/etc/config/fstab` 各自批准过的文件和
+SHA-256。不能从重启后的文件反算批准值，也不能使用 25.12 的 APK 核验结果。
+
+固件重启后，重装前在独占维护窗口运行。x86/64 用 `linux-amd64`，armsr/armv8 用
+`linux-arm64`，需有可信的 stat、timeout 和 sha256sum：
+
+```sh
+sh ./check-installed-ipk.sh --after-sysupgrade-ipk "$TARGET" "$SAVED_HAPPY_SHA256" "$SAVED_FSTAB_SHA256" &&
+  sh ./check-boot-registration.sh --after-removal
+```
+
+第一步不运行 opkg。它在两次查询 procd 空登记前后，读取根库 status，核对原厂
+base-files、opkg 和 procd 记录，确认未见 Happy 记录、包元数据及四个标准程序文件，
+并逐次比对保存的两份配置摘要。第二步单独查启动别名。不支持改过底包的镜像。
+有包记录（包括卸载后残留记录）、冲突文件、缺项或结果变化时停止核对，不能当成
+全新安装。若包仍在，改走下节已安装核验。
+
+两步通过也不代表 UCI 已生效、进程已退出、两盘已正确挂载、原管理员身份或 TLS 可用，
+更不是重装许可。不要重新初始化。先核对两盘 UUID、原用户及权限、备份和停用状态；
+另行获准重装时核验留存 IPK 和原签名索引，保留原配置，随后按下节复核安装及停用副本。
+
 ### 在设备上核对已安装的 IPK
 
 适用于官方 OpenWrt 24.10.8（`r29233-443ec4032a`）默认根目的地。先在独占维护窗口

@@ -16,8 +16,13 @@ uuid() {
         }
         END {exit !(NR==1 && ok)}'
 }
-plan=
-if [ "$#" = 10 ] || [ "$#" = 11 ]; then
+plan= firmware=no
+if [ "${1:-}" = --after-sysupgrade-ipk ]; then
+    [ "$#" = 4 ] || refuse 'expected --after-sysupgrade-ipk TARGET SAVED_HAPPY_SHA256 SAVED_FSTAB_SHA256'
+    firmware=yes
+    [ "$3" != "$4" ] || refuse 'separate saved approvals required'
+    shift
+elif [ "$#" = 10 ] || [ "$#" = 11 ]; then
     [ "$7" = --disabled-https ] || refuse 'expected --disabled-https after the package approvals'
     config_pin=$8
     port=$9
@@ -37,21 +42,27 @@ if [ "$#" = 10 ] || [ "$#" = 11 ]; then
     fi
     set -- "$1" "$2" "$3" "$4" "$5" "$6"
 fi
-[ "$#" -eq 6 ] || refuse 'expected TARGET VERSION ELF_SHA256 INIT_SHA256 READER_SHA256 MANIFEST_SHA256'
+[ "$firmware" = yes ] || [ "$#" -eq 6 ] || refuse 'expected TARGET VERSION ELF_SHA256 INIT_SHA256 READER_SHA256 MANIFEST_SHA256'
 [ "$(id -u)" = 0 ] || refuse 'run as the authorized administrator'
 target=$1
-version=$2
-shift 2
+shift
+version=
+if [ "$firmware" = no ]; then
+    version=$1
+    shift
+fi
 case "$target" in
     linux-amd64) board=x86/64; arch=x86_64; machine=x86_64 ;;
     linux-arm64) board=armsr/armv8; arch=aarch64_generic; machine=aarch64 ;;
     *) refuse 'unsupported target' ;;
 esac
-case "$version" in ''|*[!0-9.r-]*) refuse 'invalid version' ;; esac
-printf '%s\n' "$version" | awk -F '[.r-]' '
-    NF!=5 || $4!="" || $0!~/^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$/ {exit 1}
-    {for (i=1;i<=5;i++) if (length($i)>6 || $i~/^0[0-9]/) exit 1}
-' || refuse 'invalid version'
+if [ "$firmware" = no ]; then
+    case "$version" in ''|*[!0-9.r-]*) refuse 'invalid version' ;; esac
+    printf '%s\n' "$version" | awk -F '[.r-]' '
+        NF!=5 || $4!="" || $0!~/^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$/ {exit 1}
+        {for (i=1;i<=5;i++) if (length($i)>6 || $i~/^0[0-9]/) exit 1}
+    ' || refuse 'invalid version'
+fi
 for pin do
     case "$pin" in *[!0-9a-f]*) refuse 'invalid file approval' ;; esac
     [ "${#pin}" -eq 64 ] || refuse 'invalid file approval'
@@ -79,6 +90,48 @@ root_config() {
         $0=="dest ram /tmp" || $0=="lists_dir ext /var/opkg-lists" || $0=="option overlay_root /overlay" {next}
         NF && $1!~/^#/ {bad=1}
         END {exit (bad || root!=1 || trust!=1)}'
+}
+
+# The two stock 24.10.8 target manifests agree on these three anchors.
+# Require complete stanzas, including for unrelated packages. In particular,
+# a residual config-files or partially removed happy record is NOT absence.
+stock_without_happy() {
+    awk -v arch="$arch" '
+        BEGIN {
+            pin["opkg"]="2024.10.16~38eccbb1-r1"
+            pin["base-files"]="1674~443ec4032a"
+            pin["procd"]="2026.03.14~c59f2d80-r1"
+        }
+        /^$/ {
+            if (p!="" && (v!=1 || a!=1 || s!=1)) bad=1
+            p=""; v=a=s=0; next
+        }
+        p=="" {
+            if ($0!~/^Package: [A-Za-z0-9+._-]+$/) bad=1
+            p=tolower($2)
+            if (p=="happy" || seen[p]++ || (p in pin && p!=$2)) bad=1
+            next
+        }
+        {
+            key=tolower($0)
+            if (key~/^[[:space:]]*package[[:space:]]*:/) bad=1
+            if (key~/^[[:space:]]*version[[:space:]]*:/) {
+                if ($0!~/^Version: [^[:space:]]+$/ || (p in pin && $2!=pin[p])) bad=1
+                v++
+            }
+            if (key~/^[[:space:]]*architecture[[:space:]]*:/) {
+                if ($0!="Architecture: " arch && (p in pin || $0!="Architecture: all")) bad=1
+                a++
+            }
+            if (key~/^[[:space:]]*status[[:space:]]*:/) {
+                if ($0!~/^Status: install (user|ok|hold) installed$/ || (p in pin && $3=="hold")) bad=1
+                s++
+            }
+        }
+        END {
+            for (k in pin) if (seen[k]!=1) bad=1
+            exit (bad || p!="")
+        }'
 }
 
 installed() {
@@ -135,18 +188,32 @@ inspect() (
     file="$base$1"
     [ -f "$file" ] && [ ! -L "$file" ] || exit 1
     before=$(stat -c "$fmt" "$file") || exit 1
-    case "$before" in "0:0:$2:1:"*) ;; *) exit 1 ;; esac
+    case "$before" in
+        "0:0:$2:1:"*) ;;
+        0:0:600:1:*) case "$1" in etc/config/happy|etc/config/fstab) ;; *) exit 1 ;; esac ;;
+        *) exit 1 ;;
+    esac
     bytes=${before##*:}
     [ "$bytes" -gt 0 ] && [ "$bytes" -le "$3" ] || exit 1
     exec 3<"$file"
     [ "$(stat -Lc "$fmt" /proc/self/fd/3)" = "$before" ] || exit 1
+    if [ "$firmware" = yes ]; then
+        stamp=$(sha256sum /proc/self/fd/3) || exit 1
+        case "$1" in
+            etc/openwrt_release|etc/opkg.conf|usr/lib/opkg/status)
+                clean=$(tr -d '\000\r' < /proc/self/fd/3 | sha256sum) || exit 1
+                [ "${stamp%% *}" = "${clean%% *}" ] || exit 1 ;;
+        esac
+    fi
     if [ "$1" = usr/sbin/happy ]; then
         [ "$bytes" -ge 64 ] && elf_target || exit 1
     fi
     case "$1" in
         etc/openwrt_release) release <&3 || exit 1 ;;
         etc/opkg.conf) root_config <&3 || exit 1 ;;
-        usr/lib/opkg/status) installed <&3 || exit 1 ;;
+        usr/lib/opkg/status)
+            if [ "$firmware" = yes ]; then stock_without_happy <&3 || exit 1
+            else installed <&3 || exit 1; fi ;;
         bin/opkg) [ -x "$file" ] || exit 1 ;;
         *)
             hash=$(sha256sum <&3) || exit 1
@@ -154,6 +221,10 @@ inspect() (
     esac
     [ "$(stat -Lc "$fmt" /proc/self/fd/3)" = "$before" ] &&
         [ ! -L "$file" ] && [ "$(stat -c "$fmt" "$file")" = "$before" ] || exit 1
+    if [ "$firmware" = yes ]; then
+        again=$(sha256sum /proc/self/fd/3) && [ "$again" = "$stamp" ] || exit 1
+        printf '%s\n' "$stamp"
+    fi
     printf '%s\n' "$before"
 )
 
@@ -191,10 +262,30 @@ idle() {
         [ ! -e "${base}var/lock/opkg.lock" ] && [ ! -L "${base}var/lock/opkg.lock" ]
 }
 
+absent() {
+    [ ! -e "$1" ] && [ ! -L "$1" ]
+}
+
+# Empty parents may not exist after a firmware replacement. Do not follow
+# a link to another tree or infer absence through an inaccessible parent.
+missing_file() (
+    path=$base
+    for part do
+        path=$path$part
+        absent "$path" && exit 0
+        [ ! -L "$path" ] && [ -d "$path" ] || exit 1
+        row=$(stat -c "$fmt" "$path") || exit 1
+        case "$row" in 0:0:755:*|0:0:555:*|0:0:700:*) printf '%s\n' "$row" ;; *) exit 1 ;; esac
+        path=$path/
+    done
+    exit 1
+)
+
 snapshot() (
     idle && [ "$(uname -m)" = "$machine" ] || exit 1
-    for d in '' bin etc etc/init.d usr usr/sbin usr/lib usr/lib/opkg usr/libexec usr/libexec/happy \
-             usr/share usr/share/doc usr/share/doc/happy; do
+    dirs='usr/libexec usr/libexec/happy usr/share usr/share/doc usr/share/doc/happy'
+    if [ "$firmware" = yes ]; then dirs='etc/config usr/lib/opkg/info'; fi
+    for d in '' bin etc etc/init.d usr usr/sbin usr/lib usr/lib/opkg $dirs; do
         [ -d "$base$d" ] && [ ! -L "$base$d" ] || exit 1
         row=$(stat -c "$fmt" "$base$d") || exit 1
         case "$row" in 0:0:755:*|0:0:555:*|0:0:700:*) printf '%s\n' "$row" ;; *) exit 1 ;; esac
@@ -203,6 +294,17 @@ snapshot() (
     inspect bin/opkg 755 4194304 || exit 1
     inspect etc/opkg.conf 644 65536 || exit 1
     inspect usr/lib/opkg/status 644 16777216 || exit 1
+    if [ "$firmware" = yes ]; then
+        absent "${base}usr/sbin/happy" && absent "${base}etc/init.d/happy" &&
+            missing_file usr libexec happy openwrt-split-uci.uc &&
+            missing_file usr share doc happy manifest.json || exit 1
+        for f in "${base}usr/lib/opkg/info/happy".* "${base}etc/config/happy"[-.]* "${base}etc/config/fstab"[-.]*; do
+            absent "$f" || exit 1
+        done
+        inspect etc/config/happy 644 1048576 "$1" && inspect etc/config/fstab 644 1048576 "$2" &&
+            idle || exit 1
+        exit 0
+    fi
     inspect usr/sbin/happy 755 67108864 "$1" || exit 1
     inspect etc/init.d/happy 755 20480 "$2" || exit 1
     inspect usr/libexec/happy/openwrt-split-uci.uc 644 8192 "$3" || exit 1
@@ -224,6 +326,10 @@ last=$(snapshot "$@") && [ "$first" = "$last" ] && clear_registration ||
 # The last procd query may have waited while the package or disabled
 # configuration changed. Do not report its pre-query state as current.
 final=$(snapshot "$@") && [ "$first" = "$final" ] || refuse 'installation changed during final observation'
+if [ "$firmware" = yes ]; then
+    printf 'OpenWrt 24.10.8 %s: No Happy IPK record, standard package files or procd registration observed; saved Happy and fstab bytes match. Check boot aliases separately; do not initialize. No disk, account, TLS, process or reinstallation approval implied.\n' "$arch"
+    exit 0
+fi
 if [ -n "$plan" ]; then
     printf '%s\n' 'Approved disabled HTTPS copy and UCI layout match; no disk, TLS or state compatibility check.'
 fi

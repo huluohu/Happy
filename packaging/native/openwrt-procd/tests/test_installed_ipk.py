@@ -14,7 +14,7 @@ PROFILES = (("linux-amd64", "x86/64", "x86_64", "x86_64"),
 
 
 class InstalledIPK(unittest.TestCase):
-    def check(self, profile, fault="", layout="", init_size=0):
+    def check(self, profile, fault="", layout="", init_size=0, firmware=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         target, board, arch, machine = profile
 
@@ -148,6 +148,53 @@ exit {1 if fault == "pending" else 0}
             argv[2] = "../arbitrary"
         elif fault == "bad-version":
             argv[1] = "1.2.3-r4\n"
+        if firmware:
+            for name in FILES:
+                if fault != name:
+                    (root/name).unlink()
+            if fault == "empty-parents":
+                (root/"usr/libexec/happy").rmdir()
+                (root/"usr/libexec").rmdir()
+                (root/"usr/share/doc/happy").rmdir()
+                (root/"usr/share/doc").rmdir()
+            (root/"usr/lib/opkg/info").mkdir(parents=True)
+            if fault == "metadata":
+                put("usr/lib/opkg/info/happy.list", b"old")
+            if fault == "helper-link":
+                (root/"usr/libexec/happy").rmdir()
+                (root/"usr/libexec/happy").symlink_to("missing")
+            argv = ["--after-sysupgrade-ipk", argv[0]]
+            for key, mode in (("happy", 0o600), ("fstab", 0o644)):
+                raw = f"private-value-{key}\n".encode()
+                if fault != "missing-"+key:
+                    put("etc/config/"+key, raw, mode)
+                argv.append(hashlib.sha256(raw).hexdigest())
+            if fault == "same-pin":
+                argv[3] = argv[2]
+            if fault == "wrong-pin":
+                argv[2] = "0"*64
+            if fault == "no-pin":
+                argv.pop()
+            if fault == "pending":
+                put("etc/config/happy-opkg", b"conflict")
+            if fault == "pending-new":
+                put("etc/config/fstab.opkg-new", b"conflict")
+            manager = manager.replace("fixture", "2024.10.16~38eccbb1-r1")
+            for name, ver in (("base-files", "1674~443ec4032a"), ("procd", "2026.03.14~c59f2d80-r1")):
+                if fault != name:
+                    manager += f"Package: {name}\nVersion: {ver}\nStatus: install ok installed\nArchitecture: {arch}\n\n"
+            manager += "Package: common\nVersion: 1-r1\nStatus: install ok installed\nArchitecture: all\n\n"
+            if fault == "wrong-anchor":
+                manager = manager.replace("~443ec4032a", "~443ec4032b")
+            if fault == "duplicate-anchor":
+                manager *= 2
+            if fault == "embedded-nul":
+                manager = manager.replace("1-r1", "1-r1\x00", 1)
+            if fault == "anchor-arch":
+                manager = manager.replace("Architecture: "+arch, "Architecture: all", 1)
+            status = {"present": status, "removed": status.replace("install user installed", "deinstall ok config-files"),
+                      "case": status.replace("happy", "Happy"), "ambiguous": "Package:happy\n\n",
+                      "truncated": "Package: rest\n", "nul": "Package: other\x00hidden\n\n"}.get(fault, "")
         put("usr/lib/opkg/status", (manager + status).encode())
         (root / "var/lock").mkdir(exist_ok=True, parents=True)
         for directory in root.rglob("*"):
@@ -170,6 +217,7 @@ timeout() {
         case "$FAULT" in
             final-elf) printf changed >"$FIXTURE/usr/sbin/happy";;
             final-manager) printf changed >"$FIXTURE/usr/lib/opkg/status";;
+            final-fstab) printf changed >"$FIXTURE/etc/config/fstab";;
             final-config) printf changed >"$FIXTURE/etc/config/happy";;
         esac
     fi
@@ -188,15 +236,20 @@ sleep() {
         got = subprocess.run(["/bin/sh", "-c", script, "fixture", *argv], capture_output=True,
                              env={"FIXTURE": str(root), "MACHINE": machine, "FAULT": fault}, timeout=8)
         self.assertNotIn(b"private-value", got.stdout + got.stderr)
-        if not fault or fault.startswith("final-"):
+        success = not fault or fault == "empty-parents"
+        if success or fault.startswith("final-"):
             self.assertEqual(trace.read_bytes(), b"qq")
-        if fault:
+        if not success:
             self.assertEqual(got.returncode, 1, got)
             self.assertEqual(got.stdout, b"")
         else:
             self.assertEqual(got.returncode, 0, got)
             self.assertIn(arch.encode(), got.stdout)
-            self.assertIn(version.encode(), got.stdout)
+            if firmware:
+                self.assertIn(b"No Happy IPK", got.stdout)
+                self.assertIn(b"do not initialize", got.stdout)
+            else:
+                self.assertIn(version.encode(), got.stdout)
             self.assertEqual(b"disabled HTTPS" in got.stdout, bool(layout))
 
     def test_init_bound(self):
@@ -237,3 +290,16 @@ sleep() {
                       "late-config", "bad-port", "registered"):
             with self.subTest(fault=fault):
                 self.check(PROFILES[1], fault, "split")
+
+    def test_stock_ipk_after_firmware_reboot(self):
+        for profile in PROFILES:
+            for fault in ("", "empty-parents", "removed", "present", "wrong-target", "final-fstab"):
+                with self.subTest(profile=profile, fault=fault):
+                    self.check(profile, fault, firmware=True)
+        for fault in ("case", "ambiguous", "truncated", "nul", "embedded-nul", "anchor-arch", "manager", "base-files", "procd",
+                      "duplicate-anchor", "wrong-anchor", "metadata", "helper-link", "pending", "pending-new",
+                      "missing-happy", "missing-fstab", "same-pin", "wrong-pin", "no-pin", "late-config",
+                      "late-lock", "late-manager", "final-manager", "final-config", "no-opkg", "no-trust",
+                      "kernel", "release", "unknown", "registered", *FILES):
+            with self.subTest(fault=fault):
+                self.check(PROFILES[0], fault, firmware=True)
