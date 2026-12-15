@@ -509,7 +509,10 @@ class Project(unittest.TestCase):
     def test_explicit_approval_routes_only_enrolled_state_to_fixed_launch(self):
         self.check_launch(None)
 
-    def check_launch(self, external):
+    def test_pending_folder_enrollment_prevents_start_before_probes(self):
+        self.check_launch(None, pending=True)
+
+    def check_launch(self, external, *, pending=False):
         self.stage(*self.args)
         target = self.out / "Happy/app"
         roles = {"target": target}
@@ -571,6 +574,18 @@ class Project(unittest.TestCase):
             preflight = modules["installer-input-preflight"]
             mount_id = preflight.fd_mount_id
             probe.return_value.stdout = json.dumps(report).encode()
+            if pending:
+                marker = state / ".folders-enrollment-interrupted"
+                marker.mkdir(mode=0o700)
+                for action in ("check-config", "start"):
+                    with self.subTest(action=action), self.assertRaisesRegex(ValueError, "unfinished folder enrollment"):
+                        main(action)
+                launch.assert_not_called()
+                probe.assert_not_called()
+                self.assertTrue(marker.is_dir())
+                self.assertEqual(main("stop"), 0)
+                return
+
             def nested(fd):
                 return b"other-mount" if os.path.samestat(os.fstat(fd), member.stat()) else mount_id(fd)
 

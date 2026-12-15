@@ -154,7 +154,12 @@ def read_media_selection(held, edges, preflight, app, uid, gid, inputs):
     private_mount(preflight, edges[-1], inputs)
     parent = os.fstat(edges[-1][0])
     preflight.need((parent.st_dev, parent.st_ino) == (app["dev"], app["ino"]), "application root changed")
-    if name not in os.listdir(state):
+    # A staged folder enrollment is unresolved even alongside a final
+    # registration. Do not follow, promote or remove any staging entry.
+    names = os.listdir(state)
+    preflight.need(not any(entry.startswith(".folders-enrollment-") for entry in names),
+                   "unfinished folder enrollment")
+    if name not in names:
         return None
     fd = preflight.held_path(held, data + (name,), uid, edges, regular=True)
     private_mount(preflight, edges[-2], inputs)

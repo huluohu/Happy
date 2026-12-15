@@ -41,6 +41,29 @@ class VerifyLaunch(unittest.TestCase):
             yield setup, main, args, app, cfg, files
             process.assert_not_called()
 
+    def test_pending_folder_enrollment_blocks_approval_but_not_revocation(self):
+        with self.installed() as (setup, main, args, app, cfg, files):
+            state = app / "state"
+            state.mkdir(mode=0o700)
+            registration = state / "file-folders-enrolled-v1.json"
+            raw = json.dumps({"store": "fs-" + "a" * 32, "owner": "b" * 64, "epoch": "c" * 64},
+                             separators=(",", ":")).encode()
+            registration.write_bytes(raw)
+            registration.chmod(0o600)
+            with patch.dict(setup.__globals__, confirm=lambda _: True):
+                self.assertTrue(setup("approve", *args)["enabled"])
+                marker = state / ".folders-enrollment-interrupted"
+                marker.symlink_to(state / "absent")
+                self.assertEqual(main("stop"), 0)
+                self.assertFalse(setup("revoke", *args)["enabled"])
+            with patch.dict(setup.__globals__, confirm=lambda _: self.fail("unexpected prompt")):
+                for action in ("preview", "approve"):
+                    with self.subTest(action=action), self.assertRaisesRegex(ValueError, "unfinished folder enrollment"):
+                        setup(action, *args)
+            self.assertTrue(marker.is_symlink())
+            self.assertEqual(registration.read_bytes(), raw)
+            self.assertEqual(list(files.iterdir()), [])
+
     def test_new_approval_needs_complete_version_one_platform_controls(self):
         with self.installed() as (setup, main, args, app, cfg, files):
             lock = Path(args[1])
