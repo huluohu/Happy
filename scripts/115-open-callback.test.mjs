@@ -377,7 +377,7 @@ for(const mode of ["fresh","device","wrong","missing","hidden","replaced","lost"
       }
       if(!url.startsWith(prefix))return result({available:false});
       const action=url.slice(prefix.length);
-      if(action==="schedule/status"&&init.method!=="POST")return result({state:"idle",active:false});
+      if(action==="schedule/status"&&init.method!=="POST")return result({state:"idle",active:false,rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0});
       calls.push(action);
       if(action==="status"){
         if(status===null)return new Promise(resolve=>{release=resolve;});
@@ -388,7 +388,7 @@ for(const mode of ["fresh","device","wrong","missing","hidden","replaced","lost"
         starts.push(JSON.parse(init.body));
         if(mode==="failure")throw Error();
         if(mode==="denied")return result({code:"official115_review_changed"},409);
-        return result({state:"waiting",active:true});
+        return result({state:"waiting",active:true,rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0,source:"0",destination:"library",official115Job:"f".repeat(48),official115ReadRevision:revision});
       }
       throw Error("unexpected action");
     };
@@ -435,7 +435,7 @@ for(const mode of ["fresh","device","wrong","missing","hidden","replaced","lost"
       return;
     }
     assert.deepEqual(calls,["status","schedule/start"]);
-    assert.deepEqual(starts,[{sourceFolder:"0",confirm:true,readRevision:revision,destination:{parent:"root",parentRevision:5,version:6,generation:7}}]);
+    assert.deepEqual(starts,[{sourceFolder:"0",confirm:true,readRevision:revision,previousJob:"idle",destination:{parent:"root",parentRevision:5,version:6,generation:7}}]);
     if(mode==="failure")assert.equal(feedback.textContent,"official115StartUnknown");
     if(mode==="denied")assert.equal(feedback.textContent,"official115ReviewChanged");
   });
@@ -450,8 +450,8 @@ for(const mode of ["start","stop","lost-start","lost-stop","expired-poll","hidde
     const prefix="/api/cloud-storage/115-open/";
     const starting=["start","lost-start","expired-poll","cancelled","active-between"].includes(mode);
     const idle={state:"idle",active:false,rounds:0,copied:0,kept:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0,skipped:0};
-    const active={...idle,source:"0",destination:"library",state:"waiting",active:true};
-    const stopped={...active,state:"stopped",active:false,rounds:1,copied:1};
+    const active={...idle,source:"0",destination:"library",state:"waiting",active:true,official115Job:"f".repeat(48),official115ReadRevision:original.official115ReadRevision};
+    const stopped={...active,state:"stopped",active:false,rounds:1,copied:1,totalCopied:1};
     const before=starting?idle:active;
     const calls=[],polls=[];
     let release,status=before,hold=false,finish;
@@ -539,7 +539,7 @@ for(const mode of ["start","stop","lost-start","lost-stop","expired-poll","hidde
       return;
     }
     assert.equal(receipt.dataset.state,status.state);
-    assert.equal(stop.hidden,!starting);
+    assert.equal(stop.hidden,!starting||mode==="lost-start");
     assert.equal(choose.hidden,starting);
     assert.deepEqual(calls,["status","schedule/status","schedule/status",...(starting?["status","schedule/start"]:["schedule/stop"]),"schedule/status"]);
   });
@@ -650,5 +650,85 @@ for (const mode of ["valid","device","pre-replaced","post-replaced","post-folder
       assert.equal(posted.length,pre?1:2);
       assert.deepEqual(posted.at(-1),{folder,readRevision:"b".repeat(64),selected:file});
     }
+  });
+}
+
+for(const device of [false,true])for(const mode of ["swap","same","lost","malformed","cross","retired","bad-status","stop"]){
+  test("115 job receipt "+(device?"device ":"callback ")+mode,async()=>{
+    const body=new Element("body"),root=new Element("main"),feedback=new Element("p");
+    body.append(root);body.append(feedback);
+    const page={body,hidden:false,createElement:tag=>new Element(tag),getElementById:id=>id==="workspace"?root:feedback};
+    const revision="c".repeat(64),job="a".repeat(48),other="b".repeat(48);
+    const auth={available:true,connected:true,authorized:true,folder:"0",official115ReadRevision:revision};
+    if(device)auth.official115Device=true;
+    const idle={active:false,state:"idle",rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0};
+    const active={...idle,active:true,state:"waiting",source:"0",destination:"library",official115Job:job,official115ReadRevision:revision};
+    const issue={...active,state:"check-local",active:false,rounds:3,totalCopied:5};
+    const polls=[],posts=[],gets=[];
+    let status=idle;
+    const fetch=async(url,init)=>{
+      if(url==="/api/state")return result({sessionStamp:"local"});
+      if(url==="/api/files/folders?parent=root")return result({current:{name:"library",id:"root",revision:5},version:6,generation:7,children:[]});
+      if(!url.startsWith("/api/cloud-storage/115-open/"))return result({available:false});
+      const action=url.slice("/api/cloud-storage/115-open/".length);
+      if(init.method!=="POST"){
+        gets.push(action);
+        if(action==="status")return result(auth);
+        if(action==="schedule/status")return result(status);
+      }else{
+        posts.push([action,JSON.parse(init.body)]);
+        if(action==="schedule/start"){
+          status=mode==="stop"?active:issue;
+          if(mode==="lost")throw Error("lost");
+          if(mode==="malformed")return result({...active,destination:"other"});
+          return result(active);
+        }
+        if(action==="schedule/stop"){status=issue;return result({stopped:true});}
+      }
+      throw Error("unexpected request");
+    };
+    await vm.runInNewContext(source,{document:page,window:{setInterval:fn=>polls.push(fn)},fetch,queueMicrotask,setTimeout,URL});
+    const poll=async()=>{for(const fn of polls)fn();await tick()};
+    await tick();
+    const pane=root.all().find(n=>n.id==="provider-115-open");
+    const get=key=>pane.querySelector("[data-schedule-"+key+"]");
+    await get("choose").click();
+    const launch=get("start");
+    if(mode==="swap"||mode==="bad-status"){
+      status=mode==="swap"?issue:{...issue,totalCopied:-1};
+      await poll();
+      await launch.click();
+      assert.equal(posts.length,0);
+      assert.ok(!launch.isConnected);
+      if(mode==="bad-status")assert.ok(get("choose").hidden);
+      return;
+    }
+    await launch.click();
+    assert.equal(posts[0][1].previousJob,"idle");
+    assert.equal(posts[0][1].readRevision,revision);
+    if(mode==="stop"){
+      await get("stop").click();
+      assert.deepEqual(posts[1],["schedule/stop",{job}]);
+      return;
+    }
+    assert.ok(get("receipt").textContent.includes(job));
+    assert.equal(get("receipt").dataset.totalCopied,"5");
+    if(mode==="cross"||mode==="same"||mode==="retired"){
+      await get("choose").click();
+      const stale=get("start");
+      if(mode==="cross")status={...issue,official115Job:other};
+      if(mode==="retired"){status={...issue};delete status.official115ReadRevision;}
+      await poll();
+      assert.equal(stale.isConnected,mode==="same");
+      if(mode!=="same")await stale.click();
+    }
+    const before=gets.length;
+    await get("refresh").click();
+    assert.deepEqual(gets.slice(before),["schedule/status"]);
+    assert.equal(posts.length,1);
+    const detail=get("verification").textContent;
+    if(mode==="lost"||mode==="malformed")assert.match(detail,/official115StartUnknown/);
+    else if(mode==="cross"||mode==="retired")assert.ok(detail.includes("baiduScheduledTaskNotVerified")&&detail.includes(job));
+    else assert.equal(detail,"");
   });
 }

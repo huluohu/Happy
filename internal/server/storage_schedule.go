@@ -103,6 +103,8 @@ type storageScheduleStatus struct {
 
 	CheckUploadName            string `json:"checkUploadName,omitempty"`
 	CheckUploadReceiptRevision string `json:"checkUploadReceiptRevision,omitempty"`
+	Official115Job             string `json:"official115Job,omitempty"`
+	Official115ReadRevision    string `json:"official115ReadRevision,omitempty"`
 	StopJob                    string `json:"stopJob,omitempty"`
 	PresetLocked               bool   `json:"presetLocked,omitempty"`
 	baiduPairProof             cloudstorage.BaiduFileDigest
@@ -269,14 +271,15 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			problem(w, 405, "method")
 			return
 		}
-		if isBaiduSchedule(provider) {
+		if isBaiduSchedule(provider) || provider == cloudstorage.Official115Provider {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		s.storageScheduleMu.Lock()
 		state := storageScheduleStatus{State: "idle"}
 		var original [32]byte
 		var receiptJob *storageScheduleJob
-		if j := s.storageSchedule; j != nil && j.owner.Session == p.Session && j.provider == provider {
+		if j := s.storageSchedule; j != nil && j.owner.Session == p.Session && j.provider == provider &&
+			(provider != cloudstorage.Official115Provider || sameBaiduScheduleOwner(j, p)) {
 			state = j.status
 			if isBaiduSchedule(provider) {
 				state.StopJob = baiduStopJob(j, p, provider)
@@ -298,6 +301,14 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			}
 		}
 		s.storageScheduleMu.Unlock()
+		if provider == cloudstorage.Official115Provider && state.Official115Job != "" {
+			// Keep counts visible to the original local owner after expiry,
+			// but don't return the approval selector to a replacement grant.
+			c := s.regionalStorage[provider]
+			if c == nil || c.Status(p.Session).Official115ReadRevision != state.Official115ReadRevision {
+				state.Official115ReadRevision = ""
+			}
+		}
 		// The worker discards its source at drain. Compare only the original
 		// lease fingerprint and never expose a stale action for a new grant,
 		// even if the textual directory path is identical.
@@ -327,11 +338,28 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			s.stopBaiduJob(w, r, p, provider)
 			return
 		}
-		var empty struct{}
-		if !decodeFrontendTLS(w, r, &empty) {
-			return
+		var reviewed string
+		if provider == cloudstorage.Official115Provider {
+			var stop struct {
+				Job *string `json:"job"`
+			}
+			if !decodeFrontendTLS(w, r, &stop) {
+				return
+			}
+			if stop.Job != nil {
+				if len(*stop.Job) != 48 {
+					problem(w, 400, "invalid_input")
+					return
+				}
+				reviewed = *stop.Job
+			}
+		} else {
+			var empty struct{}
+			if !decodeFrontendTLS(w, r, &empty) {
+				return
+			}
 		}
-		if !s.stopStorageSchedule(r.Context(), p.Session, provider) {
+		if !s.stopReviewedStorageSchedule(r.Context(), p, provider, reviewed) {
 			problem(w, 409, "cloud_storage_busy")
 			return
 		}
@@ -355,7 +383,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			return
 		}
 		var in storageScheduleInput
-		var read115Revision string
+		var read115Revision, previous115Job string
 		var accountReview string
 		var previous *storageScheduleJob
 		var ticket *baiduScheduledWriteReview
@@ -399,11 +427,19 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				Destination  cloudBatchTarget `json:"destination"`
 				Confirm      bool             `json:"confirm"`
 				ReadRevision string           `json:"readRevision"`
+				PreviousJob  *string          `json:"previousJob,omitempty"`
 			}
 			if !decodeFrontendTLS(w, r, &inbound) {
 				return
 			}
 			read115Revision = inbound.ReadRevision
+			if inbound.PreviousJob != nil {
+				previous115Job = *inbound.PreviousJob
+				if previous115Job != "idle" && len(previous115Job) != 48 {
+					problem(w, 400, "invalid_input")
+					return
+				}
+			}
 			in = storageScheduleInput{SourceFolder: inbound.SourceFolder, Destination: inbound.Destination, Confirm: inbound.Confirm}
 		} else if provider == "baidu" {
 			var inbound struct {
@@ -430,6 +466,13 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		var receiptRevision string
 		var receiptAccount cloudstorage.BaiduPairReceiptAccount
+		if provider == cloudstorage.Official115Provider {
+			var err error
+			if receiptRevision, err = readBaiduPairReceiptRevision(rand.Reader); err != nil {
+				problem(w, http.StatusServiceUnavailable, "files_storage_unavailable")
+				return
+			}
+		}
 		if provider == alipanPairSchedule {
 			var err error
 			if receiptRevision, err = readBaiduPairReceiptRevision(rand.Reader); err != nil {
@@ -711,6 +754,14 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 		}
+		// A complete run can appear between two inactive polls. Check the
+		// reviewed slot under the same lock as publication of the new run.
+		if provider == cloudstorage.Official115Provider && previous115Job != "" &&
+			previous115Job != official115Slot(s.storageSchedule, p) {
+			s.storageScheduleMu.Unlock()
+			problem(w, 409, "official115_review_changed")
+			return
+		}
 		// Disconnect may have revoked this lease after the earlier Active
 		// check but before the worker acquired the single admission slot.
 		if (isBaiduSchedule(provider) || provider == cloudstorage.Official115Provider) && source.Context().Err() != nil {
@@ -756,6 +807,10 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		j := &storageScheduleJob{provider: provider, owner: p, source: source, target: in.Destination, localName: dest, localParent: parent, cancel: cancel, done: make(chan struct{}),
 			status: storageScheduleStatus{Active: true, State: "waiting", Source: from, Target: into, WindowEnds: windowEnds}}
+		if provider == cloudstorage.Official115Provider {
+			j.status.Official115Job = receiptRevision
+			j.status.Official115ReadRevision = read115Revision
+		}
 		j.baiduGrantFingerprint = grantFingerprint
 		if provider == alipanPairSchedule {
 			j.alipanJobRevision = receiptRevision
@@ -839,10 +894,26 @@ func (s *Server) disconnectBaiduSchedule(ctx context.Context, p core.Principal, 
 	return true, drainBaiduRun(wait, before, run)
 }
 
+// Caller holds storageScheduleMu. IDs identify receipts, never authority.
+func official115Slot(j *storageScheduleJob, p core.Principal) string {
+	if !sameBaiduScheduleOwner(j, p) || j.provider != cloudstorage.Official115Provider {
+		return "idle"
+	}
+	return j.status.Official115Job
+}
+
 func (s *Server) stopStorageSchedule(ctx context.Context, session, provider string) bool {
+	return s.stopReviewedStorageSchedule(ctx, core.Principal{Session: session}, provider, "")
+}
+
+func (s *Server) stopReviewedStorageSchedule(ctx context.Context, p core.Principal, provider, reviewed string) bool {
 	s.storageScheduleMu.Lock()
 	j := s.storageSchedule
-	if j == nil || j.owner.Session != session || j.provider != provider || (!j.status.Active && provider != baiduPairSchedule) {
+	if reviewed != "" && (provider != cloudstorage.Official115Provider || len(reviewed) != 48 || official115Slot(j, p) != reviewed) {
+		s.storageScheduleMu.Unlock()
+		return false
+	}
+	if j == nil || j.owner.Session != p.Session || j.provider != provider || (!j.status.Active && provider != baiduPairSchedule) {
 		s.storageScheduleMu.Unlock()
 		return true
 	}
@@ -883,7 +954,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 			j.status.alipanProof = result.alipanProof
 			j.status.Copied, j.status.Kept, j.status.Skipped = result.Copied, result.Kept, result.Skipped
 			j.status.Uploaded, j.status.Imported = result.Uploaded, result.Imported
-			if j.provider == "baidu" {
+			if j.provider == "baidu" || j.provider == cloudstorage.Official115Provider {
 				j.status.TotalCopied += result.Copied
 			}
 			j.status.TotalUploaded += result.Uploaded
