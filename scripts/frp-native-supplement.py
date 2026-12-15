@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import io
+import json
 import os
 import stat
 import struct
@@ -103,19 +104,77 @@ def emit_payload(output, files, *, client_only=False):
             result.addfile(entry, io.BytesIO(raw))
 
 
+def payload_identity(path):
+    # Read only a private, single-link staging file, never an installed role.
+    directory = os.path.dirname(path)
+    if (not os.path.isabs(path) or os.path.realpath(path) != path or
+            os.path.basename(path) in ("", ".", "..")):
+        raise ValueError("noncanonical stage")
+    parent = os.lstat(directory)
+    info = os.lstat(path)
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or
+            stat.S_IMODE(parent.st_mode) != 0o700 or not stat.S_ISREG(info.st_mode) or
+            info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600 or
+            info.st_nlink != 1 or not 0 < info.st_size <= 65 << 20):
+        raise ValueError("unsafe stage")
+    return parent, info
+
+
+def check_payload(path, files, arch, client_only):
+    parent, before = payload_identity(path)
+    digest = hashlib.sha256()
+
+    def unchanged(info):
+        return os.path.samestat(before, info) and before.st_ctime_ns == info.st_ctime_ns
+
+    # Stream the canonical USTAR into a comparator. Never parse or extract
+    # the received tar, or accept extra members, padding or alternate modes.
+    class Compare:
+        def write(self, expected):
+            if source.read(len(expected)) != expected:
+                raise ValueError("payload differs")
+            digest.update(expected)
+            return len(expected)
+
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as source:
+        if not unchanged(os.fstat(fd)):
+            raise ValueError("stage replaced")
+        emit_payload(Compare(), files, client_only=client_only)
+        if source.read(1) or not unchanged(os.fstat(fd)):
+            raise ValueError("unexpected payload length or change")
+        again, after = payload_identity(path)
+        if not os.path.samestat(parent, again) or not unchanged(after):
+            raise ValueError("stage replaced")
+
+    archive, _, client, server = PINS[arch]
+    return {"arch": arch, "version": VERSION, "archiveSHA256": archive,
+            "frpcSHA256": client, "frpsSHA256": None if client_only else server,
+            "licenseSHA256": LICENSE_SHA256, "payloadSHA256": digest.hexdigest()}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--arch", choices=sorted(PINS), required=True)
     parser.add_argument("--archive", required=True, help="already obtained exact upstream release archive")
     parser.add_argument("--client-only", action="store_true",
                         help="include only frpc, its digest and license, after verifying both original binaries")
+    parser.add_argument("--check-payload", metavar="ABSOLUTE_TAR",
+                        help="compare an existing 0600 payload in a private 0700 directory, output JSON only")
     args = parser.parse_args(argv)
-    if sys.stdout.isatty():
+    if args.check_payload is None and sys.stdout.isatty():
         parser.error("redirect the verified payload to a staging artifact, not a terminal")
     try:
         files = checked_members(args.arch, read_archive(args.archive))
         # The client-only output uses the same fully authenticated archive.
-        emit_payload(sys.stdout.buffer, files, client_only=args.client_only)
+        if args.check_payload is not None:
+            receipt = check_payload(args.check_payload, files, args.arch, args.client_only)
+            raw = (json.dumps(receipt, sort_keys=True) + "\n").encode("ascii")
+            if sys.stdout.buffer.write(raw) != len(raw):
+                raise OSError
+            sys.stdout.buffer.flush()
+        else:
+            emit_payload(sys.stdout.buffer, files, client_only=args.client_only)
     except (OSError, ValueError, tarfile.TarError):
         print("native FRP supplement refused or output incomplete", file=sys.stderr)
         return 1

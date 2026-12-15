@@ -14,6 +14,49 @@
 
 管理接口只显示本机进程状态。端口已绑定不表示目标服务可用。
 
+## 普通 Linux 版：准备和核对原版 FRP 组件
+
+仅需在管理页配置访客、连接器和中继时，使用本节。无需上面的自动启动配置，
+也不要用下文的专用 STCP 辅助程序代替原版 `frpc` 和 `frps`。
+
+从可信的同版 Happy 源码目录运行。按主机架构选择已有的
+[FRP v0.72.0 官方 Linux 发布归档](https://github.com/fatedier/frp/releases/tag/v0.72.0)
+`frp_0.72.0_linux_amd64.tar.gz` 或 `frp_0.72.0_linux_arm64.tar.gz`，不要使用源码 ZIP。
+`ARCH` 取 `amd64` 或 `arm64`，`ARCHIVE` 指向原归档。
+`STAGE` 是可信私有目录下尚不存在的绝对路径，不能是安装位置或数据目录。
+
+```sh
+(
+  set -euC
+  umask 077
+  mkdir -- "${STAGE:?}"
+  python3 -IBS scripts/frp-native-supplement.py --arch "${ARCH:?}" \
+    --archive "${ARCHIVE:?}" > "$STAGE/frp-$ARCH.tar"
+)
+```
+
+命令成功后，在部署前用原归档进行只读核对。转交后，收件人也应使用可信脚本和
+同架构原归档重新检查。暂存目录须为自己的 0700 目录，tar 为自己的 0600 普通文件，
+不使用链接。不要把检查输出重定向到待检文件。
+
+```sh
+python3 -IBS scripts/frp-native-supplement.py --arch "${ARCH:?}" \
+  --archive "${ARCHIVE:?}" --check-payload "${STAGE:?}/frp-$ARCH.tar"
+```
+
+脚本核对固定归档、架构、两个程序和许可证，再逐字比对整个补充包。
+任一步失败都不要部署。成功时 JSON 列出版本、架构、归档、补充包、两程序及许可证
+的 SHA-256；这不是签名或运行许可。`--client-only` 只用于下文的单客户端包，
+生成和检查时须一致，此时 `frpsSHA256` 为 null。
+
+由管理员在全新目标上核对后按包内路径部署，不覆盖已有文件。两个程序
+`/usr/local/libexec/happy/frpc` 和 `/usr/local/libexec/happy/frps` 为 0755，各自的
+`.sha256` 及 `/usr/local/share/licenses/happy-frp/LICENSE` 为 0644。
+从 `/usr/local` 开始的目录和文件均须 root 持有、非链接且组及其他用户不可写。
+用非特权账号保留原本机 HTTPS、数据目录和本地账号设置启动 Happy，原所有者登录
+「FRP」分别审核、保存并手动启动所需角色。脚本不安装、不启动，检查通过不证明
+服务可达。停一个客户端不等于单独撤销旧共享中继中的一项。
+
 ## 可选：只撤销两项 STCP 服务中的一项
 
 这不是上面的 TCP 配置。Linux 普通版已包含受管 STCP 的所有者控制入口，默认关闭。
