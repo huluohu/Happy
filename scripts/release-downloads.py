@@ -191,19 +191,22 @@ def gather(identity, desktop, router, nas, output, publish, *, stcp=None):
             shutil.copyfile(folder/name, output/name)
             require(sha(output/name) == digest, "Asset changed during assembly")
             expected[name] = digest
+    # NAS flags state the support policy, not availability. Only the files field lists
+    # the actual downloads; an unapproved dry run can have no NAS packages.
     write(output/"release.json", dict(**identity, products=products, webDistSHA256=base["webDistSHA256"],
                                      files=expected, mode="release" if publish else "dry-run",
-                                     openwrtSigned=publish, nasSigned=False, dsmBuild=build, **optional))
+                                     openwrtSigned=publish, nasSigned=False, qnapFreshOnly=True, dsmBuild=build, **optional))
     (output/"SHA256SUMS.release").write_text(checksums(output, set(expected)|{"release.json"}), encoding="ascii")
     return sha(output/"SHA256SUMS.release")
 
 
-def sealed(identity, folder, pin, *, stcp=False):
+def sealed(identity, folder, pin, *, stcp=False, with_build=False):
     # The seal is the output of the read-only job, never a value supplied by the downloaded set.
     require(sha(folder/"SHA256SUMS.release") == pin, "Release seal changed")
     manifest = record(folder/"release.json")
     require(manifest["mode"] == "release" and manifest["openwrtSigned"] is True
-            and all(manifest[k] == identity[k] for k in identity), "Wrong source or dry run")
+            and manifest.get("nasSigned") is False and manifest.get("qnapFreshOnly") is True
+            and all(manifest[k] == identity[k] for k in identity), "Wrong source, release mode or NAS policy")
     expected = linux_names(identity["version"]) | router_names(identity["version"]) | nas_names(identity["version"], manifest["dsmBuild"]) | {"SHA256SUMS"}
     require(("stcp" in manifest) == stcp, "Changed STCP selection")
     if stcp:
@@ -216,7 +219,7 @@ def sealed(identity, folder, pin, *, stcp=False):
     require(all(files[n] == manifest["files"][n] for n in expected)
             and checksums(folder, expected|{"release.json"}).encode() == (folder/"SHA256SUMS.release").read_bytes(),
             "Sealed release contents differ")
-    return files
+    return (files, manifest["dsmBuild"]) if with_build else files
 
 def nas_groups(tag, build):
     require(type(build) is int and 0 < build < 2**31, "Invalid DSM build")
@@ -477,29 +480,55 @@ def distribution_links(tag, final):
     )
 
 
+def download_url(tag, name):
+    # Protected releases are restricted by remote_guard to this repository.
+    # Only supported numeric tags and sealed ASCII asset names are passed.
+    return f"https://github.com/huluohu/Happy/releases/download/{tag}/{name}"
+
+
+def nas_downloads(tag, build, files):
+    groups = nas_groups(tag, build)
+
+    def link(name):
+        require(name in files, "Missing sealed NAS download: "+name)
+        return f"[{name}]({download_url(tag,name)})"
+
+    return (
+        f"\n\n### NAS · {tag}\n\n"
+        "All NAS packages are unsigned. QNAP is for fresh installations only. "
+        "These downloads do not certify device compatibility or upgrades.\n\n"
+        "| Platform | x86-64 | ARM64 | Verification files |\n"
+        "| --- | --- | --- | --- |\n"
+        f"| Synology DSM 7 | {link(groups['dsm']['amd64'])} | {link(groups['dsm']['arm64'])} | {link('dsm-pair.json')} |\n"
+        f"| QNAP QTS | {link(groups['qnap']['amd64'])} | {link(groups['qnap']['arm64'])} | {link('qnap-pair.json')} |\n"
+        f"| fnOS | {link(groups['fnos']['amd64'])} | — | {link('fnos.json')} · {link('Happy.lock.json')} |\n\n"
+        f"Verify downloads against {link('SHA256SUMS.release')} for this tag. Release manifest: {link('release.json')}."
+    )
+
+
 def verify_remote(row, number, tag, body, files):
     require(row["id"] == number and row["name"] == "Happy "+tag and row["tag_name"] == tag and row["body"] == body
             and type(row["draft"]) is bool and row["prerelease"] is False and len(row["assets"]) == len(files)
             and all(a["state"] == "uploaded" for a in row["assets"])
+            and (row["draft"] or all(a.get("browser_download_url") == download_url(tag,a["name"])
+                                     for a in row["assets"]))
             and {a["name"]:a["digest"] for a in row["assets"]} == {n:"sha256:"+h for n,h in files.items()},
             "Remote release differs or incomplete. Inspect it manually; no overwrite or deletion.")
 
 
 def publish_assets(identity, folder, pin, number=None, *, stcp=False):
     require(os.environ.get("HAPPY_RELEASE_ENABLED") == "true", "Set HAPPY_RELEASE_ENABLED=true in happy-release")
-    files = sealed(identity, folder, pin, stcp=stcp)
+    files, build = sealed(identity, folder, pin, stcp=stcp, with_build=True)
     tag = identity["version"]
     links = distribution_links(tag, number is not None)
     repo = remote_guard(identity)
     releases = repo+"/releases"
     body = (f"Source: {identity['sourceCommit']}\nSHA256SUMS.release: {pin}\n"
             "Linux: portable + systemd. macOS: portable. OpenWrt: signed APK / signed IPK feed.\n"
-            "NAS: unsigned DSM SPK, fresh-only QNAP QPKG and x86 fnOS FPK; "
-            "no vendor signatures, upgrade or device compatibility claims.\n"
-            "Verify downloads with SHA256SUMS.release. Docker images are distributed separately.")
+            "Docker images are distributed separately.")
     if stcp:
         body += "\nOptional Linux managed-STCP helpers (amd64 and arm64): unsigned, not enabled by default."
-    body += links
+    body += nas_downloads(tag, build, files) + links
     if number is None:
         pages = json.loads(subprocess.check_output(["gh","api","--paginate","--slurp",releases+"?per_page=100"]))
         prior = [r for page in pages for r in page if r["tag_name"] == tag]

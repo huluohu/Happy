@@ -176,6 +176,46 @@ class RetryContract(unittest.TestCase):
                 self.assertFalse(accepted(**{key:bad}), (key,bad))
 
 
+class NasDownloads(unittest.TestCase):
+    def test_sealed_nas_cannot_be_relabelled_as_signed(self):
+        identity = dict(version="v3.1.0", sourceCommit="1"*40, sourceTree="2"*40)
+        tag = identity["version"]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = m["linux_names"](tag) | m["router_names"](tag) | m["nas_names"](tag, 41) | {"SHA256SUMS"}
+            for name in names:
+                (root/name).write_text(name)
+            manifest = dict(**identity, files={n:m["sha"](root/n) for n in names}, mode="release",
+                            openwrtSigned=True, dsmBuild=41)
+            for fields in (dict(qnapFreshOnly=True), dict(nasSigned=True,qnapFreshOnly=True),
+                           dict(nasSigned=0,qnapFreshOnly=True), dict(nasSigned=False),
+                           dict(nasSigned=False,qnapFreshOnly=False), dict(nasSigned=False,qnapFreshOnly=1),
+                           dict(nasSigned="false",qnapFreshOnly=True), dict(nasSigned=False,qnapFreshOnly="true")):
+                with self.subTest(fields=fields):
+                    (root/"release.json").write_text(json.dumps(manifest | fields))
+                    checks = root/"SHA256SUMS.release"
+                    checks.write_text(m["checksums"](root,names | {"release.json"}))
+                    with self.assertRaises(ValueError):
+                        m["sealed"](identity,root,m["sha"](checks))
+
+    def test_public_links_follow_same_asset_and_tag_not_draft_urls(self):
+        name, tag = "Happy-3.1.0-41-armv8.spk", "v3.1.0"
+        files = {name:"a"*64}
+        asset = dict(state="uploaded",name=name,digest="sha256:"+files[name])
+        row = dict(id=1,name="Happy "+tag,tag_name=tag,body="content",draft=True,prerelease=False,assets=[asset])
+        args = row, 1, tag, "content", files
+        m["verify_remote"](*args)
+        row["draft"] = False
+        expected = f"https://github.com/huluohu/Happy/releases/download/{tag}/{name}"
+        for wrong in (None,expected.replace(tag,"v3.1.1"),expected.replace("armv8","x86_64"),
+                      expected.replace("huluohu","other"),expected+"?temporary=true"):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                asset["browser_download_url"] = wrong
+                m["verify_remote"](*args)
+        asset["browser_download_url"] = expected
+        m["verify_remote"](*args)
+
+
 class QnapTransport(unittest.TestCase):
     # Tests use only private inert files. No service, installer or payload runs.
     def setUp(self):
@@ -507,6 +547,9 @@ class Release(unittest.TestCase):
         files = m["sealed"](self.identity, self.out, seal)
         self.assertEqual(len(files),22)
         self.assertNotIn("nas-status.json",files)
+        manifest = m["record"](self.out/"release.json")
+        self.assertIs(manifest["nasSigned"], False)
+        self.assertIs(manifest["qnapFreshOnly"], True)
         self.assertIn("Happy-1.2.3-22-armv8.spk",files)
         self.assertNotIn("desktop.json",files)
         (self.out/"Happy_1.2.3_arm_64.qpkg").write_bytes(b"replacement")
@@ -655,6 +698,11 @@ class Release(unittest.TestCase):
         status = self.nas/"nas-status.json"
         status.write_text(json.dumps(dict(m["record"](status), artifacts={}, state="blocked")))
         seal = self.gather(False)
+        manifest = m["record"](self.out/"release.json")
+        self.assertIs(manifest["qnapFreshOnly"], True)
+        self.assertFalse(m["nas_names"](self.tag,22).intersection(manifest["files"]))
+        with self.assertRaises(ValueError):
+            m["nas_downloads"](self.tag,22,manifest["files"])
         with self.assertRaises(ValueError):
             m["sealed"](self.identity,self.out,seal)
 
@@ -723,7 +771,8 @@ class Release(unittest.TestCase):
                 state.update(data)
             return state
         def upload(repo, number, path):
-            state["assets"].append(dict(state="uploaded",name=path.name,digest="sha256:"+m["sha"](path)))
+            state["assets"].append(dict(state="uploaded",name=path.name,digest="sha256:"+m["sha"](path),
+                browser_download_url=f"https://github.com/huluohu/Happy/releases/download/{self.tag}/{path.name}"))
         def call(*args,**kwargs):
             return json.dumps([[state]] if state else []).encode()
         with patch("builtins.print"), patch.dict(ops, api=api, upload=upload, remote_guard=lambda identity:"repos/owned/test"), \
@@ -734,6 +783,10 @@ class Release(unittest.TestCase):
                 return m["publish_assets"](*args,*extra,stcp=selected)
             self.assertEqual(publish(),77)
             base = "https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.tag
+            for name in m["nas_names"](self.tag,22) | {"release.json", "SHA256SUMS.release"}:
+                url = f"https://github.com/huluohu/Happy/releases/download/{self.tag}/{name}"
+                self.assertEqual(state["body"].count("]("+url+")"), 1, name)
+            self.assertIn("All NAS packages are unsigned", state["body"])
             self.assertIn("docker pull docker.io/owned/happy@sha256:"+"a"*64, state["body"])
             for arch in ("x86_64", "aarch64_generic"):
                 self.assertIn(base+"/25.12/"+arch+"/packages.adb", state["body"])
