@@ -176,8 +176,114 @@ class RetryContract(unittest.TestCase):
                 self.assertFalse(accepted(**{key:bad}), (key,bad))
 
 
+class QnapTransport(unittest.TestCase):
+    # Tests use only private inert files. No service, installer or payload runs.
+    def setUp(self):
+        work = TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.tag = "v1.2.3"
+        self.identity = dict(version=self.tag, sourceCommit="1"*40, sourceTree="b"*40)
+        self.products = {}
+        self.folder = self.root/"download"
+        self.folder.mkdir()
+        self.receipt = self.folder/"qnap-pair.json"
+        self.files = {}
+        self.reviews = {}
+        self.directory = Path(__file__).resolve().parents[1]/"packaging/native/qnap"
+        self.pair = runpy.run_path(str(self.directory/"build-pair.py"))
+        self.qdk = self.pair["qdk"]
+
+    def inputs(self, deb=None):
+        fixture = runpy.run_path(str(self.directory/"tests/test_prepare_qdk_project.py"))["ProjectFixture"]
+        for target, arch in self.pair["prepare"]["TARGETS"].items():
+            f = fixture()
+            self.addCleanup(f.doCleanups)
+            f.setUp()
+            f.elf(self.qdk.MACHINES[target])
+            files = {n:m["sha"](f.stage/n) for n in self.qdk.LIMITS}
+            self.products[arch] = files["happy"]
+            proposal = dict(format=self.qdk.FORMAT, revision=self.identity["sourceCommit"],
+                            tree=self.identity["sourceTree"], qdkArch=target, version="1.2.3",
+                            minimumQTS="5.1.0", storage=self.qdk.STORAGE, files=files)
+            f.review.write_bytes(self.pair["native"].json_bytes(proposal))
+            pin = m["sha"](f.review)
+            self.reviews[target] = dict(proposal=proposal, sha256=pin)
+            path = self.folder/f"Happy_1.2.3_{target}.qpkg"
+            if deb is None:
+                path.write_bytes(path.name.encode())
+            else:
+                from types import SimpleNamespace
+                self.pair["builder"].build(SimpleNamespace(input=f.stage, review=f.review, review_sha256=pin,
+                                         qdk_deb=deb, qdk_arch=target, output=path))
+            self.files[arch] = path
+
+    def collect(self):
+        rows = [dict(platform="qnap", architecture=arch, qdkFormat="native-fresh-pair-v1",
+                     path="/absent/"+path.name, sha256=m["sha"](path)) for arch,path in self.files.items()]
+        self.receipt.write_text(json.dumps(dict(source=self.identity["sourceCommit"], tree=self.identity["sourceTree"],
+                                               binaries=self.products, artifacts=rows)))
+        # nas-status.json recursively sorts keys; original QDK input order is lost.
+        status = json.loads(json.dumps(dict(dsmBuild=1, reviews=dict(qnap=self.reviews)), sort_keys=True))
+        return m["check_nas"](self.identity, self.folder, self.products, {}, False, status)
+
+    def test_rejects_rehashed_placeholders(self):
+        self.inputs()
+        with self.assertRaisesRegex(ValueError, "QNAP"):
+            self.collect()
+
+    def test_guard_input_drift_stops_collection(self):
+        with patch.dict(ops, sha=lambda path: "0"*64), self.assertRaisesRegex(ValueError, "QNAP guard inputs"):
+            m["release_guard_pin"](self.pair)
+
+    @unittest.skipUnless(os.environ.get("HAPPY_QDK_TEST_DEB"), "requires local pinned QDK 2.5.4")
+    def test_pinned_qbuild_pair_and_drift(self):
+        import re
+        deb = Path(os.environ["HAPPY_QDK_TEST_DEB"])
+        with TemporaryDirectory() as tmp:
+            guarded = self.pair["builder"].vendor(deb, Path(tmp))
+            self.assertEqual(m["release_guard_pin"](self.pair), self.qdk.digest(guarded))
+        self.inputs(deb)
+        expected = {p.name:m["sha"](p) for p in self.files.values()}
+        result = self.collect()
+        self.assertEqual(result, expected | {self.receipt.name:m["sha"](self.receipt)})
+        originals = {p:p.read_bytes() for p in self.files.values()}
+        archive = runpy.run_path(str(Path(__file__).with_name("test-join-platform-cohort.py")))["archive"]
+        for case in ("header", "installer"):
+            with self.subTest(case=case):
+                for path, raw in originals.items():
+                    if case == "header":
+                        changed = raw.replace(b"install Happy 1.2.3.", b"install Happy 1.2.4.", 1)
+                    else:
+                        start = int(re.search(rb"\nscript_len=([0-9]+)", raw)[1])
+                        size = int(re.search(rb"\$script_len \+ ([0-9]+)\)", raw)[1])
+                        controls = self.pair["builder"].read_controls(raw[start:start+size])
+                        controls["qinstall.sh"] = b"# inert replacement\n"
+                        inner = archive({".":None,"built_info":b"time = 20261201\n",**controls},
+                                        modes={"qinstall.sh":0o755})
+                        wrapper = archive({"control.tar.gz":inner}, "w:")
+                        self.assertLessEqual(len(wrapper), size)
+                        changed = raw[:start]+wrapper.ljust(size,b"\0")+raw[start+size:]
+                    self.assertNotEqual(raw,changed)
+                    path.write_bytes(changed)
+                with self.assertRaisesRegex(ValueError, "QNAP"):
+                    self.collect()
+        for path, raw in originals.items():
+            path.write_bytes(raw)
+        self.reviews["arm_64"]["sha256"] = "f"*64
+        with self.assertRaisesRegex(ValueError, "QNAP"):
+            self.collect()
+
+
 class Release(unittest.TestCase):
     def setUp(self):
+        # This suite has no SDK. Restrict the vendor substitute to its exact
+        # filename stubs. QnapTransport exercises the actual reader separately.
+        def qnap_fixture(folder, identity, products, status, pins):
+            for name in pins:
+                if name.endswith(".qpkg"):
+                    self.assertEqual((folder/name).read_bytes(), name.encode())
+        self.enterContext(patch.dict(ops, check_qnap=qnap_fixture))
         work = TemporaryDirectory()
         self.addCleanup(work.cleanup)
         root = Path(work.name)

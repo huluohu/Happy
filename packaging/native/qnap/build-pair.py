@@ -321,6 +321,14 @@ def current_guard(installer, rows, snapshot, records):
     upstream = qdk.read_regular(installer, None, 128 << 10)
     guard = qdk.read_regular(HERE/"fresh-install-guard.sh", None, 16 << 10)
     guarded = builder.guard.patch_approved(upstream, guard)
+    pin = qdk.digest(guarded)
+    verify_guard_pin(pin, rows, snapshot, records, guarded=guarded)
+    return pin
+
+
+def verify_guard_pin(pin, rows, snapshot, records, *, guarded=None):
+    """Compare with an independently derived installer pin, never a value from these packages."""
+    need(qdk.match(qdk.HASH, pin), "expected QNAP installer SHA-256")
     directory, members = snapshot
     root = Path(rows[0]["path"]).parent
     # Only local paths rebased by received_qnap. Recheck the same receipt
@@ -343,7 +351,9 @@ def current_guard(installer, rows, snapshot, records):
             builder.verify_header(raw[:size], {record["qdkArch"]+"/bin/happy"}, record["version"],
                                   length, len(raw)-100-size-length)
             controls = builder.read_controls(raw[size:size+length])
-            need(controls["qinstall.sh"] == guarded and controls["qpkg.cfg"] == qdk.config_bytes(record)
+            need(qdk.digest(controls["qinstall.sh"]) == pin
+                 and (guarded is None or controls["qinstall.sh"] == guarded)
+                 and controls["qpkg.cfg"] == qdk.config_bytes(record)
                  and qdk.digest(controls["package_routines"]) == record["files"]["package_routines"],
                  "QNAP current installer or configuration differs")
             del raw
@@ -352,7 +362,6 @@ def current_guard(installer, rows, snapshot, records):
              and root.resolve(strict=True) == root, "QNAP handoff changed")
     finally:
         os.close(fd)
-    return qdk.digest(guarded)
 
 
 def verify_received(args):

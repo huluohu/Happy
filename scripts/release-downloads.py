@@ -288,6 +288,63 @@ def check_dsm(path, pin, identity, arch, binary, status):
         raise ValueError("Unverified DSM handoff: "+arch) from exc
 
 
+# Offline equivalent of current_guard for the automatic, vendor-only QDK
+# profile. Regenerate only from the pinned upstream installer and these exact
+# sources. Never trust an installer digest supplied by the transported pair.
+def release_guard_pin(pair):
+    guard = pair["builder"].guard
+    root = pair["HERE"]
+    require((guard.INSTALLER_SHA256, sha(root/"prepare-fresh-qinstall.py"), sha(root/"fresh-install-guard.sh")) == (
+        "273f0f46fc18620680e67d6096c59fc8cbe81359877147045a424d7d79dd86b1",
+        "a6353ba29362b2b02bfc4266b47cc8c4fcdf492aebb310349dcf78c4805b3e85",
+        "1fe5d2e7cc67cdf9a9038640f90b7c93e4682be2c88495a844ac22f2fdab6e71"),
+        "QNAP guard inputs changed: review patch_approved with the pinned QDK and refresh release guard pins")
+    return "575947ac44066e7a0ff0ccdad022a6c24d6ed2f68ad0b543ca8a8c604dff8f69"
+
+
+def check_qnap(folder, identity, products, status, pins):
+    root = Path(__file__).resolve().parents[1]
+    pair = runpy.run_path(str(root/"packaging/native/qnap/build-pair.py"))
+    installer = release_guard_pin(pair)
+    check, qdk = pair["check"], pair["qdk"]
+    targets = pair["prepare"]["TARGETS"]
+    version = numeric(identity["version"])
+    source = dict(source=identity["sourceCommit"], tree=identity["sourceTree"], binaries=products)
+    try:
+        reviews = status["reviews"]["qnap"]
+        require(set(reviews) == set(targets), "Expected both QNAP proposals")
+        records = {}
+        for target, arch in targets.items():
+            # Recreate prepare-native-pair's original field order, not the
+            # recursively sorted representation in nas-status.json.
+            item = reviews[target]
+            doc = item["proposal"]
+            expected = dict(format=qdk.FORMAT, revision=source["source"], tree=source["tree"],
+                            qdkArch=target, version=version, minimumQTS=doc["minimumQTS"],
+                            storage=qdk.STORAGE, files={k:doc["files"][k] for k in qdk.LIMITS})
+            require(set(item) == {"proposal","sha256"} and expected == doc, "Wrong QNAP profile")
+            records[arch] = qdk.review_bytes(pair["native"].json_bytes(expected), item["sha256"])
+        # Only locally selected names enter the private three-file verifier.
+        with tempfile.TemporaryDirectory() as temp:
+            private = Path(temp)
+            for name, digest in pins.items():
+                limit = 65536 if name == "qnap-pair.json" else 142 << 20
+                raw = qdk.read_regular(folder/name, None, limit)
+                require(qdk.digest(raw) == digest, "QNAP artifact changed")
+                with (private/name).open("xb") as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(raw)
+                del raw
+            rows, proof, snapshot = check["received_qnap"](
+                private/"qnap-pair.json", pins["qnap-pair.json"], source, verify=True)
+            check["qdk_pair"](proof)
+            pair["reviewed_profile"](records, proof)
+            pair["verify_guard_pin"](installer, rows, snapshot, records)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError,
+            OverflowError, tarfile.TarError, EOFError, zlib.error) as exc:
+        raise ValueError("Unverified QNAP handoff") from exc
+
+
 def check_nas(identity, folder, products, base, publish, status):
     build = status["dsmBuild"]
     tag = identity["version"]
@@ -322,6 +379,8 @@ def check_nas(identity, folder, products, base, publish, status):
                 require(item["sha256"] == sha(folder/name), "Wrong NAS asset")
             result[name] = item["sha256"]
         result[receipt] = sha(folder/receipt)
+        if platform == "qnap":
+            check_qnap(folder, identity, products, status, {name:result[name] for name in group})
     return result
 
 def api(endpoint, payload=None, method=None):
