@@ -25,12 +25,13 @@ for dependency in $dependencies; do
   esac
 done
 sh scripts/go.sh vet ./cmd/... ./internal/... ./web
-# Each heavy capacity matrix gets its own Go test clock, not a weaker gate.
+# Keep the exhaustive core test inventory with bounded per-shard Go test clocks.
 python3 - <<'PY'
 import json
+import re
 import subprocess
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 
 go = ["sh", "scripts/go.sh"]
 test = go + ["test", "-race", "-count=1", "-timeout=20m"]
@@ -54,10 +55,33 @@ if not noncore:
 subprocess.run(test + noncore, check=True)
 
 
-def run_core(selector, exact=None):
+def discover_core():
+    # Go registers tests, examples and fuzz seeds according to the race build.
+    # Benchmarks are deliberately absent: baseline go test never used -bench.
+    prefix = r"(?:Test|Example|Fuzz)[A-Za-z0-9_]*"
+    listing = subprocess.check_output(
+        test + ["-list=^(Test|Example|Fuzz)", "./internal/core"], text=True
+    ).splitlines()
+    summary = r"ok\s+" + re.escape(core) + r"\s+\d+(?:\.\d+)?s"
+    if not listing or not re.fullmatch(summary, listing[-1]):
+        sys.exit("Missing Go core test inventory package receipt")
+    names = listing[:-1]
+    if (
+        len(set(names)) != len(names)
+        or not all(re.fullmatch(prefix, name) for name in names)
+        or not set(matrices).issubset(names)
+        or len(names) <= len(matrices)
+    ):
+        sys.exit("Unexpected Go core test inventory")
+    return [name for name in names if name not in matrices]
+
+
+def run_core(names, label, require_pass=False):
+    expected = set(names)
+    selector = "-run=^(" + "|".join(names) + ")$"
     command = test + ["-json", selector, "./internal/core"]
-    actions = Counter()
-    package_passes = 0
+    actions = defaultdict(Counter)
+    package_actions = Counter()
     violation = False
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
         for line in process.stdout:
@@ -70,32 +94,42 @@ def run_core(selector, exact=None):
             if event.get("Output"):
                 print(event["Output"], end="", flush=True)
             if event.get("Package") != core:
+                violation |= bool(event.get("Package"))
                 continue
             name, action = event.get("Test"), event.get("Action")
-            if not name and action == "pass":
-                package_passes += 1
-            elif name and action in ("run", "pass", "skip", "fail"):
-                top_level = name.partition("/")[0]
-                if exact is None:
-                    violation |= top_level in matrices
-                elif top_level != exact:
-                    violation = True
-                elif name == exact:
-                    actions[action] += 1
+            if action in ("start", "run", "pass", "skip", "fail"):
+                if not name:
+                    package_actions[action] += 1
+                else:
+                    actions[name][action] += 1
         code = process.wait()
     if code:
         raise subprocess.CalledProcessError(code, command)
-    if violation or package_passes != 1 or (
-        exact is not None and actions != {"run": 1, "pass": 1}
-    ):
-        sys.exit(f"Unconfirmed Go race execution: {selector}")
-    if exact is not None:
-        print(f"Confirmed Go race execution once: {core} {exact}", flush=True)
+    missing = expected.difference(actions)
+    wrong = sorted(
+        name for name, seen in actions.items()
+        if name.partition("/")[0] not in expected
+        or (
+            seen != {"run": 1, "pass": 1}
+            and (require_pass or seen != {"run": 1, "skip": 1})
+        )
+    )
+    if violation or package_actions != {"start": 1, "pass": 1} or missing or wrong:
+        sys.exit(f"Unconfirmed Go race execution: {label}; "
+                 f"missing={sorted(missing)}; invalid={wrong}; package={dict(package_actions)}")
+    print(f"Confirmed Go race execution: {label}; {len(expected)} top-level; "
+          f"{len(actions) - len(expected)} subtests; "
+          f"{sum(bool(seen['skip']) for seen in actions.values())} skipped", flush=True)
 
 
-run_core("-skip=^(" + "|".join(matrices) + ")$")
+ordinary = discover_core()
+# Round-robin in Go's registration order spreads adjacent, related fixtures.
+# A bare top-level pattern runs all its subtests (no slash-level filter).
+shard_count = min(8, len(ordinary))
+for index in range(shard_count):
+    run_core(ordinary[index::shard_count], f"core {index + 1}/{shard_count}")
 for name in matrices:
-    run_core("-run=^" + name + "$", exact=name)
+    run_core([name], name, require_pass=True)
 PY
 
 # Portable source/owned-tree checks and compile-only Linux artifacts. The native
