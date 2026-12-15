@@ -132,6 +132,23 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	}
 
 	old, row := connect()
+	// This is exactly the old client's request. Neither its current owner
+	// nor identical rows and counters identify the original grant and store.
+	listed := listBaiduOwnedPairFolder(t, c, "root", "")
+	legacy := map[string]any{"selected": row, "confirm": true, "destination": fb.FolderUploadRequest{
+		Parent: "root", Name: row.Name, ParentRevision: listed.Current.Revision, Version: listed.Version, Generation: listed.Generation,
+	}}
+	rejectLegacy := func(request any, parent string) {
+		t.Helper()
+		before := f.calls.Load()
+		response := c.call(t, base+"import", request)
+		current := listBaiduOwnedPairFolder(t, c, parent, "")
+		var failure map[string]string
+		if response.tls == 0 || response.status != 412 || json.Unmarshal(response.body, &failure) != nil || len(failure) != 1 ||
+			failure["code"] != "alipan_import_review_changed" || f.calls.Load() != before || len(current.Items) != 0 {
+			t.Fatal("unreviewed Alipan import", response.status, "provider requests", f.calls.Load()-before, "saved files", len(current.Items))
+		}
+	}
 	call("disconnect", old, 200)
 	fresh, same := connect()
 	if old == fresh || row != same || f.exchanges.Load() != 2 {
@@ -173,11 +190,13 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	if initial.Current != other.Current || initial.Generation != other.Generation || initial.Version != other.Version || preview(fresh, row, "root") == original {
 		t.Fatal("same counters must not authorize a different library")
 	}
+	rejectLegacy(legacy, "root")
 	call(route, rootRequest, 409)
 	if f.calls.Load() != before {
 		t.Fatal("wrong library reached provider")
 	}
 	switchStore("first-", "spare-")
+	rejectLegacy(legacy, "root")
 	func() {
 		barrier := &alipanReadBarrier{make(chan struct{}), make(chan struct{})}
 		f.bodyBarrier.Store(barrier)
@@ -227,7 +246,7 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	request["review"] = map[string]string{"folder": fresh.Folder, "revision": fresh.Revision, "grant": "unexpected"}
 	call(route, request, 400)
 	request["review"] = fresh
-	call("import", request, 400)
+	rejectLegacy(request, dst.Parent)
 	if f.calls.Load() != before || len(listBaiduOwnedPairFolder(t, c, dst.Parent, "").Items) != 0 {
 		t.Fatal("stale request reached provider or disk")
 	}
@@ -326,7 +345,11 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 		t.Fatal("local lookup contacted the provider")
 	}
 	delete(request, "review")
-	check("import", 3)
+	request["destination"] = dst
+	rejectLegacy(request, dst.Parent)
+	request["review"] = fresh
+	request["target"] = preview(fresh, row, dst.Parent)
+	check(route, 3)
 	call("disconnect", fresh, 200)
 	before = f.calls.Load()
 	call(observe, probe, 412)

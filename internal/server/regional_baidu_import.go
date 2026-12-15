@@ -24,14 +24,6 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			source = impl.WithAlipanReferenceImportSource
 		}
 	}
-	if providerName == cloudstorage.OfficialAlipanProvider {
-		type officialAlipanSource interface {
-			WithOfficialAlipanImportSource(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
-		}
-		if impl, ok := provider.(officialAlipanSource); ok {
-			source = impl.WithOfficialAlipanImportSource
-		}
-	}
 	if providerName == cloudstorage.Reference115Provider {
 		type referenceSource interface {
 			With115ReferenceImportSource(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
@@ -53,7 +45,7 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			source = impl.WithQuarkOwnedImportSource
 		}
 	}
-	if source == nil && providerName != "baidu" {
+	if source == nil && providerName != "baidu" && providerName != cloudstorage.OfficialAlipanProvider {
 		problem(w, 404, "cloud_storage_unavailable")
 		return
 	}
@@ -101,7 +93,13 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			return
 		}
 		in.Selected, in.Destination, in.Confirm = wire.Selected, wire.Destination, wire.Confirm
-	} else if providerName == cloudstorage.OfficialAlipanProvider && r.URL.Path == regionalPrefix+"alipan-open/import-reviewed" {
+	} else if providerName == cloudstorage.OfficialAlipanProvider {
+		// A matching file and destination counters do not bind an authorization
+		// or a registered library. Never fall back to the current reader.
+		if r.URL.Path != regionalPrefix+"alipan-open/import-reviewed" {
+			problem(w, http.StatusPreconditionFailed, "alipan_import_review_changed")
+			return
+		}
 		var wire struct {
 			Selected    cloudstorage.Entry              `json:"selected"`
 			Destination fb.FolderUploadRequest          `json:"destination"`
