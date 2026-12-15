@@ -542,14 +542,20 @@ def hub_repository():
     return runpy.run_path(str(Path(__file__).with_name("docker-hub.py")))["repository"](os.environ.get("HUB", ""))
 
 
-def distribution_links(tag, final):
+def distribution_links(identity, final):
     """Build the same draft and public text. Never derive it from a later receipt."""
+    tag, revision = identity["version"], identity["sourceCommit"]
     numeric(tag)
+    require(isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision),
+            "Expected a full release source commit")
     hub = hub_repository()
     oci, feed = os.environ.get("OCI", ""), os.environ.get("FEED", "")
     require(re.fullmatch(r"sha256:[a-f0-9]{64}", oci) and SHA.fullmatch(feed),
             "Expected an OCI index digest and a signed feed digest")
     image = f"docker.io/{hub}@{oci}"
+    github = "https://github.com/huluohu/Happy"
+    guide = f"{github}/blob/{revision}/docs/docker-hub-install.md"
+    source_archive = f"{github}/archive/{revision}.tar.gz"
     base = "https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/" + tag
     if final:
         require(os.environ.get("PUBLISHED_REF_SHA256") == hashlib.sha256(image.encode("ascii")).hexdigest()
@@ -558,7 +564,10 @@ def distribution_links(tag, final):
         require(os.environ.get("PUBLISHED_FEED_URL") == base and os.environ.get("PUBLISHED_FEED") == feed,
                 "OpenWrt feed readback missing or different from the draft")
     return (
-        f"\n\n### Docker Hub · Linux amd64 / arm64\n\n```sh\ndocker pull {image}\n```\n"
+        f"\n\n### Docker Hub · Linux amd64 / arm64\n\n```sh\ndocker pull {image}\n```\n\n"
+        f"For a fresh install with separate app data and file storage, follow the [first-install guide]({guide}) "
+        f"using the [source archive for this build]({source_archive}). Use version `{tag}` and the exact "
+        "index reference above. Pulling the image does not create the volumes or enroll an owner.\n"
         f"\n### OpenWrt · {tag}\n\n"
         "Use only the matching architecture. Verify the operator keys independently before installing.\n\n"
         "| Architecture | 25.12 APK index | 24.10 opkg source |\n"
@@ -641,7 +650,7 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
     require(os.environ.get("HAPPY_RELEASE_ENABLED") == "true", "Set HAPPY_RELEASE_ENABLED=true in happy-release")
     files, build = sealed(identity, folder, pin, stcp=stcp, https=https, with_build=True)
     tag = identity["version"]
-    links = distribution_links(tag, number is not None)
+    links = distribution_links(identity, number is not None)
     repo = remote_guard(identity)
     releases = repo+"/releases"
     body = (f"Source: {identity['sourceCommit']}\nSHA256SUMS.release: {pin}\n"

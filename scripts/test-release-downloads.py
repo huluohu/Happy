@@ -1038,6 +1038,28 @@ class DraftResume(unittest.TestCase):
         self.assertEqual(self.final(), 77)
         self.assertEqual(self.events.count(("publish", 77)), 1)
 
+    def test_public_docker_first_install_uses_same_sealed_index_version_and_source(self):
+        self.assertEqual(self.stage(), 77)
+        draft = self.state["body"]
+        revision = self.identity["sourceCommit"]
+        github = "https://github.com/huluohu/Happy"
+        self.assertIn(f"[first-install guide]({github}/blob/{revision}/docs/docker-hub-install.md)", draft)
+        self.assertIn(f"[source archive for this build]({github}/archive/{revision}.tar.gz)", draft)
+        self.assertIn(f"Use version `{self.tag}`", draft)
+        self.assertIn("docker pull docker.io/"+self.env["HUB"]+"@"+self.env["OCI"], draft)
+        self.assertNotIn("/blob/main/", draft)
+        self.assertNotIn("/archive/refs/tags/", draft)
+        self.assertEqual(self.final(), 77)
+        self.assertEqual(self.state["body"], draft)
+        self.assertIs(self.state["draft"], False)
+
+    def test_invalid_docker_source_commit_prevents_staging_any_link(self):
+        for revision in ("a"*39, "b"*40+"\n", "main", "refs/tags/"+self.tag, None):
+            with self.subTest(revision=revision), patch.object(self, "identity", dict(self.identity, sourceCommit=revision)):
+                with self.assertRaisesRegex(ValueError, "full release source commit"):
+                    self.stage()
+                self.assertEqual(self.events, [])
+
     def test_resume_missing_after_confirmed_draft_creation_and_no_first_asset(self):
         self.cut_stage(("Happy.tar.gz", "before"))
         self.assertEqual(self.state["assets"], [])
