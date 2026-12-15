@@ -115,7 +115,7 @@ func TestAutoDNSRearmPreviewColdRollbackAndLostACK(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fresh.Close()
-	fresh.now = func() time.Time { return t0.Add(25 * time.Minute) }
+	setSchedulerClock(fresh, t0.Add(25*time.Minute))
 	if _, err := fresh.previewAutoDDNSRearm(p, q.ID, q.InstanceID, q.Revision); err == nil {
 		t.Fatal("old session survived cold reopen")
 	}

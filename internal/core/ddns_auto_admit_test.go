@@ -18,7 +18,7 @@ func TestAutoDNSDueAdmissionOneDurableSlotNoReplay(t *testing.T) {
 	if reserved, err := g.reserveAutoDDNSDue(p, q.ID); err != nil || reserved != nil {
 		t.Fatal("early tick", reserved, err)
 	}
-	g.now = func() time.Time { return due }
+	setSchedulerClock(g, due)
 	reserved, err := g.reserveAutoDDNSDue(p, q.ID)
 	if err != nil || reserved == nil {
 		t.Fatal("exact due", reserved, err)
@@ -40,7 +40,7 @@ func TestAutoDNSDueAdmissionOneDurableSlotNoReplay(t *testing.T) {
 	if err != nil || len(view.active) != 0 || len(view.known) != 1 || view.policies[0].Counters.RunsTotal != 1 || view.policies[0].Counters.WritesTotal != 0 || view.policies[0].Counters.LastConsumedDueUTC != due.Format(autoDDNSUTCLayout) {
 		t.Fatal("lost consumed slot or replayable after reopen", err)
 	}
-	fresh.now = func() time.Time { return t0.Add(21 * time.Minute) }
+	setSchedulerClock(fresh, t0.Add(21*time.Minute))
 	if reserved, err = fresh.reserveAutoDDNSDue(p, q.ID); reserved != nil || err == nil {
 		t.Fatal("old authority reused after reopen")
 	}
@@ -62,17 +62,22 @@ func TestAutoDNSDueAdmissionLateOrUnknownNeverReplays(t *testing.T) {
 				t.Fatal(err)
 			}
 			var writer *autoFailWriter
+			initial := due
 			if tc == "missed" {
-				g.now = func() time.Time { return due.Add(5 * time.Second) }
+				initial = due.Add(5 * time.Second)
 			} else {
-				g.now = func() time.Time { return due }
 				writer = &autoFailWriter{base: fileStateWriter{g.path}, after: tc == "lost_after"}
+			}
+			g.mu.Lock()
+			g.now = func() time.Time { return initial }
+			if writer != nil {
 				g.writer = writer
 			}
+			g.mu.Unlock()
 			if r, err := g.reserveAutoDDNSDue(p, q.ID); r != nil || err == nil {
 				t.Fatal("unsafe admission", r, err)
 			}
-			g.now = func() time.Time { return due }
+			setSchedulerClock(g, due)
 			if r, err := g.reserveAutoDDNSDue(p, q.ID); r != nil || err == nil {
 				t.Fatal("unsafe retry after missed or uncertain", r, err)
 			}

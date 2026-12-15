@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func (f *autoDNSBlockingRead) Read(ctx context.Context, family publicipdiscovery
 func TestDDNSConsoleCancelExactQueuedBeforeObserver(t *testing.T) {
 	g, p, driver := autoManualFixture(t)
 	now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
-	g.now = func() time.Time { return now }
+	setSchedulerClock(g, now)
 	var callback func()
 	g.autoDNSConsoleTestTimer = func(_ time.Duration, run func()) *time.Timer {
 		callback = run
@@ -72,7 +73,7 @@ func TestDDNSConsoleCancelExactQueuedBeforeObserver(t *testing.T) {
 		t.Fatal("cancel receipt is not exact", repeat, e)
 	}
 	due, _ := autoddnsmodel.ParseUTC(reviewed.DueUTC)
-	g.now = func() time.Time { return due }
+	setSchedulerClock(g, due)
 	callback() // Simulate an already awakened timer racing with cancellation.
 	if status, e := g.DDNSReadOnlyStatus(p, "cloud-home"); e != nil || status.State != "cancelled_before_read" {
 		t.Fatal(status, e)
@@ -99,7 +100,7 @@ func TestDDNSConsoleCancelExactQueuedBeforeObserver(t *testing.T) {
 func TestDDNSConsoleCancelCannotClaimInFlightObservation(t *testing.T) {
 	g, p, driver := autoManualFixture(t)
 	now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
-	g.now = func() time.Time { return now }
+	setSchedulerClock(g, now)
 	var callback func()
 	g.autoDNSConsoleTestTimer = func(_ time.Duration, run func()) *time.Timer {
 		callback = run
@@ -107,6 +108,8 @@ func TestDDNSConsoleCancelCannotClaimInFlightObservation(t *testing.T) {
 	}
 	blocking := &autoDNSBlockingRead{make(chan struct{}), make(chan struct{})}
 	g.autoDNSConsoleTestSource = blocking
+	release := sync.OnceFunc(func() { close(blocking.release) })
+	defer release()
 	reviewed, e := g.PrepareDDNSCheck(p, "cloud-home")
 	if e != nil {
 		t.Fatal(e)
@@ -123,8 +126,11 @@ func TestDDNSConsoleCancelCannotClaimInFlightObservation(t *testing.T) {
 	go func() { defer close(done); callback() }()
 	select {
 	case <-blocking.entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("owned read did not reach dispatch")
+	case <-done:
+		status, e := g.DDNSReadOnlyStatus(p, "cloud-home")
+		t.Fatal("owned callback returned before dispatch", status, e)
+	case <-time.After(30 * time.Second):
+		t.Fatal("owned callback stalled before dispatch")
 	}
 	if status, e := g.DDNSReadOnlyStatus(p, "cloud-home"); e != nil || status.State != "reading_read_only" || status.ScheduleID != "" {
 		t.Fatal(status, e)
@@ -132,10 +138,10 @@ func TestDDNSConsoleCancelCannotClaimInFlightObservation(t *testing.T) {
 	if _, e = g.CancelDDNSCheck(p, "cloud-home", reviewed.ID, reviewed.DueUTC); e == nil || e.Error() != "auto_check_too_late" {
 		t.Fatal("must report too late, never cancelled", e)
 	}
-	close(blocking.release)
+	release()
 	select {
 	case <-done:
-	case <-time.After(4 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("owned terminal read did not finish")
 	}
 	if r, w := driver.counts(); r != 1 || w != 0 {
@@ -146,7 +152,7 @@ func TestDDNSConsoleCancelCannotClaimInFlightObservation(t *testing.T) {
 func TestDDNSConsoleStaleTimerCannotTakeReplacementLease(t *testing.T) {
 	g, p, driver := autoManualFixture(t)
 	now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
-	g.now = func() time.Time { return now }
+	setSchedulerClock(g, now)
 	callbacks := []func(){}
 	g.autoDNSConsoleTestTimer = func(_ time.Duration, run func()) *time.Timer {
 		callbacks = append(callbacks, run)
@@ -196,7 +202,7 @@ func TestDDNSConsoleStaleTimerCannotTakeReplacementLease(t *testing.T) {
 func TestDDNSConsoleConfigChangeReleasesOnlyQueuedDispatch(t *testing.T) {
 	g, p, probe := autoManualFixture(t)
 	now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
-	g.now = func() time.Time { return now }
+	setSchedulerClock(g, now)
 	var wake func()
 	g.autoDNSConsoleTestTimer = func(_ time.Duration, run func()) *time.Timer {
 		wake = run
@@ -234,7 +240,7 @@ func TestDDNSConsoleConfigChangeReleasesOnlyQueuedDispatch(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	now = nextDue
+	setSchedulerClock(g, nextDue)
 	staleWake() // Already awakened old goroutine must not win or clear the replacement.
 	if r, w := probe.counts(); r != 0 || w != 0 {
 		t.Fatal("stale observer contacted provider", r, w)

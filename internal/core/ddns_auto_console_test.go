@@ -13,7 +13,7 @@ func TestDDNSConsoleOperatorEnableStatusOwnedNoWrite(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	g.now = func() time.Time { return now }
+	setSchedulerClock(g, now)
 	if initial, e := g.DDNSReadOnlyStatus(p, "cloud-home"); e != nil || initial.State != "idle" {
 		t.Fatal(initial, e)
 	}
@@ -27,15 +27,23 @@ func TestDDNSConsoleOperatorEnableStatusOwnedNoWrite(t *testing.T) {
 	if _, e = g.EnableDDNSCheck(p, reviewed.ID, "mismatch"); e == nil {
 		t.Fatal("review not required")
 	}
-	// Inject only the test clock and owned resolver; the same actual native
-	// timer invokes the same reservation, observing ACK and provider code.
+	// Retain the native timer and production callback. Advance the fixture's
+	// business clock at wake, so runner speed cannot spend the due window.
 	due := now.Add(2 * time.Second)
-	wall := time.Now()
-	g.now = func() time.Time { return now.Add(time.Since(wall)) }
+	done := make(chan struct{})
+	var scheduledDelay time.Duration
 	g.mu.Lock()
 	g.autoDNSConsoleReview.due = due
 	g.autoDNSConsoleReview.public.DueUTC = due.Format(autoDDNSUTCLayout)
 	g.autoDNSConsoleTestSource = &autoDNSDiscoveryFixture{address: "8.8.8.8"}
+	g.autoDNSConsoleTestTimer = func(delay time.Duration, run func()) *time.Timer {
+		scheduledDelay = delay
+		return time.AfterFunc(delay, func() {
+			defer close(done)
+			setSchedulerClock(g, due)
+			run()
+		})
+	}
 	g.mu.Unlock()
 	owned.current = "1.1.1.1"
 	enabled, e := g.EnableDDNSCheck(p, reviewed.ID, reviewed.ID)
@@ -45,25 +53,21 @@ func TestDDNSConsoleOperatorEnableStatusOwnedNoWrite(t *testing.T) {
 	if _, e = g.EnableDDNSCheck(p, reviewed.ID, reviewed.ID); e == nil {
 		t.Fatal("review replay")
 	}
-	var last DDNSCheckStatus
-	until := time.Now().Add(6 * time.Second)
-	for {
-		status, e := g.DDNSReadOnlyStatus(p, "cloud-home")
-		if e != nil {
-			t.Fatal(e)
-		}
-		if status.State == "manual_review_required" {
-			completed, e := autoddnsmodel.ParseUTC(status.CompletedUTC)
-			if e != nil || completed.Before(due) || status.RecordContent != "1.1.1.1" || status.Address != "8.8.8.8" {
-				t.Fatal("missing exact historical read evidence", status, e)
-			}
-			last = status
-			break
-		}
-		if time.Now().After(until) {
-			t.Fatal("owned scheduler did not settle", status)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if scheduledDelay != due.Sub(now) {
+		t.Fatal("wrong delay for the exact owner review", scheduledDelay)
+	}
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("owned native timer callback stalled")
+	}
+	last, e := g.DDNSReadOnlyStatus(p, "cloud-home")
+	if e != nil || last.State != "manual_review_required" {
+		t.Fatal("owned callback did not settle", last, e)
+	}
+	completed, e := autoddnsmodel.ParseUTC(last.CompletedUTC)
+	if e != nil || completed.Before(due) || last.RecordContent != "1.1.1.1" || last.Address != "8.8.8.8" {
+		t.Fatal("missing exact historical read evidence", last, e)
 	}
 	if reads, writes := owned.counts(); reads != 1 || writes != 0 {
 		t.Fatal(reads, writes)
@@ -106,7 +110,7 @@ func TestDDNSConsoleOperatorStaleOrLostEnable(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			g, p, owned := autoManualFixture(t)
 			now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
-			g.now = func() time.Time { return now }
+			setSchedulerClock(g, now)
 			reviewed, e := g.PrepareDDNSCheck(p, "cloud-home")
 			if e != nil {
 				t.Fatal(e)
