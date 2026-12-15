@@ -228,6 +228,11 @@ for (const mode of [
             ),
         );
         assert.ok(!node("setup-pinned"));
+        assert.ok(node("setup-pair-help")?.text?.includes("CANDIDATE_SHA256"));
+        assert.equal(
+          node("setup-pair-receipt")?.text,
+          "smb_dedicated_pair_matches approval_not_checked listeners_not_checked",
+        );
         assert.ok(node("setup-offline-pin")!.text?.includes(selected));
       }
       assert.equal(instructions.size, 6);
@@ -256,10 +261,18 @@ for (const mode of [
               "--norc",
               "-c",
               [
-                "happy() { [[ $# == 5 && $1 == smb-profile-check &&",
+                "happy() { [[ $# == 8 && $1 == smb-profile-check &&",
                 "  $2 == --require-dedicated-account-transports &&",
                 '  $3 == "--profile=$COPY" && $4 == --data=/app &&',
-                "  $5 == --management-listen=127.0.0.1:8443 ]] || return 2;",
+                "  $5 == --management-listen=127.0.0.1:8443 &&",
+                '  $6 == "--original-profile=$SMB_PROFILE" &&',
+                '  $7 == "--original-sha256=$REVIEWED_SHA256" &&',
+                '  $8 == "--candidate-sha256=$EXPECTED" ]] || return 2;',
+                '  case "$CHECK" in',
+                "    legacy) echo smb_profile_snapshot_verified; return 0;;",
+                "    silent) return 0;;",
+                "  esac",
+                "  echo smb_dedicated_pair_matches approval_not_checked listeners_not_checked;",
                 '  return "$CHECK"; }',
                 saved,
               ].join("\n"),
@@ -270,6 +283,7 @@ for (const mode of [
               env: {
                 PATH: "/usr/bin:/bin",
                 COPY: copy,
+                EXPECTED: reviewed,
                 CHECK: check,
                 HAPPY_APP_DATA: "/app",
                 HAPPY_HTTPS_LISTEN: "127.0.0.1:8443",
@@ -291,6 +305,8 @@ for (const mode of [
         );
         for (const result of [
           run(yes, "1"),
+          run(yes, "legacy"),
+          run(yes, "silent"),
           run(yes, "0", dir + "/bad;path"),
           run(yes, "0", "relative.json"),
           run(yes, "0", dir + "/../old.json"),
@@ -467,7 +483,10 @@ for (const mode of [
       node("setup-check")!.text?.replace(/\s+/g, " "),
       "happy smb-profile-check --require-dedicated-account-transports --profile=" +
         selected +
-        ' --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"',
+        ' --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"' +
+        (editing
+          ? ' --original-profile="$SMB_PROFILE" --original-sha256="$REVIEWED_SHA256" --candidate-sha256="$CANDIDATE_SHA256"'
+          : ""),
     );
     assert.ok(!node("dedicated") && !node("retire"));
     assert.equal(node("setup-sum")?.text, "sha256sum -- " + selected);

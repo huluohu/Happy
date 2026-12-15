@@ -196,7 +196,7 @@ const offlinePin = computed(() => String.raw`(
   set -o pipefail &&
   (( UID == EUID && EUID != 0 )) &&
   shopt -u nocasematch &&
-  unset -v happy_copy happy_pin happy_confirm &&
+  unset -v happy_copy happy_pin happy_confirm happy_pair &&
   [[ $SMB_PROFILE =~ ^/[A-Za-z0-9._/-]{1,511}$ && $SMB_PROFILE != */ &&
      $SMB_PROFILE != *//* && ! $SMB_PROFILE =~ /[.]{1,2}(/|$) &&
      $REVIEWED_SHA256 =~ ^[a-f0-9]{64}$ ]] &&
@@ -212,9 +212,13 @@ const offlinePin = computed(() => String.raw`(
       sha256sum --check --strict --status -
   } &&
   happy_match_pair &&
-  happy smb-profile-check --require-dedicated-account-transports \
+  happy_pair=$(happy smb-profile-check --require-dedicated-account-transports \
     --profile="$happy_copy" --data="$HAPPY_APP_DATA" \
-    --management-listen="$HAPPY_HTTPS_LISTEN" >&2 &&
+    --management-listen="$HAPPY_HTTPS_LISTEN" \
+    --original-profile="$SMB_PROFILE" --original-sha256="$REVIEWED_SHA256" \
+    --candidate-sha256="$happy_pin") &&
+  [[ "$happy_pair" == 'smb_dedicated_pair_matches approval_not_checked listeners_not_checked' ]] &&
+  builtin printf '%s\n' "$happy_pair" >&2 &&
   happy_match_pair &&
   builtin printf '%s=%q %s=%q\n' --smb-native-profile "$happy_copy" \
     --smb-native-profile-sha256 "$happy_pin"
@@ -1173,23 +1177,38 @@ async function act(mode: "review" | "confirm" | "receipt") {
           <code class="technical-wrap" data-testid="native-smb-setup-receipt"
             >smb_dedicated_candidate_staged review_required not_applied</code
           >
+          <p data-testid="native-smb-setup-pair-help">{{ setupCopy[18] }}</p>
+          <code class="technical-wrap" data-testid="native-smb-setup-sum"
+            >sha256sum -- {{ selectedProfile }}</code
+          >
         </template>
         <p v-else>{{ setupCopy[9] }}</p>
         <code class="technical-wrap" data-testid="native-smb-setup-check"
           >happy smb-profile-check --require-dedicated-account-transports
           --profile={{ selectedProfile }} --data="$HAPPY_APP_DATA"
           --management-listen="$HAPPY_HTTPS_LISTEN"{{
-            setup.kind === "new" && setup.accounts > 1
-              ? " --expected-accounts=" + setup.accounts
-              : ""
+            setup.kind === "edit"
+              ? ' --original-profile="$SMB_PROFILE" --original-sha256="$REVIEWED_SHA256" --candidate-sha256="$CANDIDATE_SHA256"'
+              : setup.accounts > 1
+                ? " --expected-accounts=" + setup.accounts
+                : ""
           }}</code
         >
-        <p>{{ setupCopy[setup.kind === "new" ? 10 : 18] }}</p>
+        <code
+          v-if="setup.kind === 'edit'"
+          class="technical-wrap"
+          data-testid="native-smb-setup-pair-receipt"
+          >smb_dedicated_pair_matches approval_not_checked listeners_not_checked</code
+        >
+        <p v-else>{{ setupCopy[10] }}</p>
         <template
           v-for="(pin, pinIndex) in setup.pin ? [setup.pin] : []"
           :key="pinIndex"
         >
-          <code class="technical-wrap" data-testid="native-smb-setup-sum"
+          <code
+          v-if="setup.kind === 'new'"
+          class="technical-wrap"
+          data-testid="native-smb-setup-sum"
             >sha256sum -- {{ selectedProfile }}</code
           >
           <details v-if="setup.kind === 'edit'" open>

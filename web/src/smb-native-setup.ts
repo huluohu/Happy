@@ -88,7 +88,7 @@ export const smbSetup: Record<Locale, Copy> = {
     "每个账号使用不同的用户名和独立的凭据文件，分别连接到同一个 happy 共享。",
     "查看离线迁移步骤（不执行）",
     "只创建同目录下的新副本，不会应用。仅在命令成功并返回以下原文后，才检查副本。失败或结果不明时停止，不覆盖或重试：",
-    "核对副本的共享、权限和停用名单。检查通过后仅记录副本的新摘要，不能沿用原摘要。网页不验证文件，勿粘贴路径或凭据。",
+    "在本机核对副本的共享、权限和停用名单，将审核时另存的副本新摘要赋给 CANDIDATE_SHA256。用新版程序成对核对，仅在成功并返回下方完整回执后继续。网页不验证文件，勿粘贴路径或凭据。",
     "已确认停服并审核副本，显示供管理员手动启动的参数",
   ],
   "zh-Hant": [
@@ -110,7 +110,7 @@ export const smbSetup: Record<Locale, Copy> = {
     "每個帳號使用不同的使用者名稱及獨立的憑證檔，分別連線至同一個 happy 共用。",
     "查看離線移轉步驟（不執行）",
     "只在同一目錄建立新副本，不會套用。僅於命令成功並傳回下列原文後才檢查副本。失敗或結果不明時停止，勿覆寫或重試：",
-    "核對副本的共用、權限與停用帳號。檢查通過後只記錄副本的新摘要，勿沿用原摘要。網頁不驗證檔案，勿貼上路徑或憑證。",
+    "在本機核對副本的共用、權限和停用名單，將審核時另存的副本新摘要指定給 CANDIDATE_SHA256。用新版程式成對核對，僅在成功並傳回下方完整回執後繼續。網頁不驗證檔案，勿貼上路徑或憑據。",
     "已確認停機並審核副本，顯示供管理員手動啟動的參數",
   ],
   "lzh-Hant": [
@@ -132,7 +132,7 @@ export const smbSetup: Record<Locale, Copy> = {
     "各戶異名，憑據各存一檔，分途連於同一 happy 共享。",
     "覽離線遷移之法（不執行）",
     "惟於同目別立副本，尚未施行。命令既成且所得如下，方可驗副本。若敗若疑，即止，勿覆勿重試：",
-    "核副本之共享、權限及停戶。驗畢另記副本新摘要，勿襲舊值。此頁不驗檔，勿貼路徑、憑據。",
+    "就本機審副本之共用、權限及停用名冊，以審時別存之新摘要置 CANDIDATE_SHA256。用新版合驗二檔，必成且得下列全文乃續。網頁不驗檔，勿貼路徑或憑據。",
     "已驗停機並審副本，示管理者親啟所需參數",
   ],
   en: [
@@ -154,7 +154,7 @@ export const smbSetup: Record<Locale, Copy> = {
     "Use a distinct username and credential file for each account. Connect each account separately to the same happy share.",
     "Show offline migration steps only",
     "This creates a sibling copy without applying it. Check the copy only if the command succeeds with this exact receipt. On failure or uncertainty, stop. Do not overwrite or retry:",
-    "Review the shares, permissions and suspended accounts. After the check, record the copy’s new digest, never the original. This page cannot verify files. Do not paste paths or credentials.",
+    "Review the copy’s shares, permissions and suspended accounts locally. Set CANDIDATE_SHA256 to the new digest saved at review. Check both files with the new binary. Continue only on success with the exact response below. This page cannot verify files. Never paste paths or credentials.",
     "I confirmed shutdown and reviewed the copy. Show manual startup arguments",
   ],
   fr: [
@@ -176,7 +176,7 @@ export const smbSetup: Record<Locale, Copy> = {
     "Utilisez un nom d’utilisateur et un fichier d’identifiants distincts par compte. Connectez chaque compte séparément au même partage happy.",
     "Afficher les étapes hors ligne sans les exécuter",
     "La commande crée une copie dans le même dossier sans l’activer. Vérifiez la copie seulement si la commande réussit avec ce reçu exact. En cas d’échec ou de doute, arrêtez-vous, sans écraser ni réessayer :",
-    "Contrôlez les partages, les droits et les comptes suspendus. Après vérification, relevez la nouvelle empreinte de la copie, pas celle de l’original. Cette page ne vérifie aucun fichier. Ne collez ni chemin ni identifiants.",
+    "Vérifiez localement les partages, les droits et les comptes suspendus de la copie. Affectez à CANDIDATE_SHA256 la nouvelle empreinte conservée lors de la revue. Vérifiez les deux fichiers avec la nouvelle version. Continuez uniquement en cas de succès avec la réponse exacte ci-dessous. Cette page ne vérifie pas les fichiers. Ne collez ni chemin ni identifiants.",
     "Arrêt confirmé et copie vérifiée : afficher les paramètres du démarrage manuel",
   ],
   eo: [
@@ -198,7 +198,7 @@ export const smbSetup: Record<Locale, Copy> = {
     "Uzu apartajn uzantnomon kaj atestilan dosieron por ĉiu konto. Konektu ĉiun konton aparte al la sama komunaĵo happy.",
     "Montri la paŝojn eksterrete sen plenumi ilin",
     "La komando kreas kopion en la sama dosierujo sen aktivigi ĝin. Kontrolu la kopion nur post sukceso kun ĉi tiu preciza respondo. Se la rezulto estas malsukcesa aŭ necerta, haltu. Ne superskribu aŭ reprovu:",
-    "Kontrolu la komunaĵojn, rajtojn kaj paŭzigitajn kontojn. Post kontrolo registru la novan haketon de la kopio, ne la originan. Ĉi tiu paĝo ne kontrolas dosierojn. Ne algluu vojojn aŭ atestilojn.",
+    "Loke kontrolu la kunhavojn, permesojn kaj suspenditajn kontojn de la kopio. Agordu CANDIDATE_SHA256 al la nova haketo konservita dum la kontrolo. Kontrolu ambaŭ dosierojn per la nova versio. Daŭrigu nur post sukceso kun la preciza suba respondo. La paĝo ne kontrolas dosierojn. Ne algluu vojojn aŭ akreditaĵojn.",
     "Mi konfirmis la halton kaj kontrolis la kopion. Montri argumentojn por mana starto",
   ],
 };
