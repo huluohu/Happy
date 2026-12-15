@@ -130,16 +130,33 @@ class Release(unittest.TestCase):
             folder.mkdir()
         tag = self.tag = "v1.2.3"
         source = self.identity = dict(version=tag, sourceCommit="1"*40, sourceTree="b"*40)
-        products = {"amd64":"3"*64, "arm64":"4"*64}
+        # Use the actual FPK layout and readback. Source, native inputs and
+        # packing are synthetic, not a vendor invocation or signing proof.
+        tests = Path(__file__).resolve().parents[1]/"packaging/native/fnos/tests/test_build_fpk.py"
+        fixture = runpy.run_path(str(tests))["BuildFPK"]()
+        fixture.setUp()
+        try:
+            fixture.source["sourceTree"] = source["sourceTree"]
+            fixture.project.package(profile={"sourceTree":source["sourceTree"]})
+            fixture.release()
+            with patch.dict(fixture.build.__globals__, pack=fixture.pack_fixture):
+                fnos = fixture.build(*fixture.args)
+            shutil.copytree(fixture.output, self.nas, dirs_exist_ok=True)
+            bundle = fixture.bundle.read_bytes()
+        finally:
+            fixture.doCleanups()
+        products = self.products = {"amd64":fnos["binaries"]["amd64"], "arm64":"4"*64}
         for folder, names, receipt, fields in (
             (self.desktop, m["linux_names"](tag)|{"SHA256SUMS"}, "desktop.json", dict(webDistSHA256="5"*64)),
             (self.router, m["router_names"](tag), "openwrt.json", dict(signed=True)),
         ):
             for name in names:
-                (folder/name).write_bytes(name.encode())
+                (folder/name).write_bytes(bundle if name == f"happy-native-{tag}-linux-amd64.tar.gz" else name.encode())
             files = {name:m["sha"](folder/name) for name in names}
             m["write"](folder/receipt, dict(**source, products=products, files=files, **fields))
         for platform, builds in m["nas_groups"](tag,22).items():
+            if platform == "fnos":
+                continue
             rows = []
             for arch,name in builds.items():
                 (self.nas/name).write_bytes(name.encode())
@@ -148,11 +165,6 @@ class Release(unittest.TestCase):
             row = dict(source=source["sourceCommit"], tree=source["sourceTree"],
                        binaries={k:products[k] for k in builds}, artifacts=rows)
             receipt = platform+"-pair.json"
-            if platform == "fnos":
-                receipt = "fnos.json"
-                (self.nas/"Happy.lock.json").write_bytes(b"{}")
-                row.update(version=tag[1:], signed=False, lockSHA256=m["sha"](self.nas/"Happy.lock.json"),
-                           nativeArchiveSHA256=m["sha"](self.desktop/f"happy-native-{tag}-linux-amd64.tar.gz"))
             m["write"](self.nas/receipt, row)
 
         m["write"](self.nas/"nas-status.json", dict(dsmBuild=22, format="happy-nas-release-v1",
@@ -182,8 +194,10 @@ class Release(unittest.TestCase):
         fixture.cohort.update(fixture.common, webSHA256="5"*64)
         fixture.receipt.update(fixture.common, webDistSHA256="5"*64,
                                cohortSHA256=module["save"](fixture.service/"cohort.json",fixture.cohort))
-        for arch,pin in (("amd64","3"*64),("arm64","4"*64)):
+        for arch,pin in self.products.items():
             fixture.receipt["products"][arch]["sha256"] = pin
+        native = f"happy-native-{self.tag}-linux-amd64.tar.gz"
+        fixture.receipt["archives"][native] = m["sha"](self.desktop/native)
         fixture.pin = module["save"](fixture.pair/"pairing.json",fixture.receipt)
         return fixture
 
@@ -314,6 +328,36 @@ class Release(unittest.TestCase):
         with self.assertRaises(ValueError):
             m["sealed"](self.identity,self.out,seal)
 
+    def test_fnos_rechecks_after_transport(self):
+        # Keep the outer inventory and receipt hashes consistent, as when
+        # repacking or pairing a different kit in a producer job.
+        path = self.nas/"fnos.json"
+        lock = self.nas/"Happy.lock.json"
+        package = next(self.nas.glob("*.fpk"))
+        status = self.nas/"nas-status.json"
+        saved = {p:p.read_bytes() for p in (path, lock, package, status)}
+        for case in ("tool", "lock", "package"):
+            with self.subTest(case=case):
+                self.out = self.out.parent/("out-"+case)
+                for p, original in saved.items():
+                    p.write_bytes(original)
+                row = m["record"](path)
+                if case == "tool":
+                    row["fnpackSHA256"] = "f"*64
+                elif case == "lock":
+                    lock.write_text(json.dumps(dict(m["record"](lock), version="1.2.4")))
+                    row["lockSHA256"] = m["sha"](lock)
+                else:
+                    package.write_bytes(b"not an FPK")
+                    row["artifacts"][0]["sha256"] = m["sha"](package)
+                path.write_text(json.dumps(row))
+                summary = m["record"](status)
+                summary["artifacts"].update({p.name:m["sha"](p) for p in (path, lock, package)})
+                status.write_text(json.dumps(summary))
+                with self.assertRaisesRegex(ValueError, "fnOS"):
+                    self.gather()
+                self.assertFalse(self.out.exists())
+
     def test_dry_only(self):
         for file in self.nas.iterdir():
             if file.name != "nas-status.json":
@@ -334,7 +378,7 @@ class Release(unittest.TestCase):
         for path in [self.router/"openwrt.json",self.nas/"fnos.json",self.nas/"dsm-pair.json",
                      self.desktop/"desktop.json",self.nas/"qnap-pair.json"]:
             data = path.read_bytes()
-            path.write_bytes(data.replace(b"3"*64,b"7"*64))
+            path.write_bytes(data.replace(self.products["amd64"].encode(),b"7"*64))
             with self.assertRaises(ValueError):
                 self.gather()
             path.write_bytes(data)

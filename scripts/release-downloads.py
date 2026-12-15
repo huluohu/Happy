@@ -11,6 +11,9 @@ from types import SimpleNamespace
 import shutil
 import stat
 import subprocess
+import tarfile
+import tempfile
+import zlib
 
 SHA = re.compile("[0-9a-f]{64}")
 ARCHES = ("amd64", "arm64")
@@ -219,6 +222,34 @@ def nas_names(tag, build):
         "dsm-pair.json", "qnap-pair.json", "fnos.json", "Happy.lock.json"}
 
 
+def check_fnos(folder, name, identity, binary, archive):
+    # The NAS artifact also carries DSM/QNAP files. Isolate just the fixed
+    # trio so the stock verifier can keep its closed-directory contract.
+    root = Path(__file__).resolve().parents[1]
+    verifier = runpy.run_path(str(root/"packaging/native/fnos/verify-fpk.py"))
+    with tempfile.TemporaryDirectory() as tmp:
+        private = Path(tmp)
+        for item, limit in (("fnos.json", 64 << 10), ("Happy.lock.json", 4 << 20),
+                            (name, verifier["builder"]["LIMIT"])):
+            regular(folder/item, limit)
+            with (folder/item).open("rb") as src, (private/item).open("xb") as dst:
+                os.fchmod(dst.fileno(), 0o600)
+                shutil.copyfileobj(src, dst)
+        try:
+            checked = verifier["verify_received"](str(private), sha(private/"fnos.json"),
+                                                   include_native_archive=True)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError,
+                OverflowError, tarfile.TarError, EOFError, zlib.error) as exc:
+            raise ValueError("Unverified fnOS handoff") from exc
+        require(checked["signed"] is False and checked["filename"] == name
+                and checked["version"] == numeric(identity["version"])
+                and checked["source"] == identity["sourceCommit"] and checked["tree"] == identity["sourceTree"]
+                and checked["happySHA256"] == binary and checked["nativeArchiveSHA256"] == archive,
+                "Wrong fnOS input")
+        return {name:checked["sha256"], "Happy.lock.json":checked["lockSHA256"],
+                "fnos.json":checked["receiptSHA256"]}
+
+
 def check_nas(identity, folder, products, base, publish, build):
     tag = identity["version"]
     names = {p.name for p in folder.iterdir()}
@@ -233,14 +264,14 @@ def check_nas(identity, folder, products, base, publish, build):
         if not publish and names.isdisjoint(group):
             continue
         require(group <= names, "Incomplete NAS set: "+platform)
+        if platform == "fnos":
+            result.update(check_fnos(folder, builds["amd64"], identity, products["amd64"],
+                                     base["files"][f"happy-native-{tag}-linux-amd64.tar.gz"]))
+            continue
         row = record(folder/receipt)
         require(row["source"] == identity["sourceCommit"] and row["tree"] == identity["sourceTree"]
                 and row["binaries"] == {arch:products[arch] for arch in builds}
                 and len(row["artifacts"]) == len(builds), "Wrong NAS source or architecture")
-        if platform == "fnos":
-            require(row["signed"] is False and row["version"] == numeric(tag)
-                    and row["nativeArchiveSHA256"] == base["files"][f"happy-native-{tag}-linux-amd64.tar.gz"]
-                    and row["lockSHA256"] == sha(folder/"Happy.lock.json"), "Wrong fnOS input")
         remaining = builds.copy()
         for item in row["artifacts"]:
             name = remaining.pop(item["architecture"])
