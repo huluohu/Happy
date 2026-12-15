@@ -1,6 +1,7 @@
 """Exercise the release boundary with small local OCI objects, never a registry."""
 from contextlib import redirect_stdout
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import runpy
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 hub = runpy.run_path(str(Path(__file__).with_name("docker-hub.py")))
 sha = hub["sha"]
@@ -22,7 +24,7 @@ class Release(unittest.TestCase):
         self.path = Path(tmp.name) / "happy.oci.tar"
         self.env = dict(VERSION="v1.2.3", GITHUB_SHA="a"*40, GITHUB_REF="refs/tags/v1.2.3",
                         GITHUB_REPOSITORY="huluohu/Happy", GITHUB_EVENT_NAME="push",
-                        REF_PROTECTED="true", HAPPY_RELEASE_ENABLED="true", PUBLISH="true", OCI_ARTIFACT_ID="23456", HUB_REPOSITORY="org/happy",
+                        REF_PROTECTED="true", HAPPY_RELEASE_ENABLED="true", PUBLISH="true", OCI_ARTIFACT_ID="23456", HUB_REPOSITORY="org/happy", PLANNED_HUB="org/happy",
                         DOCKERHUB_USERNAME="robot", DOCKERHUB_TOKEN="dummy-fixture")
         self.calls, self.tags, self.bad = [], [], ""
         self.fixture()
@@ -91,14 +93,35 @@ class Release(unittest.TestCase):
             if ref.startswith("oci-archive:"):
                 return self.raw
             if "@" in ref:
-                return b"bad" if self.bad == "child" else self.blobs[ref.split("@")[1]]
+                kind = "index" if ref.split("@")[1] == sha(self.raw) else "child"
+                return b"bad" if self.bad == kind else self.blobs[ref.split("@")[1]]
             return b"bad" if self.bad == "tag" else self.raw
         else:
             self.fail(cmd)
 
     def publish(self):
         with redirect_stdout(io.StringIO()):
-            hub["publish"](self.path, self.env, self.transport)
+            return hub["publish"](self.path, self.env, self.transport)
+
+    def test_output_only_after_readback_and_without_credentials_or_namespace(self):
+        out = self.path.parent/"output"
+        env = dict(self.env, RUNNER_TEMP=str(self.path.parent), DOCKERHUB_USERNAME="org", GITHUB_OUTPUT=str(out))
+        def publish(path, env):
+            return hub["publish"](path, env, self.transport)
+        log = io.StringIO()
+        with patch.dict(hub["main"].__globals__, publish=publish), patch("sys.argv", ["cli", "publish"]), redirect_stdout(log):
+            self.tags = [env["VERSION"]]
+            self.bad = "index"
+            with patch.dict(os.environ, env), self.assertRaises(ValueError):
+                hub["main"]()
+            self.assertFalse(out.exists())
+            self.bad = ""
+            with patch.dict(os.environ, env):
+                hub["main"]()
+        ref = hashlib.sha256(("docker.io/org/happy@" + sha(self.raw)).encode()).hexdigest()
+        self.assertEqual(out.read_text().splitlines(), ["ref_sha256="+ref, "digest="+sha(self.raw)])
+        for forbidden in ("org", "dummy-fixture"):
+            self.assertNotIn(forbidden, log.getvalue())
 
     def test_protected_tag_only(self):
         for key, value in (("HAPPY_RELEASE_ENABLED", "false"), ("GITHUB_REF", "refs/heads/main"), ("GITHUB_EVENT_NAME", "pull_request"),
@@ -106,7 +129,7 @@ class Release(unittest.TestCase):
                            ("GITHUB_REPOSITORY", "another/Happy"), ("VERSION", "latest"),
                            ("VERSION", "v0.0.0"), ("VERSION", "v1.01.2"), ("VERSION", "v1.2.4"),
                            ("HUB_REPOSITORY", "host.invalid/org/other"), ("HUB_REPOSITORY", "org/name:tag"),
-                           ("HUB_REPOSITORY", ""), ("INDEX_DIGEST", ""), ("DOCKERHUB_USERNAME", ""),
+                           ("PLANNED_HUB", "other/happy"), ("HUB_REPOSITORY", ""), ("INDEX_DIGEST", ""), ("DOCKERHUB_USERNAME", ""),
                            ("DOCKERHUB_TOKEN", "")):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 hub["publish"](self.path, {**self.env, key:value}, self.transport)
@@ -125,6 +148,10 @@ class Release(unittest.TestCase):
         self.assertIn("value: ${{ jobs.build.outputs.artifact_id }}", build)
         self.assertIn("artifact_id: ${{ steps.keep.outputs.artifact-id }}", build)
         self.assertIn("id: keep\n        uses: actions/upload-artifact@", build)
+        self.assertIn("ref_sha256: ${{ steps.readback.outputs.ref_sha256 }}", publish)
+        self.assertNotIn("outputs.image", build + publish)
+        self.assertIn("digest: ${{ steps.readback.outputs.digest }}", publish)
+        self.assertIn("PLANNED_HUB: ${{ inputs.repository }}", publish)
         self.assertIn("OCI_ARTIFACT_ID: ${{ inputs.artifact_id }}", publish)
         self.assertIn("artifact-ids: ${{ inputs.artifact_id }}", publish)
         self.assertNotIn("github.run_attempt", publish)
@@ -209,15 +236,16 @@ class Release(unittest.TestCase):
         self.assertNotIn("copy", [c[0] for c in self.calls])
 
     def test_copy_once_then_read_back_tag_and_both_children(self):
-        self.publish()
+        self.assertEqual(self.publish(), (hashlib.sha256(("docker.io/org/happy@" + sha(self.raw)).encode()).hexdigest(), sha(self.raw)))
         self.assertEqual([c[0] for c in self.calls],
-                         ["inspect", "login", "list-tags", "copy", "inspect", "inspect", "inspect"])
+                         ["inspect", "login", "list-tags", "copy", "inspect", "inspect", "inspect", "inspect"])
+        self.assertEqual(self.calls[5][-1], "docker://docker.io/org/happy@"+sha(self.raw))
         self.assertEqual(len({c[-1] for c in self.calls[-2:]}), 2)
 
     def test_existing_version_never_written_even_if_different(self):
         self.tags = ["v1.2.3"]
         self.publish()
-        for self.bad in ("tag", "child"):
+        for self.bad in ("tag", "index", "child"):
             with self.assertRaises(ValueError):
                 self.publish()
         self.assertNotIn("copy", [c[0] for c in self.calls])

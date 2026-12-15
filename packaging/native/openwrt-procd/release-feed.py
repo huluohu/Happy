@@ -360,6 +360,17 @@ def publish(tmp, version, sha):
     if commit != parent:
         git("push", "origin", commit+":"+BRANCH)
     require(git("ls-remote", "origin", BRANCH).split() == [commit, BRANCH], "Unconfirmed feed push")
+    # Resolve the remote branch again, then bind the exact versioned paths
+    # (not the moving stable alias) to the already checked transfer.
+    git("fetch", "--depth=1", "--no-tags", "origin", BRANCH)
+    require(git("rev-parse", "FETCH_HEAD") == commit, "Feed changed before remote readback")
+    rows = tree_files("FETCH_HEAD")
+    expected = {version+"/"+name: git("hash-object", "--stdin", data=data) for name, data in files.items()}
+    require({key: oid for key, oid in rows.items() if key.startswith(version+"/")} == expected,
+            "Remote version directory differs from signed feed")
+    check_tag(version, sha)
+    output("base_url", f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/openwrt-feed/{version}")
+    output("feed_sha256", digest)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
         for channel in ("openwrt-feed/stable", commit+"/"+version):
             base = f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{channel}"

@@ -77,7 +77,8 @@ class ReleaseFeed(unittest.TestCase):
             return real(*args, **kwargs)
 
         with patch.dict(os.environ, GIT_ALLOW_PROTOCOL="file", GITHUB_REPOSITORY="owner/repo",
-                        GITHUB_RUN_ATTEMPT="2", GITHUB_STEP_SUMMARY=str(summary), FEED_SHA256=pin):
+                        GITHUB_RUN_ATTEMPT="2", GITHUB_STEP_SUMMARY=str(summary), FEED_SHA256=pin,
+                        GITHUB_OUTPUT=str(self.root/"outputs")):
             def mirror(ref, oid):
                 subprocess.run(["git", "-C", str(remote), "fetch", "-q", "--no-tags",
                                 str(self.root), oid+":"+ref], check=True)
@@ -86,6 +87,19 @@ class ReleaseFeed(unittest.TestCase):
             with patch.object(feed, "git", side_effect=guard):
                 feed.publish(self.root, self.v, source)
                 self.assertIn(old+"/"+self.v, summary.read_text())
+                self.assertEqual((self.root/"outputs").read_text().splitlines(), [
+                    "base_url=https://raw.githubusercontent.com/owner/repo/openwrt-feed/"+self.v,
+                    "feed_sha256="+pin])
+                (self.root/"outputs").unlink()
+                read_tree = feed.tree_files
+                def altered(ref):
+                    files = read_tree(ref)
+                    if ref == "FETCH_HEAD":
+                        files.pop(self.v+"/25.12/x86_64/packages.adb")
+                    return files
+                with patch.object(feed, "tree_files", side_effect=altered), self.assertRaisesRegex(ValueError, "Remote version"):
+                    feed.publish(self.root, self.v, source)
+                self.assertFalse((self.root/"outputs").exists())
                 subprocess.run(["git", "-C", str(remote), "update-ref", "refs/tags/"+self.v, old], check=True)
                 with self.assertRaisesRegex(ValueError, "tag moved"):
                     feed.publish(self.root, self.v, source)
@@ -104,6 +118,7 @@ class ReleaseFeed(unittest.TestCase):
             with patch.object(feed, "git", side_effect=guard), self.assertRaises(ValueError):
                 feed.publish(self.root, self.v, source)
             self.assertEqual(feed.git("ls-remote", "origin", feed.BRANCH).split()[0], later)
+            self.assertFalse((self.root/"outputs").exists())
 
     def test_retry_downloads_one_named_output_id_not_the_publisher_attempt(self):
         workflows = SCRIPT.parents[3]/".github/workflows"

@@ -11,6 +11,11 @@ on:
       feed_sha256:
         required: true
         type: string
+    outputs:
+      base_url:
+        value: ${{ jobs.publish.outputs.base_url }}
+      feed_sha256:
+        value: ${{ jobs.publish.outputs.feed_sha256 }}
 permissions:
   contents: write
   actions: read
@@ -23,6 +28,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: openwrt-feed
+    outputs:
+      base_url: ${{ steps.readback.outputs.base_url }}
+      feed_sha256: ${{ steps.readback.outputs.feed_sha256 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -43,7 +51,8 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ github.run_id }}
           path: ${{ runner.temp }}/openwrt-feed
-      - name: Check exact signed bundle and append one immutable feed directory
+      - name: Check signed bundle and read back the versioned feed directory
+        id: readback
         env:
           VERSION: ${{ inputs.version }}
           FEED_SHA256: ${{ inputs.feed_sha256 }}

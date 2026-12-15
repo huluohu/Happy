@@ -3,6 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
+import hashlib
 import os
 import runpy
 import shutil
@@ -18,6 +19,19 @@ class RetryContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.workflow = (Path(__file__).resolve().parents[1]/".github/workflows/release.yml").read_text()
+
+    def test_draft_destinations_and_final_worker_readbacks(self):
+        draft, final = self.workflow.split("\n  draft:\n")[1].split("\n  publish:\n")
+        final = final.split("\n  docker-publish:\n")[0]
+        for block in (draft, final):
+            self.assertIn("HUB: ${{ needs.plan.outputs.hub }}", block)
+            self.assertIn("OCI: ${{ needs.docker-build.outputs.digest }}", block)
+            self.assertIn("FEED: ${{ needs.openwrt.outputs.feed_sha256 }}", block)
+        for name, key in (("REF_SHA256","docker-publish.outputs.ref_sha256"), ("OCI","docker-publish.outputs.digest"),
+                          ("FEED","feed.outputs.feed_sha256"), ("FEED_URL","feed.outputs.base_url")):
+            self.assertIn("PUBLISHED_"+name+": ${{ needs."+key+" }}", final)
+            self.assertNotIn("PUBLISHED_"+name, draft)
+        self.assertIn("repository: ${{ needs.plan.outputs.hub }}", self.workflow)
 
     def test_pass_exact_producer_ids_alongside_digests(self):
         for job, producer, pin, key in (("docker-publish","docker-build","digest","artifact_id"),
@@ -385,11 +399,38 @@ class Release(unittest.TestCase):
         def call(*args,**kwargs):
             return json.dumps([[state]] if state else []).encode()
         with patch("builtins.print"), patch.dict(ops, api=api, upload=upload, remote_guard=lambda identity:"repos/owned/test"), \
-             patch.dict(os.environ,HAPPY_RELEASE_ENABLED="true"), patch("subprocess.check_output",call):
+             patch.dict(os.environ,HAPPY_RELEASE_ENABLED="true", HUB="owned/happy", OCI="sha256:"+"a"*64,
+                        FEED="b"*64), patch("subprocess.check_output",call):
             args = self.identity,self.out,seal
             def publish(*extra):
                 return m["publish_assets"](*args,*extra,stcp=selected)
             self.assertEqual(publish(),77)
+            base = "https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.tag
+            self.assertIn("docker pull docker.io/owned/happy@sha256:"+"a"*64, state["body"])
+            for arch in ("x86_64", "aarch64_generic"):
+                self.assertIn(base+"/25.12/"+arch+"/packages.adb", state["body"])
+                self.assertIn(base+"/24.10/"+arch+"/", state["body"])
+            self.assertNotIn("/stable/", state["body"])
+            self.assertIn("b"*64,state["body"])
+            self.assertFalse(any(a["name"].endswith(".oci.tar") for a in state["assets"]))
+            with self.assertRaises(ValueError):
+                publish(77)
+            for change in (dict(HUB="other/happy"), dict(HUB="invalid\ntext"), dict(OCI="sha256:"+"c"*64),
+                           dict(FEED="d"*64), dict(FEED="")):
+                with patch.dict(os.environ, **change), self.assertRaises(ValueError):
+                    publish()
+            evidence = dict(PUBLISHED_REF_SHA256=hashlib.sha256(("docker.io/owned/happy@"+os.environ["OCI"]).encode()).hexdigest(),
+                            PUBLISHED_OCI=os.environ["OCI"],
+                            PUBLISHED_FEED=os.environ["FEED"], PUBLISHED_FEED_URL=base)
+            os.environ.update(evidence)
+            for key in evidence:
+                for bad in ("", evidence[key]+"x"):
+                    with patch.dict(os.environ, **{key:bad}), self.assertRaises(ValueError):
+                        publish(77)
+            for key, value in (("id",78), ("name","other"), ("body",state["body"]+" ")):
+                with patch.dict(state, **{key:value}), self.assertRaises(ValueError):
+                    publish(77)
+            self.assertEqual(writes,["POST"])
             self.assertEqual("unsigned, not enabled by default" in state["body"],selected)
             with self.assertRaises(ValueError):
                 m["publish_assets"](*args,77,stcp=not selected)

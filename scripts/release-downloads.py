@@ -294,9 +294,40 @@ def upload(repo, number, path):
         conn.close()
 
 
-def verify_remote(row, tag, body, files):
-    require(row["tag_name"] == tag and row["body"].replace("\r\n","\n") == body
-            and not row["prerelease"] and len(row["assets"]) == len(files)
+def hub_repository():
+    return runpy.run_path(str(Path(__file__).with_name("docker-hub.py")))["repository"](os.environ.get("HUB", ""))
+
+
+def distribution_links(tag, final):
+    """Build the same draft and public text. Never derive it from a later receipt."""
+    numeric(tag)
+    hub = hub_repository()
+    oci, feed = os.environ.get("OCI", ""), os.environ.get("FEED", "")
+    require(re.fullmatch(r"sha256:[a-f0-9]{64}", oci) and SHA.fullmatch(feed),
+            "Expected an OCI index digest and a signed feed digest")
+    image = f"docker.io/{hub}@{oci}"
+    base = "https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/" + tag
+    if final:
+        require(os.environ.get("PUBLISHED_REF_SHA256") == hashlib.sha256(image.encode("ascii")).hexdigest()
+                and os.environ.get("PUBLISHED_OCI") == oci,
+                "Docker Hub readback missing or different from the draft")
+        require(os.environ.get("PUBLISHED_FEED_URL") == base and os.environ.get("PUBLISHED_FEED") == feed,
+                "OpenWrt feed readback missing or different from the draft")
+    return (
+        f"\n\n### Docker Hub · Linux amd64 / arm64\n\n```sh\ndocker pull {image}\n```\n"
+        f"\n### OpenWrt · {tag}\n\n"
+        "Use only the matching architecture. Verify the operator keys independently before installing.\n\n"
+        "| Architecture | 25.12 APK index | 24.10 opkg source |\n"
+        "| --- | --- | --- |\n"
+        + "".join(f"| {arch} | [packages.adb]({base}/25.12/{arch}/packages.adb) | "
+                  f"`src/gz happy {base}/24.10/{arch}/` |\n" for arch in ("x86_64", "aarch64_generic"))
+        + f"\nSigned feed inventory SHA-256: `{feed}`"
+    )
+
+
+def verify_remote(row, number, tag, body, files):
+    require(row["id"] == number and row["name"] == "Happy "+tag and row["tag_name"] == tag and row["body"] == body
+            and type(row["draft"]) is bool and row["prerelease"] is False and len(row["assets"]) == len(files)
             and all(a["state"] == "uploaded" for a in row["assets"])
             and {a["name"]:a["digest"] for a in row["assets"]} == {n:"sha256:"+h for n,h in files.items()},
             "Remote release differs or incomplete. Inspect it manually; no overwrite or deletion.")
@@ -305,8 +336,9 @@ def verify_remote(row, tag, body, files):
 def publish_assets(identity, folder, pin, number=None, *, stcp=False):
     require(os.environ.get("HAPPY_RELEASE_ENABLED") == "true", "Set HAPPY_RELEASE_ENABLED=true in happy-release")
     files = sealed(identity, folder, pin, stcp=stcp)
-    repo = remote_guard(identity)
     tag = identity["version"]
+    links = distribution_links(tag, number is not None)
+    repo = remote_guard(identity)
     releases = repo+"/releases"
     body = (f"Source: {identity['sourceCommit']}\nSHA256SUMS.release: {pin}\n"
             "Linux: portable + systemd. macOS: portable. OpenWrt: signed APK / signed IPK feed.\n"
@@ -315,6 +347,7 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False):
             "Verify downloads with SHA256SUMS.release. Docker images are distributed separately.")
     if stcp:
         body += "\nOptional Linux managed-STCP helpers (amd64 and arm64): unsigned, not enabled by default."
+    body += links
     if number is None:
         pages = json.loads(subprocess.check_output(["gh","api","--paginate","--slurp",releases+"?per_page=100"]))
         prior = [r for page in pages for r in page if r["tag_name"] == tag]
@@ -334,13 +367,13 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False):
         final = True
     route = releases+"/"+str(number)
     row = api(route)
-    verify_remote(row, tag, body, files)
+    verify_remote(row, number, tag, body, files)
     if final and row["draft"]:
         remote_guard(identity)
         row = api(route, {"draft":False}, "PATCH")
-        verify_remote(row, tag, body, files)
+        verify_remote(row, number, tag, body, files)
         row = api(route)
-        verify_remote(row, tag, body, files)
+        verify_remote(row, number, tag, body, files)
     require(not final or not row["draft"], "Release is still private")
     print("Verified draft" if row["draft"] else "Verified published release",number,pin)
     return number
@@ -368,6 +401,8 @@ def main():
             require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch"
                     and e["GITHUB_REF"] == "refs/heads/"+e["DEFAULT_BRANCH"], "Dry run from default branch only")
         result = "version="+args.tag+"\nstcp="+stcp_plan(identity,e.get("HAPPY_STCP_RELEASE",""))
+        if e["GITHUB_EVENT_NAME"] == "push":
+            result += "\nhub="+hub_repository()
     elif args.operation == "inventory":
         return inventory(identity, Path("bin/packages"))
     elif args.operation == "collect":

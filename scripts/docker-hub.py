@@ -21,6 +21,12 @@ def need(ok, message):
         raise ValueError(message)
 
 
+def repository(target):
+    need(len(target) <= 255 and re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*", target),
+         "set DOCKERHUB_REPOSITORY to a Docker Hub namespace/repository")
+    return target
+
+
 def validate(env):
     version = env["VERSION"]
     need(re.fullmatch(fr"v{PART}\.{PART}\.{PART}", version) and len(version) <= 11
@@ -38,9 +44,8 @@ def validate(env):
     need(re.fullmatch(r"[1-9][0-9]{0,15}", artifact) and int(artifact) < 2**53,
          "one exact prepared OCI artifact ID required")
     need(DIGEST.fullmatch(env["INDEX_DIGEST"]), "prepared digest required")
-    target = env["HUB_REPOSITORY"]
-    need(len(target) <= 255 and re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*", target),
-         "set DOCKERHUB_REPOSITORY to a Docker Hub namespace/repository")
+    target = repository(env["HUB_REPOSITORY"])
+    need(env.get("PLANNED_HUB") == target, "Docker Hub target changed since the release plan")
     return "docker.io/" + target + ":" + version
 
 
@@ -131,24 +136,30 @@ def publish(path, env, run=skopeo):
         if env["VERSION"] not in tags:
             run("copy", *auth, "--all", "--preserve-digests", "oci-archive:" + str(path), "docker://" + image)
         need(sha(run("inspect", *auth, "--raw", "docker://" + image)) == digest, "registry index differs")
+        need(sha(run("inspect", *auth, "--raw", repo + "@" + digest)) == digest,
+             "Docker Hub index is not readable by its planned digest")
         for arch, expected in platforms.items():
             need(sha(run("inspect", *auth, "--raw", repo + "@" + expected)) == expected,
                  "registry manifest differs: " + arch)
         print("Verified Docker Hub index and both Linux manifests:", digest)
+        ref = repo.removeprefix("docker://") + "@" + digest
+        return hashlib.sha256(ref.encode("ascii")).hexdigest(), digest
 
 
 def main():
     env = dict(os.environ)
     for name in ("DOCKERHUB_TOKEN", "DOCKERHUB_USERNAME"):
         os.environ.pop(name, None)
-    image = validate(env)
+    validate(env)
     path = Path(env["RUNNER_TEMP"]) / "happy.oci.tar"
     if sys.argv[1:] == ["publish"]:
-        publish(path, env)
+        ref_sha256, digest = publish(path, env)
+        with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("ref_sha256=" + ref_sha256, "digest=" + digest, sep="\n", file=output)
     elif sys.argv[1:] == ["verify"]:
         digest, platforms = verify(path, env)
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            print("digest=" + digest, "image=" + image, sep="\n", file=output)
+            print("digest=" + digest, file=output)
         print("Local OCI index:", digest, platforms)
     else:
         need(sys.argv[1:] == ["check"], "expected check, verify or publish")

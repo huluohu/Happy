@@ -15,6 +15,10 @@ on:
       publish:
         type: boolean
         default: false
+      repository:
+        description: Docker Hub namespace/repository pinned by the release plan
+        type: string
+        default: ''
       artifact_id:
         description: Exact OCI upload ID from the prepare call in this run
         type: string
@@ -30,9 +34,9 @@ on:
       digest:
         description: Verified multi-platform index digest
         value: ${{ jobs.build.outputs.digest || jobs.publish.outputs.digest }}
-      image:
-        description: Docker Hub reference after successful registry verification
-        value: ${{ jobs.publish.outputs.image }}
+      ref_sha256:
+        description: SHA-256 of Docker Hub reference after successful registry verification
+        value: ${{ jobs.publish.outputs.ref_sha256 }}
 
 permissions:
   contents: read
@@ -96,9 +100,10 @@ jobs:
       PUBLISH: 'true'
       OCI_ARTIFACT_ID: ${{ inputs.artifact_id }}
       HUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+      PLANNED_HUB: ${{ inputs.repository }}
     outputs:
-      digest: ${{ steps.verify.outputs.digest }}
-      image: ${{ steps.verify.outputs.image }}
+      digest: ${{ steps.readback.outputs.digest }}
+      ref_sha256: ${{ steps.readback.outputs.ref_sha256 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -125,6 +130,7 @@ jobs:
           HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
         run: python3 -IB scripts/docker-hub.py verify
       - name: Publish one immutable version and verify Docker Hub by digest
+        id: readback
         env:
           HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
