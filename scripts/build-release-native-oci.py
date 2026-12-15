@@ -118,7 +118,8 @@ def prepare(tag, desktop_dir, evidence_dir, seal, runner_temp):
                            "--build-arg", "HAPPY_PRODUCT_STAGE=native-product",
                            "--build-arg", "HAPPY_NATIVE_AMD64_SHA256="+expected["amd64"],
                            "--build-arg", "HAPPY_NATIVE_ARM64_SHA256="+expected["arm64"],
-                           "--output", "type=oci,dest="+str(archive), "-"]
+                           # SOURCE_DATE_EPOCH alone does not normalize files written by RUN.
+                           "--output", "type=oci,rewrite-timestamp=true,dest="+str(archive), "-"]
                 subprocess.run(command, stdin=context, cwd=ROOT, check=True)
             checked = PRODUCER["observed"](archive)
             digest, _ = HUB["verify"](archive, env, expected_products=expected)

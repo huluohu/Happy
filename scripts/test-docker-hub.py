@@ -417,5 +417,51 @@ class Release(unittest.TestCase):
         self.assertNotIn("copy", [c[0] for c in self.calls])
 
 
+class NativeRelease(unittest.TestCase):
+    def test_native_oci_requests_commit_epoch_for_exported_layers(self):
+        # Exercise the actual release preparer. Only the private artifact
+        # paths, native intake and Buildx/OCI transport are substituted.
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        prepare = runpy.run_path(str(Path(__file__).with_name("build-release-native-oci.py")))["prepare"]
+        source = dict(sourceCommit="a"*40, sourceDateEpoch=1760000000)
+        products = {"amd64":{"sha256":"1"*64}, "arm64":{"sha256":"2"*64}}
+        env = dict(PUBLISH="false", GITHUB_SHA=source["sourceCommit"], GITHUB_REPOSITORY="huluohu/Happy")
+        runner = Path("/owned-native-test")
+        stamp = (1, 2, 0o100600, 100, 456, 789)
+        digest = "sha256:" + "b"*64
+        commands = []
+
+        def run(argv, *, stdin, cwd, check):
+            self.assertTrue(check)
+            self.assertEqual(stdin.getvalue(), b"cohort")
+            commands.append(argv)
+
+        overrides = dict(
+            closed_directory=lambda _path: None,
+            verified_inputs=lambda *_args: nullcontext((source, products, lambda: None)),
+            tempfile=SimpleNamespace(TemporaryDirectory=lambda **_kw: nullcontext(runner/"work"),
+                                     TemporaryFile=lambda **_kw: io.BytesIO()),
+            LOCAL=dict(write_cohort_context=lambda _r, _s, _p, sink, **_opts: sink.write(b"cohort")),
+            HUB=dict(validate=lambda _env: None,
+                     verify=lambda _archive, _env, **_kw: (digest, {})),
+            PRODUCER=dict(observed=lambda _path: stamp),
+            subprocess=SimpleNamespace(run=run),
+            os=SimpleNamespace(environ=env, link=lambda *_args, **_kw: None,
+                               path=SimpleNamespace(lexists=lambda _path: False,
+                                                    samestat=lambda left, right: left == right)),
+        )
+        with patch.dict(prepare.__globals__, overrides), patch.object(Path, "mkdir"), \
+                patch.object(Path, "lstat", return_value=stamp):
+            self.assertEqual(prepare("v1.2.3", runner/"desktop", runner/"evidence", "c"*64, runner),
+                             (digest, "1"*64 + ":" + "2"*64))
+        self.assertEqual(len(commands), 1)
+        argv = commands[0]
+        self.assertIn("SOURCE_DATE_EPOCH=1760000000", argv)
+        self.assertEqual(argv[argv.index("--output")+1],
+                         "type=oci,rewrite-timestamp=true,dest=/owned-native-test/work/happy.oci.tar")
+
+
 if __name__ == "__main__":
     unittest.main()
