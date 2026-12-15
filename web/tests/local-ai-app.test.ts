@@ -43,6 +43,16 @@ function setup(
   function failRead(action: string) {
     fail = action;
   }
+  let pendingCancel: Promise<void> | undefined;
+  let beforeDispatch = false;
+  function delayCancel(queued: boolean) {
+    beforeDispatch = queued;
+    let resume!: () => void;
+    pendingCancel = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    return resume;
+  }
   let pendingExecute: Promise<void> | undefined;
   let admit!: () => void;
   function delayAdmission() {
@@ -130,6 +140,7 @@ function setup(
             dispatch: any,
           ) => {
             calls.push({ action, body: structuredClone(body), context });
+            if (action === "cancel" && beforeDispatch) await pendingCancel;
             dispatch?.();
             if (action === fail) {
               fail = "";
@@ -191,6 +202,8 @@ function setup(
                 finish: "unspecified",
                 modelId: LOCAL_AI_MODEL.ID,
               };
+            if (action === "cancel" && pendingCancel && !beforeDispatch)
+              await pendingCancel;
             if (action === "cancel")
               return {
                 jobId: "d".repeat(48),
@@ -231,7 +244,7 @@ function setup(
   }
   const v = h.mount("App.vue");
   t.after(() => v.app.unmount());
-  return { h, v, calls, state, failRead, pauseRefresh, delayAdmission, root: () => v.exposed.value.testState };
+  return { h, v, calls, state, delayCancel, failRead, pauseRefresh, delayAdmission, root: () => v.exposed.value.testState };
 }
 async function prepareSuggestion(t: test.TestContext) {
   const x = setup(t, { suggest: true });
@@ -360,6 +373,102 @@ test("unconfirmed result is not recoverable by a replacement session", async (t)
   assert.equal(count("service-preview"), 0);
   assert.equal(count("cancel"), 0);
 });
+for (const phase of [
+  "cancelled",
+  "queued",
+  "in-flight",
+  "lost",
+  "close-only",
+]) {
+  test(
+    "local inference closes without repeating cancellation: " + phase,
+    async (t) => {
+      const x = setup(t);
+      await flush();
+      const app = x.root();
+      app.prefs.locale = "en";
+      app.assistantOpen.value = true;
+      await flush();
+      app.query.value = "Explain the server";
+      await app.ask();
+      await flush();
+      const review = x.h.id("local-ai-review");
+      await click(
+        x.h
+          .nodes()
+          .find(
+            (n) =>
+              review.contains(n) &&
+              n.type === "button" &&
+              n.props.class === "primary",
+          )!,
+      );
+      await flush();
+      const notice = (value: string) =>
+        x.h.nodes().some((n) => n.text === value);
+      const count = (action: string) =>
+        x.calls.filter((c) => c.action === action).length;
+      const resume =
+        phase === "in-flight" || phase === "queued"
+          ? x.delayCancel(phase === "queued")
+          : undefined;
+      if (phase === "lost") x.failRead("cancel");
+      const cancelling =
+        phase === "close-only"
+          ? undefined
+          : click(
+              x.h
+                .nodes()
+                .find(
+                  (n) =>
+                    n.type === "button" && n.text === localAIText.en.cancel,
+                )!,
+            );
+      if (!resume) await cancelling;
+      await flush();
+      if (phase !== "close-only") assert.equal(count("cancel"), 1);
+      if (phase === "cancelled") assert.ok(notice(localAIText.en.cancelled));
+      app.closePanel();
+      await flush();
+      app.assistantOpen.value = true;
+      await flush();
+      resume?.();
+      await cancelling;
+      await flush();
+      assert.equal(count("cancel"), 1);
+      assert.equal(count("execute"), 1);
+      assert.equal(count("preview"), 1);
+      assert.equal(count("result"), 0);
+      assert.deepEqual(x.calls.find((c) => c.action === "cancel")!.body, {
+        jobId: "d".repeat(48),
+      });
+      if (phase === "lost") {
+        assert.ok(notice(localAIText.en.unknown));
+        assert.ok(!notice(localAIText.en.cancelled));
+        await click(x.h.id("local-ai-check"));
+        await flush();
+        assert.equal(count("status"), 1);
+        assert.ok(!notice(localAIText.en.cancelled));
+        assert.equal(count("result"), 0);
+        assert.equal(count("cancel"), 1);
+      } else {
+        assert.ok(notice(localAIText.en.cancelled));
+        assert.ok(!notice(localAIText.en.unknown));
+      }
+      assert.ok(
+        !x.h
+          .nodes()
+          .some((n) =>
+            [
+              "local-ai-answer",
+              "local-ai-original-input",
+              "local-ai-review",
+            ].includes(n.props.id),
+          ),
+      );
+    },
+  );
+}
 test("manual service suggestion survives a temporary write hold without authorizing a change", async (t) => {
   const { x, app, proposal, original, approve, count } =
     await prepareSuggestion(t);

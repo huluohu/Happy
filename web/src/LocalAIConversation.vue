@@ -72,6 +72,7 @@ type Flow = {
   status: LocalAIStatus | null;
   unknown: boolean;
   dispatched: boolean;
+  cancelSent?: boolean;
   retired: boolean;
   readAttempted: boolean;
   suggestionTarget: string | null;
@@ -459,14 +460,28 @@ async function check() {
     error(f.context, e, err);
   }
 }
+// Closing can race an explicit cancellation in the authentication queue.
+// Never enqueue a second one or retry a dispatched unknown on navigation.
+let cancelling: Flow | undefined;
+function cancelOnClose(f: Flow) {
+  if (
+    f.jobId &&
+    !f.cancelSent &&
+    f.status?.status !== "cancelled" &&
+    f.status?.status !== "cancel_requested"
+  )
+    void cancel(f);
+}
 async function cancel(f = flow.value) {
-  if (!f?.jobId || !authority(f.context)) return;
+  if (!f?.jobId || !authority(f.context) || cancelling === f) return;
+  cancelling = f;
   stopPoll();
   const e = epoch;
   try {
     const s = decodeLocalAIStatus(
       await call("cancel", { jobId: f.jobId }, f.context, () => {
         if (!authority(f.context)) throw Error("stale");
+        f.cancelSent = true;
       }),
     );
     if (s.jobId !== f.jobId) throw Error("invalid_response");
@@ -479,6 +494,8 @@ async function cancel(f = flow.value) {
   } catch (err) {
     unconfirmedJob(f);
     error(f.context, e, err, t.value.cancelUnknown);
+  } finally {
+    if (cancelling === f) cancelling = undefined;
   }
 }
 async function execute(recover = false) {
@@ -557,7 +574,7 @@ async function execute(recover = false) {
     original.retired ||= !valid(original.context, e);
     publish(original);
     if (original.retired) {
-      void cancel(original);
+      cancelOnClose(original);
       return;
     }
     if (s.status === "succeeded") await result(original, true);
@@ -603,7 +620,7 @@ function retire() {
   if (f && !f.retired) {
     f.retired = true;
     publish(f);
-    if (f.jobId) void cancel(f);
+    cancelOnClose(f);
   }
 }
 // A dashboard read replaces the context object, but does not by itself
