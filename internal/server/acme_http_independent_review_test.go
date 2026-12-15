@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -71,12 +72,50 @@ func (b *independentACMEBodyNotify) Read(p []byte) (int, error) {
 	return b.ReadCloser.Read(p)
 }
 
+const independentACMEMaxRejectionBytes = 128
+
+// Capture only the bounded response produced by the real handler. A client
+// that receives headers while cancellation closes the body still has a server
+// decision to verify. Unwrap preserves the real server's deadline controls.
+type independentACMEResponseCapture struct {
+	http.ResponseWriter
+	status int
+	body   [independentACMEMaxRejectionBytes + 1]byte
+	size   int
+}
+
+func (w *independentACMEResponseCapture) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *independentACMEResponseCapture) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+func (w *independentACMEResponseCapture) Write(data []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	w.size += copy(w.body[w.size:], data)
+	return w.ResponseWriter.Write(data)
+}
+
+func independentACMEInvalidBody(status int, body []byte) bool {
+	var rejection struct {
+		Code string `json:"code"`
+	}
+	return status == http.StatusBadRequest && len(body) <= independentACMEMaxRejectionBytes &&
+		json.Unmarshal(body, &rejection) == nil && rejection.Code == "invalid_input"
+}
+
 func TestIndependentACMEHTTPRealClientCancelDuringIncompleteBodyDoesNotInstall(t *testing.T) {
 	entered, finished := make(chan struct{}), make(chan struct{})
+	var decision *independentACMEResponseCapture
 	f := acmeHTTPSFixture(t, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/acme/install" && r.Header.Get("X-Owned-Independent-Cancel") == "1" {
 				r.Body = &independentACMEBodyNotify{ReadCloser: r.Body, entered: entered}
+				decision = &independentACMEResponseCapture{ResponseWriter: w}
+				w = decision
 				defer close(finished)
 			}
 			next.ServeHTTP(w, r)
@@ -89,7 +128,7 @@ func TestIndependentACMEHTTPRealClientCancelDuringIncompleteBodyDoesNotInstall(t
 	if json.Unmarshal(state.body, &scope) != nil {
 		t.Fatal("scope")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
 	reader, writer := io.Pipe()
 	defer reader.Close()
@@ -106,37 +145,58 @@ func TestIndependentACMEHTTPRealClientCancelDuringIncompleteBodyDoesNotInstall(t
 	r.Header.Set("X-Happy-Owner", scope.OwnerStamp)
 	r.Header.Set("X-Owned-Independent-Cancel", "1")
 	r.AddCookie(f.cookie)
-	done := make(chan error, 1)
+	type clientResult struct {
+		status       int
+		body         []byte
+		err, bodyErr error
+	}
+	done := make(chan clientResult, 1)
 	go func() {
 		res, e := f.ts.Client().Do(r)
+		out := clientResult{err: e}
 		if res != nil {
-			io.Copy(io.Discard, res.Body)
-			res.Body.Close()
+			out.status = res.StatusCode
+			out.body, out.bodyErr = io.ReadAll(io.LimitReader(res.Body, independentACMEMaxRejectionBytes+1))
+			_ = res.Body.Close()
 		}
-		done <- e
+		done <- out
 	}()
 	if _, e = writer.Write([]byte(body[:17])); e != nil {
 		t.Fatal(e)
 	}
 	select {
 	case <-entered:
-	case <-time.After(3 * time.Second):
+	case <-time.After(12 * time.Second):
 		t.Fatal("request did not reach actual body read")
 	}
 	cancel()
 	writer.CloseWithError(context.Canceled)
 	select {
-	case e = <-done:
-		if e == nil {
-			t.Fatal("cancelled incomplete request unexpectedly succeeded")
+	case received := <-done:
+		// Go permits either cancellation at the transport or a response
+		// already delivered by the server. No 2xx or other status is acceptable.
+		if received.status == 0 {
+			if !errors.Is(received.err, context.Canceled) {
+				t.Errorf("expected client context cancellation; transport error type: %T", received.err)
+			}
+		} else if received.err != nil || received.status != http.StatusBadRequest ||
+			len(received.body) > independentACMEMaxRejectionBytes ||
+			(received.bodyErr == nil && !independentACMEInvalidBody(received.status, received.body)) ||
+			(received.bodyErr != nil && !errors.Is(received.bodyErr, context.Canceled)) {
+			t.Errorf("expected HTTP 400 invalid_input; status %d, transport error type %T, response-body error type %T", received.status, received.err, received.bodyErr)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(12 * time.Second):
 		t.Fatal("client cancellation did not finish")
 	}
 	select {
 	case <-finished:
-	case <-time.After(3 * time.Second):
+	case <-time.After(12 * time.Second):
 		t.Fatal("server did not release cancelled body/control slot")
+	}
+	if decision == nil {
+		t.Error("handler completed without a captured HTTP verdict")
+	} else if !independentACMEInvalidBody(decision.status, decision.body[:decision.size]) {
+		t.Errorf("expected handler HTTP 400 invalid_input; status %d", decision.status)
 	}
 	reply := f.command(t, "/api/acme/status", `{}`, nil)
 	var s ACMEHTTPStatus
