@@ -393,6 +393,14 @@ def verify_header(header, roster, version, control_size, data_size):
         exact = field.encode("ascii")
         need(header.count(exact) == 1, "QPKG header field differs")
         header = header.replace(exact, bytes((0, index, 0)))
+    # qbuild also puts the version in both the wrong_arch_msg assignment
+    # and the log_tool argument. Match BOTH against this release before
+    # restoring the text in the original 0.1.2 template. The unchanged
+    # whole-header pin still checks every command, placement and CPU gate.
+    message = b'[App Center] Failed to install Happy %s. Installation package is incompatible. Use the correct package.'
+    expected = message % version.encode("ascii")
+    need(header.count(expected) == 2, "QPKG header error messages differ from package version")
+    header = header.replace(expected, message % b"0.1.2")
     need(qdk.digest(header) == HEADER_SHA256[targets[0]], "QPKG header or target CPU differs")
 
 

@@ -357,6 +357,42 @@ class Build(unittest.TestCase):
                     verify(raw, b"x"+data[1:], guarded, roster, version)
                 self.assert_target_header(raw, data, guarded, roster, version, target)
 
+    def test_official_disabled_semver_header(self):
+        import os
+        import re
+        deb = os.environ.get("HAPPY_QDK_TEST_DEB")
+        if not deb:
+            self.skipTest("set HAPPY_QDK_TEST_DEB to the pinned local QDK 2.5.4 asset")
+        self.args.qdk_deb = Path(deb)
+        self.f.put("package_routines", (HERE/"disabled-install/package_routines").read_bytes())
+        self.f.put(builder.qdk.ACTOR_HOOK, (HERE/"Happy.sh").read_bytes())
+        for target, machine in (("x86_64", 62), ("arm_64", 183)):
+            self.f.elf(machine)
+            self.f.put(builder.qdk.ACTOR_HELPER, (self.f.stage/"happy").read_bytes()+b"inert actor")
+            files = {p.name: fixture.digest(p.read_bytes()) for p in self.f.stage.iterdir()}
+            for version in ("1.2.3", "12.345.678"):
+                with self.subTest(target=target, version=version):
+                    self.args.review_sha256 = self.f.pin(target, format=builder.qdk.ACTOR_FORMAT,
+                                                        files=files, version=version)
+                    self.args.qdk_arch = target
+                    self.args.output = self.f.root/f"Happy_{version}_{target}.qpkg"
+                    with patch.object(builder, "verify", wraps=builder.verify) as observed:
+                        pin = builder.build(self.args)
+                    raw, data, guarded, roster, actual = observed.call_args.args
+                    self.assertEqual((actual, pin), (version, fixture.digest(self.args.output.read_bytes())))
+                    size = int(re.search(rb"\nscript_len=([0-9]+)", raw)[1])
+                    header = raw[:size]
+                    positions = list(re.finditer(re.escape(version.encode()), header))
+                    self.assertEqual(len(positions), 3)
+                    # A literal left over from the original pinned build must
+                    # fail too, not turn back into the expected template.
+                    other = b"0.1.2" if version == "1.2.3" else b"12.345.679"
+                    for index, field in enumerate(positions):
+                        changed = raw[:field.start()]+other+raw[field.end():]
+                        with self.subTest(field=index), self.assertRaisesRegex(ValueError, "QPKG header"):
+                            builder.verify(changed, data, guarded, roster, version)
+                    self.assert_target_header(raw, data, guarded, roster, version, target)
+
     def assert_target_header(self, raw, data, guarded, roster, version, target):
         # Exercise the generated outer script as bytes only. A changed CPU
         # also changes script_len; keep the control and data offsets valid.

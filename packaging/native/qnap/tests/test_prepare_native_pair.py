@@ -180,7 +180,10 @@ class NativePair(unittest.TestCase):
     @staticmethod
     def fixture_header(cpu, control_size, data_size):
         # No vendor scripts: an inert prefix and the pinned variable fields.
+        error = ('# [App Center] Failed to install Happy 1.0.0. '
+                 'Installation package is incompatible. Use the correct package.\n')
         header = (f'#!/bin/sh\n# "Happy" "1.0.0"\n# expr match "$cpu_arch" "{cpu}"\n'
+                  f'{error}{error}'
                   'script_len=000\n# fixture\n'
                   f'offset=$(/usr/bin/expr $script_len + {control_size})\n'
                   f'# count={(data_size+1023)//1024} of=fixture f.seek({data_size});\n'
@@ -230,8 +233,8 @@ class NativePair(unittest.TestCase):
         # The mocked packer emits only the fixture template. Do not relax
         # the production QDK pin, even for this vendor-free test.
         self.enterContext(patch.object(tool["builder"], "HEADER_SHA256", {
-            "x86_64": "e31b6572c19ec89b68817bb52549a192ca1bccce31a67c1a363a9c35c0e9da75",
-            "arm_64": "0b88c0cf4d1a936721aefa5e2a9e0fe569b59530faed9d99e2c20bd05c39418e",
+            "x86_64": "8f050c3e5b01b7901d5cd88f7c9afb4c78f4bd2504962356cf2554377f037bdc",
+            "arm_64": "3951ad839e069237a4b83b5beddb5019d6c47e6b2c3d5776edf48c571ae3dc59",
         }))
         return tool, args
 
@@ -907,7 +910,12 @@ class NativePair(unittest.TestCase):
                     self.assertEqual(len(list(args.output.iterdir())), 3)
 
     def test_pair_receipt_unconfirmed_late_changes_preserve_output(self):
+        from types import SimpleNamespace
         tool, args = self.fixture_pair()
+        # Each inner QDK project also uses renameat2. Intercept only the
+        # final pair publication so the late changes happen after that move.
+        pair_ctypes = SimpleNamespace(**vars(ctypes))
+        self.enterContext(patch.dict(tool["build_pair"].__globals__, ctypes=pair_ctypes))
         real = ctypes.CDLL(None, use_errno=True).renameat2
         real.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
         real.restype = ctypes.c_int
@@ -932,7 +940,7 @@ class NativePair(unittest.TestCase):
                     path.chmod(0o600)
                 return 0
             with self.subTest(case=case), patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture), \
-                 patch.object(ctypes, "CDLL") as lib:
+                 patch.object(pair_ctypes, "CDLL") as lib:
                 lib.return_value.renameat2.side_effect = change
                 with self.assertRaises((ValueError, OSError)):
                     tool["build"](args)
