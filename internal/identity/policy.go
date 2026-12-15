@@ -36,6 +36,7 @@ func (p *PasswordPolicy) Info() PasswordPolicyInfo {
 	}
 	return p.data.info
 }
+
 // EntryCount reports the size of the admitted policy without exposing its entries.
 func (p *PasswordPolicy) EntryCount() int {
 	if p == nil || p.data == nil {

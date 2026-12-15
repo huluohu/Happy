@@ -93,29 +93,35 @@ func TestM25BoundInitialNativePair(t *testing.T) {
 			inventory := func() map[string]struct {
 				Info os.FileInfo
 				Sum  [32]byte
-			} { t.Helper(); out := map[string]struct {
-				Info os.FileInfo
-				Sum  [32]byte
-			}{}; e := filepath.WalkDir(dir, func(p string, entry os.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				i, e := entry.Info()
-				if e != nil {
-					return e
-				}
-				row := struct {
+			} {
+				t.Helper()
+				out := map[string]struct {
 					Info os.FileInfo
 					Sum  [32]byte
-				}{Info: i}
-				if !entry.IsDir() {
-					row.Sum = sha256.Sum256(privateTestBytes(t, p))
+				}{}
+				e := filepath.WalkDir(dir, func(p string, entry os.DirEntry, err error) error {
+					if err != nil {
+						return err
+					}
+					i, e := entry.Info()
+					if e != nil {
+						return e
+					}
+					row := struct {
+						Info os.FileInfo
+						Sum  [32]byte
+					}{Info: i}
+					if !entry.IsDir() {
+						row.Sum = sha256.Sum256(privateTestBytes(t, p))
+					}
+					out[p] = row
+					return nil
+				})
+				if e != nil {
+					t.Fatal(e)
 				}
-				out[p] = row
-				return nil
-			}); if e != nil {
-				t.Fatal(e)
-			}; return out }
+				return out
+			}
 			before := inventory()
 			if name == "management hash mismatch" {
 				hash[0] ^= 1

@@ -60,28 +60,38 @@ func TestIndependentTerminalHTTPSAdmissionNegatives(t *testing.T) {
 		r.AddCookie(f.cookie)
 		return f.send(t, r)
 	}
- for _, mode := range []string{"origin", "duplicate-origin", "host", "owner", "session", "query", "duplicate-cookie"} {
-  t.Run(mode,func(t *testing.T){
-   path:=ts.URL+"/api/terminal/status"
-   if mode=="query" {path+="?ticket=forbidden"}
-   req,_:=http.NewRequest("POST",path,strings.NewReader("{}"))
-   req.Header.Set("Content-Type","application/json")
-   req.Header.Set("Origin",ts.URL)
-   req.Header.Set("X-Happy-Session",f.stamp)
-   req.Header.Set("X-Happy-Owner",stamps.OwnerStamp)
-   req.AddCookie(f.cookie)
-   switch mode {
-   case "origin": req.Header.Set("Origin","https://wrong.test:8443")
-   case "duplicate-origin": req.Header.Add("Origin",ts.URL)
-   case "host": req.Host="wrong.test:8443"
-   case "owner": req.Header.Del("X-Happy-Owner")
-   case "session": req.Header.Del("X-Happy-Session")
-   case "duplicate-cookie": req.AddCookie(f.cookie)
-   }
-   got:=f.send(t,req)
-   if got.status<400 || got.status>=500 {t.Fatalf("admission %s accepted/unexpected: %d %s",mode,got.status,got.body)}
-  })
- }
+	for _, mode := range []string{"origin", "duplicate-origin", "host", "owner", "session", "query", "duplicate-cookie"} {
+		t.Run(mode, func(t *testing.T) {
+			path := ts.URL + "/api/terminal/status"
+			if mode == "query" {
+				path += "?ticket=forbidden"
+			}
+			req, _ := http.NewRequest("POST", path, strings.NewReader("{}"))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", ts.URL)
+			req.Header.Set("X-Happy-Session", f.stamp)
+			req.Header.Set("X-Happy-Owner", stamps.OwnerStamp)
+			req.AddCookie(f.cookie)
+			switch mode {
+			case "origin":
+				req.Header.Set("Origin", "https://wrong.test:8443")
+			case "duplicate-origin":
+				req.Header.Add("Origin", ts.URL)
+			case "host":
+				req.Host = "wrong.test:8443"
+			case "owner":
+				req.Header.Del("X-Happy-Owner")
+			case "session":
+				req.Header.Del("X-Happy-Session")
+			case "duplicate-cookie":
+				req.AddCookie(f.cookie)
+			}
+			got := f.send(t, req)
+			if got.status < 400 || got.status >= 500 {
+				t.Fatalf("admission %s accepted/unexpected: %d %s", mode, got.status, got.body)
+			}
+		})
+	}
 	response := call("/api/terminal/preview", core.TerminalDraft{Operation: "terminal.start", Profile: "upper", Rows: 24, Cols: 80})
 	var plan core.TerminalReview
 	if response.status != 200 || json.Unmarshal(response.body, &plan) != nil {

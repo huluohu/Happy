@@ -14,14 +14,14 @@ import (
 type ACMEIssueLedger struct{ data *acmeIssueLedgerData }
 type acmeIssueLedgerData struct {
 	freshGrantClaimed bool // one-use grant admission; protected by the vault mutex
-	store       *ACMEVaultRecoveryStore
-	head        string // pinned fixed ledger head; access only under the vault mutex
-	owned       bool   // set only by this exact handle's acknowledged ClaimFresh
-	originPin   string
-	recordPin   []acmeissuer.Record
-	historyPin  []acmeissuer.RecoveryCheckpoint
-	historySeen bool
-	resultPin   string
+	store             *ACMEVaultRecoveryStore
+	head              string // pinned fixed ledger head; access only under the vault mutex
+	owned             bool   // set only by this exact handle's acknowledged ClaimFresh
+	originPin         string
+	recordPin         []acmeissuer.Record
+	historyPin        []acmeissuer.RecoveryCheckpoint
+	historySeen       bool
+	resultPin         string
 }
 
 func (ACMEIssueLedger) Format(s fmt.State, _ rune) {

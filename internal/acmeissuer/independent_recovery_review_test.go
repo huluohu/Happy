@@ -3,7 +3,7 @@ package acmeissuer
 import (
 	"context"
 	"encoding/json"
- "errors"
+	"errors"
 	"net/http"
 	"sync"
 	"testing"
@@ -103,46 +103,75 @@ func TestIndependentRecoveryDirectoryForbiddenRoleAlias(t *testing.T) {
 	}
 }
 
-
 type independentDurableAckLostJournal struct {
- disk *ownedHistoryDisk
- lost bool
+	disk *ownedHistoryDisk
+	lost bool
 }
-func (j *independentDurableAckLostJournal) Load(ctx context.Context)([]Record,error){
- raw,e:=j.disk.Load(ctx,"original-journal")
- if e!=nil || len(raw)==0{return nil,e}
- var records []Record
- e=json.Unmarshal(raw,&records)
- return records,e
+
+func (j *independentDurableAckLostJournal) Load(ctx context.Context) ([]Record, error) {
+	raw, e := j.disk.Load(ctx, "original-journal")
+	if e != nil || len(raw) == 0 {
+		return nil, e
+	}
+	var records []Record
+	e = json.Unmarshal(raw, &records)
+	return records, e
 }
-func (j *independentDurableAckLostJournal) Save(ctx context.Context,record Record) error {
- raw,e:=j.disk.Load(ctx,"original-journal");if e!=nil{return e}
- var records []Record
- if len(raw)>0 && json.Unmarshal(raw,&records)!=nil{return ErrUnknown}
- records=append(records,record)
- next,_:=json.Marshal(records)
- if e=j.disk.CompareAndSwap(ctx,"original-journal",recoveryHash(raw),next);e!=nil{return e}
- if !j.lost {j.lost=true;return ErrUnknown}
- return nil
+func (j *independentDurableAckLostJournal) Save(ctx context.Context, record Record) error {
+	raw, e := j.disk.Load(ctx, "original-journal")
+	if e != nil {
+		return e
+	}
+	var records []Record
+	if len(raw) > 0 && json.Unmarshal(raw, &records) != nil {
+		return ErrUnknown
+	}
+	records = append(records, record)
+	next, _ := json.Marshal(records)
+	if e = j.disk.CompareAndSwap(ctx, "original-journal", recoveryHash(raw), next); e != nil {
+		return e
+	}
+	if !j.lost {
+		j.lost = true
+		return ErrUnknown
+	}
+	return nil
 }
-func TestIndependentRecoveryInitialOriginalJournalACKLossFencesIssuer(t *testing.T){
- b:=NewBroker();f:=fixture(t,b)
- journal:=&independentDurableAckLostJournal{disk:&ownedHistoryDisk{mu:&sync.Mutex{},dir:t.TempDir()}}
- o:=options(t,f,b,&allowAuthority{},&memoryJournal{});o.Journal=journal
- c,e:=New(o);if e!=nil{t.Fatal(e)};defer c.Close()
- request:=Request{ID:"journal-unknown",Binding:Binding{Owner:"owner",Session:"s",Revision:1},Names:[]string{"owned.test"},LeafKey:key(t)}
- origin:=originForRequest(t,o,request)
- origin.TransportCertificates=[][]byte{f.server.Certificate().Raw};origin.IssuerCertificates=[][]byte{f.root.Raw}
- tr,_:=json.Marshal(origin.TransportCertificates);ir,_:=json.Marshal(origin.IssuerCertificates)
- origin.TransportTrust=recoveryHash(tr);origin.IssuerTrust=recoveryHash(ir)
- _,firstErr:=c.IssueRecorded(context.Background(),request,origin,&ownedHistoryDisk{mu:&sync.Mutex{},dir:t.TempDir()},approveRecoveryOrigin{})
- reopened:=&independentDurableAckLostJournal{disk:&ownedHistoryDisk{mu:journal.disk.mu,dir:journal.disk.dir}}
- records,e:=reopened.Load(context.Background())
- if e!=nil || len(records)!=1 || records[0].ID!=request.ID || records[0].Phase!="intent"{t.Fatal("after-write journal fixture did not persist original intent",e)}
- if !errors.Is(firstErr,ErrUnknown){t.Errorf("uncertain original-journal result=%v, want unknown",firstErr)}
- request.ID="journal-replacement"
- result,secondErr:=c.Issue(context.Background(),request)
- f.mu.Lock();posts:=f.posts;f.mu.Unlock()
- t.Logf("firstError=%v replacementError=%v replacementChain=%d signedPOSTs=%d",firstErr,secondErr,len(result.Chain),posts)
- if secondErr==nil || len(result.Chain)!=0 || posts!=0{t.Fatal("uncertain original journal bypassed through unrecorded replacement Issue")}
+func TestIndependentRecoveryInitialOriginalJournalACKLossFencesIssuer(t *testing.T) {
+	b := NewBroker()
+	f := fixture(t, b)
+	journal := &independentDurableAckLostJournal{disk: &ownedHistoryDisk{mu: &sync.Mutex{}, dir: t.TempDir()}}
+	o := options(t, f, b, &allowAuthority{}, &memoryJournal{})
+	o.Journal = journal
+	c, e := New(o)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	request := Request{ID: "journal-unknown", Binding: Binding{Owner: "owner", Session: "s", Revision: 1}, Names: []string{"owned.test"}, LeafKey: key(t)}
+	origin := originForRequest(t, o, request)
+	origin.TransportCertificates = [][]byte{f.server.Certificate().Raw}
+	origin.IssuerCertificates = [][]byte{f.root.Raw}
+	tr, _ := json.Marshal(origin.TransportCertificates)
+	ir, _ := json.Marshal(origin.IssuerCertificates)
+	origin.TransportTrust = recoveryHash(tr)
+	origin.IssuerTrust = recoveryHash(ir)
+	_, firstErr := c.IssueRecorded(context.Background(), request, origin, &ownedHistoryDisk{mu: &sync.Mutex{}, dir: t.TempDir()}, approveRecoveryOrigin{})
+	reopened := &independentDurableAckLostJournal{disk: &ownedHistoryDisk{mu: journal.disk.mu, dir: journal.disk.dir}}
+	records, e := reopened.Load(context.Background())
+	if e != nil || len(records) != 1 || records[0].ID != request.ID || records[0].Phase != "intent" {
+		t.Fatal("after-write journal fixture did not persist original intent", e)
+	}
+	if !errors.Is(firstErr, ErrUnknown) {
+		t.Errorf("uncertain original-journal result=%v, want unknown", firstErr)
+	}
+	request.ID = "journal-replacement"
+	result, secondErr := c.Issue(context.Background(), request)
+	f.mu.Lock()
+	posts := f.posts
+	f.mu.Unlock()
+	t.Logf("firstError=%v replacementError=%v replacementChain=%d signedPOSTs=%d", firstErr, secondErr, len(result.Chain), posts)
+	if secondErr == nil || len(result.Chain) != 0 || posts != 0 {
+		t.Fatal("uncertain original journal bypassed through unrecorded replacement Issue")
+	}
 }

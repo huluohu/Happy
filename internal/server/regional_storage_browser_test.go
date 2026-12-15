@@ -5971,14 +5971,14 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					const check=await status.json(), authority=await(await fetch(base+"status",{headers})).json();
 					const rev=check.checkUploadReceiptRevision, grant=authority.baiduDirectoryGrant;
 					if(!status.ok||check.active||check.state!=="check-remote"||
-					   check.checkUploadName!==`+strconv.Quote(fillUnknownName)+`||
+					   check.checkUploadName!==` + strconv.Quote(fillUnknownName) + `||
 					   typeof rev!=="string"||!/^[a-f0-9]{48}$/.test(rev)||
 					   typeof grant!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(grant))return false;
 					window.ownedBaiduExpectedReceipt=rev;
 					const revision=(rev[0]==="0"?"1":"0")+rev.slice(1);
 					const r=await fetch(base+"verify-pair-receipt",{method:"POST",headers,body:JSON.stringify({
-						name:`+strconv.Quote(fillUnknownName)+`,sha256:`+strconv.Quote(fmt.Sprintf("%x", sha256.Sum256([]byte(fillNewPayload))))+`,
-						size:`+strconv.Itoa(len(fillNewPayload))+`,grant,receiptRevision:revision
+						name:` + strconv.Quote(fillUnknownName) + `,sha256:` + strconv.Quote(fmt.Sprintf("%x", sha256.Sum256([]byte(fillNewPayload)))) + `,
+						size:` + strconv.Itoa(len(fillNewPayload)) + `,grant,receiptRevision:revision
 					})});
 					return r.status===412;
 				})()`)

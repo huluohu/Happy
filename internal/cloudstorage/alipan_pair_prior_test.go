@@ -106,7 +106,9 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 				t.Fatal(err)
 			}
 			if mode == "closed-journal" {
-				probe, ok := any(seed).(interface{ unreserved(string, string, string) bool })
+				probe, ok := any(seed).(interface {
+					unreserved(string, string, string) bool
+				})
 				if !ok || probe.unreserved(drive, folder, old.Name) {
 					t.Fatal("missing probe or assumed absence on a closed journal")
 				}
@@ -301,8 +303,8 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 			}
 			work := BaiduPairWork{
 				Local: "local", Active: func() bool { return true },
-				Check: func(context.Context) error { return nil },
-				Roster: []BaiduPairLocal{{Name: "z.bin", Bytes: 2, SHA256: digest}, {Name: "a.bin", Bytes: 2, SHA256: digest}},
+				Check:          func(context.Context) error { return nil },
+				Roster:         []BaiduPairLocal{{Name: "z.bin", Bytes: 2, SHA256: digest}, {Name: "a.bin", Bytes: 2, SHA256: digest}},
 				ValidateImport: func(name string) bool { return name == "in.bin" },
 				Read: func(_ context.Context, f BaiduPairLocal) ([]byte, error) {
 					reads++
