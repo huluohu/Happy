@@ -421,13 +421,23 @@ for (const path of [
     globalThis.fetch = async (input, init) => {
       assert.equal(input, "/api/" + path);
       sent = init!;
-      return new Response("{}");
+      return path === "auth/mode"
+        ? Response.json(
+            { mode: "local-account" },
+            { headers: { "Cache-Control": "no-store" } },
+          )
+        : new Response("{}");
     };
     const body = ["state", "auth/mode"].includes(path) ? undefined : null;
     await bounded(api(path, body, outer.signal));
     assert.equal(sent.method, body === undefined ? "GET" : "POST");
     assert.equal(sent.body, body === undefined ? undefined : "null");
     assert.equal(sent.credentials, "same-origin");
+    if (path === "auth/mode") {
+      assert.equal(sent.mode, "same-origin");
+      assert.equal(sent.redirect, "error");
+      assert.equal(sent.cache, "no-store");
+    }
     assert.equal(
       new Headers(sent.headers).get("X-Happy-Session"),
       ["login", "logout", "auth/mode"].includes(path) ? null : "c".repeat(64),

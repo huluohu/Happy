@@ -9,7 +9,20 @@ import {
 } from "../src/owned-folders-locales.ts";
 
 for (const action of ["create", "move"]) {
-  for (const outcome of ["exact", "missing", "namesake", "revised"]) {
+  for (const outcome of [
+    "exact",
+    "missing",
+    "namesake",
+    "revised",
+    ...(action === "move"
+      ? [
+          "missing-library",
+          "wrong-source-library",
+          "wrong-after-library",
+          "changed-after-profile",
+        ]
+      : []),
+  ]) {
     test(`owned folder ${action} checks the target listing: ${outcome}`, async (t) => {
       const host = harness(async () => {
         throw Error("unexpected transport");
@@ -59,7 +72,7 @@ for (const action of ["create", "move"]) {
         list: async (id: string) => {
           reads.push(id);
           const version = writes.length ? 6 : 3;
-          return folder.ownedFolderView(
+          const view = folder.ownedFolderView(
             {
               version,
               generation: version,
@@ -75,10 +88,20 @@ for (const action of ["create", "move"]) {
                   : writes.length
                     ? seen
                     : [],
-              ...(id === target.id ? { mountedMedia: "mounted-media-v1" } : {}),
+              ...(id === target.id &&
+              !(outcome === "changed-after-profile" && writes.length > 0)
+                ? { mountedMedia: "mounted-media-v1" }
+                : {}),
             },
             id,
           );
+          if (outcome === "missing-library") return view;
+          // The server omits the media profile at root but still returns its
+          // current enrollment observation in the response header.
+          const replaced =
+            (outcome === "wrong-source-library" && id === "root") ||
+            (outcome === "wrong-after-library" && writes.length > 0);
+          return { ...view, observation: (replaced ? "b" : "a").repeat(64) };
         },
         create: async (input: folder.FolderCreate) => {
           writes.push("create");

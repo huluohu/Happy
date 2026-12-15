@@ -33,6 +33,15 @@ jobs:
         working-directory: web
       - name: Quality, permissions, recovery and typed account/session boundaries
         run: sh scripts/check.sh
+      - name: Official gRPC interoperability (owned loopback)
+        working-directory: tests/grpc-interop
+        env:
+          GOENV: 'off'
+          GOWORK: 'off'
+          GOFLAGS: '-mod=readonly'
+        run: |
+          test "$(go env GOMOD)" = "$PWD/go.mod"
+          go test -race -count=1 -timeout=90s ./...
       - name: Private synthetic browser fixture directory and ownership contracts
         run: |
           mkdir -p bin
@@ -79,13 +88,47 @@ jobs:
         run: |
           python3 scripts/test-ingress-profile.py
           python3 scripts/check-ingress-profile.py
-      - run: docker build --platform linux/amd64 -t happy-docker-check:amd64 .
+      - run: python3 -B scripts/test-export-docker-trial.py
+      - name: Build and record the local trial image
+        run: |
+          docker build --platform linux/amd64 --provenance=false --sbom=false \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            -t happy-docker-check:amd64 .
+          docker image inspect --format '{{.Id}}' happy-docker-check:amd64 > "$RUNNER_TEMP/happy-built-image.id"
       - name: Private input and cold archive regression
-        run: python3 scripts/check-docker-private-files.py --image happy-docker-check:amd64
+        run: python3 scripts/check-docker-private-files.py --image "$(cat "$RUNNER_TEMP/happy-built-image.id")"
       - name: Live WebSocket fixture contract (native loopback)
         run: sh scripts/go.sh test -race scripts/business-network-fixture.go scripts/business-network-fixture_test.go
       - name: Native Linux Docker lifecycle, shared HTTP/redirect/path rules, fixed response headers/CORS/exposure, frontend HTTPS/WSS material lifecycle and isolated STUN
         run: |
           mkdir -p bin/network-fixture
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go.sh build -o bin/network-fixture/network-fixture scripts/business-network-fixture.go
-          python3 scripts/check-docker-deployment.py --image happy-docker-check:amd64 --network-fixture bin/network-fixture/network-fixture --loopback-ingress
+          python3 scripts/check-docker-deployment.py --image happy-docker-check:amd64 --network-fixture bin/network-fixture/network-fixture --loopback-ingress --tested-image-id-file "$RUNNER_TEMP/happy-tested-image.id"
+      - name: Export verified image only
+        if: success()
+        env:
+          TRIAL_REVISION: ${{ github.sha }}
+          TRIAL_REPOSITORY: ${{ github.repository }}
+          TRIAL_RUN_ID: ${{ github.run_id }}
+          TRIAL_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          test "$(cat "$RUNNER_TEMP/happy-built-image.id")" = "$(cat "$RUNNER_TEMP/happy-tested-image.id")"
+          python3 -B scripts/export-docker-trial.py \
+            --image-id-file "$RUNNER_TEMP/happy-tested-image.id" --output "$RUNNER_TEMP/happy-docker-trial" \
+            --arch amd64 --revision "$TRIAL_REVISION" --repository "$TRIAL_REPOSITORY" \
+            --run-id "$TRIAL_RUN_ID" --run-attempt "$TRIAL_RUN_ATTEMPT"
+      - name: Retain short-lived trial files for one day
+        if: success()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: happy-docker-trial-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: false
+          path: |
+            ${{ runner.temp }}/happy-docker-trial/happy-image.tar
+            ${{ runner.temp }}/happy-docker-trial/manifest.json
+            ${{ runner.temp }}/happy-docker-trial/SHA256SUMS
+            ${{ runner.temp }}/happy-docker-trial/LOAD.md

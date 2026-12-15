@@ -849,6 +849,26 @@ function sameLibrary(before: ReceiptLibrary, after: ReceiptLibrary) {
   );
 }
 
+function sameMoveLibrary(source: FolderView, destination: FolderView) {
+  if (sameLibrary(source, destination)) return true;
+  // The root listing deliberately omits mountedMedia. It can be paired
+  // with a mounted child only when both reads prove the same enrollment.
+  if (
+    !/^[a-f0-9]{64}$/.test(source.observation ?? "") ||
+    source.observation !== destination.observation
+  )
+    return false;
+  const rootWithMountedChild = (root: FolderView, child: FolderView) =>
+    root.current.id === "root" &&
+    root.mountedMedia === undefined &&
+    child.current.id !== "root" &&
+    child.mountedMedia === "mounted-media-v1";
+  return (
+    rootWithMountedChild(source, destination) ||
+    rootWithMountedChild(destination, source)
+  );
+}
+
 // Only a validated move-file response can create this one-use reminder.
 // A later GET cannot identify the physical volume or prove a lost POST.
 let acknowledgedMove:
@@ -1005,7 +1025,7 @@ async function load(
     | "trashed"
     | "restored" = "",
   expected?: FileItem | Folder,
-  moveSource?: ReceiptLibrary,
+  moveSource?: FolderView,
 ) {
   const scope = props.scope;
   if (!scope || !opened.value || working.value) return;
@@ -1125,7 +1145,7 @@ async function load(
       (((saved === "fileMoved" || saved === "moved") &&
         (!moveSource ||
           !previous ||
-          !sameLibrary(moveSource, previous) ||
+          !sameMoveLibrary(moveSource, previous) ||
           !sameLibrary(previous, next))) ||
         (saved === "uploaded" && (!previous || !sameLibrary(previous, next))) ||
         ((saved === "trashed" || saved === "restored") &&

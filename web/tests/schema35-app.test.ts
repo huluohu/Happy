@@ -140,10 +140,21 @@ test("actual schema35 App preserves MCP history and owner capability and explici
   r.navigate("ddns");
   r.assistantOpen.value = true;
   await flush();
-  const checkbox = h
+  const evidence = h
     .nodes()
-    .find((n) => n.type === "input" && n.props.type === "checkbox");
-  assert.ok(checkbox);
+    .find((n) => n.props["aria-labelledby"] === "local-ai-heading");
+  assert.ok(evidence);
+  const options = h
+    .nodes()
+    .filter(
+      (n) =>
+        evidence.contains(n) &&
+        n.type === "input" &&
+        n.props.type === "checkbox",
+    );
+  assert.equal(options.length, 1);
+  const checkbox = options[0]!;
+  assert.equal(typeof checkbox.props.onChange, "function");
   await checkbox.props.onChange({ target: { checked: true } });
   await flush();
   r.query.value = "Explain this DDNS status";

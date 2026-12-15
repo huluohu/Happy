@@ -92,8 +92,8 @@ test("switching certificate aliases cannot reuse a historical restore selection 
       snapshots: [{ version: 3, services: [a, b] }],
       version: 4,
       identityVersion: 1,
-      sessionStamp: "same",
-      ownerStamp: "owner",
+      sessionStamp: "d".repeat(64),
+      ownerStamp: "c".repeat(64),
       canWrite: true,
       writeBlocked: false,
       jobs: [],
@@ -101,6 +101,7 @@ test("switching certificate aliases cannot reuse a historical restore selection 
     locale: "en",
     active: true,
     blocked: false,
+    readStatus: "current",
   });
   t.after(() => view.app.unmount());
   await flush();
