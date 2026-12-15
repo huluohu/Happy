@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare one or two unsigned OpenWrt 25.12.6 APKs for private inspection only. Never sign or install."""
+"""Prepare one or two unsigned OpenWrt 25.12.6 APKs, optionally with both 24.10 IPKs, for private inspection only. Never sign or install."""
 import argparse
 from contextlib import ExitStack, contextmanager
 import hashlib
@@ -243,6 +243,10 @@ def build(args):
     output, version = args.output, args.version
     native.require(ROOT not in output.parents and apk.VERSION.fullmatch(version), "Invalid preview request")
     native.require(Path("/tmp").resolve(strict=True) == Path("/tmp"), "Canonical /tmp required")
+    ipks = None
+    if getattr(args, "include_ipks", None):
+        ipks = pair.load("preview_ipks", pair.HERE / "build-native-ipks.py")
+        ipks.ipk.publication_target(output)
     with stage.private_output(output) as dest, ExitStack() as scope:
         pair.outside_release(output, dest[1])
         observed = []
@@ -278,7 +282,27 @@ def build(args):
                 artifacts[arch] = dict(filename=name, sha256=digest, size=len(data), binarySha256=approved,
                                        recordSha256=programs[arch]["verificationSHA256"], archiveSha256=archive_pin,
                                        imageBuilderSha256=pair.OFFICIAL[arch][1])
-        receipt = native.json_bytes(dict(format="happy-openwrt-25.12-unsigned-apks-v1",
+        schema = "happy-openwrt-25.12-unsigned-apks-v1"
+        if ipks:
+            inputs.check()
+            ipk_rows, ipk_copies = ipks.unsigned_packages(args, programs)
+            labels = {"x86_64", "aarch64_generic"}
+            native.require(set(ipk_copies) == set(copies) == labels and
+                           set(ipk_rows) == set(artifacts) == {"amd64", "arm64"},
+                           "Expected exactly two APKs and two IPKs")
+            for arch in programs:
+                label = apk.APK_ARCH["linux-" + arch]
+                native.require(ipk_rows[arch]["architecture"] == label and
+                               all(artifacts[arch][key] == ipk_rows[arch][key] for key in
+                                   ("binarySha256", "archiveSha256", "recordSha256")),
+                               "IPK and APK inputs differ")
+                artifacts[arch]["architecture"] = label
+            # One no-replace publication only, after both formats pass readback.
+            copies = {"apk-"+key: item for key, item in copies.items()}
+            copies.update({"ipk-"+key: item for key, item in ipk_copies.items()})
+            artifacts = dict(apk=artifacts, ipk=ipk_rows)
+            schema = "happy-openwrt-25.12-24.10-unsigned-v1"
+        receipt = native.json_bytes(dict(format=schema,
             source=args.revision, tree=args.tree, version=version, nativeVersion=args.native_version,
             webDistSHA256=next(iter(inputs.products.web_pins)), artifacts=artifacts,
             signed=False, deviceQualification="not-run"))
@@ -286,6 +310,8 @@ def build(args):
         inputs.check(final=True)
         native.require(native.source_identity(ROOT) == inputs.source, "Source changed")
         pair.outside_release(output, dest[1])
+        if ipks:
+            ipks.ipk.publication_target(output)
         if args.scratch_root:
             observed.append((work, stage.input_stamp(work.lstat())))
         stage.publish_copies(output, dest, copies, observed, recheck=True)
@@ -381,6 +407,9 @@ def main():
     parser.add_argument("--imagebuilder-release", required=True, choices=("25.12.6",), action=stage.SingleInput)
     if one:
         parser.add_argument("--single", required=True, choices=tuple(apk.APK_ARCH), action=stage.SingleInput)
+    else:
+        parser.add_argument("--include-ipks", choices=("24.10",), action=stage.SingleInput,
+                            help="Also stage both unsigned opkg packages in the same new directory")
     approvals = ("sha256", "archive-sha256", "record-sha256") if one else (
         "amd64-sha256", "arm64-sha256", "fresh-pins", "relocated-product-pins")
     hosts = ("imagebuilder",) if one else ("amd64-imagebuilder", "arm64-imagebuilder")
@@ -395,7 +424,8 @@ def main():
         if one:
             print("unsigned_openwrt_apk_sha256", single(args))
         else:
-            print("unsigned_openwrt_apks_sha256", build(args))
+            label = "unsigned_openwrt_apks_ipks_sha256" if args.include_ipks else "unsigned_openwrt_apks_sha256"
+            print(label, build(args))
     except (ValueError, OSError, EOFError, KeyError, TypeError, AttributeError,
             tarfile.TarError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"Unsigned APK preview unconfirmed ({type(exc).__name__}); inspect output before retrying.\n")

@@ -397,6 +397,18 @@ python3 -IB packaging/native/openwrt-procd/stage-unsigned-apks.py \
 `adbdump` 用于比对包元数据，不是验签或实机验收。失败时不要使用残留目录；
 即使成功也不能据此安装或交给正式软件源流程。
 
+**一次生成两份 APK 和两份 IPK**：在上述双架构命令中追加 `--include-ipks 24.10`，
+改用全新的输出路径。两类包共用 `--version`（如 `1.0.0-r0`）、提交、前端和两份
+原生程序。25.12.6 的 ImageBuilder 只制作 APK；24.10 的 IPK 由下文未签名 IPK
+工具的打包逻辑直接生成，不调用 usign。四件都核对后才一起输出：
+
+- `apk-x86_64/`、`apk-aarch64_generic/`：OpenWrt 25.12 的 APK。
+- `ipk-x86_64/`、`ipk-aarch64_generic/`：OpenWrt 24.10 的 IPK。
+- `review/UNSIGNED.json`：两种格式和架构分别列明程序、归档、构建记录及最终包摘要。
+  请保存终端的 `unsigned_openwrt_apks_ipks_sha256` 与该文件比对。
+
+不提供密钥，不生成可信软件源，不能安装或用于升级。此选项不适用于单目标命令。
+
 仅核对一个目标时，把 `--single linux-amd64` 或 `--single linux-arm64` 放在最前面。
 只需对应的首装归档、原始 v2 记录、独立批准的三个摘要和同一目标的官方 25.12.6 ImageBuilder。
 示例使用 ARM64；`$FRESH_ROOT/linux-arm64/` 下只能有原件 `happy.tar.gz`，两个目录均须本人持有且为

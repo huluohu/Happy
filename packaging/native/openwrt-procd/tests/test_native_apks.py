@@ -629,6 +629,83 @@ class NativeAPKs(unittest.TestCase):
         self.options["fresh_pins"] = pins[:65]+pair.native.digest(bad)
         refuse()
 
+    def test_unsigned_four_packages_one_native_pair(self):
+        ipks, run = self.unsigned_preview()
+        run()
+        original = self.output
+        preview = pair.load("unsigned_four", path.with_name("stage-unsigned-apks.py"))
+        self.patch(preview, "ROOT", new=self.root)
+        self.patch(preview, "native", new=pair.native)
+        self.patch(preview, "project")
+        def fake_preview(host, work, archive, approved, target, version, observed):
+            data = b"opaque apk " + target.encode()
+            return data, hashlib.sha256(data).hexdigest()
+        self.patch(preview, "preview", side_effect=fake_preview)
+        out = original.with_name("four")
+        self.options.update(imagebuilder_release="25.12.6", amd64_imagebuilder="/test-amd64",
+                            arm64_imagebuilder="/test-arm64", output=out, include_ipks="24.10")
+        def refuse():
+            with patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                self.transferred_cli(preview)
+            self.assertFalse(out.exists())
+        for wrong in (dict(include_ipks="25.12"), dict(signing_key="unused"),
+                      dict(fresh_pins=",".join(reversed(self.options["fresh_pins"].split(","))))):
+            with patch.dict(self.options, **wrong):
+                refuse()
+        make = ipks.ipk.make_ipk
+        def different_version(source, approved, version, target):
+            return make(source, approved, "9.0.0-r0" if target == "linux-arm64" else version, target)
+        with patch.object(preview.pair, "load", return_value=ipks):
+            with patch.object(ipks.ipk, "make_ipk", side_effect=different_version):
+                refuse()
+            with patch.object(ipks.ipk, "verify_split_reader_member", side_effect=[
+                    self.options["amd64_sha256"], self.options["amd64_sha256"]]):
+                refuse()
+            produce = ipks.unsigned_packages
+            def extra(*args):
+                rows, copies = produce(*args)
+                copies["extra"] = copies["x86_64"]
+                return rows, copies
+            with patch.object(ipks, "unsigned_packages", side_effect=extra):
+                refuse()
+            link = original.with_name("alias")
+            link.symlink_to(original, target_is_directory=True)
+            with patch.dict(self.options, output=link/"preview"):
+                refuse()
+            self.assertFalse((original/"preview").exists())
+            retained = original.with_name("retained")
+            retained.mkdir(mode=0o700)
+            for name in ("Packages.gz", "Packages.sig", "happy_1.2.3-r1_x86_64.ipk"):
+                (retained/name).touch()
+            with patch.dict(self.options, output=retained/"new"):
+                refuse()
+            self.assertFalse((retained/"new").exists())
+        msg = self.transferred_cli(preview)
+        receipt = out/"review/UNSIGNED.json"
+        self.assertEqual(msg.split(), ["unsigned_openwrt_apks_ipks_sha256", pair.native.digest(receipt)])
+        doc = json.loads(receipt.read_bytes())
+        self.assertEqual(doc["format"], "happy-openwrt-25.12-24.10-unsigned-v1")
+        self.assertIs(doc["signed"], False)
+        self.assertEqual(doc["deviceQualification"], "not-run")
+        expected = {receipt}
+        for arch, label in (("amd64", "x86_64"), ("arm64", "aarch64_generic")):
+            apk = doc["artifacts"]["apk"][arch]
+            ipk = doc["artifacts"]["ipk"][arch]
+            self.assertEqual(ipk["architecture"], label)
+            for field in ("binarySha256", "recordSha256", "archiveSha256"):
+                self.assertEqual(apk[field], ipk[field])
+            for kind, item in (("apk", apk), ("ipk", ipk)):
+                file = out/(kind+"-"+label)/item["filename"]
+                self.assertEqual(item["sha256"], pair.native.digest(file))
+                self.assertEqual(item["size"], file.stat().st_size)
+                expected.add(file)
+            self.assertEqual((out/("ipk-"+label)/ipk["filename"]).read_bytes(),
+                             (original/label/ipk["filename"]).read_bytes())
+        self.assertEqual(expected, {file for file in out.rglob("*") if file.is_file()})
+        with patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+            self.transferred_cli(preview)
+        self.assertEqual(msg.split()[1], pair.native.digest(receipt))
+
     def test_unsigned_apk_stream_projection_and_preview(self):
         from test_current_apk_readback import shape
         preview = pair.load("private_apks", path.with_name("stage-unsigned-apks.py"))
@@ -720,6 +797,8 @@ class NativeAPKs(unittest.TestCase):
             self.assertFalse(calls)
             for fault in ("empty", "alias"):
                 refused()
+                with patch.dict(self.options, include_ipks="24.10"):
+                    refused()
             fault = None
             with patch.object(preview.apk, "MAX_APK", len(b"simulated opaque package")):
                 refused()
@@ -749,6 +828,17 @@ class NativeAPKs(unittest.TestCase):
                     self.assertEqual(text, self.transferred_cli(preview))
             self.assertEqual((other/"review/UNSIGNED.json").read_bytes(), receipt.read_bytes())
             self.assertEqual(list(scratch.iterdir()), [])
+
+            four = self.output.with_name("quartet")
+            with patch.dict(self.options, include_ipks="24.10", output=four):
+                with patch.object(preview.apk, "MAX_APK", len(b"simulated opaque package")), \
+                        patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                    self.transferred_cli(preview)
+                self.assertFalse(four.exists())
+                self.transferred_cli(preview)
+                self.assertEqual(len(list(four.rglob("*.ipk"))), 2)
+                for item in self.output.rglob("*.apk"):
+                    self.assertEqual(item.read_bytes(), (four/("apk-"+item.parent.name)/item.name).read_bytes())
 
     def no_default_scratch(self):
         original = tempfile.TemporaryDirectory

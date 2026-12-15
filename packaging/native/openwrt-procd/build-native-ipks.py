@@ -270,6 +270,30 @@ def verify_main(argv):
         parser.exit(1, f"OpenWrt IPK pair verification refused ({type(exc).__name__}).\n")
 
 
+def unsigned_packages(args, programs):
+    """Produce and read back both IPKs; the caller owns input rechecks and publication."""
+    native.require(tuple(programs) == ("amd64", "arm64") and len(args.fresh_pins.split(",")) == 2,
+                   "Expected both approved programs in archive order")
+    artifacts, copies = {}, {}
+    with ipk.APK.source_notices(args.revision):
+        for arch, archive_pin in zip(programs, args.fresh_pins.split(",")):
+            target = "linux-" + arch
+            label = ipk.opkg_arch(target)
+            approved = programs[arch]["sha256"]
+            source = ipk.APK.FreshArchive(args.fresh_root/target/"happy.tar.gz", archive_pin)
+            package, index = ipk.make_ipk(source, approved, args.version, target)
+            name, size, digest = ipk.index_selection(index, target)
+            native.require(name == f"happy_{args.version}_{label}.ipk" and size == len(package)
+                           and digest == hashlib.sha256(package).hexdigest()
+                           and ipk.verify_split_reader_member(package, index, target) == approved,
+                           "IPK differs from approved inputs")
+            copies[label] = (name, package)
+            artifacts[arch] = dict(architecture=label, filename=name, size=size, sha256=digest,
+                                   binarySha256=approved, archiveSha256=archive_pin,
+                                   recordSha256=programs[arch]["verificationSHA256"])
+    return artifacts, copies
+
+
 def stage_unsigned(args):
     """Stage exact package bytes for comparison, not an opkg repository."""
     output = args.output
@@ -286,23 +310,7 @@ def stage_unsigned(args):
             native.require(product["sha256"] == getattr(args, arch+"_sha256"), "Unapproved program")
             programs[arch] = product
         inputs.check()
-        artifacts, copies = {}, {}
-        with ipk.APK.source_notices(args.revision):
-            for arch, archive_pin in zip(programs, args.fresh_pins.split(",")):
-                target = "linux-" + arch
-                label = ipk.opkg_arch(target)
-                approved = programs[arch]["sha256"]
-                source = ipk.APK.FreshArchive(args.fresh_root/target/"happy.tar.gz", archive_pin)
-                package, index = ipk.make_ipk(source, approved, args.version, target)
-                name, size, digest = ipk.index_selection(index, target)
-                native.require(name == f"happy_{args.version}_{label}.ipk" and size == len(package)
-                               and digest == hashlib.sha256(package).hexdigest()
-                               and ipk.verify_split_reader_member(package, index, target) == approved,
-                               "IPK differs from approved inputs")
-                copies[label] = (name, package)
-                artifacts[arch] = dict(architecture=label, filename=name, size=size, sha256=digest,
-                                       binarySha256=approved, archiveSha256=archive_pin,
-                                       recordSha256=programs[arch]["verificationSHA256"])
+        artifacts, copies = unsigned_packages(args, programs)
         receipt = native.json_bytes(dict(format="happy-openwrt-24.10-unsigned-ipks-v1",
             source=args.revision, tree=args.tree, nativeVersion=args.native_version, version=args.version,
             webDistSHA256=next(iter(inputs.products.web_pins)), artifacts=artifacts,
