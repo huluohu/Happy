@@ -1314,7 +1314,7 @@
         }
         queueMicrotask(()=>showScheduledImport().catch(()=>{}));
       }
-      async function chooseScheduleFolder(id,pick,prior=null,edit=null,denied=false,original115=null) {
+      async function chooseScheduleFolder(id,pick,prior=null,edit=null,denied=false,originalListing=null) {
         if(alipanPair&&(!alipanReady()||!presetLoaded||preset!==prior||!pick.isConnected))return;
         if(baiduPair&&(restorePending||!baiduScheduleKnown||scheduleActive||scheduleMutation||baiduEditFenced()))return;
         if(!/^(root|d-[a-f0-9]{32})$/.test(id)||!scheduleConnected||scheduleSelection===null)throw Error();
@@ -1361,18 +1361,20 @@
         // Browsing, replacing and reopening a pair must all use the same
         // current folder evidence. Omission never proves a storage type.
         const counters=[f?.current?.revision,f?.version,f?.generation];
+        const directBaidu=baiduOutbound||(baiduPair&&!prior&&!edit);
         let localObservation;
-        if(open115){
+        if(open115||directBaidu){
           localObservation=response.headers?.get?.("X-Happy-Folder-Observation");
           if(response.status!==200||response.redirected!==false||response.url!==window.location.origin+"/api/files/folders?parent="+id||
              typeof localObservation!=="string"||!/^[a-f0-9]{64}$/.test(localObservation)||
              !counters.every(n=>Number.isSafeInteger(n)&&n>0)||
-             (original115&&(original115.observation!==localObservation||original115.version!==f.version||
-               original115.generation!==f.generation||original115.grant!==editGrant))){
+             (originalListing&&(originalListing.observation!==localObservation||originalListing.version!==f.version||
+               originalListing.generation!==f.generation||originalListing.grant!==editGrant))){
+            if(directBaidu)return localUnverified();
             pick.replaceChildren();
             add(pick,"p",t("official115ReviewChanged"));return;
           }
-          original115={observation:localObservation,version:f.version,generation:f.generation,grant:editGrant};
+          originalListing={observation:localObservation,version:f.version,generation:f.generation,grant:editGrant};
         }
         if(f?.current?.id!==id||!Array.isArray(f.children)||!counters.every(Number.isSafeInteger)||
            (baiduPair&&(response.status!==200||response.redirected||!supportedBaiduListing(f,id)||
@@ -1392,8 +1394,8 @@
         }
         if(!prior){
           const navigate=next=>{
-            if(open115&&(generation!==schedulePick||editPage!==pageGeneration||editGrant!==scheduleGrant||!pick.isConnected||scheduleMutation||scheduleActive))return;
-            return chooseScheduleFolder(next,pick,null,edit,false,original115);
+            if((open115||directBaidu)&&(generation!==schedulePick||editPage!==pageGeneration||editGrant!==scheduleGrant||!pick.isConnected||scheduleMutation||scheduleActive))return;
+            return chooseScheduleFolder(next,pick,null,edit,false,originalListing);
           };
           if(id!=="root")button(pick,t("rootCompare"),()=>navigate("root"));
           for(const child of f.children)button(pick,child.name,()=>navigate(child.id));
@@ -1471,7 +1473,6 @@
         const selectedPage=pageGeneration;
         const current=()=>generation===schedulePick&&selectedPage===pageGeneration&&scheduleConnected&&pick.isConnected&&
           (!reviewingSavedBaidu||savedReviewCurrent());
-        const directBaidu=baiduOutbound||(baiduPair&&!prior);
         const freshBaidu=inboundBaidu||directBaidu;
         const needsGrantReview=reviewingSavedBaidu||freshBaidu;
         const grantCurrent=()=>freshBaidu?
@@ -1575,7 +1576,7 @@
                 // No writes or timer: the owner must use the separate Start
                 // button after the short-lived account review comes back.
                 submitted=true;
-                const reply=await req(provider,route+"/review",{confirm:true,remoteFolder:scheduleFolder,localSource:local,reviewedGrant});
+                const reply=await req(provider,route+"/review",{confirm:true,remoteFolder:scheduleFolder,localSource:local,localObservation,reviewedGrant});
                 const approval=reply.status===200&&!reply.redirected&&await reply.json();
                 if(!grantCurrent()||!visibilityCurrent()||scheduleMutation||!launch.isConnected)return;
                 if(!approval||Object.keys(approval).length!==1||typeof approval.accountReview!=="string"||

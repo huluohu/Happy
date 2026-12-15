@@ -214,7 +214,19 @@ async function scenario(kind){
     return result(waiting);
   };
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
+  const observation="f".repeat(64);
+  const library=directSchedule&&kind.split("-library-")[1];
   const fetch=async(url,init)=>{
+    const response=await serve(url,init);
+    if(!url.startsWith("/api/files/folders?parent=")||!response.ok)return response;
+    const childRead=!url.endsWith("=root");
+    const id=library==="absent"?null:library==="malformed"?"not-an-observation":
+      library==="swapped"&&childRead?"d".repeat(64):observation;
+    return {url:"https://happy.test"+url,redirected:false,...response,
+      headers:{get:name=>name==="X-Happy-Folder-Observation"?id:null},
+      ...(library==="redirected"?{redirected:true}:library==="different-url"?{url:"https://happy.test/other"}:{})};
+  };
+  const serve=async(url,init)=>{
     const method=init?.method??"GET";
     traces.push([url,method]);
     if(kind?.history==="owner-gone"&&url==="/api/cloud-storage/baidu/status"&&traces.some(([p])=>p.endsWith("/pair-schedule/history")))return result({code:"unauthorized"},401);
@@ -1622,6 +1634,29 @@ async function scenario(kind){
     await section.querySelector("[data-schedule-choose]").click();
     const preflight=()=>section.querySelector("[data-baidu-schedule-review]");
     const submit=()=>section.querySelector("[data-schedule-start]");
+    if(library){
+      if(library==="swapped"||library==="unchanged"){
+        const old=preflight();
+        assert.ok(old?.isConnected);
+        await old.parent.children.find(n=>n.textContent===child.name).click();
+        await old.listeners.click();
+        assert.ok(!old.isConnected);
+      }
+      if(library==="unchanged"){
+        await preflight().click();
+        assert.equal(directReviews.length,1);
+        assert.equal(directReviews[0].localSource.parent,d);
+        assert.equal(directReviews[0].localObservation,observation);
+        assert.ok(submit()?.isConnected);
+      }else{
+        assert.equal(preflight(),null);
+        assert.equal(submit(),null);
+        assert.deepEqual(directReviews,[]);
+      }
+      assert.deepEqual(directStarts,[]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     assert.ok(preflight()?.isConnected);
     assert.equal(submit(),null);
     assert.deepEqual(directReviews,[],"folder navigation may not contact the account");
@@ -1637,7 +1672,7 @@ async function scenario(kind){
       await button.listeners.click();
       assert.deepEqual(directStarts,[],"review is not permission to start");
       assert.equal(directReviews.length,count+1);
-      assert.deepEqual(directReviews.at(-1),{confirm:true,remoteFolder:"/approved",
+      assert.deepEqual(directReviews.at(-1),{confirm:true,remoteFolder:"/approved",localObservation:observation,
         localSource:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:review});
       return submit();
     };
@@ -4902,3 +4937,7 @@ for(const batchAck of ["reverse","ok","partial","unavailable","lost","202","redi
 for(const history of ["stored","missing","uncertain","redirect","wrong-file","wrong-id","wrong-preset","changed-input","changed-grant","replaced","forgotten","offline","overflow","owner-gone","double","hidden-input","hidden-reply","current-good","current-double","current-conflict","current-missing","current-grant","current-moved","current-revision","current-stale-file","current-receipt","current-denied","current-redirect","current-hidden","current-changed"]){
   test("Baidu saved pair historical receipt: "+history,()=>scenario({history}));
 }
+
+for(const direction of ["pair","outbound"])
+  for(const mode of ["absent","malformed","swapped","redirected","different-url","unchanged"])
+    test("Baidu original local library "+direction+": "+mode,()=>scenario("direct-"+direction+"-library-"+mode));

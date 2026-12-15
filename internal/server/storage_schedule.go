@@ -202,6 +202,7 @@ func readBaiduPairReceiptRevision(random io.Reader) (string, error) {
 }
 
 var errOfficial115Library = errors.New("official115_review_changed")
+var errBaiduListingChanged = errors.New("baidu_schedule_review_changed")
 var errBaiduPairMedia = errors.New("baidu_pair_media_unavailable")
 
 // An observed zero scope is an ordinary library, never a fallback for
@@ -402,26 +403,30 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		var in storageScheduleInput
 		var read115Revision, previous115Job, local115Observation string
-		var accountReview string
+		var accountReview, listedObservation string
 		var previous *storageScheduleJob
 		var ticket *baiduScheduledWriteReview
 		var pending *baiduScheduledWriteReview
 		var reviewEpoch uint64
 		if baiduWrite {
 			var out struct {
-				Remote        string           `json:"remoteFolder"`
-				Local         cloudBatchTarget `json:"localSource"`
-				Confirm       bool             `json:"confirm"`
-				Preset        string           `json:"presetId,omitempty"`
-				ReviewedGrant string           `json:"reviewedGrant"`
-				AccountReview *string          `json:"accountReview,omitempty"`
+				Remote           string           `json:"remoteFolder"`
+				Local            cloudBatchTarget `json:"localSource"`
+				Confirm          bool             `json:"confirm"`
+				Preset           string           `json:"presetId,omitempty"`
+				ReviewedGrant    string           `json:"reviewedGrant"`
+				AccountReview    *string          `json:"accountReview,omitempty"`
+				LocalObservation *string          `json:"localObservation,omitempty"`
 			}
 			if !decodeFrontendTLS(w, r, &out) {
 				return
 			}
-			if review && out.Preset != "" || (review || out.Preset != "") && out.AccountReview != nil {
+			if review && out.Preset != "" || (review || out.Preset != "") && out.AccountReview != nil || !review && out.LocalObservation != nil {
 				problem(w, 400, "invalid_input")
 				return
+			}
+			if out.LocalObservation != nil {
+				listedObservation = *out.LocalObservation
 			}
 			if out.AccountReview != nil {
 				accountReview = *out.AccountReview
@@ -586,12 +591,24 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				// looking up provider identity. The normal checks below
 				// still verify the preset and recheck the live target.
 				if localErr := s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
+					// Bind the listing the owner actually saw before issuing a
+					// ticket. The review and Start already share the full media proof.
+					if review {
+						listed, ok := a.(interface{ FolderObservation() string })
+						if !ok || len(listedObservation) != 64 || listed.FolderObservation() != listedObservation {
+							return errBaiduListingChanged
+						}
+					}
 					if err := media.observeBaidu(s.gateway.BaiduScheduleScope(a)); err != nil {
 						return err
 					}
 					_, err := loadCloudBatchTarget(v, a, in.Destination)
 					return err
 				}); localErr != nil {
+					if errors.Is(localErr, errBaiduListingChanged) {
+						problem(w, http.StatusConflict, "baidu_schedule_review_changed")
+						return
+					}
 					pairAdmissionProblem(w, localErr)
 					return
 				}

@@ -778,12 +778,38 @@ func TestBaiduScheduledAccountReviewScope(t *testing.T) {
 	}
 }
 
+// Capture the grant-bound indicator from the same HTTPS listing as the
+// reviewed counters, never from an account status or a subsequent poll.
+func baiduListedObservation(t *testing.T, c *deviceHTTPSClient, target cloudBatchTarget) string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, c.origin+"/api/files/folders?parent="+target.Parent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Happy-Session", c.stamp)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Origin", c.origin)
+	response, err := c.client.Do(req)
+	if err != nil {
+		t.Fatal("listing unavailable")
+	}
+	defer response.Body.Close()
+	observation := response.Header.Get("X-Happy-Folder-Observation")
+	var listing fb.FolderListing
+	if response.StatusCode != 200 || response.TLS == nil || len(observation) != 64 || json.NewDecoder(response.Body).Decode(&listing) != nil || baiduHTTPPairTarget(listing) != target {
+		t.Fatal("missing original listing evidence", response.StatusCode)
+	}
+	return observation
+}
+
 // Review only the selected account and folder. No authority is inferred
 // from a known grant or from an earlier Start in the same browser.
 func reviewBaiduOwnedSchedule(t *testing.T, c *deviceHTTPSClient, route string, body map[string]any) {
 	t.Helper()
 	delete(body, "accountReview")
+	body["localObservation"] = baiduListedObservation(t, c, body["localSource"].(cloudBatchTarget))
 	reply := c.call(t, "/api/cloud-storage/baidu/"+route+"/review", body)
+	delete(body, "localObservation")
 	var result map[string]string
 	if reply.status != http.StatusOK || json.Unmarshal(reply.body, &result) != nil || len(result) != 1 || len(result["accountReview"]) != 48 {
 		t.Fatal("missing private one-use schedule review", reply.status)
@@ -1002,8 +1028,30 @@ func testBaiduAppLibrarySwap(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 	}
 	schedule := route + "-schedule"
 	input := map[string]any{"remoteFolder": p.folder, "localSource": first, "confirm": true, "reviewedGrant": baiduHTTPPairReview("happy:baidu:scheduled-"+route+":v1\x00", status.Grant)}
-	reviewBaiduOwnedSchedule(t, c, schedule, input)
+	// Only the registration changes: same session, grant, name, bytes and
+	// catalog counters. Neither a legacy review nor the old listing may
+	// silently acquire an account ticket for the replacement.
+	listed := baiduListedObservation(t, c, first)
 	before := p.operations.Load()
+	swap()
+	if baiduListedObservation(t, c, first) == listed {
+		t.Fatal("not distinct registrations")
+	}
+	refuse := func() {
+		t.Helper()
+		if r := c.call(t, base+schedule+"/review", input); r.status != 409 || !strings.Contains(string(r.body), "baidu_schedule_review_changed") || p.operations.Load() != before {
+			t.Fatal("wrong library reached account review", r.status, p.operations.Load()-before)
+		}
+	}
+	refuse()
+	input["localObservation"] = listed
+	refuse()
+	input["localObservation"] = "malformed"
+	refuse()
+	delete(input, "localObservation")
+	swap()
+	reviewBaiduOwnedSchedule(t, c, schedule, input)
+	before = p.operations.Load()
 	swap()
 	if r := c.call(t, base+schedule+"/start", input); r.status != 409 || p.operations.Load() != before {
 		t.Fatal("replacement library consumed original account review", r.status, p.operations.Load()-before)
@@ -1036,7 +1084,7 @@ func testBaiduAppLibrarySwap(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPa
 			if r := c.call(t, base+schedule+"/status", nil); r.status != 200 || json.Unmarshal(r.body, &st) != nil || time.Now().After(deadline) {
 				t.Fatal("missing drain")
 			}
-			if !st.Active {
+			if !st.Active && (st.State != "check-remote" || st.CheckUploadReceiptRevision != "") {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)

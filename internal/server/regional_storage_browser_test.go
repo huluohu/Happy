@@ -6078,12 +6078,12 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				providersBefore := calls.Load()
 				dispatched := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json(),headers={"X-Happy-Session":session.stamp,"Content-Type":"application/json"};
 					const parent=` + strconv.Quote(changedID) + `;
-					const f=await(await fetch("/api/files/folders?parent="+parent,{headers})).json();
+					const listing=await fetch("/api/files/folders?parent="+parent,{headers}),f=await listing.json(),localObservation=listing.headers.get("X-Happy-Folder-Observation");
 					const localSource={parent,parentRevision:f.current.revision,version:f.version,generation:f.generation};
 					const status=await(await fetch("/api/cloud-storage/baidu/status",{headers})).json();
 					const reviewedGrant=await (` + baiduDirectReviewJS + `)(status.baiduDirectoryGrant,"pair");
 					const request={confirm:true,remoteFolder:"/approved",localSource,reviewedGrant};
-					const review=await fetch("/api/cloud-storage/baidu/pair-schedule/review",{headers,method:"POST",body:JSON.stringify(request)});
+					const review=await fetch("/api/cloud-storage/baidu/pair-schedule/review",{headers,method:"POST",body:JSON.stringify({...request,localObservation})});
 					if(!review.ok)return "review"+review.status;
 					const {accountReview}=await review.json();
 					const r=await fetch("/api/cloud-storage/baidu/pair-schedule/start",{headers,method:"POST",body:JSON.stringify({...request,accountReview})});
@@ -6165,12 +6165,12 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					const a=await send("directory/finish",{review:pending.baiduDirectoryReview});
 					if(!a.ok)return "finish"+a.status;
 					const reviewedGrant=await (` + baiduDirectReviewJS + `)((await a.json()).baiduDirectoryGrant,"upload");
-					const f=await(await fetch("/api/files/folders?parent="+` + id + `,{headers:h})).json();
+					const listing=await fetch("/api/files/folders?parent="+` + id + `,{headers:h}),f=await listing.json(),localObservation=listing.headers.get("X-Happy-Folder-Observation");
 					const localSource={parent:f.current.id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
 					const request={confirm:false,remoteFolder:"/approved",localSource,reviewedGrant};
 					const refusal=await send("upload-schedule/start",request);
 					if(refusal.status!==400)return "confirm"+refusal.status;
-					const review=await send("upload-schedule/review",{...request,confirm:true});
+					const review=await send("upload-schedule/review",{...request,confirm:true,localObservation});
 					if(!review.ok)return "review"+review.status;
 					const {accountReview}=await review.json();
 					return (await send("upload-schedule/start",{...request,confirm:true,accountReview})).status;
