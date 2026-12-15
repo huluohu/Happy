@@ -4,7 +4,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 cd "$root"
 exec python3 - "$root" <<'PY'
-import hashlib,json,os,pathlib,shlex,subprocess,sys,time
+import hashlib,json,os,pathlib,re,shlex,subprocess,sys,time
 root=pathlib.Path(sys.argv[1]); subtree=root/'packaging/native/linux-systemd'
 # Opt-in native qualification is compile-only here, never a runtime test tag.
 if 'happy_native_qualification' in os.environ.get('GOFLAGS',''):
@@ -17,6 +17,51 @@ def closure():
     return {str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(subtree.rglob('*')) if p.is_file()}
 before=closure(); (out/'source-before.json').write_text(json.dumps(before,indent=2)+'\n')
 steps=[]
+def go_failure_summary(log):
+    # Non-JSON and raw Output strings are never published. Go test may include
+    # credentials, host paths or arbitrary fixture output in diagnostics.
+    scope='happy.local/happy/packaging/native/linux-systemd'
+    failed, active = set(), set()
+    timeout, race, build = False, False, False
+    with log.open(encoding='utf-8',errors='replace') as stream:
+        for line in stream:
+            if not line.startswith('{') or len(line)>65536:
+                continue
+            try:
+                event=json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event,dict):
+                continue
+            action=event.get('Action')
+            output=event.get('Output','')
+            if isinstance(output,str):
+                timeout |= output.startswith('panic: test timed out after ')
+                race |= output.strip()=='WARNING: DATA RACE'
+            build |= action=='build-fail' or bool(event.get('FailedBuild'))
+            package=event.get('Package')
+            if not isinstance(package,str) or not re.fullmatch(re.escape(scope)+r'(?:/[A-Za-z0-9_-]+)*',package):
+                continue
+            name=event.get('Test','')
+            if not isinstance(name,str):
+                continue
+            name=name.partition('/')[0]
+            if name and not re.fullmatch(r'Test[A-Za-z0-9_]{1,100}',name):
+                continue
+            label=package.removeprefix(scope) or '.'
+            if name:
+                label += ':'+name
+            full_test=event.get('Test','')
+            key=(label,full_test)
+            if action in ('start','run'):
+                active.add(key)
+            elif action in ('pass','fail','skip'):
+                active.discard(key)
+                if action=='fail':
+                    failed.add(label)
+    return {'timeoutReported':timeout,'raceReported':race,'buildFailureReported':build,
+            'failed':sorted(failed)[:20],'unfinished':sorted({k[0] for k in active})[:20]}
+
 def run(label,args,env=None):
     print(label,flush=True); start=time.monotonic()
     with (out/(label+'.log')).open('w') as f:
@@ -24,8 +69,12 @@ def run(label,args,env=None):
         result=subprocess.run(args,cwd=root,env=env,stdout=f,stderr=subprocess.STDOUT)
     rec={'label':label,'command':args,'exit':result.returncode,'wallSeconds':round(time.monotonic()-start,3)}
     steps.append(rec);(out/'steps.json').write_text(json.dumps(steps,indent=2)+'\n')
-    if result.returncode:raise SystemExit(str(out/(label+'.log')))
-    return out/(label+'.log')
+    log=out/(label+'.log')
+    if result.returncode:
+        if label in ('test','race'):
+            print(label+' failure summary: '+json.dumps(go_failure_summary(log),sort_keys=True),flush=True)
+        raise SystemExit(f'{label} exited {result.returncode}; local detail: {log}')
+    return log
 files=[str(p.relative_to(root)) for p in sorted(subtree.rglob('*.go'))]
 fmt=subprocess.run(['gofmt','-l',*files],capture_output=True,text=True)
 (out/'format.log').write_text(fmt.stdout+fmt.stderr)
