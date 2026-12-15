@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"testing"
-	"time"
 
 	"happy.local/happy/internal/publicipdiscovery"
 )

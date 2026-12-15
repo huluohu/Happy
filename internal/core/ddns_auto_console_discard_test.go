@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"os"
 	"testing"
-	"time"
 
 	"happy.local/happy/internal/autoddnsmodel"
 )
