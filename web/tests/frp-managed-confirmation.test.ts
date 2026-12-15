@@ -624,7 +624,7 @@ test("missing FRP runtime stays parked until a role status read is explicitly re
     assert.equal(path, "/api/frp-peer/relay");
     assert.equal(init!.method, "GET");
     ++reads;
-    if (!installed) return new Response(null, { status: 404 });
+    if (!installed) return absentRole();
     return Response.json({ state: "stopped", revision: rev1 });
   });
   try {
@@ -2531,4 +2531,79 @@ test("a stop receipt cannot stand in for the lost operation's read-only recovery
     a.app.unmount();
     b.app.unmount();
   }
+});
+
+const noRole = '{"code":"frp_visitor_unavailable"}';
+const roleHeaders = {
+  "Content-Type": "application/json",
+  "Cache-Control": "no-store",
+  "Content-Length": String(noRole.length),
+};
+function absentRole(body: BodyInit = noRole) {
+  return new Response(body, { status: 404, headers: roleHeaders });
+}
+
+test("an unrelated 404 is not an FRP installation diagnosis and polling resumes", async (t) => {
+  for (const [name, reply] of [
+    ["gateway page", new Response("<html>not found</html>", { status: 404 })],
+    ["missing body", new Response(null, { status: 404 })],
+    ["wrong code", absentRole(noRole.replace("visitor", "gateway"))],
+    ["cacheable", new Response(noRole, { status: 404, headers: {
+      ...roleHeaders, "Cache-Control": "public",
+    } })],
+  ] as const) {
+    await t.test(name, async () => {
+      const clock = captureTimers();
+      const reads: string[] = [];
+      const ui = mount("visitor", async (_, init) => {
+        reads.push(init!.method!);
+        if (reads.length === 1) return reply;
+        return Response.json({ state: "unconfigured", revision: rev1 });
+      }, owner, performance, undefined, clock.timers);
+      try {
+        await flush();
+        assert.ok(ui.get("status-unavailable"));
+        assert.ok(!ui.get("runtime-help"));
+        clock.expire(1400);
+        await flush();
+        assert.equal(ui.get("state")?.props["data-state"], "unconfigured");
+        assert.deepEqual(reads, ["GET", "GET"]);
+      } finally { ui.app.unmount(); }
+    });
+  }
+});
+
+test("the exact unavailable role identifies its program without assuming the deployment", async () => {
+  for (const role of ["visitor", "connector-secondary", "relay"] as const) {
+    const ui = mount(role, async () => absentRole());
+    try {
+      await flush();
+      const help = readText(ui.get("runtime-help"));
+      assert.match(help, role === "relay" ? /frps/ : /frpc/);
+      assert.doesNotMatch(help, role === "relay" ? /frpc/ : /frps/);
+      assert.match(help, /Linux/);
+      assert.match(help, /Docker/);
+      assert.match(help, /\.sha256/);
+      assert.ok(!ui.get("start") && !ui.get("save"));
+    } finally { ui.app.unmount(); }
+  }
+});
+
+test("a delayed unavailable-role body cannot park a different owner", async () => {
+  let release!: () => void;
+  const pending = new ReadableStream<Uint8Array>({
+    start(c) { release = () => { c.enqueue(new TextEncoder().encode(noRole)); c.close(); }; },
+  });
+  let reads = 0;
+  const ui = mount("connector", async () => ++reads === 1 ? absentRole(pending) :
+    Response.json({ state: "unconfigured", revision: rev1 }));
+  try {
+    await flush();
+    ui.currentActor.value = "c".repeat(64);
+    await flush();
+    release();
+    await flush();
+    assert.equal(ui.get("state")?.props["data-state"], "unconfigured");
+    assert.ok(!ui.get("runtime-help"));
+  } finally { ui.app.unmount(); }
 });

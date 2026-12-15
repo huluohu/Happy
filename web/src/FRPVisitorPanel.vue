@@ -8,6 +8,7 @@ import {
   frpOutstanding,
   FRPValidationRejection,
   readFRPValidationRejection,
+  readFRPRoleUnavailable,
   type FRPManagedRole,
   type FRPOperatorAction,
   type FRPValidationCode,
@@ -48,7 +49,7 @@ const copy: Record<Locale, readonly string[]> = {
     "已撤权",
     "启动失败",
     "操作未确认。请核对当前状态后再决定是否重试。",
-    "此部署没有可用的 FRP 运行程序。",
+    "此 FRP 角色当前不可用。",
   ],
   "zh-Hant": [
     "私有 FRP 訪客",
@@ -75,7 +76,7 @@ const copy: Record<Locale, readonly string[]> = {
     "已撤權",
     "啟動失敗",
     "操作未確認。請核對目前狀態後再決定是否重試。",
-    "此部署沒有可用的 FRP 執行程式。",
+    "此 FRP 角色目前無法使用。",
   ],
   "lzh-Hant": [
     "私用 FRP 訪客",
@@ -102,7 +103,7 @@ const copy: Record<Locale, readonly string[]> = {
     "許已撤",
     "未能啟",
     "事未定；察其實況，而後議再行。",
-    "此處無可行之 FRP。",
+    "此 FRP 役暫不可用。",
   ],
   en: [
     "Private FRP visitor",
@@ -129,7 +130,7 @@ const copy: Record<Locale, readonly string[]> = {
     "Revoked",
     "Start failed",
     "The change was not confirmed. Check the current state before retrying.",
-    "This installation has no available FRP runtime.",
+    "This FRP role is unavailable.",
   ],
   fr: [
     "Visiteur FRP privé",
@@ -156,7 +157,7 @@ const copy: Record<Locale, readonly string[]> = {
     "Révoqué",
     "Échec du démarrage",
     "Action non confirmée. Vérifiez l’état actuel avant de réessayer.",
-    "Cette installation ne dispose pas d’un moteur FRP.",
+    "Ce rôle FRP est indisponible.",
   ],
   eo: [
     "Privata FRP-vizitanto",
@@ -183,8 +184,16 @@ const copy: Record<Locale, readonly string[]> = {
     "Revokita",
     "Startigo malsukcesis",
     "Ago ne konfirmita. Kontrolu la aktualan staton antaŭ reprovo.",
-    "Ĉi tiu instalaĵo ne havas disponeblan FRP-rultempon.",
+    "Ĉi tiu FRP-rolo ne disponeblas.",
   ],
+};
+const runtimeHelp: Record<Locale, string> = {
+  "zh-Hans": "Linux 原生版请核对上面的程序、同名 .sha256 文件和权限。Docker 发布镜像应自带该程序。请检查管理 HTTPS 和角色配置，修正后重启大喜并刷新。",
+  "zh-Hant": "Linux 原生版請核對上述程式、同名 .sha256 檔案及權限。Docker 發行映像應內含該程式。請檢查管理 HTTPS 和角色設定，修正後重新啟動大喜並重新整理。",
+  "lzh-Hant": "Linux 原生版當核上列程式、同名 .sha256 檔及權限。Docker 發行映像當備此程式。察管理 HTTPS 與此役之設，正之，重啟大喜而刷新。",
+  en: "On native Linux, check this program, its .sha256 file and their permissions. Docker release images should include the program. Check management HTTPS and role settings. After corrections, restart Happy and refresh.",
+  fr: "Sous Linux natif, vérifiez ce programme, son fichier .sha256 et leurs permissions. Les images Docker de publication devraient contenir le programme. Vérifiez HTTPS pour l’administration et la configuration du rôle. Après correction, redémarrez Happy et actualisez.",
+  eo: "En denaska Linux kontrolu ĉi tiun programon, ĝian dosieron .sha256 kaj iliajn permesojn. Eldonitaj Docker-bildoj devus enhavi la programon. Kontrolu administran HTTPS kaj la agordojn de la rolo. Post korektoj rekomencu Happy kaj reŝargu la paĝon.",
 };
 const connectorCopy: Record<Locale, readonly string[]> = {
   "zh-Hans": [
@@ -1018,6 +1027,9 @@ async function request(
   if (operation.signal.aborted || life !== operation || ongoing !== sequence)
     return;
   if (!command && res.status === 404) {
+    if (!(await readFRPRoleUnavailable(res))) throw Error("frp_visitor_unavailable");
+    if (operation.signal.aborted || life !== operation || ongoing !== sequence)
+      return;
     awaitingFirstObservation.value = false;
     unavailable.value = true;
     clearObservation();
@@ -1396,7 +1408,11 @@ async function change(action: FRPOperatorAction) {
   >
     <h2 :id="prefix + '-title'" tabindex="-1">{{ t[0] }}</h2>
     <p>{{ t[1] }}</p>
-    <p v-if="unavailable" role="status">{{ t[24] }}</p>
+    <div v-if="unavailable" :id="prefix + '-runtime-help'" role="status">
+      <p>{{ t[24] }}</p>
+      <code>/usr/local/libexec/happy/{{ isRelay ? "frps" : "frpc" }}</code>
+      <p>{{ runtimeHelp[locale] }}</p>
+    </div>
     <p
       v-if="statusFailed || (observationExpired && !busy)"
       :id="prefix + '-status-unavailable'"
