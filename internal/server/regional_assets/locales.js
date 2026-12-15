@@ -345,6 +345,13 @@ translations["lzh-Hant"].push("前次同步已止：其時雲帳非昔所配。�
 translations["en"].push("The last sync stopped because the account in use did not match the saved pair. To continue, confirm the original account is connected, then start the sync manually.");
 translations["fr"].push("La dernière synchronisation s’est arrêtée parce que le compte utilisé ne correspondait pas à la paire enregistrée. Pour continuer, vérifiez que le compte d’origine est connecté, puis redémarrez la synchronisation manuellement.");
 translations["eo"].push("La lasta sinkronigo haltis ĉar la uzata konto ne kongruis kun la konservita paro. Por daŭrigi, konfirmu ke la origina konto estas konektita, poste rekomencu la sinkronigon permane.");
+keys.push("official115Ended");
+translations["zh-Hans"].push("本次任务已结束，不再安排下一轮。继续导入须重新核对授权、选择目录并确认。");
+translations["zh-Hant"].push("本次工作已結束，不再安排下一輪。繼續匯入須重新核對授權、選取目錄並確認。");
+translations["lzh-Hant"].push("是役已止，不復自續。欲再取者，宜復驗其授、擇錄而確認之。");
+translations.en.push("This job has ended. No further round is scheduled. Check authorization, select the folder and confirm again to import more.");
+translations.fr.push("Cette tâche est terminée. Aucun autre passage n’est prévu. Pour continuer, vérifiez l’autorisation, choisissez le dossier et confirmez à nouveau.");
+translations.eo.push("La tasko finiĝis. Ne estas planita alia rondo. Por daŭrigi, rekontrolu la rajtigon, elektu la dosierujon kaj konfirmu denove.");
 keys.push("official115Schedule","official115ScheduleScope");
 translations["zh-Hans"].push("定时导入 115 网盘","只从这个目录补到 Happy，不改网盘，不覆盖同名。立即检查，至少间隔 5 分钟，最多 30 分钟。断开或重启即停止。");
 translations["zh-Hant"].push("定時匯入 115 網盤","僅從此資料夾補入 Happy，不改網盤、不覆蓋同名。立即檢查，至少間隔 5 分鐘，最多 30 分鐘。中斷或重啟即停止。");

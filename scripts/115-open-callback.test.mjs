@@ -388,7 +388,7 @@ for(const mode of ["fresh","device","wrong","missing","hidden","replaced","lost"
         starts.push(JSON.parse(init.body));
         if(mode==="failure")throw Error();
         if(mode==="denied")return result({code:"official115_review_changed"},409);
-        return result({state:"waiting",active:true,rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0,source:"0",destination:"library",official115Job:"f".repeat(48),official115ReadRevision:revision});
+        return result({state:"waiting",active:true,rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0,source:"0",destination:"library",windowEnds:"2030-04-01T12:00:00Z",official115Job:"f".repeat(48),official115ReadRevision:revision});
       }
       throw Error("unexpected action");
     };
@@ -450,7 +450,7 @@ for(const mode of ["start","stop","lost-start","lost-stop","expired-poll","hidde
     const prefix="/api/cloud-storage/115-open/";
     const starting=["start","lost-start","expired-poll","cancelled","active-between"].includes(mode);
     const idle={state:"idle",active:false,rounds:0,copied:0,kept:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0,skipped:0};
-    const active={...idle,source:"0",destination:"library",state:"waiting",active:true,official115Job:"f".repeat(48),official115ReadRevision:original.official115ReadRevision};
+    const active={...idle,source:"0",destination:"library",state:"waiting",active:true,windowEnds:"2030-04-01T12:00:00Z",official115Job:"f".repeat(48),official115ReadRevision:original.official115ReadRevision};
     const stopped={...active,state:"stopped",active:false,rounds:1,copied:1,totalCopied:1};
     const before=starting?idle:active;
     const calls=[],polls=[];
@@ -662,7 +662,7 @@ for(const device of [false,true])for(const mode of ["swap","same","lost","malfor
     const auth={available:true,connected:true,authorized:true,folder:"0",official115ReadRevision:revision};
     if(device)auth.official115Device=true;
     const idle={active:false,state:"idle",rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0};
-    const active={...idle,active:true,state:"waiting",source:"0",destination:"library",official115Job:job,official115ReadRevision:revision};
+    const active={...idle,active:true,state:"waiting",source:"0",destination:"library",windowEnds:"2030-04-01T12:00:00Z",official115Job:job,official115ReadRevision:revision};
     const issue={...active,state:"check-local",active:false,rounds:3,totalCopied:5};
     const polls=[],posts=[],gets=[];
     let status=idle;
@@ -730,5 +730,81 @@ for(const device of [false,true])for(const mode of ["swap","same","lost","malfor
     if(mode==="lost"||mode==="malformed")assert.match(detail,/official115StartUnknown/);
     else if(mode==="cross"||mode==="retired")assert.ok(detail.includes("baiduScheduledTaskNotVerified")&&detail.includes(job));
     else assert.equal(detail,"");
+  });
+}
+
+for(const device of [false,true])for(const mode of ["fast","slow","expired","miss","drift","drift-status","missing-end","invalid-date","unexpected","idle-end","extra-post","early","next-at-end","next-terminal","replaced","reopen","grant-drift"]){
+  test("115 grant window "+(device?"device ":"callback ")+mode,async()=>{
+    const body=new Element("body"),root=new Element("main"),feedback=new Element("p");
+    body.append(root);body.append(feedback);
+    const page={body,hidden:false,createElement:tag=>new Element(tag),getElementById:id=>id==="workspace"?root:feedback};
+    const revision="e".repeat(64),job="1".repeat(48),end="2033-02-01T01:00:00.123456789Z";
+    const auth={available:true,connected:true,authorized:true,folder:"0",official115ReadRevision:revision};
+    if(device)auth.official115Device=true;
+    const idle={active:false,state:"idle",rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0};
+    const waiting={...idle,active:true,state:"waiting",source:"0",destination:"library",official115Job:job,official115ReadRevision:revision,windowEnds:end};
+    const last={...waiting,state:"complete",active:false,rounds:1,copied:1,totalCopied:1};
+    const polls=[],posts=[];
+    let status=mode==="idle-end"?{...idle,windowEnds:end}:idle,disconnected=false;
+    const fetch=async(url,init)=>{
+      if(url==="/api/state")return result({sessionStamp:"local"});
+      if(url==="/api/files/folders?parent=root")return result({current:{name:"library",id:"root",revision:5},version:6,generation:7,children:[]});
+      if(!url.startsWith("/api/cloud-storage/115-open/"))return result({available:false});
+      const action=url.slice("/api/cloud-storage/115-open/".length);
+      if(init.method!=="POST"){
+        if(action==="status")return result(disconnected?{available:true,connected:false,folder:"0",...(device?{official115Device:true}:{})}:auth);
+        if(action==="schedule/status"){
+          if(!status)throw Error("no response");
+          return result(status);
+        }
+      }
+      posts.push(action);
+      if(action!=="schedule/start")throw Error("unexpected write");
+      status=mode==="early"?{...last,active:true,next:"2033-02-01T01:00:00.123456788Z"}:last;
+      if(mode==="drift")status={...last,windowEnds:"2033-02-01T01:30:00Z"};
+      if(mode==="missing-end")return result({...waiting,windowEnds:undefined});
+      if(mode==="invalid-date")return result({...waiting,windowEnds:"2033-02-30T01:00:00Z"});
+      if(mode==="extra-post")return result({...waiting,next:end});
+      return result(waiting);
+    };
+    class Clock extends Date { static now(){return mode==="fast"?4102444800000:0;} }
+    await vm.runInNewContext(source,{document:page,window:{happyRegionalTranslate:k=>k==="baiduPairWindowEnds"?"{time}":k,setInterval:fn=>polls.push(fn)},fetch,Date:Clock,queueMicrotask,setTimeout,URL});
+    const poll=async()=>{for(const fn of polls)fn();await tick()};
+    await tick();
+    const pane=root.all().find(n=>n.id==="provider-115-open"),get=key=>pane.querySelector("[data-schedule-"+key+"]");
+    if(mode==="idle-end"){assert.ok(get("choose").hidden);return;}
+    await get("choose").click();
+    await get("start").click();await tick();
+    assert.deepEqual(posts,["schedule/start"]);
+    if(["missing-end","invalid-date","extra-post"].includes(mode)){
+      assert.match(get("verification").textContent,/official115StartUnknown/);return;
+    }
+    if(mode==="drift"){assert.ok(get("choose").hidden&&get("receipt").dataset.windowEnds!==status.windowEnds);return;}
+    assert.equal(get("receipt").dataset.windowEnds,end);
+    assert.ok(get("receipt").textContent.includes(new Date(end).toLocaleString()));
+    if(mode==="early"){assert.ok(!get("stop").hidden);return;}
+    assert.match(get("receipt").textContent,/official115Ended/);
+    assert.ok(!get("choose").hidden);
+    await get("choose").click();
+    const stale=get("start");
+    assert.ok(stale.isConnected);
+    if(mode==="fast"||mode==="slow"){await poll();assert.ok(stale.isConnected);return;}
+    if(mode==="miss")status=null;
+    if(mode==="expired"||mode==="replaced"){
+      status={...last};delete status.official115ReadRevision;
+      if(mode==="expired")disconnected=true;
+      else auth.official115ReadRevision="9".repeat(64);
+    }
+    if(mode==="drift-status")status={...last,windowEnds:"2033-02-01T00:30:00Z"};
+    if(mode==="reopen")status={...last,active:true,next:"2033-02-01T00:59:00Z"};
+    if(mode==="grant-drift")status={...last,official115ReadRevision:"8".repeat(64)};
+    if(mode==="unexpected")status={...last,stopJob:"a".repeat(64)};
+    if(mode==="next-at-end")status={...last,active:true,next:end};
+    if(mode==="next-terminal")status={...last,next:"2033-02-01T00:58:00Z"};
+    await poll();await stale.click();
+    assert.deepEqual(posts,["schedule/start"]);
+    assert.ok(!stale.isConnected&&get("stop").hidden);
+    if(mode!=="replaced")assert.ok(get("choose").hidden);
+    if(mode==="replaced")assert.equal(get("start"),null);
   });
 }

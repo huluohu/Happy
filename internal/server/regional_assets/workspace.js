@@ -213,33 +213,71 @@
       // A status GET describes the current slot, not necessarily our POST.
       let slot115=null, grant115=null, launched115=null, unknown115=false;
       const job115=id=>typeof id==="string"&&/^[0-9a-f]{48}$/.test(id);
-      const status115=(reply,r)=>{
-        if(reply?.status!==200||reply.redirected!==false||typeof r?.active!=="boolean"||
-           ![r.rounds,r.copied,r.kept,r.skipped,r.totalCopied??0].every(n=>Number.isSafeInteger(n)&&n>=0)||
-           (r.totalCopied??0)<r.copied||[r.uploaded,r.imported,r.totalUploaded,r.totalImported].some(n=>n!==0))return false;
-        if(r.state==="idle")return !r.active&&!r.rounds&&!r.copied&&!r.kept&&!r.skipped&&!r.totalCopied&&
-          !r.official115Job&&!r.official115ReadRevision&&!r.source&&!r.destination&&!r.next;
-        return job115(r.official115Job)&&typeof r.source==="string"&&r.source&&
-          typeof r.destination==="string"&&r.destination&&
-          (r.official115ReadRevision===undefined||typeof r.official115ReadRevision==="string"&&/^[0-9a-f]{64}$/.test(r.official115ReadRevision))&&
-          (r.active?["waiting","scanning","complete","incomplete","throttled"].includes(r.state):
-            !r.next&&["check-local","auth-failed","check-remote-roster","complete","incomplete","stopped","throttled"].includes(r.state));
+      // The server owns the deadline. Browser time only formats the receipt.
+      // Keep nanoseconds: a next round one tick before the end is still valid.
+      let launchedEnd115=null, observed115=null;
+      const instant115=value=>{
+        if(!validWindow(value))return null;
+        const parts=/^(\d{4}-\d\d-\d\d)T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d+))?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+        if(!parts||new Date(parts[1]).toISOString().slice(0,10)!==parts[1])return null;
+        return BigInt(Date.parse(value.replace(/\.\d+/,"")))*1000000n+BigInt((parts[3]||"").padEnd(9,"0"));
+      };
+      const status115=(reply,r,starting=false)=>{
+        if(reply?.status!==200||reply.redirected!==false||typeof r?.active!=="boolean")return false;
+        const fields=["state","active","rounds","copied","kept","skipped","uploaded","imported","totalUploaded","totalImported"];
+        if(![r.rounds,r.copied,r.kept,r.skipped].every(n=>Number.isSafeInteger(n)&&n>=0)||
+           [r.uploaded,r.imported,r.totalUploaded,r.totalImported].some(n=>n!==0))return false;
+        const empty=!r.rounds&&!r.copied&&!r.kept&&!r.skipped;
+        if(r.state==="idle")return !starting&&!r.active&&empty&&Object.keys(r).length===fields.length;
+        const end=instant115(r.windowEnds),id=r.official115Job;
+        if(end===null||!job115(id)||typeof r.source!=="string"||!/^(0|[1-9][0-9]{0,19})$/.test(r.source)||
+           typeof r.destination!=="string"||!r.destination||
+           (launched115===id&&launchedEnd115!==r.windowEnds)||
+           (observed115?.id===id&&(observed115.end!==r.windowEnds||observed115.source!==r.source||
+             observed115.destination!==r.destination||r.rounds<observed115.rounds||(r.totalCopied??0)<observed115.total||
+             !observed115.active&&r.active||r.official115ReadRevision!==undefined&&observed115.grant!==r.official115ReadRevision)))return false;
+        fields.push("official115Job","source","destination","windowEnds");
+        if(r.official115ReadRevision!==undefined){
+          if(typeof r.official115ReadRevision!=="string"||!/^[0-9a-f]{64}$/.test(r.official115ReadRevision))return false;
+          fields.push("official115ReadRevision");
+        }
+        if(r.totalCopied!==undefined){
+          if(!Number.isSafeInteger(r.totalCopied)||r.totalCopied<1||!r.rounds)return false;
+          fields.push("totalCopied");
+        }
+        if((r.totalCopied??0)<r.copied||Object.keys(r).some(k=>k!=="next"&&!fields.includes(k)))return false;
+        if(r.state==="waiting")return r.active&&empty&&r.next===undefined;
+        if(starting)return false;
+        if(r.state==="scanning")return r.active&&r.next===undefined;
+        const finished=["complete","incomplete","throttled"].includes(r.state);
+        if(!r.active)return r.next===undefined&&(r.state==="stopped"||r.rounds>0&&
+          (finished||["check-local","auth-failed","check-remote-roster"].includes(r.state)));
+        const next=instant115(r.next);
+        return finished&&r.rounds>0&&next!==null&&next<end;
       };
       const observe115=r=>{
         const next=r?.state==="idle"?"idle":r?.official115Job||null;
         const sameGrant=!!scheduleGrant&&r?.official115ReadRevision===scheduleGrant&&r.source===scheduleFolder;
         const changed=next!==slot115||r?.active!==scheduleActive||r?.official115ReadRevision!==grant115;
-        grant115=r?.official115ReadRevision;
+        if(r)grant115=r.official115ReadRevision;
         if(!next||changed||r?.active){
           schedulePick++;
           schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
         }
         slot115=next;
-        if(!launched115&&!unknown115&&r?.active&&sameGrant)launched115=next;
+        if(r?.official115Job)observed115={id:next,end:r.windowEnds,source:r.source,destination:r.destination,
+          active:r.active,grant:r.official115ReadRevision,rounds:r.rounds,total:r.totalCopied??0};
+        if(!launched115&&!unknown115&&r?.active&&sameGrant){
+          launched115=next;
+          launchedEnd115=r.windowEnds;
+        }
+        const receipt=schedulePanel.querySelector("[data-schedule-receipt]");
+        if(receipt)receipt.hidden=!next;
         const note=schedulePanel.querySelector("[data-schedule-verification]");
         if(note)note.textContent=unknown115?t("official115StartUnknown"):
           !next||launched115&&launched115!==next||next!=="idle"&&!sameGrant?
             t("baiduScheduledTaskNotVerified")+(launched115?" · ID "+launched115:""):"";
+        if(note&&!next&&launchedEnd115)note.textContent+=" · "+t("baiduPairWindowEnds").replace("{time}",new Date(launchedEnd115).toLocaleString());
         const stop=schedulePanel.querySelector("[data-schedule-stop]");
         if(stop)stop.hidden=!r?.active||!sameGrant||unknown115||!!launched115&&launched115!==next;
         if(!next){
@@ -910,7 +948,23 @@
           }
           if(open115){
             if(!status115(statusReply,result)){observe115(null);return;}
+            const lost=(grant115===scheduleGrant||observed115?.id===result.official115Job&&observed115?.grant===scheduleGrant)&&
+              scheduleGrant&&result.state!=="idle"&&!result.official115ReadRevision;
             observe115(result);
+            if(lost&&scheduleConnected){
+              // The original grant is gone. Only a fresh local read can
+              // reopen a picker; the previous confirmation was retired.
+              scheduleConnected=false;
+              schedulePanel.querySelector("[data-schedule-choose]").hidden=true;
+              const now=await terminalAuthority();
+              if(!currentRead()||scheduleMutation)return;
+              if(callback115Status(now,scheduleFolder,device115Mode)&&
+                 (!now.connected||now.official115ReadRevision!==scheduleGrant)){
+                scheduleStatusRead=null;
+                await paint(null,now);
+                return;
+              }
+            }
           }
           const firstAlipan=alipanPair&&alipanReceipt===null;
           if(alipanPair){
@@ -985,7 +1039,7 @@
             info.dataset.kept=result.kept;
             info.dataset.uploaded=result.uploaded;
             info.dataset.imported=result.imported;
-            if ((ali&&result.windowEnds)||baiduWindow) info.dataset.windowEnds=result.windowEnds;
+            if ((ali&&result.windowEnds)||baiduWindow||open115&&result.windowEnds) info.dataset.windowEnds=result.windowEnds;
             else delete info.dataset.windowEnds;
             if (showJobTotals) {
               info.dataset.totalUploaded=result.totalUploaded;
@@ -1002,6 +1056,8 @@
               (result.next?" · "+new Date(result.next).toLocaleTimeString():"")+
               (ali&&result.windowEnds?" · "+(result.state==="complete"&&!result.active?t("alipanPairWindowFinished"):
                 t("alipanPairWindowEnds").replace("{time}",new Date(result.windowEnds).toLocaleTimeString())):"")+
+              (open115?" · "+t("baiduPairWindowEnds").replace("{time}",new Date(result.windowEnds).toLocaleString())+
+                (!result.active?" · "+t("official115Ended"):""):"")+
               (baiduWindow&&result.active===true?" · "+t("baiduPairWindowEnds").replace("{time}",new Date(result.windowEnds).toLocaleTimeString()):"");
           }
           const rows=schedulePanel.querySelector("[data-quark-outbound-rows]");
@@ -1520,9 +1576,11 @@
             if(open115){
               const ack=await startResponse.json();
               if(!current())return;
-              if(!status115(startResponse,ack)||Object.keys(ack).length!==14||ack.state!=="waiting"||ack.active!==true||ack.source!==remote||
-                 ack.destination!==f.current.name||ack.rounds||ack.kept||ack.skipped||ack.copied||ack.totalCopied||
-                 ack.next||ack.official115ReadRevision!==editGrant||slot115===ack.official115Job)throw Error();
+              if(!status115(startResponse,ack,true)||ack.source!==remote||ack.destination!==f.current.name||
+                 ack.official115ReadRevision!==editGrant||slot115===ack.official115Job)throw Error();
+              observed115={id:ack.official115Job,end:ack.windowEnds,source:ack.source,destination:ack.destination,
+                active:true,grant:editGrant,rounds:0,total:0};
+              launchedEnd115=ack.windowEnds;
               launched115=ack.official115Job;
               unknown115=false;
             }
@@ -1545,7 +1603,7 @@
               if(current()){
                 schedulePick++;
                 pick.replaceChildren();
-                if(!e?.stale115Review){unknown115=true;launched115=null;}
+                if(!e?.stale115Review){unknown115=true;launched115=null;launchedEnd115=null;}
                 report(t(e?.stale115Review?"official115ReviewChanged":"official115StartUnknown"));
               }
               return;

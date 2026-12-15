@@ -30,7 +30,7 @@ func newStorageScheduleWindow(source scheduledSourceBinding, provider string) (c
 		}
 	}
 	ctx, cancel := context.WithDeadline(source.Context(), ends)
-	if provider != alipanPairSchedule && !isBaiduSchedule(provider) {
+	if provider != "115-open" && provider != alipanPairSchedule && !isBaiduSchedule(provider) {
 		return ctx, cancel, nil
 	}
 	deadline, _ := ctx.Deadline()
