@@ -78,11 +78,17 @@ jobs:
       publish: ${{ github.event_name == 'push' }}
 
   openwrt:
-    needs: plan
+    needs: [plan, native]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.native.result == 'success'"
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/openwrt.yml
     with:
       version: ${{ needs.plan.outputs.version }}
       publish: ${{ github.event_name == 'push' }}
+      native_artifact_id: ${{ needs.native.outputs.openwrt_input_id }}
+      native_pins: ${{ needs.native.outputs.openwrt_input_pins }}
 
   docker-build:
     needs: [plan, native]
@@ -98,6 +104,74 @@ jobs:
       desktop_id: ${{ needs.native.outputs.desktop_id }}
       native_evidence_id: ${{ needs.native.outputs.docker_native_id }}
       native_evidence_sha256: ${{ needs.native.outputs.docker_native_sha256 }}
+
+  nas:
+    needs: [plan, native]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.native.result == 'success'"
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      artifact_id: ${{ steps.nas.outputs.artifact-id }}
+    env:
+      GOTOOLCHAIN: local
+      VERSION: ${{ needs.plan.outputs.version }}
+      NATIVE_SEAL: ${{ needs.native.outputs.docker_native_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the two exact native inputs before download
+        env:
+          DESKTOP: ${{ needs.native.outputs.desktop_id }}
+          DETACHED: ${{ needs.native.outputs.docker_native_id }}
+        run: '[[ "$DESKTOP" =~ ^[1-9][0-9]{0,14}$ && "$DETACHED" =~ ^[1-9][0-9]{0,14}$ && "$DESKTOP" != "$DETACHED" && "$NATIVE_SEAL" =~ ^[0-9a-f]{64}$ ]]'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.native.outputs.desktop_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/nas-desktop
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.native.outputs.docker_native_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/nas-evidence
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Restore the already verified native programs and archives
+        run: |
+          /usr/bin/python3 -IBS scripts/stage-release-nas-inputs.py --version "$VERSION" \
+            --desktop "$RUNNER_TEMP/nas-desktop" --detached "$RUNNER_TEMP/nas-evidence" \
+            --seal "$NATIVE_SEAL"
+      - name: Install stock packaging prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends inkscape python3-pil dpkg curl
+      - name: Prepare native NAS packages or offline review material
+        env:
+          HAPPY_NAS_APPROVALS: ${{ vars.HAPPY_NAS_APPROVALS }}
+          PUBLISH: ${{ github.event_name == 'push' }}
+        run: |
+          flags=()
+          if [[ "$PUBLISH" == "true" ]]; then flags+=(--publish); fi
+          /usr/bin/python3 -IB scripts/build-release-nas.py --version "$VERSION" --output "$RUNNER_TEMP/HappyNAS" "${flags[@]}"
+      - id: nas
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: happy-nas-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/HappyNAS/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', needs.plan.outputs.version) && 35 || 7 }}
 
   https-review:
     needs: [plan, native]
@@ -149,10 +223,10 @@ jobs:
     permissions:
       actions: read
       contents: read
-    needs: [plan, native, openwrt, docker-build, https-review]
+    needs: [plan, native, openwrt, docker-build, nas, https-review]
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.native.result == 'success' &&
-      needs.openwrt.result == 'success' && needs.docker-build.result == 'success' &&
+      needs.openwrt.result == 'success' && needs.docker-build.result == 'success' && needs.nas.result == 'success' &&
       ((github.event_name == 'push' && needs.plan.outputs.https == 'on' && needs.https-review.result == 'success') ||
        ((github.event_name == 'workflow_dispatch' || needs.plan.outputs.https == 'off') && needs.https-review.result == 'skipped'))
     runs-on: ubuntu-24.04
@@ -180,7 +254,7 @@ jobs:
           STCP_ID: ${{ needs.native.outputs.stcp_id }}
           STCP_PINS: ${{ needs.native.outputs.stcp_pins }}
           DESKTOP: ${{ needs.native.outputs.desktop_id }}
-          NAS: ${{ needs.native.outputs.nas_id }}
+          NAS: ${{ needs.nas.outputs.artifact_id }}
           ROUTER: ${{ needs.openwrt.outputs.artifact_id }}
           OCI_ID: ${{ needs.docker-build.outputs.artifact_id }}
           FEED_ID: ${{ needs.openwrt.outputs.feed_artifact_id }}
@@ -217,7 +291,7 @@ jobs:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
           run-id: ${{ github.run_id }}
-          artifact-ids: ${{ needs.native.outputs.nas_id }}
+          artifact-ids: ${{ needs.nas.outputs.artifact_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/nas
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -412,7 +486,7 @@ jobs:
       feed_commit: ${{ needs.collect.outputs.feed_commit }}
 
   status:
-    needs: [plan, native, openwrt, docker-build, https-review, collect, draft, docker-publish, feed, publish]
+    needs: [plan, native, openwrt, docker-build, nas, https-review, collect, draft, docker-publish, feed, publish]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3

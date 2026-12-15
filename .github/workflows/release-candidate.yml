@@ -23,8 +23,10 @@ on:
         value: ${{ jobs.candidate.outputs.stcp_pins }}
       desktop_id:
         value: ${{ jobs.candidate.outputs.desktop_id }}
-      nas_id:
-        value: ${{ jobs.candidate.outputs.nas_id }}
+      openwrt_input_id:
+        value: ${{ jobs.candidate.outputs.openwrt_input_id }}
+      openwrt_input_pins:
+        value: ${{ jobs.candidate.outputs.openwrt_input_pins }}
       docker_native_id:
         value: ${{ jobs.candidate.outputs.docker_native_id }}
       docker_native_sha256:
@@ -45,7 +47,8 @@ jobs:
       stcp_id: ${{ steps.stcp_upload.outputs.artifact-id }}
       stcp_pins: ${{ steps.stcp_build.outputs.pins }}
       desktop_id: ${{ steps.desktop.outputs.artifact-id }}
-      nas_id: ${{ steps.nas.outputs.artifact-id }}
+      openwrt_input_id: ${{ steps.openwrt_transfer.outputs.artifact-id }}
+      openwrt_input_pins: ${{ steps.openwrt_original.outputs.native_pins }}
       docker_native_id: ${{ steps.docker_native_upload.outputs.artifact-id }}
       docker_native_sha256: ${{ steps.docker_native_pins.outputs.sha256 }}
     env:
@@ -110,6 +113,22 @@ jobs:
           path: ${{ runner.temp }}/HappyDockerNative/
           if-no-files-found: error
           retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
+      - name: Transfer the same verified native programs to OpenWrt
+        id: openwrt_original
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+          PROTECTED: ${{ github.ref_protected }}
+          PUBLISH: ${{ inputs.publish }}
+        run: python3 -IBS packaging/native/openwrt-procd/release-feed.py export-original
+      - id: openwrt_transfer
+        if: inputs.version != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: openwrt-original-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/openwrt-native/
+          if-no-files-found: error
+          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
       - name: Pair unsigned STCP helpers with the original desktop packages
         id: stcp_build
         if: inputs.stcp && inputs.version != ''
@@ -122,28 +141,6 @@ jobs:
         with:
           name: happy-stcp-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/HappySTCP/
-          if-no-files-found: error
-          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
-      - name: Install stock packaging prerequisites
-        if: inputs.version != ''
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends inkscape python3-pil dpkg curl
-      - name: Prepare native NAS packages or offline review material
-        if: inputs.version != ''
-        env:
-          HAPPY_NAS_APPROVALS: ${{ vars.HAPPY_NAS_APPROVALS }}
-          PUBLISH: ${{ inputs.publish }}
-        run: |
-          flags=()
-          if [[ "$PUBLISH" == "true" ]]; then flags+=(--publish); fi
-          /usr/bin/python3 -IB scripts/build-release-nas.py --version "$CANDIDATE_REF" --output "$RUNNER_TEMP/HappyNAS" "${flags[@]}"
-      - id: nas
-        if: inputs.version != ''
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: happy-nas-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/HappyNAS/
           if-no-files-found: error
           retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
       - name: Rebuild and stage unsigned HTTPS proposals after all default uploads

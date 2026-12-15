@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -28,6 +29,94 @@ class ReleaseFeed(unittest.TestCase):
 
     def fixture(self, version):
         return {name: (version+":"+name).encode() for name in feed.layout(version)}
+
+    def test_formal_native_intake_is_exact_and_never_falls_back(self):
+        names = ["amd64","amd64-product.json","arm64","arm64-product.json"]
+        token = ":".join(c*64 for c in "abcd")
+        for event,publish in (("push",True),("push",False),("workflow_dispatch",True)):
+            with patch.dict(os.environ,GITHUB_EVENT_NAME=event), self.assertRaises(ValueError):
+                feed.intake_pins("","",publish)
+        with patch.dict(os.environ,GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.assertIsNone(feed.intake_pins("","",False))
+        with patch.dict(os.environ,GITHUB_EVENT_NAME="push"):
+            self.assertEqual(feed.intake_pins("314",token,True),dict(zip(names,token.split(":"))))
+            for artifact,pins in (("",token),("314",""),("1,2",token),("0",token),("01",token),
+                                  ("1",token.upper()),("1",token+":a"),("1",("a"*64+":")*3+"a"*64),
+                                  ("1",token.replace("d"*64,"0"*64))):
+                with self.subTest(artifact=artifact,pins=pins), self.assertRaises(ValueError):
+                    feed.intake_pins(artifact,pins,True)
+
+    def test_export_and_import_keep_the_original_pair_and_reject_changed_records(self):
+        native = runpy.run_path(str(SCRIPT.parents[3]/"scripts/native-packages.py"))
+        source = dict(sourceCommit="1"*40,sourceTree="2"*40,sourceDateEpoch=1780000000)
+        settings = {}
+        verify = native["_verified_program"].__globals__
+        (self.root/".go-version").write_text("1.27.5\n")
+        files = dict(feed.locations(self.v))
+        def metadata(path):
+            arch = path.parent.name.rsplit("-",1)[1]
+            return f"{path}: go1.27.5\n\tpath\thappy.local/happy/cmd/happy\n"+"".join(
+                f"\tbuild\t{key}={value}\n" for key,value in settings[arch].items())
+        for arch,machine in (("amd64",62),("arm64",183)):
+            settings[arch]=dict(native["target_environment"]("linux",arch),vcs="git",**{
+                "vcs.modified":"false","vcs.revision":source["sourceCommit"]})
+            raw=bytearray(64)
+            raw[:7]=b"\x7fELF\x02\x01\x01"
+            raw[18:20]=machine.to_bytes(2,"little")
+            elf=bytes(raw)
+            out=files[arch]
+            feed.write(out,elf)
+            record=dict(format="happy-native-build-verification-v2",kind="product",scope="compile-and-metadata-only",
+                        **source,command=["sh","scripts/go.sh","build","-trimpath","-buildvcs=true",
+                        "-ldflags","-s -w","-o",str(out),"./cmd/happy"],
+                        environment=native["target_environment"]("linux",arch),exit=0,path=str(out),
+                        sha256=feed.sha256(elf),size=len(elf),goVersion="go1.27.5",buildSettings=settings[arch],
+                        webDistSHA256="3"*64)
+            feed.write(files[arch+"-product.json"],json.dumps(record).encode())
+        tmp=self.root/"scratch"
+        tmp.mkdir()
+        with patch.dict(verify,ROOT=self.root,offline_go_metadata=metadata), \
+                patch.dict(native,source_identity=lambda *a:source), \
+                patch.object(feed,"native_verifier",return_value=native), patch.object(feed,"output") as output:
+            pins=feed.export_original(tmp,self.v)
+            output.assert_any_call("native_pins",":".join(pins[n] for n in files))
+            stage=tmp/"openwrt-native"
+            self.assertEqual({f.name for f in stage.iterdir()},set(files))
+            for name,path in files.items():
+                self.assertEqual((stage/name).read_bytes(),path.read_bytes())
+            wrong=dict(pins,arm64="d"*64)
+            with self.assertRaises(ValueError):
+                feed.verify_products(self.v,wrong)
+            (stage/"unexpected").write_bytes(b"x")
+            with self.assertRaises(ValueError):
+                feed.transfer(tmp,self.v,pins,False)
+            (stage/"unexpected").unlink()
+            relocated=self.root/"relocated"
+            with patch.object(feed,"ROOT",relocated), patch.dict(os.environ,GITHUB_SHA=source["sourceCommit"]), \
+                    patch.object(feed,"git",return_value=source["sourceTree"]):
+                feed.transfer(tmp,self.v,pins,True)
+                self.assertEqual(feed.verify_products(self.v,pins),pins)
+                for name,path in feed.locations(self.v):
+                    self.assertEqual(path.read_bytes(),files[name].read_bytes())
+            binary=files["arm64"]
+            original=binary.read_bytes()
+            binary.write_bytes(files["amd64"].read_bytes())
+            arm_record=files["arm64-product.json"]
+            original_record=arm_record.read_bytes()
+            mismatch=json.loads(original_record)
+            mismatch["sha256"]=feed.sha256(binary.read_bytes())
+            arm_record.write_bytes(json.dumps(mismatch).encode())
+            with self.assertRaisesRegex(ValueError,"Actual ELF machine"):
+                feed.export_original(self.root/"other",self.v)
+            binary.write_bytes(original)
+            arm_record.write_bytes(original_record)
+            arm=files["arm64-product.json"]
+            row=json.loads(arm.read_bytes())
+            row["webDistSHA256"]="4"*64
+            arm.write_bytes(json.dumps(row).encode())
+            with self.assertRaisesRegex(ValueError,"frontend"):
+                feed.export_original(self.root/"other",self.v)
+            self.assertFalse((self.root/"other").exists())
 
     def test_stable_fast_forward_and_frozen_version(self):
         first = feed.commit_feed(None, self.v, self.files)

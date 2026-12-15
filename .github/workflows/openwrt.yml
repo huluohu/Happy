@@ -8,6 +8,12 @@ on:
       publish:
         required: true
         type: boolean
+      native_artifact_id:
+        type: string
+        default: ''
+      native_pins:
+        type: string
+        default: ''
     outputs:
       artifact_id:
         value: ${{ jobs.packages.outputs.artifact_id }}
@@ -17,6 +23,7 @@ on:
         value: ${{ jobs.packages.outputs.feed_sha256 }}
 permissions:
   contents: read
+  actions: read
 env:
   VERSION: ${{ inputs.version }}
   GOTOOLCHAIN: local
@@ -26,28 +33,34 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     outputs:
-      pins: ${{ steps.build.outputs.pins }}
-      artifact_id: ${{ steps.stage.outputs.artifact-id }}
+      pins: ${{ steps.intake.outputs.pins || steps.build.outputs.pins }}
+      artifact_id: ${{ inputs.native_artifact_id || steps.stage.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Validate version and publication event
+      - name: Validate event and original product intake
+        id: intake
         env:
+          NATIVE_ID: ${{ inputs.native_artifact_id }}
+          NATIVE_PINS: ${{ inputs.native_pins }}
           PUBLISH: ${{ inputs.publish }}
           PROTECTED: ${{ github.ref_protected }}
         run: python3 -IB "$TOOL" check
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: inputs.native_artifact_id == '' && github.event_name != 'push' && !inputs.publish
         with:
           go-version-file: .go-version
           cache: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: inputs.native_artifact_id == '' && github.event_name != 'push' && !inputs.publish
         with:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Build the two native products without signing authority
         id: build
+        if: inputs.native_artifact_id == '' && github.event_name != 'push' && !inputs.publish
         run: |
           if [ "$(npm --version)" != 11.19.1 ]; then npm install -g --ignore-scripts npm@11.19.1; fi
           test "$(npm --version)" = 11.19.1
@@ -55,11 +68,12 @@ jobs:
           python3 -IB "$TOOL" native
       - id: stage
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: inputs.native_artifact_id == '' && github.event_name != 'push' && !inputs.publish
         with:
           name: openwrt-native-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/openwrt-native/
           if-no-files-found: error
-          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 1 }}
+          retention-days: 1
           compression-level: 0
   packages:
     needs: native
@@ -93,6 +107,9 @@ jobs:
         run: '[[ "$NATIVE_ID" =~ ^[1-9][0-9]{0,14}$ ]]'
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
         with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
           artifact-ids: ${{ needs.native.outputs.artifact_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/openwrt-native

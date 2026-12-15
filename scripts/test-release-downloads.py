@@ -75,6 +75,7 @@ class RetryContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.workflow = (Path(__file__).resolve().parents[1]/".github/workflows/release.yml").read_text()
+        cls.candidate = (Path(__file__).resolve().parents[1]/".github/workflows/release-candidate.yml").read_text()
 
     def test_protected_releases_hold_one_queue_across_planning_draft_and_publish(self):
         queue = self.workflow.split("\nconcurrency:\n",1)[1].split("\n\n",1)[0]
@@ -86,6 +87,34 @@ class RetryContract(unittest.TestCase):
         collect,draft = self.workflow.split("\n  collect:\n",1)[1].split("\n  draft:\n",1)
         self.assertIn("id: feed_plan",collect)
         self.assertIn("needs.collect.result == 'success'",draft.split("\n  publish:\n",1)[0])
+
+    def test_native_consumers_share_one_producer_without_waiting_for_nas(self):
+        import re
+        def jobs(yaml):
+            return dict(re.findall(r"^  ([a-z][a-z-]*):\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)",
+                                   yaml.split("\njobs:\n", 1)[1], flags=re.M | re.S))
+        top = jobs(self.workflow)
+        for name in ("openwrt", "docker-build", "nas"):
+            with self.subTest(job=name):
+                self.assertIn("needs: [plan, native]", top[name])
+                self.assertIn("actions: read", top[name])
+                self.assertIn("contents: read", top[name])
+                self.assertNotIn("contents: write", top[name])
+        for field, output in (("native_artifact_id", "openwrt_input_id"),
+                              ("native_pins", "openwrt_input_pins")):
+            self.assertIn("      "+field+": ${{ needs.native.outputs."+output+" }}", top["openwrt"])
+        self.assertIn("id: openwrt_original", self.candidate)
+        self.assertIn("packaging/native/openwrt-procd/release-feed.py export-original", self.candidate)
+        self.assertIn("path: ${{ runner.temp }}/openwrt-native/", self.candidate)
+        self.assertNotIn("build-release-nas.py", self.candidate)
+        self.assertEqual(top["nas"].count("actions/download-artifact@"), 2)
+        self.assertIn("needs.native.outputs.docker_native_sha256", top["nas"])
+        self.assertIn("scripts/stage-release-nas-inputs.py", top["nas"])
+        self.assertLess(top["nas"].index("scripts/stage-release-nas-inputs.py"),
+                        top["nas"].index("scripts/build-release-nas.py"))
+        self.assertNotIn("scripts/package.sh", top["nas"])
+        self.assertIn("needs.nas.result == 'success'", top["collect"])
+        self.assertIn("needs.nas.outputs.artifact_id", top["collect"])
 
     def test_draft_destinations_and_final_worker_readbacks(self):
         draft, final = self.workflow.split("\n  draft:\n")[1].split("\n  publish:\n")
@@ -141,7 +170,7 @@ class RetryContract(unittest.TestCase):
 
     def test_all_downloads_bind_run_not_attempt(self):
         downloads = self.workflow.split("- uses: actions/download-artifact@")[1:]
-        self.assertEqual(len(downloads),10)
+        self.assertEqual(len(downloads),12)
         for text in downloads:
             block = text.split("\n      - ",1)[0]
             for binding in ("artifact-ids: ${{ needs.", "run-id: ${{ github.run_id }}",

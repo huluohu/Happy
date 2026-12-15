@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -22,6 +23,7 @@ BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 VERSION = re.compile(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}")
 KEYS = ("APK", "INDEX", "IPK")
+NATIVE_FILES = tuple(name for arch in ARCH for name in (arch, arch+"-product.json"))
 
 
 def require(ok, message):
@@ -82,22 +84,71 @@ def locations(version):
         yield arch+"-product.json", ROOT/"bin/packages/native-evidence"/f"happy-{version}"/f"{arch}-product.json"
 
 
-def native(tmp, version):
+def pin_map(pins):
+    require(isinstance(pins, dict) and set(pins) == set(NATIVE_FILES) and
+            all(isinstance(pin, str) and re.fullmatch(r"[a-f0-9]{64}", pin) and pin != "0"*64
+                for pin in pins.values()) and len(set(pins.values())) == len(NATIVE_FILES),
+            "Expected distinct original ELF and v2 record digests")
+    return pins
+
+
+def intake_pins(artifact, token, publish):
+    if not artifact and not token:
+        require(not publish and os.environ["GITHUB_EVENT_NAME"] != "push",
+                "Formal OpenWrt requires original same-run products")
+        return None
+    require(re.fullmatch(r"[1-9][0-9]{0,14}", artifact), "Expected one exact native artifact ID")
+    values = token.split(":")
+    require(len(values) == len(NATIVE_FILES), "Expected one four-part original product pin set")
+    return pin_map(dict(zip(NATIVE_FILES, values, strict=True)))
+
+
+def native_verifier():
+    return runpy.run_path(str(ROOT/"scripts/native-packages.py"))
+
+
+def verify_products(version, expected=None):
+    native = native_verifier()
+    source = native["source_identity"](ROOT)
+    files = dict(locations(version))
+    stamp = native["OpenWrtProducts"].stamp
+    before = {path: stamp(path) for path in files.values()}
+    pins = {}
+    web = set()
+    for arch in ARCH:
+        record = arch+"-product.json"
+        row = native["_verified_program"](ROOT, version, arch, "product", source,
+                                          expected[record] if expected else None, offline_metadata=True)
+        web.add(native["product_web_pin"](ROOT, version, arch, row))
+        pins[arch], pins[record] = row["sha256"], row["verificationSHA256"]
+    require(len(web) == 1 and None not in web, "Native products have different or missing v2 frontend evidence")
+    require((expected is None or pins == expected) and all(stamp(path) == key for path,key in before.items()),
+            "Original native products differ from the approved transfer")
+    return pin_map(pins)
+
+
+def export_original(tmp, version):
+    pins = verify_products(version)
     folder = tmp/"openwrt-native"
     folder.mkdir(mode=0o700)
+    for name, path in locations(version):
+        data = regular(path, (1 << 20) if name.endswith(".json") else (64 << 20))
+        require(sha256(data) == pins[name], "Native product changed before export")
+        write(folder/name, data)
+    output("native_pins", ":".join(pins[name] for name in NATIVE_FILES))
+    return pins
+
+
+def native(tmp, version):
     for arch in ARCH:
         program = dict(locations(version))[arch]
         program.parent.mkdir(mode=0o700, parents=True)
         subprocess.run([sys.executable, "-IB", "scripts/native-packages.py", "product",
                         version, program, "linux", arch], cwd=ROOT, check=True)
-    pins = {}
-    for name, path in locations(version):
-        data = regular(path)
-        write(folder/name, data)
-        pins[name] = sha256(data)
+    pins = export_original(tmp, version)
     output("pins", json.dumps(pins, separators=(",", ":")))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-        print("OpenWrt native inputs:", version, git("rev-parse", "HEAD"), file=f)
+        print("OpenWrt preview native inputs:", version, git("rev-parse", "HEAD"), file=f)
         for name, pin in pins.items():
             print(f"- {name}: `{pin}`", file=f)
 
@@ -127,10 +178,10 @@ def builders(work, signed, download=False):
 def transfer(tmp, version, pins, prepare):
     files = dict(locations(version))
     stage = tmp/"openwrt-native"
-    require(set(pins) == set(files) == {p.name for p in stage.iterdir()}
-            and len(set(pins.values())) == 4, "Missing or duplicate native inputs")
+    pin_map(pins)
+    require(set(files) == {p.name for p in stage.iterdir()}, "Missing or unexpected native inputs")
     for name, path in files.items():
-        data = regular(stage/name if prepare else path)
+        data = regular(stage/name if prepare else path, (1 << 20) if name.endswith(".json") else (64 << 20))
         require(sha256(data) == pins[name], "Native input differs from build job")
         if name.endswith(".json"):
             row = json.loads(data)
@@ -460,11 +511,19 @@ def main(command):
     signed = publish_flag == "true"
     checked_event(version, sha, signed)
     if command == "check":
+        pins = intake_pins(os.environ.get("NATIVE_ID", ""), os.environ.get("NATIVE_PINS", ""), signed)
+        if pins is not None:
+            output("pins", json.dumps(pins, separators=(",", ":")))
         return
     if command == "native":
+        require(not signed and os.environ["GITHUB_EVENT_NAME"] != "push", "Independent build is preview-only")
         native(tmp, version)
+    elif command == "export-original":
+        export_original(tmp, version)
     elif command == "prepare":
-        transfer(tmp, version, json.loads(os.environ["PINS"]), True)
+        pins = json.loads(os.environ["PINS"])
+        transfer(tmp, version, pins, True)
+        verify_products(version, pins)
         (tmp/"openwrt-work").mkdir(mode=0o700)
         builders(tmp/"openwrt-work", signed, download=True)
         if signed:
