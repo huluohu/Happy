@@ -18,6 +18,8 @@ ARCH = {"amd64": "x86_64", "arm64": "aarch64_generic"}
 BOARDS = {"amd64": "x86/64", "arm64": "armsr/armv8"}
 BRANCH = "refs/heads/openwrt-feed"
 MARKER = b"happy-openwrt-feed-v1\n"
+BOT_NAME = "github-actions[bot]"
+BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 VERSION = re.compile(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}")
 KEYS = ("APK", "INDEX", "IPK")
 
@@ -27,10 +29,14 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def git(*args, data=None, index=None):
+def git(*args, data=None, index=None, date=None):
     env = dict(os.environ)
     if index:
         env["GIT_INDEX_FILE"] = str(index)
+    if date is not None:
+        env["GIT_AUTHOR_NAME"] = env["GIT_COMMITTER_NAME"] = BOT_NAME
+        env["GIT_AUTHOR_EMAIL"] = env["GIT_COMMITTER_EMAIL"] = BOT_EMAIL
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = date
     return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data).decode().strip()
 
 
@@ -347,7 +353,7 @@ def plan(previous, version, new):
     return rows
 
 
-def commit_feed(parent, version, files):
+def commit_feed(parent, version, files, *, date=None):
     previous = tree_files(parent) if parent else {}
     require(not parent or previous, "Refusing unrelated empty branch")
     rows = plan(previous, version, files)
@@ -361,9 +367,9 @@ def commit_feed(parent, version, files):
         tree = git("write-tree", index=index)
     require(tree_files(tree) == rows, "Published tree differs from plan")
     parents = ["-p", parent] if parent else []
-    return git("-c", "user.name=github-actions[bot]", "-c",
-               "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-               "commit-tree", tree, *parents, "-m", "OpenWrt " + version)
+    return git("-c", "user.name="+BOT_NAME, "-c", "user.email="+BOT_EMAIL,
+               "-c", "commit.gpgsign=false", "-c", "i18n.commitEncoding=UTF-8",
+               "commit-tree", tree, *parents, "-m", "OpenWrt " + version, date=date)
 
 
 def check_tag(version, sha):
@@ -373,9 +379,13 @@ def check_tag(version, sha):
     require(tags.get(tag+"^{}", tags.get(tag)) == sha, "Release tag moved")
 
 
-def publish(tmp, version, sha):
+def publication_input(tmp, version, sha):
     digest, files = bundle(tmp/"openwrt-feed", version, sha)
     require(digest == os.environ["FEED_SHA256"], "Wrong run or feed digest")
+    return digest, files
+
+
+def remote_feed():
     refs = git("ls-remote", "origin", BRANCH).split()
     parent = None
     if refs:
@@ -383,8 +393,40 @@ def publish(tmp, version, sha):
         git("fetch", "--depth=1", "--no-tags", "origin", BRANCH)
         parent = git("rev-parse", "FETCH_HEAD")
         require(parent == refs[0], "Feed branch changed")
-    commit = commit_feed(parent, version, files)
+    return refs, parent
+
+
+def plan_date(sha):
+    epoch = git("show", "-s", "--format=%ct", sha)
+    require(re.fullmatch(r"[0-9]{1,12}", epoch), "Invalid source commit timestamp")
+    return "@" + epoch + " +0000"
+
+
+def prepare_publication(tmp, version, sha):
+    _, files = publication_input(tmp, version, sha)
+    require(regular(tmp/"router"/"openwrt.json", 32768) == files["openwrt.json"],
+            "Software feed and release package receipts differ")
+    refs, parent = remote_feed()
     check_tag(version, sha)
+    commit = commit_feed(parent, version, files, date=plan_date(sha))
+    require(git("ls-remote", "origin", BRANCH).split() == refs, "Feed changed while preparing draft")
+    check_tag(version, sha)
+    output("feed_parent", parent or "none")
+    output("feed_commit", commit)
+
+
+def publish(tmp, version, sha):
+    digest, files = publication_input(tmp, version, sha)
+    expected = os.environ["PLANNED_FEED_COMMIT"]
+    prior = os.environ["PLANNED_FEED_PARENT"]
+    require(re.fullmatch(r"[a-f0-9]{40}", expected) and expected != "0"*40
+            and (prior == "none" or re.fullmatch(r"[a-f0-9]{40}", prior) and prior != "0"*40),
+            "Missing exact pre-draft feed plan")
+    refs, parent = remote_feed()
+    require(parent == expected or (parent or "none") == prior, "Feed parent differs from draft plan")
+    check_tag(version, sha)
+    commit = commit_feed(parent, version, files, date=plan_date(sha))
+    require(commit == expected, "Signed version commit differs from draft plan")
     require(git("ls-remote", "origin", BRANCH).split() == refs, "Feed changed before push")
     if commit != parent:
         git("push", "origin", commit+":"+BRANCH)
@@ -400,6 +442,7 @@ def publish(tmp, version, sha):
     check_tag(version, sha)
     output("base_url", f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/openwrt-feed/{version}")
     output("feed_sha256", digest)
+    output("feed_commit", commit)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
         for channel in ("openwrt-feed/stable", commit+"/"+version):
             base = f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{channel}"
@@ -426,6 +469,8 @@ def main(command):
         builders(tmp/"openwrt-work", signed, download=True)
         if signed:
             check_tag(version, sha)
+    elif command == "plan" and signed:
+        prepare_publication(tmp, version, sha)
     elif command == "publish" and signed:
         publish(tmp, version, sha)
     elif command == ("sign" if signed else "preview"):

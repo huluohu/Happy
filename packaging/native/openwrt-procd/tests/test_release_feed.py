@@ -77,6 +77,7 @@ class ReleaseFeed(unittest.TestCase):
             return real(*args, **kwargs)
 
         with patch.dict(os.environ, GIT_ALLOW_PROTOCOL="file", GITHUB_REPOSITORY="owner/repo",
+                        PLANNED_FEED_COMMIT=old, PLANNED_FEED_PARENT="none",
                         GITHUB_RUN_ATTEMPT="2", GITHUB_STEP_SUMMARY=str(summary), FEED_SHA256=pin,
                         GITHUB_OUTPUT=str(self.root/"outputs")):
             def mirror(ref, oid):
@@ -90,7 +91,7 @@ class ReleaseFeed(unittest.TestCase):
                 self.assertIn("/24.10/x86_64\n", summary.read_text())
                 self.assertEqual((self.root/"outputs").read_text().splitlines(), [
                     "base_url=https://raw.githubusercontent.com/owner/repo/openwrt-feed/"+self.v,
-                    "feed_sha256="+pin])
+                    "feed_sha256="+pin, "feed_commit="+old])
                 (self.root/"outputs").unlink()
                 read_tree = feed.tree_files
                 def altered(ref):
@@ -120,6 +121,79 @@ class ReleaseFeed(unittest.TestCase):
                 feed.publish(self.root, self.v, source)
             self.assertEqual(feed.git("ls-remote", "origin", feed.BRANCH).split()[0], later)
             self.assertFalse((self.root/"outputs").exists())
+
+    def test_planning_is_read_only_and_exactly_reuses_the_intended_signed_bytes(self):
+        remote = self.root/"origin.git"
+        subprocess.run(["git","init","-q","--bare",str(remote)], check=True)
+        feed.git("remote","add","origin",str(remote))
+        source = feed.commit_feed(None,self.v,self.files)
+        feed.git("update-ref","HEAD",source)
+        tree = feed.git("rev-parse","HEAD^{tree}")
+        folder = self.root/"openwrt-feed"
+        router = self.root/"router"
+        meta = dict(version=self.v,sourceCommit=source,sourceTree=tree,signed=True,
+                    products={"amd64":"1"*64,"arm64":"2"*64},
+                    files={Path(n).name:feed.sha256(b) for n,b in self.files.items() if n.endswith((".apk",".ipk"))})
+        self.files["openwrt.json"] = json.dumps(meta).encode()
+        for name, raw in self.files.items():
+            feed.write(folder/name,raw)
+        feed.write(router/"openwrt.json",self.files["openwrt.json"])
+        pin,_=feed.bundle(folder,self.v,source)
+        subprocess.run(["git","-C",str(remote),"fetch","-q","--no-tags",str(self.root),
+                        source+":refs/tags/"+self.v],check=True)
+        with patch.dict(os.environ,GIT_ALLOW_PROTOCOL="file",FEED_SHA256=pin):
+            with patch.object(feed,"output") as result:
+                feed.prepare_publication(self.root,self.v,source)
+                first={x.args[0]:x.args[1] for x in result.call_args_list}
+                result.reset_mock()
+                with patch.dict(os.environ, GIT_AUTHOR_NAME="unrelated", GIT_COMMITTER_DATE="@1 +0000"):
+                    feed.prepare_publication(self.root,self.v,source)
+                self.assertEqual(first,{x.args[0]:x.args[1] for x in result.call_args_list})
+            self.assertEqual(first["feed_parent"],"none")
+            self.assertEqual(feed.git("ls-remote","origin",feed.BRANCH),"")
+            self.assertEqual(feed.git("show",first["feed_commit"]+":"+self.v+"/24.10/x86_64/Packages.sig").encode(),
+                             self.files["24.10/x86_64/Packages.sig"])
+            self.assertNotEqual(feed.commit_feed(None,self.v,self.files,date="@1 +0000"),first["feed_commit"])
+            (router/"openwrt.json").write_bytes(b"different")
+            with self.assertRaises(ValueError):
+                feed.prepare_publication(self.root,self.v,source)
+            sent=[]
+            real=feed.git
+            def remote(*args, **kwargs):
+                if args[0] != "push":
+                    return real(*args, **kwargs)
+                sent.append(args[2])
+                # Model the single remote update of an empty ref using only
+                # a fetch inside this test's own directory, never git push.
+                self.assertEqual(args[2],first["feed_commit"]+":"+feed.BRANCH)
+                subprocess.run(["git","-C",str(self.root/"origin.git"),"fetch","-q","--no-tags",
+                                str(self.root),args[2]],check=True)
+                return ""
+            with patch.object(feed,"git",side_effect=remote), patch.dict(os.environ,
+                            PLANNED_FEED_PARENT=first["feed_parent"],PLANNED_FEED_COMMIT=first["feed_commit"],
+                            GITHUB_REPOSITORY="owner/repo",GITHUB_OUTPUT=str(self.root/"out"),
+                            GITHUB_STEP_SUMMARY=str(self.root/"summary")):
+                with patch.dict(os.environ,PLANNED_FEED_COMMIT="f"*40), self.assertRaises(ValueError):
+                    feed.publish(self.root,self.v,source)
+                self.assertEqual(sent,[])
+                feed.publish(self.root,self.v,source)
+                feed.publish(self.root,self.v,source)
+                self.assertEqual(sent,[first["feed_commit"]+":"+feed.BRANCH])
+                self.assertEqual((self.root/"out").read_text().count("feed_commit="+first["feed_commit"]),2)
+                # A later protected run can start after a failed/suspended one.
+                # Old partial retries must not advance or replace its feed.
+                (router/"openwrt.json").write_bytes(self.files["openwrt.json"])
+                newer = feed.commit_feed(first["feed_commit"],"v1.2.4",self.fixture("v1.2.4"))
+                subprocess.run(["git","-C",str(self.root/"origin.git"),"fetch","-q","--no-tags",
+                                str(self.root),newer+":"+feed.BRANCH],check=True)
+                with self.assertRaisesRegex(ValueError,"Feed parent differs"):
+                    feed.publish(self.root,self.v,source)
+                with patch.object(feed,"output") as output, self.assertRaisesRegex(ValueError,"Older feed version"):
+                    feed.prepare_publication(self.root,self.v,source)
+                output.assert_not_called()
+                self.assertEqual(sent,[first["feed_commit"]+":"+feed.BRANCH])
+                self.assertEqual(feed.git("ls-remote","origin",feed.BRANCH).split()[0],newer)
+
 
     def test_retry_downloads_one_named_output_id_not_the_publisher_attempt(self):
         workflows = SCRIPT.parents[3]/".github/workflows"

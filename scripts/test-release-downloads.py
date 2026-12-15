@@ -76,6 +76,17 @@ class RetryContract(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = (Path(__file__).resolve().parents[1]/".github/workflows/release.yml").read_text()
 
+    def test_protected_releases_hold_one_queue_across_planning_draft_and_publish(self):
+        queue = self.workflow.split("\nconcurrency:\n",1)[1].split("\n\n",1)[0]
+        self.assertEqual(queue.splitlines(), [
+            "  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && 'happy-release-protected-tags' || format('happy-release-{0}', github.ref) }}",
+            "  queue: max",
+            "  cancel-in-progress: false",
+        ])
+        collect,draft = self.workflow.split("\n  collect:\n",1)[1].split("\n  draft:\n",1)
+        self.assertIn("id: feed_plan",collect)
+        self.assertIn("needs.collect.result == 'success'",draft.split("\n  publish:\n",1)[0])
+
     def test_draft_destinations_and_final_worker_readbacks(self):
         draft, final = self.workflow.split("\n  draft:\n")[1].split("\n  publish:\n")
         final = final.split("\n  docker-publish:\n")[0]
@@ -94,7 +105,7 @@ class RetryContract(unittest.TestCase):
                                         ("feed","openwrt","feed_sha256","feed_artifact_id")):
             section = self.workflow.split("\n  "+job+":\n",1)[1].split("\n\n",1)[0]
             self.assertIn("actions: read",section)
-            self.assertIn("if: github.event_name == 'push'",section)
+            self.assertIn("github.event_name == 'push'",section)
             for name in (key,pin):
                 self.assertIn("      "+name+": ${{ needs."+producer+".outputs."+name+" }}",section)
             self.assertNotIn("github.run_attempt", section)
@@ -130,7 +141,7 @@ class RetryContract(unittest.TestCase):
 
     def test_all_downloads_bind_run_not_attempt(self):
         downloads = self.workflow.split("- uses: actions/download-artifact@")[1:]
-        self.assertEqual(len(downloads),9)
+        self.assertEqual(len(downloads),10)
         for text in downloads:
             block = text.split("\n      - ",1)[0]
             for binding in ("artifact-ids: ${{ needs.", "run-id: ${{ github.run_id }}",
@@ -920,7 +931,7 @@ class Release(unittest.TestCase):
             return json.dumps([[state]] if state else []).encode()
         with patch("builtins.print"), patch.dict(ops, api=api, upload=upload, remote_guard=lambda identity:"repos/owned/test"), \
              patch.dict(os.environ,HAPPY_RELEASE_ENABLED="true", HUB="owned/happy", OCI="sha256:"+"a"*64,
-                        FEED="b"*64, PREPARED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"])), patch("subprocess.check_output",call):
+                        FEED="b"*64, PLANNED_FEED_COMMIT="e"*40, PREPARED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"])), patch("subprocess.check_output",call):
             args = self.identity,self.out,seal
             def publish(*extra):
                 return m["publish_assets"](*args,*extra,stcp=selected,https=context)
@@ -939,6 +950,10 @@ class Release(unittest.TestCase):
             for arch in ("x86_64", "aarch64_generic"):
                 self.assertIn(base+"/25.12/"+arch+"/packages.adb", state["body"])
                 self.assertIn("src/gz happy "+base+"/24.10/"+arch+"`", state["body"])
+            immutable = "https://raw.githubusercontent.com/huluohu/Happy/"+"e"*40+"/"+self.tag
+            for arch in ("x86_64", "aarch64_generic"):
+                self.assertIn(immutable+"/25.12/"+arch+"/packages.adb", state["body"])
+                self.assertIn("src/gz happy "+immutable+"/24.10/"+arch+"`", state["body"])
             self.assertNotIn("/stable/", state["body"])
             self.assertIn("b"*64,state["body"])
             self.assertFalse(any(a["name"].endswith(".oci.tar") for a in state["assets"]))
@@ -950,7 +965,7 @@ class Release(unittest.TestCase):
                     publish()
             evidence = dict(PUBLISHED_REF_SHA256=hashlib.sha256(("docker.io/owned/happy@"+os.environ["OCI"]).encode()).hexdigest(),
                             PUBLISHED_OCI=os.environ["OCI"],
-                            PUBLISHED_FEED=os.environ["FEED"], PUBLISHED_FEED_URL=base,
+                            PUBLISHED_FEED=os.environ["FEED"], PUBLISHED_FEED_URL=base, PUBLISHED_FEED_COMMIT="e"*40,
                             PUBLISHED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"]))
             os.environ.update(evidence)
             for key in evidence:
@@ -960,6 +975,9 @@ class Release(unittest.TestCase):
             for key, value in (("id",78), ("name","other"), ("body",state["body"]+" ")):
                 with patch.dict(state, **{key:value}), self.assertRaises(ValueError):
                     publish(77)
+            for invalid in ("", "E"*40, "0"*40, "e"*40+"/tag", "f"*40):
+                with patch.dict(os.environ, PLANNED_FEED_COMMIT=invalid), self.assertRaises(ValueError):
+                    publish()
             self.assertEqual(writes,["POST"])
             self.assertEqual("unsigned, not enabled by default" in state["body"],selected)
             with self.assertRaises(ValueError):
@@ -1003,7 +1021,7 @@ class DraftResume(unittest.TestCase):
         self.change_after_upload = None
         self.products = dict(amd64="a"*64, arm64="b"*64)
         self.env = dict(HAPPY_RELEASE_ENABLED="true", HUB="owned/happy", OCI="sha256:" + "1"*64,
-                        FEED="2"*64, GITHUB_RUN_ID="200",
+                        FEED="2"*64, PLANNED_FEED_COMMIT="e"*40, GITHUB_RUN_ID="200",
                         PREPARED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"]))
         for operation in (
             patch.dict(os.environ, self.env, clear=True),
@@ -1072,10 +1090,28 @@ class DraftResume(unittest.TestCase):
     def final(self):
         image = "docker.io/" + self.env["HUB"] + "@" + self.env["OCI"]
         with patch.dict(os.environ, PUBLISHED_REF_SHA256=hashlib.sha256(image.encode()).hexdigest(),
-                        PUBLISHED_OCI=self.env["OCI"], PUBLISHED_FEED=self.env["FEED"],
+                        PUBLISHED_OCI=self.env["OCI"], PUBLISHED_FEED=self.env["FEED"], PUBLISHED_FEED_COMMIT="e"*40,
                         PUBLISHED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"]),
                         PUBLISHED_FEED_URL="https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.tag):
             return m["publish_assets"](self.identity, self.folder, "3"*64, 77)
+
+    def test_feed_commit_is_stamped_before_draft_and_cannot_reseal_on_retry(self):
+        self.assertEqual(self.stage(),77)
+        body = self.state["body"]
+        base = "https://raw.githubusercontent.com/huluohu/Happy/"
+        for arch in ("x86_64","aarch64_generic"):
+            for ref in ("openwrt-feed",self.env["PLANNED_FEED_COMMIT"]):
+                self.assertIn(f"{base}{ref}/{self.tag}/25.12/{arch}/packages.adb",body)
+                self.assertIn(f"{base}{ref}/{self.tag}/24.10/{arch}`",body)
+        count = len(self.events)
+        with patch.dict(os.environ, PLANNED_FEED_COMMIT="f"*40), self.assertRaises(ValueError):
+            self.stage()
+        self.assertEqual(len(self.events),count)
+        self.assertEqual(self.final(),77)
+        self.assertEqual(self.state["body"],body)
+        self.assertEqual(self.final(),77)
+        self.assertEqual(self.stage(),77)
+        self.assertEqual(self.events[count:],[("publish",77)])
 
     def test_resume_only_missing_when_server_committed_but_receipt_lost(self):
         self.cut_stage(("SHA256SUMS.release", "after"))

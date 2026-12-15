@@ -12,8 +12,10 @@ on:
 permissions:
   contents: read
 
+# Hold the shared feed branch from planning through final publication.
 concurrency:
-  group: happy-release-${{ github.ref }}
+  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && 'happy-release-protected-tags' || format('happy-release-{0}', github.ref) }}
+  queue: max
   cancel-in-progress: false
 
 env:
@@ -159,6 +161,8 @@ jobs:
       seal: ${{ steps.bundle.outputs.seal }}
       https_context: ${{ steps.bundle.outputs.https_context }}
       artifact_id: ${{ steps.keep.outputs.artifact-id }}
+      feed_parent: ${{ steps.feed_plan.outputs.feed_parent }}
+      feed_commit: ${{ steps.feed_plan.outputs.feed_commit }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -253,6 +257,24 @@ jobs:
           STCP_PINS: ${{ needs.native.outputs.stcp_pins }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: python3 -IBS scripts/release-downloads.py collect "$VERSION"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: github.event_name == 'push'
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.openwrt.outputs.feed_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/openwrt-feed
+      - name: Plan immutable OpenWrt links before creating a private draft
+        if: github.event_name == 'push'
+        id: feed_plan
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          FEED_SHA256: ${{ needs.openwrt.outputs.feed_sha256 }}
+          PROTECTED: ${{ github.ref_protected }}
+          PUBLISH: 'true'
+        run: python3 -IBS packaging/native/openwrt-procd/release-feed.py plan
       - id: keep
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -301,6 +323,7 @@ jobs:
           OCI: ${{ needs.docker-build.outputs.digest }}
           PREPARED_OCI_PRODUCTS: ${{ needs.docker-build.outputs.products_sha256 }}
           FEED: ${{ needs.openwrt.outputs.feed_sha256 }}
+          PLANNED_FEED_COMMIT: ${{ needs.collect.outputs.feed_commit }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: python3 -IBS scripts/release-downloads.py draft "$VERSION"
     outputs:
@@ -346,6 +369,7 @@ jobs:
           OCI: ${{ needs.docker-build.outputs.digest }}
           PREPARED_OCI_PRODUCTS: ${{ needs.docker-build.outputs.products_sha256 }}
           FEED: ${{ needs.openwrt.outputs.feed_sha256 }}
+          PLANNED_FEED_COMMIT: ${{ needs.collect.outputs.feed_commit }}
           VERSION: ${{ needs.plan.outputs.version }}
           DRAFT_ID: ${{ needs.draft.outputs.release_id }}
           PUBLISHED_REF_SHA256: ${{ needs.docker-publish.outputs.ref_sha256 }}
@@ -353,6 +377,7 @@ jobs:
           PUBLISHED_OCI_PRODUCTS: ${{ needs.docker-publish.outputs.products_sha256 }}
           PUBLISHED_FEED: ${{ needs.feed.outputs.feed_sha256 }}
           PUBLISHED_FEED_URL: ${{ needs.feed.outputs.base_url }}
+          PUBLISHED_FEED_COMMIT: ${{ needs.feed.outputs.feed_commit }}
         run: python3 -IBS scripts/release-downloads.py publish "$VERSION"
 
   docker-publish:
@@ -372,9 +397,9 @@ jobs:
       native_products: ${{ needs.docker-build.outputs.products_sha256 }}
 
   feed:
-    needs: [plan, draft, openwrt]
+    needs: [plan, collect, draft, openwrt]
     if: >-
-      !cancelled() && github.event_name == 'push' && needs.plan.result == 'success' && needs.draft.result == 'success' && needs.openwrt.result == 'success'
+      !cancelled() && github.event_name == 'push' && needs.plan.result == 'success' && needs.collect.result == 'success' && needs.draft.result == 'success' && needs.openwrt.result == 'success'
     permissions:
       contents: write
       actions: read
@@ -383,6 +408,8 @@ jobs:
       version: ${{ needs.plan.outputs.version }}
       feed_sha256: ${{ needs.openwrt.outputs.feed_sha256 }}
       feed_artifact_id: ${{ needs.openwrt.outputs.feed_artifact_id }}
+      feed_parent: ${{ needs.collect.outputs.feed_parent }}
+      feed_commit: ${{ needs.collect.outputs.feed_commit }}
 
   status:
     needs: [plan, native, openwrt, docker-build, https-review, collect, draft, docker-publish, feed, publish]

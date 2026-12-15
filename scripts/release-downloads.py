@@ -560,12 +560,17 @@ def distribution_links(identity, final):
     github = "https://github.com/huluohu/Happy"
     guide = f"{github}/blob/{revision}/docs/docker-hub-install.md"
     source_archive = f"{github}/archive/{revision}.tar.gz"
-    base = "https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/" + tag
+    commit = os.environ.get("PLANNED_FEED_COMMIT", "")
+    require(re.fullmatch(r"[0-9a-f]{40}", commit) and commit != "0"*40, "Missing planned OpenWrt feed commit")
+    raw = "https://raw.githubusercontent.com/huluohu/Happy/"
+    base = raw + "openwrt-feed/" + tag
+    frozen = raw + commit + "/" + tag
     if final:
         require(os.environ.get("PUBLISHED_REF_SHA256") == hashlib.sha256(image.encode("ascii")).hexdigest()
                 and os.environ.get("PUBLISHED_OCI") == oci,
                 "Docker Hub readback missing or different from the draft")
-        require(os.environ.get("PUBLISHED_FEED_URL") == base and os.environ.get("PUBLISHED_FEED") == feed,
+        require(os.environ.get("PUBLISHED_FEED_URL") == base and os.environ.get("PUBLISHED_FEED") == feed
+                and os.environ.get("PUBLISHED_FEED_COMMIT") == commit,
                 "OpenWrt feed readback missing or different from the draft")
     return (
         f"\n\n### Docker Hub · Linux amd64 / arm64\n\n```sh\ndocker pull {image}\n```\n\n"
@@ -578,6 +583,9 @@ def distribution_links(identity, final):
         "| --- | --- | --- |\n"
         + "".join(f"| {arch} | [packages.adb]({base}/25.12/{arch}/packages.adb) | "
                   f"`src/gz happy {base}/24.10/{arch}` |\n" for arch in ("x86_64", "aarch64_generic"))
+        + "\nExact feed commit (not the source code commit):\n\n"
+        + "".join(f"- {arch}: [packages.adb]({frozen}/25.12/{arch}/packages.adb); "
+                  f"`src/gz happy {frozen}/24.10/{arch}`\n" for arch in ("x86_64", "aarch64_generic"))
         + f"\nSigned feed inventory SHA-256: `{feed}`"
     )
 
