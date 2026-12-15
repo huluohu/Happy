@@ -193,7 +193,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if provider == cloudstorage.OfficialAlipanProvider {
 		switch action {
-		case "list", "begin", "complete", "download", "download-pinned", "disconnect", "import", "import-reviewed":
+		case "list", "begin", "complete", "download", "download-pinned", "disconnect", "import", "import-reviewed", "import-target":
 		default:
 			problem(w, 404, "not_found")
 			return
@@ -407,6 +407,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if provider == cloudstorage.Official115Provider && (action == "import-target" || action == "import-reviewed") {
 		s.reviewed115Import(w, r, p, c, action == "import-target")
+		return
+	}
+	if provider == cloudstorage.OfficialAlipanProvider && action == "import-target" {
+		s.alipanTargetPreview(w, r, p, c)
 		return
 	}
 	if (provider == "baidu" || provider == cloudstorage.OfficialAlipanProvider) && action == "import-reviewed" {

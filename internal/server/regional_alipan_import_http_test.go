@@ -48,6 +48,17 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	enrollBaiduOwnedAppLibrary(t, originalState, user, password)
+	// Two independently enrolled stores have identical fresh root counters.
+	move := func(from, to string) {
+		t.Helper()
+		for _, name := range []string{"file-folders-enrolled-v1.json", "private-folders-v1"} {
+			if err := os.Rename(filepath.Join(dir, from+name), filepath.Join(dir, to+name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	move("", "spare-")
+	enrollBaiduOwnedAppLibrary(t, originalState, user, password)
 	gateway, err := core.Open(originalState)
 	if err != nil {
 		t.Fatal(err)
@@ -119,15 +130,79 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 		l := listBaiduOwnedPairFolder(t, c, folder.ID, "")
 		return fb.FolderUploadRequest{Parent: folder.ID, Name: alipanOpenFile, ParentRevision: l.Current.Revision, Version: l.Version, Generation: l.Generation}
 	}
-	dst := target("reviewed")
+
 	old, row := connect()
 	call("disconnect", struct{}{}, 200)
 	fresh, same := connect()
 	if old == fresh || row != same || f.exchanges.Load() != 2 {
 		t.Fatal("expected identical entry under a different lease")
 	}
-	request := map[string]any{"selected": row, "destination": dst, "confirm": true}
+
 	before := f.calls.Load()
+	preview := func(review cloudstorage.AlipanImportReview, selected cloudstorage.Entry, parent string) string {
+		t.Helper()
+		var view struct {
+			fb.FolderListing
+			Target  string `json:"target"`
+			Library string `json:"library"`
+		}
+		if json.Unmarshal(call("import-target", map[string]any{"selected": selected, "review": review, "parent": parent}, 200), &view) != nil || view.Current.ID != parent || len(view.Target) != 64 || len(view.Library) != 64 || len(view.Items) != 0 || len(view.Trash) != 0 {
+			t.Fatal("missing local review")
+		}
+		return view.Target
+	}
+	initial := listBaiduOwnedPairFolder(t, c, "root", "")
+	root := fb.FolderUploadRequest{Parent: "root", Name: row.Name, ParentRevision: initial.Current.Revision, Version: initial.Version, Generation: initial.Generation}
+	original := preview(fresh, row, "root")
+	rootRequest := map[string]any{"selected": row, "review": fresh, "target": original, "destination": root, "confirm": true}
+	switchStore := func(from, to string) { t.Helper(); move("", to); move(from, "") }
+	switchStore("spare-", "first-")
+	other := listBaiduOwnedPairFolder(t, c, "root", "")
+	if initial.Current != other.Current || initial.Generation != other.Generation || initial.Version != other.Version || preview(fresh, row, "root") == original {
+		t.Fatal("same counters must not authorize a different library")
+	}
+	call(route, rootRequest, 409)
+	if f.calls.Load() != before {
+		t.Fatal("wrong library reached provider")
+	}
+	switchStore("first-", "spare-")
+	func() {
+		barrier := &alipanReadBarrier{make(chan struct{}), make(chan struct{})}
+		f.bodyBarrier.Store(barrier)
+		done := make(chan int, 1)
+		go func() { done <- c.call(t, base+route, rootRequest).status }()
+		func() {
+			defer close(barrier.resume)
+			select {
+			case <-barrier.started:
+				switchStore("spare-", "first-")
+			case code := <-done:
+				t.Fatalf("unexpected early return %d", code)
+			case <-time.After(4 * time.Second):
+				t.Fatal("body did not start")
+			}
+		}()
+		select {
+		case code := <-done:
+			if code != 409 {
+				t.Fatalf("mid-read replacement: %d", code)
+			}
+		case <-time.After(6 * time.Second):
+			t.Fatal("missing result")
+		}
+	}()
+	if len(listBaiduOwnedPairFolder(t, c, "root", "").Items) != 0 || f.bytes.Load() != 1 {
+		t.Fatal("changed destination received data")
+	}
+	switchStore("first-", "spare-")
+	if len(listBaiduOwnedPairFolder(t, c, "root", "").Items) != 0 {
+		t.Fatal("original destination received data")
+	}
+	before = f.calls.Load()
+	dst := target("reviewed")
+	request := map[string]any{"selected": row, "destination": dst, "confirm": true}
+	call("import-target", map[string]any{"selected": row, "review": old, "parent": dst.Parent}, 412)
+	request["target"] = preview(fresh, row, dst.Parent)
 	for _, review := range []any{nil, old, cloudstorage.AlipanImportReview{Folder: "other", Revision: fresh.Revision}} {
 		if review != nil {
 			request["review"] = review
@@ -144,6 +219,30 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	if f.calls.Load() != before || len(listBaiduOwnedPairFolder(t, c, dst.Parent, "").Items) != 0 {
 		t.Fatal("stale request reached provider or disk")
 	}
+	targetSeal := request["target"]
+	delete(request, "target")
+	call(route, request, 400)
+	request["target"] = preview(fresh, row, "root")
+	call(route, request, 409)
+	request["target"] = targetSeal
+	changed := row
+	changed.Version = "ali-v1." + fmt.Sprintf("%064x", 123)
+	request["selected"] = changed
+	call(route, request, 409)
+	request["selected"] = row
+	if f.calls.Load() != before {
+		t.Fatal("invalid target reached provider")
+	}
+	call("disconnect", struct{}{}, 200)
+	next, again := connect()
+	if next == fresh || again != row {
+		t.Fatal("renewal")
+	}
+	before = f.calls.Load()
+	request["review"] = next
+	call(route, request, 409)
+	request["target"] = preview(next, row, dst.Parent)
+	fresh = next
 	previous := dst
 	dst = target("current")
 	call(route, request, 409)
@@ -154,7 +253,14 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 		t.Helper()
 		request["destination"] = dst
 		var item fb.Item
-		if json.Unmarshal(call(action, request, 201), &item) != nil || item.Name != row.Name || item.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(alipanOpenBody))) || f.bytes.Load() != count {
+		body := call(action, request, 201)
+		var receipt struct {
+			Target string `json:"target"`
+		}
+		if json.Unmarshal(body, &receipt) != nil || action == route && receipt.Target != request["target"] {
+			t.Fatal("wrong local receipt")
+		}
+		if json.Unmarshal(body, &item) != nil || item.Name != row.Name || item.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(alipanOpenBody))) || f.bytes.Load() != count {
 			t.Fatal("unexpected copy")
 		}
 		l := listBaiduOwnedPairFolder(t, c, dst.Parent, "")
@@ -162,9 +268,20 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 			t.Fatal("missing retained item")
 		}
 	}
-	check(route, 1)
+	request["target"] = preview(fresh, row, dst.Parent)
+	check(route, 2)
+	// Reusing a consumed target must not fetch the object a second time.
+	before = f.calls.Load()
+	call(route, request, 409)
+	if f.calls.Load() != before {
+		t.Fatal("stale confirmation redownloaded object")
+	}
+	if preview(fresh, row, dst.Parent) == request["target"] {
+		t.Fatal("unchanged target after local write")
+	}
+	delete(request, "target")
 	dst = target("legacy")
 	delete(request, "review")
-	check("import", 2)
+	check("import", 3)
 	call("disconnect", struct{}{}, 200)
 }

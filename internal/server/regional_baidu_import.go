@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
 	"errors"
 	"net/http"
 	"time"
@@ -74,6 +75,9 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 		problem(w, 415, "content_type")
 		return
 	}
+	var ali *cloudstorage.ReviewedAlipanImport
+	var aliSource alipanImportSelection
+	var aliTarget string
 	var bound interface {
 		Read(context.Context, cloudstorage.Entry, func(context.Context, cloudstorage.Download, cloudstorage.BaiduImportPublish) error) error
 	}
@@ -107,6 +111,7 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			Destination fb.FolderUploadRequest          `json:"destination"`
 			Confirm     bool                            `json:"confirm"`
 			Review      cloudstorage.AlipanImportReview `json:"review"`
+			Target      string                          `json:"target"`
 		}
 		if !decodeFrontendTLS(w, r, &wire) {
 			return
@@ -117,11 +122,18 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			return
 		}
 		var err error
-		bound, err = c.BindAlipanImport(p.Session, wire.Review)
+		ali, err = c.BindAlipanImport(p.Session, wire.Review)
 		if err != nil {
 			problem(w, http.StatusPreconditionFailed, "alipan_import_review_changed")
 			return
 		}
+		if len(wire.Target) != 64 {
+			problem(w, 400, "invalid_input")
+			return
+		}
+		bound = ali
+		aliTarget = wire.Target
+		aliSource = alipanImportSelection{wire.Selected, wire.Review}
 		in.Selected, in.Destination, in.Confirm = wire.Selected, wire.Destination, wire.Confirm
 	} else if !decodeFrontendTLS(w, r, &in) {
 		return
@@ -141,13 +153,22 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 
 	// Read the exact destination before spending a provider download. A new
 	// mutation at any point is checked again by the atomically guarded Upload.
-	e := s.gateway.WithEnrolledFolderMedia(ctx, p, func(v *fb.FolderMedia, a fb.Access) error {
+	check := func(v *fb.FolderMedia, a fb.Access) error {
 		info, e := v.List(a, in.Destination.Parent)
 		if e != nil {
 			return e
 		}
 		if info.Current.Revision != in.Destination.ParentRevision || info.Version != in.Destination.Version || info.Generation != in.Destination.Generation {
 			return &fb.Error{Code: "files_conflict"}
+		}
+		if ali != nil {
+			_, seal, err := s.alipanTarget(p, aliSource, a, info)
+			if err != nil {
+				return err
+			}
+			if !hmac.Equal([]byte(seal), []byte(aliTarget)) {
+				return &fb.Error{Code: "files_conflict"}
+			}
 		}
 		for _, x := range append(info.Items, info.Trash...) {
 			if fb.NameKey(x.Name) == fb.NameKey(in.Destination.Name) {
@@ -160,7 +181,8 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			}
 		}
 		return nil
-	})
+	}
+	e := s.gateway.WithEnrolledFolderMedia(ctx, p, check)
 	if e != nil {
 		fileInitializationProblem(w, e)
 		return
@@ -181,7 +203,13 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 		localFailure = s.gateway.WithEnrolledFolderMedia(mediaCtx, p, func(v *fb.FolderMedia, a fb.Access) error {
 			if bound != nil && providerName == cloudstorage.OfficialAlipanProvider {
 				var uploadErr error
+				if err := check(v, a); err != nil {
+					return err
+				}
 				imported, uploadErr = v.UploadGuarded(a, in.Destination, file.Data, file.SHA256, publish)
+				if uploadErr == nil && imported.SHA256 != file.SHA256 {
+					return &fb.Error{Code: "files_storage_uncertain"}
+				}
 				return uploadErr
 			}
 			commit := func() error {
@@ -224,6 +252,17 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	if !s.regionalAfterProvider(w, r, p, e) {
+		return
+	}
+	if ali != nil {
+		if !ali.Active() || ctx.Err() != nil || !alipanStoredID.MatchString(imported.ID) || imported.Name != in.Selected.Name || imported.Bytes != in.Selected.Bytes || imported.Revision != 1 || imported.Trashed {
+			problem(w, 503, "files_storage_uncertain")
+			return
+		}
+		write(w, 201, struct {
+			fb.Item
+			Target string `json:"target"`
+		}{imported, aliTarget})
 		return
 	}
 	write(w, 201, imported)

@@ -8,8 +8,12 @@ import vm from "node:vm";
 // Exercise the shipping script with in-memory responses. No provider or socket.
 const origin="https://happy.example";
 const revision="a".repeat(64),review={folder:"approved",revision};
+const target="d".repeat(64);
+function localView(reply,view,library="c".repeat(64)){
+  return {...reply({...view,library,target}),url:origin+"/api/cloud-storage/alipan-open/import-target"};
+}
 const imported=(data,status=201,redirected=false,url=origin+"/api/cloud-storage/alipan-open/import-reviewed")=>({
-  ok:status>=200&&status<300,status,redirected,url,json:async()=>structuredClone(data)
+  ok:status>=200&&status<300,status,redirected,url,json:async()=>structuredClone({target,...data})
 });
 const source=fs.readFileSync(new URL("../internal/server/regional_assets/workspace.js",import.meta.url),"utf8");
 class Element {
@@ -27,7 +31,7 @@ class Element {
 }
 
 for(const mode of ["download","import","empty","missing","timestamp-only","wrong-name","wrong-version",
-  "wrong-id","wrong-length","bad-body","redirect","stale","late","late-import","old-server","wrong-revision","moved-target","relinked",
+  "wrong-id","wrong-length","bad-body","redirect","stale","late","late-import","old-server","wrong-revision","moved-target","other-library","target-redirect","target-origin","target-old","target-missing","target-revoked","target-unsupported","relinked",
   "before-relink","before-folder","before-missing","before-extra","before-redirect","before-origin","before-hidden",
   "after-relink","after-folder","after-origin","after-expired","after-unknown","after-hidden","after-rebrowse","download-origin","download-202"]) {
   test("Alipan official reviewed row: "+mode,async()=>{
@@ -50,12 +54,23 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
     const prefix="/api/cloud-storage/alipan-open/";
     const fetch=async(url,init)=>{
       if(url==="/api/state")return reply({sessionStamp:"owned-session"});
-      if(mode==="moved-target"&&url.startsWith("/api/files/folders?parent=")){
+      if(url===prefix+"import-target"){
+        const data=JSON.parse(init.body);
+        assert.deepEqual(data,{parent:data.parent,review,selected:file});
+        assert.equal(init.headers["X-Happy-Session"],"owned-session");
+        const view=localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
+        if(mode==="target-redirect")return {...view,redirected:true};
+        if(mode==="target-origin")return {...view,url:"https://other.example"+url};
+        if(mode==="target-revoked")return {ok:false,status:412,redirected:false,url:origin+url,json:async()=>({code:"alipan_import_review_changed"})};
+        if(mode==="target-unsupported")return {ok:false,status:404,redirected:false,url:origin+url};
+        if(mode==="target-old")return {...view,status:202};
+        if(mode==="target-missing")return {...view,json:async()=>({...await view.json(),target:null})};
+        if(!["moved-target","other-library"].includes(mode))return view;
         const child={id:"d-"+"c".repeat(32),name:"Original",revision:1,parent:"root"};
-        if(url.endsWith("=root"))return reply({current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[child]});
-        return reply({current:{...child,parent:"d-"+"e".repeat(32)},version:3,generation:1,children:[]});
+        if(data.parent==="root")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[child]});
+        if(mode==="other-library")return localView(reply,{current:child,version:2,generation:1,children:[]},"e".repeat(64));
+        return localView(reply,{current:{...child,parent:"d-"+"e".repeat(32)},version:3,generation:1,children:[]});
       }
-      if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
       if(url===prefix+"status"){
         reads++;
         const phase=reads===2?"before-":reads===3?"after-":"initial-";
@@ -101,7 +116,12 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
       assert.equal(action("download"),undefined);
       assert.equal(action("import-choose"),undefined);
       assert.deepEqual(sent,[]);
-    }else if(mode==="moved-target"){
+    }else if(mode.startsWith("target-")){
+      await action("import-choose").click();
+      if(mode==="target-revoked")assert.equal(action("import-choose"),undefined);
+      assert.equal(action("import-confirm"),undefined);
+      assert.deepEqual(sent,[]);
+    }else if(mode==="moved-target"||mode==="other-library"){
       await action("import-choose").click();
       await root.all().find(n=>n.textContent==="Original").click();
       assert.equal(action("import-confirm"),undefined);
@@ -127,7 +147,7 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
       assert.deepEqual(sent,[]);
       if(mode==="late-import")await action("browse").click();
       await confirm.click();
-      assert.deepEqual(sent,mode==="late-import"?[]:[[prefix+"import-reviewed",{review,selected:file,
+      assert.deepEqual(sent,mode==="late-import"?[]:[[prefix+"import-reviewed",{target,review,selected:file,
         destination:{parent:"root",name:file.name,parentRevision:3,version:2,generation:1},confirm:true},"owned-session"]]);
     }else{
       await action("download").click();
@@ -144,7 +164,7 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
 for(const mode of ["list","download","connected","other-folder","pending","authorized","no-status","redirect",
   "other-conflict","forbidden","superseded","new-picker","new-list","prior-picker","prior-receipt",
   "import-expired","import-pending","import-changed","import-retarget","import-rebrowse","import-denied","import-conflict",
-  "import-unreadable","import-detached","import-repeat","import-lost","import-redirect","import-extra","import-success",
+  "import-unreadable","import-detached","import-repeat","import-lost","import-redirect","import-extra","import-success","import-other-library",
   "import-200","import-202","import-forwarded","import-foreign","import-wrong-target","import-no-url"]) {
   test("Alipan official recovery: "+mode,async()=>{
     const root=new Element("main"),body=new Element("body"),notice=new Element("p");
@@ -159,7 +179,7 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
     const connected={...disconnected,connected:true,authorized:true,officialAlipanReadRevision:revision};
     const fetch=async(url,init)=>{
       if(url==="/api/state")return reply({sessionStamp:"owned-session"});
-      if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
+      if(url===prefix+"import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
       if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
       const op=url.slice(prefix.length);
       calls.push(op);
@@ -183,6 +203,7 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
       if(op==="list"&&mode!=="list")return reply({coverage:"authorized-subset",entries:[file]});
       if(op==="import-reviewed"&&mode.startsWith("import-")&&mode!=="import-success"){
         const item={id:"f-"+"2".repeat(32),revision:1,trashed:false,name:file.name,bytes:file.bytes,sha256:"b".repeat(64)};
+        if(mode==="import-other-library")return imported({...item,target:"f".repeat(64)});
         if(mode==="import-200")return imported(item,200);
         if(mode==="import-202")return imported(item,202);
         if(mode==="import-forwarded")return imported(item,201,true);
@@ -280,8 +301,8 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
   const button=(label,index=0)=>pane().all().filter(n=>n.textContent===label&&n.tag==="button")[index];
   const fetch=async(url,init)=>{
    if(url==="/api/state")return reply({sessionStamp:"owned"});
-   if(url==="/api/files/folders?parent=root"&&mode==="detached")calls.push("stale-chooser");
-   if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
+   if(url===prefix+"import-target"&&mode==="detached")calls.push("stale-chooser");
+   if(url===prefix+"import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
    if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
    const op=url.slice(prefix.length);
    const data=init.body&&JSON.parse(init.body);
@@ -308,7 +329,7 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
     }};
    }
    if(op==="import-reviewed"){
-    assert.deepEqual(data,{review,selected:row,destination:{parent:"root",name:row.name,parentRevision:3,version:2,generation:1},confirm:true});
+    assert.deepEqual(data,{target,review,selected:row,destination:{parent:"root",name:row.name,parentRevision:3,version:2,generation:1},confirm:true});
     if(mode==="conflict")return reply({code:"files_conflict"},409);
     return imported({id:"f-"+"2".repeat(32),revision:1,trashed:false,name:row.name,bytes:5,sha256:createHash("sha256").update("first").digest("hex")});
    }
@@ -383,7 +404,7 @@ for(const mode of ["ack","invalid-folder","missing-grant","lost","still-connecte
   const pause=()=>new Promise(done=>{release=done;started();});
   const fetch=async(url,init)=>{
    if(url==="/api/state")return reply({sessionStamp:"owned"});
-   if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
+   if(url===prefix+"import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
    if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
    const op=url.slice(prefix.length);
    calls.push(op);
@@ -612,7 +633,7 @@ for(const mode of ["confirmed-first","reverse","refresh","lost","unknown-before-
     const waiting=new Promise(done=>{started=done;});
     const fetch=async(url,init)=>{
       if(url==="/api/state")return reply({sessionStamp:"owned-session"});
-      if(url==="/api/files/folders?parent=root")return reply({current:{id:"root",name:"root",parent:"",revision:3+committed},version:2+committed,generation:1,children:[]});
+      if(url===prefix+"import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3+committed},version:2+committed,generation:1,children:[]});
       if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
       const op=url.slice(prefix.length);
       calls.push(op);
@@ -624,7 +645,7 @@ for(const mode of ["confirmed-first","reverse","refresh","lost","unknown-before-
       const i=files.findIndex(f=>f.id===input.selected.id);
       posted.push(i);
       // Delay delivery only. The next selector sees the already advanced local tree.
-      assert.deepEqual(input,{review,selected:files[i],destination:{parent:"root",name:files[i].name,parentRevision:3+committed,version:2+committed,generation:1},confirm:true});
+      assert.deepEqual(input,{target,review,selected:files[i],destination:{parent:"root",name:files[i].name,parentRevision:3+committed,version:2+committed,generation:1},confirm:true});
       committed++;
       if(!i&&["reverse","refresh","lost","disconnect","reconnected","retarget"].includes(mode)){
         await new Promise(done=>{release=done;started();});

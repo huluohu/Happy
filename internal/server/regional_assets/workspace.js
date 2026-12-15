@@ -51,8 +51,8 @@
           failure.changed115Import=detail?.code==="official115_import_changed"&&Object.keys(detail).length===1;
         } catch { /* Unknown outcome: never submit again. */ }
       }
-      if(provider==="alipan-open"&&action==="import-reviewed"&&r.status===412&&r.redirected===false&&
-          r.url===window.location.origin+"/api/cloud-storage/alipan-open/import-reviewed"){
+      if(provider==="alipan-open"&&(action==="import-reviewed"||action==="import-target")&&r.status===412&&r.redirected===false&&
+          r.url===window.location.origin+"/api/cloud-storage/alipan-open/"+action){
         try {
           const detail=await r.json();
           failure.aliReviewChanged=detail?.code==="alipan_import_review_changed"&&Object.keys(detail).length===1;
@@ -2262,13 +2262,24 @@
       const source115=open115?{folder:remoteFolder,readRevision:verifySource.readRevision,selected:file}:null;
       let rsp,dir;
       try{
-        rsp=open115?await req(provider,"import-target",{source:source115,parent:folder}):
+        rsp=openAli?await req(provider,"import-target",{review:verifySource.review,selected:file,parent:folder}):
+          open115?await req(provider,"import-target",{source:source115,parent:folder}):
           await fetch("/api/files/folders?parent=" + folder,{...base,headers:{"X-Happy-Session":stamp}});
         if(generation!==importLoad||listed!==pageGeneration)return;
         importPanel.replaceChildren();
         if(!rsp.ok){add(importPanel,"p",t("importUnavailable"));return;}
         dir=await rsp.json();
       }catch(error){
+        if(openAli){
+          if(generation!==importLoad||listed!==pageGeneration)return;
+          importPanel.replaceChildren();
+          if(error?.aliReviewChanged){
+            clearCurrentView();
+            report(t("alipanOpenReadRefused"));
+            await paint();
+          }else add(importPanel,"p",t("importUnavailable"));
+          return;
+        }
         if(!open115)throw error;
         if(generation===importLoad)return retire115(listed,remoteFolder,error,"importUnavailable");
         return;
@@ -2278,8 +2289,8 @@
         add(importPanel,"p",t("importUnavailable"));
         return;
       }
-      if(open115){
-        if(rsp.redirected!==false||rsp.url!==window.location.origin+"/api/cloud-storage/115-open/import-target"||
+      if(open115||openAli){
+        if(rsp.redirected!==false||rsp.url!==window.location.origin+"/api/cloud-storage/"+provider+"/import-target"||
             ![dir.library,dir.target].every(x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x))||
             (verifySource.library&&verifySource.library!==dir.library)){
           add(importPanel,"p",t("importUnavailable"));
@@ -2352,6 +2363,7 @@
         try {
           const response = await req(provider,save||copy||open115?"import-reviewed":"import",{
             ...(save||copy?{review:verifySource.review}:{}),
+            ...(copy?{target:dir.target}:{}),
             ...(open115?{source:source115,target:dir.target}:{selected:file}),
             destination:{parent:folder,name:file.name,parentRevision:dir.current.revision,version:dir.version,generation:dir.generation},
             confirm:true,
@@ -2390,7 +2402,7 @@
           }
           if(copy){
             if(!copy.panel.isConnected||copy.state!=="pending")return;
-            if(Object.keys(item).length!==6||typeof item.id!=="string"||!/^f-[0-9a-f]{32}$/.test(item.id)||
+            if(item.target!==dir.target||Object.keys(item).length!==7||typeof item.id!=="string"||!/^f-[0-9a-f]{32}$/.test(item.id)||
                item.revision!==1||item.trashed!==false||typeof item.sha256!=="string")throw Error();
             setAliCopy(copy,"stored",t("importSuccess")+" "+folderPath.join(" / ")+" / "+item.name);
             add(copy.panel,"p","ID "+item.id);
