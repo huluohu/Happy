@@ -22,7 +22,7 @@ WITHDRAWN = "withdrawn-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories", "complete-directories")
 TLS_SETUP = ("install-management-tls", "complete-management-tls", "resync-management-tls")
-FIRST_SETUP = ("enroll-owner", "check-enrollment", "install-policy", *TLS_SETUP)
+FIRST_SETUP = ("enroll-owner", "check-enrollment", "install-policy", "check-first-library", *TLS_SETUP)
 ACTIONS = (*FIRST_SETUP, "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
            "approve-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS)
 
@@ -388,6 +388,56 @@ def stopped_in_app(edges, state):
             return (worker.confirmed_stopped(state)
                     and lifecycle["lifecycle_mount"](p, app, state, stopped=True))
     return False
+
+
+def check_first_library(stack, edges, state, conf, draft, inputs, uid, gid):
+    roots = draft["review"]["roots"]
+    app_parts = p.components(roots["app"]["path"])
+    files_parts = p.components(roots["files"]["path"])
+    p.need(chr(92) not in roots["files"]["path"], "unsupported enrollment path")
+    data = p.held_path(stack, app_parts + ("state",), uid, edges)
+    lifecycle["private_dir"](data, uid, gid)
+    mounts = []
+    lifecycle["private_mount"](p, edges[-1], mounts)
+    files = p.held_path(stack, files_parts, uid, edges)
+    lifecycle["private_dir"](files, uid, gid)
+    info = os.fstat(files)
+    p.need((info.st_dev, info.st_ino) == (roots["files"]["dev"], roots["files"]["ino"]), "files root changed")
+    for name in ("state.json", "state.json.identity-required"):
+        fd = p.held_path(stack, app_parts + ("state", name), uid, edges, regular=True)
+        lifecycle["private_mount"](p, edges[-1], mounts)
+        info = os.fstat(fd)
+        p.need((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode), info.st_nlink)
+               == (uid, gid, 0o600, 1), "unsafe owner input")
+        if name == "state.json.identity-required":
+            with open(f"/proc/self/fd/{fd}", "rb") as marker:
+                p.need(marker.read(64) == b"happy-identity-required-v1\n", "existing owner fence required")
+
+    def observe():
+        names = set(os.listdir(data))
+        p.need(not names.intersection({"state.json.identity-pending", "access-token",
+                                      "file-folders-enrolled-v1.json", "private-files-v1", "private-folders-v1"})
+               and not any(name.startswith(".folders-enrollment-") for name in names)
+               and not {APPROVAL, REVIEW}.intersection(os.listdir(conf)),
+               "existing or unfinished enrollment or launch approval")
+        try:
+            os.stat("private-files-v1", dir_fd=files, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            p.need(False, "existing or unfinished enrollment in the destination")
+        lifecycle["writable_media"](p, files, data)
+        lifecycle["check_library_mounts"](p, roots["app"]["path"]+"/state", data,
+                                          roots["files"]["path"], files, fresh_files=True)
+        lifecycle["recheck_mounts"](p, mounts)
+        p.need(stopped_in_app(edges, state), "a confirmed stopped package is required")
+        p.unchanged(edges)
+
+    observe()
+    p.need(proposal(*inputs, preparing=True, require_exec=True, new_approval=True) == draft,
+           "selected destination or release changed")
+    observe()
+    return dict(draft, status="first-library-path-checked", authorized=False)
 
 
 def directory_status(stack, edges, parent, name, uid, gid):
@@ -1309,6 +1359,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             if action in TLS_SETUP:
                 return install_management_tls(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin),
                                               tls_directory, ca_pin, tls_pin, action)
+            if action == "check-first-library":
+                return check_first_library(stack, edges, state, fd, draft, (files, lock, pin), uid, gid)
             if action == "enroll-owner":
                 return enroll_owner(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin), policy_pin, offer_retry)
             if action == "check-enrollment":

@@ -559,8 +559,16 @@ rotate keys or repair an existing deployment.
 
 For a **new** [separate library](../../../docs/files/owned-folders.md)
 use a separate private input file and an independently authorized, mounted
-file store on a different filesystem from app state. Confirm its separate
-plan on the terminal. Do not repeat enrollment for an existing library.
+file store on a different filesystem from app state. With Happy stopped,
+first run `setup_happy check-first-library` for the same explicit
+`AUTHORIZED_FILES` and independently reviewed release lock. It checks that
+fnOS granted that exact, distinct writable mount, and refuses existing or
+unfinished enrollment or launch records. Only continue on
+`first-library-path-checked`. This is a read-only check, not permission or a
+reservation. If any input or mount changes, stop and check again.
+
+Confirm the separate enrollment plan on the terminal as the original
+owner. Do not repeat enrollment for an existing library.
 
 ```sh
 "$happy" folders-enroll --data="$state" --owner-input="$PRIVATE_FOLDER_OWNER_INPUT" \

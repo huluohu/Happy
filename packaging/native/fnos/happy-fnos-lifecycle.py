@@ -96,7 +96,7 @@ def lifecycle_mount(preflight, app, state, *, stopped=False):
         return False
 
 
-def check_library_mounts(preflight, state_path, state_fd, files_path, files_fd):
+def check_library_mounts(preflight, state_path, state_fd, files_path, files_fd, *, fresh_files=False):
     # As in observeOwnedFolderMount, even a child mount outside the
     # catalog can alias the two roles without changing either root's stat.
     roots = (os.fsencode(state_path), os.fsencode(files_path))
@@ -122,7 +122,13 @@ def check_library_mounts(preflight, state_path, state_fd, files_path, files_fd):
             preflight.need(re.fullmatch(rb"[1-9][0-9]{0,19}", fields[0])
                            and re.fullmatch(rb"[0-9]+:[0-9]+", fields[2])
                            and fields[-4] == b"-" and b"-" not in fields[6:-4], error)
+            if fresh_files and at == roots[1]:
+                preflight.need(fields[-3] not in (b"tmpfs", b"ramfs", b"devtmpfs", b"proc", b"sysfs")
+                               and all(b"rw" in opts.split(b",") and b"ro" not in opts.split(b",")
+                                       for opts in (fields[5], fields[-1])), error)
             seen.setdefault(at, []).append(fields[0])
+    if fresh_files:
+        preflight.need(roots[1] in seen, error)
     for root, fd in zip(roots, (state_fd, files_fd)):
         nearest = max((at for at in seen if at == b"/" or at == root or root.startswith(at + b"/")),
                       key=len, default=None)

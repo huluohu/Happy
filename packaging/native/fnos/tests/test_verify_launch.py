@@ -41,6 +41,106 @@ class VerifyLaunch(unittest.TestCase):
             yield setup, main, args, app, cfg, files
             process.assert_not_called()
 
+    def test_first_library_precheck_blocks_unsupported_destination_without_writes(self):
+        with self.installed() as (setup, main, args, app, cfg, files):
+            state = app / "state"
+            state.mkdir(mode=0o700)
+            for name, body in (("state.json", b"synthetic state"), ("state.json.identity-required", b"happy-identity-required-v1\n")):
+                path = state / name
+                path.write_bytes(body)
+                path.chmod(0o600)
+            def check():
+                return setup("check-first-library", *args)
+            self.assertTrue(setup("preview", *args)["review"])
+            with self.assertRaisesRegex(ValueError, "independent writable"):
+                check()  # package review alone used to miss this definite incompatibility
+            for grant in ("", f"{files}:{files}"):
+                with self.subTest(grant=grant), patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS=grant):
+                    with self.assertRaisesRegex(ValueError, "explicitly authorized"):
+                        check()
+            with patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS=str(app)):
+                with self.assertRaisesRegex(ValueError, "overlapping path roles"):
+                    setup("check-first-library", str(app), *args[1:])
+            incompatible = files.with_name("unsupported" + chr(92) + "name")
+            incompatible.mkdir(mode=0o700)
+            with patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS=str(incompatible)):
+                with self.assertRaisesRegex(ValueError, "unsupported enrollment path"):
+                    setup("check-first-library", str(incompatible), *args[1:])
+            ns = setup.__globals__
+            hooks = ns["lifecycle"]
+            def model_mount(p, state_path, state_fd, files_path, files_fd, *, fresh_files=False):
+                self.assertTrue(fresh_files)
+                self.assertTrue(os.path.samestat(os.fstat(files_fd), files.stat()))
+                self.assertTrue(os.path.samestat(os.fstat(state_fd), state.stat()))
+                self.assertEqual((state_path, files_path), (str(state), str(files)))
+            with patch.dict(hooks, writable_media=lambda *_: None,
+                            check_library_mounts=model_mount), patch.object(os, "fsync", side_effect=AssertionError("unexpected write")):
+                marker = app / "happy-lifecycle/launch.pending"
+                marker.touch()
+                with self.assertRaisesRegex(ValueError, "confirmed stopped"):
+                    check()
+                marker.unlink()
+                for path in (state/"private-files-v1", state/"private-folders-v1",
+                             state/".folders-enrollment-interrupted",
+                             files/"private-files-v1", cfg/"launch-review.json"):
+                    path.symlink_to(path.parent/"missing")
+                    before = path.lstat()
+                    with self.assertRaisesRegex(ValueError, "existing or unfinished"):
+                        check()
+                    self.assertTrue(os.path.samestat(path.lstat(), before))
+                    path.unlink()
+                # No enrollment, process invocation, approval, or publication follows success.
+                result = check()
+                self.assertEqual(result["status"], "first-library-path-checked")
+                self.assertFalse(result["authorized"])
+                original = files.with_name("old-files")
+
+                def replace_during_check(*params, **options):
+                    model_mount(*params, **options)
+                    files.rename(original)
+                    files.mkdir(mode=0o700)
+
+                with patch.dict(hooks, check_library_mounts=replace_during_check):
+                    with self.assertRaisesRegex(ValueError, "changed"):
+                        check()
+                self.assertEqual(list(original.iterdir()), [])
+            self.assertEqual(list(files.iterdir()), [])
+            self.assertEqual(list(cfg.iterdir()), [])
+            self.assertEqual({p.name:p.read_bytes() for p in state.iterdir()},
+                             {"state.json":b"synthetic state","state.json.identity-required":b"happy-identity-required-v1\n"})
+
+    def test_first_library_requires_an_exact_durable_writable_mount(self):
+        with self.installed() as (setup, main, args, app, cfg, files):
+            state = app / "state"
+            state.mkdir(mode=0o700)
+            mount_check = setup.__globals__["lifecycle"]["check_library_mounts"]
+            p = setup.__globals__["p"]
+            with contextlib.ExitStack() as stack:
+                def opened(path):
+                    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+                    stack.callback(os.close, fd)
+                    return fd
+                data_fd, files_fd = opened(state), opened(files)
+                check = lambda: mount_check(p, str(state), data_fd, str(files), files_fd, fresh_files=True)
+                for case, rows in (
+                    ("actual separate mount", [(files, "rw", "ext4", "rw")]),
+                    ("parent only", [(files.parent, "rw", "ext4", "rw")]),
+                    ("tmpfs", [(files, "rw", "tmpfs", "rw")]),
+                    ("read only", [(files, "ro", "ext4", "rw")]),
+                    ("read only backing", [(files, "rw", "ext4", "ro")]),
+                    ("duplicate mount", [(files,"rw","ext4","rw"), (files,"rw","ext4","rw")]),
+                ):
+                    fixture_roster = b"11 3 8:1 / / rw - ext4 sda rw\n" + b"".join(
+                        os.fsencode(f"{22+i} 11 8:2 / {path} {flags} - {fs} sdb {superflags}\n")
+                        for i, (path, flags, fs, superflags) in enumerate(rows))
+                    with self.subTest(case=case), patch.dict(mount_check.__globals__, open=lambda *_:io.BytesIO(fixture_roster)), \
+                            patch.object(p, "fd_mount_id", side_effect=lambda fd:b"22" if fd==files_fd else b"11"):
+                        if case == "actual separate mount":
+                            check()
+                        else:
+                            with self.assertRaisesRegex(ValueError, "ambiguous registered file store mounts"):
+                                check()
+
     def test_pending_folder_enrollment_blocks_approval_but_not_revocation(self):
         with self.installed() as (setup, main, args, app, cfg, files):
             state = app / "state"
