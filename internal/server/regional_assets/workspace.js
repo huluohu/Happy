@@ -2825,6 +2825,43 @@
       folderLoad++;
       fill.replaceChildren();
     };
+    // A detached page must not cancel a later QR attempt or disconnect the
+    // account another tab connected. After dispatch, only read local status.
+    const close115=async request=>{
+      official115Device=null;
+      clearCurrentView();
+      scheduleView({});
+      const turn=pageGeneration;
+      const check=async()=>{
+        if(turn!==pageGeneration)return;
+        context.textContent=t("checking");
+        let now;
+        try{
+          const r=await req(provider,"status");
+          if(r.status!==200||r.redirected!==false||r.url!==window.location.origin+"/api/cloud-storage/115-open/status")throw Error();
+          const value=await r.json();
+          if(callback115Status(value,value?.folder,value?.official115Device===true))now=value;
+        }catch{ /* A missing reply is not evidence of disconnection. */ }
+        if(turn!==pageGeneration)return;
+        if(now){
+          await paint(null,now);
+          if(pageGeneration===turn+1)report(t(now.connected?"official115Connected":now.awaiting?"official115PendingClose":"disconnected").replace("{name}",label));
+          return;
+        }
+        context.textContent=t("official115CloseUnknown");
+        report(context.textContent);
+        const retry=button(actions,t("official115CallbackRecheck"),async()=>{
+          if(turn!==pageGeneration||!retry.isConnected)return;
+          retry.remove();
+          await check();
+        });
+      };
+      report(t("checking"));
+      if(request){
+        try{await req(provider,"disconnect",request);}catch{ /* No automatic retry. */ }
+      }
+      await check();
+    };
     let baiduDisconnect=null;
     const disconnectRevision=s=>s?.connected===true&&s.authorized===true&&!s.awaiting&&
       typeof s.baiduDisconnectRevision==="string"&&/^[0-9a-f]{64}$/.test(s.baiduDisconnectRevision)?
@@ -3021,8 +3058,10 @@
               const x=await(await req(provider,"begin",{})).json();
               if(!/^[A-Za-z0-9_-]{43}$/.test(x.handle)||typeof x.qrPng!=="string"||
                  x.qrPng.length>16384||!/^iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(x.qrPng)){
-                await req(provider,"disconnect",{});throw Error();
+                if(start.isConnected)await close115(typeof x.handle==="string"&&/^[A-Za-z0-9_-]{43}$/.test(x.handle)?{handle:x.handle}:null);
+                return;
               }
+              if(!start.isConnected)return;
               official115Device={handle:x.handle,png:x.qrPng,state:"wait",polling:false};
               await paint();
             });
@@ -3068,12 +3107,11 @@
             }else{
               add(actions,"p",t("official115DeviceRestart"));
             }
-            const cancel=button(actions,t("cancelFill"),async()=>{
-              official115Device=null;
-              await req(provider,"disconnect",{});
-              await paint();
+            const cancel=button(actions,t(view?"cancelFill":"official115CallbackRecheck"),async()=>{
+              if(!cancel.isConnected||official115Device!==view)return;
+              await close115(view?{handle:view.handle}:null);
             });
-            cancel.dataset.action="115-device-cancel";
+            cancel.dataset.action=view?"115-device-cancel":"115-device-recheck";
           }
           return;
         }
@@ -4233,6 +4271,12 @@
         const listButton=button(actions,t("browse"),()=> (!(openAli||open115||baiduImports)||listButton.isConnected)&&browse());
         listButton.dataset.action=provider+"-browse";
         const disconnect=button(actions, t("disconnect"), async () => {
+          if(open115){
+            if(!disconnect.isConnected)return;
+            const readRevision=s.official115ReadRevision;
+            const current=callback115Status(s,s.folder,s.official115Device===true)&&s.connected&&readRevision;
+            return close115(current?{readRevision}:null);
+          }
           if(openAli){
             if(!disconnect.isConnected)return;
             if(s.connected!==true||s.authorized!==true||typeof s.folder!=="string"||

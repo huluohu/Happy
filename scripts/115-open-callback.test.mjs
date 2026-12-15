@@ -869,3 +869,85 @@ for(const device of [false,true])for(const mode of ["fast","slow","expired","mis
     if(mode==="replaced")assert.equal(get("start"),null);
   });
 }
+
+for(const mode of ["ok","renewed","lost","same","bad-status","wrong-url","no-revision","device","device-finished","device-orphan","device-replaced"]){
+  test("115 reviewed close: "+mode,async()=>{
+    const body=new Element("body"),root=new Element("main"),feedback=new Element("p");
+    body.append(root);body.append(feedback);
+    const document={body,hidden:false,createElement:tag=>new Element(tag),getElementById:id=>id==="workspace"?root:feedback};
+    const origin="https://happy.test",prefix="/api/cloud-storage/115-open/";
+    const device=mode.startsWith("device"),handle="q".repeat(43),revision="a".repeat(64);
+    const idle={available:true,connected:false,folder:"57",...(device?{official115Device:true}:{})};
+    const auth={...idle,connected:true,authorized:true,official115ReadRevision:revision};
+    const replacement={...auth,official115ReadRevision:"b".repeat(64)};
+    let state=device?mode==="device-orphan"?{...idle,awaiting:true}:idle:auth;
+    if(mode==="no-revision")delete state.official115ReadRevision;
+    let broken=mode==="bad-status"||mode==="wrong-url";
+    const calls=[],scheduled=[];
+    const fetch=async(url,init)=>{
+      if(url==="/api/state")return result({sessionStamp:"local"});
+      if(!url.startsWith(prefix))return result({available:false});
+      const action=url.slice(prefix.length);
+      if(action==="schedule/status")return result({active:false,state:"idle"});
+      calls.push([action,init.body&&JSON.parse(init.body)]);
+      const reply=(data,status=200)=>({...result(data,status),url:origin+url});
+      if(action==="status"){
+        if(broken&&calls.some(([a])=>a==="disconnect"))return mode==="bad-status"?reply({},503):{...reply(state),url:origin+"/other"};
+        return reply(state);
+      }
+      if(action==="begin"){
+        state={...idle,awaiting:true};
+        return reply({folder:idle.folder,handle,qrPng:"iVBORw0KGgoAAA=="});
+      }
+      if(action==="disconnect"){
+        if(mode==="renewed"||mode==="device-finished"){state=replacement;return reply({code:"official115_review_changed"},412);}
+        if(mode==="device-replaced"){state={...idle,awaiting:true};return reply({code:"official115_review_changed"},412);}
+        if(mode!=="same")state=idle;
+        if(mode==="lost")throw Error("lost");
+        return reply({disconnected:true});
+      }
+      throw Error("unexpected request");
+    };
+    await vm.runInNewContext(source,{document,window:{location:{origin},setInterval(){}},crypto:webcrypto,fetch,queueMicrotask,
+      setTimeout:fn=>scheduled.push(fn),URL},{contextCodeGeneration:{strings:false,wasm:false}});
+    await tick();
+    const pane=root.all().find(n=>n.id==="provider-115-open");
+    const button=key=>pane.all().find(n=>n.tag==="button"&&n.textContent===key);
+    const check=()=>button("official115CallbackRecheck");
+    if(mode==="device-orphan"){
+      assert.ok(!button("cancelFill"));
+      state=idle;
+      await check().click();
+      assert.ok(button("official115DeviceStart"));
+      assert.deepEqual(calls.map(([a])=>a),["status","status"]);
+      return;
+    }
+    if(device)await button("official115DeviceStart").click();
+    calls.length=0;
+    const old=button(device?"cancelFill":"disconnect");
+    await old.click();
+    await old.click();
+    for(const fn of scheduled)await fn();
+    if(mode==="no-revision"){
+      assert.ok(!calls.some(([action])=>action==="disconnect"));
+      return;
+    }
+    const payload=device?{handle}:{readRevision:revision};
+    assert.deepEqual(calls,[["disconnect",payload],["status",undefined]]);
+    if(broken){
+      assert.ok(!button("disconnect")&&!button("authorize"));
+      assert.ok(check()?.isConnected);
+      broken=false;
+      await check().click();
+      assert.deepEqual(calls,[["disconnect",payload],["status",undefined],["status",undefined]]);
+    }
+    if(state.connected){
+      assert.ok(button("disconnect")&&button("browse"));
+      assert.notEqual(feedback.textContent,"disconnected");
+    }else if(state.awaiting){
+      assert.ok(check()&&!button("cancelFill"));
+    }else{
+      assert.ok(button(device?"official115DeviceStart":"authorize"));
+    }
+  });
+}

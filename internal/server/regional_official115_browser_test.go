@@ -500,6 +500,16 @@ func TestOfficial115PinnedDownloadHTTPS(t *testing.T) {
 				}
 				return w.body
 			}
+			var canceled string
+			if device {
+				var first cloudstorage.BrowserStart
+				if json.Unmarshal(call("begin", struct{}{}, 200), &first) != nil || len(first.Handle) != 43 {
+					t.Fatal("device challenge")
+				}
+				canceled = first.Handle
+				call("disconnect", map[string]string{"handle": canceled}, 200)
+				call("disconnect", map[string]string{"handle": canceled}, 412)
+			}
 			connect := func() string {
 				t.Helper()
 				var start cloudstorage.BrowserStart
@@ -507,8 +517,11 @@ func TestOfficial115PinnedDownloadHTTPS(t *testing.T) {
 					t.Fatal("challenge")
 				}
 				if device {
+					call("disconnect", map[string]string{"handle": canceled}, 412)
+					call("disconnect", struct{}{}, 412)
 					f.deviceState.Store(2)
 					call("device/poll", map[string]string{"handle": start.Handle}, 200)
+					call("disconnect", map[string]string{"handle": start.Handle}, 412)
 				} else {
 					u, err := url.Parse(start.URL)
 					if err != nil || u.Host != "passportapi.115.com" {
@@ -539,7 +552,7 @@ func TestOfficial115PinnedDownloadHTTPS(t *testing.T) {
 			wire := func(revision string) map[string]any {
 				return map[string]any{"folder": test115OfficialFolder, "readRevision": revision, "selected": selected}
 			}
-			call("disconnect", struct{}{}, 200)
+			call("disconnect", map[string]string{"readRevision": old}, 200)
 			fresh := connect()
 			if old == fresh {
 				t.Fatal("same revision after reconnect")
@@ -604,7 +617,7 @@ func TestOfficial115PinnedDownloadHTTPS(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("provider did not send a byte")
 			}
-			call("disconnect", struct{}{}, 200)
+			call("disconnect", map[string]string{"readRevision": fresh}, 200)
 			select {
 			case ok := <-done:
 				if !ok || f.bytes.Load() != 3 {

@@ -198,7 +198,7 @@ func (c *BrowserConnection) PollOfficial115Device(ctx context.Context, owner, ha
 	now := c.clock()
 	c.prune(now)
 	l := c.lease
-	if c.official115Device == nil || !l.owned(owner) || l.official115Pending == nil ||
+	if c.official115Device == nil || !l.owned(owner) || l.official115Pending == nil || l.official115Pending.uid == "" ||
 		len(handle) != 43 || subtle.ConstantTimeCompare([]byte(l.official115Pending.handle), []byte(handle)) != 1 {
 		c.mu.Unlock()
 		return "", ErrScope
@@ -246,7 +246,8 @@ func (c *BrowserConnection) PollOfficial115Device(ctx context.Context, owner, ha
 	}
 	// Burn the local device attempt before the one allowed token exchange.
 	// No concurrent poll or uncertain response can cause another exchange.
-	l.official115Pending = nil
+	// Retain just the cancellation selector until the exchange resolves.
+	l.official115Pending = &official115DevicePending{handle: p.handle}
 	c.mu.Unlock()
 
 	resp, err := c.official115Device.req(request, official115DeviceToken, nil, url.Values{
@@ -276,9 +277,31 @@ func (c *BrowserConnection) PollOfficial115Device(ctx context.Context, owner, ha
 	// Stop the pending deadline without inheriting it into the read lease.
 	oldCancel := l.cancel
 	l.ctx, l.cancel = context.WithTimeout(context.Background(), remaining)
+	l.official115Pending = nil
 	l.reader, l.expires = reader, grant.expires
 	l.official115ReadRevision = newOfficial115ReadRevision()
 	c.expire115(l, l.ctx)
 	oldCancel()
 	return "connected", nil
+}
+
+// DisconnectOfficial115Reviewed clears only the exact read grant or waiting
+// QR challenge reviewed on this page. A completed scan is a new authority.
+func (c *BrowserConnection) DisconnectOfficial115Reviewed(owner, revision, handle string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	l := c.lease
+	if c.provider != Official115Provider || owner == "" || !l.owned(owner) || l.ctx.Err() != nil || !c.clock().Before(l.expires) {
+		return false
+	}
+	if l.reader != nil {
+		if handle != "" || len(revision) != 64 || subtle.ConstantTimeCompare([]byte(l.official115ReadRevision), []byte(revision)) != 1 {
+			return false
+		}
+	} else if c.official115Device == nil || revision != "" || len(handle) != 43 || l.official115Pending == nil ||
+		subtle.ConstantTimeCompare([]byte(l.official115Pending.handle), []byte(handle)) != 1 {
+		return false
+	}
+	c.clear()
+	return true
 }

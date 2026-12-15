@@ -512,6 +512,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			write(w, 200, c.Status(p.Session))
 		}
 	case "begin", "disconnect":
+		if provider == cloudstorage.Official115Provider && action == "disconnect" {
+			s.disconnectOfficial115(w, r, p, c)
+			return
+		}
 		if provider == "baidu" && action == "disconnect" {
 			var in struct {
 				Revision string `json:"revision"`
@@ -551,10 +555,6 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if provider == "alipan-reference" && !s.stopStorageSchedule(r.Context(), p.Session, alipanPairSchedule) {
-				problem(w, 409, "cloud_storage_busy")
-				return
-			}
-			if provider == cloudstorage.Official115Provider && !s.stopStorageSchedule(r.Context(), p.Session, cloudstorage.Official115Provider) {
 				problem(w, 409, "cloud_storage_busy")
 				return
 			}

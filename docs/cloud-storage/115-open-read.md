@@ -25,6 +25,7 @@ Happy 生成本地挑战，并把 115 返回的内容绘制为二维码，不访
 
 以下接口变更只适用于 `/api/cloud-storage/115-open/`，不影响自建样例：
 
+- 断开连接：向 `disconnect` 提交原页面的 `readRevision`（来自 `status.official115ReadRevision`）；取消待扫码授权则只提交原 `begin` 返回的 `handle`。缺少标识、两者并传或授权已换时返回 HTTP 412，不会停止新授权的任务。旧页面请刷新后重新核对；丢失响应时只读取 `status`，不要重发。若已丢失扫码页面，请等待原二维码过期。
 - 手动导入：先用 `import-target` 选择目录，确认时把原 `source`、返回的 `target`、对应的 `destination` 和 `confirm: true` 一并提交到 `import-reviewed`。旧 `import` 接口不能核对原目标，返回 HTTP 412，不会改用新授权。
 - 定时导入：调用 `schedule/start` 时，把选择时的 `status.official115ReadRevision` 作为 `readRevision`，把同一管理会话读取 `/api/files/folders?parent=…` 时的响应头 `X-Happy-Folder-Observation` 作为 `localObservation`。旧客户端缺少该登记标识时返回 HTTP 409。任务启动后如发现文件库已更换，会停止并提示核对本地文件。
 

@@ -51,7 +51,7 @@ func TestOfficial115ScheduledSameDirectoryHTTPS(t *testing.T) {
 		t.Fatal("login", w.status)
 	}
 	c.refresh(t)
-	defer c.call(t, base+"disconnect", struct{}{})
+
 	connect := func(code string) string {
 		t.Helper()
 		var start cloudstorage.BrowserStart
@@ -72,10 +72,24 @@ func TestOfficial115ScheduledSameDirectoryHTTPS(t *testing.T) {
 		return status.Official115ReadRevision
 	}
 	old := connect("owned-first")
-	if w := c.call(t, base+"disconnect", struct{}{}); w.status != 200 {
+	if w := c.call(t, base+"disconnect", map[string]string{"readRevision": old}); w.status != 200 {
 		t.Fatal("disconnect", w.status)
 	}
 	fresh := connect("owned-second")
+	defer c.call(t, base+"disconnect", map[string]string{"readRevision": fresh})
+	for _, body := range []map[string]string{
+		{"readRevision": old}, {"handle": strings.Repeat("x", 43)}, {"readRevision": fresh, "handle": strings.Repeat("x", 43)},
+	} {
+		if w := c.call(t, base+"disconnect", body); w.status != 412 {
+			t.Fatal("unreviewed disconnect", w.status)
+		}
+	}
+	stale := c.call(t, base+"disconnect", struct{}{})
+	var after cloudstorage.BrowserStatus
+	snapshot := c.call(t, base+"status", nil)
+	if snapshot.status != 200 || json.Unmarshal(snapshot.body, &after) != nil || stale.status != 412 || !after.Connected || after.Official115ReadRevision != fresh {
+		t.Fatal("stale 115 disconnect", stale.status, "replacement connected", after.Connected, "original fresh revision intact", after.Official115ReadRevision == fresh)
+	}
 	if old == fresh || exchanges.Load() != 2 || requests.Load() != 6 {
 		t.Fatal("independent approvals did not verify their own directory")
 	}

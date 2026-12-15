@@ -113,6 +113,8 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 		}
 		return status.Official115ReadRevision
 	}
+	old := connect()
+	call("disconnect", map[string]string{"readRevision": old}, 200)
 	revision := connect()
 	var catalog cloudstorage.Catalog
 	if json.Unmarshal(call("list", nil, 200), &catalog) != nil || len(catalog.Entries) != 2 {
@@ -179,6 +181,9 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 		t.Fatal("second login")
 	}
 	other.refresh(t)
+	if w := other.call(t, base+"disconnect", map[string]string{"readRevision": revision}); w.status != 412 {
+		t.Fatal("other session disconnected the read grant", w.status)
+	}
 	foreign := observeFor(other)
 	if foreign == registration {
 		t.Fatal("inherited local observation")
@@ -284,9 +289,17 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	call("schedule/stop", map[string]string{"job": ack.Official115Job}, 200)
+	call("disconnect", map[string]string{"readRevision": old}, 412)
+	call("disconnect", struct{}{}, 412)
+	var live, retired storageScheduleStatus
+	if json.Unmarshal(call("schedule/status", nil, 200), &live) != nil || !live.Active || live.Official115Job != ack.Official115Job || live.Official115ReadRevision != revision {
+		t.Fatal("stale disconnect retired the replacement job")
+	}
+	call("disconnect", map[string]string{"readRevision": revision}, 200)
+	if json.Unmarshal(call("schedule/status", nil, 200), &retired) != nil || retired.Active || retired.Official115Job != ack.Official115Job || retired.TotalCopied != 1 || retired.Official115ReadRevision != "" {
+		t.Fatal("original task did not drain")
+	}
 	if len(list().Items) != 2 || observe() != registration {
 		t.Fatal("valid scheduled save")
 	}
-	call("disconnect", struct{}{}, 200)
 }
