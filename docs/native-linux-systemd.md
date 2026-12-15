@@ -74,6 +74,29 @@ A native managed-upgrade cold backup does not publish a verified receipt if the 
 Portable tests, FakeHost/owned temporary-tree tests, Linux cross-compilation and bundle construction are separate from actual Linux install/start/stop/boot/TTY/upgrade/uninstall qualification. The unsigned `6233836` amd64 sequence-1 candidate passed fresh install, controlling-terminal owner enrollment, systemd start, owner login and reboot retention in an isolated Ubuntu 24.04 guest. This does not qualify the current release, ARM64 native runtime, managed upgrade, backup recovery, or uninstall/reuse. Process failures do not establish physical power-loss behavior; no low-resource measurements are claimed.
 
 
+## 在浏览器登录 Linux HTTPS 候选版
+
+这只适用于独立的 **HTTPS ABI2** 新装包，不是默认 HTTP 包。首个 owner 已登记、服务已获准启动后，在服务器本机浏览器打开 [https://127.0.0.1:16666/](https://127.0.0.1:16666/)。不要改成服务器 IP、`localhost` 或其他端口。
+
+无桌面的服务器可以使用已有、受你控制且允许本地端口转发的 SSH 服务。在浏览器所在的电脑执行（`SSH_TARGET` 为你已核验主机密钥的 SSH 目标）：
+
+```sh
+ssh -NT -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:16666:127.0.0.1:16666 "$SSH_TARGET"
+```
+
+保持连接，在同一台电脑打开上述地址。转发失败或本机端口已占用时，先停下来核对；不要改变 Happy 的监听或关闭证书校验。
+
+浏览器端只使用签发服务器证书时独立托付的**公开 CA PEM**。核对其文件 SHA-256 与从可信渠道另取的 `PUBLIC_CA_SHA256` 一致，然后用浏览器已有的受信 CA 配置访问；若尚未信任该 CA，只在适用的专用浏览器信任配置中添加核准的 CA。不要复制服务端的 `management-tls.json`、私钥、应用数据或备份，也不要从待核验的网页取得 CA。可先在浏览器所在电脑核对连接：
+
+```sh
+printf '%s  %s\n' "$PUBLIC_CA_SHA256" "$PUBLIC_CA" | sha256sum --check --strict - &&
+  curl --disable --noproxy '*' --fail --silent --show-error \
+    --cacert "$PUBLIC_CA" 'https://127.0.0.1:16666/health/ready'
+```
+
+CA 或 TLS 校验失败时不要输入密码。探测通过只说明管理服务可达；回到浏览器用已登记的 owner 登录，才完成首登核对。
+
 ## Controlled WoL capability (Schema18)
 
 New bundles keep CLI profile `happy-060bf561-v1` and declare ordered reads `[1,2,3,4,5,6,7,8,9,10,11,12,16,17,18]` with write ceiling18. The exact predecessor tuple `[1,2,3,4,5,6,7,8,9,10,11,12,16,17]`/ceiling17 remains recognized for compatibility validation. Hybrids, reordered/incomplete sets,13–15, unknown ceilings and changed profiles are refused.

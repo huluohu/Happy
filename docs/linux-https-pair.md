@@ -13,7 +13,7 @@ python3 -IB scripts/linux-https-pair.py check "$SELECT" "$PAIR_SHA256" "$PAIR_DI
 
 目录仅含 `restart-https-v2.json` 和 `happy-native-restart-https-v2-$VERSION-linux-{amd64,arm64}.tar.gz` 两包。缺少任一包、混版、额外文件或摘要不符均拒绝。此步只核对独立批准的清单与传输字节，不运行或解压下载包。
 
-已登记状态支持 3–12、16–28、31–36（包括 20、22、24、26、36），仍须通过完整状态检查。不得用来接管既有 HTTP 部署。全新主机审核安装后先保持停用，独立完成首个 owner 登记、文件库授权及本地 TLS 配置，运行 `happy-native check-management-tls` 后再明确启动。只通过回环 HTTPS 访问；重启不会另授定时任务权限。详见[主机要求和证书配置](../packaging/native/linux-systemd/README.md#separate-abi-2-loopback-https-candidate)。
+已登记状态支持 3–12、16–28、31–36（包括 20、22、24、26、36），仍须通过完整状态检查。不得用来接管既有 HTTP 部署。全新主机审核安装后先保持停用，独立完成首个 owner 登记、文件库授权及本地 TLS 配置，运行 `happy-native check-management-tls` 后再明确启动。只通过回环 HTTPS 访问；重启不会另授定时任务权限。[在浏览器登录](native-linux-systemd.md#在浏览器登录-linux-https-候选版)，无桌面主机也用同一地址。详见[主机要求和证书配置](../packaging/native/linux-systemd/README.md#separate-abi-2-loopback-https-candidate)。
 
 ## 构建方：显式选择并封存
 
