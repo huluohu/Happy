@@ -951,3 +951,97 @@ for(const mode of ["ok","renewed","lost","same","bad-status","wrong-url","no-rev
     }
   });
 }
+
+for(const mode of ["begin-lost","begin-wrong-folder","begin-bad-qr","begin-unverified","begin-status-lost",
+  "poll-lost","poll-pending","poll-status-lost","poll-wrong-mode","poll-wrong-folder","poll-wrong-url",
+  "poll-missing-revision","poll-bad-answer","poll-expired","normal"]){
+  test("115 scan recovery: "+mode,async()=>{
+    const body=new Element("body"),root=new Element("main"),feedback=new Element("p");
+    body.append(root);body.append(feedback);
+    const document={body,hidden:false,createElement:tag=>new Element(tag),getElementById:id=>id==="workspace"?root:feedback};
+    const origin="https://happy.test",prefix="/api/cloud-storage/115-open/",handle="g".repeat(43);
+    const idle={available:true,connected:false,folder:"73",official115Device:true};
+    const pending={...idle,awaiting:true},connected={...idle,connected:true,authorized:true,official115ReadRevision:"a".repeat(64)};
+    const posts=[],timers=[];
+    let local=idle,broken=true,reads=0;
+    const fetch=async(url,init)=>{
+      if(url==="/api/state")return result({sessionStamp:"local"});
+      if(!url.startsWith(prefix))return result({available:false});
+      const action=url.slice(prefix.length);
+      const reply=(value,status=200)=>({...result(value,status),url:origin+url});
+      if(action==="schedule/status")return reply({active:false,state:"idle"});
+      if(action==="status"){
+        reads++;
+        if(broken&&local===pending&&mode==="begin-status-lost")throw Error("offline");
+        if(broken&&local===connected){
+          if(mode==="poll-status-lost")throw Error("offline");
+          if(mode==="poll-wrong-mode"){const other={...local};delete other.official115Device;return reply(other);}
+          if(mode==="poll-wrong-folder")return reply({...local,folder:"74"});
+          if(mode==="poll-missing-revision"){const other={...local};delete other.official115ReadRevision;return reply(other);}
+          if(mode==="poll-wrong-url")return {...reply(local),url:origin+"/other"};
+        }
+        return reply(local);
+      }
+      posts.push([action,JSON.parse(init.body)]);
+      if(action==="begin"){
+        local=pending;
+        if(mode==="begin-lost")throw Error("lost");
+        return reply({handle,folder:mode==="begin-wrong-folder"?"74":"73",
+          qrPng:mode==="begin-bad-qr"?"bad":"iVBORw0KGgoAAA=="},mode==="begin-unverified"?202:200);
+      }
+      if(action==="device/poll"){
+        if(mode==="normal"&&posts.length===2)return reply({state:"scanned"});
+        if(mode==="poll-expired"){local=idle;return reply({state:"expired"});}
+        if(mode==="poll-pending")throw Error("lost");
+        local=connected;
+        if(mode==="poll-lost")throw Error("lost");
+        if(mode==="poll-bad-answer")return reply({state:"wait"},202);
+        return reply({state:"connected"});
+      }
+      throw Error("unexpected request");
+    };
+    await vm.runInNewContext(source,{document,window:{location:{origin},setInterval(){}},crypto:webcrypto,
+      fetch,queueMicrotask,setTimeout:fn=>timers.push(fn),URL},{contextCodeGeneration:{strings:false,wasm:false}});
+    await tick();
+    const pane=root.all().find(n=>n.id==="provider-115-open");
+    const button=key=>pane.all().find(n=>n.tag==="button"&&n.textContent===key);
+    const start=button("official115DeviceStart");
+    await start.click();
+    if(!mode.startsWith("begin-")){
+      assert.ok(button("cancelFill"));
+      await timers.shift()();
+      if(mode==="normal"){
+        assert.ok(pane.all().some(n=>n.textContent==="official115DeviceConfirm"));
+        await timers.shift()();
+      }
+    }
+    if(["begin-status-lost","poll-status-lost","poll-wrong-mode","poll-wrong-folder","poll-wrong-url","poll-missing-revision"].includes(mode)){
+      assert.ok(!button("browse")&&!button("official115DeviceStart")&&!button("cancelFill"));
+      const recheck=button("official115CallbackRecheck");
+      assert.ok(recheck?.isConnected);
+      const before=reads;
+      broken=false;
+      await recheck.click();
+      await recheck.click();
+      assert.equal(reads,before+1);
+    }
+    if(local===pending){
+      assert.ok(button("official115CallbackRecheck")&&!button("cancelFill")&&!button("official115DeviceStart"));
+      assert.notEqual(feedback.textContent,"official115DeviceExpired");
+      const before=reads;
+      local=connected;
+      broken=false;
+      await button("official115CallbackRecheck").click();
+      assert.equal(reads,before+1);
+      assert.ok(button("browse")&&button("disconnect"));
+    }else if(local===connected){
+      assert.ok(button("browse")&&button("disconnect"));
+      assert.notEqual(feedback.textContent,"official115DeviceExpired");
+    }else assert.ok(button("official115DeviceStart"));
+    assert.equal(timers.length,0);
+    const expected=[["begin",{}]];
+    if(!mode.startsWith("begin-"))expected.push(["device/poll",{handle}]);
+    if(mode==="normal")expected.push(["device/poll",{handle}]);
+    assert.deepEqual(posts,expected);
+  });
+}

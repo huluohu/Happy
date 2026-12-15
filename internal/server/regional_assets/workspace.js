@@ -2827,12 +2827,12 @@
     };
     // A detached page must not cancel a later QR attempt or disconnect the
     // account another tab connected. After dispatch, only read local status.
-    const close115=async request=>{
+    const reconcile115=async (request,scan=null)=>{
       official115Device=null;
       clearCurrentView();
       scheduleView({});
       const turn=pageGeneration;
-      const check=async()=>{
+      const check=async challenge=>{
         if(turn!==pageGeneration)return;
         context.textContent=t("checking");
         let now;
@@ -2840,12 +2840,21 @@
           const r=await req(provider,"status");
           if(r.status!==200||r.redirected!==false||r.url!==window.location.origin+"/api/cloud-storage/115-open/status")throw Error();
           const value=await r.json();
-          if(callback115Status(value,value?.folder,value?.official115Device===true))now=value;
+          if(scan){
+            if(callback115Status(value,scan.folder,true)&&(!value.connected||value.official115ReadRevision))now=value;
+          }else if(callback115Status(value,value?.folder,value?.official115Device===true))now=value;
         }catch{ /* A missing reply is not evidence of disconnection. */ }
         if(turn!==pageGeneration)return;
         if(now){
+          // Only an acknowledged Begin may show a QR. A recovery read cannot
+          // identify a pending challenge, so it never restarts device polling.
+          if(challenge&&now.awaiting)official115Device=challenge;
           await paint(null,now);
-          if(pageGeneration===turn+1)report(t(now.connected?"official115Connected":now.awaiting?"official115PendingClose":"disconnected").replace("{name}",label));
+          if(pageGeneration===turn+1){
+            const notice=now.connected?"official115Connected":now.awaiting?"official115PendingClose":
+              scan?.expired?"official115DeviceExpired":"disconnected";
+            report(official115Device||(scan&&now.connected)?"":t(notice).replace("{name}",label));
+          }
           return;
         }
         context.textContent=t("official115CloseUnknown");
@@ -2860,7 +2869,13 @@
       if(request){
         try{await req(provider,"disconnect",request);}catch{ /* No automatic retry. */ }
       }
-      await check();
+      await check(scan?.challenge);
+    };
+    const close115=request=>reconcile115(request);
+    const scanReply115=async(action,payload)=>{
+      const r=await req(provider,action,payload);
+      if(r.status!==200||r.redirected!==false||r.url!==window.location.origin+"/api/cloud-storage/115-open/"+action)throw Error();
+      return r.json();
     };
     let baiduDisconnect=null;
     const disconnectRevision=s=>s?.connected===true&&s.authorized===true&&!s.awaiting&&
@@ -3055,15 +3070,15 @@
           if (!s.awaiting) {
             official115Device=null;
             const start=button(actions,t("official115DeviceStart"),async()=>{
-              const x=await(await req(provider,"begin",{})).json();
-              if(!/^[A-Za-z0-9_-]{43}$/.test(x.handle)||typeof x.qrPng!=="string"||
-                 x.qrPng.length>16384||!/^iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(x.qrPng)){
-                if(start.isConnected)await close115(typeof x.handle==="string"&&/^[A-Za-z0-9_-]{43}$/.test(x.handle)?{handle:x.handle}:null);
-                return;
-              }
               if(!start.isConnected)return;
-              official115Device={handle:x.handle,png:x.qrPng,state:"wait",polling:false};
-              await paint();
+              let challenge=null;
+              try{
+                const x=await scanReply115("begin",{});
+                if(x?.folder===s.folder&&Object.keys(x).length===3&&typeof x.handle==="string"&&/^[A-Za-z0-9_-]{43}$/.test(x.handle)&&
+                   typeof x.qrPng==="string"&&x.qrPng.length<=16384&&/^iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(x.qrPng))
+                  challenge={handle:x.handle,png:x.qrPng,state:"wait",polling:false};
+              }catch{ /* Begin may already have created a challenge. */ }
+              if(start.isConnected)await reconcile115(null,{folder:s.folder,challenge});
             });
             start.dataset.action="115-device-start";
           } else {
@@ -3083,23 +3098,18 @@
                 const poll=async()=>{
                   if(official115Device!==view)return;
                   try {
-                    const result=await(await req(provider,"device/poll",{handle:view.handle})).json();
+                    const result=await scanReply115("device/poll",{handle:view.handle});
                     if(official115Device!==view)return;
+                    if(Object.keys(result).length!==1)throw Error();
                     if(result.state==="connected"||result.state==="expired"){
-                      official115Device=null;
-                      await paint();
-                      if(result.state==="expired")report(t("official115DeviceExpired"));
-                      return;
+                      return reconcile115(null,{folder:s.folder,expired:result.state==="expired"});
                     }
                     if(result.state!=="wait"&&result.state!=="scanned")throw Error();
-                    if(view.state!==result.state){ view.state=result.state; await paint(); }
-                    if(official115Device===view)setTimeout(poll,2200);
+                    view.state=result.state;
+                    detail.textContent=t(view.state==="scanned"?"official115DeviceConfirm":"official115DeviceScan");
+                    setTimeout(poll,2200);
                   }catch{
-                    if(official115Device===view){
-                      official115Device=null;
-                      try{await paint();}catch{}
-                      report(t("official115DeviceExpired"));
-                    }
+                    if(official115Device===view)await reconcile115(null,{folder:s.folder});
                   }
                 };
                 setTimeout(poll,0);
@@ -3109,7 +3119,8 @@
             }
             const cancel=button(actions,t(view?"cancelFill":"official115CallbackRecheck"),async()=>{
               if(!cancel.isConnected||official115Device!==view)return;
-              await close115(view?{handle:view.handle}:null);
+              if(view)await close115({handle:view.handle});
+              else await reconcile115(null,{folder:s.folder});
             });
             cancel.dataset.action=view?"115-device-cancel":"115-device-recheck";
           }
