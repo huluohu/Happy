@@ -13,6 +13,7 @@ import (
 
 	"happy.local/happy/internal/cloudstorage"
 	"happy.local/happy/internal/core"
+	fb "happy.local/happy/internal/filebrowser"
 	"happy.local/happy/internal/identity"
 )
 
@@ -45,6 +46,31 @@ func (f *baiduReceiptGrantFixture) VerifyBaiduFiles(_ context.Context, _, grant 
 	return []string{"equal"}, nil
 }
 
+func enrollBaiduOwnedAppLibrary(t *testing.T, app, user, password string) {
+	t.Helper()
+	// TempDir itself follows the process umask. The owner input needs
+	// a private parent outside the state that will be archived.
+	private := filepath.Join(t.TempDir(), "owner-input")
+	if err := os.Mkdir(private, 0700); err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(private, "owner-input.json")
+	raw, err := json.Marshal(map[string]string{"username": user, "password": password})
+	if err != nil || os.WriteFile(input, raw, 0600) != nil {
+		t.Fatal("prepare app library owner input")
+	}
+	local, err := core.OpenLocalIdentity(app, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	if err := local.EnrollOwnedFolders(t.Context(), input, func(plan core.LocalFolderEnrollmentPlan) bool {
+		return plan.Operation == "files.folders.enroll" && plan.MediaRoot == "" && plan.MediaProfile == ""
+	}); err != nil {
+		t.Fatalf("app library enrollment: %v", err)
+	}
+}
+
 func privateBaiduReceiptServer(t *testing.T) *Server {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -71,6 +97,7 @@ func privateBaiduReceiptServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	enrollBaiduOwnedAppLibrary(t, path, "fixture-owner", "synthetic enrolled server fixture")
 	g, err := core.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +150,13 @@ func testBaiduScheduledReceiptRetirement(t *testing.T, schedule, action string) 
 					State: "check-remote", Target: folder, baiduPairProof: proof,
 					PairRows: []storageSchedulePairRow{{Name: proof.Name, Direction: "upload", State: "unknown"}},
 				},
+			}
+			if err := s.gateway.WithEnrolledFolderMedia(t.Context(), principal, func(_ *fb.FolderMedia, a fb.Access) error {
+				_, library, err := s.gateway.BaiduScheduleScope(a)
+				s.storageSchedule.baiduReceiptLibrary = library
+				return err
+			}); err != nil {
+				t.Fatal(err)
 			}
 			if schedule == baiduUploadSchedule {
 				s.storageSchedule.status.PairRows = nil

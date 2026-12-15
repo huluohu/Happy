@@ -175,7 +175,7 @@ func (s *Server) buildBaiduPairWork(ctx context.Context, p core.Principal, targe
 				entered = true
 				if binding != nil && binding.media != nil {
 					expected := *binding.media
-					if err := expected.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
+					if err := expected.observeBaidu(s.gateway.BaiduScheduleScope(a)); err != nil {
 						return err
 					}
 				}

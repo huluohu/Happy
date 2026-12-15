@@ -103,16 +103,16 @@ func testBaiduColdUploadMediaProof(t *testing.T, s *Server, p *baiduOwnedPairPro
 	}
 	before := p.operations.Load()
 	ctx := t.Context()
-	ordinary := baiduPairPlacement{observed: true}
-	other := baiduPairPlacement{observed: true, scope: core.MountedFolderMediaReviewScope{MountID: 42, Inode: 17}}
+	ordinary := baiduPairPlacement{observed: true, library: j.baiduReceiptLibrary}
+	other := baiduPairPlacement{observed: true, library: j.baiduReceiptLibrary, scope: core.MountedFolderMediaReviewScope{MountID: 42, Inode: 17}}
 	g := s.gateway
-	if _, data, err := g.SnapshotBaiduScheduledUploadSource(ctx, j.owner, j.target.Parent, other.observe); !errors.Is(err, errBaiduPairMedia) || len(data) != 0 {
+	if _, data, err := g.SnapshotBaiduScheduledUploadSource(ctx, j.owner, j.target.Parent, other.observeBaidu); !errors.Is(err, errBaiduPairMedia) || len(data) != 0 {
 		t.Fatal("replacement source returned data under the previous placement")
 	}
 	checks := 0
-	proof, data, err := g.SnapshotBaiduScheduledUploadSource(ctx, j.owner, j.target.Parent, func(scope core.MountedFolderMediaReviewScope, err error) error {
+	proof, data, err := g.SnapshotBaiduScheduledUploadSource(ctx, j.owner, j.target.Parent, func(scope core.MountedFolderMediaReviewScope, library core.BaiduScheduleLibrary, err error) error {
 		checks++
-		return ordinary.observe(scope, err)
+		return ordinary.observeBaidu(scope, library, err)
 	})
 	for _, f := range data {
 		defer clear(f.Data)
@@ -120,15 +120,15 @@ func testBaiduColdUploadMediaProof(t *testing.T, s *Server, p *baiduOwnedPairPro
 	if err != nil || checks != 2 || len(data) != 1 || data[0].Name != baiduOwnedPairOutName || string(data[0].Data) != baiduOwnedPairOut {
 		t.Fatal("unchanged ordinary library did not pass both scope checks", err, checks)
 	}
-	verify := func(check func(core.MountedFolderMediaReviewScope, error) error) error {
+	verify := func(check func(core.MountedFolderMediaReviewScope, core.BaiduScheduleLibrary, error) error) error {
 		return g.VerifyBaiduScheduledUploadSource(ctx, j.owner, proof, check)
 	}
-	if verify(ordinary.observe) != nil || !errors.Is(verify(other.observe), errBaiduPairMedia) || verify(nil) == nil {
+	if verify(ordinary.observeBaidu) != nil || !errors.Is(verify(other.observeBaidu), errBaiduPairMedia) || verify(nil) == nil {
 		t.Fatal("same filename and content did not require the original placement at transfer")
 	}
 	readOnly := &fb.Error{Code: "files_storage_read_only"}
-	if err := verify(func(scope core.MountedFolderMediaReviewScope, _ error) error {
-		return ordinary.observe(scope, readOnly)
+	if err := verify(func(scope core.MountedFolderMediaReviewScope, library core.BaiduScheduleLibrary, _ error) error {
+		return ordinary.observeBaidu(scope, library, readOnly)
 	}); err != readOnly {
 		t.Fatal("read-only admission was ignored")
 	}
@@ -142,6 +142,7 @@ func TestBaiduOwnedReviewedImportHTTP(t *testing.T) {
 }
 
 type baiduColdLibrary struct {
+	libraryRoute    string
 	reviewImport    bool
 	compareOnly     bool
 	outbound        string
@@ -287,6 +288,10 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 
 	if pairProvider != nil {
 		if library.appLocal {
+			if library.libraryRoute != "" {
+				enrollBaiduOwnedAppLibrary(t, originalState, user, password)
+				moveBaiduAppLibrary(t, dir, "", "spare-")
+			}
 			enrollBaiduOwnedAppLibrary(t, originalState, user, password)
 		} else {
 			enrollBaiduOwnedMountedMedia(t, originalState, library.mount, user, password)
@@ -476,6 +481,23 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 	if pairProvider != nil {
 		if pairProvider.operations.Load() != 0 || denied.Load() != 0 {
 			t.Fatal("initial consent touched provider data")
+		}
+		if library.libraryRoute != "" {
+			for i := 0; i < 2; i++ {
+				var st cloudstorage.BrowserStatus
+				if r := original.call(t, base+"status", nil); r.status != 200 || json.Unmarshal(r.body, &st) != nil || st.BaiduDisconnectRevision == "" {
+					t.Fatal("missing consent")
+				}
+				if r := original.call(t, base+"disconnect", map[string]string{"revision": st.BaiduDisconnectRevision}); r.status != 200 {
+					t.Fatal("consent retirement", r.status)
+				}
+				retiredReview = authorizeFixture(original, callback, retiredReview)
+			}
+			testBaiduAppLibrarySwap(t, original, pairProvider, dir, library.libraryRoute)
+			if exchanges.Load() != 3 || denied.Load() != 0 {
+				t.Fatal("unexpected provider request")
+			}
+			return
 		}
 		if library.reviewImport {
 			defer gateway.Close()

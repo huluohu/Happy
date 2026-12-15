@@ -73,7 +73,7 @@ func (g *Gateway) SnapshotOneDriveFillSource(ctx context.Context, p Principal, i
 // A Baidu scheduler supplies its original admission check. Invoke it only
 // inside the same open volume callback as the read or send authorization;
 // a separate path probe could observe a different mount.
-type baiduUploadPlacementCheck func(MountedFolderMediaReviewScope, error) error
+type baiduUploadPlacementCheck func(MountedFolderMediaReviewScope, BaiduScheduleLibrary, error) error
 
 // An empty folder is a valid no-op during a schedule. Other over-limit
 // snapshots must never result in a partial, undisclosed source selection.
@@ -94,7 +94,7 @@ func (g *Gateway) snapshotCloudFillSource(ctx context.Context, p Principal, id s
 	}
 	err = g.WithEnrolledFolderMedia(ctx, p, func(v *fb.FolderMedia, a fb.Access) error {
 		if check != nil {
-			if e := check(g.PairedFolderMediaScope(a)); e != nil {
+			if e := check(g.BaiduScheduleScope(a)); e != nil {
 				return e
 			}
 		}
@@ -133,7 +133,7 @@ func (g *Gateway) snapshotCloudFillSource(ctx context.Context, p Principal, id s
 			files = append(files, onedrive.FillSourceFile{Name: item.Name, Data: out.Bytes()})
 		}
 		if check != nil {
-			if e := check(g.PairedFolderMediaScope(a)); e != nil {
+			if e := check(g.BaiduScheduleScope(a)); e != nil {
 				return e
 			}
 		}
@@ -172,7 +172,7 @@ func (g *Gateway) verifyCloudFillSource(ctx context.Context, p Principal, proof 
 	}
 	return g.WithEnrolledFolderMedia(ctx, p, func(v *fb.FolderMedia, a fb.Access) error {
 		if check != nil {
-			if e := check(g.PairedFolderMediaScope(a)); e != nil {
+			if e := check(g.BaiduScheduleScope(a)); e != nil {
 				return e
 			}
 		}

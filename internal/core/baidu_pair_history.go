@@ -147,3 +147,47 @@ func (g *Gateway) inspectEnrolledFolderInput(ctx context.Context, p Principal, s
 	}
 	return nil
 }
+
+// BaiduScheduleLibrary is a comparison-only commitment. It survives an
+// uncertain write without retaining the session, lease, or any file bytes.
+type BaiduScheduleLibrary struct {
+	store string
+	pin   [32]byte
+}
+
+// BaiduScheduleScope supplements (never replaces) the native mount proof.
+// Ordinary app libraries all have zero mount scope, even when independently
+// enrolled. Catalog counters are mutable and cannot identify a registration.
+func (g *Gateway) BaiduScheduleScope(access fb.Access) (MountedFolderMediaReviewScope, BaiduScheduleLibrary, error) {
+	scope, err := g.PairedFolderMediaScope(access)
+	if err != nil {
+		return scope, BaiduScheduleLibrary{}, err
+	}
+	a := access.(*enrolledFolderAccess) // authenticated by PairedFolderMediaScope
+	observation := a.FolderObservation()
+	root, ok := baiduPairDirectoryIdentity(a.storage.info)
+	if !ok || observation == "" {
+		return scope, BaiduScheduleLibrary{}, fileError("files_storage_unavailable")
+	}
+	body, err := json.Marshal([]any{"happy:baidu:schedule-library:v1", observation, root, scope})
+	if err != nil {
+		return scope, BaiduScheduleLibrary{}, err
+	}
+	defer clear(body)
+	return scope, BaiduScheduleLibrary{store: a.binding.Store, pin: sha256.Sum256(body)}, nil
+}
+
+// Use the read-only input factory: opening the mutable media store here
+// could recover or cancel an unrelated unfinished local upload.
+func (g *Gateway) MatchesBaiduScheduleLibrary(ctx context.Context, p Principal, want BaiduScheduleLibrary) bool {
+	if want.store == "" {
+		return false
+	}
+	return g.inspectEnrolledFolderInput(ctx, p, want.store, func(_ fb.ReadStorage, a fb.Access, _ ownedFolderRegistration, _ os.FileInfo) error {
+		_, now, err := g.BaiduScheduleScope(a)
+		if err != nil || now != want {
+			return fileError("files_storage_unavailable")
+		}
+		return nil
+	}) == nil
+}

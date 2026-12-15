@@ -20,7 +20,7 @@ func (s *Server) runBaiduScheduledUploadRound(ctx context.Context, j *storageSch
 	}
 	// A new round must never adopt a different volume at the same path.
 	media := j.baiduPairMedia
-	proof, files, err := s.gateway.SnapshotBaiduScheduledUploadSource(ctx, j.owner, j.target.Parent, media.observe)
+	proof, files, err := s.gateway.SnapshotBaiduScheduledUploadSource(ctx, j.owner, j.target.Parent, media.observeBaidu)
 	if err != nil {
 		return out, err
 	}
@@ -44,8 +44,8 @@ func (s *Server) runBaiduScheduledUploadRound(ctx context.Context, j *storageSch
 		if !current() {
 			return cloudstorage.ErrScope
 		}
-		return s.gateway.VerifyBaiduScheduledUploadSource(call, j.owner, proof, func(scope core.MountedFolderMediaReviewScope, refusal error) error {
-			mediaErr = media.observe(scope, refusal)
+		return s.gateway.VerifyBaiduScheduledUploadSource(call, j.owner, proof, func(scope core.MountedFolderMediaReviewScope, library core.BaiduScheduleLibrary, refusal error) error {
+			mediaErr = media.observeBaidu(scope, library, refusal)
 			return mediaErr
 		})
 	})

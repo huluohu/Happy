@@ -153,6 +153,7 @@ type storageScheduleJob struct {
 	baiduPairMedia baiduPairPlacement // private to this run; released with the source
 
 	// Kept after source is cleared; it does not authorize provider access.
+	baiduReceiptLibrary      core.BaiduScheduleLibrary
 	baiduGrantFingerprint    [32]byte
 	baiduPairPresetID        string                               // immutable original preset; empty for an unsaved pair
 	baiduPairReceiptRevision string                               // opaque identity of this job, not an authorization
@@ -208,6 +209,7 @@ var errBaiduPairMedia = errors.New("baidu_pair_media_unavailable")
 type baiduPairPlacement struct {
 	observed bool
 	scope    core.MountedFolderMediaReviewScope
+	library  core.BaiduScheduleLibrary
 }
 
 func (p *baiduPairPlacement) observe(current core.MountedFolderMediaReviewScope, err error) error {
@@ -224,6 +226,20 @@ func (p *baiduPairPlacement) observe(current core.MountedFolderMediaReviewScope,
 	if !p.observed {
 		p.scope, p.observed = current, true
 	}
+	return nil
+}
+
+func (p *baiduPairPlacement) observeBaidu(scope core.MountedFolderMediaReviewScope, library core.BaiduScheduleLibrary, err error) error {
+	if err != nil {
+		return p.observe(scope, err)
+	}
+	if library == (core.BaiduScheduleLibrary{}) || p.observed && p.library != library {
+		return errBaiduPairMedia
+	}
+	if err := p.observe(scope, nil); err != nil {
+		return err
+	}
+	p.library = library
 	return nil
 }
 
@@ -570,7 +586,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				// looking up provider identity. The normal checks below
 				// still verify the preset and recheck the live target.
 				if localErr := s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
-					if err := media.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
+					if err := media.observeBaidu(s.gateway.BaiduScheduleScope(a)); err != nil {
 						return err
 					}
 					_, err := loadCloudBatchTarget(v, a, in.Destination)
@@ -720,7 +736,11 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		var dest, parent string
 		e = s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
-			if isBaiduSchedule(provider) || provider == cloudstorage.Official115Provider {
+			if isBaiduSchedule(provider) {
+				if err := media.observeBaidu(s.gateway.BaiduScheduleScope(a)); err != nil {
+					return err
+				}
+			} else if provider == cloudstorage.Official115Provider {
 				if err := media.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
 					return err
 				}
@@ -832,6 +852,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		if provider == baiduPairSchedule || provider == baiduUploadSchedule {
 			j.baiduPairReceiptAccount = receiptAccount
+			j.baiduReceiptLibrary = media.library
 		}
 		if isBaiduSchedule(provider) || provider == cloudstorage.Official115Provider {
 			j.baiduPairMedia = media
@@ -1245,7 +1266,12 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 		return out, cloudstorage.ErrScope
 	}
 	checkTarget := func(v *fb.FolderMedia, a fb.Access) (fb.FolderListing, error) {
-		if j.provider == "baidu" || j.provider == cloudstorage.Official115Provider {
+		if j.provider == "baidu" {
+			media := j.baiduPairMedia
+			if !media.observed || media.observeBaidu(s.gateway.BaiduScheduleScope(a)) != nil {
+				return fb.FolderListing{}, errBaiduPairMedia
+			}
+		} else if j.provider == cloudstorage.Official115Provider {
 			if err := j.baiduPairMedia.verifyInbound(s.gateway.PairedFolderMediaScope(a)); err != nil {
 				return fb.FolderListing{}, err
 			}

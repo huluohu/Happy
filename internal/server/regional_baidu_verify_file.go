@@ -219,11 +219,11 @@ func (s *Server) baiduReceiptStillCurrent(ctx context.Context, p core.Principal,
 		defer s.storageScheduleMu.Unlock()
 		return s.storageSchedule == j && j.owner.Session == p.Session && j.baiduTerminalCheckName() != ""
 	}
-	if !current() {
+	if !current() || !s.gateway.MatchesBaiduScheduleLibrary(ctx, p, j.baiduReceiptLibrary) {
 		return false
 	}
 	if j.baiduPairPresetID == "" {
-		return ctx.Err() == nil // Explicit jobs do not use a saved preset.
+		return ctx.Err() == nil && current() // Explicit jobs do not use a saved preset.
 	}
 	binding, err := s.gateway.BaiduRecoveryBinding(ctx, p)
 	return err == nil && binding.MatchesPresetID(j.baiduPairPresetID) && ctx.Err() == nil && current()
