@@ -119,7 +119,7 @@ const busy = ref(false),
   tried = ref(false),
   credentialError = ref<{ index: number; field: string } | null>(null),
   composing = ref(false),
-  replacement = ref<FTPService | "new" | null>(null),
+  replacement = ref<FTPService | "new" | "certificates" | null>(null),
   error = ref<FTPMessageKey | null>(null),
   notice = ref<FTPMessageKey | null>(null),
   page = ref(1);
@@ -541,6 +541,7 @@ function retire(old: FTPReview | null, origin: FTPContext | null) {
   ).catch(() => {});
 }
 function invalidate(retireRemote = true) {
+  if (replacement.value === "certificates") replacement.value = null;
   const old = plan.value,
     origin = previewContext;
   generation++;
@@ -658,7 +659,7 @@ async function read() {
     // Replacing the draft discards unsent edits. A refreshed row with
     // the same name and resource is not necessarily the policy selected.
     const pendingLoad = replacement.value;
-    if (pendingLoad && pendingLoad !== "new")
+    if (pendingLoad && typeof pendingLoad !== "string")
       replacement.value = loadCandidate(pendingLoad) ?? null;
     page.value = Math.min(page.value, pages.value);
     fresh.value = true;
@@ -1380,6 +1381,21 @@ function loadCandidate(target: FTPService) {
     ? row
     : undefined;
 }
+function openCertificates(discard = false) {
+  if (held.value || plan.value || composing.value) return;
+  if (discard && replacement.value !== "certificates") return;
+  if (dirty.value && !discard) {
+    replacement.value = "certificates";
+    focusField("ftp-keep");
+    return;
+  }
+  // Never carry an unsaved FTP mutation into the certificate editor.
+  // Use the same local reset as New; no server mutation or receipt reset.
+  if (discard) adopt("new", false);
+  if (dirty.value) return;
+  emit("dirty", false);
+  emit("open-certificates");
+}
 function replace(target: FTPService | "new") {
   if (held.value || plan.value) return;
   if (target !== "new" && !loadCandidate(target)) return;
@@ -1390,7 +1406,7 @@ function replace(target: FTPService | "new") {
   }
   adopt(target);
 }
-function adopt(target: FTPService | "new") {
+function adopt(target: FTPService | "new", focus = true) {
   if (held.value || plan.value) return;
   const selected = target === "new" ? null : loadCandidate(target);
   if (selected === undefined) {
@@ -1418,7 +1434,7 @@ function adopt(target: FTPService | "new") {
   credentialError.value = null;
   error.value = null;
   notice.value = null;
-  focusField("ftp-name");
+  if (focus) focusField("ftp-name");
 }
 watch(
   [
@@ -1530,11 +1546,19 @@ onUnmounted(() => {
       </button>
     </div>
     <section v-if="replacement" class="surface">
-      <p>{{ t("replaceHelp") }}</p>
+      <p>{{ t(replacement === "certificates" ? "discardForCertificates" : "replaceHelp") }}</p>
       <div class="actions">
         <button id="ftp-keep" @click="replacement = null">
           {{ t("keep") }}</button
-        ><button :disabled="held || !!plan" @click="replacement && adopt(replacement)">
+        ><button
+          v-if="replacement === 'certificates'"
+          id="ftp-discard-for-certificates"
+          :disabled="held || !!plan || composing"
+          @click="openCertificates(true)"
+        >
+          {{ t("discardAndOpen") }}
+        </button>
+        <button v-else :disabled="held || !!plan" @click="replacement && adopt(replacement)">
           {{ t("replace") }}
         </button>
       </div>
@@ -1625,7 +1649,14 @@ onUnmounted(() => {
       >
         {{ t(portConflict ? "portConflict" : "budgetHelp") }}
       </p>
-      <button type="button" @click="emit('open-certificates')">
+      <p v-if="!certificates.length && !loaded" id="ftp-first-certificate" role="status">
+        {{ t("firstCertificate") }}
+      </p>
+      <button
+        type="button"
+        :disabled="held || !!plan || composing"
+        @click="openCertificates()"
+      >
         {{ t("openCertificates") }}
       </button>
       <p
