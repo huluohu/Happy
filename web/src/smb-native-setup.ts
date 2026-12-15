@@ -355,3 +355,12 @@ export const smbOfflinePin: Record<Locale, string> = {
   fr: "Enregistrez ce bloc Bash avant l’arrêt. Service arrêté, ne l’exécutez dans le même terminal qu’après création réussie, reçu ci-dessus et vérification indépendante de la copie et des droits. Saisissez la nouvelle empreinte notée lors de la vérification, puis REVIEWED. Après contrôle, seuls deux arguments sont affichés, sans démarrage. Remplacez manuellement les anciens et gardez HTTPS. Sans arguments, arrêtez-vous.",
   eo: "Konservu ĉi tiun Bash-fragmenton antaŭ haltigo. Post halto rulu ĝin en la sama terminalo nur post sukcesa kreado, la supra kvitanco kaj sendependa kontrolo de la kopio kaj rajtoj. Enigu la novan haketon notitan dum kontrolo, poste REVIEWED. Ĝi rekontrolas kaj montras nur du argumentojn sen startigo. Mane anstataŭigu la malnovajn kaj konservu HTTPS. Se mankas argumentoj, haltu.",
 };
+
+export const smbBinaryHelp: Record<Locale, string> = {
+  "zh-Hans": "仅限手动启动的 Linux 版，不适用于托管的 happy.service。先核验便携包或原生程序，在同一 Bash 终端把 HAPPY_BIN 设为该程序的绝对路径（非软链接）。检查和重启均用同一份程序，网页不验证本机程序。",
+  "zh-Hant": "僅限手動啟動的 Linux 版，不適用於託管的 happy.service。先核驗可攜包或原生程式，在同一 Bash 終端將 HAPPY_BIN 設為該程式的絕對路徑（非符號連結）。檢查和重新啟動須用同一程式，網頁不驗證本機程式。",
+  "lzh-Hant": "惟 Linux 手啟者可用，託管之 happy.service 不可。先驗便攜包或本機程式，於同一 Bash 中置 HAPPY_BIN 為其絕對路徑，勿用符號連結。核驗、重啟皆用此本，網頁不驗本機程式。",
+  en: "For manual Linux launches only, not managed happy.service. Verify the portable archive or native binary first. In one Bash session, set HAPPY_BIN to the executable’s absolute path (not a symlink). Use that same binary for checks and restart. This page cannot verify local binaries.",
+  fr: "Lancement Linux manuel uniquement, hors service géré happy.service. Vérifiez l’archive portable ou le binaire natif. Dans une même session Bash, définissez HAPPY_BIN sur le chemin absolu de l’exécutable (sans lien symbolique). Utilisez le même binaire pour les contrôles et le redémarrage. La page ne vérifie pas le binaire local.",
+  eo: "Nur por mana lanĉo en Linukso, ne por administrata happy.service. Kontrolu la porteblan arkivon aŭ la plenumeblan dosieron. En unu seanco de Bash agordu HAPPY_BIN al la absoluta vojo de tiu dosiero (ne simbola ligilo). Uzu ĝin por kontroloj kaj relanĉo. La paĝo ne kontrolas lokajn programojn.",
+};

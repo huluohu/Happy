@@ -23,6 +23,7 @@ import {
   smbListenerCheck,
   smbCandidateCopy,
   smbOfflinePin,
+  smbBinaryHelp,
 } from "./smb-native-setup";
 import { messages } from "./locales";
 import {
@@ -189,6 +190,9 @@ const selectedProfile = computed(() =>
     ? '"${SMB_PROFILE%/*}/' + candidateName.value + '"'
     : '"$SMB_PROFILE"',
 );
+// The operator verifies the file. Never select a different build through PATH.
+const reviewedBinary =
+  '[[ "$HAPPY_BIN" == /* && -f "$HAPPY_BIN" && -x "$HAPPY_BIN" && ! -L "$HAPPY_BIN" ]] && "$HAPPY_BIN"';
 // Saved before shutdown. Take the operator's reviewed digest as input;
 // never substitute a hash of whatever file happens to be present at launch.
 const offlinePin = computed(() => String.raw`(
@@ -212,7 +216,7 @@ const offlinePin = computed(() => String.raw`(
       sha256sum --check --strict --status -
   } &&
   happy_match_pair &&
-  happy_pair=$(happy smb-profile-check --require-dedicated-account-transports \
+  happy_pair=$(${reviewedBinary} smb-profile-check --require-dedicated-account-transports \
     --profile="$happy_copy" --data="$HAPPY_APP_DATA" \
     --management-listen="$HAPPY_HTTPS_LISTEN" \
     --original-profile="$SMB_PROFILE" --original-sha256="$REVIEWED_SHA256" \
@@ -226,7 +230,8 @@ const offlinePin = computed(() => String.raw`(
 const template = computed(() =>
   setup.value?.kind === "edit"
     ? candidateName.value
-      ? 'happy smb-profile-stage-dedicated --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" --reviewed-profile-sha256="$REVIEWED_SHA256" --candidate=' +
+      ? reviewedBinary +
+        ' smb-profile-stage-dedicated --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" --reviewed-profile-sha256="$REVIEWED_SHA256" --candidate=' +
         candidateName.value +
         " --confirm-offline-candidate"
       : ""
@@ -1166,6 +1171,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
         </button>
       </div>
       <template v-if="setup.output">
+        <p data-testid="native-smb-setup-binary">{{ smbBinaryHelp[locale] }}</p>
         <p data-testid="native-smb-setup-prepare">
           {{ setupCopy[setup.kind === "new" ? 7 : 8] }}
         </p>
@@ -1184,7 +1190,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
         </template>
         <p v-else>{{ setupCopy[9] }}</p>
         <code class="technical-wrap" data-testid="native-smb-setup-check"
-          >happy smb-profile-check --require-dedicated-account-transports
+          >{{ reviewedBinary }} smb-profile-check --require-dedicated-account-transports
           --profile={{ selectedProfile }} --data="$HAPPY_APP_DATA"
           --management-listen="$HAPPY_HTTPS_LISTEN"{{
             setup.kind === "edit"
