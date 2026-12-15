@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build handoff for the Happy multi-platform Docker Hub release."""
+import gzip
 import hashlib
 import json
 import os
@@ -9,11 +10,14 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 PART = r"(?:0|[1-9][0-9]{0,3})"
 INDEX = "application/vnd.oci.image.index.v1+json"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+TAR = "application/vnd.oci.image.layer.v1.tar"
+MAX_EXPANDED = 2 << 30  # Both Linux images, including repeated/shared layers.
 
 
 def need(ok, message):
@@ -59,12 +63,42 @@ def skopeo(*args, stdin=b""):
     return result.stdout
 
 
+def verify_layer(archive, entry, layer, remaining):
+    # OCI descriptors hash the transferred bytes. The ordered rootfs DiffIDs
+    # instead hash complete uncompressed tar streams, without extracting files.
+    media = layer["mediaType"]
+    need(media in (TAR, TAR + "+gzip"), "unsupported OCI layer encoding")
+    budget = min(remaining, 768 << 20)
+    need(entry.size <= 768 << 20, "oversized stored layer")
+    wire = hashlib.sha256()
+    with archive.extractfile(entry) as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            wire.update(block)
+    need("sha256:" + wire.hexdigest() == layer["digest"], "layer digest mismatch")
+    if media == TAR:
+        need(entry.size <= budget, "oversized expanded image")
+        return layer["digest"], entry.size
+
+    plain, size = hashlib.sha256(), 0
+    try:
+        with archive.extractfile(entry) as raw, gzip.GzipFile(fileobj=raw, mode="rb") as stream:
+            while block := stream.read(min(1 << 20, budget - size + 1)):
+                size += len(block)
+                need(size <= budget, "oversized expanded image")
+                plain.update(block)
+    except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        raise ValueError("invalid gzip layer") from exc
+    need(size > 0, "empty expanded layer")
+    return "sha256:" + plain.hexdigest(), size
+
+
 def verify(path, env, run=skopeo):
     # BuildKit exports one outer descriptor for our single unnamed OCI image.
     # Do not silently select an entry if another exporter supplies multiple names.
     platforms = {}
     with tarfile.open(path, "r:") as archive:
-        checked_layers = set()
+        checked_layers = {}
+        remaining = MAX_EXPANDED
         members = archive.getmembers()
         need(len({m.name for m in members}) == len(members), "duplicate OCI member")
         outer = archive.getmember("index.json")
@@ -105,15 +139,19 @@ def verify(path, env, run=skopeo):
                  and labels["org.opencontainers.image.revision"] == env["GITHUB_SHA"]
                  and labels["org.opencontainers.image.source"] == "https://github.com/" + env["GITHUB_REPOSITORY"],
                  "image platform, application or revision differs")
-            for layer in manifest["layers"]:
+            root = config["rootfs"]
+            diffs = root["diff_ids"]
+            need(root["type"] == "layers" and isinstance(diffs, list) and isinstance(manifest["layers"], list)
+                 and len(diffs) == len(manifest["layers"]), "invalid OCI layer chain")
+            for layer, expected in zip(manifest["layers"], diffs):
                 entry = blob(layer)
-                if layer["digest"] not in checked_layers:
-                    hasher = hashlib.sha256()
-                    with archive.extractfile(entry) as stream:
-                        for block in iter(lambda: stream.read(1 << 20), b""):
-                            hasher.update(block)
-                    need("sha256:" + hasher.hexdigest() == layer["digest"], "layer digest mismatch")
-                    checked_layers.add(layer["digest"])
+                key = (layer["digest"], layer["mediaType"])
+                if key not in checked_layers:
+                    checked_layers[key] = verify_layer(archive, entry, layer, remaining)
+                actual, size = checked_layers[key]
+                need(actual == expected, "uncompressed layer digest mismatch")
+                remaining -= size
+                need(remaining >= 0, "oversized expanded image")
             platforms[arch] = row["digest"]
     raw = run("inspect", "--raw", "oci-archive:" + str(path))
     need(len(raw) == selected["size"] and sha(raw) == digest, "OCI transport selected a different image")

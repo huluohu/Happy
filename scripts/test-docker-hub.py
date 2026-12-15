@@ -29,13 +29,14 @@ class Release(unittest.TestCase):
         self.calls, self.tags, self.bad = [], [], ""
         self.fixture()
 
-    def fixture(self, arches=("amd64", "arm64"), revision="a"*40, count=1, delta=0):
+    def fixture(self, arches=("amd64", "arm64"), revision="a"*40, count=1, delta=0, layer_case="gzip"):
         self.blobs = {}
         def blob(obj):
             raw = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
             self.blobs[sha(raw)] = raw
             return dict(size=len(raw), digest=sha(raw))
         entries = []
+        common = None
         for arch in arches:
             labels = {"org.opencontainers.image.source":"https://github.com/huluohu/Happy",
                       "org.opencontainers.image.revision":revision, "org.opencontainers.image.version":"v1.2.3"}
@@ -45,10 +46,25 @@ class Release(unittest.TestCase):
                 file = tarfile.TarInfo("platform")
                 file.size = len(arch)
                 layer.addfile(file, io.BytesIO(arch.encode()))
-            packed = blob(gzip.compress(payload.getvalue(), mtime=0))
-            packed["mediaType"] = "application/vnd.oci.image.layer.v1.tar+gzip"
+            raw = payload.getvalue()
+            if layer_case.startswith("shared") and common is not None:
+                raw = common
+            common = raw
+            plain = layer_case == "plain"
+            data = raw if plain else gzip.compress(raw, mtime=0)
+            if layer_case == "truncated" and arch == "arm64":
+                data = data[:-1]
+            packed = blob(data)
+            packed["mediaType"] = "application/vnd.oci.image.layer.v1.tar" + ("" if plain else "+gzip")
+            root = dict(type="layers", diff_ids=[sha(raw)])
+            if arch == "arm64":
+                if layer_case in ("wrong", "shared-wrong"): root["diff_ids"] = [sha(b"wrong")]
+                if layer_case == "missing": root["diff_ids"] = []
+                if layer_case == "extra": root["diff_ids"].append(sha(b"extra"))
+                if layer_case == "unknown": packed["mediaType"] = "application/octet-stream"
+                if layer_case == "shared-type": packed["mediaType"] = "application/vnd.oci.image.layer.v1.tar"
             cfg = blob(dict(**platform, config=dict(Entrypoint=["/usr/local/bin/happy"], Labels=labels),
-                            rootfs=dict(type="layers", diff_ids=[sha(payload.getvalue())])))
+                            rootfs=root))
             cfg["mediaType"] = "application/vnd.oci.image.config.v1+json"
             item = blob(dict(schemaVersion=2, mediaType=hub["MANIFEST"], config=cfg, layers=[packed]))
             entries.append(dict(**item, platform=platform, mediaType=hub["MANIFEST"]))
@@ -201,6 +217,24 @@ class Release(unittest.TestCase):
             self.publish()
         self.assertEqual(self.calls, [])
 
+    def test_both_platforms_require_matching_unpacked_layers_before_transport(self):
+        for case in ("wrong", "shared-wrong", "shared-type", "missing", "extra", "truncated", "unknown"):
+            with self.subTest(case=case):
+                self.fixture(layer_case=case)
+                with self.assertRaises(ValueError):
+                    hub["verify"](self.path, self.env, self.transport)
+                self.assertEqual(self.calls, [])
+
+    def test_plain_and_shared_layers_and_total_limit(self):
+        for case in ("plain", "shared", "gzip"):
+            with self.subTest(case=case):
+                self.fixture(layer_case=case)
+                self.assertEqual(hub["verify"](self.path, self.env, self.transport)[0], sha(self.raw))
+                # Each synthetic tar is exactly 10 KiB. Both references count
+                # against the expansion budget even when sharing a blob.
+                with patch.dict(hub["verify"].__globals__, MAX_EXPANDED=20479), self.assertRaises(ValueError):
+                    hub["verify"](self.path, self.env, self.transport)
+
     def test_outer_descriptor_is_unique_and_matches_transport(self):
         for args in ({"count": 2}, {"count": 0}, {"delta": 1}):
             self.fixture(**args)
@@ -214,6 +248,12 @@ class Release(unittest.TestCase):
     @unittest.skipUnless(shutil.which("skopeo") or os.environ.get("REQUIRE_SKOPEO"),
                          "real Skopeo is required on the release runner")
     def test_real_oci_archive_transport_selects_inner_index(self):
+        for case in ("plain", "gzip"):
+            with self.subTest(case=case):
+                self.fixture(layer_case=case)
+                self.check_offline_copy()
+
+    def check_offline_copy(self):
         digest, pair = hub["verify"](self.path, self.env)
         self.assertEqual(digest, sha(self.raw))
         self.assertNotEqual(digest, sha(self.outer))
@@ -222,7 +262,7 @@ class Release(unittest.TestCase):
         policy = self.path.parent / "policy.json"
         policy.write_text(json.dumps({"default": [{"type": "reject"}], "transports": {
             "oci-archive": {str(self.path.resolve()): [{"type": "insecureAcceptAnything"}]}}}))
-        dest = self.path.parent / "copied"
+        dest = self.path.parent / sha(self.raw)[7:]
         hub["skopeo"]("--policy", str(policy), "copy", "--all", "--preserve-digests",
                       "oci-archive:" + str(self.path), "oci:" + str(dest))
         self.assertEqual(hub["skopeo"]("inspect", "--raw", "oci:" + str(dest)), self.raw)
