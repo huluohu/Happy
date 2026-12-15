@@ -49,14 +49,14 @@ happy_load && printf '已核对本地镜像及配置：%s\n' "$IMAGE_ID"
 
 ## 2. 默认单卷：登记管理员并启动
 
-确认未启用 `happy-storage-template`，准备好[密码策略](password-policy.md#format-and-provenance)文件 `./password-policy.json`。在原终端逐步执行，输入用户名、显示名、密码和完整确认编号。失败请停下核对，勿删卷重试。
+确认未启用 `happy-storage-template`，准备好[密码策略](password-policy.md#format-and-provenance)文件 `./password-policy.json`。生成的覆盖文件已设置 `pull_policy: never`，两次初始化都要使用它。在原终端逐步执行，输入用户名、显示名、密码和完整确认编号。失败请停下核对，勿删卷重试。
 
 ```bash
 [[ ${#happy_compose[@]} -gt 0 ]] &&
 receiver=$(cat docker/receive-private-file.sh) && [[ -n $receiver ]] &&
-"${happy_compose[@]}" run --pull never --rm --no-deps -T --entrypoint /bin/sh happy \
+"${happy_compose[@]}" run --rm --no-deps -T --entrypoint /bin/sh happy \
   -c "$receiver" -- password-policy.json < ./password-policy.json &&
-"${happy_compose[@]}" run --pull never --rm --no-deps -it happy \
+"${happy_compose[@]}" run --rm --no-deps -it happy \
   -data /var/lib/happy -identity-action initialize-interactive \
   -password-policy /var/lib/happy/password-policy.json &&
 "${happy_compose[@]}" up -d --wait --no-build --pull never happy

@@ -179,13 +179,15 @@ def install(reference, arch, project, media, version, private, apply, execute=st
          "--mount", "type=bind,src=" + media + ",dst=/var/lib/happy-storage,readonly",
          "--entrypoint", "/bin/sh", reference, "-c", EMPTY, "--", media_id)
 
+    # Compose run does not universally accept --pull. Recheck the actual
+    # service's pull_policy: never, absence of build and local ID before each run.
     def verify(phase, proof):
         need(model() == expected and inspect() == image, "service_changed")
         guard(phase, proof, image)
 
     def shell(phase, proof, script, *args, data=None):
         verify(phase, proof)
-        argv = [*docker, *compose, "run", "--pull", "never", "--rm", "--no-deps", "-T",
+        argv = [*docker, *compose, "run", "--rm", "--no-deps", "-T",
                 "--entrypoint", "/bin/sh", "happy", "-c", script, "--", *args]
         return subprocess.run(argv, env=env, input=data if data is not None else b"",
                               capture_output=True, timeout=90, check=True).stdout.decode().strip()
@@ -214,7 +216,7 @@ def install(reference, arch, project, media, version, private, apply, execute=st
     verify_policy = 'actual=$(sha256sum < /var/lib/happy/password-policy.json)\ntest "${actual%% *}" = ' + policy_sha
     shell("reconcile", proof, "set -eu\n" + verify_policy + "\n" + checker, "verify-owner", *roots)
     verify("reconcile", proof)
-    subprocess.run([*docker, *compose, "run", "--pull", "never", "--rm", "--no-deps", "-it", "happy",
+    subprocess.run([*docker, *compose, "run", "--rm", "--no-deps", "-it", "happy",
                     "-data", storage["STATE"], "-identity-action", "initialize-interactive",
                     "-password-policy", storage["STATE"] + "/password-policy.json"], env=env, check=True)
     shell("reconcile", proof, checker, "verify-next", *roots)

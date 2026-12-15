@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -124,6 +125,7 @@ class Hub(unittest.TestCase):
 
     def run_flow(self, arch, raw, settings, fault, private):
         events = []
+        run_flags = set()
         for name in ("management-tls.json", "management-ca.pem", "password-policy.json"):
             path = private / name
             path.write_bytes(b"fixture:" + name.encode())
@@ -159,6 +161,7 @@ class Hub(unittest.TestCase):
                 return json.dumps(base + ["https://github.com/huluohu/Happy", "v1.2.3", "c"*40]).encode()
             if op[0] == "run":
                 self.assertIn("type=bind,src=" + MEDIA + ",dst=/var/lib/happy-storage,readonly", op)
+                self.assertEqual(op[op.index("--pull")+1], "never")
                 events.append("disk")
                 if fault == "occupied-disk":
                     raise ValueError("not empty")
@@ -174,7 +177,9 @@ class Hub(unittest.TestCase):
 
         def launch(argv, **kwargs):
             self.assertEqual(argv[:4], ["docker", "--host", LOCAL, "compose"])
-            self.assertEqual(argv[argv.index("--pull")+1], "never")
+            run = argv.index("run")
+            run_flags.add(tuple(argv[run+1:argv.index("happy", run)]))
+            self.assertNotIn("--build", argv)
             self.assertIn("--rm", argv)
             if "-it" in argv:
                 self.assertIn("initialize-interactive", argv)
@@ -221,6 +226,37 @@ class Hub(unittest.TestCase):
                     self.assertNotIn("1:2", events)
                 else:
                     self.assertNotIn("complete", events)
+
+        if fault == "ok":
+            self.check_run_flags(run_flags)
+
+    def check_run_flags(self, variants):
+        # Parse both the TLS/policy import and the interactive enrollment.
+        # --help ends parsing before any Engine interaction; pass no service.
+        self.assertEqual(len(variants), 2)
+        for flags in sorted(variants):
+            with self.subTest(flags=flags):
+                result = subprocess.run([os.environ["HAPPY_COMPOSE_PARSER"], "run", *flags, "--help"],
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
+    def test_offline_run_flags_and_pull_policy(self):
+        guide = (ROOT / "docs/docker-prebuilt.md").read_text()
+        lines = [shlex.split(line.split(" happy ", 1)[0]) for line in guide.splitlines()
+                 if line.startswith('"${happy_compose[@]}" run ')]
+        self.check_run_flags({tuple(line[2:]) for line in lines})
+        service = runpy.run_path(str(ROOT / "docker/local-image-pin.py"))["service"]
+        with tempfile.TemporaryDirectory() as tmp:
+            override = Path(tmp) / "pin.yml"
+            for arch in ("amd64", "arm64"):
+                override.write_bytes(service(ID, arch))
+                raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], "-p", PROJECT,
+                    "-f", str(ROOT / "docker-compose.yml"), "-f", str(override), "config", "--format", "json"],
+                    env={"COMPOSE_DISABLE_ENV_FILE": "1"}, timeout=10)
+                svc = json.loads(raw)["services"]["happy"]
+                self.assertEqual((svc["image"], svc["platform"], svc["pull_policy"]), (ID, "linux/"+arch, "never"))
+                self.assertNotIn("build", svc)
 
 
 if __name__ == "__main__":
