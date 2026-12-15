@@ -811,6 +811,42 @@ Happy 源显示 `Signature check passed.`；部分 opkg 即使某个源签名验
 `/etc/config/happy` 作为配置文件由 opkg 保护，并保留独立状态目录；升级不可直接覆盖
 现场配置、删除卷或重新登记。不涵盖其他 ARM 目标、旧 32 位或第三方固件。
 
+### 在工作站预检 24.10.8 双盘 HTTPS 的 IPK 更新
+
+**停服前**，从已有双盘 HTTPS 安装取得同一时点的 `/usr/lib/opkg/status` 和已提交的
+`/etc/config/happy` 原始字节副本（非 `uci export`）。在设备上另行确认没有未提交更改、
+覆盖层或包管理操作。独立核准两份副本的摘要、原版本、端口和两个 UUID。准备本次目标的
+签名源副本（`Packages.gz`、`Packages.sig` 和确切的 IPK），另行核准公钥、新版号、
+IPK 和其中原生程序各自的 SHA-256。不要从待查目录的自报数值反填。
+
+在获准的新版源码目录下，用 Linux x86-64 普通账号运行。沿用上述独立核验的对应架构
+24.10.8 ImageBuilder 原始 `staging_dir/host`（须包含 opkg、usign 包装器、程序和库），
+以及经核准的 [24.10.8 opkg-key](https://github.com/openwrt/openwrt/blob/v24.10.8/package/system/opkg/files/opkg-key)
+可执行文件。工具和父目录须由可信管理员保护，不从软件源或设备副本加载工具。文件都用规范绝对路径；
+工具和临时目录路径不用空格。临时空间须能容纳目标包的多个副本。
+
+```sh
+python3 -IBS packaging/native/openwrt-procd/check-ipk-upgrade.py \
+  --target "$TARGET" --imagebuilder-host "$VERIFIED_24_10_IMAGEBUILDER_HOST" --opkg-key "$OPKG_KEY" \
+  --old-version "$OLD_PACKAGE_VERSION" --status "$SAVED_STATUS" --status-sha256 "$STATUS_SHA256" \
+  --config "$SAVED_CONFIG" --config-sha256 "$APPROVED_BACKUP_SHA256" --approved-port "$PORT" \
+  --approved-app-uuid "$APPROVED_APP_UUID" --approved-files-uuid "$APPROVED_FILES_UUID" \
+  --feed "$NEW_FEED" --version "$NEW_PACKAGE_VERSION" --ipk-sha256 "$NEW_IPK_SHA256" \
+  --binary-sha256 "$NEW_BINARY_SHA256" --public-key "$OPERATOR_PUBLIC_KEY" \
+  --public-key-sha256 "$APPROVED_KEY_SHA256"
+```
+
+`TARGET` 为 `linux-amd64` 或 `linux-arm64`，版号如 `1.2.3-r0`。仅支持有 Happy 单一
+`Conffiles` 记录（`/etc/config/happy` 和 64 位小写十六进制摘要）、上述六项直接依赖
+已按原名安装、六项标准双盘 HTTPS 配置的副本。程序只在临时根投影这些记录，使用唯一的
+本地签名源，要求 opkg 识别本机配置为已修改、且模拟仅升级 Happy。缺依赖、签名不符、
+同版或降级、输出异常、输入变化均拒绝。若失败，保留原服务并人工核对。
+
+成功 JSON 中 `disabledSha256` 是按下文规则推导的停用副本摘要，不修改现场配置。
+`authorized: false` 表示这不是安装许可。它不证明实际已装包或现场选包、完整依赖冲突、
+空间、挂载、备份或升级后配置一定保留。仍须单独核实现场与副本一致，获准后按维护流程停服、
+核对旧包及冷备份，升级后比对原配置和两块盘，再决定是否启用；不要重新初始化。
+
 ### 升级或恢复前，核对单独留存的旧 IPK
 
 若原始 IPK 已另存或改名，无需把它放回源目录。在 Linux 工作站准备本工具生成的原始单包源
