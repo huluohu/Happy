@@ -692,6 +692,26 @@ esac
                 self.assertIn("strictly newer", r.stderr)
                 self.assertNotIn("capacity", self.log.read_text().splitlines())
 
+    def test_only_producer_versions_reach_capacity_or_solver(self):
+        for arch, machine in (("x86_64", "x86_64"), ("aarch64_generic", "aarch64")):
+            self.arch_config.write_text(arch + "\n")
+            row = self.env["QA_INSTALLED_ROW"].replace("x86_64", arch)
+            for candidate, installed in (("01.0.1-r0", "1.0.0-r0"), ("1.1000000.1-r0", "1.0.0-r0"),
+                                         ("1.0.1-r0", "1.0.00-r0"), ("1.0.1-r0", "1.0.0-r1000000"),
+                                         ("1.0.1-r00", "1.0.0-r0"), ("999999.999999.999999-r999999", "0.0.0-r0")):
+                with self.subTest(arch=arch, candidate=candidate, installed=installed):
+                    self.log.write_text("")
+                    self.after_capacity.unlink(missing_ok=True)
+                    r = self.invoke(QA_SPACE="100000", QA_ARCH=arch, QA_COMPILED_ARCH=machine,
+                                    QA_INSTALLED_ROW=row.replace("1.0.0-r0", installed),
+                                    QA_NEXT_VERSION=candidate)
+                    if installed == "0.0.0-r0":
+                        self.assertEqual(r.returncode, 0, r.stderr)
+                    else:
+                        self.assertEqual((r.returncode, r.stdout), (1, ""))
+                        self.assertNotIn("capacity", self.log.read_text().splitlines())
+                        self.assertNotIn("version", self.log.read_text().splitlines())
+
     def test_unusable_installed_version_fails_closed(self):
         good = self.env["QA_INSTALLED_ROW"]
         for row in ("", good + "\n" + good, good.replace("x86_64", "aarch64_generic"),

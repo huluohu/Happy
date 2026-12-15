@@ -298,6 +298,16 @@ read_installed_version() {
 	'
 }
 installed_version="$(read_installed_version)" || refuse 'cannot identify one supported installed Happy APK version'
+# Both extracted versions already have the X.Y.Z-rN shape. Match the
+# producer's four canonical decimal components before trusting APK ordering.
+printf '%s\n' "$installed_version" "$candidate_version" | awk -F '[.r-]' '
+	{
+		if (NF != 5 || $4 != "") exit 1
+		for (i=1; i<=5; i++)
+			if (length($i)>6 || $i~/^0[0-9]/) exit 1
+	}
+	END { if (NR!=2) exit 1 }
+' || refuse 'installed or candidate version is outside the Happy APK build format'
 ordering="$(apk_local version --test "$installed_version" "$candidate_version")" ||
 	refuse 'cannot compare installed and candidate Happy APK versions'
 [ "$ordering" = '<' ] || refuse 'normal upgrade requires a strictly newer Happy APK'
