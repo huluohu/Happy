@@ -368,11 +368,11 @@ async function requestSMB(
     signal.throwIfAborted();
     if (res.status === 401 || res.status === 403)
       throw Error("smb_native_forbidden");
-    if (res.status === 404) throw Error("smb_native_not_enabled");
     const raw = res.headers.get("Content-Length") ?? "";
     if (
       res.redirected ||
       (res.status !== 200 &&
+        res.status !== 404 &&
         !(res.status === 409 && route === "smb-local/retire/execute") &&
         !(
           res.status === 202 &&
@@ -405,6 +405,22 @@ async function requestSMB(
       reader.releaseLock();
     }
     if (used !== exact.length) throw unusable();
+    // Only the route's exact fileServerProblem response establishes absence.
+    // A proxy 404 after submission must not discard a pending account receipt.
+    if (res.status === 404) {
+      const code =
+        route === "smb-local/status"
+          ? "smb_native_not_enabled"
+          : "smb_retirement_unavailable";
+      const expected = new TextEncoder().encode(JSON.stringify({ code }));
+      if (
+        res.headers.get("Cache-Control") !== "no-store" ||
+        expected.length !== used ||
+        !expected.every((byte, i) => exact[i] === byte)
+      )
+        throw unusable();
+      throw Error("smb_native_not_enabled");
+    }
     return {
       code: res.status,
       data: parseFileJSON(
