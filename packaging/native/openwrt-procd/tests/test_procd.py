@@ -360,6 +360,59 @@ fi
 
 
 class ProcdContract(unittest.TestCase):
+    def test_stock_start_does_not_replace_incumbent_when_unadmitted(self):
+        # rc.common is identical on 24.10.8 and 25.12.6 (abf72ea3).
+        # Both procd versions flush unmentioned instances on an empty set.
+        # No router is used: only the final ubus write is modeled.
+        shell = SCRIPT.read_text() + r"""
+initscript=/etc/init.d/happy
+incumbent=yes
+happy_service_context() {
+    enabled=1 port=16666 storage=overlay management_transport=http
+    data=/etc/happy/state files_uuid= happy_plan=plan
+    case "$CASE" in
+        denied) return 1 ;;
+        disabled) enabled=0 ;;
+    esac
+}
+happy_timeout() { return 0; }
+procd_open_service() { :; }
+procd_open_instance() { instance=1; }
+procd_set_param() { :; }
+procd_close_instance() { :; }
+procd_close_service() {
+    [ "$1" = set ] || return 1
+    if [ -z "$instance" ]; then incumbent=no; fi
+    printf 'set incumbent:%s new:%s\n' "$incumbent" "${instance:-0}"
+}
+service_started() { [ "$happy_start" != refused ]; }
+rc_procd() {
+    local method="set"
+    [ -n "$2" ] && method="add"
+    procd_open_service "$(basename ${basescript:-$initscript})" "$initscript"
+    "$@"
+    procd_close_service "$method"
+}
+start() {
+    rc_procd start_service "$@"
+    if eval "type service_started" 2>/dev/null >/dev/null; then
+        service_started
+    fi
+}
+"$ENTRY"
+"""
+        for entry in ("start", "boot"):
+            for scenario, expected_status, expected_write in (
+                ("valid", 0, "set incumbent:yes new:1\n"),
+                ("disabled", 0, ""),
+                ("denied", 1, ""),
+            ):
+                with self.subTest(entry=entry, scenario=scenario):
+                    run = subprocess.run(["sh", "-c", shell],
+                                         env={**os.environ, "ENTRY": entry, "CASE": scenario},
+                                         capture_output=True, text=True)
+                    self.assertEqual((run.returncode, run.stdout), (expected_status, expected_write), run.stderr)
+
     def test_explicit_split_https_start_preserves_the_approved_layout(self):
         files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
         args = (UUID.upper(), files, "17007")

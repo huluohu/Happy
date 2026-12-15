@@ -386,9 +386,8 @@ happy_split_receipt() (
 	happy_split_identity "${pid%% *}" "$2" && echo "$token"
 )
 
-# Stock rc.common sends even empty start requests.
 boot() {
-	procd_open_service happy "$initscript" && start_service || return 1
+	procd_open_service happy "$initscript" && happy_stage || return 1
 	[ "$happy_start" = disabled ] || { procd_close_service set && service_started; }
 }
 
@@ -407,7 +406,7 @@ happy_split_launch() {
 		return
 	}
 	happy_attempt=$(cat /proc/sys/kernel/random/uuid) && happy_valid_uuid "$happy_attempt" || return 1
-	procd_open_service happy "$initscript" && start_service &&
+	procd_open_service happy "$initscript" && happy_stage &&
 		happy_split_lock && happy_split_clear || return 1
 	[ "$(happy_service_context && echo "$happy_plan")" = "$happy_restart" ] && [ -n "$happy_restart" ] ||
 		{ h_err 'plan changed; no start sent'; return; }
@@ -505,7 +504,6 @@ happy_service_context() {
 			h_err 'user-files disk unavailable'
 			return
 		}
-		# Pin roots, not their changing contents.
 		dirs=$(stat -c '%d:%i:%f' "$data" /mnt/happy-user-files/private-files-v1) || return 1
 		case "$dirs" in *:41c0'
 '*:41c0) ;; *) return 1 ;; esac
@@ -564,7 +562,13 @@ service_started() {
 	return
 }
 
+# rc.common ignores $?.
 start_service() {
+	happy_stage || exit 1
+	[ "$happy_start" != disabled ] || exit 0
+}
+
+happy_stage() {
 	local enabled port storage data mount_uuid management_transport files_uuid app_mount files_mount
 	happy_start=refused
 	happy_service_context || return 1
