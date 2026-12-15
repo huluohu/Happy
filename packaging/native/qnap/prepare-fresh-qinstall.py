@@ -396,12 +396,8 @@ $CMD_RM -fr "$SYS_QPKG_DIR"
 """
 # No second recursive pass after the original package root is gone.
 CHECKED_TREE_CLEANUP = rb"""happy_qdk_removal_ready || exit 1
-if which rsync >/dev/null 2>&1; then
-    $CMD_MKDIR -p /tmp/qpkg_blankdir || exit 1
-    happy_qdk_removal_ready || exit 1
-    rsync -a --delete /tmp/qpkg_blankdir "$SYS_QPKG_DIR" || exit 1
-fi
-happy_qdk_removal_ready || exit 1
+# Only remove the original checked tree. No shared scratch directory, copy,
+# or preliminary recursive pass is needed for a fresh-only package.
 $CMD_RM -fr "$SYS_QPKG_DIR" || exit 1
 """
 

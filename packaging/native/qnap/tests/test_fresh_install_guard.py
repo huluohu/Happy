@@ -229,6 +229,35 @@ echo "\${cleanup_marker:-cleanup}"
 EOF
 """
 
+    def test_checked_package_cleanup_never_uses_shared_scratch_or_copies_files(self):
+        spec = importlib.util.spec_from_file_location("guard_gen", QNAP/"prepare-fresh-qinstall.py")
+        gen = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gen)
+        installed = "/owned-test/verified package/Happy"
+        stub = r"""
+happy_qdk_removal_ready() { [ "$APPROVED" = yes ]; }
+which() { [ "$1" = rsync ]; }
+mkdir_stub() { printf '%s\n' 'unexpected scratch'; return 51; }
+rsync() { printf '%s\n' 'unexpected rsync'; return 52; }
+remove_stub() {
+    printf '%s|%s\n' "$1" "$2"
+    [ "$#" = 2 ] && [ "$1" = -fr ] && [ "$2" = "$SYS_QPKG_DIR" ] && [ "$RM_OK" = yes ]
+}
+CMD_MKDIR=mkdir_stub
+CMD_RM=remove_stub
+"""
+        for approved, ok, code, expected in (
+                ("yes", "yes", 0, "-fr|"+installed+"\n"),
+                ("no", "yes", 1, ""),
+                ("yes", "no", 1, "-fr|"+installed+"\n")):
+            with self.subTest(approved=approved, ok=ok):
+                result = subprocess.run(
+                    ["/bin/sh", "-ec", stub + gen.CHECKED_TREE_CLEANUP.decode("ascii")],
+                    env=dict(APPROVED=approved, RM_OK=ok, SYS_QPKG_DIR=installed),
+                    capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(result.stdout, expected.encode("ascii"))
+
     def test_generated_callbacks_gate_cleanup(self):
         spec = importlib.util.spec_from_file_location("guard_gen", QNAP/"prepare-fresh-qinstall.py")
         gen = importlib.util.module_from_spec(spec)
