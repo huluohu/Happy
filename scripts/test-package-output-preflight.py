@@ -274,8 +274,19 @@ exec(sys.stdin.read())
             self.assertFalse(self.marker.exists())
             self.assertEqual(path.read_bytes(), b"occupied")
             path.unlink()
+        # ARM64 is a valid independent mode; the occupied ARM64 archive,
+        # rather than argument parsing, must reject this particular request.
+        arm64_args = ("--linux-arm64", "fixture")
+        version, mode = build.package_selection(list(arm64_args))
+        self.assertEqual(version, "fixture")
+        self.assertEqual(mode, {"linux_only": False, "amd64_only": False, "arm64_only": True})
+        result = self.invoke(*arm64_args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"Package artifact name already occupied: bin/packages/{LINUX[1]}", result.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual((self.packages / LINUX[1]).read_bytes(), b"unrelated")
         for args in (("--linux-amd64",), ("--linux-amd64", "--linux-only"),
-                     ("--linux-amd64", "fixture", "extra"), ("--linux-arm64", "fixture")):
+                     ("--linux-amd64", "fixture", "extra"), ("--linux-arm64", "--linux-amd64")):
             self.assertNotEqual(self.invoke(*args).returncode, 0)
             self.assertFalse(self.marker.exists())
             with self.assertRaises(ValueError):
@@ -321,6 +332,17 @@ class LinuxPackageRoster(unittest.TestCase):
             (self.packages / name).write_bytes(name.encode())
         self.linux_sums = self.packages / "SHA256SUMS.linux"
 
+    def prepare_product_frontend(self):
+        # The real product recorder verifies the embedded Vite inputs even
+        # when this fixture replaces the compiler and metadata readback.
+        dist = self.root / "web/dist"
+        (dist / "assets").mkdir(parents=True)
+        (dist / "index.html").write_bytes(
+            b'<script type="module" src="/assets/app.js"></script>'
+            b'<link rel="stylesheet" href="/assets/app.css"><div id="app"></div>')
+        (dist / "assets/app.js").write_bytes(b"export {};\n")
+        (dist / "assets/app.css").write_bytes(b"#app{display:block}\n")
+
     def test_amd64_only_operator_checks_exact_native_and_portable_pair(self):
         build.write_checksums(self.root, "fixture", linux_only=True)
         previous = self.linux_sums.read_bytes()
@@ -342,7 +364,8 @@ class LinuxPackageRoster(unittest.TestCase):
             verify.main()
             check.assert_called_once_with(self.root, "fixture", "amd64", source,
                                           {"happy": hashlib.sha256(LINUX[0].encode()).hexdigest()},
-                                          hashlib.sha256(LINUX[2].encode()).hexdigest())
+                                          hashlib.sha256(LINUX[2].encode()).hexdigest(),
+                                          web_pins=set())
             with patch.object(sys, "argv", ["verify-packages.py", "--linux-only", "fixture"]), \
                     self.assertRaises(ValueError):
                 verify.main()
@@ -354,6 +377,7 @@ class LinuxPackageRoster(unittest.TestCase):
             build.archive_names("fixture", linux_only=True, amd64_only=True)
 
     def test_native_evidence_replacement_during_metadata_readback(self):
+        self.prepare_product_frontend()
         source = dict(sourceCommit="1" * 40, sourceTree="2" * 40, sourceDateEpoch=123)
         metadata = ("go-fixture", {})
         for arch in ("amd64", "arm64"):
@@ -390,6 +414,7 @@ class LinuxPackageRoster(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), other)
 
     def test_amd64_only_keeps_real_program_records_without_an_arm_build(self):
+        self.prepare_product_frontend()
         version = "fixture"
         source = dict(sourceCommit="1" * 40, sourceTree="2" * 40, sourceDateEpoch=123)
         product = self.packages / "happy-fixture-linux-amd64/happy"
