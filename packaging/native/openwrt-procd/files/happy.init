@@ -316,7 +316,6 @@ happy_layout() {
 	happy_service_context plan "$want"
 }
 
-# procd_lock only logs flock failure. Verify the stock lock fd.
 happy_split_lock() {
 	local lock=/var/lock/procd_happy.lock ref
 	[ -f "$lock" ] && [ ! -L "$lock" ] && flock -n 1000 &&
@@ -347,7 +346,7 @@ happy_split_identity() (
 	[ "$(stat -c '%d:%i' "$proc")" = "$stamp" ] && echo "$1 $stamp $tick"
 )
 
-# Stock 24.10.8 / 25.12.6 instance_dump only. Prior IDs may be absent.
+# Stock instance_dump.
 happy_split_receipt() (
 	local reply pid token
 	reply=$(happy_split_query) && [ "${#reply}" -le 32768 ] || exit 1
@@ -401,11 +400,10 @@ start_split_https() {
 happy_split_launch() {
 	local happy_attempt before
 	happy_timeout && happy_split_lock && happy_split_clear || {
-		h_err 'cannot confirm an empty locked procd service; no start sent'
+		h_err 'procd not empty/locked; no start sent'
 		return
 	}
 	happy_attempt=$(cat /proc/sys/kernel/random/uuid) && happy_valid_uuid "$happy_attempt" || return 1
-	# rc.common start closes even rejected requests. Never submit those.
 	procd_open_service happy "$initscript" && start_service &&
 		happy_split_lock && happy_split_clear || return 1
 	[ "$(happy_service_context && echo "$happy_plan")" = "$happy_restart" ] && [ -n "$happy_restart" ] ||
@@ -453,7 +451,7 @@ happy_service_context() {
 	[ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || {
 		h_err 'invalid port'; return
 	}
-	local view need
+	local view need dirs=
 	mount_uuid= files_uuid= app_mount= files_mount=
 	config_get storage main storage overlay
 	config_get files_uuid main user_files_uuid ''
@@ -475,7 +473,7 @@ happy_service_context() {
 	fi
 	config_get management_transport main management_transport http
 	view="$(happy_split_uci "${1:-1}" "$port:$management_transport")" || {
-		h_err 'cannot verify UCI activation, endpoint or storage; check pending edits'
+		h_err 'invalid UCI plan; check pending edits'
 		return
 	}
 	[ "$view" = "$need" ] || {
@@ -504,13 +502,17 @@ happy_service_context() {
 			h_err 'separate user-files disk unavailable'
 			return
 		}
+		# Pin roots, not their changing contents.
+		dirs=$(stat -c '%d:%i:%f' "$data" /mnt/happy-user-files/private-files-v1) || return 1
+		case "$dirs" in *:41c0'
+'*:41c0) ;; *) return 1 ;; esac
 	fi
 	case "$management_transport" in
 		http) ;;
 		https) happy_https_custody "$data" || { h_err 'private HTTPS inputs are missing or unsafe'; return; } ;;
 		*) h_err 'management_transport must be http or https'; return ;;
 	esac
-	happy_plan="$(printf %s "$enabled|$port|$management_transport|$storage|$data|$mount_uuid|$files_uuid|$app_mount|$files_mount" | sha256sum)" || return 1
+	happy_plan="$(printf %s "$enabled|$port|$management_transport|$storage|$data|$mount_uuid|$files_uuid|$app_mount|$files_mount${dirs:+|$dirs}" | sha256sum)" || return 1
 	happy_plan=${happy_plan%% *}
 	[ "${#happy_plan}" = 64 ]
 }

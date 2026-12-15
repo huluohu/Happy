@@ -13,6 +13,12 @@ SCRIPT = Path(__file__).resolve().parents[1] / "files" / "happy.init"
 def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0", split_projection=None, typed_activation="1", plan_drift="", health_mode="", expected_checks=None, args=()):
     shell = r"""
 . "$1"
+stat() {
+    if [ "$*" = '-c %d:%i:%f /mnt/happy-data/state /mnt/happy-user-files/private-files-v1' ]; then
+        [ ! -f "$TEST_CHANGE" ] || [ "$TEST_HEALTH_MODE" != late-stat-failure ] || return 1
+        /usr/bin/stat -c '%d:%i:%f' "${TEST_CHANGE%/*}/state" "${TEST_CHANGE%/*}/library"
+    else command stat "$@"; fi
+}
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
 happy_split_uci() {
     if [ "$1" = disabled ]; then
@@ -156,6 +162,15 @@ timeout() {
     if [ "$*" = '-k 1 3 ubus call service list {"name":"happy"}' ]; then
         case "$phase:$TEST_HEALTH_MODE" in
             prepared:late-config-change|prepared:late-files-change)
+                : >"$TEST_CHANGE"; echo '{}'; return;;
+            prepared:late-app-dir|prepared:late-media-dir|prepared:late-media-alias|prepared:late-stat-failure|prepared:late-state-write)
+                d=${TEST_CHANGE%/*}
+                case "$TEST_HEALTH_MODE" in
+                    late-app-dir) mv "$d/state" "$d/original"; mkdir -m700 "$d/state";;
+                    late-media-dir) mv "$d/library" "$d/original"; mkdir -m700 "$d/library";;
+                    late-media-alias) mv "$d/library" "$d/original"; ln -s "$d/original" "$d/library";;
+                    late-state-write) printf '{}' >"$d/temp"; mv "$d/temp" "$d/state/state.json";;
+                esac
                 : >"$TEST_CHANGE"; echo '{}'; return;;
             before:prior-running|prepared:late-prior) echo '{"happy":{"instances":{"instance1":{"running":true}}}}'; return;;
             before:stopped) echo '{"happy":{"instances":{}}}'; return;;
@@ -312,6 +327,9 @@ fi
 "$TEST_ACTION" "$@"
 """
     with tempfile.TemporaryDirectory() as d:
+        (Path(d)/"state").mkdir(mode=0o700)
+        (Path(d)/"library").mkdir(mode=0o700)
+        (Path(d)/"state/state.json").write_text("previous")
         return subprocess.run(
             ["sh", "-c", shell, "scope-test", str(SCRIPT), *args],
             env={**os.environ, "TEST_CHANGE": str(Path(d)/"changed"), "TEST_HEALTH_MODE": health_mode, "TEST_EXPECTED_CHECKS": "" if expected_checks is None else str(expected_checks), "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
@@ -396,6 +414,17 @@ class ProcdContract(unittest.TestCase):
                     self.assertEqual(got.stdout.splitlines().count("stop"), int(action == "restart"))
                     self.assertEqual(got.stdout.splitlines().count("submit"), int(not change))
                     self.assertEqual(got.returncode, int(bool(change)), got.stderr)
+
+    def test_request_keeps_split_roots_but_allows_atomic_writes(self):
+        files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        for action, args in (("start_split_https", (UUID, files, "17007")), ("restart", ())):
+            for mode in ("late-app-dir", "late-media-dir", "late-media-alias", "late-stat-failure", "late-state-write"):
+                with self.subTest(action=action, mode=mode):
+                    got = invoke("1", "17007", storage="mounted", transport="https", files_uuid=files,
+                                 action=action, args=args, health_mode=mode)
+                    want = mode == "late-state-write"
+                    self.assertEqual(got.stdout.splitlines().count("submit"), int(want))
+                    self.assertEqual(got.returncode, int(not want), got.stderr)
 
     def test_split_process_identity_includes_start_tick_and_executable(self):
         with tempfile.TemporaryDirectory() as work:
@@ -705,7 +734,7 @@ restart
             (root / "program").touch()
             (root / "program").chmod(0o755)
             state = root / "state"
-            state.mkdir()
+            state.mkdir(mode=0o700)
             for name in ("state.json", "password-policy.json", "state.json.identity-required"):
                 path = state / name
                 path.write_bytes(b"happy-identity-required-v1\n" if name.endswith("required") else b"{}")
