@@ -14,7 +14,7 @@ PROFILES = (("linux-amd64", "x86/64", "x86_64", "x86_64"),
 
 
 class InstalledIPK(unittest.TestCase):
-    def check(self, profile, fault="", layout="", init_size=0, firmware=False):
+    def check(self, profile, fault="", layout="", init_size=0, firmware=False, accept=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         target, board, arch, machine = profile
 
@@ -148,6 +148,11 @@ exit {1 if fault == "pending" else 0}
             argv[2] = "../arbitrary"
         elif fault == "bad-version":
             argv[1] = "1.2.3-r4\n"
+        for name in ("etc/config/happy-opkg", "etc/init.d/happy-opkg"):
+            if fault == name:
+                put(name, b"private-value-pending")
+            if fault == name+"-dangling":
+                (root/name).symlink_to(root/"missing")
         if firmware:
             for name in FILES:
                 if fault != name:
@@ -218,6 +223,7 @@ timeout() {
             final-elf) printf changed >"$FIXTURE/usr/sbin/happy";;
             final-manager) printf changed >"$FIXTURE/usr/lib/opkg/status";;
             final-fstab) printf changed >"$FIXTURE/etc/config/fstab";;
+            final-opkg) : >"$FIXTURE/etc/config/happy-opkg";;
             final-config) printf changed >"$FIXTURE/etc/config/happy";;
         esac
     fi
@@ -236,7 +242,7 @@ sleep() {
         got = subprocess.run(["/bin/sh", "-c", script, "fixture", *argv], capture_output=True,
                              env={"FIXTURE": str(root), "MACHINE": machine, "FAULT": fault}, timeout=8)
         self.assertNotIn(b"private-value", got.stdout + got.stderr)
-        success = not fault or fault == "empty-parents"
+        success = not fault or fault == "empty-parents" or accept
         if success or fault.startswith("final-"):
             self.assertEqual(trace.read_bytes(), b"qq")
         if not success:
@@ -303,3 +309,15 @@ sleep() {
                       "kernel", "release", "unknown", "registered", *FILES):
             with self.subTest(fault=fault):
                 self.check(PROFILES[0], fault, firmware=True)
+
+
+    def test_disabled_https_refuses_unresolved_stock_opkg_merge(self):
+        for profile in PROFILES:
+            self.check(profile, layout="split")
+            # Raw installed-package byte checks are not config checks.
+            self.check(profile, "etc/config/happy-opkg", accept=True)
+            for fault in ("etc/config/happy-opkg", "etc/init.d/happy-opkg",
+                          "etc/config/happy-opkg-dangling", "etc/init.d/happy-opkg-dangling",
+                          "final-opkg"):
+                with self.subTest(profile=profile, fault=fault):
+                    self.check(profile, fault, "split")

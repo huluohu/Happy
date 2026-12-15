@@ -265,7 +265,7 @@ ipk_check() (
 	code=$(dd if=./check-installed-ipk.sh bs=16385 count=1 2>/dev/null && echo .) || exit 1
 	code=${code%.}
 	hash=$(printf %s "$code" | sha256sum) || exit 1
-	[ "${hash%% *}" = 9a44527726586b6996489c9a66c91eb72b2513c9f66e4e03a2434e9902e7d4d4 ] &&
+	[ "${hash%% *}" = 7a4a601fa168492587c474c23c9d17330db170c5ca8bca5c6a75a89a18f597bb ] &&
 		sh -c "$code" ipk "$ipk" "$ver" "$elf" "$init" "$reader" "$manifest" >/dev/null
 )
 

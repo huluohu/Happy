@@ -244,6 +244,12 @@ disabled_view() (
     [ "${c##*:}" -gt 0 ] && [ "${c##*:}" -le 1024 ] && [ "${h##*:}" -le 8192 ] || exit 1
     exec 3<"$config" 4<"$helper"
     stable() {
+        # Stock opkg preserves the local conffile and parks a differing
+        # candidate alongside it. Do not inspect or dismiss that conflict.
+        if ! absent "$config-opkg" || ! absent "${base}etc/init.d/happy-opkg"; then
+            printf '%s\n' 'Unresolved Happy opkg conflict; keep the service disabled.' >&2
+            return 1
+        fi
         [ "$(stat -Lc "$fmt" /proc/self/fd/3)" = "$c" ] && [ "$(stat -Lc "$fmt" /proc/self/fd/4)" = "$h" ] &&
             [ "$(stat -c "$fmt" "$config")" = "$c" ] && [ "$(stat -c "$fmt" "$helper")" = "$h" ]
     }
