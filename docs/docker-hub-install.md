@@ -7,7 +7,7 @@
 - 从可信发布记录复制完整版本号和 **Docker Hub 双架构索引引用**，格式为 `docker.io/命名空间/仓库@sha256:64位小写十六进制`。没有已核准的索引请停止，不用版本标签、单架构摘要或本机 ID 代替。
 - 选一个未使用的 Compose 项目名。应用配置和账号保存在 `<项目名>_happy_data` 卷；用户文件另挂已有的**空目录**，属主 `10001:10001`、权限 `0700`。运行安装命令的账号必须能检查该目录；不放宽权限，不复用旧数据目录。
 - 在项目和文件盘以外准备自己的私有目录（`0700`），内放三个 `0600` 普通文件：[management-tls.json](native-management-https.md)（证书包含 `localhost` 和匹配私钥）、`management-ca.pem`（可信 CA）、[password-policy.json](password-policy.md#format-and-provenance)（密码策略，不是管理员密码）。
-- 在本机终端选用标准本地 Docker 套接字，勿设置 `DOCKER_HOST`、`DOCKER_CONTEXT` 或 `DOCKER_CONFIG`。安装期间独占项目和挂载目录。
+- 在本机终端选用标准本地 Docker 套接字，勿设置 `DOCKER_HOST`、`DOCKER_CONTEXT` 或 `DOCKER_CONFIG`。安装期间独占项目和挂载目录。固定管理端口是 `127.0.0.1:16666`，首装前须可用；核对不会保留该端口。
 
 ## 核对并安装
 

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import socket
 import stat
 import subprocess
 import sys
@@ -66,6 +67,20 @@ def empty_media(media):
                  and storage["host_identity"](media) == expected, "media_not_empty_or_changed")
     finally:
         os.close(fd)
+
+
+class ManagementPortUnavailable(ValueError):
+    pass
+
+
+def check_management_port(port=16666):
+    # Observe the same IPv4 loopback port as the rendered service. Do not
+    # listen, connect to the current occupant, or keep a reservation.
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", port))
+    except OSError as error:
+        raise ManagementPortUnavailable("local management port unavailable") from error
 
 
 def verify_index(raw, digest):
@@ -210,8 +225,9 @@ def install(reference, arch, project, media, version, private, apply, execute=st
 
     unused()
     expected = model()
+    check_management_port()
     if not apply:
-        print("Fresh project and split configuration checked; no image pulled or files imported.")
+        print("Fresh project, split configuration and local management port checked; no image pulled or files imported.")
         return
 
     need(sys.stdin.isatty() and sys.stdout.isatty(), "local_terminal_required")
@@ -226,6 +242,7 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                       timeout=120), index)
     unused()
     need(guard("probe", "") == plan, "plan_changed")
+    check_management_port()
     call("image", "pull", "--platform", "linux/" + arch, reference, timeout=900)
     need(guard("probe", "") == plan, "plan_changed")
 
@@ -301,6 +318,9 @@ def main():
     try:
         install(args.image, args.arch, args.project, args.storage_dir, args.version, args.private_dir, args.apply,
                 check_owner_status=args.check_owner_status)
+    except ManagementPortUnavailable:
+        sys.exit("Local management port 127.0.0.1:16666 is unavailable. Free the port before starting "
+                 "a fresh installation. Keep any existing volumes and original receipt.")
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, subprocess.SubprocessError):
         sys.exit("Setup or local account mode not confirmed. The service may be running. "
                  "Verify the approved image, local Engine, project and both directories. "

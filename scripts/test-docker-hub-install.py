@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import shlex
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -71,6 +72,78 @@ class Hub(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     app["empty_media"](tmp)
                 self.assertEqual(old.read_bytes(), b"untouched")
+
+    def test_management_port_rejects_occupancy_and_releases_probe(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            port = occupied.getsockname()[1]
+            with self.assertRaisesRegex(ValueError, "management port"):
+                app["check_management_port"](port)
+        app["check_management_port"](port)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as released:
+            released.bind(("127.0.0.1", port))
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_management_port_guard_precedes_pull_and_any_initialization(self):
+        for apply, second_check in ((False, False), (True, False), (True, True)):
+            seen = []
+            probes = 0
+
+            def port():
+                nonlocal probes
+                probes += 1
+                if not second_check or probes == 2:
+                    raise ValueError("management port unavailable")
+
+            def execute(argv, env, timeout):
+                operation = argv[3:]
+                if operation[:2] in (["network", "ls"], ["volume", "ls"]):
+                    return b""
+                if operation[-3:] == ["config", "--format", "json"]:
+                    return b"{}"
+                if operation[:1] == ["buildx"]:
+                    seen.append("read-index")
+                    return PAYLOAD
+                self.fail(("unexpected Docker action before port admission", operation))
+
+            docker = ["docker", "--host", LOCAL]
+            with self.subTest(apply=apply, second_check=second_check):
+                with patch.dict(app["install"].__globals__, {"empty_media": lambda _path: None,
+                                                                "check_management_port": port,
+                                                                "render": lambda *_a: None,
+                                                                "private_file": lambda *_a: b"fixture"}), \
+                        patch.dict(app["storage"], {"docker_connection": lambda _execute: (docker, {})}), \
+                        patch.dict(app["fresh"], {"verify": lambda *_a, **_kw: LOCAL}), \
+                        patch.dict(app["ca"], {"inputs": lambda *_a: "a"*64 + " " + "b"*64}), \
+                        patch.object(Path, "read_text", return_value="owned fixture"), \
+                        patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                        self.assertRaisesRegex(ValueError, "management port unavailable"):
+                    app["install"](IMAGE, "amd64", PROJECT, MEDIA, "v1.2.3", Path("/private"), apply, execute)
+                self.assertEqual(seen, ["read-index"] if second_check else [])
+                self.assertEqual(probes, 2 if second_check else 1)
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_readback_does_not_probe_its_own_published_port(self):
+        docker = ["docker", "--host", LOCAL]
+        calls = []
+
+        def execute(argv, _env, _timeout):
+            calls.append(argv)
+            self.assertEqual(argv[:5], docker + ["image", "inspect"])
+            return json.dumps([ID, [IMAGE], "10001:10001", "linux", "amd64", ["/usr/local/bin/happy"],
+                               "https://github.com/huluohu/Happy", "v1.2.3", "c"*40]).encode()
+
+        def port():
+            self.fail("a recovery readback must not require a free port")
+
+        with patch.dict(app["install"].__globals__, {"check_management_port": port}), \
+                patch.dict(app["storage"], {"docker_connection": lambda _execute: (docker, {})}), \
+                patch.dict(app["ca"], {"inputs": lambda *_a: "a"*64 + " " + "b"*64,
+                                        "snapshot": lambda *_a: None}), \
+                self.assertRaisesRegex(ValueError, "initial_receipt_missing"):
+            app["install"](IMAGE, "amd64", PROJECT, MEDIA, "v1.2.3", Path("/private"), False,
+                           execute, check_owner_status=True)
+        self.assertEqual(len(calls), 1)
 
     def test_image_binding(self):
         row = [ID, [IMAGE[10:]], "10001:10001", "linux", "amd64", ["/usr/local/bin/happy"],
@@ -293,7 +366,10 @@ class Hub(unittest.TestCase):
             if fault == "host-not-empty":
                 raise ValueError("occupied")
 
-        with patch.dict(app["install"].__globals__, {"empty_media": empty}), \
+        def port():
+            self.assertFalse(checking, "status readback must accept its already occupied management port")
+
+        with patch.dict(app["install"].__globals__, {"empty_media": empty, "check_management_port": port}), \
                 patch.dict(os.environ, {}, clear=True), patch("sys.stdin.isatty", return_value=True), \
                 patch("sys.stdout.isatty", return_value=True), patch("subprocess.run", launch), \
                 patch.dict(app["storage"]["check_owner_status"].__globals__, {"host_identity": lambda path: (1, 2)}), \
