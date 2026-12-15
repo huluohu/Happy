@@ -1,4 +1,4 @@
-//go:build linux && happy_managed_stcp_owner
+//go:build linux && !happy_managed_stcp_helper
 
 package frpingress
 
@@ -84,6 +84,19 @@ func TestManagedPrepareSealsOnlyReviewedTargetWithoutStarting(t *testing.T) {
 	invoke := func(session string, in STCPPrepareRequest) STCPPrepareResult {
 		return m.Prepare(ctx, "alice", "epoch", session, &in, func() bool { return true })
 	}
+	// The ordinary binary must never infer a helper from PATH or accept an
+	// executable with different bytes, even when all six inputs are valid.
+	reviewed := m.helperPath
+	m.helperPath = filepath.Join(d, "missing-helper")
+	if invoke("s", q).Status != "refused" {
+		t.Fatal("missing helper accepted")
+	}
+	m.helperPath = reviewed
+	m.pins[0][0] ^= 1
+	if invoke("s", q).Status != "refused" {
+		t.Fatal("helper digest mismatch accepted")
+	}
+	m.pins[0][0] ^= 1
 	preview := invoke("s", q)
 	if preview.Status != "review" || preview.Target != "b" || len(preview.Digest) != 64 || preview.Pins[4] != pins[4] {
 		t.Fatal("missing exact review")

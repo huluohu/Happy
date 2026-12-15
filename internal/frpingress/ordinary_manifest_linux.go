@@ -1,4 +1,4 @@
-//go:build linux && (happy_managed_stcp_owner || happy_managed_stcp_helper)
+//go:build linux
 
 package frpingress
 

@@ -1,13 +1,13 @@
-//go:build linux && happy_managed_stcp_owner
+//go:build linux && (happy_managed_stcp_owner || !happy_managed_stcp_helper)
 
 package main
 
 import (
 	"context"
 	"flag"
-	"happy.local/happy/internal/frpingress"
-	"happy.local/happy/internal/server"
 	"path/filepath"
+
+	"happy.local/happy/internal/frpingress"
 )
 
 var managedSTCPRoot = flag.String("frp-managed-stcp-dir", "", "private pre-approved local STCP installation directory")
@@ -27,7 +27,14 @@ func init() {
 	})
 }
 
-func configureOwnerSTCP(ctx context.Context, h *server.Server, data string, native bool) (func(), error) {
+// Only the native HTTPS owner wires these opt-in routes. The executable
+// that hosts the patched relay remains a separate, independently pinned file.
+type managedSTCPRegistrar interface {
+	ConfigureManagedSTCP(*frpingress.ManagedSTCPOwner)
+	ConfigureManagedSTCPPreparation(*frpingress.ManagedSTCPPreparation)
+}
+
+func configureOwnerSTCP(ctx context.Context, h managedSTCPRegistrar, data string, native bool) (func(), error) {
 	if managedSTCPResumePin != "" && (*managedSTCPPin == "" || *managedSTCPPreparePins != "") {
 		return nil, frpingress.ErrRetirementUnavailable
 	}
