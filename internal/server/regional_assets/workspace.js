@@ -4032,10 +4032,30 @@
             if(e.status===410){await paint();report(t("reference115Expired"));}
             else report(t(e.status===503?"reference115Unavailable":"reference115ReadRefused"));
           };
+          // A session may acquire a replacement reader while this tab is open.
+          // Check local custody on both sides of the one requested listing.
+          const currentAliList=()=>generation===pageGeneration&&listButton.isConnected&&!document.hidden;
+          const verifyAliList=async()=>{
+            const original=aliReviewFor(s);
+            if(!currentAliList())return false;
+            const now=original&&await readAlipanGrant(original.folder,true,true,true);
+            if(!currentAliList())return false;
+            if(original&&aliReviewFor(now)?.revision===original.revision)return true;
+            if(now&&!aliCopies.length)await paint(null,now);
+            if(generation===pageGeneration||generation+1===pageGeneration)report(t("alipanOpenReadRefused"));
+            return false;
+          };
+          if(openAli&&(!await verifyAliList()||!currentAliList()))return;
           let snapshot;
-          try {snapshot=await (await (nested ? req(provider,"folder/list",{handle}) : req(provider,"list"))).json();}
+          try {
+            const response=await (nested ? req(provider,"folder/list",{handle}) : req(provider,"list"));
+            if(openAli&&(response.status!==200||response.redirected!==false||
+               response.url!==window.location.origin+"/api/cloud-storage/alipan-open/list"))throw Error();
+            snapshot=await response.json();
+          }
           catch(e){await refError(e);return;}
           if (generation !== pageGeneration) return;
+          if(openAli&&(!await verifyAliList()||!currentAliList()))return;
           if(ref115||quark||openAli)report("");
           if (snapshot.coverage !== "authorized-subset" || !Array.isArray(snapshot.entries)) throw Error();
           if (nested) {
