@@ -24,6 +24,25 @@ jobs:
         run: |
           python3 -IBS scripts/test-release-downloads.py RetryContract NASPlan
           python3 -IBS scripts/test-release-preview.py
+      - name: Synology generated lifecycle hooks (owned Linux fixture)
+        working-directory: packaging/native/synology/tests
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          /usr/bin/python3 -E -s -B -c '
+          import os, sys
+          if (sys.platform != "linux" or os.getuid() != os.geteuid() or os.geteuid() == 0
+              or os.getgid() != os.getegid() or os.getegid() == 0 or 0 in os.getgroups()):
+              sys.exit("DSM lifecycle fixtures require a non-root Linux runner")
+          os.close(os.pidfd_open(os.getpid()))
+          '
+          fixture=$(mktemp -d "$RUNNER_TEMP/happy-dsm-lifecycle.XXXXXXXX")
+          trap 'rm -rf -- "$fixture"' EXIT
+          export TMPDIR="$fixture"
+          /usr/bin/python3 -E -s -B -m unittest -v \
+            test_lifecycle.Lifecycle.test_owned_worker_stop_and_upgrade \
+            test_lifecycle.Lifecycle.test_slow_owned_child_preserves_original_stop_after_callback_timeout \
+            test_lifecycle.Lifecycle.test_stop_retains_live_child_when_original_request_is_lost_then_restored
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: .go-version

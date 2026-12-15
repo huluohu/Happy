@@ -285,6 +285,7 @@ def supervise(app, exe, notify, lock, media, lease, recheck):
          "-management-origin", "https://127.0.0.1:16666",
          "-management-tls-input", str(app/"management-tls.json"), "-management-trust-ca", *media],
         pass_fds=(fd, lease), env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+    stop_submitted = False
     try:
         time.sleep(0.4)
         require(worker.poll() is None)
@@ -304,8 +305,40 @@ def supervise(app, exe, notify, lock, media, lease, recheck):
             if request.name.startswith("status-"):
                 request.rename(marker/("running-"+request.name[7:]))
             else:
+                # A bounded callback can lose its reply while the original
+                # child is still shutting down. Keep the same submission, child
+                # and request until exact reap; never retry the signal.
+                command = request.lstat()
+                require(stat.S_ISREG(command.st_mode) and command.st_uid == os.getuid()
+                        and stat.S_IMODE(command.st_mode) == 0o600
+                        and command.st_nlink == 1 and command.st_size == 0)
+                marker_pin, command_pin = launch_identity(marker.lstat()), launch_identity(command)
+
+                def original_stop():
+                    require(os.path.samestat(os.fstat(lease), app.lstat())
+                            and launch_identity(marker.lstat()) == marker_pin
+                            and launch_identity(request.lstat()) == command_pin)
+
+                original_stop()
                 worker.terminate()
-                require(worker.wait(timeout=12) in (0, -15))
+                stop_submitted = True
+                proof_valid = True
+                while True:
+                    try:
+                        code = worker.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        if proof_valid:
+                            try:
+                                original_stop()
+                            except (OSError, ValueError):
+                                # Never bless a returned/replaced name. Still
+                                # retain this child and reap it without re-send.
+                                proof_valid = False
+                    else:
+                        break
+                require(proof_valid)
+                original_stop()
+                require(code in (0, -15))
                 # Publish proof only after this monitor reaped its own worker.
                 with (marker/"reaped-v1").open("xb") as proof:
                     proof.write(stop_record(app, marker, request.name)[0])
@@ -313,7 +346,7 @@ def supervise(app, exe, notify, lock, media, lease, recheck):
                 marker.rename(app/("stopped-"+request.name[5:]))
                 return
     finally:
-        if worker.poll() is None:
+        if not stop_submitted and worker.poll() is None:
             worker.terminate()
             worker.wait(timeout=12)
 

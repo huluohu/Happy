@@ -149,6 +149,24 @@ if [ -f "$2/hold-lease" ]; then
         i=$((i+1))
     done) &
 fi
+if [ -f "$2/slow-stop" ]; then
+    exec /usr/bin/python3 -IBS -c '
+import os, pathlib, signal, sys, time
+p = pathlib.Path(sys.argv[1])
+count = 0
+def terminate(*_):
+    global count
+    count += 1
+    (p/"observed-stop-count").write_text(str(count))
+    if count != 1:
+        sys.exit(71)
+signal.signal(signal.SIGTERM, terminate)
+(p/"slow-stop-ready").write_text(str(os.getppid()))
+while not (p/"allow-clean-exit").exists():
+    time.sleep(0.01)
+sys.exit(0 if count == 1 else 72)
+' "$2"
+fi
 exec /bin/sleep 40
 ''')
         self.worker.chmod(0o755)
@@ -208,6 +226,69 @@ exec /bin/sleep 40
         self.assertNotEqual(self.invoke("start"), 0)
         self.assertEqual((self.app/"state.json").read_text(), "{}")
         self.assertEqual(sentinel.read_bytes(), b"original")
+
+    def start_slow_owned_child(self):
+        self.install()
+        self.enroll()
+        (self.app/"slow-stop").touch()
+        hook = self.scripts/"start-stop-status"
+        # Accelerate only this disposable hook, not the installed launcher.
+        code = hook.read_text()
+        code = code.replace("(14 if stop else 2)", "(0.4 if stop else 2)")
+        code = code.replace("worker.wait(timeout=12)", "worker.wait(timeout=0.12)")
+        code = code.replace("worker.wait(timeout=1)", "worker.wait(timeout=0.08)")
+        hook.write_text(code)
+        release = self.app/"allow-clean-exit"
+        self.addCleanup(self.invoke, "stop")
+        self.addCleanup(release.touch, exist_ok=True)
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertTrue((self.app/"slow-stop-ready").exists())
+        self.assertEqual(self.invoke("stop"), 4)
+        active = self.app/"active"
+        (request,) = active.iterdir()
+        self.assertRegex(request.name, r"^stop-[0-9a-f]{32}$")
+        receipt = self.app/("stopped-"+request.name[5:])
+        self.assertFalse(receipt.exists())
+        self.assertEqual((self.app/"observed-stop-count").read_text(), "1")
+        return active, request, receipt, release
+
+    def test_slow_owned_child_preserves_original_stop_after_callback_timeout(self):
+        active, request, receipt, release = self.start_slow_owned_child()
+        stamp = request.stat()
+        self.assertEqual(self.invoke("stop"), 4)
+        self.assertTrue(os.path.samestat(stamp, request.stat()))
+        self.assertFalse(receipt.exists())
+        release.touch()
+        deadline = time.monotonic() + 3
+        while not receipt.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(receipt.exists())
+        self.assertTrue(os.path.samestat(stamp, (receipt/request.name).stat()))
+        self.assertEqual((self.app/"observed-stop-count").read_text(), "1")
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual(self.invoke("status"), 3)
+
+    @unittest.skipUnless(callable(getattr(os, "pidfd_open", None)), "test requires independent pidfd observation")
+    def test_stop_retains_live_child_when_original_request_is_lost_then_restored(self):
+        active, request, receipt, release = self.start_slow_owned_child()
+        monitor = int((self.app/"slow-stop-ready").read_text())
+        with os.fdopen(os.pidfd_open(monitor), "rb") as fd:
+            # Move only the originally admitted marker, wait across several
+            # monitor custody ticks, then return it before our child exits.
+            moved = self.base/"detached-stop-request"
+            request.rename(moved)
+            time.sleep(0.3)
+            self.assertFalse(select.select([fd], [], [], 0)[0])
+            self.assertFalse(receipt.exists())
+            moved.rename(request)
+            self.assertEqual((self.app/"observed-stop-count").read_text(), "1")
+            release.touch()
+            self.assertTrue(select.select([fd], [], [], 3)[0])
+        self.assertFalse(receipt.exists())
+        self.assertEqual((self.app/"observed-stop-count").read_text(), "1")
+        self.assertTrue(request.exists())
+        self.assertEqual(self.invoke("stop"), 4)
+        self.assertEqual(self.invoke("start"), 4)
 
     def test_removal_never_consumes_an_unrecognized_launch_grant(self):
         self.install()
