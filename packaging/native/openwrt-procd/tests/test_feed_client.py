@@ -1,11 +1,14 @@
 """Offline client handoff: no network, installed keys or package manager changes."""
 import base64
 import hashlib
+import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1]/"prepare-feed-client.py"
 URL = "https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"
@@ -48,6 +51,44 @@ class FeedClient(unittest.TestCase):
             "etc/apk/repositories.d/happy.list": (URL+"v1.2.3/25.12/aarch64_generic/packages.adb\n").encode(),
             "etc/apk/keys/happy-apk.pem": Path(apk[1]).read_bytes(),
             "etc/apk/keys/happy-index.pem": Path(index[1]).read_bytes()})
+
+    def test_signer_and_client_agree_before_material_is_written(self):
+        feed = runpy.run_path(str(SCRIPT.with_name("release-feed.py")))
+
+        apk, index = self.pem("apk"), self.pem("index")
+        public = Path(apk[1]).read_bytes()
+        alias = self.key("index-alias", public.replace(b"\n", b"\r\n"))
+        self.assertNotEqual(apk[2], alias[2])
+        malformed = self.key("bad-pem", b"not a PEM")
+        invalid = self.key("bad-ipk", b"untrusted comment: bad\nYWJj\n")
+        # No signing: inert inputs stand in for the three private files.
+        raw = {role: base64.b64encode(("fixture-"+role).encode()).decode() for role in feed["KEYS"]}
+
+        def options(published, a, b, c):
+            env = {}
+            for role, key in zip(feed["KEYS"], (a, b, c), strict=True):
+                env[role+"_PUBLIC"] = base64.b64encode(Path(key[1]).read_bytes()).decode()
+                env[role+"_PIN"] = key[2]
+            with patch.dict(os.environ, env):
+                return feed["signing_options"](published, raw)
+
+        for case, second, third in (("alias", alias, self.ipk), ("pem", malformed, self.ipk),
+                                    ("usign", index, invalid), ("last-pin", index, [*self.ipk[:2], "0"*64])):
+            published = self.root/("material-"+case)
+            published.mkdir()
+            with self.subTest(case=case):
+                with self.assertRaises(ValueError):
+                    options(published, apk, second, third)
+                self.assertEqual(list(published.iterdir()), [])
+        self.prepare(apk+["--index", *alias[1:]], "25.12", reject=True)
+        published = self.root/"valid"
+        published.mkdir()
+        result = options(published, apk, index, self.ipk)
+        for role, key in zip(feed["KEYS"], (apk, index, self.ipk), strict=True):
+            private, args = result[role]
+            self.assertEqual(private.read_bytes(), base64.b64decode(raw[role]))
+            self.assertEqual(args[1].read_bytes(), Path(key[1]).read_bytes())
+            self.assertEqual(args[3], key[2])
 
     def test_opkg_fingerprint_and_no_override(self):
         self.assertEqual(self.prepare(self.ipk), {

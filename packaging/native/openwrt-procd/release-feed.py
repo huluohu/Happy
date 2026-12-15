@@ -157,18 +157,47 @@ def receipt(text, title, path):
     return digest
 
 
+def public_der(data):
+    require(re.fullmatch(rb"-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\r?\n?", data),
+            "expected one public PEM key")
+    return subprocess.run(["openssl", "pkey", "-pubin", "-outform", "DER"], input=data,
+                          capture_output=True, check=True, timeout=10,
+                          env={"PATH": os.environ.get("PATH", os.defpath)}).stdout
+
+
+def require_apk_keys(apk, index):
+    require(public_der(apk) != public_der(index), "package and index public keys must be distinct")
+
+
+def usign_key_id(key):
+    lines = key.splitlines()
+    require(len(lines) == 2 and lines[0].startswith(b"untrusted comment:"), "expected usign public key")
+    raw = base64.b64decode(lines[1], validate=True)
+    require(len(raw) == 42 and raw[:2] == b"Ed", "expected usign Ed25519 public key")
+    # usign -F -p: the 8-byte key ID immediately after the algorithm marker.
+    return raw[2:10].hex()
+
+
 def signing_options(keys, raw):
     require(len(set(raw.values())) == 3 and len({os.environ[k+"_PIN"] for k in KEYS}) == 3,
             "APK, index and IPK require independent key pairs")
-    options = {}
+    inputs = {}
     for role in KEYS:
-        public = keys/role/("operator.pub" if role == "IPK" else "operator.pem")
-        private = keys/(role+".key")
         material = base64.b64decode(os.environ[role+"_PUBLIC"], validate=True)
         secret = base64.b64decode(raw[role], validate=True)
         pin = os.environ[role+"_PIN"]
         require(sha256(material) == pin and secret != material and 0 < len(secret) <= 65536,
                 "Wrong signing inputs")
+        inputs[role] = material, secret, pin
+
+    # A byte pin does not identify a signer: LF and CRLF can encode the
+    # same public key. Enforce the client contract before writing any key.
+    require_apk_keys(inputs["APK"][0], inputs["INDEX"][0])
+    usign_key_id(inputs["IPK"][0])
+    options = {}
+    for role, (material, secret, pin) in inputs.items():
+        public = keys/role/("operator.pub" if role == "IPK" else "operator.pem")
+        private = keys/(role+".key")
         write(public, material)
         write(private, secret)
         options[role] = (private, ["--public-key", public, "--public-key-sha256", pin])

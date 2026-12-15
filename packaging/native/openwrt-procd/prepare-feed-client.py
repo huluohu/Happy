@@ -1,11 +1,9 @@
 """Stage only Happy public trust files and one repository. Never install or fetch."""
 import argparse
-import base64
 import ctypes
 import hashlib
 import os
 from pathlib import Path
-import re
 import runpy
 import stat
 import subprocess
@@ -23,13 +21,6 @@ def approved(pair):
     return data
 
 
-def public_der(data):
-    require(re.fullmatch(rb"-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\r?\n?", data),
-            "expected one public PEM key")
-    return subprocess.run(["openssl", "pkey", "-pubin", "-outform", "DER"], input=data,
-                          capture_output=True, check=True, timeout=10).stdout
-
-
 def files(args):
     channel = args.channel
     require(channel == "stable" or (feed["VERSION"].fullmatch(channel) and len(channel) <= 11
@@ -39,18 +30,13 @@ def files(args):
     if args.series == "25.12":
         require(args.apk and args.index and not args.ipk, "25.12 requires only --apk and --index")
         apk, index = approved(args.apk), approved(args.index)
-        require(public_der(apk) != public_der(index), "package and index public keys must be distinct")
+        feed["require_apk_keys"](apk, index)
         return {"etc/apk/repositories.d/happy.list": (base+"/packages.adb\n").encode(),
                 "etc/apk/keys/happy-apk.pem": apk, "etc/apk/keys/happy-index.pem": index}
     require(args.ipk and not args.apk and not args.index, "24.10 requires only --ipk")
     key = approved(args.ipk)
-    lines = key.splitlines()
-    require(len(lines) == 2 and lines[0].startswith(b"untrusted comment:"), "expected usign public key")
-    raw = base64.b64decode(lines[1], validate=True)
-    require(len(raw) == 42 and raw[:2] == b"Ed", "expected usign Ed25519 public key")
-    # usign -F -p: the 8-byte key ID immediately after the algorithm marker.
     return {"etc/opkg/happy.conf": ("src/gz happy "+base+"\n").encode(),
-            "etc/opkg/keys/"+raw[2:10].hex(): key}
+            "etc/opkg/keys/"+feed["usign_key_id"](key): key}
 
 
 def stage(target, contents):
