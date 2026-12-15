@@ -1047,15 +1047,22 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
 
 ### 首装：应用数据和用户文件使用两块独立挂载
 
-以下步骤面向已经核对签名、且已获设备管理员授权的 **OpenWrt 25.12.6** 安装。仅选择与设备
-固件目标及 `/etc/apk/arch` 软件包架构一致的包：`x86/64` 对应 `x86_64`，`armsr/armv8` 对应
-`aarch64_generic`。后者的 `apk --print-arch` 显示编译架构 `aarch64`，不能据此选择软件包。不要使用实验密钥或实验 APK。离线时，让 APK 从与固件和架构匹配的 OpenWrt
-签名索引解析官方依赖；不要把没有独立签名的官方依赖文件当作本地 APK 强装。
+以下步骤仅用于获准、已停服且从未登记的全新安装。两版均须先独立核对软件源签名和包。
+`x86/64` 对应 `linux-amd64`、`x86_64`，`armsr/armv8` 对应 `linux-arm64`、`aarch64_generic`。
+已登记、升级、重装或状态不明的实例不能走首装，不要覆盖原管理员身份、TLS 或文件库。
+
+- **25.12.6 APK**：核对 `/etc/apk/arch`。ARM 目标的 `apk --print-arch` 显示编译架构
+  `aarch64`，不能据此选包。离线时由匹配固件和架构的 OpenWrt 签名索引解析官方依赖，
+  不要强装未独立签名的本地依赖。
+- **24.10.8 IPK**：仅用上述原厂固件、默认根目的地和 opkg 签名索引。先按“升级或恢复前，
+  核对单独留存的旧 IPK”的方法核验本次**新装版本**的 IPK 原件与原签名索引，保留其中的
+  `target`、`version`、`binarySha256`、`initSha256`、`readerSha256`、`installedManifestSha256`。
+  不把设备上自行计算的值当作批准依据。
 
 1. 从原厂签名源安装 `shadow-groupadd`、`shadow-useradd`（源会解析 `shadow-common`）、
    `block-mount`、`coreutils-stat` 和 `coreutils-timeout`。先核对 `groupadd`、
    `useradd`、`/sbin/block`、`stat`、`timeout`、`start-stop-daemon` 可用。不要临时用
-   BusyBox 的同名命令代替未提供的工具。原厂 APK 安装不替管理员创建服务账号。
+   BusyBox 的同名命令代替未提供的工具。安装包不替管理员创建服务账号。
 2. 仅在管理员明确批准且系统里确无同名用户和组时，在本机控制终端分别执行：
 
    ```sh
@@ -1073,16 +1080,31 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
    `state` 目录及已挂好的用户文件盘根设置 `happy:happy`、模式 `0700`；应用盘根
    和 `/mnt` 保持 root 所有，模式 `0755` 或 `0711`。不要对现有目录树递归改权限，
    也不要把普通目录、临时盘、同一盘的另一个目录当作独立文件盘。
-4. 安装已批准的 Happy APK 后，保持 `happy.main.enabled=0`。在管理员终端运行只读
-   [首装检查](check-first-install.sh)。两个 UUID 来自已批准记录；ELF 摘要取自同一份已独立核验的目标架构签名 APK
-   中的 `/usr/sbin/happy`，不要把设备现场计算值当作期望值：
+4. 安装已批准的 Happy 包后，保持 `happy.main.enabled=0`，核对仍是出厂配置且无待提交变更。
+   在管理员终端进入同版受信、仅管理员可改的脚本目录执行[首装检查](check-first-install.sh)。
+   两个 UUID 必须来自独立批准记录。只选对应系统的一条命令。
+
+   **25.12.6**：ELF 摘要取自同一份已独立核验的目标架构签名 APK 中的 `/usr/sbin/happy`。
 
    ```sh
    sh ./check-first-install.sh "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID" "$APPROVED_HAPPY_ELF_SHA256"
    ```
 
    旧两参数形式仅核对首装环境，不确认程序字节；不要据此提交首次登记输入。
-   三参数检查通过后，在有控制终端、Happy 服务已停止的前提下准备
+
+   **24.10.8**：同一目录必须有本版 `check-installed-ipk.sh`。输入上面留存的六项批准值和两盘 UUID：
+
+   ```sh
+   sh ./check-first-install.sh --first-ipk "$TARGET" "$PACKAGE_VERSION" \
+     "$APPROVED_HAPPY_ELF_SHA256" "$INIT_SHA256" "$READER_SHA256" "$INSTALLED_MANIFEST_SHA256" \
+     "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID"
+   ```
+
+   IPK 入口在检查前后均核对同版脚本摘要，并调用它核对原厂板型、根 opkg 记录、四个已装文件及
+   procd 空登记，不调用 apk 或 opkg。缺少原件或核验失败时停止，不要改用另一系统的检查。
+   两种检查都不代替停服确认、设备授权或启动验收，不改配置，不执行登记。
+
+   对应检查通过、管理员批准后，在有控制终端、Happy 服务仍已停止的前提下准备
    [首次登记所需私有输入及密码策略](../../../docs/local-identity.md)。不要把密码放进
    命令、环境变量或历史；以下例子传入的是私有输入文件路径：
 

@@ -80,31 +80,24 @@ account_custody() {
 }
 
 parse_openwrt_release() {
-	awk -v quote="'" '
-		BEGIN {
-			allow["DISTRIB_ID"]=allow["DISTRIB_RELEASE"]=allow["DISTRIB_REVISION"]=1
-			allow["DISTRIB_TARGET"]=allow["DISTRIB_ARCH"]=allow["DISTRIB_DESCRIPTION"]=allow["DISTRIB_TAINTS"]=1
-		}
-		{
-			if (length($0)>256 || NR>8) {bad=1; next}
-			if ($0=="") {if (NR!=8) bad=1; next}
-			eq=index($0,"=")
-			if (eq<2) {bad=1; next}
-			key=substr($0,1,eq-1); literal=substr($0,eq+1)
-			if (!(key in allow) || seen[key]++ || length(literal)<2 ||
-			    substr(literal,1,1)!=quote || substr(literal,length(literal),1)!=quote) {bad=1; next}
-			v[key]=substr(literal,2,length(literal)-2)
-			if (v[key] ~ /[^-A-Za-z0-9 ._+\/]/) bad=1
-		}
-		END {
-			for (k in allow) if (seen[k]!=1) bad=1
-			if (bad || v["DISTRIB_ID"]!="OpenWrt" || v["DISTRIB_RELEASE"]!="25.12.6" ||
-			    v["DISTRIB_REVISION"]!="r33311-981c978eff" || v["DISTRIB_TAINTS"]!="" ||
-			    v["DISTRIB_DESCRIPTION"]!="OpenWrt 25.12.6 r33311-981c978eff") exit 1
-			pair=v["DISTRIB_TARGET"] ":" v["DISTRIB_ARCH"]
-			if (pair!="x86/64:x86_64" && pair!="armsr/armv8:aarch64_generic") exit 1
-			print v["DISTRIB_RELEASE"] ":" pair
-		}'
+	awk -F"'" '
+	length($0)>256 {bad=1}
+	BEGIN {
+		r["ID"]="OpenWrt"; r["RELEASE"]="25.12.6"; r["REVISION"]="r33311-981c978eff"
+		r["DESCRIPTION"]="OpenWrt 25.12.6 r33311-981c978eff"; r["TAINTS"]=""
+	}
+	NR==8 && NF==0 {next}
+	{
+		if (NR>7 || NF!=3 || $3!="" || $1!~/^DISTRIB_[A-Z]+=$/) bad=1
+		k=substr($1,9,length($1)-9)
+		if (seen[k]++ || (k!="TARGET" && k!="ARCH" && (!(k in r) || $2!=r[k]))) bad=1
+		v[k]=$2
+	}
+	END {
+		p=v["TARGET"] ":" v["ARCH"]
+		if (bad || NR<7 || (p!="x86/64:x86_64" && p!="armsr/armv8:aarch64_generic")) exit 1
+		print v["RELEASE"] ":" p
+	}'
 }
 
 same_fd() { [ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ]; }
@@ -117,7 +110,7 @@ stock_header() {
 	[ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || exit 1
 	shape='%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
 	before=$(stat -c "$shape" "$file") || exit 1
-	case "$before" in 'regular file:0:0:644:1:'*|'regular file:0:0:444:1:'*|'regular file:0:0:600:1:'*|'regular file:0:0:400:1:'*) ;; *) exit 1 ;; esac
+	case "$before" in 'regular file:0:0:'[46]44:1:*|'regular file:0:0:'[46]00:1:*) ;; *) exit 1 ;; esac
 }
 
 stock_dir() {
@@ -267,10 +260,28 @@ elf_stamp() (
 	printf '%s\n' "$s"
 )
 
-elf= pin=
+ipk_check() (
+	[ -f ./check-installed-ipk.sh ] && [ ! -L ./check-installed-ipk.sh ] || exit 1
+	code=$(dd if=./check-installed-ipk.sh bs=16385 count=1 2>/dev/null && echo .) || exit 1
+	code=${code%.}
+	hash=$(printf %s "$code" | sha256sum) || exit 1
+	[ "${hash%% *}" = 9a44527726586b6996489c9a66c91eb72b2513c9f66e4e03a2434e9902e7d4d4 ] &&
+		sh -c "$code" ipk "$ipk" "$ver" "$elf" "$init" "$reader" "$manifest" >/dev/null
+)
+
+elf= pin= ipk=
 if [ "${1:-}" = --verify-split-recovery ]; then
 	check_mode=split-recovery
 	shift
+elif [ "${1:-}" = --first-ipk ]; then
+	[ "$#" = 9 ] || refuse 'expected eight IPK arguments'
+	ipk=$2 ver=$3 init=$5 reader=$6 manifest=$7
+	case "$ipk" in
+		linux-amd64) abi=x86_64; em='\0076' ;;
+		linux-arm64) abi=aarch64_generic; em='\0267' ;;
+		*) refuse 'invalid IPK target' ;;
+	esac
+	set -- "$8" "$9" "$4"
 elif [ "${1:-}" = --verify-disabled-restore ]; then
 	[ "$#" = 6 ] || refuse 'expected APP_UUID FILES_UUID PORT UCI_SHA256 ELF_SHA256'
 	check_mode=split-recovery
@@ -285,25 +296,29 @@ if [ "$#" = 3 ] && { [ "$check_mode" = first-install ] || [ -n "$pin" ]; }; then
 	case "$elf" in *[!0-9a-f]*) refuse 'invalid approved ELF digest';; esac
 	[ "${#elf}" = 64 ] || refuse 'invalid approved ELF digest'
 fi
-[ "$#" = 2 ] || [ -n "$elf" ] || refuse 'usage: check-first-install.sh [--verify-split-recovery] APP_EXT4_UUID USER_FILES_EXT4_UUID'
-[ "$(id -u)" = 0 ] || refuse 'run as the authorized administrator'
-command -v stat >/dev/null || refuse 'install the original coreutils-stat package'
-release=$(read_stock_release) || refuse 'invalid stock release metadata'
-compiled_arch=$(apk --network=no --print-arch) || refuse 'cannot read compiled stock APK architecture'
-case "$release:$(uname -m):$compiled_arch" in
-	25.12.6:x86/64:x86_64:x86_64:x86_64) abi=x86_64; em='\0076' ;;
-	25.12.6:armsr/armv8:aarch64_generic:aarch64:aarch64) abi=aarch64_generic; em='\0267' ;;
-	*) refuse 'unsupported firmware target or APK architecture' ;;
-esac
-verify_stock_package_arch "$abi" || refuse 'invalid stock APK architecture'
+[ "$#" = 2 ] || [ -n "$elf" ] || refuse 'expected app and files UUIDs'
+[ "$(id -u)" = 0 ] || refuse 'administrator required'
+command -v stat >/dev/null || refuse 'install coreutils-stat'
+if [ -n "$ipk" ]; then
+	ipk_check || refuse 'IPK check failed'
+else
+	release=$(read_stock_release) || refuse 'invalid stock release metadata'
+	compiled_arch=$(apk --network=no --print-arch) || refuse 'cannot read APK arch'
+	case "$release:$(uname -m):$compiled_arch" in
+		25.12.6:x86/64:x86_64:x86_64:x86_64) abi=x86_64; em='\0076' ;;
+		25.12.6:armsr/armv8:aarch64_generic:aarch64:aarch64) abi=aarch64_generic; em='\0267' ;;
+		*) refuse 'unsupported firmware target or APK architecture' ;;
+	esac
+	verify_stock_package_arch "$abi" || refuse 'invalid stock APK architecture'
+fi
 app=/mnt/happy-data; state=$app/state; files=/mnt/happy-user-files
-valid_uuid "$1" && valid_uuid "$2" || refuse 'two valid independently approved ext4 UUIDs are required'
+valid_uuid "$1" && valid_uuid "$2" || refuse 'invalid ext4 UUIDs'
 [ "$(lower_uuid "$1")" != "$(lower_uuid "$2")" ] || refuse 'data and user-files UUIDs must differ'
 for tool in start-stop-daemon uci; do
 	command -v "$tool" >/dev/null || refuse "missing target tool $tool"
 done
 timeout -k 1 1 /bin/sh -c : >/dev/null 2>&1 || refuse 'working coreutils-timeout -k required'
-[ -x /sbin/block ] || refuse 'install the original target block-mount package'
+[ -x /sbin/block ] || refuse 'install block-mount'
 [ -f /usr/sbin/happy ] && [ ! -L /usr/sbin/happy ] && [ -x /usr/sbin/happy ] || refuse 'missing installed Happy binary'
 [ "$(stat -c '%u:%g:%a' /usr/sbin/happy)" = 0:0:755 ] || refuse 'invalid installed Happy binary ownership'
 [ -z "$elf" ] || elf_before=$(elf_stamp "$elf") || refuse 'installed Happy differs from approved ELF or target'
@@ -311,16 +326,16 @@ if [ "$check_mode" = split-recovery ]; then
 	uci_id=$(receipt "$1" "$2") || refuse 'restored UCI does not match approval'
 else
 	[ "$(happy_split_uci disabled)" = disabled ] ||
-		refuse 'keep Happy disabled in both committed and effective UCI during first enrollment'
+		refuse 'keep committed and effective UCI disabled'
 fi
-uid=$(id -u happy) && gid=$(id -g happy) || refuse 'first prepare the dedicated happy account and group'
+uid=$(id -u happy) && gid=$(id -g happy) || refuse 'prepare happy account and group'
 [ "$(id -gn happy)" = happy ] || refuse 'Happy must use its own group'
-account_custody "$uid" "$gid" /etc/passwd /etc/group /etc/shadow || refuse 'Happy needs one locked non-login account with dedicated UID and GID'
-ar=$(mount_record /proc/self/mountinfo "$app") || refuse 'cannot prove dedicated writable ext4 app data mount'
-ur=$(mount_record /proc/self/mountinfo "$files") || refuse 'cannot prove dedicated writable ext4 user-files mount'
+account_custody "$uid" "$gid" /etc/passwd /etc/group /etc/shadow || refuse 'check Happy login lock and dedicated UID/GID'
+ar=$(mount_record /proc/self/mountinfo "$app") || refuse 'invalid ext4 app mount'
+ur=$(mount_record /proc/self/mountinfo "$files") || refuse 'invalid ext4 user-files mount'
 app_device=${ar% *}; files_device=${ur% *}
 [ "${app_device%% *}" != "${files_device%% *}" ] && [ "${app_device#* }" != "${files_device#* }" ] ||
-	refuse 'two independent filesystem devices required'
+	refuse 'separate devices required'
 app_block=$(check_block "$app_device" "$1") && files_block=$(check_block "$files_device" "$2") ||
 	refuse 'filesystem UUID or block-device identity does not match'
 roots() {
@@ -338,7 +353,7 @@ root_ids() { stat -c '%d:%i:%f:%u:%g' /mnt "$app" "$state" "$files"; }
 roots
 if [ "$check_mode" = split-recovery ]; then
 	enrollment_ok "$state" "$uid" "$gid" ||
-		refuse 'restored enrollment files are incomplete or unsafe, or identity recovery is unfinished'
+		refuse 'unsafe or unfinished restored enrollment'
 	saved="$(restored_files "$state" "$files" "$uid" "$gid")" ||
 		refuse 'restored file library is missing or unsafe'
 	roots
@@ -347,7 +362,7 @@ else
 	roots
 	fresh "$state" "$files"
 fi
-verify_stock_package_arch "$abi" || refuse 'stock APK package architecture changed during inspection'
+[ -n "$ipk" ] || verify_stock_package_arch "$abi" || refuse 'APK architecture changed'
 recheck() {
 	again=$(receipt "$1" "$2") && [ "$again" = "$uci_id" ] || refuse 'restored Happy UCI changed during inspection'
 	enrollment_ok "$state" "$uid" "$gid" || refuse 'restored enrollment changed during inspection'
@@ -367,6 +382,7 @@ mounts_ok() {
 mounts_ok
 if [ -n "$elf" ]; then
 	[ "$(elf_stamp "$elf")" = "$elf_before" ] || refuse 'installed Happy ELF changed during preflight'
+	[ -z "$ipk" ] || ipk_check || refuse 'IPK recheck failed'
 	blocks_ok "$@"
 fi
 if [ "$check_mode" = split-recovery ]; then

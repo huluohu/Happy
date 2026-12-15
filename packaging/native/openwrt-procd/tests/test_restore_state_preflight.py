@@ -13,7 +13,7 @@ MAIN = 'if [ "${1:-}" = --verify-split-recovery ]; then'
 
 class RestoreStatePreflightTests(unittest.TestCase):
     def invoke(self, fault=None, recover=True, remount=None, late_block=None, elf=None, arch="aarch64", strict=False,
-               registration_bytes=None, index_bytes=None):
+               registration_bytes=None, index_bytes=None, ipk=False):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             state = root / "mnt/happy-data/state"
@@ -213,6 +213,7 @@ timeout() {
         "-k 1 8 sha256sum /proc/self/fd/3")
             if [ -f "$QA_MOUNT_CALLS" ]; then
                 : > "$QA_MOUNT_CALLS.hash"
+                if [ "$QA_ACTIVATION" = late-ipk ]; then echo changed >usr/lib/opkg/status; fi
                 state_dir=${QA_PENDING_PATH%/*}
                 case "$QA_ACTIVATION" in
                     app-open) chmod 0777 "${state_dir%/*}" ;;
@@ -274,7 +275,62 @@ stat() {
                         hashlib.sha256(prepared.stdout).hexdigest()]
             if elf is not None:
                 args.append(hashlib.sha256(elf_payload).hexdigest() if elf == "exact" else elf)
-            result = subprocess.run(["/bin/sh", "-s", "--", *args],
+            if ipk:
+                target, board, abi = (("linux-amd64", "x86/64", "x86_64") if arch == "x86_64"
+                                       else ("linux-arm64", "armsr/armv8", "aarch64_generic"))
+                version = "1.2.3-r4"
+
+                def put(name, data, mode=0o644):
+                    path = root/name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                    path.chmod(mode)
+                    return hashlib.sha256(data).hexdigest()
+
+                checker = SCRIPT.with_name("check-installed-ipk.sh").read_bytes()
+                pin = hashlib.sha256(checker).hexdigest()
+                self.assertIn(pin, source)
+                # Same stock package checker, with only the device root, OS
+                # ownership, kernel, ubus and sleep substituted.
+                simulated = checker.replace(b"\nbase=/\n", b"""
+base=./
+id() { echo 0; }
+uname() { echo "$QA_MACHINE"; }
+stat() { command stat "$@" | sed 's/^[0-9]*:[0-9]*:/0:0:/'; }
+timeout() { [ "$QA_ACTIVATION" != registered ] && echo '{}'; }
+sleep() { :; }
+""")
+                source = source.replace(pin, hashlib.sha256(simulated).hexdigest())
+                if fault == "bad-checker":
+                    simulated += b"# changed\n"
+                put("check-installed-ipk.sh", simulated)
+                put("bin/opkg", b"inert", 0o755)
+                put("etc/opkg.conf", b"dest root /\noption check_signature\n")
+                release = (f"DISTRIB_ID='OpenWrt'\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233-443ec4032a'\n"
+                           f"DISTRIB_TARGET='{board}'\nDISTRIB_ARCH='{abi}'\n"
+                           "DISTRIB_DESCRIPTION='OpenWrt 24.10.8 r29233-443ec4032a'\nDISTRIB_TAINTS=''\n")
+                if fault == "other-os":
+                    release = release.replace("24.10.8", "25.12.6")
+                put("etc/openwrt_release", release.encode())
+                records = ("opkg",) if fault == "missing-row" else ("opkg", "happy")
+                put("usr/lib/opkg/status", "".join(
+                    f"Package: {pkg}\nVersion: {version}\nStatus: install ok installed\nArchitecture: {abi}\n\n"
+                    for pkg in records).encode())
+                (root/"var/lock").mkdir(parents=True)
+                init = put("etc/init.d/happy", b"not executable", 0o755)
+                reader = put("usr/libexec/happy/openwrt-split-uci.uc", (SCRIPT.parent/"files/openwrt-split-uci.uc").read_bytes())
+                manifest = put("usr/share/doc/happy/manifest.json", b"{}")
+                if fault == "wrong-target":
+                    target = "linux-arm64" if target == "linux-amd64" else "linux-amd64"
+                if fault == "missing-pin":
+                    manifest = ""
+                if fault == "wrong-init":
+                    init = "0"*64
+                args = ["--first-ipk", target, version, args[-1], init, reader, manifest, APP, FILES]
+                if fault == "short":
+                    args.pop()
+                source = source.replace("apk() {", "apk() { return 77;")
+            result = subprocess.run(["/bin/sh", "-s", "--", *args], cwd=root,
                                   env={**os.environ, "QA_STRICT": "yes" if strict else "", "QA_APP": APP, "QA_FILES": FILES,
                                        "QA_ARCH": "x86_64" if arch == "x86_64" else "aarch64_generic",
                                        "QA_UCI": str(config), "QA_MACHINE": arch, "QA_BINARY": str(executable),
@@ -506,3 +562,31 @@ stat() {
                     self.assertEqual(r.returncode, 1, r.stdout)
                     self.assertEqual(r.stdout, "")
                     self.assertIn("mount identities changed", r.stderr)
+
+    def test_explicit_ipk_first_owner_requires_package_and_two_empty_roots(self):
+        for arch in ("x86_64", "aarch64"):
+            for fault in (None, "missing-row", "wrong-init", "wrong-target", "opposite-elf", "other-os",
+                          "bad-checker", "missing-pin", "short", "saved-active", "old-registration",
+                          "old-media-library", "late-ipk", "registered", "files-uuid-on-hash"):
+                with self.subTest(arch=arch, fault=fault):
+                    got = self.invoke(fault, recover=False, arch=arch, ipk=True, elf="exact")
+                    if fault:
+                        self.assertEqual((got.returncode, got.stdout), (1, ""), got.stderr)
+                    else:
+                        self.assertEqual(got.returncode, 0, got.stderr)
+                        self.assertIn("first-install preflight passed", got.stdout)
+
+    def test_apk_release_parser_remains_strict(self):
+        head = SCRIPT.read_text().split("same_fd()", 1)[0]
+        for board, arch in (("x86/64", "x86_64"), ("armsr/armv8", "aarch64_generic")):
+            text = (f"DISTRIB_ID='OpenWrt'\nDISTRIB_RELEASE='25.12.6'\nDISTRIB_REVISION='r33311-981c978eff'\n"
+                    f"DISTRIB_TARGET='{board}'\nDISTRIB_ARCH='{arch}'\n"
+                    "DISTRIB_DESCRIPTION='OpenWrt 25.12.6 r33311-981c978eff'\nDISTRIB_TAINTS=''\n")
+            for candidate, valid in ((text, True), (text+"\n", True), (text+"\n\n", False),
+                                     (text.replace("25.12.6", "24.10.8"), False),
+                                     (text.replace("981c978eff", "981c978efa", 1), False),
+                                     (text.replace("TAINTS", "ID"), False), (text.replace("ID=", "A="), False),
+                                     (text.replace(arch, "aarch64"), False), (text.replace("''", "'x'"), False)):
+                got = subprocess.run(["/bin/sh", "-c", head+"parse_openwrt_release"], input=candidate,
+                                     text=True, capture_output=True, timeout=3)
+                self.assertEqual((got.returncode, got.stdout), (0, f"25.12.6:{board}:{arch}\n") if valid else (1, ""))
