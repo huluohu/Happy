@@ -69,6 +69,27 @@ def payload(product, review, code, backup, *, stage_readback=False):
     return output.getvalue()
 
 
+def generated_content(binary, review, icons, *, stage_readback=False):
+    """Reproduce stock SPK members without writing a stage or executing the product."""
+    version = review["version"]
+    info = (f'package="Happy"\nversion="{version}"\narch="{review["dsmArch"]}"\n'
+            f'os_min_ver="{review["minimumDSM"]}"\nmaintainer="Happy Team"\ndescription="Happy native service"\n')
+    code = SPK.regular_at(Path(__file__).with_name("lifecycle.py"), None, SPK.META.MAX_INPUT)
+    need(b"\nHAPPY_PY\n" not in code and code.endswith(b"\n"), "invalid embedded callback")
+    backup = SPK.regular_at(Path(__file__).with_name("backup-pair.py"), None, SPK.META.MAX_INPUT)
+    content = {"INFO": (0o644, info.encode()),
+               "conf/privilege": (0o644, encode({"defaults": {"run-as": "package"}})),
+               "package.tgz": (0o644, payload(
+                   binary, review, code, backup, stage_readback=stage_readback))}
+    for name in SPK.ICONS:
+        content[name] = (0o644, SPK.regular_at(icons/name, None, SPK.CHUNK))
+    for hook in SPK.HOOKS:
+        prefix = ('#!/bin/sh\n[ -x /usr/bin/python3 ] || exit 4\n'
+                  f'exec /usr/bin/python3 -IBS - {hook} {review["binarySHA256"]} {version} "$@" <<\'HAPPY_PY\'\n')
+        content["scripts/"+hook] = (0o755, prefix.encode()+code+b"HAPPY_PY\n")
+    return content
+
+
 def prepare(args):
     need(SPK.META.identifiers("Happy", args.version, args.dsm_arch, args.minimum_dsm)
          and args.dsm_arch in SPK.META.PAYLOAD_MACHINE
@@ -84,21 +105,7 @@ def prepare(args):
     review = dict(format=SPK.FORMAT, package="Happy", version=args.version,
                   dsmArch=args.dsm_arch, minimumDSM=args.minimum_dsm, elfArch=arch,
                   revision=args.revision, tree=args.tree, binarySHA256=args.binary_sha256)
-    info = (f'package="Happy"\nversion="{args.version}"\narch="{args.dsm_arch}"\n'
-            f'os_min_ver="{args.minimum_dsm}"\nmaintainer="Happy Team"\ndescription="Happy native service"\n')
-    code = SPK.regular_at(Path(__file__).with_name("lifecycle.py"), None, SPK.META.MAX_INPUT)
-    need(b"\nHAPPY_PY\n" not in code and code.endswith(b"\n"), "invalid embedded callback")
-    backup = SPK.regular_at(Path(__file__).with_name("backup-pair.py"), None, SPK.META.MAX_INPUT)
-    content = {"INFO": (0o644, info.encode()),
-               "conf/privilege": (0o644, encode({"defaults": {"run-as": "package"}})),
-               "package.tgz": (0o644, payload(
-                   binary, review, code, backup, stage_readback=getattr(args, "stage_readback", False)))}
-    for name in SPK.ICONS:
-        content[name] = (0o644, SPK.regular_at(args.icons/name, None, SPK.CHUNK))
-    for hook in SPK.HOOKS:
-        prefix = ('#!/bin/sh\n[ -x /usr/bin/python3 ] || exit 4\n'
-                  f'exec /usr/bin/python3 -IBS - {hook} {args.binary_sha256} {args.version} "$@" <<\'HAPPY_PY\'\n')
-        content["scripts/"+hook] = (0o755, prefix.encode()+code+b"HAPPY_PY\n")
+    content = generated_content(binary, review, args.icons, stage_readback=getattr(args, "stage_readback", False))
     SPK.validate_stage(content, review)
     SPK.validate_payload(content["package.tgz"][1], review)
     review["files"] = {name: SPK.pinned(raw) for name, (_, raw) in content.items()}

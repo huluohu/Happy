@@ -88,6 +88,25 @@ class TestNASReview(unittest.TestCase):
             self.run_review()
         self.assertFalse(self.dest.exists())
 
+    def test_readback_payload_cannot_be_relabelled_as_standard(self):
+        self.fixture(True)
+        del self.status["dsmReadback"]
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+
+    def test_rehashed_nonstock_controls_refused_before_export(self):
+        for arch, name in (("amd64", "INFO"), ("arm64", "conf/privilege"),
+                           ("arm64", "scripts/postinst"), ("amd64", "scripts/start-stop-status")):
+            with self.subTest(arch=arch, name=name):
+                self.fixture(False)
+                review = self.status["reviews"]["dsm"][arch]
+                review["proposal"]["files"][name] = "9"*64
+                review["sha256"] = sha(tool["stage"]["encode"](review["proposal"]))
+                with self.assertRaises(ValueError):
+                    self.run_review()
+                self.assertFalse(self.dest.exists())
+
     def test_roundtrip(self):
         result = self.run_review()
         self.assertEqual(result["fnos"], self.status["reviews"]["fnos"])
@@ -108,10 +127,11 @@ class TestNASReview(unittest.TestCase):
     def test_rejects_changed_input_during_review(self):
         original = tool["verify_archive"]
         def replace(*args):
-            original(*args)
+            binary = original(*args)
             path = self.nas/"nas-status.json"
             path.rename(self.nas/"old")
             path.write_bytes((self.nas/"old").read_bytes())
+            return binary
         with patch.dict(review.__globals__, {"verify_archive": replace}), self.assertRaises((ValueError, OSError)):
             self.run_review()
         self.assertFalse(self.dest.exists())

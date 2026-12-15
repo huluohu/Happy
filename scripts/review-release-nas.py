@@ -125,16 +125,12 @@ def review(args):
                  and doc["revision"] == status["source"] and doc["tree"] == status["tree"]
                  and doc["elfArch"] == arch and doc["dsmArch"] == target and doc["binarySHA256"] == products[arch]
                  and all(doc["files"][key] == image_pins[key] for key in spk.ICONS), "DSM review mismatch")
-            if readback:
-                # Reconstruct both payloads from trusted checkout files and the
-                # verified ELF, not the preview label or a supplied tool tree.
-                root = builder["NATIVE"]/"synology"
-                code = spk.regular_at(root/"lifecycle.py", None, 65536)
-                backup = spk.regular_at(root/"backup-pair.py", None, 65536)
-                payload = stage["payload"](binary, doc, code, backup, stage_readback=True)
-                need(spk.pinned(payload) == doc["files"]["package.tgz"], "wrong DSM read-only payload")
-                del payload
-            del binary
+            # Rebuild all members for both profiles. A self-consistent preview
+            # digest alone does not prove the installed setup tools or hooks.
+            content = stage["generated_content"](binary, doc, pending, stage_readback=readback)
+            need({name: spk.pinned(raw) for name, (_, raw) in content.items()} == doc["files"],
+                 "DSM proposal differs from the selected stock package")
+            del binary, content
             result["dsm"][arch] = item["sha256"]
         result["fnos"] = dict(small=image_pins["ICON.PNG"], large=image_pins["ICON_256.PNG"],
                               archive=desktop["files"][f"happy-native-{tag}-linux-amd64.tar.gz"])
