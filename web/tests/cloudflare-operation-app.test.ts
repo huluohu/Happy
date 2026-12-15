@@ -135,7 +135,6 @@ for (const outcome of [
       const calls: string[] = [];
       let observed: any;
       let replacement: any;
-      let retained: any;
       let queue = false,
         entered = 0;
       const lock = Promise.withResolvers<void>();
@@ -245,7 +244,7 @@ for (const outcome of [
       t.after(() => m.app.unmount());
       await flush();
       const view = m.exposed.value.testState;
-      retained = view.cloudflareOperationRecovery;
+      const retained = view.cloudflareOperationRecovery;
       view.prefs.locale = "en";
       view.navigate("ddns");
       await flush();

@@ -152,7 +152,7 @@ const history = computed(() =>
 // Keep only its identity, never a second copy of the mapped address.
 const recentBinding = ref("");
 const recentReceipt = computed(() => {
-  if (!recentBinding.value || !props.state.canWrite) return;
+  if (!recentBinding.value || !props.state.canWrite) return undefined;
   const receipt = observedJobs.value.find(
     (j) =>
       bindingKey(j) === recentBinding.value &&
@@ -164,6 +164,7 @@ const recentReceipt = computed(() => {
     !history.value.pinned.some((j) => j.id === receipt.id)
   )
     return receipt;
+  return undefined;
 });
 const jobs = computed(() => [
   ...history.value.pinned,

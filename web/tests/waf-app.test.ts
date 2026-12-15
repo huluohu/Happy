@@ -458,12 +458,12 @@ test("actual App accepts WAF on installed AutoDNS schema 36, not reserved or pro
   );
 });
 test("actual App checks an existing WAF receipt after the AutoDNS schema transition without replay", async (t) => {
-  let original: unknown;
+  const prior: { job: unknown } = { job: undefined };
   const x = setup(t, {
     expose: ["wafRecovery"],
     receipt: () => {
-      if (!original) throw Error("lost");
-      return original;
+      if (!prior.job) throw Error("lost");
+      return prior.job;
     },
   });
   await flush();
@@ -478,8 +478,8 @@ test("actual App checks an existing WAF receipt after the AutoDNS schema transit
   const saved = copy(root.wafRecovery.value.receipts);
   assert.equal(saved.length, 1);
   assert.equal(saved[0].jobId, x.job().id);
-  original = x.job();
-  x.state.jobs = [original];
+  prior.job = x.job();
+  x.state.jobs = [prior.job];
   x.state.version = x.state.appliedVersion = saved[0].version;
   x.state.schema = 36;
   root.publishState(copy(x.state));

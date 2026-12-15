@@ -97,13 +97,13 @@ for (const [initial, next] of [
 test("unchanged enrollment recheck keeps the chosen CLI input method only until mode changes or becomes unavailable", async (t) => {
   const calls: string[] = [];
   let mode = "bootstrap-token";
-  let wait: Promise<void> | undefined;
+  const recheckGate: { wait?: Promise<void> } = {};
   const h = harness(
     async (path) => {
       calls.push(path);
       if (path === "state") throw new APIError("unauthorized");
       if (path !== "auth/mode" || !mode) throw Error("unavailable");
-      await wait;
+      await recheckGate.wait;
       return { kind: mode };
     },
     undefined,
@@ -137,7 +137,7 @@ test("unchanged enrollment recheck keeps the chosen CLI input method only until 
   const guide = () =>
     h.nodes().find((n) => n.props.class === "local-identity-guide");
   let finish!: () => void;
-  wait = new Promise<void>((resolve) => {
+  recheckGate.wait = new Promise<void>((resolve) => {
     finish = resolve;
   });
   const pending = recheck();

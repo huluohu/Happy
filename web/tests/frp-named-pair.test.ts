@@ -69,8 +69,8 @@ function mounted(fetcher: typeof fetch, locale = "en") {
   const active = ref({ owner: "a".repeat(64), session });
   let stamp = session;
   let focused: Node | undefined;
-  let mono = 100,
-    wall = 1000;
+  const mono = 100;
+  let wall = 1000;
   const listeners = new Set<() => void>();
   const doc = {
     visibilityState: "visible",

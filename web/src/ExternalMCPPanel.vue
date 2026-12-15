@@ -52,7 +52,7 @@ const authority = computed(() => {
   if (!current) return "unavailable";
   return sameMCPContext(props.context, current) ? "live" : "inactive";
 });
-const active = computed(() => authority.value === "live");
+const authorityLive = computed(() => authority.value === "live");
 const state = ref<ExternalState | null>(null);
 const review = ref<ExternalReview | null>(null);
 const result = ref<ExternalResult | null>(null);
@@ -222,7 +222,7 @@ const selected = computed(() => {
 });
 const held = computed(
   () =>
-    !active.value ||
+    !authorityLive.value ||
     props.blocked ||
     busy.value ||
     uncertain.value ||
@@ -245,14 +245,14 @@ const stateLabel = computed(() =>
         : "",
 );
 function start() {
-  if (!active.value || pending) return null;
+  if (!authorityLive.value || pending) return null;
   pending = new AbortController();
   busy.value = true;
   notice.value = "";
   return pending;
 }
 function live(op: AbortController) {
-  return pending === op && !op.signal.aborted && active.value;
+  return pending === op && !op.signal.aborted && authorityLive.value;
 }
 function statusObservation(op: AbortController) {
   const visit = statusVisit;
@@ -327,7 +327,7 @@ async function check() {
 }
 function acknowledgeUnconfirmed() {
   if (
-    !active.value ||
+    !authorityLive.value ||
     props.blocked ||
     busy.value ||
     !uncertain.value ||
@@ -396,7 +396,7 @@ async function preview(
       review.value = r;
       void nextTick(() => {
         if (
-          active.value &&
+          authorityLive.value &&
           review.value?.id === r.id &&
           starter &&
           document.activeElement === starter
@@ -429,7 +429,7 @@ async function execute() {
   const approved = review.value;
   if (
     !approved ||
-    !active.value ||
+    !authorityLive.value ||
     busy.value ||
     props.blocked ||
     uncertain.value ||
@@ -493,7 +493,7 @@ async function execute() {
         }
         review.value = r.review;
         void nextTick(() => {
-          if (active.value && review.value?.id === r.review.id)
+          if (authorityLive.value && review.value?.id === r.review.id)
             document.getElementById("mcp-external-review")?.focus();
         });
         return;
@@ -559,7 +559,7 @@ async function cancelReview(retireImmediately = false) {
   }
   void nextTick(() => {
     if (
-      active.value &&
+      authorityLive.value &&
       session === props.context.session &&
       document.activeElement === document.body
     )
@@ -598,7 +598,7 @@ watch(
 
 <template>
   <section
-    v-if="active"
+    v-if="authorityLive"
     class="surface"
     aria-labelledby="mcp-external-title"
     data-testid="external-mcp"
