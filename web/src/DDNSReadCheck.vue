@@ -498,9 +498,9 @@ async function call(
     if (!remaining || remaining() <= 0) return expireReview();
   }
   if (props.currentState && !currentActor()) return;
-  const scope = props.currentState && (action === "prepare" || action === "status")
-    ? readScope(props.state)
-    : undefined;
+  // A parent refresh can precede this row's props. Confirmation, withdrawal
+  // and cancellation must stay on the same record as prepare and status.
+  const scope = props.currentState ? readScope(props.state) : undefined;
   function acceptsRead() {
     if (scope === undefined) return true;
     if (scope && readScope(props.currentState?.()) === scope && readScope(props.state) === scope)
@@ -553,7 +553,7 @@ async function call(
         { name: held.service, id: held.id, dueUTC: held.dueUTC },
         controller.signal,
       );
-      if (request !== controller) return;
+      if (request !== controller || !acceptsRead()) return;
       if (
         receipt?.discarded !== true ||
         receipt.id !== held.id ||
@@ -640,10 +640,12 @@ async function call(
       error.code === "auto_check_review_already_enabled"
     ) {
       awaitingStatus.value = true;
+      if (!acceptsRead()) return;
       result.value = null;
       reviewAlreadyScheduled.value = true;
       return;
     }
+    if (!acceptsRead()) return;
     if (action === "cancel") {
       result.value = null;
       if (

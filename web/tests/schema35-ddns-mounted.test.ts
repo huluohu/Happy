@@ -826,3 +826,106 @@ for (const action of ["status", "prepare"])
       },
     );
   }
+
+for (const action of ["enable", "discard-review", "cancel"] as const)
+  for (const change of ["before", "during", "late refusal", "unchanged"]) {
+    test(`DDNS ${action} stays with the reviewed record: ${change}`, async (t) => {
+      const state = {
+        sessionStamp: "a".repeat(64),
+        ownerStamp: "b".repeat(64),
+        version: 4,
+        appliedVersion: 4,
+        identityVersion: 2,
+        services: [cf],
+        jobs: [],
+        writeBlocked: false,
+        canWrite: true,
+        canManageAccounts: true,
+      };
+      const current = structuredClone(state);
+      const review = {
+        service: cf.name,
+        id: "c".repeat(48),
+        dueUTC: "2026-12-11T05:10:00.000000000Z",
+        recordName: cf.cloudflareDNS.recordName,
+        recordType: "A",
+      };
+      const scheduled = {
+        service: cf.name,
+        dueUTC: review.dueUTC,
+        state: "scheduled_read_only",
+        scheduleId: review.id,
+        address: "",
+        recordContent: "",
+        completedUTC: "",
+      };
+      const replies = {
+        enable: scheduled,
+        "discard-review": { ...review, discarded: true },
+        cancel: { ...scheduled, scheduleId: "", state: "cancelled_before_read" },
+      };
+      const controls = {
+        enable: "Confirm read-only check",
+        "discard-review": "Cancel",
+        cancel: "Cancel scheduled check",
+      };
+      const repliesShown = {
+        enable: "Read-only check scheduled",
+        "discard-review": "Review discarded. This check was not scheduled.",
+        cancel: "Cancelled before any lookup",
+      };
+      const pending = Promise.withResolvers<unknown>();
+      const calls: string[] = [];
+      const h = harness(async (path) => {
+        calls.push(path);
+        if (path === "ddns/read-check/prepare") return review;
+        if (path === "ddns/read-check/status") return scheduled;
+        assert.equal(path, "ddns/read-check/" + action);
+        return pending.promise;
+      }, undefined, { components: ["./DDNSReadCheck.vue"], api: { APIError } });
+      const m = h.mount("DDNSView.vue", {
+        locale: "en", blocked: false, state, currentState: () => current,
+      });
+      t.after(() => m.app.unmount());
+      const button = (label: string) =>
+        h.nodes().find((n) => n.type === "button" && n.text === label);
+      await flush();
+      const prepare = "Schedule one read-only check";
+      await click(button(action === "cancel" ? "Check status" : prepare)!);
+      const shown = button(controls[action])!;
+      const replace = () => {
+        current.version++;
+        current.services[0]!.cloudflareDNS.recordId = "f".repeat(32);
+      };
+      if (change === "before") replace();
+      const dispatched = click(shown);
+      await flush();
+      if (change === "during") replace();
+      if (change === "late refusal") {
+        current.appliedVersion++;
+        pending.reject(new APIError({
+          enable: "connection_unknown",
+          cancel: "auto_check_expired",
+          "discard-review": "auto_check_review_already_enabled",
+        }[action]));
+      } else pending.resolve(replies[action]);
+      await dispatched;
+      await flush();
+      assert.equal(calls.length, change === "before" ? 1 : 2);
+      const text = h.nodes().map((n) => n.text ?? "").join(" ");
+      assert.equal(text.includes(repliesShown[action]), change === "unchanged");
+      if (change === "unchanged") return;
+      assert.equal(button(controls[action]), undefined);
+      assert.doesNotMatch(text, /The check expired|This check was already scheduled/);
+      if (action === "cancel" || change === "late refusal" ||
+          (action === "enable" && change === "during")) {
+        assert.equal(button(prepare)?.props.disabled, true);
+        Object.assign(current, structuredClone(state));
+        await click(button("Check status")!);
+        assert.equal(button("Cancel scheduled check")?.props.disabled, false);
+        assert.equal(calls.at(-1), "ddns/read-check/status");
+      }
+      assert.equal(calls.filter((p) => p.endsWith("/" + action)).length,
+        change === "before" ? 0 : 1);
+    });
+  }
