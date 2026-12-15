@@ -1,6 +1,12 @@
 # 大喜 · Docker 安装指南
 
-适用于 **Linux、Docker Engine 28.0+、Compose v2.24.4 或更新版本**。以下是联网从源码全新安装（默认单卷）。已有[预构建镜像归档](docker-prebuilt.md)或[旧实例](docker-advanced.md)？请走对应流程，不要执行下方构建。
+适用于 **Linux、Docker Engine 28.0+、Compose v2.24.4 或更新版本**。全新安装只选一种方式：
+
+- **[Docker Hub](docker-hub-install.md)**：从对应的 [GitHub Release](https://github.com/huluohu/Happy/releases) 复制版本和完整双架构索引引用（`@sha256:…`），在同版项目目录按指南拉取并建户。不构建，应用卷与用户文件目录分开挂载。没有已发布的索引时不要猜镜像名或使用 `latest`。
+- **[离线镜像](docker-prebuilt.md)**：已有 `docker-pair.json` 和两份单架构 tar，核对后加载本机架构，不拉取、不构建。
+- **源码**：以下步骤仅用于从完整源码构建的全新项目，默认单卷。
+
+已有 Hub 实例只能[只读核对新旧镜像](docker-advanced.md#docker-hub-更新前核对)，不会执行升级。其他旧实例见[本地升级](docker-advanced.md#本地升级)。不要重复建户。
 
 ![Docker 安装三步：构建并启动、登记管理员、打开管理台](images/guides/docker-start.svg)
 
