@@ -498,12 +498,14 @@ OWNER_FIELDS = (
 )
 
 
-def check_owner_status(cid, image):
+def check_owner_status(cid, image, *, execute=None, installation=None):
     need(PAIR.IDS.fullmatch(cid) and PAIR.IMAGES.fullmatch(image), "use_full_local_ids")
-    docker, env = docker_connection(run)
+    if execute is None:
+        execute = run
+    docker, env = docker_connection(execute)
 
     def call(*argv, timeout=10):
-        return run(docker + list(argv), env, timeout)
+        return execute(docker + list(argv), env, timeout)
 
     def inspect_owner():
         raw = call("container", "inspect", "--format", OWNER_FIELDS, cid)
@@ -532,10 +534,16 @@ def check_owner_status(cid, image):
             "-password-policy", STATE + "/password-policy.json", "-container-management-network", subnet,
             "-management-origin", "https://localhost:" + port, "-management-tls-input", STATE + "/management-tls.json"
         ], "unexpected_management_command")
+        if installation is not None:
+            need((engine, project, media["Source"], port, subnet) == installation["service"],
+                 "unexpected_installed_service")
         verify_application_volume(call, app)
         peers = recovery_peer_snapshot(call, cid, project, app, media)
         path = media["Source"]
         roots = observe_live_bind(call, cid, path, host_identity(path))
+        if installation is not None:
+            need(roots == installation["roots"], "installed_roots_changed")
+            installation["verify_tls"]()
         need(inspect_owner() == item and engine_identity(call) == engine, "owner_target_changed")
         return port, engine, item, peers, roots
 

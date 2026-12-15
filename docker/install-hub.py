@@ -222,7 +222,33 @@ def install(reference, arch, project, media, version, private, apply, execute=st
     shell("reconcile", proof, checker, "verify-next", *roots)
     verify("reconcile", proof)
     call(*compose, "up", "-d", "--wait", "--no-recreate", "--no-build", "--pull", "never", "happy", timeout=180)
-    print("Started. Sign in at https://localhost:16666")
+
+    # Health is not enrollment. Bind the read-only HTTPS mode check to the
+    # same local service, volume generation and roots that received the setup.
+    def selected():
+        verify("next", proof)
+        ids = call(*compose, "ps", "--all", "--quiet", "happy").decode().splitlines()
+        need(len(ids) == 1 and storage["PAIR"].IDS.fullmatch(ids[0]), "unexpected_project_container")
+        return ids[0]
+
+    cid = selected()
+    engine = proof.split()[1].rsplit(":", 1)[0]
+    service = expected["services"]["happy"]
+    subnet = storage["flag_value"](service["command"], "-container-management-network")
+
+    def verify_tls():
+        # The existing verify-next branch exits without invoking a receiver.
+        need(call("container", "exec", cid, "/bin/sh", "-c", checker, "--", "verify-next", *roots) == b"",
+             "initial_roots_not_confirmed")
+
+    installation = {
+        "service": (engine, project, media, "16666", subnet),
+        "roots": tuple(tuple(map(int, root.split(":"))) for root in (app, media_id)),
+        "verify_tls": verify_tls,
+    }
+    status = storage["check_owner_status"](cid, image, execute=fixed, installation=installation)
+    need(status["status"] == "owner_enrolled_login_not_checked" and selected() == cid, "owner_not_confirmed")
+    print("Local account mode confirmed. Sign in at https://localhost:16666 (login not tested).")
 
 
 def main():
@@ -237,7 +263,8 @@ def main():
     try:
         install(args.image, args.arch, args.project, args.storage_dir, args.version, args.private_dir, args.apply)
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, subprocess.SubprocessError):
-        sys.exit("Stopped. Verify the approved image, local Engine, fresh project and both directories. "
+        sys.exit("Setup or local account mode not confirmed. The service may be running. "
+                 "Verify the approved image, local Engine, project and both directories. "
                  "Do not initialize again or remove existing volumes after a partial import.")
 
 

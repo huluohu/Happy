@@ -1,4 +1,6 @@
 """No registry or daemon. Render the production files with a local Compose CLI."""
+from contextlib import redirect_stdout
+import io
 import hashlib
 import json
 import os
@@ -20,6 +22,9 @@ PAYLOAD = json.dumps(INDEX).encode()
 IMAGE = "docker.io/example/happy@sha256:" + hashlib.sha256(PAYLOAD).hexdigest()
 ID = "sha256:" + "b" * 64
 LOCAL = "unix:///var/run/docker.sock"
+CID = "a" * 64
+LIVE_FAULTS = ("bootstrap", "recovery", "unknown", "restart", "swapped", "new-generation",
+               "changed-engine", "changed-root", "wrong-owner-project", "changed-tls")
 PROJECT = "happy-fresh"
 MEDIA = "/srv/happy-files"
 
@@ -119,13 +124,50 @@ class Hub(unittest.TestCase):
             argv, settings = app["selection"](IMAGE, arch, PROJECT, MEDIA)
             raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
                                           env={**os.environ, **settings}, cwd=ROOT, timeout=10)
-            for fault in ("preview", "host-not-empty", "manifest", "occupied-disk", "wrong-index", "new-engine", "replaced-volume", "ok"):
+            for fault in ("preview", "host-not-empty", "manifest", "occupied-disk", "wrong-index", "new-engine", "replaced-volume", *LIVE_FAULTS, "ok"):
                 with self.subTest(arch=arch, fault=fault), tempfile.TemporaryDirectory() as tmp:
                     self.run_flow(arch, raw, settings, fault, Path(tmp))
 
     def run_flow(self, arch, raw, settings, fault, private):
         events = []
         run_flags = set()
+        def running(op):
+            def wire(item):
+                return json.dumps(item).encode()
+            project = "wrong" if fault == "wrong-owner-project" else PROJECT
+            labels = {"com.docker.compose.project": project, "com.docker.compose.service": "happy",
+                      "com.docker.compose.oneoff": "False"}
+            if op[:2] == ["container", "inspect"]:
+                self.assertEqual(op[-1], CID)
+                svc = json.loads(raw)["services"]["happy"]
+                ports = {"16666/tcp": [{"HostIp": "127.0.0.1", "HostPort": "16666"}]}
+                cfg = dict(Cmd=svc["command"], Labels=labels, User="10001:10001", Entrypoint=["/usr/local/bin/happy"],
+                           Healthcheck={"Test": svc["healthcheck"]["test"]})
+                mounts = [dict(Type="volume", Driver="local", Name=project+"_happy_data", Source="/fixture/app",
+                               Destination="/var/lib/happy", RW=True),
+                          dict(Type="bind", Source=MEDIA, Destination="/var/lib/happy-storage", RW=True, Propagation="rprivate")]
+                restarted = fault == "restart" and "status" in events
+                return wire(dict(Id=CID, Image=ID, RestartCount=int(restarted), Config=cfg, Mounts=mounts,
+                    State=dict(Status="running", Running=True, Restarting=False, StartedAt="2026-01-02T00:00:00Z",
+                               Pid=12, Health={"Status":"healthy"}),
+                    HostConfig=dict(Privileged=False, ReadonlyRootfs=True, PortBindings=ports),
+                    NetworkSettings=dict(Ports=ports, Networks={project+"_happy_storage_management":{}})))
+            if op == ["container", "ls", "-aq", "--no-trunc"]:
+                return CID.encode()
+            if op[:3] == ["container", "exec", CID]:
+                if op[3] == "/usr/bin/stat":
+                    return b"3:5\n1:2\n" if fault == "changed-root" else b"3:4\n1:2\n"
+                if op[3] == "/bin/sh":
+                    self.assertEqual(op[-5], "verify-next")
+                    return b"unexpected" if fault == "changed-tls" else b""
+                self.assertEqual(op[3:], ["/usr/local/bin/happy", "owner-enrollment-status", "--listen",
+                    "127.0.0.1:16666", "--management-origin", "https://localhost:16666",
+                    "--management-ca", "/var/lib/happy/management-ca.pem"])
+                events.append("status")
+                return {"bootstrap": b"owner_enrollment_required\n", "recovery": b"owner_recovery_required\n",
+                        "unknown": b"owner_enrolled_login_not_checked\nextra"}.get(fault, b"owner_enrolled_login_not_checked\n")
+            self.fail(op)
+
         for name in ("management-tls.json", "management-ca.pem", "password-policy.json"):
             path = private / name
             path.write_bytes(b"fixture:" + name.encode())
@@ -136,12 +178,20 @@ class Hub(unittest.TestCase):
                 return json.dumps(LOCAL).encode()
             self.assertEqual(argv[:3], ["docker", "--host", LOCAL])
             op = argv[3:]
+            if op[0] == "container":
+                return running(op)
             if op[0] == "info":
+                if fault == "changed-engine" and "up" in events:
+                    return b"different-engine"
                 return b"new-engine" if fault == "new-engine" and events else b"local-engine"
             if op[0] == "ps" or op[:2] in (["network", "ls"], ["volume", "ls"]):
                 return b""
             if op[:2] == ["volume", "inspect"]:
-                changed = fault == "replaced-volume" and events.count("inspect") > 0
+                if op == ["volume", "inspect", PROJECT+"_happy_data"]:
+                    return json.dumps([dict(Name=op[-1], Driver="local", Scope="local", Options=None,
+                                            Mountpoint="/fixture/app")]).encode()
+                changed = (fault == "replaced-volume" and events.count("inspect") > 0
+                           or fault == "new-generation" and "up" in events)
                 fields = [PROJECT + "_happy_data", "local", "local", True, PROJECT, "happy_data",
                           "2026-01-01T00:00:01Z" if changed else "2026-01-01T00:00:00Z"]
                 return " ".join(map(json.dumps, fields)).encode()
@@ -170,6 +220,8 @@ class Hub(unittest.TestCase):
                 self.assertTrue(settings.items() <= env.items())
                 if op[-3:] == ["config", "--format", "json"]:
                     return raw
+                if op[-4:] == ["ps", "--all", "--quiet", "happy"]:
+                    return ("b"*64 if fault == "swapped" and "status" in events else CID).encode()
                 self.assertEqual(op[-4:], ["--no-build", "--pull", "never", "happy"])
                 events.append("up")
                 return b""
@@ -208,12 +260,27 @@ class Hub(unittest.TestCase):
         with patch.dict(app["install"].__globals__, {"empty_media": empty}), \
                 patch.dict(os.environ, {}, clear=True), patch("sys.stdin.isatty", return_value=True), \
                 patch("sys.stdout.isatty", return_value=True), patch("subprocess.run", launch), \
+                patch.dict(app["storage"]["check_owner_status"].__globals__, {"host_identity": lambda path: (1, 2)}), \
                 patch.dict(app["fresh"]["verify"].__globals__, {"media_selection": lambda *a: ("fixture", "1:2")}):
             args = (IMAGE, arch, PROJECT, MEDIA, "v1.2.3", private, fault != "preview", engine)
-            if fault in ("preview", "ok"):
-                app["install"](*args)
+            if fault in LIVE_FAULTS:
+                out = io.StringIO()
+                with redirect_stdout(out), patch("sys.stdout.isatty", return_value=True), self.assertRaises(ValueError):
+                    app["install"](*args)
+                self.assertNotIn("Sign in", out.getvalue())
+                self.assertEqual(events.count("up"), 1)
+                self.assertEqual(events.count("owner"), 1)
+                observed = fault in ("bootstrap", "recovery", "unknown", "restart", "swapped")
+                self.assertEqual(events.count("status"), int(observed))
+            elif fault in ("preview", "ok"):
+                out = io.StringIO()
+                with redirect_stdout(out), patch("sys.stdout.isatty", return_value=True):
+                    app["install"](*args)
+                self.assertEqual("Sign in" in out.getvalue(), fault == "ok")
+                if fault == "ok":
+                    self.assertIn("login not tested", out.getvalue())
                 expected = ["pull", "disk", "1:2", "inspect", "complete", "inspect", "verify-policy",
-                            "policy", "verify-owner", "owner", "verify-next", "up"]
+                            "policy", "verify-owner", "owner", "verify-next", "up", "status"]
                 self.assertEqual(events, expected if fault == "ok" else [])
             else:
                 with self.assertRaises(ValueError):
