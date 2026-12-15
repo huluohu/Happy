@@ -6,6 +6,7 @@ const owner = "a".repeat(64);
 const session = "b".repeat(64);
 const reply = (a: "running" | "stopped") => ({
   ok: true,
+  status: 200,
   json: async () => ({
     port: 8443,
     version: 1,
@@ -91,7 +92,7 @@ test("foregrounding during the first named FRP read recovers only with a fresh G
   );
 });
 
-type FixtureResponse = { ok: boolean; json: () => Promise<unknown> };
+type FixtureResponse = { ok: boolean; status: number; json: () => Promise<unknown> };
 
 function setup(t: TestContext) {
   const calls: {
@@ -203,7 +204,7 @@ test("foreground read preserves uncertain named start and cannot acknowledge it"
     ["GET", "GET", "POST"],
   );
   f.cycle();
-  f.calls[2]!.finish({ ...reply("stopped"), ok: false });
+  f.calls[2]!.finish({ ...reply("stopped"), ok: false, status: 409 });
   await flush();
   assert.deepEqual(
     f.calls.map((r) => r.method),
@@ -242,6 +243,7 @@ test("a late retirement preview cannot reappear after foregrounding", async (t) 
   f.cycle();
   f.calls[2]!.finish({
     ok: true,
+    status: 200,
     json: async () => ({
       status: "preview",
       preview: "A".repeat(26),
@@ -276,6 +278,7 @@ test("a named retirement receipt stays bound to its original operator across for
       await flush();
       f.calls[2]!.finish({
         ok: true,
+        status: 200,
         json: async () => ({
           status: "preview",
           preview: "A".repeat(26),
@@ -300,6 +303,7 @@ test("a named retirement receipt stays bound to its original operator across for
       const confirmed = scenario !== "partially confirmed";
       f.calls[4]!.finish({
         ok: true,
+        status: 200,
         json: async () => ({
           status: confirmed ? "retired" : "unconfirmed",
           slot: "a",

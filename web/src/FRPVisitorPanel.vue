@@ -1028,7 +1028,10 @@ async function request(
     invalidateDecision();
     return;
   }
-  if (!res.ok) {
+  // The manager emits 200 for both a complete observation and an applied
+  // command. A 202 body cannot acknowledge a stop or unlock a manual review.
+  if (res.redirected) throw Error("frp_visitor_unavailable");
+  if (!res.ok || res.status !== 200) {
     const rejection =
       command && (await readFRPValidationRejection(res, command.action));
     if (operation.signal.aborted || life !== operation || ongoing !== sequence)
@@ -1066,8 +1069,7 @@ async function request(
   // Only a completed retirement returns a fresh, empty revoked slot.
   if (
     command?.action === "revoke" &&
-    (res.status !== 200 ||
-      result.state !== "revoked" ||
+    (result.state !== "revoked" ||
       result.revision === command.revision ||
       !clearedRole(result))
   )

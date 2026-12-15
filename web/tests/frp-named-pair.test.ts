@@ -557,3 +557,56 @@ test("named durable retirement fences conflicting reads without pinning the sibl
     });
   }
 });
+
+for (const phase of ["preview-retirement", "retire"] as const) {
+  test("HTTP 202 is not a named " + phase + " receipt", async () => {
+    const pair = fixture();
+    const posts: string[] = [];
+    let readStatus = 200;
+    const h = mounted(async (_url, init) => {
+      if (init?.method !== "POST")
+        return Response.json(pair, { status: readStatus });
+      const { action } = JSON.parse(String(init.body));
+      posts.push(action);
+      if (action === "preview-retirement")
+        return Response.json(preview, { status: phase === action ? 202 : 200 });
+      pair.version++;
+      pair.services[0].state = "retired";
+      pair.services[0].revision = "";
+      return Response.json(
+        {
+          status: "retired",
+          slot: "a",
+          host: preview.host,
+          durable: true,
+          drained: true,
+          workerStopped: true,
+          sameSiblingObserved: true,
+        },
+        { status: 202 },
+      );
+    });
+    try {
+      await flush();
+      await h.click("preview-a");
+      if (phase === "preview-retirement") {
+        assert.equal(!!h.get("confirm"), false);
+        assert.deepEqual(posts, ["preview-retirement"]);
+        return;
+      }
+      await h.click("confirm");
+      assert.match(h.read("receipt"), /unconfirmed/i);
+      readStatus = 202;
+      await h.click("refresh");
+      assert.equal(!!h.get("ack"), false);
+      readStatus = 200;
+      await h.click("refresh");
+      assert.match(h.read("receipt"), /unconfirmed/i);
+      assert.match(h.read("pane"), /photos\.frp\.test\s*·\s*Worker running/);
+      await h.click("ack");
+      assert.deepEqual(posts, ["preview-retirement", "retire"]);
+    } finally {
+      h.unmount();
+    }
+  });
+}

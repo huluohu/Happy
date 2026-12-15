@@ -2382,3 +2382,46 @@ test("an empty visitor after an uncertain start still needs manual readback befo
     assert.deepEqual(methods, ["GET", "GET", "POST", "GET", "GET"]);
   } finally { ui.app.unmount(); }
 });
+
+test("accepted-only stop of a single managed client remains unconfirmed even if the status read looks stopped", async () => {
+  const posts: string[] = [];
+  let readStatus = 200;
+  const fetcher: typeof fetch = async (url, init) => {
+    const slot = String(url).split("/").at(-1)!;
+    const secondary = slot === "connector-secondary";
+    const post = init?.method === "POST";
+    if (post) posts.push(slot);
+    const stopped = !secondary && posts.length > 0;
+    return Response.json({
+      state: stopped ? "stopped" : "running",
+      revision: stopped ? rev2 : rev1,
+      ...(post ? { stoppedFromRevision: rev1 } : {}),
+      relayIP: "127.0.0.1",
+      relayPort: 18001,
+      serviceName: secondary ? "media" : "files",
+      targetPort: secondary ? 18003 : 18002,
+    }, { status: post ? 202 : readStatus });
+  };
+  const actor = "f".repeat(64);
+  const a = mount("connector", fetcher, actor);
+  const b = mount("connector-secondary", fetcher, actor);
+  try {
+    await flush();
+    await a.click("stop");
+    await a.click("confirm");
+    assert.equal(a.get("outcome")?.props["data-action"], "stop");
+    assert.equal(a.get("state")?.props["data-state"], "stopped");
+    assert.equal(b.get("state")?.props["data-state"], "running");
+    assert.ok(!b.get("outcome"));
+    readStatus = 202;
+    await a.click("retry-state");
+    assert.equal(a.get("review-outcome")?.props.disabled, true);
+    readStatus = 200;
+    await a.click("retry-state");
+    await a.click("review-outcome");
+    assert.deepEqual(posts, ["connector"]);
+  } finally {
+    a.app.unmount();
+    b.app.unmount();
+  }
+});

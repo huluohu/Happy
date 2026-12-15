@@ -331,9 +331,12 @@ async function request(s: Scope, body?: Record<string, unknown>) {
     body: body ? JSON.stringify(body) : undefined,
   });
 }
+// A 202 cannot grant a preview, acknowledge a retirement, or substitute for
+// a fresh manual observation after an uncertain operation.
+const complete = (r: Response) => r.ok && r.status === 200 && !r.redirected;
 async function observe(s: Scope) {
   const r = await request(s);
-  const result = r.ok ? parsePair(await r.json()) : undefined;
+  const result = complete(r) ? parsePair(await r.json()) : undefined;
   if (!valid(s)) return;
   if (result) seen.value = true;
   // A durable retirement advances the ledger once. A contradictory read
@@ -438,7 +441,7 @@ async function review(slot: NamedSlot) {
       slot,
       version: now.version,
     });
-    if (!q.ok) return;
+    if (!complete(q)) return;
     const v = await q.json();
     if (
       !valid(s) ||
@@ -521,7 +524,7 @@ async function mutate(action: "start" | "retire", slot: NamedSlot) {
             confirm: true,
           },
     );
-    const v = response.ok ? await response.json() : undefined;
+    const v = complete(response) ? await response.json() : undefined;
     // Visibility expires previews and snapshots, not the exact reply to an
     // already dispatched retirement under the same authenticated operator.
     const receiptCurrent = action === "retire" ? sameAuthority(s) : valid(s);
