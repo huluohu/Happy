@@ -86,7 +86,7 @@ jobs:
           path: ${{ runner.temp }}/happy.oci.tar
           if-no-files-found: error
           compression-level: 0
-          retention-days: 2
+          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 2 }}
 
   publish:
     if: inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy'

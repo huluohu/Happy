@@ -59,7 +59,7 @@ jobs:
           name: openwrt-native-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/openwrt-native/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 1 }}
           compression-level: 0
   packages:
     needs: native
@@ -117,7 +117,7 @@ jobs:
           name: openwrt-feed-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/openwrt-feed/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
           compression-level: 0
       - id: release
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -125,5 +125,5 @@ jobs:
           name: happy-openwrt-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/openwrt-release/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
           compression-level: 0

@@ -251,7 +251,7 @@ jobs:
           name: happy-downloads-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/downloads/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', needs.plan.outputs.version) && 35 || 7 }}
           compression-level: 0
 
   draft:

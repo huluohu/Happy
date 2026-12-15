@@ -85,7 +85,7 @@ jobs:
             bin/packages/SHA256SUMS
             bin/packages/desktop.json
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 14 }}
       - name: Pair unsigned STCP helpers with the original desktop packages
         id: stcp_build
         if: inputs.stcp && inputs.version != ''
@@ -99,7 +99,7 @@ jobs:
           name: happy-stcp-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/HappySTCP/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
       - name: Install stock packaging prerequisites
         if: inputs.version != ''
         run: |
@@ -121,7 +121,7 @@ jobs:
           name: happy-nas-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/HappyNAS/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
       - name: Rebuild and stage unsigned HTTPS proposals after all default uploads
         if: inputs.https_pair && inputs.version != ''
         env:
@@ -136,7 +136,7 @@ jobs:
           name: happy-https-proposal-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/HappyHTTPS/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
           compression-level: 0
       - name: Show immutable IDs for independent offline review
         if: inputs.https_pair && inputs.version != ''
