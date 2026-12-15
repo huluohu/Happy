@@ -739,6 +739,58 @@ if sys.stdin.buffer.read(1) != b'x' or stops != 1:
                 worker.process.wait(timeout=2)
             worker.close()
 
+    def test_ready_refuses_exact_child_exit_before_reply(self):
+        import select
+        import subprocess
+
+        program = (
+            "import socket, sys\n"
+            "with socket.socket() as listener:\n"
+            "    listener.bind(('127.0.0.1', 0))\n"
+            "    listener.listen(1)\n"
+            "    print(listener.getsockname()[1], flush=True)\n"
+            "    sys.stdin.buffer.read(1)\n"
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-IBS", "-c", program], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        try:
+            self.assertTrue(select.select([process.stdout], [], [], 2)[0])
+            port = int(process.stdout.readline())
+            with os.fdopen(os.pidfd_open(process.pid), "rb") as fd:
+                worker = OwnedWorker(process, fd.fileno())
+                owns = MODULE["owns_management_listener"]
+
+                def request(ready):
+                    left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                    with left, right:
+                        left.settimeout(2)
+                        left.sendall(b"ready")
+                        serve_one(right, worker, ready)
+                        return left.recv(1)
+
+                # The fixture is only a private loopback listener. The
+                # production TLS/health predicate keeps its separate checks.
+                self.assertEqual(request(lambda held: owns(held, port)), b"\x00")
+
+                def exit_after_listener_check(held):
+                    self.assertIs(held, worker)
+                    observed = owns(held, port)
+                    self.assertTrue(observed)
+                    # Schedule exit just after the final positive observation.
+                    process.stdin.write(b"x")
+                    process.stdin.flush()
+                    self.assertEqual(process.wait(timeout=2), 0)
+                    return observed
+
+                self.assertEqual(request(exit_after_listener_check), b"\x01")
+                self.assertEqual(worker.status(), 3)
+        finally:
+            process.stdin.close()
+            process.wait(timeout=2)
+            process.stdout.close()
+
     def test_actual_worker_status_and_stop_via_peer_checked_ipc(self):
         exe = os.open(os.path.realpath(sys.executable), os.O_RDONLY | os.O_CLOEXEC)
         try:

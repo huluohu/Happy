@@ -131,7 +131,8 @@ def serve_one(conn, worker, ready=None):
         if command == b"status":
             code = worker.status()
         elif command == b"ready" and ready is not None:
-            code = 0 if ready(worker) else 1
+            # Health/listener checks may outlast the original child.
+            code = 0 if ready(worker) and worker.status() == 0 else 1
         elif command == b"bound":
             # Check only this owned child. No HTTP request, PID or address input.
             code = 0 if owns_management_listener(worker) else 1
