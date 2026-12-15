@@ -5589,6 +5589,9 @@ function accountEvents() {
     sessions: workspace.bind(
       () => void openAccountDestination("sessions", "sessions-heading"),
     ),
+    passkeys: workspace.bind(
+      () => void openAccountDestination("passkey", "passkey-heading"),
+    ),
     signout: workspace.bind(() => void signOut()),
     unauthorized: workspace.bind(() => onError(new APIError("unauthorized"))),
   };
@@ -6025,6 +6028,10 @@ async function openAccountDestination(
   destination: string,
   focusTarget: string,
 ) {
+  if (destination === "passkey") {
+    const access = passkeyContext();
+    if (!access.allowed || !access.current) return;
+  }
   const ticket = workspace.ticket(),
     identity = state.value.identityVersion;
   const focused = document.activeElement;
@@ -8076,6 +8083,7 @@ onUnmounted(() => {
         :key="sessionViewKey + String(state.identityVersion ?? 0)"
         :session-stamp="sessionStamp"
         :sign-out-disabled="logoutHeld"
+        :can-manage-passkeys="passkeyContext().allowed && stateReadStatus === 'current'"
         v-on="accountEvents()"
       />
     </NavigationShell>

@@ -24,12 +24,14 @@ const props = defineProps<{
   sessionStamp: string;
   routeKey: string;
   signOutDisabled: boolean;
+  canManagePasskeys: boolean;
 }>();
 const emit = defineEmits<{
   preferences: [];
   profile: [];
   accounts: [];
   sessions: [];
+  passkeys: [];
   signout: [];
   unauthorized: [];
 }>();
@@ -211,6 +213,18 @@ function accounts() {
   leaveMenu();
   emit("accounts");
 }
+const canOpenPasskeys = computed(
+  () =>
+    props.canManagePasskeys &&
+    profile.value?.identity.kind === "local-account" &&
+    profile.value.capabilities.profileEdit &&
+    profile.value.session.stamp === props.sessionStamp,
+);
+function passkeys() {
+  if (!alive || view.value !== "menu" || !canOpenPasskeys.value) return;
+  leaveMenu();
+  emit("passkeys");
+}
 function signout() {
   if (props.signOutDisabled) return;
   leaveMenu(true);
@@ -353,6 +367,26 @@ onUnmounted(() => {
               <circle cx="10" cy="6.5" r="3" />
               <path d="M4 17v-2a6 6 0 0 1 12 0v2" /></svg
             >{{ t("profile") }}
+          </button>
+          <button
+            v-if="canOpenPasskeys"
+            class="account-action"
+            role="menuitem"
+            tabindex="-1"
+            @click="passkeys"
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              aria-hidden="true"
+            >
+              <circle cx="6.5" cy="8" r="3.5" />
+              <path d="M10 8h8m-2 0v3m-3-3v2" /></svg
+            >{{ t("navPasskey") }}
           </button>
           <button
             v-if="profile?.capabilities.accountsManage"

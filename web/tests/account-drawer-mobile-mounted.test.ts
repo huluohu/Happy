@@ -4,10 +4,15 @@ import assert from "node:assert/strict";
 import { harness, flush, click } from "./auth-static-harness.ts";
 import { messages } from "../src/locales.ts";
 
-async function mobile(t: test.TestContext) {
+async function mobile(
+  t: test.TestContext,
+  variant: "owner" | "viewer" | "writeBlocked" | "unverified" | "bootstrap" = "owner",
+) {
   const style = { overflow: "auto" };
   const calls: string[] = [];
-  const stamp = "a".repeat(64);
+  let stamp = "a".repeat(64);
+  let owner = "b".repeat(64);
+  let signedOut = false;
   let escape: any;
   const doc = {
     body: { style },
@@ -24,11 +29,18 @@ async function mobile(t: test.TestContext) {
     async (path) => {
       calls.push(path);
       if (path === "auth/mode") return { kind: "local-account" };
+      if (path === "logout") {
+        signedOut = true;
+        return {};
+      }
+      if (path === "state" && signedOut) throw new Error("logged out");
       if (path === "state")
         return {
           sessionStamp: stamp,
-          ownerStamp: "b".repeat(64),
+          ownerStamp: owner,
           identityVersion: 2,
+          schema: 27,
+          writeBlocked: variant === "writeBlocked",
           version: 1,
           appliedVersion: 1,
           canEditProfile: true,
@@ -38,25 +50,27 @@ async function mobile(t: test.TestContext) {
           audit: [],
           runtime: {},
         };
-      if (path === "account/me")
+      if (path === "account/me") {
+        if (variant === "unverified") throw new Error("not verified");
         return {
           identity: {
             label: "Alex",
-            role: "owner",
-            kind: "local-account",
-            username: "alex",
+            role: variant === "viewer" ? "viewer" : "owner",
+            kind: variant === "bootstrap" ? "bootstrap-token" : "local-account",
+            username: variant === "bootstrap" ? "" : "alex",
             scoped: false,
           },
           capabilities: {
-            profileEdit: true,
-            accountsManage: true,
-            sessionsManage: true,
+            profileEdit: variant !== "bootstrap",
+            accountsManage: variant === "owner",
+            sessionsManage: variant !== "bootstrap",
           },
           session: {
             stamp,
             expiresAt: new Date(Date.now() + 60000).toISOString(),
           },
         };
+      }
       throw new Error("unexpected request " + path);
     },
     undefined,
@@ -65,8 +79,27 @@ async function mobile(t: test.TestContext) {
         "./NavigationShell.vue",
         "./NavigationIcon.vue",
         "./AccountMenu.vue",
+        "./PasskeyManagement.vue",
       ],
-      expose: ["prefs", "busy", "tab", "fileView", "fileDiscardResult"],
+      imports: {
+        "./passkey-api": {
+          passkeyRequest: async (action: string, body: unknown) => {
+            if (action === "mode") return { available: true };
+            calls.push("passkey/" + action);
+            assert.equal(action, "devices", "menu may only read own inventory");
+            assert.equal(body, undefined);
+            return {
+              available: true,
+              version: 1,
+              identityVersion: 2,
+              origin: "https://management.test",
+              rpId: "management.test",
+              devices: [],
+            };
+          },
+        },
+      },
+      expose: ["prefs", "busy", "tab", "fileView", "fileDiscardResult", "refresh"],
       globals: {
         document: doc,
         HTMLElement: { [Symbol.hasInstance]: () => true },
@@ -139,6 +172,13 @@ async function mobile(t: test.TestContext) {
     await click(button);
   };
   return {
+    items,
+    async replaceAccount() {
+      stamp = "f".repeat(64);
+      owner = "e".repeat(64);
+      await r.refresh();
+      await flush();
+    },
     h,
     r,
     calls,
@@ -246,3 +286,75 @@ test("session list waits for an explicit discard and continues to the selected d
   assert.equal(x.r.tab.value, "sessions");
   assert.equal(x.calls.includes("logout"), false);
 });
+
+for (const variant of [
+  "owner",
+  "viewer",
+  "writeBlocked",
+  "unverified",
+  "bootstrap",
+] as const) {
+  test(
+    "current account menu exposes only existing self passkey management: " +
+      variant,
+    async (t) => {
+      const x = await mobile(t, variant);
+      await x.open();
+      const text = (n: ReturnType<typeof x.items>[number]) =>
+        n.children.map((c) => c.text).join("") + (n.text ?? "");
+      const entry = x
+        .items()
+        .find((n) => text(n).trim() === messages.en.navPasskey);
+      if (variant !== "owner" && variant !== "viewer") {
+        assert.ok(!entry);
+        assert.equal(x.r.tab.value, "files");
+        assert.ok(!x.calls.some((action) => action.startsWith("passkey")));
+        return;
+      }
+      assert.ok(entry);
+      assert.equal(
+        x.items().some((n) => text(n).trim() === messages.en.accounts),
+        variant === "owner",
+      );
+      await click(entry);
+      await flush();
+      assert.equal(x.r.tab.value, "passkey");
+      assert.equal(x.main.inert, false);
+      assert.ok(x.h.id("passkey-heading"));
+      assert.deepEqual(
+        x.calls.filter((name) => name.startsWith("passkey/")),
+        ["passkey/devices"],
+      );
+    },
+  );
+}
+
+for (const action of ["replace", "logout"] as const) {
+  test("old self passkey menu entry expires on " + action, async (t) => {
+    const x = await mobile(t);
+    await x.open();
+    const stale = x
+      .items()
+      .find((n) =>
+        n.children.some((c) => c.text?.trim() === messages.en.navPasskey),
+      )!;
+    assert.ok(stale);
+    if (action === "logout") {
+      x.r.tab.value = "overview";
+      await flush();
+      await click(x.account);
+      await x.press(messages.en.signOut);
+      await flush();
+      assert.equal(x.calls.filter((name) => name === "logout").length, 1);
+      assert.ok(!x.h.nodes().some((n) => n.props.id === "account-trigger"));
+    } else {
+      await x.replaceAccount();
+      assert.equal(x.calls.filter((name) => name === "account/me").length, 2);
+      assert.notEqual(x.h.id("account-trigger"), x.account);
+    }
+    await click(stale);
+    await flush();
+    assert.notEqual(x.r.tab.value, "passkey");
+    assert.ok(!x.calls.some((name) => name.startsWith("passkey")));
+  });
+}
