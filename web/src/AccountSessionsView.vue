@@ -71,6 +71,21 @@ let alive = true,
   uncertainEndsCurrent = false,
   uncertainApproval: SessionPlan | null = null,
   reviewReturn = "sessions-mode";
+// Both Go revoke operations atomically advance the identity book. A
+// matching but earlier pair of reads must not restore revoked session rows.
+let confirmedFloor: { session: string | undefined; owner: string | undefined; version: number } | undefined;
+function versionFloor() {
+  return confirmedFloor?.session === props.state.sessionStamp &&
+    confirmedFloor?.owner === props.state.ownerStamp
+    ? confirmedFloor?.version ?? 0
+    : 0;
+}
+function currentBrowserSession() {
+  const { sessionStamp, ownerStamp } = props.state;
+  return () => alive &&
+    props.state.sessionStamp === sessionStamp &&
+    props.state.ownerStamp === ownerStamp;
+}
 const target = () => selected.value || ownID.value;
 const selectHeld = computed(
   () =>
@@ -183,7 +198,18 @@ async function restoreFocus(
   )
     document.getElementById(id)?.focus();
 }
-function settle(result: "succeeded" | "failed", endsCurrent: boolean) {
+function settle(approval: SessionPlan, result: "succeeded" | "failed", endsCurrent: boolean) {
+  if (result === "succeeded") {
+    confirmedFloor = {
+      session: props.state.sessionStamp,
+      owner: props.state.ownerStamp,
+      version: Math.max(versionFloor(), approval.identityVersion + 1),
+    };
+    if (data.value && data.value.identityVersion < confirmedFloor.version) {
+      data.value = null;
+      options.value = [];
+    }
+  }
   uncertain.value = "";
   uncertainEndsCurrent = false;
   uncertainApproval = null;
@@ -210,6 +236,7 @@ async function read() {
     return;
   const request = readGate.begin(),
     expected = target(),
+    sameSession = currentBrowserSession(),
     // A failed targeted read must not strand the caller on that route.
     // Read self through the authenticated default, still checking identity.
     id = expected === ownID.value ? "" : expected;
@@ -230,14 +257,20 @@ async function read() {
         ? api<unknown>("account/list")
         : Promise.resolve(null),
     ]);
-    if (!alive || !props.active || !readGate.accepts(request)) return;
+    if (!sameSession() || !props.active || !readGate.accepts(request)) return;
     const value = parseSessionsState(raw);
     if (expected && value.account.id !== expected)
       throw new Error("account_access_failed");
-    const result = uncertainApproval
-      ? sessionRevokeOutcome(uncertainApproval, value.jobs)
+    const pending = uncertainApproval;
+    const result = pending
+      ? sessionRevokeOutcome(pending, value.jobs)
       : "unknown";
-    if (result !== "unknown" && settle(result, uncertainEndsCurrent)) return;
+    if (pending && result !== "unknown" && settle(pending, result, uncertainEndsCurrent))
+      return;
+    if (value.identityVersion < versionFloor()) {
+      emit("refresh");
+      throw new Error("account_access_failed");
+    }
     // Exact receipts above remain authoritative, but the two reads must
     // agree before either the selector or the editable subject is shown.
     if (value.identityVersion !== props.state.identityVersion) {
@@ -259,9 +292,9 @@ async function read() {
     options.value = list?.accounts ?? [value.account];
     data.value = value;
   } catch (e) {
-    if (alive && readGate.accepts(request)) report(e);
+    if (sameSession() && readGate.accepts(request)) report(e);
   } finally {
-    if (alive && readGate.accepts(request)) reading.value = false;
+    if (sameSession() && readGate.accepts(request)) reading.value = false;
   }
 }
 function changeAccountTarget(id: string) {
@@ -478,7 +511,7 @@ function recordUncertain(
   // The root may already hold the exact receipt while execute is still pending.
   // Its jobs watcher could not match this proposal until uncertainty was set.
   const observed = sessionRevokeOutcome(approval, props.state.jobs);
-  if (observed !== "unknown") return settle(observed, endsCurrent);
+  if (observed !== "unknown") return settle(approval, observed, endsCurrent);
   uncertainEndsCurrent = endsCurrent;
   uncertainApproval = approval;
   uncertain.value = approval.id;
@@ -490,6 +523,7 @@ async function execute() {
   if (held.value || !plan.value) return;
   const approval = plan.value,
     lease = focusLease(),
+    sameSession = currentBrowserSession(),
     endsCurrent = approval.sessionSelection
       ? approval.sessionSelection.actorSelected
       : approval.before.id === ownID.value;
@@ -506,18 +540,18 @@ async function execute() {
         confirm: true,
       },
     );
-    if (!alive) return;
+    if (!sameSession()) return;
     const result = sessionRevokeOutcome(approval, [job]);
     if (result === "unknown") {
       if (recordUncertain(approval, endsCurrent, "outcome_unknown")) return;
     } else {
-      if (settle(result, endsCurrent)) return;
+      if (settle(approval, result, endsCurrent)) return;
       focusTarget = "sessions-heading";
       await read();
     }
     emit("refresh");
   } catch (e) {
-    if (!alive) return;
+    if (!sameSession()) return;
     report(e);
     if (
       error.value === "connection_unknown" ||
@@ -531,7 +565,7 @@ async function execute() {
     }
     emit("refresh");
   } finally {
-    if (alive) {
+    if (sameSession()) {
       busy.value = false;
       if (focusTarget) await restoreFocus(lease, focusTarget);
     }
@@ -591,7 +625,7 @@ watch(
     const result = sessionRevokeOutcome(uncertainApproval, props.state.jobs);
     if (
       result !== "unknown" &&
-      !settle(result, uncertainEndsCurrent) &&
+      !settle(uncertainApproval, result, uncertainEndsCurrent) &&
       props.active
     )
       void read();

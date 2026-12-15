@@ -67,6 +67,8 @@ async function setup(
     state: {
       version: 2,
       identityVersion: 7,
+      sessionStamp: "a".repeat(64),
+      ownerStamp: "b".repeat(64),
       canEditProfile: true,
       canManageAccounts,
       writeBlocked: false,
@@ -179,12 +181,16 @@ async function dispatchUncertainSessionRevoke(
   chosen?: "current" | "other",
   earlyReceipt?: "unmatched" | "fetch-loss",
   cancelReply?: "lost" | "ok" | "wrong-visit" | "self-busy",
+  replyMode?: "direct-success" | "replacement-session",
 ) {
   const planId = "3".repeat(48);
   const calls: { path: string; body?: unknown }[] = [];
   const events: string[] = [];
   let readJobs: TestJob[] = [];
   let listVersion = 7;
+  let subjectVersion = 7;
+  let subject = other;
+  let afterCommit = false;
   let resolveCancel: (() => void) | undefined;
   const now = Date.now();
   const current = {
@@ -196,7 +202,7 @@ async function dispatchUncertainSessionRevoke(
   const second = { ...current, id: "2".repeat(48), current: false };
   const selection = {
     mode: "one",
-    targetId: owner.id,
+    targetId: account.id,
     ids: [chosen === "current" ? current.id : second.id],
     actorSelected: chosen === "current",
   };
@@ -207,7 +213,7 @@ async function dispatchUncertainSessionRevoke(
     async (path, body) => {
       calls.push({ path, body });
       if (path === "account/list")
-        return { accounts: [owner, other], identityVersion: listVersion };
+        return { accounts: [owner, subject], identityVersion: listVersion };
       if (
         path === "account/sessions" ||
         path === "account/sessions?accountId=" + owner.id
@@ -218,18 +224,23 @@ async function dispatchUncertainSessionRevoke(
           jobs: readJobs,
         };
       if (path === "account/sessions?accountId=" + other.id)
-        return { ...sessions(other), jobs: readJobs };
+        return {
+          ...sessions(subject),
+          identityVersion: subjectVersion,
+          jobs: readJobs,
+          ...(afterCommit ? { sessions: [] } : chosen ? { sessions: [second] } : {}),
+        };
       if (path === "account/sessions-selective-preview") {
-        assert.equal(body.targetId, owner.id);
+        assert.equal(body.targetId, account.id);
         assert.equal(body.sessionId, selection.ids[0]);
         return {
           id: planId,
           actor: owner.id,
-          operation: "identity.sessions.selected.self",
+          operation: account === owner ? "identity.sessions.selected.self" : "identity.sessions.selected.admin",
           version: 2,
           identityVersion: 7,
-          before: owner,
-          after: owner,
+          before: account,
+          after: account,
           sessionSelection: selection,
           expires: new Date(Date.now() + 60000).toISOString(),
           digest: "d".repeat(64),
@@ -288,6 +299,11 @@ async function dispatchUncertainSessionRevoke(
           await flush();
           if (earlyReceipt === "fetch-loss") throw new FixtureAPIError();
         }
+        if (replyMode === "replacement-session") {
+          v.props.state = { ...v.props.state, sessionStamp: "9".repeat(64) };
+          await flush();
+        }
+        if (replyMode) return receipt("succeeded");
         return {}; // no authoritative matching result in dispatch response
       }
       throw Error("unexpected " + path);
@@ -304,6 +320,8 @@ async function dispatchUncertainSessionRevoke(
     state: {
       version: 2,
       identityVersion: 7,
+      sessionStamp: "a".repeat(64),
+      ownerStamp: "b".repeat(64),
       canEditProfile: true,
       canManageAccounts: true,
       writeBlocked: false,
@@ -362,7 +380,7 @@ async function dispatchUncertainSessionRevoke(
     await click(execute); // detached or still-present old button, never re-review
   } else {
     await click(execute);
-    if (!earlyReceipt) assert.deepEqual(events, ["receipt:" + planId]);
+    if (!earlyReceipt && !replyMode) assert.deepEqual(events, ["receipt:" + planId]);
   }
   const writes = () => calls.filter(({ body }) => body !== undefined);
   const refresh = async (rows: TestJob[], version = 7) => {
@@ -380,7 +398,16 @@ async function dispatchUncertainSessionRevoke(
     assert.ok(button);
     await click(button);
   };
-  return { h, v, events, calls, writes, receipt, refresh, planId };
+  async function advance(replacement = false) {
+    subject = replacement
+      ? { ...other, id: "f".repeat(64) }
+      : chosen ? other : { ...other, authVersion: other.authVersion + 1, revision: other.revision + 1 };
+    listVersion = subjectVersion = 8;
+    afterCommit = true;
+    v.props.state = { ...v.props.state, identityVersion: 8 };
+    await flush();
+  }
+  return { h, v, events, calls, writes, receipt, refresh, advance, planId };
 }
 
 test("own revoke recovered from exact account read retires current UI without replay", async (t) => {
@@ -424,6 +451,7 @@ test("failed own receipt or successful other-account receipt keeps current UI av
       assert.deepEqual(x.events, ["receipt:" + x.planId, "receipt:"]);
       assert.equal(visible(x.h, "sessions-review"), false);
       assert.equal(x.writes().length, 2);
+      if (account === other) await x.advance();
       assert.equal(x.h.id("sessions-mode").props.disabled, false);
     });
   }
@@ -620,3 +648,62 @@ test("a stale list neither clears an unknown result nor hides the exact receipt"
   assert.equal(x.h.id("sessions-mode").props.disabled, false);
   assert.equal(x.writes().length, 2);
 });
+
+for (const replacement of [false, true]) {
+  test(
+    "confirmed revoke suppresses an old matching sessions and accounts view: " +
+      replacement,
+    async (t) => {
+      const x = await dispatchUncertainSessionRevoke(t, other);
+      await x.refresh([x.receipt("succeeded")]);
+      const originalSession = "sessions-choice-" + "2".repeat(48);
+      assert.deepEqual(x.events, ["receipt:" + x.planId, "receipt:"]);
+      assert.equal(visible(x.h, "sessions-review"), false);
+      assert.equal(visible(x.h, originalSession), false);
+      assert.equal(x.h.id("sessions-mode").props.disabled, true);
+      await x.refresh([]);
+      assert.equal(visible(x.h, originalSession), false);
+      await x.advance(replacement);
+      assert.equal(visible(x.h, originalSession), false);
+      assert.equal(x.h.id("sessions-mode").props.disabled, replacement);
+      assert.equal(x.writes().length, 2);
+    },
+  );
+}
+
+for (const replyMode of [
+  "direct-success",
+  "replacement-session",
+  "selective-success",
+] as const) {
+  test(
+    "direct revoke reply follows the original managing session: " + replyMode,
+    async (t) => {
+      const x = await dispatchUncertainSessionRevoke(
+        t,
+        other,
+        replyMode === "selective-success" ? "second" : undefined,
+        undefined,
+        undefined,
+        replyMode === "selective-success" ? "direct-success" : replyMode,
+      );
+      const confirmed = replyMode !== "replacement-session";
+      assert.deepEqual(
+        x.events,
+        confirmed
+          ? ["receipt:" + x.planId, "receipt:"]
+          : ["receipt:" + x.planId],
+      );
+      assert.equal(
+        x.calls.at(-1)?.path,
+        confirmed ? "account/list" : "account/sessions-execute",
+      );
+      if (confirmed) {
+        assert.equal(visible(x.h, "sessions-choice-" + "2".repeat(48)), false);
+        await x.advance();
+        assert.equal(x.h.id("sessions-mode").props.disabled, false);
+      }
+      assert.equal(x.writes().length, 2);
+    },
+  );
+}
