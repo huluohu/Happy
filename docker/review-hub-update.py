@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only comparison of a running Hub installation and an already loaded candidate.
-Reads Hub manifest metadata. Never pulls, stops, starts, or authorizes an upgrade.
+Reads Hub manifest metadata; does not rehash locally unpacked configuration.
+Never pulls, stops, starts, or authorizes an upgrade.
 """
 import argparse
 import hashlib
@@ -19,6 +20,11 @@ pair = st['PAIR']
 FIELDS = st['OWNER_FIELDS'].replace('"Config":{', '"Config":{"Image":{{json .Config.Image}},')
 
 FIELDS = FIELDS.replace('"HostConfig":{', '"HostConfig":{"Mounts":{{json .HostConfig.Mounts}},')
+
+
+# The raw inspect object omits optional descriptors on classic engines.
+IMAGE_FIELDS = hub['FIELDS'][:-1] + ',{{json (index . "Descriptor")}}]'
+FIELDS = FIELDS[:-1] + ',"ImageManifestDescriptor":{{json (index . "ImageManifestDescriptor")}}}'
 
 
 def inspect_record(raw):
@@ -59,7 +65,13 @@ def version(selection):
     return tuple(map(int, tag[1:].split('.')))
 
 
-def compare_index(call, reference, arch, image):
+def descriptor(row, kind, digest):
+    need(isinstance(row, dict) and row.get('mediaType') == 'application/vnd.oci.image.' + kind + '.v1+json'
+         and pair.IMAGES.fullmatch(digest) and row.get('digest') == digest
+         and type(row.get('size')) is int and 0 < row['size'] <= 4 << 20, 'unexpected_descriptor')
+
+
+def compare_index(call, reference, arch, image, observed):
     repo, digest = reference.split('@')
 
     def read(ref):
@@ -72,9 +84,20 @@ def compare_index(call, reference, arch, image):
     need(len(body) == child['size'] and 'sha256:' + hashlib.sha256(body).hexdigest() == child['digest'],
          'child_digest_mismatch')
     manifest = pair.read_json(body)
+    config = manifest['config']
     need(manifest['schemaVersion'] == 2 and manifest['mediaType'] == child['mediaType']
-         and manifest['config']['mediaType'] == 'application/vnd.oci.image.config.v1+json'
-         and manifest['config']['digest'] == image, 'config_id_not_confirmed')
+         and config['mediaType'] == 'application/vnd.oci.image.config.v1+json', 'config_id_not_confirmed')
+    if observed is None:
+        need(config['digest'] == image, 'config_id_not_confirmed')
+        return None
+
+    # The selected manifest commits to a config descriptor, not to the
+    # serialization of the partial Config object returned by image inspect.
+    index, selected = observed
+    need(index['size'] == len(raw) and selected == child, 'platform_descriptor_mismatch')
+    descriptor(config, 'config', config['digest'])
+    need(config['digest'] not in (digest, child['digest']), 'ambiguous_config')
+    return child['digest'], config['digest']
 
 
 def review(cid, project, arch, directory, private, source, target, execute=st['run']):
@@ -92,17 +115,40 @@ def review(cid, project, arch, directory, private, source, target, execute=st['r
 
     def local(item):
         ref, tag, commit = item
-        raw = call('image', 'inspect', '--format', hub['FIELDS'], ref)
-        image = hub['loaded'](raw, ref, arch, tag)
-        need(pair.read_json(raw)[-1] == commit, 'wrong_release_revision')
-        return image
+
+        def inspect(*options):
+            raw = call('image', 'inspect', *options, '--format', IMAGE_FIELDS, ref)
+            need(0 < len(raw) <= 1 << 20, 'unexpected_image')
+            row = pair.read_json(raw)
+            need(isinstance(row, list) and len(row) == 10 and row[-2] == commit, 'wrong_release_revision')
+            return hub['loaded'](json.dumps(row[:-1], allow_nan=False), ref, arch, tag), row[-1]
+
+        image, index = inspect()
+        digest = ref.split('@')[1]
+        if index is None:
+            need(image != digest, 'missing_index_descriptor')
+            return image, None
+        # Docker API >= 1.49: Id identifies the target of the query. Only
+        # an explicit platform query may select the platform manifest.
+        descriptor(index, 'index', digest)
+        need(image == digest and 'platform' not in index, 'unexpected_index_target')
+        child, selected = inspect('--platform', 'linux/' + arch)
+        descriptor(selected, 'manifest', child)
+        platform = selected.get('platform')
+        need(child != image and isinstance(platform, dict) and platform.get('os') == 'linux'
+             and platform.get('architecture') == arch, 'wrong_platform_target')
+        return image, (index, selected)
 
     host = st['host_identity'](directory)
 
     def observe():
         engine = st['engine_identity'](call)
-        old, new = local(source), local(target)
+        (old, current), (new, candidate) = local(source), local(target)
+        need((current is None) == (candidate is None), 'mixed_image_stores')
         live = inspect_record(call('container', 'inspect', '--format', FIELDS, cid))
+        if current:
+            descriptor(live['ImageManifestDescriptor'], 'manifest', current[1]['digest'])
+        need(live['ImageManifestDescriptor'] == (current[1] if current else None), 'container_manifest_mismatch')
         name, port, subnet, app, media = st['topology'](live, cid, 'running')
         check_specs(live, app, media)
         cfg = live['Config']
@@ -142,16 +188,25 @@ def review(cid, project, arch, directory, private, source, target, execute=st['r
         need(call('container', 'exec', cid, '/bin/sh', '-c', verifier, '--', 'verify-next',
                   tls, authority, stamp, root) == b'', 'unexpected_verifier_output')
         need(engine == st['engine_identity'](call), 'engine_changed')
-        return old, new, live, proof, stamp, peers, roots, models[0]
+        return old, new, live, proof, stamp, peers, roots, models[0], current, candidate
 
     with st['storage_lock'](directory, host):
         before = observe()
-        for item, image in zip((source, target), before[:2]):
-            compare_index(call, item[0], arch, image)
+        evidence = {'localConfigRehashed': False} if before[-2] else {}
+        for name, item, image, observed in zip(('source', 'target'), (source, target), before[:2], before[-2:]):
+            chain = compare_index(call, item[0], arch, image, observed)
+            if chain:
+                evidence[name + 'Manifest'], evidence[name + 'ConfigDescriptor'] = chain
+        if before[-2]:
+            # Distinct releases cannot share a config (it contains the version label),
+            # nor can an index or manifest double as either config.
+            ids = {*before[:2], evidence['sourceManifest'], evidence['targetManifest'],
+                   evidence['sourceConfigDescriptor'], evidence['targetConfigDescriptor']}
+            need(len(ids) == 6, 'ambiguous_release_chain')
         need(before == observe(), 'observations_changed')
     return {'status': 'hub_references_match_only', 'project': project, 'arch': arch,
             'source': source[0], 'sourceID': before[0], 'target': target[0], 'targetID': before[1],
-            'upgradeAuthorized': False}
+            'upgradeAuthorized': False, **evidence}
 
 
 def main():

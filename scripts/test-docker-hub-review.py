@@ -28,6 +28,31 @@ def digest(raw):
     return 'sha256:' + hashlib.sha256(raw).hexdigest()
 
 
+def indexed(number, arch, fault):
+    data, rows = {}, []
+    repo = 'docker.io/example/happy@'
+    for platform in ('amd64', 'arm64'):
+        labels = {'org.opencontainers.image.source': 'https://github.com/huluohu/Happy',
+                  'org.opencontainers.image.version': 'v1.0.' + str(number),
+                  'org.opencontainers.image.revision': str(number)*40}
+        config = wire(dict(os='linux', architecture=platform, rootfs=dict(type='layers', diff_ids=[]),
+                           config=dict(User='10001:10001', Entrypoint=['/usr/local/bin/happy'], Labels=labels)))
+        desc = dict(mediaType='application/vnd.oci.image.config.v1+json', size=len(config), digest=digest(config))
+        if number == 2 and platform == arch:
+            if fault == 'index-as-config': desc['digest'] = indexed(1, arch, 'ok')[1]
+            if fault == 'bad-config-size': desc['size'] = True
+            if fault == 'bad-config-digest': desc['digest'] = 'sha256:abc'
+            if fault == 'bad-config-type': desc['mediaType'] = 'other'
+        manifest = wire(dict(schemaVersion=2, mediaType='application/vnd.oci.image.manifest.v1+json',
+                             config=desc, layers=[]))
+        data[repo + digest(manifest)] = manifest
+        rows.append(dict(mediaType='application/vnd.oci.image.manifest.v1+json', digest=digest(manifest),
+                         size=len(manifest), platform=dict(os='linux', architecture=platform)))
+    index = wire(dict(schemaVersion=2, mediaType='application/vnd.oci.image.index.v1+json', manifests=rows))
+    data[repo + digest(index)] = index
+    return [repo + digest(index), 'v1.0.' + str(number), str(number)*40], digest(index), data
+
+
 def release(number, arch):
     image = 'sha256:' + str(number)*64
     manifest = wire(dict(schemaVersion=2, mediaType='application/vnd.oci.image.manifest.v1+json',
@@ -54,6 +79,8 @@ def formatted(template, record):
             for field in path.split('.'):
                 value = value[field]
         return json.dumps(value)
+    template = template.replace('{{json (index . "ImageManifestDescriptor")}}',
+                                json.dumps(record.get('ImageManifestDescriptor')))
     return re.sub(r'{{json (?:\.([.a-zA-Z]+)|\(index \.Config.Labels "([^"]+)"\))}}', render, template).encode() + b'\n'
 
 
@@ -81,13 +108,21 @@ class Review(unittest.TestCase):
 
     @unittest.skipUnless(parser, 'set HAPPY_COMPOSE_PARSER for stock Compose')
     def test_live_comparison(self):
+        self.compare(False)
+
+    @unittest.skipUnless(parser, 'set HAPPY_COMPOSE_PARSER for stock Compose')
+    def test_indexed_comparison(self):
+        for fault in ('ok', 'bad-config-size', 'bad-config-type', 'bad-config-digest', 'index-as-config'):
+            self.compare(True, fault)
+
+    def compare(self, modern, issue='ok'):
         for arch in ('amd64', 'arm64'):
             with tempfile.TemporaryDirectory() as tmp:
                 media, private = Path(tmp)/'media', Path(tmp)/'private'
                 media.mkdir()
                 private.mkdir(mode=0o700)
-                old, iid, raw = release(1, arch)
-                new, candidate, other = release(2, arch)
+                old, iid, raw = indexed(1, arch, issue) if modern else release(1, arch)
+                new, candidate, other = indexed(2, arch, issue) if modern else release(2, arch)
                 raw.update(other)
                 models = {}
                 for ref in (old[0], new[0]):
@@ -106,10 +141,16 @@ class Review(unittest.TestCase):
                     proof = f'{LOCAL} {ENGINE}:{key} home:{root} {CREATED}'
                     hub['ca']['receipt']('save', receipt, proof, 'c'*64, PROJECT, iid, token, str(media),
                                           *hub['ca']['inputs'](receipt, True).split())
-                    for fault in ('ok', 'reordered', 'array', 'two-lines', 'invalid', 'duplicate-key', 'nonfinite',
+                    faults = ('ok', 'reordered', 'array', 'two-lines', 'invalid', 'duplicate-key', 'nonfinite',
                                   'changed-mount', 'project', 'disk', 'volume', 'subpath', 'extra', 'duplicate', 'alias', 'root',
                                   'tag', 'platform', 'revision', 'digest',
-                                  'config-id', 'manifest', 'index', 'engine', 'render', 'tls', 'network', 'peer'):
+                                  'config-id', 'manifest', 'index', 'engine', 'render', 'tls', 'network', 'peer')
+                    if modern:
+                        faults += ('no-index', 'index-size', 'index-type', 'wrong-index', 'ignore-platform',
+                                   'no-manifest', 'wrong-child', 'wrong-size', 'variant', 'wrong-os',
+                                   'no-container-child', 'other-child', 'changed-child', 'mixed', 'old-cli',
+                                   'selected-tag', 'selected-id', 'remote', 'late-descriptor', 'bad-selected', 'float-size')
+                    for fault in faults if issue == 'ok' else (issue,):
                         with self.subTest(fault=fault, arch=arch):
                             self.flow(fault, str(media), private, root, models, arch, old, new, iid, candidate, raw)
 
@@ -122,10 +163,15 @@ class Review(unittest.TestCase):
                   'com.docker.compose.oneoff': 'False', 'com.docker.compose.network': 'happy_storage_management',
                   'com.docker.compose.volume': 'happy_data'}
         ports = {'16666/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '16666'}]}
+        modern = iid == old[0].split('@')[1]
+
+        def child(ref):
+            return next(m for m in json.loads(raw[ref])['manifests'] if m['platform']['architecture'] == arch)
+
         def execute(argv, env, timeout):
             nonlocal checks
             if argv[1] == 'context':
-                return wire(LOCAL)
+                return wire('unix:///tmp/not-docker.sock' if fault == 'remote' else LOCAL)
             self.assertEqual(argv[:3], ['docker', '--host', LOCAL])
             op = argv[3:]
             if op[0] == 'info':
@@ -139,8 +185,38 @@ class Review(unittest.TestCase):
                     if fault == 'revision': sha = 'e'*40
                     if fault == 'tag': tag = 'v2.0.0'
                     if fault == 'digest': ref = old[0]
-                return wire([image, [ref], '10001:10001', 'linux', 'bad' if target and fault == 'platform' else arch,
-                             ['/usr/local/bin/happy'], 'https://github.com/huluohu/Happy', tag, sha])
+                desc = None
+                if modern:
+                    desc = dict(mediaType=json.loads(raw[ref])['mediaType'], digest=image, size=len(raw[ref]))
+                    if '--platform' in op:
+                        self.assertEqual(op[2:4], ['--platform', 'linux/' + arch])
+                        if target and fault == 'old-cli': raise subprocess.CalledProcessError(1, 'fixture')
+                        if not (target and fault == 'ignore-platform'):
+                            desc = child(ref)
+                            image = desc['digest']
+                            if target:
+                                if fault == 'wrong-child': desc['digest'] = image = 'sha256:' + 'b'*64
+                                if fault == 'wrong-size': desc['size'] += 1
+                                if fault == 'variant': desc['platform']['variant'] = 'v99'
+                                if fault == 'wrong-os': desc['platform']['os'] = 'windows'
+                                if fault == 'selected-tag': tag = 'v9.0.0'
+                                if fault == 'selected-id': image = iid
+                                if fault == 'no-manifest': desc = None
+                                if fault == 'bad-selected': return b'[]\n[]'
+                                if fault == 'late-descriptor' and checks: desc['size'] += 1
+                    elif target:
+                        if fault == 'no-index': desc = None
+                        if fault == 'index-size': desc['size'] += 1
+                        if fault == 'index-type': desc['mediaType'] = 'other'
+                        if fault == 'wrong-index': desc['digest'] = iid
+                        if fault == 'mixed':
+                            image = json.loads(raw[ref.split('@')[0]+'@'+child(ref)['digest']])['config']['digest']
+                            desc = None
+                fields = [image, [ref], '10001:10001', 'linux', 'bad' if target and fault == 'platform' else arch,
+                             ['/usr/local/bin/happy'], 'https://github.com/huluohu/Happy', tag, sha]
+                if '(index . "Descriptor")' in op[-2]:
+                    fields.append(desc)
+                return wire(fields)
             if op[:2] == ['container', 'inspect']:
                 self.assertEqual(op[-1], CID)
                 checks += 1
@@ -164,6 +240,12 @@ class Review(unittest.TestCase):
                     Mounts=[dict(Name=volume, Type='volume', Driver='local', Source='/fixture/app',
                                  Destination=storage['STATE'], RW=True),
                             dict(Type='bind', Source=media, Destination=storage['MEDIA'], RW=True, Propagation='rprivate')])
+                if modern and fault != 'no-container-child':
+                    record['ImageManifestDescriptor'] = child(old[0])
+                    if fault == 'float-size':
+                        record['ImageManifestDescriptor']['size'] = float(record['ImageManifestDescriptor']['size'])
+                    if fault == 'other-child' or (fault == 'changed-child' and checks > 1):
+                        record['ImageManifestDescriptor'] = child(new[0])
                 if checks > 1:
                     if fault == 'reordered': record['Mounts'].reverse()
                     if fault == 'changed-mount': record['Mounts'][1]['Mode'] = 'rw'
@@ -204,7 +286,16 @@ class Review(unittest.TestCase):
         def check():
             return review['review'](CID, PROJECT, arch, media, private, old, new, execute)
         if fault in ('ok', 'reordered'):
-            self.assertEqual(check()['status'], 'hub_references_match_only')
+            result = check()
+            self.assertEqual(result['status'], 'hub_references_match_only')
+            self.assertIs(result['upgradeAuthorized'], False)
+            if modern:
+                self.assertIs(result['localConfigRehashed'], False)
+                for name, item in (('source', old), ('target', new)):
+                    mid = child(item[0])['digest']
+                    self.assertEqual(result[name+'Manifest'], mid)
+                    self.assertEqual(result[name+'ConfigDescriptor'],
+                                     json.loads(raw[item[0].split('@')[0]+'@'+mid])['config']['digest'])
             self.assertGreaterEqual(checks, 2)
         else:
             with self.assertRaises((ValueError, subprocess.CalledProcessError)):
