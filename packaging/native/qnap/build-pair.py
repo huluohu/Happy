@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import secrets
 import subprocess
@@ -313,6 +314,47 @@ def reviewed_profile(records, proof):
     return all(record["format"] == qdk.ACTOR_FORMAT for record in records.values())
 
 
+def current_guard(installer, rows, snapshot, records):
+    """Reproduce the current guard from the pinned upstream source, never a package script."""
+    need(installer.is_absolute() and installer.resolve(strict=True) == installer,
+         "use the canonical QDK installer path")
+    upstream = qdk.read_regular(installer, None, 128 << 10)
+    guard = qdk.read_regular(HERE/"fresh-install-guard.sh", None, 16 << 10)
+    guarded = builder.guard.patch_approved(upstream, guard)
+    directory, members = snapshot
+    root = Path(rows[0]["path"]).parent
+    # Only local paths rebased by received_qnap. Recheck the same receipt
+    # digests and directory generation, one bounded package at a time.
+    fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        need(qdk.stamp(os.fstat(fd)) == directory, "QNAP handoff replaced")
+        for row in rows:
+            record = records[row["architecture"]]
+            raw = qdk.read_regular(Path(row["path"]).name, fd, 142 << 20)
+            need(qdk.digest(raw) == row["sha256"], "QNAP package changed")
+            # The standard reader already checks the full span and payload.
+            # Bind the exact target-specific script, controls and fresh
+            # configuration here, including the installed-payload pins.
+            prefix = raw[:65536]
+            start = re.search(rb"\nscript_len=([0-9]{1,5})\n", prefix)
+            count = re.search(rb"\noffset=\$\(/usr/bin/expr \$script_len \+ ([0-9]{1,7})\)\n", prefix)
+            need(start and count, "invalid QDK header offsets")
+            size, length = int(start[1]), int(count[1])
+            builder.verify_header(raw[:size], {record["qdkArch"]+"/bin/happy"}, record["version"],
+                                  length, len(raw)-100-size-length)
+            controls = builder.read_controls(raw[size:size+length])
+            need(controls["qinstall.sh"] == guarded and controls["qpkg.cfg"] == qdk.config_bytes(record)
+                 and qdk.digest(controls["package_routines"]) == record["files"]["package_routines"],
+                 "QNAP current installer or configuration differs")
+            del raw
+        need({n:qdk.stamp(os.stat(n, dir_fd=fd, follow_symlinks=False)) for n in os.listdir(fd)} == members
+             and qdk.stamp(os.fstat(fd)) == directory == qdk.stamp(root.lstat())
+             and root.resolve(strict=True) == root, "QNAP handoff changed")
+    finally:
+        os.close(fd)
+    return qdk.digest(guarded)
+
+
 def verify_received(args):
     binaries = {"amd64":args.amd64_sha256, "arm64":args.arm64_sha256}
     need(all(check["REV"].fullmatch(v) for v in (args.revision, args.tree))
@@ -320,7 +362,9 @@ def verify_received(args):
          and binaries["amd64"] != binaries["arm64"], "invalid independent source or native pins")
     source = dict(source=args.revision, tree=args.tree, binaries=binaries)
     records = reviewed_inputs(args) if getattr(args, "review_dir", None) is not None else None
-    rows, proof, _ = check["received_qnap"](args.pair, args.receipt_sha256, source, verify=True)
+    installer = getattr(args, "qdk_installer", None)
+    need(installer is None or records is not None, "current guard verification needs both project reviews")
+    rows, proof, snapshot = check["received_qnap"](args.pair, args.receipt_sha256, source, verify=True)
     check["qdk_pair"](proof)
     need(len(proof) == 2 and all(r["qpkgVersion"] == args.version and r["minimumQTS"] == args.minimum_qts
                                  for r in proof), "unexpected version or minimum firmware")
@@ -330,8 +374,11 @@ def verify_received(args):
                   signatureVerified=False, installed=False, runtimeVerified=False, releaseApproved=False)
     if records is not None:
         actor = reviewed_profile(records, proof)
-        need(reviewed_inputs(args) == records, "QNAP project reviews changed during verification")
         report.update(status="unsigned-pair-reviewed-inputs-only", localActorIncluded=actor)
+        if installer is not None:
+            report.update(status="unsigned-pair-current-guard-only",
+                          guardedInstallerSHA256=current_guard(installer, rows, snapshot, records))
+        need(reviewed_inputs(args) == records, "QNAP project reviews changed during verification")
     return report
 
 
@@ -343,6 +390,9 @@ def parse(argv=None):
         parser.add_argument("--pair", type=Path, required=True, action=StoreOnce)
         for name in ("receipt-sha256", "revision", "tree", "amd64-sha256", "arm64-sha256", "version", "minimum-qts"):
             parser.add_argument("--"+name, required=True, action=StoreOnce)
+        parser.add_argument("--qdk-installer", type=Path, action=StoreOnce,
+                            help="with both reviews, also check current header and guarded installer using "
+                                 "the original QDK 2.5.4 scripts/qinstall.sh (absolute path; never executed)")
         parser.add_argument("--review-dir", type=Path, action=StoreOnce,
                             help="optionally match both original TARGET/review.json files and independent pins")
         for target in prepare["TARGETS"]:

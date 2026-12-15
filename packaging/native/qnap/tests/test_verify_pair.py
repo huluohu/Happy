@@ -1,4 +1,4 @@
-"""Only synthetic, non-installable QDK inputs. No builder, signer or target."""
+"""Only synthetic, non-installable QDK inputs. Only opt-in pinned qbuild; no signer or target."""
 import gzip
 from hashlib import sha256
 import io
@@ -104,6 +104,101 @@ class VerifyPair(unittest.TestCase):
             wrappers[arch] = archive({"control.tar.gz":archive(control, modes={"qinstall.sh":0o755})}, "w:")
         self.make(packed=pair, wrappers=wrappers)
         return flags
+
+    def test_current_guard_with_official_qbuild(self):
+        # Both test ELFs and service are inert. Only qbuild is run.
+        import argparse
+        import os
+        import re
+        deb = os.environ.get("HAPPY_QDK_TEST_DEB")
+        if not deb:
+            self.skipTest("set HAPPY_QDK_TEST_DEB to the pinned QDK 2.5.4 asset")
+        fixture = runpy.run_path(str(HERE/"tests/test_prepare_qdk_project.py"))["ProjectFixture"]
+        builder = runpy.run_path(str(HERE/"build-qpkg.py"))
+        archive = runpy.run_path(str(HERE.parents[2]/"scripts/test-join-platform-cohort.py"))["archive"]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name)
+        builder["vendor"](Path(deb), work)
+        script = work/"usr/share/QDK/scripts/qinstall.sh"
+        installer = ["--qdk-installer", str(script)]
+        flags = ["--review-dir", str(work)]
+        receipts = json.loads(Path(self.args["pair"]).read_bytes())
+        original = {}
+        for row, target, machine in zip(receipts["artifacts"], ("x86_64", "arm_64"), (62, 183)):
+            f = fixture()
+            f.setUp()
+            self.addCleanup(f.doCleanups)
+            f.elf(machine)
+            review = work/target/"review.json"
+            review.parent.mkdir()
+            pin = f.pin(target, version="1.0", minimumQTS="5.1.0")
+            review.write_bytes(f.review.read_bytes())
+            flags += ["--"+target+"-review-sha256", pin]
+            arch = row["architecture"]
+            product = sha256((f.stage/"happy").read_bytes()).hexdigest()
+            self.args[arch+"-sha256"] = receipts["binaries"][arch] = product
+            output = f.root/(target+".qpkg")
+            builder["build"](argparse.Namespace(input=f.stage, review=review, review_sha256=pin,
+                             qdk_deb=Path(deb), qdk_arch=target, output=output))
+            original[arch] = output.read_bytes()
+
+        def transfer(change):
+            for row in receipts["artifacts"]:
+                raw = original[row["architecture"]]
+                if change == "header" and row["architecture"] == "arm64":
+                    raw = raw.replace(b"install Happy 1.0.", b"install Happy 1.1.", 1)
+                    self.assertNotEqual(raw, original["arm64"])
+                elif change == "installer":
+                    start = int(re.search(rb"\nscript_len=([0-9]+)", raw)[1])
+                    size = int(re.search(rb"\$script_len \+ ([0-9]+)\)", raw)[1])
+                    controls = builder["read_controls"](raw[start:start+size])
+                    controls["qinstall.sh"] = b"# inert replacement\n"
+                    inner = archive({".":None, "built_info":b"time = 20261201\n", **controls},
+                                    modes={"qinstall.sh":0o755})
+                    outer = archive({"control.tar.gz":inner}, "w:")
+                    self.assertLessEqual(len(outer), size)
+                    raw = raw[:start]+outer.ljust(size, b"\0")+raw[start+size:]
+                (self.root/Path(row["path"]).name).write_bytes(raw)
+                row["sha256"] = sha256(raw).hexdigest()
+            receipt = json.dumps(receipts).encode()
+            Path(self.args["pair"]).write_bytes(receipt)
+            self.args["receipt-sha256"] = sha256(receipt).hexdigest()
+
+        for change in ("installer", "header"):
+            with self.subTest(change=change):
+                transfer(change)
+                # A whole-file pin over these bytes and matching input reviews
+                # do not prove the installer or full header is the current one.
+                self.invoke(*flags, success=True)
+                self.invoke(*flags, *installer)
+        transfer(None)
+        self.invoke(*installer)
+        self.invoke(*flags, *installer, *installer)
+        self.invoke(*flags, "--qdk-installer", str(work/"qinstall.sh"))
+        report = self.invoke(*flags, *installer, success=True)
+        self.assertEqual(report["status"], "unsigned-pair-current-guard-only")
+        self.assertEqual(report["guardedInstallerSHA256"], sha256((work/"qinstall.sh").read_bytes()).hexdigest())
+        for field in ("signatureVerified", "installed", "runtimeVerified", "releaseApproved"):
+            self.assertIs(report[field], False)
+
+        # Replacing an already verified member with identical bytes during
+        # second-pass header checks must still invalidate this snapshot.
+        from unittest.mock import patch
+        tool = runpy.run_path(str(HERE/"build-pair.py"))
+        args = tool["parse"](["--verify", *["--"+k+"="+v for k,v in self.args.items()], *flags, *installer])
+        first = self.root/Path(receipts["artifacts"][0]["path"]).name
+        verify = tool["builder"].verify_header
+
+        def replace(*argv):
+            verify(*argv)
+            if "arm_64/bin/happy" in argv[1]:
+                alternate = work/"other"
+                alternate.write_bytes(first.read_bytes())
+                alternate.replace(first)
+        with patch.object(tool["builder"], "verify_header", side_effect=replace):
+            with self.assertRaisesRegex(ValueError, "handoff changed"):
+                tool["verify_received"](args)
 
     def test_match_each_original_review_without_builder_inputs(self):
         for actor in (False, True):
