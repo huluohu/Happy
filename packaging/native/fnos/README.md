@@ -80,6 +80,27 @@ FPK contents and embedded amd64 product without running fnpack or Happy.
 `unsigned_fpk_verified` does not establish a signature, reproduce the
 original native build, install the application or authorize a launch.
 
+For the trio from a **formal GitHub Release**, download the original
+`release.json` and `SHA256SUMS.release` into a separate directory outside the
+trio. Obtain the approved SHA-256 of `SHA256SUMS.release` through a trusted
+channel independent of the files being verified. Do not rely on a checksum
+copied only from the same untrusted download page, or generated from the
+downloaded checksum file.
+
+```sh
+python3 -IB packaging/native/fnos/verify-fpk.py \
+  --directory "$RECEIVED_DIRECTORY" --release-directory "$RELEASE_PROOF_DIRECTORY" \
+  --release-tag "$SELECTED_TAG" --release-seal-sha256 "$APPROVED_RELEASE_SEAL"
+```
+
+This mode replaces `--receipt-sha256`. It checks the selected tag, source
+commit/tree, Linux amd64 product and native-archive binding, and the exact
+sealed hashes of all three local fnOS files. It does not read the Linux
+archive or other platforms' local files. Require `releaseTag` and
+`releaseSealSHA256` matching the independently approved release. The package
+is still unsigned; neither this release check nor a detached Happy receipt
+signature substitutes for an fnOS vendor signature or authorizes installation.
+
 To additionally check a detached **Happy publisher** signature, use Python
 with `cryptography` (Ed25519) and add all three options to the command above:
 `--happy-public-key "$ED25519_KEY_HEX" --happy-key-sha256 "$TRUSTED_KEY_SHA256" --happy-receipt-signature "$SIGNATURE_HEX"`.

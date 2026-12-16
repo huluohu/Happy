@@ -104,6 +104,59 @@ def verify_received(directory, pin, *, include_native_archive=False, retain=None
         return result
 
 
+def release_seal_rows(raw):
+    try:
+        lines = raw.decode("ascii").splitlines(keepends=True)
+    except UnicodeError:
+        raise ValueError("invalid release checksum text") from None
+    rows = {}
+    for line in lines:
+        item = re.fullmatch(r"([a-f0-9]{64})  ([A-Za-z0-9][A-Za-z0-9._+\-]{0,254})\n", line)
+        need(item is not None and item[2] not in rows, "invalid or duplicate release checksum row")
+        rows[item[2]] = item[1]
+    need(bool(rows) and list(rows) == sorted(rows) and "release.json" in rows,
+         "invalid release seal ordering or missing manifest")
+    return rows
+
+
+def release_inputs(manifest, rows, tag):
+    need(re.fullmatch(r"v(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}", tag)
+         and tag != "v0.0.0" and len(tag) <= 11
+         and manifest.get("version") == tag and manifest.get("mode") == "release"
+         and manifest.get("nasSigned") is False and manifest.get("openwrtSigned") is True
+         and manifest.get("qnapFreshOnly") is True
+         and cohort["REV"].fullmatch(manifest["sourceCommit"])
+         and cohort["REV"].fullmatch(manifest["sourceTree"]), "wrong formal release tag, source or policy")
+    files, products = manifest["files"], manifest["products"]
+    need(type(files) is dict and "release.json" not in files
+         and files == {name: digest for name, digest in rows.items() if name != "release.json"}
+         and type(products) is dict and set(products) == {"amd64", "arm64"}
+         and all(cohort["H"].fullmatch(pin) for pin in products.values())
+         and products["amd64"] != products["arm64"], "release manifest differs from the sealed assets")
+    version = tag[1:]
+    name = f"Happy-{version}-x86-unsigned.fpk"
+    return dict(filename=name, version=version, source=manifest["sourceCommit"], tree=manifest["sourceTree"],
+                sha256=files[name], lockSHA256=files["Happy.lock.json"], receiptSHA256=files["fnos.json"],
+                nativeArchiveSHA256=files[f"happy-native-{tag}-linux-amd64.tar.gz"],
+                happySHA256=products["amd64"])
+
+
+def load_release_inputs(directory, tag, pin):
+    # The independent trust input is the checksum document's SHA-256, not
+    # a hash computed from the release files being verified.
+    need(cohort["H"].fullmatch(pin), "expected an independently approved release seal digest")
+    with ExitStack() as stack:
+        uid, edges = os.geteuid(), []
+        root = custody["held_path"](stack, custody["components"](directory), uid, edges)
+        held = Path(f"/proc/self/fd/{root}")
+        checksums = project["reviewed"](held/"SHA256SUMS.release", pin, 128 << 10)
+        rows = release_seal_rows(checksums)
+        manifest = cohort["obj"](project["reviewed"](held/"release.json", rows["release.json"], 128 << 10))
+        expected = release_inputs(manifest, rows, tag)
+        custody["unchanged"](edges)
+    return expected, rows["release.json"]
+
+
 def verify_publisher(pin, key_hex, fingerprint, signature_hex):
     if key_hex is None and fingerprint is None and signature_hex is None:
         return None
@@ -128,19 +181,42 @@ def verify_publisher(pin, key_hex, fingerprint, signature_hex):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--directory", required=True, action=custody["StoreOnce"])
-    parser.add_argument("--receipt-sha256", required=True, action=custody["StoreOnce"])
+    parser.add_argument("--receipt-sha256", action=custody["StoreOnce"])
+    parser.add_argument("--release-directory", action=custody["StoreOnce"],
+                        help="directory with original SHA256SUMS.release and release.json, outside the received trio")
+    parser.add_argument("--release-tag", action=custody["StoreOnce"])
+    parser.add_argument("--release-seal-sha256", action=custody["StoreOnce"],
+                        help="independently approved SHA-256 of SHA256SUMS.release")
     parser.add_argument("--happy-public-key", action=custody["StoreOnce"], help="raw Ed25519 public key, lowercase hex")
     parser.add_argument("--happy-key-sha256", action=custody["StoreOnce"], help="independently pinned public key digest")
     parser.add_argument("--happy-receipt-signature", action=custody["StoreOnce"],
                         help="detached Happy receipt signature, lowercase hex; NOT an fnOS signature")
     args = parser.parse_args(argv)
+    release = (args.release_directory, args.release_tag, args.release_seal_sha256)
+    sealed = all(value is not None for value in release)
+    if (any(value is not None for value in release) and not sealed) or sealed == (args.receipt_sha256 is not None):
+        parser.error("supply either --receipt-sha256 or all three --release-* options")
+    expected = None
+    pin = args.receipt_sha256
+    if sealed:
+        try:
+            expected, manifest_pin = load_release_inputs(*release)
+            pin = expected["receiptSHA256"]
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+            parser.exit(1, "Formal fnOS release seal not verified. Check the independently approved digest, tag and original release files.\n")
     try:
-        publisher = verify_publisher(args.receipt_sha256, args.happy_public_key,
+        publisher = verify_publisher(pin, args.happy_public_key,
                                      args.happy_key_sha256, args.happy_receipt_signature)
     except ValueError:
         parser.exit(1, "Happy receipt signature not verified. Check the independent pins, proof and Ed25519 support.\n")
     try:
-        report = verify_received(args.directory, args.receipt_sha256)
+        if expected is None:
+            report = verify_received(args.directory, pin)
+        else:
+            report = verify_received(args.directory, pin, include_native_archive=True)
+            need(all(report[k] == expected[k] for k in expected), "fnOS trio differs from the selected formal release")
+            report.update(releaseTag=args.release_tag, releaseSealSHA256=args.release_seal_sha256,
+                          releaseManifestSHA256=manifest_pin)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError,
             tarfile.TarError, EOFError, zlib.error):
         parser.exit(1, "Unsigned fnOS handoff not verified. Check the approved receipt and three files.\n")

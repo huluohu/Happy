@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -88,6 +89,91 @@ class Receive(unittest.TestCase):
         base[-1] = sha(raw + b"\n")
         (folder / "fnos.json").write_bytes(raw + b"\n")
         check(options)
+
+    def test_formal_release_cli_binds_all_three_and_rejects_preview(self):
+        main = runpy.run_path(str(HERE / "verify-fpk.py"))["main"]
+        fixture = tests["BuildFPK"]()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.release()
+        with patch.dict(fixture.build.__globals__, pack=fixture.pack_fixture):
+            fixture.build(*fixture.args)
+        trio = fixture.output
+        sidecar = json.loads((trio / "fnos.json").read_bytes())
+        tag = "v" + sidecar["version"]
+        native = f"happy-native-{tag}-linux-amd64.tar.gz"
+        members = {path.name: sha(path.read_bytes()) for path in trio.iterdir()}
+        members[native] = sidecar["nativeArchiveSHA256"]
+        formal = dict(version=tag, sourceCommit=sidecar["source"], sourceTree=sidecar["tree"], mode="release",
+                      nasSigned=False, openwrtSigned=True, qnapFreshOnly=True, files=members,
+                      products={"amd64": sidecar["binaries"]["amd64"], "arm64": "e" * 64})
+        release = trio.parent / "release-proof"
+        release.mkdir(mode=0o700)
+        manifest, seals = release / "release.json", release / "SHA256SUMS.release"
+
+        def write_manifest(value):
+            manifest.write_bytes(json.dumps(value, sort_keys=True).encode("ascii") + b"\n")
+            rows = value["files"] | {"release.json": sha(manifest.read_bytes())}
+            seals.write_text("".join(rows[n] + "  " + n + "\n" for n in sorted(rows)), encoding="ascii")
+            return sha(seals.read_bytes())
+
+        def call(pin, selected=tag, *, success=False, extra=(), code=1):
+            out = io.StringIO()
+            args = ["--directory", str(trio), "--release-directory", str(release),
+                    "--release-tag", selected, "--release-seal-sha256", pin, *extra]
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                    patch("subprocess.Popen") as spawn:
+                if success:
+                    main(args)
+                    report = json.loads(out.getvalue())
+                    self.assertIs(report["signed"], False)
+                    self.assertEqual(report["releaseTag"], tag)
+                    self.assertEqual(report["releaseSealSHA256"], pin)
+                    self.assertEqual(report["releaseManifestSHA256"], sha(manifest.read_bytes()))
+                    self.assertEqual(report["source"], formal["sourceCommit"])
+                    self.assertEqual(report["tree"], formal["sourceTree"])
+                    self.assertEqual(report["receiptSHA256"], members["fnos.json"])
+                    self.assertEqual(report["lockSHA256"], members["Happy.lock.json"])
+                    self.assertEqual(report["sha256"], members[report["filename"]])
+                else:
+                    with self.assertRaises(SystemExit) as refused:
+                        main(args)
+                    self.assertEqual(refused.exception.code, code)
+                    self.assertEqual(out.getvalue(), "")
+                spawn.assert_not_called()
+
+        pin = write_manifest(formal)
+        actual = subprocess.run([sys.executable, "-IB", str(HERE / "verify-fpk.py"),
+                                 "--directory", str(trio), "--release-directory", str(release),
+                                 "--release-tag", tag, "--release-seal-sha256", pin],
+                                capture_output=True, timeout=10)
+        self.assertEqual(actual.returncode, 0, actual.stderr)
+        actual_report = json.loads(actual.stdout)
+        self.assertEqual(actual_report["releaseTag"], tag)
+        self.assertEqual(actual_report["receiptSHA256"], members["fnos.json"])
+        self.assertIs(actual_report["signed"], False)
+        call(pin, success=True)
+        call(pin, "v9.8.7")
+        call("a" * 64)
+        call(pin, extra=["--receipt-sha256", members["fnos.json"]], code=2)
+        for file in trio.iterdir():
+            with self.subTest(changed=file.name):
+                raw = file.read_bytes()
+                file.write_bytes(raw + b"\n")
+                call(pin)
+                file.write_bytes(raw)
+        # Rehashing a coherent dry run or mismatched release receipt does
+        # not satisfy even a deliberately passed test seal.
+        for drift in (dict(mode="dry-run"), dict(sourceCommit="f" * 40), dict(sourceTree="f" * 40),
+                      dict(files=members | {native: "f" * 64})):
+            with self.subTest(drift=drift):
+                call(write_manifest(formal | drift))
+        pin = write_manifest(formal)
+        manifest.write_bytes(manifest.read_bytes() + b"\n")
+        call(pin)
+        write_manifest(formal)
+        seals.write_bytes(seals.read_bytes() + seals.read_bytes().splitlines(keepends=True)[0])
+        call(sha(seals.read_bytes()))
 
     def test_coherent_trio_still_requires_reviewed_package_commands_and_config(self):
         # A package and lock made from the same incomplete or mixed stage
