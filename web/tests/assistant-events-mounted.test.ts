@@ -114,3 +114,41 @@ test("reading and failure hide old snapshot and never signal current success", a
   await flush();
   assert.equal(h.nodes().filter((n) => n.type === "button").length, 1);
 });
+
+test("reopening across a session change distinguishes unverified jobs from an empty read", async (t) => {
+  const h = harness(async () =>
+    assert.fail("passive events cannot make a request"),
+  );
+  const v = h.mount("AssistantEvents.vue", {
+    locale: "en",
+    active: true,
+    sessionKey: "owner.1",
+    readStatus: "current",
+    jobs: [job],
+  });
+  t.after(() => v.app.unmount());
+  const visible = () =>
+    h
+      .nodes()
+      .map((n) => n.text)
+      .join(" ");
+  await flush();
+  assert.equal(h.nodes().filter((n) => n.type === "button").length, 1);
+  v.props.active = false;
+  v.props.sessionKey = "owner.2";
+  await flush();
+  v.props.active = true;
+  await flush();
+  assert.ok(visible().includes(assistantEventText.en.idle));
+  assert.ok(!visible().includes(assistantEventText.en.empty));
+  assert.equal(h.nodes().filter((n) => n.type === "button").length, 0);
+  v.props.readStatus = "failed";
+  await flush();
+  assert.ok(visible().includes(assistantEventText.en.failed));
+  assert.ok(!visible().includes(assistantEventText.en.empty));
+  v.props.jobs = [];
+  v.props.readStatus = "current";
+  await flush();
+  assert.ok(visible().includes(assistantEventText.en.empty));
+  assert.ok(!visible().includes(assistantEventText.en.idle));
+});

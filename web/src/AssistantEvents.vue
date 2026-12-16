@@ -14,7 +14,7 @@ const props = defineProps<{
   jobs: readonly unknown[];
 }>();
 const emit = defineEmits<{ inspect: [jobId: string] }>();
-const rows = shallowRef<AssistantEvent[]>([]);
+const rows = shallowRef<AssistantEvent[] | null>(null);
 const text = computed(() => assistantEventText[props.locale]);
 let session = props.sessionKey;
 let retiredJobs = new WeakSet<readonly unknown[]>();
@@ -24,15 +24,15 @@ watch(
     if (session !== props.sessionKey) {
       session = props.sessionKey;
       retiredJobs = new WeakSet([props.jobs]);
-      rows.value = [];
+      rows.value = null;
       return;
     }
     if (!props.active || !props.sessionKey || props.readStatus !== "current") {
-      rows.value = [];
+      rows.value = null;
       return;
     }
     if (retiredJobs.has(props.jobs)) {
-      rows.value = [];
+      rows.value = null;
       return;
     }
     retiredJobs = new WeakSet();
@@ -45,7 +45,7 @@ function inspect(row: AssistantEvent) {
     props.active &&
     props.sessionKey === session &&
     props.readStatus === "current" &&
-    rows.value.includes(row)
+    rows.value?.includes(row)
   )
     emit("inspect", row.id);
 }
@@ -60,7 +60,7 @@ function inspect(row: AssistantEvent) {
     <p class="muted">{{ text.help }}</p>
     <p v-if="readStatus === 'reading'">{{ text.reading }}</p>
     <p v-else-if="readStatus === 'failed'">{{ text.failed }}</p>
-    <p v-else-if="readStatus !== 'current' || !sessionKey">{{ text.idle }}</p>
+    <p v-else-if="!rows">{{ text.idle }}</p>
     <p v-else-if="!rows.length">{{ text.empty }}</p>
     <ul v-else>
       <li v-for="row in rows" :key="row.id">
