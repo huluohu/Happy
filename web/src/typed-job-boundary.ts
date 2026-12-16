@@ -75,7 +75,8 @@ export function installedReceiptJob(
   if (operation.startsWith("webdav.")) {
     const j = parseWebDAVJob(value);
     return j &&
-      j.operation === "webdav.initialize" &&
+      (j.operation === "webdav.initialize" ||
+        j.operation === "webdav.grant_reader") &&
       /^actor-[a-f0-9]{24}$/.test(j.actor)
       ? j
       : null;

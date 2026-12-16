@@ -15,6 +15,12 @@ const en = {
   readerLabel: "Read-only accounts (optional)",
   readerHelp:
     "Enter reader=writer on each line. A reader can list and download only the chosen writer’s files. Set a separate password when configuring the HTTPS service.",
+  grantBusy:
+    "Storage or review capacity is unavailable. No new reader was approved.",
+  grantReader: "Add a new read-only account",
+  grantReaderHelp:
+    "This grants only the chosen writer’s directory. The service stays stopped. Configure a separate business password for the new account and explicitly approve starting the service before it can connect.",
+  grantReaderWriter: "Existing writer whose directory will be shared",
   readerFor: "Read-only access to",
   noBinding:
     "No usable account binding could be verified for this resource. Cancel and check the accounts and resource.",
@@ -84,6 +90,11 @@ const zh: Row = {
   readerLabel: "只读账号（可选）",
   readerHelp:
     "每行填 只读账号=写入账号。只读账号仅能浏览和下载所指定账号的文件；在 HTTPS 服务中为它单独设置密码。",
+  grantBusy: "当前存储或审阅容量不足，未批准新读者。",
+  grantReader: "新增只读账号",
+  grantReaderHelp:
+    "仅授权指定写入账号的目录，服务仍保持停止。另行给新账号配置独立的业务密码，并明确批准启动服务后才能连接。",
+  grantReaderWriter: "选择要分享目录的现有写入账号",
   readerFor: "只读访问",
   noBinding: "未能核实此资源有可用账号。请取消并核对账号与资源。",
   retirementImpact:
@@ -147,6 +158,11 @@ const zht: Row = {
   readerLabel: "唯讀帳號（選填）",
   readerHelp:
     "每行填 唯讀帳號=寫入帳號。唯讀帳號只能瀏覽及下載指定帳號的檔案，請在 HTTPS 服務中為它另設密碼。",
+  grantBusy: "目前儲存或審閱容量不足，未批准新讀者。",
+  grantReader: "新增唯讀帳號",
+  grantReaderHelp:
+    "僅授權指定寫入帳號的目錄，服務保持停止。另行為新帳號配置獨立的業務密碼，並明確批准啟動服務後才能連線。",
+  grantReaderWriter: "選取要分享目錄的既有寫入帳號",
   readerFor: "唯讀存取",
   noBinding: "未能核實此資源有可用帳號。請取消並核對帳號與資源。",
   retirementImpact:
@@ -207,6 +223,12 @@ const fr: Row = {
   readerLabel: "Comptes en lecture seule (facultatif)",
   readerHelp:
     "Saisissez lecteur=compte_en_écriture par ligne. Le lecteur peut seulement lister et télécharger les fichiers du compte choisi. Définissez son propre mot de passe dans le service HTTPS.",
+  grantBusy:
+    "La capacité de stockage ou d’examen est indisponible. Aucun nouveau lecteur n’a été autorisé.",
+  grantReader: "Ajouter un nouveau compte en lecture seule",
+  grantReaderHelp:
+    "Seul le dossier du compte autorisé à écrire est partagé. Le service reste arrêté. Configurez un mot de passe professionnel distinct pour le nouveau compte et approuvez explicitement le démarrage du service avant toute connexion.",
+  grantReaderWriter: "Compte autorisé à écrire dont le dossier sera partagé",
   readerFor: "Accès en lecture à",
   noBinding:
     "Aucun compte utilisable n’a pu être vérifié pour cette ressource. Annulez et vérifiez les comptes et la ressource.",
@@ -273,6 +295,13 @@ const eo: Row = {
   readerLabel: "Nurlegaj kontoj (nedevige)",
   readerHelp:
     "Enigu leganto=verkanto en ĉiu linio. Leganto povas nur listigi kaj elŝuti la dosierojn de la elektita verkanto. Agordu apartan pasvorton en la HTTPS-servo.",
+  grantBusy:
+    "Stoka aŭ revizia kapacito ne disponeblas. Neniu nova leganto estis aprobita.",
+  grantReader: "Aldoni novan nurlegan konton",
+  grantReaderHelp:
+    "Nur la dosierujo de la elektita skriba konto estas kunhavigita. La servo restas haltigita. Agordu apartan pasvorton por la nova servo-konto kaj eksplicite aprobu startigon antaŭ konekto.",
+  grantReaderWriter:
+    "Ekzistanta skriba konto, kies dosierujo estos kunhavigita",
   readerFor: "Nurlega aliro al",
   noBinding:
     "Neniu uzebla konto estis konfirmita por ĉi tiu rimedo. Nuligu kaj kontrolu la kontojn kaj la rimedon.",
@@ -339,6 +368,11 @@ export const webdavMessages: Record<Locale, Row> = {
     readerLabel: "唯讀之帳（可闕）",
     readerHelp:
       "每行書 讀帳=寫帳。讀帳止得覽取所指之檔，須於 HTTPS 服務另設密語。",
+    grantBusy: "存處或審閱之額不足，未允新閱者。",
+    grantReader: "增置唯讀之帳",
+    grantReaderHelp:
+      "只授所擇書錄者一目錄，服務仍止。須另立新帳專用之業務密語，明允啟行，乃可接入。",
+    grantReaderWriter: "擇所欲共覽目錄之原書錄者",
     readerFor: "唯讀",
     noBinding: "此資未見可用之帳，請罷而覆核。",
     retirementImpact:

@@ -1203,3 +1203,101 @@ test("closing and reopening WebDAV rechecks unavailable resources without stale 
   assert.equal(canConfigure(), false);
   assert.ok(x.calls.every((c) => c.path === "webdav/resources"));
 });
+
+test("mounted WebDAV reviews a new reader only on the selected stopped resource", async () => {
+  const { host, view, calls, respond, resources, recoveries } = await setup();
+  const grant = {
+    ...init,
+    operation: "webdav.grant_reader",
+    id: "c".repeat(48),
+    digest: "d".repeat(64),
+    subjects: [
+      ...resource.subjects,
+      {
+        username: "new-reader",
+        subjectID: "davsub-" + "f".repeat(32),
+        retired: false,
+        readOnlyFor: "alice",
+      },
+    ],
+  };
+  const receipt = {
+    ...initJob,
+    id: "e".repeat(48),
+    planId: grant.id,
+    digest: grant.digest,
+    operation: grant.operation,
+  };
+  const spec = {
+    name: resource.service,
+    kind: "webdav",
+    webdav: { resourceID: resource.resourceID },
+    enabled: true,
+  };
+  const button = "webdav-grant-reader-" + resource.resourceID;
+  try {
+    resources([resource]);
+    await click(host.id("webdav-refresh"));
+    view.props.state = { ...state, services: [spec] };
+    await flush();
+    assert.ok(!host.nodes().some((n) => n.props.id === button));
+    view.props.state = { ...state, services: [{ ...spec, enabled: false }] };
+    await flush();
+    await click(host.id(button));
+    await set(host.id("webdav-reader-grant-writer"), "alice");
+    await set(host.id("webdav-reader-grant-user"), "new-reader");
+    let busy = true;
+    let granted = false;
+    respond(async (path) => {
+      if (path === "webdav/reader/preview") {
+        if (busy) throw new APIError("webdav_busy");
+        return grant;
+      }
+      if (path === "webdav/reader/execute") {
+        granted = true;
+        return receipt;
+      }
+      if (path === "webdav/initialize/receipt") return receipt;
+      if (path === "webdav/resources")
+        return granted
+          ? [{ ...resource, subjects: grant.subjects }]
+          : [resource];
+      throw Error(path);
+    });
+    await submit(host, "webdav-reader-grant-user");
+    assert.match(label(host.id("webdav-error")), /capacity is unavailable/);
+    assert.ok(!host.nodes().some((n) => n.props.id === "webdav-review"));
+    assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 0);
+    busy = false;
+    await submit(host, "webdav-reader-grant-user");
+    assert.match(label(host.id("webdav-review")), /The service stays stopped/);
+    assert.deepEqual(
+      calls.filter((c) => c.path === "webdav/reader/preview").at(-1)?.body,
+      {
+        version: 0,
+        service: resource.service,
+        resourceId: resource.resourceID,
+        reader: { username: "new-reader", owner: "alice" },
+      },
+    );
+    await click(confirmation(host));
+    assert.deepEqual(
+      calls.find((c) => c.path === "webdav/reader/execute")?.body,
+      {
+        planId: grant.id,
+        digest: grant.digest,
+        key: "k-0123456789ab4cde8fab0123456789ab",
+        confirm: true,
+      },
+    );
+    assert.ok(calls.some((c) => c.path === "webdav/initialize/receipt"));
+    assert.deepEqual(recoveries.at(-1), []);
+    assert.ok(
+      !calls.some(
+        (c) => c.path === "execute" || c.path.includes("/auth/stage"),
+      ),
+    );
+  } finally {
+    view.app.unmount();
+  }
+});

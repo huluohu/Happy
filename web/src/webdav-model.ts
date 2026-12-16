@@ -30,7 +30,7 @@ export interface WebDAVResource {
 }
 export interface WebDAVInitPlan {
   id: string;
-  operation: "webdav.initialize";
+  operation: "webdav.initialize" | "webdav.grant_reader";
   version: number;
   identityVersion: number;
   resourceID: string;
@@ -57,7 +57,7 @@ export interface WebDAVReceipt {
   module: "webdav";
   planId: string;
   digest: string;
-  operation: "" | "webdav.initialize";
+  operation: "" | "webdav.initialize" | "webdav.grant_reader";
   version: number;
   ownerStamp: string;
   identityVersion: number;
@@ -284,6 +284,50 @@ export function parseWebDAVInitPlan(
     subjects: s,
     limits: limits(v.limits),
   } as unknown as WebDAVInitPlan;
+}
+export function parseWebDAVReaderGrantPlan(
+  value: unknown,
+  resource: WebDAVResource,
+  writer: WebDAVSubject,
+  username: string,
+  version: number,
+  identityVersion: number,
+): WebDAVInitPlan {
+  const v = object(value, [
+    "id",
+    "operation",
+    "version",
+    "identityVersion",
+    "resourceID",
+    "service",
+    "subjects",
+    "limits",
+    "schemaFloor",
+    "expiresAt",
+    "digest",
+  ]);
+  if (
+    v.operation !== "webdav.grant_reader" ||
+    v.resourceID !== resource.resourceID
+  )
+    return invalid();
+  const plan = parseWebDAVInitPlan(
+    { ...v, operation: "webdav.initialize" },
+    resource.service,
+    [writer.username],
+    version,
+    identityVersion,
+    [{ username, owner: writer.username }],
+  );
+  if (
+    plan.subjects[0].subjectID !== writer.subjectID ||
+    resource.subjects.some(
+      (u) =>
+        u.subjectID === plan.subjects[1].subjectID || u.username === username,
+    )
+  )
+    return invalid();
+  return { ...plan, operation: "webdav.grant_reader" };
 }
 const port = (v: unknown): v is string =>
   typeof v === "string" &&
@@ -523,7 +567,8 @@ export function webdavReceipt(
     module: "webdav",
     planId: plan.id,
     digest: plan.digest,
-    operation: kind === "initialization" ? "webdav.initialize" : "",
+    operation:
+      kind === "initialization" ? (plan as WebDAVInitPlan).operation : "",
     version: plan.version + (kind === "initialization" ? 0 : 1),
     ownerStamp: c.ownerStamp,
     identityVersion: c.identityVersion,
@@ -565,6 +610,12 @@ export function parseWebDAVJob(value: unknown): WebDAVJob | null {
       return null;
     if (op === "webdav.initialize") {
       if (v.status === "failed" || !validInitStatus(v.status, code))
+        return null;
+    } else if (op === "webdav.grant_reader") {
+      if (
+        !(v.status === "succeeded" && code === "") &&
+        !(v.status === "unknown" && code === "persistence_uncertain")
+      )
         return null;
     } else if (
       op !== "" ||
@@ -636,7 +687,9 @@ export function parseWebDAVRecovery(value: unknown): WebDAVReceipt[] {
       !hex(v.planId, 48) ||
       seen.has(v.planId) ||
       !hex(v.digest, 64) ||
-      (v.operation !== "" && v.operation !== "webdav.initialize") ||
+      (v.operation !== "" &&
+        v.operation !== "webdav.initialize" &&
+        v.operation !== "webdav.grant_reader") ||
       !integer(v.version, v.operation === "" ? 1 : 0) ||
       !hex(v.ownerStamp, 64) ||
       !integer(v.identityVersion, 1) ||

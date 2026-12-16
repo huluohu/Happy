@@ -26,6 +26,18 @@ type webdavInitializeInput struct {
 	Users    []string                 `json:"users"`
 	ReadOnly []core.WebDAVReaderAlias `json:"readOnly,omitempty"`
 }
+type webdavReaderGrantInput struct {
+	Version    uint64                 `json:"version"`
+	Service    string                 `json:"service"`
+	ResourceID string                 `json:"resourceId"`
+	Reader     core.WebDAVReaderAlias `json:"reader"`
+}
+type webdavReaderExecuteInput struct {
+	PlanID  string `json:"planId"`
+	Digest  string `json:"digest"`
+	Key     string `json:"key"`
+	Confirm bool   `json:"confirm"`
+}
 type webdavExecuteInput struct {
 	PlanID  string `json:"planId"`
 	Key     string `json:"key"`
@@ -56,7 +68,8 @@ func (s *Server) serveWebDAVManagement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/api/webdav/resources", "/api/webdav/initialize/preview", "/api/webdav/initialize/execute", "/api/webdav/initialize/cancel", "/api/webdav/initialize/receipt":
+	case "/api/webdav/resources", "/api/webdav/initialize/preview", "/api/webdav/initialize/execute", "/api/webdav/initialize/cancel", "/api/webdav/initialize/receipt",
+		"/api/webdav/reader/preview", "/api/webdav/reader/execute":
 	default:
 		refuse(404, "webdav_not_found")
 		return
@@ -159,6 +172,24 @@ func (s *Server) serveWebDAVManagement(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		value, e = s.gateway.PreviewWebDAVInitializationWithReaders(p, v.Service, v.Version, v.Users, v.ReadOnly)
+	case "/api/webdav/reader/preview":
+		var v webdavReaderGrantInput
+		if !decodeWebDAVControl(raw, &v) || v.Version > 9007199254740991 {
+			refuse(400, "webdav_invalid")
+			return
+		}
+		value, e = s.gateway.PreviewWebDAVReaderGrant(p, v.ResourceID, v.Service, v.Version, v.Reader)
+	case "/api/webdav/reader/execute":
+		var v webdavReaderExecuteInput
+		if !decodeWebDAVControl(raw, &v) || !webdavPlanID.MatchString(v.PlanID) {
+			refuse(400, "webdav_invalid")
+			return
+		}
+		if !v.Confirm {
+			refuse(400, "confirmation_required")
+			return
+		}
+		value, e = s.gateway.ExecuteWebDAVReaderGrant(p, v.PlanID, v.Digest, v.Key)
 	case "/api/webdav/initialize/execute":
 		var v webdavExecuteInput
 		if !decodeWebDAVControl(raw, &v) || !webdavPlanID.MatchString(v.PlanID) {
@@ -241,7 +272,7 @@ func webdavManagementProblem(w http.ResponseWriter, e error) {
 		status = 429
 	case "webdav_storage_uncertain", "webdav_initialization_unconfirmed", "webdav_resource_unavailable":
 		status = 503
-	case "webdav_conflict", "config_conflict", "identity_conflict":
+	case "webdav_conflict", "config_conflict", "identity_conflict", "webdav_reader_requires_stop":
 	default:
 		status = 503
 		code = "webdav_resource_unavailable"

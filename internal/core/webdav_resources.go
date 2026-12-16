@@ -113,8 +113,12 @@ func validWebDAVReceiptActor(actor string) bool {
 	return validWOLHex(actor, 64) || len(actor) == 30 && strings.HasPrefix(actor, "actor-") && validWOLHex(actor[6:], 24)
 }
 func validWebDAVInitializer(j Job) bool {
-	if j.Operation != webdavInitializeOperation {
+	if !webdavOwnerReceiptOperation(j.Operation) {
 		return true
+	}
+	if j.Operation == webdavReaderGrantOperation && j.Status != "succeeded" &&
+		!(j.Status == "unknown" && j.Code == "persistence_uncertain") {
+		return false
 	}
 	return validWOLHex(j.ID, 48) && validWOLHex(j.PlanID, 48) && validWOLHex(j.Digest, 64) && namePattern.MatchString(j.Service) && validWebDAVReceiptActor(j.Actor) && j.Version <= wolMaxSafeInteger && !j.At.IsZero() && j.At.Location() == time.UTC && j.WOL == nil && j.STUN == nil && j.SessionSelection == nil && j.RestoreVersion == 0 && ((j.Status == "running" || j.Status == "succeeded") && j.Code == "" || j.Status == "unknown" && (j.Code == "interrupted" || j.Code == "persistence_uncertain" || j.Code == "initialization_unconfirmed"))
 }
@@ -138,7 +142,7 @@ func taggedWebDAVInitializationJob(raw []byte) bool {
 			return false
 		}
 		var operation string
-		if strings.EqualFold(key, "operation") && json.Unmarshal(value, &operation) == nil && operation == webdavInitializeOperation {
+		if strings.EqualFold(key, "operation") && json.Unmarshal(value, &operation) == nil && webdavOwnerReceiptOperation(operation) {
 			return true
 		}
 	}
@@ -148,7 +152,7 @@ func validateWebDAVInitializerJSON(raw []byte, j Job) error {
 	keys := []string{"operation", "service", "planId", "id", "actor", "digest", "status", "version", "at"}
 	allowed := append(append([]string{}, keys...), "code")
 	values, e := wolExactObject(raw, allowed, keys)
-	if e != nil || j.Operation != webdavInitializeOperation || !validWebDAVInitializer(j) {
+	if e != nil || !webdavOwnerReceiptOperation(j.Operation) || !validWebDAVInitializer(j) {
 		return fail("webdav_receipt_invalid")
 	}
 	_, code := values["code"]
@@ -444,7 +448,7 @@ func (g *Gateway) ListWebDAVResources(p Principal) ([]WebDAVResourceSummary, err
 func webdavPrivateAuditJobs(jobs []Job) map[string]string {
 	out := map[string]string{}
 	for _, j := range jobs {
-		if j.Operation == webdavInitializeOperation || cloudflaredOperation(j.Operation) || deviceOperation(j.Operation) {
+		if webdavOwnerReceiptOperation(j.Operation) || cloudflaredOperation(j.Operation) || deviceOperation(j.Operation) {
 			out[j.ID] = j.Actor
 		}
 	}
@@ -452,7 +456,7 @@ func webdavPrivateAuditJobs(jobs []Job) map[string]string {
 }
 func webdavPrivateAuditAllowed(p Principal, a Audit, jobs map[string]string) bool {
 	owner, private := jobs[a.JobID]
-	if a.Action != webdavInitializeOperation && !cloudflaredOperation(a.Action) && !deviceOperation(a.Action) && !private {
+	if !webdavOwnerReceiptOperation(a.Action) && !cloudflaredOperation(a.Action) && !deviceOperation(a.Action) && !private {
 		return true
 	}
 	return private && auditFullAccess(p) && p.Actor == owner && a.Actor == owner

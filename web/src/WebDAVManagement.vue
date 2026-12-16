@@ -19,6 +19,7 @@ import {
   parseWebDAVResources,
   parseWebDAVReaderAliases,
   parseWebDAVInitPlan,
+  parseWebDAVReaderGrantPlan,
   decodeWebDAVSpec,
   parseWebDAVConfigurationPlan,
   webdavDraft,
@@ -62,11 +63,17 @@ const resources = ref<WebDAVResource[]>([]),
   dispatching = ref(false),
   terminal = ref<WebDAVJob | null>(null),
   error = ref(false),
+  grantBusy = ref(false),
   invalidField = ref(""),
-  notice = ref<"saved" | "operationFailed" | "cancelled" | "">(""),
+  notice = ref<
+    "saved" | "operationFailed" | "cancelled" | "grantReaderHelp" | ""
+  >(""),
   initService = ref(""),
   initUsers = ref(""),
   initReaders = ref(""),
+  readerGrantResource = ref(""),
+  readerGrantUser = ref(""),
+  readerGrantWriter = ref(""),
   composing = ref(false),
   source = ref<WebDAVSpec>(),
   proof = ref<WebDAVReceipt[]>([]),
@@ -159,6 +166,28 @@ const configs = computed(() =>
 function otherEnabledResource(r: WebDAVResource) {
   const existing = configs.value.find((s) => s.name === r.service);
   return existing?.enabled && existing.webdav?.resourceID !== r.resourceID;
+}
+function canGrantReader(r: WebDAVResource) {
+  return (
+    !r.blocked &&
+    r.phase === "ready" &&
+    r.status === "succeeded" &&
+    r.subjects.length < 8 &&
+    r.subjects.some((u) => !u.retired && !u.readOnlyFor) &&
+    configs.value.some(
+      (s) =>
+        s.name === r.service &&
+        !s.enabled &&
+        s.webdav?.resourceID === r.resourceID,
+    )
+  );
+}
+function editReaderGrant(r: WebDAVResource) {
+  if (locked.value || !canGrantReader(r)) return;
+  readerGrantResource.value = r.resourceID;
+  grantBusy.value = false;
+  readerGrantUser.value = "";
+  readerGrantWriter.value = "";
 }
 const selectedPlan = ref("");
 const selectionCurrent = computed(() => {
@@ -260,8 +289,12 @@ function request(
     () => (write ? writeCurrent(c) : transportCurrent(c)),
   );
 }
-function report(e: unknown, c: WebDAVContext) {
+function report(e: unknown, c: WebDAVContext, readerGrant = false) {
   if (!current(c)) return;
+  if (readerGrant && e instanceof APIError && e.code === "webdav_busy") {
+    grantBusy.value = true;
+    return;
+  }
   error.value = true;
   if (e instanceof APIError && e.code === "unauthorized")
     emit("unauthorized", c);
@@ -280,7 +313,12 @@ function jobTerminal(e: WebDAVReceipt, jobs: unknown[]) {
   terminal.value = { ...job };
   emit("settled", { ...e }, job);
   publish();
-  notice.value = job.status === "failed" ? "operationFailed" : "saved";
+  notice.value =
+    job.status === "failed"
+      ? "operationFailed"
+      : e.operation === "webdav.grant_reader"
+        ? "grantReaderHelp"
+        : "saved";
   return true;
 }
 async function loadResources() {
@@ -320,6 +358,69 @@ function focus(id: string, c: WebDAVContext, epoch = focusEpoch) {
     if (transportCurrent(c) && epoch === focusEpoch)
       document.getElementById(id)?.focus();
   });
+}
+async function previewReaderGrant(r: WebDAVResource) {
+  const c = context();
+  if (
+    locked.value ||
+    composing.value ||
+    !transportCurrent(c) ||
+    !canGrantReader(r) ||
+    r.resourceID !== readerGrantResource.value
+  )
+    return;
+  invalidField.value = "";
+  grantBusy.value = false;
+  const username = readerGrantUser.value;
+  const writer = r.subjects.find(
+    (u) =>
+      !u.retired && !u.readOnlyFor && u.username === readerGrantWriter.value,
+  );
+  const used = resources.value.some(
+    (item) =>
+      item.service === r.service &&
+      item.subjects.some((u) => u.username === username),
+  );
+  if (!businessUsernameValid(username) || !writer || used) {
+    error.value = true;
+    invalidField.value = !writer
+      ? "webdav-reader-grant-writer"
+      : "webdav-reader-grant-user";
+    focus(
+      !writer ? "webdav-reader-grant-writer" : "webdav-reader-grant-user",
+      c,
+    );
+    return;
+  }
+  const version = props.state.version,
+    seq = ++generation;
+  busy.value = true;
+  error.value = false;
+  notice.value = "";
+  try {
+    const v = await request("reader/preview", c, {
+      version,
+      service: r.service,
+      resourceId: r.resourceID,
+      reader: { username, owner: writer.username },
+    });
+    const plan = parseWebDAVReaderGrantPlan(
+      v,
+      r,
+      writer,
+      username,
+      version,
+      c.identityVersion,
+    );
+    if (seq !== generation || !canPublish(c, version)) return;
+    approval.value = { kind: "initialization", plan, context: c };
+    key = "k-" + crypto.randomUUID().replaceAll("-", "");
+    focus("webdav-review", c);
+  } catch (e) {
+    if (seq === generation && writeCurrent(c)) report(e, c, true);
+  } finally {
+    if (seq === generation) busy.value = false;
+  }
 }
 async function previewInitialization() {
   if (locked.value || composing.value) return;
@@ -494,7 +595,7 @@ async function execute() {
     dispatching.value = true;
     proof.value = [...proof.value.filter((p) => p.planId !== e.planId), e];
     publish();
-    credentials.value?.submitted();
+    if (a.kind === "configuration") credentials.value?.submitted();
     approval.value = null;
     key = "";
   };
@@ -502,9 +603,18 @@ async function execute() {
     const v =
       a.kind === "initialization"
         ? await request(
-            "initialize/execute",
+            a.plan.operation === "webdav.grant_reader"
+              ? "reader/execute"
+              : "initialize/execute",
             c,
-            { planId: a.plan.id, key: submittedKey, confirm: true },
+            {
+              planId: a.plan.id,
+              key: submittedKey,
+              confirm: true,
+              ...(a.plan.operation === "webdav.grant_reader"
+                ? { digest: a.plan.digest }
+                : {}),
+            },
             () => {
               if (
                 approval.value !== a ||
@@ -557,7 +667,13 @@ async function execute() {
   } catch (err) {
     // A locally retired stop is neither an API failure nor a logout.
     if (!dispatched && isStop(a) && approval.value !== a) return;
-    if (seq === generation && (dispatched || writeCurrent(c))) report(err, c);
+    if (seq === generation && (dispatched || writeCurrent(c)))
+      report(
+        err,
+        c,
+        a.kind === "initialization" &&
+          a.plan.operation === "webdav.grant_reader",
+      );
   } finally {
     if (seq === generation) {
       dispatching.value = false;
@@ -695,6 +811,10 @@ watch(
 watch(
   [() => props.state.sessionStamp, () => props.state.ownerStamp],
   () => {
+    readerGrantResource.value = "";
+    grantBusy.value = false;
+    readerGrantUser.value = "";
+    readerGrantWriter.value = "";
     generation++;
     readGeneration++;
     busy.value = reading.value = dispatching.value = false;
@@ -796,13 +916,15 @@ onUnmounted(() => {
       <p v-if="!allowed" role="status">{{ t("readonly") }}</p>
       <template v-else>
         <p
-          v-if="error"
+          v-if="error || grantBusy"
           id="webdav-error"
           class="feedback danger"
           role="alert"
           data-orb-avoid
         >
-          {{ invalidField ? t("invalid") : t("failed") }}
+          {{
+            invalidField ? t("invalid") : t(grantBusy ? "grantBusy" : "failed")
+          }}
         </p>
         <p
           v-if="notice === 'operationFailed'"
@@ -882,6 +1004,53 @@ onUnmounted(() => {
           >
             {{ t("select") }}
           </button>
+          <button
+            v-if="canGrantReader(r) && readerGrantResource !== r.resourceID"
+            :id="'webdav-grant-reader-' + r.resourceID"
+            type="button"
+            :disabled="locked"
+            @click="editReaderGrant(r)"
+          >
+            {{ t("grantReader") }}
+          </button>
+          <form
+            v-if="canGrantReader(r) && readerGrantResource === r.resourceID"
+            novalidate
+            @submit.prevent="previewReaderGrant(r)"
+          >
+            <fieldset :disabled="locked">
+              <legend>{{ t("grantReader") }}</legend>
+              <p class="caption">{{ t("grantReaderHelp") }}</p>
+              <label for="webdav-reader-grant-writer">{{
+                t("grantReaderWriter")
+              }}</label>
+              <select
+                id="webdav-reader-grant-writer"
+                v-model="readerGrantWriter"
+              >
+                <option value="">—</option>
+                <option
+                  v-for="u in r.subjects.filter(
+                    (u) => !u.retired && !u.readOnlyFor,
+                  )"
+                  :key="u.subjectID"
+                  :value="u.username"
+                >
+                  {{ u.username }}
+                </option>
+              </select>
+              <label for="webdav-reader-grant-user">{{
+                t("grantReader")
+              }}</label>
+              <input
+                id="webdav-reader-grant-user"
+                v-model="readerGrantUser"
+                maxlength="48"
+                autocomplete="off"
+              />
+              <button type="submit">{{ t("preview") }}</button>
+            </fieldset>
+          </form>
         </div>
         <form novalidate @submit.prevent="previewInitialization">
           <fieldset :disabled="locked">
@@ -1068,7 +1237,13 @@ onUnmounted(() => {
       ><template #impact
         ><p data-orb-avoid>
           {{
-            approval.kind === "initialization" ? t("impact") : t("configImpact")
+            approval.kind === "initialization"
+              ? t(
+                  approval.plan.operation === "webdav.grant_reader"
+                    ? "grantReaderHelp"
+                    : "impact",
+                )
+              : t("configImpact")
           }}
         </p>
         <template v-if="approval.kind === 'initialization'">

@@ -454,4 +454,75 @@ func TestNativeWebDAVPublisherAndIndependentReadOnlyClient(t *testing.T) {
 	if got := string(wire(writer, "/dav/shared.txt", "GET", "200")); got != payload {
 		t.Fatal("retiring the reader changed writer data")
 	}
+
+	// A stopped existing resource can explicitly add a new read-only
+	// account without rebuilding the directory or reusing a retired identity.
+	const grantRoute = "/api/webdav/reader/preview"
+	lateReader := map[string]string{"username": "late-reader", "password": "tulip rail copper ocean thirteen"}
+	draft := func(resourceID, username, target string) map[string]any {
+		return map[string]any{"service": service, "resourceId": resourceID, "version": stateVersion(),
+			"reader": map[string]string{"username": username, "owner": target}}
+	}
+	call(grantRoute, draft(resource.ResourceID, lateReader["username"], "writer"), 409)
+	spec.Enabled = false
+	apply([]map[string]string{writer, reader, other})
+	call(grantRoute, draft(resource.ResourceID, "reader", "writer"), 400)
+	call(grantRoute, draft(resource.ResourceID, lateReader["username"], "reader"), 400)
+	call(grantRoute, draft("dav-"+strings.Repeat("f", 32), lateReader["username"], "writer"), 409)
+	startUsers := []map[string]string{writer, reader, other, lateReader}
+	staleStage := id(call("/api/http/auth/stage", map[string]any{"service": service, "users": startUsers}, 200))
+	var grant core.WebDAVInitPlan
+	if e := json.Unmarshal(call(grantRoute, draft(resource.ResourceID, lateReader["username"], "writer"), 200), &grant); e != nil ||
+		grant.Operation != "webdav.grant_reader" || grant.ResourceID != resource.ResourceID || len(grant.Subjects) != 2 ||
+		grant.Subjects[0] != resource.Subjects[0] || grant.Subjects[1].Username != lateReader["username"] ||
+		grant.Subjects[1].ReadOnlyFor != "writer" {
+		t.Fatalf("did not review the exact existing resource, original writer and new read-only identity: %+v %v", grant, e)
+	}
+	executeGrant := func(digest string, confirm bool, status int) []byte {
+		return call("/api/webdav/reader/execute", map[string]any{"planId": grant.ID, "digest": digest, "key": "k-" + strings.Repeat("d", 32), "confirm": confirm}, status)
+	}
+	executeGrant(grant.Digest, false, 400)
+	executeGrant(strings.Repeat("f", 64), true, 409)
+	executeGrant(grant.Digest, true, 200)
+	executeGrant(grant.Digest, true, 409)
+	var receipt core.Job
+	if e := json.Unmarshal(call("/api/webdav/initialize/receipt", map[string]string{"planId": grant.ID}, 200), &receipt); e != nil ||
+		receipt.Operation != grant.Operation || receipt.PlanID != grant.ID || receipt.Digest != grant.Digest || receipt.Status != "succeeded" {
+		t.Fatalf("missing exact durable grant receipt: %+v %v", receipt, e)
+	}
+	var summaries []core.WebDAVResourceSummary
+	if e := json.Unmarshal(call("/api/webdav/resources", map[string]any{}, 200), &summaries); e != nil || len(summaries) != 1 ||
+		summaries[0].ResourceID != resource.ResourceID || len(summaries[0].Subjects) != 4 ||
+		summaries[0].Subjects[0] != resource.Subjects[0] || summaries[0].Subjects[3] != grant.Subjects[1] {
+		t.Fatalf("grant did not preserve the original directory and writer or did not read back: %+v %v", summaries, e)
+	}
+	var saved struct{ Services []core.Spec }
+	if e := json.Unmarshal(call("/api/state", nil, 200), &saved); e != nil {
+		t.Fatal(e)
+	}
+	stopped := false
+	for _, entry := range saved.Services {
+		if entry.Name == service && entry.WebDAV != nil && entry.WebDAV.ResourceID == resource.ResourceID {
+			stopped = !entry.Enabled
+		}
+	}
+	if !stopped {
+		t.Fatal("grant did not preserve the exact stopped service")
+	}
+	spec.Enabled = true
+	call("/api/http/auth/preview", map[string]any{"spec": spec, "stageId": staleStage}, 400)
+	apply(startUsers)
+	if got := string(wire(lateReader, "/dav/shared.txt", "GET", "200")); got != payload {
+		t.Fatal("new approved reader did not download the existing writer's original file")
+	}
+	wire(lateReader, "/dav/shared.txt", "PUT", "403", "--data-binary", "new unauthorized content")
+	wire(other, "/dav/shared.txt", "GET", "404")
+	wire(reader, "/dav/shared.txt", "GET", "401")
+	if got := string(wire(writer, "/dav/shared.txt", "GET", "200")); got != payload {
+		t.Fatal("adding a reader changed existing data")
+	}
+	wire(writer, "/dav/writer-still-writes.txt", "PUT", "201", "--header", "If-None-Match: *", "--data-binary", payload)
+	if got := string(wire(lateReader, "/dav/writer-still-writes.txt", "GET", "200")); got != payload {
+		t.Fatal("writer lost write access or newly written data was not shared with the new reader")
+	}
 }

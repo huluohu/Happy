@@ -2214,6 +2214,8 @@ export function webdavManagementRequest<T>(
   const allowed = [
     "webdav/resources",
     "webdav/initialize/preview",
+    "webdav/reader/preview",
+    "webdav/reader/execute",
     "webdav/initialize/execute",
     "webdav/initialize/cancel",
     "webdav/initialize/receipt",

@@ -128,7 +128,7 @@ func (g *Gateway) WebDAVInitializationReceipt(p Principal, id string) (Job, erro
 		return Job{}, e
 	}
 	for _, j := range g.state.Jobs {
-		if j.Operation == webdavInitializeOperation && j.PlanID == id && j.Actor == p.Actor {
+		if webdavOwnerReceiptOperation(j.Operation) && j.PlanID == id && j.Actor == p.Actor {
 			return g.publicFileInitializationJob(j), nil
 		}
 	}
@@ -158,7 +158,7 @@ func (g *Gateway) ExecuteWebDAVInitialization(p Principal, id, key string) (Job,
 		}
 	}
 	a, ok := g.webdavInitializationPlans[id]
-	if !ok || used != "" || !sameAccountPrincipal(a.principal, p) || !g.now().Before(a.plan.ExpiresAt) || a.plan.Version != g.state.Version || a.plan.IdentityVersion != g.state.Identity.Version() || len(g.state.WebDAVResources) >= 16 {
+	if !ok || a.plan.Operation != webdavInitializeOperation || used != "" || !sameAccountPrincipal(a.principal, p) || !g.now().Before(a.plan.ExpiresAt) || a.plan.Version != g.state.Version || a.plan.IdentityVersion != g.state.Identity.Version() || len(g.state.WebDAVResources) >= 16 {
 		g.mu.Unlock()
 		return Job{}, fail("webdav_conflict")
 	}

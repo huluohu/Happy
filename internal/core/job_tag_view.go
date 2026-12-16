@@ -116,7 +116,7 @@ func readJobTagView(raw []byte) (v jobTagView) {
 			v.match(jobTagCloudflaredStart, at)
 		case cloudflaredStopOperation:
 			v.match(jobTagCloudflaredStop, at)
-		case webdavInitializeOperation:
+		case webdavInitializeOperation, webdavReaderGrantOperation:
 			v.match(jobTagWebDAV, at)
 		case fileInitializeOperation:
 			v.match(jobTagFiles, at)
