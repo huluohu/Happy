@@ -4043,11 +4043,16 @@
             if(openAli&&e?.alipanReadRefused){
               // Read Happy's status once. Never replay the transfer or start OAuth here.
               if(turn!==importLoad)return;
-              const now=await readAlipanGrant(s.folder);
+              const now=await readAlipanGrant(s.folder,true,true,true);
               if(generation!==pageGeneration||turn!==importLoad)return;
-              if(now&&!importPanel.children.length&&!aliCopies.some(x=>x.turn===turn)){
+              const replacement=aliReviewFor(now);
+              const changed=now&&(!now.connected||replacement&&replacement.revision!==aliReviewFor(s)?.revision);
+              if(changed&&!importPanel.children.length&&!aliCopies.some(x=>x.turn===turn||x.state!=="stored")){
+                // Paint only the new local snapshot. Never run the refused
+                // read against a replacement or start a pending approval.
                 await paint(null,now);
-                if(pageGeneration===generation+1&&importLoad===turn+1)report(t("alipanOpenReconnect"));
+                if(pageGeneration===generation+1&&importLoad===turn+1)
+                  report(t(replacement?"alipanOpenReadRefused":now.awaiting?"alipanOpenPending":"alipanOpenReconnect"));
                 return;
               }
             }

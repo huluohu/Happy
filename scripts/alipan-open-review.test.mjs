@@ -202,7 +202,7 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
         if(mode==="other-folder")return reply({...disconnected,folder:"other"});
         if(mode==="pending")return reply({...disconnected,awaiting:true});
         if(mode==="authorized")return reply({...disconnected,authorized:true});
-        return reply(disconnected,200,mode==="redirect");
+        return {...reply(disconnected,200,mode==="redirect"),url:origin+url};
       }
       if(op==="list"&&mode!=="list")return {...reply({coverage:"authorized-subset",entries:[file]}),url:origin+url};
       if(op==="import-reviewed"&&mode.startsWith("import-")&&mode!=="import-success"){
@@ -1038,5 +1038,98 @@ for(const mode of ["current","renewed","between-replacement","expired","pending"
     assert.equal(lists,["retired","late-after"].includes(mode)?2:["renewed","before-lost"].includes(mode)?0:1);
     if(mode==="current")assert.deepEqual(calls.map(([op])=>op),["status","status","list","status"]);
     assert.ok(calls.every(([op,method])=>method==="GET"&&["list","status"].includes(op)));
+  });
+}
+
+for(const mode of ["list-renewed","download-renewed","list-pending","download-pending","same-grant","foreign-status","unconfirmed-copy"]){
+  test("Alipan stopped read refreshes only the exact local view: "+mode,async()=>{
+    const root=new Element("main"),body=new Element("body"),notice=new Element("p");
+    body.append(root);body.append(notice);
+    const pane=()=>root.all().find(n=>n.id==="provider-alipan-open");
+    const action=name=>pane().all().find(n=>n.dataset.action==="alipan-open-"+name);
+    const button=label=>pane().all().find(n=>n.tag==="button"&&n.textContent===label);
+    const prefix="/api/cloud-storage/alipan-open/", folder="approved";
+    const old={available:true,connected:true,authorized:true,folder,officialAlipanReadRevision:revision};
+    const replacement={...old,officialAlipanReadRevision:"b".repeat(64)};
+    const pending={available:true,connected:false,awaiting:true,folder};
+    const file={id:"owned-file",kind:"binary",name:"original.txt",version:"ali-v1."+"a".repeat(64),bytes:5};
+    let observed=old,reads=0,stopped=0;
+    const calls=[];
+    const fetch=async(url,init)=>{
+      const reply=(value,status=200,resultURL=origin+url)=>({ok:status===200,status,url:resultURL,redirected:false,json:async()=>structuredClone(value)});
+      if(url==="/api/state")return reply({sessionStamp:"owned"});
+      if(!url.startsWith(prefix))return reply({available:false});
+      const op=url.slice(prefix.length);
+      calls.push(op);
+      if(op==="status")return reply(observed,200,mode==="foreign-status"&&stopped?origin+"/other-status":origin+url);
+      if(op==="list"){
+        if(mode.startsWith("list-")&&!stopped){
+          assert.equal(init.headers["X-Happy-Alipan-Read-Revision"],old.officialAlipanReadRevision);
+          observed=mode.endsWith("pending")?pending:replacement;
+          stopped++;
+          return reply({code:"cloud_storage_operation_refused"},409);
+        }
+        reads++;
+        assert.equal(init.headers["X-Happy-Alipan-Read-Revision"],observed.officialAlipanReadRevision);
+        return reply({coverage:"authorized-subset",entries:[observed===old?file:{...file,name:"replacement.txt"}]});
+      }
+      if(op==="import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
+      if(op==="import-reviewed"&&mode==="unconfirmed-copy")throw Error("lost local acknowledgement");
+      if(op==="download-pinned"){
+        const picked=JSON.parse(init.body);
+        assert.equal(picked.readRevision,old.officialAlipanReadRevision);
+        assert.equal(picked.selected.id,file.id);
+        stopped++;
+        if(mode!=="same-grant")observed=mode.endsWith("pending")?pending:replacement;
+        return reply({code:"cloud_storage_operation_refused"},409);
+      }
+      assert.fail("unexpected OAuth, transfer, or write: "+op);
+    };
+    await vm.runInNewContext(source,{fetch,URL,structuredClone,window:{location:{origin},setInterval(){}},
+      document:{body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)}});
+    const oldBrowse=action("browse");
+    await oldBrowse.click();
+    if(mode==="unconfirmed-copy"){
+      await action("import-choose").click();
+      await action("import-confirm").click();
+      assert.ok(button("alipanInspectLocal"));
+    }
+    if(!mode.startsWith("list-"))await action("download").click();
+    const expected=mode.startsWith("list-")?["status","status","list","status"]:
+      ["status","status","list","status","status","download-pinned","status"];
+    if(mode==="unconfirmed-copy")expected.splice(4,0,"import-target","import-reviewed");
+    assert.deepEqual(calls,expected);
+    assert.equal(stopped,1);
+    const foundOriginal=()=>pane().all().some(n=>n.textContent==="original.txt");
+    const foundReplacement=()=>pane().all().some(n=>n.textContent==="replacement.txt");
+    assert.equal(foundOriginal(),false);
+    assert.equal(foundReplacement(),false);
+    if(mode==="same-grant"||mode==="foreign-status"||mode==="unconfirmed-copy"){
+      assert.equal(action("browse"),oldBrowse);
+      assert.equal(button("authorize"),undefined);
+      assert.equal(notice.textContent,"alipanOpenReadRefused");
+      if(mode==="unconfirmed-copy")assert.ok(button("alipanInspectLocal"),"unresolved local receipt was retired");
+      return;
+    }
+    assert.equal(oldBrowse.isConnected,false,"retired reader still owns the browse control");
+    await oldBrowse.click();
+    assert.deepEqual(calls,expected);
+    if(mode.endsWith("pending")){
+      assert.equal(action("browse"),undefined);
+      assert.equal(button("authorize"),undefined);
+      assert.equal(notice.textContent,"alipanOpenPending");
+      // A separate browser completed its own consent. A local recheck only
+      // repaints those controls, and does not list under that replacement.
+      observed=replacement;
+      await button("alipanOpenRecheck").click();
+      expected.push("status");
+      assert.deepEqual(calls,expected);
+    }
+    assert.ok(action("browse"));
+    assert.equal(foundReplacement(),false);
+    await action("browse").click();
+    assert.deepEqual(calls,[...expected,"status","list","status"]);
+    assert.ok(foundReplacement());
+    assert.equal(reads,mode.startsWith("list-")?1:2);
   });
 }
