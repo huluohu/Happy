@@ -1238,3 +1238,167 @@ for (const action of ["enable", "discard-review", "cancel"] as const)
       );
     });
   }
+
+for (const action of ["toggle", "sync"] as const) {
+  test(
+    "a saved DDNS row does not accept stale " +
+      action +
+      " and still allows its current operation",
+    async (t) => {
+      const before = {
+        kind: "ddns",
+        name: "owned-local-fixture",
+        enabled: true,
+        listen: "",
+        target: "",
+        ddns: {
+          provider: "fixture-v1",
+          endpoint: "127.0.0.1:16674",
+          domain: "previous.example.test",
+          ipv4: "192.0.2.8",
+          ipv6: "",
+          ttl: 300,
+        },
+      };
+      const next = {
+        ...before,
+        ddns: {
+          ...before.ddns,
+          endpoint: "127.0.0.1:16675",
+          domain: "current.example.test",
+          ipv4: "192.0.2.9",
+          ipv6: "2001:db8::9",
+          ttl: 600,
+        },
+      };
+      let live = {
+        schema: 36,
+        version: 4,
+        appliedVersion: 4,
+        identityVersion: 2,
+        sessionStamp: "c".repeat(64),
+        ownerStamp: "d".repeat(64),
+        services: [before],
+        jobs: [],
+        writeBlocked: false,
+        canWrite: true,
+      };
+      const seen: Array<{ path: string; body: any }> = [];
+      const planID = "a".repeat(48);
+      const digest = "b".repeat(64);
+      const path = action === "sync" ? "ddns/fixture-preview" : "preview";
+      const h = harness(
+        async (operation, body) => {
+          seen.push({
+            path: operation,
+            body:
+              body === undefined ? undefined : JSON.parse(JSON.stringify(body)),
+          });
+          if (operation === path)
+            return {
+              id: planID,
+              actor: "owner",
+              digest,
+              version: live.version,
+              identityVersion: live.identityVersion,
+              ...(action === "sync" ? { operation: "ddns.fixture_sync" } : {}),
+              before: live.services[0],
+              after: action === "sync" ? live.services[0] : body,
+              expires: "2099-01-01T00:00:00Z",
+              cancelled: false,
+            };
+          if (operation !== "execute") throw Error("unexpected operation");
+          assert.equal(body.planId, planID);
+          assert.equal(body.confirm, true);
+          return {
+            id: "e".repeat(48),
+            operation:
+              action === "sync" ? "ddns.fixture_sync" : "ddns.configure",
+            planId: planID,
+            digest,
+            version: action === "sync" ? live.version : live.version + 1,
+            service: before.name,
+            status: "succeeded",
+          };
+        },
+        undefined,
+        { components: ["./ConfigurationReview.vue", "./ApprovalReview.vue"] },
+      );
+      const m = h.mount("DDNSView.vue", {
+        locale: "en",
+        blocked: false,
+        state: live,
+        currentState: () => live,
+        onRefresh: () => {
+          if (action === "toggle") {
+            live = {
+              ...live,
+              version: live.version + 1,
+              appliedVersion: live.appliedVersion + 1,
+              services: [{ ...next, enabled: false }],
+            };
+            m.props.state = live;
+          }
+        },
+      });
+      t.after(() => m.app.unmount());
+      const button = () =>
+        h
+          .nodes()
+          .find(
+            (n) =>
+              n.type === "button" &&
+              n.text ===
+                (action === "sync"
+                  ? "Preview one simulated update"
+                  : "Preview disabling"),
+          )!;
+      await flush();
+      const held = button().props.onClick;
+      live = { ...live, version: 5, appliedVersion: 5, services: [next] };
+      m.props.state = live;
+      await flush();
+
+      await held();
+      await flush();
+      assert.deepEqual(
+        seen,
+        [],
+        "old rendered action must not prepare any operation",
+      );
+      await click(button());
+      assert.deepEqual(seen, [
+        {
+          path,
+          body:
+            action === "sync"
+              ? { name: next.name }
+              : { ...next, enabled: false },
+        },
+      ]);
+      const confirm = h
+        .nodes()
+        .find((n) => n.type === "button" && n.text === "Confirm & apply");
+      assert.ok(confirm);
+      await click(confirm);
+      assert.deepEqual(
+        seen.map((r) => r.path),
+        [path, "execute"],
+      );
+      assert.equal(live.services[0].ddns.domain, next.ddns.domain);
+      assert.ok(h.nodes().some((n) => n.text?.includes(next.ddns.endpoint)));
+      assert.ok(
+        h
+          .nodes()
+          .some((n) =>
+            n.text?.includes(
+              action === "toggle"
+                ? "Simulated configuration disabled"
+                : "Simulated configuration saved",
+            ),
+          ),
+      );
+      assert.equal(live.services[0].enabled, action === "sync");
+    },
+  );
+}

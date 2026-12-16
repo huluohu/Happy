@@ -277,7 +277,8 @@ const busy = ref(false),
   notice = ref("");
 const gate = new PreviewGate();
 let alive = true,
-  key = "";
+  key = "",
+  rowReview: (() => boolean) | undefined;
 const held = computed(
   () =>
     props.blocked ||
@@ -300,7 +301,10 @@ function report(e: unknown) {
 }
 function invalidate() {
   gate.invalidate();
-  if (!uncertain.value) plan.value = null;
+  if (!uncertain.value) {
+    plan.value = null;
+    rowReview = undefined;
+  }
 }
 watch(draft, invalidate, { deep: true });
 watch(
@@ -347,6 +351,48 @@ watch(
       editingFixture.value = { ...edited, inputs: fixtureInputs(live.ddns) };
   },
 );
+function sameFixtureRow(saved: Spec | null | undefined, expected: Spec) {
+  return (
+    saved?.kind === "ddns" &&
+    saved.name === expected.name &&
+    saved.enabled === expected.enabled &&
+    saved.listen === expected.listen &&
+    saved.target === expected.target &&
+    saved.ddns?.provider === "fixture-v1" &&
+    expected.ddns?.provider === "fixture-v1" &&
+    !Object.hasOwn(saved, "cloudflareDNS") &&
+    fixtureInputs(saved.ddns) === fixtureInputs(expected.ddns)
+  );
+}
+function forFixtureAction(shown: Spec, sync: boolean) {
+  // Capture what the row showed, not a reference to a mutable live spec.
+  const original = { ...shown, ddns: shown.ddns && { ...shown.ddns } };
+  const { version, appliedVersion, identityVersion, ownerStamp, sessionStamp } =
+    props.state;
+  const current = () => {
+    const live = props.currentState ? props.currentState() : props.state;
+    if (
+      !live ||
+      live.version !== version ||
+      live.appliedVersion !== appliedVersion ||
+      live.identityVersion !== identityVersion ||
+      live.ownerStamp !== ownerStamp ||
+      live.sessionStamp !== sessionStamp ||
+      (sync && !original.enabled)
+    )
+      return false;
+    const rows = live.services.filter((row) => row.name === original.name);
+    return rows.length === 1 && sameFixtureRow(rows[0], original);
+  };
+  return () => {
+    if (!current()) return;
+    return prepare(
+      sync ? original : { ...original, enabled: !original.enabled },
+      sync,
+      { original, current },
+    );
+  };
+}
 function edit(s: Spec) {
   const current = props.currentState ? props.currentState() : props.state;
   if (
@@ -375,7 +421,11 @@ function edit(s: Spec) {
   });
   document.getElementById("ddns-name")?.focus();
 }
-async function prepare(spec?: Spec, sync = false) {
+async function prepare(
+  spec?: Spec,
+  sync = false,
+  fromRow?: { original: Spec; current: () => boolean },
+) {
   const current = props.currentState ? props.currentState() : props.state;
   if (
     !current ||
@@ -416,6 +466,7 @@ async function prepare(spec?: Spec, sync = false) {
   error.value = "";
   notice.value = "";
   plan.value = null;
+  rowReview = undefined;
   busy.value = true;
   const request = gate.begin(props.state.version);
   try {
@@ -443,12 +494,30 @@ async function prepare(spec?: Spec, sync = false) {
       )
     )
       return;
+    if (fromRow) {
+      if (!fromRow.current()) return;
+      if (
+        !spec ||
+        !sameFixtureRow(result.before, fromRow.original) ||
+        !sameFixtureRow(result.after, spec) ||
+        (sync
+          ? result.operation !== "ddns.fixture_sync"
+          : !!result.operation && result.operation !== "ddns.configure")
+      )
+        throw new APIError("approval_binding");
+      rowReview = fromRow.current;
+    }
     plan.value = result;
     key = crypto.randomUUID();
     await nextTick();
     document.getElementById("ddns-review")?.focus();
   } catch (e) {
-    if (alive && gate.accepts(request, props.state.version)) report(e);
+    if (
+      alive &&
+      gate.accepts(request, props.state.version) &&
+      (!fromRow || fromRow.current())
+    )
+      report(e);
   } finally {
     if (alive) busy.value = false;
   }
@@ -458,6 +527,7 @@ async function execute() {
   const current = props.currentState ? props.currentState() : props.state;
   if (
     !current ||
+    (rowReview && !rowReview()) ||
     current.version !== plan.value.version ||
     current.identityVersion !== props.state.identityVersion ||
     current.sessionStamp !== props.state.sessionStamp ||
@@ -675,11 +745,14 @@ onUnmounted(() => {
         </div>
         <div class="actions">
           <button :disabled="held" @click="edit(s)">{{ t("ddnsEdit") }}</button
-          ><button :disabled="held || !s.enabled" @click="prepare(s, true)">
+          ><button
+            :disabled="held || !s.enabled"
+            v-on="{ click: forFixtureAction(s, true) }"
+          >
             {{ t("ddnsSyncPreview") }}</button
           ><button
             :disabled="held"
-            @click="prepare({ ...s, enabled: !s.enabled })"
+            v-on="{ click: forFixtureAction(s, false) }"
           >
             {{ s.enabled ? t("ddnsDisable") : t("ddnsEnable") }}
           </button>
