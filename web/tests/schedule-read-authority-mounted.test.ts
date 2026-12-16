@@ -130,3 +130,39 @@ test("a queued previous-session read is never dispatched using the replacement s
   assert.equal(calls, 2);
   assert.match(x.text(), /new-scope/);
 });
+
+test("failed refresh hides the previous task state until a new read succeeds", async (t) => {
+  let requests = 0;
+  const x = setup(async (path) => {
+    assert.equal(path, "schedules");
+    if (++requests === 2) throw Error("request_failed");
+    const snapshot = schedule("owned-schedule");
+    if (requests === 1) {
+      snapshot.items[0]!.spec.enabled = true;
+      snapshot.items[0]!.condition = "scheduled";
+      snapshot.items[0]!.nextAt = "2026-12-17T10:00:00Z";
+    }
+    return snapshot;
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  assert.match(x.text(), /owned-schedule/);
+  assert.ok(
+    x.host.nodes().some((n) => n.props.datetime === "2026-12-17T10:00:00Z"),
+  );
+  await x.button(messages.en.refresh).props.onClick();
+  await flush();
+  assert.ok(x.host.id("schedule-error"));
+  assert.doesNotMatch(x.text(), /owned-schedule/);
+  assert.equal(x.host.id("schedule-preview").parent?.props.disabled, true);
+  assert.ok(!x.text().includes(messages.en.scheduleEmpty));
+  x.view.props.active = false;
+  await flush();
+  x.view.props.active = true;
+  await flush();
+  assert.match(x.text(), /owned-schedule/);
+  assert.ok(x.text().includes(messages.en.schedule_disabled));
+  assert.equal(x.host.id("schedule-preview").parent?.props.disabled, false);
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "schedule-error"));
+  assert.equal(requests, 3);
+});

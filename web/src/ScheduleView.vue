@@ -58,6 +58,7 @@ const draft = reactive(scheduleDraft()),
   busy = ref(false),
   reading = ref(false),
   error = ref(""),
+  readError = ref(""),
   notice = ref(false),
   tried = ref(false),
   validationNow = ref(Date.now()),
@@ -134,6 +135,7 @@ watch(
     // its first read is waiting for the authentication lock or the network.
     gate.invalidate();
     list.value = null;
+    readError.value = "";
     reading.value = false;
     runTask.value = "";
     runStatus.value = "";
@@ -158,20 +160,21 @@ watch(
   () => saveAuthority.invalidate(),
   { flush: "sync" },
 );
+const shownError = computed(() => readError.value || error.value);
 const errorText = computed(() =>
   t(
-    error.value === "schedule_receipt_missing"
+    shownError.value === "schedule_receipt_missing"
       ? "scheduleReceiptMissing"
-      : error.value === "schedule_blocked"
+      : shownError.value === "schedule_blocked"
         ? "scheduleBlocked"
-        : error.value === "schedule_busy"
+        : shownError.value === "schedule_busy"
           ? "scheduleBusy"
-          : error.value === "schedule_identity_required"
+          : shownError.value === "schedule_identity_required"
             ? "scheduleIdentity"
-            : error.value === "invalid_schedule"
+            : shownError.value === "invalid_schedule"
               ? "scheduleInvalid"
-              : error.value in messages.en
-                ? (error.value as MessageKey)
+              : shownError.value in messages.en
+                ? (shownError.value as MessageKey)
                 : "scheduleFailed",
   ),
 );
@@ -238,14 +241,14 @@ function request<T>(
     return api<T>("schedules" + (path ? "/" + path : ""), body);
   }, current);
 }
-function report(e: unknown) {
-  error.value =
+function report(e: unknown, target = error) {
+  target.value =
     e instanceof APIError
       ? e.code
       : e instanceof Error
         ? e.message
         : "scheduleFailed";
-  if (error.value === "unauthorized") emit("unauthorized");
+  if (target.value === "unauthorized") emit("unauthorized");
 }
 function focused(e: FocusEvent) {
   if (e.target !== document.body) focusEpoch++;
@@ -281,6 +284,7 @@ async function read() {
   const epoch = gate.begin();
   const current = () => alive && props.active && gate.accepts(epoch);
   reading.value = true;
+  readError.value = "";
   try {
     const v = await request<ScheduleList>("", undefined, current);
     if (!current()) return;
@@ -289,7 +293,11 @@ async function read() {
       runTask.value = "";
     runPage.value = runs.value.page;
   } catch (e) {
-    if (current()) report(e);
+    if (current()) {
+      // An old ready list is not proof after a failed authoritative reread.
+      list.value = null;
+      report(e, readError);
+    }
   } finally {
     if (current()) reading.value = false;
   }
@@ -803,7 +811,12 @@ onUnmounted(() => {
       <h2 id="schedule-heading" tabindex="-1">{{ t("schedule") }}</h2>
       <p>{{ t("schedulePassive") }}</p>
       <p id="schedule-help" class="caption">{{ t("scheduleRules") }}</p>
-      <p v-if="error" id="schedule-error" class="feedback danger" role="alert">
+      <p
+        v-if="shownError"
+        id="schedule-error"
+        class="feedback danger"
+        role="alert"
+      >
         {{ errorText }}
       </p>
       <p v-if="list?.status === 'blocked'" class="danger" role="alert">
