@@ -33,6 +33,7 @@ import {
 import { messages } from "./locales";
 import {
   smbFirstSaveCopy,
+  smbFirstWorkspaceCopy,
   useNativeSMBFirstSave,
 } from "./smb-native-first-save";
 import {
@@ -71,6 +72,10 @@ const {
   () => eligible.value && !!secureOrigin() && !isHidden(),
 );
 const firstCopy = computed(() => smbFirstSaveCopy[props.locale]);
+const firstWorkspaceCopy = computed(() => smbFirstWorkspaceCopy[props.locale]);
+const firstWorkspace = computed(
+  () => firstApproval.value?.workspace ?? firstView.value?.workspace,
+);
 const bindConfirmFirst = computed(() => {
   const reviewed = firstApproval.value;
   return () => reviewed && confirmFirst(reviewed);
@@ -675,6 +680,8 @@ function listenerScope(status: NativeSMBStatus) {
     status.share,
     [...(status.additionalShares ?? [])].sort(),
     status.writableWorkspace,
+    status.savedDedicatedLoopback,
+    status.savedWritableWorkspace,
     status.readOnly,
     status.signingRequired,
     status.encryptionRequired,
@@ -1046,6 +1053,15 @@ async function act(mode: "review" | "confirm" | "receipt") {
         {{ firstCopy.port }} {{ firstView.port }}
       </p>
       <p v-if="firstView?.state === 'ready'">{{ firstCopy.ready }}</p>
+      <dl v-if="firstWorkspace" data-testid="native-smb-first-workspace">
+        <dt>{{ firstWorkspaceCopy[0] }}</dt>
+        <dd>
+          {{ firstWorkspace.name }}
+          <code>{{ firstWorkspace.directoryId.slice(0, 12) }}</code>
+        </dd>
+        <dt>{{ firstWorkspaceCopy[1] }}</dt>
+        <dd>{{ firstWorkspace.writers.join(", ") }}</dd>
+      </dl>
       <p v-if="firstView?.state === 'blocked'" role="status">
         {{ firstCopy.blocked }}
       </p>
@@ -1071,7 +1087,9 @@ async function act(mode: "review" | "confirm" | "receipt") {
         :disabled="firstPending"
         v-on="{ click: bindConfirmFirst }"
       >
-        {{ firstCopy.confirm }}
+        {{
+          firstApproval.workspace ? firstWorkspaceCopy[2] : firstCopy.confirm
+        }}
       </button>
       <p v-if="firstPending" role="status">{{ common.pending }}</p>
       <p
@@ -1419,7 +1437,13 @@ async function act(mode: "review" | "confirm" | "receipt") {
         <bdi class="technical-wrap"
           >{{ current.address }} / {{ current.writableWorkspace }}</bdi
         >
-        <p>{{ current.encryptionRequired ? copy[10] : copy[9] }}</p>
+        <p>
+          {{
+            current.encryptionRequired && !current.savedWritableWorkspace
+              ? copy[10]
+              : copy[9]
+          }}
+        </p>
       </div>
     </template>
     <p

@@ -25,6 +25,7 @@ type nativeSMBSetupSelection struct {
 
 type nativeSMBSetupPending struct {
 	review                                      NativeSMBSetupReview
+	authority                                   *principalAuthority
 	actor, session, identityEpoch               string
 	authVersion, identityVersion, configVersion uint64
 }
@@ -122,7 +123,7 @@ func (m *NativeSMBSetup) owner(p Principal, write bool) error {
 	}
 	return nil
 }
-func (m *NativeSMBSetup) view() NativeSMBSetupView {
+func (m *NativeSMBSetup) view(callers ...Principal) NativeSMBSetupView {
 	out := NativeSMBSetupView{State: "blocked", Port: m.port}
 	if !m.current() {
 		return out
@@ -137,10 +138,20 @@ func (m *NativeSMBSetup) view() NativeSMBSetupView {
 	if !ok {
 		return out
 	}
+	workspace, err := m.custody.workspaceReview()
+	if err != nil {
+		return out
+	}
 	if disk.empty() {
-		out.State = "ready"
-	} else if m.savedSMBSelectionSchema(disk) != 0 {
-		out.State, out.Revision = "saved", 1
+		out.State, out.Workspace = "ready", workspace
+	} else if schema := m.savedSMBSelectionSchema(disk); schema != 0 {
+		if schema == smbSavedWritableSchema {
+			owner := smbSelectionOwner(disk.selection)
+			if len(callers) != 1 || !owner.owns(callers[0]) || !m.g.savedSMBWritableOwnerLocked(owner) {
+				return out
+			}
+		}
+		out.State, out.Revision, out.Workspace = "saved", 1, workspace
 	}
 	return out
 }
@@ -150,10 +161,17 @@ func (m *NativeSMBSetup) savedSMBSelectionSchema(disk smbSetupDiskState) int {
 		return 0
 	}
 	var saved nativeSMBSetupSelection
-	if json.Unmarshal(disk.selection, &saved) != nil || (saved.Schema != smbSavedLegacySchema && saved.Schema != smbSavedDedicatedSchema) {
+	if json.Unmarshal(disk.selection, &saved) != nil || (saved.Schema != smbSavedLegacySchema && saved.Schema != smbSavedDedicatedSchema && saved.Schema != smbSavedWritableSchema) {
 		return 0
 	}
-	selection, err := m.custody.selectionSeal(disk.key, saved.Schema)
+	owner := smbSelectionOwner(disk.selection)
+	if saved.Schema == smbSavedWritableSchema {
+		scope, ok := m.workspaceAppScope()
+		if !ok || owner.AppScope != scope {
+			return 0
+		}
+	}
+	selection, err := m.custody.selectionSeal(disk.key, saved.Schema, owner)
 	if err != nil || !hmac.Equal(disk.selection, selection) || !m.current() {
 		return 0
 	}
@@ -167,7 +185,7 @@ func (m *NativeSMBSetup) SMBSetupView(p Principal) (NativeSMBSetupView, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.view(), nil
+	return m.view(p), nil
 }
 func (m *NativeSMBSetup) SMBSetupReview(p Principal, rev int) (NativeSMBSetupReview, error) {
 	m.g.mu.Lock()
@@ -177,14 +195,22 @@ func (m *NativeSMBSetup) SMBSetupReview(p Principal, rev int) (NativeSMBSetupRev
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if rev != 0 || m.view().State != "ready" {
+	view := m.view(p)
+	if rev != 0 || view.State != "ready" {
 		return NativeSMBSetupReview{}, fail("smb_setup_conflict")
 	}
-	review := NativeSMBSetupReview{ReviewID: NewID(), Port: m.port, Expires: m.g.now().UTC().Add(time.Minute)}
-	m.pending = &nativeSMBSetupPending{review, p.Actor, p.Session, p.IdentityEpoch, p.AuthVersion, m.g.state.Identity.Version(), m.g.state.Version}
+	review := NativeSMBSetupReview{ReviewID: NewID(), Port: m.port, Expires: m.g.now().UTC().Add(time.Minute), Workspace: view.Workspace}
+	m.pending = &nativeSMBSetupPending{
+		review: review, authority: p.authority, actor: p.Actor, session: p.Session,
+		identityEpoch: p.IdentityEpoch, authVersion: p.AuthVersion, identityVersion: m.g.state.Identity.Version(),
+		configVersion: m.g.state.Version,
+	}
 	return review, nil
 }
 func (m *NativeSMBSetup) SMBSetupConfirm(ctx context.Context, p Principal, rev int, id string) (NativeSMBSetupView, error) {
+	return m.SMBSetupConfirmWorkspace(ctx, p, rev, id, "")
+}
+func (m *NativeSMBSetup) SMBSetupConfirmWorkspace(ctx context.Context, p Principal, rev int, id, directoryID string) (NativeSMBSetupView, error) {
 	m.g.mu.Lock()
 	defer m.g.mu.Unlock()
 	if err := m.owner(p, true); err != nil {
@@ -194,25 +220,40 @@ func (m *NativeSMBSetup) SMBSetupConfirm(ctx context.Context, p Principal, rev i
 	defer m.mu.Unlock()
 	bad := func() (NativeSMBSetupView, error) { return NativeSMBSetupView{}, fail("smb_setup_conflict") }
 	r := m.pending
-	if r == nil || rev != 0 || r.review.ReviewID != id || r.actor != p.Actor || r.session != p.Session ||
+	if r == nil || rev != 0 || r.review.ReviewID != id || r.authority != p.authority || r.actor != p.Actor || r.session != p.Session ||
 		r.identityEpoch != p.IdentityEpoch || r.authVersion != p.AuthVersion || r.identityVersion != m.g.state.Identity.Version() ||
 		r.configVersion != m.g.state.Version || !m.g.now().Before(r.review.Expires) {
 		return bad()
 	}
-	m.pending = nil
-	if m.view().State != "ready" {
+	expected := ""
+	if r.review.Workspace != nil {
+		expected = r.review.Workspace.DirectoryID
+	}
+	if directoryID != expected {
 		return bad()
 	}
-	if e := m.publish(ctx, r.review.Expires, m.g.now, func() bool { return m.owner(p, true) == nil }); e != nil {
+	m.pending = nil
+	if m.view(p).State != "ready" {
+		return bad()
+	}
+	var owners []smbSavedOwner
+	if expected != "" {
+		scope, ok := m.workspaceAppScope()
+		if !ok {
+			return bad()
+		}
+		owners = append(owners, smbSavedOwner{Actor: p.Actor, Epoch: p.IdentityEpoch, AuthVersion: p.AuthVersion, AppScope: scope})
+	}
+	if e := m.publish(ctx, r.review.Expires, m.g.now, func() bool { return m.owner(p, true) == nil }, owners...); e != nil {
 		return NativeSMBSetupView{}, e
 	}
-	out := m.view()
+	out := m.view(p)
 	if out.State != "saved" {
 		return NativeSMBSetupView{}, fail("smb_setup_unknown")
 	}
 	return out, nil
 }
-func (m *NativeSMBSetup) publish(ctx context.Context, expires time.Time, now func() time.Time, authorized func() bool) error {
+func (m *NativeSMBSetup) publish(ctx context.Context, expires time.Time, now func() time.Time, authorized func() bool, owners ...smbSavedOwner) error {
 	bad := fail("smb_setup_conflict")
 	unknown := fail("smb_setup_unknown")
 	if ctx.Err() != nil || !m.current() {
@@ -234,7 +275,15 @@ func (m *NativeSMBSetup) publish(ctx context.Context, expires time.Time, now fun
 	}
 	key := newSMBSetupAuthorityKey()
 	defer clear(key)
-	selection, err := m.custody.selectionSeal(key, smbSavedDedicatedSchema)
+	schema := smbSavedDedicatedSchema
+	if m.custody.workspace != nil {
+		scope, ok := m.workspaceAppScope()
+		if !ok || len(owners) != 1 || owners[0].AppScope != scope {
+			return bad
+		}
+		schema = smbSavedWritableSchema
+	}
+	selection, err := m.custody.selectionSeal(key, schema, owners...)
 	if err != nil {
 		return bad
 	}

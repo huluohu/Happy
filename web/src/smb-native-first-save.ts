@@ -3,6 +3,7 @@ import {
   confirmNativeSMBSetup,
   readNativeSMBSetup,
   reviewNativeSMBSetup,
+  sameNativeSMBWorkspace,
   type NativeSMBSetupView,
 } from "./smb-native-api.ts";
 import type { Locale } from "./preferences.ts";
@@ -102,6 +103,7 @@ export function useNativeSMBFirstSave(
       const remaining = reviewed.deadline - Date.now();
       if (
         reviewed.port !== ready.port ||
+        !sameNativeSMBWorkspace(reviewed.workspace, ready.workspace) ||
         remaining <= 0 ||
         remaining > 120_000
       ) {
@@ -136,13 +138,17 @@ export function useNativeSMBFirstSave(
         op.authority,
         reviewed.reviewId,
         op.signal,
+        reviewed.workspace,
       );
       if (!op.live()) return;
       if (result.state === "conflict") {
         outcome.value = "conflict";
         return;
       }
-      if (result.port !== reviewed.port) {
+      if (
+        result.port !== reviewed.port ||
+        !sameNativeSMBWorkspace(result.workspace, reviewed.workspace)
+      ) {
         outcome.value = "unknown";
         return;
       }
@@ -151,7 +157,8 @@ export function useNativeSMBFirstSave(
       if (
         fresh?.state === "saved" &&
         fresh.revision === result.revision &&
-        fresh.port === result.port
+        fresh.port === result.port &&
+        sameNativeSMBWorkspace(fresh.workspace, result.workspace)
       ) {
         view.value = fresh;
         outcome.value = "confirmed";
@@ -295,4 +302,42 @@ export const smbFirstSaveCopy: Record<Locale, Copy> = {
     confirmed:
       "La lokaj agordoj estas konservitaj kaj relegitaj. SMB ne estis startigita; uzu la denaskan startproceduron.",
   },
+};
+
+// The primary share stays read-only; this wording applies only to a named,
+// separately pinned host workspace and the listed writers.
+export const smbFirstWorkspaceCopy: Record<
+  Locale,
+  readonly [string, string, string]
+> = {
+  "zh-Hans": [
+    "持久工作区",
+    "明确批准写入的账号",
+    "授权以上账号写入此工作区；仅保存，不启动 SMB",
+  ],
+  "zh-Hant": [
+    "持久工作區",
+    "明確核准寫入的帳號",
+    "授權上述帳號寫入此工作區；只儲存，不啟動 SMB",
+  ],
+  "lzh-Hant": [
+    "久存工作區",
+    "明許寫入之戶",
+    "許上列諸戶寫此區；惟存，不啟 SMB",
+  ],
+  en: [
+    "Persistent workspace",
+    "Accounts authorized to write",
+    "Allow these accounts to write to this workspace; save without starting SMB",
+  ],
+  fr: [
+    "Espace persistant",
+    "Comptes autorisés à écrire",
+    "Autoriser ces comptes à écrire dans cet espace, sans démarrer SMB",
+  ],
+  eo: [
+    "Daŭra laborejo",
+    "Kontoj rajtigitaj skribi",
+    "Permesi skribadon al ĉi tiuj kontoj; konservi sen startigi SMB",
+  ],
 };

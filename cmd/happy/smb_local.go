@@ -202,6 +202,7 @@ func runSMBLocal(ctx context.Context, args []string, out io.Writer) error {
 
 type localSMBRuntime struct {
 	savedDedicatedLoopback     bool
+	savedWritableWorkspace     bool
 	dedicatedAccountTransports bool
 	retireAfterPause           func(string) (smb.LocalAccountRetirementState, error)
 	retireLocalAccount         func(string) (smb.LocalAccountRetirementState, error)
@@ -232,7 +233,7 @@ func (r *localSMBRuntime) shutdown() {
 	r.resources.Do(r.release)
 }
 func (r *localSMBRuntime) Status() core.NativeSMBStatus {
-	status := core.NativeSMBStatus{SavedDedicatedLoopback: r.savedDedicatedLoopback, Enabled: true, Listening: r.ready.Load(), Address: r.address, Share: "happy", AdditionalShares: append([]string(nil), r.additionalNames...), WritableWorkspace: r.writableWorkspace, ReadOnly: true, SigningRequired: true, EncryptionRequired: r.encryptionRequired}
+	status := core.NativeSMBStatus{SavedDedicatedLoopback: r.savedDedicatedLoopback, SavedWritableWorkspace: r.savedWritableWorkspace, Enabled: true, Listening: r.ready.Load(), Address: r.address, Share: "happy", AdditionalShares: append([]string(nil), r.additionalNames...), WritableWorkspace: r.writableWorkspace, ReadOnly: true, SigningRequired: true, EncryptionRequired: r.encryptionRequired}
 	status.DedicatedAccountTransports = status.Listening && r.dedicatedAccountTransports
 	if !status.Listening && r.credentialsRevoked.Load() {
 		select {

@@ -569,7 +569,7 @@ func run() error {
 	ordinaryFRPProfile := flag.String("frp-ordinary-profile", "", "owner-private Linux profile for separate ordinary TCP FRP children on one local relay")
 	smbNativeProfile := flag.String("smb-native-profile", "", "owner-private profile for native localhost-only signed read-only SMB")
 	smbNativePin := flag.String("smb-native-profile-sha256", "", "optional lowercase SHA256 of the reviewed native SMB profile bytes")
-	smbSavedStart := flag.Bool("smb-start-saved", false, "explicitly start only the saved native SMB read-only share; never start on save or use a legacy fallback")
+	smbSavedStart := flag.Bool("smb-start-saved", false, "explicitly start only the approved saved native SMB configuration; never start on save or use a legacy fallback")
 	var smbSetupProfile, smbSetupPin, smbSetupMediaPin localAIPathFlag
 	flag.Var(&smbSetupProfile, "smb-setup-profile", "explicit private host profile for owner HTTPS review and save only; no SMB listener")
 	flag.Var(&smbSetupPin, "smb-setup-profile-sha256", "required SHA256 of the exact SMB setup profile")

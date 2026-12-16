@@ -28,6 +28,15 @@ import (
 // registration, not a replacement server. The filesystem enrollment and
 // mount custody are exercised separately; this lease is an owned fixture.
 func TestSMBSavedTwoAccountsOwnerHardLogout(t *testing.T) {
+	testSMBOwnerHardLogout(t, false)
+}
+
+func TestSMBSavedWorkspaceOwnerHardLogout(t *testing.T) {
+	testSMBOwnerHardLogout(t, true)
+}
+
+func testSMBOwnerHardLogout(t *testing.T, writable bool) {
+	t.Helper()
 	wheels := os.Getenv("HAPPY_TEST_SMB_WHEEL_ROOT")
 	if wheels == "" {
 		t.Skip("requires the two pinned normal-client wheels")
@@ -47,9 +56,15 @@ func TestSMBSavedTwoAccountsOwnerHardLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease := &savedStartTestLease{check: func(int32) bool { return true }}
-	r, err := startNativeSavedSMBRuntime(ctx, lease, savedStartTestRows(), "fixture-a", "owned-a-only", port, true,
-		[]localSMBReader{{user: "fixture-b", password: "owned-b-only"}})
+	var r *localSMBRuntime
+	var bDisk string
+	if writable {
+		r, bDisk = startOwnedWritableSavedRuntime(t, ctx, port)
+	} else {
+		lease := &savedStartTestLease{check: func(int32) bool { return true }}
+		r, err = startNativeSavedSMBRuntime(ctx, lease, savedStartTestRows(), "fixture-a", "owned-a-only", port, true,
+			[]localSMBReader{{user: "fixture-b", password: "owned-b-only"}})
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +78,8 @@ func TestSMBSavedTwoAccountsOwnerHardLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = configureNativeSavedSMBControls(h, r); err != nil {
+	err = configureNativeSavedSMBControls(h, r)
+	if err != nil {
 		t.Fatal(err)
 	}
 	ts.Config.Handler = h
@@ -117,15 +133,22 @@ func TestSMBSavedTwoAccountsOwnerHardLogout(t *testing.T) {
 	var status struct {
 		Listening, ReadOnly, DedicatedAccountTransports bool
 		SavedDedicatedLoopback, EncryptionRequired      bool
-		Address                                         string
+		SavedWritableWorkspace                          bool
+		Address, WritableWorkspace                      string
 	}
 	if raw := verify(http.MethodGet, "/api/smb-local/status", "", 200); json.Unmarshal(raw, &status) != nil ||
-		!status.Listening || !status.ReadOnly || !status.DedicatedAccountTransports ||
-		!status.SavedDedicatedLoopback || !status.EncryptionRequired || status.Address != addr {
-		t.Fatal("production saved-start did not expose its explicit dedicated-loopback marker and owner controls")
+		!status.Listening || !status.ReadOnly || !status.DedicatedAccountTransports || status.Address != addr {
+		t.Fatal("expected the dedicated status and owner controls")
+	}
+	if writable {
+		if !status.SavedDedicatedLoopback || !status.SavedWritableWorkspace || !status.EncryptionRequired || status.WritableWorkspace != "project-files" {
+			t.Fatal("expected the saved encrypted listener and its explicit workspace")
+		}
+	} else if !status.SavedDedicatedLoopback || !status.EncryptionRequired || status.SavedWritableWorkspace || status.WritableWorkspace != "" {
+		t.Fatal("expected the encrypted saved-start marker and no workspace")
 	}
 
-	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-c", savedSMBDedicatedClient, wheels, portText)
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-c", savedSMBDedicatedClient, wheels, portText, strconv.FormatBool(writable))
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -191,12 +214,25 @@ func TestSMBSavedTwoAccountsOwnerHardLogout(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Close()
-	expectClient("A original closed and fresh A denied; original B still reads")
+	if writable {
+		expectClient("A original closed and fresh A denied; original B still writes; C remains read-only")
+	} else {
+		expectClient("A original closed and fresh A denied; original B still reads")
+	}
 	if lines.Scan() || lines.Err() != nil {
 		t.Fatal("unexpected trailing client output", lines.Err())
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("owned standard client did not finish: %v: %s", err, stderr.String())
+	}
+	if writable {
+		// The exact bytes are on the managed directory, not a fake backend.
+		got, err := os.ReadFile(bDisk)
+		want := bytes.Repeat([]byte("B"), len(savedStartTestRows()[0].Data))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatal("the original B handle did not persist the approved write", err)
+		}
+		return
 	}
 	r.Close()
 	var stopped struct {
@@ -209,6 +245,40 @@ func TestSMBSavedTwoAccountsOwnerHardLogout(t *testing.T) {
 		stopped.DedicatedAccountTransports != nil || stopped.RevokeDataAccess != nil {
 		t.Fatal("stopped V3 lost the source marker or retained an owner capability")
 	}
+}
+
+// Mounted approval/activation bind the held root in core. This loopback
+// witness starts the same descriptor-backed runtime with an owned lease.
+func startOwnedWritableSavedRuntime(t *testing.T, ctx context.Context, port int) (*localSMBRuntime, string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "workspace")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a1.txt", "a2.txt", "owned.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), savedStartTestRows()[0].Data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fd, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := openSMBManagedFolderHeld(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &localSMBWorkspace{name: "project-files", store: root,
+		writers: []localSMBReader{{"fixture-a", "owned-a-only-workspace-password"}, {"fixture-b", "owned-b-only-workspace-password"}},
+		readers: []localSMBReader{{"fixture-c", "owned-c-only-workspace-password"}},
+	}
+	lease := &savedStartTestLease{check: func(int32) bool { return true }}
+	r, err := startNativeSavedSMBRuntime(ctx, lease, savedStartTestRows(), "fixture-default", "owned-default-synthetic", port, true, nil, w)
+	if err != nil {
+		w.close()
+		t.Fatal(err)
+	}
+	return r, filepath.Join(dir, "owned.txt")
 }
 
 const savedSMBDedicatedClient = `import hashlib
@@ -237,6 +307,7 @@ from smbprotocol.session import Session
 from smbprotocol.tree import TreeConnect
 
 expected = b"owned signed SMB snapshot"
+writable = sys.argv[3] == "true"
 
 
 def connect():
@@ -247,19 +318,26 @@ def connect():
 
 
 def session(c, account):
-    return Session(c, username="fixture-" + account, password="owned-" + account + "-only",
+    password = "owned-" + account + "-only"
+    if writable:
+        password += "-workspace-password"
+    return Session(c, username="fixture-" + account, password=password,
                    require_encryption=True, auth_protocol="ntlm")
 
 
-def opened(c, account):
+def opened(c, account, filename="owned.txt"):
     active = session(c, account)
     active.connect()
     assert active.encrypt_data
-    tree = TreeConnect(active, r"\\127.0.0.1\happy")
+    share = "project-files" if writable else "happy"
+    tree = TreeConnect(active, "\\\\127.0.0.1\\" + share)
     tree.connect()
-    handle = Open(tree, "owned.txt")
-    handle.create(ImpersonationLevel.Impersonation, FilePipePrinterAccessMask.FILE_READ_DATA,
-                  FileAttributes.FILE_ATTRIBUTE_NORMAL, ShareAccess.FILE_SHARE_READ,
+    handle = Open(tree, filename)
+    access = FilePipePrinterAccessMask.FILE_READ_DATA
+    if writable and account in ("a", "b"):
+        access |= FilePipePrinterAccessMask.FILE_WRITE_DATA
+    handle.create(ImpersonationLevel.Impersonation, access,
+                  FileAttributes.FILE_ATTRIBUTE_NORMAL, ShareAccess.FILE_SHARE_READ | ShareAccess.FILE_SHARE_WRITE,
                   CreateDisposition.FILE_OPEN, CreateOptions.FILE_NON_DIRECTORY_FILE)
     assert handle.read(0, len(expected)) == expected
     return active, handle
@@ -269,9 +347,24 @@ a, b = connect(), connect()
 a_transport, b_transport = a.transport, b.transport
 a_socket, b_socket = a.transport._sock, b.transport._sock
 assert a_socket.getsockname() != b_socket.getsockname()
-a1, ah1 = opened(a, "a")
-a2, ah2 = opened(a, "a")
+a1, ah1 = opened(a, "a", "a1.txt" if writable else "owned.txt")
+a2, ah2 = opened(a, "a", "a2.txt" if writable else "owned.txt")
 b1, bh1 = opened(b, "b")
+if writable:
+    c = connect()
+    c1, ch1 = opened(c, "c")
+    assert ah1.write(expected, 0) == len(expected)
+    assert ah2.write(expected, 0) == len(expected)
+    assert bh1.write(expected, 0) == len(expected)
+    attempted = Open(ch1.tree_connect, "owned.txt")
+    try:
+        attempted.create(ImpersonationLevel.Impersonation, FilePipePrinterAccessMask.FILE_WRITE_DATA,
+                         FileAttributes.FILE_ATTRIBUTE_NORMAL, ShareAccess.FILE_SHARE_READ | ShareAccess.FILE_SHARE_WRITE,
+                         CreateDisposition.FILE_OPEN, CreateOptions.FILE_NON_DIRECTORY_FILE)
+    except SMBResponseException as error:
+        assert error.status == 0xC0000022
+    else:
+        raise AssertionError("read-only C was allowed to request a writable handle")
 assert a1.session_id != a2.session_id
 assert a.session_table[a1.session_id] is a1 and a.session_table[a2.session_id] is a2
 assert a1.connection is a and a2.connection is a
@@ -310,9 +403,18 @@ fresh.disconnect()
 
 unchanged_b()
 assert bh1.read(0, len(expected)) == expected
+if writable:
+    new_bytes = b"B" * len(expected)
+    assert bh1.write(new_bytes, 0) == len(expected)
+    assert bh1.read(0, len(new_bytes)) == new_bytes
+    assert ch1.read(0, len(new_bytes)) == new_bytes
+    ch1.close()
+    c1.disconnect()
+    c.disconnect()
 unchanged_b()
 bh1.close()
 b1.disconnect()
 b.disconnect()
-print("A original closed and fresh A denied; original B still reads", flush=True)
+print(("A original closed and fresh A denied; original B still writes; C remains read-only"
+       if writable else "A original closed and fresh A denied; original B still reads"), flush=True)
 `

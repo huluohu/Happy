@@ -98,7 +98,7 @@ func (a *smbSavedAdmission) expire(ctx context.Context, r *localSMBRuntime) {
 	}
 }
 
-func startNativeSavedSMBRuntime(ctx context.Context, lease smbSavedLease, rows []core.SMBDirectoryMember, user, secret string, port int, dedicated bool, readers []localSMBReader) (*localSMBRuntime, error) {
+func startNativeSavedSMBRuntime(ctx context.Context, lease smbSavedLease, rows []core.SMBDirectoryMember, user, secret string, port int, dedicated bool, readers []localSMBReader, workspaces ...*localSMBWorkspace) (*localSMBRuntime, error) {
 	if ctx == nil || lease == nil {
 		return nil, errors.New("smb_saved_start_unavailable")
 	}
@@ -115,12 +115,29 @@ func startNativeSavedSMBRuntime(ctx context.Context, lease smbSavedLease, rows [
 		}
 		assigned[reader.user] = true
 	}
+	var workspace *localSMBWorkspace
+	if len(workspaces) != 0 {
+		if len(workspaces) != 1 || !dedicated || workspaces[0] == nil {
+			lease.Close()
+			return nil, errors.New("smb_saved_start_unavailable")
+		}
+		workspace = workspaces[0]
+		for _, role := range [][]localSMBReader{workspace.writers, workspace.readers} {
+			for _, account := range role {
+				if assigned[account.user] {
+					lease.Close()
+					return nil, errors.New("smb_saved_start_unavailable")
+				}
+				assigned[account.user] = true
+			}
+		}
+	}
 	admission, ok := core.NewNativeSMBAdmission(1, nil, assigned)
 	if !ok {
 		lease.Close()
 		return nil, errors.New("smb_saved_start_unavailable")
 	}
-	r, err := startProfileSMBWithGate(ctx, newSMBLocalDirectory(rows), readers, nil, user, secret, port, nil, nil, &admission, dedicated, &smbLoopbackGate{a.refresh, a.current})
+	r, err := startProfileSMBWithGate(ctx, newSMBLocalDirectory(rows), readers, nil, user, secret, port, nil, workspace, &admission, dedicated, &smbLoopbackGate{a.refresh, a.current})
 	if err != nil {
 		lease.Close()
 		return nil, err
@@ -129,6 +146,7 @@ func startNativeSavedSMBRuntime(ctx context.Context, lease smbSavedLease, rows [
 	// Only the explicitly consumed V3 saved profile enables this
 	// dedicated encrypted loopback source, independent of owner controls.
 	r.savedDedicatedLoopback = dedicated
+	r.savedWritableWorkspace = workspace != nil
 	go a.expire(ctx, r)
 	go a.observe(ctx, r)
 	return r, nil
@@ -205,6 +223,10 @@ func configureNativeSMBSavedStart(ctx context.Context, h *server.Server, g *core
 		lease.Close()
 		return nil, errors.New("smb_saved_start_unavailable")
 	}
+	if bind, ok := lease.(interface{ BindSMBSavedGateway(*core.Gateway) bool }); ok && !bind.BindSMBSavedGateway(g) {
+		lease.Close()
+		return nil, errors.New("smb_saved_start_unavailable")
+	}
 	snapshot, err := lease.Snapshot(ctx)
 	defer clear(snapshot.Accounts)
 	if err != nil || snapshot.Port != lease.Port() || len(snapshot.Accounts) == 0 {
@@ -220,8 +242,31 @@ func configureNativeSMBSavedStart(ctx context.Context, h *server.Server, g *core
 		readers = append(readers, localSMBReader{reader.Username, reader.Password})
 	}
 	defer clear(readers)
-	r, err := startNativeSavedSMBRuntime(ctx, smbEnrolledSavedLease{lease, g}, snapshot.Members, main.Username, main.Password, snapshot.Port, snapshot.Dedicated, readers)
+	var workspaces []*localSMBWorkspace
+	if workspace := snapshot.Workspace; workspace != nil {
+		defer clear(workspace.Writers)
+		defer clear(workspace.Readers)
+		root, err := openSMBManagedFolderHeld(workspace.Root)
+		if err != nil {
+			lease.Close()
+			return nil, err
+		}
+		names := func(group []core.NativeSMBSavedAccount) []localSMBReader {
+			list := make([]localSMBReader, 0, len(group))
+			for _, a := range group {
+				list = append(list, localSMBReader{a.Username, a.Password})
+			}
+			return list
+		}
+		workspaces = append(workspaces, &localSMBWorkspace{
+			name: workspace.Name, writers: names(workspace.Writers), readers: names(workspace.Readers), store: root,
+		})
+	}
+	r, err := startNativeSavedSMBRuntime(ctx, smbEnrolledSavedLease{lease, g}, snapshot.Members, main.Username, main.Password, snapshot.Port, snapshot.Dedicated, readers, workspaces...)
 	if err != nil {
+		for _, workspace := range workspaces {
+			workspace.close()
+		}
 		for i := range snapshot.Members {
 			clear(snapshot.Members[i].Data)
 		}

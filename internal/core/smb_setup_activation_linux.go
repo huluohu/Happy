@@ -17,6 +17,9 @@ type NativeSMBSavedActivation struct {
 	expected      [sha256.Size]byte
 	port          int
 	dedicated     bool
+	writable      bool
+	owner         smbSavedOwner
+	g             *Gateway
 	used, revoked bool
 }
 
@@ -38,7 +41,8 @@ func openNativeSMBSavedActivation(path, pin, mediaPin, data, managementPort stri
 		m.Close()
 		return nil, bad
 	}
-	return &NativeSMBSavedActivation{registry: m, expected: sha256.Sum256(selection), port: m.port, dedicated: schema == smbSavedDedicatedSchema}, nil
+	return &NativeSMBSavedActivation{registry: m, expected: sha256.Sum256(selection), port: m.port, dedicated: schema == smbSavedDedicatedSchema || schema == smbSavedWritableSchema,
+		writable: schema == smbSavedWritableSchema, owner: smbSelectionOwner(selection)}, nil
 }
 
 func (m *NativeSMBSetup) observedSMBSavedSelection() ([]byte, int) {
@@ -67,10 +71,21 @@ func (a *NativeSMBSavedActivation) currentLocked() bool {
 		return false
 	}
 	selection, _ := a.registry.observedSMBSavedSelection()
-	a.revoked = selection == nil || sha256.Sum256(selection) != a.expected
+	a.revoked = selection == nil || sha256.Sum256(selection) != a.expected || a.writable && !a.g.savedSMBWritableOwner(a.owner)
 	return !a.revoked
 }
 
+// Writable saved state remains stopped unless the launcher supplies the
+// enrolled Gateway that can still prove the original approving owner.
+func (a *NativeSMBSavedActivation) BindSMBSavedGateway(g *Gateway) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.registry == nil || a.used || a.revoked || a.g != nil || g == nil || a.writable && !g.savedSMBWritableOwner(a.owner) {
+		return false
+	}
+	a.g = g
+	return true
+}
 func (a *NativeSMBSavedActivation) Port() int { return a.port }
 
 func (a *NativeSMBSavedActivation) Current() bool {
@@ -94,7 +109,23 @@ func (a *NativeSMBSavedActivation) Snapshot(ctx context.Context) (NativeSMBSaved
 		a.revoked = true
 		return NativeSMBSavedSnapshot{}, bad
 	}
-	return NativeSMBSavedSnapshot{rows, accounts, a.port, a.dedicated}, nil
+	out := NativeSMBSavedSnapshot{Members: rows, Accounts: accounts, Port: a.port, Dedicated: a.dedicated}
+	if a.writable {
+		var err error
+		out.Workspace, err = a.registry.custody.heldWorkspace()
+		if err != nil || ctx.Err() != nil || !a.currentLocked() {
+			clearSMBDirectoryEntries(rows)
+			clear(accounts)
+			if out.Workspace != nil {
+				out.Workspace.Root.Close()
+				clear(out.Workspace.Writers)
+				clear(out.Workspace.Readers)
+			}
+			a.revoked = true
+			return NativeSMBSavedSnapshot{}, bad
+		}
+	}
+	return out, nil
 }
 
 func (a *NativeSMBSavedActivation) Close() {

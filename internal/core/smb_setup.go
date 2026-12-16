@@ -1,18 +1,29 @@
 package core
 
-import "time"
+import (
+	"os"
+	"time"
+)
 
 type NativeSMBSetupView struct {
-	State    string `json:"state"`
-	Revision int    `json:"revision"`
-	Port     int    `json:"port"`
+	State     string                    `json:"state"`
+	Revision  int                       `json:"revision"`
+	Port      int                       `json:"port"`
+	Workspace *NativeSMBWorkspaceReview `json:"workspace,omitempty"`
 }
 
 type NativeSMBSetupReview struct {
-	Revision int       `json:"revision"`
-	ReviewID string    `json:"reviewId"`
-	Port     int       `json:"port"`
-	Expires  time.Time `json:"expires"`
+	Revision  int                       `json:"revision"`
+	ReviewID  string                    `json:"reviewId"`
+	Port      int                       `json:"port"`
+	Expires   time.Time                 `json:"expires"`
+	Workspace *NativeSMBWorkspaceReview `json:"workspace,omitempty"`
+}
+
+type NativeSMBWorkspaceReview struct {
+	Name        string   `json:"name"`
+	DirectoryID string   `json:"directoryId"`
+	Writers     []string `json:"writers"`
 }
 
 // NativeSMBSavedSnapshot is consumed only by the native listener launcher.
@@ -22,6 +33,13 @@ type NativeSMBSavedSnapshot struct {
 	Accounts  []NativeSMBSavedAccount
 	Port      int
 	Dedicated bool
+	Workspace *NativeSMBSavedWorkspace
+}
+
+type NativeSMBSavedWorkspace struct {
+	Name             string
+	Root             *os.File
+	Writers, Readers []NativeSMBSavedAccount
 }
 
 type NativeSMBSavedAccount struct {

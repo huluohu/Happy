@@ -45,6 +45,11 @@ func openSMBManagedFolder(path string) (*smbManagedFolder, error) {
 	if err != nil {
 		return nil, err
 	}
+	return openSMBManagedFolderHeld(fd)
+}
+
+// Takes ownership of the exact directory already held by the setup grant.
+func openSMBManagedFolderHeld(fd *os.File) (*smbManagedFolder, error) {
 	st, err := fd.Stat()
 	if err != nil {
 		fd.Close()

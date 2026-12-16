@@ -153,6 +153,15 @@ func (c *conn) create(h header, body []byte, msg []byte) ([]byte, error) {
 		return errorResponse(h, statusObjectNameNotFound), nil
 	}
 
+	// A read-only account on a mixed writer/reader share must not receive
+	// success for a request for write, delete or security-modification access.
+	// MAXIMUM_ALLOWED alone is not an explicit request for these rights.
+	const workspaceWriteAccess uint32 = 0x500d0156
+	if tc.ro && len(sh.writers) != 0 && disposition == dispOpen &&
+		binary.LittleEndian.Uint32(body[24:])&workspaceWriteAccess != 0 {
+		return errorResponse(h, statusAccessDenied), nil
+	}
+
 	writing := disposition != dispOpen
 	if writing && tc.ro {
 		return errorResponse(h, statusMediaWriteProtected), nil

@@ -60,7 +60,12 @@ const (
 	smbSavedDedicatedSchema = 3
 )
 
-func (c *nativeSMBSetupCustody) selectionSeal(key []byte, schema int) ([]byte, error) {
+type nativeSMBWritableSelection struct {
+	nativeSMBSetupSelection
+	Owner smbSavedOwner `json:"owner"`
+}
+
+func (c *nativeSMBSetupCustody) selectionSeal(key []byte, schema int, owners ...smbSavedOwner) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	bad := fail("smb_setup_custody_unavailable")
@@ -68,6 +73,10 @@ func (c *nativeSMBSetupCustody) selectionSeal(key []byte, schema int) ([]byte, e
 		return nil, bad
 	}
 	var domain string
+	if (schema == smbSavedWritableSchema) != (c.workspace != nil) {
+		return nil, bad
+	}
+	var ownerBytes []byte
 	switch schema {
 	case smbSavedLegacySchema:
 		// Existing V2 receipts only authorized a single shared-transport
@@ -78,6 +87,16 @@ func (c *nativeSMBSetupCustody) selectionSeal(key []byte, schema int) ([]byte, e
 		domain = "happy-native-smb-setup-selection-v2\x00"
 	case smbSavedDedicatedSchema:
 		domain = "happy-native-smb-setup-selection-v3\x00"
+	case smbSavedWritableSchema:
+		if len(owners) != 1 || owners[0].Actor == "" || owners[0].Epoch == "" {
+			return nil, bad
+		}
+		domain = "happy-native-smb-setup-workspace-v4\x00"
+		var err error
+		ownerBytes, err = json.Marshal(owners[0])
+		if err != nil {
+			return nil, bad
+		}
 	default:
 		return nil, bad
 	}
@@ -86,7 +105,7 @@ func (c *nativeSMBSetupCustody) selectionSeal(key []byte, schema int) ([]byte, e
 	mac.Write(c.startup.digest[:])
 	mac.Write(c.marker.pin[:])
 	var size [8]byte
-	if schema == smbSavedDedicatedSchema {
+	if schema == smbSavedDedicatedSchema || schema == smbSavedWritableSchema {
 		// V3 commits the ordered full roster without emitting names,
 		// locations, bytes or standalone credential fingerprints.
 		binary.BigEndian.PutUint64(size[:], uint64(len(c.readers)+1))
@@ -113,10 +132,30 @@ func (c *nativeSMBSetupCustody) selectionSeal(key []byte, schema int) ([]byte, e
 			return nil, bad
 		}
 	}
+	if c.workspace != nil {
+		mac.Write([]byte(c.workspace.fingerprint))
+		binary.BigEndian.PutUint64(size[:], uint64(c.workspace.writers))
+		mac.Write(size[:])
+		binary.BigEndian.PutUint64(size[:], uint64(len(c.workspace.creds)))
+		mac.Write(size[:])
+		binary.BigEndian.PutUint64(size[:], uint64(len(ownerBytes)))
+		mac.Write(size[:])
+		mac.Write(ownerBytes)
+		for _, credential := range c.workspace.creds {
+			if !accept(credential) {
+				c.revoked = true
+				return nil, bad
+			}
+		}
+	}
 	if !c.currentLocked() {
 		return nil, bad
 	}
-	return json.Marshal(nativeSMBSetupSelection{schema, hex.EncodeToString(mac.Sum(nil))})
+	sealed := nativeSMBSetupSelection{schema, hex.EncodeToString(mac.Sum(nil))}
+	if schema == smbSavedWritableSchema {
+		return json.Marshal(nativeSMBWritableSelection{sealed, owners[0]})
+	}
+	return json.Marshal(sealed)
 }
 
 type smbSetupDiskState struct {

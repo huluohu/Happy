@@ -906,46 +906,56 @@ index 000000000..9fb48f63d
 +	return result
 +}
 diff --git a/file.go b/file.go
-index 8009d9995..47b042d5e 100644
+index 8009d9995..bdae1ca80 100644
 --- a/file.go
 +++ b/file.go
-@@ -321 +321,5 @@
+@@ -155,0 +156,9 @@
++	// A read-only account on a mixed writer/reader share must not receive
++	// success for a request for write, delete or security-modification access.
++	// MAXIMUM_ALLOWED alone is not an explicit request for these rights.
++	const workspaceWriteAccess uint32 = 0x500d0156
++	if tc.ro && len(sh.writers) != 0 && disposition == dispOpen &&
++		binary.LittleEndian.Uint32(body[24:])&workspaceWriteAccess != 0 {
++		return errorResponse(h, statusAccessDenied), nil
++	}
++
+@@ -321 +330,5 @@
 -	c.closeOpen(of)
 +	if !c.closeOpen(of) {
 +		if se := c.sessions[h.sessionID]; se != nil {
 +			se.incompleteClose = true
 +		}
 +	}
-@@ -333 +337,2 @@
+@@ -333 +346,2 @@
 -func (c *conn) closeOpen(of *openFile) {
 +func (c *conn) closeOpen(of *openFile) bool {
 +	ok := true
-@@ -335 +340,3 @@
+@@ -335 +349,3 @@
 -		of.f.Close()
 +		if of.f.Close() != nil {
 +			ok = false
 +		}
-@@ -342 +349,3 @@
+@@ -342 +358,3 @@
 -	c.cancelForFile(of.id)
 +	if c.cancelForFile(of.id) {
 +		ok = false
 +	}
-@@ -350 +359,3 @@
+@@ -350 +368,3 @@
 -		c.restorePinned(of) // a time the client froze survives the close
 +		if !c.restorePinned(of) {
 +			ok = false
 +		} // a time the client froze survives the close
-@@ -354 +365,3 @@
+@@ -354 +374,3 @@
 -			of.share.fsys.DeleteDir(of.path)
 +			if of.share.fsys.DeleteDir(of.path) != nil {
 +				ok = false
 +			}
-@@ -356 +369,3 @@
+@@ -356 +378,3 @@
 -			of.share.fsys.DeleteFile(of.path)
 +			if of.share.fsys.DeleteFile(of.path) != nil {
 +				ok = false
 +			}
-@@ -359,0 +375 @@
+@@ -359,0 +384 @@
 +	return ok
 diff --git a/settimes.go b/settimes.go
 index 1dc36e3cb..130f5455f 100644

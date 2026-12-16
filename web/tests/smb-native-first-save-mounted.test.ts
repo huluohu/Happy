@@ -287,3 +287,90 @@ test("SMB first setup drops a late review from a hidden panel without dispatchin
     },
   );
 });
+
+const workspace = {
+  name: "project-files",
+  directoryId: "d".repeat(64),
+  writers: ["fixture-a", "fixture-b"],
+};
+
+function workspaceApproval(scope = workspace) {
+  return json({
+    revision: 0,
+    reviewId,
+    port: 14445,
+    expires: new Date(Date.now() + 30_000).toISOString(),
+    workspace: scope,
+  });
+}
+
+test("SMB first writable setup shows both writers and requires an explicit grant bound to the reviewed directory", async () => {
+  let confirmed = false;
+  await mounted(
+    ({ route, body }) => {
+      if (route === "setup")
+        return json({ ...(confirmed ? saved : ready), workspace });
+      if (route === "setup/review") return workspaceApproval();
+      assert.equal(route, "setup/confirm");
+      assert.deepEqual(body, {
+        ...exactConfirm.body,
+        confirmWorkspaceWrites: workspace.directoryId,
+      });
+      confirmed = true;
+      return json({ ...saved, workspace });
+    },
+    async ({ node, click, calls, host }) => {
+      await click("first-read");
+      const view = host
+        .nodes()
+        .map((v) => v.text ?? "")
+        .join(" ");
+      assert.ok(node("first-workspace"));
+      assert.match(view, /project-files/);
+      assert.match(view, /fixture-a, fixture-b/);
+      assert.deepEqual(calls, [get]);
+      await click("first-review");
+      assert.match(
+        node("first-confirm")?.text ?? "",
+        /write to this workspace/,
+      );
+      assert.deepEqual(calls, [get, exactReview]);
+      await click("first-confirm");
+      assert.equal(node("first-result")?.props["data-state"], "confirmed");
+      assert.deepEqual(calls, [
+        get,
+        exactReview,
+        {
+          route: "setup/confirm",
+          body: {
+            ...exactConfirm.body,
+            confirmWorkspaceWrites: workspace.directoryId,
+          },
+        },
+        get,
+      ]);
+    },
+  );
+});
+
+test("SMB first writable setup abandons a review if the workspace or write roster changes", async () => {
+  for (const changed of [
+    { ...workspace, directoryId: "e".repeat(64) },
+    { ...workspace, writers: ["fixture-a"] },
+  ]) {
+    await mounted(
+      ({ route }) => {
+        if (route === "setup") return json({ ...ready, workspace });
+        if (route === "setup/review") return workspaceApproval(changed);
+        assert.fail("changed write authority must not be confirmed");
+      },
+      async ({ node, click, calls }) => {
+        await click("first-read");
+        await click("first-review");
+        assert.ok(!node("first-confirm"));
+        assert.equal(node("first-result")?.props["data-state"], "unavailable");
+        assert.deepEqual(calls, [get, exactReview]);
+      },
+    );
+  }
+});

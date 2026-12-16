@@ -8,6 +8,7 @@ export type NativeSMBStatus = {
   signingRequired: boolean;
   encryptionRequired?: true;
   savedDedicatedLoopback?: true;
+  savedWritableWorkspace?: true;
   address?: string;
   share?: "happy";
   additionalShares?: string[];
@@ -76,6 +77,16 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
   if (hasExtras) keys.push("additionalShares");
   if (hasEncryption) keys.push("encryptionRequired");
   const savedDedicatedLoopback = Object.hasOwn(row, "savedDedicatedLoopback");
+  const savedWritableWorkspace = Object.hasOwn(row, "savedWritableWorkspace");
+  if (savedWritableWorkspace) {
+    if (
+      !savedDedicatedLoopback ||
+      !hasWorkspace ||
+      row.savedWritableWorkspace !== true
+    )
+      throw unusable();
+    keys.push("savedWritableWorkspace");
+  }
   if (savedDedicatedLoopback) {
     if (!hasEncryption || row.savedDedicatedLoopback !== true) throw unusable();
     keys.push("savedDedicatedLoopback");
@@ -101,16 +112,16 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     typeof row.address === "string"
       ? /^([0-9.]+):([1-9][0-9]{3,4})$/.exec(row.address)
       : null;
-  // Only the saved V3 runtime attests this read-only loopback shape. Its
-  // scope marker is independent of the two live owner action capabilities.
+  // V3 is still strictly read-only. A workspace on this encrypted
+  // loopback requires the separate saved V4 runtime marker.
   const encryptedLoopback =
     address?.[1] === "127.0.0.1" &&
     !hasExtras &&
-    !hasWorkspace &&
+    hasWorkspace === savedWritableWorkspace &&
     dedicated === hasDataAccess &&
     (!hasRevocation ||
       (typeof row.revocationAffectedAccounts === "number" &&
-        row.revocationAffectedAccounts <= 3));
+        row.revocationAffectedAccounts <= (savedWritableWorkspace ? 8 : 3)));
   if (
     row.enabled !== true ||
     typeof row.listening !== "boolean" ||
@@ -185,6 +196,9 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     ...(savedDedicatedLoopback
       ? { savedDedicatedLoopback: true as const }
       : {}),
+    ...(savedWritableWorkspace
+      ? { savedWritableWorkspace: true as const }
+      : {}),
     ...(hasWorkspace && typeof workspace === "string"
       ? { writableWorkspace: workspace }
       : {}),
@@ -200,10 +214,16 @@ export async function readNativeSMBStatus(
   return decodeNativeSMBStatus(data);
 }
 
-export type NativeSMBSetupView =
+export type NativeSMBWorkspaceReview = {
+  name: string;
+  directoryId: string;
+  writers: string[];
+};
+export type NativeSMBSetupView = (
   | { state: "ready"; revision: 0; port: number }
   | { state: "saved"; revision: 1; port: number }
-  | { state: "blocked"; revision: 0 | 1; port: number };
+  | { state: "blocked"; revision: 0 | 1; port: number }
+) & { workspace?: NativeSMBWorkspaceReview };
 
 function setupFields(value: unknown, keys: string[]) {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -215,6 +235,47 @@ function setupFields(value: unknown, keys: string[]) {
   )
     throw unusable();
   return fields;
+}
+function setupWithWorkspace(data: unknown, keys: string[]) {
+  const hasWorkspace =
+    !!data && typeof data === "object" && Object.hasOwn(data, "workspace");
+  return setupFields(data, hasWorkspace ? [...keys, "workspace"] : keys);
+}
+function setupWorkspace(value: unknown): NativeSMBWorkspaceReview | undefined {
+  if (value === undefined) return undefined;
+  const { name, directoryId, writers } = setupFields(value, [
+    "name",
+    "directoryId",
+    "writers",
+  ]);
+  if (
+    typeof name !== "string" ||
+    !/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) ||
+    typeof directoryId !== "string" ||
+    !/^[0-9a-f]{64}$/.test(directoryId) ||
+    !Array.isArray(writers) ||
+    writers.length < 1 ||
+    writers.length > 3 ||
+    !writers.every(
+      (user: unknown) =>
+        typeof user === "string" && /^[a-z_][a-z0-9_-]{0,31}$/.test(user),
+    ) ||
+    new Set(writers).size !== writers.length
+  )
+    throw unusable();
+  return { name, directoryId, writers };
+}
+export function sameNativeSMBWorkspace(
+  a?: NativeSMBWorkspaceReview,
+  b?: NativeSMBWorkspaceReview,
+) {
+  if (!a || !b) return a === b;
+  return (
+    a.name === b.name &&
+    a.directoryId === b.directoryId &&
+    a.writers.length === b.writers.length &&
+    a.writers.every((writer, i) => writer === b.writers[i])
+  );
 }
 function setupPort(value: unknown) {
   if (
@@ -231,11 +292,16 @@ function decodeNativeSMBSetup(data: unknown): NativeSMBSetupView {
     state,
     revision,
     port: candidate,
-  } = setupFields(data, ["state", "revision", "port"]);
+    workspace: scope,
+  } = setupWithWorkspace(data, ["state", "revision", "port"]);
   const port = setupPort(candidate);
-  if (state === "ready" && revision === 0) return { state, revision, port };
-  if (state === "saved" && revision === 1) return { state, revision, port };
-  if (state === "blocked" && (revision === 0 || revision === 1))
+  const workspace = setupWorkspace(scope);
+  const binding = workspace ? { workspace } : {};
+  if (state === "ready" && revision === 0)
+    return { state, revision, port, ...binding };
+  if (state === "saved" && revision === 1)
+    return { state, revision, port, ...binding };
+  if (!workspace && state === "blocked" && (revision === 0 || revision === 1))
     return { state, revision, port };
   throw unusable();
 }
@@ -266,12 +332,10 @@ export async function reviewNativeSMBSetup(
     "smb-local/setup/review",
     { revision: 0 },
   );
-  const { revision, reviewId, port, expires } = setupFields(data, [
-    "revision",
-    "reviewId",
-    "port",
-    "expires",
-  ]);
+  const { revision, reviewId, port, expires, workspace } = setupWithWorkspace(
+    data,
+    ["revision", "reviewId", "port", "expires"],
+  );
   if (
     revision !== 0 ||
     typeof reviewId !== "string" ||
@@ -282,12 +346,18 @@ export async function reviewNativeSMBSetup(
     throw unusable();
   const deadline = Date.parse(expires);
   if (!Number.isFinite(deadline)) throw unusable();
-  return { reviewId, port: setupPort(port), deadline };
+  return {
+    reviewId,
+    port: setupPort(port),
+    deadline,
+    workspace: setupWorkspace(workspace),
+  };
 }
 export async function confirmNativeSMBSetup(
   identity: Authority,
   reviewId: string,
   lifetime: AbortSignal,
+  workspace?: NativeSMBWorkspaceReview,
 ) {
   if (!setupReviewID.test(reviewId)) throw unusable();
   const { code, data } = await requestSMB(
@@ -298,6 +368,7 @@ export async function confirmNativeSMBSetup(
       revision: 0,
       reviewId,
       confirm: true,
+      ...(workspace ? { confirmWorkspaceWrites: workspace.directoryId } : {}),
     },
   );
   if (code === 409) {

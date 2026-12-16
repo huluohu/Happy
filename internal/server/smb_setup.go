@@ -34,6 +34,11 @@ func managedSMBSetupPathMatches(path string) bool {
 }
 
 var smbSetupReviewID = regexp.MustCompile("^[0-9a-f]{48}$")
+var smbSetupDirectoryID = regexp.MustCompile("^[0-9a-f]{64}$")
+
+type nativeSMBWorkspaceConfirmer interface {
+	SMBSetupConfirmWorkspace(context.Context, core.Principal, int, string, string) (core.NativeSMBSetupView, error)
+}
 
 func (s *Server) serveNativeSMBSetup(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, code string) { fileServerProblem(w, status, code) }
@@ -124,6 +129,22 @@ func (s *Server) serveNativeSMBSetup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result(c.manager.SMBSetupReview(p, cmd.Revision))
+		return
+	}
+	var scoped struct {
+		Revision  int    `json:"revision"`
+		ID        string `json:"reviewId"`
+		Confirm   bool   `json:"confirm"`
+		Workspace string `json:"confirmWorkspaceWrites"`
+	}
+	if decodeWebDAVControl(raw, &scoped) {
+		manager, ok := c.manager.(nativeSMBWorkspaceConfirmer)
+		if !ok || scoped.Revision != 0 || !smbSetupReviewID.MatchString(scoped.ID) ||
+			!scoped.Confirm || !smbSetupDirectoryID.MatchString(scoped.Workspace) {
+			fail(400, "smb_setup_invalid")
+			return
+		}
+		result(manager.SMBSetupConfirmWorkspace(r.Context(), p, scoped.Revision, scoped.ID, scoped.Workspace))
 		return
 	}
 	var cmd struct {
