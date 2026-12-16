@@ -854,6 +854,19 @@ class NativeUnitTemplate(unittest.TestCase):
 
 
 class NativeRuntimeNotices(unittest.TestCase):
+    def test_retained_versions_match_root_requirements(self):
+        # The synthetic linked-module fixture derives from the inventory itself.
+        # Check it independently before the first expensive product build.
+        modules = json.loads((REPO / RETAINED / 'inventory.json').read_bytes())['modules']
+        requirements = {}
+        for line in (REPO / 'go.mod').read_text().splitlines():
+            fields = line.split('//', 1)[0].strip().removeprefix('require ').split()
+            if len(fields) == 2 and fields[1].startswith('v'):
+                requirements[fields[0]] = fields[1]
+        for name, record in modules.items():
+            with self.subTest(module=name):
+                self.assertEqual(record['version'], requirements.get(name))
+
     def test_inventory_contains_exact_native_only_retained_notice_tree(self):
         with owned_package() as (root, runtime, package):
             inventory_bytes = (runtime / 'inventory.json').read_bytes()
