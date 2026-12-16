@@ -77,6 +77,9 @@ func (c *alipanReadContract) call(ctx context.Context, method, p string, in, out
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if c.pinnedBody != nil && !officialAlipanReadAllowed(ctx) {
+		return ErrScope
+	}
 	resp, e := c.http.Do(req)
 	if e != nil {
 		return ErrProvider
@@ -352,7 +355,7 @@ func (c *alipanReadContract) downloadChecked(ctx context.Context, id string, exp
 	if c.pinnedBody != nil {
 		// The account, directory and exact file checks above may outlive
 		// the signed URL. Never dispatch it or refresh it implicitly.
-		if !c.clock().Before(expires) {
+		if !officialAlipanReadAllowed(ctx) || !c.clock().Before(expires) {
 			return Download{}, ErrScope
 		}
 		bodyClient = c.pinnedBody

@@ -434,8 +434,12 @@ func (c *BrowserConnection) runForBaiduGrant(ctx context.Context, owner, expecte
 	}
 	reader := l.reader
 	c.mu.Unlock()
+	caller := ctx
 	ctx, finish := browserOperation(ctx, l.ctx)
 	defer finish()
+	if c.provider == OfficialAlipanProvider {
+		return c.runOfficialAlipanReader(caller, ctx, l, reader, use)
+	}
 	if ctx.Err() != nil {
 		return ErrScope
 	}

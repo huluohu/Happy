@@ -97,6 +97,51 @@ func NewOfficialAlipanBrowser(id, secret, account, drive, folder, callback, orig
 	return c, nil
 }
 
+type officialAlipanReadGuardKey struct{}
+
+func officialAlipanReadAllowed(ctx context.Context) bool {
+	guard, _ := ctx.Value(officialAlipanReadGuardKey{}).(func() bool)
+	return ctx.Err() == nil && (guard == nil || guard())
+}
+
+// Bind every request to the captured local read lease, not just the final
+// bytes or catalog. The timer still retires idle leases, but it is not an
+// authorization check between requests and may run after the clock expires.
+func (c *BrowserConnection) runOfficialAlipanReader(caller, parent context.Context, lease *browserLease, reader BinaryReader, use func(context.Context, BinaryReader) error) error {
+	if err := caller.Err(); err != nil {
+		return err
+	}
+	deadline := lease.expires // Immutable after this reader is admitted.
+	bounded, cancel := context.WithTimeout(parent, deadline.Sub(c.clock()))
+	defer cancel()
+	read := context.WithValue(bounded, officialAlipanReadGuardKey{}, func() bool {
+		return lease.ctx.Err() == nil && c.clock().Before(deadline)
+	})
+	var err error
+	if officialAlipanReadAllowed(read) {
+		err = use(read, reader)
+	}
+	if callerErr := caller.Err(); callerErr != nil {
+		return callerErr
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if callerErr := caller.Err(); callerErr != nil {
+		return callerErr
+	}
+	if c.lease != lease {
+		return ErrScope
+	}
+	if !c.clock().Before(deadline) {
+		c.clear()
+		return ErrScope
+	}
+	if !officialAlipanReadAllowed(read) {
+		return ErrScope
+	}
+	return err
+}
+
 func (c *BrowserConnection) DownloadOfficialAlipanSelection(ctx context.Context, owner string, selected Entry) (Download, error) {
 	return c.readOfficialAlipanSelection(ctx, owner, selected, nil, nil)
 }
