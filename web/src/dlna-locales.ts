@@ -95,6 +95,8 @@ const en = {
     "Happy could not verify writable application-data space. Check the application-data mount, then review again. Your draft is retained.",
   mediaLow:
     "The user-files disk has too little room for this media copy. Free space or choose less media, then review again.",
+  deviceInUse:
+    "Another active share uses this device UUID. Generate a new UUID or wait until the original share stops.",
   mediaUnavailable:
     "The enrolled user-files disk is unavailable for a protected media copy. Check the original writable mount, then review again.",
   invalid:
@@ -268,6 +270,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "无法确认 Happy 应用数据盘可写且能查询可用空间。请检查挂载后重新审阅；草稿已保留。",
     mediaLow:
       "用户文件盘空间不足，无法建立播放副本。请释放空间或减少所选媒体，再重新审阅。",
+    deviceInUse:
+      "另一个活动共享正在使用此设备 UUID。请生成新 UUID，或等待原共享停止。",
     mediaUnavailable:
       "无法在已登记的用户文件盘上建立受保护的播放副本。请检查原挂载是否可写，再重新审阅。",
     invalid: "请修正所示字段，或重新选择未变化的自有资源。",
@@ -433,6 +437,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "無法確認 Happy 應用資料磁碟可寫入且能查詢可用空間。請檢查掛載後重新檢閱；草稿已保留。",
     mediaLow:
       "使用者檔案磁碟空間不足，無法建立播放副本。請釋出空間或減少所選媒體，再重新檢閱。",
+    deviceInUse:
+      "另一個使用中的共享正在使用此裝置 UUID。請產生新 UUID，或等待原共享停止。",
     mediaUnavailable:
       "無法在已登記的使用者檔案磁碟建立受保護的播放副本。請檢查原掛載是否可寫入，再重新檢閱。",
     invalid: "請修正所示欄位，或重新選擇未變更的自有資源。",
@@ -592,6 +598,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "Happy 資料之盤，未能驗其可書與餘處。請核其掛載，再行審閱；草稿仍存。",
     mediaLow:
       "用者檔盤餘處不足，不能作播映副本。請騰其處，或少擇媒件，再行審閱。",
+    deviceInUse: "此裝置 UUID 為他共享所用。請另造 UUID，或候原共享停畢。",
     mediaUnavailable:
       "不能於已登記之用者檔盤作受護副本。請核原掛載可書，再行審閱。",
     invalid: "請正所指欄，或重選未變之自有版。",
@@ -763,6 +770,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "Happy n’a pas pu vérifier l’espace disponible en écriture sur le disque de données. Vérifiez le montage, puis réexaminez le partage. Le brouillon est conservé.",
     mediaLow:
       "Le disque des fichiers utilisateur ne peut pas accueillir cette copie. Libérez de la place ou sélectionnez moins de médias, puis réexaminez le partage.",
+    deviceInUse:
+      "Un autre partage actif utilise cet UUID. Générez un nouvel UUID ou attendez l’arrêt du partage d’origine.",
     mediaUnavailable:
       "Impossible de créer une copie protégée sur le disque de fichiers utilisateur inscrit. Vérifiez que le montage d’origine est accessible en écriture, puis réexaminez le partage.",
     invalid:
@@ -946,6 +955,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "Happy ne povis kontroli la disponeblan skribeblan spacon por siaj datumoj. Kontrolu la muntadon, poste rekontrolu la kunhavon. La malneto restas.",
     mediaLow:
       "Sur la disko de uzantaj dosieroj ne estas sufiĉa spaco por la kopio. Liberigu spacon aŭ elektu malpli da dosieroj kaj rekontrolu la kunhavon.",
+    deviceInUse:
+      "Alia aktiva kunhavigo uzas ĉi tiun aparatan UUID. Kreu novan UUID aŭ atendu ĝis la origina kunhavigo haltos.",
     mediaUnavailable:
       "La registrita disko de uzantaj dosieroj ne disponeblas por protektita kopio. Kontrolu la originan skribeblan muntadon kaj rekontrolu la kunhavon.",
     invalid:

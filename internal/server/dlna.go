@@ -45,7 +45,7 @@ func dlnaError(w http.ResponseWriter, e error) {
 		status = 404
 	case "capacity", "dlna_busy", "files_busy":
 		status = 429
-	case "approval_binding", "approval_expired", "config_conflict", "idempotency_conflict", "dlna_requires_stop", "files_conflict", "dlna_folder_changed":
+	case "approval_binding", "approval_expired", "config_conflict", "idempotency_conflict", "dlna_requires_stop", "dlna_device_in_use", "files_conflict", "dlna_folder_changed":
 		status = 409
 	case "dlna_state_space_low", "dlna_media_space_low":
 		status = http.StatusInsufficientStorage

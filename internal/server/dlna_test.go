@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -139,4 +141,143 @@ func TestDLNAHTTPStorageDenialsAreTypedAndSanitized(t *testing.T) {
 			t.Errorf("denial: got %d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
 		}
 	}
+}
+
+func TestDLNAHTTPDeviceIdentityAndIndependentStop(t *testing.T) {
+	var f *fileServerFixture
+	if binary := os.Getenv("HAPPY_DLNA_WITNESS_BINARY"); binary != "" {
+		f = nativeDLNAPlayerFixture(t, binary)
+	} else {
+		f = fileManagementServer(t, nil)
+	}
+	f.initialize(t)
+	alpha := f.publish(t, "alpha.wav", []byte("alpha owned media"), "k-"+strings.Repeat("a", 32))
+	bravo := f.publish(t, "bravo.wav", []byte("bravo owned media"), "k-"+strings.Repeat("b", 32))
+	reserve := func() net.Listener {
+		t.Helper()
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		return l
+	}
+	aPort, bPort, failedPort := reserve(), reserve(), reserve()
+	aAddress, bAddress := aPort.Addr().String(), bPort.Addr().String()
+	const aID = "12345678-1234-1234-1234-123456789abc"
+	const bID = "12345678-1234-1234-1234-123456789abd"
+	const failedID = "12345678-1234-1234-1234-123456789abe"
+	a := core.DLNADraft{Name: "alpha", Selections: []core.DLNASelection{{FileID: alpha.ID, Revision: alpha.Revision, SHA256: alpha.SHA256, Title: "Alpha", MIME: "audio/wav"}}, Config: dlnaservice.Config{DeviceID: aID, FriendlyName: "Alpha", HTTPListen: aAddress}}
+	b := core.DLNADraft{Name: "bravo", Selections: []core.DLNASelection{{FileID: bravo.ID, Revision: bravo.Revision, SHA256: bravo.SHA256, Title: "Bravo", MIME: "audio/wav"}}, Config: dlnaservice.Config{DeviceID: strings.ToUpper(aID), FriendlyName: "Bravo", HTTPListen: bAddress}}
+	review := func(route string, body any) core.DLNAReview {
+		t.Helper()
+		r := f.json(t, route, body)
+		var got core.DLNAReview
+		if r.status != 200 || json.Unmarshal(r.body, &got) != nil || got.ID == "" {
+			t.Fatalf("review %d %s", r.status, r.body)
+		}
+		return got
+	}
+	execute := func(r core.DLNAReview, key string) {
+		t.Helper()
+		res := f.json(t, "/api/dlna/execute", map[string]any{"planId": r.ID, "digest": r.Digest, "key": key, "confirm": true})
+		if res.status != 200 {
+			t.Fatalf("execute %d %s", res.status, res.body)
+		}
+	}
+	receipt := func(r core.DLNAReview, status string) {
+		t.Helper()
+		until := time.Now().Add(3 * time.Second)
+		for time.Now().Before(until) {
+			reply := f.json(t, "/api/dlna/receipt", map[string]string{"planId": r.ID, "digest": r.Digest})
+			var j core.Job
+			if reply.status != 200 || json.Unmarshal(reply.body, &j) != nil ||
+				j.Operation != r.Operation || j.Service != r.Name || j.PlanID != r.ID || j.Digest != r.Digest {
+				t.Fatalf("original receipt %d %s", reply.status, reply.body)
+			}
+			if j.Status == status {
+				return
+			}
+			if j.Status != "running" {
+				t.Fatalf("unexpected terminal receipt: %+v", j)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("original receipt did not become %s", status)
+	}
+	// Unconfirmed previews do not reserve the public device identity.
+	_ = review("/api/dlna/preview", b)
+	_ = aPort.Close()
+	execute(review("/api/dlna/preview", a), "uuid-start-alpha")
+	status := dlnaHTTPStatus(t, f, a.Name, "listening")
+	b.Version = status.Version
+	duplicate := f.json(t, "/api/dlna/preview", b)
+	if duplicate.status != http.StatusConflict || strings.TrimSpace(string(duplicate.body)) != `{"code":"dlna_device_in_use"}` {
+		t.Fatalf("duplicate advertised device: %d %s", duplicate.status, duplicate.body)
+	}
+
+	b.Config.DeviceID = bID
+	_ = bPort.Close()
+	execute(review("/api/dlna/preview", b), "uuid-start-bravo")
+	status = dlnaHTTPStatus(t, f, b.Name, "listening")
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	player := &http.Client{Transport: transport, Timeout: 3 * time.Second}
+	read := func(addr, path, want string, code int) net.Conn {
+		t.Helper()
+		var received net.Conn
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { received = info.Conn },
+		}), "GET", "http://"+addr+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code == http.StatusPartialContent {
+			req.Header.Set("Range", "bytes=0-4")
+		}
+		resp, err := player.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != code || !strings.Contains(string(data), want) || received == nil {
+			t.Fatalf("media on %s: %d %q %v", addr, resp.StatusCode, data, err)
+		}
+		return received
+	}
+	read(aAddress, "/description.xml", "<UDN>uuid:"+aID+"</UDN>", http.StatusOK)
+	read(bAddress, "/description.xml", "<UDN>uuid:"+bID+"</UDN>", http.StatusOK)
+	bConn := read(bAddress, "/media/"+bravo.ID, "bravo", http.StatusPartialContent)
+	stop := review("/api/dlna/stop-preview", map[string]any{"name": a.Name, "version": status.Version})
+	execute(stop, "uuid-stop-alpha")
+	receipt(stop, "succeeded")
+	status = dlnaHTTPStatus(t, f, a.Name, "stopped")
+	if old, err := player.Get("http://" + aAddress + "/media/" + alpha.ID); err == nil {
+		old.Body.Close()
+		t.Fatal("A was reachable after its exact stop receipt")
+	}
+	if retained := read(bAddress, "/media/"+bravo.ID, "bravo", http.StatusPartialContent); retained != bConn {
+		t.Fatal("stopping A closed the already-open HTTP transport for B")
+	}
+	a.Version = status.Version
+	a.Config.DeviceID = strings.ToUpper(aID)
+	execute(review("/api/dlna/preview", a), "uuid-restart-alpha")
+	status = dlnaHTTPStatus(t, f, a.Name, "listening")
+	read(aAddress, "/description.xml", "<UDN>uuid:"+aID+"</UDN>", http.StatusOK)
+
+	// A real bind failure must relinquish the UUID, not leave a reservation
+	// attached to its durable enabled-but-failed record.
+	d := b
+	d.Name, d.Version = "failed-bind", status.Version
+	d.Config.DeviceID, d.Config.HTTPListen = failedID, failedPort.Addr().String()
+	startFailed := review("/api/dlna/preview", d)
+	execute(startFailed, "uuid-failed-bind")
+	receipt(startFailed, "failed")
+	status = dlnaHTTPStatus(t, f, d.Name, "failed")
+	_ = failedPort.Close()
+	d.Name, d.Version = "after-failed-bind", status.Version
+	execute(review("/api/dlna/preview", d), "uuid-after-bind-failure")
+	dlnaHTTPStatus(t, f, d.Name, "listening")
+	read(d.Config.HTTPListen, "/description.xml", "<UDN>uuid:"+failedID+"</UDN>", http.StatusOK)
 }

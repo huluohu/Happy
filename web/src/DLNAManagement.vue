@@ -226,6 +226,7 @@ const busy = ref(false),
     | "storageUnavailable"
     | "mediaLow"
     | "mediaUnavailable"
+    | "deviceInUse"
   >(false),
   tried = ref(false),
   composing = ref(false),
@@ -1162,16 +1163,18 @@ async function prepare(stop?: DLNAService) {
   } catch (e) {
     if (current(origin) && epoch === generation) {
       error.value =
-        e instanceof APIError && e.code === "dlna_state_space_low"
-          ? "storageLow"
-          : e instanceof APIError && e.code === "dlna_state_space_unavailable"
-            ? "storageUnavailable"
-            : e instanceof APIError && e.code === "dlna_media_space_low"
-              ? "mediaLow"
-              : e instanceof APIError &&
-                  e.code === "dlna_media_space_unavailable"
-                ? "mediaUnavailable"
-                : true;
+        e instanceof APIError && e.code === "dlna_device_in_use"
+          ? "deviceInUse"
+          : e instanceof APIError && e.code === "dlna_state_space_low"
+            ? "storageLow"
+            : e instanceof APIError && e.code === "dlna_state_space_unavailable"
+              ? "storageUnavailable"
+              : e instanceof APIError && e.code === "dlna_media_space_low"
+                ? "mediaLow"
+                : e instanceof APIError &&
+                    e.code === "dlna_media_space_unavailable"
+                  ? "mediaUnavailable"
+                  : true;
       if (e instanceof APIError && e.code === "unauthorized")
         emit("unauthorized");
     }

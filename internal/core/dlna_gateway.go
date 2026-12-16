@@ -6,6 +6,7 @@ import (
 	"happy.local/happy/internal/dlnaservice"
 	"happy.local/happy/internal/filebrowser"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 )
@@ -25,6 +26,7 @@ type dlnaRun struct {
 	access    filebrowser.Access
 	service   *dlnaservice.Service
 	planID    string
+	deviceID  string // canonical advertised UDN, held through listener cleanup
 	ready     bool
 	reason    string
 	done      chan struct{}
@@ -157,6 +159,21 @@ func (g *Gateway) dlnaManagementLocked(c dlnaservice.Config) error {
 	}
 	return nil
 }
+
+// A public UPnP identity is case-insensitive. A second instance with the
+// same UUID would appear to control points as the same device, and the first
+// instance's byebye would withdraw the second too. Only live runs (including
+// starts and teardown) reserve it; an unconfirmed preview never does.
+func (g *Gateway) dlnaDeviceAvailableLocked(deviceID string) error {
+	deviceID = strings.ToLower(deviceID)
+	for _, run := range g.dlna.active {
+		if run.deviceID == deviceID {
+			return fail("dlna_device_in_use")
+		}
+	}
+	return nil
+}
+
 func (g *Gateway) PreviewDLNA(ctx context.Context, p Principal, draft DLNADraft) (DLNAReview, error) {
 	if ctx == nil {
 		return DLNAReview{}, fail("dlna_cancelled")
@@ -177,6 +194,10 @@ func (g *Gateway) PreviewDLNA(ctx context.Context, p Principal, draft DLNADraft)
 	if _, exists := g.dlna.active[draft.Name]; exists {
 		g.mu.Unlock()
 		return DLNAReview{}, fail("dlna_requires_stop")
+	}
+	if e := g.dlnaDeviceAvailableLocked(draft.Config.DeviceID); e != nil {
+		g.mu.Unlock()
+		return DLNAReview{}, e
 	}
 	if _, exists := g.dlnaRecordLocked(draft.Name); !exists && g.state.DLNA != nil && len(g.state.DLNA.Services) >= 16 {
 		g.mu.Unlock()
@@ -249,6 +270,9 @@ func (g *Gateway) PreviewDLNA(ctx context.Context, p Principal, draft DLNADraft)
 	}
 	if !g.planIdentityMatchesLocked(p, bound) || g.state.Version != version || g.dlnaVersionLocked() != draft.Version {
 		return DLNAReview{}, fail("config_conflict")
+	}
+	if e = g.dlnaDeviceAvailableLocked(config.DeviceID); e != nil {
+		return DLNAReview{}, e
 	}
 	if e = g.dlnaManagementLocked(config); e != nil {
 		return DLNAReview{}, e
@@ -524,6 +548,9 @@ func (g *Gateway) acceptDLNA(p Principal, id, digest, key, index string, plan *d
 		if _, ok = g.dlna.active[review.Name]; ok {
 			return Job{}, fail("dlna_requires_stop")
 		}
+		if e = g.dlnaDeviceAvailableLocked(plan.record.Config.DeviceID); e != nil {
+			return Job{}, e
+		}
 		if len(g.dlna.active) >= 4 {
 			return Job{}, fail("dlna_busy")
 		}
@@ -589,7 +616,7 @@ func (g *Gateway) acceptDLNA(p Principal, id, digest, key, index string, plan *d
 		return cloneJob(job), nil
 	}
 	ctx, cancel := context.WithCancel(g.dlna.ctx)
-	run := &dlnaRun{ctx: ctx, cancel: cancel, provider: plan.provider, access: access, principal: p, planID: id, done: make(chan struct{})}
+	run := &dlnaRun{ctx: ctx, cancel: cancel, provider: plan.provider, access: access, principal: p, planID: id, deviceID: strings.ToLower(plan.record.Config.DeviceID), done: make(chan struct{})}
 	g.dlna.active[review.Name] = run
 	keep = true
 	g.dlna.workers.Add(1)
