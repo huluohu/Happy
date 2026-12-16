@@ -242,6 +242,9 @@ def main(args):
     except OutcomeUnknown as error:
         print("restore_volume_unverified", error.volume, error.stage, file=sys.stderr)
         return 1
+    except stage_tool.FolderPairRequired:
+        print("restore_volume_pair_required", file=sys.stderr)
+        return 1
     except (OSError, ValueError, tarfile.TarError, zlib.error, subprocess.SubprocessError):
         print("restore_volume_refused", file=sys.stderr)
         return 1

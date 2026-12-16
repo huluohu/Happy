@@ -437,7 +437,7 @@ def stage(pair, manifest_sha, destination, *, mounted_catalog=None, verify_legac
         for role in ("app", "media"):
             staged = restore.stage_tool.stage(str(pair / (role + ".tgz")), manifest[role], str(fresh),
                                               with_inventory=role == "media" and (mounted_catalog is not None or verify_legacy_v8),
-                                              role=role, **limits(role))
+                                              role="paired-app" if role == "app" else role, **limits(role))
             if isinstance(staged, tuple):
                 out, media_inventory = staged
             else:

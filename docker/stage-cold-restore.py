@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -22,9 +23,49 @@ verifier = importlib.util.module_from_spec(MODULE)
 MODULE.loader.exec_module(verifier)
 
 
+class FolderPairRequired(ValueError):
+    """This archive contains an external folder library registration."""
+
+
+def require_single_volume_folders(directory):
+    try:
+        fd = os.open("file-folders-enrolled-v1.json",
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        return
+    with os.fdopen(fd, "rb") as marker:
+        info = os.fstat(marker.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 4096:
+            raise ValueError
+        raw = marker.read(4097)
+        if len(raw) != info.st_size:
+            raise ValueError
+
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError
+        return result
+
+    try:
+        registration = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    except RecursionError:
+        raise ValueError from None
+    if not isinstance(registration, dict):
+        raise ValueError
+    media = registration.get("mediaRoot")
+    if isinstance(media, str) and media.startswith("/"):
+        raise FolderPairRequired
+    if (set(registration) != {"store", "owner", "epoch"} or
+            not all(isinstance(value, str) and value for value in registration.values())):
+        raise ValueError
+
+
 def stage(archive, expected, target, with_inventory=False, *, role='app',
           max_layout_bytes=verifier.MAX_LAYOUT_BYTES, max_layout_entries=verifier.MAX_LAYOUT_ENTRIES):
-    if role not in ('app', 'media'):
+    # Only the pair tool uses paired-app, after validating both archive
+    # identities. The single-volume CLI cannot choose that role.
+    if role not in ("app", "paired-app", "media"):
         raise ValueError
     parent = Path(target)
     if (sys.platform != "linux" or not parent.is_absolute()
@@ -82,8 +123,10 @@ def stage(archive, expected, target, with_inventory=False, *, role='app',
                     raise ValueError
                 # Product identity/schema and content validity are separately
                 # inspected on first startup. Refuse empty/snapshotless restores.
-                if not layout or (role == "app" and " state_entry=present " not in layout):
+                if not layout or (role != "media" and " state_entry=present " not in layout):
                     raise verifier.LayoutUnavailable
+                if role == "app":
+                    require_single_volume_folders(fd)
                 with verifier.open_parent("/", parent.parts[1:]) as again:
                     if not os.path.samestat(chosen, os.fstat(again)):
                         raise ValueError
@@ -113,6 +156,9 @@ def main(args):
         return 2
     try:
         result = stage(args[0], args[2].lower(), args[4])
+    except FolderPairRequired:
+        print("restore_stage_pair_required", file=sys.stderr)
+        return 1
     except (OSError, ValueError):
         print("restore_stage_refused", file=sys.stderr)
         return 1

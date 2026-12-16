@@ -28,6 +28,37 @@ def volume_observation(name, suffix, *, options=None, mountpoint=None, created="
 
 
 class RestoreVolume(TestCase):
+    def test_split_application_archive_refused_before_volume_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            staged = root / "staged"
+            for d in (source, staged):
+                d.mkdir(mode=0o700)
+            (source / "state.json").write_bytes(b"application only")
+            reg = source / "file-folders-enrolled-v1.json"
+            reg.write_bytes(json.dumps(dict(store="fixture", owner="fixture", epoch="fixture",
+                                            mediaRoot="/var/lib/happy-storage")).encode())
+            for f in source.iterdir():
+                f.chmod(0o600)
+            archive = root / "app.tgz"
+            subprocess.run(["tar", "--format=ustar", "-czf", str(archive), "-C", str(source), "."], check=True)
+            archive.chmod(0o600)
+            raw = archive.read_bytes()
+            def docker(argv, **_):
+                if argv[1:3] == ["image", "inspect"]:
+                    return CompletedProcess([], 0, ID + "|10001:10001")
+                if argv[1:3] == ["volume", "inspect"]:
+                    return CompletedProcess([], 1, "")
+                self.fail("single-volume restore wrote to Docker before refusing a split backup")
+            probe = mock.Mock(side_effect=docker)
+            with self.assertRaises(tool.stage_tool.FolderPairRequired):
+                tool.restore(str(archive), hashlib.sha256(raw).hexdigest(), staged, ID, run=probe)
+            self.assertEqual([c.args[0][1:3] for c in probe.call_args_list],
+                             [["image", "inspect"], ["volume", "inspect"]])
+            self.assertEqual(list(staged.iterdir()), [])
+            self.assertEqual(archive.read_bytes(), raw)
+
     def test_restores_only_new_volume_and_checks_exact_readback(self):
         fake=mock.Mock()
         fake.side_effect=[
