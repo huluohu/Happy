@@ -44,6 +44,7 @@ type ordinaryTCPConfig struct {
 	close          func() error
 	blocked        bool
 	checkAuthority func() bool
+	checkMaterial  func(ordinaryTCPService) bool
 }
 
 type ordinaryTCPConfigReview struct {
@@ -61,6 +62,10 @@ func validOrdinaryTCPLabel(s string) bool {
 
 func (c *ordinaryTCPConfig) authorityCurrent() bool {
 	return c.checkAuthority == nil || c.checkAuthority()
+}
+
+func (c *ordinaryTCPConfig) materialCurrent(service ordinaryTCPService) bool {
+	return c.checkMaterial == nil || c.checkMaterial(service)
 }
 
 // Version 1 is the original immutable provisioning format. Version 2
@@ -239,8 +244,12 @@ func (m *ordinaryTCPManager) ChangeConfig(ctx context.Context, req server.Ordina
 			return server.OrdinaryTCPConfigReceipt{}, errOrdinaryConfigConflict
 		}
 		g.ID = r.ID
+		state := "stopped"
+		if !c.materialCurrent(g) {
+			state = "revoked"
+		}
 		slots = append(slots, &ordinaryTCPSlot{service: g, view: server.OrdinaryTCPView{
-			ID: r.ID, Label: r.Label, RelayPort: g.RelayPort, TargetPort: g.TargetPort, State: "stopped", Revision: slotRevision,
+			ID: r.ID, Label: r.Label, RelayPort: g.RelayPort, TargetPort: g.TargetPort, State: state, Revision: slotRevision,
 		}})
 	}
 	body, err := json.Marshal(ordinaryTCPSelectionDisk{Version: 1, Authority: c.authority, Rows: candidate})

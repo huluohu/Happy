@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -141,11 +142,12 @@ func TestOrdinaryTCPActualStockOwnedHostStopsOnlyA(t *testing.T) {
 	if os.Getenv("HAPPY_OWNED_ORDINARY_TCP_LOOPBACK") != "1" {
 		t.Skip("explicit isolated stock ordinary TCP loopback approval required")
 	}
-	t.Run("legacy_profile", func(t *testing.T) { runOrdinaryTCPActualOwnerHost(t, false) })
-	t.Run("editable_profile", func(t *testing.T) { runOrdinaryTCPActualOwnerHost(t, true) })
+	t.Run("legacy_profile", func(t *testing.T) { runOrdinaryTCPActualOwnerHost(t, false, false) })
+	t.Run("editable_profile", func(t *testing.T) { runOrdinaryTCPActualOwnerHost(t, true, false) })
+	t.Run("pinned_pair_material_withdrawal", func(t *testing.T) { runOrdinaryTCPActualOwnerHost(t, true, true) })
 }
 
-func runOrdinaryTCPActualOwnerHost(t *testing.T, editing bool) {
+func runOrdinaryTCPActualOwnerHost(t *testing.T, editing, pinned bool) {
 	t.Helper()
 	frpc, frps := os.Getenv("HAPPY_OWNED_ORDINARY_TCP_FRPC"), os.Getenv("HAPPY_OWNED_ORDINARY_TCP_FRPS")
 	pinnedNamedHostBinary(t, frpc, hostFRPCSHA)
@@ -153,6 +155,9 @@ func runOrdinaryTCPActualOwnerHost(t *testing.T, editing bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	folder := t.TempDir()
+	if err := os.Chmod(folder, 0700); err != nil {
+		t.Fatal("cannot make the owned provisioning directory private")
+	}
 	listener := func() *net.TCPListener {
 		t.Helper()
 		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -285,67 +290,32 @@ transport.tls.force = true
 	}
 	openManager := func(data, manifest string, launch func(context.Context, ordinaryTCPService, io.Writer) error) *ordinaryTCPManager {
 		t.Helper()
-		raw, err := core.ReadFormalContainerProfileInput(manifest)
+		expected, err := json.Marshal(p)
 		if err != nil {
-			t.Fatal("v2 fixture authority unavailable")
+			t.Fatal("cannot bind fixture profile")
 		}
-		defer clear(raw)
-		got, err := parseOrdinaryTCPProfile(raw, nil)
+		digest := sha256.Sum256(expected)
+		read := func() (ordinaryTCPProfile, error) {
+			raw, err := core.ReadFormalContainerProfileInput(manifest)
+			if err != nil {
+				return ordinaryTCPProfile{}, err
+			}
+			defer clear(raw)
+			if pinned && sha256.Sum256(raw) != digest {
+				return ordinaryTCPProfile{}, errOrdinaryHostGrant
+			}
+			return parseOrdinaryTCPProfile(raw, nil)
+		}
+		got, err := read()
 		if err != nil || got.Version != 2 {
-			t.Fatal("v2 fixture authority rejected")
+			t.Fatal("v2 fixture authority rejected", err)
 		}
-		canonical, err := json.Marshal(got)
+		manager, ports, err := openVerifiedOrdinaryTCPManager(ctx, data, got, pinned, read, launch)
 		if err != nil {
-			t.Fatal("v2 fixture authority encoding failed")
+			t.Fatal("v2 fixture selection worker unavailable", err)
 		}
-		digest := sha256.Sum256(canonical)
-		authority := hex.EncodeToString(digest[:])
-		selectionStore, saved, err := core.OpenOrdinaryFRPSelectionStore(data)
-		if err != nil || selectionStore == nil {
-			t.Fatal("v2 fixture application store unavailable", err)
-		}
-		t.Cleanup(func() { _ = selectionStore.Close() })
-		rows, err := ordinaryTCPInitialSelections(got.Services, authority, saved)
-		if err != nil {
-			t.Fatal("v2 stored selections rejected", err)
-		}
-		edit, err := ordinaryTCPEditMode(got.Version, true, saved)
-		if err != nil || !edit {
-			t.Fatal("v2 fixture did not admit editing", err)
-		}
-		revision, err := ordinaryTCPRevision()
-		if err != nil {
-			t.Fatal(err)
-		}
-		config := &ordinaryTCPConfig{authority: authority, revision: revision, grants: got.Services, rows: rows, save: selectionStore.Save}
-		config.checkAuthority = func() bool {
-			current, e := core.ReadFormalContainerProfileInput(manifest)
-			if e != nil {
-				return false
-			}
-			defer clear(current)
-			p, e := parseOrdinaryTCPProfile(current, nil)
-			if e != nil {
-				return false
-			}
-			canonical, e := json.Marshal(p)
-			return e == nil && sha256.Sum256(canonical) == digest
-		}
-		selected := got
-		selected.Services = make([]ordinaryTCPService, 0, len(rows))
-		for _, row := range rows {
-			g, _ := config.grant(row.Grant)
-			g.ID = row.ID
-			selected.Services = append(selected.Services, g)
-		}
-		manager, err := newOrdinaryTCPManager(ctx, &selected, launch)
-		if err != nil {
-			t.Fatal(err)
-		}
-		manager.config = config
-		manager.config.close = selectionStore.Close
-		for i, row := range rows {
-			manager.slots[i].view.Label = row.Label
+		if !slices.Equal(ports, []int{control, aRelay, aTarget, bRelay, bTarget}) {
+			t.Fatal("a pair dropped its reserved ports")
 		}
 		return manager
 	}
@@ -380,7 +350,12 @@ transport.tls.force = true
 	origin := "https://" + managementAddr.String()
 	router := newNamedHTTPAttestedServerAt(t, origin)
 	router.ConfigureOrdinaryFRPTCP(m)
-	tlsHTTP.Config.Handler = router
+	var routerLock sync.Mutex // The restarted controller replaces the handler only between requests.
+	tlsHTTP.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routerLock.Lock()
+		defer routerLock.Unlock()
+		router.ServeHTTP(w, r)
+	})
 	tlsHTTP.StartTLS()
 	client := tlsHTTP.Client()
 	client.Timeout = 5 * time.Second
@@ -460,6 +435,20 @@ transport.tls.force = true
 		c.Plan, c.Confirm = plan.Plan, true
 		return c
 	}
+	if pinned {
+		configPath := apiPath + "/config"
+		var before server.OrdinaryTCPConfigView
+		call(http.MethodGet, configPath, nil, http.StatusOK, &before)
+		cmd := server.OrdinaryTCPConfigCommand{ID: "alpha", Grant: "alpha", Label: "Owned alpha", Action: "edit", Revision: before.Revision}
+		var review server.OrdinaryTCPConfigPlan
+		call(http.MethodPost, configPath+"/preview", cmd, http.StatusOK, &review)
+		cmd.Plan, cmd.Confirm = review.Plan, true
+		var saved server.OrdinaryTCPConfigReceipt
+		call(http.MethodPost, configPath, cmd, http.StatusOK, &saved)
+		if len(saved.View.Rows) != 2 || saved.Applied != review.Plan || view("alpha").Label != "Owned alpha" {
+			t.Fatal("exact A selection was not durably saved with B")
+		}
+	}
 	// The test HTTPS listener and authenticated control connection must already
 	// be allocated before making these distinct fixture ports available to stock frps.
 	_ = aPublic.Close()
@@ -519,6 +508,94 @@ transport.tls.force = true
 	}
 	a, b := fresh("alpha", aRelay, "old-a-before-stop"), fresh("beta", bRelay, "old-b-before-stop")
 	previousB := view("beta")
+	if pinned {
+		alpha := p.Services[0]
+		material, err := core.ReadFRPPeerMaterial(alpha.Credentials, false)
+		if err != nil {
+			t.Fatal("cannot hold exact owned A material before withdrawal")
+		}
+		defer clearVisitorMaterial(material)
+		tokenPath := filepath.Join(alpha.Credentials, "token")
+		if err := os.Remove(tokenPath); err != nil {
+			t.Fatal("cannot withdraw owned A material")
+		}
+		select {
+		case reason := <-workerExit["alpha"]:
+			if reason != "material_revoked" {
+				t.Fatal("A did not exit for its own withdrawn material", reason)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("A did not exit after withdrawal")
+		}
+		for until := time.Now().Add(700 * time.Millisecond); view("alpha").State != "revoked"; time.Sleep(20 * time.Millisecond) {
+			if !time.Now().Before(until) {
+				t.Fatal("owner cannot see A material withdrawal")
+			}
+		}
+		_ = a.SetReadDeadline(time.Now().Add(900 * time.Millisecond))
+		var one [1]byte
+		if n, err := a.Read(one[:]); n != 0 || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
+			t.Fatal("A's original stream did not close", n, err)
+		}
+		if err := exchange(b, "same-original-b-after-a-withdrawal"); err != nil || view("beta") != previousB {
+			t.Fatal("withdrawing A disturbed B", err)
+		}
+		_ = fresh("beta", bRelay, "new-b-after-a-withdrawal").Close()
+		call(http.MethodPost, apiPath+"/preview", server.OrdinaryTCPCommand{ID: "alpha", Revision: view("alpha").Revision, Action: "start"}, http.StatusConflict, nil)
+		if legacy, _, err := openVerifiedOrdinaryTCPManager(ctx, data, p, false, nil, launcher); !errors.Is(err, errOrdinaryTCPProfile) {
+			if legacy != nil {
+				legacy.close()
+			}
+			t.Fatal("legacy explicit profile no longer rejects incomplete material")
+		}
+		m.close()
+		select {
+		case <-workerExit["beta"]:
+		default:
+			t.Fatal("original B connector did not exit on full process close")
+		}
+		reopened := openManager(data, manifest, launcher)
+		defer reopened.close()
+		routerLock.Lock()
+		router.ConfigureOrdinaryFRPTCP(reopened)
+		routerLock.Unlock()
+		if a := view("alpha"); a.State != "revoked" || a.Label != "Owned alpha" || view("beta").State != "stopped" {
+			t.Fatal("restart did not isolate unavailable A from stopped B")
+		}
+		refused := func(port int) {
+			t.Helper()
+			for until := time.Now().Add(2 * time.Second); ; {
+				peer, err := net.DialTimeout("tcp4", address(port), 100*time.Millisecond)
+				if err != nil && errors.Is(err, syscall.ECONNREFUSED) {
+					return
+				}
+				if peer != nil {
+					_ = peer.Close()
+				}
+				if time.Now().After(until) {
+					t.Fatal("an unstarted pair accepted traffic or could not be observed")
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+		}
+		refused(aRelay)
+		refused(bRelay)
+		call(http.MethodPost, apiPath+"/preview", server.OrdinaryTCPCommand{ID: "alpha", Revision: view("alpha").Revision, Action: "start"}, http.StatusConflict, nil)
+		call(http.MethodPost, apiPath, prepare("beta", "start"), http.StatusOK, nil)
+		reopenedB := fresh("beta", bRelay, "explicit-b-after-restart")
+		refused(aRelay)
+
+		if err := os.WriteFile(tokenPath, material["token"], 0600); err != nil {
+			t.Fatal("cannot restore exact owned A material")
+		}
+		refused(aRelay)
+		call(http.MethodPost, apiPath, prepare("alpha", "start"), http.StatusOK, nil)
+		_ = fresh("alpha", aRelay, "explicit-a-after-own-material-recovery").Close()
+		if err := exchange(reopenedB, "same-reopened-b-after-explicit-a"); err != nil {
+			t.Fatal("explicit A restart disturbed B", err)
+		}
+		return
+	}
 	c := prepare("alpha", "stop")
 	wrong := c
 	wrong.ID, wrong.Revision = previousB.ID, previousB.Revision

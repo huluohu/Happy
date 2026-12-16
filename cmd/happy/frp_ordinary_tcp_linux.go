@@ -189,7 +189,18 @@ func (m *ordinaryTCPManager) eligible(ctx context.Context, c server.OrdinaryTCPC
 		if s.service.ID != c.ID || s.view.Revision != c.Revision || s.observing {
 			continue
 		}
-		if (c.Action == "start" && s.run == nil && !s.stopPending && (m.config == nil || !m.config.blocked && m.config.authorityCurrent())) || (c.Action == "stop" && s.run != nil && s.view.State != "stopping") {
+		if c.Action == "stop" && s.run != nil && s.view.State != "stopping" {
+			return s
+		}
+		if c.Action == "start" && s.run == nil && !s.stopPending && (m.config == nil || !m.config.blocked && m.config.authorityCurrent()) {
+			if m.config != nil && !m.config.materialCurrent(s.service) {
+				s.review = nil
+				if s.view.State != "revoked" {
+					s.view.State = "revoked"
+					s.view.Revision, _ = ordinaryTCPRevision()
+				}
+				return nil
+			}
 			return s
 		}
 	}
@@ -412,18 +423,42 @@ func configureBoundOrdinaryFRPTCP(ctx context.Context, h *server.Server, data, m
 	if digest == "" || (host != nil && digest != host.BinarySHA) || !trustedFRPVisitorBinary(binary, digest) {
 		return nil, nil, errors.New("frp_ordinary_binary_unavailable")
 	}
-	// Require separate canonical, readable private provisioning roots before
-	// publishing any controls. The running child still watches its own inputs.
-	ports := []int{p.ControlPort}
-	for _, svc := range p.Services {
-		canonical, err := filepath.EvalSymlinks(svc.Credentials)
-		if err != nil || canonical != svc.Credentials {
-			return nil, nil, errOrdinaryTCPProfile
+	pinned := host != nil
+	m, ports, err := openVerifiedOrdinaryTCPManager(ctx, data, p, pinned, read, func(ctx context.Context, svc ordinaryTCPService, out io.Writer) error {
+		if managedFRPPackageDigest(binary) != digest || !trustedFRPVisitorBinary(binary, digest) {
+			return errors.New("frp_ordinary_binary_unavailable")
 		}
-		materials, err := core.ReadFRPPeerMaterial(svc.Credentials, false)
-		clearVisitorMaterial(materials)
-		if err != nil {
-			return nil, nil, errOrdinaryTCPProfile
+		return runOrdinaryTCPChild(ctx, p, svc, binary, digest, out)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	h.ConfigureOrdinaryFRPTCP(m)
+	return m.close, ports, nil
+}
+
+func ordinaryTCPMaterialAvailable(svc ordinaryTCPService, verifyPair bool) bool {
+	canonical, err := filepath.EvalSymlinks(svc.Credentials)
+	if err != nil || canonical != svc.Credentials {
+		return false
+	}
+	materials, err := core.ReadFRPPeerMaterial(svc.Credentials, false)
+	defer clearVisitorMaterial(materials)
+	return err == nil && (!verifyPair || validateFRPPeerMaterial(frpPeer{role: "connector", mode: "tcp"}, materials, time.Now()) == nil)
+}
+
+// Only the root-approved caller may retain other exact pairings after a
+// private credential fails. The complete pinned profile and port reservations
+// are unchanged. No selected worker is started by loading persisted choices.
+func openVerifiedOrdinaryTCPManager(ctx context.Context, data string, p ordinaryTCPProfile, pinned bool, read func() (ordinaryTCPProfile, error), launch func(context.Context, ordinaryTCPService, io.Writer) error) (*ordinaryTCPManager, []int, error) {
+	ports := []int{p.ControlPort}
+	revoked := map[string]bool{}
+	for _, svc := range p.Services {
+		if !ordinaryTCPMaterialAvailable(svc, pinned) {
+			if !pinned {
+				return nil, nil, errOrdinaryTCPProfile
+			}
+			revoked[svc.Credentials] = true
 		}
 		ports = append(ports, svc.RelayPort, svc.TargetPort)
 	}
@@ -460,6 +495,12 @@ func configureBoundOrdinaryFRPTCP(ctx context.Context, h *server.Server, data, m
 	if store != nil {
 		configuration.close = store.Close
 	}
+	if pinned {
+		if !editable {
+			return nil, nil, errOrdinaryTCPProfile
+		}
+		configuration.checkMaterial = func(svc ordinaryTCPService) bool { return ordinaryTCPMaterialAvailable(svc, true) }
+	}
 	if editable {
 		configuration.save = store.Save
 		configuration.checkAuthority = func() bool {
@@ -479,23 +520,30 @@ func configureBoundOrdinaryFRPTCP(ctx context.Context, h *server.Server, data, m
 		selected.Services = append(selected.Services, service)
 	}
 	m, err := newOrdinaryTCPManager(ctx, &selected, func(ctx context.Context, svc ordinaryTCPService, out io.Writer) error {
-		if host != nil && !configuration.authorityCurrent() {
+		if pinned && !configuration.authorityCurrent() {
 			return errOrdinaryHostGrant
 		}
-		if managedFRPPackageDigest(binary) != digest || !trustedFRPVisitorBinary(binary, digest) {
-			return errors.New("frp_ordinary_binary_unavailable")
+		if !configuration.materialCurrent(svc) {
+			return errFRPPeerMaterialRevoked
 		}
-		return runOrdinaryTCPChild(ctx, p, svc, binary, digest, out)
+		return launch(ctx, svc, out)
 	})
 	if err != nil {
 		return nil, nil, err
 	}
+	// Do not publish even stopped selections from a replaced global pin.
+	if pinned && !configuration.authorityCurrent() {
+		return nil, nil, errOrdinaryHostGrant
+	}
 	m.observe = observeOrdinaryTCPRefusal
 	m.config = configuration
 	for i, row := range rows {
-		m.slots[i].view.Label = row.Label
+		slot := m.slots[i]
+		slot.view.Label = row.Label
+		if revoked[slot.service.Credentials] {
+			slot.view.State = "revoked"
+		}
 	}
-	h.ConfigureOrdinaryFRPTCP(m)
 	accepted = true
-	return m.close, ports, nil
+	return m, ports, nil
 }
