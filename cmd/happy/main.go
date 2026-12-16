@@ -542,6 +542,7 @@ func run() error {
 	managementTLSInput := flag.String("management-tls-input", "", "owner-private TLS JSON file; never key bytes in arguments")
 	frpPeerStatusDir := flag.String("frp-peer-status-dir", "", "opt-in same-host read-only STCP role status directory for enrolled Linux HTTPS management")
 	frpNativeLocalPath := flag.String("frp-native-local-profile", "", "owner-private profile for the native signed loopback FRP supervisor")
+	ordinaryFRPProfile := flag.String("frp-ordinary-profile", "", "owner-private Linux profile for separate ordinary TCP FRP children on one local relay")
 	smbNativeProfile := flag.String("smb-native-profile", "", "owner-private profile for native localhost-only signed read-only SMB")
 	smbNativePin := flag.String("smb-native-profile-sha256", "", "optional lowercase SHA256 of the reviewed native SMB profile bytes")
 	mcpExternalTool := flag.String("mcp-external-approved-tool", "", "one explicitly enrolled zero-argument tool for HTTPS external MCP, optional")
@@ -658,7 +659,7 @@ func run() error {
 	passkeyRequested, identityRequested, tlsRequested, terminalRequested, deviceRequested, cloudflaredRequested := false, false, false, false, false, false
 	dockerRequested, dockerContainerRequested, davRequested, davFixedRequested := false, false, false, false
 	davCredentialRequested, davCredentialDirRequested, mcpExternalRequested, mcpExternalToolRequested, smbNativeRequested, acmeNativeRecoveryRequested, frpNativeRequested := false, false, false, false, false, false, false
-	dns01RenewalRequested := false
+	dns01RenewalRequested, ordinaryFRPRequested := false, false
 	davWriterRequested, davCreateRequested, davRenameRequested, davDeleteRequested, davRecoveryRequested := false, false, false, false, false
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
@@ -666,6 +667,8 @@ func run() error {
 			cloudflaredRequested = true
 		case "frp-native-local-profile":
 			frpNativeRequested = true
+		case "frp-ordinary-profile":
+			ordinaryFRPRequested = true
 		case "smb-native-profile":
 			smbNativeRequested = true
 		case "management-acme-renew-dns01":
@@ -790,7 +793,7 @@ func run() error {
 	if tlsRequested && identityRequested {
 		return fmt.Errorf("management_tls_lifecycle_conflict")
 	}
-	inspectionRequested, inspectionConflict, rcloneRequested := false, acmeStartup.frontend != "" || tlsRequested || terminalRequested || cloudflaredRequested || dockerRequested || davRequested || mcpExternalRequested || mcpExternalToolRequested || smbNativeRequested || frpNativeRequested, false
+	inspectionRequested, inspectionConflict, rcloneRequested := false, acmeStartup.frontend != "" || tlsRequested || terminalRequested || cloudflaredRequested || dockerRequested || davRequested || mcpExternalRequested || mcpExternalToolRequested || smbNativeRequested || frpNativeRequested || ordinaryFRPRequested, false
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "recovery-inspect":
@@ -872,6 +875,10 @@ func run() error {
 		}
 		smbProfile, smbStartup = selected, approval
 		defer smbStartup.Close()
+	}
+	if ordinaryFRPRequested && (runtime.GOOS != "linux" || *ordinaryFRPProfile == "" || frpNativeRequested || identityRequested || flag.NArg() != 0 ||
+		*managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested || *containerBind != "" || *managementNetwork != "" || !validManagementAddress(*listen)) {
+		return fmt.Errorf("frp_ordinary_requires_linux_owner_https")
 	}
 	var frpNativeProfile core.NativeFRPLocalProfile
 	if frpNativeRequested {
@@ -1406,6 +1413,9 @@ func run() error {
 	}
 	defer closeOwnerSTCP()
 
+	if ordinaryFRPRequested && (managementTLS == nil || g.AuthenticationMode() != "local-account" || admission != nil || !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork)) {
+		return fmt.Errorf("frp_ordinary_requires_linux_owner_https")
+	}
 	if managementTLS != nil && g.AuthenticationMode() == "local-account" &&
 		(admission != nil || mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork)) {
 		_, textPort, _ := net.SplitHostPort(l.Addr().String())
@@ -1422,6 +1432,16 @@ func run() error {
 			if p, e := strconv.Atoi(raw); e == nil {
 				named.reserveHTTP01(p)
 			}
+		}
+		if ordinaryFRPRequested {
+			reserved := append([]int{port}, named.reserved...)
+			closeOrdinary, ports, e := configureOrdinaryFRPTCP(ctx, h, *ordinaryFRPProfile, reserved)
+			if e != nil {
+				return e
+			}
+			defer closeOrdinary()
+			named.ordinary = ports
+			named.reserved = append(named.reserved, ports...)
 		}
 		closeVisitor := configureManagedFRPVisitor(ctx, h, *data, port, named)
 		defer closeVisitor()

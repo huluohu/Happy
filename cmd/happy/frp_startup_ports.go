@@ -3,6 +3,7 @@ package main
 type frpNamedStartupOptions struct {
 	enabled  bool
 	reserved []int
+	ordinary []int
 	http01   frpHTTP01Port
 }
 
