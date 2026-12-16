@@ -15,13 +15,22 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 app = runpy.run_path(str(ROOT / "docker/install-hub.py"))
+ID = "sha256:" + "b" * 64
+IDS = {"amd64": ID, "arm64": "sha256:" + "e" * 64}
+MANIFEST_TYPE = "application/vnd.oci.image.manifest.v1+json"
+CONFIG_TYPE = "application/vnd.oci.image.config.v1+json"
+CHILDREN = {arch: json.dumps({"schemaVersion": 2, "mediaType": MANIFEST_TYPE, "layers": [],
+                             "config": {"mediaType": CONFIG_TYPE, "size": 88, "digest": pin}}).encode()
+            for arch, pin in IDS.items()}
 INDEX = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
-         "manifests": [{"mediaType": "application/vnd.oci.image.manifest.v1+json", "size": 42,
-                        "platform": {"os": "linux", "architecture": arch}, "digest": "sha256:" + c*64}
-                       for arch, c in (("amd64", "c"), ("arm64", "d"))]}
+         "manifests": [{"mediaType": MANIFEST_TYPE, "size": len(raw),
+                        "platform": {"os": "linux", "architecture": arch},
+                        "digest": "sha256:" + hashlib.sha256(raw).hexdigest()}
+                       for arch, raw in CHILDREN.items()]}
 PAYLOAD = json.dumps(INDEX).encode()
 IMAGE = "docker.io/example/happy@sha256:" + hashlib.sha256(PAYLOAD).hexdigest()
-ID = "sha256:" + "b" * 64
+CHILD_REFS = {row["platform"]["architecture"]: IMAGE.split("@", 1)[0] + "@" + row["digest"]
+              for row in INDEX["manifests"]}
 LOCAL = "unix:///var/run/docker.sock"
 CID = "a" * 64
 LIVE_FAULTS = ("bootstrap", "recovery", "unknown", "restart", "swapped", "new-generation",
@@ -61,6 +70,72 @@ class Hub(unittest.TestCase):
             raw = json.dumps(wrong).encode()
             with self.assertRaises(ValueError):
                 verify(raw, "sha256:" + hashlib.sha256(raw).hexdigest())
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_apply_checks_selected_manifest_and_image_id_before_any_container(self):
+        docker = ["docker", "--host", LOCAL]
+        for arch in IDS:
+            for fault in ("other-child", "unapproved-config", "wrong-containerd-descriptor", "containerd-approved"):
+                with self.subTest(arch=arch, fault=fault):
+                    seen = []
+
+                    def execute(argv, env, timeout):
+                        self.assertEqual(argv[:3], docker)
+                        operation = argv[3:]
+                        if operation[:2] in (["network", "ls"], ["volume", "ls"]):
+                            return b""
+                        if operation[-3:] == ["config", "--format", "json"]:
+                            return b"{}"
+                        if operation[:1] == ["buildx"]:
+                            if operation[-1] == IMAGE:
+                                seen.append("index")
+                                return PAYLOAD
+                            self.assertEqual(operation[-1], CHILD_REFS[arch])
+                            seen.append("selected-child")
+                            other = "arm64" if arch == "amd64" else "amd64"
+                            return CHILDREN[other if fault == "other-child" else arch]
+                        if operation[:2] == ["image", "pull"]:
+                            self.assertEqual(operation[2:], ["--platform", "linux/" + arch, IMAGE])
+                            seen.append("pull")
+                            return b""
+                        if operation[:2] == ["image", "inspect"]:
+                            seen.append("inspect")
+                            self.assertEqual(operation[3], app["INSTALL_FIELDS"])
+                            index = IMAGE.split("@", 1)[1]
+                            modern = fault in ("wrong-containerd-descriptor", "containerd-approved")
+                            descriptor = {"digest": index, "mediaType": INDEX["mediaType"],
+                                          "size": len(PAYLOAD) + (fault == "wrong-containerd-descriptor")}
+                            return json.dumps([index if modern else "sha256:" + "f" * 64, [IMAGE],
+                                               "10001:10001", "linux", arch, ["/usr/local/bin/happy"],
+                                               "https://github.com/huluohu/Happy", "v1.2.3", "c" * 40,
+                                               descriptor if modern else None]).encode()
+                        if operation[:1] == ["run"] and fault == "containerd-approved":
+                            seen.append("admitted")
+                            raise ValueError("test halts at first container boundary")
+                        self.fail(("unexpected mutation before image proof", operation))
+
+                    with patch.dict(app["install"].__globals__, {"empty_media": lambda *_: None,
+                                                                 "check_management_port": lambda *_: None,
+                                                                 "render": lambda *_: None,
+                                                                 "private_file": lambda *_: b"fixture"}), \
+                            patch.dict(app["storage"], {"docker_connection": lambda _: (docker, {})}), \
+                            patch.dict(app["fresh"], {"verify": lambda *_a, **_kw: LOCAL}), \
+                            patch.dict(app["ca"], {"inputs": lambda *_: "a" * 64 + " " + "b" * 64}), \
+                            patch.object(Path, "read_text", return_value="owned fixture"), \
+                            patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                            patch("subprocess.run") as spawn, self.assertRaisesRegex(
+                                ValueError, {"other-child": "platform_manifest_digest_mismatch",
+                                             "unapproved-config": "pulled_image_config_not_approved",
+                                             "wrong-containerd-descriptor": "pulled_image_target_not_approved",
+                                             "containerd-approved": "test halts at first container boundary"}[fault]):
+                        app["install"](IMAGE, arch, PROJECT, MEDIA, "v1.2.3", Path("/private"), True, execute)
+                    spawn.assert_not_called()
+                    expected = ["index", "selected-child"]
+                    if fault != "other-child":
+                        expected += ["pull", "inspect"]
+                    if fault == "containerd-approved":
+                        expected.append("admitted")
+                    self.assertEqual(seen, expected)
 
     def test_empty_directory_checked_without_creating_anything(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,8 +177,12 @@ class Hub(unittest.TestCase):
                 if operation[-3:] == ["config", "--format", "json"]:
                     return b"{}"
                 if operation[:1] == ["buildx"]:
-                    seen.append("read-index")
-                    return PAYLOAD
+                    if operation[-1] == IMAGE:
+                        seen.append("read-index")
+                        return PAYLOAD
+                    self.assertEqual(operation[-1], CHILD_REFS["amd64"])
+                    seen.append("read-child")
+                    return CHILDREN["amd64"]
                 self.fail(("unexpected Docker action before port admission", operation))
 
             docker = ["docker", "--host", LOCAL]
@@ -119,7 +198,7 @@ class Hub(unittest.TestCase):
                         patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
                         self.assertRaisesRegex(ValueError, "management port unavailable"):
                     app["install"](IMAGE, "amd64", PROJECT, MEDIA, "v1.2.3", Path("/private"), apply, execute)
-                self.assertEqual(seen, ["read-index"] if second_check else [])
+                self.assertEqual(seen, ["read-index", "read-child"] if second_check else [])
                 self.assertEqual(probes, 2 if second_check else 1)
 
     @patch.dict(os.environ, {}, clear=True)
@@ -144,6 +223,21 @@ class Hub(unittest.TestCase):
             app["install"](IMAGE, "amd64", PROJECT, MEDIA, "v1.2.3", Path("/private"), False,
                            execute, check_owner_status=True)
         self.assertEqual(len(calls), 1)
+
+    def test_applying_classic_and_containerd_use_their_own_approved_identity(self):
+        check = app["loaded_for_install"]
+        idx = IMAGE.split("@", 1)[1]
+        desc = {"digest": idx, "mediaType": INDEX["mediaType"], "size": len(PAYLOAD)}
+        for arch, pin in IDS.items():
+            invariant = [[IMAGE], "10001:10001", "linux", arch, ["/usr/local/bin/happy"],
+                         "https://github.com/huluohu/Happy", "v1.2.3", "c" * 40]
+            for image, descriptor in ((pin, None), (idx, desc)):
+                raw = json.dumps([image] + invariant + [descriptor]).encode()
+                self.assertEqual(check(raw, IMAGE, arch, "v1.2.3", pin, len(PAYLOAD)), image)
+            for image, descriptor in ((idx, None), (idx, dict(desc, digest=pin)), (pin, desc)):
+                with self.subTest(arch=arch, image=image, descriptor=descriptor), self.assertRaises(ValueError):
+                    raw = json.dumps([image] + invariant + [descriptor]).encode()
+                    check(raw, IMAGE, arch, "v1.2.3", pin, len(PAYLOAD))
 
     def test_image_binding(self):
         row = [ID, [IMAGE[10:]], "10001:10001", "linux", "amd64", ["/usr/local/bin/happy"],
@@ -223,6 +317,7 @@ class Hub(unittest.TestCase):
                     self.run_flow(arch, raw, settings, "unknown", Path(tmp), recover=fault)
 
     def run_flow(self, arch, raw, settings, fault, private, *, recover=None):
+        image_id = IDS[arch]
         checking = False
         events = []
         run_flags = set()
@@ -242,7 +337,7 @@ class Hub(unittest.TestCase):
                                Destination="/var/lib/happy", RW=True),
                           dict(Type="bind", Source=MEDIA, Destination="/var/lib/happy-storage", RW=True, Propagation="rprivate")]
                 restarted = fault == "restart" and "status" in events
-                return wire(dict(Id=CID, Image=ID, RestartCount=int(restarted), Config=cfg, Mounts=mounts,
+                return wire(dict(Id=CID, Image=image_id, RestartCount=int(restarted), Config=cfg, Mounts=mounts,
                     State=dict(Status="running", Running=True, Restarting=False, StartedAt="2026-01-02T00:00:00Z",
                                Pid=12, Health={"Status":"healthy"}),
                     HostConfig=dict(Privileged=False, ReadonlyRootfs=True, PortBindings=ports),
@@ -300,19 +395,25 @@ class Hub(unittest.TestCase):
                           "2026-01-01T00:00:01Z" if changed else "2026-01-01T00:00:00Z"]
                 return " ".join(map(json.dumps, fields)).encode()
             if op[0] == "buildx":
-                self.assertEqual(op[1:], ["--builder", "default", "imagetools", "inspect", "--raw", IMAGE])
-                return b"{}" if fault == "manifest" else PAYLOAD
+                self.assertEqual(op[1:-1], ["--builder", "default", "imagetools", "inspect", "--raw"])
+                if op[-1] == IMAGE:
+                    return b"{}" if fault == "manifest" else PAYLOAD
+                self.assertEqual(op[-1], CHILD_REFS[arch])
+                return CHILDREN[arch]
             if op[:2] == ["image", "pull"]:
                 self.assertEqual(op[2:], ["--platform", "linux/" + arch, IMAGE])
                 events.append("pull")
                 return b""
             if op[:2] == ["image", "inspect"]:
-                base = [ID, "10001:10001", "linux", arch, ["/usr/local/bin/happy"]]
-                if op[-1] == ID:
+                base = [image_id, "10001:10001", "linux", arch, ["/usr/local/bin/happy"]]
+                if op[-1] == image_id:
                     return json.dumps(base).encode()
                 self.assertEqual(op[-1], IMAGE)
                 base.insert(1, [] if fault == "wrong-index" else [IMAGE])
-                return json.dumps(base + ["https://github.com/huluohu/Happy", "v1.2.3", "c"*40]).encode()
+                record = base + ["https://github.com/huluohu/Happy", "v1.2.3", "c"*40]
+                if op[3] == app["INSTALL_FIELDS"]:
+                    record.append(None)
+                return json.dumps(record).encode()
             if op[0] == "run":
                 self.assertIn("type=bind,src=" + MEDIA + ",dst=/var/lib/happy-storage,readonly", op)
                 self.assertEqual(op[op.index("--pull")+1], "never")

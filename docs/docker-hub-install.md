@@ -26,7 +26,7 @@ install_happy=(python3 -IB docker/install-hub.py --project happy-home
 "${install_happy[@]}" --private-dir /your/private --apply
 ```
 
-按提示输入管理员账号、显示名、密码和完整确认编号。密码只在本机隐藏输入。成功后用信任上述 CA 的浏览器打开 <https://localhost:16666> 登录。文件盘已挂载；如需启用文件夹库，另按[文件夹库登记说明](files/owned-folders.md)办理。
+安装会核对该发布索引中选定架构的清单；拉取后确认本机镜像是该清单固定的配置摘要（经典存储），或是同一已核准索引且系统与架构一致（containerd 存储），才在镜像内核对文件盘、导入配置和首次建户。核对失败时不进入这些步骤。按提示输入管理员账号、显示名、密码和完整确认编号。密码只在本机隐藏输入。成功后用信任上述 CA 的浏览器打开 <https://localhost:16666> 登录。文件盘已挂载；如需启用文件夹库，另按[文件夹库登记说明](files/owned-folders.md)办理。
 
 此入口只用 `docker-compose.yml` 和 `docker-compose.hub.yml`，不改默认配置。保留项目名、索引引用、架构、路径和私有目录内的安装回执。如果建户和启动后终端断开或未显示完成，但私有目录保留着原安装回执，在同一台主机用原参数只读核对：
 

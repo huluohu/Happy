@@ -2,6 +2,7 @@
 """Preview a fresh split-storage install; --apply pulls one approved Docker Hub index and enrolls the first owner."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,8 @@ FIELDS = ('[{{json .Id}},{{json .RepoDigests}},{{json .Config.User}},{{json .Os}
           '{{json (index .Config.Labels "org.opencontainers.image.source")}},'
           '{{json (index .Config.Labels "org.opencontainers.image.version")}},'
           '{{json (index .Config.Labels "org.opencontainers.image.revision")}}]')
+# The optional OCI target descriptor is absent on classic Engine stores.
+INSTALL_FIELDS = FIELDS[:-1] + ',{{json (index . "Descriptor")}}]'
 EMPTY = r"""
 set -eu
 root=/var/lib/happy-storage
@@ -96,8 +99,22 @@ def verify_index(raw, digest):
         need(row["mediaType"] == "application/vnd.oci.image.manifest.v1+json" and row["platform"]["os"] == "linux"
              and arch in ("amd64", "arm64") and storage["PAIR"].IMAGES.fullmatch(row["digest"])
              and type(row["size"]) is int and 0 < row["size"] <= 4 << 20, "unexpected_platform")
-        platforms[arch] = row["digest"]
-    need(len(set(platforms.values())) == 2, "missing_platform")
+        platforms[arch] = row
+    need(len({row["digest"] for row in platforms.values()}) == 2, "missing_platform")
+    return platforms
+
+
+def verify_child_manifest(raw, descriptor, index):
+    need(len(raw) == descriptor["size"] and "sha256:" + hashlib.sha256(raw).hexdigest() == descriptor["digest"],
+         "platform_manifest_digest_mismatch")
+    manifest = storage["PAIR"].read_json(raw)
+    config = manifest["config"]
+    need(manifest["schemaVersion"] == 2 and manifest["mediaType"] == descriptor["mediaType"]
+         and config["mediaType"] == "application/vnd.oci.image.config.v1+json"
+         and storage["PAIR"].IMAGES.fullmatch(config["digest"])
+         and config["digest"] not in (index, descriptor["digest"])
+         and type(config["size"]) is int and 0 < config["size"] <= 4 << 20, "unexpected_platform_config")
+    return config["digest"]
 
 
 def loaded(raw, reference, arch, version):
@@ -107,6 +124,27 @@ def loaded(raw, reference, arch, version):
          and (user, system, actual, entry) == ("10001:10001", "linux", arch, ["/usr/local/bin/happy"])
          and source == "https://github.com/huluohu/Happy" and tag == version
          and re.fullmatch("[0-9a-f]{40}", revision), "unexpected_image")
+    return image
+
+
+def loaded_for_install(raw, reference, arch, version, config, index_bytes):
+    row = storage["PAIR"].read_json(raw)
+    need(isinstance(row, list) and len(row) == 10, "unexpected_image")
+    image = loaded(json.dumps(row[:-1], allow_nan=False).encode(), reference, arch, version)
+    descriptor = row[-1]
+    if descriptor is None:
+        need(image == config, "pulled_image_config_not_approved")
+    else:
+        # Engine 28 containerd stores report the target index as Id and
+        # derive OS/arch/config from the inspected platform. Our index has
+        # exactly one Linux descriptor for that arch. Classic stores use
+        # the config digest as Id. Do not rely on the image-list DISPLAY ID.
+        index = reference.split("@", 1)[1]
+        need(image == index and isinstance(descriptor, dict)
+             and descriptor.get("digest") == index
+             and descriptor.get("mediaType") == "application/vnd.oci.image.index.v1+json"
+             and type(descriptor.get("size")) is int and descriptor["size"] == index_bytes
+             and "platform" not in descriptor, "pulled_image_target_not_approved")
     return image
 
 
@@ -135,6 +173,7 @@ def install(reference, arch, project, media, version, private, apply, execute=st
     env.update(settings)
     index = reference.split("@")[1]
     key = index[7:]
+    approved_image = None
 
     def call(*args, timeout=15):
         return execute([*docker, *args], env, timeout)
@@ -157,7 +196,10 @@ def install(reference, arch, project, media, version, private, apply, execute=st
         return storage["PAIR"].read_json(raw)
 
     def inspect():
-        return loaded(call("image", "inspect", "--format", FIELDS, reference), reference, arch, version)
+        if approved_image is None:
+            return loaded(call("image", "inspect", "--format", FIELDS, reference), reference, arch, version)
+        return loaded_for_install(call("image", "inspect", "--format", INSTALL_FIELDS, reference),
+                                  reference, arch, version, *approved_image)
 
     def verify_service(expected, phase, proof, image):
         need(model() == expected and inspect() == image, "service_changed")
@@ -238,8 +280,13 @@ def install(reference, arch, project, media, version, private, apply, execute=st
     checker = (ROOT / "docker/inspect-initial-tls.sh").read_text()
     receiver = (ROOT / "docker/receive-private-file.sh").read_text()
     need(guard("probe", "") == plan, "plan_changed")
-    verify_index(call("buildx", "--builder", "default", "imagetools", "inspect", "--raw", reference,
-                      timeout=120), index)
+    def inspect_manifest(ref):
+        return call("buildx", "--builder", "default", "imagetools", "inspect", "--raw", ref, timeout=120)
+
+    raw_index = inspect_manifest(reference)
+    descriptor = verify_index(raw_index, index)[arch]
+    child = reference.split("@", 1)[0] + "@" + descriptor["digest"]
+    approved_image = (verify_child_manifest(inspect_manifest(child), descriptor, index), len(raw_index))
     unused()
     need(guard("probe", "") == plan, "plan_changed")
     check_management_port()
