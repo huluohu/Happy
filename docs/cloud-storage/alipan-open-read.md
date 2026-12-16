@@ -21,6 +21,8 @@
 
 接口依据：[官方 SDK（授权与文件接口）](https://github.com/alibaba/aliyunpan-ios-sdk/tree/main/Sources/AliyunpanSDK/AliyunpanScope)。
 
+浏览目录时，Happy 页面在 `GET /api/cloud-storage/alipan-open/list` 同时附上原目录 `X-Happy-Alipan-Folder` 和原授权标识 `X-Happy-Alipan-Read-Revision`。标识已更换时拒绝该请求，不用新授权查询；不带这两个请求头的旧接口客户端仍是读取当前授权。
+
 断开连接时，向 `/api/cloud-storage/alipan-open/disconnect` 提交原连接状态中的 `folder` 和 `revision`（取自 `officialAlipanReadRevision`）。旧页面缺少标识、目录或授权已变、仍在等待授权时均返回 HTTP 412，不会中断另一个页面的新授权。未收到回执时只查询 Happy 的连接状态，不要重发；若显示等待授权，请回到原授权页面完成操作，或等请求过期后重新检查。
 
 **保存到 Happy：** 旧接口 `POST /api/cloud-storage/alipan-open/import` 无法核对原授权及目标文件库，现返回 HTTP 412（`alipan_import_review_changed`）。请刷新页面，重新选择文件和目录，再确认保存。接口客户端须先以原文件 `selected`、原授权 `review`（`folder` 和 `revision`）和目标目录 `parent` 请求 `import-target`，再把原 `selected`、`review`、返回的 `target` 和对应的 `destination` 连同 `confirm: true` 提交到 `import-reviewed`。若未收到回执，使用原参数（不含 `confirm`）请求 `import-observe`，只核对本地候选文件，不要重发保存请求。

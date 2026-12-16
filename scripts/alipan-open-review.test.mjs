@@ -971,7 +971,7 @@ for(const mode of ["ok","lost","malformed","wrong-url","redirect","accepted","re
  });
 }
 
-for(const mode of ["current","renewed","expired","pending","unreadable","stale-read","retired","wrong-url","wrong-folder","status-extra","before-lost","late-before","late-after","detached","list-202","list-redirect","list-foreign"]){
+for(const mode of ["current","renewed","between-replacement","expired","pending","unreadable","stale-read","retired","wrong-url","wrong-folder","status-extra","before-lost","late-before","late-after","detached","list-202","list-redirect","list-foreign"]){
   test("Alipan list presentation: "+mode,async()=>{
     const root=new Element("main"),body=new Element("body"),notice=new Element("p");
     body.append(root);body.append(notice);
@@ -981,7 +981,7 @@ for(const mode of ["current","renewed","expired","pending","unreadable","stale-r
     const auth={...idle,connected:true,authorized:true,officialAlipanReadRevision:revision};
     const prefix="/api/cloud-storage/alipan-open/",calls=[];
     const row={name:"approved.txt",id:"blob",kind:"binary",bytes:4,version:"ali-v1."+"a".repeat(64)};
-    let now=auth,lists=0,reads=0;
+    let now=auth,lists=0,reads=0,replacementQueries=0;
     const fetch=async(url,init)=>{
       const reply=value=>({ok:true,status:200,url:origin+url,redirected:false,json:async()=>structuredClone(value)});
       if(url==="/api/state")return reply({sessionStamp:"owned"});
@@ -995,10 +995,19 @@ for(const mode of ["current","renewed","expired","pending","unreadable","stale-r
         if(mode==="status-extra"&&lists)return reply({...now,unknown:true});
         if(lists&&mode==="unreadable")throw Error("lost status");
         if(lists&&mode==="wrong-url")return {...reply(now),url:origin+"/different"};
-        return reply(now);
+        const observed=reply(now);
+        if(mode==="between-replacement"&&reads===2)now={...auth,officialAlipanReadRevision:"b".repeat(64)};
+        return observed;
       }
       if(action!=="list")throw Error("unexpected");
       lists++;
+      if(mode==="between-replacement"){
+        if(init.headers["X-Happy-Alipan-Folder"]===auth.folder&&
+           init.headers["X-Happy-Alipan-Read-Revision"]===auth.officialAlipanReadRevision){
+          return {...reply({code:"cloud_storage_operation_refused"}),ok:false,status:409};
+        }
+        replacementQueries++;
+      }
       if(mode==="detached")pane().remove();
       if(mode==="stale-read")now={...auth,officialAlipanReadRevision:"b".repeat(64)};
       if(mode==="expired")now=idle;
@@ -1020,6 +1029,7 @@ for(const mode of ["current","renewed","expired","pending","unreadable","stale-r
     const panel=pane();
     await button("browse").click();
     if(mode==="detached"){assert.ok(!panel.all().some(n=>n.textContent===row.name));return;}
+    if(mode==="between-replacement")assert.equal(replacementQueries,0,"old browse reached the replacement authorization");
     const show=["current","retired","late-before","late-after"].includes(mode);
     assert.equal(pane().all().some(n=>n.textContent===row.name),show);
     assert.ok(!pane().all().some(n=>n.textContent==="obsolete.txt"));

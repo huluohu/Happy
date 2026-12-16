@@ -253,6 +253,30 @@ func (c *BrowserConnection) BindAlipanImport(owner string, review AlipanImportRe
 	return r, nil
 }
 
+// List binds the approved one-level roster to the exact reader selected by
+// the page, including when another tab reauthorizes before dispatch.
+func (r *ReviewedAlipanImport) List(ctx context.Context) (Catalog, error) {
+	if r == nil || r.c == nil {
+		return Catalog{}, ErrInvalid
+	}
+	var out Catalog
+	err := r.c.run(ctx, r.owner, func(call context.Context, reader BinaryReader) error {
+		r.c.mu.Lock()
+		same := r.currentLocked() && r.lease.reader == reader
+		r.c.mu.Unlock()
+		if !same {
+			return ErrAlipanReviewChanged
+		}
+		var e error
+		out, e = reader.List(call)
+		return e
+	})
+	if err != nil {
+		return Catalog{}, err
+	}
+	return out, nil
+}
+
 // Download uses the same reviewed owner, directory and exact ephemeral reader
 // as a local copy. No local publication or additional provider scope is used.
 func (r *ReviewedAlipanImport) Download(ctx context.Context, selected Entry) (Download, error) {

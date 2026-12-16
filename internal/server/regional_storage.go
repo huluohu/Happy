@@ -346,6 +346,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			problem(w, 405, "method")
 			return
 		}
+		if provider == cloudstorage.OfficialAlipanProvider {
+			s.regionalAlipanList(w, r, p, c)
+			return
+		}
 		cat, e := c.List(r.Context(), p.Session)
 		if !s.regionalAfterProvider(w, r, p, e) {
 			return

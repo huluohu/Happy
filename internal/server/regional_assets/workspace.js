@@ -21,8 +21,12 @@
     report(t("login"));
     return;
   }
-  const req = async (provider, action, payload) => {
+  const req = async (provider, action, payload, alipanListReview) => {
     const headers = {"X-Happy-Session": stamp};
+    if (provider==="alipan-open"&&action==="list"&&alipanListReview) {
+      headers["X-Happy-Alipan-Folder"]=alipanListReview.folder;
+      headers["X-Happy-Alipan-Read-Revision"]=alipanListReview.revision;
+    }
     const init = {...base, headers};
     if (payload !== undefined) {
       init.method = "POST";
@@ -4041,8 +4045,9 @@
           // A session may acquire a replacement reader while this tab is open.
           // Check local custody on both sides of the one requested listing.
           const currentAliList=()=>generation===pageGeneration&&listButton.isConnected&&!document.hidden;
+          const alipanListReview=openAli?aliReviewFor(s):null;
           const verifyAliList=async()=>{
-            const original=aliReviewFor(s);
+            const original=alipanListReview;
             if(!currentAliList())return false;
             const now=original&&await readAlipanGrant(original.folder,true,true,true);
             if(!currentAliList())return false;
@@ -4054,7 +4059,7 @@
           if(openAli&&(!await verifyAliList()||!currentAliList()))return;
           let snapshot;
           try {
-            const response=await (nested ? req(provider,"folder/list",{handle}) : req(provider,"list"));
+            const response=await (nested ? req(provider,"folder/list",{handle}) : req(provider,"list",undefined,alipanListReview));
             if(openAli&&(response.status!==200||response.redirected!==false||
                response.url!==window.location.origin+"/api/cloud-storage/alipan-open/list"))throw Error();
             snapshot=await response.json();

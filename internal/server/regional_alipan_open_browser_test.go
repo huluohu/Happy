@@ -390,6 +390,52 @@ func TestOfficialAlipanPinnedDownloadHTTPS(t *testing.T) {
 	if old == fresh || row != same {
 		t.Fatal("expected identical listing with different authorization")
 	}
+
+	t.Run("list-pins-original-authorization", func(t *testing.T) {
+		list := func(folders, revisions []string, want int) []byte {
+			t.Helper()
+			req, err := http.NewRequest(http.MethodGet, c.origin+base+"list", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-Happy-Session", c.stamp)
+			for _, value := range folders {
+				req.Header.Add("X-Happy-Alipan-Folder", value)
+			}
+			for _, value := range revisions {
+				req.Header.Add("X-Happy-Alipan-Read-Revision", value)
+			}
+			resp, err := c.client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			data, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			if err != nil || resp.TLS == nil || resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("list returned %v with %v; want HTTPS %d no-store", resp.StatusCode, err, want)
+			}
+			return data
+		}
+		before := f.calls.Load()
+		list([]string{alipanOpenFolder}, nil, http.StatusBadRequest)
+		list(nil, []string{fresh}, http.StatusBadRequest)
+		list([]string{alipanOpenFolder, alipanOpenFolder}, []string{fresh}, http.StatusBadRequest)
+		list([]string{alipanOpenFolder}, []string{fresh, fresh}, http.StatusBadRequest)
+		denied := list([]string{alipanOpenFolder}, []string{old}, http.StatusConflict)
+		var failure map[string]any
+		if json.Unmarshal(denied, &failure) != nil || len(failure) != 1 || failure["code"] != "cloud_storage_operation_refused" {
+			t.Fatal("stale authorization leaked a roster")
+		}
+		list([]string{"other-folder"}, []string{fresh}, http.StatusConflict)
+		if f.calls.Load() != before {
+			t.Fatal("refused list contacted the replacement authorization")
+		}
+		var cat cloudstorage.Catalog
+		if json.Unmarshal(list([]string{alipanOpenFolder}, []string{fresh}, http.StatusOK), &cat) != nil ||
+			cat.Coverage != cloudstorage.AuthorizedSubset || len(cat.Entries) != 2 || (cat.Entries[0] != row && cat.Entries[1] != row) || f.calls.Load() <= before {
+			t.Fatal("current approved roster did not return the unchanged two pages")
+		}
+	})
 	wire := func(revision string) map[string]any {
 		return map[string]any{"folder": alipanOpenFolder, "readRevision": revision, "selected": row}
 	}
