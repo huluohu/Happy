@@ -114,8 +114,73 @@ reports `installed_initialization_required` and leaves Happy stopped with boot
 disabled. The installer does not create a password policy, credentials or an
 owner, nor grant restoration authority.
 
-Before starting, confirm the installed release selected by the verified unit
-and its exact product digest; use its absolute directory as `ABSOLUTE_RELEASE`.
+Before starting, identify the release selected by this installation, not the
+newest name in `/opt/happy/releases` and not a command found on `PATH`. The
+install command's result reports the transaction and status, not the
+release directory. The release review provides the approved manifest for
+the exact archive. If you need to read those fields from your copy, use
+the same independently checksum-verified `$BUNDLE` that passed the helper
+receiver and preflight above. Send only `manifest.json` to standard output;
+do not extract archive paths:
+
+```sh
+tar --extract --to-stdout --gzip --file "$BUNDLE" -- manifest.json
+```
+
+Use the approved manifest's `releaseId` as `APPROVED_RELEASE_ID` and the
+`sha256` from its single `files` entry whose `path` is exactly `happy`
+as `PRODUCT_SHA256`. Neither is the archive checksum or the helper checksum.
+Keep the independently approved `HELPER_SHA256`. If the manifest or the
+approval is unavailable or inconsistent, stop. As the authorized
+administrator, compare the approved values to the installed receipt and
+selected activation:
+
+```sh
+/usr/bin/python3 -IBS - "$APPROVED_RELEASE_ID" "$PRODUCT_SHA256" "$HELPER_SHA256" <<'PY'
+import hashlib, json, re, sys
+from pathlib import Path
+
+def load(name):
+    with Path(name).open(encoding="utf-8") as file:
+        return json.load(file)
+
+try:
+    name, product, helper = sys.argv[1:]
+    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name) or ".." in name
+        or not all(re.fullmatch("[a-f0-9]{64}", pin) for pin in (product, helper))):
+        raise ValueError()
+    receipt = load("/var/lib/happy-native/receipt.json")
+    selected = load("/opt/happy/activation.json")
+    release = receipt["release"]
+    directory = Path("/opt/happy/releases") / (name + "-" + product[:16])
+    if (receipt["retainedData"] is not False or selected["state"] != "selected"
+        or receipt["installID"] != selected["installID"]
+        or release["releaseID"] != name or release["binarySHA256"] != product
+        or release["helperSHA256"] != helper or Path(release["directory"]) != directory
+        or any(release[key] != selected[key] for key in
+               ("releaseID", "binarySHA256", "helperSHA256", "manifestSHA256"))
+        or receipt["unitSHA256"] != selected["unitSHA256"]):
+        raise ValueError()
+    binary = directory / "happy"
+    if not binary.is_file() or binary.resolve(strict=True) != binary:
+        raise ValueError()
+    with binary.open("rb") as file:
+        if hashlib.file_digest(file, "sha256").hexdigest() != product:
+            raise ValueError()
+except (OSError, KeyError, TypeError, ValueError):
+    sys.exit("Selected Happy release is not the reviewed fresh installation.")
+print(f"ABSOLUTE_RELEASE={directory}")
+PY
+```
+
+Continue only on success. Carry just the printed absolute directory to the
+dedicated service user's terminal as `ABSOLUTE_RELEASE`; do not copy the
+private installation receipt or evaluate the output as shell code. This
+check identifies the already selected build; it does not start or approve
+anything. For a portable or already enrolled installation, keep its own
+established executable and data paths rather than using these first-install
+commands.
+
 As the dedicated service user, while Happy remains stopped and boot disabled,
 [import the independently approved first password policy](password-policy.md#import-a-first-policy-from-an-offline-linux-package)
 into the empty private data directory `/var/lib/happy`. Set `EMPTY_DATA` in
@@ -133,13 +198,23 @@ identity](local-identity.md) for existing-state and recovery boundaries.
 
 If the command exits 3 with `account_source_not_exclusively_local`, this adapter cannot verify that the service account and its groups come only from local files. Do not change the host's account lookup configuration just to get past this check. Stop before installation and use a host that already satisfies the local-only account requirement, or select a supported distribution method for this system in the [platform installation matrix](platform-installation-matrix.md). An installed version of systemd alone does not make the host eligible.
 
-For a **new** mounted-media-v1 library, add `--registration-receipt sha256` to
-[the initial folders-enroll command](files/owned-folders.md#在独立文件盘启用-dlna-大文件).
+For a **new** [mounted-media-v1 file library](files/owned-folders.md#在独立文件盘启用-dlna-大文件),
+keep Happy stopped. As the same service user at a controlling terminal, use
+the checked installed binary, the independently verified existing user-files
+mount and the service user's private owner input:
+
+```sh
+"$ABSOLUTE_RELEASE/happy" folders-enroll --data /var/lib/happy \
+  --owner-input "$PRIVATE_FOLDER_OWNER_INPUT" --media-root "$MEDIA_ROOT" \
+  --media-profile mounted-media-v1 --registration-receipt sha256
+```
+
+This creates a new empty file library; it never moves an existing library.
 Retain its `registrationSHA256` privately, separate from the installation and any copy.
 On a later check, keep the established service stopped. An authorized root operator can run:
 
 ~~~sh
-happy-native check-enrolled-media --registration-sha256 "$ORIGINAL_REGISTRATION_SHA256"
+"$PRIVATE_DIR/happy-native" check-enrolled-media --registration-sha256 "$ORIGINAL_REGISTRATION_SHA256"
 ~~~
 
 Require exit 0, `status: verified` and `registrationMatched: true`. Without the flag,
@@ -147,7 +222,10 @@ the check observes only the current registration. The returned `receipt` describ
 that observation, not the original enrollment digest. If the original digest is
 missing or differs, do not substitute the current file hash or enroll again.
 This check does not prove disk identity, ownership of a copy, or authority to
-restore or start the service.
+restore or start the service. The ordinary HTTP unit allows regular management
+but does not enable browser file access. For that access, use a separately
+approved matching [Linux HTTPS profile](#在浏览器登录-linux-https-候选版);
+do not edit the installed unit or present the HTTP listener as HTTPS.
 
 Only after successful initialization may the authorized root operator explicitly
 start Happy with `"$PRIVATE_DIR/happy-native" start`. Boot enablement requires
