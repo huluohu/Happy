@@ -51,6 +51,42 @@ const draft = reactive({
 const editingFixture = ref<{ name: string; inputs: string }>();
 const fixtureInputs = (c: NonNullable<Spec["ddns"]>) =>
   JSON.stringify([c.provider, c.endpoint, c.domain, c.ipv4, c.ipv6, c.ttl]);
+function fixtureReceiptKey(job: Job) {
+  if (
+    job.operation !== "ddns.fixture_sync" ||
+    !job.service ||
+    !/^[0-9a-f]{48}$/.test(job.id) ||
+    !/^[0-9a-f]{48}$/.test(job.planId) ||
+    !/^[0-9a-f]{64}$/.test(job.digest) ||
+    !Number.isSafeInteger(job.version) ||
+    job.version < 0
+  )
+    return "";
+  return JSON.stringify([
+    job.id,
+    job.planId,
+    job.operation,
+    job.service,
+    job.digest,
+    job.version,
+  ]);
+}
+const verifiedFixtures = reactive(
+  new Map<
+    string,
+    {
+      status: "succeeded" | "failed";
+      code?: string;
+    }
+  >(),
+);
+const fixtureJobs = computed(() =>
+  props.state.jobs.map((job) => {
+    if (fixtureOutcome(job) !== "unknown") return job;
+    const receipt = verifiedFixtures.get(fixtureReceiptKey(job));
+    return receipt ? { ...job, ...receipt } : job;
+  }),
+);
 const configs = computed(() =>
   props.state.services.filter(
     (s) =>
@@ -208,7 +244,7 @@ const historyService = ref(""),
   historyPage = ref(1);
 const history = computed(() =>
   observationHistoryPage(
-    props.state.jobs,
+    fixtureJobs.value,
     "ddns.fixture_sync",
     historyService.value,
     historyPage.value,
@@ -233,7 +269,7 @@ watch(
   },
   { flush: "sync" },
 );
-const pending = computed(() => pendingFixtureJobs(props.state.jobs));
+const pending = computed(() => pendingFixtureJobs(fixtureJobs.value));
 const busy = ref(false),
   plan = ref<Plan | null>(null),
   uncertain = ref(""),
@@ -282,19 +318,16 @@ watch(
     ),
   { immediate: true },
 );
-watch(
-  () => props.state.jobs,
-  () => {
-    if (!uncertain.value) return;
-    const status = resolveOutcome(uncertain.value, props.state.jobs);
-    if (status !== "unknown") {
-      uncertain.value = "";
-      plan.value = null;
-      notice.value = status;
-      emit("receipt", "");
-    }
-  },
-);
+watch(fixtureJobs, () => {
+  if (!uncertain.value) return;
+  const status = resolveOutcome(uncertain.value, fixtureJobs.value);
+  if (status !== "unknown") {
+    uncertain.value = "";
+    plan.value = null;
+    notice.value = status;
+    emit("receipt", "");
+  }
+});
 // A read matching the visible draft can advance its baseline after a save.
 // A different refresh must not silently replace the fields being edited.
 watch(
@@ -492,20 +525,122 @@ async function cancel() {
     if (alive) busy.value = false;
   }
 }
+let verificationEpoch = 0;
+watch(
+  [
+    () => props.state.version,
+    () => props.state.appliedVersion,
+    () => props.state.canWrite,
+    () => props.state.writeBlocked,
+  ],
+  () => {
+    verificationEpoch++;
+  },
+  { flush: "sync" },
+);
+watch(
+  [
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
+    () => props.state.identityVersion,
+  ],
+  () => {
+    verificationEpoch++;
+    verifiedFixtures.clear();
+    notice.value = "";
+    error.value = "";
+  },
+  { flush: "sync" },
+);
+function fixtureVerificationScope(state: State | null, job: Job, key: string) {
+  if (
+    !state ||
+    state.canWrite !== true ||
+    state.writeBlocked ||
+    !/^[0-9a-f]{64}$/.test(state.sessionStamp ?? "") ||
+    !/^[0-9a-f]{64}$/.test(state.ownerStamp ?? "") ||
+    !Number.isSafeInteger(state.identityVersion) ||
+    !state.jobs.some(
+      (row) =>
+        fixtureReceiptKey(row) === key && fixtureOutcome(row) === "unknown",
+    )
+  )
+    return "";
+  const rows = state.services.filter((row) => row.name === job.service);
+  const service = rows[0];
+  if (
+    rows.length !== 1 ||
+    service?.kind !== "ddns" ||
+    service.ddns?.provider !== "fixture-v1" ||
+    Object.hasOwn(service, "cloudflareDNS")
+  )
+    return "";
+  return JSON.stringify([
+    state.version,
+    state.appliedVersion,
+    state.sessionStamp,
+    state.ownerStamp,
+    state.identityVersion,
+    service.enabled,
+    fixtureInputs(service.ddns),
+  ]);
+}
+function fixtureVerificationAction(job: Job) {
+  const epoch = verificationEpoch;
+  return () => {
+    if (epoch === verificationEpoch) return verify(job);
+  };
+}
 async function verify(job: Job) {
-  if (props.state.canWrite !== true || busy.value || props.state.writeBlocked)
+  const receiptKey = fixtureReceiptKey(job);
+  if (
+    !alive ||
+    busy.value ||
+    !receiptKey ||
+    !pending.value.some((row) => fixtureReceiptKey(row) === receiptKey)
+  )
     return;
+  const scope = (state: State | null) =>
+    fixtureVerificationScope(state, job, receiptKey);
+  const before = scope(props.state);
+  const epoch = verificationEpoch;
+  const current = () =>
+    alive &&
+    epoch === verificationEpoch &&
+    !!before &&
+    scope(props.state) === before &&
+    (!props.currentState || scope(props.currentState()) === before);
+  if (!current()) return;
   busy.value = true;
   error.value = "";
   notice.value = "";
   try {
     const result = await api<Job>("ddns/verify-fixture", { jobId: job.id });
-    if (alive) {
-      notice.value = fixtureOutcome(result);
-      emit("refresh");
+    if (!current()) return;
+    if (!result || fixtureReceiptKey(result) !== receiptKey)
+      throw Error("fixture_receipt_mismatch");
+    const status = fixtureOutcome(result);
+    notice.value = status;
+    if (status !== "unknown") {
+      // The native verification already saved this terminal receipt. A
+      // failed dashboard refresh must not resurrect only this job as unknown.
+      if (verifiedFixtures.size >= 128) {
+        const oldest = verifiedFixtures.keys().next().value;
+        if (oldest) verifiedFixtures.delete(oldest);
+      }
+      verifiedFixtures.set(receiptKey, {
+        status,
+        code:
+          status === "failed" &&
+          (result.code === "ddns_fixture_rejected" ||
+            result.code === "ddns_fixture_unavailable")
+            ? result.code
+            : undefined,
+      });
     }
+    emit("refresh");
   } catch (e) {
-    if (alive) report(e);
+    if (current()) report(e);
   } finally {
     if (alive) busy.value = false;
   }
@@ -628,7 +763,7 @@ onUnmounted(() => {
         <code>{{ job.service ? job.service + " · " : "" }}{{ job.id }}</code
         ><button
           :disabled="busy || state.writeBlocked || state.canWrite !== true"
-          @click="verify(job)"
+          :onClick="fixtureVerificationAction(job)"
         >
           {{ t("ddnsVerify") }}
         </button>
