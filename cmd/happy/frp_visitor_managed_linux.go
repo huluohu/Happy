@@ -45,6 +45,7 @@ type managedFRPVisitor struct {
 	closeDone                       chan struct{}
 	active                          *visitorRun
 	reservedNamedPorts              [3]int
+	reservedOrdinaryPorts           []int
 	http01                          frpHTTP01Port
 }
 
@@ -130,6 +131,7 @@ func configureManagedFRPVisitor(ctx context.Context, h *server.Server, data stri
 	}
 	for _, m := range managed {
 		m.http01 = named.http01
+		m.reservedOrdinaryPorts = named.ordinary
 	}
 	return func() {
 		stopNamed()
@@ -294,6 +296,10 @@ func (m *managedFRPVisitor) validate(p server.FRPVisitorProfile, checkTime bool)
 		return errors.New("frp_visitor_invalid")
 	}
 	if checkTime {
+		if slices.Contains(m.reservedOrdinaryPorts, m.localFRPPort(p)) ||
+			m.role == "connector" && slices.Contains(m.reservedOrdinaryPorts, p.TargetPort) {
+			return errors.New("frp_visitor_port_in_use")
+		}
 		if local := m.localFRPPort(p); local != 0 && (slices.Contains(m.reservedNamedPorts[:], local) || m.http01.conflicts(m.role, p.RelayIP, local)) {
 			return errors.New("frp_visitor_port_in_use")
 		}

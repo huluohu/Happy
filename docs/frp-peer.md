@@ -42,6 +42,32 @@ python3 scripts/test-frp-separate-peers.py /path/to/happy /path/to/frps /path/to
 这是本机对已启动进程的撤回，不是远程证书吊销，也没有固定时限保证。
 在 Linux 上，Happy 监督进程被强制终止时，它启动的 FRP 子进程也会停止。强制终止不能保证临时目录被清理，不要把强制终止当作正常关停；仅在确认进程已退出后清理其遗留的本机私有临时目录。
 
+## 普通 TCP：独立停止同一中继上的某项服务
+
+此入口适用于原生 Linux。Happy 管理 HTTPS 与 stock frps 都在本机回环地址，中继、凭据和目标服务事先由本机管理员配置；不会启用公网。给中继的 `allowPorts` 只列出计划中的各服务入口，设置 `maxPortsPerClient = 1`，继续开启 mTLS。具体服务用不同的本机中继端口，但共享一个中继控制端口。不要重复使用由其他程序管理的入口。
+
+准备 0600 的本机配置文件（每项 ID 和端口须唯一）：
+
+```json
+{
+  "version": 1,
+  "namespace": "home",
+  "controlPort": 17441,
+  "services": [
+    {"id":"alpha","relayPort":17442,"targetPort":17452,"credentials":"/private/frp/alpha"},
+    {"id":"beta","relayPort":17443,"targetPort":17453,"credentials":"/private/frp/beta"}
+  ]
+}
+```
+
+每个凭据目录独立，权限 0700。目录中的 `ca.pem`、`role-cert.pem`、`role-key.pem` 和 `token` 均为本机私有文件，格式与上面的普通 TCP 连接端相同，不使用 `visitor-secret`。不要通过网页上传私钥或令牌。
+
+默认 Linux 便携包和 systemd 原生包不附带此入口所需的 `frpc`。从 [官方 FRP v0.72.0 发布页](https://github.com/fatedier/frp/releases/tag/v0.72.0) 取得与主机架构匹配的 Linux 归档，按[原生 FRP 的客户端补充包说明](frp/native-local-management.md)使用同版 `scripts/frp-native-supplement.py --client-only`。工具核对固定的原始归档及二进制摘要，并生成客户端补充包，不会安装或启动 FRP。
+由本机管理员部署补充包中的 `/usr/local/libexec/happy/frpc` 和相邻的 `frpc.sha256`；两者及从 `/usr/local` 开始的父目录必须由 root 持有、非符号链接且组和其他用户不可写。再用原有的本机 HTTPS 和本地账户配置启动 Happy，并附加 `--frp-ordinary-profile=/private/frp/ordinary.json`。启用此参数但客户端或摘要缺失、不符合要求时，Happy 会拒绝启动。
+
+
+从原有 HTTPS 管理入口打开「FRP → 普通 TCP 独立连接端」，逐项确认启动。选择 A 的「停止」后，Happy 会生成绑定到当前账号会话和所选进程版本的短期确认。核对服务 ID 和端口，再确认。Happy 只停止 A 自己的客户端进程，不改变中继配置，也不会重启 B。面板分别显示「本机连接端已停止」和某次本机端口连接是否被拒。拒绝结果不能证明中继身份或中继正在运行。若结果未确认，先手动刷新；刷新只读，不会补发停止请求。Happy 重启后保留文件里的配置，但不会自动恢复普通 TCP 客户端。
+
 ## STCP：由独立访问端提供本机入口
 
 三个角色都加 `--mode=stcp`。沿用同一控制地址和端口，**全部去掉 `--relay-port`**。连接端保留 `--target-port`；访问端用 `--role=visitor --visitor-port=17444`，二进制使用 frpc，并使用独立签发的 clientAuth 证书和私钥。访问者从其自己的 `127.0.0.1:17444` 访问，不从中继 IP 访问业务端口。

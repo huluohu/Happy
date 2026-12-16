@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
 import FRPPeerPanel from "./FRPPeerPanel.vue";
+import FRPOrdinaryTCPPanel from "./FRPOrdinaryTCPPanel.vue";
 import FRPNamedPairPanel from "./FRPNamedPairPanel.vue";
 import FRPManagedSTCPPanel from "./FRPManagedSTCPPanel.vue";
 import FRPVisitorPanel from "./FRPVisitorPanel.vue";
@@ -230,6 +231,7 @@ function focusRole(id: string) {
     :session="session"
   />
   <FRPPeerPanel :locale="locale" :owner="owner" :session="session" />
+  <FRPOrdinaryTCPPanel :locale="locale" :owner="owner" :session="session" />
   <FRPVisitorPanel
     v-for="role in roles"
     :key="role"

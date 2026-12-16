@@ -1,0 +1,411 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"happy.local/happy/internal/core"
+	"happy.local/happy/internal/server"
+)
+
+var errOrdinaryTCPConflict = errors.New("frp_ordinary_conflict")
+var errOrdinaryTCPProfile = errors.New("frp_ordinary_profile_invalid")
+var errOrdinaryTCPStop = errors.New("frp_ordinary_stop_unconfirmed")
+var ordinaryTCPID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
+
+type ordinaryTCPService struct {
+	ID          string `json:"id"`
+	RelayPort   int    `json:"relayPort"`
+	TargetPort  int    `json:"targetPort"`
+	Credentials string `json:"credentials"`
+}
+
+type ordinaryTCPProfile struct {
+	Version     int                  `json:"version"`
+	Namespace   string               `json:"namespace"`
+	ControlPort int                  `json:"controlPort"`
+	Services    []ordinaryTCPService `json:"services"`
+}
+
+// Only a native operator provisions the file. Still reject duplicate keys
+// rather than allowing a different reviewed port or path to silently win.
+func exactOrdinaryObject(raw []byte, out any, fields ...string) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	token, err := d.Token()
+	if err != nil || token != json.Delim('{') {
+		return errOrdinaryTCPProfile
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		token, e := d.Token()
+		field, ok := token.(string)
+		if e != nil || !ok || seen[field] || !slices.Contains(fields, field) {
+			return errOrdinaryTCPProfile
+		}
+		seen[field] = true
+		var value json.RawMessage
+		if err = d.Decode(&value); err != nil || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return errOrdinaryTCPProfile
+		}
+	}
+	if token, err = d.Token(); err != nil || token != json.Delim('}') || len(seen) != len(fields) || d.Decode(new(any)) != io.EOF {
+		return errOrdinaryTCPProfile
+	}
+	return json.Unmarshal(raw, out)
+}
+
+func (s *ordinaryTCPService) UnmarshalJSON(raw []byte) error {
+	type plain ordinaryTCPService
+	return exactOrdinaryObject(raw, (*plain)(s), "id", "relayPort", "targetPort", "credentials")
+}
+
+func parseOrdinaryTCPProfile(raw []byte, reserved []int) (ordinaryTCPProfile, error) {
+	var p ordinaryTCPProfile
+	if exactOrdinaryObject(raw, &p, "version", "namespace", "controlPort", "services") != nil ||
+		p.Version != 1 || !ordinaryTCPID.MatchString(p.Namespace) || len(p.Services) < 1 || len(p.Services) > 8 {
+		return ordinaryTCPProfile{}, errOrdinaryTCPProfile
+	}
+	used := map[int]bool{}
+	for _, port := range reserved {
+		used[port] = true
+	}
+	take := func(port int) bool {
+		if port < 1024 || port > 65535 || used[port] {
+			return false
+		}
+		used[port] = true
+		return true
+	}
+	if !take(p.ControlPort) {
+		return ordinaryTCPProfile{}, errOrdinaryTCPProfile
+	}
+	names, paths := map[string]bool{}, map[string]bool{}
+	for _, svc := range p.Services {
+		path := svc.Credentials
+		if !ordinaryTCPID.MatchString(svc.ID) || names[svc.ID] || !take(svc.RelayPort) || !take(svc.TargetPort) ||
+			!filepath.IsAbs(path) || filepath.Clean(path) != path || len(path) > 4096 || strings.ContainsAny(path, "\x00\r\n") || paths[path] {
+			return ordinaryTCPProfile{}, errOrdinaryTCPProfile
+		}
+		names[svc.ID], paths[path] = true, true
+	}
+	return p, nil
+}
+
+func ordinaryTCPProxyName(namespace, id string) string {
+	sum := sha256.Sum256([]byte(namespace + "\x00" + id))
+	return "happy-tcp-" + hex.EncodeToString(sum[:10])
+}
+
+type ordinaryTCPRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+type ordinaryTCPSlot struct {
+	service   ordinaryTCPService
+	view      server.OrdinaryTCPView
+	run       *ordinaryTCPRun
+	review    *ordinaryTCPReview
+	observing bool
+}
+
+type ordinaryTCPReview struct {
+	result  server.OrdinaryTCPReview
+	actor   string
+	session string
+	expires time.Time
+}
+
+type ordinaryTCPManager struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	slots   []ordinaryTCPSlot
+	launch  func(context.Context, ordinaryTCPService, io.Writer) error
+	closed  bool
+	observe func(context.Context, int) string
+}
+
+func ordinaryTCPRevision() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(id[:]), nil
+}
+
+func newOrdinaryTCPManager(ctx context.Context, p *ordinaryTCPProfile, launch func(context.Context, ordinaryTCPService, io.Writer) error) (*ordinaryTCPManager, error) {
+	m := &ordinaryTCPManager{ctx: ctx, launch: launch}
+	for _, service := range p.Services {
+		revision, err := ordinaryTCPRevision()
+		if err != nil {
+			return nil, err
+		}
+		m.slots = append(m.slots, ordinaryTCPSlot{
+			service: service,
+			view: server.OrdinaryTCPView{
+				ID: service.ID, Revision: revision, State: "stopped",
+				RelayPort: service.RelayPort, TargetPort: service.TargetPort,
+			},
+		})
+	}
+	return m, nil
+}
+
+func (m *ordinaryTCPManager) Views() []server.OrdinaryTCPView {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := make([]server.OrdinaryTCPView, 0, len(m.slots))
+	for i := range m.slots {
+		list = append(list, m.slots[i].view)
+	}
+	return list
+}
+
+func (m *ordinaryTCPManager) eligible(ctx context.Context, c server.OrdinaryTCPCommand) *ordinaryTCPSlot {
+	if m.closed || m.ctx.Err() != nil || ctx.Err() != nil || c.Actor == "" || c.Session == "" || c.Revision == "" {
+		return nil
+	}
+	for i := range m.slots {
+		s := &m.slots[i]
+		if s.service.ID != c.ID || s.view.Revision != c.Revision || s.observing {
+			continue
+		}
+		if (c.Action == "start" && s.run == nil) || (c.Action == "stop" && s.run != nil && s.view.State != "stopping") {
+			return s
+		}
+	}
+	return nil
+}
+
+func (m *ordinaryTCPManager) Review(ctx context.Context, c server.OrdinaryTCPCommand) (server.OrdinaryTCPReview, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.eligible(ctx, c)
+	if s == nil || c.Plan != "" || c.Confirm {
+		return server.OrdinaryTCPReview{}, errOrdinaryTCPConflict
+	}
+	key, err := ordinaryTCPRevision()
+	if err != nil {
+		return server.OrdinaryTCPReview{}, errOrdinaryTCPConflict
+	}
+	p := server.OrdinaryTCPReview{ID: c.ID, Revision: c.Revision, Action: c.Action, Plan: key}
+	s.review = &ordinaryTCPReview{result: p, actor: c.Actor, session: c.Session, expires: time.Now().Add(45 * time.Second)}
+	return p, nil
+}
+
+func (m *ordinaryTCPManager) Change(ctx context.Context, c server.OrdinaryTCPCommand) (server.OrdinaryTCPView, error) {
+	m.mu.Lock()
+	slot := m.eligible(ctx, c)
+	if slot == nil || !c.Confirm || c.Plan == "" || slot.review == nil ||
+		slot.review.result != (server.OrdinaryTCPReview{ID: c.ID, Revision: c.Revision, Action: c.Action, Plan: c.Plan}) ||
+		slot.review.actor != c.Actor || slot.review.session != c.Session || !time.Now().Before(slot.review.expires) {
+		m.mu.Unlock()
+		return server.OrdinaryTCPView{}, errOrdinaryTCPConflict
+	}
+	slot.review = nil
+	switch c.Action {
+	case "start":
+		if slot.run != nil {
+			m.mu.Unlock()
+			return server.OrdinaryTCPView{}, errOrdinaryTCPConflict
+		}
+		revision, err := ordinaryTCPRevision()
+		if err != nil {
+			m.mu.Unlock()
+			return server.OrdinaryTCPView{}, errOrdinaryTCPConflict
+		}
+		worker, cancel := context.WithCancel(m.ctx)
+		run := &ordinaryTCPRun{cancel: cancel, done: make(chan struct{})}
+		slot.run = run
+		slot.view.State, slot.view.Revision = "starting", revision
+		out := slot.view
+		out.ActionPlan = c.Plan
+		go m.run(worker, slot, run)
+		m.mu.Unlock()
+		return out, nil
+	case "stop":
+		if slot.run == nil || slot.view.State == "stopping" {
+			m.mu.Unlock()
+			return server.OrdinaryTCPView{}, errOrdinaryTCPConflict
+		}
+		revision, err := ordinaryTCPRevision()
+		if err != nil {
+			m.mu.Unlock()
+			return server.OrdinaryTCPView{}, errOrdinaryTCPConflict
+		}
+		slot.view.State, slot.view.Revision = "stopping", revision
+		run := slot.run
+		run.cancel()
+		m.mu.Unlock()
+		select {
+		case <-run.done:
+		case <-ctx.Done():
+			return server.OrdinaryTCPView{}, errOrdinaryTCPStop
+		}
+		m.mu.Lock()
+		if m.closed || m.ctx.Err() != nil || ctx.Err() != nil || slot.run != nil || slot.view.State != "stopped" || slot.view.Revision != revision {
+			m.mu.Unlock()
+			return server.OrdinaryTCPView{}, errOrdinaryTCPStop
+		}
+		out := slot.view
+		out.StoppedFromRevision = c.Revision
+		out.ActionPlan = c.Plan
+		// A's finite observation cannot block B's controller or status.
+		// Reject a replacement start of A until its observation completes.
+		slot.observing = true
+		m.mu.Unlock()
+		if m.observe != nil {
+			out.RelayPortObservation = m.observe(ctx, slot.service.RelayPort)
+		}
+		m.mu.Lock()
+		slot.observing = false
+		defer m.mu.Unlock()
+		if m.closed || m.ctx.Err() != nil || ctx.Err() != nil || slot.view.Revision != revision {
+			return server.OrdinaryTCPView{}, errOrdinaryTCPStop
+		}
+		return out, nil
+	default:
+		m.mu.Unlock()
+		return server.OrdinaryTCPView{}, errOrdinaryTCPConflict
+	}
+}
+
+func (m *ordinaryTCPManager) run(ctx context.Context, slot *ordinaryTCPSlot, run *ordinaryTCPRun) {
+	defer close(run.done)
+	defer run.cancel()
+	err := m.launch(ctx, slot.service, visitorStartWriter{notify: func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if slot.run == run && slot.view.State == "starting" {
+			slot.view.State = "running"
+		}
+	}})
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if slot.run != run {
+		return
+	}
+	slot.run = nil
+	slot.review = nil
+	switch {
+	case errors.Is(err, errFRPPeerManagedCanceled) && slot.view.State == "stopping":
+		slot.view.State = "stopped"
+		return
+	case errors.Is(err, errFRPPeerMaterialRevoked):
+		slot.view.State = "revoked"
+	default:
+		slot.view.State = "failed"
+	}
+	// A natural exit or credential revocation invalidates outstanding reviews.
+	slot.view.Revision, _ = ordinaryTCPRevision()
+}
+
+func (m *ordinaryTCPManager) close() {
+	m.mu.Lock()
+	m.closed = true
+	var wait []chan struct{}
+	for i := range m.slots {
+		if run := m.slots[i].run; run != nil {
+			run.cancel()
+			wait = append(wait, run.done)
+		}
+	}
+	m.mu.Unlock()
+	for _, done := range wait {
+		<-done
+	}
+}
+
+// This is one bounded TCP observation of the already approved loopback port,
+// not a relay management call and not evidence of distant reachability.
+func observeOrdinaryTCPRefusal(ctx context.Context, port int) string {
+	limit, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer cancel()
+	d := net.Dialer{Timeout: 80 * time.Millisecond}
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	tick := time.NewTicker(30 * time.Millisecond)
+	defer tick.Stop()
+	for limit.Err() == nil {
+		c, err := d.DialContext(limit, "tcp4", address)
+		if err == nil {
+			_ = c.Close()
+		} else if limit.Err() == nil && errors.Is(err, syscall.ECONNREFUSED) {
+			return "refused"
+		}
+		select {
+		case <-limit.Done():
+			return "unknown"
+		case <-tick.C:
+		}
+	}
+	return "unknown"
+}
+
+func runOrdinaryTCPChild(ctx context.Context, p ordinaryTCPProfile, svc ordinaryTCPService, binary, digest string, out io.Writer) error {
+	args := []string{"--role=connector", "--mode=tcp", "--binary=" + binary, "--sha256=" + digest,
+		"--control-ip=127.0.0.1", "--control-port=" + strconv.Itoa(p.ControlPort),
+		"--relay-port=" + strconv.Itoa(svc.RelayPort), "--target-port=" + strconv.Itoa(svc.TargetPort),
+		"--credentials=" + svc.Credentials}
+	return runFRPPeerLifecycle(ctx, args, out, binary, "", ordinaryTCPProxyName(p.Namespace, svc.ID), frpNamedGrants{}, nil, true, "")
+}
+
+func configureOrdinaryFRPTCP(ctx context.Context, h *server.Server, manifest string, reserved []int) (func(), []int, error) {
+	raw, err := core.ReadFormalContainerProfileInput(manifest)
+	if err != nil {
+		return nil, nil, errOrdinaryTCPProfile
+	}
+	defer clear(raw)
+	p, err := parseOrdinaryTCPProfile(raw, reserved)
+	if err != nil {
+		return nil, nil, err
+	}
+	binary := managedFRPVisitorBinary
+	digest := managedFRPPackageDigest(binary)
+	if digest == "" || !trustedFRPVisitorBinary(binary, digest) {
+		return nil, nil, errors.New("frp_ordinary_binary_unavailable")
+	}
+	// Require separate canonical, readable private provisioning roots before
+	// publishing any controls. The running child still watches its own inputs.
+	ports := []int{p.ControlPort}
+	for _, svc := range p.Services {
+		canonical, err := filepath.EvalSymlinks(svc.Credentials)
+		if err != nil || canonical != svc.Credentials {
+			return nil, nil, errOrdinaryTCPProfile
+		}
+		materials, err := core.ReadFRPPeerMaterial(svc.Credentials, false)
+		clearVisitorMaterial(materials)
+		if err != nil {
+			return nil, nil, errOrdinaryTCPProfile
+		}
+		ports = append(ports, svc.RelayPort, svc.TargetPort)
+	}
+	m, err := newOrdinaryTCPManager(ctx, &p, func(ctx context.Context, svc ordinaryTCPService, out io.Writer) error {
+		if managedFRPPackageDigest(binary) != digest || !trustedFRPVisitorBinary(binary, digest) {
+			return errors.New("frp_ordinary_binary_unavailable")
+		}
+		return runOrdinaryTCPChild(ctx, p, svc, binary, digest, out)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	m.observe = observeOrdinaryTCPRefusal
+	h.ConfigureOrdinaryFRPTCP(m)
+	return m.close, ports, nil
+}

@@ -55,6 +55,7 @@ type Server struct {
 	frpRelaySecondary       FRPVisitorManager
 	frpVisitorSecondary     FRPVisitorManager
 	frpConnectorSecondary   FRPVisitorManager
+	ordinaryFRPTCP          OrdinaryTCPManager
 	acmeControls            chan struct{}
 	acmeInstallations       map[string]*core.ACMEInstallation
 	terminalSockets         chan struct{}
@@ -182,6 +183,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == namedFRPPairPath {
 		s.serveNamedFRP(w, r)
+		return
+	}
+	if r.URL.Path == ordinaryFRPTCPPath || r.URL.Path == ordinaryFRPTCPReviewPath {
+		s.serveOrdinaryFRPTCP(w, r)
 		return
 	}
 	if managedFRPPeerPath(r.URL.Path) {

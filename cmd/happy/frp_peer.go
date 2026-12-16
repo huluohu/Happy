@@ -159,14 +159,18 @@ maxPortsPerClient = 1
 transport.tls.force = true
 `, p.ip, p.control, p.relay) + frpPeerShared(p)
 	}
+	name := p.service
+	if name == "" {
+		name = "happy-peer-tcp"
+	}
 	return frpPeerClientHeader(p) + fmt.Sprintf(`
 [[proxies]]
-name = "happy-peer-tcp"
+name = "%s"
 type = "tcp"
 localIP = "127.0.0.1"
 localPort = %d
 remotePort = %d
-`, p.target, p.relay)
+`, name, p.target, p.relay)
 }
 
 func frpPeerClientHeader(p frpPeer) string {
@@ -255,7 +259,8 @@ func runFRPPeerLifecycle(ctx context.Context, args []string, out io.Writer, inst
 		return errFRPPeerMaterial
 	}
 	if service != "" {
-		if installed == "" || peer.role == "relay" || peer.mode != "stcp" || !validFRPServiceName(service) {
+		ordinary := managed && peer.mode == "tcp" && peer.role == "connector" && peer.ip.String() == "127.0.0.1" && len(service) == 30 && strings.HasPrefix(service, "happy-tcp-") && strings.Trim(service[10:], "0123456789abcdef") == ""
+		if installed == "" || peer.role == "relay" || (peer.mode != "stcp" && !ordinary) || !validFRPServiceName(service) {
 			return errFRPPeerMaterial
 		}
 		peer.service = service
