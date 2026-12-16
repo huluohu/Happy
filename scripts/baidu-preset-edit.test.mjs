@@ -159,7 +159,7 @@ async function scenario(kind){
   const directSchedule=typeof kind==="string"&&/^direct-(pair|outbound)-/.test(kind);
   const stoppedUpload=directSchedule&&kind.startsWith("direct-outbound-recovery-")?kind.slice("direct-outbound-recovery-".length):"";
   const revisit=kind?.revisit||(stoppedUpload.startsWith("revisit-")?stoppedUpload.slice(8):"");
-  let uploadReceipt, localReceiptOffline=false;
+  let uploadReceipt, localReceiptOffline=false, receiptBusy=false;
   const direction=directSchedule?kind.split("-")[1]:null;
   const directRoute=direction==="pair"?"pair-schedule/start":"upload-schedule/start";
   const navigation=directSchedule&&kind.includes("-browse-")?kind.split("-browse-")[1]:"";
@@ -922,6 +922,7 @@ async function scenario(kind){
     }
     case "schedule/status":return timedStatus(inboundReceipt??{active:inboundStarted,state:inboundStarted?"waiting":"idle"});
     case "upload-schedule/status":
+      if(receiptBusy)return result({code:"cloud_storage_busy"},409);
       if(localReceiptOffline)return result({},503);
       if(stoppedUpload==="retry-late-grant"&&payloadSeen&&!failStatus){
         grant=grantB;
@@ -937,6 +938,7 @@ async function scenario(kind){
       pairReceipt=journalReceipt.after;
       return result({stopped:true});
     case "pair-schedule/status":{
+      if(receiptBusy)return result({code:"cloud_storage_busy"},409);
       if(initialLoss&&job)ready=false;
       if((initialLoss||staleIdle)&&!ready)return result({code:"cloud_storage_unavailable"},404);
       if(liveLoss)return ready?result({active:true,stopJob:observed,state:"waiting",rounds:1,totalUploaded:3,totalImported:2}):result({code:"cloud_storage_unavailable"},404);
@@ -1117,6 +1119,25 @@ async function scenario(kind){
       input.listeners.change();
       return q("verify-file-run");
     };
+    if(revisit==="busy-status"){
+      const stale=q("scheduled-check");
+      assert.ok(stale?.isConnected);
+      receiptBusy=true;
+      await Promise.all(intervals.map(poll=>poll()));
+      await tick();
+      assert.ok(!q("scheduled-check"));
+      await stale.listeners.click();
+      assert.ok(!q("scheduled-verifier"));
+      assert.deepEqual(posts(),[]);
+      receiptBusy=false;
+      await Promise.all(intervals.map(poll=>poll()));
+      await tick();
+      assert.ok(q("scheduled-check")&&q("scheduled-check")!==stale);
+      await q("scheduled-check").click();
+      assert.ok(q("verify-file-input"));
+      assert.deepEqual(posts(),[]);
+      return;
+    }
     const original=q("scheduled-check");
     assert.ok(original?.isConnected);
     const run=["picked","sent","done","spent"].includes(revisit)?await choose():null;
@@ -1553,6 +1574,26 @@ async function scenario(kind){
     if(singleWindow)return exerciseWindow(pane,section);
     if(stoppedUpload){
       const action=name=>section.querySelector("[data-baidu-"+name+"]");
+      if(stoppedUpload==="busy-status"){
+        const stale=action("scheduled-check");
+        assert.ok(stale);
+        receiptBusy=true;
+        await Promise.all(intervals.map(poll=>poll()));
+        await tick();
+        assert.equal(action("scheduled-check"),null);
+        await stale.click();
+        assert.equal(action("scheduled-verifier"),null);
+        assert.ok(!traces.some(([,method])=>method==="POST"));
+        receiptBusy=false;
+        await Promise.all(intervals.map(poll=>poll()));
+        await tick();
+        const current=action("scheduled-check");
+        assert.ok(current&&current!==stale);
+        await current.click();
+        assert.ok(action("verify-file-input"));
+        assert.ok(!traces.some(([,method])=>method==="POST"));
+        return;
+      }
       if(stoppedUpload==="no-revision"){
         assert.equal(action("scheduled-check"),null);
         assert.ok(!traces.some(([,method])=>method==="POST"));
@@ -5017,3 +5058,7 @@ for(const direction of ["pair","outbound"])
 
 for(const mode of ["absent","malformed","swapped","redirected","different-url","unchanged"])
   test("Baidu inbound original library: "+mode,()=>scenario("cold-inbound-library-"+mode));
+
+test("Baidu lost pair upload receipt waits for a fresh local check after busy status",()=>scenario({verify:"equal",revisit:"busy-status"}));
+
+test("Baidu lost upload receipt waits for a fresh local check after busy status",()=>scenario("direct-outbound-recovery-busy-status"));

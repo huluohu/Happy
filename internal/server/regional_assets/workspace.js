@@ -909,6 +909,13 @@
           }catch(error){
             if(open115&&currentRead()){observe115(null);return;}
             if(alipanPair&&currentRead()){observeAlipan(null);showAlipanCheck(null);}
+            if((baiduPair||baiduOutbound)&&currentRead()&&!refreshBinding&&!stopRead&&error.status===409&&
+               schedulePanel.querySelector("[data-baidu-scheduled-check]")){
+              // The original folder proof is temporarily unreadable. Retire
+              // the unopened comparison until a fresh receipt can offer it
+              // again; a busy poll must not interrupt a comparison in flight.
+              clearBaiduScheduleCheck();
+            }
             // The mount can disappear before the first poll or after an idle
             // view. Neither proves the absence of a worker in this session.
             if(baiduPair&&currentRead()&&error.status===404&&!localPairOnly){
