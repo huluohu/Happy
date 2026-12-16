@@ -350,10 +350,18 @@ def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registr
     p.need(raw == encode(dict(review, roots=dict(roots, target=old_target))),
            "retained storage or package identity changed")
 
-    return retained_mounts(stack, edges, roots, uid, for_upgrade and registration is not None)
+    if for_upgrade:
+        return approval_mounts(stack, edges, roots, uid, registration is not None)
+    return retained_mounts(stack, edges, roots, uid)
 
 
-def retained_mounts(stack, edges, roots, uid, registered=False):
+def approval_mounts(stack, edges, roots, uid, registered):
+    # Verification and withdrawal observe topology without imposing this
+    # additional active-grant requirement on the reviewed state directory.
+    return retained_mounts(stack, edges, roots, uid, registered, registered)
+
+
+def retained_mounts(stack, edges, roots, uid, registered=False, check_state_write=False):
     mounts = []
     handles = {}
     for role in ("app", "files"):
@@ -379,6 +387,8 @@ def retained_mounts(stack, edges, roots, uid, registered=False):
         lifecycle["private_mount"](p, edges[-1])
         lifecycle["check_library_mounts"](p, roots["app"]["path"] + "/state", state,
                                           roots["files"]["path"], handles["files"])
+        if check_state_write:
+            lifecycle["writable_application_state"](p, state)
     return tuple(mounts)
 
 
@@ -429,6 +439,7 @@ def check_first_library(stack, edges, state, conf, draft, inputs, uid, gid):
         lifecycle["writable_media"](p, files, data)
         lifecycle["check_library_mounts"](p, roots["app"]["path"]+"/state", data,
                                           roots["files"]["path"], files)
+        lifecycle["writable_application_state"](p, data)
         lifecycle["recheck_mounts"](p, mounts)
         p.need(stopped_in_app(edges, state), "a confirmed stopped package is required")
         p.unchanged(edges)
@@ -1319,6 +1330,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
     with ExitStack() as stack:
         edges = []
         launch = {}
+        final_approval_check = None
         draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in (*DIRECTORY_ACTIONS, *FIRST_SETUP),
                          require_exec=action in (*FIRST_SETUP, "preview", "prepare-directories", "complete-directories",
                                                  "approve", "verify", "approve-upgrade", "check-upgrade"),
@@ -1331,7 +1343,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         if first_library:
             # Hold the reviewed mounts across operator confirmation. A bind
             # can leave both paths, device IDs and inode numbers unchanged.
-            original = retained_mounts(stack, edges, draft["review"]["roots"], p.actor()[0], True)
+            original = approval_mounts(stack, edges, draft["review"]["roots"], p.actor()[0], True)
         if action == "approve":
             p.need(confirm(draft), "approval cancelled")
             p.need(proposal(files, lock, pin, require_exec=True) == draft, "reviewed inputs changed; review again")
@@ -1417,7 +1429,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.need(confirm(request), "upgrade approval cancelled")
                 p.need(proposal(files, lock, pin, require_exec=True) == draft, "installed inputs changed")
                 p.need(stopped_in_app(edges, state), "package status changed")
-                p.need(retained_mounts(stack, edges, review["roots"], uid, registered) == original,
+                p.need(approval_mounts(stack, edges, review["roots"], uid, registered) == original,
                        "retained storage mounts changed")
                 check_archive_mount()
                 p.unchanged(edges)
@@ -1427,7 +1439,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 # The release readback above can be slow. A same-inode bind
                 # or read-only remount need not change stat. Retain the first
                 # handles while reopening both names in their original roles.
-                p.need(retained_mounts(stack, edges, review["roots"], uid, registered) == original,
+                p.need(approval_mounts(stack, edges, review["roots"], uid, registered) == original,
                        "retained storage mounts changed")
                 check_archive_mount()
                 p.unchanged(edges)
@@ -1451,7 +1463,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 p.need(stopped_in_app(edges, state), "package status changed")
                 return dict(draft, archive=archive_pair(fd, uid, gid, pins))
             if first_library:
-                p.need(retained_mounts(stack, edges, review["roots"], uid, True) == original,
+                p.need(approval_mounts(stack, edges, review["roots"], uid, True) == original,
                        "registered storage mounts changed during approval")
                 p.unchanged(edges)
             existing = os.listdir(fd)
@@ -1473,7 +1485,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             p.need(os.path.samestat(os.fstat(fd), os.fstat(current_cfg)), "configuration root changed")
             p.read_review(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], uid, gid, stack, seen)
             if upgrade:
-                p.need(retained_mounts(stack, seen, review["roots"], uid, registered) == original,
+                p.need(approval_mounts(stack, seen, review["roots"], uid, registered) == original,
                        "retained storage mounts changed")
                 check_archive_mount()
             p.need(stopped_in_app(edges, state), "package status changed")
@@ -1481,8 +1493,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 edges = [edge for edge in edges if not os.path.samestat(st, os.fstat(edge[2]))]
             p.unchanged(edges)
             p.unchanged(seen)
-            if first_library:
-                def check_library(tmp, pending):
+            if first_library or (upgrade and registered):
+                def check_library():
                     # The staged grant changes only the config directory's
                     # timestamps. Keep the review, lease and data roots held
                     # while checking the launcher's mount policy at rename.
@@ -1492,12 +1504,15 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                            and p.fd_mount_id(fd) == p.fd_mount_id(current), "configuration mount changed")
                     p.need(lifecycle["media_registration"](stack, edges, p, review, uid, gid)
                            == approved["mediaRegistrationSHA256"], "registration changed during approval")
-                    p.need(retained_mounts(stack, edges, review["roots"], uid, True) == original,
+                    p.need(approval_mounts(stack, edges, review["roots"], uid, True) == original,
                            "registered storage mounts changed during approval")
+                    if upgrade:
+                        check_archive_mount()
                     p.need(stopped_in_app(edges, state), "package status changed")
                     p.unchanged([edge for edge in edges + seen if not os.path.samestat(st, os.fstat(edge[2]))])
 
-                write_new(fd, APPROVAL, encode(approved), before_publish=check_library)
+                write_new(fd, APPROVAL, encode(approved), before_publish=lambda *_: check_library())
+                final_approval_check = check_library
             else:
                 write_new(fd, APPROVAL, encode(approved))
         if action in ("verify", "check-ready", "check-owner-status"):
@@ -1513,6 +1528,10 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         current, digest = lifecycle["approval"](fd, p, uid, gid, with_digest=True)
         p.need(current == approved, "approval readback mismatch")
         p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
+        # Payload and approval readback can be slow. A lost permission here
+        # makes the result unconfirmed, not grounds to erase a visible grant.
+        if final_approval_check is not None:
+            final_approval_check()
         if action == "verify":
             # The proposal's short-lived media handles were closed before
             # reading the approval pair. Check the registration again while

@@ -137,7 +137,60 @@ class FinishRevocation(unittest.TestCase):
             registration.chmod(0o600)
             sample = files / "retained"
             sample.write_bytes(b"keep")
-            setup("approve", *args)
+            flags, access = os.fstatvfs, os.access
+            state = registration.parent
+
+            def is_state(fd):
+                return fd is not None and os.path.samestat(os.fstat(fd), state.stat())
+
+            def readonly_state(fd):
+                return type("Status", (), {"f_flag": os.ST_RDONLY}) if is_state(fd) else flags(fd)
+
+            with patch("os.fstatvfs", readonly_state):
+                with patch.dict(setup.__globals__, confirm=lambda _: self.fail("confirmation before state check")):
+                    with self.assertRaisesRegex(ValueError, "writable application state"):
+                        setup("approve", *args)
+                self.assertEqual(sorted(p.name for p in cfg.iterdir()), ["happy"])
+            armed = False
+            write = setup.__globals__["write_new"]
+
+            def start_approval(*args, **kwargs):
+                nonlocal armed
+                if args[1] == "launch-approval.json":
+                    armed = True
+                return write(*args, **kwargs)
+
+            def late_deny(path, mode, **kw):
+                if (armed and path == "." and mode == (os.W_OK | os.X_OK)
+                        and kw.get("effective_ids") and is_state(kw.get("dir_fd"))):
+                    return False
+                return access(path, mode, **kw)
+
+            with patch.dict(setup.__globals__, write_new=start_approval), patch("os.access", late_deny):
+                with self.assertRaisesRegex(ValueError, "writable application state"):
+                    setup("approve", *args)
+                self.assertTrue(armed)
+                self.assertEqual(sorted(p.name for p in cfg.iterdir()), ["happy", "launch-review.json"])
+
+            # The grant may already be visible when the final payload read
+            # observes a change. Do not report success or delete/replay it.
+            guard = setup.__globals__["p"]
+            read, armed = guard.run, False
+
+            def final_read(*args, **options):
+                nonlocal armed
+                observed = read(*args, **options)
+                armed = (cfg / "launch-approval.json").exists()
+                return observed
+
+            with patch.object(guard, "run", final_read), patch("os.access", late_deny):
+                with self.assertRaisesRegex(ValueError, "writable application state"):
+                    setup("approve", *args)
+                self.assertTrue(armed)
+                self.assertTrue((cfg / "launch-approval.json").is_file())
+                self.assertTrue(setup("verify", *args)["enabled"])  # Observation is not permission to start.
+                self.assertEqual(main("status"), 3)
+
             with patch.dict(main.__globals__, upgrade_media=lambda *_: self.fail("still enabled")):
                 for action in ("upgrade_init", "upgrade_callback"):
                     self.assertEqual(main(action), 1)
@@ -163,9 +216,9 @@ class FinishRevocation(unittest.TestCase):
                         self.assertEqual(invoke(action), 1)
                 registration.write_bytes(raw)
                 sync = os.fsync
-                for change in ("grant", "registration", "media", "readonly", "config"):
+                for change in ("grant", "registration", "media", "readonly", "config",
+                               "state-readonly", "state-denied", "state-readonly-late", "state-denied-late"):
                     synced = False
-                    flags = os.fstatvfs
 
                     def drift(fd):
                         nonlocal synced
@@ -184,13 +237,22 @@ class FinishRevocation(unittest.TestCase):
                     def readonly(fd):
                         if change == "readonly" and synced and os.path.samestat(os.fstat(fd), files.stat()):
                             return type("Status", (), {"f_flag": os.ST_RDONLY})
+                        if change.startswith("state-readonly") and (not change.endswith("-late") or synced):
+                            return readonly_state(fd)
                         return flags(fd)
 
+                    def denied(path, mode, **kw):
+                        if (change.startswith("state-denied") and (not change.endswith("-late") or synced)
+                                and path == "." and mode == (os.W_OK | os.X_OK) and kw.get("effective_ids")
+                                and is_state(kw.get("dir_fd"))):
+                            return False
+                        return access(path, mode, **kw)
+
                     with self.subTest(action=action, change=change), patch.dict(os.environ), \
-                            patch("os.fsync", drift), patch("os.fstatvfs", readonly):
+                            patch("os.fsync", drift), patch("os.fstatvfs", readonly), patch("os.access", denied):
                         try:
                             self.assertEqual(invoke(action), 1)
-                            self.assertTrue(synced)
+                            self.assertEqual(synced, change not in ("state-readonly", "state-denied"))
                         finally:
                             if change == "config":
                                 (cfg / "launch-review.json").unlink()
@@ -353,6 +415,31 @@ class FinishRevocation(unittest.TestCase):
             pins = (first, previous["reviewSHA256"], previous["approvalSHA256"])
             if withdraw and not second:
                 return self.withdraw_interrupted(setup, main, args, cfg, pins, registration, sentinel)
+            if not withdraw:
+                ns = setup.__globals__
+                publish, access = ns["write_new"], os.access
+                armed = False
+
+                def stage_grant(*args, **options):
+                    nonlocal armed
+                    if args[1] == "launch-approval.json":
+                        armed = True
+                    return publish(*args, **options)
+
+                def deny_state(path, mode, **options):
+                    fd = options.get("dir_fd")
+                    if (armed and fd is not None and path == "." and mode == (os.W_OK | os.X_OK)
+                            and options.get("effective_ids")
+                            and os.path.samestat(os.fstat(fd), registration.parent.stat())):
+                        return False
+                    return access(path, mode, **options)
+
+                with patch.dict(ns, write_new=stage_grant), patch("os.access", deny_state):
+                    with self.assertRaisesRegex(ValueError, "writable application state"):
+                        setup("approve-upgrade", *args, *pins)
+                    self.assertTrue(armed)
+                    self.assertFalse((cfg / "launch-approval.json").exists())
+                    self.assertEqual(main("status"), 3)
             active = setup("approve-upgrade", *args, *pins)
             self.assertNotEqual(active["approvalSHA256"], previous["approvalSHA256"])
             if second:
@@ -410,10 +497,10 @@ class FinishRevocation(unittest.TestCase):
         review, grant, destination = [cfg / ns[k] for k in ("REVIEW", "APPROVAL", "WITHDRAWN")]
         publish = ns["write_new"]
 
-        def interrupt(fd, name, data):
+        def interrupt(fd, name, data, **options):
             if name == grant.name:
                 raise InterruptedError
-            publish(fd, name, data)
+            publish(fd, name, data, **options)
 
         with patch.dict(ns, write_new=interrupt), self.assertRaises(InterruptedError):
             setup("approve-upgrade", *args, *pins)

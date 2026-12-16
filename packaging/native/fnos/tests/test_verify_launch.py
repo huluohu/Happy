@@ -68,8 +68,7 @@ class VerifyLaunch(unittest.TestCase):
                     setup("check-first-library", str(incompatible), *args[1:])
             ns = setup.__globals__
             hooks = ns["lifecycle"]
-            def model_mount(p, state_path, state_fd, files_path, files_fd, *, fresh_files=False):
-                self.assertTrue(fresh_files)
+            def model_mount(p, state_path, state_fd, files_path, files_fd):
                 self.assertTrue(os.path.samestat(os.fstat(files_fd), files.stat()))
                 self.assertTrue(os.path.samestat(os.fstat(state_fd), state.stat()))
                 self.assertEqual((state_path, files_path), (str(state), str(files)))
@@ -93,6 +92,36 @@ class VerifyLaunch(unittest.TestCase):
                 result = check()
                 self.assertEqual(result["status"], "first-library-path-checked")
                 self.assertFalse(result["authorized"])
+                flags, access, proposal = os.fstatvfs, os.access, ns["proposal"]
+                for fault in ("readonly", "denied", "readonly-late", "denied-late"):
+                    queries = 0
+
+                    def observe(*args, **kwargs):
+                        nonlocal queries
+                        queries += 1
+                        return proposal(*args, **kwargs)
+
+                    def blocked(fd):
+                        return (fd is not None and os.path.samestat(os.fstat(fd), state.stat())
+                                and (not fault.endswith("-late") or queries >= 2))
+
+                    def readonly(fd):
+                        if fault.startswith("readonly") and blocked(fd):
+                            return type("Status", (), {"f_flag": os.ST_RDONLY})
+                        return flags(fd)
+
+                    def denied(path, mode, **kwargs):
+                        if (fault.startswith("denied") and path == "." and mode == (os.W_OK | os.X_OK)
+                                and kwargs.get("effective_ids") and blocked(kwargs.get("dir_fd"))):
+                            return False
+                        return access(path, mode, **kwargs)
+
+                    with self.subTest(state=fault), patch.dict(ns, proposal=observe), \
+                            patch("os.fstatvfs", readonly), patch("os.access", denied):
+                        with self.assertRaisesRegex(ValueError, "writable application state"):
+                            check()
+                        self.assertEqual(queries, 2 if fault.endswith("-late") else 1)
+                        self.assertEqual(main("status"), 3)
                 original = files.with_name("old-files")
 
                 def replace_during_check(*params, **options):
@@ -121,7 +150,7 @@ class VerifyLaunch(unittest.TestCase):
                     stack.callback(os.close, fd)
                     return fd
                 data_fd, files_fd = opened(state), opened(files)
-                check = lambda: mount_check(p, str(state), data_fd, str(files), files_fd, fresh_files=True)
+                check = lambda: mount_check(p, str(state), data_fd, str(files), files_fd)
                 for case, rows in (
                     ("actual separate mount", [(files, "rw", "ext4", "rw")]),
                     ("parent only", [(files.parent, "rw", "ext4", "rw")]),

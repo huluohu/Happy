@@ -218,6 +218,7 @@ def upgrade_media(held, edges, preflight, roles, app, uid, gid, inputs):
     private_dir(media, uid, gid)
     writable_media(preflight, media, state)
     check_library_mounts(preflight, app + "/state", state, path, media)
+    writable_application_state(preflight, state)
     return ((parts, media),)
 
 
@@ -229,6 +230,18 @@ def registered_media(held, edges, preflight, files, state, uid, gid):
                    "expected reviewed registered file store")
     writable_media(preflight, media, state)
     return media
+
+
+def writable_application_state(preflight, state):
+    # Check the held data directory as the actual package actor. The
+    # writable manager root, stopped marker and other mounted role do
+    # not authorize writes to this directory.
+    try:
+        writable = (not os.fstatvfs(state).f_flag & os.ST_RDONLY
+                    and os.access(".", os.W_OK | os.X_OK, dir_fd=state, effective_ids=True))
+    except (OSError, NotImplementedError):
+        writable = False
+    preflight.need(writable, "writable application state required for the package actor")
 
 
 def writable_media(preflight, media, state):
