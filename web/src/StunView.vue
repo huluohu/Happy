@@ -567,13 +567,21 @@ function accept(j: Job) {
       j.operation !== "stun.binding" &&
       reviewed.name === draft.name
     ) {
-      // Settle the original save, but never adopt its old profile as the
-      // editor's base after the dashboard has already moved on.
+      // A later global revision can come from a different profile.
+      // Use the exact saved profile and receipt, never a newer revision alone.
+      const savedVersion =
+        props.state.version === j.version ||
+        (props.state.version > j.version &&
+          owner.value &&
+          !!props.state.sessionStamp &&
+          !!props.state.ownerStamp &&
+          j.service === reviewed.name &&
+          /^[0-9a-f]{64}$/.test(plan.digest) &&
+          j.digest === plan.digest);
       const current =
         (props.state.version === plan.version &&
           routeMatches(reviewed.name, plan.before)) ||
-        (props.state.version === j.version &&
-          routeMatches(reviewed.name, reviewed));
+        (savedVersion && routeMatches(reviewed.name, reviewed));
       if (current && formMatches(plan)) selected.value = snapshot(reviewed);
       else {
         notice.value = null;
