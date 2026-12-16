@@ -3136,7 +3136,10 @@ for (const mode of [
     const action =
       "/api/files/folders/" + (restore ? "restore-file" : "trash-file");
     let writes = 0,
-      queue = false;
+      queue = false,
+      exposeLateCommit = false;
+    const stillUnchanged = () =>
+      mode === "lost then unchanged" && !exposeLateCommit;
     const h = setup(
       t,
       (path) => {
@@ -3172,12 +3175,12 @@ for (const mode of [
             });
           }
           const row =
-            !writes || mode === "lost then unchanged"
+            !writes || stillUnchanged()
               ? item
               : mode === "different" || mode === "lost then mismatch"
                 ? { ...changed, sha256: "c".repeat(64) }
                 : changed;
-          const delta = mode === "lost then unchanged" ? 0 : writes;
+          const delta = stillUnchanged() ? 0 : writes;
           return Response.json(
             {
               version: 3 + delta,
@@ -3303,25 +3306,42 @@ for (const mode of [
     await toggle();
     await flush();
     const observe = interrupted && !departed;
-    const mismatch = [
-      "different",
-      "lost then mismatch",
-      "lost then unchanged",
-    ].includes(mode);
+    const mismatch = mode === "different" || mode === "lost then mismatch";
+    const unchanged = stillUnchanged();
+    const found = restore
+      ? "已核对目录记录：原文件现位于此目录。"
+      : "已核对目录记录：原文件现位于回收站。";
     assert.deepEqual(reads, [...before, observe ? folder.id : "root"]);
     assert.equal(
-      shown(
-        restore
-          ? "已核对目录记录：原文件现位于此目录。"
-          : "已核对目录记录：原文件现位于回收站。",
-      ),
-      observe && !mismatch && mode !== "lost then replaced",
+      shown(found),
+      observe && !mismatch && !unchanged && mode !== "lost then replaced",
     );
     assert.equal(
       shown("当前目录记录与预期不符，无法确认原操作。未重复提交。"),
       mismatch,
     );
     assert.equal(writes, mode === "queued" ? 0 : 1);
+    if (unchanged) {
+      assert.equal(shown(unknown), true);
+      const restoreControl = h.id("owned-folder-restore-file-" + item.id);
+      assert.equal(restoreControl.props.disabled, true);
+      await restoreControl.props.onClick();
+      await flush();
+      assert.equal(
+        h.nodes().some((n) => n.props.id === "owned-folder-trash-confirm"),
+        false,
+      );
+      assert.deepEqual(reads, [...before, folder.id]);
+      assert.equal(writes, 1);
+
+      exposeLateCommit = true;
+      await click(h.button("刷新目录"));
+      await flush();
+      assert.deepEqual(reads, [...before, folder.id, folder.id]);
+      assert.equal(shown(unknown), false);
+      assert.equal(shown(found), true);
+      assert.equal(writes, 1);
+    }
   });
 }
 
