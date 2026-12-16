@@ -477,13 +477,17 @@ const orbRetry = shallowRef<{
   ticket: ReturnType<typeof workspace.ticket>;
   identity: number | undefined;
 } | null>(null);
-// Visibility must still change locally if saving fails. Do not let a stale
-// snapshot overwrite preferences saved by a different page.
-function saveOrbPreference(expected: string, baseline: string | null) {
+// Apply appearance changes locally even if saving fails. Reject an already
+// changed snapshot before writing; localStorage has no atomic compare-and-set.
+function savePreferencesSnapshot(
+  expected: string,
+  baseline: string | null,
+  isVisibilityChange = false,
+) {
   const current = localStorage.getItem("happy.preferences");
   if (current !== expected) {
     if (current !== baseline) {
-      orbStorageConflict.value = true;
+      if (isVisibilityChange) orbStorageConflict.value = true;
       throw Error("preference_storage_changed");
     }
     localStorage.setItem("happy.preferences", expected);
@@ -504,7 +508,7 @@ function retryOrbSave() {
   )
     return;
   try {
-    saveOrbPreference(pending.expected, pending.baseline);
+    savePreferencesSnapshot(pending.expected, pending.baseline, true);
     orbRetry.value = null;
     preferencesStored.value = true;
   } catch {
@@ -563,11 +567,10 @@ watch(
       if (verifyVisibility && serialized !== alreadyPersisted) {
         orbRetry.value = null;
         orbStorageConflict.value = false;
-        saveOrbPreference(serialized, preferencePersistedRaw);
+        savePreferencesSnapshot(serialized, preferencePersistedRaw, true);
       } else if (serialized !== alreadyPersisted) {
         if (orbStorageConflict.value) throw Error("preference_storage_changed");
-        localStorage.setItem("happy.preferences", serialized);
-        preferencePersistedRaw = serialized;
+        savePreferencesSnapshot(serialized, preferencePersistedRaw);
       }
       preferencesStored.value = true;
       orbRetry.value = null;
@@ -8178,6 +8181,13 @@ onUnmounted(() => {
             {{ operationText.confirm }}
           </button>
         </div>
+        <p
+          v-else-if="!preferencesStored && preferenceRevision > 1"
+          id="preferences-save-notice"
+          role="status"
+        >
+          {{ operationText.unsaved }}
+        </p>
         <p v-if="localeLoading" id="language-load-status" role="status">
           {{ t("language") }}: {{ t("pending") }}
         </p>

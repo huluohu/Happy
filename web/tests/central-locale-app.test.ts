@@ -7,6 +7,7 @@ import type { Locale } from "../src/preferences.ts";
 test("actual App keeps a typed sign-in draft and persisted locale when selected dictionary fails; retry commits once", async (t) => {
   const calls: string[] = [];
   const loads: Locale[] = [];
+  const saved = new Map<string, string>();
   let settle: (() => void) | undefined;
   const host = harness(
     async (path) => {
@@ -17,6 +18,12 @@ test("actual App keeps a typed sign-in draft and persisted locale when selected 
     },
     undefined,
     {
+      globals: {
+        localStorage: {
+          getItem: (key: string) => saved.get(key) ?? null,
+          setItem: (key: string, value: string) => saved.set(key, value),
+        },
+      },
       imports: {
         "./locales": {
           ...strings,
@@ -44,7 +51,7 @@ test("actual App keeps a typed sign-in draft and persisted locale when selected 
   assert.equal(host.id("top-locale").value, "zh-Hans");
   assert.equal(host.id("login-username"), name);
   assert.equal(name.value, "owned-local-draft");
-  assert.equal(JSON.parse(host.storage.at(-1)!).locale, "zh-Hans");
+  assert.equal(JSON.parse(saved.get("happy.preferences")!).locale, "zh-Hans");
   const retry = click(host.id("language-load-retry"));
   await flush();
   assert.ok(settle);
@@ -54,8 +61,75 @@ test("actual App keeps a typed sign-in draft and persisted locale when selected 
   await flush();
   assert.deepEqual(loads, ["fr", "fr"]);
   assert.equal(host.id("top-locale").value, "fr");
-  assert.equal(JSON.parse(host.storage.at(-1)!).locale, "fr");
+  assert.equal(JSON.parse(saved.get("happy.preferences")!).locale, "fr");
   assert.equal(host.id("login-username"), name);
   assert.equal(name.value, "owned-local-draft");
   assert.equal(calls.length, beforeCalls);
+});
+
+test("changing the theme in an older page does not erase another page's saved language on reload", async (t) => {
+  const saved = new Map<string, string>();
+  let storeWrites = true;
+  const calls: string[] = [];
+  const options = {
+    globals: {
+      localStorage: {
+        getItem: (key: string) => saved.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          if (storeWrites) saved.set(key, value);
+        },
+      },
+    },
+    imports: {
+      "./locales": {
+        ...strings,
+        prepareCentralLocale: async (_locale: Locale) => {},
+      },
+    },
+  };
+  function page() {
+    const host = harness(
+      async (path) => {
+        calls.push(path);
+        if (path === "auth/mode") return { kind: "local-account" };
+        throw Error("no account or backend action expected");
+      },
+      undefined,
+      options,
+    );
+    const view = host.mount("App.vue", {
+      initialPreferences: { raw: saved.get("happy.preferences") ?? null },
+    });
+    t.after(() => view.app.unmount());
+    return host;
+  }
+  const early = page(),
+    later = page();
+  await flush();
+  const before = calls.length;
+  await set(later.id("top-locale"), "fr");
+  assert.equal(JSON.parse(saved.get("happy.preferences")!).locale, "fr");
+  const approved = saved.get("happy.preferences");
+
+  await set(early.id("top-theme"), "molin");
+  assert.equal(early.id("top-theme").value, "molin");
+  assert.equal(saved.get("happy.preferences"), approved);
+  assert.equal(early.id("preferences-save-notice").props.role, "status");
+  assert.equal(calls.length, before);
+
+  const reopened = page();
+  await flush();
+  assert.equal(reopened.id("top-locale").value, "fr");
+  assert.equal(reopened.id("top-theme").value, "jize");
+  storeWrites = false;
+  await set(reopened.id("top-theme"), "yaolu");
+  assert.equal(saved.get("happy.preferences"), approved);
+  assert.equal(reopened.id("preferences-save-notice").props.role, "status");
+  storeWrites = true;
+  await set(reopened.id("top-theme"), "molin");
+  assert.equal(JSON.parse(saved.get("happy.preferences")!).theme, "molin");
+  assert.equal(JSON.parse(saved.get("happy.preferences")!).locale, "fr");
+  assert.ok(
+    !reopened.nodes().some((n) => n.props.id === "preferences-save-notice"),
+  );
 });
