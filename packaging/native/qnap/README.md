@@ -417,6 +417,26 @@ output directory outside the checkout and all inputs. A missing or changed
 record never falls back to a local product. This produces **one unsigned
 fresh-only QPKG**, not a paired receipt or evidence for another target.
 
+On the receiving workstation, keep only the selected QPKG and its original
+`review.json` in a directory you own (0700). Use trusted source tools from
+the package's reviewed source and obtain the two approved SHA-256 values and
+the intended profile separately. They cannot come solely from the files
+you just received.
+
+```sh
+python3 -IBS packaging/native/qnap/verify-reviewed-package.py \
+  --directory "$RECEIVED" --package-name "$QPKG_BASENAME" \
+  --sha256 "$APPROVED_QPKG_SHA256" --review-sha256 "$APPROVED_REVIEW_SHA256" \
+  --arch "$QDK_ARCH" --expected-profile ordinary
+```
+
+Use `local-actor` only if you independently requested that disabled
+foreground profile. A zero exit and `unsigned_reviewed_qpkg_content_only`
+check the exact current guarded QDK installer and selected architecture,
+original reviewed inputs and included payload. This requires neither QDK,
+both architectures nor a GitHub Release. It does not sign, install,
+approve an App Center service, or provide permission to start it.
+
 Do not combine `--input` with `--prepared-project`. The builder reads only
 the reviewed layout and reconstructs the project privately, including
 `qpkg.cfg` and the source marker, before calling QDK. It does not run the

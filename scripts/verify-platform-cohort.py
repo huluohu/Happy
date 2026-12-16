@@ -69,7 +69,9 @@ def binary(tar, name, arch, wanted, *, docker_executable=False):
              and int.from_bytes(head[18:20], "little") == {"amd64":62,"arm64":183}[arch],
              "wrong payload ELF architecture")
         f.seek(0)
-        need(file_digest(f, "sha256").hexdigest() == wanted, "different native Happy binary")
+        observed = file_digest(f, "sha256").hexdigest()
+        need(observed == wanted, "different native Happy binary")
+        return observed
 
 
 def linux_inventory(path, arch):
@@ -254,7 +256,7 @@ def verify_apk_dump(dump, architecture, wanted):
     return versions[0].strip()
 
 
-def qdk_native(path, arch, rev, tree, wanted, *, paired=False, received=None):
+def qdk_native(path, arch, rev, tree, wanted, *, paired=False, received=None, include_binary_digest=False):
     # The whole artifact is independently pinned. Derive the payload span
     # from qbuild's header, never a caller-selected offset into the wrapper.
     # This checks native bytes, not installer behavior or release approval.
@@ -330,7 +332,9 @@ def qdk_native(path, arch, rev, tree, wanted, *, paired=False, received=None):
              and not any(raw[end:]), "incomplete native QDK roster or padding")
         need(metadata(tar, "./share/source.json") == {"revision": rev, "tree": tree, "sha256": wanted},
              "native QDK provenance differs")
-        binary(tar, "./bin/happy", arch, wanted)
+        actual_binary = binary(tar, "./bin/happy", arch, wanted)
+        if include_binary_digest:
+            evidence["happySHA256"] = actual_binary
         if paired:
             for field, name, member in (("serviceSHA256","Happy.sh","./Happy.sh"),
                                         ("noticesSHA256","THIRD_PARTY_NOTICES.md","./share/happy/THIRD_PARTY_NOTICES.md")):
