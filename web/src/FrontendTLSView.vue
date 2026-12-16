@@ -692,6 +692,7 @@ async function read(explicit = false) {
         emit("refresh");
       throw new Error("config_conflict");
     }
+    const previousBinding = bound.value;
     status.value = value;
     reconcileDecision(value);
     pairReview.value = undefined;
@@ -699,6 +700,16 @@ async function read(explicit = false) {
       listen.value = groups.value[0]?.listen ?? "";
     if (!approval.plan && transportListener !== listen.value) loadHTTP();
     if (needsActualReload.value) loadCurrentDraft();
+    else if (
+      !approval.plan &&
+      previousBinding?.listen === listen.value &&
+      bound.value &&
+      bound.value.revision > previousBinding.revision &&
+      certificate.value === previousBinding.certificate
+    ) {
+      // Adopt the newer binding only if the operator has not edited this choice.
+      certificate.value = bound.value.certificate;
+    }
     if (!certificate.value)
       certificate.value =
         bound.value?.certificate ?? certificates.value[0]?.name ?? "";
