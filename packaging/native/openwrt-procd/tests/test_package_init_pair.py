@@ -1,4 +1,6 @@
 import hashlib
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -46,6 +48,42 @@ class PackagedInitPair(unittest.TestCase):
                 self.assertEqual(reads, 1)
                 self.assertFalse((root / "offer.tar.gz").exists())
                 self.assertFalse((root / "payload").exists())
+
+    def test_all_fresh_builders_bind_config_to_offline_first_install_planner(self):
+        config = (stage.ROOT / "files/happy.config").read_bytes()
+        reviewed_uuid = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
+        files_uuid = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        plan = [sys.executable, "-IB", str(stage.ROOT / "prepare-split-uci.py"),
+                "--approved-app-uuid", reviewed_uuid, "--approved-files-uuid", files_uuid,
+                "--approved-port", "17007"]
+        good = subprocess.run(plan, input=config, capture_output=True, timeout=5)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertTrue(good.stdout.startswith(b"set happy.main.enabled=0\n"))
+        for factory in (config.replace(b"'16666'", b"'17007'"), b"# updated factory comment\n" + config):
+            self.assertNotEqual(factory, config)
+            bad = subprocess.run(plan, input=factory, capture_output=True, timeout=5)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertEqual(bad.stdout, b"")
+            for label, mod in (("stage", stage), ("APK", apk.STAGE), ("IPK", ipk.STAGE)):
+                with self.subTest(label=label, config=digest(factory)), tempfile.TemporaryDirectory() as td:
+                    root = Path(td)
+                    binary = root / "binary"
+                    binary.write_bytes(executable(62))
+                    approved = digest(binary.read_bytes())
+                    read_input = mod.read_input
+
+                    def snapshot(path, limit):
+                        return factory if path == mod.ROOT / "files/happy.config" else read_input(path, limit)
+
+                    with mock.patch.object(mod, "read_input", side_effect=snapshot):
+                        with self.assertRaisesRegex(ValueError, "offline first-install planner"):
+                            if label == "stage":
+                                mod.build(binary, approved, "linux-amd64", root / "offer.tar.gz")
+                            elif label == "APK":
+                                apk.stage_payload(binary, approved, root / "payload")
+                            else:
+                                ipk.make_ipk(binary, approved, "1.0.0-r1")
+                    self.assertEqual(list(root.iterdir()), [binary])
 
     def test_ipk_readback_rejects_mismatching_packaged_init_even_with_correct_helper(self):
         with tempfile.TemporaryDirectory() as td:

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import struct
 import tarfile
@@ -16,6 +17,7 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parent
+matches_factory = runpy.run_path(str(ROOT / "prepare-split-uci.py"))["matches_factory"]
 MAX_BINARY = 64 * 1024 * 1024
 MAX_ARCHIVE = MAX_BINARY + 256 * 1024
 MAX_INIT = 20480
@@ -456,8 +458,13 @@ def publish_copies(output, destination, copies, observed, *, recheck=True):
 def fresh_install_rows(payload):
     """Common native files, in manifest order, for staging, APK and IPK."""
     init = read_input(ROOT / "files" / "happy.init", MAX_INIT)
+    config = disabled_factory_uci(read_input(ROOT / "files" / "happy.config", 4096))
+    # Ship only defaults accepted by the documented, offline setup tool.
+    # A new disabled default must be reviewed and pinned there as well.
+    if not matches_factory(config):
+        raise ValueError("factory UCI configuration differs from the offline first-install planner")
     return [
-        ("etc/config/happy", 0o644, disabled_factory_uci(read_input(ROOT / "files" / "happy.config", 4096))),
+        ("etc/config/happy", 0o644, config),
         ("etc/init.d/happy", 0o755, init),
         ("usr/sbin/happy", 0o755, payload),
         (UCI_HELPER, 0o644, split_reader(init)),

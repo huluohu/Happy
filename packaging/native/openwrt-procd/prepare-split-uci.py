@@ -10,6 +10,10 @@ UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 ZERO = "00000000-0000-0000-0000-000000000000"
 
 
+def matches_factory(config):
+    return hashlib.sha256(config).hexdigest() == DEFAULT_SHA256
+
+
 def main():
     parser = argparse.ArgumentParser(
         allow_abbrev=False,
@@ -42,7 +46,7 @@ with the two approved UUIDs while still disabled. No migration or upgrade.""",
     port = args.approved_port[0]
     if not re.fullmatch(r"[1-9][0-9]{3,4}", port) or not 1024 <= int(port) <= 65535:
         parser.error("expected a canonical port from 1024 to 65535")
-    if sys.stdin.isatty() or hashlib.sha256(sys.stdin.buffer.read(4097)).hexdigest() != DEFAULT_SHA256:
+    if sys.stdin.isatty() or not matches_factory(sys.stdin.buffer.read(4097)):
         parser.error("expected the untouched packaged happy.config on stdin")
 
     # Only unquoted, strictly bounded UCI atoms. Never emit commit or activate.
