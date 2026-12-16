@@ -1203,7 +1203,9 @@ for (const mode of [
         assert.equal(downloads, 1);
         return;
       }
-      if (mode !== "store") assert.equal(rows().length, 0);
+      if (mode === "store" || mode === "unavailable")
+        assert.equal(rows().length, 1);
+      else assert.equal(rows().length, 0);
       assert.ok(!x.has("rclone-download"));
       assert.ok(!x.has("rclone-source-readiness"));
       await staleDownload();
@@ -1995,3 +1997,110 @@ test("actual App releases only an exact Rclone source refusal and requires a new
     });
   }
 });
+
+for (const mode of ["receipt", "other-owner", "missing-catalog"] as const) {
+  test(
+    "Rclone reads retained local receipts while the component is unavailable: " +
+      mode,
+    async (t) => {
+      const plan = await fixture();
+      const completed = receipt(plan);
+      const unresolved = {
+        ...recoveryFromReview(plan, "b".repeat(64)),
+        planId: "d".repeat(48),
+      };
+      const unrelated = receipt(plan);
+      unrelated.rclone.source.id = "f-" + "9".repeat(32);
+      unrelated.rclone.source.name = "other-owner.txt";
+      const x = setup(t, {
+        active: false,
+        jobs: [unrelated, completed],
+        recoveries: [unresolved],
+        download: async () => assert.fail("offline result may not download"),
+      });
+      const catalog = x.v.props.loadFiles;
+      let catalogReads = 0;
+      x.v.props.loadFiles = async () => {
+        catalogReads++;
+        if (mode === "missing-catalog")
+          throw Error("owned file catalog unavailable");
+        const snapshot = await catalog();
+        return mode === "other-owner" ? { ...snapshot, items: [] } : snapshot;
+      };
+      x.respond(async (action) => {
+        if (action === "capability")
+          return {
+            ...capability,
+            available: false,
+            component: {
+              ...capability.component,
+              version: "",
+              sha256: "",
+              backends: null,
+            },
+          };
+        if (action === "receipt") return completed;
+        return assert.fail("unexpected offline request: " + action);
+      });
+      x.v.props.active = true;
+      const offline = () =>
+        x.h
+          .nodes()
+          .some((n) => n.type === "p" && text(n) === rcloneMessages.en.missing);
+      await until(offline);
+      const reading = () => x.h.id("rclone-refresh").props.disabled;
+      await until(() => !reading());
+      assert.equal(catalogReads, 1);
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["capability"],
+      );
+      assert.ok(
+        !x.h
+          .nodes()
+          .some(
+            (n) => n.type === "span" && text(n).includes("other-owner.txt"),
+          ),
+      );
+      const history = () =>
+        x.h.nodes().find((n) => n.props.class === "rclone-history");
+      assert.equal(!!history(), mode === "receipt");
+      assert.deepEqual(x.events.at(-1), [unresolved]);
+      assert.equal(x.has("rclone-download"), false);
+      if (mode !== "receipt") return;
+      assert.equal(x.h.id("rclone-preview").props.disabled, true);
+      assert.equal(x.h.id("rclone-source").value, "");
+      const rows = history()!.children.filter((n) => n.type === "li");
+      assert.equal(rows.length, 1);
+      const read = rows[0]!.children.find((n) => n.type === "button");
+      assert.ok(read);
+      await click(read);
+      assert.equal(
+        text(x.h.id("rclone-job-status")),
+        rcloneMessages.en.succeeded,
+      );
+      assert.deepEqual(
+        x.calls.map(({ action, body }) => [action, body]),
+        [
+          ["capability", undefined],
+          ["receipt", { jobId: completed.id }],
+        ],
+      );
+      assert.equal(x.h.id("rclone-compare").props.disabled, true);
+      assert.equal(x.has("rclone-download"), false);
+      assert.equal(x.has("rclone-cancel-job"), false);
+      assert.deepEqual(x.events.at(-1), [unresolved]);
+      assert.equal(x.settled.length, 0);
+      // The previous detached control may not obtain the old owner’s receipt.
+      x.v.props.loadFiles = async () => ({ ...(await catalog()), items: [] });
+      x.v.props.ownerStamp = "e".repeat(64);
+      await until(() => !reading());
+      assert.equal(history(), undefined);
+      await click(read);
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["capability", "receipt", "capability"],
+      );
+    },
+  );
+}

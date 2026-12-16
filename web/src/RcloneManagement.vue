@@ -111,6 +111,7 @@ const readable = computed(
     /^[a-f0-9]{64}$/.test(props.sessionStamp) &&
     /^[a-f0-9]{64}$/.test(props.ownerStamp),
 );
+const componentOnline = computed(() => capability.value?.available === true);
 const ownRecovery = computed(
   () => !!recovery.value && recovery.value.ownerStamp === props.ownerStamp,
 );
@@ -345,6 +346,7 @@ async function refresh() {
   // The catalog qualifies displayed history and downloads, not the independent
   // ledger of dispatched copies. Never settle or replay a pending original here.
   const previous = catalog.value;
+  const wasOnline = componentOnline.value;
   catalog.value = undefined;
   files.value = [];
   capability.value = null;
@@ -362,10 +364,12 @@ async function refresh() {
     );
     if (!current(epoch, c)) return;
     capability.value = cap;
-    if (!cap.available || !props.filesInitialized) {
+    if (!props.filesInitialized) {
       clearSource();
       return;
     }
+    // Happy owns the private catalog, independently of the local worker.
+    // Only its current owner view may qualify retained history while offline.
     const raw = await props.loadFiles(signal);
     await validateFileRecord("snapshot", raw, 2);
     if (!current(epoch, c)) return;
@@ -378,13 +382,15 @@ async function refresh() {
       version: snapshot.version,
       ids: new Set(snapshot.items.map((f) => f.id)),
     };
-    files.value = snapshot.items.filter(
-      (f) =>
-        !f.trashed &&
-        new TextEncoder().encode(f.name).length <= 200 &&
-        !f.name.startsWith("-"),
-    );
-    if (selected.value && !source.value) clearSource();
+    files.value = cap.available
+      ? snapshot.items.filter(
+          (f) =>
+            !f.trashed &&
+            new TextEncoder().encode(f.name).length <= 200 &&
+            !f.name.startsWith("-"),
+        )
+      : [];
+    if (!cap.available || (selected.value && !source.value)) clearSource();
     adoptJobs();
   } catch (e) {
     if (current(epoch, c)) {
@@ -399,6 +405,7 @@ async function refresh() {
       if (
         job.value?.status === "succeeded" &&
         (!next ||
+          (wasOnline && !componentOnline.value) ||
           previous?.storeId !== next.storeId ||
           !next.ids.has(job.value.rclone.source.id) ||
           (carriedResult &&
@@ -748,7 +755,13 @@ async function execute() {
 }
 function schedule() {
   if (timer) clearTimeout(timer);
-  if (!readable.value || !running.value || polls >= 40) return;
+  if (
+    !readable.value ||
+    !componentOnline.value ||
+    !running.value ||
+    polls >= 40
+  )
+    return;
   timer = setTimeout(() => {
     polls++;
     void readOriginal();
@@ -800,7 +813,7 @@ async function readOriginal() {
     if (!sameOriginal()) return;
     const j = decodeRcloneJob(value, expected);
     adopt(j);
-    if (j.status === "running" && running.value) {
+    if (j.status === "running" && running.value && componentOnline.value) {
       const p = decodeRcloneProgress(
         await props.request("progress", { jobId: j.id }, aborter?.signal),
         j.id,
@@ -847,7 +860,8 @@ async function readOriginal() {
 const downloadable = computed(() => {
   const receipt = job.value,
     proof = catalog.value;
-  return proof?.owner === props.ownerStamp &&
+  return componentOnline.value &&
+    proof?.owner === props.ownerStamp &&
     receipt?.status === "succeeded" &&
     receipt.rclone.resultVerified &&
     proof.ids.has(receipt.rclone.source.id) &&
@@ -933,6 +947,7 @@ watch(
 async function compare() {
   if (
     !readable.value ||
+    !componentOnline.value ||
     !ownRecovery.value ||
     !recovery.value?.jobId ||
     !comparisonKey.value ||
@@ -985,6 +1000,7 @@ const stopTarget = computed(() => {
     receipt = job.value;
   if (
     !readable.value ||
+    !componentOnline.value ||
     !key ||
     !running.value ||
     !receipt ||
@@ -1539,7 +1555,12 @@ onUnmounted(() => {
           ><button
             id="rclone-compare"
             :disabled="
-              busy || reading || !readable || running || !comparisonKey
+              busy ||
+              reading ||
+              !readable ||
+              !componentOnline ||
+              running ||
+              !comparisonKey
             "
             @click="compare"
           >
