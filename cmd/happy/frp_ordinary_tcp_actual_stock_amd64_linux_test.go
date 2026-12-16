@@ -108,13 +108,6 @@ func (s *ownedOrdinaryStockTrace) summary() []string {
 	return out
 }
 
-type ownedOrdinaryLauncherWriter struct {
-	io.Writer
-	trace *ownedOrdinaryStockTrace
-}
-
-func (w ownedOrdinaryLauncherWriter) ownedStockDiagnosticWriter() io.Writer { return w.trace }
-
 func ownedOrdinaryLauncherFailure(err error) string {
 	switch {
 	case err == nil:
@@ -263,10 +256,8 @@ transport.tls.force = true
 		{ID: "beta", RelayPort: bRelay, TargetPort: bTarget, Credentials: putMaterial("beta", creds[2])},
 	}}
 	workerExit := map[string]chan string{}
-	workerTrace := map[string]*ownedOrdinaryStockTrace{}
 	for _, svc := range p.Services {
 		workerExit[svc.ID] = make(chan string, 1)
-		workerTrace[svc.ID] = &ownedOrdinaryStockTrace{}
 		material, err := core.ReadFRPPeerMaterial(svc.Credentials, false)
 		if err != nil {
 			t.Fatal("owned credentials private_read_rejected", svc.ID)
@@ -278,7 +269,7 @@ transport.tls.force = true
 		}
 	}
 	m, err := newOrdinaryTCPManager(ctx, &p, func(ctx context.Context, svc ordinaryTCPService, out io.Writer) error {
-		err := runOrdinaryTCPChild(ctx, p, svc, frpc, hostFRPCSHA, ownedOrdinaryLauncherWriter{out, workerTrace[svc.ID]})
+		err := runOrdinaryTCPChild(ctx, p, svc, frpc, hostFRPCSHA, out)
 		workerExit[svc.ID] <- ownedOrdinaryLauncherFailure(err)
 		return err
 	})
@@ -406,7 +397,7 @@ transport.tls.force = true
 		last := "not_attempted"
 		abort := func(code string) {
 			t.Helper()
-			t.Fatalf("owned TCP stream %s: %s; read=%s worker=%v relay=%v", id, code, last, workerTrace[id].summary(), relayTrace.summary())
+			t.Fatalf("owned TCP stream %s: %s; read=%s relay=%v", id, code, last, relayTrace.summary())
 		}
 		for until := time.Now().Add(7 * time.Second); time.Now().Before(until) && ctx.Err() == nil; {
 			select {
