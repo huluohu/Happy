@@ -167,13 +167,13 @@ if [ "$MODE" = "lost-$1" ]; then echo foreign > "$REGISTRY"; fi
                     b'$CMD_RM -f "$SYS_RSS_IMG_DIR/${QPKG_NAME}_gray.gif"\n')
         checked = guard.guard_removal_tree(guard.guard_unregistration(template))
         self.assertEqual(checked.count(b'$CMD_RM -fr "$SYS_QPKG_DIR"'), 1)
-        self.assertEqual(checked.count(b'rsync -a --delete /tmp/qpkg_blankdir "$SYS_QPKG_DIR"'), 1)
-        # All cleanup tools are inert traces; no vendor binary or mount.
+        self.assertNotIn(b"rsync", checked)
+        self.assertNotIn(b"/tmp/qpkg_blankdir", checked)
+        # Cleanup stays an inert trace; no vendor binary or mount.
         checked = checked.replace(b"/proc/self/mountinfo", str(mounts).encode())
-        checked = checked.replace(b"rsync -a --delete", b"trace_copy -a --delete")
         generate = b'identity=$(/bin/stat -c "%d:%i" "$SYS_QPKG_DIR")\ncat <<-EOF\n'+checked+b"\nEOF\n"
         script = subprocess.run(["/bin/sh"], input=generate, env=dict(
-            self.env, CMD_MKDIR="trace_mkdir", CMD_SYNC="trace_sync", PKG_PRE_REMOVE="before_cleanup"),
+            self.env, CMD_SYNC="trace_sync", PKG_PRE_REMOVE="before_cleanup"),
             capture_output=True, check=True, timeout=3).stdout
         # Registration constants must be rendered at install time. An
         # independent uninstall shell inherits none of the installer variables.
@@ -203,23 +203,11 @@ read_fixture() {
     [ "$MODE" != "ambiguous-$2" ] || echo
     [ "$MODE" != "error-$2" ]
 }
-which(){ [ "$MODE" != no_copy ]; }
 trace_sync(){ [ "$MODE" != sync ]; }
 before_cleanup(){
     if [ "$MODE" = lost-remove ]; then echo unexpected-before-cleanup; fi
     if [ "$MODE" = lost-before ]; then echo foreign > "$REGISTRY"; fi
     if [ "$MODE" = late ]; then printf '%s' "$NESTED" >> "$MOUNTS"; fi; }
-trace_mkdir(){
-    echo mkdir
-    if [ "$MODE" = during ]; then printf '%s' "$NESTED" >> "$MOUNTS"; fi
-    [ "$MODE" != mkdir ]
-}
-trace_copy(){
-    echo copy
-    if [ "$MODE" = lost-copy ]; then echo foreign > "$REGISTRY"; fi
-    if [ "$MODE" = after ]; then printf '%s' "$NESTED" >> "$MOUNTS"; fi
-    [ "$MODE" != copy ]
-}
 trace_only(){
     echo "$1"
     case "$MODE:$2" in
@@ -244,8 +232,7 @@ trace_only(){
                         normal + row(str(self.package)+r"/bad\999"), normal + "8 1 8:2 / /bad rw\n"):
             with self.subTest(invalid=invalid):
                 check(invalid, [])
-        check(normal, callbacks + ["mkdir", "copy"] + tail, ok=True)
-        check(normal, callbacks + tail, mode="no_copy", ok=True)
+        check(normal, callbacks + tail, ok=True)
         check(normal, ["stop"], mode="stop")
         for field in ("Name", "Version", "FW_Ver_Min", "Install_Path", "Shell", "RC_Number"):
             for fault in ("wrong", "missing", "error", "ambiguous"):
@@ -253,16 +240,13 @@ trace_only(){
                     check(normal, [], mode=fault+"-"+field)
         for mode, expected in (("unregistered", []), ("during-read", []), ("lost-stop", ["stop"]),
                                ("lost-remove", callbacks), ("lost-before", callbacks),
-                               ("lost-copy", callbacks + ["mkdir", "copy"]),
-                               ("lost-tree", callbacks + ["mkdir", "copy", "-fr"]),
-                               ("lost-alias", callbacks + ["mkdir", "copy"] + tail[:2]),
-                               ("lost-service", callbacks + ["mkdir", "copy"] + tail[:4]),
-                               ("lost-icon", callbacks + ["mkdir", "copy"] + tail[:5])):
+                               ("lost-tree", callbacks + tail[:1]),
+                               ("lost-alias", callbacks + tail[:2]),
+                               ("lost-service", callbacks + tail[:4]),
+                               ("lost-icon", callbacks + tail[:5])):
             with self.subTest(mode=mode):
                 check(normal, expected, mode=mode)
-        for mode, events in (("sync", []), ("late", []), ("mkdir", ["mkdir"]), ("during", ["mkdir"]),
-                             ("copy", ["mkdir", "copy"]), ("after", ["mkdir", "copy"]),
-                             ("tree", ["mkdir", "copy", "-fr"])):
+        for mode, events in (("sync", []), ("late", []), ("tree", ["-fr"])):
             with self.subTest(mode=mode):
                 check(normal, callbacks + events, mode=mode)
         self.package.rename(root/"retained")
