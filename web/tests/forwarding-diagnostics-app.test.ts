@@ -380,3 +380,42 @@ test("active TCP write totals advance only with an accepted manual sample, not a
   }
   assert.equal(x.calls.length, before + 1);
 });
+
+test("service rows require current listener evidence after a failed state read", async (t) => {
+  const x = setup(t);
+  await flush();
+  await click(x.h.id("nav-forwarding"));
+  const runtime = (name: string) =>
+    text(x.h.id("service-runtime-" + name))
+      .replace(/\s+/g, " ")
+      .trim();
+  assert.ok(runtime("tcp").endsWith(m.listening));
+  assert.ok(runtime("udp").endsWith(m.listening));
+  const pending = deferred();
+  x.read(() => pending.promise);
+  const reading = x.refresh();
+  await flush();
+  assert.ok(runtime("tcp").endsWith(m.unknown));
+  assert.ok(runtime("udp").endsWith(m.unknown));
+  pending.reject(new APIError("connection_unknown"));
+  await reading;
+  await flush();
+  assert.ok(runtime("tcp").endsWith(m.unknown));
+  assert.ok(runtime("udp").endsWith(m.unknown));
+
+  x.current.runtime.tcp = "stopped";
+  x.current.runtime.udp = "failed";
+  x.read(() => Promise.resolve(structuredClone(x.current)));
+  await x.refresh();
+  await flush();
+  assert.ok(
+    x.current.services.every(
+      (service: { enabled: boolean }) => service.enabled,
+    ),
+  );
+  assert.ok(runtime("tcp").endsWith(m.stopped));
+  assert.ok(runtime("udp").endsWith(m.failed));
+  assert.ok(
+    !x.calls.some((path) => ["preview", "execute", "cancel"].includes(path)),
+  );
+});

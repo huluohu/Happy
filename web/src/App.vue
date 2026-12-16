@@ -8991,7 +8991,7 @@ onUnmounted(() => {
                     <span
                       :id="`service-runtime-${s.name}`"
                       :class="
-                        !proxyRuntimePending(s) &&
+                        stateReadStatus === 'current' &&
                         state.runtime[s.name] === 'failed'
                           ? 'danger'
                           : 'muted'
@@ -8999,7 +8999,7 @@ onUnmounted(() => {
                       >{{ t("servicesRuntime") }}:
                       {{
                         status(
-                          proxyRuntimePending(s)
+                          stateReadStatus !== "current"
                             ? "unknown"
                             : (state.runtime[s.name] ?? "unknown"),
                         )
