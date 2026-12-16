@@ -49,6 +49,30 @@ class PackageIcons(unittest.TestCase):
             stage = dsm / "stage" if name.startswith("PACKAGE") else fixture.out / "Happy"
             self.assertEqual(digest(stage / name), expected)
 
+    def test_renderer_reads_exact_reviewed_svg_from_private_file(self):
+        # Inkscape 1.2's UTF-8 stdin path can truncate multibyte SVGs
+        # without returning nonzero. Keep the same artwork, avoid --pipe.
+        tool = runpy.run_path(str(ENTRY))
+        source = tool["LOGO"].read_bytes()
+        self.assertGreater(len(source), len(source.decode("utf-8")))
+        real = subprocess.run
+        dimensions = []
+
+        def read_file(argv, **kwargs):
+            self.assertNotIn("--pipe", argv)
+            self.assertNotIn("input", kwargs)
+            staged = Path(argv[1])
+            self.assertEqual(staged.parent, Path(kwargs["cwd"]))
+            self.assertTrue(staged.is_file() and not staged.is_symlink())
+            self.assertEqual(staged.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(staged.read_bytes(), source)
+            dimensions.append(next(arg for arg in argv if arg.startswith("--export-width=")))
+            return real(argv, **kwargs)
+
+        with patch.object(subprocess, "run", side_effect=read_file):
+            tool["prepare"](self.icons)
+        self.assertEqual(dimensions, ["--export-width=64", "--export-width=80", "--export-width=256"])
+
     def test_no_replacement_or_following_links(self):
         prepare = runpy.run_path(str(ENTRY))["prepare"]
         self.icons.mkdir()

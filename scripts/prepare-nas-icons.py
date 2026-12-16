@@ -48,12 +48,20 @@ def prepare(output):
         env = {"HOME": temp, "TMPDIR": temp, "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"}
         pending = Path(temp) / "icons"
         pending.mkdir(mode=0o700)
+        # Inkscape 1.2's --pipe truncates some multibyte UTF-8 input
+        # without failing. Render the exact pinned bytes via its file reader.
+        artwork = Path(temp) / "qilin.svg"
+        with artwork.open("xb") as file:
+            os.fchmod(file.fileno(), 0o600)
+            file.write(source)
+        if artwork.read_bytes() != source:
+            raise ValueError("artwork readback failed")
         for size, names in SIZES.items():
             data = subprocess.run([
-                "/usr/bin/inkscape", "--pipe", "--export-type=png", "--export-filename=-",
+                "/usr/bin/inkscape", str(artwork), "--export-type=png", "--export-filename=-",
                 "--export-area-page", "--export-background-opacity=0",
                 f"--export-width={size}", f"--export-height={size}"],
-                input=source, stdout=subprocess.PIPE, check=True, timeout=30, cwd=temp, env=env).stdout
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=30, cwd=temp, env=env).stdout
             validate(data, size)
             for name in names:
                 path = pending / name
