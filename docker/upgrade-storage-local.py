@@ -800,7 +800,10 @@ def upgrade(args, *, execute=run):
 
         try:
             pair, digest = PAIR.backup(source, str(parent), execute=backup_metadata, capture=capture, **options)
-            PAIR.validate_pair(str(pair), digest, **options)
+            # The cold pair can be internally consistent but belong to a new
+            # enrollment committed while the original container was stopping.
+            # Keep the archive; do not use it to authorize this upgrade.
+            PAIR.validate_pair(str(pair), digest, expected_app_registration_sha256=registration[1], **options)
         except BackupMetadataRefusal:
             if args.resume_on_backup_refusal:
                 # The read-only probe completed before any archive helper

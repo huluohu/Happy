@@ -190,7 +190,7 @@ def legacy_v8_media_inventory(index, binding):
 
 
 def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mounted=None, inventory=None,
-                     verify_legacy_v8=False):
+                     verify_legacy_v8=False, expected_app_registration_sha256=None):
     registration = bytearray()
     media_index = bytearray()
     content = {}
@@ -241,6 +241,9 @@ def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mount
     if role == "app":
         need(" state_entry=present " in layout and " pending_journal_entry=absent" in layout)
         binding = app_registration(registration, mounted_catalog is not None, verify_legacy_v8=verify_legacy_v8)
+        if (expected_app_registration_sha256 is not None and not hmac.compare_digest(
+                hashlib.sha256(registration).digest(), expected_app_registration_sha256)):
+            raise ValueError("cold_storage_registration_changed")
         if frame is not None:
             frame.update(binding)
     if role == "media" and frame is not None:
@@ -399,7 +402,8 @@ def backup(container, parent, *, execute=None, capture=None, mounted_catalog=Non
         raise
 
 
-def validate_pair(pair, manifest_sha, *, mounted_catalog=None, inventory=None, verify_legacy_v8=False):
+def validate_pair(pair, manifest_sha, *, mounted_catalog=None, inventory=None, verify_legacy_v8=False,
+                  expected_app_registration_sha256=None):
     need(IDS.fullmatch(manifest_sha))
     pair = private_parent(pair)
     raw = small_file(pair / "manifest.json", 4096)
@@ -412,7 +416,8 @@ def validate_pair(pair, manifest_sha, *, mounted_catalog=None, inventory=None, v
     frames = {"app": {}, "media": {}}
     binding = frames["app"]
     validate_archive(pair / "app.tgz", manifest["app"], "app", frame=binding, mounted_catalog=mounted_catalog,
-                     verify_legacy_v8=verify_legacy_v8)
+                     verify_legacy_v8=verify_legacy_v8,
+                     expected_app_registration_sha256=expected_app_registration_sha256)
     mounted = binding if binding.get("largeMediaProfile") == MOUNTED_MEDIA else None
     need(not verify_legacy_v8 or mounted is None)
     validate_archive(pair / "media.tgz", manifest["media"], "media", frame=frames["media"],

@@ -38,11 +38,14 @@ def archive(path, members):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def pack(root, suffix, payload, *, other=False):
+def pack(root, suffix, payload, *, other=False, upgrade_epoch=None):
     directory = root / suffix
     directory.mkdir(mode=0o700)
     bind = dict(store="fs-fixture", epoch="owned-epoch", owner="fixture")
-    reg = json.dumps({**bind, "mediaRoot": pair_tool.MEDIA}).encode()
+    if upgrade_epoch is not None:
+        bind = dict(store="fs-" + "1"*32, owner="2"*64, epoch=upgrade_epoch*64)
+    spacing = (",", ":") if upgrade_epoch is not None else None
+    reg = json.dumps({**bind, "mediaRoot": pair_tool.MEDIA}, separators=spacing).encode()
     app = archive(directory / "app.tgz", [
         (".", None), ("./state.json", b"app-" + payload),
         ("./file-folders-enrolled-v1.json", reg)])
@@ -505,12 +508,23 @@ class UpgradePinnedStorage(unittest.TestCase):
     def test_standard_upgrade_keeps_the_exact_cold_pair(self):
         with tempfile.TemporaryDirectory() as tmp:
             other, _ = pack(Path(tmp), "b", b"other cold generation")
-            self.exercise("standard", pair=pack(Path(tmp), "a", b"original generation"))
+            self.exercise("standard", pair=pack(Path(tmp), "a", b"original generation", upgrade_epoch="3"))
             for phase in ("before", "after"):
                 for member in ("app.tgz", "media.tgz", "manifest.json"):
                     with self.subTest(phase=phase, member=member), tempfile.TemporaryDirectory() as root:
-                        pair = pack(Path(root), "a", b"original generation")
+                        pair = pack(Path(root), "a", b"original generation", upgrade_epoch="3")
                         self.exercise("standard", phase=phase, fault=member, pair=pair, other=other)
+
+    def test_upgrade_refuses_a_valid_cold_pair_from_a_new_registration_epoch(self):
+        with tempfile.TemporaryDirectory() as root:
+            owned = Path(root)
+            original = pack(owned, "a", b"original generation", upgrade_epoch="3")
+            replacement = pack(owned, "b", b"new generation", upgrade_epoch="4")
+            self.exercise("standard", pair=original)
+            self.exercise("standard", phase="cold-registration", fault="new-epoch", pair=replacement)
+            # Both valid pairs and their manifest seals are still readable.
+            for path, seal in (original, replacement):
+                pair_tool.validate_pair(str(path), seal)
 
     def test_registration_probe_reads_a_fixed_bounded_regular_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -901,6 +915,13 @@ class UpgradePinnedStorage(unittest.TestCase):
                     self.assertEqual(profile_reads, 2 if fault == "changed" else 1)
                     save.assert_not_called()
                     self.assertNotIn("storage_upgrade_ready", output.getvalue())
+                    return
+                if phase == "cold-registration":
+                    self.assertIn("storage_upgrade_refused_or_unverified: cold_storage_registration_changed",
+                                  error.getvalue())
+                    self.assertEqual((changes, current, status, tagged), (["stop", "backup"], source, "exited", old))
+                    save.assert_not_called()
+                    self.assertEqual(output.getvalue(), "")
                     return
                 if phase == "roots" and fault:
                     if endpoint:
