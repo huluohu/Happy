@@ -128,23 +128,70 @@ class ReleasePreview(unittest.TestCase):
         self.assertNotEqual(automatic, default)
         self.assertEqual(lines[1].strip(), "cancel-in-progress: false")
 
-    def test_numeric_build_label_is_bounded_and_not_a_tag_operation(self):
+    def run_preview_label(self, number, message=b"Ordinary main push\n", *, stale=False):
         shell = textwrap.dedent(self.blocks["plan"].split("        run: |\n", 1)[1])
-        self.assertNotIn("git ", shell)
+        with tempfile.TemporaryDirectory() as gitdir:
+            def git(*args, data=None):
+                return subprocess.run(["git", *args], input=data, cwd=gitdir,
+                                      capture_output=True, check=True).stdout
 
-        def run(number):
-            return subprocess.run(["bash", "-euo", "pipefail", "-c", shell],
-                                  env={"GITHUB_RUN_NUMBER": number, "GITHUB_OUTPUT": "/dev/stdout"},
-                                  capture_output=True, text=True)
+            git("init", "--quiet", "--object-format=sha1")
+            # An older commit's selector must never affect the new HEAD.
+            for raw in (b"Previous push\n\nHappy-Preview-Version: v3.2.1\n", message):
+                git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty",
+                    "--allow-empty-message", "--cleanup=verbatim", "-F", "-", data=raw)
+            head = git("rev-parse", "HEAD").strip().decode("ascii")
+            refs = git("show-ref")
+            check = subprocess.run(["bash", "-euo", "pipefail", "-c", shell], cwd=gitdir,
+                                   env={"GITHUB_RUN_NUMBER": number, "GITHUB_OUTPUT": "/dev/stdout",
+                                        "GITHUB_SHA": "0"*40 if stale else head},
+                                   capture_output=True, text=True, timeout=8)
+            self.assertEqual(git("show-ref"), refs)
+            self.assertEqual(git("status", "--porcelain"), b"")
+            return check
+
+    def test_numeric_build_label_is_bounded_and_not_a_tag_operation(self):
         identifiers = ("1", "9999", "10000", "9999999")
         expected = ("v0.0.1", "v0.0.9999", "v0.1.0", "v0.999.9999")
         for number, version in zip(identifiers, expected, strict=True):
-            result = run(number)
+            result = self.run_preview_label(number)
             self.assertEqual((result.returncode, result.stdout), (0, f"version={version}\n"))
         for number in ("", "0", "01", "-1", "10000000", "7\nversion=v1.2.3"):
-            result = run(number)
+            result = self.run_preview_label(number)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(result.stdout)
+
+    def test_explicit_preview_version_reads_only_the_complete_exact_head_message(self):
+        marker = b"Happy-Preview-Version: v2.4.6\n"
+        for message in (b"Prepare the next fnOS input\n\n"+marker,
+                        b"Some text\n\n"+(b"x"*42000)+b"\n\n"+marker):
+            result = self.run_preview_label("57", message)
+            self.assertEqual((result.returncode, result.stdout), (0, "version=v2.4.6\n"))
+        failed = self.run_preview_label("57", marker, stale=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertFalse(failed.stdout)
+        plan = self.blocks["plan"]
+        self.assertIn("actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803", plan)
+        self.assertIn("persist-credentials: false", plan)
+        for role in ("native", "openwrt", "docker-build"):
+            self.assertIn("version: ${{ needs.plan.outputs.version }}", self.blocks[role])
+        self.assertIn("VERSION: ${{ needs.plan.outputs.version }}", self.blocks["nas"])
+
+    def test_explicit_preview_version_cannot_be_ambiguous_or_write_extra_outputs(self):
+        marker = b"Happy-Preview-Version: v2.4.6\n"
+        for message in (marker+marker, marker+b"happy-preview-version: v2.4.7\n",
+                        marker+b"Happy-Preview-Version: v2.4.7\n",
+                        b"Happy-Preview-Version: v0.0.0\n", b"Happy-Preview-Version: v02.4.6\n",
+                        b"Happy-Preview-Version: v1234.1234.1234\n",
+                        b"Happy-Preview-Version: v1.2.3; git tag v1.2.3\n",
+                        b"Happy-Preview-Version: v1.2.3\rversion=v1.2.4\n",
+                        b"Happy-Preview-Version=v1.2.3\n",
+                        b"Happy-Preview-Version: \n", b"x"*65000+b"y"*3000+b"\n"+marker):
+            with self.subTest(size=len(message), prefix=message[:60]):
+                result = self.run_preview_label("57", message)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
 
     def test_never_calls_publisher_or_inherits_secrets(self):
         self.assertEqual(set(self.blocks), {"plan", "native", "openwrt", "docker-build", "nas"})

@@ -25,13 +25,51 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Choose a preview-only build label (not a release tag)
         id: plan
         shell: bash
         run: |
-          [[ "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]{0,6}$ ]]
-          n=$((10#$GITHUB_RUN_NUMBER))
-          printf 'version=v0.%d.%d\n' "$((n / 10000))" "$((n % 10000))" >> "$GITHUB_OUTPUT"
+          python3 -IBS - <<'PYTHON'
+          import os
+          import re
+          import subprocess
+
+          sha = os.environ["GITHUB_SHA"].encode("ascii")
+          number = os.environ["GITHUB_RUN_NUMBER"]
+          if not re.fullmatch(rb"[a-f0-9]{40}", sha) or not re.fullmatch(r"[1-9][0-9]{0,6}", number):
+              raise SystemExit("Unexpected preview identity")
+          with subprocess.Popen(
+              ["git", "--no-replace-objects", "show", "-s", "--no-notes", "--no-show-signature",
+               "--encoding=none", "--format=%H%n%B", "HEAD"],
+              stdout=subprocess.PIPE,
+          ) as git:
+              raw = git.stdout.read(41 + (64 << 10) + 1)
+              if len(raw) > 41 + (64 << 10):
+                  git.kill()
+                  raise SystemExit("Preview commit message exceeds the read bound")
+              if git.wait() != 0:
+                  raise SystemExit("Cannot read the preview commit")
+          head, separator, message = raw.partition(b"\n")
+          if not separator or head != sha:
+              raise SystemExit("Preview checkout differs from the triggering commit")
+          marker = re.compile(rb"^[ \t]*happy-preview-version(?:[ \t:=\r]|$)", re.IGNORECASE)
+          choices = [line for line in message.split(b"\n") if marker.match(line)]
+          if choices:
+              version = re.fullmatch(rb"Happy-Preview-Version: (v(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2})",
+                                     choices[0])
+              if len(choices) != 1 or version is None or version[1] == b"v0.0.0" or len(version[1]) > 11:
+                  raise SystemExit("Expected one valid Happy-Preview-Version line")
+              label = version[1].decode("ascii")
+          else:
+              n = int(number)
+              label = f"v0.{n // 10000}.{n % 10000}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
+              output.write("version=" + label + "\n")
+          PYTHON
 
   native:
     needs: plan
