@@ -530,6 +530,56 @@ def remote_guard(identity):
     return repo
 
 
+def require_source_ci(repo, branch, source):
+    from urllib.parse import urlencode
+
+    failure = "Release requires successful default-branch push CI for the exact source"
+
+    def read(endpoint):
+        try:
+            response = api(endpoint)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise ValueError(f"{failure}: cannot read GitHub Actions") from None
+        require(type(response) is dict, f"{failure}: invalid GitHub Actions response")
+        return response
+
+    query = urlencode(dict(event="push", branch=branch, head_sha=source, per_page=2))
+    route = f"{repo}/actions/workflows/ci.yml/runs?{query}"
+
+    def current():
+        result = read(route)
+        rows = result.get("workflow_runs")
+        # Do not filter on status or silently choose among duplicate runs.
+        require(type(result.get("total_count")) is int and result["total_count"] == 1
+                and type(rows) is list and len(rows) == 1 and type(rows[0]) is dict,
+                f"{failure}: expected one matching workflow run")
+        row = rows[0]
+        require(all(type(row.get(k)) is int and row[k] > 0 for k in ("id", "run_attempt"))
+                and row.get("path") == ".github/workflows/ci.yml"
+                and row.get("event") == "push" and row.get("head_branch") == branch
+                and row.get("head_sha") == source
+                and all(type(row.get(k)) is dict and row[k].get("full_name") == repo.removeprefix("repos/")
+                        for k in ("repository", "head_repository")),
+                f"{failure}: workflow run identity differs")
+        require(row.get("status") == "completed" and row.get("conclusion") == "success",
+                f"{failure}: the matching run has not passed")
+        return row["id"], row["run_attempt"]
+
+    run_id, attempt = current()
+    status = read(f"{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+    jobs = status.get("jobs")
+    require(type(jobs) is list and type(status.get("total_count")) is int
+            and len(jobs) == status["total_count"] and all(type(job) is dict for job in jobs),
+            f"{failure}: incomplete job list for the matching attempt")
+    checks = [job for job in jobs if job.get("name") == "checks"]
+    expected = dict(run_id=run_id, run_attempt=attempt, head_sha=source, head_branch=branch,
+                    status="completed", conclusion="success")
+    require(len(checks) == 1 and all(type(checks[0].get(k)) is type(v) and checks[0][k] == v
+                                     for k, v in expected.items()),
+            f"{failure}: required checks did not pass for the matching attempt")
+    require(current() == (run_id, attempt), f"{failure}: the matching attempt changed")
+
+
 def upload(repo, number, path):
     import http.client
     regular(path)
@@ -781,8 +831,9 @@ def main():
             require(e.get("EVENT_CREATED") == "true" and e.get("EVENT_DELETED") == "false",
                     "Only a newly created protected tag can publish")
             nas_plan(identity, e.get("NAS", ""))
-            remote_guard(identity)
+            repo = remote_guard(identity)
             subprocess.run(["git","merge-base","--is-ancestor","HEAD","refs/remotes/origin/"+e["DEFAULT_BRANCH"]], check=True)
+            require_source_ci(repo, e["DEFAULT_BRANCH"], identity["sourceCommit"])
         else:
             require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch"
                     and e["GITHUB_REF"] == "refs/heads/"+e["DEFAULT_BRANCH"], "Dry run from default branch only")

@@ -41,7 +41,8 @@ class NASPlan(unittest.TestCase):
                        GITHUB_REF="refs/heads/main", EVENT_CREATED="true", EVENT_DELETED="false",
                        HUB="owner/happy", NAS=raw)
             with patch.dict(os.environ, env, clear=True), patch("sys.argv", ["release", "validate", "v1.2.3"]), \
-                    patch.dict(ops, source=lambda tag: self.identity, remote_guard=lambda _: None), \
+                    patch.dict(ops, source=lambda tag: self.identity, remote_guard=lambda _: None,
+                               require_source_ci=lambda *args: None), \
                     patch("subprocess.run") as git:
                 if reject:
                     with self.assertRaises(ValueError):
@@ -92,7 +93,90 @@ class NASPlan(unittest.TestCase):
                 self.validate(raw, True, True)
 
 
+class SourceCIPlan(unittest.TestCase):
+    version = "v1.2.3"
+    commit = "a" * 40
+    repo = "huluohu/Happy"
+    branch = "main"
+    run_id = 49713835934
+    attempt = 2
+    runs = (f"repos/{repo}/actions/workflows/ci.yml/runs"
+            f"?event=push&branch={branch}&head_sha={commit}&per_page=2")
+    jobs = f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+
+    def test_formal_requires_exact_source_ci_and_preview_reads_none(self):
+        metadata = {"full_name": self.repo}
+        run = dict(id=self.run_id, run_attempt=self.attempt, path=".github/workflows/ci.yml",
+                   head_sha=self.commit, head_branch=self.branch, event="push",
+                   repository=metadata, head_repository=metadata, status="completed", conclusion="success")
+        job = dict(name="checks", run_id=self.run_id, run_attempt=self.attempt, head_sha=self.commit,
+                   head_branch=self.branch, status="completed", conclusion="success")
+        good = dict(total_count=1, workflow_runs=[run])
+        checked = dict(total_count=1, jobs=[job])
+        cases = (
+            ("exact completed rerun", good, checked, good, True),
+            ("absent", dict(total_count=0, workflow_runs=[]), checked, good, False),
+            ("multiple runs", dict(total_count=2, workflow_runs=[run, run]), checked, good, False),
+            ("incomplete response", dict(total_count=2, workflow_runs=[run]), checked, good, False),
+            ("other workflow", dict(total_count=1, workflow_runs=[dict(run, path=".github/workflows/release.yml")]), checked, good, False),
+            ("stale SHA", dict(total_count=1, workflow_runs=[dict(run, head_sha="b" * 40)]), checked, good, False),
+            ("fork", dict(total_count=1, workflow_runs=[dict(run, head_repository={"full_name": "fork/Happy"})]), checked, good, False),
+            ("tag", dict(total_count=1, workflow_runs=[dict(run, head_branch=self.version)]), checked, good, False),
+            ("manual", dict(total_count=1, workflow_runs=[dict(run, event="workflow_dispatch")]), checked, good, False),
+            ("running", dict(total_count=1, workflow_runs=[dict(run, status="in_progress", conclusion=None)]), checked, good, False),
+            ("red", dict(total_count=1, workflow_runs=[dict(run, conclusion="failure")]), checked, good, False),
+            ("malformed attempt", dict(total_count=1, workflow_runs=[dict(run, run_attempt=True)]), checked, good, False),
+            ("missing aggregate", good, dict(total_count=0, jobs=[]), good, False),
+            ("ambiguous aggregate", good, dict(total_count=2, jobs=[job, job]), good, False),
+            ("stale aggregate attempt", good, dict(total_count=1, jobs=[dict(job, run_attempt=1)]), good, False),
+            ("skipped aggregate", good, dict(total_count=1, jobs=[dict(job, conclusion="skipped")]), good, False),
+            ("attempt changed during check", good, checked,
+             dict(total_count=1, workflow_runs=[dict(run, run_attempt=3)]), False),
+            ("API read failed", subprocess.CalledProcessError(1, ["gh", "api"]), checked, good, False),
+        )
+        identity = dict(version=self.version, sourceCommit=self.commit)
+        for label, first, jobs, last, allowed in cases + (("preview", None, None, None, True),):
+            with self.subTest(case=label), TemporaryDirectory() as temp:
+                preview = label == "preview"
+                output = Path(temp) / "output"
+                env = dict(RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output), DEFAULT_BRANCH=self.branch,
+                           GITHUB_EVENT_NAME="workflow_dispatch" if preview else "push",
+                           GITHUB_REF=f"refs/heads/{self.branch}" if preview else f"refs/tags/{self.version}",
+                           EVENT_CREATED="true", EVENT_DELETED="false", HUB="owned/happy")
+                queried = []
+                calls = iter(((self.runs, first), (self.jobs, jobs), (self.runs, last)))
+
+                def api(endpoint):
+                    expected, value = next(calls)
+                    self.assertEqual(endpoint, expected)
+                    queried.append(endpoint)
+                    if isinstance(value, Exception):
+                        raise value
+                    return value
+
+                with patch.dict(os.environ, env, clear=True), patch.dict(
+                    ops, source=lambda tag: identity, remote_guard=lambda _: f"repos/{self.repo}",
+                    nas_plan=lambda *_: None, api=api,
+                ), patch("sys.argv", ["release", "validate", self.version]), patch("subprocess.run"):
+                    if allowed:
+                        m["main"]()
+                        self.assertIn(f"version={self.version}", output.read_text())
+                        self.assertEqual(queried, [] if preview else [self.runs, self.jobs, self.runs])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "default-branch push CI"):
+                            m["main"]()
+                        self.assertFalse(output.exists())
+                        self.assertTrue(queried)
+
+
 class RetryContract(unittest.TestCase):
+    def test_formal_plan_grants_only_actions_and_contents_read(self):
+        plan = self.workflow.split("\n  plan:\n", 1)[1].split("\n  native:\n", 1)[0]
+        permissions = plan.split("    permissions:\n", 1)[1].split("\n    runs-on:", 1)[0]
+        self.assertEqual(permissions.splitlines(), ["      actions: read", "      contents: read"])
+        self.assertIn('run: |\n          python3 -IBS scripts/release-downloads.py validate "$VERSION"', plan)
+        self.assertIn("needs: plan", self.workflow.split("\n  native:\n", 1)[1].split("\n  openwrt:", 1)[0])
+
     @classmethod
     def setUpClass(cls):
         cls.workflow = (Path(__file__).resolve().parents[1]/".github/workflows/release.yml").read_text()
