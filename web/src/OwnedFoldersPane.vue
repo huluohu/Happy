@@ -278,6 +278,8 @@ type TrashObservation = {
   marker?: string;
   sent: boolean;
   awaitingRead?: "unconfirmed" | "acknowledged";
+  readUntil?: { wall: number; monotonic: number };
+  unchangedAfterDispatch?: boolean;
   folder: Folder;
   version: number;
   generation: number;
@@ -286,34 +288,62 @@ type TrashObservation = {
 };
 let pendingTrashRead: TrashObservation | null = null;
 const collapsedTrash = shallowRef<TrashObservation | null>(null);
-function matchesTrash(next: FolderView) {
+function matchesTrash(next: FolderView, changed = true) {
   const prior = pendingTrashRead;
   if (!prior) return false;
   const { folder, item } = prior;
-  const rows = item.trashed ? next.items : (next.trash ?? []);
+  const trashed = changed ? !item.trashed : item.trashed;
+  const rows = trashed ? (next.trash ?? []) : next.items;
+  const revisionIncrement = Number(changed);
   return (
     next.current.id === folder.id &&
     next.current.name === folder.name &&
     next.current.parent === folder.parent &&
-    next.current.revision === folder.revision + 1 &&
-    next.version === prior.version + 1 &&
-    next.generation === prior.generation + 1 &&
+    next.current.revision === folder.revision + revisionIncrement &&
+    next.version === prior.version + revisionIncrement &&
+    next.generation === prior.generation + revisionIncrement &&
     next.mountedMedia === prior.mountedMedia &&
     rows.some(
       (row) =>
         row.id === item.id &&
-        row.revision === item.revision + 1 &&
-        row.trashed !== item.trashed &&
+        row.revision === item.revision + revisionIncrement &&
+        row.trashed === trashed &&
         row.name === item.name &&
         row.bytes === item.bytes &&
         row.sha256 === item.sha256,
     )
   );
 }
+function waitingOnTrash(item: FileItem) {
+  return (
+    !!pendingTrashRead?.unchangedAfterDispatch &&
+    pendingTrashRead.item.id === item.id
+  );
+}
 function reconcileTrash(next: FolderView) {
-  if (!pendingTrashRead) return;
-  const { item, awaitingRead } = pendingTrashRead;
-  const matched = matchesTrash(next);
+  const prior = pendingTrashRead;
+  if (!prior) return;
+  const { item, awaitingRead, readUntil } = prior;
+  const withinWindow =
+    awaitingRead !== "unconfirmed" ||
+    (!!readUntil &&
+      Date.now() < readUntil.wall &&
+      performance.now() < readUntil.monotonic);
+  if (
+    prior.sent &&
+    awaitingRead === "unconfirmed" &&
+    props.canCreate &&
+    props.trashReadback !== "held" &&
+    withinWindow &&
+    matchesTrash(next, false)
+  ) {
+    // An exact pre-write snapshot does not settle a dispatched operation.
+    // Retain the evidence (not the request) for another explicit read.
+    prior.unchangedAfterDispatch = true;
+    status.value = "trashUnknown";
+    return;
+  }
+  const matched = withinWindow && matchesTrash(next);
   pendingTrashRead = null;
   status.value = !matched
     ? awaitingRead === "acknowledged"
@@ -2076,6 +2106,7 @@ async function selectTrash(item: FileItem) {
   if (
     !props.setFileTrashed ||
     !view.value ||
+    waitingOnTrash(item) ||
     !canReviewVisibility(item, view.value) ||
     working.value ||
     needsRead.value ||
@@ -2119,6 +2150,7 @@ async function confirmTrash() {
     renameItem.value ||
     !props.canCreate ||
     !props.setFileTrashed ||
+    waitingOnTrash(item) ||
     !(item.trashed ? (latest.trash ?? []) : latest.items).includes(item)
   )
     return;
@@ -2196,6 +2228,10 @@ async function confirmTrash() {
       larger ? latest : undefined,
       () => {
         observation.sent = true;
+        observation.readUntil ??= {
+          wall: Date.now() + mountedReviewLifetime,
+          monotonic: performance.now() + mountedReviewLifetime,
+        };
       },
       larger
         ? () =>
@@ -2755,7 +2791,9 @@ async function prepareDownload(item: FileItem) {
               :id="'owned-folder-trash-file-' + file.id"
               type="button"
               :aria-label="copy.trashFile + ': ' + file.name"
-              :disabled="!!working || needsRead || !canCreate"
+              :disabled="
+                !!working || needsRead || !canCreate || waitingOnTrash(file)
+              "
               @click="selectTrash(file)"
             >
               {{ copy.trashFile }}
@@ -2793,7 +2831,8 @@ async function prepareDownload(item: FileItem) {
                   !!picked ||
                   !!renameItem ||
                   !!trashItem ||
-                  !canCreate
+                  !canCreate ||
+                  waitingOnTrash(file)
                 "
                 @click="selectTrash(file)"
               >

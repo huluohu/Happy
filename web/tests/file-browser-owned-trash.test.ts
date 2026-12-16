@@ -440,3 +440,269 @@ for (const mode of [
     },
   );
 }
+
+for (const mode of [
+  "restore",
+  "trash",
+  "reopen",
+  "replacement",
+  "authority",
+  "expiry",
+  "other-folder",
+] as const) {
+  test(
+    "an unchanged mounted listing can precede a dispatched recycle-bin outcome: " +
+      mode,
+    async (t) => {
+      const original = {
+        id: "f-" + "4".repeat(32),
+        name: "owned-video.mp4",
+        bytes: 32 << 20,
+        sha256: "a".repeat(64),
+        revision: 2,
+        trashed: mode !== "trash",
+      };
+      const other = {
+        ...original,
+        id: "f-" + "5".repeat(32),
+        name: "unrelated.mp4",
+      };
+      const folder = {
+        id: "d-" + "2".repeat(32),
+        name: "Movies",
+        parent: "root",
+        revision: 4,
+      };
+      const sibling = {
+        id: "d-" + "6".repeat(32),
+        name: "Another folder",
+        parent: folder.id,
+        revision: 1,
+      };
+      const finalStatus = original.trashed
+        ? folderCopy.ownedTrashCopy.en.foundInFolder
+        : folderCopy.ownedTrashCopy.en.foundInTrash;
+      const originalOperation = original.trashed ? "restore" : "trash";
+      const transition = Promise.withResolvers<void>();
+      const dispatchTime = Date.now();
+      let at = dispatchTime;
+      if (mode === "expiry") t.mock.method(Date, "now", () => at);
+      let committed = false,
+        replaced = false,
+        writes = 0,
+        reads = 0;
+      const commands: unknown[] = [];
+      const deny = () => assert.fail("no other mutation");
+      const host = harness(deny, undefined, {
+        imports: {
+          "./file-browser-model.ts": fileModel,
+          "./owned-folders-model.ts": folderModel,
+          "./owned-folders-locales.ts": folderCopy,
+          "./owned-mounted-media-locales.ts": mediaCopy,
+          "./download-artifact.ts": artifact,
+        },
+      });
+      const pane = host.mount("OwnedFoldersPane.vue", {
+        locale: "en",
+        scope: "owner",
+        canCreate: true,
+        trashReadback: "available",
+        list: async (id: string) => {
+          if (id === "root")
+            return ownedFolderView(
+              {
+                current: { id, parent: "", name: "root", revision: 2 },
+                version: 5,
+                generation: 9,
+                children: [folder],
+              },
+              id,
+            );
+          if (id === sibling.id)
+            return {
+              ...ownedFolderView(
+                {
+                  current: sibling,
+                  version: 5,
+                  generation: 9,
+                  children: [],
+                  mountedMedia: "mounted-media-v1",
+                },
+                id,
+              ),
+              observation: "b".repeat(64),
+            };
+          assert.equal(id, folder.id);
+          reads++;
+          const row = committed
+            ? { ...original, revision: 3, trashed: !original.trashed }
+            : original;
+          const rows = [row, other];
+          return {
+            ...ownedFolderView(
+              {
+                current: {
+                  ...folder,
+                  revision: folder.revision + Number(committed),
+                },
+                version: 5 + Number(committed),
+                generation: 9 + Number(committed),
+                children: [sibling],
+                mountedMedia: "mounted-media-v1",
+                items: rows.filter((entry) => !entry.trashed),
+                ...(rows.some((entry) => entry.trashed)
+                  ? { trash: rows.filter((entry) => entry.trashed) }
+                  : {}),
+              },
+              id,
+            ),
+            observation: (replaced ? "c" : "b").repeat(64),
+          };
+        },
+        create: deny,
+        move: deny,
+        moveFile: deny,
+        renameFolder: deny,
+        renameFile: deny,
+        upload: deny,
+        download: deny,
+        setFileTrashed: async (
+          selection: unknown,
+          row: typeof original,
+          trash: boolean,
+          _scope: string,
+          _signal: AbortSignal,
+          _catalog: unknown,
+          onDispatch: () => void,
+        ) => {
+          writes++;
+          commands.push(structuredClone({ selection, file: row.id, trash }));
+          onDispatch();
+          void transition.promise.then(() => {
+            committed = true;
+          });
+          throw Error("lost original reply");
+        },
+      });
+      t.after(() => pane.app.unmount());
+      const status = () =>
+        host.nodes().find((n) => n.props.role === "status")?.text;
+      const refresh = () =>
+        click(
+          host
+            .nodes()
+            .find((n) => n.type === "button" && n.text === "Refresh folder")!,
+        );
+      await click(host.id("owned-folders-toggle"));
+      await click(
+        host.nodes().find((n) => n.type === "bdi" && n.text === folder.name)!
+          .parent!,
+      );
+      const action = (id: string) =>
+        host.id("owned-folder-" + originalOperation + "-file-" + id);
+      await click(action(original.id));
+      const submit = host.id("owned-folder-trash-confirm").props.onSubmit;
+      await submit({ preventDefault() {} });
+      await flush();
+      assert.equal(
+        reads,
+        2,
+        "initial list and mounted pre-dispatch review only",
+      );
+      assert.deepEqual(commands, [
+        {
+          selection: {
+            parent: folder.id,
+            parentRevision: 4,
+            fileId: original.id,
+            fileRevision: 2,
+            version: 5,
+            generation: 9,
+          },
+          file: original.id,
+          trash: !original.trashed,
+        },
+      ]);
+      const copy = folderCopy.ownedTrashCopy.en;
+      assert.equal(status(), copy.trashUnknown);
+      await refresh();
+      assert.equal(reads, 3);
+      assert.equal(
+        status(),
+        copy.trashUnknown,
+        "unchanged read cannot settle or discard a dispatched operation",
+      );
+      assert.equal(action(original.id).props.disabled, true);
+      assert.equal(
+        action(other.id).props.disabled,
+        false,
+        "unrelated row stays operable",
+      );
+      await click(action(original.id));
+      assert.ok(
+        !host.nodes().some((n) => n.props.id === "owned-folder-trash-confirm"),
+      );
+      if (mode === "reopen") {
+        await click(host.id("owned-folders-toggle"));
+        await click(host.id("owned-folders-toggle"));
+        assert.equal(status(), copy.trashUnknown);
+        assert.equal(action(original.id).props.disabled, true);
+      }
+      if (mode === "replacement") {
+        replaced = true;
+        await refresh();
+        assert.equal(status(), copy.trashUnknown);
+        replaced = false;
+      }
+      if (mode === "authority") {
+        pane.props.trashReadback = "held";
+        await flush();
+        pane.props.trashReadback = "available";
+        await flush();
+      }
+      if (mode === "expiry") {
+        at = dispatchTime + 45_000;
+        await refresh();
+        assert.equal(status(), copy.trashUnknown);
+        assert.equal(action(original.id).props.disabled, true);
+        at = dispatchTime + 85_000;
+        assert.equal(
+          action(original.id).props.disabled,
+          true,
+          "time alone never permits a repeat",
+        );
+        await refresh();
+        assert.equal(status(), copy.trashMismatch);
+        assert.equal(
+          action(original.id).props.disabled,
+          false,
+          "a new action needs this fresh read and review",
+        );
+        assert.equal(writes, 1);
+      }
+      if (mode === "other-folder") {
+        await click(
+          host.nodes().find((n) => n.type === "bdi" && n.text === sibling.name)!
+            .parent!,
+        );
+        assert.equal(status(), folderCopy.ownedFolderCopy.en.empty);
+      }
+      transition.resolve();
+      await flush();
+      if (mode === "other-folder") {
+        await click(host.id("owned-folders-toggle"));
+        await click(host.id("owned-folders-toggle"));
+        await click(
+          host.nodes().find((n) => n.type === "bdi" && n.text === folder.name)!
+            .parent!,
+        );
+      } else await refresh();
+      if (mode === "restore" || mode === "trash" || mode === "reopen")
+        assert.equal(status(), finalStatus);
+      else assert.notEqual(status(), finalStatus);
+      await submit({ preventDefault() {} });
+      await flush();
+      assert.equal(writes, 1);
+    },
+  );
+}
