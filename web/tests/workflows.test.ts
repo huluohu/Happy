@@ -2,25 +2,25 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 const root = new URL("../../.github/workflows/", import.meta.url);
+const hubSecrets = ["DOCKERHUB_TOKEN", "DOCKERHUB_USERNAME"];
+const openwrtSecrets = [
+  "OPENWRT_APK_PRIVATE_B64",
+  "OPENWRT_INDEX_PRIVATE_B64",
+  "OPENWRT_IPK_PRIVATE_B64",
+];
+const httpsReviewSecret = "HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE";
 const policy = {
   "ci.yml": [[], []],
   "core-race.yml": [[], []],
-  "docker-hub.yml": [[], ["DOCKERHUB_TOKEN", "DOCKERHUB_USERNAME"]],
+  "docker-hub.yml": [[], hubSecrets],
   "extended.yml": [[], []],
   "openwrt-feed.yml": [["workflow"], []],
-  "openwrt.yml": [
-    [],
-    [
-      "OPENWRT_APK_PRIVATE_B64",
-      "OPENWRT_INDEX_PRIVATE_B64",
-      "OPENWRT_IPK_PRIVATE_B64",
-    ],
-  ],
+  "openwrt.yml": [[], openwrtSecrets],
   "release-candidate.yml": [[], []],
   "release-preview.yml": [[], []],
   "release.yml": [
     ["draft", "feed", "publish"],
-    ["HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE"],
+    [...hubSecrets, httpsReviewSecret, ...openwrtSecrets],
   ],
 };
 
@@ -42,6 +42,83 @@ function jobs(source: string) {
   ]);
 }
 
+// A reusable-workflow caller can resolve environment-only secrets by name.
+// Compare just that job's actual named input values, with YAML folding.
+function assertNamedBridge(
+  job: string,
+  callee: string,
+  names: string[],
+  guard = "",
+) {
+  assert.ok(job.includes(`    uses: ./.github/workflows/${callee}.yml\n`));
+  const sections = job
+    .split(/(?=^ {4}[a-z-]+:)/m)
+    .filter((part) => part.startsWith("    secrets:"));
+  assert.equal(sections.length, 1);
+  assert.ok(sections[0].startsWith("    secrets:\n"));
+  const entries = sections[0]
+    .trimEnd()
+    .slice("    secrets:\n".length)
+    .split(/(?=^ {6}[A-Z0-9_]+: )/m)
+    .map((entry) =>
+      entry
+        .trim()
+        .replace(/: >-\n/, ": ")
+        .replace(/\s+/g, " "),
+    )
+    .sort();
+  assert.deepEqual(
+    entries,
+    names
+      .map(
+        (name) =>
+          name +
+          ": ${{ " +
+          guard +
+          "secrets." +
+          name +
+          (guard ? " || '' }}" : " }}"),
+      )
+      .sort(),
+  );
+  assert.equal(job.match(/\bsecrets\./g)?.length, names.length);
+}
+
+function assertReleaseCredentials(release: ReturnType<typeof jobs>) {
+  const tagGuard =
+    "github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && " +
+    "github.repository == 'huluohu/Happy' && github.ref == " +
+    "format('refs/tags/{0}', needs.plan.outputs.version) && ";
+  assertNamedBridge(release.openwrt, "openwrt", openwrtSecrets, tagGuard);
+  assert.match(
+    release.openwrt,
+    /^ {6}publish: \$\{\{ github\.event_name == 'push' \}\}$/m,
+  );
+  assertNamedBridge(release["docker-publish"], "docker-hub", hubSecrets);
+  assert.match(
+    release["docker-publish"],
+    /^ {4}if: >-\n {6}!cancelled\(\) && github\.event_name == 'push' && needs\.plan\.result == 'success' && needs\.draft\.result == 'success' && needs\.docker-build\.result == 'success'$/m,
+  );
+  assert.match(release["docker-publish"], /^ {6}publish: true$/m);
+  for (const [name, body] of Object.entries(release)) {
+    if (name === "openwrt" || name === "docker-publish") continue;
+    assert.doesNotMatch(body, /^ *secrets:/m);
+    if (name === "https-review") {
+      assert.match(
+        body,
+        /REVIEW_SIGNATURE:.*secrets\.HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE/,
+      );
+      assert.equal(body.match(/secrets\./g)?.length, 1);
+    } else if (name === "plan" || name === "collect") {
+      assert.match(
+        body,
+        /FALLBACK:.*secrets\.HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE != ''/,
+      );
+      assert.equal(body.match(/secrets\./g)?.length, 1);
+    } else assert.doesNotMatch(body, /secrets\./);
+  }
+}
+
 test("every workflow keeps minimum permissions, fixed action commits and no PR-to-release credential path", () => {
   const files = readdirSync(root)
     .filter((v) => v.endsWith(".yml"))
@@ -52,7 +129,7 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
     const sections = jobs(source);
     assert.doesNotMatch(
       source,
-      /pull_request_target|workflow_run|id-token:\s*write|secrets:\s*inherit/,
+      /pull_request_target|workflow_run|id-token:\s*write|secrets:\s*inherit|\bsecrets\s*\[/i,
     );
     for (const permission of source.matchAll(/^\s+([a-z-]+):[ \t]*write\s*$/gm))
       assert.equal(permission[1], "contents", file);
@@ -67,7 +144,7 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
     assert.deepEqual(
       [
         ...new Set(
-          Array.from(source.matchAll(/secrets\.([A-Z0-9_]+)/g), (m) => m[1]),
+          Array.from(source.matchAll(/\bsecrets\.([A-Z0-9_]+)/gi), (m) => m[1]),
         ),
       ].sort(),
       secretNames,
@@ -124,25 +201,12 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
   ]);
   for (const name of ["native", "openwrt", "docker-build"]) {
     assert.match(preview[name], /publish: false/);
-    assert.doesNotMatch(preview[name], /publish: true|secrets\./);
+    assert.doesNotMatch(preview[name], /publish: true|secrets[.:]/);
   }
   const release = jobs(workflow("release.yml"));
   assert.match(release.workflow, /push:\n {4}tags: \['v\*'\]/);
   assert.match(release.plan, /EVENT_CREATED:.*github.event.created/);
-  for (const [name, body] of Object.entries(release)) {
-    if (name === "https-review") {
-      assert.match(
-        body,
-        /REVIEW_SIGNATURE:.*secrets\.HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE/,
-      );
-    } else if (name === "plan" || name === "collect") {
-      assert.match(
-        body,
-        /FALLBACK:.*secrets\.HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE != ''/,
-      );
-      assert.equal(body.match(/secrets\./g)?.length, 1);
-    } else assert.doesNotMatch(body, /secrets\./);
-  }
+  assertReleaseCredentials(release);
   for (const name of [
     "draft",
     "publish",
@@ -190,6 +254,47 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
   );
   assert.match(feed, /environment: openwrt-feed/);
   assert.match(feed, /persist-credentials: true/);
+});
+
+test("formal secret bridge cannot be repurposed to a dry run, another job or another secret", () => {
+  const release = jobs(workflow("release.yml"));
+  const docker = "docker-publish";
+  const cases = [
+    ["openwrt", release.openwrt.replace("github.ref_protected &&", "true &&")],
+    [
+      "openwrt",
+      release.openwrt.replace(
+        "secrets.OPENWRT_APK_PRIVATE_B64",
+        "secrets.OPENWRT_IPK_PRIVATE_B64",
+      ),
+    ],
+    [
+      docker,
+      release[docker].replace(
+        "github.event_name == 'push'",
+        "github.event_name != 'push'",
+      ),
+    ],
+    [
+      docker,
+      release[docker].replace(
+        /    secrets:\n(?: {6}DOCKERHUB_.+\n){2}/,
+        "    secrets: inherit\n",
+      ),
+    ],
+    [
+      "docker-build",
+      release["docker-build"] +
+        "    env:\n      TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n",
+    ],
+  ] as const;
+  for (const [job, changed] of cases) {
+    assert.notEqual(changed, release[job]);
+    assert.throws(
+      () => assertReleaseCredentials({ ...release, [job]: changed }),
+      { code: "ERR_ASSERTION" },
+    );
+  }
 });
 
 test("short-lived trial image artifact follows successful Docker gates with exact bounded files", () => {
