@@ -1144,6 +1144,8 @@ watch(
 watch(listen, () => {
   gate.invalidate();
   clearStage();
+  certificate.value =
+    bound.value?.certificate ?? certificates.value[0]?.name ?? "";
   sniRows.value = [];
   loadHTTP();
   sni.value = (bound.value?.certificates?.length ?? 0) > 1;
