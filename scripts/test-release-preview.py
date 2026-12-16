@@ -210,6 +210,36 @@ class ReleasePreview(unittest.TestCase):
                     "!github.event.created", "!github.event.deleted", "!github.event.forced"):
             self.assertIn(key, gated)
 
+    def test_only_formal_openwrt_signer_receives_the_named_environment_secrets(self):
+        keys = ("OPENWRT_APK_PRIVATE_B64", "OPENWRT_INDEX_PRIVATE_B64", "OPENWRT_IPK_PRIVATE_B64")
+        preview = self.blocks["openwrt"]
+        formal = jobs(self.formal)["openwrt"]
+        for caller in (preview, formal):
+            self.assertIn("uses: ./.github/workflows/openwrt.yml", caller)
+            self.assertIn("needs.plan.result == 'success' && needs.native.result == 'success'", caller)
+            self.assertNotIn("environment:", caller)
+        self.assertNotRegex(preview, r"secrets[:.]")
+        guard = ("github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && "
+                 "github.repository == 'huluohu/Happy' && github.ref == "
+                 "format('refs/tags/{0}', needs.plan.outputs.version)")
+        expected = {name: "${{ " + guard + " && secrets." + name + " || '' }}" for name in keys}
+        records = dict(re.findall(r"^      (OPENWRT_[A-Z0-9_]+): >-\n((?:        .+\n)+)", formal, re.M))
+        self.assertEqual({key: " ".join(lines.split()) for key, lines in records.items()}, expected)
+        self.assertEqual(formal.count("    secrets:\n"), 1)
+        callee = (WORKFLOWS / "openwrt.yml").read_text()
+        interface = callee.split("    secrets:\n", 1)[1].split("    outputs:\n", 1)[0]
+        self.assertEqual(re.findall(r"^      (OPENWRT_[A-Z0-9_]+):\n        required: false$", interface, re.M),
+                         list(keys))
+        _, packages = callee.split("\n  packages:\n", 1)
+        self.assertIn("environment: ${{ inputs.publish && 'openwrt-signing' || 'openwrt-preview' }}", packages)
+        sign = packages.split("\n        id: sign\n", 1)[1].split("\n      - id: feed", 1)[0]
+        self.assertIn("if: inputs.publish && github.event_name == 'push' && github.ref_protected && "
+                      "github.ref == format('refs/tags/{0}', inputs.version)", sign)
+        for key in keys:
+            expr = "${{ secrets." + key + " }}"
+            self.assertIn(expr, sign)
+            self.assertEqual(callee.count(expr), 1)
+
     def test_native_artifacts_wait_for_every_same_run_core_lane(self):
         race = (WORKFLOWS / "core-race.yml").read_text()
         self.assertEqual(set(jobs(race)), {"race"})

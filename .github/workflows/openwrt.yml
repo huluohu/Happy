@@ -14,6 +14,14 @@ on:
       native_pins:
         type: string
         default: ''
+    # The unsigned preview never passes signing secrets.
+    secrets:
+      OPENWRT_APK_PRIVATE_B64:
+        required: false
+      OPENWRT_INDEX_PRIVATE_B64:
+        required: false
+      OPENWRT_IPK_PRIVATE_B64:
+        required: false
     outputs:
       artifact_id:
         value: ${{ jobs.packages.outputs.artifact_id }}

@@ -107,6 +107,23 @@ jobs:
       publish: ${{ github.event_name == 'push' }}
       native_artifact_id: ${{ needs.native.outputs.openwrt_input_id }}
       native_pins: ${{ needs.native.outputs.openwrt_input_pins }}
+    # Resolve the signing environment's named secrets only for a protected tag push.
+    secrets:
+      OPENWRT_APK_PRIVATE_B64: >-
+        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected &&
+        github.repository == 'huluohu/Happy' &&
+        github.ref == format('refs/tags/{0}', needs.plan.outputs.version) &&
+        secrets.OPENWRT_APK_PRIVATE_B64 || '' }}
+      OPENWRT_INDEX_PRIVATE_B64: >-
+        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected &&
+        github.repository == 'huluohu/Happy' &&
+        github.ref == format('refs/tags/{0}', needs.plan.outputs.version) &&
+        secrets.OPENWRT_INDEX_PRIVATE_B64 || '' }}
+      OPENWRT_IPK_PRIVATE_B64: >-
+        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected &&
+        github.repository == 'huluohu/Happy' &&
+        github.ref == format('refs/tags/{0}', needs.plan.outputs.version) &&
+        secrets.OPENWRT_IPK_PRIVATE_B64 || '' }}
 
   docker-build:
     needs: [plan, native]
