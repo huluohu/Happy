@@ -3,6 +3,7 @@ import { renewalGrantCopy } from "./frontend-renewal-grant-copy";
 import {
   computed,
   ref,
+  shallowReactive,
   reactive,
   watch,
   onMounted,
@@ -27,6 +28,7 @@ import {
   type FrontendTLSState,
   type FrontendTLSItem,
   type FrontendPairRenewal,
+  type FrontendGrantReadback,
   type FrontendTLSPlan,
   type FrontendTLSRecovery,
 } from "./frontend-tls-model";
@@ -344,9 +346,73 @@ function retainDecision(value?: PairDecision) {
   pendingDecision = value;
   emit("pair-decision", value);
 }
-const pairControlsHeld = computed(
-  () => held.value || !!approval.plan || pairUncertain.value,
+// A fresh parent read retires its child component even on failure. Keep the
+// submitted extension's readback evidence here, not its consumed review token.
+const pendingGrantReadbacks = shallowReactive(
+  new Map<string, FrontendGrantReadback>(),
 );
+function grantSubmitted(proof: FrontendGrantReadback) {
+  pendingGrantReadbacks.set(proof.binding, proof);
+}
+function clearGrantReadback(proof: FrontendGrantReadback) {
+  if (pendingGrantReadbacks.get(proof.binding) === proof)
+    pendingGrantReadbacks.delete(proof.binding);
+}
+const grantReadbackHeld = computed(() =>
+  pair.value
+    ? pendingGrantReadbacks.has(pair.value.binding)
+    : pendingGrantReadbacks.size !== 0,
+);
+// A fresh, deliberately requested preview can supersede an unresolved old
+// token without saving. The owner still must click the new confirmation.
+const grantRecovery = computed(() => {
+  const next = pair.value;
+  const pending = next && pendingGrantReadbacks.get(next.binding);
+  if (
+    pending &&
+    next?.grantExtendable === true &&
+    next.phase === "paused" &&
+    next.enabled === false &&
+    next.revision === pending.revision &&
+    next.activeLeafSHA256 === pending.activeLeafSHA256 &&
+    next.grantExpires === pending.current
+  )
+    return pending;
+  return undefined;
+});
+const grantExtensionBlocked = computed(
+  () =>
+    held.value ||
+    !!approval.plan ||
+    pairUncertain.value ||
+    (grantReadbackHeld.value && !grantRecovery.value) ||
+    !!pairReview.value,
+);
+const pairOutcomeUnknown = computed(
+  () => pairUncertain.value || grantReadbackHeld.value,
+);
+const pairControlsHeld = computed(
+  () => held.value || !!approval.plan || pairOutcomeUnknown.value,
+);
+function reconcileGrantReadback(value: FrontendTLSState) {
+  const next = value.pairRenewal;
+  const pending = next && pendingGrantReadbacks.get(next.binding);
+  if (
+    pending &&
+    next &&
+    !props.blocked &&
+    !props.state.writeBlocked &&
+    props.state.canManageAccounts === true &&
+    value.canManage === true &&
+    next.binding === pending.binding &&
+    next.revision === pending.revision + 1 &&
+    next.activeLeafSHA256 === pending.activeLeafSHA256 &&
+    next.grantExpires === pending.proposed &&
+    next.phase === "paused" &&
+    next.enabled === false
+  )
+    clearGrantReadback(pending);
+}
 function knownDecision(next: FrontendPairRenewal) {
   return (
     Number.isSafeInteger(next.revision) &&
@@ -416,7 +482,7 @@ watch(
       needsActualReload.value,
       !!approval.plan,
       status.value?.canManage,
-      pairUncertain.value,
+      pairOutcomeUnknown.value,
       current?.binding,
       current?.revision,
       current?.enabled,
@@ -502,7 +568,7 @@ function reviewPair(revoke = false) {
     !current ||
     held.value ||
     approval.plan ||
-    pairUncertain.value ||
+    pairOutcomeUnknown.value ||
     current.phase === "unknown" ||
     (!current.enabled &&
       !revoke &&
@@ -533,7 +599,13 @@ function reviewPair(revoke = false) {
 }
 async function applyPair() {
   const review = pairReview.value;
-  if (!review || held.value || approval.plan || review.epoch !== pairEpoch)
+  if (
+    !review ||
+    held.value ||
+    approval.plan ||
+    grantReadbackHeld.value ||
+    review.epoch !== pairEpoch
+  )
     return;
   const current = () => alive && props.active && review.epoch === pairEpoch;
   const dispatchable = () =>
@@ -695,6 +767,7 @@ async function read(explicit = false) {
     const previousBinding = bound.value;
     status.value = value;
     reconcileDecision(value);
+    reconcileGrantReadback(value);
     pairReview.value = undefined;
     if (!groups.value.some((g) => g.listen === listen.value))
       listen.value = groups.value[0]?.listen ?? "";
@@ -1197,6 +1270,7 @@ watch(
       receiptFloor = 0;
       pendingDecision = undefined;
       pairUncertain.value = false;
+      pendingGrantReadbacks.clear();
     }
     clearStage();
     if (!approval.unknown) approval.clear();
@@ -1294,7 +1368,7 @@ onUnmounted(() => {
       @paired="read"
     />
     <p
-      v-if="!pair && pairUncertain"
+      v-if="!pair && pairOutcomeUnknown"
       id="frontend-pair-renewal-status"
       role="status"
     >
@@ -1311,7 +1385,11 @@ onUnmounted(() => {
       <p>{{ pair.hosts.join(", ") }} · {{ pair.listen }}</p>
       <p id="frontend-pair-renewal-status" role="status">
         {{
-          t(pairUncertain ? "frontendRenewalUnknown" : pairPhase[pair.phase])
+          t(
+            pairOutcomeUnknown
+              ? "frontendRenewalUnknown"
+              : pairPhase[pair.phase],
+          )
         }}
       </p>
       <p v-if="pair.grantExpires" id="frontend-pair-grant-expiry">
@@ -1336,8 +1414,12 @@ onUnmounted(() => {
         v-if="pair.grantExtendable"
         :pair="pair"
         :active="active"
-        :blocked="pairControlsHeld || !!pairReview"
+        :blocked="grantExtensionBlocked"
+        :recovery="grantRecovery"
         :locale="locale"
+        @submitted="grantSubmitted"
+        @rejected="clearGrantReadback"
+        @superseded="clearGrantReadback"
         @changed="read"
         @unauthorized="emit('unauthorized')"
       />
@@ -1454,7 +1536,7 @@ onUnmounted(() => {
           :disabled="
             held ||
             !!approval.plan ||
-            pairUncertain ||
+            pairOutcomeUnknown ||
             pair.phase === 'unknown' ||
             ((pair.grantExpired || pairGrantElapsed) && !pair.enabled) ||
             (pair.phase === 'profile_changed' && !pair.enabled)
@@ -1470,7 +1552,10 @@ onUnmounted(() => {
           type="button"
           id="frontend-pair-handoff-revoke"
           :disabled="
-            held || !!approval.plan || pairUncertain || pair.phase === 'unknown'
+            held ||
+            !!approval.plan ||
+            pairOutcomeUnknown ||
+            pair.phase === 'unknown'
           "
           @click="reviewPair(true)"
         >

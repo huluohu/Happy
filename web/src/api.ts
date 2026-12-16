@@ -415,7 +415,8 @@ type StrictManagementProfile = {
     | "docker"
     | "certificateCompare"
     | "authMode"
-    | "runningBuild";
+    | "runningBuild"
+    | "frontendGrantRecovery";
   anonymous?: boolean;
   limit: number;
   session: string;
@@ -590,6 +591,10 @@ function managementErrorCode(
     405: ["method"],
   };
   if (profile.kind === "authMode") return "login_unavailable";
+  if (profile.kind === "frontendGrantRecovery")
+    return status === 401 && code === "unauthorized"
+      ? code
+      : "connection_unknown";
   const family =
     profile.kind === "runningBuild"
       ? runningBuild
@@ -1899,6 +1904,25 @@ async function ordinaryJSON<T>(
               : "terminal_invalid",
         );
     }
+    const renewalGrantConfirm =
+      path === "http/tls/pair-renewal" &&
+      !!body &&
+      typeof body === "object" &&
+      Object.keys(body).length === 5 &&
+      "action" in body &&
+      body.action === "extend-confirm" &&
+      "confirm" in body &&
+      body.confirm === true &&
+      "binding" in body &&
+      typeof body.binding === "string" &&
+      /^[0-9a-f]{64}$/.test(body.binding) &&
+      "review" in body &&
+      typeof body.review === "string" &&
+      /^[0-9a-f]{48}$/.test(body.review) &&
+      "revision" in body &&
+      typeof body.revision === "number" &&
+      Number.isSafeInteger(body.revision) &&
+      body.revision >= 0;
     // Snapshot the owned session/header tuple before the synchronous dispatch
     // hook. A queue/preflight cancellation creates no mutation evidence.
     if (
@@ -1920,18 +1944,22 @@ async function ordinaryJSON<T>(
     const pending = fetch("/api/" + path, {
       method: body === undefined ? "GET" : "POST",
       credentials: "same-origin",
-      ...(strictProfile ? { redirect: "error" as const } : {}),
+      ...(strictProfile || renewalGrantConfirm
+        ? { redirect: "error" as const }
+        : {}),
       ...(strictProfile?.kind === "terminal" ||
       strictProfile?.kind === "deviceIdentity" ||
       strictProfile?.kind === "docker" ||
       strictProfile?.kind === "certificateCompare" ||
       strictProfile?.kind === "authMode" ||
-      strictProfile?.kind === "runningBuild"
+      strictProfile?.kind === "runningBuild" ||
+      strictProfile?.kind === "frontendGrantRecovery"
         ? { mode: "same-origin" as const }
         : {}),
       ...(strictProfile?.kind === "certificateCompare" ||
       strictProfile?.kind === "authMode" ||
-      strictProfile?.kind === "runningBuild"
+      strictProfile?.kind === "runningBuild" ||
+      strictProfile?.kind === "frontendGrantRecovery"
         ? { cache: "no-store" as const }
         : {}),
       headers: ownedHeaders,
@@ -1946,6 +1974,24 @@ async function ordinaryJSON<T>(
       return value;
     });
     response = await wait(pending);
+    const currentRenewalResponse = () =>
+      response?.type === "basic" &&
+      !response.redirected &&
+      typeof location !== "undefined" &&
+      location.protocol === "https:" &&
+      response.url === location.origin + "/api/" + path &&
+      response.headers.get("Cache-Control") === "no-store" &&
+      !response.headers.has("Content-Range") &&
+      response.headers.get("Content-Type")?.split(";")[0]?.trim() ===
+        "application/json" &&
+      !!expectedSessionStamp &&
+      (ownedHeaders as Record<string, string>)["X-Happy-Session"] ===
+        expectedSessionStamp;
+    if (
+      strictProfile?.kind === "frontendGrantRecovery" &&
+      !currentRenewalResponse()
+    )
+      throw new APIError("connection_unknown");
     if (!response.ok && strictProfile?.errorLimit)
       responseLimit = strictProfile.errorLimit;
     if (
@@ -2003,6 +2049,29 @@ async function ordinaryJSON<T>(
           managementErrorCode(value, response.status, strictProfile),
           response.status,
         );
+      // These exact native grant-confirm refusals occur before Save. A
+      // generic upstream code or lost receipt never releases a pending save.
+      if (
+        renewalGrantConfirm &&
+        ["unauthorized", "approval_binding", "config_conflict"].includes(
+          value.code,
+        )
+      ) {
+        const status =
+          value.code === "unauthorized"
+            ? 401
+            : value.code === "approval_binding"
+              ? 403
+              : 409;
+        if (
+          response.status !== status ||
+          !currentRenewalResponse() ||
+          Object.keys(value).length !== 1
+        )
+          throw new APIError("connection_unknown");
+        parseFileJSON(content, 128); // Also reject duplicate keys.
+        throw new ManagementAPIError(value.code, status);
+      }
       // Only the current session's own STUN response can expire its UI.
       // A conflicting upstream code must not discard the pending receipt.
       if (
@@ -2099,6 +2168,41 @@ async function ordinaryJSON<T>(
       // A pending hostile reader cannot delay settlement or replace its error.
     }
   }
+}
+// A recovery preview can supersede one unresolved grant only when the
+// response is a fresh, authenticated readback from this native handler.
+export function frontendGrantRecoveryPreview<T>(
+  binding: string,
+  revision: number,
+  renewalDays: number,
+): Promise<T> {
+  if (
+    !expectedSessionStamp ||
+    !/^[0-9a-f]{64}$/.test(binding) ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0 ||
+    !Number.isSafeInteger(renewalDays) ||
+    renewalDays < 1 ||
+    renewalDays > 730
+  )
+    return Promise.reject(new APIError("connection_unknown"));
+  return ordinaryJSON<T>(
+    "http/tls/pair-renewal",
+    {
+      action: "extend-preview",
+      binding,
+      revision,
+      renewalDays,
+    },
+    undefined,
+    undefined,
+    {
+      kind: "frontendGrantRecovery",
+      limit: 4096,
+      errorLimit: 128,
+      session: expectedSessionStamp,
+    },
+  );
 }
 /** Exact WebDAV controls reuse the existing deadline/cancellation/session transport. */
 export function webdavManagementRequest<T>(

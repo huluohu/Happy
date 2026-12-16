@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
-import { api, APIError, authenticationTransaction } from "./api";
-import type { FrontendPairRenewal } from "./frontend-tls-model";
+import {
+  api,
+  APIError,
+  ManagementAPIError,
+  authenticationTransaction,
+  frontendGrantRecoveryPreview,
+} from "./api";
+import type {
+  FrontendGrantReadback,
+  FrontendPairRenewal,
+} from "./frontend-tls-model";
 import type { Locale } from "./preferences";
 
 const props = defineProps<{
@@ -10,8 +19,15 @@ const props = defineProps<{
   blocked: boolean;
   locale: Locale;
   authority: string;
+  recovery?: FrontendGrantReadback;
 }>();
-const emit = defineEmits<{ changed: []; unauthorized: [] }>();
+const emit = defineEmits<{
+  changed: [];
+  submitted: [FrontendGrantReadback];
+  rejected: [FrontendGrantReadback];
+  superseded: [FrontendGrantReadback];
+  unauthorized: [];
+}>();
 type Review = NonNullable<FrontendPairRenewal["grantReview"]>;
 type Action = "extend-preview" | "extend-confirm" | "extend-cancel";
 const copy = {
@@ -183,7 +199,9 @@ function reviewedAction(action: Exclude<Action, "extend-preview">) {
   };
 }
 async function act(action: Action) {
-  if (!canReview() || busy.value) return;
+  const recovery = props.recovery;
+  if (!canReview() || busy.value || (recovery && action !== "extend-preview"))
+    return;
   const original = props.pair;
   const approved = review.value;
   const count = Number(days.value);
@@ -199,7 +217,10 @@ async function act(action: Action) {
   const started = ++epoch;
   const base = scope.value;
   const current = () =>
-    started === epoch && base === scope.value && canReview();
+    started === epoch &&
+    base === scope.value &&
+    props.recovery === recovery &&
+    canReview();
   const dispatchable = () =>
     current() &&
     (action === "extend-preview" || exactReview(approved, original));
@@ -213,11 +234,30 @@ async function act(action: Action) {
   };
   busy.value = true;
   problem.value = false;
+  const proof =
+    action === "extend-confirm" && approved
+      ? {
+          binding: original.binding,
+          revision: original.revision,
+          activeLeafSHA256: approved.activeLeafSHA256,
+          current: approved.current,
+          proposed: approved.proposed,
+        }
+      : undefined;
   let denied = false;
   try {
     const result = await authenticationTransaction(() => {
-      if (action === "extend-confirm") confirming = started;
-      return api<FrontendPairRenewal>("http/tls/pair-renewal", data);
+      if (proof) {
+        confirming = started;
+        emit("submitted", proof);
+      }
+      return recovery
+        ? frontendGrantRecoveryPreview<FrontendPairRenewal>(
+            original.binding,
+            original.revision,
+            count,
+          )
+        : api<FrontendPairRenewal>("http/tls/pair-renewal", data);
     }, dispatchable);
     if (!current()) return;
     if (
@@ -234,6 +274,7 @@ async function act(action: Action) {
         !exactReview(result.grantReview, original)
       )
         throw new Error("unexpected extension review");
+      if (recovery) emit("superseded", recovery);
       review.value = result.grantReview;
     } else if (action === "extend-confirm") {
       if (
@@ -251,7 +292,18 @@ async function act(action: Action) {
     if (!current() && confirming !== started) return;
     review.value = undefined;
     if (denied) emit("unauthorized");
-    else if (current()) problem.value = true;
+    else {
+      if (
+        proof &&
+        confirming === started &&
+        typeof ManagementAPIError !== "undefined" &&
+        e instanceof ManagementAPIError &&
+        ((e.status === 403 && e.code === "approval_binding") ||
+          (e.status === 409 && e.code === "config_conflict"))
+      )
+        emit("rejected", proof);
+      if (current()) problem.value = true;
+    }
   } finally {
     if (confirming === started) {
       confirming = undefined;

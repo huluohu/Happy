@@ -98,6 +98,15 @@ export interface FrontendPairRenewal {
       | "revoked";
   };
 }
+// Only non-secret evidence needed to compare a later renewal status.
+export type FrontendGrantReadback = {
+  binding: string;
+  revision: number;
+  activeLeafSHA256: string;
+  current: string;
+  proposed: string;
+};
+
 export interface FrontendTLSState {
   pairRenewal?: FrontendPairRenewal;
   canManage: boolean;
