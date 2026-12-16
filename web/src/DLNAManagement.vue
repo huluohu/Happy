@@ -1398,8 +1398,12 @@ async function browseFolder(id: string) {
       folderView.value = view;
       if (folderSelected.value === id) pickedFolder.value = view;
     }
-  } catch {
-    if (current(origin) && sequence === folderRead) folderError.value = true;
+  } catch (e) {
+    if (current(origin) && sequence === folderRead) {
+      folderError.value = true;
+      if (e instanceof APIError && e.code === "unauthorized")
+        emit("unauthorized");
+    }
   } finally {
     if (sequence === folderRead) folderLoading.value = false;
   }

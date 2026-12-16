@@ -197,6 +197,7 @@ function setup(options: any = {}) {
       return context;
     },
     onRecovery: (v: any) => events.push(v),
+    onUnauthorized: () => events.push("unauthorized"),
     onSettled: (v: any, job: any) => events.push({ settled: v, job }),
   });
   return {
@@ -3903,3 +3904,62 @@ for (const folder of [false, true]) {
     assert.ok(!x.calls.some((c) => c.path === "dlna/execute"));
   });
 }
+
+test("opening a DLNA folder ends only the current explicitly unauthorized owner session", async (t) => {
+  let failure: "unavailable" | "unauthorized" = "unavailable";
+  let delay = false;
+  let started!: () => void;
+  const sent = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let release!: () => void;
+  const x = setup({
+    folder: async () => {
+      if (delay) {
+        delay = false;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        started();
+        await held;
+        throw new APIError("unauthorized");
+      }
+      if (failure === "unavailable") throw new APIError("files_not_found");
+      throw new APIError("unauthorized");
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  const notices = () => x.events.filter((e) => e === "unauthorized").length;
+  const open = () => click(x.host.id("dlna-folder-root"));
+  await flush();
+
+  await open();
+  assert.equal(notices(), 0);
+  assert.ok(
+    x.host.nodes().some((n) => n.text === dlnaMessages.en.folderUnavailable),
+  );
+
+  delay = true;
+  const old = open();
+  await sent;
+  await click(x.host.id("dlna-refresh"));
+  release();
+  await old;
+  assert.equal(
+    notices(),
+    0,
+    "a superseded folder request cannot end the session",
+  );
+
+  failure = "unauthorized";
+  const before = x.calls.length;
+  await open();
+  assert.deepEqual(x.calls.slice(before), [
+    { path: "dlna/folder", body: { id: "root" } },
+  ]);
+  assert.equal(
+    notices(),
+    1,
+    "the current explicit denial must reach the sign-in boundary",
+  );
+});
