@@ -186,6 +186,9 @@ happy_qdk_start_hook() (
     [ -L "$alias_path" ] && [ -f "$hook" ] && [ ! -L "$hook" ] && [ -x "$hook" ] || exit 1
     resolved=$(PATH=/bin:/usr/bin readlink -f "$alias_path") || exit 1
     [ "$resolved" = "$hook" ] || exit 1
+    # Enabling the package is a separate registry operation after the
+    # outer payload check; verify immutable bytes at the callback boundary.
+    happy_qdk_profile_matches || exit 1
     "$hook" start
 )
 """
@@ -194,6 +197,10 @@ start_service(){
     happy_qdk_start_hook || return 1
     $CMD_SLEEP 5 || return 1
     $CMD_SYNC || return 1
+    if ! happy_qdk_profile_matches; then
+        printf '%s\n' 'Happy payload not confirmed after start. The service may already be running; inspect before retrying.' >&2
+        return 1
+    fi
 }
 """
 # register_qpkg returns the last optional setter's result, not evidence

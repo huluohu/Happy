@@ -141,6 +141,7 @@ echo continued
             code = (b"happy_qdk_registry(){ :; }\n"
                     b"enable_qpkg(){ echo enable; }\n"
                     b"disable_qpkg(){ echo disable; }\n"
+                    b"happy_qdk_profile_matches(){ :; }\n"
                     b"happy_qdk_start_hook(){ echo start; return %d; }\n" % rc
                     + b"CMD_SLEEP=:\nCMD_SYNC=:\nSYS_QPKG_SERVICE_ENABLED=TRUE\n"
                     + guard.CHECK_START + guard.CHECK_STATUS
@@ -149,6 +150,61 @@ echo continued
             self.assertEqual(result.stdout, b"enable\nstart\ndisable\n" if rc
                              else b"enable\nstart\ninstalled\n")
             self.assertEqual(result.returncode, int(bool(rc)))
+
+    def test_ordinary_start_rechecks_immutable_bytes_not_external_state(self):
+        fixture = rb"""
+QPKG_SERVICE_PROGRAM=Happy.sh
+SYS_INIT_DIR="$base/init"
+SYS_QPKG_DIR="$base/package"
+SYS_QPKG_SERVICE_ENABLED=TRUE
+CMD_SLEEP=:
+CMD_SYNC=settle_fixture
+happy_qdk_registry(){ :; }
+happy_qdk_profile_matches() {
+    [ "$(cat "$SYS_QPKG_DIR/bin/happy")" = original ] || return 1
+    [ "$(cat "$SYS_QPKG_DIR/share/source.json")" = source ]
+}
+enable_qpkg() {
+    echo enable
+    if [ "$FAULT" = enable ]; then printf 'changed\n' > "$SYS_QPKG_DIR/bin/happy"; fi
+}
+disable_qpkg(){ echo disable; }
+settle_fixture(){
+    if [ "$FAULT" = settle ]; then printf 'changed\n' > "$SYS_QPKG_DIR/share/source.json"; fi
+}
+"""
+        vendor = b"""#!/bin/sh
+[ "$1" = start ] || exit 2
+echo start
+printf '%s\n' saved > "$base/state/preferences"
+if [ "$FAULT" = start ]; then printf '%s\n' changed > "$base/package/bin/happy"; fi
+"""
+        cases = {
+            "": (0, b"enable\nstart\ninstalled\n", b"saved\n"),
+            "enable": (1, b"enable\ndisable\n", b"before\n"),
+            "start": (1, b"enable\nstart\ndisable\n", b"saved\n"),
+            "settle": (1, b"enable\nstart\ndisable\n", b"saved\n"),
+        }
+        script = fixture + guard.START_HOOK + guard.CHECK_START + guard.CHECK_STATUS
+        script += b"set_qpkg_status || exit 1\necho installed\n"
+        for fault, (status, trace, state) in cases.items():
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for directory in ("package/bin", "package/share", "init", "state"):
+                    (root/directory).mkdir(parents=True, exist_ok=True)
+                (root/"package/bin/happy").write_bytes(b"original")
+                (root/"package/share/source.json").write_bytes(b"source")
+                (root/"state/preferences").write_bytes(b"before\n")
+                hook = root/"package/Happy.sh"
+                hook.write_bytes(vendor)
+                hook.chmod(0o755)
+                (root/"init/Happy.sh").symlink_to(hook)
+                result = subprocess.run(["/bin/sh"], input=script, capture_output=True, timeout=5,
+                    env=dict(PATH="/bin:/usr/bin", LC_ALL="C", base=tmp, FAULT=fault))
+                self.assertEqual((result.returncode, result.stdout), (status, trace), result.stderr)
+                self.assertEqual((root/"state/preferences").read_bytes(), state)
+                if fault in ("start", "settle"):
+                    self.assertIn(b"service may already be running", result.stderr)
 
     def test_refuse_unknown_enable_and_missing_start_hook(self):
         stubs = (b"happy_qdk_registry(){ :; }\n"
@@ -257,6 +313,7 @@ SYS_QPKG_CONFIG_FILE=/fixture/qpkg.conf
 CMD_GETCFG=read_field
 CMD_SLEEP=:
 CMD_SYNC=:
+happy_qdk_profile_matches(){ :; }
 register_qpkg(){ echo registered; phase=registered; }
 pkg_post_install(){ echo post; phase=post; }
 enable_qpkg(){ echo enable; phase=enable; }
