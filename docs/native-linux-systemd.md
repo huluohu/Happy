@@ -47,7 +47,42 @@ or replace the controller's full bundle and host checks.
 
 The intended scope is systemd >=255 on native Linux amd64/arm64, local persistent ext4/btrfs/xfs, unified cgroup v2 and a pre-existing dedicated nonroot account with no supplementary groups. The adapter never creates accounts or repairs unknown directories. Fixed paths are `/opt/happy/releases`, `/opt/happy/activation.json`, `/var/lib/happy`, `/var/lib/happy-native` and `/etc/systemd/system/happy.service`; management is `127.0.0.1:16666`.
 
-A separately authorized root operator may use `happy-native preflight --operation install --bundle FILE --bundle-sha256 SHA256 --service-user NAME`, then the same arguments with `install`. Installation ends stopped and disabled. The operator must perform the existing controlling-TTY/private-input initialization as the service UID using [local identity](local-identity.md) and a real [password policy](password-policy.md). The adapter does not generate credentials, initialize identity or grant restoration authority.
+As the separately authorized root operator, invoke the exact staged helper using
+the approved archive path and digest, and the pre-existing nonroot service user:
+
+```sh
+"$PRIVATE_DIR/happy-native" preflight --operation install \
+  --bundle "$BUNDLE" --bundle-sha256 "$BUNDLE_SHA256" --service-user "$SERVICE_USER"
+```
+
+Only after preflight succeeds and installation is authorized, use:
+
+```sh
+"$PRIVATE_DIR/happy-native" install \
+  --bundle "$BUNDLE" --bundle-sha256 "$BUNDLE_SHA256" --service-user "$SERVICE_USER"
+```
+
+`--operation install` belongs only to `preflight`. A successful fresh install
+reports `installed_initialization_required` and leaves Happy stopped with boot
+disabled. The installer does not create a password policy, credentials or an
+owner, nor grant restoration authority.
+
+Before starting, confirm the installed release selected by the verified unit
+and its exact product digest; use its absolute directory as `ABSOLUTE_RELEASE`.
+As the dedicated service user, while Happy remains stopped and boot disabled,
+[import the independently approved first password policy](password-policy.md#import-a-first-policy-from-an-offline-linux-package)
+into the empty private data directory `/var/lib/happy`. Set `EMPTY_DATA` in
+that procedure to `/var/lib/happy`. Then use the same service user and a real
+controlling terminal for this first enrollment:
+
+```sh
+"$ABSOLUTE_RELEASE/happy" -data /var/lib/happy -identity-action initialize-interactive \
+  -password-policy /var/lib/happy/password-policy.json
+```
+
+Review and confirm the plan on that terminal. Do not add credentials to the
+command line or use this procedure on already enrolled data. See [local
+identity](local-identity.md) for existing-state and recovery boundaries.
 
 If the command exits 3 with `account_source_not_exclusively_local`, this adapter cannot verify that the service account and its groups come only from local files. Do not change the host's account lookup configuration just to get past this check. Stop before installation and use a host that already satisfies the local-only account requirement, or select a supported distribution method for this system in the [platform installation matrix](platform-installation-matrix.md). An installed version of systemd alone does not make the host eligible.
 
@@ -67,7 +102,9 @@ missing or differs, do not substitute the current file hash or enroll again.
 This check does not prove disk identity, ownership of a copy, or authority to
 restore or start the service.
 
-Only after successful initialization is an explicit `happy-native start` appropriate; boot enablement requires `--enable-at-boot`. `stop` preserves boot intent. `diagnose` and `reconcile --transaction ID` are read-only; settlement requires the exact transaction and an allowed explicit action. `uninstall` retains all data, backups, provenance and the account. Explicit retained reuse requires its complete original provenance and the existing product lock. There is no purge, downgrade, data restore, marker deletion, identity replay, automatic startup or vendor-NAS/router adapter.
+Only after successful initialization may the authorized root operator explicitly
+start Happy with `"$PRIVATE_DIR/happy-native" start`. Boot enablement requires
+the separate `--enable-at-boot` option. `stop` preserves boot intent. `diagnose` and `reconcile --transaction ID` are read-only; settlement requires the exact transaction and an allowed explicit action. `uninstall` retains all data, backups, provenance and the account. Explicit retained reuse requires its complete original provenance and the existing product lock. There is no purge, downgrade, data restore, marker deletion, identity replay, automatic startup or vendor-NAS/router adapter.
 
 A native managed-upgrade cold backup does not publish a verified receipt if the application data tree contains a non-UTF-8 filename. The service may already be stopped at this point. The check does not rename or delete source files; preserve them and resolve the naming issue before retrying.
 
