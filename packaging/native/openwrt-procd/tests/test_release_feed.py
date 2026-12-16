@@ -94,7 +94,8 @@ class PublicFeedReadback(unittest.TestCase):
         version, commit, sha = "v1.2.3", "7"*40, "8"*40
         files = {name: name.encode() for name in feed.layout(version)}
         expected = {version+"/"+name: name for name in files}
-        cases = ("before observation", "push", "push verification", "retry fetch",
+        cases = ("before observation", "push", "push verification", "lost reply wrong ref",
+                 "healthy lost reply", "retry fetch",
                  "post-write fetch", "wrong fetched commit", "wrong version tree",
                  "tag before public readback", "public readback", "final ref", "final tag",
                  "healthy retry", "healthy initial")
@@ -112,10 +113,12 @@ class PublicFeedReadback(unittest.TestCase):
                                 or n == 3 and stage == "push verification"
                                 or n == 4 and stage == "final ref"):
                             timeout(cmd)
+                        if n == 3 and stage in ("push", "lost reply wrong ref"):
+                            return "9"*40+" "+feed.BRANCH if stage == "lost reply wrong ref" else ""
                         return commit+" "+feed.BRANCH if retry or n >= 3 else ""
                     if cmd == "push":
                         counts["push"] += 1
-                        if stage == "push":
+                        if stage in ("push", "lost reply wrong ref", "healthy lost reply"):
                             timeout(cmd)
                         return ""
                     if cmd == "fetch":
@@ -157,7 +160,7 @@ class PublicFeedReadback(unittest.TestCase):
                         feed.publish(Path("/unused"), version, sha)
                     out.assert_not_called()
                     public.assert_not_called()
-                elif stage in ("push", "push verification"):
+                elif stage in ("push", "push verification", "lost reply wrong ref"):
                     with self.assertRaisesRegex(ValueError, "push outcome unconfirmed"):
                         feed.publish(Path("/unused"), version, sha)
                     out.assert_not_called()
@@ -169,6 +172,8 @@ class PublicFeedReadback(unittest.TestCase):
                     if stage not in ("public readback", "final ref", "final tag"):
                         public.assert_not_called()
                 self.assertEqual(counts["push"], 0 if retry or stage == "before observation" else 1)
+                if stage in ("push", "lost reply wrong ref"):
+                    self.assertEqual(counts["ls"], 3)
 
     def test_git_subprocess_has_a_finite_timeout(self):
         with patch.object(feed.subprocess, "check_output", return_value=b"") as check:
@@ -422,7 +427,8 @@ class ReleaseFeed(unittest.TestCase):
                 self.assertEqual(args[2],first["feed_commit"]+":"+feed.BRANCH)
                 subprocess.run(["git","-C",str(self.root/"origin.git"),"fetch","-q","--no-tags",
                                 str(self.root),args[2]],check=True)
-                return ""
+                # The remote accepted the exact commit, but Git never got its reply.
+                raise subprocess.TimeoutExpired(["git", "push"], 120)
             with patch.object(feed,"git",side_effect=remote), patch.object(feed,"verify_public_feed") as verify, \
                     patch.dict(os.environ,
                             PLANNED_FEED_PARENT=first["feed_parent"],PLANNED_FEED_COMMIT=first["feed_commit"],

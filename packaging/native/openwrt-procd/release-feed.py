@@ -570,6 +570,11 @@ def publish(tmp, version, sha):
         if commit != parent:
             try:
                 git("push", "origin", commit+":"+BRANCH)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                # A lost push reply is not proof the server did not advance.
+                # Reconcile with the same single read; never retry the write here.
+                pass
+            try:
                 require(git("ls-remote", "origin", BRANCH).split() == [commit, BRANCH],
                         "Unconfirmed feed push")
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
