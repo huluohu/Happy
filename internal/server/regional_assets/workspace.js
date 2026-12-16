@@ -246,11 +246,11 @@
       // The server owns the deadline. Browser time only formats the receipt.
       // Keep nanoseconds: a next round one tick before the end is still valid.
       let launchedEnd115=null, observed115=null, pendingAlipanStop=null, scheduled115Candidate=null;
-      const check115Candidate=(r,currentGrant)=>{
-        if(!open115)return;
+      const inboundCheckName=openAli?"officialAlipanCheckImportName":"official115CheckImportName";
+      const checkOfficialInboundCandidate=(r,currentGrant)=>{
         const pane=schedulePanel.querySelector("[data-schedule-import-check]");
         if(!pane)return;
-        const name=r?.official115CheckImportName,id=r?.[inboundJobKey],grant=r?.[inboundRevisionKey];
+        const name=r?.[inboundCheckName],id=r?.[inboundJobKey],grant=r?.[inboundRevisionKey];
         if(!currentGrant||unknown115||!scheduleConnected||!name||launched115&&launched115!==id){
           scheduled115Candidate=null;
           pane.replaceChildren();
@@ -275,7 +275,7 @@
             const data=await response.json();
             if(!current()||!feedback.isConnected)return;
             if(response.status!==200||response.redirected!==false||
-               response.url!==window.location.origin+"/api/cloud-storage/115-open/schedule/check-import"||
+               response.url!==window.location.origin+"/api/cloud-storage/"+provider+"/schedule/check-import"||
                data?.job!==id||Object.keys(data).some(k=>k!=="job"&&k!=="candidate"))throw Error();
             const x=data.candidate;
             if(x!==undefined&&(!/^f-[0-9a-f]{32}$/.test(x?.id)||x.name!==name||x.revision!==1||x.trashed!==false||
@@ -314,11 +314,11 @@
           if(typeof r[inboundRevisionKey]!=="string"||!/^[0-9a-f]{64}$/.test(r[inboundRevisionKey]))return false;
           fields.push(inboundRevisionKey);
         }
-        if(r.official115CheckImportName!==undefined){
-          if(!open115||starting||r.active||r.state!=="check-local"||!r[inboundRevisionKey]||
-             typeof r.official115CheckImportName!=="string"||!r.official115CheckImportName||
-             r.official115CheckImportName.length>255||/[\u0000-\u001f\u007f/\\]/.test(r.official115CheckImportName))return false;
-          fields.push("official115CheckImportName");
+        if(r[inboundCheckName]!==undefined){
+          if(starting||r.active||r.state!=="check-local"||!r[inboundRevisionKey]||
+             typeof r[inboundCheckName]!=="string"||!r[inboundCheckName]||
+             r[inboundCheckName].length>255||/[\u0000-\u001f\u007f/\\]/.test(r[inboundCheckName]))return false;
+          fields.push(inboundCheckName);
         }
         if(r.totalCopied!==undefined){
           if(!Number.isSafeInteger(r.totalCopied)||r.totalCopied<1||!r.rounds)return false;
@@ -360,7 +360,7 @@
         if(note&&!next&&launchedEnd115)note.textContent+=" · "+t("baiduPairWindowEnds").replace("{time}",new Date(launchedEnd115).toLocaleString());
         const stop=schedulePanel.querySelector("[data-schedule-stop]");
         if(stop)stop.hidden=!r?.active||!sameGrant||unknown115||pendingAlipanStop===next||!!launched115&&launched115!==next;
-        check115Candidate(r,sameGrant);
+        checkOfficialInboundCandidate(r,sameGrant);
         if(!next){
           const choose=schedulePanel.querySelector("[data-schedule-choose]");
           if(choose)choose.hidden=true;
@@ -1361,7 +1361,7 @@
           const note=add(schedulePanel,"p");
           note.dataset.scheduleVerification="";
           note.setAttribute("role","status");
-          if(open115)add(schedulePanel,"div").dataset.scheduleImportCheck="";
+          add(schedulePanel,"div").dataset.scheduleImportCheck="";
           const refresh=button(schedulePanel,t("baiduScheduledRefreshStatus"),async()=>{
             if(refresh.isConnected&&!document.hidden&&!scheduleMutation)await showScheduledImport();
           });

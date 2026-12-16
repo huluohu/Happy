@@ -193,7 +193,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if provider == cloudstorage.OfficialAlipanProvider {
 		switch action {
-		case "schedule/status", "schedule/start", "schedule/stop":
+		case "schedule/status", "schedule/start", "schedule/stop", "schedule/check-import":
 			s.storageScheduleRoute(w, r, p, provider)
 			return
 		case "list", "begin", "complete", "download", "download-pinned", "disconnect", "import", "import-reviewed", "import-target", "import-observe":

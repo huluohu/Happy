@@ -144,6 +144,16 @@ func (f *FolderMedia) UploadGuarded(a Access, req FolderUploadRequest, body []by
 	return f.uploadStream(a, req, io.NopCloser(bytes.NewReader(body)), int64(len(body)), &digest, false, publish, nil)
 }
 
+// UploadGuardedObserved preserves the same authority at terminal publication
+// as UploadGuarded, with optional evidence only after an attempted commit.
+func (f *FolderMedia) UploadGuardedObserved(a Access, req FolderUploadRequest, body []byte, digest string, publish func(func() error) error) (item Item, attempt Item, err error) {
+	if publish == nil {
+		return Item{}, Item{}, failure("files_forbidden")
+	}
+	item, err = f.uploadStream(a, req, io.NopCloser(bytes.NewReader(body)), int64(len(body)), &digest, false, publish, &attempt)
+	return
+}
+
 // UploadStream accepts one declared-length body. Its bounded staging write is
 // never visible as a file until the completed payload has been checked again.
 func (f *FolderMedia) UploadStream(a Access, req FolderUploadRequest, body io.ReadCloser, size int64) (Item, error) {
@@ -441,6 +451,9 @@ func (f *FolderMedia) uploadStream(a Access, req FolderUploadRequest, body io.Re
 			return Item{}, err
 		}
 		if err != nil || result != nil {
+			if observed != nil {
+				*observed = item
+			}
 			return fail()
 		}
 	} else if err = f.commit(a, ctx, d, next, n); err != nil {

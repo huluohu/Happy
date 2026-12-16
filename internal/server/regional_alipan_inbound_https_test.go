@@ -206,7 +206,7 @@ func TestOfficialAlipanScheduledInboundColdHTTPS(t *testing.T) {
 	}
 	bytes(c, first)
 	closeOriginal()
-	_, cold, next, _ := open()
+	coldServer, cold, next, _ := open()
 	if x := read(cold); x.State != "idle" || x.Active || x.OfficialAlipanJob != "" || next.calls.Load() != 0 {
 		t.Fatal("a cold process resumed old provider work")
 	}
@@ -239,13 +239,84 @@ func TestOfficialAlipanScheduledInboundColdHTTPS(t *testing.T) {
 		t.Fatal("old grants or cold slot reached provider")
 	}
 	after["previousJob"] = "idle"
+	beforeSecond := listBaiduOwnedPairFolder(t, cold, second, "")
 	nextRun := start(cold, after)
 	if nextRun.OfficialAlipanJob == firstRun.OfficialAlipanJob {
 		t.Fatal("old job receipt reused")
 	}
 	wait(cold, nextRun.OfficialAlipanJob, 1)
 	call(cold, "schedule/stop", map[string]string{"job": firstRun.OfficialAlipanJob}, 409)
+	call(cold, "schedule/stop", map[string]string{"job": nextRun.OfficialAlipanJob}, 200)
+
+	// The actual after-rename lost result of the guarded writer is tested
+	// at the storage layer. Inject its exact private receipt here for the
+	// management TLS contract, using this real scheduled folder and item.
+	func() {
+		found := listBaiduOwnedPairFolder(t, cold, second, "")
+		if len(found.Items) != 1 {
+			t.Fatal("actual scheduled item missing")
+		}
+		item := found.Items[0]
+		coldServer.storageScheduleMu.Lock()
+		job := coldServer.storageSchedule
+		old := job.status
+		coldServer.storageScheduleMu.Unlock()
+		selector := map[string]string{"job": nextRun.OfficialAlipanJob, "readRevision": fresh.Revision}
+		call(cold, "schedule/check-import", selector, 412)
+		var scope core.MountedFolderMediaReviewScope
+		err := coldServer.gateway.WithEnrolledFolderMedia(t.Context(), job.owner, func(_ *fb.FolderMedia, a fb.Access) error {
+			var e error
+			scope, e = coldServer.gateway.PairedFolderMediaScope(a)
+			return e
+		})
+		if err != nil {
+			t.Fatal("native scope", err)
+		}
+		set := func(proof *officialInboundImportAttempt) {
+			coldServer.storageScheduleMu.Lock()
+			defer coldServer.storageScheduleMu.Unlock()
+			job.status = old
+			job.status.State = "check-local"
+			job.status.officialInboundImportAttempt = proof
+			job.status.Copied, job.status.TotalCopied = 0, 0
+		}
+		defer func() {
+			coldServer.storageScheduleMu.Lock()
+			defer coldServer.storageScheduleMu.Unlock()
+			job.status = old
+		}()
+		proof := &officialInboundImportAttempt{item: item, registration: after["localObservation"].(string),
+			before: beforeSecond.Current, version: beforeSecond.Version, generation: beforeSecond.Generation, scope: scope}
+		set(proof)
+		n := next.calls.Load()
+		got := read(cold)
+		if got.State != "check-local" || got.TotalCopied != 0 || got.OfficialAlipanCheckImportName != item.Name || got.Official115CheckImportName != "" {
+			t.Fatal("wrong public receipt", got)
+		}
+		var r struct {
+			Job       string   `json:"job"`
+			Candidate *fb.Item `json:"candidate"`
+		}
+		if json.Unmarshal(call(cold, "schedule/check-import", selector, 200), &r) != nil || r.Job != nextRun.OfficialAlipanJob ||
+			r.Candidate == nil || *r.Candidate != item {
+			t.Fatal("exact local candidate missing", r)
+		}
+		lookalike := *proof
+		lookalike.item.ID = "f-" + strings.Repeat("0", 32)
+		set(&lookalike)
+		r.Candidate = nil
+		if json.Unmarshal(call(cold, "schedule/check-import", selector, 200), &r) != nil || r.Candidate != nil {
+			t.Fatal("same-name/same-bytes different publication identity exposed", r)
+		}
+		set(proof)
+		call(cold, "schedule/check-import", map[string]string{"job": firstRun.OfficialAlipanJob, "readRevision": fresh.Revision}, 412)
+		call(cold, "schedule/check-import", map[string]string{"job": nextRun.OfficialAlipanJob, "readRevision": original.Revision}, 412)
+		if next.calls.Load() != n || read(cold).TotalCopied != 0 || len(listBaiduOwnedPairFolder(t, cold, second, "").Items) != 1 {
+			t.Fatal("the local check called the provider, changed totals, or saved another copy")
+		}
+	}()
 	call(cold, "disconnect", fresh, 200)
+	call(cold, "schedule/check-import", map[string]string{"job": nextRun.OfficialAlipanJob, "readRevision": fresh.Revision}, 412)
 	got := read(cold)
 	if got.Active || got.State != "stopped" || got.OfficialAlipanJob != nextRun.OfficialAlipanJob || got.OfficialAlipanReadRevision != "" || got.TotalCopied != 1 || next.bytes.Load() != 1 {
 		t.Fatalf("original grant did not drain into its exact receipt: %+v", got)

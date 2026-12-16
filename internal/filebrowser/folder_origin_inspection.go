@@ -14,12 +14,12 @@ import (
 // item. The caller holds the existing registration and native storage lock.
 // Unlike a normal reopen, it never starts a worker or retires an upload stage.
 func InspectEnrolledFileOrigin(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, folder FolderRecord, name, digest string, size int64) (FolderListing, error) {
-	return inspectEnrolledFileOrigin(ctx, storage, b, a, folder, name, digest, "", size)
+	return inspectEnrolledFileOrigin(ctx, storage, b, a, folder, name, digest, "", size, false)
 }
 
-func inspectEnrolledFileOrigin(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, folder FolderRecord, name, digest, providerSHA1 string, size int64) (FolderListing, error) {
+func inspectEnrolledFileOrigin(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, folder FolderRecord, name, digest, providerSHA1 string, size int64, allowEmpty bool) (FolderListing, error) {
 	fail := func() (FolderListing, error) { return FolderListing{}, failure("files_storage_unavailable") }
-	if storage == nil || size < 0 || (size == 0 && providerSHA1 == "") || size > MaxFileBytes || !lowerHex(digest, 64) ||
+	if storage == nil || size < 0 || (size == 0 && providerSHA1 == "" && !allowEmpty) || size > MaxFileBytes || !lowerHex(digest, 64) ||
 		!b.valid() || a == nil || ctx.Err() != nil || a.Check() != nil ||
 		a.OwnerID() != b.Owner || a.IdentityEpoch() != b.Epoch ||
 		a.SessionBinding() == "" || a.IdentityVersion() > MaxSafeInteger {
@@ -130,7 +130,8 @@ func InspectEnrolledExactImportCandidate(ctx context.Context, storage ReadStorag
 
 func inspectEnrolledImportCandidate(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, parent, name, checksum string, size int64, expected *Item, review func(FolderListing) (bool, error)) (FolderListing, error) {
 	fail := func() (FolderListing, error) { return FolderListing{}, failure("files_storage_unavailable") }
-	if storage == nil || size < 0 || size > MaxFileBytes || !lowerHex(checksum, 40) || review == nil ||
+	if storage == nil || size < 0 || size > MaxFileBytes ||
+		(!lowerHex(checksum, 40) && (expected == nil || checksum != "" || !lowerHex(expected.SHA256, 64))) || review == nil ||
 		!b.valid() || a == nil || ctx.Err() != nil || a.Check() != nil ||
 		a.OwnerID() != b.Owner || a.IdentityEpoch() != b.Epoch ||
 		a.SessionBinding() == "" || a.IdentityVersion() > MaxSafeInteger {
@@ -164,7 +165,7 @@ func inspectEnrolledImportCandidate(ctx context.Context, storage ReadStorage, b 
 				expected != nil && item != *expected {
 				continue
 			}
-			exact, err := inspectEnrolledFileOrigin(ctx, storage, b, a, view.Current, name, item.SHA256, checksum, size)
+			exact, err := inspectEnrolledFileOrigin(ctx, storage, b, a, view.Current, name, item.SHA256, checksum, size, expected != nil)
 			if err != nil || exact.Current != view.Current || len(exact.Items) != 1 || exact.Items[0] != item {
 				return fail()
 			}

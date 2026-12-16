@@ -11,7 +11,7 @@ import (
 
 // This is an exact terminal local publication attempt, not a receipt.
 // It remains private to the original stopped job and ephemeral grant.
-type official115ImportAttempt struct {
+type officialInboundImportAttempt struct {
 	item                   fb.Item
 	checksum, registration string
 	before                 fb.FolderRecord
@@ -19,23 +19,28 @@ type official115ImportAttempt struct {
 	scope                  core.MountedFolderMediaReviewScope
 }
 
-func (s *Server) official115StoppedImport(p core.Principal, job, revision string) (*storageScheduleJob, *official115ImportAttempt) {
+func (s *Server) officialInboundStoppedImport(p core.Principal, provider, job, revision string) (*storageScheduleJob, *officialInboundImportAttempt) {
 	s.storageScheduleMu.Lock()
 	defer s.storageScheduleMu.Unlock()
 	j := s.storageSchedule
-	if s.storageScheduleClosing || !sameBaiduScheduleOwner(j, p) || j.provider != cloudstorage.Official115Provider ||
-		j.status.Active || j.status.State != "check-local" || j.status.Official115Job != job || j.status.Official115ReadRevision != revision {
+	if s.storageScheduleClosing || !officialInboundSchedule(provider) || !sameBaiduScheduleOwner(j, p) || j.provider != provider ||
+		j.status.Active || j.status.State != "check-local" {
+		return nil, nil
+	}
+	if provider == cloudstorage.Official115Provider && (j.status.Official115Job != job || j.status.Official115ReadRevision != revision) ||
+		provider == cloudstorage.OfficialAlipanProvider && (j.status.OfficialAlipanJob != job || j.status.OfficialAlipanReadRevision != revision) {
 		return nil, nil
 	}
 	select {
 	case <-j.done:
-		return j, j.status.official115ImportAttempt
+		return j, j.status.officialInboundImportAttempt
 	default:
 		return nil, nil
 	}
 }
 
-func (s *Server) checkOfficial115ScheduledImport(w http.ResponseWriter, r *http.Request, p core.Principal) {
+func (s *Server) checkOfficialInboundScheduledImport(w http.ResponseWriter, r *http.Request, p core.Principal, provider string) {
+	changed := officialInboundReviewChanged(provider)
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		problem(w, http.StatusMethodNotAllowed, "method")
@@ -53,28 +58,34 @@ func (s *Server) checkOfficial115ScheduledImport(w http.ResponseWriter, r *http.
 		return
 	}
 	if len(in.Job) != 48 || len(in.ReadRevision) != 64 {
-		problem(w, 412, "official115_review_changed")
+		problem(w, 412, changed)
 		return
 	}
-	job, proof := s.official115StoppedImport(p, in.Job, in.ReadRevision)
-	c, ok := s.regionalStorage[cloudstorage.Official115Provider].(*cloudstorage.BrowserConnection)
+	job, proof := s.officialInboundStoppedImport(p, provider, in.Job, in.ReadRevision)
+	c, ok := s.regionalStorage[provider].(*cloudstorage.BrowserConnection)
 	if !ok || proof == nil {
-		problem(w, 412, "official115_review_changed")
+		problem(w, 412, changed)
 		return
 	}
-	lease, err := c.BindOfficial115ScheduledRead(p.Session, job.status.Source, in.ReadRevision)
+	var lease scheduledSourceBinding
+	var err error
+	if provider == cloudstorage.OfficialAlipanProvider {
+		lease, err = c.BindOfficialAlipanScheduledRead(p.Session, job.status.Source, in.ReadRevision)
+	} else {
+		lease, err = c.BindOfficial115ScheduledRead(p.Session, job.status.Source, in.ReadRevision)
+	}
 	if err != nil {
-		problem(w, 412, "official115_review_changed")
+		problem(w, 412, changed)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), fb.ControlTimeout)
 	defer cancel()
 	current := func() bool {
-		j, a := s.official115StoppedImport(p, in.Job, in.ReadRevision)
+		j, a := s.officialInboundStoppedImport(p, provider, in.Job, in.ReadRevision)
 		return j == job && a == proof && lease.Active() && ctx.Err() == nil && s.runningBuildAuthority(r, p) == http.StatusOK
 	}
 	if !current() {
-		problem(w, 412, "official115_review_changed")
+		problem(w, 412, changed)
 		return
 	}
 	before := proof.before
@@ -99,7 +110,7 @@ func (s *Server) checkOfficial115ScheduledImport(w http.ResponseWriter, r *http.
 		return true, nil
 	})
 	if !current() {
-		problem(w, 412, "official115_review_changed")
+		problem(w, 412, changed)
 		return
 	}
 	if err != nil {

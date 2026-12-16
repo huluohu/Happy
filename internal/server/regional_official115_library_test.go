@@ -344,11 +344,11 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 	if err != nil {
 		t.Fatal("owned storage scope", err)
 	}
-	explicit := &official115ImportAttempt{item: item, checksum: selected.Version[:40], registration: registration,
+	explicit := &officialInboundImportAttempt{item: item, checksum: selected.Version[:40], registration: registration,
 		before: initial.Current, version: initial.Version, generation: initial.Generation, scope: scope}
-	setProof := func(proof *official115ImportAttempt) {
+	setProof := func(proof *officialInboundImportAttempt) {
 		s.storageScheduleMu.Lock()
-		stopped.status.official115ImportAttempt = proof
+		stopped.status.officialInboundImportAttempt = proof
 		s.storageScheduleMu.Unlock()
 	}
 	setProof(explicit)

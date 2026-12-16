@@ -1262,3 +1262,72 @@ for(const mode of ["start","cold","no-grant","replacement","wrong-library","lost
     }
   });
 }
+
+for(const mode of ["original","no terminal attempt","115 field","old grant","different job","stale response"]){
+  test("Alipan timed import checks only the exact local publication: "+mode,async()=>{
+    const body=new ScheduleElement("body"),root=new ScheduleElement("main"),notice=new ScheduleElement("p");
+    body.append(root);body.append(notice);
+    const prefix="/api/cloud-storage/alipan-open/",folder="owned-folder",job="e".repeat(48),other="f".repeat(48);
+    const name="owned.txt",digest="e".repeat(64),writes=[];
+    const local={current:{id:"root",name:"library",parent:"",revision:5},version:3,generation:2,children:[]};
+    const idle={active:false,state:"idle",rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0};
+    const waiting={...idle,active:true,state:"waiting",source:folder,destination:local.current.name,
+      windowEnds:"2030-04-01T12:00:00Z",officialAlipanReadRevision:revision,officialAlipanJob:job};
+    const issue={...waiting,active:false,state:"check-local",rounds:1,totalCopied:3,officialAlipanCheckImportName:name};
+    const candidate={id:"f-"+"1".repeat(32),name,bytes:0,revision:1,trashed:false,sha256:digest};
+    const state={available:true,connected:true,authorized:true,folder,officialAlipanReadRevision:revision};
+    let receipt=idle, release;
+    const reply=(url,data)=>({ok:true,status:200,redirected:false,url:origin+url,json:async()=>structuredClone(data)});
+    const doc={body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new ScheduleElement(tag)};
+    const fetch=async(url,init)=>{
+      if(url==="/api/state")return reply(url,{sessionStamp:"owned-session"});
+      if(url.startsWith("/api/files/folders?parent="))return {...reply(url,local),headers:{get:()=>"b".repeat(64)}};
+      if(!url.startsWith(prefix))return reply(url,{available:false});
+      const action=url.slice(prefix.length);
+      if(action==="status")return reply(url,state);
+      if(action==="schedule/status")return reply(url,receipt);
+      writes.push([action,JSON.parse(init.body)]);
+      if(action==="schedule/start"){
+        receipt={...issue};
+        if(mode==="no terminal attempt")delete receipt.officialAlipanCheckImportName;
+        if(mode==="115 field"){delete receipt.officialAlipanCheckImportName;receipt.official115CheckImportName=name;}
+        if(mode==="old grant"){delete receipt.officialAlipanCheckImportName;delete receipt.officialAlipanReadRevision;}
+        if(mode==="different job")receipt.officialAlipanJob=other;
+        return reply(url,waiting);
+      }
+      if(action==="schedule/check-import"){
+        if(mode==="stale response")await new Promise(resolve=>{release=resolve});
+        return reply(url,{job,candidate});
+      }
+      throw Error("unexpected action "+action);
+    };
+    await vm.runInNewContext(source,{fetch,queueMicrotask,URL,crypto:webcrypto,document:doc,
+      window:{location:{origin},setInterval(){}}},{contextCodeGeneration:{strings:false,wasm:false}});
+    const tick=()=>new Promise(resolve=>setImmediate(resolve));
+    await tick();
+    const pane=root.all().find(n=>n.id==="provider-alipan-open");
+    const panel=pane.all().find(n=>n.dataset.scheduleDirection==="inbound");
+    const get=key=>panel.querySelector("[data-schedule-"+key+"]");
+    await get("choose").click();
+    await get("start").click();
+    const check=get("check-import");
+    assert.equal(!!check,mode==="original"||mode==="stale response","only the current stopped Alipan job offers its local check");
+    assert.equal(writes.length,1);
+    if(!check)return;
+    const pending=check.click();
+    if(mode==="stale response"){
+      await tick();
+      receipt={...issue,officialAlipanJob:other};
+      await get("refresh").click();
+      release();
+    }
+    await pending;
+    await check.click();
+    assert.deepEqual(writes.slice(1),[["schedule/check-import",{job,readRevision:revision}]]);
+    const shows=label=>pane.all().some(n=>n.textContent?.includes(label));
+    assert.equal(shows("alipanCandidate"),mode==="original");
+    assert.equal(shows("SHA-256 "+digest),mode==="original");
+    assert.equal(shows("importSuccess"),false);
+    if(mode==="original")assert.equal(get("receipt").dataset.totalCopied,"3");
+  });
+}

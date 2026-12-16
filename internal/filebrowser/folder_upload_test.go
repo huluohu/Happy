@@ -235,7 +235,7 @@ func (s *observedFolderFault) Commit(previous fb.ImageIdentity, next []byte) (fb
 }
 
 func TestObservedFolderUploadRetainsExactTerminalAttempt(t *testing.T) {
-	for _, phase := range []string{"reserve", "terminal", "normal"} {
+	for _, phase := range []string{"reserve", "terminal", "normal", "guarded terminal", "guarded refusal"} {
 		t.Run(phase, func(t *testing.T) {
 			a := access("owner", "epoch", "session")
 			b := fb.FolderBinding{Store: testStoreID, Owner: a.OwnerID(), Epoch: a.IdentityEpoch()}
@@ -257,14 +257,36 @@ func TestObservedFolderUploadRetainsExactTerminalAttempt(t *testing.T) {
 			if phase == "reserve" {
 				mock.failAt = mock.commits + 1
 			}
-			if phase == "terminal" {
+			if phase == "terminal" || phase == "guarded terminal" {
 				mock.failAt = mock.commits + 2
 			}
 			payload := []byte("owned local bytes")
+			if phase == "guarded terminal" {
+				payload = nil
+			}
 			digest := fmt.Sprintf("%x", sha256.Sum256(payload))
 			req := fb.FolderUploadRequest{Parent: "root", Name: "candidate.txt", ParentRevision: before.Current.Revision, Version: before.Version, Generation: before.Generation}
-			item, attempt, err := f.UploadObserved(a, req, payload, digest)
+			var item, attempt fb.Item
 			switch phase {
+			case "guarded terminal", "guarded refusal":
+				item, attempt, err = f.UploadGuardedObserved(a, req, payload, digest, func(commit func() error) error {
+					if phase == "guarded refusal" {
+						return errors.New("fixture publication declined")
+					}
+					return commit()
+				})
+			default:
+				item, attempt, err = f.UploadObserved(a, req, payload, digest)
+			}
+			switch phase {
+			case "guarded refusal":
+				if err == nil || item.ID != "" || attempt.ID != "" {
+					t.Fatal("refusal was mistaken for terminal publication", item, attempt, err)
+				}
+				after, err := f.List(a, "root")
+				if err != nil || len(after.Items) != 0 {
+					t.Fatal("terminal guard no longer blocks local publication", after, err)
+				}
 			case "normal":
 				if err != nil || item.SHA256 != digest || attempt.ID != "" {
 					t.Fatal("ordinary receipt changed", item, attempt, err)
@@ -273,7 +295,7 @@ func TestObservedFolderUploadRetainsExactTerminalAttempt(t *testing.T) {
 				if fb.ErrorCode(err) != "files_storage_uncertain" || item.ID != "" || attempt.ID != "" {
 					t.Fatal("early reservation was mistaken for terminal publication", item, attempt, err)
 				}
-			case "terminal":
+			case "terminal", "guarded terminal":
 				if fb.ErrorCode(err) != "files_storage_uncertain" || item.ID != "" || attempt.ID == "" || attempt.SHA256 != digest {
 					t.Fatal("ambiguous terminal commit lost the exact attempt", item, attempt, err)
 				}
@@ -283,6 +305,9 @@ func TestObservedFolderUploadRetainsExactTerminalAttempt(t *testing.T) {
 				reopened := disk.Reopen()
 				defer reopened.Close()
 				checksum := fmt.Sprintf("%x", sha1.Sum(payload))
+				if phase == "guarded terminal" {
+					checksum = ""
+				} // Only the already verified exact SHA-256 is needed.
 				review := func(v fb.FolderListing) (bool, error) {
 					if v.Current.Revision != before.Current.Revision+1 || v.Version != before.Version+1 || v.Generation != before.Generation+2 {
 						t.Fatal("terminal write not committed", v)

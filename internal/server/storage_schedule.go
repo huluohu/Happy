@@ -101,19 +101,20 @@ type storageScheduleStatus struct {
 	Next          *time.Time                            `json:"next,omitempty"`
 	WindowEnds    *time.Time                            `json:"windowEnds,omitempty"`
 
-	CheckUploadName            string `json:"checkUploadName,omitempty"`
-	CheckUploadReceiptRevision string `json:"checkUploadReceiptRevision,omitempty"`
-	Official115Job             string `json:"official115Job,omitempty"`
-	Official115CheckImportName string `json:"official115CheckImportName,omitempty"`
-	official115ImportAttempt   *official115ImportAttempt
-	Official115ReadRevision    string `json:"official115ReadRevision,omitempty"`
-	OfficialAlipanJob          string `json:"officialAlipanJob,omitempty"`
-	OfficialAlipanReadRevision string `json:"officialAlipanReadRevision,omitempty"`
-	StopJob                    string `json:"stopJob,omitempty"`
-	PresetLocked               bool   `json:"presetLocked,omitempty"`
-	baiduPairProof             cloudstorage.BaiduFileDigest
-	AlipanReceiptRevision      string `json:"alipanReceiptRevision,omitempty"`
-	alipanProof                cloudstorage.AlipanPairProof
+	CheckUploadName               string `json:"checkUploadName,omitempty"`
+	CheckUploadReceiptRevision    string `json:"checkUploadReceiptRevision,omitempty"`
+	Official115Job                string `json:"official115Job,omitempty"`
+	Official115CheckImportName    string `json:"official115CheckImportName,omitempty"`
+	OfficialAlipanCheckImportName string `json:"officialAlipanCheckImportName,omitempty"`
+	officialInboundImportAttempt  *officialInboundImportAttempt
+	Official115ReadRevision       string `json:"official115ReadRevision,omitempty"`
+	OfficialAlipanJob             string `json:"officialAlipanJob,omitempty"`
+	OfficialAlipanReadRevision    string `json:"officialAlipanReadRevision,omitempty"`
+	StopJob                       string `json:"stopJob,omitempty"`
+	PresetLocked                  bool   `json:"presetLocked,omitempty"`
+	baiduPairProof                cloudstorage.BaiduFileDigest
+	AlipanReceiptRevision         string `json:"alipanReceiptRevision,omitempty"`
+	alipanProof                   cloudstorage.AlipanPairProof
 }
 
 type scheduledAlipanBinder interface {
@@ -291,11 +292,11 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 	}
 	switch r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:] {
 	case "check-import":
-		if provider != cloudstorage.Official115Provider {
+		if !officialInboundSchedule(provider) {
 			problem(w, 404, "not_found")
 			return
 		}
-		s.checkOfficial115ScheduledImport(w, r, p)
+		s.checkOfficialInboundScheduledImport(w, r, p, provider)
 	case "check":
 		if provider != alipanPairSchedule {
 			problem(w, 404, "not_found")
@@ -321,11 +322,15 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				state.StopJob = baiduStopJob(j, p, provider)
 			}
 			original = j.baiduGrantFingerprint
-			if provider == cloudstorage.Official115Provider && !s.storageScheduleClosing && !state.Active &&
-				state.State == "check-local" && state.official115ImportAttempt != nil {
+			if officialInboundSchedule(provider) && !s.storageScheduleClosing && !state.Active &&
+				state.State == "check-local" && state.officialInboundImportAttempt != nil {
 				select {
 				case <-j.done:
-					state.Official115CheckImportName = state.official115ImportAttempt.item.Name
+					if provider == cloudstorage.Official115Provider {
+						state.Official115CheckImportName = state.officialInboundImportAttempt.item.Name
+					} else {
+						state.OfficialAlipanCheckImportName = state.officialInboundImportAttempt.item.Name
+					}
 				default:
 				}
 			}
@@ -358,6 +363,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			c := s.regionalStorage[provider]
 			if c == nil || c.Status(p.Session).OfficialAlipanReadRevision != state.OfficialAlipanReadRevision {
 				state.OfficialAlipanReadRevision = ""
+				state.OfficialAlipanCheckImportName = ""
 			}
 		}
 		// The worker discards its source at drain. Compare only the original
@@ -1094,7 +1100,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 			j.status.CheckUploadName = result.CheckUploadName
 			j.status.baiduPairProof = result.baiduPairProof
 			j.status.alipanProof = result.alipanProof
-			j.status.official115ImportAttempt = result.official115ImportAttempt
+			j.status.officialInboundImportAttempt = result.officialInboundImportAttempt
 			j.status.Copied, j.status.Kept, j.status.Skipped = result.Copied, result.Kept, result.Skipped
 			j.status.Uploaded, j.status.Imported = result.Uploaded, result.Imported
 			if j.provider == "baidu" || officialInboundSchedule(j.provider) {
@@ -1480,9 +1486,9 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 		if e != nil {
 			return e
 		}
-		var official115Scope core.MountedFolderMediaReviewScope
-		if j.provider == cloudstorage.Official115Provider {
-			official115Scope, e = s.gateway.PairedFolderMediaScope(a)
+		var officialInboundScope core.MountedFolderMediaReviewScope
+		if officialInboundSchedule(j.provider) {
+			officialInboundScope, e = s.gateway.PairedFolderMediaScope(a)
 			if e != nil {
 				return e
 			}
@@ -1493,25 +1499,30 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 				return cloudstorage.ErrScope
 			}
 			req := fb.FolderUploadRequest{Parent: j.target.Parent, ParentRevision: j.target.Revision, Name: f.Entry.Name, Version: j.target.Version, Generation: j.target.Generation}
-			var item fb.Item
+			var item, attempted fb.Item
 			var e error
+			var checksum string
 			if source, ok := readSource.(*cloudstorage.OfficialAlipanScheduledRead); ok {
-				item, e = v.UploadGuarded(a, req, f.Data, f.SHA256, func(commit func() error) error {
+				item, attempted, e = v.UploadGuardedObserved(a, req, f.Data, f.SHA256, func(commit func() error) error {
 					return source.Publish(guarded, commit)
 				})
+				// Ali's listing version is opaque. Read already verified the provider
+				// checksum; the exact terminal item retains its verified SHA-256.
 			} else if j.provider == cloudstorage.Official115Provider {
-				var attempted fb.Item
 				item, attempted, e = v.UploadObserved(a, req, f.Data, f.SHA256)
-				if fb.ErrorCode(e) == "files_storage_uncertain" && official115StoredID.MatchString(attempted.ID) &&
-					attempted.Name == f.Entry.Name && attempted.Bytes == f.Entry.Bytes && attempted.SHA256 == f.SHA256 &&
-					valid115ImportSelection(req.Parent, f.Entry) {
-					out.official115ImportAttempt = &official115ImportAttempt{
-						item: attempted, checksum: f.Entry.Version[:40], registration: j.official115Observation,
-						before: before.Current, version: before.Version, generation: before.Generation, scope: official115Scope,
-					}
+				if valid115ImportSelection(req.Parent, f.Entry) {
+					checksum = f.Entry.Version[:40]
 				}
 			} else {
 				item, e = v.Upload(a, req, f.Data)
+			}
+			if fb.ErrorCode(e) == "files_storage_uncertain" && official115StoredID.MatchString(attempted.ID) &&
+				attempted.Name == f.Entry.Name && attempted.Bytes == f.Entry.Bytes && attempted.SHA256 == f.SHA256 &&
+				(checksum != "" || j.provider == cloudstorage.OfficialAlipanProvider) {
+				out.officialInboundImportAttempt = &officialInboundImportAttempt{
+					item: attempted, checksum: checksum, registration: j.official115Observation,
+					before: before.Current, version: before.Version, generation: before.Generation, scope: officialInboundScope,
+				}
 			}
 			if e != nil || item.SHA256 != f.SHA256 {
 				return errStorageScheduleWrite
