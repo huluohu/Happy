@@ -502,15 +502,19 @@ if [ "$resolve_offline" -eq 1 ]; then
 		*) refuse 'offline resolver is supported only with the verified apk-tools 3.0.5 interface' ;;
 	esac
 	before="$(snapshot_package_state)" || refuse 'cannot verify the installed APK state for offline resolution'
-	world_binding="$(awk '
+	world_binding="$(awk -v installed="$installed_version" -v prior="$prior_checksum" '
 		$0 == "happy" { entries++; good++; binding="repo"; next }
+		# The documented signed-source install pins the exact version.
+		# Unlike a local APK constraint, this does not bind package bytes;
+		# require the independently approved installed repository identity.
+		prior != "" && $0 == "happy=" installed { entries++; good++; binding="repo"; next }
 		substr($0,1,7) == "happy><" {
 			entries++
 			p = substr($0,8)
 			if (length(p)==30 && p ~ /^Q1[A-Za-z0-9+\/]+=$/) { good++; binding=p }
 			next
 		}
-		/^happy([[:space:]@<>=!~]|$)/ { entries++ }
+		/^[[:space:]]*!?happy([[:space:]@<>=!~]|$)/ { entries++ }
 		END {if (entries!=1 || good!=1) exit 1; print binding}
 	' /etc/apk/world)" || refuse 'installed Happy APK and world entry do not form one supported installation'
 	# apk-tools 3.0.5's stock installed DB uses paragraph records. A direct

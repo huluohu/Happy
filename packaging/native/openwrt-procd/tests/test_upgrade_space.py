@@ -457,6 +457,43 @@ esac
                 self.assertEqual(result.stdout, "")
                 self.assertNotIn("add", self.log.read_text().splitlines())
 
+    def test_bound_plan_accepts_only_exact_installed_feed_version_pin(self):
+        approved = "Q167dpK29gm1eWn1TR2/37lRJZRqc="
+        db = self.installed_db.read_bytes()
+        for world, bound, reason in (
+                ("happy=1.0.0-r0", True, ""),
+                ("happy=1.0.0-r0", False, "world entry"),
+                ("happy=1.0.1-r0", True, "world entry"),
+                ("happy=1.0.0-r1", True, "world entry"),
+                ("happy==1.0.0-r0", True, "world entry"),
+                ("happy~1.0.0", True, "world entry"),
+                ("happy>=1.0.0-r0", True, "world entry"),
+                ("happy@other=1.0.0-r0", True, "world entry"),
+                ("happy=1.0.0-r0\nhappy", True, "world entry"),
+                ("happy=1.0.0-r0\n!happy", True, "world entry")):
+            with self.subTest(world=world, bound=bound):
+                saved = f"busybox\n{world}\n".encode()
+                self.world.write_bytes(saved)
+                self.log.write_text("")
+                result = self.invoke(**({"prior_checksum": approved} if bound else {"resolve_offline": True}),
+                                     QA_SPACE="100000")
+                if reason:
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn(reason, result.stderr)
+                    self.assertNotIn("add", self.log.read_text().splitlines())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("bound to the independently approved prior package", result.stdout)
+                    self.assertEqual(self.log.read_text().splitlines().count("add"), 1)
+                self.assertEqual(self.world.read_bytes(), saved)
+                self.assertEqual(self.installed_db.read_bytes(), db)
+        self.world.write_text("busybox\nhappy=1.0.0-r0\n")
+        self.log.write_text("")
+        result = self.invoke(prior_checksum="Q1vJoA64DnO5KdGLlueRQ7YF9X42g=", QA_SPACE="100000")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("checksum is inconsistent", result.stderr)
+        self.assertNotIn("add", self.log.read_text().splitlines())
+
     def test_prior_identity_uses_the_original_installation_route(self):
         # Stock apk-tools emits different identities for the same bytes,
         # depending on whether a local file or a signed index selected them.
