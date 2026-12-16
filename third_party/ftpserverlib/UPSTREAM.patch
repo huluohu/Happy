@@ -48,3 +48,16 @@
  	var (
  		exposedPort int
  		tcpListener *net.TCPListener
+--- a/client_handler.go
++++ b/client_handler.go
+@@ -647,0 +648,10 @@
++	// Happy's private driver keeps one optional upload declaration per control
++	// connection. Cancel it even when ABOR has no data channel yet, directory
++	// navigation fails, or a new ALLO is rejected before reaching the driver.
++	switch command {
++	case "ABOR", "ALLO", "CWD", "XCWD", "CDUP", "XCUP":
++		if scoped, ok := c.driver.(interface{ ResetUploadDeclaration() }); ok {
++			scoped.ResetUploadDeclaration()
++		}
++	}
++

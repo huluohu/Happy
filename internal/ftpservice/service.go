@@ -341,7 +341,7 @@ func (s *Service) AuthUser(cc ftp.ClientContext, user, password string) (ftp.Cli
 	rec.accessCtx = accessCtx
 	rec.stopAccess = context.AfterFunc(accessCtx, func() { s.closeSession(rec) })
 	s.mu.Unlock()
-	return &privateFS{service: s, access: a, ctx: rec.ctx}, nil
+	return &privateFS{service: s, access: a, ctx: rec.ctx, control: cc}, nil
 }
 func (s *Service) WrapPassiveListenerForClient(cc ftp.ClientContext, l net.Listener) (net.Listener, error) {
 	s.mu.Lock()

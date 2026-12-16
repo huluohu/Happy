@@ -645,6 +645,16 @@ func (c *clientHandler) handleCommand(line string) {
 }
 
 func (c *clientHandler) executeCommandFn(cmdDesc *CommandDescription, command, param string) {
+	// Happy's private driver keeps one optional upload declaration per control
+	// connection. Cancel it even when ABOR has no data channel yet, directory
+	// navigation fails, or a new ALLO is rejected before reaching the driver.
+	switch command {
+	case "ABOR", "ALLO", "CWD", "XCWD", "CDUP", "XCUP":
+		if scoped, ok := c.driver.(interface{ ResetUploadDeclaration() }); ok {
+			scoped.ResetUploadDeclaration()
+		}
+	}
+
 	// Let's prepare to recover in case there's a command error
 	defer func() {
 		if r := recover(); r != nil {

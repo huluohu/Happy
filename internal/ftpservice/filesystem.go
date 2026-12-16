@@ -3,6 +3,7 @@ package ftpservice
 import (
 	"context"
 	"errors"
+	ftp "github.com/fclairamb/ftpserverlib"
 	"github.com/spf13/afero"
 	"golang.org/x/net/webdav"
 	"happy.local/happy/internal/webdavservice"
@@ -18,9 +19,66 @@ import (
 // The adapter exposes only logical VFS names; it never returns an os.File/name or
 // accepts a client-selected native root. Each open owns its transaction until Close.
 type privateFS struct {
-	service *Service
-	access  Access
-	ctx     context.Context
+	service      *Service
+	access       Access
+	ctx          context.Context
+	control      ftp.ClientContext
+	allocationMu sync.Mutex
+	allocation   *uploadDeclaration
+}
+
+var errUploadLength = errors.New("upload does not match declared length")
+var errUploadDeclaration = errors.New("declare the complete upload length in the destination directory, then use STOR from the beginning")
+
+type uploadDeclaration struct {
+	bytes     int64
+	directory string
+}
+
+// An ALLO declaration is not an allocation on disk. It only makes the next
+// upload on this one authenticated control connection length-checked.
+func (f *privateFS) AllocateSpace(size int) error {
+	f.ResetUploadDeclaration()
+	if err := f.check(); err != nil {
+		return err
+	}
+	if size < 0 || int64(size) > f.service.resources.Limits().MaxFileBytes || f.control == nil {
+		return errUploadDeclaration
+	}
+	f.allocationMu.Lock()
+	f.allocation = &uploadDeclaration{bytes: int64(size), directory: f.control.Path()}
+	f.allocationMu.Unlock()
+	return nil
+}
+
+func (f *privateFS) ResetUploadDeclaration() {
+	f.allocationMu.Lock()
+	f.allocation = nil
+	f.allocationMu.Unlock()
+}
+
+// REST remains supported for downloads. A write restart must not treat a
+// committed representation (or a guessed prefix) as a resumable upload.
+func (f *privateFS) GetHandle(name string, flags int, offset int64) (ftp.FileTransfer, error) {
+	if flags&(os.O_WRONLY|os.O_RDWR) == 0 {
+		return f.OpenFile(name, flags, 0600)
+	}
+	f.allocationMu.Lock()
+	declared := f.allocation
+	f.allocation = nil
+	f.allocationMu.Unlock()
+	if offset != 0 || declared != nil &&
+		(flags&(os.O_APPEND|os.O_TRUNC) != os.O_TRUNC || path.Dir(name) != declared.directory) {
+		return nil, errUploadDeclaration
+	}
+	file, err := f.openFile(name, flags)
+	if err != nil {
+		return nil, err
+	}
+	if declared != nil {
+		file.remaining = &declared.bytes
+	}
+	return file, nil
 }
 
 func (f *privateFS) Name() string { return "Happy owned FTPS" }
@@ -120,6 +178,13 @@ func (f *privateFS) Create(n string) (afero.File, error) {
 	return f.OpenFile(n, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
 }
 func (f *privateFS) OpenFile(n string, flag int, _ os.FileMode) (afero.File, error) {
+	file, err := f.openFile(n, flag)
+	if err != nil {
+		return nil, err
+	}
+	return file, nil
+}
+func (f *privateFS) openFile(n string, flag int) (*privateFile, error) {
 	if !validPath(n) || flag & ^(os.O_RDONLY|os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND|os.O_EXCL) != 0 {
 		return nil, os.ErrInvalid
 	}
@@ -187,6 +252,7 @@ type privateFile struct {
 	name          string
 	write, closed bool
 	failure       error
+	remaining     *int64
 }
 
 func (f *privateFile) check() error {
@@ -227,9 +293,19 @@ func (f *privateFile) Write(b []byte) (int, error) {
 	if e := f.check(); e != nil {
 		return 0, e
 	}
+	return f.writeLocked(b)
+}
+func (f *privateFile) writeLocked(b []byte) (int, error) {
+	if f.remaining != nil && int64(len(b)) > *f.remaining {
+		f.failure = errUploadLength
+		return 0, f.failure
+	}
 	n, e := f.file.Write(b)
 	if e != nil {
 		f.failure = e
+	}
+	if f.remaining != nil {
+		*f.remaining -= int64(n)
 	}
 	return n, e
 }
@@ -298,11 +374,11 @@ func (f *privateFile) WriteAt(b []byte, off int64) (int, error) {
 	if _, e = f.file.Seek(off, io.SeekStart); e != nil {
 		return 0, e
 	}
-	n, e := f.file.Write(b)
-	if e != nil {
-		f.failure = e
+	if f.remaining != nil {
+		f.failure = errUploadDeclaration
+		return 0, f.failure
 	}
-	return n, e
+	return f.writeLocked(b)
 }
 func (f *privateFile) Sync() error {
 	f.mu.Lock()
@@ -325,6 +401,9 @@ func (f *privateFile) Close() error {
 	}
 	e := f.check()
 	f.closed = true
+	if f.remaining != nil && *f.remaining != 0 {
+		e = errors.Join(e, errUploadLength)
+	}
 	e = errors.Join(e, f.failure, f.file.Close())
 	defer f.tx.finish()
 	if e != nil || !f.write {

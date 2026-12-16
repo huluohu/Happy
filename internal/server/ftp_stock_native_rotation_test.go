@@ -122,7 +122,7 @@ func TestNativeStockExplicitFTPSRetainsAccountFilesAfterApprovedRotation(t *test
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	url := fmt.Sprintf("ftp://%s:%d/", host, port)
-	run := func(user core.BusinessAuthUserInput, trust string, wantExit int, name string, body []byte) []byte {
+	run := func(user core.BusinessAuthUserInput, trust string, wantExit int, name string, body []byte, quotes ...string) []byte {
 		t.Helper()
 		args := []string{"-q", "--silent", "--show-error", "--noproxy", "*", "--proto", "=ftp", "--ssl-reqd",
 			"--tlsv1.3", "--tls-max", "1.3", "--cacert", trust, "--resolve", fmt.Sprintf("%s:%d:127.0.0.1", host, port),
@@ -130,12 +130,24 @@ func TestNativeStockExplicitFTPSRetainsAccountFilesAfterApprovedRotation(t *test
 		if body != nil {
 			args = append(args, "--upload-file", "-")
 		}
+		for _, quote := range quotes {
+			args = append(args, "--quote", quote)
+		}
+		if wantExit < 0 {
+			args = append(args, "--write-out", "%{response_code}")
+		}
 		cmd := exec.CommandContext(ctx, curl, append(args, url+name)...)
 		cmd.Stdin = bytes.NewReader(body)
 		var diagnostic bytes.Buffer
 		cmd.Stderr = &diagnostic
 		out, err := cmd.Output()
 		var exited *exec.ExitError
+		if wantExit < 0 {
+			if ctx.Err() != nil || !errors.As(err, &exited) || string(out) != "550" {
+				t.Fatalf("stock curl did not observe rejected declared STOR (550): %v, %q, %s", err, out, diagnostic.String())
+			}
+			return nil
+		}
 		if ctx.Err() != nil || (wantExit == 0 && err != nil) ||
 			(wantExit != 0 && (!errors.As(err, &exited) || exited.ExitCode() != wantExit || len(out) != 0)) {
 			t.Fatalf("stock curl expected exit %d: %v, %s", wantExit, err, diagnostic.String())
@@ -168,6 +180,16 @@ func TestNativeStockExplicitFTPSRetainsAccountFilesAfterApprovedRotation(t *test
 		run(user, primaryCA, 0, "same-name.bin", bodies[i])
 	}
 	checkFiles(firstUsers, primaryCA, bodies)
+	// The external client explicitly declares the count immediately before
+	// STOR. A normal TLS shutdown must not publish a short representation.
+	run(firstUsers[0], primaryCA, -1, "same-name.bin", []byte("short"), "+ALLO 19")
+	run(firstUsers[0], primaryCA, -1, "same-name.bin", []byte("too many bytes"), "+ALLO 2")
+	checkFiles(firstUsers, primaryCA, bodies)
+	run(firstUsers[0], primaryCA, 0, "length-checked.bin", []byte("verified"), "+ALLO 8")
+	if got := run(firstUsers[0], primaryCA, 0, "length-checked.bin", nil); string(got) != "verified" {
+		t.Fatal("stock curl did not read back the exact-length full upload")
+	}
+	t.Log("stock curl ALLO/STOR rejected short and long uploads without replacing either account's file; exact upload read back")
 	var stop core.FTPReview
 	post("/api/ftp/stop-preview", map[string]any{"name": service, "version": live.Version}, &stop, 200)
 	approve("/api/ftp/execute", stop)

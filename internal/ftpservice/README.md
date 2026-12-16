@@ -25,7 +25,13 @@ multiplexing, SITE, compression, MFMT, COMB and arbitrary OS permission changes.
 VFS metadata writes and transfer Close flush/freeze staged data then publish under
 live Access.AdmitMutation. Detected transfer errors/revocation roll back. Like FTP
 itself, graceful STOR EOF provides no intended-length proof and is not described
-as a verified complete original upload. Authority must enforce its own password
+as a verified complete original upload. An explicit binary `ALLO N` on the
+authenticated control channel declares the size of one full `STOR` in its current
+directory, without preallocating disk. A short or oversized transfer cannot
+publish a generation. Directory navigation, another declaration, ABOR and
+disconnect discard any unused declaration. REST remains for downloads only;
+an unconfirmed upload is not a valid source for a resumed write.
+Authority must enforce its own password
 hash/attempt budget and constant-work unknown-user handling. The separately
 integrated Gateway now provides those checks and private purpose-bound custody. Service.Close cancels/joins controls, data and VFS work.
 

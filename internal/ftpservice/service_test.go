@@ -656,3 +656,112 @@ func TestRevokedGrantCannotReservePassivePortBeforeCallback(t *testing.T) {
 		t.Fatalf("live sibling bytes: %q, success=%t", data, ok)
 	}
 }
+
+func TestRealFTPSDeclaredUploadLengthRejectsShortLongAndAborted(t *testing.T) {
+	s, base, _ := fixture(t, tls.VersionTLS13)
+	connect := func(user string) *client {
+		t.Helper()
+		cfg := base.Clone()
+		cfg.ClientSessionCache = tls.NewLRUClientSessionCache(8)
+		return dial(t, s.Address(), cfg, user)
+	}
+	begin := func(c *client, name string) *tls.Conn {
+		t.Helper()
+		address, _ := c.passive(t)
+		raw, err := net.DialTimeout("tcp4", address, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = raw.Close() })
+		_ = raw.SetDeadline(time.Now().Add(3 * time.Second))
+		data := tls.Client(raw, c.cfg)
+		c.command(t, 150, "STOR "+name)
+		if err = data.Handshake(); err != nil || !data.ConnectionState().DidResume {
+			t.Fatalf("data TLS did not lawfully resume: %v", err)
+		}
+		return data
+	}
+	unconfirmed := func(c *client, name, payload string, length int, abort bool) {
+		t.Helper()
+		c.command(t, 200, fmt.Sprintf("ALLO %d", length))
+		data := begin(c, name)
+		if _, e := io.WriteString(data, payload); e != nil {
+			t.Fatal(e)
+		}
+		if abort {
+			c.command(t, 426, "ABOR")
+			if _, _, e := c.ctrl.ReadResponse(226); e != nil {
+				t.Fatal(e)
+			}
+		}
+		_ = data.Close()
+		if !abort {
+			_, msg, e := c.ctrl.ReadResponse(550)
+			if e != nil || !strings.Contains(msg, "declared length") {
+				t.Fatalf("mismatching STOR did not reject before publishing: %q %v", msg, e)
+			}
+		}
+	}
+	alice, bob := connect("alice"), connect("bob")
+	original := []byte("old Alice payload")
+	_, _ = alice.data(t, "STOR same.bin", original)
+	_, _ = bob.data(t, "STOR same.bin", []byte("Bob is independent"))
+	alice.command(t, 550, "ALLO -1")
+	alice.command(t, 550, fmt.Sprintf("ALLO %d", s.resources.Limits().MaxFileBytes+1))
+	unconfirmed(alice, "same.bin", "short", 10, false) // deliberate TLS close_notify before declared end
+	unconfirmed(alice, "same.bin", "too long", 3, false)
+	unconfirmed(alice, "same.bin", "aborted", 10, true)
+	for _, n := range []string{"short.bin", "long.bin", "aborted.bin"} {
+		length, abort := 8, false
+		if n == "long.bin" {
+			length = 2
+		}
+		if n == "aborted.bin" {
+			abort = true
+		}
+		unconfirmed(alice, n, "bytes", length, abort)
+		alice.command(t, 550, "SIZE "+n)
+	}
+	if got, _ := alice.data(t, "RETR same.bin", nil); !bytes.Equal(got, original) {
+		t.Fatal("mismatches or ABOR overwrote the committed upload")
+	}
+	if got, _ := bob.data(t, "RETR same.bin", nil); string(got) != "Bob is independent" {
+		t.Fatal("an account declaration changed another subject's content")
+	}
+	// No declaration can survive an ABOR before STOR, a rejected new ALLO
+	// or movement to another directory on this authenticated control.
+	alice.command(t, 200, "ALLO 17")
+	alice.command(t, 226, "ABOR")
+	_, _ = alice.data(t, "STOR after-idle-abort.bin", []byte("legacy"))
+	alice.command(t, 200, "ALLO 17")
+	alice.command(t, 501, "ALLO invalid")
+	_, _ = alice.data(t, "STOR after-invalid.bin", []byte("legacy"))
+	alice.command(t, 257, "MKD sub")
+	alice.command(t, 200, "ALLO 17")
+	alice.command(t, 250, "CWD sub")
+	_, _ = alice.data(t, "STOR moved.bin", []byte("legacy"))
+	alice.command(t, 250, "CWD /")
+	// Declared uploads are not REST writes into a previous committed prefix.
+	alice.command(t, 200, "ALLO 4")
+	alice.command(t, 350, "REST 2")
+	alice.passive(t)
+	alice.command(t, 550, "STOR same.bin")
+	if got, _ := alice.data(t, "RETR same.bin", nil); !bytes.Equal(got, original) {
+		t.Fatal("REST wrote into the committed prefix")
+	}
+	// Only a fresh declaration on the new control can qualify the next upload.
+	alice.command(t, 200, "ALLO 17")
+	_ = alice.raw.Close()
+	fresh := connect("alice")
+	_, _ = fresh.data(t, "STOR new-control.bin", []byte("legacy"))
+	fresh.command(t, 200, "ALLO 6")
+	_, _ = fresh.data(t, "STOR same.bin", []byte("exact!"))
+	if got, _ := fresh.data(t, "RETR same.bin", nil); string(got) != "exact!" {
+		t.Fatal("full retry did not publish exact bytes")
+	}
+	fresh.command(t, 200, "ALLO 0")
+	_, _ = fresh.data(t, "STOR zero.bin", []byte{})
+	if got, _ := fresh.data(t, "RETR zero.bin", nil); len(got) != 0 {
+		t.Fatal("a declared empty upload was not empty")
+	}
+}
