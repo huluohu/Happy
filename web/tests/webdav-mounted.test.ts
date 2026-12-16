@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { harness, flush, click, set, type N } from "./auth-static-harness.ts";
 import { APIError, type State } from "../src/api.ts";
 import { messages } from "../src/locales.ts";
+import { webdavMessages } from "../src/webdav-locales.ts";
 import type { WebDAVContext } from "../src/webdav-model.ts";
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 const context: WebDAVContext = {
@@ -1108,3 +1109,97 @@ for (const enabled of [false, true]) {
     assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
   });
 }
+
+test("closing and reopening WebDAV rechecks unavailable resources without stale account controls or a write", async (t) => {
+  const x = await setup();
+  t.after(() => x.view.app.unmount());
+  const reads = () =>
+    x.calls.filter((c) => c.path === "webdav/resources").length;
+  const id = "webdav-select-" + resource.resourceID;
+  const select = () => x.host.nodes().find((n) => n.props.id === id);
+  const canConfigure = () => {
+    let n = x.host.nodes().find((n) => n.props.id === "webdav-config-preview");
+    if (!n || n.props.disabled) return false;
+    while (n && n.type !== "fieldset") n = n.parent;
+    return !!n && !n.props.disabled;
+  };
+  const readonly = {
+    ...resource,
+    subjects: [
+      ...resource.subjects,
+      {
+        username: "reader",
+        readOnlyFor: "alice",
+        retired: false,
+        subjectID: "davsub-" + "8".repeat(32),
+      },
+    ],
+  };
+  x.resources([readonly]);
+  await click(x.host.id("webdav-refresh"));
+  assert.ok(select() && !select()!.props.disabled);
+  await click(select()!);
+  assert.ok(canConfigure());
+  const initial = reads();
+  let incoming = Promise.withResolvers<unknown>();
+  x.respond(async (p) => {
+    assert.equal(p, "webdav/resources", "storage read is never a write");
+    return incoming.promise;
+  });
+  x.view.props.active = false;
+  await flush();
+  x.view.props.active = true;
+  await flush();
+  assert.equal(reads(), initial + 1);
+  assert.equal(
+    select(),
+    undefined,
+    "no previously read workspace while rechecking",
+  );
+  incoming.resolve([{ ...readonly, blocked: true }]);
+  await flush();
+  assert.equal(select()!.props.disabled, true);
+  assert.equal(canConfigure(), false);
+  const blocked = x.host
+    .nodes()
+    .find(
+      (n) => n.type === "summary" && label(n).includes(resource.resourceID),
+    );
+  assert.ok(label(blocked!).includes(webdavMessages.en.blocked));
+  assert.ok(
+    x.host
+      .nodes()
+      .some(
+        (n) =>
+          n.type === "dt" && label(n).includes(webdavMessages.en.readerFor),
+      ),
+  );
+  x.view.props.active = false;
+  await flush();
+  incoming = Promise.withResolvers<unknown>();
+  x.view.props.active = true;
+  await flush();
+  incoming.resolve([readonly]);
+  await flush();
+  assert.equal(reads(), initial + 2);
+  assert.ok(select() && !select()!.props.disabled);
+  assert.ok(
+    !canConfigure(),
+    "fresh availability does not restore an old selection",
+  );
+  await click(select()!);
+  assert.ok(canConfigure());
+  x.view.props.active = false;
+  await flush();
+  incoming = Promise.withResolvers<unknown>();
+  x.view.props.active = true;
+  await flush();
+  incoming.reject(new APIError("connection_unknown"));
+  await flush();
+  assert.equal(reads(), initial + 3);
+  assert.equal(select(), undefined);
+  assert.ok(x.host.id("webdav-error"));
+  assert.ok(!x.host.nodes().some((n) => n.text === webdavMessages.en.empty));
+  assert.equal(canConfigure(), false);
+  assert.ok(x.calls.every((c) => c.path === "webdav/resources"));
+});

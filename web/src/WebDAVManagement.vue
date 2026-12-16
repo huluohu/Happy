@@ -719,13 +719,15 @@ watch(
   () => {
     readGeneration++;
     reading.value = false;
-    if (!allowed.value) {
+    if (!props.active || !allowed.value) {
+      // A background visit may outlive the last storage observation even
+      // when the configuration and identity version are unchanged.
       resources.value = [];
       loaded.value = false;
-      credentials.value?.reset();
+      if (!allowed.value) credentials.value?.reset();
       return;
     }
-    if (props.active && !loaded.value && !busy.value) void loadResources();
+    if (!loaded.value && !busy.value) void loadResources();
   },
   { immediate: true, flush: "sync" },
 );
@@ -842,7 +844,7 @@ onUnmounted(() => {
           }}</pre>
         </details>
         <h3>{{ t("resources") }}</h3>
-        <p v-if="!resources.length && !reading">{{ t("empty") }}</p>
+        <p v-if="loaded && !resources.length && !reading">{{ t("empty") }}</p>
         <div
           v-for="r in resources"
           :key="r.resourceID"
