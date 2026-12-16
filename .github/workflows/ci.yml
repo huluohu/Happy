@@ -155,10 +155,16 @@ jobs:
           test "$(uname -s)/$(uname -m)" = Linux/x86_64
           test "$(id -u)" -ne 0
           umask 077
-          root=$(mktemp -d "$(realpath -- "$RUNNER_TEMP")/happy-frp-tcp.XXXXXXXX")
+          # Credential custody inspects every ancestor, including runner folders.
+          # Use a private directory under the standard root-owned sticky /tmp.
+          test ! -L /tmp
+          test "$(stat -c "%u:%a" /tmp)" = "0:1777"
+          root=$(mktemp -d /tmp/happy-frp-tcp.XXXXXXXX)
           trap 'rm -rf -- "$root"' EXIT
+          test "$(stat -c "%u:%a" "$root")" = "$(id -u):700"
           export TMPDIR="$root/tmp" GOMODCACHE="$root/go-mod" GOCACHE="$root/go-build"
           mkdir -m 0700 "$TMPDIR"
+          test "$(realpath -- "$TMPDIR")" = "$TMPDIR"
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
             --connect-timeout 10 --max-time 90 --max-filesize 20000000 \
             --output "$root/frp.tar.gz" \
