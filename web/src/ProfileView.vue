@@ -207,6 +207,19 @@ function settleFromProfile(value: ProfileState) {
   if (original.length !== 1) return;
   const result = original[0]?.status;
   if (result !== "succeeded" && result !== "failed") return;
+  if (result === "succeeded") {
+    const review = plan.value;
+    if (
+      !review ||
+      value.identityVersion <= review.identityVersion ||
+      value.revision < review.after.revision ||
+      (value.revision === review.after.revision &&
+        value.displayName !== review.after.displayName)
+    )
+      return;
+    // A later revision can supersede the name; this account's matching
+    // durable job still proves that the original rename completed.
+  }
   submitted = undefined;
   uncertain.value = "";
   plan.value = null;
@@ -358,6 +371,7 @@ async function execute() {
   const id = plan.value.id,
     focus = reviewFocus();
   let focusTarget = "";
+  let acceptedReply = false;
   busy.value = true;
   error.value = "";
   submitted = {
@@ -375,9 +389,10 @@ async function execute() {
     });
     if (!alive) return;
     const outcome = profileOutcome(id, job);
-    if (outcome === "unknown") {
+    if (outcome !== "failed") {
       uncertain.value = id;
-      error.value = "outcome_unknown";
+      acceptedReply = outcome === "succeeded";
+      if (!acceptedReply) error.value = "outcome_unknown";
     } else {
       submitted = undefined;
       notice.value = outcome;
@@ -409,7 +424,11 @@ async function execute() {
       // Do not wait for another identity-version change or resend the rename.
       if (submitted && submitted.id === uncertain.value)
         submitted.recheck = true;
-      if (canRecheck()) void read();
+      if (canRecheck())
+        void read().then(() => {
+          if (acceptedReply && !uncertain.value && notice.value === "succeeded")
+            return restoreReviewFocus(focus, "profile-heading");
+        });
       if (focusTarget) await restoreReviewFocus(focus, focusTarget);
     }
   }

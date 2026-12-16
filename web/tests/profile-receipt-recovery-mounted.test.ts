@@ -6,6 +6,7 @@ import type { ProfileState } from "../src/profile-model.ts";
 
 for (const race of [
   "manual",
+  "direct-stale",
   "early",
   "other-owner",
   "other-session",
@@ -84,9 +85,11 @@ async function checkRename(t: TestContext, race: string) {
       assert.equal(path, "account/profile-execute");
       return new Promise((resolve, reject) => {
         drop = () =>
-          race === "unconfirmed"
-            ? resolve({ status: "succeeded", planId: "6".repeat(48) })
-            : reject(new FixtureAPIError());
+          race === "direct-stale"
+            ? resolve(job)
+            : race === "unconfirmed"
+              ? resolve({ status: "succeeded", planId: "6".repeat(48) })
+              : reject(new FixtureAPIError());
       });
     },
     undefined,
@@ -123,6 +126,44 @@ async function checkRename(t: TestContext, race: string) {
   assert.ok(review());
   const confirmation = click(named(messages.en.execute));
   await flush();
+  if (race === "direct-stale") {
+    const savedNotice = () =>
+      host
+        .nodes()
+        .some(
+          (n) => n.props.role === "status" && n.text === messages.en.succeeded,
+        );
+    drop();
+    await confirmation;
+    await flush();
+    assert.ok(!savedNotice());
+    assert.ok(review());
+    assert.deepEqual(tracked, [id]);
+
+    state = {
+      ...state,
+      displayName: "Different name",
+      revision: 2,
+      identityVersion: 4,
+      jobs: [job],
+    };
+    await click(named(messages.en.refresh));
+    assert.ok(!savedNotice());
+    assert.ok(review());
+    assert.deepEqual(tracked, [id]);
+
+    state = { ...state, displayName: after.displayName };
+    await click(named(messages.en.refresh));
+    assert.ok(savedNotice());
+    assert.equal(review(), false);
+    assert.deepEqual(tracked, [id, ""]);
+    assert.equal(host.id("profile-name").value, after.displayName);
+    assert.equal(
+      requests.filter((p) => p === "account/profile-execute").length,
+      1,
+    );
+    return;
+  }
   if (race !== "manual") {
     const failed = race === "failed";
     state = {
