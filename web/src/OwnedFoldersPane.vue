@@ -1670,6 +1670,57 @@ function clearMediaObservation() {
   collapsedMedia.value = null;
   mediaObservation.value = null;
 }
+// Preview and comparison are read-only. A typed mount refusal invalidates
+// the listing too, but it says nothing about any previous upload.
+async function checkIntakeMount<T>(
+  scope: string,
+  signal: AbortSignal,
+  read: () => Promise<T>,
+) {
+  const before = view.value;
+  try {
+    return await read();
+  } catch (error) {
+    if (
+      error instanceof APIError &&
+      (error.code === "files_storage_read_only" ||
+        error.code === "files_storage_unavailable") &&
+      !signal.aborted &&
+      opened.value &&
+      props.scope === scope &&
+      props.canCreate &&
+      !working.value &&
+      !needsRead.value &&
+      before?.mountedMedia === "mounted-media-v1" &&
+      before === view.value
+    ) {
+      clearPayloadUI();
+      mediaObservation.value = null;
+      view.value = null;
+      needsRead.value = true;
+      status.value =
+        error.code === "files_storage_read_only"
+          ? "storageReadOnly"
+          : "storageUnavailable";
+    }
+    throw error;
+  }
+}
+function compareIntakeFolder(id: string, scope: string, signal: AbortSignal) {
+  return checkIntakeMount(scope, signal, () => props.list(id, scope, signal));
+}
+function previewIntakeMedia(
+  input: FolderCreate,
+  file: File,
+  scope: string,
+  signal: AbortSignal,
+) {
+  const intake = props.mediaIntake;
+  if (!intake) throw Error("files_conflict");
+  return checkIntakeMount(scope, signal, () =>
+    intake.preview(input, file, scope, signal),
+  );
+}
 function writeReviewedMedia(
   review: MountedMediaReview,
   file: File,
@@ -2978,8 +3029,8 @@ async function prepareDownload(item: FileItem) {
             !!trashItem ||
             !!uploadFile
           "
-          :list="list"
-          :preview="mediaIntake.preview"
+          :list="compareIntakeFolder"
+          :preview="previewIntakeMedia"
           :write="writeReviewedMedia"
           :cancel="mediaIntake.cancel"
           @uploaded="mountedAdded"

@@ -1,6 +1,13 @@
 import test from "node:test";
-import { APIError, ownedFoldersList, setExpectedSession } from "../src/api.ts";
+import {
+  APIError,
+  ownedFoldersList,
+  previewMountedMedia,
+  setExpectedSession,
+} from "../src/api.ts";
 import { ownedFolderView } from "../src/owned-folders-model.ts";
+import { ownedFolderCopy } from "../src/owned-folders-locales.ts";
+import type { FolderCreate } from "../src/owned-folders-model.ts";
 import assert from "node:assert/strict";
 import { harness, click, flush } from "./auth-static-harness.ts";
 
@@ -663,4 +670,161 @@ test("a withdrawn unsent upload cannot extend or release another review", async 
   assert.deepEqual(releases, []);
   await current();
   assert.deepEqual(releases, [token]);
+});
+
+test("a refused mounted preview or comparison withdraws the stale folder until an explicit read", async (t) => {
+  const selected = new File([new Uint8Array(file.size)], file.name);
+  const stamp = "a".repeat(64);
+  for (const action of ["preview", "compare"]) {
+    for (const mode of [
+      "readOnly",
+      "unavailable",
+      "wrongStatus",
+      "codeOnly",
+      "late",
+    ]) {
+      await t.test(action + ":" + mode, async (sub) => {
+        const h = harness(async () => assert.fail(), undefined, {
+          components: ["./OwnedMountedMediaIntake.vue"],
+          api: { APIError },
+        });
+        setExpectedSession(stamp);
+        const code =
+          mode === "unavailable"
+            ? "files_storage_unavailable"
+            : "files_storage_read_only";
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const routes: string[] = [];
+        sub.mock.method(
+          globalThis,
+          "fetch",
+          async (path: string, init: RequestInit) => {
+            routes.push(init.method + " " + path);
+            entered.resolve();
+            if (mode === "late") await release.promise;
+            if (mode === "codeOnly") throw { code };
+            const body = JSON.stringify({ code });
+            return new Response(body, {
+              status: mode === "wrongStatus" ? 409 : 503,
+              headers: {
+                "Content-Type": "application/json",
+                "Content-Length": String(body.length),
+              },
+            });
+          },
+        );
+        const reads: string[] = [];
+        let writes = 0;
+        const noWrite = () => {
+          writes++;
+          throw Error("unexpected write");
+        };
+        const panel = h.mount("OwnedFoldersPane.vue", {
+          locale: "en",
+          scope: "owner",
+          canCreate: true,
+          list: async (target: string, _scope: string, signal: AbortSignal) => {
+            reads.push(target);
+            if (action === "compare" && reads.length === 3)
+              return ownedFoldersList(target, stamp, signal);
+            return {
+              observation: "9".repeat(64),
+              version: 4,
+              generation: 6,
+              items: [],
+              ...(target === "root"
+                ? {
+                    current: {
+                      id: "root",
+                      parent: "",
+                      name: "root",
+                      revision: 2,
+                    },
+                    children: [folder],
+                  }
+                : {
+                    current: folder,
+                    children: [],
+                    mountedMedia: "mounted-media-v1",
+                  }),
+            };
+          },
+          create: noWrite,
+          move: noWrite,
+          moveFile: noWrite,
+          renameFile: noWrite,
+          renameFolder: noWrite,
+          upload: noWrite,
+          download: noWrite,
+          mediaIntake: {
+            preview: (
+              input: FolderCreate,
+              f: File,
+              _scope: string,
+              signal: AbortSignal,
+            ) => previewMountedMedia(input, f, stamp, signal),
+            write: noWrite,
+            cancel: noWrite,
+          },
+        });
+        sub.after(() => {
+          panel.app.unmount();
+          setExpectedSession("");
+        });
+        const has = (name: string) =>
+          h.nodes().some((n) => n.props.id === name);
+        const button = (title: string) =>
+          h.nodes().find((n) => n.type === "button" && n.text === title)!;
+        await click(h.id("owned-folders-toggle"));
+        await click(
+          h.nodes().find((n) => n.type === "bdi" && n.text === folder.name)!
+            .parent!,
+        );
+        h.id("owned-media-file").props.onChange({
+          target: { files: [selected], value: "" },
+        });
+        await flush();
+        const pending = click(h.id("owned-media-" + action));
+        if (mode === "late") {
+          await Promise.race([entered.promise, pending]);
+          await click(button(ownedFolderCopy.en.refresh));
+          release.resolve();
+        }
+        await pending;
+        assert.deepEqual(routes, [
+          action === "compare"
+            ? "GET /api/files/folders?parent=" + folder.id
+            : "POST /api/files/folders/media-intake/preview",
+        ]);
+        const refused = mode === "readOnly" || mode === "unavailable";
+        assert.equal(
+          has("owned-folder-form"),
+          !refused,
+          "no stale mutation controls",
+        );
+        assert.equal(has("owned-media-file"), !refused);
+        assert.equal(has("owned-folder-new-library"), false);
+        assert.equal(has("owned-media-confirm"), false);
+        const message =
+          mode === "unavailable"
+            ? ownedFolderCopy.en.storageUnavailable
+            : ownedFolderCopy.en.storageReadOnly;
+        assert.equal(
+          h.nodes().some((n) => n.text === message),
+          refused,
+        );
+        if (refused) {
+          const count = reads.length;
+          await click(button(ownedFolderCopy.en.refresh));
+          assert.equal(reads.length, count + 1);
+          assert.equal(reads.at(-1), folder.id);
+          assert.ok(has("owned-folder-form"));
+          assert.equal(h.id("owned-media-preview").props.disabled, true);
+        }
+        assert.equal(writes, 0);
+        assert.equal(routes.length, 1);
+      });
+    }
+  }
 });
