@@ -278,7 +278,7 @@ test("formal secret bridge cannot be repurposed to a dry run, another job or ano
     [
       docker,
       release[docker].replace(
-        /    secrets:\n(?: {6}DOCKERHUB_.+\n){2}/,
+        / {4}secrets:\n(?: {6}DOCKERHUB_.+\n){2}/,
         "    secrets: inherit\n",
       ),
     ],
