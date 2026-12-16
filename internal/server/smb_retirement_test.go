@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-filesystems/smb"
 	"happy.local/happy/internal/core"
@@ -346,7 +348,7 @@ func TestSMBExplicitDedicatedDisconnectAfterPause(t *testing.T) {
 	s.smbControl.mu.Lock()
 	originalOwner := s.smbControl.owner["alice"]
 	s.smbControl.mu.Unlock()
-	if _, err := s.smbControl.submit("alice", originalOwner, false); originalOwner == "" || err != smb.ErrLocalRetirementUnavailable {
+	if _, err := s.smbControl.submit("alice", originalOwner, false, func() bool { return true }); originalOwner == "" || err != smb.ErrLocalRetirementUnavailable {
 		t.Fatal("previous hard receipt must not authorize another review", err)
 	}
 	if call(smbDataReceipt, a, 200) != before {
@@ -354,5 +356,122 @@ func TestSMBExplicitDedicatedDisconnectAfterPause(t *testing.T) {
 	}
 	if _, e := native.RetireLocalAccount("bob"); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestSMBQueuedOwnerConfirmationRequiresLiveSession(t *testing.T) {
+	for _, operation := range []struct {
+		name, preview, execute, confirm string
+	}{
+		{"hard retirement", smbRetirePreview, smbRetireExecute, "confirmUntilRestart"},
+		{"data pause", smbDataPreview, smbDataExecute, "confirmDataOnlyUntilRestart"},
+	} {
+		t.Run(operation.name, func(t *testing.T) {
+			base := enrolledFixture(t)
+			ts := httptest.NewUnstartedServer(nil)
+			s, err := NewWithOrigin(base.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			native := smb.NewDedicatedLocalServer()
+			defer native.Close()
+			native.AddUser("alice", "synthetic-owner-fixture-a")
+			var arm atomic.Bool
+			reached := make(chan struct{})
+			if err = s.ConfigureNativeSMBStatus(func() core.NativeSMBStatus {
+				if arm.CompareAndSwap(true, false) {
+					close(reached)
+				}
+				return core.NativeSMBStatus{Enabled: true, Listening: true, DedicatedAccountTransports: true}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err = s.ConfigureNativeSMBRetirement(native.RetireLocalAccount, native.LocalAccountRetirementStatus); err != nil {
+				t.Fatal(err)
+			}
+			if err = s.ConfigureNativeSMBDataFreeze(native.FreezeLocalAccountData, native.LocalAccountDataFreezeStatus); err != nil {
+				t.Fatal(err)
+			}
+			ts.Config.Handler = s
+			ts.StartTLS()
+			defer ts.Close()
+			f := &acmeHTTPFixture{fileServerFixture: &fileServerFixture{s: s, ts: ts}}
+			f.login(t, "fixture-owner")
+			const selected = `{"account":"alice"}`
+			review := func() string {
+				t.Helper()
+				r := f.command(t, operation.preview, selected, nil)
+				var stamp struct{ Review string }
+				if r.status != 200 || json.Unmarshal(r.body, &stamp) != nil || stamp.Review == "" {
+					t.Fatal("could not review ordinary SMB owner action", r.status)
+				}
+				return fmt.Sprintf(`{"account":"alice","review":%q,"%s":true}`, stamp.Review, operation.confirm)
+			}
+			body := review()
+			var state struct{ OwnerStamp string }
+			if r := f.call(t, http.MethodGet, "/api/state", nil, ""); r.status != 200 || json.Unmarshal(r.body, &state) != nil || state.OwnerStamp == "" {
+				t.Fatal("missing authority on owned HTTPS fixture")
+			}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+operation.execute, strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Origin", ts.URL)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Happy-Session", f.stamp)
+			req.Header.Set("X-Happy-Owner", state.OwnerStamp)
+			req.AddCookie(f.cookie)
+			client := &http.Client{Transport: ts.Client().Transport, Timeout: 5 * time.Second}
+			type response struct {
+				code int
+				err  error
+			}
+			done := make(chan response, 1)
+			s.smbControl.mu.Lock()
+			locked := true
+			defer func() {
+				if locked {
+					s.smbControl.mu.Unlock()
+				}
+			}()
+			arm.Store(true)
+			go func() {
+				r, err := client.Do(req)
+				if err != nil {
+					done <- response{err: err}
+					return
+				}
+				defer r.Body.Close()
+				done <- response{code: r.StatusCode}
+			}()
+			select {
+			case <-reached:
+			case <-time.After(3 * time.Second):
+				t.Fatal("confirmation did not reach the queue")
+			}
+			if r := f.json(t, "/api/logout", struct{}{}); r.status != 200 {
+				t.Fatal("owner logout failed", r.status)
+			}
+			s.smbControl.mu.Unlock()
+			locked = false
+			select {
+			case r := <-done:
+				if r.err != nil || r.code != 409 {
+					t.Fatalf("logout did not retire the queued review: %d %v", r.code, r.err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("queued confirmation stayed blocked")
+			}
+			if _, err := native.LocalAccountRetirementStatus("alice"); err == nil {
+				t.Fatal("an expired owner action hard-retired the account")
+			}
+			if _, err := native.LocalAccountDataFreezeStatus("alice"); err == nil {
+				t.Fatal("an expired owner action paused the account")
+			}
+			f.login(t, "fixture-owner")
+			if r := f.command(t, operation.execute, review(), nil); r.status != 202 {
+				t.Fatal("fresh explicit approval did not submit", r.status)
+			}
+		})
 	}
 }

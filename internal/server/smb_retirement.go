@@ -184,7 +184,7 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Path == smbDataReceipt {
-			c.dataResult(w, input.Account, s.ownerStamp(p), false)
+			c.dataResult(w, input.Account, s.ownerStamp(p), false, nil)
 			return
 		}
 		if r.URL.Path == smbRetireReceipt {
@@ -258,11 +258,25 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 		reject(409)
 		return
 	}
+	// The common control lock can outlive an otherwise-valid HTTPS
+	// review. Check again at actual dispatch, never enqueue a detached
+	// management authorization or rely on a previously observed listener.
+	live := func() bool {
+		if r.Context().Err() != nil || time.Now().Unix() >= until {
+			return false
+		}
+		current, ok := s.smbRetirementOwner(r)
+		if !ok || !hmac.Equal([]byte(input.Review), []byte(s.smbReview(current, input.Account, expiry, dataOnly, afterPause))) {
+			return false
+		}
+		status := s.nativeSMBStatus()
+		return status.Enabled && status.Listening && (dataOnly || status.DedicatedAccountTransports)
+	}
 	if dataOnly {
-		c.dataResult(w, input.Account, s.ownerStamp(p), true)
+		c.dataResult(w, input.Account, s.ownerStamp(p), true, live)
 		return
 	}
-	state, err := c.submit(input.Account, s.ownerStamp(p), afterPause)
+	state, err := c.submit(input.Account, s.ownerStamp(p), afterPause, live)
 	if err == errSMBPauseReviewRequired {
 		fileServerProblem(w, 409, "smb_retirement_pause_review_required")
 		return
@@ -277,7 +291,7 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 
 var errSMBPauseReviewRequired = errors.New("smb_retirement_pause_review_required")
 
-func (c *nativeSMBControl) submit(account, owner string, afterPause bool) (smb.LocalAccountRetirementState, error) {
+func (c *nativeSMBControl) submit(account, owner string, afterPause bool, live func() bool) (smb.LocalAccountRetirementState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	// A different tab may have finished pausing this account after
@@ -292,6 +306,9 @@ func (c *nativeSMBControl) submit(account, owner string, afterPause bool) (smb.L
 			return 0, smb.ErrLocalRetirementUnavailable
 		}
 		submit = c.afterPause
+	}
+	if live == nil || !live() {
+		return 0, smb.ErrLocalRetirementUnavailable
 	}
 	state, err := submit(account)
 	if err == nil {
@@ -333,12 +350,14 @@ func writeRetirementState(w http.ResponseWriter, state smb.LocalAccountRetiremen
 
 // Keep admissions and observations serialized with hard retirement, but
 // never share receipt ownership or interpret a freeze as transport closure.
-func (c *nativeSMBControl) dataResult(w http.ResponseWriter, account, owner string, submit bool) {
+func (c *nativeSMBControl) dataResult(w http.ResponseWriter, account, owner string, submit bool, live func() bool) {
 	c.mu.Lock()
 	d := c.data
 	var state smb.LocalDataFreezeState
 	var err error
-	if submit && c.afterPause != nil && d.owner[account] != "" && d.owner[account] != owner {
+	if submit && (live == nil || !live()) {
+		err = smb.ErrLocalRetirementUnavailable
+	} else if submit && c.afterPause != nil && d.owner[account] != "" && d.owner[account] != owner {
 		// Re-submitting an already fenced account cannot transfer the
 		// original owner's eligibility for a different operation.
 		err = smb.ErrLocalRetirementUnavailable
