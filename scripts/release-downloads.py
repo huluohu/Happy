@@ -550,6 +550,35 @@ def hub_repository():
     return runpy.run_path(str(Path(__file__).with_name("docker-hub.py")))["repository"](os.environ.get("HUB", ""))
 
 
+def require_public_hub_repository(target):
+    import http.client
+
+    # Only repository metadata, not the registry's immutable version tag.
+    namespace, name = target.split("/")
+    limit = 256 * 1024
+    error = "Cannot verify the configured Docker Hub repository is public; no release writes sent"
+    def unique_object(pairs):
+        fields = dict(pairs)
+        require(len(fields) == len(pairs), f"{error} (ambiguous JSON)")
+        return fields
+
+    conn = http.client.HTTPSConnection("hub.docker.com", timeout=10)
+    try:
+        conn.request("GET", f"/v2/namespaces/{namespace}/repositories/{name}",
+                     headers={"Accept": "application/json", "User-Agent": "happy-release"})
+        response = conn.getresponse()
+        require(response.status == 200, f"{error} (HTTP {response.status})")
+        body = response.read(limit + 1)
+        require(len(body) <= limit, error)
+        result = json.loads(body, object_pairs_hook=unique_object)
+    except (OSError, http.client.HTTPException, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(error) from exc
+    finally:
+        conn.close()
+    require(type(result) is dict and result.get("namespace") == namespace
+            and result.get("name") == name and result.get("is_private") is False, error)
+
+
 def distribution_links(identity, final):
     """Build the same draft and public text. Never derive it from a later receipt."""
     tag, revision = identity["version"], identity["sourceCommit"]
@@ -692,6 +721,7 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
     final = number is not None
     created = False
     if not final:
+        require_public_hub_repository(hub_repository())
         pages = json.loads(subprocess.check_output(["gh","api","--paginate","--slurp",releases+"?per_page=100"]))
         prior = [r for page in pages for r in page if r["tag_name"] == tag]
         require(len(prior) <= 1, "Duplicate release tag")

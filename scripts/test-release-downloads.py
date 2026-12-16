@@ -9,10 +9,19 @@ import runpy
 import shutil
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 m = runpy.run_path(str(Path(__file__).with_name("release-downloads.py")))
 ops = m["publish_assets"].__globals__
+
+
+def hub_metadata():
+    response = Mock(status=200)
+    raw = b'{"namespace":"owned","name":"happy","is_private":false}'
+    response.read.side_effect = lambda size: raw[:size]
+    conn = Mock()
+    conn.getresponse.return_value = response
+    return Mock(return_value=conn)
 
 
 class NASPlan(unittest.TestCase):
@@ -999,7 +1008,8 @@ class Release(unittest.TestCase):
                 browser_download_url=f"https://github.com/huluohu/Happy/releases/download/{self.tag}/{path.name}"))
         def call(*args,**kwargs):
             return json.dumps([[state]] if state else []).encode()
-        with patch("builtins.print"), patch.dict(ops, api=api, upload=upload, remote_guard=lambda identity:"repos/owned/test"), \
+        with patch("builtins.print"), patch("http.client.HTTPSConnection", hub_metadata()), \
+             patch.dict(ops, api=api, upload=upload, remote_guard=lambda identity:"repos/owned/test"), \
              patch.dict(os.environ,HAPPY_RELEASE_ENABLED="true", HUB="owned/happy", OCI="sha256:"+"a"*64,
                         FEED="b"*64, PLANNED_FEED_COMMIT="e"*40, PREPARED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"])), patch("subprocess.check_output",call):
             args = self.identity,self.out,seal
@@ -1093,7 +1103,9 @@ class DraftResume(unittest.TestCase):
         self.env = dict(HAPPY_RELEASE_ENABLED="true", HUB="owned/happy", OCI="sha256:" + "1"*64,
                         FEED="2"*64, PLANNED_FEED_COMMIT="e"*40, GITHUB_RUN_ID="200",
                         PREPARED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"]))
+        self.hub = hub_metadata()
         for operation in (
+            patch("http.client.HTTPSConnection", self.hub),
             patch.dict(os.environ, self.env, clear=True),
             patch.dict(ops, api=self.api, remote_guard=self.guard,
                        sealed=lambda *a, **k: (self.files, 1, self.products), nas_downloads=lambda *a: "",
@@ -1150,6 +1162,81 @@ class DraftResume(unittest.TestCase):
 
     def stage(self):
         return m["publish_assets"](self.identity, self.folder, "3"*64)
+
+    def test_draft_gate_only_accepts_exact_public_hub_before_any_write(self):
+        exact = {"namespace": "owned", "name": "happy", "is_private": False}
+        cases = (
+            (200, exact, True),
+            (200, dict(exact, tags=[], storage_size=None), True),
+            (200, dict(exact, tags=["v9.8.7"]), True),
+            (200, dict(exact, is_private=True), False),
+            (200, dict(exact, is_private=0), False),
+            (200, dict(exact, namespace="other"), False),
+            (200, dict(exact, name="other"), False),
+            (200, {"namespace": "owned", "name": "happy"}, False),
+            (200, dict(exact, full_description="x" * (256 * 1024)), False),
+            (302, exact, False),
+            (401, exact, False),
+            (403, exact, False),
+            (404, exact, False),
+            (429, exact, False),
+        )
+        for status, response, allowed in cases:
+            with self.subTest(status=status, response={k: v for k, v in response.items() if k != "full_description"}):
+                self.state = None
+                self.events.clear()
+                self.hub.reset_mock()
+                self.hub.return_value.getresponse.return_value.status = status
+                self.hub.return_value.getresponse.return_value.read.side_effect = (
+                    lambda size: json.dumps(response).encode()[:size]
+                )
+                if allowed:
+                    self.assertEqual(self.stage(), 77)
+                    self.assertEqual(self.events[0], ("create", self.tag))
+                else:
+                    with self.assertRaisesRegex(ValueError, "Cannot verify.*Docker Hub"):
+                        self.stage()
+                    self.assertIsNone(self.state)
+                    self.assertEqual(self.events, [])
+                self.hub.assert_called_once_with("hub.docker.com", timeout=10)
+                self.hub.return_value.request.assert_called_once_with(
+                    "GET", "/v2/namespaces/owned/repositories/happy",
+                    headers={"Accept": "application/json", "User-Agent": "happy-release"},
+                )
+
+    def test_final_publish_does_not_call_the_draft_only_hub_gate(self):
+        self.assertEqual(self.stage(), 77)
+        self.hub.reset_mock()
+        self.assertEqual(self.final(), 77)
+        self.hub.assert_not_called()
+
+    def test_ambiguous_hub_identity_never_writes_the_draft(self):
+        fixtures = (
+            b'{"namespace":"other","namespace":"owned","name":"happy","is_private":false}',
+            b'{"namespace":"owned","name":"other","name":"happy","is_private":false}',
+            b'{"namespace":"owned","name":"happy","is_private":true,"is_private":false}',
+        )
+        for raw in fixtures:
+            with self.subTest(raw=raw):
+                self.state = None
+                self.events.clear()
+                self.hub.return_value.getresponse.return_value.read.side_effect = None
+                self.hub.return_value.getresponse.return_value.read.return_value = raw
+                with self.assertRaisesRegex(ValueError, "Cannot verify.*Docker Hub"):
+                    self.stage()
+                self.assertIsNone(self.state)
+                self.assertEqual(self.events, [])
+
+    def test_unknown_hub_transport_or_json_never_writes_the_draft(self):
+        for transport in (TimeoutError("fixture timeout"), None):
+            with self.subTest(transport=transport):
+                self.hub.return_value.getresponse.side_effect = transport
+                self.hub.return_value.getresponse.return_value.read.side_effect = None
+                self.hub.return_value.getresponse.return_value.read.return_value = b"not JSON"
+                with self.assertRaisesRegex(ValueError, "Cannot verify.*Docker Hub"):
+                    self.stage()
+                self.assertIsNone(self.state)
+                self.assertEqual(self.events, [])
 
     def cut_stage(self, cut):
         self.cut = cut
