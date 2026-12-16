@@ -79,9 +79,9 @@ func TestBaiduOwnedColdHTTPCompareGrant(t *testing.T) {
 }
 
 func TestBaiduOwnedColdHTTPTimedOutbound(t *testing.T) {
-	for _, mode := range []string{"changed", "lost"} {
+	for _, mode := range []string{"changed", "lost", "later-lost"} {
 		t.Run(mode, func(t *testing.T) {
-			testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, unsavedPair: true, loseCreateReply: true, outbound: mode})
+			testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, unsavedPair: true, loseCreateReply: mode == "lost" || mode == "changed", outbound: mode})
 		})
 	}
 }
@@ -207,7 +207,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 				return refuse()
 			}
 			if response, handled := pairProvider.handle(r, exchanges.Load()); handled {
-				if pairProvider.loseCreateReply && q.Get("method") == "create" {
+				if q.Get("method") == "create" && (pairProvider.loseCreateReply || pairProvider.outbound == "later-lost" && r.PostForm.Get("path") == folder+"/"+baiduOwnedLaterOutName) {
 					// The provider has stored the original bytes. Only its reply is lost.
 					_ = response.Body.Close()
 					// handle has released its mutex; an accidental second

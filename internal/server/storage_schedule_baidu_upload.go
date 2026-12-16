@@ -54,7 +54,9 @@ func (s *Server) runBaiduScheduledUploadRound(ctx context.Context, j *storageSch
 	if err == cloudstorage.ErrScope && mediaErr != nil {
 		err = mediaErr
 	}
-	out.Copied, out.Kept = result.Added, result.Kept
+	// Copied is the existing one-round field. Uploaded supplies the shared
+	// cumulative upload counter. A pending file is never part of Added.
+	out.Copied, out.Uploaded, out.Kept = result.Added, result.Added, result.Kept
 	// Capture only the reviewed local snapshot before its bytes are cleared.
 	// This is not a provider receipt or permission to resume the timer.
 	if result.CheckName != "" {

@@ -1080,6 +1080,7 @@
             info.dataset.imported=result.imported;
             if ((ali&&result.windowEnds)||baiduWindow||officialInbound&&result.windowEnds) info.dataset.windowEnds=result.windowEnds;
             else delete info.dataset.windowEnds;
+            if (baiduOutbound&&Number.isSafeInteger(result.totalUploaded)&&result.totalUploaded>=0) info.dataset.totalUploaded=String(result.totalUploaded);
             if (showJobTotals) {
               info.dataset.totalUploaded=result.totalUploaded;
               info.dataset.totalImported=result.totalImported;
@@ -1091,6 +1092,8 @@
               (officialInbound?" · ID "+result[inboundJobKey]:"")+
               (inboundBaidu&&Number.isSafeInteger(result.totalCopied)&&result.totalCopied>0||officialInbound?
                 " · "+t("baiduInboundTotals").replace("{count}",result.totalCopied??0):"")+
+              (baiduOutbound&&Number.isSafeInteger(result.totalUploaded)&&result.totalUploaded>0?
+                " · "+t("baiduOutboundTotals").replace("{count}",result.totalUploaded):"")+
               (showJobTotals?" · "+t("alipanPairTotals").replace("{up}",result.totalUploaded).replace("{down}",result.totalImported):"")+
               (result.next?" · "+new Date(result.next).toLocaleTimeString():"")+
               (ali&&result.windowEnds?" · "+(result.state==="complete"&&!result.active?t("alipanPairWindowFinished"):

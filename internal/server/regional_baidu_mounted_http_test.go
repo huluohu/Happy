@@ -27,6 +27,8 @@ import (
 
 const baiduOwnedPairOutName = "local-出站.txt"
 const baiduOwnedPairOut = "local retained exact bytes 本地\n"
+const baiduOwnedLaterOutName = "later-结果不明.txt"
+const baiduOwnedLaterOut = "owned later exact bytes 结果\n"
 
 type baiduOwnedPairProvider struct {
 	beforeBody                                                        func() error
@@ -45,6 +47,7 @@ type baiduOwnedPairProvider struct {
 	folder, inboundName, inbound                                      string
 	mu                                                                sync.Mutex
 	precreated, sent, stored                                          bool
+	laterPrecreated, laterSent, laterStored                           bool
 	uinfo, roster, inboundBodies, precreate, part, create, staleToken atomic.Int32
 	operations                                                        atomic.Int32
 }
@@ -61,6 +64,7 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 		return nil, false
 	}
 	outPath := p.folder + "/" + baiduOwnedPairOutName
+	laterPath := p.folder + "/" + baiduOwnedLaterOutName
 	inPath := p.folder + "/" + p.inboundName
 	response := ""
 	switch endpoint {
@@ -105,31 +109,42 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 			if p.stored {
 				response += fmt.Sprintf(`,{"fs_id":75,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, outPath, baiduOwnedPairOutName, len(baiduOwnedPairOut))
 			}
+			if p.laterStored {
+				response += fmt.Sprintf(`,{"fs_id":76,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, laterPath, baiduOwnedLaterOutName, len(baiduOwnedLaterOut))
+			}
 			response += "]}"
 			break
 		}
 		// Only generation 3 (fresh original account) may change fixture data.
-		if gen != 3 || r.Method != "POST" || r.ParseForm() != nil ||
-			r.PostForm.Get("path") != outPath || r.PostForm.Get("rtype") != "0" ||
-			r.PostForm.Get("size") != strconv.Itoa(len(baiduOwnedPairOut)) ||
-			r.PostForm.Get("block_list") != fmt.Sprintf(`["%x"]`, md5.Sum([]byte(baiduOwnedPairOut))) {
+		if gen != 3 || r.Method != "POST" || r.ParseForm() != nil {
+			return nil, false
+		}
+		path, body, uploadID, fileID := outPath, baiduOwnedPairOut, "mounted-owned", 75
+		precreated, sent, stored := &p.precreated, &p.sent, &p.stored
+		if p.outbound == "later-lost" && r.PostForm.Get("path") == laterPath {
+			path, body, uploadID, fileID = laterPath, baiduOwnedLaterOut, "later-owned", 76
+			precreated, sent, stored = &p.laterPrecreated, &p.laterSent, &p.laterStored
+		}
+		if r.PostForm.Get("path") != path || r.PostForm.Get("rtype") != "0" ||
+			r.PostForm.Get("size") != strconv.Itoa(len(body)) ||
+			r.PostForm.Get("block_list") != fmt.Sprintf(`["%x"]`, md5.Sum([]byte(body))) {
 			return nil, false
 		}
 		switch q.Get("method") {
 		case "precreate":
 			p.precreate.Add(1)
-			if p.precreated || p.stored {
+			if *precreated || *stored {
 				return nil, false
 			}
-			p.precreated = true
-			response = `{"errno":0,"return_type":1,"uploadid":"mounted-owned","block_list":[0]}`
+			*precreated = true
+			response = fmt.Sprintf(`{"errno":0,"return_type":1,"uploadid":%q,"block_list":[0]}`, uploadID)
 		case "create":
 			p.create.Add(1)
-			if !p.precreated || !p.sent || p.stored || r.PostForm.Get("uploadid") != "mounted-owned" {
+			if !*precreated || !*sent || *stored || r.PostForm.Get("uploadid") != uploadID {
 				return nil, false
 			}
-			p.stored = true
-			response = fmt.Sprintf(`{"errno":0,"fs_id":75,"path":%q,"size":%d,"isdir":0}`, outPath, len(baiduOwnedPairOut))
+			*stored = true
+			response = fmt.Sprintf(`{"errno":0,"fs_id":%d,"path":%q,"size":%d,"isdir":0}`, fileID, path, len(body))
 		default:
 			return nil, false
 		}
@@ -140,14 +155,22 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 		id, path, name, body, link := 42, inPath, p.inboundName, p.inbound, "https://d.pcs.baidu.com/file/owned"
 		if q.Get("fsids") == "[75]" && p.stored {
 			id, path, name, body, link = 75, outPath, baiduOwnedPairOutName, baiduOwnedPairOut, "https://d.pcs.baidu.com/file/mounted-out"
+		} else if q.Get("fsids") == "[76]" && p.laterStored {
+			id, path, name, body, link = 76, laterPath, baiduOwnedLaterOutName, baiduOwnedLaterOut, "https://d.pcs.baidu.com/file/later-out"
 		} else if q.Get("fsids") != "[42]" {
 			return nil, false
 		}
 		response = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":%d,"path":%q,"filename":%q,"isdir":0,"size":%d,"md5":"%x","dlink":%q}]}`, id, path, name, len(body), md5.Sum([]byte(body)), link)
 	case "d.pcs.baidu.com/rest/2.0/pcs/superfile2":
 		p.part.Add(1)
-		if gen != 3 || r.Method != "POST" || !p.precreated || p.sent || p.stored ||
-			q.Get("path") != outPath || q.Get("uploadid") != "mounted-owned" ||
+		path, body, uploadID := outPath, baiduOwnedPairOut, "mounted-owned"
+		precreated, sent, stored := &p.precreated, &p.sent, &p.stored
+		if p.outbound == "later-lost" && q.Get("path") == laterPath {
+			path, body, uploadID = laterPath, baiduOwnedLaterOut, "later-owned"
+			precreated, sent, stored = &p.laterPrecreated, &p.laterSent, &p.laterStored
+		}
+		if gen != 3 || r.Method != "POST" || !*precreated || *sent || *stored ||
+			q.Get("path") != path || q.Get("uploadid") != uploadID ||
 			q.Get("method") != "upload" || q.Get("partseq") != "0" || q.Get("type") != "tmpfile" {
 			return nil, false
 		}
@@ -157,10 +180,10 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 		}
 		data, err := io.ReadAll(io.LimitReader(file, 1024))
 		_ = file.Close()
-		if err != nil || string(data) != baiduOwnedPairOut {
+		if err != nil || string(data) != body {
 			return nil, false
 		}
-		p.sent = true
+		*sent = true
 		response = fmt.Sprintf(`{"errno":0,"md5":"%x"}`, md5.Sum(data))
 	case "d.pcs.baidu.com/file/owned":
 		if r.Method != "GET" {
@@ -180,6 +203,11 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 			return nil, false
 		}
 		response = baiduOwnedPairOut
+	case "d.pcs.baidu.com/file/later-out":
+		if r.Method != http.MethodGet || !p.laterStored || gen != 3 {
+			return nil, false
+		}
+		response = baiduOwnedLaterOut
 	default:
 		return nil, false
 	}
@@ -268,10 +296,14 @@ func baiduHTTPPairReview(domain, grant string) string {
 // A missing response is not proof of rollback. Never print transport errors,
 // headers, arbitrary response bytes or names returned by the endpoint.
 func baiduSeedReceipt(res *http.Response, transportErr error) (fb.Item, error) {
+	return baiduSeedReceiptFor(res, transportErr, baiduOwnedPairOutName, baiduOwnedPairOut)
+}
+
+func baiduSeedReceiptFor(res *http.Response, transportErr error, expectedName, expectedBody string) (fb.Item, error) {
 	status := 0
-	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut)))
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(expectedBody)))
 	fail := func(reason string) (fb.Item, error) {
-		return fb.Item{}, fmt.Errorf("owned pair seed status=%d expected_bytes=%d expected_sha256=%s reason=%s", status, len(baiduOwnedPairOut), sum, reason)
+		return fb.Item{}, fmt.Errorf("owned pair seed status=%d expected_bytes=%d expected_sha256=%s reason=%s", status, len(expectedBody), sum, reason)
 	}
 	if res != nil {
 		status = res.StatusCode
@@ -292,8 +324,8 @@ func baiduSeedReceipt(res *http.Response, transportErr error) (fb.Item, error) {
 		return fail("unrecognized")
 	}
 	var item fb.Item
-	if fb.DecodeExact(raw, &item) != nil || item.Trashed || item.Name != baiduOwnedPairOutName ||
-		item.Bytes != int64(len(baiduOwnedPairOut)) || item.SHA256 != sum {
+	if fb.DecodeExact(raw, &item) != nil || item.Trashed || item.Name != expectedName ||
+		item.Bytes != int64(len(expectedBody)) || item.SHA256 != sum {
 		return fail("receipt-mismatch")
 	}
 	return item, nil
@@ -903,6 +935,55 @@ func testBaiduColdOutbound(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPair
 		}
 		return st
 	}
+	if p.outbound == "later-lost" {
+		wait := func(done func(storageScheduleStatus) bool) storageScheduleStatus {
+			t.Helper()
+			for until := time.Now().Add(5 * time.Second); ; {
+				got := status()
+				if done(got) {
+					return got
+				}
+				if time.Now().After(until) {
+					t.Fatalf("outbound receipt did not reach expected phase: %+v", got)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		first := wait(func(got storageScheduleStatus) bool { return got.State == "complete" && got.Copied == 1 && got.Active })
+		if p.writes() != ([3]int32{1, 1, 1}) {
+			t.Fatalf("first upload wasn't confirmed exactly once: %+v", first)
+		}
+		_ = seedBaiduLocalFile(t, c, listBaiduOwnedPairFolder(t, c, target.Parent, ""), baiduOwnedLaterOutName, baiduOwnedLaterOut)
+		pending := wait(func(got storageScheduleStatus) bool {
+			return got.State == "check-remote" && !got.Active && got.CheckUploadReceiptRevision != ""
+		})
+		if first.TotalUploaded != 1 || pending.TotalUploaded != 1 || pending.Uploaded != 0 || pending.Copied != 0 || pending.Next != nil ||
+			pending.CheckUploadName != baiduOwnedLaterOutName || pending.Rounds <= first.Rounds || p.writes() != ([3]int32{2, 2, 2}) || p.inboundBodies.Load() != 0 {
+			t.Fatalf("later uncertainty lost the earlier verified upload or counted itself: first=%+v pending=%+v", first, pending)
+		}
+		before := p.operations.Load()
+		time.Sleep(2 * baiduColdRoundInterval)
+		if got := status(); got.CheckUploadReceiptRevision != pending.CheckUploadReceiptRevision || got.TotalUploaded != 1 ||
+			got.Rounds != pending.Rounds || p.operations.Load() != before {
+			t.Fatalf("stopped task replayed after later lost reply: %+v", got)
+		}
+		proof := map[string]any{"name": baiduOwnedPairOutName, "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut))),
+			"size": len(baiduOwnedPairOut), "grant": grant, "receiptRevision": pending.CheckUploadReceiptRevision}
+		if w := c.call(t, base+"verify-upload-receipt", proof); w.status != 422 || p.operations.Load() != before {
+			t.Fatal("first confirmed file inherited pending second-file action", w.status)
+		}
+		proof["name"], proof["size"], proof["sha256"] = baiduOwnedLaterOutName, len(baiduOwnedLaterOut), fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedLaterOut)))
+		var verified struct{ Result string }
+		w := c.call(t, base+"verify-upload-receipt", proof)
+		if w.tls == 0 || w.status != 200 || json.Unmarshal(w.body, &verified) != nil || verified.Result != "equal" {
+			t.Fatal("second original lost receipt was not independently verified read-only", w.status)
+		}
+		if got := status(); got.State != "check-remote" || got.TotalUploaded != 1 || got.Uploaded != 0 ||
+			got.CheckUploadReceiptRevision != pending.CheckUploadReceiptRevision || p.writes() != ([3]int32{2, 2, 2}) || denied() != 0 {
+			t.Fatal("read-only match was recounted or replayed", got)
+		}
+		return
+	}
 	stopBy := time.Now().Add(5 * time.Second)
 	st := status()
 	for st.Active || (st.State == "check-remote" && st.CheckUploadReceiptRevision == "") {
@@ -982,11 +1063,16 @@ func testBaiduColdOutbound(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPair
 
 func seedBaiduLocal(t *testing.T, c *deviceHTTPSClient, l fb.FolderListing) fb.Item {
 	t.Helper()
-	wire, err := json.Marshal(fb.FolderUploadRequest{Parent: l.Current.ID, ParentRevision: l.Current.Revision, Name: baiduOwnedPairOutName, Version: l.Version, Generation: l.Generation})
+	return seedBaiduLocalFile(t, c, l, baiduOwnedPairOutName, baiduOwnedPairOut)
+}
+
+func seedBaiduLocalFile(t *testing.T, c *deviceHTTPSClient, l fb.FolderListing, name, body string) fb.Item {
+	t.Helper()
+	wire, err := json.Marshal(fb.FolderUploadRequest{Parent: l.Current.ID, ParentRevision: l.Current.Revision, Name: name, Version: l.Version, Generation: l.Generation})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, c.origin+"/api/files/folders/upload", strings.NewReader(baiduOwnedPairOut))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, c.origin+"/api/files/folders/upload", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -995,7 +1081,8 @@ func seedBaiduLocal(t *testing.T, c *deviceHTTPSClient, l fb.FolderListing) fb.I
 	req.Header.Set("X-Happy-Session", c.stamp)
 	req.Header.Set("X-Happy-Folder-Upload", base64.RawURLEncoding.EncodeToString(wire))
 	req.Header.Set("Content-Type", "application/octet-stream")
-	seed, err := baiduSeedReceipt(c.client.Do(req))
+	response, requestErr := c.client.Do(req)
+	seed, err := baiduSeedReceiptFor(response, requestErr, name, body)
 	if err != nil {
 		t.Fatal(err)
 	}

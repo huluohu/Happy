@@ -932,6 +932,7 @@ async function scenario(kind){
       }
       return timedStatus(uploadReceipt??(stoppedUpload?
       {active:false,state:stoppedUpload==="prior"||stoppedUpload==="retry-prior"?"check-prior":"check-remote",source:"root",destination:"/approved",
+       ...(stoppedUpload==="previous-confirmed"?{rounds:2,copied:0,uploaded:0,totalUploaded:1,kept:1}:{}),
        ...(grant===grantA?{checkUploadName:"local.txt",checkUploadReceiptRevision:stoppedUpload==="no-revision"?undefined:"c".repeat(48)}:{})}:{active:false,state:"idle"}));
     case "pair-schedule/stop":
       assert.ok(journalReceipt.stopWhileReading);
@@ -1684,6 +1685,12 @@ async function scenario(kind){
         await section.querySelector("[data-schedule-choose]").click();
         assert.ok(section.querySelector("[data-baidu-schedule-review]")?.isConnected);
         assert.equal(section.querySelector("[data-schedule-start]"),null);
+      }
+	  if(stoppedUpload==="previous-confirmed"){
+        const receipt=section.querySelector("[data-schedule-receipt]");
+        assert.equal(receipt.dataset.totalUploaded,"1");
+        assert.match(receipt.textContent,/本次任务累计确认上传 1 个文件/);
+        assert.equal(receipt.dataset.copied,0);
       }
       assert.deepEqual(posts(),expected,"comparison and folder review cannot start or retry");
       assert.deepEqual(unexpected,[]);
@@ -5069,3 +5076,5 @@ for(const action of ["download","export"])
 for(const multi of [false,true])
   test("Baidu preserves the provider-listed digest when choosing a "+(multi?"batch":"single")+" import",
     ()=>scenario({listedDigest:true,target:"ordinary",multi}));
+
+test("Baidu later lost upload preserves the earlier confirmed total after read-only comparison",()=>scenario("direct-outbound-recovery-previous-confirmed"));
