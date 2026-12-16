@@ -168,6 +168,61 @@ class TestNASReview(unittest.TestCase):
                 self.assertEqual(tool["spk"].META.decode_info(archive["INFO"][1])["version"], "2.4.6-31")
                 self.assertEqual(archive["scripts/preupgrade"], content["scripts/preupgrade"])
 
+    def test_formal_readback_target_rebuilds_both_spks_from_a_standard_preview(self):
+        self.status.update(state="blocked", signed=False)
+        self.assertNotIn("dsmReadback", self.status)
+        self.args.dsm_release_tag = "v2.4.6"
+        self.args.dsm_release_build = 32
+        self.args.dsm_release_stage_readback = True
+        result = self.run_review()
+        self.assertEqual(result["dsmReadback"], "staged-media-v2-read-only")
+        self.assertEqual((result["version"], result["dsmBuild"]), ("v2.4.6", 32))
+        self.assertEqual(set(p.name for p in self.dest.iterdir()),
+                         {*tool["icons"], "amd64-review.json", "arm64-review.json"})
+        with self.assertRaises(ValueError):
+            tool["builder"]["approvals"](json.dumps(result), "v2.4.6", source)
+        for arch, target in tool["dsm"].items():
+            with self.subTest(arch=arch):
+                output = self.dest.parent/(arch+"-formal-readback")
+                expected = tool["stage"]["prepare"](argparse.Namespace(
+                    binary=self.dest.parent/(arch+"-fixture"), binary_sha256=self.base["products"][arch],
+                    icons=self.dest, output=output, version="2.4.6-32", dsm_arch=target,
+                    minimum_dsm="7.0-40314", revision=source["sourceCommit"], tree=source["sourceTree"],
+                    stage_readback=True))
+                formal = self.dest/(arch+"-review.json")
+                self.assertEqual(formal.read_bytes(), (output/"review.json").read_bytes())
+                self.assertEqual(result["dsm"][arch], sha(formal.read_bytes()))
+                content = tool["spk"].read_stage(output/"stage", expected)
+                name = f"Happy-2.4.6-32-{target}.spk"
+                path = output/name
+                pin = tool["spk"].assemble(path, content)
+                self.assertEqual(result["candidateSPKs"][arch], dict(name=name, sha256=pin))
+                archive = tool["spk"].read_pinned_archive(path, pin, generated=True)
+                with tarfile.open(fileobj=io.BytesIO(archive["package.tgz"][1]), mode="r:gz") as payload:
+                    prefix = "share/happy/readback-v1/"
+                    members = {row.name.removeprefix(prefix) for row in payload if row.name.startswith(prefix)}
+                    self.assertEqual(members, set(tool["stage"]["READBACK"]))
+
+    def test_formal_readback_is_not_a_preview_relabel_or_implicit_approval(self):
+        self.args.dsm_release_stage_readback = True
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+        self.status.update(state="blocked", signed=False)
+        self.args.dsm_release_tag = "v2.4.6"
+        self.args.dsm_release_build = 32
+        self.args.stage_readback = True
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+        self.args.stage_readback = False
+        item = self.status["reviews"]["dsm"]["arm64"]
+        item["proposal"]["files"]["package.tgz"] = "f"*64
+        item["sha256"] = sha(tool["stage"]["encode"](item["proposal"]))
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+
     def test_formal_dsm_target_requires_complete_valid_preview_evidence(self):
         for fault in ("missing-tag", "missing-build", "invalid-tag", "zero-build", "overflow-build",
                       "not-preview", "signed", "tampered-arm"):

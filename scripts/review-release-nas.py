@@ -104,6 +104,10 @@ def review(args):
     tag, output = args.version, args.output
     version = release["numeric"](tag)
     formal = formal_dsm_target(args)
+    readback = getattr(args, "stage_readback", False)
+    formal_readback = getattr(args, "dsm_release_stage_readback", 0)
+    need(formal_readback in (0, 1) and (not formal_readback or (formal is not None and not readback)),
+         "use --dsm-release-stage-readback once, with a formal target and a standard preview")
     source = native["source_identity"]()
     for path in (args.desktop, args.nas, output.parent):
         need(path.is_absolute() and path.resolve(strict=True) == path and path.is_dir()
@@ -136,12 +140,12 @@ def review(args):
         need(status.get("state") in ("blocked", "preview") and status.get("signed") is False,
              "formal DSM preparation starts from an unsigned build preview")
         result.update(version=formal[0], dsmBuild=formal[1], preparedFromPreview=tag, candidateSPKs={})
-    readback = getattr(args, "stage_readback", False)
     if readback:
         need(status.get("dsmReadback") == builder["DSM_READBACK"], "expected an explicit read-only DSM preview")
-        result["dsmReadback"] = builder["DSM_READBACK"]
     else:
         need("dsmReadback" not in status, "explicit --stage-readback required for this profile")
+    if readback or formal_readback:
+        result["dsmReadback"] = builder["DSM_READBACK"]
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         pending = Path(tmp)/"review"
         pending.mkdir(mode=0o700)
@@ -180,7 +184,7 @@ def review(args):
                 result["dsm"][arch] = item["sha256"]
             else:
                 aimed, evidence = reconstruct_dsm(binary, doc, formal[2], pending,
-                                                  Path(tmp), readback=readback)
+                                                  Path(tmp), readback=readback or bool(formal_readback))
                 raw_review = stage["encode"](aimed)
                 write(path, raw_review)
                 result["dsm"][arch] = spk.pinned(raw_review)
@@ -204,7 +208,9 @@ if __name__ == "__main__":
     parser.add_argument("--dsm-release-tag", help="separate formal target tag for unapproved DSM preparation")
     parser.add_argument("--dsm-release-build", type=int, help="explicit formal DSM build number")
     parser.add_argument("--stage-readback", action="store_true",
-                        help="require and reconstruct both readback-enabled DSM payloads")
+                        help="require a preview that already contains both readback-enabled payloads")
+    parser.add_argument("--dsm-release-stage-readback", action="count", default=0,
+                        help="rebuild the explicit formal DSM target with readback tools from a standard preview")
     for role in ("nas", "desktop", "output"):
         parser.add_argument("--"+role, required=True, type=Path)
     try:
