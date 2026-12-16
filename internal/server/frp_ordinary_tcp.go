@@ -27,6 +27,7 @@ type OrdinaryTCPReview struct {
 
 type OrdinaryTCPView struct {
 	ID                   string `json:"id"`
+	Label                string `json:"label,omitempty"`
 	Revision             string `json:"revision"`
 	State                string `json:"state"`
 	RelayPort            int    `json:"relayPort"`

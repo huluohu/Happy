@@ -79,7 +79,7 @@ func (s *ordinaryTCPService) UnmarshalJSON(raw []byte) error {
 func parseOrdinaryTCPProfile(raw []byte, reserved []int) (ordinaryTCPProfile, error) {
 	var p ordinaryTCPProfile
 	if exactOrdinaryObject(raw, &p, "version", "namespace", "controlPort", "services") != nil ||
-		p.Version != 1 || !ordinaryTCPID.MatchString(p.Namespace) || len(p.Services) < 1 || len(p.Services) > 8 {
+		(p.Version != 1 && p.Version != 2) || !ordinaryTCPID.MatchString(p.Namespace) || len(p.Services) < 1 || len(p.Services) > 8 {
 		return ordinaryTCPProfile{}, errOrdinaryTCPProfile
 	}
 	used := map[int]bool{}
@@ -119,11 +119,12 @@ type ordinaryTCPRun struct {
 }
 
 type ordinaryTCPSlot struct {
-	service   ordinaryTCPService
-	view      server.OrdinaryTCPView
-	run       *ordinaryTCPRun
-	review    *ordinaryTCPReview
-	observing bool
+	service     ordinaryTCPService
+	view        server.OrdinaryTCPView
+	run         *ordinaryTCPRun
+	review      *ordinaryTCPReview
+	observing   bool
+	stopPending bool
 }
 
 type ordinaryTCPReview struct {
@@ -136,7 +137,8 @@ type ordinaryTCPReview struct {
 type ordinaryTCPManager struct {
 	mu      sync.Mutex
 	ctx     context.Context
-	slots   []ordinaryTCPSlot
+	slots   []*ordinaryTCPSlot
+	config  *ordinaryTCPConfig
 	launch  func(context.Context, ordinaryTCPService, io.Writer) error
 	closed  bool
 	observe func(context.Context, int) string
@@ -157,7 +159,7 @@ func newOrdinaryTCPManager(ctx context.Context, p *ordinaryTCPProfile, launch fu
 		if err != nil {
 			return nil, err
 		}
-		m.slots = append(m.slots, ordinaryTCPSlot{
+		m.slots = append(m.slots, &ordinaryTCPSlot{
 			service: service,
 			view: server.OrdinaryTCPView{
 				ID: service.ID, Revision: revision, State: "stopped",
@@ -183,11 +185,11 @@ func (m *ordinaryTCPManager) eligible(ctx context.Context, c server.OrdinaryTCPC
 		return nil
 	}
 	for i := range m.slots {
-		s := &m.slots[i]
+		s := m.slots[i]
 		if s.service.ID != c.ID || s.view.Revision != c.Revision || s.observing {
 			continue
 		}
-		if (c.Action == "start" && s.run == nil) || (c.Action == "stop" && s.run != nil && s.view.State != "stopping") {
+		if (c.Action == "start" && s.run == nil && !s.stopPending && (m.config == nil || !m.config.blocked && m.config.authorityCurrent())) || (c.Action == "stop" && s.run != nil && s.view.State != "stopping") {
 			return s
 		}
 	}
@@ -251,6 +253,12 @@ func (m *ordinaryTCPManager) Change(ctx context.Context, c server.OrdinaryTCPCom
 			return server.OrdinaryTCPView{}, errOrdinaryTCPConflict
 		}
 		slot.view.State, slot.view.Revision = "stopping", revision
+		slot.stopPending = true
+		defer func() {
+			m.mu.Lock()
+			slot.stopPending = false
+			m.mu.Unlock()
+		}()
 		run := slot.run
 		run.cancel()
 		m.mu.Unlock()
@@ -319,6 +327,10 @@ func (m *ordinaryTCPManager) run(ctx context.Context, slot *ordinaryTCPSlot, run
 
 func (m *ordinaryTCPManager) close() {
 	m.mu.Lock()
+	var closeStore func() error
+	if !m.closed && m.config != nil {
+		closeStore = m.config.close
+	}
 	m.closed = true
 	var wait []chan struct{}
 	for i := range m.slots {
@@ -330,6 +342,9 @@ func (m *ordinaryTCPManager) close() {
 	m.mu.Unlock()
 	for _, done := range wait {
 		<-done
+	}
+	if closeStore != nil {
+		_ = closeStore()
 	}
 }
 
@@ -366,7 +381,7 @@ func runOrdinaryTCPChild(ctx context.Context, p ordinaryTCPProfile, svc ordinary
 	return runFRPPeerLifecycle(ctx, args, out, binary, "", ordinaryTCPProxyName(p.Namespace, svc.ID), frpNamedGrants{}, nil, true, "")
 }
 
-func configureOrdinaryFRPTCP(ctx context.Context, h *server.Server, manifest string, reserved []int) (func(), []int, error) {
+func configureOrdinaryFRPTCP(ctx context.Context, h *server.Server, data, manifest string, reserved []int) (func(), []int, error) {
 	raw, err := core.ReadFormalContainerProfileInput(manifest)
 	if err != nil {
 		return nil, nil, errOrdinaryTCPProfile
@@ -396,7 +411,63 @@ func configureOrdinaryFRPTCP(ctx context.Context, h *server.Server, manifest str
 		}
 		ports = append(ports, svc.RelayPort, svc.TargetPort)
 	}
-	m, err := newOrdinaryTCPManager(ctx, &p, func(ctx context.Context, svc ordinaryTCPService, out io.Writer) error {
+	store, saved, err := core.OpenOrdinaryFRPSelectionStore(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	accepted := false
+	defer func() {
+		if !accepted && store != nil {
+			_ = store.Close()
+		}
+	}()
+	// Bind to the validated grant set rather than JSON whitespace.
+	grants, err := json.Marshal(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	digestBytes := sha256.Sum256(grants)
+	authority := hex.EncodeToString(digestBytes[:])
+	rows, err := ordinaryTCPInitialSelections(p.Services, authority, saved)
+	if err != nil {
+		return nil, nil, err
+	}
+	rev, err := ordinaryTCPRevision()
+	if err != nil {
+		return nil, nil, err
+	}
+	configuration := &ordinaryTCPConfig{authority: authority, revision: rev, grants: p.Services, rows: rows}
+	editable, err := ordinaryTCPEditMode(p.Version, store != nil, saved)
+	if err != nil {
+		return nil, nil, err
+	}
+	if store != nil {
+		configuration.close = store.Close
+	}
+	if editable {
+		configuration.save = store.Save
+		configuration.checkAuthority = func() bool {
+			current, e := core.ReadFormalContainerProfileInput(manifest)
+			if e != nil {
+				return false
+			}
+			defer clear(current)
+			checked, e := parseOrdinaryTCPProfile(current, reserved)
+			if e != nil {
+				return false
+			}
+			canonical, e := json.Marshal(checked)
+			return e == nil && sha256.Sum256(canonical) == digestBytes
+		}
+	}
+	selected := p
+	selected.Services = make([]ordinaryTCPService, 0, len(rows))
+	for _, row := range rows {
+		service, _ := configuration.grant(row.Grant)
+		service.ID = row.ID
+		selected.Services = append(selected.Services, service)
+	}
+	m, err := newOrdinaryTCPManager(ctx, &selected, func(ctx context.Context, svc ordinaryTCPService, out io.Writer) error {
 		if managedFRPPackageDigest(binary) != digest || !trustedFRPVisitorBinary(binary, digest) {
 			return errors.New("frp_ordinary_binary_unavailable")
 		}
@@ -406,6 +477,11 @@ func configureOrdinaryFRPTCP(ctx context.Context, h *server.Server, manifest str
 		return nil, nil, err
 	}
 	m.observe = observeOrdinaryTCPRefusal
+	m.config = configuration
+	for i, row := range rows {
+		m.slots[i].view.Label = row.Label
+	}
 	h.ConfigureOrdinaryFRPTCP(m)
+	accepted = true
 	return m.close, ports, nil
 }

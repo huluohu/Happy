@@ -1435,7 +1435,7 @@ func run() error {
 		}
 		if ordinaryFRPRequested {
 			reserved := append([]int{port}, named.reserved...)
-			closeOrdinary, ports, e := configureOrdinaryFRPTCP(ctx, h, *ordinaryFRPProfile, reserved)
+			closeOrdinary, ports, e := configureOrdinaryFRPTCP(ctx, h, *data, *ordinaryFRPProfile, reserved)
 			if e != nil {
 				return e
 			}
