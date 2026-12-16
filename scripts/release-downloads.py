@@ -413,9 +413,9 @@ def release_guard_pin(pair):
     require((guard.INSTALLER_SHA256, sha(root/"prepare-fresh-qinstall.py"), sha(root/"fresh-install-guard.sh")) == (
         "273f0f46fc18620680e67d6096c59fc8cbe81359877147045a424d7d79dd86b1",
         "730914beeecd5c882302501d16e15b0b123f98af355ef8c37b19bf19b974db9b",
-        "1fe5d2e7cc67cdf9a9038640f90b7c93e4682be2c88495a844ac22f2fdab6e71"),
+        "7f8f830c2d5dc22ff2c2fabdea5762da5c50afe0fc1d5b839a8661a0c57b8fe0"),
         "QNAP guard inputs changed: review patch_approved with the pinned QDK and refresh release guard pins")
-    return "0e10d19ec96e40be494cb1219124539e5f2d01b052527cbf0d2417b99a59cd5d"
+    return "9e7628dc3fa85210993b5b30ded4cc02dd832a6bc144187c5837fa6f4fcbf150"
 
 
 def check_qnap(folder, identity, products, status, pins):

@@ -64,11 +64,15 @@ class FreshGuard(unittest.TestCase):
                 self.assertEqual(list(base.iterdir()), [])
             for fields in (f"Install_Path = {target}", f"\tinstall_path={target}/  ",
                            f"Shell = {target}/Happy.sh", f" Alt_Shell\t= {target}/Happy.sh\t",
-                           f"Shell={target}/Happy.sh\r\nShell=/unrelated/Other.sh"):
+                           f"Shell={target}/Happy.sh\r\nShell=/unrelated/Other.sh",
+                           f"Install_Path={base}/./Happy",
+                           f"Install_Path={base}//././Happy///",
+                           f"Shell={base}/./Happy/./Happy.sh",
+                           f"Alt_Shell={base}//./Happy//Happy.sh"):
                 with self.subTest(fields=fields):
                     check(fields, False)
             check(f"Install_Path = {target}Tools\r\nShell = {target}/Happy.sh.old\r\n"
-                  f"Alt_Shell = {root}/volX1=old/Happy/Happy.sh\r\n"
+                  f"Alt_Shell = {root}/./volX1=old//Happy/Happy.sh\r\n"
                   f"Description = {target}\r\n# Shell = {target}/Happy.sh", True)
 
     def test_only_unregistered_absent_target_is_admissible(self):

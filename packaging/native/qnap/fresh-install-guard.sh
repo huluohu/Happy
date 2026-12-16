@@ -20,6 +20,16 @@ happy_qdk_check_fresh_target() (
             target = ENVIRON["HAPPY_FRESH_TARGET"]
             if (substr(target, 1, 1) != "/") { found = 1; exit }
         }
+        # Linux path separators and "." components do not distinguish
+        # package paths. Keep all other components literal; this is not
+        # filesystem resolution and must not follow symlinks.
+        function normalize_linux_path(path,    parts, count, i, result) {
+            if (substr(path, 1, 1) != "/") return path
+            count = split(path, parts, "/")
+            for (i = 1; i <= count; i++)
+                if (parts[i] != "" && parts[i] != ".") result = result "/" parts[i]
+            return (result == "" ? "/" : result)
+        }
         # A byte-order mark can hide the first section from the anchored
         # check. Do not assume the package manager interprets it as we do.
         NR == 1 && /^\357\273\277/ {
@@ -38,8 +48,8 @@ happy_qdk_check_fresh_target() (
             if (key != "install_path" && key != "shell" && key != "alt_shell") next
             value = substr($0, pos + 1)
             gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+            value = normalize_linux_path(value)
             if (key == "install_path") {
-                sub(/\/+$/, "", value)
                 if (value == target) found = 1
             } else if (value == (target "/Happy.sh")) found = 1
         }
