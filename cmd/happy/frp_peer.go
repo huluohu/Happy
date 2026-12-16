@@ -353,6 +353,14 @@ func runFRPPeerLifecycle(ctx context.Context, args []string, out io.Writer, inst
 	}
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+	// An owned internal fixture may inspect typed stock startup evidence.
+	// Ordinary operator callers receive no raw stock console output.
+	if managed && peer.mode == "tcp" && peer.role == "connector" && service != "" {
+		if capture, ok := out.(interface{ ownedStockDiagnosticWriter() io.Writer }); ok {
+			cmd.Stdout = capture.ownedStockDiagnosticWriter()
+			cmd.Stderr = cmd.Stdout
+		}
+	}
 	if !watch.current() {
 		return errFRPPeerMaterialRevoked
 	}

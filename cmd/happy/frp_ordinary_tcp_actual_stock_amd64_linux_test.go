@@ -15,12 +15,125 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/server"
 )
+
+// Retain only predefined indicators; no stock output, paths, environment,
+// certificate material or tokens are ever written to the host test log.
+type ownedOrdinaryStockTrace struct {
+	mu   sync.Mutex
+	next [len(ownedOrdinaryStockIndicators)]int
+	seen uint16
+}
+
+var ownedOrdinaryStockIndicators = [...]struct{ fragment, kind string }{
+	{"start proxy success", "proxy_registered"},
+	{"new proxy success", "proxy_registered"},
+	{"login to server success", "control_authenticated"},
+	{"x509:", "tls_certificate_rejected"},
+	{"tls:", "tls_handshake_error"},
+	{"authentication failed", "authentication_rejected"},
+	{"token in login doesn't match", "authentication_rejected"},
+	{"connection refused", "connection_refused"},
+	{"address already in use", "address_in_use"},
+	{"port not allowed", "port_not_allowed"},
+	{"not allowed", "admission_rejected"},
+	{"invalid", "invalid_stock_input"},
+	{"error", "stock_error"},
+}
+
+var ownedOrdinaryStockPrefixes = func() [len(ownedOrdinaryStockIndicators)][64]int {
+	var prefixes [len(ownedOrdinaryStockIndicators)][64]int
+	for i, marker := range ownedOrdinaryStockIndicators {
+		for at, matched := 1, 0; at < len(marker.fragment); at++ {
+			for matched > 0 && marker.fragment[at] != marker.fragment[matched] {
+				matched = prefixes[i][matched-1]
+			}
+			if marker.fragment[at] == marker.fragment[matched] {
+				matched++
+			}
+			prefixes[i][at] = matched
+		}
+	}
+	return prefixes
+}()
+
+func (s *ownedOrdinaryStockTrace) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Track only positions in fixed patterns; no raw log bytes are retained,
+	// even when stock or os/exec splits a diagnostic across writes.
+	for _, b := range p {
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		for i, marker := range ownedOrdinaryStockIndicators {
+			n := s.next[i]
+			for n > 0 && marker.fragment[n] != b {
+				n = ownedOrdinaryStockPrefixes[i][n-1]
+			}
+			if marker.fragment[n] == b {
+				n++
+			}
+			if n == len(marker.fragment) {
+				s.seen |= 1 << i
+				n = ownedOrdinaryStockPrefixes[i][n-1]
+			}
+			s.next[i] = n
+		}
+	}
+	return len(p), nil
+}
+
+func (s *ownedOrdinaryStockTrace) summary() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for i, marker := range ownedOrdinaryStockIndicators {
+		if s.seen&(1<<i) != 0 {
+			out = append(out, marker.kind)
+		}
+	}
+	return out
+}
+
+type ownedOrdinaryLauncherWriter struct {
+	io.Writer
+	trace *ownedOrdinaryStockTrace
+}
+
+func (w ownedOrdinaryLauncherWriter) ownedStockDiagnosticWriter() io.Writer { return w.trace }
+
+func ownedOrdinaryLauncherFailure(err error) string {
+	switch {
+	case err == nil:
+		return "clean_exit"
+	case errors.Is(err, errFRPPeerUsage):
+		return "arguments_rejected"
+	case errors.Is(err, errFRPPeerMaterial):
+		return "material_rejected"
+	case errors.Is(err, errFRPPeerMaterialRevoked):
+		return "material_revoked"
+	case errors.Is(err, errFRPPeerManagedCanceled):
+		return "local_cancel"
+	}
+	switch err.Error() {
+	case "frp_peer_private_runtime_unavailable":
+		return "private_runtime_unavailable"
+	case "frp_peer_start_failed":
+		return "process_start_failed"
+	case "frp_peer_stopped_unexpectedly", "frp_peer_exited_unexpectedly":
+		return "process_exited"
+	default:
+		return "other_launcher_failure"
+	}
+}
 
 // Isolated Linux acceptance for the actual managed TCP launcher, not the
 // injectable fake worker in controller tests. Never defaults to installed or
@@ -109,16 +222,62 @@ transport.tls.force = true
 	stockRelay := exec.CommandContext(ctx, frps, "-c", "frps.toml")
 	stockRelay.Dir = relayDir
 	stockRelay.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+	var relayTrace ownedOrdinaryStockTrace
+	stockRelay.Stdout, stockRelay.Stderr = &relayTrace, &relayTrace
 	if err := stockRelay.Start(); err != nil {
-		t.Fatal(err)
+		t.Fatal("owned relay process_start_failed")
 	}
-	defer func() { _ = stockRelay.Process.Kill(); _ = stockRelay.Wait() }()
+	relayExited := make(chan struct{})
+	go func() {
+		_ = stockRelay.Wait()
+		close(relayExited)
+	}()
+	defer func() {
+		_ = stockRelay.Process.Kill()
+		<-relayExited
+	}()
+	// A listening socket must belong to the exact test child. A stale process
+	// on the released fixture port cannot satisfy this precondition. Do not
+	// spend the connector's short traffic window on stock login backoff.
+	ready := false
+	for until := time.Now().Add(4 * time.Second); time.Now().Before(until) && ctx.Err() == nil; {
+		select {
+		case <-relayExited:
+			t.Fatal("owned relay exited before its listener", relayTrace.summary())
+		default:
+		}
+		if managedFRPReadiness(ctx, stockRelay.Process.Pid, control, "") == "listener-bound" {
+			ready = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatal("owned relay exact listener was not observed", relayTrace.summary())
+	}
 	p := ordinaryTCPProfile{Version: 1, Namespace: "owned-host-fixture", ControlPort: control, Services: []ordinaryTCPService{
 		{ID: "alpha", RelayPort: aRelay, TargetPort: aTarget, Credentials: putMaterial("alpha", creds[1])},
 		{ID: "beta", RelayPort: bRelay, TargetPort: bTarget, Credentials: putMaterial("beta", creds[2])},
 	}}
+	workerExit := map[string]chan string{}
+	workerTrace := map[string]*ownedOrdinaryStockTrace{}
+	for _, svc := range p.Services {
+		workerExit[svc.ID] = make(chan string, 1)
+		workerTrace[svc.ID] = &ownedOrdinaryStockTrace{}
+		material, err := core.ReadFRPPeerMaterial(svc.Credentials, false)
+		if err != nil {
+			t.Fatal("owned credentials private_read_rejected", svc.ID)
+		}
+		err = validateFRPPeerMaterial(frpPeer{role: "connector", mode: "tcp"}, material, time.Now())
+		clearVisitorMaterial(material)
+		if err != nil {
+			t.Fatal("owned credentials client_certificate_rejected", svc.ID)
+		}
+	}
 	m, err := newOrdinaryTCPManager(ctx, &p, func(ctx context.Context, svc ordinaryTCPService, out io.Writer) error {
-		return runOrdinaryTCPChild(ctx, p, svc, frpc, hostFRPCSHA, out)
+		err := runOrdinaryTCPChild(ctx, p, svc, frpc, hostFRPCSHA, ownedOrdinaryLauncherWriter{out, workerTrace[svc.ID]})
+		workerExit[svc.ID] <- ownedOrdinaryLauncherFailure(err)
+		return err
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -163,9 +322,21 @@ transport.tls.force = true
 		}
 		return nil
 	}
-	fresh := func(port int, payload string) net.Conn {
+	fresh := func(id string, port int, payload string) net.Conn {
 		t.Helper()
+		last := "not_attempted"
+		abort := func(code string) {
+			t.Helper()
+			t.Fatalf("owned TCP stream %s: %s; read=%s worker=%v relay=%v", id, code, last, workerTrace[id].summary(), relayTrace.summary())
+		}
 		for until := time.Now().Add(7 * time.Second); time.Now().Before(until) && ctx.Err() == nil; {
+			select {
+			case <-relayExited:
+				abort("relay_exited")
+			case reason := <-workerExit[id]:
+				abort(reason)
+			default:
+			}
 			c, err := net.DialTimeout("tcp4", address(port), 100*time.Millisecond)
 			if err == nil {
 				if exchange(c, payload) == nil {
@@ -173,13 +344,18 @@ transport.tls.force = true
 					return c
 				}
 				_ = c.Close()
+				last = "echo_failed"
+			} else if errors.Is(err, syscall.ECONNREFUSED) {
+				last = "listener_refused"
+			} else {
+				last = "dial_failed"
 			}
 			time.Sleep(25 * time.Millisecond)
 		}
-		t.Fatal("owned stock relay did not provide a working stream")
+		abort("startup_deadline")
 		return nil
 	}
-	a, b := fresh(aRelay, "old-a-before-stop"), fresh(bRelay, "old-b-before-stop")
+	a, b := fresh("alpha", aRelay, "old-a-before-stop"), fresh("beta", bRelay, "old-b-before-stop")
 	previousB := view("beta")
 	c := prepare("alpha", "stop")
 	receipt, err := m.Change(ctx, c)
@@ -207,7 +383,7 @@ transport.tls.force = true
 	if e := exchange(b, "same-old-b-after-stop"); e != nil {
 		t.Fatal(e)
 	}
-	_ = fresh(bRelay, "new-b-after-stop").Close()
+	_ = fresh("beta", bRelay, "new-b-after-stop").Close()
 	if view("beta") != previousB || stockRelay.Process.Signal(syscall.Signal(0)) != nil {
 		t.Fatal("B or the original relay restarted")
 	}
