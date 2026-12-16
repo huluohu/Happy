@@ -2,6 +2,44 @@
 
 Already running? [Open the management page from another computer](#open-the-management-page-from-another-computer).
 
+## Install a downloaded release for the first time
+
+On a Linux workstation running Python 3.11+, download the SPK for your NAS,
+`dsm-pair.json`, and `SHA256SUMS.release` from the **same release**. Check
+the release checksum list against an independently trusted release digest
+first. For each of the two downloaded inputs, use its value from that
+verified list, not a freshly computed value from an untrusted download.
+Choose the target from your DSM model's
+[platform mapping](https://help.synology.com/developer-guide/appendix/platarchs.html):
+`x86_64` for the released x86-64 package, or `armv8` for the released ARM64 package.
+This checks the selected package only; the other architecture need not be downloaded.
+
+Use the verifier from the corresponding clean release source checkout:
+
+```sh
+python3 -IBS packaging/native/synology/verify-release-spk.py \
+  --spk "$ABSOLUTE_SPK" --spk-sha256 "$APPROVED_SPK_SHA256" \
+  --pair "$ABSOLUTE_DSM_PAIR_JSON" --pair-sha256 "$APPROVED_PAIR_SHA256" \
+  --dsm-arch "$DSM_ARCH" --version "$DSM_PACKAGE_VERSION"
+```
+
+Pass the complete DSM package version from its release name, including the
+build number (for example `1.2.3-7`). Keep the reported `binarySHA256`
+as `APPROVED_ELF_SHA256` for the first-owner and launch commands below.
+Do not use the SPK archive's digest in their place. The verifier reads the
+package without extracting files or invoking hooks. It does not authorize
+installation, confirm DSM/Python compatibility, or sign anything.
+
+For a fresh installation only, use DSM **Package Center → Manual Install**
+and select the exact verified SPK. If the wizard offers **Run after
+installation**, leave it unchecked: Happy needs its own owner and TLS inputs
+before it can start. An existing Happy installation is not a fresh install.
+After installing, leave the package stopped and continue with the package-user
+[setup and manual enablement](#generate-a-native-manually-enabled-dsm-7-stage).
+Do not use a different architecture or bypass DSM warnings to force installation.
+
+## Review the staging metadata
+
 On the Linux build host, with kernel procfs available at `/proc`, pass the proposed staging directory and the package target
 you intend to build. Use the exact DSM SDK architecture and minimum version
 for your selected device; the preflight does not pick either one.
