@@ -82,7 +82,8 @@ class PairedColdRestore(unittest.TestCase):
             out.mkdir(mode=0o700)
             generation = Path("certificate-exports") / ("x" * 48) / ("pair-" + "1" * 64)
             (source / generation).mkdir(parents=True, mode=0o700)
-            registration = dict(store="owned", owner="fixture", epoch="one", mediaRoot=pair_tool.MEDIA)
+            paired, _ = pack(root, "a", b"synthetic media survives")
+            registration = dict(store="fs-fixture", owner="fixture", epoch="owned-epoch", mediaRoot=pair_tool.MEDIA)
             (source / "state.json").write_bytes(b"{}")
             (source / pair_tool.APP_REGISTRATION).write_text(json.dumps(registration))
             (source / generation / "fullchain.pem").write_bytes(b"synthetic certificate bytes")
@@ -94,16 +95,25 @@ class PairedColdRestore(unittest.TestCase):
             with self.assertRaises(pair_tool.verify.LayoutUnavailable):
                 pair_tool.validate_archive(previous, pair_tool.digest_file(previous), "app")
 
-            current = root / "portable.tgz"
+            current = paired / "app.tgz"
             with current.open("wb") as stream:
                 pair_tool.restore.staged_tar(source, stream)
             checksum = pair_tool.digest_file(current)
-            pair_tool.validate_archive(current, checksum, "app")
-            staged, expected = pair_tool.restore.stage_archive(str(current), checksum, out)
-            self.assertEqual((staged / generation / "privkey.pem").read_bytes(), b"synthetic private material")
-            self.assertEqual((staged / generation / "privkey.pem").stat().st_mode & 0o777, 0o600)
+            manifest_path = paired / "manifest.json"
+            manifest = json.loads(manifest_path.read_bytes())
+            manifest["app"] = checksum
+            encoded = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
+            manifest_path.write_bytes(encoded)
+            digest = hashlib.sha256(encoded).hexdigest()
+            staged = pair_tool.stage(str(paired), digest, str(out))
+            pair_tool.verify_staged(str(paired), digest, str(staged / "app"), str(staged / "media"))
+            self.assertEqual((staged / "app" / generation / "privkey.pem").read_bytes(), b"synthetic private material")
+            self.assertEqual((staged / "app" / generation / "privkey.pem").stat().st_mode & 0o777, 0o600)
+            self.assertEqual((staged / ("media/private-files-v1/b-" + "1"*32)).read_bytes(), b"synthetic media survives")
+            with current.open("rb") as stream:
+                expected = pair_tool.restore.archive_inventory(stream)
             with tempfile.TemporaryFile() as stream:
-                pair_tool.restore.staged_tar(staged, stream)
+                pair_tool.restore.staged_tar(staged / "app", stream)
                 self.assertEqual(pair_tool.restore.archive_inventory(stream), expected)
 
     def test_archive_from_different_library_does_not_stage(self):
@@ -502,6 +512,29 @@ class UpgradePinnedStorage(unittest.TestCase):
                         pair = pack(Path(root), "a", b"original generation")
                         self.exercise("standard", phase=phase, fault=member, pair=pair, other=other)
 
+    def test_registration_probe_reads_a_fixed_bounded_regular_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "registration"
+            args = ["/bin/sh", "-c", upgrade_tool.REGISTRATION_PROBE, "--", str(path)]
+            self.assertNotEqual(subprocess.run(args, capture_output=True, timeout=3).returncode, 0)
+            path.mkdir()
+            self.assertNotEqual(subprocess.run(args, capture_output=True, timeout=3).returncode, 0)
+            path.rmdir()
+            raw = b'{"store":"fixture"}'
+            path.write_bytes(raw)
+            self.assertEqual(subprocess.check_output(args, timeout=3), raw)
+            path.write_bytes(b"x" * 8192)
+            self.assertEqual(subprocess.check_output(args, timeout=3), b"x" * 4097)
+            with self.assertRaises(ValueError):
+                upgrade_tool.run(args, {}, 3, output_limit=4096)
+            path.write_bytes(b"x" * 4096)
+            self.assertEqual(upgrade_tool.run(args, {}, 3, output_limit=4096), b"x" * 4096)
+
+    def test_mounted_profile_without_verifier_refuses_before_downtime(self):
+        for fault in ("apply-missing", "preview-missing", "unreadable", "malformed", "oversized", "changed"):
+            with self.subTest(fault=fault):
+                self.exercise("standard", phase="registration", fault=fault)
+
     def test_mounted_upgrade_replays_an_independently_pinned_catalog(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -613,6 +646,7 @@ class UpgradePinnedStorage(unittest.TestCase):
         current, status, tagged = source, "running", old
         changes, rendered = [], []
         live_checks = []
+        profile_reads = 0
         validate_original = t.PAIR.validate_pair
         private_parent = t.PAIR.private_parent
 
@@ -629,8 +663,8 @@ class UpgradePinnedStorage(unittest.TestCase):
             stamp = 2 if case == "late-pin" and rendered else 1
             return stamp, t.PIN.service(image, "amd64")
 
-        def execute(argv, env, timeout):
-            nonlocal current, status, tagged
+        def execute(argv, env, timeout, *, output_limit=None):
+            nonlocal current, status, tagged, profile_reads
             self.assertEqual(argv[0], "docker")
             op = argv[1:]
             if op[:2] == ["container", "inspect"]:
@@ -756,6 +790,24 @@ class UpgradePinnedStorage(unittest.TestCase):
                         or (fault == "target_root_changed" and current == target)):
                     return b"10:99\n10:20\n"
                 return b"10:21\n10:20\n"
+            if op[:3] == ["container", "exec", source] and op[-1] == t.STATE + "/" + t.PAIR.APP_REGISTRATION:
+                self.assertEqual(status, "running")
+                self.assertLessEqual(timeout, 5)
+                self.assertEqual(output_limit, 4096)
+                profile_reads += 1
+                if phase == "registration":
+                    if fault == "unreadable":
+                        raise subprocess.CalledProcessError(1, op)
+                    if fault == "malformed":
+                        return b"not registration"
+                    if fault == "oversized":
+                        return b" " * 4097
+                binding = dict(store="fs-" + "1"*32, owner="2"*64,
+                               epoch=("4" if phase == "registration" and fault == "changed" and profile_reads > 1
+                                      else "3")*64)
+                if catalog or phase == "registration" and fault.endswith("-missing"):
+                    binding["largeMediaProfile"] = "mounted-media-v1"
+                return json.dumps({**binding, "mediaRoot": t.MEDIA}, separators=(",", ":")).encode()
             if op == ["container", "stop", "--time", "15", source]:
                 changes.append("stop")
                 status = "exited"
@@ -826,6 +878,9 @@ class UpgradePinnedStorage(unittest.TestCase):
                 run_upgrade = t.upgrade
                 argv = [UPGRADE.origin, "--source-container", source, "--image", new,
                         "--private-parent", args.private_parent, "--apply", "--resume-on-backup-refusal"]
+                if phase == "registration" and fault == "preview-missing":
+                    argv.remove("--apply")
+                    argv.remove("--resume-on-backup-refusal")
                 if not standard:
                     argv.extend(["--source-pin", str(before), "--target-pin", str(after)])
                 if catalog:
@@ -837,6 +892,16 @@ class UpgradePinnedStorage(unittest.TestCase):
                       redirect_stdout(output), patch.object(sys, "stderr", error)):
                     code = t.main()
                 self.assertEqual(code, int(bool(fault)), error.getvalue())
+                if phase == "registration":
+                    reason = ("mounted_catalog_verifier_required" if fault.endswith("-missing") else
+                              "running_storage_registration_changed" if fault == "changed" else
+                              "running_storage_registration_unverified")
+                    self.assertIn("storage_upgrade_refused_or_unverified: " + reason, error.getvalue())
+                    self.assertEqual((changes, current, status), ([], source, "running"))
+                    self.assertEqual(profile_reads, 2 if fault == "changed" else 1)
+                    save.assert_not_called()
+                    self.assertNotIn("storage_upgrade_ready", output.getvalue())
+                    return
                 if phase == "roots" and fault:
                     if endpoint:
                         self.assertIn("storage_upgrade_refused_or_unverified: " + fault, error.getvalue())
@@ -1035,7 +1100,7 @@ class UpgradeBackupRefusal(unittest.TestCase):
         captures = []
         volume_reads = 0
 
-        def execute(argv, env, timeout):
+        def execute(argv, env, timeout, *, output_limit=None):
             nonlocal volume_reads
             argv = argv[1:]
             if argv[:2] == ["container", "inspect"]:
@@ -1088,6 +1153,8 @@ class UpgradeBackupRefusal(unittest.TestCase):
                     fail_metadata = False
                     raise fault
                 return cid.encode()
+            if argv[:3] == ["container", "exec", cid] and argv[-1] == tool.STATE + "/" + tool.PAIR.APP_REGISTRATION:
+                return json.dumps(dict(store="fs-exact", owner="owner", epoch="epoch", mediaRoot=tool.MEDIA)).encode()
             if argv[:2] == ["container", "exec"]:
                 if argv == ["container", "exec", cid, "/usr/bin/stat", "-c", "%d:%i", tool.MEDIA]:
                     # Only the test-only RED preimage uses the old single-role probe.

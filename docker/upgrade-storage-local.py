@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import importlib.util
 import ipaddress
+import io
 import json
 import os
 from pathlib import Path
@@ -40,7 +41,11 @@ def need(ok, name):
         raise ValueError(name)
 
 
-def run(argv, env, timeout):
+def run(argv, env, timeout, *, output_limit=None):
+    if output_limit is not None:
+        out = io.BytesIO()
+        PAIR.restore.copy_bounded_readback(argv, env, out, output_limit, subprocess.Popen, timeout=timeout)
+        return out.getvalue()
     return subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, check=True, timeout=timeout).stdout
 
@@ -360,6 +365,26 @@ def catalog_options(executable, digest, parent, app, media):
     return {"mounted_catalog": PAIR.trusted_catalog_inspector(executable, digest, preflight=True)}
 
 
+# The split upgrade only handles already-enrolled stores. Read exactly the
+# producer's existing non-secret registration, not state.json, credentials,
+# catalog contents, or a caller-supplied path. The cold backup remains the
+# authoritative check after stop.
+REGISTRATION_PROBE = """test -f "$1" && test ! -L "$1" || exit 1
+exec /usr/bin/dd if="$1" iflag=nofollow,nonblock,fullblock bs=4097 count=1 status=none
+"""
+
+
+def running_storage_registration(call, cid):
+    try:
+        raw = call("container", "exec", cid, "/bin/sh", "-c", REGISTRATION_PROBE, "--",
+                   STATE + "/" + PAIR.APP_REGISTRATION, timeout=5, output_limit=4096)
+        need(isinstance(raw, bytes) and 0 < len(raw) <= 4096, "invalid_registration")
+        binding = PAIR.app_registration(raw, allow_mounted=True)
+        return binding.get("largeMediaProfile") == PAIR.MOUNTED_MEDIA, hashlib.sha256(raw).digest()
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
+        raise ValueError("running_storage_registration_unverified") from None
+
+
 def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None, approved=None):
     """Reconcile without starting, stopping, retagging or changing any mount."""
     location = PAIR.private_parent(path)
@@ -563,8 +588,8 @@ def upgrade(args, *, execute=run):
     parent = PAIR.private_parent(args.private_parent)
     docker, env = docker_connection(execute)
 
-    def call(*argv, timeout=35):
-        return execute(docker + list(argv), env, timeout)
+    def call(*argv, timeout=35, **limits):
+        return execute(docker + list(argv), env, timeout, **limits)
 
     def inspect(cid):
         return singular(call("container", "inspect", cid))
@@ -723,8 +748,12 @@ def upgrade(args, *, execute=run):
         need(current["State"]["StartedAt"] == started, "source_restarted")
         verifier = getattr(args, "mounted_catalog_verifier", None)
         verifier_sha = getattr(args, "mounted_catalog_verifier_sha256", None)
+        registration = running_storage_registration(call, source)
+        if registration[0]:
+            need(verifier and verifier_sha, "mounted_catalog_verifier_required")
         if not args.apply:
             catalog_options(verifier, verifier_sha, parent, app, media)
+            need(check(source, old_image, "running")["State"]["StartedAt"] == started, "source_restarted")
             print(PREVIEW_SCOPE, file=sys.stderr, flush=True)
             return {"status": "storage_upgrade_ready", "project": project, "port": port, "container": source}
 
@@ -740,7 +769,9 @@ def upgrade(args, *, execute=run):
             need(images_match(), "pinned_deployment_changed")
             compose_for(old_image)
         engine_timestamp(started)
+        need(running_storage_registration(call, source) == registration, "running_storage_registration_changed")
         options = catalog_options(verifier, verifier_sha, parent, app, media)
+        need(check(source, old_image, "running")["State"]["StartedAt"] == started, "source_restarted")
         verify_app_volume()
         call("container", "stop", "--time", "15", source)
         stopped = check(source, old_image, "exited")["State"]
