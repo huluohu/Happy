@@ -30,6 +30,16 @@ class RestoreStatePreflightTests(unittest.TestCase):
                 if fault == "other-copy":
                     config.write_bytes(prepared.stdout + b"\n")
             config.chmod(0o600)
+            merge_paths = {name: root / ("etc/" + directory + "/happy.apk-new")
+                           for name, directory in (("config", "config"), ("init", "init.d"))}
+            merge_paths["init"].parent.mkdir()
+            for kind, path in merge_paths.items():
+                if fault == f"apk-merge-{kind}":
+                    path.write_bytes(b"unresolved operator fixture")
+                if fault == f"apk-merge-{kind}-link":
+                    path.symlink_to(root / "not-present")
+                if fault == f"apk-merge-{kind}-unreadable":
+                    path.parent.chmod(0o000)
             executable = root / "usr/sbin/happy"
             executable.parent.mkdir(parents=True)
             machine = 62 if arch == "x86_64" else 183
@@ -138,7 +148,7 @@ class RestoreStatePreflightTests(unittest.TestCase):
             # device access, including both node tests around the block probe.
             source = source.replace('[ -b "$source" ] && [ ! -L "$source" ]', 'fixture_node "$source"')
             source = source.replace('/sbin/block info "$source"', 'fixture_probe "$source"')
-            for p in ("/usr/sbin/happy", "/sbin/block", "/etc/config", "/mnt"):
+            for p in ("/usr/sbin/happy", "/sbin/block", "/etc/config", "/etc/init.d", "/mnt"):
                 source = source.replace(p, str(root) + p)
             stubs = r'''
 read_stock_release() {
@@ -172,7 +182,15 @@ mount_record() {
     [ ! -f "$QA_MOUNT_CALLS" ] || read -r n <"$QA_MOUNT_CALLS"
     printf '%s\n' "$((n + 1))" >"$QA_MOUNT_CALLS"
     if [ "$n" -lt 2 ]; then input=$QA_MOUNT_BEFORE; else input=$QA_MOUNT_AFTER; fi
-    if [ -f "$QA_MOUNT_CALLS.hash" ]; then input=$QA_MOUNT_FINAL; fi
+    if [ -f "$QA_MOUNT_CALLS.hash" ]; then
+        input=$QA_MOUNT_FINAL
+        if [ "$n" -eq 5 ]; then
+            case "$QA_ACTIVATION" in
+                apk-merge-config-late) printf %s "unresolved operator fixture" > "$QA_APK_CONFIG_NEW" ;;
+                apk-merge-init-late) printf %s "unresolved operator fixture" > "$QA_APK_INIT_NEW" ;;
+            esac
+        fi
+    fi
     fixture_parse_mount_record "$input" "$2"
 }
 fixture_node() {
@@ -343,6 +361,8 @@ sleep() { :; }
                                   env={**os.environ, "QA_STRICT": "yes" if strict else "", "QA_APP": APP, "QA_FILES": FILES,
                                        "QA_ARCH": "x86_64" if arch == "x86_64" else "aarch64_generic",
                                        "QA_UCI": str(config), "QA_MACHINE": arch, "QA_BINARY": str(executable),
+                                       "QA_APK_CONFIG_NEW": str(merge_paths["config"]),
+                                       "QA_APK_INIT_NEW": str(merge_paths["init"]),
                                        "QA_ELF_LATE": "yes" if fault == "elf-late" else "",
                                        "QA_MOUNT_BEFORE": str(initial_mounts),
                                        "QA_MOUNT_AFTER": str(later_mounts),
@@ -357,6 +377,17 @@ sleep() { :; }
                                        "QA_ACTIVATION": fault or ""},
                                   input=source, text=True, capture_output=True)
 
+            if fault and fault.startswith("apk-merge-"):
+                kind = fault.split("-")[2]
+                unresolved = merge_paths[kind]
+                if fault.endswith("-link"):
+                    self.assertTrue(unresolved.is_symlink())
+                    self.assertEqual(unresolved.readlink(), root / "not-present")
+                elif fault.endswith("-unreadable"):
+                    self.assertEqual(unresolved.parent.stat().st_mode & 0o777, 0)
+                    unresolved.parent.chmod(0o700)
+                else:
+                    self.assertEqual(unresolved.read_bytes(), b"unresolved operator fixture")
             if strict:
                 expected = b"opaque fixture index"
                 if index_bytes is not None:
@@ -398,7 +429,7 @@ sleep() { :; }
                             self.assertIn("block-device identity changed", result.stderr)
 
     def test_final_elf_read_cannot_mask_a_changed_or_read_only_mount(self):
-        self.assertLessEqual(SCRIPT.stat().st_size, 16384)
+        self.assertLessEqual(SCRIPT.stat().st_size, 18432)
         for arch in ("x86_64", "aarch64"):
             for restore in (False, True):
                 for fault in (None, "app-ro-on-hash", "files-ro-on-hash", "files-remount-on-hash"):
@@ -426,6 +457,24 @@ sleep() { :; }
                     result = self.invoke(fault, strict=True, elf="exact", arch=arch)
                     self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
                     self.assertIn("restored", result.stderr)
+
+    def test_disabled_restore_withdraws_receipt_for_unresolved_apk_merge(self):
+        for kind in ("config", "init"):
+            for suffix in ("", "-link", "-unreadable", "-late"):
+                fault = f"apk-merge-{kind}{suffix}"
+                with self.subTest(fault=fault):
+                    result = self.invoke(fault, strict=True, elf="exact")
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                    self.assertIn("APK merge", result.stderr)
+                    self.assertNotIn("unresolved operator fixture", result.stderr)
+
+    def test_apk_merge_receipt_guard_does_not_change_independent_modes(self):
+        for args in ({"recover": False, "elf": "exact"},
+                     {"recover": False, "elf": "exact", "ipk": True},
+                     {"recover": True}):
+            with self.subTest(args=args):
+                result = self.invoke("apk-merge-init", **args)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_disabled_restore_rechecks_after_last_elf_hash(self):
         for arch in ("x86_64", "aarch64"):

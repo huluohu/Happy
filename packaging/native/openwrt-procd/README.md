@@ -715,7 +715,9 @@ sh ./check-first-install.sh --verify-disabled-restore "$APPROVED_APP_UUID" "$APP
 ```
 
 在原双卷检查之外，核对程序和配置摘要，以及已提交和生效的 UCI 都处于禁用状态、
-端口和 HTTPS 模式与批准值一致。失败时不要启动或重新初始化。检查不还原、不写盘，
+端口和 HTTPS 模式与批准值一致。如果 `/etc/config/happy.apk-new` 或 `/etc/init.d/happy.apk-new` 仍在，
+或无法确认两者都没有，检查拒绝通过。保留冲突文件，先对照批准的软件包与已保存配置；不要删除、
+启动或重新初始化。检查不还原、不写盘，
 不代表 TLS 可用或用户文件内容完整；仍需按前述步骤检查存储并在获准启动后核对文件。
 
 ### 旧版内置或单应用盘：制作停用副本

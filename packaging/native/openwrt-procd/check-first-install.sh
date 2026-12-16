@@ -199,6 +199,21 @@ receipt() (
 )
 
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+
+# The disabled APK restore receipt must not clear an unresolved conffile
+# merge. Only inspect entry names in the fixed, protected package folders.
+check_restore_apk_merges() (
+	local dir entries
+	(stock_dir /etc) || refuse 'cannot verify APK merge status; keep Happy disabled'
+	for dir in /etc/config /etc/init.d; do
+		(stock_dir "$dir") && [ "$(readlink -f "$dir")" = "$dir" ] &&
+			[ -r "$dir" ] && [ -x "$dir" ] && entries="$(ls -1 "$dir")" ||
+			refuse 'cannot verify APK merge status; keep Happy disabled'
+		printf '%s\n' "$entries" | awk '$0 == "happy.apk-new" {exit 1}' &&
+			absent "$dir/happy.apk-new" ||
+			refuse 'unresolved Happy APK merge; preserve happy.apk-new and keep Happy disabled'
+	done
+)
 no_stage() { set -- "$1"/.folders-enrollment-*; [ "$#" = 1 ] && absent "$1"; }
 fresh() {
 	absent "$1/state.json.identity-pending" && no_stage "$1" || refuse 'unfinished enrollment'
@@ -325,6 +340,7 @@ timeout -k 1 1 /bin/sh -c : >/dev/null 2>&1 || refuse 'working coreutils-timeout
 [ "$(stat -c '%u:%g:%a' /usr/sbin/happy)" = 0:0:755 ] || refuse 'invalid installed Happy binary ownership'
 [ -z "$elf" ] || elf_before=$(elf_stamp "$elf") || refuse 'installed Happy differs from approved ELF or target'
 if [ "$check_mode" = split-recovery ]; then
+	[ -z "$pin" ] || check_restore_apk_merges || exit 1
 	uci_id=$(receipt "$1" "$2") || refuse 'restored UCI does not match approval'
 else
 	[ "$(happy_split_uci disabled)" = disabled ] ||
@@ -394,6 +410,7 @@ if [ "$check_mode" = split-recovery ]; then
 	roots
 	mounts_ok
 	if [ -n "$pin" ]; then
+		check_restore_apk_merges || exit 1
 		printf 'Approved disabled HTTPS settings and ELF match.\n'
 	fi
 	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"
