@@ -55,33 +55,68 @@ func (c *nativeSMBSetupCustody) readMediaWitness(pin [sha256.Size]byte) (os.File
 	return info, err == nil && len(raw) == smbSetupAuthoritySize && sha256.Sum256(raw) == pin
 }
 
-func (c *nativeSMBSetupCustody) selectionV2(key []byte) ([]byte, error) {
+const (
+	smbSavedLegacySchema    = 2
+	smbSavedDedicatedSchema = 3
+)
+
+func (c *nativeSMBSetupCustody) selectionSeal(key []byte, schema int) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	bad := fail("smb_setup_custody_unavailable")
 	if len(key) != smbSetupAuthoritySize || !c.currentLocked() {
 		return nil, bad
 	}
-	raw, err := c.credential.heldBytes()
-	if err != nil {
+	var domain string
+	switch schema {
+	case smbSavedLegacySchema:
+		// Existing V2 receipts only authorized a single shared-transport
+		// account. Its sealed byte format and behavior remain unchanged.
+		if len(c.readers) != 0 || c.profile.DedicatedAccountTransports {
+			return nil, bad
+		}
+		domain = "happy-native-smb-setup-selection-v2\x00"
+	case smbSavedDedicatedSchema:
+		domain = "happy-native-smb-setup-selection-v3\x00"
+	default:
+		return nil, bad
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(domain))
+	mac.Write(c.startup.digest[:])
+	mac.Write(c.marker.pin[:])
+	var size [8]byte
+	if schema == smbSavedDedicatedSchema {
+		// V3 commits the ordered full roster without emitting names,
+		// locations, bytes or standalone credential fingerprints.
+		binary.BigEndian.PutUint64(size[:], uint64(len(c.readers)+1))
+		mac.Write(size[:])
+	}
+	accept := func(credential *smbSetupCredential) bool {
+		raw, err := credential.heldBytes()
+		defer clear(raw)
+		if err != nil {
+			return false
+		}
+		binary.BigEndian.PutUint64(size[:], uint64(len(raw)))
+		mac.Write(size[:])
+		mac.Write(raw)
+		return true
+	}
+	if !accept(c.credential) {
 		c.revoked = true
 		return nil, bad
 	}
-	defer clear(raw)
-	// Fixed-width scope hashes followed by the length-prefixed exact
-	// credential bytes. No standalone secret fingerprint is persisted.
-	mac := hmac.New(sha256.New, key)
-	var size [8]byte
-	binary.BigEndian.PutUint64(size[:], uint64(len(raw)))
-	mac.Write([]byte("happy-native-smb-setup-selection-v2\x00"))
-	mac.Write(c.startup.digest[:])
-	mac.Write(c.marker.pin[:])
-	mac.Write(size[:])
-	mac.Write(raw)
+	for _, reader := range c.readers {
+		if !accept(reader) {
+			c.revoked = true
+			return nil, bad
+		}
+	}
 	if !c.currentLocked() {
 		return nil, bad
 	}
-	return json.Marshal(nativeSMBSetupSelection{2, hex.EncodeToString(mac.Sum(nil))})
+	return json.Marshal(nativeSMBSetupSelection{schema, hex.EncodeToString(mac.Sum(nil))})
 }
 
 type smbSetupDiskState struct {

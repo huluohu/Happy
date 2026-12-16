@@ -5,6 +5,7 @@ package core
 import (
 	"context"
 	"crypto/hmac"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -138,18 +139,25 @@ func (m *NativeSMBSetup) view() NativeSMBSetupView {
 	}
 	if disk.empty() {
 		out.State = "ready"
-	} else if m.matchesSMBSavedSelection(disk) {
+	} else if m.savedSMBSelectionSchema(disk) != 0 {
 		out.State, out.Revision = "saved", 1
 	}
 	return out
 }
 
-func (m *NativeSMBSetup) matchesSMBSavedSelection(disk smbSetupDiskState) bool {
+func (m *NativeSMBSetup) savedSMBSelectionSchema(disk smbSetupDiskState) int {
 	if string(disk.enrollment) != smbSetupEnrollment || len(disk.key) != smbSetupAuthoritySize || disk.selection == nil {
-		return false
+		return 0
 	}
-	selection, err := m.custody.selectionV2(disk.key)
-	return err == nil && hmac.Equal(disk.selection, selection) && m.current()
+	var saved nativeSMBSetupSelection
+	if json.Unmarshal(disk.selection, &saved) != nil || (saved.Schema != smbSavedLegacySchema && saved.Schema != smbSavedDedicatedSchema) {
+		return 0
+	}
+	selection, err := m.custody.selectionSeal(disk.key, saved.Schema)
+	if err != nil || !hmac.Equal(disk.selection, selection) || !m.current() {
+		return 0
+	}
+	return saved.Schema
 }
 func (m *NativeSMBSetup) SMBSetupView(p Principal) (NativeSMBSetupView, error) {
 	m.g.mu.Lock()
@@ -226,7 +234,7 @@ func (m *NativeSMBSetup) publish(ctx context.Context, expires time.Time, now fun
 	}
 	key := newSMBSetupAuthorityKey()
 	defer clear(key)
-	selection, err := m.custody.selectionV2(key)
+	selection, err := m.custody.selectionSeal(key, smbSavedDedicatedSchema)
 	if err != nil {
 		return bad
 	}

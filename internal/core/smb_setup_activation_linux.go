@@ -16,6 +16,7 @@ type NativeSMBSavedActivation struct {
 	registry      *NativeSMBSetup
 	expected      [sha256.Size]byte
 	port          int
+	dedicated     bool
 	used, revoked bool
 }
 
@@ -32,36 +33,40 @@ func openNativeSMBSavedActivation(path, pin, mediaPin, data, managementPort stri
 	if err != nil {
 		return nil, bad
 	}
-	selection := m.observedSMBSavedSelection()
+	selection, schema := m.observedSMBSavedSelection()
 	if selection == nil {
 		m.Close()
 		return nil, bad
 	}
-	return &NativeSMBSavedActivation{registry: m, expected: sha256.Sum256(selection), port: m.port}, nil
+	return &NativeSMBSavedActivation{registry: m, expected: sha256.Sum256(selection), port: m.port, dedicated: schema == smbSavedDedicatedSchema}, nil
 }
 
-func (m *NativeSMBSetup) observedSMBSavedSelection() []byte {
+func (m *NativeSMBSetup) observedSMBSavedSelection() ([]byte, int) {
 	if !m.current() {
-		return nil
+		return nil, 0
 	}
 	dir, err := siteOpen(m.app, ".")
 	if err != nil {
-		return nil
+		return nil, 0
 	}
 	defer dir.Close()
 	disk, ok := m.readSelection(dir)
 	defer clear(disk.key)
-	if !ok || !m.matchesSMBSavedSelection(disk) {
-		return nil
+	if !ok {
+		return nil, 0
 	}
-	return disk.selection
+	schema := m.savedSMBSelectionSchema(disk)
+	if schema == 0 {
+		return nil, 0
+	}
+	return disk.selection, schema
 }
 
 func (a *NativeSMBSavedActivation) currentLocked() bool {
 	if a.revoked || a.registry == nil {
 		return false
 	}
-	selection := a.registry.observedSMBSavedSelection()
+	selection, _ := a.registry.observedSMBSavedSelection()
 	a.revoked = selection == nil || sha256.Sum256(selection) != a.expected
 	return !a.revoked
 }
@@ -74,21 +79,22 @@ func (a *NativeSMBSavedActivation) Current() bool {
 	return a.currentLocked()
 }
 
-func (a *NativeSMBSavedActivation) Snapshot(ctx context.Context) ([]SMBDirectoryMember, string, string, int, error) {
+func (a *NativeSMBSavedActivation) Snapshot(ctx context.Context) (NativeSMBSavedSnapshot, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	bad := fail("smb_saved_start_unavailable")
 	if ctx == nil || ctx.Err() != nil || a.used || !a.currentLocked() {
-		return nil, "", "", 0, bad
+		return NativeSMBSavedSnapshot{}, bad
 	}
 	a.used = true
-	rows, user, secret, err := a.registry.custody.snapshot(ctx)
+	rows, accounts, err := a.registry.custody.snapshot(ctx)
 	if err != nil || ctx.Err() != nil || !a.currentLocked() {
 		clearSMBDirectoryEntries(rows)
+		clear(accounts)
 		a.revoked = true
-		return nil, "", "", 0, bad
+		return NativeSMBSavedSnapshot{}, bad
 	}
-	return rows, user, secret, a.port, nil
+	return NativeSMBSavedSnapshot{rows, accounts, a.port, a.dedicated}, nil
 }
 
 func (a *NativeSMBSavedActivation) Close() {

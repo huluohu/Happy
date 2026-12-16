@@ -14,3 +14,16 @@ type NativeSMBSetupReview struct {
 	Port     int       `json:"port"`
 	Expires  time.Time `json:"expires"`
 }
+
+// NativeSMBSavedSnapshot is consumed only by the native listener launcher.
+// Its hosted management view never receives accounts or content.
+type NativeSMBSavedSnapshot struct {
+	Members   []SMBDirectoryMember
+	Accounts  []NativeSMBSavedAccount
+	Port      int
+	Dedicated bool
+}
+
+type NativeSMBSavedAccount struct {
+	Username, Password string
+}

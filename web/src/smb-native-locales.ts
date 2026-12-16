@@ -93,6 +93,15 @@ export const smbNativeCopy: Record<Locale, Copy> = {
   ],
 };
 
+export const smbLocalEncryptedScope: Record<Locale, string> = {
+  "zh-Hans": "只读、强制签名和加密，不允许访客。仅本机可连接。",
+  "zh-Hant": "唯讀、強制簽署及加密，禁止訪客。僅本機可連線。",
+  "lzh-Hant": "惟可讀，須簽且加密，不許賓客，惟本機可通。",
+  en: "Read only, signing and encryption required, no guests. Available on this computer only.",
+  fr: "Lecture seule, signature et chiffrement obligatoires, aucun invité. Accessible uniquement sur cet ordinateur.",
+  eo: "Nurlege, devigaj subskribo kaj ĉifrado, neniu gasto. Alirebla nur en ĉi tiu komputilo.",
+};
+
 type RecoveryCopy = {
   impact: string;
   title: string;

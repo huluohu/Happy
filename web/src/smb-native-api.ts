@@ -95,6 +95,16 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     typeof row.address === "string"
       ? /^([0-9.]+):([1-9][0-9]{3,4})$/.exec(row.address)
       : null;
+  // Native encrypted V3 serves exactly the one loopback read-only share.
+  // Existing owner-policy masking removes both action flags from its view.
+  const encryptedLoopback =
+    address?.[1] === "127.0.0.1" &&
+    !hasExtras &&
+    !hasWorkspace &&
+    dedicated === hasDataAccess &&
+    (!hasRevocation ||
+      (typeof row.revocationAffectedAccounts === "number" &&
+        row.revocationAffectedAccounts <= 3));
   if (
     row.enabled !== true ||
     typeof row.listening !== "boolean" ||
@@ -106,7 +116,8 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     Number(address[2]) < 1024 ||
     Number(address[2]) > 65535 ||
     (hasEncryption
-      ? row.encryptionRequired !== true || !exactPrivateAddress(address[1])
+      ? row.encryptionRequired !== true ||
+        (!exactPrivateAddress(address[1]) && !encryptedLoopback)
       : address[1] !== "127.0.0.1")
   )
     throw unusable();

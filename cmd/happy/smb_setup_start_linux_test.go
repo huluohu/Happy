@@ -121,7 +121,7 @@ func TestSMBSavedStartClosesOnLostOrStalledProof(t *testing.T) {
 				}
 				return false
 			}}
-			r, err := startNativeSavedSMBRuntime(t.Context(), lease, savedStartTestRows(), "fixture-owner", "owned-synthetic-client-only", port)
+			r, err := startNativeSavedSMBRuntime(t.Context(), lease, savedStartTestRows(), "fixture-owner", "owned-synthetic-client-only", port, false, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -183,7 +183,7 @@ func TestSMBSavedStartSignedClientRevokesOldSession(t *testing.T) {
 	var keep atomic.Bool
 	keep.Store(true)
 	lease := &savedStartTestLease{check: func(int32) bool { return keep.Load() }}
-	r, err := startNativeSavedSMBRuntime(t.Context(), lease, savedStartTestRows(), "fixture-owner", "owned-synthetic-client-only", port)
+	r, err := startNativeSavedSMBRuntime(t.Context(), lease, savedStartTestRows(), "fixture-owner", "owned-synthetic-client-only", port, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

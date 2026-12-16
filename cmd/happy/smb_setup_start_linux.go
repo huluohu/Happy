@@ -98,17 +98,29 @@ func (a *smbSavedAdmission) expire(ctx context.Context, r *localSMBRuntime) {
 	}
 }
 
-func startNativeSavedSMBRuntime(ctx context.Context, lease smbSavedLease, rows []core.SMBDirectoryMember, user, secret string, port int) (*localSMBRuntime, error) {
+func startNativeSavedSMBRuntime(ctx context.Context, lease smbSavedLease, rows []core.SMBDirectoryMember, user, secret string, port int, dedicated bool, readers []localSMBReader) (*localSMBRuntime, error) {
 	if ctx == nil || lease == nil {
 		return nil, errors.New("smb_saved_start_unavailable")
 	}
 	a := &smbSavedAdmission{lease: lease}
-	admission, ok := core.NewNativeSMBAdmission(1, nil, map[string]bool{user: true})
+	assigned := map[string]bool{user: true}
+	if len(readers) > core.NativeSMBReaderLimit || !dedicated && len(readers) != 0 {
+		lease.Close()
+		return nil, errors.New("smb_saved_start_unavailable")
+	}
+	for _, reader := range readers {
+		if assigned[reader.user] {
+			lease.Close()
+			return nil, errors.New("smb_saved_start_unavailable")
+		}
+		assigned[reader.user] = true
+	}
+	admission, ok := core.NewNativeSMBAdmission(1, nil, assigned)
 	if !ok {
 		lease.Close()
 		return nil, errors.New("smb_saved_start_unavailable")
 	}
-	r, err := startProfileSMBWithGate(ctx, newSMBLocalDirectory(rows), nil, nil, user, secret, port, nil, nil, &admission, false, &smbLoopbackGate{a.refresh, a.current})
+	r, err := startProfileSMBWithGate(ctx, newSMBLocalDirectory(rows), readers, nil, user, secret, port, nil, nil, &admission, dedicated, &smbLoopbackGate{a.refresh, a.current})
 	if err != nil {
 		lease.Close()
 		return nil, err
@@ -168,24 +180,51 @@ func validateSavedSMBOrdinaryPortReservation(manifest string, reserved []int) er
 	return err
 }
 
+func configureNativeSavedSMBControls(h *server.Server, r *localSMBRuntime) error {
+	if err := h.ConfigureNativeSMBStatus(r.Status); err != nil {
+		return err
+	}
+	if !r.dedicatedAccountTransports {
+		// Existing V2 is still status-only in the saved mode.
+		return nil
+	}
+	if err := h.ConfigureNativeSMBRetirement(r.retireLocalAccount, r.observeRetirement); err != nil {
+		return err
+	}
+	if err := h.ConfigureNativeSMBDataFreeze(r.freezeAccountData, r.observeDataFreeze); err != nil {
+		return err
+	}
+	return h.ConfigureNativeSMBAfterPause(r.retireAfterPause)
+}
+
 func configureNativeSMBSavedStart(ctx context.Context, h *server.Server, g *core.Gateway, lease smbSavedStartup) (func(), error) {
 	if g == nil || g.AuthenticationMode() != "local-account" {
 		lease.Close()
 		return nil, errors.New("smb_saved_start_unavailable")
 	}
-	rows, user, secret, port, err := lease.Snapshot(ctx)
-	if err != nil || port != lease.Port() {
+	snapshot, err := lease.Snapshot(ctx)
+	defer clear(snapshot.Accounts)
+	if err != nil || snapshot.Port != lease.Port() || len(snapshot.Accounts) == 0 {
 		lease.Close()
+		for i := range snapshot.Members {
+			clear(snapshot.Members[i].Data)
+		}
 		return nil, errors.New("smb_saved_start_unavailable")
 	}
-	r, err := startNativeSavedSMBRuntime(ctx, smbEnrolledSavedLease{lease, g}, rows, user, secret, port)
+	main := snapshot.Accounts[0]
+	readers := make([]localSMBReader, 0, len(snapshot.Accounts)-1)
+	for _, reader := range snapshot.Accounts[1:] {
+		readers = append(readers, localSMBReader{reader.Username, reader.Password})
+	}
+	defer clear(readers)
+	r, err := startNativeSavedSMBRuntime(ctx, smbEnrolledSavedLease{lease, g}, snapshot.Members, main.Username, main.Password, snapshot.Port, snapshot.Dedicated, readers)
 	if err != nil {
-		for i := range rows {
-			clear(rows[i].Data)
+		for i := range snapshot.Members {
+			clear(snapshot.Members[i].Data)
 		}
 		return nil, err
 	}
-	if err = h.ConfigureNativeSMBStatus(r.Status); err != nil {
+	if err = configureNativeSavedSMBControls(h, r); err != nil {
 		r.Close()
 		return nil, err
 	}

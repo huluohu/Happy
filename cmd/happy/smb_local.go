@@ -476,7 +476,7 @@ type smbSavedStartup interface {
 	Port() int
 	Current() bool
 	Close()
-	Snapshot(context.Context) ([]core.SMBDirectoryMember, string, string, int, error)
+	Snapshot(context.Context) (core.NativeSMBSavedSnapshot, error)
 }
 
 type smbLoopbackGate struct {
@@ -527,7 +527,7 @@ func startProfileSMBWithGate(ctx context.Context, f filesystem.Filesystem, reade
 	s := newServer()
 	s.SetName("HAPPY")
 	s.RequireSigning = true
-	s.EncryptData = lan != nil
+	s.EncryptData = lan != nil || gate != nil && dedicated
 	s.MaxConnections = 8
 	s.MaxConnectionsPerSource = 8
 	s.MaxPreAuthConnections = 4
@@ -644,7 +644,7 @@ func startProfileSMBWithGate(ctx context.Context, f filesystem.Filesystem, reade
 	if lan != nil {
 		l = &smbPrivateListener{Listener: l, local: local, peer: peer}
 	}
-	r := &localSMBRuntime{dedicatedAccountTransports: dedicated, address: address, encryptionRequired: lan != nil, additionalNames: names, writableWorkspace: workspaceName, done: make(chan struct{}), release: func() { _ = l.Close(); _ = s.Close(); workspace.close() }}
+	r := &localSMBRuntime{dedicatedAccountTransports: dedicated, address: address, encryptionRequired: s.EncryptData, additionalNames: names, writableWorkspace: workspaceName, done: make(chan struct{}), release: func() { _ = l.Close(); _ = s.Close(); workspace.close() }}
 	if dedicated {
 		r.retireLocalAccount = s.RetireLocalAccount
 		r.retireAfterPause = s.RetireFrozenDedicatedAccount

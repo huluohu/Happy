@@ -1,0 +1,304 @@
+//go:build linux
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"happy.local/happy/internal/server"
+)
+
+// This is the saved-profile SMB runtime and the production owner control
+// registration, not a replacement server. The filesystem enrollment and
+// mount custody are exercised separately; this lease is an owned fixture.
+func TestSMBSavedTwoAccountsOwnerHardLogout(t *testing.T) {
+	wheels := os.Getenv("HAPPY_TEST_SMB_WHEEL_ROOT")
+	if wheels == "" {
+		t.Skip("requires the two pinned normal-client wheels")
+	}
+	if !filepath.IsAbs(wheels) {
+		t.Fatal("expected the absolute pinned wheel directory")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	addr := rawFreeTCP4Address(t)
+	_, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := &savedStartTestLease{check: func(int32) bool { return true }}
+	r, err := startNativeSavedSMBRuntime(ctx, lease, savedStartTestRows(), "fixture-a", "owned-a-only", port, true,
+		[]localSMBReader{{user: "fixture-b", password: "owned-b-only"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	g := newOwnedFRPHTTPFixtureGateway(t) // only seeds isolated Happy owner identity; no FRP backend
+	ts := httptest.NewUnstartedServer(nil)
+	defer ts.Close()
+	origin := "https://" + ts.Listener.Addr().String()
+	h, err := server.NewWithOrigin(g, "unused", origin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = configureNativeSavedSMBControls(h, r); err != nil {
+		t.Fatal(err)
+	}
+	ts.Config.Handler = h
+	ts.StartTLS()
+	client := ts.Client()
+	client.Jar, err = cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authority struct{ SessionStamp, OwnerStamp string }
+	call := func(method, path, input string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, origin+path, strings.NewReader(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if method == http.MethodPost {
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if authority.SessionStamp != "" {
+			req.Header.Set("X-Happy-Session", authority.SessionStamp)
+			req.Header.Set("X-Happy-Owner", authority.OwnerStamp)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		out, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, out
+	}
+	verify := func(method, path, input string, expected int) []byte {
+		t.Helper()
+		code, raw := call(method, path, input)
+		if code != expected {
+			t.Fatalf("%s returned HTTP %d, want %d", path, code, expected)
+		}
+		return raw
+	}
+	verify(http.MethodGet, "/api/auth/mode", "", 200)
+	verify(http.MethodPost, "/api/login",
+		`{"username":"fixture-owner","password":"synthetic named relay fixture password"}`, 200)
+	if raw := verify(http.MethodGet, "/api/state", "", 200); json.Unmarshal(raw, &authority) != nil ||
+		authority.OwnerStamp == "" || authority.SessionStamp == "" {
+		t.Fatal("management owner stamps unavailable")
+	}
+	var status struct {
+		Listening, ReadOnly, DedicatedAccountTransports bool
+	}
+	if raw := verify(http.MethodGet, "/api/smb-local/status", "", 200); json.Unmarshal(raw, &status) != nil ||
+		!status.Listening || !status.ReadOnly || !status.DedicatedAccountTransports {
+		t.Fatal("production saved-start did not expose dedicated owner controls")
+	}
+
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-c", savedSMBDedicatedClient, wheels, portText)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		in.Close()
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	}()
+	lines := bufio.NewScanner(out)
+	expectClient := func(want string) {
+		t.Helper()
+		if !lines.Scan() {
+			waitErr := cmd.Wait()
+			t.Fatalf("client did not report %s: %v / %v: %s", want, lines.Err(), waitErr, stderr.String())
+		}
+		if lines.Text() != want {
+			t.Fatalf("unexpected owned client stage: %q", lines.Text())
+		}
+	}
+	expectClient("two original A sessions and one original B session")
+	const retire = "/api/smb-local/retire/"
+	const target = `{"account":"fixture-a"}`
+	var review struct{ Review string }
+	if raw := verify(http.MethodPost, retire+"preview", target, 200); json.Unmarshal(raw, &review) != nil || review.Review == "" {
+		t.Fatal("owner review unavailable")
+	}
+	input := fmt.Sprintf(`{"account":"fixture-a","review":%q,"confirmUntilRestart":true}`, review.Review)
+	verify(http.MethodPost, retire+"execute", input, 202)
+	for {
+		code, raw := call(http.MethodPost, retire+"receipt", target)
+		var receipt struct {
+			State        string
+			UntilRestart bool
+		}
+		if json.Unmarshal(raw, &receipt) != nil || !receipt.UntilRestart ||
+			(code != 200 && code != 202) ||
+			(code == 200 && receipt.State != "settled") ||
+			(code == 202 && receipt.State != "pending") {
+			t.Fatalf("owner hard logout not verified: HTTP %d", code)
+		}
+		if code == 200 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("hard logout receipt did not settle")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if _, err := io.WriteString(in, "settled\n"); err != nil {
+		t.Fatal(err)
+	}
+	in.Close()
+	expectClient("A original closed and fresh A denied; original B still reads")
+	if lines.Scan() || lines.Err() != nil {
+		t.Fatal("unexpected trailing client output", lines.Err())
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("owned standard client did not finish: %v: %s", err, stderr.String())
+	}
+}
+
+const savedSMBDedicatedClient = `import hashlib
+import sys
+import time
+import uuid
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for name, digest in (
+    ("smbprotocol-1.17.0-py3-none-any.whl", "bd1abff5417f5af83ca516a64ab8e5acece3dbdcf58d4e5e23e47f5165a77349"),
+    ("pyspnego-0.12.1-py3-none-any.whl", "7237cb47985ccf5da512106ddb2731e4f9cefec00991f76c054488eb95fb1a2d"),
+):
+    path = root / name
+    assert not path.is_symlink() and path.is_file() and path.stat().st_size < 2**21
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    sys.path.insert(0, str(path))
+from smbprotocol import Dialects
+from smbprotocol.connection import Connection
+from smbprotocol.exceptions import SMBResponseException
+from smbprotocol.open import (
+    Open, CreateDisposition, CreateOptions, FileAttributes,
+    FilePipePrinterAccessMask, ImpersonationLevel, ShareAccess,
+)
+from smbprotocol.session import Session
+from smbprotocol.tree import TreeConnect
+
+expected = b"owned signed SMB snapshot"
+
+
+def connect():
+    c = Connection(uuid.uuid4(), "127.0.0.1", port=int(sys.argv[2]), require_signing=True)
+    c.connect(dialect=Dialects.SMB_3_1_1, timeout=4)
+    assert c.dialect == Dialects.SMB_3_1_1
+    return c
+
+
+def session(c, account):
+    return Session(c, username="fixture-" + account, password="owned-" + account + "-only",
+                   require_encryption=True, auth_protocol="ntlm")
+
+
+def opened(c, account):
+    active = session(c, account)
+    active.connect()
+    assert active.encrypt_data
+    tree = TreeConnect(active, r"\\127.0.0.1\happy")
+    tree.connect()
+    handle = Open(tree, "owned.txt")
+    handle.create(ImpersonationLevel.Impersonation, FilePipePrinterAccessMask.FILE_READ_DATA,
+                  FileAttributes.FILE_ATTRIBUTE_NORMAL, ShareAccess.FILE_SHARE_READ,
+                  CreateDisposition.FILE_OPEN, CreateOptions.FILE_NON_DIRECTORY_FILE)
+    assert handle.read(0, len(expected)) == expected
+    return active, handle
+
+
+a, b = connect(), connect()
+a_transport, b_transport = a.transport, b.transport
+a_socket, b_socket = a.transport._sock, b.transport._sock
+assert a_socket.getsockname() != b_socket.getsockname()
+a1, ah1 = opened(a, "a")
+a2, ah2 = opened(a, "a")
+b1, bh1 = opened(b, "b")
+assert a1.session_id != a2.session_id
+assert a.session_table[a1.session_id] is a1 and a.session_table[a2.session_id] is a2
+assert a1.connection is a and a2.connection is a
+assert a.transport is a_transport and a_transport._sock is a_socket
+a_handles = (bytes(ah1.file_id), bytes(ah2.file_id))
+b_id, b_handle_id = b1.session_id, bytes(bh1.file_id)
+
+
+def unchanged_b():
+    assert b.transport is b_transport and b_transport._sock is b_socket
+    assert b_transport.connected and b.session_table[b_id] is b1
+    assert b1.session_id == b_id and b1.encrypt_data
+    assert bytes(bh1.file_id) == b_handle_id
+
+
+unchanged_b()
+print("two original A sessions and one original B session", flush=True)
+assert sys.stdin.readline() == "settled\n"
+deadline = time.monotonic() + 3
+while a_transport.connected and time.monotonic() < deadline:
+    time.sleep(0.01)
+# A's two original sessions/opens were on this now-closed socket.
+# Do not send obsolete ciphertext or issue a request through either old handle.
+assert a.transport is a_transport and not a_transport.connected
+assert a_socket.fileno() == -1
+assert (bytes(ah1.file_id), bytes(ah2.file_id)) == a_handles
+
+fresh = connect()
+try:
+    session(fresh, "a").connect()
+except SMBResponseException as error:
+    assert error.status == 0xC000006D
+else:
+    raise AssertionError("fresh A login unexpectedly succeeded")
+fresh.disconnect()
+
+unchanged_b()
+assert bh1.read(0, len(expected)) == expected
+unchanged_b()
+bh1.close()
+b1.disconnect()
+b.disconnect()
+print("A original closed and fresh A denied; original B still reads", flush=True)
+`

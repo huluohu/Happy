@@ -26,6 +26,7 @@ type nativeSMBSetupCustody struct {
 	mediaPin     func(*os.File) error
 	marker       smbSetupMediaWitness
 	credential   *smbSetupCredential
+	readers      []*smbSetupCredential
 	revoked      bool
 }
 
@@ -177,7 +178,7 @@ func (c *smbSetupCredential) current(path string) bool {
 
 // openNativeSMBSetupCustody is the preflight for a future owner setup grant.
 // Inputs must be selected by the local launcher, never by a management
-// request. Only the fixed default read-only share and its fixed credential
+// request. Only the fixed default read-only share and its approved readers
 // are supported; legacy or more complex startup is not modified.
 func openNativeSMBSetupCustody(path, digest, mediaPin, data, managementPort string) (*nativeSMBSetupCustody, error) {
 	c := &nativeSMBSetupCustody{}
@@ -192,8 +193,7 @@ func openNativeSMBSetupCustody(path, digest, mediaPin, data, managementPort stri
 	p, startup, err := openNativeSMBStartup(path, data, managementPort, smbSetupOpenPrivateRegular)
 	c.startup = startup
 	if err != nil || !startup.MatchesProfileSHA256(digest) ||
-		p.Version != 1 || p.DedicatedAccountTransports || p.PrivateLAN != nil || p.PersistentWorkspace != nil ||
-		len(p.AdditionalShares) != 0 || len(p.ReaderCredentialFiles) != 0 {
+		p.Version != 1 || p.PrivateLAN != nil || p.PersistentWorkspace != nil || len(p.AdditionalShares) != 0 {
 		return bad()
 	}
 	var mounted bool
@@ -231,6 +231,26 @@ func openNativeSMBSetupCustody(path, digest, mediaPin, data, managementPort stri
 	if !mok || !kok || !pok || m == k || m == pd {
 		return bad()
 	}
+	for _, readerPath := range p.ReaderCredentialFiles {
+		reader, err := openSMBSetupCredential(readerPath)
+		if err != nil {
+			return bad()
+		}
+		c.readers = append(c.readers, reader)
+		info, err := reader.file.Stat()
+		if err != nil {
+			return bad()
+		}
+		dev, ok := privateFileDevice(info)
+		if !ok || dev == m {
+			return bad()
+		}
+	}
+	accounts, err := c.heldAccounts()
+	if err != nil {
+		return bad()
+	}
+	clear(accounts)
 	marker, ok := c.readMediaWitness(mediaDigest)
 	if !ok {
 		return bad()
@@ -267,6 +287,12 @@ func (c *nativeSMBSetupCustody) currentLocked() bool {
 	}
 	c.revoked = !c.profileCurrent() || c.mediaPin(c.media) != nil ||
 		!c.credential.current(c.profile.CredentialFile)
+	for i, reader := range c.readers {
+		if c.revoked || !reader.current(c.profile.ReaderCredentialFiles[i]) {
+			c.revoked = true
+			break
+		}
+	}
 	if !c.revoked {
 		info, ok := c.readMediaWitness(c.marker.pin)
 		c.revoked = !ok || !privateFileSame(c.marker.info, info)
@@ -289,6 +315,10 @@ func (c *nativeSMBSetupCustody) Close() {
 		c.credential.close()
 		c.credential = nil
 	}
+	for _, r := range c.readers {
+		r.close()
+	}
+	c.readers = nil
 	c.profile = NativeSMBProfile{}
 	c.mediaPin = nil
 	c.marker = smbSetupMediaWitness{}

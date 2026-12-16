@@ -156,8 +156,8 @@ func TestNativeSMBSetupCustodyOwnedMount(t *testing.T) {
 	record := filepath.Join(app, nativeSMBSetupFile)
 	saved, err := os.ReadFile(record)
 	var schema nativeSMBSetupSelection
-	if err != nil || json.Unmarshal(saved, &schema) != nil || schema.Schema != 2 || len(schema.Selection) != 64 || bytes.Contains(saved, contents) || bytes.Contains(saved, key) || bytes.Contains(saved, marker) {
-		t.Fatal("v2 record is missing or not opaque")
+	if err != nil || json.Unmarshal(saved, &schema) != nil || schema.Schema != 3 || len(schema.Selection) != 64 || bytes.Contains(saved, contents) || bytes.Contains(saved, key) || bytes.Contains(saved, marker) {
+		t.Fatal("v3 record is missing or not opaque")
 	}
 	write := func(name string, raw []byte) {
 		t.Helper()

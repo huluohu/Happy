@@ -205,6 +205,7 @@ export const smbSetup: Record<Locale, Copy> = {
 
 type ListenerCheck = {
   encrypted: string;
+  encryptedLocal: string;
   policy: string;
   port: string;
   title: string;
@@ -219,6 +220,7 @@ type ListenerCheck = {
 export const smbListenerCheck: Record<Locale, ListenerCheck> = {
   "zh-Hans": {
     port: "预期的 SMB 端口",
+    encryptedLocal: "报告的是本机强制加密监听，不是此模板对应的监听配置。",
     encrypted: "报告的是加密局域网监听，不是预期的本机监听 {address}。",
     policy: "主共享、只读或强制签名与模板不符。",
     title: "重启后核对新建的本机只读模板",
@@ -234,6 +236,7 @@ export const smbListenerCheck: Record<Locale, ListenerCheck> = {
   },
   "zh-Hant": {
     port: "預期的 SMB 連接埠",
+    encryptedLocal: "回報的是本機強制加密監聽，並非此範本對應的監聽設定。",
     encrypted: "回報的是加密區域網路監聽，並非預期的本機監聽 {address}。",
     policy: "主要共用資料夾、唯讀或強制簽署與範本不符。",
     title: "重新啟動後核對新建的本機唯讀範本",
@@ -249,6 +252,7 @@ export const smbListenerCheck: Record<Locale, ListenerCheck> = {
   },
   "lzh-Hant": {
     port: "所期 SMB 埠",
+    encryptedLocal: "所報乃本機必加密之聽，與此式異。",
     encrypted: "所報乃內網加密之聽，非所期本機 {address}。",
     policy: "主共享處、唯讀或必署之制與式異。",
     title: "重啟後，核本機新立唯讀之式",
@@ -262,6 +266,8 @@ export const smbListenerCheck: Record<Locale, ListenerCheck> = {
   },
   en: {
     port: "Expected SMB port",
+    encryptedLocal:
+      "A local listener requiring encryption was reported. It does not match this template.",
     encrypted:
       "An encrypted LAN listener was reported instead of the expected local {address}.",
     policy:
@@ -281,6 +287,8 @@ export const smbListenerCheck: Record<Locale, ListenerCheck> = {
   },
   fr: {
     port: "Port SMB attendu",
+    encryptedLocal:
+      "Une écoute locale avec chiffrement obligatoire est signalée. Elle ne correspond pas à ce modèle.",
     encrypted:
       "Une écoute chiffrée sur le réseau local est signalée au lieu de la boucle locale {address}.",
     policy:
@@ -301,6 +309,8 @@ export const smbListenerCheck: Record<Locale, ListenerCheck> = {
   },
   eo: {
     port: "Atendata SMB-pordo",
+    encryptedLocal:
+      "Raportiĝis loka aŭskultado kun deviga ĉifrado. Ĝi ne kongruas kun ĉi tiu ŝablono.",
     encrypted:
       "Raportiĝis ĉifrita aŭskultado en la loka reto anstataŭ la atendata loka adreso {address}.",
     policy:

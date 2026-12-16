@@ -139,31 +139,54 @@ func (c *smbSetupCredential) heldValue() (string, string, error) {
 	return decodeSMBLocalCredential(raw)
 }
 
-// snapshot uses the setup witness itself rather than reopening the source or
-// credential by path. Its caller still needs explicit saved-selection
-// admission before installing a listener.
-func (c *nativeSMBSetupCustody) snapshot(ctx context.Context) ([]SMBDirectoryMember, string, string, error) {
+func (c *nativeSMBSetupCustody) heldAccounts() ([]NativeSMBSavedAccount, error) {
+	accounts := make([]NativeSMBSavedAccount, 0, len(c.readers)+1)
+	seen := make(map[string]bool, len(c.readers)+1)
+	bad := fail("smb_setup_custody_unavailable")
+	add := func(credential *smbSetupCredential) bool {
+		u, p, err := credential.heldValue()
+		if err != nil || seen[u] {
+			return false
+		}
+		accounts = append(accounts, NativeSMBSavedAccount{u, p})
+		seen[u] = true
+		return true
+	}
+	if !add(c.credential) {
+		return nil, bad
+	}
+	for _, reader := range c.readers {
+		if !add(reader) {
+			clear(accounts)
+			return nil, bad
+		}
+	}
+	return accounts, nil
+}
+
+// snapshot uses only held media and credential witnesses. The caller must
+// already own explicit, current saved-selection admission before startup.
+func (c *nativeSMBSetupCustody) snapshot(ctx context.Context) ([]SMBDirectoryMember, []NativeSMBSavedAccount, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	bad := func() ([]SMBDirectoryMember, string, string, error) {
-		return nil, "", "", fail("smb_setup_custody_unavailable")
-	}
+	bad := fail("smb_setup_custody_unavailable")
 	if ctx == nil || ctx.Err() != nil || !c.currentLocked() {
-		return bad()
+		return nil, nil, bad
 	}
 	id, err := dlnaMountID(c.media)
 	if err != nil || id == 0 {
-		return bad()
+		return nil, nil, bad
 	}
 	access := heldSMBDirectory{ctx, c.media, id}
 	entries, err := readSMBDirectoryEntries(access.directory, access.stat, access.read, smbSetupMediaMarker)
 	if err != nil {
-		return bad()
+		return nil, nil, bad
 	}
-	user, secret, err := c.credential.heldValue()
+	accounts, err := c.heldAccounts()
 	if err != nil || ctx.Err() != nil || !c.currentLocked() {
 		clearSMBDirectoryEntries(entries)
-		return bad()
+		clear(accounts)
+		return nil, nil, bad
 	}
-	return entries, user, secret, nil
+	return entries, accounts, nil
 }

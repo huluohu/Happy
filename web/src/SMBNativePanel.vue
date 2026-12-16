@@ -8,6 +8,7 @@ import {
 import type { Locale } from "./preferences";
 import {
   smbNativeCopy,
+  smbLocalEncryptedScope,
   smbAfterPause,
   smbPauseReviewRequired,
   smbNativeRecovery,
@@ -495,6 +496,7 @@ const compared = ref<
   | "shares"
   | "dedicated"
   | "encrypted"
+  | "encryptedLocal"
   | "policy"
 >();
 const listenerCopy = computed(() => smbListenerCheck[props.locale]);
@@ -536,7 +538,10 @@ const verifyListener = computed(() => {
     )
       return;
     if (!status.enabled || !status.listening) compared.value = "offline";
-    else if (status.encryptionRequired) compared.value = "encrypted";
+    else if (status.encryptionRequired)
+      compared.value = status.address?.startsWith("127.0.0.1:")
+        ? "encryptedLocal"
+        : "encrypted";
     else if (status.address !== "127.0.0.1:" + entry.port)
       compared.value = "address";
     else if (status.additionalShares?.length || status.writableWorkspace)
@@ -1401,7 +1406,15 @@ async function act(mode: "review" | "confirm" | "receipt") {
       <p v-for="name in current.additionalShares" :key="name">
         <bdi class="technical-wrap">{{ current.address }} / {{ name }}</bdi>
       </p>
-      <p>{{ current.encryptionRequired ? copy[8] : copy[5] }}</p>
+      <p>
+        {{
+          current.encryptionRequired
+            ? current.address?.startsWith("127.0.0.1:")
+              ? smbLocalEncryptedScope[locale]
+              : copy[8]
+            : copy[5]
+        }}
+      </p>
       <div v-if="current.writableWorkspace" data-testid="native-smb-workspace">
         <bdi class="technical-wrap"
           >{{ current.address }} / {{ current.writableWorkspace }}</bdi

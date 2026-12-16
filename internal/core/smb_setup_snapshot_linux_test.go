@@ -134,19 +134,20 @@ func TestNativeSMBSetupHeldSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	got, user, secret, err := c.snapshot(context.Background())
-	if err != nil || user != "fixture-owner" || secret == "" || len(got) != 1 || got[0].Path != "/fixture-held-snapshot.txt" || string(got[0].Data) != "owned snapshot bytes" {
+	got, accounts, err := c.snapshot(context.Background())
+	if err != nil || len(accounts) != 1 || accounts[0].Username != "fixture-owner" || accounts[0].Password == "" || len(got) != 1 || got[0].Path != "/fixture-held-snapshot.txt" || string(got[0].Data) != "owned snapshot bytes" {
 		t.Fatal("original pinned inputs not preserved", err)
 	}
 	clearSMBDirectoryEntries(got)
+	clear(accounts)
 	if err := os.WriteFile(key, []byte(`{"username":"fixture-owner","password":"changed-32-character-credential-not-real"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if user, secret, err := c.credential.heldValue(); err == nil || user != "" || secret != "" {
 		t.Fatal("changed bytes on original credential descriptor were accepted")
 	}
-	got, user, secret, err = c.snapshot(context.Background())
-	if err == nil || got != nil || user != "" || secret != "" {
+	got, accounts, err = c.snapshot(context.Background())
+	if err == nil || got != nil || accounts != nil {
 		t.Fatal("retired setup custody escaped into a snapshot")
 	}
 }
