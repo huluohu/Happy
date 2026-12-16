@@ -469,6 +469,38 @@ func smbProfileRegistration(s *smb.Server, admission *core.NativeSMBAdmission) f
 }
 
 func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []localSMBReader, extras []localSMBExtraShare, user, password string, port int, lan *core.NativeSMBPrivateLAN, workspace *localSMBWorkspace, admission *core.NativeSMBAdmission, dedicated bool) (*localSMBRuntime, error) {
+	return startProfileSMBWithGate(ctx, f, readers, extras, user, password, port, lan, workspace, admission, dedicated, nil)
+}
+
+type smbSavedStartup interface {
+	Port() int
+	Current() bool
+	Close()
+	Snapshot(context.Context) ([]core.SMBDirectoryMember, string, string, int, error)
+}
+
+type smbLoopbackGate struct {
+	refresh, current func() bool
+}
+type smbSavedListener struct {
+	net.Listener
+	gate *smbLoopbackGate
+}
+
+func (l *smbSavedListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	if !l.gate.current() {
+		c.Close()
+		l.Listener.Close()
+		return nil, net.ErrClosed
+	}
+	return c, nil
+}
+
+func startProfileSMBWithGate(ctx context.Context, f filesystem.Filesystem, readers []localSMBReader, extras []localSMBExtraShare, user, password string, port int, lan *core.NativeSMBPrivateLAN, workspace *localSMBWorkspace, admission *core.NativeSMBAdmission, dedicated bool, gate *smbLoopbackGate) (*localSMBRuntime, error) {
 	if dedicated && admission == nil {
 		return nil, errors.New("smb_native_profile_invalid")
 	}
@@ -590,10 +622,24 @@ func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []loc
 		workspaceName = workspace.name
 	}
 	address := net.JoinHostPort(local.String(), strconv.Itoa(port))
+	if gate != nil && (lan != nil || !gate.refresh() || ctx.Err() != nil) {
+		s.Close()
+		return nil, errors.New("smb_saved_start_unavailable")
+	}
 	l, e := net.Listen("tcp4", address)
 	if e != nil {
 		s.Close()
 		return nil, errors.New("smb_local_listen_failed")
+	}
+	if gate != nil {
+		// Once the socket exists, never wait for filesystem I/O. The
+		// pre-bind proof must still be fresh before admitting any client.
+		if !gate.current() || ctx.Err() != nil {
+			l.Close()
+			s.Close()
+			return nil, errors.New("smb_saved_start_unavailable")
+		}
+		l = &smbSavedListener{Listener: l, gate: gate}
 	}
 	if lan != nil {
 		l = &smbPrivateListener{Listener: l, local: local, peer: peer}

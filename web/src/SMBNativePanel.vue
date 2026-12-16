@@ -31,6 +31,10 @@ import {
 } from "./smb-native-setup";
 import { messages } from "./locales";
 import {
+  smbFirstSaveCopy,
+  useNativeSMBFirstSave,
+} from "./smb-native-first-save";
+import {
   readNativeSMBStatus,
   readNativeSMBDataAccess,
   reviewNativeSMBDataAccess,
@@ -50,6 +54,26 @@ const props = defineProps<{
 const eligible = computed(
   () => props.active && !!props.owner && !!props.session,
 );
+const {
+  view: firstView,
+  approval: firstApproval,
+  pending: firstPending,
+  outcome: firstOutcome,
+  canReview: canReviewFirst,
+  read: readFirst,
+  review: reviewFirst,
+  confirm: confirmFirst,
+  reset: resetFirst,
+  hide: hideFirst,
+} = useNativeSMBFirstSave(
+  () => ({ owner: props.owner, session: props.session }),
+  () => eligible.value && !!secureOrigin() && !isHidden(),
+);
+const firstCopy = computed(() => smbFirstSaveCopy[props.locale]);
+const bindConfirmFirst = computed(() => {
+  const reviewed = firstApproval.value;
+  return () => reviewed && confirmFirst(reviewed);
+});
 const copy = computed(() => smbNativeCopy[props.locale]);
 const recovery = computed(() => smbNativeRecovery[props.locale]);
 const common = computed(() => messages[props.locale]);
@@ -332,6 +356,7 @@ function confirmPin(entry: PinEntry) {
 }
 function checkObservation() {
   if (isHidden()) {
+    hideFirst();
     setup.value = undefined;
     editExpected("");
     editMigration("");
@@ -348,6 +373,7 @@ function checkObservation() {
     expireObservation();
 }
 function reset() {
+  resetFirst();
   editExpected("");
   editMigration("");
   setup.value = undefined;
@@ -1001,6 +1027,57 @@ async function act(mode: "review" | "confirm" | "receipt") {
     >
       {{ expired || showRecoveryGuide ? recovery.recheck : copy[1] }}
     </button>
+    <details v-if="secureOrigin() && firstView !== null && !setup && !dialog">
+      <summary>{{ firstCopy.title }}</summary>
+      <button
+        type="button"
+        data-testid="native-smb-first-read"
+        :disabled="firstPending"
+        @click="readFirst"
+      >
+        {{ firstCopy.read }}
+      </button>
+      <p v-if="firstView" data-testid="native-smb-first-port">
+        {{ firstCopy.port }} {{ firstView.port }}
+      </p>
+      <p v-if="firstView?.state === 'ready'">{{ firstCopy.ready }}</p>
+      <p v-if="firstView?.state === 'blocked'" role="status">
+        {{ firstCopy.blocked }}
+      </p>
+      <p
+        v-if="firstView?.state === 'saved' && firstOutcome !== 'confirmed'"
+        role="status"
+        data-testid="native-smb-first-saved"
+      >
+        {{ firstCopy.saved }}
+      </p>
+      <button
+        v-if="canReviewFirst"
+        type="button"
+        data-testid="native-smb-first-review"
+        @click="reviewFirst"
+      >
+        {{ firstCopy.review }}
+      </button>
+      <button
+        v-if="firstApproval"
+        type="button"
+        data-testid="native-smb-first-confirm"
+        :disabled="firstPending"
+        v-on="{ click: bindConfirmFirst }"
+      >
+        {{ firstCopy.confirm }}
+      </button>
+      <p v-if="firstPending" role="status">{{ common.pending }}</p>
+      <p
+        v-if="firstOutcome"
+        role="status"
+        data-testid="native-smb-first-result"
+        :data-state="firstOutcome"
+      >
+        {{ firstCopy[firstOutcome] }}
+      </p>
+    </details>
     <details v-if="secureOrigin() && !setup && !dialog">
       <summary>{{ listenerCopy.title }}</summary>
       <p data-testid="native-smb-verify-limit">{{ listenerCopy.limit }}</p>

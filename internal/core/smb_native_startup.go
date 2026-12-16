@@ -35,6 +35,10 @@ func (s *NativeSMBStartup) Close() {
 }
 
 func OpenNativeSMBStartup(path, data, managementPort string) (NativeSMBProfile, *NativeSMBStartup, error) {
+	return openNativeSMBStartup(path, data, managementPort, siteOpen)
+}
+
+func openNativeSMBStartup(path, data, managementPort string, open func(*os.Root, string) (*os.File, error)) (NativeSMBProfile, *NativeSMBStartup, error) {
 	s := &NativeSMBStartup{path: path, data: data, managementPort: managementPort}
 	bad := func() (NativeSMBProfile, *NativeSMBStartup, error) {
 		s.Close()
@@ -49,7 +53,7 @@ func OpenNativeSMBStartup(path, data, managementPort string) (NativeSMBProfile, 
 		return bad()
 	}
 	name := filepath.Base(path)
-	s.file, e = siteOpen(s.parent, name)
+	s.file, e = open(s.parent, name)
 	if e != nil {
 		return bad()
 	}

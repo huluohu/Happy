@@ -98,6 +98,9 @@ func (s *Server) preAuthTimeout() time.Duration {
 func (s *Server) admit(c *conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
 	maxTotal, maxPre := s.maxConnections(), s.maxPreAuth()
 	if c.nc != nil {
 		c.src = sourceKey(c.nc.RemoteAddr())

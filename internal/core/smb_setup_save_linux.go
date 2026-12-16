@@ -1,0 +1,318 @@
+//go:build linux
+
+package core
+
+import (
+	"context"
+	"crypto/hmac"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const nativeSMBSetupFile = "smb-setup-selection.json"
+
+type nativeSMBSetupSelection struct {
+	Schema    int    `json:"schema"`
+	Selection string `json:"selection"`
+}
+
+type nativeSMBSetupPending struct {
+	review                                      NativeSMBSetupReview
+	actor, session, identityEpoch               string
+	authVersion, identityVersion, configVersion uint64
+}
+
+// NativeSMBSetup never starts a service. A saved selection is not startup authorization.
+type NativeSMBSetup struct {
+	mu       sync.Mutex
+	g        *Gateway
+	custody  *nativeSMBSetupCustody
+	app      *os.Root
+	appPath  string
+	appMount uint64
+	port     int
+	pending  *nativeSMBSetupPending
+}
+
+func OpenNativeSMBSetup(g *Gateway, path, pin, mediaPin, data, managementPort string) (*NativeSMBSetup, error) {
+	bad := fail("smb_setup_custody_unavailable")
+	if g == nil || os.Getuid() == 0 || os.Geteuid() != os.Getuid() || os.Getegid() != os.Getgid() {
+		return nil, bad
+	}
+	return openNativeSMBSetupRegistry(g, path, pin, mediaPin, data, managementPort)
+}
+
+func openNativeSMBSetupRegistry(g *Gateway, path, pin, mediaPin, data, managementPort string) (*NativeSMBSetup, error) {
+	bad := fail("smb_setup_custody_unavailable")
+	c, err := openNativeSMBSetupCustody(path, pin, mediaPin, data, managementPort)
+	if err != nil {
+		return nil, err
+	}
+	m := &NativeSMBSetup{g: g, custody: c, port: c.profile.Port}
+	reject := func() (*NativeSMBSetup, error) { m.Close(); return nil, bad }
+	m.appPath, err = filepath.EvalSymlinks(data)
+	if err != nil {
+		return reject()
+	}
+	m.app, err = openLocalPrivateInputRoot(m.appPath)
+	if err != nil {
+		return reject()
+	}
+	dir, err := siteOpen(m.app, ".")
+	if err != nil {
+		return reject()
+	}
+	defer dir.Close()
+	m.appMount, err = dlnaMountID(dir)
+	if err != nil || m.appMount == 0 || !m.current() {
+		return reject()
+	}
+	return m, nil
+}
+
+func (m *NativeSMBSetup) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.app != nil {
+		m.app.Close()
+		m.app = nil
+	}
+	if m.custody != nil {
+		m.custody.Close()
+		m.custody = nil
+	}
+	m.pending = nil
+}
+func (m *NativeSMBSetup) current() bool {
+	if m.app == nil || m.custody == nil || !m.custody.Current() {
+		return false
+	}
+	r, err := openLocalPrivateInputRoot(m.appPath)
+	if err != nil {
+		return false
+	}
+	defer r.Close()
+	old, e := m.app.Stat(".")
+	next, ne := r.Stat(".")
+	dir, de := siteOpen(r, ".")
+	if e != nil || ne != nil || de != nil || !os.SameFile(old, next) {
+		if dir != nil {
+			dir.Close()
+		}
+		return false
+	}
+	defer dir.Close()
+	got, ge := dlnaMountID(dir)
+	return ge == nil && got == m.appMount
+}
+
+func (m *NativeSMBSetup) owner(p Principal, write bool) error {
+	if e := m.g.authorizeLocked(p, write); e != nil {
+		return e
+	}
+	if m.g.state.Identity == nil || p.authority == nil || !p.authority.issued || p.Role != "owner" || p.Scoped {
+		return fail("forbidden")
+	}
+	return nil
+}
+func (m *NativeSMBSetup) view() NativeSMBSetupView {
+	out := NativeSMBSetupView{State: "blocked", Port: m.port}
+	if !m.current() {
+		return out
+	}
+	dir, err := siteOpen(m.app, ".")
+	if err != nil {
+		return out
+	}
+	defer dir.Close()
+	disk, ok := m.readSelection(dir)
+	defer clear(disk.key)
+	if !ok {
+		return out
+	}
+	if disk.empty() {
+		out.State = "ready"
+	} else if m.matchesSMBSavedSelection(disk) {
+		out.State, out.Revision = "saved", 1
+	}
+	return out
+}
+
+func (m *NativeSMBSetup) matchesSMBSavedSelection(disk smbSetupDiskState) bool {
+	if string(disk.enrollment) != smbSetupEnrollment || len(disk.key) != smbSetupAuthoritySize || disk.selection == nil {
+		return false
+	}
+	selection, err := m.custody.selectionV2(disk.key)
+	return err == nil && hmac.Equal(disk.selection, selection) && m.current()
+}
+func (m *NativeSMBSetup) SMBSetupView(p Principal) (NativeSMBSetupView, error) {
+	m.g.mu.Lock()
+	defer m.g.mu.Unlock()
+	if err := m.owner(p, false); err != nil {
+		return NativeSMBSetupView{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.view(), nil
+}
+func (m *NativeSMBSetup) SMBSetupReview(p Principal, rev int) (NativeSMBSetupReview, error) {
+	m.g.mu.Lock()
+	defer m.g.mu.Unlock()
+	if err := m.owner(p, true); err != nil {
+		return NativeSMBSetupReview{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rev != 0 || m.view().State != "ready" {
+		return NativeSMBSetupReview{}, fail("smb_setup_conflict")
+	}
+	review := NativeSMBSetupReview{ReviewID: NewID(), Port: m.port, Expires: m.g.now().UTC().Add(time.Minute)}
+	m.pending = &nativeSMBSetupPending{review, p.Actor, p.Session, p.IdentityEpoch, p.AuthVersion, m.g.state.Identity.Version(), m.g.state.Version}
+	return review, nil
+}
+func (m *NativeSMBSetup) SMBSetupConfirm(ctx context.Context, p Principal, rev int, id string) (NativeSMBSetupView, error) {
+	m.g.mu.Lock()
+	defer m.g.mu.Unlock()
+	if err := m.owner(p, true); err != nil {
+		return NativeSMBSetupView{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bad := func() (NativeSMBSetupView, error) { return NativeSMBSetupView{}, fail("smb_setup_conflict") }
+	r := m.pending
+	if r == nil || rev != 0 || r.review.ReviewID != id || r.actor != p.Actor || r.session != p.Session ||
+		r.identityEpoch != p.IdentityEpoch || r.authVersion != p.AuthVersion || r.identityVersion != m.g.state.Identity.Version() ||
+		r.configVersion != m.g.state.Version || !m.g.now().Before(r.review.Expires) {
+		return bad()
+	}
+	m.pending = nil
+	if m.view().State != "ready" {
+		return bad()
+	}
+	if e := m.publish(ctx, r.review.Expires, m.g.now, func() bool { return m.owner(p, true) == nil }); e != nil {
+		return NativeSMBSetupView{}, e
+	}
+	out := m.view()
+	if out.State != "saved" {
+		return NativeSMBSetupView{}, fail("smb_setup_unknown")
+	}
+	return out, nil
+}
+func (m *NativeSMBSetup) publish(ctx context.Context, expires time.Time, now func() time.Time, authorized func() bool) error {
+	bad := fail("smb_setup_conflict")
+	unknown := fail("smb_setup_unknown")
+	if ctx.Err() != nil || !m.current() {
+		return bad
+	}
+	dir, err := siteOpen(m.app, ".")
+	if err != nil {
+		return bad
+	}
+	defer dir.Close()
+	id, err := dlnaMountID(dir)
+	if err != nil || id != m.appMount {
+		return bad
+	}
+	state, ok := m.readSelection(dir)
+	clear(state.key)
+	if !ok || !state.empty() {
+		return bad
+	}
+	key := newSMBSetupAuthorityKey()
+	defer clear(key)
+	selection, err := m.custody.selectionV2(key)
+	if err != nil {
+		return bad
+	}
+	mark := []byte(smbSetupEnrollment)
+	parent := int(dir.Fd())
+	proc, err := os.Open("/proc/self/fd")
+	if err != nil {
+		return bad
+	}
+	defer proc.Close()
+	pfd := int(proc.Fd())
+	var fs unix.Statfs_t
+	if unix.Fstatfs(pfd, &fs) != nil || fs.Type != unix.PROC_SUPER_MAGIC {
+		return bad
+	}
+	type publication struct {
+		name         string
+		before, data []byte
+		file         *os.File
+		info         os.FileInfo
+		procName     string
+	}
+	stages := [...]publication{
+		{name: smbSetupEnrollmentFile, data: mark},
+		{name: smbSetupAuthorityFile, data: key},
+		{name: nativeSMBSetupFile, before: key, data: selection},
+	}
+	// Stage every payload before the first named write. An I/O failure
+	// after the enrollment link still leaves a permanent fail-closed mark.
+	for i := range stages {
+		s := &stages[i]
+		fd, err := unix.Openat(parent, ".", unix.O_TMPFILE|unix.O_RDWR|unix.O_CLOEXEC, 0600)
+		if err != nil {
+			return bad
+		}
+		s.file = os.NewFile(uintptr(fd), "smb-setup-staged")
+		defer s.file.Close()
+		n, err := s.file.Write(s.data)
+		if err != nil || n != len(s.data) || s.file.Sync() != nil {
+			return bad
+		}
+		s.info, err = s.file.Stat()
+		mount, mountErr := dlnaMountID(s.file)
+		if err != nil || mountErr != nil || mount != m.appMount {
+			return bad
+		}
+		uid, owned := localOwner(s.info)
+		if !owned || uid != uint64(os.Geteuid()) ||
+			!s.info.Mode().IsRegular() || s.info.Mode().Perm() != 0600 || !localDescriptorACL(s.file) {
+			return bad
+		}
+		s.procName = strconv.Itoa(fd)
+	}
+	for i, s := range stages {
+		noWrite := bad
+		var expectedMarker []byte
+		if i != 0 {
+			noWrite = unknown
+			expectedMarker = mark
+		}
+		state, ok := m.readSelection(dir)
+		match := state.matches(expectedMarker, s.before, nil)
+		clear(state.key)
+		var named, staged unix.Stat_t
+		if !ok || !match || unix.Fstat(int(s.file.Fd()), &staged) != nil || staged.Nlink != 0 ||
+			unix.Fstatat(pfd, s.procName, &named, 0) != nil || named.Dev != staged.Dev || named.Ino != staged.Ino {
+			return noWrite
+		}
+		// Recheck live admission after custody and disk I/O, at each
+		// visibility boundary, including the final selection link.
+		if !m.current() || !authorized() || !now().Before(expires) || ctx.Err() != nil {
+			return noWrite
+		}
+		if err = unix.Linkat(pfd, s.procName, parent, s.name, unix.AT_SYMLINK_FOLLOW); err != nil {
+			if errors.Is(err, unix.EEXIST) {
+				return noWrite
+			}
+			return unknown
+		}
+		if dir.Sync() != nil {
+			return unknown
+		}
+		namedFile, err := m.app.Lstat(s.name)
+		if err != nil || !os.SameFile(s.info, namedFile) {
+			return unknown
+		}
+	}
+	return nil
+}

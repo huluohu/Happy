@@ -115,6 +115,24 @@ func nativeSMBPinArgsValid(args []string, profile, pin string) bool {
 	return pins == 1 && paths == 1 && profile != "" && len(pin) == 64
 }
 
+func savedSMBPortReservations(port int, management, challenge string) ([]int, error) {
+	_, raw, err := net.SplitHostPort(management)
+	m, e := strconv.Atoi(raw)
+	if err != nil || e != nil || m < 1 || m > 65535 || port < 1024 || port > 65535 || m == port {
+		return nil, fmt.Errorf("smb_saved_port_conflict")
+	}
+	reserved := []int{m, port}
+	if challenge != "" {
+		_, raw, err = net.SplitHostPort(challenge)
+		p, e := strconv.Atoi(raw)
+		if err != nil || e != nil || p < 1 || p > 65535 || p == port {
+			return nil, fmt.Errorf("acme_native_auto_requires_explicit_recovery_policy")
+		}
+		reserved = append(reserved, p)
+	}
+	return reserved, nil
+}
+
 func run() error {
 	if len(os.Args) > 1 && os.Args[1] == folderInspectCommand {
 		return runFolderEnrollmentInspect(os.Args[2:], os.Stdout)
@@ -545,6 +563,11 @@ func run() error {
 	ordinaryFRPProfile := flag.String("frp-ordinary-profile", "", "owner-private Linux profile for separate ordinary TCP FRP children on one local relay")
 	smbNativeProfile := flag.String("smb-native-profile", "", "owner-private profile for native localhost-only signed read-only SMB")
 	smbNativePin := flag.String("smb-native-profile-sha256", "", "optional lowercase SHA256 of the reviewed native SMB profile bytes")
+	smbSavedStart := flag.Bool("smb-start-saved", false, "explicitly start only the saved native SMB read-only share; never start on save or use a legacy fallback")
+	var smbSetupProfile, smbSetupPin, smbSetupMediaPin localAIPathFlag
+	flag.Var(&smbSetupProfile, "smb-setup-profile", "explicit private host profile for owner HTTPS review and save only; no SMB listener")
+	flag.Var(&smbSetupPin, "smb-setup-profile-sha256", "required SHA256 of the exact SMB setup profile")
+	flag.Var(&smbSetupMediaPin, "smb-setup-media-id-sha256", "SHA256 of the preprovisioned owner-private 32-byte .happy-smb-media-id on the dedicated share mount")
 	mcpExternalTool := flag.String("mcp-external-approved-tool", "", "one explicitly enrolled zero-argument tool for HTTPS external MCP, optional")
 	mcpExternalInput := flag.String("mcp-external-input", "", "opt-in owner-private external MCP connection for native HTTPS management")
 	davFilesCollection := flag.String("files-dav-collection", "", "opt-in fixed loopback HTTPS WebDAV collection for enrolled native Files")
@@ -793,7 +816,14 @@ func run() error {
 	if tlsRequested && identityRequested {
 		return fmt.Errorf("management_tls_lifecycle_conflict")
 	}
-	inspectionRequested, inspectionConflict, rcloneRequested := false, acmeStartup.frontend != "" || tlsRequested || terminalRequested || cloudflaredRequested || dockerRequested || davRequested || mcpExternalRequested || mcpExternalToolRequested || smbNativeRequested || frpNativeRequested || ordinaryFRPRequested, false
+	smbSetupRequested := *smbSavedStart || smbSetupProfile.count != 0 || smbSetupPin.count != 0 || smbSetupMediaPin.count != 0
+	if smbSetupRequested && (smbSetupProfile.count != 1 || smbSetupPin.count != 1 || smbSetupMediaPin.count != 1 ||
+		smbSetupProfile.value == "" || smbSetupPin.value == "" || smbSetupMediaPin.value == "" || runtime.GOOS != "linux" || smbNativeRequested || identityRequested ||
+		flag.NArg() != 0 || *managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested ||
+		*containerBind != "" || *managementNetwork != "" || !validManagementAddress(*listen)) {
+		return fmt.Errorf("smb_setup_unavailable")
+	}
+	inspectionRequested, inspectionConflict, rcloneRequested := false, acmeStartup.frontend != "" || tlsRequested || terminalRequested || cloudflaredRequested || dockerRequested || davRequested || mcpExternalRequested || mcpExternalToolRequested || smbNativeRequested || smbSetupRequested || frpNativeRequested || ordinaryFRPRequested, false
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "recovery-inspect":
@@ -860,6 +890,8 @@ func run() error {
 	}
 	var smbProfile core.NativeSMBProfile
 	var smbStartup *core.NativeSMBStartup
+	var smbSaved smbSavedStartup
+	smbListenerPort := 0
 	if smbNativeRequested {
 		if *smbNativeProfile == "" || identityRequested || flag.NArg() != 0 || *managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested || !validManagementAddress(*listen) {
 			return fmt.Errorf("smb_native_profile_invalid")
@@ -874,7 +906,34 @@ func run() error {
 			return fmt.Errorf("smb_native_profile_invalid")
 		}
 		smbProfile, smbStartup = selected, approval
+		smbListenerPort = smbProfile.Port
 		defer smbStartup.Close()
+	}
+	var savedNonFRPPorts []int
+	if *smbSavedStart {
+		_, managementPort, _ := net.SplitHostPort(*listen)
+		var err error
+		smbSaved, err = prepareNativeSMBSavedStart(smbSetupProfile.value, smbSetupPin.value, smbSetupMediaPin.value, *data, managementPort)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if smbSaved != nil {
+				smbSaved.Close()
+			}
+		}()
+		smbListenerPort = smbSaved.Port()
+		challenge := ""
+		if acmeAutoRequested {
+			challenge = acmeStartup.http01
+		}
+		savedNonFRPPorts, err = savedSMBPortReservations(smbListenerPort, *listen, challenge)
+		if err != nil {
+			return err
+		}
+		if err = validateSavedSMBNamedPortReservation(*data, savedNonFRPPorts[0], smbListenerPort); err != nil {
+			return err
+		}
 	}
 	if ordinaryFRPRequested && (runtime.GOOS != "linux" || *ordinaryFRPProfile == "" || frpNativeRequested || identityRequested || flag.NArg() != 0 ||
 		*managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested || *containerBind != "" || *managementNetwork != "" || !validManagementAddress(*listen)) {
@@ -892,10 +951,17 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		if smbNativeRequested && (profile.ControlPort == smbProfile.Port || profile.RelayPort == smbProfile.Port || profile.TargetPort == smbProfile.Port) {
+		if smbListenerPort != 0 && (profile.ControlPort == smbListenerPort || profile.RelayPort == smbListenerPort || profile.TargetPort == smbListenerPort) {
 			return fmt.Errorf("frp_native_local_profile_invalid")
 		}
 		frpNativeProfile = profile
+	}
+	// A stopped ordinary FRP worker still holds its approved port claims.
+	// Verify those claims before binding any listener in saved SMB mode.
+	if *smbSavedStart && ordinaryFRPRequested {
+		if err := validateSavedSMBOrdinaryPortReservation(*ordinaryFRPProfile, savedNonFRPPorts); err != nil {
+			return err
+		}
 	}
 	var davWriterRegistry *core.NativeDAVRegistry
 	var davRegistry *core.NativeDAVRegistry
@@ -1382,6 +1448,26 @@ func run() error {
 		}
 		g.ConfigureManagedTLSSender(*data)
 	}
+	if smbSetupRequested {
+		if managementTLS == nil || g.AuthenticationMode() != "local-account" || admission != nil ||
+			!mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
+			return fmt.Errorf("smb_setup_unavailable")
+		}
+		_, port, _ := net.SplitHostPort(*listen)
+		var closeSetup func()
+		var err error
+		if *smbSavedStart {
+			prepared := smbSaved
+			smbSaved = nil // the start-only runtime owns this lease now
+			closeSetup, err = configureNativeSMBSavedStart(ctx, h, g, prepared)
+		} else {
+			closeSetup, err = configureNativeSMBSetup(h, g, smbSetupProfile.value, smbSetupPin.value, smbSetupMediaPin.value, *data, port)
+		}
+		if err != nil {
+			return err
+		}
+		defer closeSetup()
+	}
 	if smbNativeRequested {
 		if managementTLS == nil || g.AuthenticationMode() != "local-account" || !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
 			return fmt.Errorf("smb_native_requires_enrolled_https")
@@ -1421,8 +1507,8 @@ func run() error {
 		_, textPort, _ := net.SplitHostPort(l.Addr().String())
 		port, _ := strconv.Atoi(textPort)
 		named := frpNamedStartupOptions{enabled: admission == nil && mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork)}
-		if smbNativeRequested {
-			named.reserved = append(named.reserved, smbProfile.Port)
+		if smbListenerPort != 0 {
+			named.reserved = append(named.reserved, smbListenerPort)
 		}
 		if frpNativeRequested {
 			named.reserved = append(named.reserved, frpNativeProfile.ControlPort, frpNativeProfile.RelayPort, frpNativeProfile.TargetPort)

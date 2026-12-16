@@ -75,6 +75,15 @@ func (f *ownedTCPFiles) OpenFile(path string) (filesystem.File, error) {
 }
 
 func TestSMBDedicatedTwoTCPAfterPause(t *testing.T) {
+	testSMBOwnedTCP(t, true)
+}
+
+func TestSMBSharedTCPClientLogoff(t *testing.T) {
+	testSMBOwnedTCP(t, false)
+}
+
+func testSMBOwnedTCP(t *testing.T, dedicated bool) {
+	t.Helper()
 	wheels := os.Getenv("HAPPY_OWNED_SMB_WHEELS")
 	if wheels == "" {
 		t.Skip("set HAPPY_OWNED_SMB_WHEELS to the absolute directory of the two pinned offline client wheels")
@@ -90,13 +99,17 @@ func TestSMBDedicatedTwoTCPAfterPause(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := NewDedicatedLocalServer()
-	s.RequireSigning, s.EncryptData = true, true
-	s.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	s.SetName("OWNED")
-	s.AddUser("fixture-a", "owned-a-only")
-	s.AddUser("fixture-b", "owned-b-only")
-	if err := s.Share("owned", files, AllowUsers("fixture-a", "fixture-b"), WriteUsers("fixture-a", "fixture-b")); err != nil {
+	newServer := New
+	if dedicated {
+		newServer = NewDedicatedLocalServer
+	}
+	server := newServer()
+	server.RequireSigning, server.EncryptData = true, true
+	server.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	server.SetName("OWNED")
+	server.AddUser("fixture-a", "owned-a-only")
+	server.AddUser("fixture-b", "owned-b-only")
+	if err := server.Share("owned", files, AllowUsers("fixture-a", "fixture-b"), WriteUsers("fixture-a", "fixture-b")); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -105,9 +118,9 @@ func TestSMBDedicatedTwoTCPAfterPause(t *testing.T) {
 	}
 	ln := &ownedTCPListener{Listener: raw}
 	exit := make(chan error, 1)
-	go func() { exit <- s.Serve(ln) }()
+	go func() { exit <- server.Serve(ln) }()
 	defer func() {
-		if err := s.Close(); err != nil {
+		if err := server.Close(); err != nil {
 			t.Error(err)
 		}
 		select {
@@ -121,7 +134,7 @@ func TestSMBDedicatedTwoTCPAfterPause(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-B", "-c", ownedTCPClient, wheels, strconv.Itoa(raw.Addr().(*net.TCPAddr).Port), "true")
+	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-B", "-c", ownedTCPClient, wheels, strconv.Itoa(raw.Addr().(*net.TCPAddr).Port), strconv.FormatBool(dedicated))
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
@@ -154,6 +167,64 @@ func TestSMBDedicatedTwoTCPAfterPause(t *testing.T) {
 			}
 		}
 	}
+	if !dedicated {
+		var owner *conn
+		var originalB *session
+		for stage := range 2 {
+			if !scan.Scan() {
+				t.Fatalf("client ended before shared stage %d: %v", stage, scan.Err())
+			}
+			var seen [3]uint64
+			if json.Unmarshal(scan.Bytes(), &seen) != nil || seen[0] == 0 || seen[1] == 0 || seen[2] == 0 ||
+				seen[0] == seen[1] || seen[0] == seen[2] || seen[1] == seen[2] {
+				t.Fatal("invalid shared session handoff")
+			}
+			server.mu.Lock()
+			var active *conn
+			for c := range server.conns {
+				if c.nc == ln.first.Load() {
+					active = c
+				}
+			}
+			var a1, a2, b *session
+			if active != nil {
+				active.mu.Lock()
+				a1, a2, b = active.sessions[seen[0]], active.sessions[seen[1]], active.sessions[seen[2]]
+				active.mu.Unlock()
+			}
+			server.mu.Unlock()
+			if ln.n.Load() != 1 || active == nil || b == nil {
+				t.Fatal("expected the one original shared transport and live B session")
+			}
+			if stage == 0 {
+				owner, originalB, ids = active, b, seen
+				if a1 == nil || a2 == nil {
+					t.Fatal("both A sessions must start on B's transport")
+				}
+				counts([3]int32{1, 1, 1}, [3]int32{})
+			} else {
+				if active != owner || b != originalB || ids != seen || a1 != nil || a2 != nil {
+					t.Fatal("client LOGOFF must remove both A sessions without replacing B")
+				}
+				counts([3]int32{1, 1, 2}, [3]int32{1, 1, 0})
+			}
+			if _, err := io.WriteString(in, "continue\n"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !scan.Scan() || scan.Text() != "finished" || scan.Scan() || scan.Err() != nil {
+			t.Fatal("shared client completion missing or invalid")
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		if ctx.Err() != nil || ln.n.Load() != 1 {
+			t.Fatal("unexpected reconnect or deadline")
+		}
+		counts([3]int32{1, 1, 3}, [3]int32{1, 1, 1})
+		t.Log("one encrypted SMB3.1.1 TCP: A's ordinary client LOGOFF released both original sessions and backend files; B read/wrote on its original handle; a fresh A session authenticated independently of the ended sessions")
+		return
+	}
 	expected := [][3]int32{{1, 1, 1}, {1, 1, 2}, {1, 1, 3}, {1, 1, 4}}
 	for stage, want := range expected {
 		if !scan.Scan() {
@@ -175,15 +246,15 @@ func TestSMBDedicatedTwoTCPAfterPause(t *testing.T) {
 			t.Fatalf("dedicated-transport identity mismatch at %d", stage)
 		}
 		if stage == 0 {
-			if _, err := s.LocalAccountRetirementStatus("fixture-a"); err != ErrLocalRetirementUnavailable {
+			if _, err := server.LocalAccountRetirementStatus("fixture-a"); err != ErrLocalRetirementUnavailable {
 				t.Fatal("unexpected prior receipt", err)
 			}
-			paused, e := s.FreezeLocalAccountData("fixture-a")
+			paused, e := server.FreezeLocalAccountData("fixture-a")
 			if paused != LocalDataFreezePending || e != nil {
 				t.Fatal("missing pause submission", paused, e)
 			}
 			for {
-				current, e := s.LocalAccountDataFreezeStatus("fixture-a")
+				current, e := server.LocalAccountDataFreezeStatus("fixture-a")
 				if e != nil || (current != LocalDataFreezePending && current != LocalDataFreezeSettled) {
 					t.Fatal("pause receipt", current, e)
 				}
@@ -197,21 +268,21 @@ func TestSMBDedicatedTwoTCPAfterPause(t *testing.T) {
 				}
 			}
 			counts(want, [3]int32{1, 1, 0})
-			if _, e := s.RetireLocalAccount("fixture-a"); e != ErrLocalRetirementUnavailable {
+			if _, e := server.RetireLocalAccount("fixture-a"); e != ErrLocalRetirementUnavailable {
 				t.Fatal("ordinary path upgraded an access-only decision", e)
 			}
-			if _, e := s.LocalAccountRetirementStatus("fixture-a"); e != ErrLocalRetirementUnavailable {
+			if _, e := server.LocalAccountRetirementStatus("fixture-a"); e != ErrLocalRetirementUnavailable {
 				t.Fatal("access-only decision reported as hard disconnect", e)
 			}
 			t.Log("pause settled without a hard retirement; A files closed, B file retained")
 		}
 		if stage == 1 {
-			st, err := s.RetireFrozenDedicatedAccount("fixture-a")
+			st, err := server.RetireFrozenDedicatedAccount("fixture-a")
 			if st != LocalAccountRetirementPending || err != nil {
 				t.Fatal("hard retirement", st, err)
 			}
 			for {
-				current, e := s.LocalAccountRetirementStatus("fixture-a")
+				current, e := server.LocalAccountRetirementStatus("fixture-a")
 				if e != nil {
 					t.Fatal("receipt", e)
 				}
@@ -227,7 +298,7 @@ func TestSMBDedicatedTwoTCPAfterPause(t *testing.T) {
 				case <-time.After(10 * time.Millisecond):
 				}
 			}
-			if old, e := s.LocalAccountDataFreezeStatus("fixture-a"); old != LocalDataFreezeSettled || e != nil {
+			if old, e := server.LocalAccountDataFreezeStatus("fixture-a"); old != LocalDataFreezeSettled || e != nil {
 				t.Fatal("wrong receipt")
 			}
 			counts(want, [3]int32{1, 1, 0})

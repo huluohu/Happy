@@ -48,6 +48,18 @@ func ReadSMBDirectorySnapshot(source, credential string) ([]SMBDirectoryMember, 
 		return bad()
 	}
 	defer root.Close()
+	entries, err := readSMBDirectoryEntries(root.Open, root.Lstat, func(name string, limit int, _ os.FileInfo) ([]byte, error) {
+		return localRead(root, name, limit)
+	}, "")
+	if err != nil {
+		return bad()
+	}
+	return entries, username, password, nil
+}
+
+// Keep the original bounded directory semantics. The caller chooses whether
+// path resolution is legacy private-rooted or pinned to a held Linux mount.
+func readSMBDirectoryEntries(open func(string) (*os.File, error), lstat func(string) (os.FileInfo, error), read func(string, int, os.FileInfo) ([]byte, error), reservedRootName string) ([]SMBDirectoryMember, error) {
 	entries := []SMBDirectoryMember{}
 	used := 0
 	scanned := 0
@@ -58,7 +70,7 @@ func ReadSMBDirectorySnapshot(source, credential string) ([]SMBDirectoryMember, 
 		if depth > smbDirectoryMaxDepth {
 			return failScan
 		}
-		f, e := root.Open(dir)
+		f, e := open(dir)
 		if e != nil {
 			return failScan
 		}
@@ -84,11 +96,16 @@ func ReadSMBDirectorySnapshot(source, credential string) ([]SMBDirectoryMember, 
 			}
 			scanned++
 			name := child.Name()
+			if dir == "." && reservedRootName != "" && strings.EqualFold(name, reservedRootName) {
+				// The held-only setup caller has already verified the
+				// exact marker separately. It is never a share entry.
+				continue
+			}
 			rel := filepath.Join(dir, name)
 			if name == ".DS_Store" {
 				// Opaque Finder metadata is not part of the share. Never open
 				// it, follow aliases or relax the overall traversal limit.
-				info, err := root.Lstat(rel)
+				info, err := lstat(rel)
 				if err != nil || !info.Mode().IsRegular() || !singleLink(info) {
 					return failScan
 				}
@@ -108,7 +125,7 @@ func ReadSMBDirectorySnapshot(source, credential string) ([]SMBDirectoryMember, 
 				return failScan
 			}
 			checked[folded] = true
-			before, e := root.Lstat(rel)
+			before, e := lstat(rel)
 			if e != nil || before.Mode()&os.ModeSymlink != 0 {
 				return failScan
 			}
@@ -122,9 +139,10 @@ func ReadSMBDirectorySnapshot(source, credential string) ([]SMBDirectoryMember, 
 				if !before.Mode().IsRegular() || before.Size() > int64(capBytes) {
 					return failScan
 				}
-				raw, e := localRead(root, rel, capBytes)
-				after, found := root.Lstat(rel)
+				raw, e := read(rel, capBytes, before)
+				after, found := lstat(rel)
 				if e != nil || raw == nil || found != nil || !os.SameFile(before, after) || after.Size() != int64(len(raw)) || !after.ModTime().Equal(before.ModTime()) {
+					clear(raw)
 					return failScan
 				}
 				used += len(raw)
@@ -133,11 +151,18 @@ func ReadSMBDirectorySnapshot(source, credential string) ([]SMBDirectoryMember, 
 		}
 		return nil
 	}
-	top, err := root.Lstat(".")
+	top, err := lstat(".")
 	if err != nil || scan(".", "", 0, top) != nil || len(entries) == 0 {
-		return bad()
+		clearSMBDirectoryEntries(entries)
+		return nil, fail("smb_local_directory_unavailable")
 	}
-	return entries, username, password, nil
+	return entries, nil
+}
+
+func clearSMBDirectoryEntries(entries []SMBDirectoryMember) {
+	for _, entry := range entries {
+		clear(entry.Data)
+	}
 }
 
 // Allow only common Han and a one-to-one case-mapped subset of Latin-1

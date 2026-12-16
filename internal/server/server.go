@@ -45,6 +45,7 @@ type Server struct {
 	mcpBrowserOAuth         *mcpBrowserOAuthIntent
 	nativeSMBStatus         func() core.NativeSMBStatus
 	smbControl              *nativeSMBControl
+	nativeSMBSetup          *nativeSMBSetupRoutes
 	nativeFRPStatus         func() core.NativeFRPLocalStatus
 	frpPeerStatus           func() core.FRPPeerStatus
 	managedSTCP             http.HandlerFunc
@@ -207,6 +208,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == smbRetirePreview || r.URL.Path == smbRetireExecute || r.URL.Path == smbRetireReceipt || smbDataFreezePath(r.URL.Path) {
 		s.serveSMBRetirement(w, r)
+		return
+	}
+	if managedSMBSetupPathMatches(r.URL.Path) {
+		s.serveNativeSMBSetup(w, r)
 		return
 	}
 	if r.URL.Path == managedSMBStatusPath {

@@ -37,13 +37,19 @@ conn.connect(dialect=Dialects.SMB_3_1_1, timeout=4)
 assert conn.dialect == Dialects.SMB_3_1_1
 import time
 from smbprotocol.exceptions import SMBConnectionClosed
-other = Connection(uuid.uuid4(), host, port=int(sys.argv[2]), require_signing=True)
-other.connect(dialect=Dialects.SMB_3_1_1, timeout=4)
-assert other.dialect == Dialects.SMB_3_1_1
+dedicated = sys.argv[3] == "true"
+other = conn
+if dedicated:
+    other = Connection(uuid.uuid4(), host, port=int(sys.argv[2]), require_signing=True)
+    other.connect(dialect=Dialects.SMB_3_1_1, timeout=4)
+    assert other.dialect == Dialects.SMB_3_1_1
 transports = [conn.transport, conn.transport, other.transport]
-assert transports[0] is not transports[2]
 sockets = [tr._sock for tr in transports]
-assert sockets[0].getsockname() != sockets[2].getsockname()
+if dedicated:
+    assert transports[0] is not transports[2]
+    assert sockets[0].getsockname() != sockets[2].getsockname()
+else:
+    assert transports[0] is transports[2] and sockets[0] is sockets[2]
 sessions, handles, ids, original = [], [], [], []
 
 
@@ -105,12 +111,34 @@ def handoff():
 
 attach(conn, "a", "a1")
 attach(conn, "a", "a2")
-reject_login(conn, "b")
+if dedicated:
+    reject_login(conn, "b")
 attach(other, "b", "b")
 assert ids[0] != ids[1] and all(ids)
 for i in range(3):
     roundtrip(i, b"base")
 handoff()
+if not dedicated:
+    # Send ordinary client-initiated LOGOFF without prior CLOSE or TREE_DISCONNECT.
+    # No obsolete encrypted messages are sent after successful logoff.
+    for i in (0, 1):
+        unchanged(i)
+        sessions[i].disconnect(close=False, timeout=4)
+        assert ids[i] not in conn.session_table
+    roundtrip(2, b"keep")
+    handoff()
+    # LOGOFF ends a session, not the account's authorization.
+    new_a = Session(conn, username="fixture-a", password="owned-a-only",
+                    require_encryption=True, auth_protocol="ntlm")
+    new_a.connect()
+    assert new_a.session_id not in ids and new_a.encrypt_data
+    new_a.disconnect(close=False, timeout=4)
+    roundtrip(2, b"last")
+    handles[2].close()
+    sessions[2].disconnect()
+    conn.disconnect()
+    print("finished", flush=True)
+    sys.exit(0)
 unchanged(0)
 unchanged(1)
 roundtrip(2, b"live")
