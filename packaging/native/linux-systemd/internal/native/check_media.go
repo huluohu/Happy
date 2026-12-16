@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"strings"
 	"time"
 )
 
@@ -23,19 +24,42 @@ type pinnedMediaReader interface {
 	inspectPinnedMedia(context.Context, Release, Owner, string) (string, error)
 }
 type stoppedRegistration struct {
-	id  ObjectIdentity
-	pin string
+	directory ObjectIdentity
+	id        ObjectIdentity
+	pin       string
 }
 
 func readStoppedRegistration(c *ownedCustody, lease io.Closer) (stoppedRegistration, error) {
 	if err := checkRegistrationLease(c, lease); err != nil {
 		return stoppedRegistration{}, err
 	}
+	directory, err := c.fs.Stat(c.paths.Data)
+	if err != nil || directory.Kind != "directory" {
+		return stoppedRegistration{}, errUpgradeUserMediaUnavailable
+	}
+	names, err := c.fs.Names(c.paths.Data)
+	if err != nil {
+		return stoppedRegistration{}, errUpgradeUserMediaUnavailable
+	}
+	for _, name := range names {
+		// The product may leave a stage from interrupted enrollment.
+		// Even an exact copy of the final registration is not admissible.
+		if strings.HasPrefix(name, ".folders-enrollment-") {
+			return stoppedRegistration{}, errUpgradeUserMediaUnavailable
+		}
+	}
+	confirm := func(id ObjectIdentity, pin string) (stoppedRegistration, error) {
+		after, err := c.fs.Stat(c.paths.Data)
+		if err != nil || after != directory {
+			return stoppedRegistration{}, errUpgradeUserMediaUnavailable
+		}
+		return stoppedRegistration{directory, id, pin}, checkRegistrationLease(c, lease)
+	}
 	name := path.Join(c.paths.Data, upgradeFolderRegistration)
 	before, err := c.fs.Stat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		if _, again := c.fs.Stat(name); errors.Is(again, os.ErrNotExist) {
-			return stoppedRegistration{}, checkRegistrationLease(c, lease)
+			return confirm(ObjectIdentity{}, "")
 		}
 		return stoppedRegistration{}, errUpgradeUserMediaUnavailable
 	}
@@ -51,7 +75,7 @@ func readStoppedRegistration(c *ownedCustody, lease io.Closer) (stoppedRegistrat
 	if !upgradeAppOnlyFolder(raw) {
 		pin = digest(raw)
 	}
-	return stoppedRegistration{before, pin}, checkRegistrationLease(c, lease)
+	return confirm(before, pin)
 }
 
 // CheckEnrolledMedia never calls the manager to change state. The selected

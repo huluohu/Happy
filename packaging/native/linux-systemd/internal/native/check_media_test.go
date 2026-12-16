@@ -25,6 +25,8 @@ func (h *checkedMediaHost) inspectPinnedMedia(_ context.Context, r Release, o Ow
 	}
 	if h.calls == 2 {
 		switch h.mode {
+		case "late-stage":
+			putTest(h.t, h.fs, path.Join(ProductionPaths().Data, ".folders-enrollment-incomplete"), []byte(h.registration), 0600)
 		case "replace", "lock":
 			n := path.Join(ProductionPaths().Data, upgradeFolderRegistration)
 			b := []byte(h.registration)
@@ -54,7 +56,7 @@ func (h *checkedMediaHost) inspectPinnedMedia(_ context.Context, r Release, o Ow
 	return strings.Repeat("a", 64), nil
 }
 func TestCheckEnrolledMedia(t *testing.T) {
-	for _, mode := range []string{"stable", "absent", "app-only", "running", "replace", "lock", "boot", "mount", "account", "missing", "wrong", "read-only", "unavailable", "short"} {
+	for _, mode := range []string{"stable", "absent", "app-only", "running", "replace", "lock", "boot", "mount", "account", "missing", "wrong", "read-only", "unavailable", "short", "conflicting-stage", "late-stage", "stage-without-registration"} {
 		t.Run(mode, func(t *testing.T) {
 			base, _ := transitionFixture(t)
 			b := upgradeFolderRecord{"fs-" + strings.Repeat("1", 32), strings.Repeat("2", 64), strings.Repeat("3", 64)}
@@ -66,8 +68,11 @@ func TestCheckEnrolledMedia(t *testing.T) {
 			if mode != "app-only" {
 				reg = strings.TrimSuffix(reg, "}") + `,"largeMediaProfile":"mounted-media-v1","mediaRoot":"/private-fixture"}`
 			}
-			if mode != "absent" {
+			if mode != "absent" && mode != "stage-without-registration" {
 				putTest(t, base.fs, path.Join(ProductionPaths().Data, upgradeFolderRegistration), []byte(reg), 0600)
+			}
+			if mode == "conflicting-stage" || mode == "stage-without-registration" {
+				putTest(t, base.fs, path.Join(ProductionPaths().Data, ".folders-enrollment-incomplete"), []byte(reg), 0600)
 			}
 			if mode == "running" {
 				base.snap.Unit.MainPID = 77
@@ -96,6 +101,14 @@ func TestCheckEnrolledMedia(t *testing.T) {
 				if h.calls != 0 || result.Code != map[string]string{"absent": "not_enrolled", "app-only": "app_only", "running": "stopped_install_required"}[mode] {
 					t.Fatal(result, h.calls)
 				}
+			case "conflicting-stage", "stage-without-registration":
+				if h.calls != 0 || result.Code != "registration_unavailable" {
+					t.Fatal(result, h.calls)
+				}
+			case "late-stage":
+				if h.calls != 2 || result.Code != "observation_changed" {
+					t.Fatal(result, h.calls)
+				}
 			case "missing", "wrong", "read-only":
 				if result.Code != "media_unverified" {
 					t.Fatal(result)
@@ -103,6 +116,12 @@ func TestCheckEnrolledMedia(t *testing.T) {
 			default:
 				if h.calls != 2 {
 					t.Fatal("probe not reached", h.calls)
+				}
+			}
+			if strings.Contains(mode, "stage") {
+				raw, e := readBounded(base.fs, path.Join(ProductionPaths().Data, ".folders-enrollment-incomplete"), 4096)
+				if e != nil || string(raw) != reg {
+					t.Fatal("stage was not preserved", e)
 				}
 			}
 			after, e := snapshotRecords(gate, before.TransactionID)
