@@ -50,6 +50,38 @@ const t = (k: MessageKey) => messages[props.locale][k];
 const draft = reactive(stunDraft()),
   approval = reactive(new StunApproval());
 if (props.recovery) approval.restore(props.recovery);
+
+// This is only the present view's scope; it is never persisted in a receipt.
+function configurationScope(plan: Plan) {
+  return {
+    planId: plan.id,
+    key: approval.key,
+    session: props.state.sessionStamp,
+    owner: props.state.ownerStamp,
+    identity: props.state.identityVersion,
+  };
+}
+let configurationOrigin =
+  approval.submitted && approval.plan && !approval.plan.operation
+    ? configurationScope(approval.plan)
+    : undefined;
+function configurationOwned(plan: Plan) {
+  const origin = configurationOrigin;
+  return !!(
+    origin?.session &&
+    origin.owner &&
+    props.state.canWrite &&
+    approval.submitted &&
+    approval.plan?.id === plan.id &&
+    origin.planId === plan.id &&
+    origin.key === approval.key &&
+    origin.session === props.state.sessionStamp &&
+    origin.owner === props.state.ownerStamp &&
+    origin.identity === props.state.identityVersion &&
+    !plan.operation &&
+    plan.after.kind === "stun"
+  );
+}
 const busy = ref(false),
   reading = ref(false),
   error = ref(""),
@@ -196,6 +228,7 @@ let submittedHere =
 watch(
   owner,
   () => {
+    if (!owner.value) configurationOrigin = undefined;
     submittedHere = undefined;
     recentBinding.value = "";
   },
@@ -333,8 +366,12 @@ function sameRule(candidate: Spec | null, spec: Spec) {
 }
 // Generic configuration is an upsert: a new or copied route must still
 // be absent, and editing must retain the one exact original profile.
-function routeMatches(name: string, before: Spec | null) {
-  const matches = props.state.services.filter((row) => row.name === name);
+function routeMatches(
+  name: string,
+  before: Spec | null,
+  services = props.state.services,
+) {
+  const matches = services.filter((row) => row.name === name);
   return before
     ? matches.length === 1 && sameRule(matches[0]!, before)
     : matches.length === 0;
@@ -514,7 +551,21 @@ function matchesProbe(plan: Plan, j: Job) {
     j.version === plan.version
   );
 }
-function accept(j: Job) {
+function matchesConfiguration(plan: Plan, j: Job) {
+  return (
+    !plan.operation &&
+    !j.operation &&
+    plan.after.kind === "stun" &&
+    /^[0-9a-f]{48}$/.test(j.id) &&
+    j.planId === plan.id &&
+    j.service === plan.after.name &&
+    /^[0-9a-f]{64}$/.test(plan.digest) &&
+    j.digest === plan.digest &&
+    Number.isSafeInteger(plan.version) &&
+    j.version === plan.version + 1
+  );
+}
+function accept(j: Job, saved = props.state) {
   if (
     !approval.plan ||
     !j.id ||
@@ -570,8 +621,8 @@ function accept(j: Job) {
       // A later global revision can come from a different profile.
       // Use the exact saved profile and receipt, never a newer revision alone.
       const savedVersion =
-        props.state.version === j.version ||
-        (props.state.version > j.version &&
+        saved.version === j.version ||
+        (saved.version > j.version &&
           owner.value &&
           !!props.state.sessionStamp &&
           !!props.state.ownerStamp &&
@@ -581,7 +632,7 @@ function accept(j: Job) {
       const current =
         (props.state.version === plan.version &&
           routeMatches(reviewed.name, plan.before)) ||
-        (savedVersion && routeMatches(reviewed.name, reviewed));
+        (savedVersion && routeMatches(reviewed.name, reviewed, saved.services));
       if (current && formMatches(plan)) selected.value = snapshot(reviewed);
       else {
         notice.value = null;
@@ -625,12 +676,21 @@ async function execute() {
   if (probe) recentBinding.value = "";
   submittedHere = probe ? plan.id : undefined;
   approval.submitted = true;
+  if (!probe) configurationOrigin = configurationScope(plan);
   evidence();
+  // Even an incomplete same-plan dashboard row is a reason not to send
+  // again. It cannot authorize a receipt read or settle the save.
+  const observedConfiguration = () =>
+    !probe &&
+    observedJobs.value.some(
+      (job) => job.planId === plan.id && job.operation === plan.operation,
+    );
   try {
     const j = await authenticationTransaction(async () => {
       // Only a never-dispatched request can be released here. An
       // observed job belongs to receipt recovery, not a second execute.
-      if (!sameSubmission() || approval.jobId) return;
+      if (!sameSubmission() || approval.jobId || observedConfiguration())
+        return;
       const expires = Date.parse(plan.expires);
       const expired = !Number.isFinite(expires) || Date.now() >= expires;
       if (
@@ -663,7 +723,11 @@ async function execute() {
     // Both native execution routes reject an expired approval before
     // creating a job. Never release an already observed receipt or infer
     // expiry from a lost response, consumed approval or elapsed time.
-    if (code === "approval_expired" && approval.jobId) return;
+    if (
+      code === "approval_expired" &&
+      (approval.jobId || observedConfiguration())
+    )
+      return;
     // Existing jobs win before either pre-admission refusal. Capacity
     // additionally requires the transport's exact first-party 400 envelope.
     const capacity = code === "capacity" || code === "storage_limit";
@@ -841,6 +905,18 @@ async function check(job?: Job, stillRequested?: () => boolean) {
     l = lease(),
     session = props.state.sessionStamp,
     ownerStamp = props.state.ownerStamp;
+  const submittedPlan = approval.plan;
+  const configuration = !job && submittedPlan && !submittedPlan.operation;
+  if (
+    (job && job.operation !== "stun.binding") ||
+    (id &&
+      !job &&
+      (!submittedPlan ||
+        (configuration
+          ? !configurationOwned(submittedPlan)
+          : submittedPlan.operation !== "stun.binding")))
+  )
+    return;
   // A partial dashboard refresh can hide the original row while this
   // explicit read is in flight. Keep its identity, not a second history row.
   const issued =
@@ -886,6 +962,49 @@ async function check(job?: Job, stillRequested?: () => boolean) {
   approval.verifiedUnknown = null;
   error.value = "";
   try {
+    if (id && configuration && submittedPlan) {
+      // A generic save is never a Binding. Use the same read-only state
+      // route as the dashboard, with the original receipt and owner scope.
+      const exactRead = () =>
+        current() && configurationOwned(submittedPlan) && approval.jobId === id;
+      const saved = await authenticationTransaction(
+        () => (exactRead() ? api<State>("state") : Promise.resolve(undefined)),
+        exactRead,
+      );
+      if (!exactRead()) return;
+      if (
+        !saved ||
+        !saved.canWrite ||
+        saved.sessionStamp !== session ||
+        saved.ownerStamp !== ownerStamp ||
+        saved.identityVersion !== props.state.identityVersion ||
+        !Number.isSafeInteger(saved.version) ||
+        saved.version < props.state.version ||
+        saved.version < submittedPlan.version ||
+        !Array.isArray(saved.jobs) ||
+        !Array.isArray(saved.services)
+      )
+        throw new Error("outcome_unknown");
+      const rows = saved.jobs.filter((row) => row.id === id);
+      const row = rows.length === 1 ? rows[0] : undefined;
+      if (
+        !row ||
+        !matchesConfiguration(submittedPlan, row) ||
+        (row.status !== "failed" &&
+          (row.status !== "succeeded" ||
+            saved.version < row.version ||
+            !routeMatches(
+              submittedPlan.after.name,
+              submittedPlan.after,
+              saved.services,
+            )))
+      )
+        throw new Error("outcome_unknown");
+      const stateAdvanced = saved.version > props.state.version;
+      accept(row, saved);
+      if (stateAdvanced) emit("refresh");
+      return;
+    }
     if (id) {
       // The authentication lock may outlive the session or view that queued
       // this receipt. Check the same scope at dispatch and at completion.
@@ -1105,6 +1224,7 @@ function schedulePoll() {
     !alive ||
     !props.active ||
     !approval.submitted ||
+    approval.plan?.operation !== "stun.binding" ||
     !approval.jobId ||
     result.value?.status !== "running"
   )
@@ -1131,9 +1251,17 @@ function schedulePoll() {
   }, 500);
 }
 function reconcile() {
-  if (!approval.submitted || !approval.plan) return;
-  const j = observedJobs.value.find((j) => j.planId === approval.plan!.id);
-  if (j) accept(j);
+  const plan = approval.plan;
+  if (!approval.submitted || !plan) return;
+  const j = observedJobs.value.find((j) => j.planId === plan.id);
+  if (!j) return;
+  if (
+    !plan.operation &&
+    (approval.jobId || j.status === "running" || j.status === "unknown") &&
+    (!configurationOwned(plan) || !matchesConfiguration(plan, j))
+  )
+    return;
+  accept(j);
 }
 watch(
   () => draft.name,
@@ -1150,6 +1278,7 @@ watch(
   ],
   () => {
     stopPolling(approval.jobId);
+    configurationOrigin = undefined;
     // Presentation/configuration updates and partial history reads cannot
     // withdraw exact observation evidence within the same authenticated scope.
     submittedHere = undefined;
