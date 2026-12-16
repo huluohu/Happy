@@ -22,7 +22,8 @@ DSM = {"amd64": "x86_64", "arm64": "armv8"}
 QNAP = {"amd64": "x86_64", "arm64": "arm_64"}
 QDK_URL = "https://github.com/qnap-dev/QDK/releases/download/v2.5.4/qdk_2.5.4_amd64.deb"
 FNPACK_URL = "https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64"
-FNPACK = runpy.run_path(str(NATIVE / "fnos/build-fpk.py"))["FNPACK"]
+FNOS = runpy.run_path(str(NATIVE / "fnos/build-fpk.py"))
+FNPACK = FNOS["FNPACK"]
 QDK = runpy.run_path(str(NATIVE / "qnap/prepare-qdk-project.py"))
 
 
@@ -68,6 +69,13 @@ def fnos_review_project(path, source, version, proposal, product):
              and type(info["bytes"]) is int and 0 <= info["bytes"] <= (128 << 20)
              and type(info["mode"]) is int and info["mode"] in (0o644, 0o755),
              "invalid fnOS review member")
+    # A well-formed preview lock must describe the exact version's operating
+    # controls, not merely the same native executable and artwork.
+    expected_controls = {name: dict(mode=mode, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+                         for name, (data, mode) in FNOS["project"]["package_owned"](version).items()}
+    controls = {name: info for name, info in members.items()
+                if name == "manifest" or name.startswith(("cmd/", "config/", "app/libexec/"))}
+    need(controls == expected_controls, "fnOS review controls differ from the staged source")
     for name, pin, mode in (("app/bin/happy", product, 0o755),
                             ("ICON.PNG", proposal["small"], 0o644),
                             ("ICON_256.PNG", proposal["large"], 0o644)):

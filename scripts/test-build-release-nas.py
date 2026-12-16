@@ -16,9 +16,12 @@ source = {"sourceCommit": "a"*40, "sourceTree": "b"*40}
 tag = "v1.2.3"
 
 def review_lock(proposal):
+    staged = nas["FNOS"]["project"]["package_owned"](tag[1:])
+    members = {name: dict(mode=mode, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+               for name, (data, mode) in staged.items()}
     return dict(format="happy-fnos-project-v1", sourceCommit=source["sourceCommit"],
                 sourceTree=source["sourceTree"], archiveSHA256=proposal["archive"], version=tag[1:],
-                members={"app/bin/happy": dict(sha256=pins["amd64"], bytes=64, mode=0o755),
+                members={**members, "app/bin/happy": dict(sha256=pins["amd64"], bytes=64, mode=0o755),
                          "ICON.PNG": dict(sha256=proposal["small"], bytes=32, mode=0o644),
                          "ICON_256.PNG": dict(sha256=proposal["large"], bytes=32, mode=0o644)})
 
@@ -170,6 +173,46 @@ class NAS(unittest.TestCase):
             with self.subTest(name=name), patch.dict(obtain.__globals__,
                  {"bounded": lambda *args, **kw: (data, None)}), self.assertRaises(ValueError):
                 obtain(Path("/private/Happy.lock.json"), source, tag[1:], proposal, pins["amd64"])
+
+    def test_preview_requires_exact_fnos_lifecycle_resources(self):
+        proposal = dict(archive="d"*64, small="e"*64, large="f"*64)
+        roles = {"manifest", "config/privilege", "config/resource", "cmd/main",
+                 "cmd/install_init", "cmd/install_callback", "cmd/upgrade_init",
+                 "cmd/upgrade_callback", "cmd/uninstall_init", "cmd/uninstall_callback",
+                 "cmd/config_init", "cmd/config_callback",
+                 "app/libexec/happy-fnos-lifecycle.py", "app/libexec/owned-worker.py",
+                 "app/libexec/installer-input-preflight.py", "app/libexec/configure-launch.py"}
+        project = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                                     "packaging/native/fnos/stage-project.py"))
+        controls = {name: dict(mode=mode, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+                    for name, (data, mode) in project["package_owned"](tag[1:]).items()}
+        self.assertEqual(controls.keys(), roles)
+        original = review_lock(proposal)
+        original["members"].update(controls)
+
+        def check(members):
+            raw = lock_bytes(original | {"members": members})
+            reader = nas["fnos_review_project"]
+            with patch.dict(reader.__globals__, {"bounded": lambda *args, **kw: (raw, None)}):
+                result = reader(Path("/private/Happy.lock.json"), source, tag[1:], proposal, pins["amd64"])
+            self.assertEqual(base64.b64decode(result["lockBase64"], validate=True), raw)
+            self.assertEqual(result["status"], "review_required")
+
+        check(original["members"])
+        for role in sorted(roles):
+            member = original["members"][role]
+            for change in ("omit", "sha256", "bytes", "mode"):
+                with self.subTest(role=role, change=change), self.assertRaisesRegex(ValueError, "fnOS.*controls"):
+                    members = original["members"].copy()
+                    members.pop(role)
+                    if change != "omit":
+                        changed = {"sha256": "0"*64, "bytes": member["bytes"] + 1,
+                                   "mode": 0o755 if member["mode"] == 0o644 else 0o644}[change]
+                        members[role] = member | {change: changed}
+                    check(members)
+        for extra in ("cmd/unexpected", "app/libexec/extra.py", "config/extra"):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "fnOS.*controls"):
+                check(original["members"] | {extra: controls["manifest"]})
 
     def test_closed_approval_schema(self):
         good = dict(version=tag, source=source["sourceCommit"], dsmBuild=2, dsm=pins)
