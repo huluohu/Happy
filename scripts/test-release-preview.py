@@ -29,6 +29,30 @@ class ReleasePreview(unittest.TestCase):
         cls.formal = (WORKFLOWS / "release.yml").read_text()
         cls.blocks = jobs(cls.workflow)
 
+    def test_standard_ci_preserves_only_an_owned_ordinary_main_push(self):
+        document = (WORKFLOWS / "ci.yml").read_text()
+        raw = document.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
+        # Fold the YAML block scalars without a third-party YAML dependency.
+        statements = re.findall(r"^  ([a-z-]+): >-\n((?:    .+\n)+)", raw + "\n", re.M)
+        values = {key: " ".join(line.strip() for line in value.splitlines())
+                  for key, value in statements}
+        # Push is mandatory; a manual main run, PR, non-default branch or
+        # irregular push keeps the former ref/PR group and cancellation rule.
+        ordinary = (
+            "github.event_name == 'push' && github.repository == 'huluohu/Happy' && "
+            "github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && "
+            "!github.event.created && !github.event.deleted && !github.event.forced && "
+            "github.event.after == github.sha"
+        )
+        self.assertEqual(values, {
+            "group": "${{ (" + ordinary + ") && 'ci-owned-main-push' || "
+                     "format('ci-{0}-{1}', github.workflow, "
+                     "github.event.pull_request.number || github.ref) }}",
+            "cancel-in-progress": "${{ !(" + ordinary + ") }}",
+        })
+        self.assertNotIn("queue:", raw)  # GitHub's default: one waiting run.
+        self.assertIn("  pull_request:\n  push:\n    branches: ['**']\n  workflow_dispatch:", document)
+
     def test_only_ordinary_owned_main_pushes(self):
         self.assertIn("on:\n  push:\n    branches: [main]\n\n", self.workflow)
         allowed = self.blocks["plan"].split("    runs-on:", 1)[0]

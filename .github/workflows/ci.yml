@@ -6,9 +6,20 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# The protected release checks this exact push CI, not the preview or a
+# manual run. Keep one running ordinary main push plus the newest waiting one.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: >-
+    ${{ (github.event_name == 'push' && github.repository == 'huluohu/Happy' &&
+    github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+    !github.event.created && !github.event.deleted && !github.event.forced &&
+    github.event.after == github.sha) && 'ci-owned-main-push' ||
+    format('ci-{0}-{1}', github.workflow, github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: >-
+    ${{ !(github.event_name == 'push' && github.repository == 'huluohu/Happy' &&
+    github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+    !github.event.created && !github.event.deleted && !github.event.forced &&
+    github.event.after == github.sha) }}
 jobs:
   core-race:
     uses: ./.github/workflows/core-race.yml
