@@ -253,15 +253,24 @@ def publish(path, env, run=skopeo, *, expected_products=None):
         # An identical retry may read back the existing tag, never replace it.
         if env["VERSION"] not in tags:
             run("copy", *auth, "--all", "--preserve-digests", "oci-archive:" + str(path), "docker://" + image)
-        need(sha(run("inspect", *auth, "--raw", "docker://" + image)) == digest, "registry index differs")
-        need(sha(run("inspect", *auth, "--raw", repo + "@" + digest)) == digest,
-             "Docker Hub index is not readable by its planned digest")
-        for arch, expected in platforms.items():
-            need(sha(run("inspect", *auth, "--raw", repo + "@" + expected)) == expected,
-                 "registry manifest differs: " + arch)
-        print("Verified Docker Hub index and both Linux manifests:", digest)
-        ref = repo.removeprefix("docker://") + "@" + digest
-        return hashlib.sha256(ref.encode("ascii")).hexdigest(), digest
+    # The release advertises a public pull reference. An authenticated read
+    # through the publishing account does not prove that an installer can see it.
+    def anonymous_manifest(reference):
+        try:
+            return run("inspect", "--no-creds", "--raw", reference)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise ValueError("Docker Hub anonymous manifest readback unconfirmed. No rollback performed. "
+                             "Retry only with the original prepared artifacts.") from exc
+
+    need(sha(anonymous_manifest("docker://" + image)) == digest, "registry index differs")
+    need(sha(anonymous_manifest(repo + "@" + digest)) == digest,
+         "Docker Hub index is not readable by its planned digest")
+    for arch, expected in platforms.items():
+        need(sha(anonymous_manifest(repo + "@" + expected)) == expected,
+             "registry manifest differs: " + arch)
+    print("Verified Docker Hub index and both Linux manifests without credentials:", digest)
+    ref = repo.removeprefix("docker://") + "@" + digest
+    return hashlib.sha256(ref.encode("ascii")).hexdigest(), digest
 
 
 def native_product_pin_map(token, *, required=False):

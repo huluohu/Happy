@@ -422,6 +422,27 @@ class Release(unittest.TestCase):
                          ["inspect", "login", "list-tags", "copy", "inspect", "inspect", "inspect", "inspect"])
         self.assertEqual(self.calls[5][-1], "docker://docker.io/org/happy@"+sha(self.raw))
         self.assertEqual(len({c[-1] for c in self.calls[-2:]}), 2)
+        for call in self.calls[4:]:
+            self.assertEqual(call[1:-1], ("--no-creds", "--raw"))
+
+    def test_private_repository_cannot_confirm_public_delivery(self):
+        self.tags = ["v1.2.3"]
+        anonymous = []
+
+        def private(*cmd, **kwargs):
+            if cmd[0] == "inspect" and "--no-creds" in cmd:
+                anonymous.append(cmd)
+                # The same fixture accepts authenticated reads and blocks
+                # the first anonymous manifest read like a private repository.
+                raise ValueError("fixture: registry HTTP 401")
+            return self.transport(*cmd, **kwargs)
+
+        with redirect_stdout(io.StringIO()) as log, self.assertRaisesRegex(
+                ValueError, "anonymous manifest readback unconfirmed"):
+            hub["publish"](self.path, self.env, private)
+        self.assertEqual(anonymous, [("inspect", "--no-creds", "--raw", "docker://docker.io/org/happy:v1.2.3")])
+        self.assertNotIn("copy", [c[0] for c in self.calls])
+        self.assertNotIn("Verified Docker Hub", log.getvalue())
 
     def test_existing_version_never_written_even_if_different(self):
         self.tags = ["v1.2.3"]
