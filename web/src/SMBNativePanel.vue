@@ -1364,6 +1364,18 @@ async function act(mode: "review" | "confirm" | "receipt") {
     >
       {{ smbDataAccessCopy[locale][0] }}
     </button>
+    <div v-if="dialog && !pending && receiptRecovery === 'offline'">
+      <p role="status" data-testid="native-smb-offline-recovery">
+        {{ retirementCopy[9] }}
+      </p>
+      <button
+        type="button"
+        data-testid="native-smb-offline-close"
+        v-on="{ click: dialogActions.dismiss }"
+      >
+        {{ retirementCopy[5] }}
+      </button>
+    </div>
     <fieldset
       v-if="dialog && !pending && receiptRecovery !== 'offline'"
       :key="dialogGeneration"

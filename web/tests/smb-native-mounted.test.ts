@@ -2813,3 +2813,103 @@ for (const mode of [
     },
   );
 }
+
+for (const data of [false, true]) {
+  test(
+    "SMB can close offline recovery without resending: " + data,
+    async (t) => {
+      const calls: string[] = [];
+      let offline = false;
+      const host = harness(
+        async () => {
+          throw Error("unexpected request");
+        },
+        undefined,
+        {
+          imports: {
+            "./smb-native-api": {
+              readNativeSMBStatus: async () => {
+                calls.push("status");
+                if (offline) throw Error("smb_native_unavailable");
+                return {
+                  enabled: true,
+                  listening: true,
+                  readOnly: true,
+                  signingRequired: true,
+                  share: "happy",
+                  address: "127.0.0.1:14445",
+                  revokeDataAccess: true,
+                  ...(!data ? { dedicatedAccountTransports: true } : {}),
+                };
+              },
+              readNativeSMBRetirement: async () => {
+                calls.push("hard-receipt");
+                return "pending";
+              },
+              readNativeSMBDataAccess: async () => {
+                calls.push("data-receipt");
+                return "pending";
+              },
+            },
+          },
+        },
+      );
+      const { app } = host.mount("SMBNativePanel.vue", {
+        active: true,
+        owner: "a".repeat(64),
+        session: "b".repeat(64),
+        locale: "en",
+      });
+      t.after(() => app.unmount());
+      const row = (id: string) =>
+        host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+      async function click(id: string) {
+        assert.ok(row(id), id);
+        await row(id)!.props.onClick();
+        await flush();
+      }
+      const open = data ? "data-open" : "retire";
+      const stem = data ? "data-" : "";
+      await click("read");
+      await click(open);
+      row(stem + "account")!.props.onInput({ target: { value: "alice" } });
+      await flush();
+      await click(stem + "receipt");
+      offline = true;
+      await click("read");
+      assert.ok(
+        !row(stem + "account") &&
+          !row(stem + "confirm") &&
+          !row(stem + "receipt"),
+      );
+      assert.ok(
+        row("offline-close"),
+        "offline recovery hides every close button",
+      );
+      const stale = row("offline-close")!.props.onClick;
+      assert.match(
+        row("offline-recovery")!.text ||
+          row("offline-recovery")!
+            .children.map((n) => n.text)
+            .join(" "),
+        data ? /pause is unverified/ : /No verified result/,
+      );
+      await click("offline-close");
+      assert.ok(
+        !row("offline-recovery") && !row("offline-close") && !row(open),
+      );
+      assert.deepEqual(calls, [
+        "status",
+        data ? "data-receipt" : "hard-receipt",
+        "status",
+      ]);
+      offline = false;
+      await click("read");
+      await click(open);
+      await stale();
+      await flush();
+      assert.equal(row(stem + "account")?.props.value, "");
+      assert.ok(!row(stem + "recheck"));
+    },
+  );
+}
