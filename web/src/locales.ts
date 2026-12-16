@@ -2315,6 +2315,14 @@ const rows = {
     "L’approbation autorise uniquement les instantanés en lecture seule de ce service. L’expiration ou la révocation arrête l’autorisation ; une nouvelle approbation est requise. L’heure prévisualisée est indicative.",
     "Aprobo permesas nur nurlegajn statbildojn de ĉi tiu servo. Eksvalidiĝo aŭ revokita identeco haltigas la permeson; daŭrigo bezonas novan aprobon. Antaŭvida tempo estas nur indika.",
   ],
+  scheduleSavedNotRun: [
+    "定时任务配置已保存；此回执不代表任务已运行。",
+    "定時任務設定已儲存；此收據不代表任務已執行。",
+    "定時之事已存；此據非其已行之證。",
+    "Schedule configuration saved. This receipt does not show that the task ran.",
+    "Configuration de la tâche enregistrée. Ce reçu ne prouve pas que la tâche a été exécutée.",
+    "La taskagordo estas konservita. Ĉi tiu kvitanco ne pruvas, ke la tasko ruliĝis.",
+  ],
   scheduleRecovery: [
     "结果未明。仅可查询原始回执；重新登录不恢复执行授权。",
     "結果未明。僅可查詢原始收據；重新登入不恢復執行授權。",

@@ -473,3 +473,269 @@ test("cold list keeps other schedules readable when the host lacks one saved zon
     x.view.app.unmount();
   }
 });
+
+for (const readback of [
+  "exact",
+  "earlier",
+  "replacement",
+  "unavailable",
+  "edited",
+  "owner changed",
+] as const) {
+  test(
+    "restored schedule save adopts only exact durable configuration: " +
+      readback,
+    async (t) => {
+      const spec = {
+        name: "saved-check",
+        service: "web",
+        type: "service_status",
+        enabled: true,
+        timing: { mode: "daily", zone: "Asia/Shanghai", at: "07:15" },
+        until: "2030-01-01T00:00:00Z",
+      };
+      let checked = false;
+      const releaseReceipt = Promise.withResolvers<void>();
+      const calls: { path: string; body: unknown }[] = [];
+      const host = harness(
+        async (path, body) => {
+          calls.push({ path, body: structuredClone(body) });
+          if (path === "schedules/receipt") {
+            if (readback === "edited" || readback === "owner changed")
+              await releaseReceipt.promise;
+            checked = true;
+            return {
+              id: "owned-saving",
+              planId: "original-review",
+              status: "succeeded",
+              version: 7,
+            };
+          }
+          if (path !== "schedules") throw Error("unexpected write: " + path);
+          if (!checked)
+            return { version: 6, status: "ready", items: [], runs: [] };
+          if (readback === "unavailable")
+            throw Error("owned listing unavailable");
+          const revision =
+            readback === "earlier" ? 6 : readback === "replacement" ? 8 : 7;
+          return {
+            version: Math.max(7, revision),
+            status: "ready",
+            items: [
+              {
+                spec:
+                  readback === "replacement"
+                    ? { ...spec, timing: { ...spec.timing, at: "08:30" } }
+                    : spec,
+                revision,
+                instanceId: "f".repeat(48),
+                condition: "scheduled",
+              },
+            ],
+            runs: [],
+          };
+        },
+        undefined,
+        { components: ["./ApprovalReview.vue"] },
+      );
+      const view = host.mount("ScheduleView.vue", {
+        locale: "en",
+        active: true,
+        blocked: false,
+        state: {
+          version: 2,
+          identityVersion: 1,
+          sessionStamp: "a".repeat(64),
+          ownerStamp: "b".repeat(64),
+          canManageSchedules: true,
+          writeBlocked: false,
+          services: [{ name: "web" }],
+        },
+        recovery: {
+          plan: {
+            id: "original-review",
+            version: 6,
+            configVersion: 2,
+            before: null,
+            after: spec,
+            expires: "2099-01-01T00:00:00Z",
+          },
+          key: "original-key",
+        },
+      });
+      t.after(() => view.app.unmount());
+      await flush();
+      assert.equal(host.id("schedule-name").value, "");
+      const check = host.id("schedule-receipt").props.onClick();
+      if (readback === "edited" || readback === "owner changed") {
+        await flush();
+        if (readback === "edited") {
+          await set(host.id("schedule-name"), "other-draft");
+        } else {
+          view.props.state = {
+            ...view.props.state,
+            ownerStamp: "c".repeat(64),
+          };
+          await flush();
+        }
+        releaseReceipt.resolve();
+      }
+      await check;
+      await flush();
+      if (readback === "owner changed") {
+        assert.equal(host.id("schedule-name").value, "");
+        assert.ok(
+          !host
+            .nodes()
+            .some((n) => n.text?.includes("Schedule configuration saved.")),
+        );
+        assert.deepEqual(
+          calls.map((c) => c.path),
+          ["schedules", "schedules/receipt", "schedules"],
+        );
+        return;
+      }
+      assert.deepEqual(calls, [
+        { path: "schedules", body: undefined },
+        {
+          path: "schedules/receipt",
+          body: { planId: "original-review", key: "original-key" },
+        },
+        { path: "schedules", body: undefined },
+      ]);
+      if (readback === "exact") {
+        assert.equal(host.id("schedule-name").value, spec.name);
+        assert.equal(host.id("schedule-name").props.readonly, true);
+        assert.equal(host.id("schedule-service").value, spec.service);
+        assert.equal(host.id("schedule-at").value, spec.timing.at);
+        assert.ok(
+          host.nodes().some((n) => n.text === messages.en.scheduleNoRuns),
+        );
+      } else {
+        assert.equal(
+          host.id("schedule-name").value,
+          readback === "edited" ? "other-draft" : "",
+        );
+        assert.equal(host.id("schedule-name").props.readonly, false);
+      }
+      assert.ok(!host.nodes().some((n) => n.props.id === "schedule-receipt"));
+      assert.ok(
+        host
+          .nodes()
+          .some(
+            (n) =>
+              n.text ===
+              "Schedule configuration saved. This receipt does not show that the task ran.",
+          ),
+      );
+    },
+  );
+}
+
+for (const boundary of [
+  "identityVersion",
+  "sessionStamp",
+  "ownerStamp",
+] as const) {
+  test(
+    "a held schedule recovery button cannot use a replacement " + boundary,
+    async (t) => {
+      const calls: { path: string; body: unknown }[] = [];
+      const spec = {
+        name: "owner-check",
+        service: "web",
+        type: "service_status",
+        enabled: false,
+        timing: { mode: "interval", zone: "UTC", everySeconds: 60 },
+        until: "2030-01-01T00:00:00Z",
+      };
+      const host = harness(
+        async (path, body) => {
+          calls.push({ path, body: structuredClone(body) });
+          if (path === "schedules")
+            return {
+              version: 7,
+              status: "ready",
+              items: [{ spec, revision: 7, condition: "disabled" }],
+              runs: [],
+            };
+          if (path === "schedules/receipt")
+            return {
+              id: "stored",
+              planId: "reviewed",
+              status: "succeeded",
+              version: 7,
+            };
+          throw Error("unexpected request: " + path);
+        },
+        undefined,
+        { components: ["./ApprovalReview.vue"] },
+      );
+      const state = {
+        version: 2,
+        identityVersion: 1,
+        sessionStamp: "a".repeat(64),
+        ownerStamp: "b".repeat(64),
+        canManageSchedules: true,
+        writeBlocked: false,
+        services: [{ name: "web" }],
+      };
+      const recovery = {
+        plan: {
+          id: "reviewed",
+          version: 6,
+          configVersion: 2,
+          before: null,
+          after: spec,
+          expires: "2099-01-01T00:00:00Z",
+        },
+        key: "reviewed-key",
+      };
+      const mounted = (state: Record<string, unknown>, recovery: unknown) =>
+        host.mount("ScheduleView.vue", {
+          locale: "en",
+          active: true,
+          blocked: false,
+          state,
+          recovery,
+        });
+      const view = mounted(state, recovery);
+      t.after(() => view.app.unmount());
+      await flush();
+      const old = host.id("schedule-receipt").props.onClick;
+      view.props.state = {
+        ...state,
+        [boundary]: boundary === "identityVersion" ? 2 : "c".repeat(64),
+      };
+      await flush();
+      await old();
+      await flush();
+      assert.equal(
+        calls.filter((c) => c.path === "schedules/receipt").length,
+        0,
+      );
+      if (boundary === "identityVersion") {
+        await host.id("schedule-receipt").props.onClick();
+        await flush();
+        assert.deepEqual(
+          calls.filter((c) => c.path === "schedules/receipt"),
+          [
+            {
+              path: "schedules/receipt",
+              body: { planId: "reviewed", key: "reviewed-key" },
+            },
+          ],
+        );
+        assert.equal(host.id("schedule-name").value, spec.name);
+      } else {
+        assert.equal(host.id("schedule-receipt").props.disabled, true);
+        const fresh = mounted(view.props.state, null);
+        t.after(() => fresh.app.unmount());
+        await flush();
+        assert.ok(host.nodes().some((n) => n.text?.includes(spec.name)));
+        assert.ok(!host.nodes().some((n) => n.props.id === "schedule-receipt"));
+        assert.ok(calls.every((c) => c.path === "schedules"));
+      }
+    },
+  );
+}

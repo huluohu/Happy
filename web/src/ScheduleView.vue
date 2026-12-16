@@ -21,6 +21,7 @@ import {
   scheduleReasonKey,
   scheduleRuntimeKey,
   scheduleSpec,
+  sameSchedule,
   loadSchedule,
   type ScheduleList,
   type ScheduleSpec,
@@ -59,13 +60,39 @@ const draft = reactive(scheduleDraft()),
   reading = ref(false),
   error = ref(""),
   readError = ref(""),
-  notice = ref(false),
+  notice = ref<false | "saved" | "removed">(false),
   tried = ref(false),
   validationNow = ref(Date.now()),
   selected = ref(""),
   runPage = ref(1),
   runTask = ref(""),
   runStatus = ref("");
+const saveReceiptWorkspace = {
+  session: props.state.sessionStamp,
+  owner: props.state.ownerStamp,
+};
+const saveReceiptOwner = () =>
+  owner.value &&
+  props.state.sessionStamp === saveReceiptWorkspace.session &&
+  props.state.ownerStamp === saveReceiptWorkspace.owner;
+const saveReceiptControl = computed(() => {
+  const plan = approval.plan;
+  const identity = props.state.identityVersion;
+  if (!approval.unknown || !plan || !saveReceiptOwner()) return undefined;
+  return () => {
+    if (
+      saveReceiptOwner() &&
+      props.state.identityVersion === identity &&
+      approval.plan === plan
+    )
+      return receipt();
+  };
+});
+let draftRevision = 0;
+let recoveryDraft = approval.plan
+  ? { plan: approval.plan, revision: draftRevision }
+  : null;
+watch([draft, selected], () => draftRevision++, { deep: true, flush: "sync" });
 const runStatuses = [
   "running",
   "succeeded",
@@ -292,6 +319,7 @@ async function read() {
     if (runTask.value && !runChoices.value.has(runTask.value))
       runTask.value = "";
     runPage.value = runs.value.page;
+    return list.value;
   } catch (e) {
     if (current()) {
       // An old ready list is not proof after a failed authoritative reread.
@@ -455,6 +483,7 @@ async function execute() {
         // Waiting for the authentication lock is not an execution attempt.
         // Preserve this exact tuple only as the request is about to dispatch.
         dispatched = true;
+        recoveryDraft = { plan: reviewed, revision: draftRevision };
         approval.unknown = true;
         emit("recovery", approval.recovery());
         emit("receipt", payload.planId);
@@ -463,9 +492,10 @@ async function execute() {
     if (!current() || !dispatched) return;
     if (approval.resolve(r)) {
       selected.value = reviewed.after.name;
+      recoveryDraft = null;
       emit("recovery", null);
       emit("receipt", "");
-      notice.value = true;
+      notice.value = "saved";
       await read();
     } else {
       approval.unknown = true;
@@ -512,34 +542,70 @@ async function execute() {
   }
 }
 async function receipt() {
-  if (!approval.unknown || !approval.plan || busy.value || !props.active)
+  if (
+    !approval.unknown ||
+    !approval.plan ||
+    busy.value ||
+    !props.active ||
+    !saveReceiptOwner()
+  )
     return;
   const l = lease(),
-    identity = props.state.identityVersion;
+    reviewed = approval.plan,
+    key = approval.key,
+    guard = recoveryDraft,
+    scope = saveAuthority.begin();
+  const sameScope = () =>
+    alive && props.active && saveReceiptOwner() && saveAuthority.accepts(scope);
+  const current = () =>
+    sameScope() && approval.plan === reviewed && approval.key === key;
   busy.value = true;
   error.value = "";
   let done = false;
   try {
-    const r = await request<ScheduleReceipt>("receipt", {
-      planId: approval.plan.id,
-      key: approval.key,
-    });
-    if (!alive || !props.active || identity !== props.state.identityVersion)
-      return;
+    const r = await request<ScheduleReceipt>(
+      "receipt",
+      { planId: reviewed.id, key },
+      current,
+    );
+    if (!current()) return;
     if (approval.resolve(r)) {
       done = true;
-      notice.value = true;
+      recoveryDraft = null;
+      notice.value = "saved";
       emit("recovery", null);
       emit("receipt", "");
-      await read();
+      const observed = await read();
+      // A receipt proves this save, not that the task ran or that its row
+      // still describes the saved revision. Keep independent drafts untouched.
+      if (
+        sameScope() &&
+        guard?.plan === reviewed &&
+        guard.revision === draftRevision &&
+        observed?.status === "ready" &&
+        observed === list.value
+      ) {
+        const rows = observed.items.filter(
+          (i) => i.spec.name === reviewed.after.name,
+        );
+        const row = rows.length === 1 ? rows[0] : undefined;
+        if (
+          row &&
+          row.revision === r.version &&
+          sameSchedule(row.spec, reviewed.after)
+        ) {
+          Object.assign(draft, loadSchedule(row.spec));
+          selected.value = row.spec.name;
+          tried.value = false;
+        }
+      }
     } else error.value = "outcome_unknown";
   } catch (e) {
-    if (alive && props.active && identity === props.state.identityVersion)
-      report(e);
+    if (current()) report(e);
   } finally {
     if (alive) {
       busy.value = false;
-      if (done) await restore(l, "schedule-preview");
+      if (done) await restore(l, "schedule-preview", sameScope);
     }
   }
 }
@@ -671,7 +737,7 @@ async function executeRemoval() {
     if (removal.resolve(result)) {
       emit("recovery", null);
       emit("receipt", "");
-      notice.value = true;
+      notice.value = "removed";
       await read();
     } else error.value = "outcome_unknown";
   } catch (e) {
@@ -721,7 +787,7 @@ async function removalReceipt() {
     if (removal.resolve(result)) {
       emit("recovery", null);
       emit("receipt", "");
-      notice.value = true;
+      notice.value = "removed";
       await read();
     } else error.value = "outcome_unknown";
   } catch (e) {
@@ -823,7 +889,15 @@ onUnmounted(() => {
         {{ t("scheduleBlocked") }}
       </p>
       <p role="status" aria-live="polite">
-        {{ busy || reading ? t("pending") : notice ? t("succeeded") : "" }}
+        {{
+          busy || reading
+            ? t("pending")
+            : notice === "saved"
+              ? t("scheduleSavedNotRun")
+              : notice === "removed"
+                ? t("succeeded")
+                : ""
+        }}
       </p>
       <button :disabled="busy || reading" @click="read">
         {{ t("refresh") }}
@@ -1051,8 +1125,8 @@ onUnmounted(() => {
       <p>{{ t("scheduleRecovery") }}</p>
       <button
         id="schedule-receipt"
-        :disabled="busy || !active"
-        @click="removal.unknown ? removalReceipt() : receipt()"
+        :disabled="busy || !active || (!removal.unknown && !saveReceiptControl)"
+        v-on="{ click: removal.unknown ? removalReceipt : saveReceiptControl }"
       >
         {{ t("accessReceipt") }}
       </button>
