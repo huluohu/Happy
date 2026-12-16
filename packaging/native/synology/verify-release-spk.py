@@ -3,9 +3,12 @@
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
+import re
 import sys
 import tarfile
+from types import SimpleNamespace
 import zlib
 
 SPEC = importlib.util.spec_from_file_location("dsm_spk", Path(__file__).with_name("build-spk.py"))
@@ -14,7 +17,7 @@ SPEC.loader.exec_module(SPK)
 TARGETS = {"x86_64": "amd64", "armv8": "arm64"}
 
 
-def verify(args):
+def verify(args, *, release=None):
     spk, pair, version, target = args.spk, args.pair, args.version, args.dsm_arch
     arch = TARGETS[target]
     need, valid = SPK.need, SPK.valid
@@ -43,6 +46,11 @@ def verify(args):
         need(match is not None and builds.pop(match) == row["architecture"], "wrong version or release architecture")
         pins[match] = row["sha256"]
     need(len(set(pins.values())) == 2 and pins[target] == args.spk_sha256, "selected package does not match the pair")
+    if release is not None:
+        need((doc["source"], doc["tree"], doc["binaries"]) ==
+             (release["sourceCommit"], release["sourceTree"], release["products"])
+             and all(release["files"][f"Happy-{version}-{key}.spk"] == pin for key, pin in pins.items()),
+             "DSM pair differs from the formal Release")
     content = SPK.read_pinned_archive(spk, args.spk_sha256, generated=True)
     need(SPK.envelope_digest(content) == args.spk_sha256, "noncanonical release SPK")
     minimum = SPK.META.decode_info(content["INFO"][1])["os_min_ver"]
@@ -57,17 +65,82 @@ def verify(args):
                 pairSHA256=args.pair_sha256, installationVerified=False)
 
 
+
+def checksum_rows(raw):
+    rows = {}
+    for line in raw.splitlines(keepends=True):
+        hit = re.fullmatch(rb"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]{0,254})\n", line)
+        SPK.need(hit is not None, "invalid release checksum row")
+        pin, name = (x.decode("ascii") for x in hit.groups())
+        SPK.need(name not in rows, "duplicate release checksum row")
+        rows[name] = pin
+    SPK.need("release.json" in rows and list(rows) == sorted(rows), "incomplete release checksum list")
+    return rows
+
+
+def verify_release(args):
+    need = SPK.need
+    tag, pin, root = args.release_tag, args.release_seal_sha256, args.release_directory
+    need(re.fullmatch(r"v(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}", tag)
+         and tag != "v0.0.0" and len(tag) <= 11
+         and SPK.valid(SPK.DIGEST, pin) and pin != "0"*64, "invalid formal Release tag or independent seal")
+    need(root.is_absolute() and root.resolve(strict=True) == root, "use a canonical absolute release directory")
+    held = SPK.META.open_directory(root)
+    try:
+        initial = SPK.META.stamp(os.fstat(held))
+        original = {}
+
+        def read_proof(name, digest):
+            raw, original[name] = SPK.META.read_bounded(held, name, maximum=128 << 10)
+            need(SPK.pinned(raw) == digest, "Release proof digest differs")
+            return raw
+
+        rows = checksum_rows(read_proof("SHA256SUMS.release", pin))
+        manifest = json.loads(read_proof("release.json", rows["release.json"]), object_pairs_hook=SPK.object_pairs)
+        need(type(manifest) is dict and manifest.get("version") == tag and manifest.get("mode") == "release"
+             and manifest.get("nasSigned") is False and manifest.get("openwrtSigned") is True
+             and manifest.get("qnapFreshOnly") is True
+             and all(SPK.valid(SPK.GIT, manifest[key]) for key in ("sourceCommit", "sourceTree")),
+             "wrong formal Release identity or policy")
+        build, files = manifest["dsmBuild"], manifest["files"]
+        need(type(build) is int and 0 < build < 2**31
+             and files == {name: digest for name, digest in rows.items() if name != "release.json"},
+             "DSM build or Release assets differ")
+        version = f"{tag[1:]}-{build}"
+        name = f"Happy-{version}-{args.dsm_arch}.spk"
+        pair = "dsm-pair.json"
+        for entry in (name, pair):
+            original[entry] = SPK.META.stamp(os.stat(entry, dir_fd=held, follow_symlinks=False))
+        checked = verify(SimpleNamespace(spk=root/name, pair=root/pair, version=version, dsm_arch=args.dsm_arch,
+                                        spk_sha256=files[name], pair_sha256=files[pair]), release=manifest)
+        need(initial == SPK.META.stamp(os.fstat(held)) == SPK.META.stamp(root.lstat())
+             and root.resolve(strict=True) == root
+             and all(SPK.META.stamp(os.stat(n, dir_fd=held, follow_symlinks=False)) == stamp
+                     for n, stamp in original.items()), "Release inputs changed during verification")
+        return dict(checked, releaseTag=tag, releaseSealSHA256=pin, signatureVerified=False)
+    finally:
+        os.close(held)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for key in ("spk", "pair"):
-        parser.add_argument("--"+key, required=True, type=Path)
-        parser.add_argument("--"+key+"-sha256", required=True)
+        parser.add_argument("--"+key, type=Path)
+        parser.add_argument("--"+key+"-sha256")
     parser.add_argument("--dsm-arch", required=True, choices=TARGETS)
-    parser.add_argument("--version", required=True, help="complete DSM package version, e.g. 1.2.3-7")
+    parser.add_argument("--version", help="complete DSM package version for direct verification, e.g. 1.2.3-7")
+    parser.add_argument("--release-directory", type=Path, help="selected SPK, pair and both formal Release proof files")
+    parser.add_argument("--release-tag", help="exact formal GitHub Release tag, e.g. v1.2.3")
+    parser.add_argument("--release-seal-sha256", help="independently trusted SHA-256 of SHA256SUMS.release")
+    args = parser.parse_args()
+    direct = tuple(x is not None for x in (args.spk, args.spk_sha256, args.pair, args.pair_sha256, args.version))
+    formal = tuple(x is not None for x in (args.release_directory, args.release_tag, args.release_seal_sha256))
+    if not ((all(direct) and not any(formal)) or (all(formal) and not any(direct))):
+        parser.error("use all direct SPK/pair/version options or all formal Release options, never both")
     try:
-        report = verify(parser.parse_args())
+        report = verify_release(args) if all(formal) else verify(args)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, EOFError, tarfile.TarError, zlib.error):
-        parser.exit(1, "Release SPK refused. Verify the two independent SHA-256 values, target and version.\n")
+        parser.exit(1, "Release SPK refused. Verify the independent SHA-256 values, target and version.\n")
     print(json.dumps(report, sort_keys=True))
 
 

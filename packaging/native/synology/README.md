@@ -5,16 +5,35 @@ Already running? [Open the management page from another computer](#open-the-mana
 ## Install a downloaded release for the first time
 
 On a Linux workstation running Python 3.11+, download the SPK for your NAS,
-`dsm-pair.json`, and `SHA256SUMS.release` from the **same release**. Check
-the release checksum list against an independently trusted release digest
-first. For each of the two downloaded inputs, use its value from that
-verified list, not a freshly computed value from an untrusted download.
+`dsm-pair.json`, `release.json` and `SHA256SUMS.release` from the **same
+formal GitHub Release** into an absolute `RELEASE_DIRECTORY`. You do not need the SPK
+for the other architecture. From a trusted channel independent of the
+downloads, obtain the approved SHA-256 of the entire `SHA256SUMS.release`
+as `APPROVED_RELEASE_SEAL`. A hash copied only from the same download page
+is not independent approval.
+
 Choose the target from your DSM model's
 [platform mapping](https://help.synology.com/developer-guide/appendix/platarchs.html):
-`x86_64` for the released x86-64 package, or `armv8` for the released ARM64 package.
-This checks the selected package only; the other architecture need not be downloaded.
+`x86_64` for the released x86-64 package, or `armv8` for the released ARM64
+package. Set `SELECTED_TAG` to the exact Release tag, including the leading
+`v`. Use the verifier from the corresponding clean release source checkout:
 
-Use the verifier from the corresponding clean release source checkout:
+```sh
+python3 -IBS packaging/native/synology/verify-release-spk.py \
+  --release-directory "$RELEASE_DIRECTORY" --release-tag "$SELECTED_TAG" \
+  --release-seal-sha256 "$APPROVED_RELEASE_SEAL" --dsm-arch "$DSM_ARCH"
+```
+
+Check the reported `releaseTag` and `releaseSealSHA256` against your approved
+values. The command verifies the tag, Synology build number, architecture,
+source commit/tree and Linux binary digests against the exact local package
+and pair. It reads without extracting files or invoking hooks. The downloaded
+SPK is unsigned; this check is not a Synology signature, a compatibility
+certification, or approval to install.
+
+For a private transfer where you already have independently approved SPK
+and pair digests, the direct mode remains available. Use the full DSM
+package version, including its build number (for example `1.2.3-7`):
 
 ```sh
 python3 -IBS packaging/native/synology/verify-release-spk.py \
@@ -23,12 +42,8 @@ python3 -IBS packaging/native/synology/verify-release-spk.py \
   --dsm-arch "$DSM_ARCH" --version "$DSM_PACKAGE_VERSION"
 ```
 
-Pass the complete DSM package version from its release name, including the
-build number (for example `1.2.3-7`). Keep the reported `binarySHA256`
-as `APPROVED_ELF_SHA256` for the first-owner and launch commands below.
-Do not use the SPK archive's digest in their place. The verifier reads the
-package without extracting files or invoking hooks. It does not authorize
-installation, confirm DSM/Python compatibility, or sign anything.
+Keep the verified `binarySHA256` as `APPROVED_ELF_SHA256` for first-owner
+setup and launch below. It is not the SPK archive SHA-256.
 
 For a fresh installation only, use DSM **Package Center → Manual Install**
 and select the exact verified SPK. If the wizard offers **Run after

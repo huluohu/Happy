@@ -97,5 +97,87 @@ class VerifyReleaseSPK(unittest.TestCase):
         self.assertIn("refused", result.stderr.lower())
 
 
+    def formal_check(self, target, fault=None):
+        tag = "v1.2.3"
+        pair = json.loads(json.dumps(self.pair))
+        selected = self.files[target]
+        with tempfile.TemporaryDirectory(dir=self.root) as raw:
+            directory = Path(raw)
+            build = 8 if fault in ("build", "renamed-archive") else 7
+            if fault == "renamed-archive":
+                for row in pair["artifacts"]:
+                    row["path"] = row["path"].replace("-7-", "-8-")
+                selected = selected.with_name(selected.name.replace("-7-", "-8-"))
+            local_spk = directory/selected.name
+            local_spk.write_bytes(self.files[target].read_bytes())
+            local_pair = directory/"dsm-pair.json"
+            local_pair.write_text(json.dumps(pair))
+            assets = {Path(row["path"]).name: row["sha256"] for row in pair["artifacts"]}
+            assets.update({"dsm-pair.json":digest(local_pair.read_bytes()),
+                           "Some-other-platform.zip":"4"*64})
+            manifest = dict(version=tag, mode="release", openwrtSigned=True,
+                            nasSigned=False, qnapFreshOnly=True, dsmBuild=build,
+                            sourceCommit=pair["source"], sourceTree=pair["tree"],
+                            products=pair["binaries"].copy(), files=assets)
+            if fault == "source":
+                manifest["sourceCommit"] = "c"*40
+            if fault == "tree":
+                manifest["sourceTree"] = "d"*40
+            if fault == "product":
+                manifest["products"][next(k for k, v in TARGETS.items() if v == target)] = "d"*64
+            if fault == "preview":
+                manifest["mode"] = "dry-run"
+            if fault == "wrong-signed-policy":
+                manifest["nasSigned"] = True
+            if fault == "peer-pin":
+                name = next(k for k in assets if k.endswith(".spk") and k != local_spk.name)
+                assets[name] = "d"*64
+            meta = directory/"release.json"
+            meta.write_text(json.dumps(manifest))
+            checksums = directory/"SHA256SUMS.release"
+            rows = dict(assets, **{"release.json":digest(meta.read_bytes())})
+            checksums.write_text("".join(f"{rows[name]}  {name}\n" for name in sorted(rows)))
+            if fault == "duplicate":
+                checksums.write_text(checksums.read_text()+f"{rows[local_spk.name]}  {local_spk.name}\n")
+            seal = digest(checksums.read_bytes())
+            altered = {"checksums":checksums, "manifest":meta, "pair":local_pair, "spk":local_spk}.get(fault)
+            if altered is not None:
+                with altered.open("ab") as stream:
+                    stream.write(b"changed")
+            args = ["--release-directory", str(directory),
+                    "--release-tag", "v1.2.4" if fault == "tag" else tag,
+                    "--dsm-arch", ("armv8" if target == "x86_64" else "x86_64") if fault == "arch" else target]
+            if fault != "missing-seal":
+                args.extend(["--release-seal-sha256", seal])
+            if fault == "mixed-flags":
+                args.extend(["--version", VERSION])
+            before = {p: p.read_bytes() for p in directory.iterdir()}
+            result = subprocess.run([sys.executable, "-IBS", str(HERE/"verify-release-spk.py"), *args],
+                                    capture_output=True, text=True, timeout=8)
+            self.assertEqual(before, {p: p.read_bytes() for p in directory.iterdir()})
+            return result, seal
+
+    def test_formal_release_checks_each_selected_spk_without_peer_or_host_effect(self):
+        for arch, target in TARGETS.items():
+            with self.subTest(target=target):
+                result, seal = self.formal_check(target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                out = json.loads(result.stdout)
+                self.assertEqual((out["releaseTag"], out["releaseSealSHA256"]), ("v1.2.3", seal))
+                self.assertEqual((out["version"], out["dsmArch"], out["elfArch"]), (VERSION, target, arch))
+                self.assertEqual(out["binarySHA256"], self.pair["binaries"][arch])
+                self.assertIs(out["signatureVerified"], False)
+                self.assertIs(out["installationVerified"], False)
+
+    def test_formal_release_refuses_wrong_identity_or_tampered_inputs(self):
+        for fault in ("build", "renamed-archive", "source", "tree", "product", "preview", "wrong-signed-policy",
+                      "peer-pin", "duplicate", "checksums", "manifest", "pair", "spk", "tag", "arch",
+                      "missing-seal", "mixed-flags"):
+            with self.subTest(fault=fault):
+                result, _ = self.formal_check("x86_64", fault)
+                code = 2 if fault in ("missing-seal", "mixed-flags") else 1
+                self.assertEqual((result.returncode, result.stdout), (code, ""), result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
