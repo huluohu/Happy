@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setExpectedSession } from "../src/api.ts";
+import { flush, harness } from "./auth-static-harness.ts";
+
+const owner = "b".repeat(64);
+const session = "a".repeat(64);
+const reviewId = "c".repeat(48);
+const ready = { state: "ready", revision: 0, port: 14445 };
+const saved = { state: "saved", revision: 1, port: 14445 };
+
+type Call = { route: string; body: unknown };
+async function mounted(
+  respond: (call: Call) => Response | Promise<Response>,
+  exercise: (view: ReturnType<typeof setup>) => Promise<void>,
+) {
+  const original = globalThis.fetch;
+  const view = setup();
+  setExpectedSession(session);
+  globalThis.fetch = async (url, init) => {
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("X-Happy-Session"), session);
+    assert.equal(headers.get("X-Happy-Owner"), owner);
+    assert.equal(init?.credentials, "same-origin");
+    assert.equal(init?.redirect, "error");
+    assert.equal(init?.cache, "no-store");
+    const path = String(url);
+    assert.match(
+      path,
+      /^\/api\/smb-local\/(status|setup(?:\/(?:review|confirm))?)$/,
+    );
+    const route = path.slice("/api/smb-local/".length);
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    assert.equal(init?.method, body ? "POST" : "GET");
+    const call = { route, body };
+    view.calls.push(call);
+    return respond(call);
+  };
+  try {
+    await exercise(view);
+  } finally {
+    view.instance.app.unmount();
+    globalThis.fetch = original;
+    setExpectedSession("");
+  }
+}
+
+function setup() {
+  const host = harness(
+    () => Promise.reject(Error("unexpected generic request")),
+    undefined,
+    { origin: "https://management.test" },
+  );
+  const instance = host.mount("SMBNativePanel.vue", {
+    active: true,
+    owner,
+    session,
+    locale: "en",
+  });
+  const node = (key: string) =>
+    host
+      .nodes()
+      .find((entry) => entry.props["data-testid"] === "native-smb-" + key);
+  async function click(key: string) {
+    const button = node(key);
+    assert.ok(button, key + " exists");
+    assert.ok(!button.props.disabled, key + " is enabled");
+    await button.props.onClick();
+    await flush();
+  }
+  return { host, instance, node, click, calls: [] as Call[] };
+}
+
+function json(value: unknown, status = 200) {
+  const body = JSON.stringify(value);
+  return new Response(body, {
+    status,
+    headers: {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "Content-Length": String(Buffer.byteLength(body)),
+    },
+  });
+}
+function approved(expires = new Date(Date.now() + 30_000).toISOString()) {
+  return json({ revision: 0, reviewId, port: 14445, expires });
+}
+const exactReview = { route: "setup/review", body: { revision: 0 } };
+const exactConfirm = {
+  route: "setup/confirm",
+  body: { revision: 0, reviewId, confirm: true },
+};
+const get = { route: "setup", body: undefined };
+
+test("SMB first setup confirms a saved profile only after explicit owner review and exact readback", async () => {
+  let didConfirm = false;
+  let finish: (response: Response) => void = () => {};
+  await mounted(
+    ({ route }) => {
+      if (route === "setup")
+        return didConfirm
+          ? new Promise<Response>((done) => {
+              finish = done;
+            })
+          : json(ready);
+      if (route === "setup/review") return approved();
+      assert.equal(route, "setup/confirm");
+      didConfirm = true;
+      return json(saved);
+    },
+    async ({ node, click, calls }) => {
+      assert.deepEqual(calls, []);
+      await click("first-read");
+      assert.match(node("first-port")?.text ?? "", /14445/);
+      assert.ok(!node("first-confirm"));
+      await click("first-review");
+      const pending = click("first-confirm");
+      await flush();
+      assert.deepEqual(calls, [get, exactReview, exactConfirm, get]);
+      assert.ok(!node("first-result"));
+      finish(json(saved));
+      await pending;
+      assert.equal(node("first-result")?.props["data-state"], "confirmed");
+      assert.match(node("first-result")?.text ?? "", /not started/i);
+    },
+  );
+});
+
+test("SMB first setup leaves the offline template unchanged when host opt-in is absent", async () => {
+  await mounted(
+    ({ route }) => {
+      if (route === "status")
+        return json({
+          enabled: false,
+          listening: false,
+          readOnly: false,
+          signingRequired: false,
+        });
+      assert.equal(route, "setup");
+      return json({ code: "smb_setup_unavailable" }, 404);
+    },
+    async ({ click, calls, node }) => {
+      await click("first-read");
+      assert.ok(!node("first-review") && !node("first-confirm"));
+      await click("read");
+      assert.ok(node("setup-new"));
+      await click("setup-new");
+      assert.ok(node("setup-port"));
+      assert.deepEqual(calls, [get, { route: "status", body: undefined }]);
+    },
+  );
+});
+
+test("SMB first setup consumes a refused approval without replaying it", async () => {
+  await mounted(
+    ({ route }) => {
+      if (route === "setup") return json(ready);
+      if (route === "setup/review") return approved();
+      assert.equal(route, "setup/confirm");
+      return json({ code: "smb_setup_conflict" }, 409);
+    },
+    async ({ click, calls, node }) => {
+      await click("first-read");
+      await click("first-review");
+      const previous = node("first-confirm")?.props.onClick;
+      await click("first-confirm");
+      assert.equal(node("first-result")?.props["data-state"], "conflict");
+      await previous();
+      assert.deepEqual(calls, [get, exactReview, exactConfirm]);
+      assert.ok(!node("first-confirm") && !node("first-review"));
+    },
+  );
+});
+
+test("SMB first setup never resubmits an unknown save and separates a current saved record from its lost receipt", async () => {
+  let wrote = false;
+  await mounted(
+    ({ route }) => {
+      if (route === "setup") return json(wrote ? saved : ready);
+      if (route === "setup/review") return approved();
+      assert.equal(route, "setup/confirm");
+      wrote = true;
+      return json({ code: "smb_setup_unknown" }, 503);
+    },
+    async ({ click, calls, node }) => {
+      await click("first-read");
+      await click("first-review");
+      const previous = node("first-confirm")?.props.onClick;
+      await click("first-confirm");
+      assert.equal(node("first-result")?.props["data-state"], "unknown");
+      await previous();
+      assert.deepEqual(calls, [get, exactReview, exactConfirm]);
+      await click("first-read");
+      assert.equal(node("first-result")?.props["data-state"], "unknown");
+      assert.ok(node("first-saved"));
+      assert.ok(!node("first-review") && !node("first-confirm"));
+      assert.deepEqual(calls, [get, exactReview, exactConfirm, get]);
+    },
+  );
+});
+
+test("SMB first setup discards an approval when the owner changes before confirmation", async () => {
+  await mounted(
+    ({ route }) => {
+      if (route === "setup") return json(ready);
+      if (route === "setup/review") return approved();
+      assert.fail("confirmation must not be sent for a different owner");
+    },
+    async ({ click, calls, node, instance }) => {
+      await click("first-read");
+      await click("first-review");
+      const previous = node("first-confirm")?.props.onClick;
+      instance.props.owner = "d".repeat(64);
+      await flush();
+      await previous();
+      assert.deepEqual(calls, [get, exactReview]);
+      assert.ok(!node("first-confirm") && !node("first-port"));
+    },
+  );
+});
+
+test("SMB first setup does not offer an expired plan or a blocked authority", async () => {
+  let blocked = false;
+  await mounted(
+    ({ route }) => {
+      if (route === "setup")
+        return json(blocked ? { ...ready, state: "blocked" } : ready);
+      if (route === "setup/review")
+        return approved(new Date(Date.now() - 500).toISOString());
+      assert.fail("confirmation must not be sent for an expired plan");
+    },
+    async ({ click, calls, node }) => {
+      await click("first-read");
+      await click("first-review");
+      assert.ok(!node("first-confirm"));
+      blocked = true;
+      await click("first-read");
+      assert.ok(!node("first-review"));
+      assert.deepEqual(calls, [get, exactReview, get]);
+    },
+  );
+});
+
+test("SMB first setup refuses to claim success when the saved receipt and readback disagree", async () => {
+  let wrote = false;
+  await mounted(
+    ({ route }) => {
+      if (route === "setup")
+        return json(wrote ? { ...saved, port: 14446 } : ready);
+      if (route === "setup/review") return approved();
+      assert.equal(route, "setup/confirm");
+      wrote = true;
+      return json(saved);
+    },
+    async ({ click, calls, node }) => {
+      await click("first-read");
+      await click("first-review");
+      await click("first-confirm");
+      assert.equal(node("first-result")?.props["data-state"], "unknown");
+      assert.ok(!node("first-saved"));
+      assert.deepEqual(calls, [get, exactReview, exactConfirm, get]);
+    },
+  );
+});
+
+test("SMB first setup drops a late review from a hidden panel without dispatching save", async () => {
+  let resolve: (res: Response) => void = () => {};
+  await mounted(
+    ({ route }) => {
+      if (route === "setup") return json(ready);
+      if (route === "setup/review")
+        return new Promise<Response>((settle) => {
+          resolve = settle;
+        });
+      assert.fail("hidden review cannot authorize saving");
+    },
+    async ({ click, calls, node, host }) => {
+      await click("first-read");
+      const pending = click("first-review");
+      await flush();
+      host.setVisibility("hidden");
+      host.setVisibility("visible");
+      resolve(approved());
+      await pending;
+      assert.ok(!node("first-confirm") && !node("first-review"));
+      assert.deepEqual(calls, [get, exactReview]);
+    },
+  );
+});

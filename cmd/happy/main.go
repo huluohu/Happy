@@ -545,6 +545,9 @@ func run() error {
 	ordinaryFRPProfile := flag.String("frp-ordinary-profile", "", "owner-private Linux profile for separate ordinary TCP FRP children on one local relay")
 	smbNativeProfile := flag.String("smb-native-profile", "", "owner-private profile for native localhost-only signed read-only SMB")
 	smbNativePin := flag.String("smb-native-profile-sha256", "", "optional lowercase SHA256 of the reviewed native SMB profile bytes")
+	var smbSetupProfile, smbSetupPin localAIPathFlag
+	flag.Var(&smbSetupProfile, "smb-setup-profile", "explicit private host profile for owner HTTPS review and save only; no SMB listener")
+	flag.Var(&smbSetupPin, "smb-setup-profile-sha256", "required SHA256 of the exact SMB setup profile")
 	mcpExternalTool := flag.String("mcp-external-approved-tool", "", "one explicitly enrolled zero-argument tool for HTTPS external MCP, optional")
 	mcpExternalInput := flag.String("mcp-external-input", "", "opt-in owner-private external MCP connection for native HTTPS management")
 	davFilesCollection := flag.String("files-dav-collection", "", "opt-in fixed loopback HTTPS WebDAV collection for enrolled native Files")
@@ -793,7 +796,14 @@ func run() error {
 	if tlsRequested && identityRequested {
 		return fmt.Errorf("management_tls_lifecycle_conflict")
 	}
-	inspectionRequested, inspectionConflict, rcloneRequested := false, acmeStartup.frontend != "" || tlsRequested || terminalRequested || cloudflaredRequested || dockerRequested || davRequested || mcpExternalRequested || mcpExternalToolRequested || smbNativeRequested || frpNativeRequested || ordinaryFRPRequested, false
+	smbSetupRequested := smbSetupProfile.count != 0 || smbSetupPin.count != 0
+	if smbSetupRequested && (smbSetupProfile.count != 1 || smbSetupPin.count != 1 ||
+		smbSetupProfile.value == "" || smbSetupPin.value == "" || runtime.GOOS != "linux" || smbNativeRequested || identityRequested ||
+		flag.NArg() != 0 || *managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested ||
+		*containerBind != "" || *managementNetwork != "" || !validManagementAddress(*listen)) {
+		return fmt.Errorf("smb_setup_unavailable")
+	}
+	inspectionRequested, inspectionConflict, rcloneRequested := false, acmeStartup.frontend != "" || tlsRequested || terminalRequested || cloudflaredRequested || dockerRequested || davRequested || mcpExternalRequested || mcpExternalToolRequested || smbNativeRequested || smbSetupRequested || frpNativeRequested || ordinaryFRPRequested, false
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "recovery-inspect":
@@ -1381,6 +1391,18 @@ func run() error {
 			return e
 		}
 		g.ConfigureManagedTLSSender(*data)
+	}
+	if smbSetupRequested {
+		if managementTLS == nil || g.AuthenticationMode() != "local-account" || admission != nil ||
+			!mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
+			return fmt.Errorf("smb_setup_unavailable")
+		}
+		_, port, _ := net.SplitHostPort(*listen)
+		closeSetup, err := configureNativeSMBSetup(h, g, smbSetupProfile.value, smbSetupPin.value, *data, port)
+		if err != nil {
+			return err
+		}
+		defer closeSetup()
 	}
 	if smbNativeRequested {
 		if managementTLS == nil || g.AuthenticationMode() != "local-account" || !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {

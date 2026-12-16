@@ -177,6 +177,118 @@ export async function readNativeSMBStatus(
   const { data } = await requestSMB(identity, lifetime, "smb-local/status");
   return decodeNativeSMBStatus(data);
 }
+
+export type NativeSMBSetupView =
+  | { state: "ready"; revision: 0; port: number }
+  | { state: "saved"; revision: 1; port: number }
+  | { state: "blocked"; revision: 0 | 1; port: number };
+
+function setupFields(value: unknown, keys: string[]) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw unusable();
+  const fields = value as Record<string, unknown>;
+  if (
+    Object.keys(fields).length !== keys.length ||
+    keys.some((key) => !Object.hasOwn(fields, key))
+  )
+    throw unusable();
+  return fields;
+}
+function setupPort(value: unknown) {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 1024 ||
+    value > 65535
+  )
+    throw unusable();
+  return value;
+}
+function decodeNativeSMBSetup(data: unknown): NativeSMBSetupView {
+  const {
+    state,
+    revision,
+    port: candidate,
+  } = setupFields(data, ["state", "revision", "port"]);
+  const port = setupPort(candidate);
+  if (state === "ready" && revision === 0) return { state, revision, port };
+  if (state === "saved" && revision === 1) return { state, revision, port };
+  if (state === "blocked" && (revision === 0 || revision === 1))
+    return { state, revision, port };
+  throw unusable();
+}
+const setupReviewID = /^[a-f0-9]{48}$/;
+const setupExpiry =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+export async function readNativeSMBSetup(
+  identity: Authority,
+  lifetime: AbortSignal,
+) {
+  try {
+    const { data } = await requestSMB(identity, lifetime, "smb-local/setup");
+    return decodeNativeSMBSetup(data);
+  } catch (error) {
+    if (error instanceof Error && error.message === "smb_setup_unavailable")
+      return null;
+    throw error;
+  }
+}
+export async function reviewNativeSMBSetup(
+  identity: Authority,
+  lifetime: AbortSignal,
+) {
+  const { data } = await requestSMB(
+    identity,
+    lifetime,
+    "smb-local/setup/review",
+    { revision: 0 },
+  );
+  const { revision, reviewId, port, expires } = setupFields(data, [
+    "revision",
+    "reviewId",
+    "port",
+    "expires",
+  ]);
+  if (
+    revision !== 0 ||
+    typeof reviewId !== "string" ||
+    !setupReviewID.test(reviewId) ||
+    typeof expires !== "string" ||
+    !setupExpiry.test(expires)
+  )
+    throw unusable();
+  const deadline = Date.parse(expires);
+  if (!Number.isFinite(deadline)) throw unusable();
+  return { reviewId, port: setupPort(port), deadline };
+}
+export async function confirmNativeSMBSetup(
+  identity: Authority,
+  reviewId: string,
+  lifetime: AbortSignal,
+) {
+  if (!setupReviewID.test(reviewId)) throw unusable();
+  const { code, data } = await requestSMB(
+    identity,
+    lifetime,
+    "smb-local/setup/confirm",
+    {
+      revision: 0,
+      reviewId,
+      confirm: true,
+    },
+  );
+  if (code === 409) {
+    const fields = setupFields(data, ["code"]);
+    if (fields.code === "smb_setup_conflict")
+      return { state: "conflict" } as const;
+    throw unusable();
+  }
+  const saved = decodeNativeSMBSetup(data);
+  if (saved.state !== "saved") throw unusable();
+  return saved;
+}
+
 type State = "pending" | "retry" | "settled";
 export function decodeSMBRetirement(code: number, value: unknown): State {
   if (
@@ -329,6 +441,9 @@ async function requestSMB(
   lifetime: AbortSignal,
   route:
     | "smb-local/status"
+    | "smb-local/setup"
+    | "smb-local/setup/review"
+    | "smb-local/setup/confirm"
     | "smb-local/retire/preview"
     | "smb-local/retire/receipt"
     | "smb-local/retire/execute"
@@ -373,7 +488,11 @@ async function requestSMB(
       res.redirected ||
       (res.status !== 200 &&
         res.status !== 404 &&
-        !(res.status === 409 && route === "smb-local/retire/execute") &&
+        !(
+          res.status === 409 &&
+          (route === "smb-local/retire/execute" ||
+            route === "smb-local/setup/confirm")
+        ) &&
         !(
           res.status === 202 &&
           (route === "smb-local/retire/execute" ||
@@ -381,6 +500,8 @@ async function requestSMB(
             route === "smb-local/revoke-data-access/execute" ||
             route === "smb-local/revoke-data-access/receipt")
         )) ||
+      (route.startsWith("smb-local/setup") &&
+        res.headers.get("Cache-Control") !== "no-store") ||
       res.headers.get("Content-Type") !== "application/json" ||
       !/^[1-9][0-9]{0,2}$/.test(raw) ||
       Number(raw) > 512 ||
@@ -411,7 +532,9 @@ async function requestSMB(
       const code =
         route === "smb-local/status"
           ? "smb_native_not_enabled"
-          : "smb_retirement_unavailable";
+          : route === "smb-local/setup"
+            ? "smb_setup_unavailable"
+            : "smb_retirement_unavailable";
       const expected = new TextEncoder().encode(JSON.stringify({ code }));
       if (
         res.headers.get("Cache-Control") !== "no-store" ||
@@ -419,7 +542,9 @@ async function requestSMB(
         !expected.every((byte, i) => exact[i] === byte)
       )
         throw unusable();
-      throw Error("smb_native_not_enabled");
+      throw Error(
+        route === "smb-local/setup" ? code : "smb_native_not_enabled",
+      );
     }
     return {
       code: res.status,

@@ -10,7 +10,7 @@ import (
 const managedSMBStatusPath = "/api/smb-local/status"
 
 func (s *Server) ConfigureNativeSMBStatus(status func() core.NativeSMBStatus) error {
-	if !s.requireTLS || status == nil {
+	if !s.requireTLS || status == nil || s.nativeSMBSetup != nil {
 		return errors.New("smb_native_profile_invalid")
 	}
 	s.nativeSMBStatus = status

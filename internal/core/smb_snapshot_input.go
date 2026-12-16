@@ -61,12 +61,16 @@ func readSMBLocalCredential(credential string) (string, string, error) {
 		return "", "", fail("smb_local_input_unavailable")
 	}
 	defer clear(raw)
+	return decodeSMBLocalCredential(raw)
+}
+
+func decodeSMBLocalCredential(raw []byte) (string, string, error) {
 	var auth struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	fields := []string{"username", "password"}
-	if _, e = wolExactObject(raw, fields, fields); e != nil {
+	if _, e := wolExactObject(raw, fields, fields); e != nil {
 		return "", "", fail("smb_local_input_unavailable")
 	}
 	if json.Unmarshal(raw, &auth) != nil || !ValidNativeSMBAccount(auth.Username) || !smbLocalPassword.MatchString(auth.Password) {
