@@ -245,7 +245,49 @@
       const job115=id=>typeof id==="string"&&/^[0-9a-f]{48}$/.test(id);
       // The server owns the deadline. Browser time only formats the receipt.
       // Keep nanoseconds: a next round one tick before the end is still valid.
-      let launchedEnd115=null, observed115=null, pendingAlipanStop=null;
+      let launchedEnd115=null, observed115=null, pendingAlipanStop=null, scheduled115Candidate=null;
+      const check115Candidate=(r,currentGrant)=>{
+        if(!open115)return;
+        const pane=schedulePanel.querySelector("[data-schedule-import-check]");
+        if(!pane)return;
+        const name=r?.official115CheckImportName,id=r?.[inboundJobKey],grant=r?.[inboundRevisionKey];
+        if(!currentGrant||unknown115||!scheduleConnected||!name||launched115&&launched115!==id){
+          scheduled115Candidate=null;
+          pane.replaceChildren();
+          return;
+        }
+        const b={name,id,grant,generation:pageGeneration};
+        if(scheduled115Candidate?.name===name&&scheduled115Candidate.id===id&&scheduled115Candidate.grant===grant&&
+           scheduled115Candidate.generation===b.generation&&scheduled115Candidate.pane===pane)return;
+        scheduled115Candidate={...b,pane};
+        const checkBinding=scheduled115Candidate;
+        const current=()=>scheduled115Candidate===checkBinding&&pane.isConnected&&!document.hidden&&
+          b.generation===pageGeneration&&b.grant===scheduleGrant&&slot115===b.id;
+        pane.replaceChildren();
+        const check=button(pane,t("official115ScheduleCheckImport")+" · "+name,async()=>{
+          if(!current()||!check.isConnected||scheduleMutation)return;
+          check.remove();
+          const feedback=add(pane,"p");
+          feedback.setAttribute("role","status");
+          feedback.textContent=t("importCheck");
+          try{
+            const response=await req(provider,"schedule/check-import",{job:id,readRevision:grant});
+            const data=await response.json();
+            if(!current()||!feedback.isConnected)return;
+            if(response.status!==200||response.redirected!==false||
+               response.url!==window.location.origin+"/api/cloud-storage/115-open/schedule/check-import"||
+               data?.job!==id||Object.keys(data).some(k=>k!=="job"&&k!=="candidate"))throw Error();
+            const x=data.candidate;
+            if(x!==undefined&&(!/^f-[0-9a-f]{32}$/.test(x?.id)||x.name!==name||x.revision!==1||x.trashed!==false||
+               !Number.isSafeInteger(x.bytes)||x.bytes<0||x.bytes>16*1024*1024||
+               !/^[0-9a-f]{64}$/.test(x.sha256)))throw Error();
+            feedback.textContent=x?t("alipanCandidate")+" · "+name+" · SHA-256 "+x.sha256:t("alipanNoEvidence");
+          }catch{
+            if(current()&&feedback.isConnected)feedback.textContent=t("alipanNoEvidence");
+          }
+        });
+        check.dataset.scheduleCheckImport="";
+      };
       const instant115=value=>{
         if(!validWindow(value))return null;
         const parts=/^(\d{4}-\d\d-\d\d)T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d+))?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
@@ -271,6 +313,12 @@
         if(r[inboundRevisionKey]!==undefined){
           if(typeof r[inboundRevisionKey]!=="string"||!/^[0-9a-f]{64}$/.test(r[inboundRevisionKey]))return false;
           fields.push(inboundRevisionKey);
+        }
+        if(r.official115CheckImportName!==undefined){
+          if(!open115||starting||r.active||r.state!=="check-local"||!r[inboundRevisionKey]||
+             typeof r.official115CheckImportName!=="string"||!r.official115CheckImportName||
+             r.official115CheckImportName.length>255||/[\u0000-\u001f\u007f/\\]/.test(r.official115CheckImportName))return false;
+          fields.push("official115CheckImportName");
         }
         if(r.totalCopied!==undefined){
           if(!Number.isSafeInteger(r.totalCopied)||r.totalCopied<1||!r.rounds)return false;
@@ -312,6 +360,7 @@
         if(note&&!next&&launchedEnd115)note.textContent+=" · "+t("baiduPairWindowEnds").replace("{time}",new Date(launchedEnd115).toLocaleString());
         const stop=schedulePanel.querySelector("[data-schedule-stop]");
         if(stop)stop.hidden=!r?.active||!sameGrant||unknown115||pendingAlipanStop===next||!!launched115&&launched115!==next;
+        check115Candidate(r,sameGrant);
         if(!next){
           const choose=schedulePanel.querySelector("[data-schedule-choose]");
           if(choose)choose.hidden=true;
@@ -1312,6 +1361,7 @@
           const note=add(schedulePanel,"p");
           note.dataset.scheduleVerification="";
           note.setAttribute("role","status");
+          if(open115)add(schedulePanel,"div").dataset.scheduleImportCheck="";
           const refresh=button(schedulePanel,t("baiduScheduledRefreshStatus"),async()=>{
             if(refresh.isConnected&&!document.hidden&&!scheduleMutation)await showScheduledImport();
           });

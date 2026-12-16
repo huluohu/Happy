@@ -1117,3 +1117,67 @@ for(const mode of ["candidate","none","wrong-target","wrong-digest","replacement
     assert.equal(actions.filter(x=>x==="import-observe").length,1);
   });
 }
+
+for(const mode of ["candidate","different job","no attempt","retired grant","change during check"]){
+  test("115 scheduled local candidate stays bound to the original stopped job: "+mode,async()=>{
+    const body=new Element("body"),root=new Element("main"),feedback=new Element("p");
+    body.append(root);body.append(feedback);
+    const page={body,hidden:false,createElement:tag=>new Element(tag),getElementById:id=>id==="workspace"?root:feedback};
+    const prefix="/api/cloud-storage/115-open/",origin="https://happy.test";
+    const revision="c".repeat(64),job="a".repeat(48),other="b".repeat(48),name="owned.txt";
+    const auth={available:true,connected:true,authorized:true,folder:"0",official115ReadRevision:revision};
+    const idle={active:false,state:"idle",rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0};
+    const active={...idle,active:true,state:"waiting",source:"0",destination:"library",windowEnds:"2030-04-01T12:00:00Z",official115Job:job,official115ReadRevision:revision};
+    const issue={...active,state:"check-local",active:false,rounds:3,totalCopied:5,official115CheckImportName:name};
+    const candidate={id:"f-"+"1".repeat(32),name,bytes:3,revision:1,trashed:false,sha256:createHash("sha256").update("abc").digest("hex")};
+    const polls=[],posts=[];
+    let status=idle,release;
+    const fetch=async(url,init)=>{
+      if(url==="/api/state")return result({sessionStamp:"local"});
+      if(url==="/api/files/folders?parent=root")return localFolder115();
+      if(!url.startsWith(prefix))return result({available:false});
+      const action=url.slice(prefix.length),reply=value=>({...result(value),url:origin+url});
+      if(action==="status")return reply(auth);
+      if(action==="schedule/status")return reply(status);
+      posts.push([action,JSON.parse(init.body)]);
+      if(action==="schedule/start"){
+        status={...issue};
+        if(mode==="different job")status.official115Job=other;
+        if(mode==="no attempt"||mode==="retired grant")delete status.official115CheckImportName;
+        if(mode==="retired grant")delete status.official115ReadRevision;
+        return reply(active);
+      }
+      if(action==="schedule/check-import"){
+        if(mode==="change during check")await new Promise(resolve=>{release=resolve});
+        return reply({job,candidate});
+      }
+      return assert.fail("unexpected request: "+action);
+    };
+    await vm.runInNewContext(source,{document:page,window:{location:{origin},setInterval:fn=>polls.push(fn)},fetch,queueMicrotask,setTimeout,URL});
+    await tick();
+    const pane=root.all().find(n=>n.id==="provider-115-open");
+    const get=key=>pane.querySelector("[data-schedule-"+key+"]");
+    const show=label=>pane.all().some(n=>n.textContent?.includes(label));
+    await get("choose").click();
+    await get("start").click();
+    const check=get("check-import");
+    assert.equal(!!check,mode==="candidate"||mode==="change during check", "an eligible stopped job must show only its candidate check");
+    assert.equal(posts.length,1);
+    if(!check)return;
+    const pending=check.click();
+    if(mode==="change during check"){
+      await tick();
+      status={...issue,official115Job:other};
+      for(const fn of polls)fn();
+      await tick();
+      release();
+    }
+    await pending;
+    await check.click();
+    assert.deepEqual(posts.slice(1),[["schedule/check-import",{job,readRevision:revision}]]);
+    assert.equal(show("alipanCandidate"),mode==="candidate");
+    assert.equal(show("SHA-256 "+candidate.sha256),mode==="candidate");
+    assert.equal(show("importSuccess"),false);
+    if(mode==="candidate")assert.equal(get("receipt").dataset.totalCopied,"5");
+  });
+}

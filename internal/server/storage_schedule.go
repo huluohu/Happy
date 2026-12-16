@@ -104,6 +104,8 @@ type storageScheduleStatus struct {
 	CheckUploadName            string `json:"checkUploadName,omitempty"`
 	CheckUploadReceiptRevision string `json:"checkUploadReceiptRevision,omitempty"`
 	Official115Job             string `json:"official115Job,omitempty"`
+	Official115CheckImportName string `json:"official115CheckImportName,omitempty"`
+	official115ImportAttempt   *official115ImportAttempt
 	Official115ReadRevision    string `json:"official115ReadRevision,omitempty"`
 	OfficialAlipanJob          string `json:"officialAlipanJob,omitempty"`
 	OfficialAlipanReadRevision string `json:"officialAlipanReadRevision,omitempty"`
@@ -288,6 +290,12 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	switch r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:] {
+	case "check-import":
+		if provider != cloudstorage.Official115Provider {
+			problem(w, 404, "not_found")
+			return
+		}
+		s.checkOfficial115ScheduledImport(w, r, p)
 	case "check":
 		if provider != alipanPairSchedule {
 			problem(w, 404, "not_found")
@@ -313,6 +321,14 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				state.StopJob = baiduStopJob(j, p, provider)
 			}
 			original = j.baiduGrantFingerprint
+			if provider == cloudstorage.Official115Provider && !s.storageScheduleClosing && !state.Active &&
+				state.State == "check-local" && state.official115ImportAttempt != nil {
+				select {
+				case <-j.done:
+					state.Official115CheckImportName = state.official115ImportAttempt.item.Name
+				default:
+				}
+			}
 			if provider == alipanPairSchedule && !s.storageScheduleClosing && alipanHeldUpload(j, p) != "" {
 				state.AlipanReceiptRevision = j.alipanJobRevision
 			}
@@ -335,6 +351,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			c := s.regionalStorage[provider]
 			if c == nil || c.Status(p.Session).Official115ReadRevision != state.Official115ReadRevision {
 				state.Official115ReadRevision = ""
+				state.Official115CheckImportName = ""
 			}
 		}
 		if provider == cloudstorage.OfficialAlipanProvider && state.OfficialAlipanJob != "" {
@@ -1077,6 +1094,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 			j.status.CheckUploadName = result.CheckUploadName
 			j.status.baiduPairProof = result.baiduPairProof
 			j.status.alipanProof = result.alipanProof
+			j.status.official115ImportAttempt = result.official115ImportAttempt
 			j.status.Copied, j.status.Kept, j.status.Skipped = result.Copied, result.Kept, result.Skipped
 			j.status.Uploaded, j.status.Imported = result.Uploaded, result.Imported
 			if j.provider == "baidu" || officialInboundSchedule(j.provider) {
@@ -1458,8 +1476,16 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 		return out, cloudstorage.ErrScope
 	}
 	e = s.gateway.WithEnrolledFolderMedia(ctx, j.owner, func(v *fb.FolderMedia, a fb.Access) error {
-		if _, e := checkTarget(v, a); e != nil {
+		before, e := checkTarget(v, a)
+		if e != nil {
 			return e
+		}
+		var official115Scope core.MountedFolderMediaReviewScope
+		if j.provider == cloudstorage.Official115Provider {
+			official115Scope, e = s.gateway.PairedFolderMediaScope(a)
+			if e != nil {
+				return e
+			}
 		}
 		for _, f := range files {
 			// The media authenticates every mutation, not just its initial open.
@@ -1473,6 +1499,17 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 				item, e = v.UploadGuarded(a, req, f.Data, f.SHA256, func(commit func() error) error {
 					return source.Publish(guarded, commit)
 				})
+			} else if j.provider == cloudstorage.Official115Provider {
+				var attempted fb.Item
+				item, attempted, e = v.UploadObserved(a, req, f.Data, f.SHA256)
+				if fb.ErrorCode(e) == "files_storage_uncertain" && official115StoredID.MatchString(attempted.ID) &&
+					attempted.Name == f.Entry.Name && attempted.Bytes == f.Entry.Bytes && attempted.SHA256 == f.SHA256 &&
+					valid115ImportSelection(req.Parent, f.Entry) {
+					out.official115ImportAttempt = &official115ImportAttempt{
+						item: attempted, checksum: f.Entry.Version[:40], registration: j.official115Observation,
+						before: before.Current, version: before.Version, generation: before.Generation, scope: official115Scope,
+					}
+				}
 			} else {
 				item, e = v.Upload(a, req, f.Data)
 			}
@@ -1484,6 +1521,7 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			if e != nil {
 				return errStorageScheduleWrite
 			}
+			before = after
 			j.target.Revision, j.target.Version, j.target.Generation = after.Current.Revision, after.Version, after.Generation
 		}
 		return nil

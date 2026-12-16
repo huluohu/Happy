@@ -765,6 +765,13 @@ translations["lzh-Hant"].push("惟察大喜所定之目","見同名同量之檔�
 translations.en.push("Check only the Happy destination folder","A file has the same name and size. It may be unrelated. The original import is still unconfirmed.","Not enough evidence. The file may have been saved. Do not import it again.");
 translations.fr.push("Vérifier uniquement le dossier cible dans Happy","Un fichier porte le même nom et a la même taille. Rien ne prouve qu’il provient de cet import. Le résultat reste inconnu.","Preuves insuffisantes. Le fichier a pu être enregistré. Ne relancez pas l’import.");
 translations.eo.push("Kontroli nur la celan dosierujon en Happy","Dosiero havas la saman nomon kaj grandon. Ĝi eble ne rilatas al la importo. La rezulto restas nekonata.","Mankas pruvoj. La dosiero eble estas konservita. Ne importu ĝin denove.");
+keys.push("official115ScheduleCheckImport");
+translations["zh-Hans"].push("只读核对本机文件");
+translations["zh-Hant"].push("唯讀核對本機檔案");
+translations["lzh-Hant"].push("驗本機之檔（唯讀）");
+translations.en.push("Check local file (read only)");
+translations.fr.push("Vérifier le fichier local (lecture seule)");
+translations.eo.push("Kontroli la lokan dosieron (nurlege)");
 let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";

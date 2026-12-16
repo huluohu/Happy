@@ -2,6 +2,7 @@ package filebrowser_test
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -216,5 +217,88 @@ func TestGuardedUploadRevokedDuringStaging(t *testing.T) {
 	}
 	if _, e := f.Upload(a, target("incoming"), body); e != nil {
 		t.Fatal("abandoned stage blocked future copy", e)
+	}
+}
+
+type observedFolderFault struct {
+	*ft.Storage
+	failAt  int
+	commits int
+}
+
+func (s *observedFolderFault) Commit(previous fb.ImageIdentity, next []byte) (fb.CommitResult, error) {
+	s.commits++
+	if s.commits == s.failAt {
+		s.FailOnce(ft.PointAfterRename, errors.New("synthetic local acknowledgement lost after rename"))
+	}
+	return s.Storage.Commit(previous, next)
+}
+
+func TestObservedFolderUploadRetainsExactTerminalAttempt(t *testing.T) {
+	for _, phase := range []string{"reserve", "terminal", "normal"} {
+		t.Run(phase, func(t *testing.T) {
+			a := access("owner", "epoch", "session")
+			b := fb.FolderBinding{Store: testStoreID, Owner: a.OwnerID(), Epoch: a.IdentityEpoch()}
+			raw, err := fb.InitialFolderMedia(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			disk := ft.NewStorage(image(raw), nil)
+			mock := &observedFolderFault{Storage: disk}
+			f, err := fb.OpenFolderMedia(mock, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			before, err := f.List(a, "root")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if phase == "reserve" {
+				mock.failAt = mock.commits + 1
+			}
+			if phase == "terminal" {
+				mock.failAt = mock.commits + 2
+			}
+			payload := []byte("owned local bytes")
+			digest := fmt.Sprintf("%x", sha256.Sum256(payload))
+			req := fb.FolderUploadRequest{Parent: "root", Name: "candidate.txt", ParentRevision: before.Current.Revision, Version: before.Version, Generation: before.Generation}
+			item, attempt, err := f.UploadObserved(a, req, payload, digest)
+			switch phase {
+			case "normal":
+				if err != nil || item.SHA256 != digest || attempt.ID != "" {
+					t.Fatal("ordinary receipt changed", item, attempt, err)
+				}
+			case "reserve":
+				if fb.ErrorCode(err) != "files_storage_uncertain" || item.ID != "" || attempt.ID != "" {
+					t.Fatal("early reservation was mistaken for terminal publication", item, attempt, err)
+				}
+			case "terminal":
+				if fb.ErrorCode(err) != "files_storage_uncertain" || item.ID != "" || attempt.ID == "" || attempt.SHA256 != digest {
+					t.Fatal("ambiguous terminal commit lost the exact attempt", item, attempt, err)
+				}
+				if err = f.Close(); err != nil {
+					t.Fatal(err)
+				}
+				reopened := disk.Reopen()
+				defer reopened.Close()
+				checksum := fmt.Sprintf("%x", sha1.Sum(payload))
+				review := func(v fb.FolderListing) (bool, error) {
+					if v.Current.Revision != before.Current.Revision+1 || v.Version != before.Version+1 || v.Generation != before.Generation+2 {
+						t.Fatal("terminal write not committed", v)
+					}
+					return true, nil
+				}
+				original, err := fb.InspectEnrolledExactImportCandidate(a.Context(), reopened, b, a, "root", checksum, attempt, review)
+				if err != nil || len(original.Items) != 1 || original.Items[0] != attempt {
+					t.Fatal("durable exact item missing", original, err)
+				}
+				attempt.ID = "f-11111111111111111111111111111111"
+				spoof, err := fb.InspectEnrolledExactImportCandidate(a.Context(), reopened, b, a, "root", checksum, attempt, review)
+				if err != nil || len(spoof.Items) != 0 {
+					t.Fatal("same-name, same-bytes different commit returned", spoof, err)
+				}
+			}
+		})
 	}
 }

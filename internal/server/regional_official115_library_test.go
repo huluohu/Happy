@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
@@ -324,6 +325,66 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 	if f.calls.Load() != localOnly || len(list().Items) != 1 {
 		t.Fatal("local observation contacted 115 or repeated the import")
 	}
+	// The actual native storage acknowledgement fault is independently
+	// exercised in TestObservedFolderUploadRetainsExactTerminalAttempt.
+	// Here feed the same private proof from a real owned HTTPS publication
+	// to the finished worker and prove the production management contract.
+	s.storageScheduleMu.Lock()
+	stopped := s.storageSchedule
+	baseStatus := stopped.status
+	s.storageScheduleMu.Unlock()
+	checkJob := map[string]string{"job": baseStatus.Official115Job, "readRevision": revision}
+	call("schedule/check-import", checkJob, 412)
+	var scope core.MountedFolderMediaReviewScope
+	err = gateway.WithEnrolledFolderMedia(context.Background(), stopped.owner, func(_ *fb.FolderMedia, a fb.Access) error {
+		var e error
+		scope, e = gateway.PairedFolderMediaScope(a)
+		return e
+	})
+	if err != nil {
+		t.Fatal("owned storage scope", err)
+	}
+	explicit := &official115ImportAttempt{item: item, checksum: selected.Version[:40], registration: registration,
+		before: initial.Current, version: initial.Version, generation: initial.Generation, scope: scope}
+	setProof := func(proof *official115ImportAttempt) {
+		s.storageScheduleMu.Lock()
+		stopped.status.official115ImportAttempt = proof
+		s.storageScheduleMu.Unlock()
+	}
+	setProof(explicit)
+	var receipt storageScheduleStatus
+	if json.Unmarshal(call("schedule/status", nil, 200), &receipt) != nil || receipt.Official115CheckImportName != item.Name ||
+		receipt.TotalCopied != baseStatus.TotalCopied || receipt.Active || receipt.State != "check-local" {
+		t.Fatal("terminal status did not retain the exact check", receipt)
+	}
+	var checked struct {
+		Job       string   `json:"job"`
+		Candidate *fb.Item `json:"candidate"`
+	}
+	if json.Unmarshal(call("schedule/check-import", checkJob, 200), &checked) != nil ||
+		checked.Job != baseStatus.Official115Job || checked.Candidate == nil || *checked.Candidate != item {
+		t.Fatal("only the original local object should be returned", checked)
+	}
+	call("schedule/check-import", map[string]string{"job": strings.Repeat("0", 48), "readRevision": revision}, 412)
+	call("schedule/check-import", map[string]string{"job": baseStatus.Official115Job, "readRevision": old}, 412)
+	if other.call(t, base+"schedule/check-import", checkJob).status != 412 {
+		t.Fatal("another session inherited the stopped job check")
+	}
+	lookalike := *explicit
+	lookalike.item.ID = "f-" + strings.Repeat("0", 32)
+	setProof(&lookalike)
+	checked.Candidate = nil
+	if json.Unmarshal(call("schedule/check-import", checkJob, 200), &checked) != nil || checked.Candidate != nil {
+		t.Fatal("same-name, same-byte object with different publication identity was accepted", checked)
+	}
+	setProof(explicit)
+	swap("spare-", "first-")
+	call("schedule/check-import", checkJob, 409)
+	swap("first-", "spare-")
+	if f.calls.Load() != localOnly || len(list().Items) != 1 {
+		t.Fatal("local check made a provider request or changed file storage")
+	}
+
 	updated := list()
 	start["destination"] = cloudBatchTarget{Parent: "root", Revision: updated.Current.Revision, Version: updated.Version, Generation: updated.Generation}
 	f.scheduleNew.Store(true)
@@ -345,6 +406,7 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
+	call("schedule/check-import", checkJob, 412)
 	call("disconnect", map[string]string{"readRevision": old}, 412)
 	call("disconnect", struct{}{}, 412)
 	var live, retired storageScheduleStatus

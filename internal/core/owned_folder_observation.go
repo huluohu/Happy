@@ -10,12 +10,26 @@ import (
 // ObserveEnrolledImportCandidate uses only read-only native custody. It cannot
 // recover another upload, run a storage worker, or publish a file.
 func (g *Gateway) ObserveEnrolledImportCandidate(ctx context.Context, p Principal, parent, name, checksum string, size int64, review func(fb.FolderListing, fb.Access) (bool, error)) (view fb.FolderListing, err error) {
+	return g.observeEnrolledImportCandidate(ctx, p, review, func(storage fb.ReadStorage, a fb.Access, binding fb.FolderBinding, boundReview func(fb.FolderListing) (bool, error)) (fb.FolderListing, error) {
+		return fb.InspectEnrolledImportCandidate(ctx, storage, binding, a, parent, name, checksum, size, boundReview)
+	})
+}
+
+// ObserveEnrolledExactImportCandidate can only read the original local
+// object recorded at a scheduled terminal publication attempt.
+func (g *Gateway) ObserveEnrolledExactImportCandidate(ctx context.Context, p Principal, parent, checksum string, expected fb.Item, review func(fb.FolderListing, fb.Access) (bool, error)) (fb.FolderListing, error) {
+	return g.observeEnrolledImportCandidate(ctx, p, review, func(storage fb.ReadStorage, a fb.Access, binding fb.FolderBinding, boundReview func(fb.FolderListing) (bool, error)) (fb.FolderListing, error) {
+		return fb.InspectEnrolledExactImportCandidate(ctx, storage, binding, a, parent, checksum, expected, boundReview)
+	})
+}
+
+func (g *Gateway) observeEnrolledImportCandidate(ctx context.Context, p Principal, review func(fb.FolderListing, fb.Access) (bool, error), inspect func(fb.ReadStorage, fb.Access, fb.FolderBinding, func(fb.FolderListing) (bool, error)) (fb.FolderListing, error)) (view fb.FolderListing, err error) {
 	if review == nil {
 		return view, fileError("files_forbidden")
 	}
 	err = g.inspectCurrentEnrolledFolderInput(ctx, p, func(storage fb.ReadStorage, a fb.Access, registration ownedFolderRegistration, _ os.FileInfo) error {
 		var e error
-		view, e = fb.InspectEnrolledImportCandidate(ctx, storage, registration.FolderBinding, a, parent, name, checksum, size, func(list fb.FolderListing) (bool, error) {
+		view, e = inspect(storage, a, registration.FolderBinding, func(list fb.FolderListing) (bool, error) {
 			return review(list, a)
 		})
 		return e

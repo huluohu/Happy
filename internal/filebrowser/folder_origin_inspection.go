@@ -119,6 +119,16 @@ func inspectEnrolledFileOrigin(ctx context.Context, storage ReadStorage, b Folde
 // InspectEnrolledImportCandidate checks one local candidate without opening a
 // mutable store. Review must bind the original target before any payload read.
 func InspectEnrolledImportCandidate(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, parent, name, checksum string, size int64, review func(FolderListing) (bool, error)) (FolderListing, error) {
+	return inspectEnrolledImportCandidate(ctx, storage, b, a, parent, name, checksum, size, nil, review)
+}
+
+// InspectEnrolledExactImportCandidate additionally requires the original
+// terminal publication's generated object identity and strong digest.
+func InspectEnrolledExactImportCandidate(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, parent, checksum string, expected Item, review func(FolderListing) (bool, error)) (FolderListing, error) {
+	return inspectEnrolledImportCandidate(ctx, storage, b, a, parent, expected.Name, checksum, expected.Bytes, &expected, review)
+}
+
+func inspectEnrolledImportCandidate(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, parent, name, checksum string, size int64, expected *Item, review func(FolderListing) (bool, error)) (FolderListing, error) {
 	fail := func() (FolderListing, error) { return FolderListing{}, failure("files_storage_unavailable") }
 	if storage == nil || size < 0 || size > MaxFileBytes || !lowerHex(checksum, 40) || review == nil ||
 		!b.valid() || a == nil || ctx.Err() != nil || a.Check() != nil ||
@@ -150,7 +160,8 @@ func InspectEnrolledImportCandidate(ctx context.Context, storage ReadStorage, b 
 	}
 	if verify {
 		for _, item := range folderItems(&v.image, n, id, false) {
-			if item.Name != name || item.Bytes != size || item.Revision != 1 {
+			if item.Name != name || item.Bytes != size || item.Revision != 1 ||
+				expected != nil && item != *expected {
 				continue
 			}
 			exact, err := inspectEnrolledFileOrigin(ctx, storage, b, a, view.Current, name, item.SHA256, checksum, size)

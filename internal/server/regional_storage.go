@@ -340,7 +340,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.storageScheduleRoute(w, r, p, alipanPairSchedule)
 		return
 	}
-	if provider == cloudstorage.Official115Provider && (action == "schedule/status" || action == "schedule/start" || action == "schedule/stop") {
+	if provider == cloudstorage.Official115Provider && (action == "schedule/status" || action == "schedule/start" || action == "schedule/stop" || action == "schedule/check-import") {
 		s.storageScheduleRoute(w, r, p, cloudstorage.Official115Provider)
 		return
 	}
