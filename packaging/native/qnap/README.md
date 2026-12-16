@@ -468,14 +468,15 @@ do not lock App Center or confirm HTTPS readiness.
 
 ### App Center installation is not a separate start approval
 
-For the ordinary package, the guarded QDK 2.5.4 installer retains the stock
-default: when the registry has no Enable value, it selects TRUE and can call
-the reviewed vendor `Happy.sh start` during installation. Do not interpret a
-fresh package, an absent value, or an App Center visibility setting as
-"installed but stopped". If the deployment requires a separate start
-approval, use only a separately reviewed ordinary vendor setup that leaves
-the package disabled, and verify there is no Happy process or listener after
-installation. Without that evidence, do not attempt activation or reinstall.
+For a new ordinary package, a missing Enable value now selects **disabled**.
+The guarded installer must write and read back `Enable=FALSE` before linking
+the service, recheck it after registration and after the reviewed post-install
+hook, and refuse a changed startup decision. It does not call the vendor start
+hook on this path. An explicit, successfully read Enable value keeps its
+meaning, but neither that value nor App Center visibility authorizes running
+Happy. The reviewed vendor launcher must enforce authorization separately.
+The fresh-only guard still refuses any existing Happy registration or package;
+this does not modify installed services, earlier packages or upgrades.
 
 For a separately approved ordinary QPKG, use the target device's App Center
 manual installation, not an extracted installer or service script. After

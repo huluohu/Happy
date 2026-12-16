@@ -436,7 +436,10 @@ SYS_QPKG_CONF_FIELD_ENABLE=Enable
 SYS_QPKG_CONFIG_FILE=/fixture/qpkg.conf
 CMD_GETCFG=read_initial
 read_initial(){
-    [ "$#:$1:$2:$3:$4:$5:$6" = "6:Happy:Enable:-d:TRUE:-f:/fixture/qpkg.conf" ] || return 2
+    case "$#:$1:$2:$3:$4:$5:$6" in
+        6:Happy:Enable:-d:TRUE:-f:/fixture/qpkg.conf|6:Happy:Enable:-d:FALSE:-f:/fixture/qpkg.conf) ;;
+        *) return 2 ;;
+    esac
     echo read >&2
     if [ "$reply" = default ]; then printf '%s\n' "$4"; else printf '%s' "$reply"; fi
     return "$rc"
@@ -444,7 +447,8 @@ read_initial(){
 """
         with self.assertRaises(ValueError):
             guard.guard_status_read(source + source)
-        script = stub + guard.guard_status_read(source) + dispatch + b'\necho "next:$SYS_QPKG_SERVICE_ENABLED"\n'
+        script = (stub + guard.FRESH_STATUS_SELECTION + guard.guard_status_read(source) + dispatch
+                  + b'\necho "next:$SYS_QPKG_SERVICE_ENABLED"\n')
         for actor in ("", "local"):
             for value, rc in (("default", 0), ("TRUE", 0), ("FALSE", 0), ("TRUE\n", 0), ("FALSE\n", 0),
                               ("TRUE\n", 7), ("FALSE", 1), ("", 0), ("unknown", 0), ("TRUE\nFALSE", 0),
@@ -453,7 +457,7 @@ read_initial(){
                     result = run(f"happy_actor_v1={actor}\nreply='{value}'\nrc={rc}\n".encode() + script)
                     self.assertEqual(result.stderr, b"" if actor else b"read\n")
                     valid = actor or (not rc and value in ("default", "TRUE", "TRUE\n", "FALSE", "FALSE\n"))
-                    choice = "FALSE" if actor or value.startswith("FALSE") else "TRUE"
+                    choice = "FALSE" if actor or value == "default" or value.startswith("FALSE") else "TRUE"
                     self.assertEqual((result.returncode, result.stdout),
                                      (0, f"next:{choice}\n".encode()) if valid else (1, b""))
 

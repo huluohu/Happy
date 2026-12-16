@@ -471,26 +471,43 @@ happy_qdk_profile_matches() (
     [ "$observed" = "$expected" ]
 )
 """
-LOCAL_LINKS = rb"""
-    happy_qdk_profile_matches || exit 1
+FRESH_STATUS_SELECTION = rb"""
+happy_qdk_select_fresh_status() {
     if [ -n "$happy_actor_v1" ]; then
+        SYS_QPKG_SERVICE_ENABLED=FALSE
+    else
+        get_qpkg_status || return 1
+    fi
+    happy_qdk_initial_status=$SYS_QPKG_SERVICE_ENABLED
+    readonly happy_qdk_initial_status
+}
+"""
+LOCAL_LINKS = rb"""
+    [ "$SYS_QPKG_SERVICE_ENABLED" = "$happy_qdk_initial_status" ] || exit 1
+    happy_qdk_profile_matches || exit 1
+    if [ "$SYS_QPKG_SERVICE_ENABLED" = FALSE ]; then
         disable_qpkg && happy_qdk_field Enable FALSE || exit 1
     fi
     link_start_stop_script
 """
 LOCAL_STATUS = rb"""
 set_qpkg_status(){
+    [ "$SYS_QPKG_SERVICE_ENABLED" = "$happy_qdk_initial_status" ] || return 1
     happy_qdk_profile_matches || return 1
     if [ -n "$happy_actor_v1" ]; then
         happy_qdk_registry FALSE
         return $?
     fi
+    if [ "$happy_qdk_initial_status" = FALSE ]; then
+        happy_qdk_registry FALSE || return 1
+    fi
 """
 
 
 def guard_status_read(vendor):
-    # Keep the vendor's fresh default in getcfg itself. A failed reader,
-    # including one that printed TRUE, must never select an activation.
+    # The installer is fresh-only, and installation does not authorize a
+    # start. Keep explicit values, but a missing Enable selects stopped.
+    # A failed reader, including one that printed TRUE, never authorizes a start.
     old = rb"""
 get_qpkg_status(){
 	SYS_QPKG_SERVICE_ENABLED="$($CMD_GETCFG $QPKG_NAME $SYS_QPKG_CONF_FIELD_ENABLE -d "TRUE" -f $SYS_QPKG_CONFIG_FILE)"
@@ -499,7 +516,7 @@ get_qpkg_status(){
     new = rb"""
 get_qpkg_status(){
     local observed
-    observed=$("$CMD_GETCFG" "$QPKG_NAME" "$SYS_QPKG_CONF_FIELD_ENABLE" -d TRUE -f "$SYS_QPKG_CONFIG_FILE" && printf '.') || return 1
+    observed=$("$CMD_GETCFG" "$QPKG_NAME" "$SYS_QPKG_CONF_FIELD_ENABLE" -d FALSE -f "$SYS_QPKG_CONFIG_FILE" && printf '.') || return 1
     case "$observed" in
         TRUE.|"$(printf 'TRUE\n.')") SYS_QPKG_SERVICE_ENABLED=TRUE ;;
         FALSE.|"$(printf 'FALSE\n.')") SYS_QPKG_SERVICE_ENABLED=FALSE ;;
@@ -513,12 +530,11 @@ get_qpkg_status(){
 
 def guard_local_actor(vendor):
     for old, new in (
-        (b"\n. qpkg.cfg\n", LOCAL_CONTROL),
-        (b"\n\tget_qpkg_status\n",
-         b'\n\tif [ -n "$happy_actor_v1" ]; then SYS_QPKG_SERVICE_ENABLED=FALSE; else get_qpkg_status || exit 1; fi\n'),
+        (b"\n. qpkg.cfg\n", LOCAL_CONTROL + FRESH_STATUS_SELECTION),
+        (b"\n\tget_qpkg_status\n", b"\n\thappy_qdk_select_fresh_status || exit 1\n"),
         (b"\n\tlink_start_stop_script\n", LOCAL_LINKS),
         (b"\n\thappy_qdk_registry || exit 1\n",
-         b'\n\tif [ -n "$happy_actor_v1" ]; then happy_qdk_registry FALSE; else happy_qdk_registry; fi || exit 1\n'),
+         b'\n\tif [ "$SYS_QPKG_SERVICE_ENABLED" = FALSE ]; then happy_qdk_registry FALSE; else happy_qdk_registry; fi || exit 1\n'),
         (b"\nset_qpkg_status(){\n", LOCAL_STATUS),
     ):
         QDK.need(vendor.count(old) == 1, "unexpected QDK activation structure")

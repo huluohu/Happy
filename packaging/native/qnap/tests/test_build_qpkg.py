@@ -343,6 +343,8 @@ class Build(unittest.TestCase):
                 self.assertEqual(digest, fixture.digest(raw))
                 self.assertEqual(self.args.output.stat().st_mode & 0o777, 0o600)
                 self.assertIn(b"happy_qdk_require_fresh_target", guarded)
+                if target == "x86_64":
+                    self.replay_fresh_status(guarded)
                 with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
                     self.assertEqual(archive.extractfile("./bin/happy").read(), (self.f.stage/"happy").read_bytes())
                     self.assertEqual(archive.extractfile("./Happy.sh").read(), self.f.service)
@@ -356,6 +358,83 @@ class Build(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "payload"):
                     verify(raw, b"x"+data[1:], guarded, roster, version)
                 self.assert_target_header(raw, data, guarded, roster, version, target)
+
+    def replay_fresh_status(self, guarded):
+        # Replay the exact status functions from the real QDK package.
+        # No QDK installer, target device, vendor hook or real registry runs.
+        import subprocess
+
+        def function(name):
+            prefix = b"\n"+name+b"(){\n" if name != b"happy_qdk_select_fresh_status" else b"\n"+name+b"() {\n"
+            self.assertEqual(guarded.count(prefix), 1)
+            body = guarded.split(prefix, 1)[1].split(b"\n}\n", 1)[0]
+            return prefix+body+b"\n}\n"
+
+        transport = rb"""
+QPKG_NAME=Happy
+SYS_QPKG_CONF_FIELD_ENABLE=Enable
+SYS_QPKG_CONFIG_FILE=/fixture/qpkg.conf
+CMD_GETCFG=read_initial
+read_initial(){
+    [ "$#:$1:$2:$3:$5:$6" = "6:Happy:Enable:-d:-f:/fixture/qpkg.conf" ] || return 2
+    case "$case" in
+        missing) printf '%s\n' "$4" ;;
+        failed) printf '%s\n' TRUE; return 7 ;;
+        invalid) printf 'TRUE\nFALSE\n' ;;
+        explicit-true) printf '%s\n' TRUE ;;
+        explicit-false) printf '%s\n' FALSE ;;
+        disable-failed|disable-unconfirmed|pre-drift|post-drift|post-registry-drift) printf '%s\n' FALSE ;;
+        *) return 2 ;;
+    esac
+}
+happy_qdk_profile_matches(){ :; }
+happy_qdk_field(){
+    [ "$case" != disable-unconfirmed ] && [ "$1:$2:$status" = Enable:FALSE:FALSE ]
+}
+remove_obsolete_files(){ :; }
+copy_qpkg_icons(){ :; }
+link_start_stop_script(){ echo linked; }
+register_qpkg(){ echo registered; }
+call_defined_routine(){
+    echo reviewed-post
+    case "$case" in
+        post-drift) SYS_QPKG_SERVICE_ENABLED=TRUE ;;
+        post-registry-drift) status=TRUE ;;
+    esac
+}
+happy_qdk_registry(){
+    if [ "$case" = disable-unconfirmed ] && [ "$*" = FALSE ]; then return 1; fi
+    [ "$#" = 0 ] || [ "$1" = "$status" ]
+}
+disable_qpkg(){
+    echo disable
+    [ "$case" != disable-failed ] || return 1
+    status=FALSE
+}
+enable_qpkg(){ echo enable; status=TRUE; }
+start_service(){ echo reviewed-start; }
+"""
+        body = (transport+function(b"get_qpkg_status")+function(b"happy_qdk_select_fresh_status")
+                +function(b"post_install")+function(b"set_qpkg_status")
+                +b"\nhappy_qdk_select_fresh_status || exit 1\n"
+                 b"if [ \"$case\" = pre-drift ]; then SYS_QPKG_SERVICE_ENABLED=TRUE; fi\n"
+                 b"post_install || exit 1\nset_qpkg_status || exit 1\necho installed\n")
+        for case, code, trace in (
+            ("missing", 0, b"disable\nlinked\nregistered\nreviewed-post\ndisable\ninstalled\n"),
+            ("explicit-false", 0, b"disable\nlinked\nregistered\nreviewed-post\ndisable\ninstalled\n"),
+            ("explicit-true", 0, b"linked\nregistered\nreviewed-post\nenable\nreviewed-start\ninstalled\n"),
+            ("failed", 1, b""),
+            ("invalid", 1, b""),
+            ("disable-failed", 1, b"disable\n"),
+            ("disable-unconfirmed", 1, b"disable\n"),
+            ("pre-drift", 1, b""),
+            ("post-drift", 1, b"disable\nlinked\nregistered\nreviewed-post\n"),
+            ("post-registry-drift", 1, b"disable\nlinked\nregistered\nreviewed-post\n"),
+        ):
+            with self.subTest(status=case):
+                got = subprocess.run(["/bin/sh", "-s"], input=("case="+case+"\n").encode()+body,
+                                     capture_output=True, timeout=5)
+                self.assertEqual((got.returncode, got.stdout), (code, trace), got.stderr)
 
     def test_official_disabled_semver_header(self):
         import os
