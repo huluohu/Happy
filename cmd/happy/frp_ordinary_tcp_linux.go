@@ -382,18 +382,34 @@ func runOrdinaryTCPChild(ctx context.Context, p ordinaryTCPProfile, svc ordinary
 }
 
 func configureOrdinaryFRPTCP(ctx context.Context, h *server.Server, data, manifest string, reserved []int) (func(), []int, error) {
-	raw, err := core.ReadFormalContainerProfileInput(manifest)
-	if err != nil {
-		return nil, nil, errOrdinaryTCPProfile
+	return configureBoundOrdinaryFRPTCP(ctx, h, data, manifest, reserved, nil)
+}
+
+func configureBoundOrdinaryFRPTCP(ctx context.Context, h *server.Server, data, manifest string, reserved []int, host *ordinaryHostGrant) (func(), []int, error) {
+	read := func() (ordinaryTCPProfile, error) {
+		if host != nil {
+			current, err := loadOrdinaryHostGrant(data)
+			if err != nil || current == nil || *current != *host || current.Profile != manifest {
+				return ordinaryTCPProfile{}, errOrdinaryHostGrant
+			}
+		}
+		raw, err := core.ReadFormalContainerProfileInput(manifest)
+		if err != nil {
+			return ordinaryTCPProfile{}, errOrdinaryTCPProfile
+		}
+		defer clear(raw)
+		if host != nil {
+			return host.parseProfile(raw, reserved)
+		}
+		return parseOrdinaryTCPProfile(raw, reserved)
 	}
-	defer clear(raw)
-	p, err := parseOrdinaryTCPProfile(raw, reserved)
+	p, err := read()
 	if err != nil {
 		return nil, nil, err
 	}
 	binary := managedFRPVisitorBinary
 	digest := managedFRPPackageDigest(binary)
-	if digest == "" || !trustedFRPVisitorBinary(binary, digest) {
+	if digest == "" || (host != nil && digest != host.BinarySHA) || !trustedFRPVisitorBinary(binary, digest) {
 		return nil, nil, errors.New("frp_ordinary_binary_unavailable")
 	}
 	// Require separate canonical, readable private provisioning roots before
@@ -447,12 +463,7 @@ func configureOrdinaryFRPTCP(ctx context.Context, h *server.Server, data, manife
 	if editable {
 		configuration.save = store.Save
 		configuration.checkAuthority = func() bool {
-			current, e := core.ReadFormalContainerProfileInput(manifest)
-			if e != nil {
-				return false
-			}
-			defer clear(current)
-			checked, e := parseOrdinaryTCPProfile(current, reserved)
+			checked, e := read()
 			if e != nil {
 				return false
 			}
@@ -468,6 +479,9 @@ func configureOrdinaryFRPTCP(ctx context.Context, h *server.Server, data, manife
 		selected.Services = append(selected.Services, service)
 	}
 	m, err := newOrdinaryTCPManager(ctx, &selected, func(ctx context.Context, svc ordinaryTCPService, out io.Writer) error {
+		if host != nil && !configuration.authorityCurrent() {
+			return errOrdinaryHostGrant
+		}
 		if managedFRPPackageDigest(binary) != digest || !trustedFRPVisitorBinary(binary, digest) {
 			return errors.New("frp_ordinary_binary_unavailable")
 		}

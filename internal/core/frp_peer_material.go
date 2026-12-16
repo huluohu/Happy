@@ -15,18 +15,7 @@ func ReadFRPPeerMaterial(dir string, includeVisitorSecret bool) (files map[strin
 	}
 	defer root.Close()
 	files = make(map[string][]byte, 4)
-	entries := []struct {
-		name  string
-		limit int
-	}{
-		{"ca.pem", 16 << 10}, {"role-cert.pem", 16 << 10}, {"role-key.pem", 16 << 10}, {"token", 65},
-	}
-	if includeVisitorSecret {
-		entries = append(entries, struct {
-			name  string
-			limit int
-		}{"visitor-secret", 65})
-	}
+	entries := frpPeerMaterialEntries(includeVisitorSecret)
 	for _, entry := range entries {
 		raw, e := localRead(root, entry.name, entry.limit)
 		if e != nil || len(raw) == 0 {
@@ -39,4 +28,19 @@ func ReadFRPPeerMaterial(dir string, includeVisitorSecret bool) (files map[strin
 		files[entry.name] = raw
 	}
 	return files, nil
+}
+
+type frpPeerMaterialEntry struct {
+	name  string
+	limit int
+}
+
+func frpPeerMaterialEntries(includeVisitorSecret bool) []frpPeerMaterialEntry {
+	entries := []frpPeerMaterialEntry{
+		{"ca.pem", 16 << 10}, {"role-cert.pem", 16 << 10}, {"role-key.pem", 16 << 10}, {"token", 65},
+	}
+	if includeVisitorSecret {
+		entries = append(entries, frpPeerMaterialEntry{"visitor-secret", 65})
+	}
+	return entries
 }

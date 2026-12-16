@@ -442,6 +442,12 @@ func run() error {
 	if slices.Contains(os.Args[1:], frpLocalCommand) {
 		return fmt.Errorf("frp_local_usage")
 	}
+	if len(os.Args) > 1 && os.Args[1] == ordinaryHostApproveCommand {
+		return runOrdinaryHostApprove(os.Args[2:], os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], ordinaryHostApproveCommand) {
+		return errOrdinaryHostGrant
+	}
 	if len(os.Args) > 1 && os.Args[1] == frpNamedNativeCheckCommand {
 		return runFRPNamedNativeCheck(os.Args[2:])
 	}
@@ -823,6 +829,17 @@ func run() error {
 		*containerBind != "" || *managementNetwork != "" || !validManagementAddress(*listen)) {
 		return fmt.Errorf("smb_setup_unavailable")
 	}
+	ordinaryHostGrant, err := loadOrdinaryHostGrant(*data)
+	if err != nil {
+		return err
+	}
+	if ordinaryHostGrant != nil {
+		if ordinaryFRPRequested || !ordinaryHostGrant.validateListen(*listen) {
+			return errOrdinaryHostGrant
+		}
+		ordinaryFRPRequested = true
+		*ordinaryFRPProfile = ordinaryHostGrant.Profile
+	}
 	inspectionRequested, inspectionConflict, rcloneRequested := false, acmeStartup.frontend != "" || tlsRequested || terminalRequested || cloudflaredRequested || dockerRequested || davRequested || mcpExternalRequested || mcpExternalToolRequested || smbNativeRequested || smbSetupRequested || frpNativeRequested || ordinaryFRPRequested, false
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
@@ -958,7 +975,11 @@ func run() error {
 	}
 	// A stopped ordinary FRP worker still holds its approved port claims.
 	// Verify those claims before binding any listener in saved SMB mode.
-	if *smbSavedStart && ordinaryFRPRequested {
+	if ordinaryHostGrant != nil {
+		if err := ordinaryHostGrant.preflight(savedNonFRPPorts); err != nil {
+			return err
+		}
+	} else if *smbSavedStart && ordinaryFRPRequested {
 		if err := validateSavedSMBOrdinaryPortReservation(*ordinaryFRPProfile, savedNonFRPPorts); err != nil {
 			return err
 		}
@@ -1521,7 +1542,7 @@ func run() error {
 		}
 		if ordinaryFRPRequested {
 			reserved := append([]int{port}, named.reserved...)
-			closeOrdinary, ports, e := configureOrdinaryFRPTCP(ctx, h, *data, *ordinaryFRPProfile, reserved)
+			closeOrdinary, ports, e := configureBoundOrdinaryFRPTCP(ctx, h, *data, *ordinaryFRPProfile, reserved, ordinaryHostGrant)
 			if e != nil {
 				return e
 			}
