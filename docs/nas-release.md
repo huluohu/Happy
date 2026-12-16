@@ -51,6 +51,27 @@ GitHub Actions 使用本次版本的 Linux 原生构建，不另编译、不部�
 
 输出的 `unapproved` 只是待核对的摘要，不是发布授权。仍需独立审查脚本、载荷、许可和图标，再按上方配置填写。此命令不运行包内程序，不下载 fnpack，不替你允许未签名分发，也不审核威联通服务。
 
+## 用普通推送的预演准备群晖正式版本
+
+自动预演的版本标签和构建号不是正式发行版本。用同一次、同一提交的
+原生和 NAS 预演工件，先核对下载来源，再明确指定正式 Git 标签和 DSM
+构建号。不需要手动运行工作流。这里的 `PREVIEW_TAG` 是工件中的预演标签，
+不是拟发布的 `DSM_RELEASE_TAG`；如要升级，`DSM_RELEASE_BUILD` 必须由
+审核者确认大于已安装版本的构建号。
+
+```sh
+/usr/bin/python3 -IB scripts/review-release-nas.py --version "$PREVIEW_TAG" \
+  --desktop "$REVIEW/desktop" --nas "$REVIEW/nas" --output "$REVIEW/dsm-target" \
+  --dsm-release-tag "$DSM_RELEASE_TAG" --dsm-release-build "$DSM_RELEASE_BUILD"
+```
+
+命令先核验原预演的两份原生 ELF、图标和评审文件，再按正式目标重新生成
+两种架构的 SPK，在私有临时目录读回成员和版本绑定的开停机、升级脚本。
+输出目录只有新评审 JSON 和图标；不留可安装包。输出的 `unapproved` 内
+`candidateSPKs` 只供对照，不是签名或批准。不要把整个输出写入仓库变量；
+独立复核后才填写本次正式版的 DSM 评审摘要，正式构建仍会重新核对。
+飞牛和威联通必须各自获取正式目标的审核材料，不能借用这组摘要。
+
 ## 群晖：按版本选择暂存媒体只读核对
 
 默认包不携带暂存媒体核对工具。若需要在旧安装上由原主在线核对已暂存的 V2 媒体副本，在本次预演的 `HAPPY_NAS_APPROVALS` 顶层加上 `"dsmReadback": "staged-media-v2-read-only"`，并固定本次 `version`、`source` 和 `dsmBuild`。先不要填 `dsm` 下的两个摘要。离线运行上文的 `review-release-nas.py` 时追加 `--stage-readback`，它会从同一提交与已核对的两个 ELF 重新生成包内载荷，并与两份评审清单逐一比对。使用与预演一致的 Python 和压缩库；结果不一致时不得沿用原摘要。

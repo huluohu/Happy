@@ -69,9 +69,41 @@ def write(path, raw):
         stream.write(raw)
 
 
+def formal_dsm_target(args):
+    tag = getattr(args, "dsm_release_tag", None)
+    serial = getattr(args, "dsm_release_build", None)
+    if tag is None and serial is None:
+        return None
+    need(isinstance(tag, str) and type(serial) is int and 0 < serial < 2**31,
+         "formal DSM preparation needs both target tag and build number")
+    version = release["numeric"](tag)
+    return tag, serial, f"{version}-{serial}"
+
+
+def reconstruct_dsm(binary, prior, version, icons_dir, work, *, readback):
+    # Keep source, architecture, reviewed ELF and icons. Regenerate INFO and
+    # every callback for the new version; do not relabel an old approval.
+    proposal = dict(prior, version=version)
+    content = stage["generated_content"](binary, proposal, icons_dir, stage_readback=readback)
+    proposal["files"] = {name: spk.pinned(data) for name, (_, data) in content.items()}
+    name = f'Happy-{version}-{proposal["dsmArch"]}.spk'
+    scratch = work/name
+    pin = spk.assemble(scratch, content, expected=spk.envelope_digest(content))
+    observed = spk.read_pinned_archive(scratch, pin, generated=True)
+    need(observed == content, "formal DSM assembly does not reproduce the reviewed members")
+    spk.validate_stage(observed, proposal)
+    versioned, lifecycle = spk.predecessor_lifecycle(observed, proposal)
+    need(versioned, "formal DSM callbacks must bind the target version")
+    spk.validate_payload(observed["package.tgz"][1], proposal, generated_lifecycle=lifecycle,
+                         current_maintenance=stage["current_maintenance_pins"]())
+    scratch.unlink()
+    return proposal, dict(name=name, sha256=pin)
+
+
 def review(args):
     tag, output = args.version, args.output
     version = release["numeric"](tag)
+    formal = formal_dsm_target(args)
     source = native["source_identity"]()
     for path in (args.desktop, args.nas, output.parent):
         need(path.is_absolute() and path.resolve(strict=True) == path and path.is_dir()
@@ -99,7 +131,11 @@ def review(args):
     proposals = status["reviews"]
     need(set(proposals["dsm"]) == set(dsm) and set(status["reviewPNGs"]) == set(icons),
          "expected both DSM proposals and exactly four preview PNGs")
-    result = dict(version=tag, source=status["source"], dsmBuild=serial, dsm={}, fnos={})
+    result = dict(version=tag, source=status["source"], dsmBuild=serial, dsm={})
+    if formal is not None:
+        need(status.get("state") in ("blocked", "preview") and status.get("signed") is False,
+             "formal DSM preparation starts from an unsigned build preview")
+        result.update(version=formal[0], dsmBuild=formal[1], preparedFromPreview=tag, candidateSPKs={})
     readback = getattr(args, "stage_readback", False)
     if readback:
         need(status.get("dsmReadback") == builder["DSM_READBACK"], "expected an explicit read-only DSM preview")
@@ -127,8 +163,9 @@ def review(args):
             del raw
             item = proposals["dsm"][arch]
             path = pending/(arch+"-review.json")
-            write(path, stage["encode"](item["proposal"]))
-            doc = spk.review_input(path, item["sha256"])
+            incoming = Path(tmp)/(arch+"-preview-review.json") if formal is not None else path
+            write(incoming, stage["encode"](item["proposal"]))
+            doc = spk.review_input(incoming, item["sha256"])
             need(doc["version"] == f"{version}-{serial}" and doc["minimumDSM"] == "7.0-40314"
                  and doc["revision"] == status["source"] and doc["tree"] == status["tree"]
                  and doc["elfArch"] == arch and doc["dsmArch"] == target and doc["binarySHA256"] == products[arch]
@@ -138,11 +175,22 @@ def review(args):
             content = stage["generated_content"](binary, doc, pending, stage_readback=readback)
             need({name: spk.pinned(raw) for name, (_, raw) in content.items()} == doc["files"],
                  "DSM proposal differs from the selected stock package")
-            del binary, content
-            result["dsm"][arch] = item["sha256"]
-        result["fnos"] = dict(small=image_pins["ICON.PNG"], large=image_pins["ICON_256.PNG"],
-                              archive=desktop["files"][f"happy-native-{tag}-linux-amd64.tar.gz"])
-        need(proposals["fnos"] == result["fnos"], "fnOS review inputs differ")
+            del content
+            if formal is None:
+                result["dsm"][arch] = item["sha256"]
+            else:
+                aimed, evidence = reconstruct_dsm(binary, doc, formal[2], pending,
+                                                  Path(tmp), readback=readback)
+                raw_review = stage["encode"](aimed)
+                write(path, raw_review)
+                result["dsm"][arch] = spk.pinned(raw_review)
+                result["candidateSPKs"][arch] = evidence
+            del binary
+        fnos = dict(small=image_pins["ICON.PNG"], large=image_pins["ICON_256.PNG"],
+                    archive=desktop["files"][f"happy-native-{tag}-linux-amd64.tar.gz"])
+        need(proposals["fnos"] == fnos, "fnOS review inputs differ")
+        if formal is None:
+            result["fnos"] = fnos
         need(native["source_identity"]() == source and
              all(path.resolve(strict=True) == path and spk.META.stamp(path.lstat()) == original
                  for path, original in observed.items()), "source or inputs replaced during review")
@@ -152,7 +200,9 @@ def review(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--version", required=True)
+    parser.add_argument("--version", required=True, help="exact label of the downloaded preview")
+    parser.add_argument("--dsm-release-tag", help="separate formal target tag for unapproved DSM preparation")
+    parser.add_argument("--dsm-release-build", type=int, help="explicit formal DSM build number")
     parser.add_argument("--stage-readback", action="store_true",
                         help="require and reconstruct both readback-enabled DSM payloads")
     for role in ("nas", "desktop", "output"):

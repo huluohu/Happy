@@ -129,6 +129,73 @@ class TestNASReview(unittest.TestCase):
         with self.assertRaises((OSError, ValueError)):
             self.run_review()
 
+
+    def test_formal_dsm_target_matches_real_pair_assembler_without_exporting_packages(self):
+        target_tag, target_build = "v2.4.6", 31
+        self.status.update(state="blocked", signed=False)
+        self.args.dsm_release_tag = target_tag
+        self.args.dsm_release_build = target_build
+        result = self.run_review()
+        self.assertEqual((result["version"], result["dsmBuild"], result["preparedFromPreview"]),
+                         (target_tag, target_build, tag))
+        self.assertNotIn("fnos", result)
+        self.assertNotIn("qnap", result)
+        self.assertEqual(result["source"], source["sourceCommit"])
+        self.assertEqual(set(p.name for p in self.dest.iterdir()),
+                         {*tool["icons"], "amd64-review.json", "arm64-review.json"})
+        with self.assertRaises(ValueError):  # Never a directly usable approval config.
+            tool["builder"]["approvals"](json.dumps(result), target_tag, source)
+
+        for arch, target in tool["dsm"].items():
+            with self.subTest(arch=arch):
+                prior = self.status["reviews"]["dsm"][arch]
+                formal = self.dest/(arch+"-review.json")
+                prepared = self.dest.parent/(arch+"-formal-stock")
+                expected = tool["stage"]["prepare"](argparse.Namespace(
+                    binary=self.dest.parent/(arch+"-fixture"), binary_sha256=self.base["products"][arch],
+                    icons=self.dest, output=prepared, version="2.4.6-31", dsm_arch=target,
+                    minimum_dsm="7.0-40314", revision=source["sourceCommit"], tree=source["sourceTree"],
+                    stage_readback=False))
+                self.assertEqual(formal.read_bytes(), (prepared/"review.json").read_bytes())
+                self.assertEqual(sha(formal.read_bytes()), result["dsm"][arch])
+                self.assertNotEqual(result["dsm"][arch], prior["sha256"])
+                content = tool["spk"].read_stage(prepared/"stage", expected)
+                name = f"Happy-2.4.6-31-{target}.spk"
+                path = prepared/name
+                pin = tool["spk"].assemble(path, content)
+                self.assertEqual(result["candidateSPKs"][arch], dict(name=name, sha256=pin))
+                archive = tool["spk"].read_pinned_archive(path, pin, generated=True)
+                self.assertEqual(tool["spk"].META.decode_info(archive["INFO"][1])["version"], "2.4.6-31")
+                self.assertEqual(archive["scripts/preupgrade"], content["scripts/preupgrade"])
+
+    def test_formal_dsm_target_requires_complete_valid_preview_evidence(self):
+        for fault in ("missing-tag", "missing-build", "invalid-tag", "zero-build", "overflow-build",
+                      "not-preview", "signed", "tampered-arm"):
+            with self.subTest(fault=fault):
+                self.fixture(False)
+                self.status.update(state="blocked", signed=False)
+                self.args.dsm_release_tag = "v2.4.6"
+                self.args.dsm_release_build = 31
+                if fault == "missing-tag":
+                    del self.args.dsm_release_tag
+                elif fault == "missing-build":
+                    del self.args.dsm_release_build
+                elif fault == "invalid-tag":
+                    self.args.dsm_release_tag = "v2.04.6"
+                elif fault in ("zero-build", "overflow-build"):
+                    self.args.dsm_release_build = 0 if fault == "zero-build" else 2**31
+                elif fault == "not-preview":
+                    self.status["state"] = "ready"
+                elif fault == "signed":
+                    self.status["signed"] = True
+                else:
+                    row = self.status["reviews"]["dsm"]["arm64"]
+                    row["proposal"]["files"]["scripts/preupgrade"] = "c"*64
+                    row["sha256"] = sha(tool["stage"]["encode"](row["proposal"]))
+                with self.assertRaises(ValueError):
+                    self.run_review()
+                self.assertFalse(self.dest.exists())
+
     def test_rejects_changed_input_during_review(self):
         original = tool["verify_archive"]
         def replace(*args):
