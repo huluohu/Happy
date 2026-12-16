@@ -831,6 +831,16 @@ function clientRoute(v: View) {
 }
 watch(
   () => {
+    // A fresh GET can show the current role stopped without acknowledging a
+    // previous Stop. Keep the detail panel's observation, not a success-looking
+    // summary, until the owner explicitly reviews it.
+    if (outcome.value)
+      return {
+        title: t.value[0],
+        target: prefix.value + "-title",
+        state: "unknown",
+        label: outcomeCopy[props.locale][0] + ": " + actionLabel(outcome.value),
+      };
     const reading = view.value;
     const current = reading && observationFresh.value;
     const { owner, session, role } = props;

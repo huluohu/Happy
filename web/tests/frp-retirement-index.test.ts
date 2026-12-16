@@ -265,6 +265,10 @@ function ordinaryClients(
   t: TestContext,
   mode: "service" | "sni" | "dedicated" = "service",
   saveReply: Record<string, unknown> = {},
+  controls?: {
+    stop?: (reply: Record<string, unknown>) => Promise<Response>;
+    sibling?: () => Promise<void>;
+  },
 ) {
   const slots = ["frp-managed", "frp-visitor-secondary"];
   const names = ["files", "media"];
@@ -278,6 +282,7 @@ function ordinaryClients(
   });
   const states = ["unconfigured", "unconfigured"];
   const posts: string[] = [];
+  const calls: string[] = [];
   const polls = new Set<() => void>();
   let offline = false;
   const h = harness(
@@ -310,6 +315,7 @@ function ordinaryClients(
               revision: "f".repeat(32),
             });
           }
+          calls.push((r.method ?? "GET") + " " + path);
           const before = revisions[slot]!;
           const name = names[slot]!;
           const profile = savedRoute(slot);
@@ -332,7 +338,7 @@ function ordinaryClients(
               states[slot] = "stopped";
             }
             revisions[slot] = String(posts.length).repeat(32);
-            return Response.json({
+            const reply = {
               ...profile,
               revision: revisions[slot],
               state: states[slot],
@@ -340,8 +346,12 @@ function ordinaryClients(
                 ? { stoppedFromRevision: before }
                 : {}),
               ...(body.action === "save" ? saveReply : {}),
-            });
+            };
+            if (slot === 0 && body.action === "stop" && controls?.stop)
+              return controls.stop(reply);
+            return Response.json(reply);
           }
+          if (slot === 1 && controls?.sibling) await controls.sibling();
           if (offline && slot === 1) return new Response("", { status: 503 });
           return Response.json({
             state: states[slot],
@@ -397,7 +407,7 @@ function ordinaryClients(
     for (const refresh of active) refresh();
     await flush();
   }
-  return { h, row, id, save, poll, posts, revisions };
+  return { h, row, id, save, poll, calls, posts, revisions };
 }
 
 test("first-run clients on one relay retain their own saved routes and status through a single stop", async (t) => {
@@ -442,6 +452,83 @@ test("first-run clients on one relay retain their own saved routes and status th
   await poll(true);
   assert.doesNotMatch(text(row(1)), /media|17501|listener verified/i);
   assert.match(text(row(0)), /files/);
+});
+
+test("the overview never calls a read back stopped state a confirmed stop after a late mismatched receipt", async (t) => {
+  const stop = Promise.withResolvers<Response>();
+  const entered = Promise.withResolvers<Record<string, unknown>>();
+  const sibling = Promise.withResolvers<void>();
+  let delaySibling = false;
+  const { row, id, save, poll, calls, posts, revisions } = ordinaryClients(
+    t,
+    "service",
+    {},
+    {
+      stop(reply) {
+        entered.resolve(reply);
+        return stop.promise;
+      },
+      sibling: async () => {
+        if (delaySibling) await sibling.promise;
+      },
+    },
+  );
+  await flush();
+  await save(0);
+  await save(1);
+  for (const slot of [0, 1]) {
+    await click(id(slot, "start"));
+    await click(id(slot, "confirm"));
+  }
+  const [originalA, originalB] = revisions;
+  const actionCallsStart = calls.length;
+  delaySibling = true;
+  await poll();
+  await click(id(0, "stop"));
+  const pending = click(id(0, "confirm"));
+  const reply = await entered.promise;
+  assert.equal(reply.state, "stopped");
+  assert.equal(reply.stoppedFromRevision, originalA);
+  assert.notEqual(originalA, originalB);
+  stop.resolve(Response.json({ ...reply, stoppedFromRevision: originalB }));
+  await pending;
+  await flush();
+  assert.equal(id(0, "state").props["data-state"], "stopped");
+  assert.match(text(id(0, "outcome")), /Operation outcome not verified/);
+  assert.match(text(row(0)), /Operation outcome not verified/);
+  assert.doesNotMatch(text(row(0)), /Stopped/);
+  sibling.resolve();
+  await flush();
+  await poll(); // A plain background GET is not an acknowledgment.
+  assert.match(text(row(0)), /Operation outcome not verified/);
+  assert.match(text(row(1)), /media.*17501/s);
+  assert.match(
+    text(row(1)),
+    /local listener verified.*remote service not checked/i,
+  );
+  assert.equal(revisions[1], originalB);
+  assert.equal(
+    posts.filter((x) => x.endsWith(":stop")).join(","),
+    "files:stop",
+  );
+  assert.deepEqual(
+    calls.slice(actionCallsStart).filter((c) => c.startsWith("POST ")),
+    ["POST /api/frp-peer/visitor"],
+  );
+  assert.ok(
+    calls
+      .slice(actionCallsStart)
+      .includes("GET /api/frp-peer/visitor-secondary"),
+  );
+  assert.equal(id(0, "review-outcome").props.disabled, true);
+  const beforeReview = calls.length;
+  await click(id(0, "retry-state"));
+  assert.equal(id(0, "review-outcome").props.disabled, false);
+  assert.match(text(row(0)), /Operation outcome not verified/);
+  await click(id(0, "review-outcome"));
+  assert.deepEqual(calls.slice(beforeReview), ["GET /api/frp-peer/visitor"]);
+  assert.match(text(row(0)), /Stopped/);
+  assert.doesNotMatch(text(row(0)), /Operation outcome not verified/);
 });
 
 test("dedicated and SNI clients retain distinct saved routes without requiring a service ID", async (t) => {
