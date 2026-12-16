@@ -540,7 +540,18 @@ const validationCopy: Record<
     "Malakceptita: ĉi tiu pordo ne estas uzebla. Kontrolu ĉu ĝi estas okupita, aŭ elektu alian pordon.",
   ],
 };
-const validationIndex: Record<FRPValidationCode, 0 | 1 | 2 | 3> = {
+const connectorStopConflictCopy: Record<Locale, string> = {
+  "zh-Hans": "本次停止未执行：连接端状态已变化。请读取当前状态后再操作。",
+  "zh-Hant": "本次停止未執行：連接端狀態已改變。請讀取目前狀態後再操作。",
+  "lzh-Hant": "此止未行，接端之狀已移。請察其今狀而後行。",
+  en: "This stop did not run: the connector changed. Read its current state before trying again.",
+  fr: "Cet arrêt n’a pas été exécuté : le connecteur a changé. Consultez son état actuel avant de réessayer.",
+  eo: "Ĉi tiu haltigo ne okazis: la konektilo ŝanĝiĝis. Legu ĝian aktualan staton antaŭ reprovo.",
+};
+const validationIndex: Record<
+  Exclude<FRPValidationCode, "frp_visitor_conflict">,
+  0 | 1 | 2 | 3
+> = {
   frp_visitor_invalid: 0,
   frp_visitor_credentials_invalid: 1,
   frp_visitor_retired_key: 2,
@@ -1239,7 +1250,12 @@ async function request(
   if (res.redirected) throw Error("frp_visitor_unavailable");
   if (!res.ok || res.status !== 200) {
     const rejection =
-      command && (await readFRPValidationRejection(res, command.action));
+      command &&
+      (await readFRPValidationRejection(
+        res,
+        command.action,
+        isConnector.value,
+      ));
     if (operation.signal.aborted || life !== operation || ongoing !== sequence)
       return;
     if (rejection) throw new FRPValidationRejection(rejection);
@@ -1362,7 +1378,8 @@ function scheduleStatusRefresh(operation: AbortController) {
 async function refresh(operation: AbortController) {
   const expected = sequence + 1;
   try {
-    if (!busy.value) await request(operation);
+    if (!busy.value && validationRejected.value !== "frp_visitor_conflict")
+      await request(operation);
   } catch {
     if (!operation.signal.aborted && !busy.value && sequence === expected) {
       view.value = undefined;
@@ -1384,6 +1401,13 @@ async function retryStatus() {
   busy.value = true;
   try {
     const observed = await request(operation);
+    if (
+      life === operation &&
+      observed &&
+      observationIsCurrent() &&
+      validationRejected.value === "frp_visitor_conflict"
+    )
+      validationRejected.value = undefined;
     if (
       life === operation &&
       outcome.value &&
@@ -1587,6 +1611,15 @@ async function change(action: FRPOperatorAction) {
       if (sent && err instanceof FRPValidationRejection) {
         scope.delete(slot);
         validationRejected.value = err.code;
+        if (err.code === "frp_visitor_conflict") {
+          // The exact refusal did not stop this connector. Its preceding
+          // observation is stale; wait for an explicit read of current state.
+          clearObservation();
+          clearManualReview();
+          setReadiness();
+          view.value = undefined;
+          return;
+        }
         // Exact validation refusals are pre-mutation. Reuse only what
         // remains of the same role's immediately preceding read window.
         publishObservation(reviewStarted);
@@ -1643,7 +1676,11 @@ async function change(action: FRPOperatorAction) {
       :data-code="validationRejected"
       role="alert"
     >
-      {{ validationCopy[locale][validationIndex[validationRejected]] }}
+      {{
+        validationRejected === "frp_visitor_conflict"
+          ? connectorStopConflictCopy[locale]
+          : validationCopy[locale][validationIndex[validationRejected]]
+      }}
     </p>
     <div v-if="outcome" :id="prefix + '-outcome'" :data-action="outcome">
       <p role="alert">
@@ -1654,6 +1691,7 @@ async function change(action: FRPOperatorAction) {
     <button
       v-if="
         outcome ||
+        validationRejected === 'frp_visitor_conflict' ||
         unavailable ||
         observationExpired ||
         savedRelayBindUnavailable ||

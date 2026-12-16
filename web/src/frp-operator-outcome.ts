@@ -29,7 +29,10 @@ const validationRejections = [
   [409, "frp_visitor_retired_key"],
   [409, "frp_visitor_port_in_use"],
 ] as const;
-export type FRPValidationCode = (typeof validationRejections)[number][1];
+const connectorStopConflict = [[409, "frp_visitor_conflict"]] as const;
+export type FRPValidationCode =
+  | (typeof validationRejections)[number][1]
+  | (typeof connectorStopConflict)[number][1];
 
 export class FRPValidationRejection extends Error {
   readonly code: FRPValidationCode;
@@ -41,12 +44,15 @@ export class FRPValidationRejection extends Error {
 }
 
 // Only the exact rejection emitted before a managed role mutation is trusted.
-// Only save/start can emit the two definite 409s before mutation.
-// An arbitrary error status, unexpected code or transport error stays unknown.
+// A stale owned connector Stop is rejected before cancellation. This does
+// not prove the worker's state. Arbitrary 409s and transport errors stay unknown.
 export async function readFRPValidationRejection(
   response: Response,
   action: FRPOperatorAction,
+  ownedConnector = false,
 ): Promise<FRPValidationCode | undefined> {
+  if (ownedConnector && action === "stop" && response.status === 409)
+    return readRoleProblem(response, connectorStopConflict);
   if (
     response.status !== 400 &&
     (response.status !== 409 || (action !== "save" && action !== "start"))

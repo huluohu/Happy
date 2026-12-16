@@ -268,15 +268,24 @@ function ordinaryClients(
   controls?: {
     stop?: (reply: Record<string, unknown>) => Promise<Response>;
     sibling?: () => Promise<void>;
+    connector?: boolean;
+    actor?: string;
+    stopRefusal?: () => string;
   },
 ) {
-  const slots = ["frp-managed", "frp-visitor-secondary"];
+  const role = controls?.connector ? "connector" : "visitor";
+  const slots = [
+    role === "visitor" ? "frp-managed" : "frp-connector",
+    "frp-" + role + "-secondary",
+  ];
   const names = ["files", "media"];
   const revisions = ["a", "b"].map((x) => x.repeat(32));
   const savedRoute = (i: number) => ({
     relayIP: "127.0.0.1",
     relayPort: mode === "dedicated" ? 17441 + i : 17441,
-    visitorPort: 17500 + i,
+    ...(role === "connector"
+      ? { targetPort: 17500 + i }
+      : { visitorPort: 17500 + i }),
     ...(mode === "service" ? { serviceName: names[i] } : {}),
     ...(mode === "sni" ? { namedTLSHost: names[i] + ".fixture.test" } : {}),
   });
@@ -305,8 +314,8 @@ function ordinaryClients(
         },
         fetch: async (path: string, r: RequestInit) => {
           const slot = [
-            "/api/frp-peer/visitor",
-            "/api/frp-peer/visitor-secondary",
+            "/api/frp-peer/" + role,
+            "/api/frp-peer/" + role + "-secondary",
           ].indexOf(path);
           if (slot < 0) {
             assert.equal(r.method, "GET");
@@ -335,6 +344,20 @@ function ordinaryClients(
             } else {
               assert.equal(body.action, "stop");
               assert.equal(states[slot], "running");
+              if (slot === 0 && controls?.stopRefusal) {
+                assert.equal(body.profile, undefined);
+                const code = controls.stopRefusal();
+                const bodyText = JSON.stringify({ code });
+                // Model a new owned worker revision winning before this stop.
+                revisions[slot] = "d".repeat(32);
+                return new Response(bodyText, {
+                  status: 409,
+                  headers: {
+                    "Content-Type": "application/json",
+                    "Content-Length": String(bodyText.length),
+                  },
+                });
+              }
               states[slot] = "stopped";
             }
             revisions[slot] = String(posts.length).repeat(32);
@@ -365,22 +388,25 @@ function ordinaryClients(
       },
     },
   );
-  const view = h.mount("FRPDashboard.vue", { owner, session, locale: "en" });
+  const view = h.mount("FRPDashboard.vue", {
+    owner: controls?.actor ?? owner,
+    session,
+    locale: "en",
+  });
   t.after(() => view.app.unmount());
   const id = (i: number, key: string) => h.id(slots[i] + "-" + key);
   const row = (i: number) =>
     h
       .nodes()
       .find(
-        (n) =>
-          n.props["data-frp-role"] === (i ? "visitor-secondary" : "visitor"),
+        (n) => n.props["data-frp-role"] === (i ? role + "-secondary" : role),
       )!;
   async function save(i: number) {
     const saved = savedRoute(i);
     for (const [k, v] of Object.entries({
       relay: saved.relayIP,
       "relay-port": saved.relayPort,
-      "local-port": saved.visitorPort,
+      "local-port": saved.visitorPort ?? saved.targetPort,
       service: saved.serviceName ?? "",
       "named-tls-host": saved.namedTLSHost ?? "",
       ca: "owned CA",
@@ -529,6 +555,85 @@ test("the overview never calls a read back stopped state a confirmed stop after 
   assert.deepEqual(calls.slice(beforeReview), ["GET /api/frp-peer/visitor"]);
   assert.match(text(row(0)), /Stopped/);
   assert.doesNotMatch(text(row(0)), /Operation outcome not verified/);
+});
+
+test("an exact owned connector Stop refusal reads back the replacement rather than reporting an unknown mutation", async (t) => {
+  for (const code of ["frp_visitor_conflict", "frp_visitor_stop_unconfirmed"]) {
+    await t.test(code, async (t) => {
+      const x = ordinaryClients(
+        t,
+        "service",
+        {},
+        {
+          connector: true,
+          actor: (code === "frp_visitor_conflict" ? "c" : "d").repeat(64),
+          stopRefusal: () => code,
+        },
+      );
+      const present = (i: number, key: string) =>
+        x.h
+          .nodes()
+          .some(
+            (n) =>
+              n.props.id === "frp-connector" + (i ? "-secondary-" : "-") + key,
+          );
+      await flush();
+      for (const slot of [0, 1]) {
+        await x.save(slot);
+        await click(x.id(slot, "start"));
+        await click(x.id(slot, "confirm"));
+      }
+      const originalB = x.revisions[1];
+      const afterStart = x.calls.length;
+      await click(x.id(0, "stop"));
+      await click(x.id(0, "confirm"));
+      await flush();
+      assert.deepEqual(
+        x.calls.slice(afterStart).filter((entry) => entry.startsWith("POST ")),
+        ["POST /api/frp-peer/connector"],
+      );
+      assert.ok(!present(1, "validation-rejected"));
+      assert.equal(x.revisions[1], originalB);
+      assert.match(text(x.row(1)), /media.*17501/s);
+      if (code !== "frp_visitor_conflict") {
+        assert.ok(present(0, "outcome"));
+        assert.ok(!present(0, "validation-rejected"));
+        return;
+      }
+      assert.equal(x.id(0, "validation-rejected").props["data-code"], code);
+      assert.match(
+        text(x.id(0, "validation-rejected")),
+        /This stop did not run/,
+      );
+      assert.ok(!present(0, "outcome"));
+      assert.ok(
+        !present(0, "state"),
+        "the old worker observation was invalidated",
+      );
+      assert.doesNotMatch(text(x.row(0)), /Stopped/);
+      const beforePoll = x.calls.length;
+      await x.poll();
+      assert.ok(
+        !x.calls.slice(beforePoll).includes("GET /api/frp-peer/connector"),
+      );
+      assert.ok(
+        x.calls
+          .slice(beforePoll)
+          .includes("GET /api/frp-peer/connector-secondary"),
+      );
+      assert.ok(present(0, "validation-rejected"));
+      assert.ok(!present(0, "state"));
+      const beforeReview = x.calls.length;
+      await click(x.id(0, "retry-state"));
+      assert.deepEqual(x.calls.slice(beforeReview), [
+        "GET /api/frp-peer/connector",
+      ]);
+      assert.ok(!present(0, "validation-rejected"));
+      assert.equal(x.id(0, "state").props["data-state"], "running");
+      assert.match(text(x.row(0)), /files.*17500/s);
+      assert.equal(x.revisions[1], originalB);
+    });
+  }
 });
 
 test("dedicated and SNI clients retain distinct saved routes without requiring a service ID", async (t) => {
