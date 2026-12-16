@@ -440,6 +440,28 @@ already be running. Review App Center and the service state before any
 retry; do not reinstall over a partial registration. These field checks
 do not lock App Center or confirm HTTPS readiness.
 
+### App Center installation is not a separate start approval
+
+For the ordinary package, the guarded QDK 2.5.4 installer retains the stock
+default: when the registry has no Enable value, it selects TRUE and can call
+the reviewed vendor `Happy.sh start` during installation. Do not interpret a
+fresh package, an absent value, or an App Center visibility setting as
+"installed but stopped". If the deployment requires a separate start
+approval, use only a separately reviewed ordinary vendor setup that leaves
+the package disabled, and verify there is no Happy process or listener after
+installation. Without that evidence, do not attempt activation or reinstall.
+
+For a separately approved ordinary QPKG, use the target device's App Center
+manual installation, not an extracted installer or service script. After
+verifying disabled/stopped state, use the registered App Center start control
+only with a separate approval and a verified vendor launcher that actually
+runs Happy under the approved nonroot account. To stop it, use its App Center
+stop control and verify the previous owned process and its listener have
+exited. A button state or a registry bit is not a process check. Confirm that
+the two previously reviewed app-state and user-file mounts still point to
+the original locations and preserve their data. Stop and investigate any
+unconfirmed result; do not enable a parallel launcher or reinstall.
+
 An explicitly selected `--with-local-actor` project instead leaves the vendor
 service **disabled**. Its generated `qpkg.cfg` binds the architecture, product,
 source marker, vendor service, local hook and retained helper. Before linking
@@ -478,11 +500,13 @@ installer does not enroll a user, grant access or start the local actor.
 QDK removes the installed package tree during uninstall. Keep immutable
 package files under that tree and place both application state and user
 files outside it, in two distinct authorized persistent roots. Never default
-either root to the package directory. Require both exact roots before lifecycle
-operations; a missing, changed, read-only, or overlapping root is a refusal, not
-a reason to create, adopt, or repermission a share. Leave both persistent
-roots untouched during routine package removal. A separate approved operation
-is required for any data deletion.
+either root to the package directory. The ordinary build's storage layout
+value does not configure or verify those two roots; the reviewed vendor
+service must enforce them before starting or writing data. A missing,
+changed, read-only, or overlapping root is not a reason to create, adopt,
+or repermission a share. Routine stop and package removal must leave both
+persistent roots untouched. A separate approved operation is required for
+any data deletion.
 
 Fresh installation refuses retained numeric Happy startup or shutdown
 entries, even if the priority has changed. Do not remove another package's
