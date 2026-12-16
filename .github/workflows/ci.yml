@@ -175,3 +175,105 @@ jobs:
             ${{ runner.temp }}/happy-docker-trial/manifest.json
             ${{ runner.temp }}/happy-docker-trial/SHA256SUMS
             ${{ runner.temp }}/happy-docker-trial/LOAD.md
+
+  frp-owned-tcp-proof:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'huluohu/Happy' &&
+      github.ref == 'refs/heads/verify/frp-ordinary-tcp' &&
+      !github.event.deleted && !github.event.forced &&
+      github.event.after == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+      GOENV: 'off'
+      GOWORK: 'off'
+      GOFLAGS: '-mod=readonly'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Build the real embedded web assets
+        working-directory: web
+        shell: bash
+        run: |
+          test "$(npm --version)" = 11.19.1
+          npm ci --ignore-scripts
+          npm run build
+      - name: Require stock FRP and prove owner route plus isolated TCP streams
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -s)/$(uname -m)" = Linux/x86_64
+          test "$(id -u)" -ne 0
+          umask 077
+          root=$(mktemp -d "$(realpath -- "$RUNNER_TEMP")/happy-frp-tcp.XXXXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          export TMPDIR="$root/tmp" GOMODCACHE="$root/go-mod" GOCACHE="$root/go-build"
+          mkdir -m 0700 "$TMPDIR"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 10 --max-time 90 --max-filesize 20000000 \
+            --output "$root/frp.tar.gz" \
+            https://github.com/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_amd64.tar.gz
+          (
+            cd "$root"
+            printf '%s\n' 'daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804  frp.tar.gz' | sha256sum -c -
+            /usr/bin/python3 -IBS - <<'PY'
+          import shutil
+          import tarfile
+          from pathlib import Path
+
+          with tarfile.open("frp.tar.gz", "r:gz") as tar:
+              members = tar.getmembers()
+              for name in ("frpc", "frps"):
+                  expected = f"frp_0.72.0_linux_amd64/{name}"
+                  matches = [item for item in members if item.name == expected]
+                  if len(matches) != 1 or not matches[0].isreg() or not 0 < matches[0].size <= 32 << 20:
+                      raise SystemExit(f"unexpected FRP archive member: {expected}")
+                  source = tar.extractfile(matches[0])
+                  if source is None:
+                      raise SystemExit(f"missing FRP archive member: {expected}")
+                  with source, open(name, "xb") as out:
+                      shutil.copyfileobj(source, out)
+                  Path(name).chmod(0o500)
+          PY
+            printf '%s\n' \
+              '522352244a4872beaa0ad6fa136c8cc8d2e993e72bcf49f9c8a1d9683770d80e  frpc' \
+              '4ad311e0630cf12945041143b926f515458836e896ff93c253d43c98cf304b89  frps' | sha256sum -c -
+          )
+          export HAPPY_OWNED_ORDINARY_TCP_LOOPBACK=1
+          export HAPPY_OWNED_ORDINARY_TCP_FRPC="$root/frpc"
+          export HAPPY_OWNED_ORDINARY_TCP_FRPS="$root/frps"
+          sh scripts/go.sh test -json -count=1 -timeout=3m \
+            -run '^(TestOrdinaryTCPRouteRequiresCurrentOwnerAndExplicitConfirmation|TestOrdinaryTCPActualStockOwnedHostStopsOnlyA)$' \
+            ./internal/server ./cmd/happy | tee "$root/go-test.jsonl"
+          /usr/bin/python3 -IBS - "$root/go-test.jsonl" <<'PY'
+          import json
+          import sys
+
+          expected = {
+              ("happy.local/happy/internal/server", "TestOrdinaryTCPRouteRequiresCurrentOwnerAndExplicitConfirmation"),
+              ("happy.local/happy/cmd/happy", "TestOrdinaryTCPActualStockOwnedHostStopsOnlyA"),
+          }
+          observed = {k: [] for k in expected}
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              for line in stream:
+                  event = json.loads(line)
+                  key = (event.get("Package"), event.get("Test"))
+                  if key in expected and event.get("Action") in {"run", "pass", "skip", "fail"}:
+                      observed[key].append(event["Action"])
+          if any(actions != ["run", "pass"] for actions in observed.values()):
+              raise SystemExit(f"required owned tests did not both pass (skip is not proof): {observed}")
+          print("Verified 2/2 exact owned FRP tests, no skips.")
+          PY
