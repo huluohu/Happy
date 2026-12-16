@@ -30,13 +30,12 @@ class Planner(unittest.TestCase):
             self.assertEqual(local[0], "noncore")
             self.assertEqual(plan(["--noncore"]), ["noncore"])
             together = []
-            for lane in range(4):
+            # Explicit positions in the unchanged local execution inventory.
+            partitions = ((1, 10), (2, 4, 6, 7), (3, 5), (8, 9))
+            for lane, positions in enumerate(partitions):
                 saved = plan(["--lane", str(lane)])
-                expected = [local[1 + lane], local[5 + lane]]
-                if lane < 2:
-                    expected.append(local[9 + lane])
-                    self.assertTrue(expected[-1][2])
-                self.assertEqual(saved, expected)
+                self.assertEqual(saved, [local[i] for i in positions])
+                self.assertEqual(sum(require for _, _, require in saved), int(lane in (0, 3)))
                 together.extend(saved)
             self.assertCountEqual(together, local[1:])
             self.assertCountEqual([name for names, _, _ in together for name in names],
@@ -49,6 +48,19 @@ class Planner(unittest.TestCase):
                     runner["main"](args)
         with patch.dict(runner, discover_core=lambda: ORDINARY[:7]), self.assertRaises(SystemExit):
             runner["run_suite"](0)
+
+    def test_rejects_broken_hosted_layout_before_running_any_tests(self):
+        for shards, matrices in (
+            (((0,), (1, 3, 5, 6), (2, 5), (7,)), (3, 0)),  # duplicate 5, missing 4
+            (((0,), (1, 3, 5, 6), (2, 4), (7,)), (3,)),    # missing matrix
+            (((0,), (1, 3, 5, 6), (2, 4), (7,)), (3, 4)),  # invalid lane
+        ):
+            with self.subTest(shards=shards, matrices=matrices), patch.dict(
+                    runner, ordinary_hosted_shards=shards, matrix_hosted_lanes=matrices,
+                    discover_core=lambda:ORDINARY), patch.dict(
+                    runner, run_core=lambda *_, **__:self.fail("broken plan dispatched a test")):
+                with self.assertRaisesRegex(SystemExit, "hosted"):
+                    runner["run_suite"](0)
 
     def test_exact_list_receipt_and_no_hidden_unknown_registered_tests(self):
         core = runner["core"]

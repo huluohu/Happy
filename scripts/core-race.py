@@ -16,6 +16,12 @@ matrices = (
 )
 
 
+# Preserve the ordinary shard membership while allocating the two long
+# matrices to different runners with smaller ordinary workloads.
+ordinary_hosted_shards = ((0,), (1, 3, 5, 6), (2, 4), (7,))
+matrix_hosted_lanes = (3, 0)
+
+
 def run_noncore():
     packages = subprocess.check_output(
         go + ["list", "-race", "./cmd/...", "./internal/...", "./web"], text=True
@@ -103,10 +109,22 @@ def run_suite(lane=None):
     # Same eight disjoint sets and registration order for local and hosted.
     if len(ordinary) < 8:
         sys.exit("Missing Go core tests for the eight required shards")
-    indexes = range(8) if lane is None else (lane, lane + 4)
+    if lane is None:
+        indexes, matrix_names = range(8), matrices
+    else:
+        if (
+            len(ordinary_hosted_shards) != 4
+            or not all(ordinary_hosted_shards)
+            or sorted(i for group in ordinary_hosted_shards for i in group) != list(range(8))
+            or len(matrix_hosted_lanes) != len(matrices)
+            or len(set(matrix_hosted_lanes)) != len(matrices)
+            or any(owner not in range(4) for owner in matrix_hosted_lanes)
+        ):
+            sys.exit("Unexpected hosted Go race partition")
+        indexes = ordinary_hosted_shards[lane]
+        matrix_names = [name for name, owner in zip(matrices, matrix_hosted_lanes) if owner == lane]
     for index in indexes:
         run_core(ordinary[index::8], f"core {index + 1}/8")
-    matrix_names = matrices if lane is None else matrices[lane : lane + 1]
     for name in matrix_names:
         run_core([name], name, require_pass=True)
 
