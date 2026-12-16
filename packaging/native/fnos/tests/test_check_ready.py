@@ -34,7 +34,7 @@ class CheckReady(unittest.TestCase):
             changed = None
 
             def role(fd):
-                return "app" if os.path.samestat(os.fstat(fd), app.stat()) else "files"
+                return "files" if os.path.samestat(os.fstat(fd), files.stat()) else "app"
 
             def mount(fd):
                 return b"99" if changed == role(fd) else (b"21" if role(fd) == "app" else b"22")
@@ -48,8 +48,17 @@ class CheckReady(unittest.TestCase):
                 with patch.object(p, "fd_mount_id", mount), patch("os.fstatvfs", flags):
                     return original(*values)
 
+            scope = ctx["lifecycle"]["check_library_mounts"].__globals__
+
+            def roster(path, *args, **opts):
+                if path != "/proc/self/mountinfo":
+                    return open(path, *args, **opts)
+                return io.BytesIO(os.fsencode(
+                    f"21 1 8:1 / / rw - ext4 sda rw\n22 21 8:2 / {files} rw - ext4 sdb rw\n"))
+
             with patch.dict(ctx, confirm=lambda _: True, retained_mounts=observe), \
-                    patch.dict(ctx["lifecycle"], media_registration=lambda *_: "a" * 64):
+                    patch.dict(ctx["lifecycle"], media_registration=lambda *_: "a" * 64), \
+                    patch.dict(scope, open=roster):
                 setup("approve", *args)
                 (state / "worker.stopped").unlink()
                 (state / "worker.sock").touch(mode=0o600)

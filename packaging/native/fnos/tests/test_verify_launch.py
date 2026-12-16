@@ -554,9 +554,21 @@ class VerifyLaunch(unittest.TestCase):
                         added = files
                     return True
 
+                # The manager callback loads its own lifecycle and preflight
+                # module. Model its mountinfo and fd IDs together, just as for
+                # the separately loaded interactive setup. Keep the real
+                # parser and all lock/record and directory checks.
+                lifecycle_main = main.__globals__
+                check_hook_mounts = lifecycle_main["check_library_mounts"]
+
+                def observe_hook_mounts(preflight, *args, **options):
+                    with patch.object(preflight, "fd_mount_id", identify):
+                        return check_hook_mounts(preflight, *args, **options)
+
                 with patch.dict(ns, confirm=confirm, retained_mounts=observe), \
                         patch.dict(scope, registered_media=media, open=roster), \
-                        patch.dict(main.__globals__, writable_media=lambda *_: None):
+                        patch.dict(lifecycle_main, writable_media=lambda *_: None, open=roster,
+                                   check_library_mounts=observe_hook_mounts):
                     if scenario.startswith(("first-", "verify-")):
                         import sys
                         entry = Path(os.environ["TRIM_APPDEST"]) / "libexec/installer-input-preflight.py"
@@ -612,6 +624,9 @@ class VerifyLaunch(unittest.TestCase):
                         self.assertEqual(list(files.iterdir()), [])
                         self.assertEqual(main("status"), 3)
                         continue
+                    sentinel = files / "existing-user-file"
+                    sentinel.write_bytes(b"retained original data")
+                    original_file = sentinel.stat()
                     first = setup("approve", *args)
                     old = setup("revoke", *args)
                     archive = cfg / old["archive"]
@@ -645,6 +660,8 @@ class VerifyLaunch(unittest.TestCase):
                             setup("approve-upgrade", *args, *pins)
                         self.assertEqual(list(cfg.iterdir()), [archive])
                     self.assertEqual(saved, {q.name: q.read_bytes() for q in archive.iterdir()})
+                    self.assertTrue(os.path.samestat(original_file, sentinel.stat()))
+                    self.assertEqual(sentinel.read_bytes(), b"retained original data")
                     self.assertEqual(main("status"), 3)
 
     def test_prior_approval_binds_registered_upgrade(self):
