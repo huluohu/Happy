@@ -138,6 +138,14 @@ binding=json.loads(data[4:4+n])
 sys.exit(0 if data[4+n:]==binding["store"].encode() else 49)'
 fi
 [ "$1" = "-data" ] || exit 46
+# This condition affects the real launch, not its preflight probes.
+if [ -f "$2/exit-before-ready" ]; then
+    case "$(cat "$2/exit-before-ready")" in
+      receipt) : >"$2/active/status-0123456789abcdef0123456789abcdef";;
+      replaced) mv "$2/active" "$2/original-active" && mkdir -m 700 "$2/active";;
+    esac
+    exit 73
+fi
 [ "$(cat "$2/management-tls.json")" = '{}' ] && [ "$(cat "$2/management-ca.pem")" = fixture ] &&
     [ "$(cat "$2/password-policy.json")" = '{}' ] || exit 53
 printf '%s\\n' "$@" >"$2/worker-arguments"
@@ -823,16 +831,68 @@ exec /bin/sleep 40
         self.assertEqual(self.invoke("status"), 0)
         self.assertEqual((self.app/"worker-started").read_bytes(), b"worker\n")
 
-    def test_early_worker_exit_never_accepted(self):
+    def test_early_worker_exit_never_accepted_but_corrected_start_can_retry(self):
         self.install()
         self.enroll()
-        self.worker.write_bytes(b"#!/bin/sh\nexit 0\n")
-        script = self.scripts/"start-stop-status"
-        pin = spk.sha(self.worker.read_bytes())
-        script.write_text(script.read_text().replace(self.digest, pin))
-        (self.app/"enable").write_text(pin+"\n")
-        for action in ("start", "status", "stop", "preuninst"):
+        self.addCleanup(self.invoke, "stop")
+        fault = self.app/"exit-before-ready"
+        fault.touch()
+        before = {p: p.read_bytes() for p in self.app.iterdir()}
+        self.assertEqual(self.invoke("start"), 4)
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertEqual(set(os.listdir(self.app)), {p.name for p in before})
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+        self.assertEqual(self.invoke("preupgrade"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+        fault.unlink()
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+
+    def check_early_exit_retains_unconfirmed_markers(self, fault):
+        self.install()
+        self.enroll()
+        (self.app/"exit-before-ready").write_text(fault)
+        self.assertEqual(self.invoke("start"), 4)
+        active = self.app/"active"
+        original = active.lstat()
+        if fault == "replaced":
+            self.assertTrue((self.app/"original-active").is_dir())
+            self.assertFalse(os.path.samestat(original, (self.app/"original-active").lstat()))
+        else:
+            (receipt,) = active.iterdir()
+            self.assertEqual(receipt.name, "status-0123456789abcdef0123456789abcdef")
+            self.assertEqual(receipt.read_bytes(), b"")
+        for action in ("status", "stop", "preupgrade"):
             self.assertEqual(self.invoke(action), 4)
+        self.assertTrue(os.path.samestat(original, active.lstat()))
+
+    def test_early_exit_preserves_replaced_active_marker(self):
+        self.check_early_exit_retains_unconfirmed_markers("replaced")
+
+    def test_early_exit_preserves_marker_with_unconfirmed_receipt(self):
+        self.check_early_exit_retains_unconfirmed_markers("receipt")
+
+    def test_launch_without_process_proof_retains_its_unconfirmed_marker(self):
+        self.install()
+        self.enroll()
+        script = self.scripts/"start-stop-status"
+        source = script.read_text()
+        heading = "def supervise("
+        launch = "worker = subprocess.Popen("
+        self.assertEqual(source.count(heading), 1)
+        self.assertEqual(source.count(launch), 1)
+        script.write_text(source.replace(heading,
+                         'def unconfirmed_spawn(*args, **kwargs):\n'
+                         '    raise OSError("not a worker proof")\n\n'+heading)
+                         .replace(launch, "worker = unconfirmed_spawn("))
+        self.assertEqual(self.invoke("start"), 4)
+        active = self.app/"active"
+        original = active.lstat()
+        self.assertEqual(list(active.iterdir()), [])
+        for action in ("status", "stop", "preupgrade"):
+            self.assertEqual(self.invoke(action), 4)
+        self.assertTrue(os.path.samestat(original, active.lstat()))
 
     def probe_delay(self, flag):
         self.install()

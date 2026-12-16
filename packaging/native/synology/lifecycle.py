@@ -278,18 +278,33 @@ def supervise(app, exe, notify, lock, media, lease, recheck):
                 pass
     recheck()
     os.mkdir("active", mode=0o700, dir_fd=lease)
-    os.close(lock)
-    worker = subprocess.Popen(
-        [f"/proc/self/fd/{fd}", "-data", str(app), "-listen", "127.0.0.1:16666",
-         "-password-policy", str(app/"password-policy.json"),
-         "-management-origin", "https://127.0.0.1:16666",
-         "-management-tls-input", str(app/"management-tls.json"), "-management-trust-ca", *media],
-        pass_fds=(fd, lease), env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+    worker = None
     stop_submitted = False
     try:
-        time.sleep(0.4)
-        require(worker.poll() is None)
-        require(os.write(notify, b"running") == 7)
+        marker_fd = os.open("active", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=lease)
+        try:
+            worker = subprocess.Popen(
+                [f"/proc/self/fd/{fd}", "-data", str(app), "-listen", "127.0.0.1:16666",
+                 "-password-policy", str(app/"password-policy.json"),
+                 "-management-origin", "https://127.0.0.1:16666",
+                 "-management-tls-input", str(app/"management-tls.json"), "-management-trust-ca", *media],
+                pass_fds=(fd, lease), env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+            time.sleep(0.4)
+            if worker.poll() is not None:
+                # Only this monitor knows it reaped its direct child before
+                # acknowledging launch. Keep both leases and retire only its
+                # own empty, unacknowledged marker. Any doubt retains it.
+                require(os.path.samestat(os.fstat(lock), app.parent.lstat())
+                        and os.path.samestat(os.fstat(lease), app.lstat())
+                        and os.path.samestat(os.fstat(marker_fd),
+                                             os.stat("active", dir_fd=lease, follow_symlinks=False))
+                        and not os.listdir(marker_fd))
+                os.rmdir("active", dir_fd=lease)
+                raise ValueError("worker exited before launch acknowledgement")
+            require(os.write(notify, b"running") == 7)
+        finally:
+            os.close(marker_fd)
+        os.close(lock)
         os.close(notify)
         while worker.poll() is None:
             time.sleep(0.15)
@@ -346,7 +361,7 @@ def supervise(app, exe, notify, lock, media, lease, recheck):
                 marker.rename(app/("stopped-"+request.name[5:]))
                 return
     finally:
-        if not stop_submitted and worker.poll() is None:
+        if worker is not None and not stop_submitted and worker.poll() is None:
             worker.terminate()
             worker.wait(timeout=12)
 

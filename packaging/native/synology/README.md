@@ -1210,10 +1210,12 @@ both a live retained child and the reviewed Happy binary's HTTPS
 Status 3 means stopped; 4 means unknown, unhealthy or refused. A fresh
 start waits up to five seconds for the probe and requests shutdown of its
 new child on probe failure. An unhealthy status or repeated start does not
-replace or terminate a running child. Stop does not depend on TLS health. Only the monitor can stop its own child. A lost monitor,
-inconsistent lease, early exit or interrupted handshake needs investigation;
-do not remove the active marker to force restart. Stop before upgrading or
-uninstalling.
+replace or terminate a running child. Stop does not depend on TLS health.
+Only the monitor can stop its own child. If the monitor reaps its child before
+acknowledging launch and DSM reports it stopped (status 3), correct the startup
+failure before requesting another start. A lost monitor, an inconsistent lease
+or an unconfirmed handshake still needs investigation. Do not remove the
+active marker to force restart. Stop before upgrading or uninstalling.
 
 Follow DSM's [script order](https://help.synology.com/developer-guide/synology_package/scripts.html)
 and [package phases](https://help.synology.com/developer-guide/synology_package/script_env_var.html).
