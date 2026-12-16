@@ -326,3 +326,77 @@ test("FRP local and peer observations cannot cross a hidden page or session chan
     });
   }
 });
+
+for (const delay of ["late reply", "still waiting"]) {
+  test(`a native supervisor read cannot outlive its dispatch window: ${delay}`, async (t) => {
+    const signals: AbortSignal[] = [];
+    const timers = new Map<number, () => void>();
+    let now = 1;
+    let timerID = 0;
+    let resolveFirst: () => void = () => assert.fail("read not dispatched");
+    const host = harness(
+      async () => assert.fail("only the native status endpoint is allowed"),
+      undefined,
+      {
+        imports: {
+          "./frp-peer-api": {
+            async readFRPNativeStatus(
+              owner: string,
+              session: string,
+              signal: AbortSignal,
+            ) {
+              assert.equal(owner, "a".repeat(64));
+              assert.equal(session, "b".repeat(64));
+              signals.push(signal);
+              const first = signals.length === 1;
+              if (first)
+                await new Promise<void>((resolve) => (resolveFirst = resolve));
+              return {
+                enabled: true,
+                running: first,
+                mode: "tcp",
+                localRelay: "127.0.0.1:18441",
+              };
+            },
+          },
+        },
+        globals: {
+          performance: { now: () => now },
+          setTimeout(fn: () => void, ms: number) {
+            assert.equal(ms, 8000);
+            timers.set(++timerID, fn);
+            return timerID;
+          },
+          clearTimeout(id: number) {
+            timers.delete(id);
+          },
+        },
+      },
+    );
+    const view = host.mount("FRPNativeStatusPanel.vue", {
+      owner: "a".repeat(64),
+      session: "b".repeat(64),
+      locale: "en",
+    });
+    t.after(() => view.app.unmount());
+    await flush();
+    assert.equal(signals.length, 1);
+    const state = () => host.id("frp-native-state").props["data-state"];
+    assert.equal(state(), "reading");
+    now += 8000;
+    if (delay === "still waiting") {
+      for (const fn of timers.values()) fn();
+      await flush();
+      assert.equal(state(), "stale");
+    }
+    resolveFirst();
+    await flush();
+    assert.equal(state(), "stale");
+    assert.equal(signals[0].aborted, true);
+    assert.equal(signals.length, 1, "never auto-poll");
+    await host.id("frp-native-refresh").props.onClick();
+    await flush();
+    assert.equal(state(), "stopped");
+    assert.equal(signals.length, 2);
+  });
+}

@@ -67,6 +67,7 @@ const state = computed(() =>
 );
 let current: AbortController | undefined;
 let expires: ReturnType<typeof setTimeout> | undefined;
+const observationMS = 8000;
 
 function reset(next: "unavailable" | "stale" = "unavailable") {
   current?.abort();
@@ -85,15 +86,16 @@ async function refresh() {
   const read = new AbortController();
   current = read;
   operationState.value = "reading";
+  const startedAt = performance.now();
+  // Bound freshness from dispatch, including a read that never returns.
+  expires = setTimeout(() => {
+    if (current === read) reset("stale");
+  }, observationMS);
   try {
     const observed = await readFRPNativeStatus(owner, session, read.signal);
     if (read.signal.aborted || current !== read) return;
+    if (performance.now() - startedAt >= observationMS) return reset("stale");
     view.value = observed;
-    // An off snapshot can also be superseded by a local deployment change.
-    // Retire every old observation without starting any background reads.
-    expires = setTimeout(() => {
-      if (current === read) reset("stale");
-    }, 8000);
   } catch {
     if (current === read) reset();
   }
