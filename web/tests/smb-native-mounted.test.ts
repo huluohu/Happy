@@ -229,6 +229,71 @@ test("SMB writable private-network view explains separate reader and writer perm
   }
 });
 
+test("SMB stopped configuration retains shares without claiming live read or write access", async (t) => {
+  let requests = 0;
+  const reads = [
+    { listening: false, writableWorkspace: "media" },
+    { listening: true, writableWorkspace: "media", revokeDataAccess: true },
+    { listening: true, additionalShares: ["media"], revokeDataAccess: true },
+  ];
+  const host = harness(
+    async () => {
+      throw Error("listener refresh must not send writes or probes");
+    },
+    undefined,
+    {
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async () => ({
+            enabled: true,
+            readOnly: true,
+            signingRequired: true,
+            share: "happy",
+            address: "127.0.0.1:14445",
+            ...reads[requests++],
+          }),
+        },
+      },
+    },
+  );
+  const view = host.mount("SMBNativePanel.vue", {
+    active: true,
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    locale: "en",
+  });
+  t.after(() => view.app.unmount());
+  const row = (name: string) =>
+    host
+      .nodes()
+      .find((item) => item.props["data-testid"] === "native-smb-" + name);
+  const text = () =>
+    host
+      .nodes()
+      .map((item) => item.text ?? "")
+      .join(" ");
+  const read = async () => {
+    await row("read")!.props.onClick();
+    await flush();
+  };
+  await read();
+  assert.ok(row("workspace"));
+  assert.match(text(), /14445 \/ media/);
+  assert.match(text(), /shares and permissions are configuration only/);
+  assert.match(text(), /not accepting connections/);
+  assert.ok(!row("retire") && !row("data-open"));
+  await read();
+  assert.ok(row("workspace") && row("data-open"));
+  assert.match(text(), /designated writer accounts can write/);
+  assert.doesNotMatch(text(), /configuration only|not accepting connections/);
+  await read();
+  assert.ok(!row("workspace"));
+  assert.match(text(), /14445 \/ media/);
+  assert.match(text(), /Read only, SMB signing required/);
+  assert.doesNotMatch(text(), /designated writer accounts can write/);
+  assert.equal(requests, 3);
+});
+
 test("SMB shows explicit recovery only for a confirmed stopped listener", async () => {
   let calls = 0;
   const configured = {
