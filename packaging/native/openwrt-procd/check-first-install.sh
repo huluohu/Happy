@@ -199,8 +199,9 @@ receipt() (
 )
 
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+no_stage() { set -- "$1"/.folders-enrollment-*; [ "$#" = 1 ] && absent "$1"; }
 fresh() {
-	absent "$1/state.json.identity-pending" || refuse 'unfinished enrollment'
+	absent "$1/state.json.identity-pending" && no_stage "$1" || refuse 'unfinished enrollment'
 	absent "$1/state.json.identity-required" || refuse 'already enrolled'
 	absent "$1/file-folders-enrolled-v1.json" && absent "$1/private-folders-v1" &&
 		absent "$2/private-files-v1" || refuse 'old file library'
@@ -224,6 +225,7 @@ enrollment_ok() (
 )
 
 restored_files() (
+	no_stage "$1" || exit 1
 	local dir="$2/private-files-v1" reg="$1/file-folders-enrolled-v1.json" f
 	[ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u:%g:%a' "$dir")" = "$3:$4:700" ] || exit 1
 	for f in "$reg" "$dir/index.json"; do
@@ -247,7 +249,7 @@ elf_stamp() (
 	[ "${s##*:}" -ge 64 ] && [ "${s##*:}" -le 67108864 ] || exit 1
 	exec 3<"$f"
 	[ "$(stat -Lc "$fmt" "$fd")" = "$s" ] || exit 1
-	# ELF64 LE, ET_EXEC, machine, v1.
+	# ELF64 LE v1.
 	want=$(printf '\177ELF\002\001\001\002\000%b\000\001\000\000\000' "$em" | sha256sum) || exit 1
 	got=$({
 		dd if="$fd" bs=1 count=7 2>/dev/null || echo error

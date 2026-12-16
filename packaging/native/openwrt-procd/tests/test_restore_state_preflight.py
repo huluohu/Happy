@@ -54,6 +54,12 @@ class RestoreStatePreflightTests(unittest.TestCase):
                 if recover:
                     f.write_bytes(payload)
                     f.chmod(0o600)
+            staged_registration = state / ".folders-enrollment-interrupted"
+            if fault == "folders-stage":
+                staged_registration.write_bytes(b"unfinished registration")
+                staged_registration.chmod(0o600)
+            if fault == "folders-stage-link":
+                staged_registration.symlink_to(root / "absent")
             registration = state / "file-folders-enrolled-v1.json"
             media = root / "mnt/happy-user-files/private-files-v1"
             index = media / "index.json"
@@ -144,6 +150,9 @@ verify_stock_package_arch() {
     [ "$1" = "$QA_ARCH" ] || return 1
     if [ "$QA_ELF_LATE" = yes ] && [ -e "$QA_MOUNT_CALLS" ]; then
         cp -p "$QA_BINARY" "$QA_BINARY-next" && mv "$QA_BINARY-next" "$QA_BINARY" || return 1
+    fi
+    if [ "$QA_ACTIVATION" = folders-stage-late ] && [ -e "$QA_MOUNT_CALLS" ]; then
+        printf '%s' 'unfinished registration' > "${QA_PENDING_PATH%/*}/.folders-enrollment-interrupted"
     fi
     if [ "${QA_PENDING_LATE:-}" = yes ] && [ -e "$QA_MOUNT_CALLS" ]; then
         printf '%s' 'synthetic never read' > "$QA_PENDING_PATH"
@@ -355,6 +364,11 @@ sleep() { :; }
                 self.assertEqual(index.read_bytes(), expected)
                 self.assertEqual(registration.read_bytes(), registration_body)
                 self.assertEqual(config.read_bytes(), prepared.stdout + (b"\n" if fault == "other-copy" else b""))
+            if fault in ("folders-stage", "folders-stage-late"):
+                self.assertEqual(staged_registration.read_bytes(), b"unfinished registration")
+            elif fault == "folders-stage-link":
+                self.assertTrue(staged_registration.is_symlink())
+                self.assertEqual(staged_registration.readlink(), root / "absent")
             return result
 
     def test_matching_pin_from_another_apk_is_not_target_approval(self):
@@ -528,6 +542,15 @@ sleep() { :; }
                 allowed = self.invoke("unrelated", recover=False, arch=arch, elf=pin)
                 self.assertEqual(allowed.returncode, 0, allowed.stderr)
                 self.assertIn("first-install preflight passed", allowed.stdout)
+
+    def test_folder_enrollment_stage_is_not_fresh_or_recovered(self):
+        for recover, strict in ((False, False), (True, False), (True, True)):
+            for fault in ("folders-stage", "folders-stage-link", "folders-stage-late"):
+                with self.subTest(recover=recover, strict=strict, fault=fault):
+                    result = self.invoke(fault, recover=recover, strict=strict,
+                                         elf="exact" if strict else None)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                    self.assertIn("restored file library" if recover else "unfinished enrollment", result.stderr)
 
     def test_first_install_refuses_an_unfinished_enrollment_even_without_a_marker(self):
         for fault in ("pending", "pending-alias", "pending-late"):
