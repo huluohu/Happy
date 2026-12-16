@@ -262,6 +262,35 @@ class Release(unittest.TestCase):
         with self.assertRaises(ValueError):
             hub["validate"](dict(self.env, PUBLISH="false", INDEX_DIGEST=""))
 
+    def test_only_protected_caller_passes_docker_hub_environment_secrets(self):
+        import re
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+
+        def job(file, name):
+            scope = (workflows / file).read_text().split("\njobs:\n", 1)[1]
+            return re.split(r"\n  [a-z][a-z0-9-]*:\n", scope.split(f"  {name}:\n", 1)[1], 1)[0]
+
+        called = (workflows / "docker-hub.yml").read_text().split("\njobs:\n", 1)[0]
+        declaration = called.split("\n  workflow_call:\n", 1)[1]
+        names = ("DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN")
+        declared = "".join(f"      {name}:\n        required: false\n" for name in names)
+        forwarded = "".join(f"      {name}: ${{{{ secrets.{name} }}}}\n" for name in names)
+        self.assertIn("\n    secrets:\n" + declared, declaration)
+        publisher = job("release.yml", "docker-publish")
+        self.assertIn("\n    uses: ./.github/workflows/docker-hub.yml\n", publisher)
+        self.assertIn("\n    secrets:\n" + forwarded, publisher)
+        self.assertNotIn("secrets: inherit", publisher)
+        self.assertIn("publish: true", publisher)
+        formal = job("docker-hub.yml", "publish")
+        self.assertIn("github.ref_protected", formal)
+        self.assertIn("environment: happy-release", formal)
+        for name in names:
+            self.assertIn(f"${{{{ secrets.{name} }}}}", formal)
+        for file in ("release.yml", "release-preview.yml"):
+            self.assertNotIn("secrets:", job(file, "docker-build"))
+            self.assertIn("publish: false", job(file, "docker-build"))
+        self.assertNotIn("secrets.", job("docker-hub.yml", "build"))
+
     def test_publisher_retry_uses_the_original_upload_id(self):
         workflow = Path(__file__).resolve().parents[1] / ".github/workflows/docker-hub.yml"
         build, publish = workflow.read_text().split("\n  publish:\n")

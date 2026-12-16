@@ -481,6 +481,10 @@ jobs:
     if: >-
       !cancelled() && github.event_name == 'push' && needs.plan.result == 'success' && needs.draft.result == 'success' && needs.docker-build.result == 'success'
     uses: ./.github/workflows/docker-hub.yml
+    # Forward only these names; the called happy-release job owns the environment.
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     with:
       version: ${{ needs.plan.outputs.version }}
       publish: true

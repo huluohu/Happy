@@ -42,6 +42,12 @@ on:
       native_products:
         type: string
         default: ''
+    # Build and preview callers need no credentials.
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
     outputs:
       artifact_id:
         description: Uploaded OCI archive ID for this build
