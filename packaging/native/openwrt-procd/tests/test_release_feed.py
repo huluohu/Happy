@@ -37,6 +37,24 @@ class PublicFeedReadback(unittest.TestCase):
                 feed.public_feed_copies(version, commit, files, feed.time.monotonic()+360)
             self.assertEqual(bad.call_count, 5*30)
 
+    def test_historical_public_copies_include_both_versioned_manifests_but_not_stable(self):
+        version, commit = "v1.2.3", "7"*40
+        files = {name: (version+":"+name).encode() for name in feed.layout(version)}
+        with patch.object(feed, "public_copy", return_value=True) as copy:
+            feed.verify_public_feed(version, commit, files, include_stable=False, timeout=2)
+        # The worker above invokes a separate process; inspect the exact path and
+        # body contract directly in the parent without consuming HTTPS.
+        seen = {}
+        def read(path, data, deadline):
+            self.assertNotIn(path, seen)
+            seen[path] = data
+            return True
+        with patch.object(feed, "public_copy", side_effect=read):
+            feed.public_feed_copies(version, commit, files, feed.time.monotonic()+1, include_stable=False)
+        self.assertEqual(seen, {f"/huluohu/Happy/{channel}/{name}": data
+                               for channel in (commit+"/"+version, "openwrt-feed/"+version)
+                               for name, data in files.items()})
+
     def test_strict_https_and_exact_body(self):
         from io import BytesIO
         path = "/huluohu/Happy/openwrt-feed/stable/25.12/x86_64/packages.adb"
@@ -311,6 +329,7 @@ class ReleaseFeed(unittest.TestCase):
         # Keep the real git fetch / ls-remote / object checks; never run git push.
         remote = self.root/"origin.git"
         subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+        subprocess.run(["git", "-C", str(remote), "config", "uploadpack.allowFilter", "true"], check=True)
         feed.git("remote", "add", "origin", str(remote))
         source = feed.commit_feed(None, self.v, self.files)
         feed.git("update-ref", "HEAD", source)
@@ -376,10 +395,75 @@ class ReleaseFeed(unittest.TestCase):
                 signature.write_bytes(self.files["24.10/x86_64/Packages.sig"])
             later = feed.commit_feed(old, "v1.2.4", self.fixture("v1.2.4"))
             mirror(feed.BRANCH, later)
-            with patch.object(feed, "git", side_effect=guard), self.assertRaises(ValueError):
+            outputs = self.root/"outputs"
+            exact = ["base_url=https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.v,
+                     "feed_sha256="+pin, "feed_commit="+old]
+            with patch.object(feed, "git", side_effect=guard), patch.object(feed, "verify_public_feed") as verify:
                 feed.publish(self.root, self.v, source)
-            self.assertEqual(feed.git("ls-remote", "origin", feed.BRANCH).split()[0], later)
-            self.assertFalse((self.root/"outputs").exists())
+                verify.assert_called_once_with(self.v, old, self.files, include_stable=False)
+                self.assertEqual(outputs.read_text().splitlines(), exact)
+                # The recorded historical links must not advertise today's stable as this release.
+                self.assertFalse(any("openwrt-feed/stable" in line for line in summary.read_text().splitlines()[-4:]))
+                self.assertEqual(feed.git("ls-remote", "origin", feed.BRANCH).split()[0], later)
+            outputs.unlink()
+            # A full retry while the original commit was still the tip can
+            # seal a no-write plan with feed_parent == feed_commit.
+            with patch.dict(os.environ, PLANNED_FEED_PARENT=old), \
+                 patch.object(feed, "git", side_effect=guard), patch.object(feed, "verify_public_feed") as verify:
+                feed.publish(self.root, self.v, source)
+                verify.assert_called_once_with(self.v, old, self.files, include_stable=False)
+                self.assertEqual(outputs.read_text().splitlines(), exact)
+            outputs.unlink()
+
+            tree = real("rev-parse", later+"^{tree}")
+            date = "@1760000000 +0000"
+            orphan = real("commit-tree", tree, "-m", "same files, unrelated history", date=date)
+            index = self.root/"wrong-version-index"
+            real("read-tree", tree, index=index)
+            wrong_blob = real("hash-object", "-w", "--stdin", data=b"replacement")
+            real("update-index", "--index-info", index=index,
+                 data=f"100644 {wrong_blob}\t{self.v}/24.10/x86_64/Packages.sig\n".encode())
+            changed = real("commit-tree", real("write-tree", index=index), "-p", later,
+                           "-m", "changed historical file", date=date)
+            future = feed.commit_feed(later, "v1.2.5", self.fixture("v1.2.5"))
+            subprocess.run(["git", "-C", str(remote), "fetch", "-q", "--no-tags", str(self.root),
+                            orphan, changed, future], check=True)
+
+            def set_remote(ref, oid):
+                subprocess.run(["git", "-C", str(remote), "update-ref", ref, oid], check=True)
+
+            for case, remote_tip, tag, seal, prior, message in (
+                    ("unrelated tip", orphan, source, pin, "none", "ancestry"),
+                    ("changed old file", changed, source, pin, "none", "Remote version"),
+                    ("wrong tag", later, old, pin, "none", "tag moved"),
+                    ("wrong artifact", later, source, "0"*64, "none", "Wrong run or feed digest"),
+                    ("wrong parent with right seal", later, source, pin, source, "plan parent differs"),
+                    ("branch during ancestry", later, source, pin, "none", "Feed changed during ancestry"),
+                    ("branch during public receipt", later, source, pin, "none", "Feed moved"),
+                    ("tag during public receipt", later, source, pin, "none", "tag moved")):
+                with self.subTest(case=case):
+                    set_remote(feed.BRANCH, remote_tip)
+                    set_remote("refs/tags/"+self.v, tag)
+                    def guarded(*args, **kwargs):
+                        if case == "branch during ancestry" and args[:2] == ("fetch", "--depth=65"):
+                            set_remote(feed.BRANCH, future)
+                        return guard(*args, **kwargs)
+                    def public(*args, **kwargs):
+                        self.assertEqual(args, (self.v, old, self.files))
+                        self.assertEqual(kwargs, {"include_stable": False})
+                        if case == "branch during public receipt":
+                            set_remote(feed.BRANCH, future)
+                        elif case == "tag during public receipt":
+                            set_remote("refs/tags/"+self.v, old)
+                        else:
+                            self.fail("unverified history reached public readback")
+                    with patch.dict(os.environ, FEED_SHA256=seal, PLANNED_FEED_PARENT=prior), \
+                         patch.object(feed, "git", side_effect=guarded), \
+                         patch.object(feed, "verify_public_feed", side_effect=public), \
+                         self.assertRaises(ValueError) as error:
+                        feed.publish(self.root, self.v, source)
+                    self.assertIn(message, str(error.exception.__cause__ or error.exception))
+                    self.assertFalse(outputs.exists())
 
     def test_planning_is_read_only_and_exactly_reuses_the_intended_signed_bytes(self):
         remote = self.root/"origin.git"
@@ -448,13 +532,16 @@ class ReleaseFeed(unittest.TestCase):
                 self.assertEqual(sent,[first["feed_commit"]+":"+feed.BRANCH])
                 self.assertEqual((self.root/"out").read_text().count("feed_commit="+first["feed_commit"]),2)
                 # A later protected run can start after a failed/suspended one.
-                # Old partial retries must not advance or replace its feed.
+                # Only the exact old plan may receive a read-only reconciliation;
+                # a fresh plan cannot advance or replace the newer feed.
                 (router/"openwrt.json").write_bytes(self.files["openwrt.json"])
                 newer = feed.commit_feed(first["feed_commit"],"v1.2.4",self.fixture("v1.2.4"))
                 subprocess.run(["git","-C",str(self.root/"origin.git"),"fetch","-q","--no-tags",
                                 str(self.root),newer+":"+feed.BRANCH],check=True)
-                with self.assertRaisesRegex(ValueError,"Feed parent differs"):
-                    feed.publish(self.root,self.v,source)
+                verify.reset_mock()
+                feed.publish(self.root,self.v,source)
+                verify.assert_called_once_with(self.v, first["feed_commit"], self.files, include_stable=False)
+                self.assertEqual((self.root/"out").read_text().count("feed_commit="+first["feed_commit"]),3)
                 with patch.object(feed,"output") as output, self.assertRaisesRegex(ValueError,"Older feed version"):
                     feed.prepare_publication(self.root,self.v,source)
                 output.assert_not_called()

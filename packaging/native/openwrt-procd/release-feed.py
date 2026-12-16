@@ -501,12 +501,15 @@ def public_copy(path, expected, deadline):
         connection.close()
 
 
-def public_feed_copies(version, commit, files, deadline):
-    # Release notes advertise both versioned forms. Installed clients may track
-    # stable. Git readback alone cannot confirm the public CDN serves those bytes.
-    channels = (commit+"/"+version, "openwrt-feed/"+version, "openwrt-feed/stable")
+def public_feed_copies(version, commit, files, deadline, *, include_stable=True):
+    # Release notes advertise both versioned forms. Only an active version
+    # can also attest that the rolling stable channel serves these bytes.
+    channels = (commit+"/"+version, "openwrt-feed/"+version)
+    if include_stable:
+        channels += ("openwrt-feed/stable",)
     pending = {"/huluohu/Happy/"+channel+"/"+name: files[name]
-               for channel in channels for name in sorted(layout(version)) if name != "openwrt.json"}
+               for channel in channels for name in sorted(layout(version))
+               if not include_stable or name != "openwrt.json"}
     for delay in (0, 10, 30, 90, 180):
         if time.monotonic() + delay >= deadline:
             break
@@ -522,21 +525,21 @@ def public_feed_copies(version, commit, files, deadline):
     raise ValueError("public feed did not match signed bytes")
 
 
-def public_feed_worker(version, commit, files, deadline):
+def public_feed_worker(version, commit, files, deadline, include_stable):
     try:
-        public_feed_copies(version, commit, files, deadline)
+        public_feed_copies(version, commit, files, deadline, include_stable=include_stable)
     except (OSError, ValueError):
         # Do not send child diagnostics, URLs or response bytes to the runner.
         raise SystemExit(1) from None
 
 
-def verify_public_feed(version, commit, files, *, timeout=360):
+def verify_public_feed(version, commit, files, *, timeout=360, include_stable=True):
     # Runs in the single-threaded Ubuntu hosted CLI. An isolated process gives
     # slow interaction (including DNS and drip-fed headers) a hard wall-clock
     # limit without replacing socket defaults or the runner's signal handlers.
     deadline = time.monotonic() + timeout
     worker = multiprocessing.get_context("fork").Process(
-        target=public_feed_worker, args=(version, commit, files, deadline), daemon=True)
+        target=public_feed_worker, args=(version, commit, files, deadline, include_stable), daemon=True)
     worker.start()
     try:
         worker.join(max(0, deadline - time.monotonic()))
@@ -548,6 +551,35 @@ def verify_public_feed(version, commit, files, *, timeout=360):
             worker.join(5)
         if not worker.is_alive():
             worker.close()
+
+
+def require_version_tree(revision, version, files):
+    rows = tree_files(revision)
+    prefix = version+"/"
+    pinned = {prefix+name: git("hash-object", "--stdin", data=data) for name, data in files.items()}
+    require({key: oid for key, oid in rows.items() if key.startswith(prefix)} == pinned,
+            "Remote version directory differs from signed feed")
+
+
+def verify_historical_feed(refs, head, expected, prior, version, files):
+    # Limit history transfer on a hosted shallow clone. An older or unrelated
+    # commit without a provable ancestry is not a publication receipt.
+    git("fetch", "--depth=65", "--filter=blob:none", "--no-tags", "origin", BRANCH)
+    require(git("rev-parse", "FETCH_HEAD") == head, "Feed changed during ancestry check")
+    try:
+        base = git("merge-base", expected, head)
+    except subprocess.CalledProcessError:
+        raise ValueError("Cannot confirm earlier feed commit ancestry") from None
+    require(base == expected, "Cannot confirm earlier feed commit ancestry")
+    # An exact no-write plan can record the existing tip as both source
+    # parent and publication commit. Otherwise check the actual parent edge.
+    if prior != expected:
+        header = git("cat-file", "commit", expected).partition("\n\n")[0]
+        parents = [line[7:] for line in header.splitlines() if line.startswith("parent ")]
+        require(parents == ([] if prior == "none" else [prior]), "Historical feed plan parent differs")
+    require_version_tree(expected, version, files)
+    require_version_tree(head, version, files)
+    require(git("ls-remote", "origin", BRANCH).split() == refs, "Feed changed during historical readback")
 
 
 def publish(tmp, version, sha):
@@ -562,39 +594,49 @@ def publish(tmp, version, sha):
     observed = refs == [expected, BRANCH]
     try:
         _, parent = remote_feed(refs)
-        require(parent == expected or (parent or "none") == prior, "Feed parent differs from draft plan")
+        historical = bool(parent and parent != expected and parent != prior)
         check_tag(version, sha)
-        commit = commit_feed(parent, version, files, date=plan_date(sha))
-        require(commit == expected, "Signed version commit differs from draft plan")
-        require(git("ls-remote", "origin", BRANCH).split() == refs, "Feed changed before push")
-        if commit != parent:
-            try:
-                git("push", "origin", commit+":"+BRANCH)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                # A lost push reply is not proof the server did not advance.
-                # Reconcile with the same single read; never retry the write here.
-                pass
-            try:
-                require(git("ls-remote", "origin", BRANCH).split() == [commit, BRANCH],
-                        "Unconfirmed feed push")
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                raise ValueError("Feed push outcome unconfirmed. No rollback performed. "
-                                 "Retry only with the same signed artifacts and plan.") from exc
+        if historical:
+            # The planned commit can already be on a newer feed branch. Only
+            # reconcile its exact, immutable version; never write the old plan.
+            verify_historical_feed(refs, parent, expected, prior, version, files)
             observed = True
-        # Bind the remote commit's versioned tree to the signed transfer. Update
-        # the delivery outputs only after public readback and final ref checks.
-        git("fetch", "--depth=1", "--no-tags", "origin", BRANCH)
-        require(git("rev-parse", "FETCH_HEAD") == commit, "Feed changed before remote readback")
-        rows = tree_files("FETCH_HEAD")
-        pinned = {version+"/"+name: git("hash-object", "--stdin", data=data) for name, data in files.items()}
-        require({key: oid for key, oid in rows.items() if key.startswith(version+"/")} == pinned,
-                "Remote version directory differs from signed feed")
+            commit, head = expected, parent
+        else:
+            require(parent == expected or (parent or "none") == prior, "Feed parent differs from draft plan")
+            commit = commit_feed(parent, version, files, date=plan_date(sha))
+            require(commit == expected, "Signed version commit differs from draft plan")
+            require(git("ls-remote", "origin", BRANCH).split() == refs, "Feed changed before push")
+            if commit != parent:
+                try:
+                    git("push", "origin", commit+":"+BRANCH)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    # A lost push reply is not proof the server did not advance.
+                    # Reconcile with the same single read; never retry the write here.
+                    pass
+                try:
+                    require(git("ls-remote", "origin", BRANCH).split() == [commit, BRANCH],
+                            "Unconfirmed feed push")
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    raise ValueError("Feed push outcome unconfirmed. No rollback performed. "
+                                     "Retry only with the same signed artifacts and plan.") from exc
+                observed = True
+            head = commit
+            git("fetch", "--depth=1", "--no-tags", "origin", BRANCH)
+            require(git("rev-parse", "FETCH_HEAD") == head, "Feed changed before remote readback")
+            require_version_tree("FETCH_HEAD", version, files)
         check_tag(version, sha)
-        verify_public_feed(version, commit, files)
-        require(git("ls-remote", "origin", BRANCH).split() == [commit, BRANCH], "Feed moved")
+        if historical:
+            verify_public_feed(version, commit, files, include_stable=False)
+        else:
+            verify_public_feed(version, commit, files)
+        require(git("ls-remote", "origin", BRANCH).split() == [head, BRANCH], "Feed moved")
         check_tag(version, sha)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-            for channel in ("openwrt-feed/stable", commit+"/"+version):
+            channels = (commit+"/"+version,)
+            if not historical:
+                channels = ("openwrt-feed/stable",) + channels
+            for channel in channels:
                 base = f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{channel}"
                 for label in ARCH.values():
                     print(f"- {base}/25.12/{label}/packages.adb\n- {base}/24.10/{label}", file=f)
