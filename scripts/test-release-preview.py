@@ -40,6 +40,13 @@ class ReleasePreview(unittest.TestCase):
         self.assertNotIn("pull_request", self.workflow)
         self.assertNotIn("release-preview.yml", self.formal)
 
+    def test_automatic_main_keeps_running_preview_and_only_one_pending(self):
+        queue = self.workflow.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
+        self.assertEqual(queue.strip().splitlines(), [
+            "group: happy-build-preview-${{ github.ref }}",
+            "  cancel-in-progress: false",
+        ])
+
     def test_main_preview_event_matrix(self):
         plan = self.blocks["plan"].split("    if: >-\n", 1)[1].split("\n    runs-on:", 1)[0]
         candidate = jobs(self.candidate)["eligible"].split("    runs-on:", 1)[0]

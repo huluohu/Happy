@@ -6,9 +6,10 @@ on:
 permissions:
   actions: read
   contents: read
+# Let an active build finish; GitHub's default queue keeps only the latest waiting preview.
 concurrency:
   group: happy-build-preview-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   plan:
