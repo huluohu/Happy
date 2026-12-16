@@ -421,3 +421,55 @@ test("already dispatched save keeps its original receipt evidence when authority
   assert.equal(x.recoveries.length, 1);
   assert.equal(x.calls.filter((c) => c.path === "schedules/execute").length, 1);
 });
+
+test("cold list keeps other schedules readable when the host lacks one saved zone", async (t) => {
+  const zone = "America/Coyhaique";
+  // Simulate an older browser timezone database after switching devices.
+  t.mock.method(
+    Intl,
+    "DateTimeFormat",
+    new Proxy(Intl.DateTimeFormat, {
+      construct(target, args) {
+        if (args[1]?.timeZone === zone) throw new RangeError("missing zone");
+        return Reflect.construct(target, args);
+      },
+    }),
+  );
+  const x = setup({
+    items: [zone, "UTC"].map((z, i) => ({
+      spec: {
+        name: i ? "local-status" : "remote-status",
+        service: "web",
+        type: "service_status",
+        enabled: false,
+        timing: { mode: "daily", zone: z, at: "09:00" },
+        until: "2026-11-04T08:00:00Z",
+      },
+      revision: 1,
+      condition: "disabled",
+    })),
+  });
+  try {
+    await flush();
+    const selects = x.host
+      .nodes()
+      .filter(
+        (n) => n.type === "button" && n.text === messages.en.scheduleSelect,
+      );
+    assert.equal(selects.length, 2);
+    await selects[0]!.props.onClick();
+    await flush();
+    assert.equal(x.host.id("schedule-zone").value, zone);
+    await submit(x);
+    assert.equal(x.host.focused, "schedule-zone");
+    await selects[1]!.props.onClick();
+    await flush();
+    assert.equal(x.host.id("schedule-zone").value, "UTC");
+    assert.deepEqual(
+      x.calls.map((c) => c.path),
+      ["schedules"],
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});

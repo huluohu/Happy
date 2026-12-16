@@ -527,7 +527,7 @@ const instant = (v: unknown): v is string =>
   Number.isFinite(Date.parse(v));
 const instance = (v: unknown): v is string =>
   typeof v === "string" && /^[a-f0-9]{48}$/.test(v);
-function exactSpec(v: unknown): v is ScheduleSpec {
+function exactSpec(v: unknown, listOnly = false): v is ScheduleSpec {
   if (
     !shape(v, ["name", "type", "service", "enabled", "timing", "until"]) ||
     typeof v.name !== "string" ||
@@ -549,7 +549,19 @@ function exactSpec(v: unknown): v is ScheduleSpec {
     ])
   )
     return false;
-  return validSpec(v as unknown as ScheduleSpec);
+  const spec = v as unknown as ScheduleSpec;
+  if (validSpec(spec)) return true;
+  // A new IANA zone may be absent from an older browser. Only for list
+  // display, validate the remaining fields against a supported zone. Never
+  // rewrite the saved zone or relax draft, approval or removal validation.
+  return (
+    listOnly &&
+    v.timing.zone.length <= 64 &&
+    /^(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific)(?:\/[A-Za-z][A-Za-z0-9_+-]*)+$/.test(
+      v.timing.zone,
+    ) &&
+    validSpec({ ...spec, timing: { ...spec.timing, zone: "UTC" } })
+  );
 }
 function removalPlan(v: unknown): ScheduleRemovalPlan {
   if (
@@ -680,7 +692,7 @@ export function decodeScheduleList(raw: unknown): ScheduleList {
         ["spec", "revision", "condition"],
         ["nextAt", "code", "instanceId"],
       ) ||
-      !exactSpec(i.spec) ||
+      !exactSpec(i.spec, true) ||
       !safeNumber(i.revision, 1) ||
       i.revision > raw.version ||
       !["disabled", "scheduled", "running", "blocked"].includes(
