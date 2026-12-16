@@ -392,6 +392,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.baiduSavedPairHistory(w, r, p, c, action == "pair-schedule/compare-current")
 		return
 	}
+	if provider == "baidu" && action == "verify-timed-upload-original" {
+		s.verifyBaiduTimedUploadOriginal(w, r, p, c)
+		return
+	}
 	if provider == "baidu" && (action == "verify-file" || action == "verify-files" || action == "verify-pair-receipt" || action == "verify-upload-receipt") {
 		s.regionalBaiduVerifyFiles(w, r, p, c, action)
 		return

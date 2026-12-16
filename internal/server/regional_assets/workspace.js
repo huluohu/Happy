@@ -1096,7 +1096,7 @@
               !statusReply.redirected&&validWindow(result.windowEnds);
             if(baiduOutbound||inboundBaidu){
               const finished=result.active===false&&["stopped","complete","incomplete"].includes(result.state);
-              const issue=finished||["check-local","check-remote","check-prior","auth-failed","pair-media-unavailable","upload-account-changed"].includes(result.state)?
+              const issue=finished||["check-local","check-remote","check-prior","auth-failed","pair-media-unavailable","upload-account-changed","upload-record-unverified"].includes(result.state)?
                 JSON.stringify([result.state,result.windowEnds,result.source,result.destination,result.rounds,result.copied,result.kept,
                   result.checkUploadName,result.checkUploadReceiptRevision]):null;
               if((result.active===true&&!scheduleActive)||(issue!==null&&issue!==lastUploadIssue)){
@@ -3629,6 +3629,89 @@
             };
           }
           const verifiedDirectory=baiduManualFillScope;
+          if(verifiedDirectory&&s.baiduScheduleUpload)button(actions,t("baiduTimedOriginalOpen"),async()=>{
+            if(verifiedDirectory!==baiduManualFillScope||!importPanel.isConnected)return;
+            const page=pageGeneration,generation=++importLoad;
+            const current=()=>page===pageGeneration&&generation===importLoad&&verifiedDirectory===baiduManualFillScope&&
+              importPanel.isConnected&&!document.hidden;
+            importPanel.replaceChildren();
+            add(importPanel,"p",t("baiduTimedOriginalScope"));
+            const view=add(importPanel,"section");
+            let turn=0;
+            const walk=async id=>{
+              if(!current()||!view.isConnected||!/^(root|d-[0-9a-f]{32})$/.test(id))return;
+              const before=++turn;
+              const live=()=>current()&&view.isConnected&&before===turn;
+              view.replaceChildren();
+              const message=add(view,"p",t("checking"));
+              message.setAttribute("role","status");
+              const path="/api/files/folders?parent="+id;
+              try{
+                const response=await fetch(path,{...base,headers:{"X-Happy-Session":stamp}});
+                const observation=response.headers?.get?.("X-Happy-Folder-Observation");
+                if(response.status!==200||response.redirected!==false||response.url!==window.location.origin+path||
+                   !/^[0-9a-f]{64}$/.test(observation))throw Error();
+                const listing=await response.json(),folder=listing?.current;
+                if(!live())return;
+                if(folder?.id!==id||typeof folder.name!=="string"||typeof folder.parent!=="string"||
+                   !Number.isSafeInteger(folder.revision)||folder.revision<1||!Array.isArray(listing.children)||listing.items!==undefined&&!Array.isArray(listing.items))throw Error();
+                const selection=add(view,"section");
+                message.textContent=folder.name;
+                if(folder.parent)button(view,t("up"),()=>live()&&walk(folder.parent));
+                for(const child of listing.children){
+                  if(child?.parent===id&&typeof child.name==="string"&&/^d-[0-9a-f]{32}$/.test(child.id)){
+                    button(view,child.name,()=>live()&&walk(child.id));
+                  }
+                }
+                for(const item of listing.items||[]){
+                  if(!/^f-[0-9a-f]{32}$/.test(item?.id)||typeof item.name!=="string"||!item.name||
+                     !Number.isSafeInteger(item.bytes)||item.bytes<1||item.bytes>16*1024*1024||!(/^[0-9a-f]{64}$/.test(item.sha256))||
+                     !Number.isSafeInteger(item.revision)||item.revision<1||item.trashed!==false)continue;
+                  const select=button(view,item.name,()=>{
+                    if(!live()||!select.isConnected)return;
+                    selection.replaceChildren();
+                    const detail=add(selection,"p",item.name+" · SHA-256 "+item.sha256);
+                    const out=add(selection,"p");
+                    out.dataset.baiduTimedOriginalResult="";
+                    out.setAttribute("role","status");
+                    let pending=false;
+                    const check=button(selection,t("baiduVerifyFileRun"),async()=>{
+                      const same=()=>live()&&detail.isConnected&&check.isConnected&&out.isConnected;
+                      if(!same()||pending)return;
+                      pending=true;
+                      out.textContent=t("checking");
+                      try{
+                        const reply=await req(provider,"verify-timed-upload-original",{
+                          grant:verifiedDirectory.grant,folder:{id:folder.id,name:folder.name,parent:folder.parent,revision:folder.revision},
+                          item:{id:item.id,name:item.name,bytes:item.bytes,sha256:item.sha256,revision:item.revision,trashed:false},localObservation:observation
+                        });
+                        const data=await reply.json();
+                        if(reply.status!==200||reply.redirected!==false||
+                           reply.url!==window.location.origin+"/api/cloud-storage/baidu/verify-timed-upload-original"||
+                           Object.keys(data).length!==1||!["equal","conflict","not-visible","unverified"].includes(data.comparison))throw Error();
+                        if(!same())return;
+                        const statusReply=await req(provider,"status");
+                        const status=await statusReply.json();
+                        if(!same())return;
+                        if(statusReply.status!==200||statusReply.redirected!==false||
+                           statusReply.url!==window.location.origin+"/api/cloud-storage/baidu/status"||
+                           !status.connected||!status.directory||status.folder!==verifiedDirectory.folder||
+                           status.baiduDirectoryGrant!==verifiedDirectory.grant)throw Error();
+                        out.textContent=t(data.comparison==="equal"?"baiduVerifyFileMatch":"baiduCompare-"+data.comparison);
+                      }catch{
+                        if(same())out.textContent=t("baiduHistoryUnknown");
+                      }finally{pending=false;}
+                    });
+                    check.dataset.baiduTimedOriginalCheck="";
+                  });
+                  select.dataset.baiduTimedOriginalFile="";
+                }
+              }catch{
+                if(live())message.textContent=t("baiduHistoryUnknown");
+              }
+            };
+            await walk("root");
+          }).dataset.baiduTimedOriginalOpen="";
           if(verifiedDirectory)button(actions,t("baiduCompare"),()=>renderBaiduCompare("root",false,verifiedDirectory));
           if(verifiedDirectory)button(actions,t("baiduVerifyFileOpen"),()=>{
             if(verifiedDirectory!==baiduManualFillScope||!importPanel.isConnected)return;

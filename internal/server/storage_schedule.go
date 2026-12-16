@@ -1166,6 +1166,10 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 			set("check-prior", false, nil, &result)
 			return
 		}
+		if j.provider == baiduUploadSchedule && errors.Is(e, cloudstorage.ErrBaiduScheduledHistoryClose) {
+			set("upload-record-unverified", false, nil, &result)
+			return
+		}
 		if errors.Is(e, cloudstorage.ErrBaiduScheduledPrior) {
 			set("check-prior", false, nil, &result)
 			return

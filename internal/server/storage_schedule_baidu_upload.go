@@ -40,7 +40,14 @@ func (s *Server) runBaiduScheduledUploadRound(ctx context.Context, j *storageSch
 		input = append(input, cloudstorage.BaiduCompareFile{Name: f.Name, Data: f.Data})
 	}
 	var mediaErr error
-	result, err := bound.UploadMissing(ctx, input, func() bool { return s.storageScheduleAuthority(j.owner) }, func(call context.Context) error {
+	origin := func(call context.Context, remote, account string, file cloudstorage.BaiduFileDigest) ([32]byte, error) {
+		folder, item, ok := proof.BaiduTimedUploadFile(file.Name, file.SHA256, file.Size)
+		if !ok || !current() {
+			return [32]byte{}, cloudstorage.ErrScope
+		}
+		return s.gateway.BaiduTimedUploadOrigin(call, j.owner, folder, item, remote, account, "", &j.baiduReceiptLibrary)
+	}
+	result, err := bound.UploadMissingWithHistory(ctx, input, func() bool { return s.storageScheduleAuthority(j.owner) }, func(call context.Context) error {
 		if !current() {
 			return cloudstorage.ErrScope
 		}
@@ -48,7 +55,7 @@ func (s *Server) runBaiduScheduledUploadRound(ctx context.Context, j *storageSch
 			mediaErr = media.observeBaidu(scope, library, refusal)
 			return mediaErr
 		})
-	})
+	}, origin)
 	// UploadMissing suppresses a failed local check as ErrScope only
 	// before a write. Never replace a possibly committed write's error.
 	if err == cloudstorage.ErrScope && mediaErr != nil {

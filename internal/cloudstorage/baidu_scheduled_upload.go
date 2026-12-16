@@ -16,6 +16,10 @@ var ErrBaiduScheduledWrite = errors.New("baidu scheduled upload needs reconcilia
 // and allows the operator to distinguish an existing fence from new uncertainty.
 var ErrBaiduScheduledPrior = errors.New("baidu scheduled upload matches a prior local attempt")
 
+// A verified remote result may survive a failed local close receipt. Stop
+// the round without calling it a remote failure or releasing its fence.
+var ErrBaiduScheduledHistoryClose = errors.New("baidu scheduled upload local close was not recorded")
+
 type BaiduScheduledUploadRound struct {
 	Added, Kept int
 	// CheckName is an exact local name for current-state comparison only.
@@ -30,7 +34,15 @@ func (c *BrowserConnection) BindBaiduScheduledUpload(session, folder string) (*B
 	return c.BindBaiduScheduledSource(session, folder)
 }
 
-func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduCompareFile, active func() bool, authorize func(context.Context) error) (out BaiduScheduledUploadRound, err error) {
+func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduCompareFile, active func() bool, authorize func(context.Context) error) (BaiduScheduledUploadRound, error) {
+	return s.uploadMissing(ctx, files, active, authorize, nil)
+}
+
+func (s *BaiduScheduledSource) UploadMissingWithHistory(ctx context.Context, files []BaiduCompareFile, active func() bool, authorize func(context.Context) error, origin BaiduPairOrigin) (BaiduScheduledUploadRound, error) {
+	return s.uploadMissing(ctx, files, active, authorize, origin)
+}
+
+func (s *BaiduScheduledSource) uploadMissing(ctx context.Context, files []BaiduCompareFile, active func() bool, authorize func(context.Context) error, origin BaiduPairOrigin) (out BaiduScheduledUploadRound, err error) {
 	c := s.c
 	if !c.baiduBatchWritable() || !baiduFillInput(files) || active == nil || authorize == nil || !c.archiveBusy.CompareAndSwap(false, true) {
 		return out, ErrScope
@@ -192,7 +204,20 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 			out.CheckName = f.Name
 			return out, ErrBaiduScheduledPrior
 		}
+		file := BaiduFileDigest{Name: f.Name, SHA256: f.sum, Size: len(f.Data)}
+		journal, withHistory := c.baiduUpload.fence.(baiduTimedHistoryFence)
+		var witness [32]byte
+		if origin != nil && withHistory {
+			var err error
+			witness, err = origin(call, s.folder, s.writeAccount, file)
+			if err != nil || witness == ([32]byte{}) {
+				return out, ErrScope
+			}
+		}
 		if err := c.baiduUpload.fence.reserveBaidu(c.baiduUpload.app, s.folder, f.Name, f.sum, len(f.Data)); err != nil {
+			return out, ErrBaiduScheduledWrite
+		}
+		if origin != nil && withHistory && !recordBaiduTimedAttempt(journal, c.baiduUpload.app, s.folder, file, witness) {
 			return out, ErrBaiduScheduledWrite
 		}
 		receipt, err := cat.sendBaiduUpload(call, f.Name, f.Data, f.sum, true, transfer)
@@ -215,6 +240,9 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 			out.Kept++
 		default:
 			return out, ErrBaiduScheduledWrite
+		}
+		if origin != nil && withHistory && !settleBaiduTimedAttempt(journal, c.baiduUpload.app, s.folder, file, witness) {
+			return out, ErrBaiduScheduledHistoryClose
 		}
 	}
 	return out, nil

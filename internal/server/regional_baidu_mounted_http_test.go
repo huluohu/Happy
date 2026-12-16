@@ -40,6 +40,7 @@ type baiduOwnedPairProvider struct {
 	flipAfterAdmission                                                atomic.Bool
 	createBarrier                                                     *baiduCreateBarrier
 	unsavedPair                                                       bool
+	standaloneTimedOriginal                                           bool
 	changeUK                                                          atomic.Bool
 	loseCreateReply                                                   bool
 	withListedDigest                                                  bool
@@ -66,6 +67,10 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 	outPath := p.folder + "/" + baiduOwnedPairOutName
 	laterPath := p.folder + "/" + baiduOwnedLaterOutName
 	inPath := p.folder + "/" + p.inboundName
+	// Paired tests write after the wrong-account detour on generation 3.
+	// The standalone restart test writes under the original gen-1 account;
+	// on generation 2 every fixture still has the distinct wrong account.
+	writeGeneration := gen == 3 || p.standaloneTimedOriginal && gen == 1
 	response := ""
 	switch endpoint {
 	case "pan.baidu.com/rest/2.0/xpan/nas":
@@ -115,8 +120,7 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 			response += "]}"
 			break
 		}
-		// Only generation 3 (fresh original account) may change fixture data.
-		if gen != 3 || r.Method != "POST" || r.ParseForm() != nil {
+		if !writeGeneration || r.Method != "POST" || r.ParseForm() != nil {
 			return nil, false
 		}
 		path, body, uploadID, fileID := outPath, baiduOwnedPairOut, "mounted-owned", 75
@@ -169,7 +173,7 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 			path, body, uploadID = laterPath, baiduOwnedLaterOut, "later-owned"
 			precreated, sent, stored = &p.laterPrecreated, &p.laterSent, &p.laterStored
 		}
-		if gen != 3 || r.Method != "POST" || !*precreated || *sent || *stored ||
+		if !writeGeneration || r.Method != "POST" || !*precreated || *sent || *stored ||
 			q.Get("path") != path || q.Get("uploadid") != uploadID ||
 			q.Get("method") != "upload" || q.Get("partseq") != "0" || q.Get("type") != "tmpfile" {
 			return nil, false
@@ -199,7 +203,7 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 		}
 		response = p.inbound
 	case "d.pcs.baidu.com/file/mounted-out":
-		if r.Method != "GET" || !p.stored || (gen != 3 && !(gen == 4 && p.coldComparison)) {
+		if r.Method != "GET" || !p.stored || (!writeGeneration && !(gen == 4 && p.coldComparison)) {
 			return nil, false
 		}
 		response = baiduOwnedPairOut

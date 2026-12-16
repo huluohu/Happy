@@ -325,3 +325,32 @@ func (f *pinnedBaiduFence) historyCreate(name string, raw []byte) bool {
 	se, ce = dir.Sync(), dir.Close()
 	return se == nil && ce == nil && subtle.ConstantTimeCompare(raw, f.historyRead(name)) == 1
 }
+
+// timedClosureState is a presence test, not a record read. Even a malformed,
+// empty, incorrectly permissioned or dangling entry is not an absent close.
+// Observe stable ENOENT while the exact pinned journal remains current.
+func (f *pinnedBaiduFence) timedClosureState(name string) baiduTimedClosureState {
+	return probeBaiduTimedClosure(f.bound, func() error {
+		_, err := f.root.Lstat(name)
+		return err
+	})
+}
+
+func probeBaiduTimedClosure(bound func() bool, stat func() error) baiduTimedClosureState {
+	for i := 0; i < 2; i++ {
+		if !bound() {
+			return baiduTimedClosureUnknown
+		}
+		err := stat()
+		if !bound() {
+			return baiduTimedClosureUnknown
+		}
+		if err == nil {
+			return baiduTimedClosurePresent
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return baiduTimedClosureUnknown
+		}
+	}
+	return baiduTimedClosureAbsent
+}
