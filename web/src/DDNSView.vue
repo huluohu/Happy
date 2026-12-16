@@ -484,7 +484,9 @@ onUnmounted(() => {
     <section class="surface">
       <h2>{{ t("ddns") }}</h2>
       <p>{{ t("ddnsBoundary") }}</p>
-      <p v-if="!configs.length" class="muted">{{ t("empty") }}</p>
+      <p v-if="!configs.length && !cloudflareConfigs.length" class="muted">
+        {{ t("empty") }}
+      </p>
       <div v-for="s in configs" :key="s.name" class="service-row">
         <div>
           <strong>{{ s.name }}</strong>
@@ -551,6 +553,12 @@ onUnmounted(() => {
               {{ s.cloudflareDNS?.recordType }} ·
               {{ s.cloudflareDNS?.content }}</code
             >
+          </p>
+          <p
+            v-if="typeof s.enabled === 'boolean'"
+            :data-ddns-config-state="s.enabled ? 'enabled' : 'disabled'"
+          >
+            {{ s.enabled ? cloudflareText.enabled : cloudflareText.disabled }}
           </p>
           <DDNSReadCheck
             v-if="s.cloudflareDNS"

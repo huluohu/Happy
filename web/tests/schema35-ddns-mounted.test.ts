@@ -53,6 +53,84 @@ test("actual DDNS view does not expose legacy fixture action controls for a Clou
   assert.ok(h.nodes().some((n) => n.text?.includes("Cloudflare")));
   assert.equal(calls.length, 0);
 });
+test("a saved Cloudflare-only configuration shows its disabled state after reload without resuming a check", async (t) => {
+  const calls: string[] = [];
+  const h = harness(
+    async (path) => {
+      calls.push(path);
+      throw Error("opening the configuration must not contact a provider");
+    },
+    undefined,
+    { components: ["./DDNSReadCheck.vue"] },
+  );
+  const enabled = {
+    schema: 36,
+    version: 4,
+    appliedVersion: 4,
+    identityVersion: 2,
+    sessionStamp: "c".repeat(64),
+    ownerStamp: "d".repeat(64),
+    services: [cf],
+    jobs: [],
+    writeBlocked: false,
+    canWrite: true,
+    canManageAccounts: true,
+  };
+  const m = h.mount("DDNSView.vue", {
+    locale: "en",
+    blocked: false,
+    state: enabled,
+  });
+  await flush();
+  const empty = () =>
+    h.nodes().some((n) => n.text?.startsWith("No services yet"));
+  const saved = () => h.nodes().find((n) => n.props["data-ddns-config-state"]);
+  const schedule = () =>
+    h
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text === "Schedule one read-only check",
+      );
+  assert.equal(empty(), false);
+  assert.equal(saved()?.text, "Saved configuration enabled");
+  assert.ok(schedule());
+
+  const disabled = {
+    ...enabled,
+    version: 5,
+    appliedVersion: 5,
+    services: [{ ...cf, enabled: false }],
+  };
+  m.props.state = disabled;
+  await flush();
+  assert.equal(empty(), false);
+  assert.equal(saved()?.text, "Saved configuration disabled");
+  assert.equal(schedule(), undefined);
+  m.app.unmount();
+
+  const restarted = h.mount("DDNSView.vue", {
+    locale: "en",
+    blocked: false,
+    state: { ...disabled, sessionStamp: "e".repeat(64) },
+  });
+  t.after(() => restarted.app.unmount());
+  await flush();
+  assert.equal(empty(), false);
+  assert.equal(saved()?.text, "Saved configuration disabled");
+  assert.equal(schedule(), undefined);
+
+  restarted.props.state = {
+    ...disabled,
+    version: 6,
+    appliedVersion: 6,
+    sessionStamp: "e".repeat(64),
+    services: [cf],
+  };
+  await flush();
+  assert.equal(saved()?.text, "Saved configuration enabled");
+  assert.ok(schedule());
+  assert.deepEqual(calls, []);
+});
 test("legacy fixture controls remain available and issue only fixture preview", async (t) => {
   const calls: any[] = [];
   const h = harness(async (path, body) => {
