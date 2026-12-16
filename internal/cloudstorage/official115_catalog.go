@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -11,6 +12,18 @@ import (
 	"strconv"
 	"strings"
 )
+
+// ErrOfficial115Grant is specific to an explicit authentication rejection by
+// the official bearer-authenticated API, never by a signed byte origin.
+var ErrOfficial115Grant = errors.New("official 115 read authorization rejected")
+
+func readOfficial115Metadata(resp *http.Response, out any) error {
+	if resp.StatusCode == http.StatusUnauthorized {
+		resp.Body.Close()
+		return ErrOfficial115Grant
+	}
+	return readJSON(resp, out)
+}
 
 const official115ListURL = "https://proapi.115.com/open/ufile/files"
 
@@ -109,7 +122,10 @@ func (c *official115Catalog) scan(ctx context.Context) ([]official115TrackedEntr
 			return nil, ErrProvider
 		}
 		var p official115Page
-		if readJSON(resp, &p) != nil || p.OK == nil || !*p.OK || p.Code == nil || *p.Code != 0 {
+		if err := readOfficial115Metadata(resp, &p); err != nil {
+			return nil, err
+		}
+		if p.OK == nil || !*p.OK || p.Code == nil || *p.Code != 0 {
 			return nil, ErrProvider
 		}
 		if p.Data == nil || p.Count == nil || p.Offset == nil || p.Limit == nil || p.Direct == nil || *p.Direct != 1 ||

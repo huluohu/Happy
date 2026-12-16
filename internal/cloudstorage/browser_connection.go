@@ -454,6 +454,9 @@ func (c *BrowserConnection) runForBaiduGrant(ctx context.Context, owner, expecte
 		})
 	}
 	if e := use(ctx, reader); e != nil {
+		if c.provider == Official115Provider {
+			return c.official115ReadError(ctx, l, e)
+		}
 		if c.provider == "baidu" && errors.Is(e, ErrBaiduGrant) {
 			c.mu.Lock()
 			defer c.mu.Unlock()

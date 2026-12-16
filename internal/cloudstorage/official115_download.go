@@ -60,6 +60,9 @@ func (c *official115Catalog) download(ctx context.Context, id string, reviewed *
 	}
 	// Recheck membership after the signed-link lookup, before any byte request.
 	confirmed, err := c.scan(ctx)
+	if errors.Is(err, ErrOfficial115Grant) {
+		return Download{}, err
+	}
 	if err != nil || !slices.Equal(before, confirmed) {
 		return Download{}, ErrIncomplete
 	}
@@ -91,6 +94,10 @@ func (c *official115Catalog) download(ctx context.Context, id string, reviewed *
 		return Download{}, ErrIncomplete
 	}
 	after, err := c.scan(ctx)
+	if errors.Is(err, ErrOfficial115Grant) {
+		clear(data)
+		return Download{}, err
+	}
 	if err != nil || !official115ReadAllowed(ctx) || !slices.Equal(before, after) {
 		clear(data)
 		return Download{}, ErrIncomplete
@@ -134,7 +141,10 @@ func (c *official115Catalog) signedDownload(ctx context.Context, row official115
 			} `json:"url"`
 		} `json:"data"`
 	}
-	if readJSON(resp, &out) != nil || out.State == nil || !*out.State || out.Code == nil || *out.Code != 0 ||
+	if err := readOfficial115Metadata(resp, &out); err != nil {
+		return "", err
+	}
+	if out.State == nil || !*out.State || out.Code == nil || *out.Code != 0 ||
 		(out.Errno != nil && *out.Errno != 0) || len(out.Data) != 1 {
 		return "", ErrProvider
 	}

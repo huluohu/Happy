@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"time"
 )
 
@@ -58,6 +59,21 @@ func (s *Official115ScheduledRead) Active() bool {
 func (s *Official115ScheduledRead) Guard(ctx context.Context, owner func() bool) context.Context {
 	return context.WithValue(ctx, official115ReadGuardKey{}, func() bool { return s.Active() && owner != nil && owner() })
 }
+
+// Reject only the lease that actually supplied the failed credentials.
+func (c *BrowserConnection) official115ReadError(ctx context.Context, lease *browserLease, err error) error {
+	if !errors.Is(err, ErrOfficial115Grant) {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lease != lease || ctx.Err() != nil || lease.ctx.Err() != nil {
+		return ErrScope
+	}
+	c.clear()
+	return err
+}
+
 func (s *Official115ScheduledRead) List(ctx context.Context) ([]Entry, error) {
 	if !s.Active() || !official115ReadAllowed(ctx) {
 		return nil, ErrScope
@@ -66,7 +82,7 @@ func (s *Official115ScheduledRead) List(ctx context.Context) ([]Entry, error) {
 	defer done()
 	got, err := s.r.List(call)
 	if err != nil {
-		return nil, err
+		return nil, s.c.official115ReadError(call, s.l, err)
 	}
 	if !official115ReadAllowed(call) || !s.Active() || got.Coverage != AuthorizedSubset {
 		return nil, ErrScope
@@ -81,7 +97,7 @@ func (s *Official115ScheduledRead) Read(ctx context.Context, want Entry) (Downlo
 	defer done()
 	got, err := s.r.download(call, want.ID, &want)
 	if err != nil {
-		return Download{}, err
+		return Download{}, s.c.official115ReadError(call, s.l, err)
 	}
 	if !official115ReadAllowed(call) || !s.Active() || got.Entry != want {
 		clear(got.Data)

@@ -59,6 +59,7 @@ type official115OwnedFixture struct {
 	deviceChallenge, deviceUID                string
 	denyPage, badLink, badBody, moveAfterBody atomic.Bool
 	callback                                  string
+	unauthorized                              atomic.Int32
 	scheduleNew                               atomic.Bool
 	scheduledTarget                           string
 }
@@ -169,6 +170,10 @@ func configureOwnedOfficial115(t *testing.T, s *Server) *official115OwnedFixture
 				return
 			}
 			f.bytes.Add(1)
+			if f.unauthorized.Load() == 4 {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			if barrier := f.bodyBarrier.Swap(nil); barrier != nil {
 				io.WriteString(w, test115OfficialBody[:1])
 				if err := http.NewResponseController(w).Flush(); err != nil {
@@ -201,6 +206,11 @@ func configureOwnedOfficial115(t *testing.T, s *Server) *official115OwnedFixture
 		}
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/open/ufile/files":
+			if phase := f.unauthorized.Load(); phase == 1 || phase == 3 && f.bytes.Load() > 0 {
+				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			q := r.URL.Query()
 			if q.Get("cid") != test115OfficialFolder || q.Get("cur") != "1" {
 				t.Error("out-of-scope listing")
@@ -229,6 +239,11 @@ func configureOwnedOfficial115(t *testing.T, s *Server) *official115OwnedFixture
 			}
 			encode(w, map[string]any{"state": true, "code": 0, "cid": json.Number(test115OfficialFolder), "cur": 1, "offset": offset, "limit": 1, "count": count, "data": []any{row}})
 		case r.Method == "POST" && r.URL.Path == "/open/ufile/downurl":
+			if f.unauthorized.Load() == 2 {
+				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			if r.ParseMultipartForm(1024) != nil || (r.FormValue("pick_code") != "owned-pick" && r.FormValue("pick_code") != "scheduled-pick") {
 				t.Error("wrong pick code")
 				w.WriteHeader(400)

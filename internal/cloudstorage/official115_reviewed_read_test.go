@@ -230,3 +230,85 @@ func TestOfficial115ReviewedReadBeforeLink(t *testing.T) {
 		}
 	}
 }
+
+func TestOfficial115LateUnauthorizedDoesNotRetireReplacement(t *testing.T) {
+	fetching, release := make(chan struct{}), make(chan struct{})
+	exchanges := 0
+	hold := false
+	tr := official115TestTransport(func(r *http.Request) (*http.Response, error) {
+		wire := func(status int, payload string) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(payload))}, nil
+		}
+		switch r.URL.Scheme + "://" + r.URL.Host + r.URL.Path {
+		case official115CodeToToken:
+			exchanges++
+			return wire(200, fmt.Sprintf(`{"state":1,"code":0,"data":{"access_token":"owned-%d","expires_in":300}}`, exchanges))
+		case official115ListURL:
+			if r.Header.Get("Authorization") == "Bearer owned-1" && hold {
+				close(fetching)
+				<-release // A late transport result, despite cancellation.
+				return wire(401, "")
+			}
+			return wire(200, `{"state":true,"code":0,"data":[],"cid":21,"offset":0,"limit":1,"count":0,"cur":1}`)
+		default:
+			return nil, ErrScope
+		}
+	})
+	const owner = "owner"
+	c, err := NewOfficial115Browser("owned", "owned-private", "21", "https://happy.example/api/cloud-storage/115-open/oauth/callback", "https://contents.example", tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Disconnect(owner)
+	connect := func() string {
+		t.Helper()
+		start, e := c.Begin(owner)
+		if e != nil {
+			t.Fatal(e)
+		}
+		u, e := url.Parse(start.URL)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = c.Complete(t.Context(), owner, u.Query().Get("state"), "owned-code"); e != nil {
+			t.Fatal(e)
+		}
+		return c.Status(owner).Official115ReadRevision
+	}
+	original := connect()
+	hold = true
+	result := make(chan error, 1)
+	go func() { _, e := c.List(t.Context(), owner); result <- e }()
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	select {
+	case <-fetching:
+	case <-time.After(5 * time.Second):
+		t.Fatal("old read never dispatched")
+	}
+	if !c.DisconnectOfficial115Reviewed(owner, original, "") {
+		t.Fatal("revoke original")
+	}
+	replacement := connect()
+	// Let the old result proceed and wait before checking the current grant.
+	close(release)
+	released = true
+	select {
+	case e := <-result:
+		if !errors.Is(e, ErrScope) && !errors.Is(e, ErrProvider) {
+			t.Fatalf("retired operation: %v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("old read never returned")
+	}
+	if got := c.Status(owner); !got.Connected || got.Official115ReadRevision != replacement || original == replacement {
+		t.Fatal("late result retired replacement")
+	}
+	if catalog, e := c.List(t.Context(), owner); e != nil || catalog.Coverage != AuthorizedSubset {
+		t.Fatalf("replacement cannot read: %v", e)
+	}
+}

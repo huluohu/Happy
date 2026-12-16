@@ -1046,7 +1046,8 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 		call, stop := context.WithTimeout(ctx, 2*time.Minute)
 		result, e := round(call, j)
 		stop()
-		if errors.Is(e, cloudstorage.ErrBaiduGrant) || errors.Is(e, cloudstorage.Err115Expired) || (j.provider == oneDrivePairSchedule && errors.Is(e, onedrive.ErrProviderGrant)) {
+		if errors.Is(e, cloudstorage.ErrBaiduGrant) || errors.Is(e, cloudstorage.Err115Expired) ||
+			errors.Is(e, cloudstorage.ErrOfficial115Grant) || (j.provider == oneDrivePairSchedule && errors.Is(e, onedrive.ErrProviderGrant)) {
 			if revoker, ok := j.source.(interface{ Revoke() }); ok {
 				revoker.Revoke()
 			}
