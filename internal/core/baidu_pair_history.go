@@ -112,40 +112,16 @@ func (g *Gateway) BaiduPairFileOrigin(ctx context.Context, p Principal, preset, 
 
 // inspectEnrolledFolderInput keeps the same single-flight and owner lifetime as
 // WithEnrolledFolderMedia but exposes neither a mutable store nor a writer.
-func (g *Gateway) inspectEnrolledFolderInput(ctx context.Context, p Principal, store string, inspect func(fb.ReadStorage, fb.Access, ownedFolderRegistration, os.FileInfo) error) (err error) {
-	if ctx.Err() != nil || inspect == nil || store == "" || !g.enrolledFolderControl.TryLock() {
+func (g *Gateway) inspectEnrolledFolderInput(ctx context.Context, p Principal, store string, inspect func(fb.ReadStorage, fb.Access, ownedFolderRegistration, os.FileInfo) error) error {
+	if store == "" || inspect == nil {
 		return fileError("files_busy")
 	}
-	defer g.enrolledFolderControl.Unlock()
-	g.mu.Lock()
-	if g.closed {
-		g.mu.Unlock()
-		return fileError("files_storage_unavailable")
-	}
-	g.fileBrowserWorkers.Add(1)
-	g.mu.Unlock()
-	defer g.fileBrowserWorkers.Done()
-	native, a, err := g.openEnrolledFolderInputs(ctx, p)
-	if err != nil {
-		return err
-	}
-	defer a.Close()
-	defer func() {
-		if e := native.Close(); e != nil && err == nil {
-			err = fileError("files_storage_uncertain")
+	return g.inspectCurrentEnrolledFolderInput(ctx, p, func(storage fb.ReadStorage, a fb.Access, b ownedFolderRegistration, info os.FileInfo) error {
+		if b.Store != store {
+			return fileError("files_storage_unavailable")
 		}
-	}()
-	a.storage = native
-	if a.binding.Store != store || a.Check() != nil || native.checkRoot() != nil {
-		return fileError("files_storage_unavailable")
-	}
-	if err := inspect(&privateFileInspection{storage: native}, a, a.binding, native.info); err != nil {
-		return err
-	}
-	if native.checkRoot() != nil || a.Check() != nil || ctx.Err() != nil {
-		return fileError("files_storage_unavailable")
-	}
-	return nil
+		return inspect(storage, a, b, info)
+	})
 }
 
 // BaiduScheduleLibrary is a comparison-only commitment. It survives an

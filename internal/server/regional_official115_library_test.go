@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,7 +74,17 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := configureOwnedOfficial115(t, s)
-	h.Config.Handler = s
+	var dropReply atomic.Bool
+	lost := make(chan *httptest.ResponseRecorder, 1)
+	h.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == base+route && dropReply.Swap(false) {
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, r)
+			lost <- rec
+			panic(http.ErrAbortHandler)
+		}
+		s.ServeHTTP(w, r)
+	})
 	h.StartTLS()
 	client := h.Client()
 	client.Jar, _ = cookiejar.New(nil)
@@ -168,6 +179,17 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 	local := cloudBatchTarget{Parent: "root", Revision: initial.Current.Revision, Version: initial.Version, Generation: initial.Generation}
 	destination := fb.FolderUploadRequest{Parent: local.Parent, Name: selected.Name, ParentRevision: local.Revision, Version: local.Version, Generation: local.Generation}
 	manual := map[string]any{"source": src, "target": seal, "destination": destination, "confirm": true}
+	checkOriginal := map[string]any{"source": src, "target": seal, "destination": destination}
+	type localObservation struct {
+		Target    string   `json:"target"`
+		Candidate *fb.Item `json:"candidate"`
+	}
+	var pending localObservation
+	localOnly := f.calls.Load()
+	if e := json.Unmarshal(call("import-observe", checkOriginal, 200), &pending); e != nil ||
+		pending.Target != seal || pending.Candidate != nil || f.calls.Load() != localOnly {
+		t.Fatal("a pre-import observation contacted 115 or invented a candidate", e)
+	}
 	start := map[string]any{"confirm": true, "sourceFolder": src.Folder, "destination": local, "readRevision": revision, "previousJob": "idle"}
 	before := f.calls.Load()
 	call("import", map[string]any{"confirm": true, "selected": selected, "destination": destination}, 412)
@@ -191,7 +213,8 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 	start["localObservation"] = foreign
 	call("schedule/start", start, 409)
 	start["localObservation"] = registration
-	if other.call(t, base+route, manual).status != 412 || other.call(t, base+"schedule/start", start).status != 409 {
+	if other.call(t, base+route, manual).status != 412 || other.call(t, base+"schedule/start", start).status != 409 ||
+		other.call(t, base+"import-observe", checkOriginal).status != 412 {
 		t.Fatal("other session inherited approval")
 	}
 	swap("spare-", "first-")
@@ -200,6 +223,7 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 		t.Fatal("independent registration identity")
 	}
 	call(route, manual, 409)
+	call("import-observe", checkOriginal, 409)
 	call("schedule/start", start, 409)
 	if f.calls.Load() != before || len(list().Items) != 0 {
 		t.Fatal("changed registration reached provider or local storage")
@@ -264,9 +288,41 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 	}
 	// Independent positive controls: let the same enrolled library advance its
 	// counters on successful publication, never change its registration.
+	raw, err := json.Marshal(manual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post, err := http.NewRequest(http.MethodPost, origin+base+route, strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	post.Header.Set("X-Happy-Session", c.stamp)
+	post.Header.Set("Origin", origin)
+	post.Header.Set("Sec-Fetch-Site", "same-origin")
+	post.Header.Set("Content-Type", "application/json")
+	dropReply.Store(true)
+	if response, err := c.client.Do(post); err == nil {
+		response.Body.Close()
+		t.Fatal("the original HTTP reply was not interrupted")
+	}
 	var item fb.Item
-	if json.Unmarshal(call(route, manual, 201), &item) != nil || item.Name != selected.Name || len(list().Items) != 1 || observe() != registration {
-		t.Fatal("valid local save")
+	select {
+	case recorded := <-lost:
+		if recorded.Code != http.StatusCreated || json.Unmarshal(recorded.Body.Bytes(), &item) != nil ||
+			item.Name != selected.Name || len(list().Items) != 1 || observe() != registration {
+			t.Fatal("owned submission did not commit before losing its 201", recorded.Code, recorded.Body.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no interrupted owned import")
+	}
+	localOnly = f.calls.Load()
+	var candidate localObservation
+	if e := json.Unmarshal(call("import-observe", checkOriginal, 200), &candidate); e != nil ||
+		candidate.Target != seal || candidate.Candidate == nil || *candidate.Candidate != item {
+		t.Fatal("read-only candidate did not match exact original content", e, candidate)
+	}
+	if f.calls.Load() != localOnly || len(list().Items) != 1 {
+		t.Fatal("local observation contacted 115 or repeated the import")
 	}
 	updated := list()
 	start["destination"] = cloudBatchTarget{Parent: "root", Revision: updated.Current.Revision, Version: updated.Version, Generation: updated.Generation}
@@ -296,6 +352,11 @@ func TestOfficial115LibraryHTTPS(t *testing.T) {
 		t.Fatal("stale disconnect retired the replacement job")
 	}
 	call("disconnect", map[string]string{"readRevision": revision}, 200)
+	localOnly = f.calls.Load()
+	call("import-observe", checkOriginal, 412)
+	if f.calls.Load() != localOnly {
+		t.Fatal("retired read grant reached 115")
+	}
 	if json.Unmarshal(call("schedule/status", nil, 200), &retired) != nil || retired.Active || retired.Official115Job != ack.Official115Job || retired.TotalCopied != 1 || retired.Official115ReadRevision != "" {
 		t.Fatal("original task did not drain")
 	}

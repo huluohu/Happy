@@ -1739,6 +1739,57 @@
     const receipt115=open115?add(pane,"div"):null;
     let device115Mode=false, receiptScope115=null;
     const completed115=[];
+    // A lost import reply is not proof of success or permission to retry.
+    // Keep a local-only comparison attached to its original receipt.
+    const inspect115Import=(panel,original)=>{
+      const inspector=add(panel,"div");
+      const scope=receiptScope115;
+      const live=()=>inspector.isConnected&&!document.hidden&&!!scope&&
+        scope.scope===receiptScope115?.scope&&scope.revision===receiptScope115?.revision&&
+        scope.revision===original.source.readRevision;
+      let busy=false;
+      const check=button(inspector,t("alipanInspectLocal"),async()=>{
+        if(busy||!live())return;
+        busy=true;
+        const page=pageGeneration;
+        const current=()=>live()&&page===pageGeneration;
+        evidence.replaceChildren();
+        add(evidence,"p",t("checking"));
+        try{
+          const response=await req(provider,"import-observe",original);
+          if(!current())return;
+          if(response.status!==200||response.redirected!==false||
+             response.url!==window.location.origin+"/api/cloud-storage/115-open/import-observe")throw Error();
+          const result=await response.json(),item=result?.candidate;
+          if(!current())return;
+          if(result?.target!==original.target||Object.keys(result).length!==2||
+             !item||Object.keys(item).length!==6||typeof item.id!=="string"||
+             !/^f-[a-f0-9]{32}$/.test(item.id)||item.name!==original.source.selected.name||
+             item.bytes!==original.source.selected.bytes||item.revision!==1||item.trashed!==false||
+             typeof item.sha256!=="string"||!/^[a-f0-9]{64}$/.test(item.sha256))throw Error();
+          // The local-only comparison may arrive after another page retired
+          // the grant. Validate the exact local status, not another 115 read.
+          const read=await req(provider,"status");
+          if(!current())return;
+          if(read.status!==200||read.redirected!==false||
+             read.url!==window.location.origin+"/api/cloud-storage/115-open/status")throw Error();
+          const now=await read.json();
+          if(!current())return;
+          if(!callback115Status(now,original.source.folder,device115Mode)||!now.connected||
+             !now.authorized||now.official115ReadRevision!==original.source.readRevision)throw Error();
+          evidence.replaceChildren();
+          add(evidence,"p",t("alipanCandidate"));
+          add(evidence,"p","ID "+item.id);
+          add(evidence,"p","SHA-256 "+item.sha256);
+        }catch{
+          if(!current())return;
+          evidence.replaceChildren();
+          add(evidence,"p",t("alipanNoEvidence"));
+        }finally{busy=false;}
+      });
+      check.dataset.action="115-open-import-observe";
+      const evidence=add(inspector,"div");
+    };
     // Keep the original local result visible after an expiry, but never
     // attach it to another folder, device flow or newly authorized account.
     const bindReceipts115=s=>{
@@ -2535,7 +2586,11 @@
             inspectAliCopy(copy,{review:verifySource.review,selected:file,target:dir.target,destination});
           }
           const notice115=error?.changed115Import?"official115ReviewChanged":"importCheck";
-          if(open115&&receipt.isConnected)receipt.textContent=t(notice115);
+          if(open115&&receipt.isConnected){
+            receipt.textContent=t(notice115);
+            if(!error?.changed115Import&&save115.isConnected&&receiptScope115?.revision===source115.readRevision)
+              inspect115Import(save115,{source:source115,target:dir.target,destination});
+          }
           if (generation !== importLoad || listed !== pageGeneration) return;
           if(open115)return retire115(listed,remoteFolder,error,notice115);
           if (provider === "baidu" && error?.status === 410) {

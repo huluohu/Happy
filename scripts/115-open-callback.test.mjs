@@ -1045,3 +1045,75 @@ for(const mode of ["begin-lost","begin-wrong-folder","begin-bad-qr","begin-unver
     assert.deepEqual(posts,expected);
   });
 }
+
+for(const mode of ["candidate","none","wrong-target","wrong-digest","replacement","replayed-click"]){
+  test("115 checks only the original Happy folder after a lost import reply: "+mode,async()=>{
+    const body=new Element("body"),root=new Element("main"),feedback=new Element("p");
+    body.append(root);body.append(feedback);
+    const prefix="/api/cloud-storage/115-open/",origin="https://happy.test";
+    const folder="73", pin="a".repeat(64), seal="b".repeat(64);
+    const file={name:"owned.txt",kind:"binary",id:"51",bytes:3,version:createHash("sha1").update("abc").digest("hex")+":20"};
+    const digest=createHash("sha256").update("abc").digest("hex");
+    const connected={available:true,connected:true,authorized:true,folder,official115ReadRevision:pin};
+    let status=connected;
+    const actions=[];
+    const calls=[];
+    const fetch=async(url,init)=>{
+      if(url==="/api/state")return result({sessionStamp:"local"});
+      if(!url.startsWith(prefix))return result({available:false});
+      const action=url.slice(prefix.length), reply=(value,code=200)=>({...result(value,code),url:origin+url});
+      if(action==="schedule/status")return reply({active:false,state:"idle"});
+      actions.push(action);
+      if(action==="status")return reply(status);
+      if(action==="list")return reply({coverage:"authorized-subset",entries:[file]});
+      if(action==="import-target"){
+        assert.deepEqual(JSON.parse(init.body),{source:{folder,readRevision:pin,selected:file},parent:"root"});
+        return reply({current:{id:"root",name:"root",parent:"",revision:2},version:3,generation:5,children:[],library:"c".repeat(64),target:seal});
+      }
+      if(action==="import-reviewed"){
+        calls.push(JSON.parse(init.body));
+        throw Error("dropped response after original dispatch");
+      }
+      if(action==="import-observe"){
+        const {confirm,...original}=calls[0];
+        assert.equal(confirm,true);
+        assert.deepEqual(JSON.parse(init.body),original);
+        if(mode==="replacement")status={...connected,official115ReadRevision:"d".repeat(64)};
+        if(mode==="none")return reply({target:seal});
+        return reply({target:mode==="wrong-target"?"e".repeat(64):seal,candidate:{
+          id:"f-"+"1".repeat(32),name:file.name,bytes:file.bytes,
+          revision:1,trashed:false,sha256:mode==="wrong-digest"?"bad":digest,
+        }});
+      }
+      return assert.fail("unexpected requests: "+action);
+    };
+    await vm.runInNewContext(source,{document:{body,hidden:false,createElement:tag=>new Element(tag),getElementById:id=>id==="workspace"?root:feedback},
+      window:{location:{origin},setInterval(){}},crypto:webcrypto,fetch,queueMicrotask,setTimeout,URL,Blob},{contextCodeGeneration:{strings:false,wasm:false}});
+    await tick();
+    const pane=root.all().find(node=>node.id==="provider-115-open");
+    const control=key=>pane.all().find(n=>n.dataset.action==="115-open-"+key);
+    const show=label=>pane.all().some(n=>n.textContent?.includes(label));
+    await control("browse").click();
+    await control("import-choose").click();
+    const old=control("import-confirm");
+    await old.click();
+    await old.click();
+    assert.equal(calls.length,1);
+    assert.ok(show("importCheck")&&!show("importSuccess"));
+    const inspector=control("import-observe");
+    assert.ok(inspector,"the lost original must offer a local-only check");
+    assert.equal(actions.includes("import-observe"),false);
+    await inspector.click();
+    assert.ok(!show("importSuccess"));
+    const candidate=["candidate","replayed-click"].includes(mode);
+    assert.equal(show("alipanCandidate"),candidate);
+    assert.equal(show("SHA-256 "+digest),candidate);
+    assert.equal(show("alipanNoEvidence"),!candidate);
+    if(mode==="replayed-click"){
+      body.replaceChildren();
+      await inspector.click();
+    }
+    assert.equal(calls.length,1);
+    assert.equal(actions.filter(x=>x==="import-observe").length,1);
+  });
+}

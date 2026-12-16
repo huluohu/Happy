@@ -3,6 +3,7 @@ package filebrowser
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -155,4 +156,42 @@ func TestOriginalFileInspectionPreservesUnrelatedMountedStage(t *testing.T) {
 			t.Fatal(mode, "inspection changed stage, committed payload or index")
 		}
 	}
+	for _, mode := range []string{"accepted", "wrong provider checksum", "unproven target", "absent candidate"} {
+		t.Run(mode, func(t *testing.T) {
+			s.opened, s.loads, s.changed = nil, 0, false
+			sum := fmt.Sprintf("%x", sha1.Sum(data))
+			name := "owned.wav"
+			if mode == "wrong provider checksum" {
+				sum = strings.Repeat("b", 40)
+			}
+			if mode == "absent candidate" {
+				name = "missing.wav"
+			}
+			view, err := InspectEnrolledImportCandidate(t.Context(), s, b, &originHistoryAccess{FolderBinding: b}, child, name, sum, int64(len(data)), func(before FolderListing) (bool, error) {
+				if before.Current.ID != child || before.Current.Parent != "root" || before.Current.Revision != 3 || before.Version != ns.Version || before.Generation != d.Generation || len(before.Items) != 0 {
+					t.Fatal("a candidate was exposed before the target was reviewed")
+				}
+				return mode != "unproven target", nil
+			})
+			switch mode {
+			case "accepted":
+				if err != nil || len(view.Items) != 1 || view.Items[0] != d.Records[0].Item || len(s.opened) != 1 || s.opened[0] != blob {
+					t.Fatal("matching candidate not verified", err, view.Items)
+				}
+			case "wrong provider checksum":
+				if err == nil || len(view.Items) != 0 || len(s.opened) != 1 || s.opened[0] != blob {
+					t.Fatal("same-name same-length mismatch was not refused", err, view.Items)
+				}
+			default:
+				if err != nil || len(view.Items) != 0 || len(s.opened) != 0 {
+					t.Fatal("unreviewed or absent candidate caused payload access", err, view.Items)
+				}
+			}
+			if !bytes.Equal(s.raw, wire) || !bytes.Equal(s.blobs[blob], data) ||
+				len(s.blobs) != 2 || string(s.blobs[partial]) != "partial" {
+				t.Fatal("candidate check changed the index, original file, or unrelated stage")
+			}
+		})
+	}
+
 }

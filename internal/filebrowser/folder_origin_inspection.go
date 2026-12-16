@@ -3,6 +3,7 @@ package filebrowser
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,8 +14,12 @@ import (
 // item. The caller holds the existing registration and native storage lock.
 // Unlike a normal reopen, it never starts a worker or retires an upload stage.
 func InspectEnrolledFileOrigin(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, folder FolderRecord, name, digest string, size int64) (FolderListing, error) {
+	return inspectEnrolledFileOrigin(ctx, storage, b, a, folder, name, digest, "", size)
+}
+
+func inspectEnrolledFileOrigin(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, folder FolderRecord, name, digest, providerSHA1 string, size int64) (FolderListing, error) {
 	fail := func() (FolderListing, error) { return FolderListing{}, failure("files_storage_unavailable") }
-	if storage == nil || size < 1 || size > MaxFileBytes || !lowerHex(digest, 64) ||
+	if storage == nil || size < 0 || (size == 0 && providerSHA1 == "") || size > MaxFileBytes || !lowerHex(digest, 64) ||
 		!b.valid() || a == nil || ctx.Err() != nil || a.Check() != nil ||
 		a.OwnerID() != b.Owner || a.IdentityEpoch() != b.Epoch ||
 		a.SessionBinding() == "" || a.IdentityVersion() > MaxSafeInteger {
@@ -68,6 +73,13 @@ func InspectEnrolledFileOrigin(ctx context.Context, storage ReadStorage, b Folde
 		return fail()
 	}
 	h := sha256.New()
+	content := io.Writer(h)
+	// SHA-1 is the original 115 row's published content checksum, not
+	// authority or a substitute for the committed local SHA-256.
+	remoteHash := sha1.New()
+	if providerSHA1 != "" {
+		content = io.MultiWriter(h, remoteHash)
+	}
 	buf := make([]byte, CopyBufferBytes)
 	defer clear(buf)
 	var total int64
@@ -80,7 +92,7 @@ func InspectEnrolledFileOrigin(ctx context.Context, storage ReadStorage, b Folde
 		if total > size {
 			return fail()
 		}
-		_, _ = h.Write(buf[:count])
+		_, _ = content.Write(buf[:count])
 		if e == io.EOF {
 			break
 		}
@@ -88,7 +100,8 @@ func InspectEnrolledFileOrigin(ctx context.Context, storage ReadStorage, b Folde
 			return fail()
 		}
 	}
-	if total != size || hex.EncodeToString(h.Sum(nil)) != digest || r.Verify() != nil ||
+	if total != size || hex.EncodeToString(h.Sum(nil)) != digest ||
+		(providerSHA1 != "" && hex.EncodeToString(remoteHash.Sum(nil)) != providerSHA1) || r.Verify() != nil ||
 		ctx.Err() != nil || a.Check() != nil || checkRuntimeInventory(storage, im.Identity, &v.image) != nil {
 		return fail()
 	}
@@ -101,4 +114,56 @@ func InspectEnrolledFileOrigin(ctx context.Context, storage ReadStorage, b Folde
 		return fail()
 	}
 	return FolderListing{Current: folderRecord(parent, node), Items: []Item{selected.Item}}, nil
+}
+
+// InspectEnrolledImportCandidate checks one local candidate without opening a
+// mutable store. Review must bind the original target before any payload read.
+func InspectEnrolledImportCandidate(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, parent, name, checksum string, size int64, review func(FolderListing) (bool, error)) (FolderListing, error) {
+	fail := func() (FolderListing, error) { return FolderListing{}, failure("files_storage_unavailable") }
+	if storage == nil || size < 0 || size > MaxFileBytes || !lowerHex(checksum, 40) || review == nil ||
+		!b.valid() || a == nil || ctx.Err() != nil || a.Check() != nil ||
+		a.OwnerID() != b.Owner || a.IdentityEpoch() != b.Epoch ||
+		a.SessionBinding() == "" || a.IdentityVersion() > MaxSafeInteger {
+		return fail()
+	}
+	im, err := storage.Load()
+	if err != nil || !im.Identity.Present || len(im.Raw) > MaxIndexBytes || sha256.Sum256(im.Raw) != im.Identity.SHA256 {
+		return fail()
+	}
+	v, err := folderFormat(b).decode(im.Raw, b.Store)
+	if err != nil || v.extension.unresolved || len(v.image.Intents) != 0 || checkRuntimeInventory(storage, im.Identity, &v.image) != nil {
+		return fail()
+	}
+	var n folderNamespace
+	if json.Unmarshal(v.extension.payload, &n) != nil || n.Binding != b {
+		return fail()
+	}
+	id := dirNodeID(parent)
+	node, ok := n.Nodes[id]
+	if !ok {
+		return FolderListing{}, failure("files_not_found")
+	}
+	view := FolderListing{Current: folderRecord(id, node), Version: n.Version, Generation: v.image.Generation}
+	verify, err := review(view)
+	if err != nil {
+		return FolderListing{}, err
+	}
+	if verify {
+		for _, item := range folderItems(&v.image, n, id, false) {
+			if item.Name != name || item.Bytes != size || item.Revision != 1 {
+				continue
+			}
+			exact, err := inspectEnrolledFileOrigin(ctx, storage, b, a, view.Current, name, item.SHA256, checksum, size)
+			if err != nil || exact.Current != view.Current || len(exact.Items) != 1 || exact.Items[0] != item {
+				return fail()
+			}
+			view.Items = exact.Items
+			break
+		}
+	}
+	current, err := storage.Load()
+	if err != nil || current.Identity != im.Identity || !bytes.Equal(current.Raw, im.Raw) || ctx.Err() != nil || a.Check() != nil {
+		return fail()
+	}
+	return view, nil
 }

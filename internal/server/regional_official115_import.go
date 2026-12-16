@@ -97,7 +97,7 @@ func (s *Server) reviewed115Import(w http.ResponseWriter, r *http.Request, p cor
 		source, dest, seal, parent = in.Source, in.Destination, in.Target, in.Destination.Parent
 	}
 	row := source.Selected
-	if !folderIDWire.MatchString(parent) || row.Kind != cloudstorage.KindBinary || row.DocumentExport != "" || !official115SelectedID.MatchString(row.ID) || !official115SelectedVersion.MatchString(row.Version) || row.Bytes < 0 || row.Bytes > 16<<20 || fb.ValidateName(row.Name) != nil {
+	if !valid115ImportSelection(parent, row) {
 		problem(w, 400, "invalid_input")
 		return
 	}
@@ -198,4 +198,89 @@ func (s *Server) reviewed115Import(w http.ResponseWriter, r *http.Request, p cor
 		fb.Item
 		Target string `json:"target"`
 	}{imported, target})
+}
+
+func valid115ImportSelection(parent string, row cloudstorage.Entry) bool {
+	return folderIDWire.MatchString(parent) && row.Kind == cloudstorage.KindBinary && row.DocumentExport == "" &&
+		official115SelectedID.MatchString(row.ID) && official115SelectedVersion.MatchString(row.Version) &&
+		row.Bytes >= 0 && row.Bytes <= 16<<20 && fb.ValidateName(row.Name) == nil
+}
+
+// The original POST may have published without a receipt. This path has no
+// provider I/O or writer, and can return only a local candidate, not a receipt.
+func (s *Server) observe115Import(w http.ResponseWriter, r *http.Request, p core.Principal, provider regionalStorageProvider) {
+	w.Header().Set("Cache-Control", "no-store")
+	c, ok := provider.(*cloudstorage.BrowserConnection)
+	if !ok {
+		problem(w, 404, "cloud_storage_unavailable")
+		return
+	}
+	if r.Header.Get("Content-Encoding") != "" || len(r.Trailer) != 0 || len(r.TransferEncoding) != 0 {
+		problem(w, 415, "content_type")
+		return
+	}
+	var in struct {
+		Source      official115Selection   `json:"source"`
+		Destination fb.FolderUploadRequest `json:"destination"`
+		Target      string                 `json:"target"`
+	}
+	if !decodeFrontendTLS(w, r, &in) {
+		return
+	}
+	d, row := in.Destination, in.Source.Selected
+	if !valid115ImportSelection(d.Parent, row) || len(in.Target) != 64 || d.Name != row.Name ||
+		d.ParentRevision == 0 || d.Version == 0 || d.Generation == 0 ||
+		d.ParentRevision > fb.MaxSafeInteger || d.Version > fb.MaxSafeInteger || d.Generation > fb.MaxSafeInteger {
+		problem(w, 400, "invalid_input")
+		return
+	}
+	lease, err := c.BindOfficial115ScheduledRead(p.Session, in.Source.Folder, in.Source.ReadRevision)
+	if err != nil {
+		problem(w, 412, "official115_import_changed")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), fb.ControlTimeout)
+	defer cancel()
+	view, err := s.gateway.ObserveEnrolledImportCandidate(ctx, p, d.Parent, row.Name, row.Version[:40], row.Bytes, func(view fb.FolderListing, a fb.Access) (bool, error) {
+		if !lease.Active() {
+			return false, &fb.Error{Code: "files_forbidden"}
+		}
+		scope, err := s.gateway.PairedFolderMediaScope(a)
+		if err != nil {
+			return false, err
+		}
+		registration := official115Observation(a)
+		if registration == "" {
+			return false, &fb.Error{Code: "files_storage_unavailable"}
+		}
+		before := view
+		before.Current.Revision, before.Version, before.Generation = d.ParentRevision, d.Version, d.Generation
+		_, seal := s.official115Target(p, in.Source, registration, scope, before)
+		if !hmac.Equal([]byte(seal), []byte(in.Target)) {
+			return false, &fb.Error{Code: "files_conflict"}
+		}
+		if view.Current.Revision == d.ParentRevision && view.Version == d.Version && view.Generation == d.Generation {
+			return false, nil
+		}
+		if view.Current.Revision != d.ParentRevision+1 || view.Version != d.Version+1 || view.Generation != d.Generation+2 {
+			return false, &fb.Error{Code: "files_conflict"}
+		}
+		return true, nil
+	})
+	if err != nil {
+		fileInitializationProblem(w, err)
+		return
+	}
+	if !lease.Active() || s.runningBuildAuthority(r, p) != http.StatusOK || ctx.Err() != nil {
+		problem(w, 412, "official115_import_changed")
+		return
+	}
+	out := struct {
+		Target    string   `json:"target"`
+		Candidate *fb.Item `json:"candidate,omitempty"`
+	}{Target: in.Target}
+	if len(view.Items) == 1 && official115StoredID.MatchString(view.Items[0].ID) {
+		out.Candidate = &view.Items[0]
+	}
+	write(w, 200, out)
 }

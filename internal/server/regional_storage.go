@@ -413,6 +413,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.reviewed115Import(w, r, p, c, action == "import-target")
 		return
 	}
+	if provider == cloudstorage.Official115Provider && action == "import-observe" {
+		s.observe115Import(w, r, p, c)
+		return
+	}
 	if provider == cloudstorage.OfficialAlipanProvider && action == "import-observe" {
 		s.alipanObserveLocal(w, r, p, c)
 		return
