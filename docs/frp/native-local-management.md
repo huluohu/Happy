@@ -79,8 +79,20 @@ HTTPS、账号及数据目录不变；先停妥原实例，不能让两个实例
 
 ### 1. 准备同版本前端和双程序
 
-需要本地已有 Go 1.27.4、依赖缓存、Node.js、前端锁定依赖和原版 FRP v0.72.0 模块 zip。
-先从同一版本构建网页。为 amd64、arm64 分别指定新的输出目录：
+使用与源码根目录 `.go-version` 一致的 Go 1.27.5，准备本地 Go 模块缓存、锁定的 Node.js 和前端依赖，
+以及官方 FRP v0.72.0 **Go 模块 ZIP**（不是上文的 Linux 二进制归档）。先在网页构建前检查两种架构
+所需的离线输入。此检查不编译、不安装，也不会启动服务：
+
+```sh
+(
+  set -eu
+  for arch in amd64 arm64; do
+    python3 scripts/build-managed-stcp.py --frp-zip "${FRP_ZIP:?}" --arch "$arch" --check-inputs
+  done
+)
+```
+
+两项均通过后，从同一版本构建网页。为 amd64、arm64 分别指定新的输出目录：
 
 ```sh
 (cd web && npm run build)
