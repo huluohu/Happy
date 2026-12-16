@@ -21,7 +21,11 @@ func Start(ctx context.Context, h ControllerHost, enable bool) (out Outcome, err
 		if a.State != "ready" || enable && s.Unit.UnitFileState != "enabled" {
 			return out, errors.New("running_start_requires_settlement_or_stop")
 		}
-		if e = verifyManagementReady(ctx, h, r, receipt.Owner, s.Unit); e != nil {
+		ready, e := observeManagementReady(ctx, h, r, receipt.Owner, s.Unit)
+		if e != nil {
+			return out, e
+		}
+		if e = confirmBootAfterReadiness(ctx, h, s, ready); e != nil {
 			return out, e
 		}
 		out.Status = "running_management_ready"
@@ -124,6 +128,27 @@ func observeManagementReady(ctx context.Context, h ControllerHost, r Release, o 
 	}
 	return v, nil
 }
+
+// The health probe identifies the process and listener, not the boot links.
+func confirmBootAfterReadiness(ctx context.Context, h ControllerHost, before HostSnapshot, ready ProcessTuple) error {
+	final, e := h.Observe(ctx)
+	if e != nil {
+		return uncertainOutcome(e)
+	}
+	if e = validateOwnedUnit(final.Unit); e != nil {
+		return uncertainOutcome(e)
+	}
+	if final.BootID != before.BootID || final.Unit.MainPID != ready.PID ||
+		final.Unit.ControlGroup != before.Unit.ControlGroup ||
+		final.Unit.ActiveState != "active" || final.Unit.SubState != "running" || final.Unit.Job != "" {
+		return uncertainOutcome(errors.New("management_identity_changed"))
+	}
+	if final.Unit.UnitFileState != before.Unit.UnitFileState {
+		return uncertainOutcome(errors.New("boot_intent_changed_during_readiness"))
+	}
+	return nil
+}
+
 func completeReady(ctx context.Context, h ControllerHost, c Custody, tx *Transaction, installID string, r Release, s HostSnapshot, ready ProcessTuple) error {
 	if !tx.CandidateMayHaveRun {
 		return errors.New("private_authorization_required")
@@ -177,6 +202,9 @@ func completeReady(ctx context.Context, h ControllerHost, c Custody, tx *Transac
 	// listener. Leave the transaction unsettled; enabling may have succeeded.
 	if now.BootID != s.BootID || confirmed != ready {
 		return uncertainOutcome(errors.New("management_identity_changed"))
+	}
+	if e = confirmBootAfterReadiness(ctx, h, now, confirmed); e != nil {
+		return e
 	}
 	status := "running_management_ready"
 	if tx.Operation == "upgrade" && tx.SelectedRelease == tx.OldRelease {
