@@ -838,35 +838,57 @@ async function acknowledge() {
     if (alive) busy.value = false;
   }
 }
-async function requestCancel() {
+const cancelRunningSend = computed(() => {
+  const job = result.value;
+  const context = approval.context;
+  const owner = wolCancellationOwner(props.state);
   if (
-    !writable.value ||
-    !props.active ||
-    busy.value ||
-    reading.value ||
-    !approval.context?.jobId
+    job?.status !== "running" ||
+    !context ||
+    context.planId !== job.planId ||
+    context.jobId !== job.id ||
+    !owner
   )
-    return;
+    return undefined;
+  return () => requestCancel(job, context, owner);
+});
+async function requestCancel(
+  job: Job,
+  context: NonNullable<typeof approval.context>,
+  owner: WOLCancellationOwner,
+) {
+  const g = generation;
+  const current = () =>
+    alive &&
+    g === generation &&
+    props.active &&
+    writable.value &&
+    wolSameCancellationOwner(owner, props.state) &&
+    result.value === job &&
+    job.status === "running" &&
+    approval.context === context &&
+    context.planId === job.planId &&
+    context.jobId === job.id;
+  if (!current() || busy.value || reading.value) return;
   busy.value = true;
   try {
-    const id = approval.context.jobId;
     const r = await api<{ jobId: string; cancelRequested: boolean }>(
       "wol/send-cancel",
-      { jobId: id },
+      { jobId: job.id },
     );
+    if (!current()) return;
     if (
       !r ||
       Object.keys(r).length !== 2 ||
-      r.jobId !== id ||
+      r.jobId !== job.id ||
       typeof r.cancelRequested !== "boolean"
     )
       throw new APIError("wol_receipt_invalid");
-    if (alive)
-      notice.value = r.cancelRequested
-        ? "wolCancelRequested"
-        : "wolCancelInactive";
+    notice.value = r.cancelRequested
+      ? "wolCancelRequested"
+      : "wolCancelInactive";
   } catch (e) {
-    if (alive) report(e);
+    if (current()) report(e);
   } finally {
     if (alive) busy.value = false;
   }
@@ -1157,9 +1179,9 @@ onUnmounted(() => {
       </template>
       <p data-orb-avoid>{{ t("wolCancelHelp") }}</p>
       <button
-        v-if="result?.status === 'running'"
+        v-if="cancelRunningSend"
         :disabled="!writable || busy || reading"
-        @click="requestCancel"
+        v-on="{ click: cancelRunningSend }"
       >
         {{ t("wolCancelSend") }}
       </button>

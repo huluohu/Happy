@@ -1827,3 +1827,64 @@ test("WoL: a running typed result cannot move to a different public actor", asyn
   assert.ok(h.nodes().some((n) => n.text === messages.en.wolSending));
   assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 1);
 });
+
+test("an old WoL cancel control cannot cancel a finished send or its replacement", async () => {
+  const nextPlan = { ...plan(), id: "6".repeat(48) };
+  const nextJob = { ...job(), id: "7".repeat(48), planId: nextPlan.id };
+  let second = false;
+  const { h, calls } = setup((path, body) => {
+    if (path === "wol/send-preview") return second ? nextPlan : plan();
+    if (path === "wol/send-execute") return second ? nextJob : job();
+    if (path === "wol/send-result")
+      return {
+        job: job("succeeded", "wol_socket_accepted"),
+        deviceState: "unverified",
+      };
+    if (path === "wol/send-cancel")
+      return { jobId: body.jobId, cancelRequested: true };
+  });
+  const cancelButton = () =>
+    h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.wolCancelSend);
+  const start = async () => {
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    await h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.execute)!
+      .props.onClick();
+    await flush();
+  };
+  const cancelled = () =>
+    calls.filter((c) => c.path === "wol/send-cancel").map((c) => c.body.jobId);
+  await start();
+  const staleCancel = cancelButton()!.props.onClick;
+  await h.id("wol-check-original").props.onClick();
+  await flush();
+  assert.equal(cancelButton(), undefined);
+  assert.ok(h.nodes().some((n) => n.text === messages.en.wol_socket_accepted));
+
+  const afterRead = cancelled();
+  await staleCancel();
+  await flush();
+  const afterSettledClick = cancelled();
+  second = true;
+  await start();
+  const liveCancel = cancelButton()!.props.onClick;
+  await staleCancel();
+  await flush();
+  assert.deepEqual(afterRead, [], "a status read cannot issue a cancel");
+  assert.deepEqual(
+    afterSettledClick,
+    [],
+    "A's old control cannot replay settled A",
+  );
+  assert.deepEqual(cancelled(), [], "A's control cannot cancel B");
+  await liveCancel();
+  await flush();
+  assert.deepEqual(cancelled(), [nextJob.id]);
+  assert.ok(h.nodes().some((n) => n.text === messages.en.wolSending));
+  assert.ok(h.nodes().some((n) => n.text === messages.en.wolCancelRequested));
+  assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 2);
+});
