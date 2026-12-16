@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { click, flush, harness } from "./auth-static-harness.ts";
+import { click, flush, harness, set } from "./auth-static-harness.ts";
 
 for (const loseReceipt of [false, true]) {
   test(
@@ -150,3 +150,199 @@ for (const loseReceipt of [false, true]) {
     },
   );
 }
+
+test("saving an owned FRP selection replaces a status read begun before the save", async (t) => {
+  const owner = "a".repeat(64);
+  const session = "b".repeat(64);
+  const path = "/api/frp-peer/ordinary-tcp";
+  const configPath = path + "/config";
+  const change = Promise.withResolvers<void>();
+  const prior = Promise.withResolvers<void>();
+  const saveSent = Promise.withResolvers<void>();
+  const priorSent = Promise.withResolvers<void>();
+  const newRead = Promise.withResolvers<void>();
+  const a = {
+    id: "alpha",
+    revision: "1".repeat(32),
+    state: "stopped",
+    relayPort: 24441,
+    targetPort: 24451,
+  };
+  const b = {
+    id: "beta",
+    revision: "2".repeat(32),
+    state: "running",
+    relayPort: 24442,
+    targetPort: 24452,
+  };
+  const cfg = {
+    available: true,
+    blocked: false,
+    revision: "3".repeat(32),
+    grants: [
+      { id: a.id, relayPort: a.relayPort, targetPort: a.targetPort },
+      { id: b.id, relayPort: b.relayPort, targetPort: b.targetPort },
+    ],
+    rows: [{ id: b.id, grant: b.id, label: "", busy: true }],
+  };
+  const savePlan = "4".repeat(32);
+  const startPlan = "5".repeat(32);
+  let count = 0;
+  let saved = false;
+  const calls: { path: string; method: string; body: unknown }[] = [];
+  const host = harness(
+    async () => assert.fail("unexpected alternate API"),
+    undefined,
+    {
+      components: ["./FRPOrdinaryTCPPanel.vue", "./FRPOrdinaryTCPConfig.vue"],
+      api: { managementHeaders: () => ({ "X-Happy-Session": session }) },
+      globals: {
+        AbortSignal,
+        TextDecoder,
+        fetch: async (route: string, init: RequestInit) => {
+          const headers = new Headers(init.headers);
+          assert.equal(headers.get("X-Happy-Owner"), owner);
+          assert.equal(headers.get("X-Happy-Session"), session);
+          const method = init.method ?? "GET";
+          const body =
+            typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+          calls.push({ path: route, method, body });
+          let payload: unknown;
+          if (route === configPath && method === "GET") payload = cfg;
+          else if (route === configPath + "/preview")
+            payload = { ...body, plan: savePlan };
+          else if (route === configPath && method === "POST") {
+            assert.deepEqual(body, {
+              id: "alpha",
+              grant: "alpha",
+              label: "Living room",
+              action: "add",
+              revision: cfg.revision,
+              plan: savePlan,
+              confirm: true,
+            });
+            saveSent.resolve();
+            await change.promise;
+            saved = true;
+            payload = {
+              applied: savePlan,
+              view: {
+                ...cfg,
+                revision: "6".repeat(32),
+                rows: [
+                  ...cfg.rows,
+                  {
+                    id: "alpha",
+                    grant: "alpha",
+                    label: "Living room",
+                    busy: false,
+                  },
+                ],
+              },
+            };
+          } else if (route === path && method === "GET") {
+            const snapshot = saved ? [a, b] : [b];
+            count++;
+            if (count === 2) {
+              priorSent.resolve();
+              await prior.promise;
+            }
+            if (count === 3) await newRead.promise;
+            payload = snapshot;
+          } else if (route === path + "/preview") {
+            assert.deepEqual(body, {
+              id: a.id,
+              revision: a.revision,
+              action: "start",
+              confirm: false,
+            });
+            payload = { ...body, plan: startPlan };
+          } else if (route === path && method === "POST") {
+            assert.deepEqual(body, {
+              id: a.id,
+              revision: a.revision,
+              action: "start",
+              confirm: true,
+              plan: startPlan,
+            });
+            payload = {
+              ...a,
+              label: "Living room",
+              revision: "7".repeat(32),
+              state: "starting",
+              actionPlan: startPlan,
+            };
+          } else assert.fail("unexpected route: " + route);
+          const bytes = new TextEncoder().encode(JSON.stringify(payload));
+          return new Response(bytes, {
+            headers: {
+              "Content-Length": String(bytes.length),
+              "Content-Type": "application/json",
+            },
+          });
+        },
+      },
+    },
+  );
+  const m = host.mount("FRPDashboard.vue", { owner, session, locale: "en" });
+  t.after(() => m.app.unmount());
+  await flush();
+  assert.equal(
+    host.id("frp-ordinary-state-beta").props["data-state"],
+    "running",
+  );
+  await click(host.id("frp-ordinary-config-open"));
+  await click(host.id("frp-ordinary-config-add"));
+  await set(host.id("frp-ordinary-config-id"), "alpha");
+  await set(host.id("frp-ordinary-config-label"), "Living room");
+  await set(host.id("frp-ordinary-config-grant"), "alpha");
+  await click(host.id("frp-ordinary-config-preview"));
+  const save = click(host.id("frp-ordinary-config-confirm"));
+  await saveSent.promise;
+  const outdated = click(host.id("frp-ordinary-refresh"));
+  await priorSent.promise;
+  change.resolve();
+  await save;
+  await flush();
+  assert.equal(
+    host.id("frp-ordinary-config-notice").props["data-outcome"],
+    "saved",
+  );
+  prior.resolve();
+  await outdated;
+  await flush();
+  assert.equal(
+    count,
+    3,
+    "a fresh status read must follow successful configuration",
+  );
+  assert.ok(
+    !host.nodes().some((n) => n.props.id === "frp-ordinary-start-alpha"),
+    "the old read cannot expose controls before the new read is confirmed",
+  );
+  newRead.resolve();
+  await flush();
+  assert.equal(
+    host.id("frp-ordinary-state-alpha").props["data-state"],
+    "stopped",
+  );
+  assert.equal(
+    host.id("frp-ordinary-state-beta").props["data-state"],
+    "running",
+  );
+  assert.ok(calls.every((r) => r.path !== path || r.method === "GET"));
+  await click(host.id("frp-ordinary-start-alpha"));
+  await click(host.id("frp-ordinary-confirm"));
+  assert.equal(
+    host.id("frp-ordinary-state-alpha").props["data-state"],
+    "starting",
+  );
+  assert.equal(
+    host.id("frp-ordinary-state-beta").props["data-state"],
+    "running",
+  );
+  assert.equal(
+    calls.filter((r) => r.path === path && r.method === "POST").length,
+    1,
+  );
+});

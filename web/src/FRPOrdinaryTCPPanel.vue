@@ -109,6 +109,7 @@ const failed = ref(false);
 const outcome = ref<"refused" | "unknown" | "local-only">();
 const reconciled = ref(false);
 let scope: AbortController | undefined;
+let configurationReadRequired = false;
 const path = "frp-peer/ordinary-tcp";
 const stamp = /^[a-f0-9]{64}$/;
 const revision = /^[a-f0-9]{32}$/;
@@ -218,16 +219,32 @@ async function request(
   }
 }
 
+function finish(life: AbortController) {
+  if (scope !== life) return;
+  busy.value = false;
+  if (configurationReadRequired) void refresh();
+}
+function configurationChanged() {
+  if (!scope) return;
+  // A status request may have captured the rows before the save. Only a new
+  // read may expose the newly selected connector and its start revision.
+  configurationReadRequired = true;
+  rows.value = undefined;
+  review.value = undefined;
+  if (!busy.value) void refresh();
+}
 async function refresh() {
   const life = scope;
   if (!life || busy.value) return;
+  configurationReadRequired = false;
   review.value = undefined;
   busy.value = true;
   failed.value = false;
   reconciled.value = false;
   try {
     const payload = await request(life.signal);
-    if (scope !== life || life.signal.aborted) return;
+    if (scope !== life || life.signal.aborted || configurationReadRequired)
+      return;
     if (!Array.isArray(payload) || payload.length > 8)
       throw Error("invalid status");
     const next = payload.map((item) => row(item));
@@ -236,11 +253,11 @@ async function refresh() {
     rows.value = next;
     if (outcome.value === "unknown") reconciled.value = true;
   } catch {
-    if (scope !== life) return;
+    if (scope !== life || configurationReadRequired) return;
     rows.value = undefined;
     failed.value = true;
   } finally {
-    if (scope === life) busy.value = false;
+    finish(life);
   }
 }
 async function choose(current: Row, action: Review["action"]) {
@@ -262,7 +279,8 @@ async function choose(current: Row, action: Review["action"]) {
       action,
       confirm: false,
     });
-    if (scope !== life || life.signal.aborted) return;
+    if (scope !== life || life.signal.aborted || !rows.value?.includes(current))
+      return;
     const p = result as
       | { id?: string; action?: string; revision?: string; plan?: string }
       | undefined;
@@ -282,7 +300,7 @@ async function choose(current: Row, action: Review["action"]) {
       rows.value = undefined;
     }
   } finally {
-    if (scope === life) busy.value = false;
+    finish(life);
   }
 }
 
@@ -344,7 +362,7 @@ async function confirm() {
   } catch {
     if (scope === life) outcome.value = "unknown";
   } finally {
-    if (scope === life) busy.value = false;
+    finish(life);
   }
 }
 watch(
@@ -353,6 +371,7 @@ watch(
     scope?.abort();
     scope = undefined;
     rows.value = review.value = outcome.value = undefined;
+    configurationReadRequired = false;
     busy.value = failed.value = reconciled.value = false;
     if (!stamp.test(props.owner) || !stamp.test(props.session)) return;
     scope = new AbortController();
@@ -375,7 +394,7 @@ onUnmounted(() => {
       :session="session"
       :locale="locale"
       :blocked="busy || !!review || outcome === 'unknown'"
-      @changed="refresh"
+      @changed="configurationChanged"
     />
     <button
       id="frp-ordinary-refresh"
