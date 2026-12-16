@@ -195,10 +195,12 @@ def shard_receipts(log,names):
     if running!=desired or terminal!=desired or package_pass!=1:
         raise SystemExit('incomplete Linux native race shard receipts')
 
-# Round-robin distributes neighboring source fixtures while each invocation
-# retains the Go default 10-minute package deadline and runs sequentially.
-for i in range(3):
-    names=tests[i::3]
+# Six-way round-robin splits each former three-way shard in two, so slow
+# fixtures share less of the same 10-minute alarm. Keep one runner/binary,
+# sequential execution and a maximum of six 11-minute watchdog windows.
+shard_count=min(len(tests),6)
+for i in range(shard_count):
+    names=tests[i::shard_count]
     with runner.open('rb') as file:
         if hashlib.file_digest(file,'sha256').hexdigest()!=runner_sha:
             raise SystemExit('Linux native race executable changed')
