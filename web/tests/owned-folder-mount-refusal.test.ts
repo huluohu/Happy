@@ -6,7 +6,7 @@ import * as folderModel from "../src/owned-folders-model.ts";
 import * as folderCopy from "../src/owned-folders-locales.ts";
 import * as mediaCopy from "../src/owned-mounted-media-locales.ts";
 import * as artifact from "../src/download-artifact.ts";
-import { click, flush, harness } from "./auth-static-harness.ts";
+import { click, flush, harness, set } from "./auth-static-harness.ts";
 
 test("owner folder library distinguishes mount refusals and does not retry or show write controls", async (t) => {
   const session = "1".repeat(64);
@@ -431,6 +431,116 @@ test("a verified read-only enrolled location suppresses first-use commands after
             ? 1
             : 2,
       );
+    });
+  }
+});
+
+test("a folder draft only returns after mount refusal if the original enrollment and folder are re-read", async (t) => {
+  for (const mode of [
+    "healthy",
+    "same",
+    "changed",
+    "unmarked",
+    "folder revised",
+  ]) {
+    await t.test(mode, async (sub) => {
+      const host = harness(
+        async () => assert.fail("unexpected transport"),
+        undefined,
+        { api: { APIError } },
+      );
+      const session = "d".repeat(64);
+      setExpectedSession(session);
+      let outage = false,
+        checkingRecovery = false;
+      const network = sub.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init: RequestInit) => {
+          assert.equal(url, "/api/files/folders?parent=root");
+          assert.equal(init.method, "GET");
+          if (outage)
+            return Response.json(
+              {
+                code:
+                  mode === "changed"
+                    ? "files_storage_read_only"
+                    : "files_storage_unavailable",
+              },
+              { status: 503 },
+            );
+          const headers = new Headers();
+          if (!(checkingRecovery && mode === "unmarked"))
+            headers.set(
+              "X-Happy-Folder-Observation",
+              (checkingRecovery && mode === "changed" ? "b" : "a").repeat(64),
+            );
+          return Response.json(
+            {
+              version: 2,
+              generation: 2,
+              current: {
+                id: "root",
+                parent: "",
+                name: "root",
+                revision: checkingRecovery && mode === "folder revised" ? 2 : 1,
+              },
+              children: [],
+              items: [],
+            },
+            { headers },
+          );
+        },
+      );
+      const noWrite = () =>
+        assert.fail("reading the reconnected library never writes");
+      const panel = host.mount("OwnedFoldersPane.vue", {
+        locale: "en",
+        scope: "same-owner",
+        canCreate: true,
+        list: (id: string, _scope: string, signal: AbortSignal) =>
+          ownedFoldersList(id, session, signal),
+        create: noWrite,
+        move: noWrite,
+        moveFile: noWrite,
+        renameFile: noWrite,
+        renameFolder: noWrite,
+        upload: noWrite,
+        download: noWrite,
+      });
+      sub.after(() => {
+        panel.app.unmount();
+        setExpectedSession("");
+      });
+      const present = (id: string) =>
+        host.nodes().some((n) => n.props.id === id);
+      const refresh = () =>
+        click(
+          host
+            .nodes()
+            .find(
+              (n) =>
+                n.type === "button" &&
+                n.text === folderCopy.ownedFolderCopy.en.refresh,
+            )!,
+        );
+      await click(host.id("owned-folders-toggle"));
+      await set(host.id("owned-folder-name"), "Original draft");
+      if (mode !== "healthy") {
+        outage = true;
+        await refresh();
+        assert.equal(present("owned-folder-form"), false);
+        assert.equal(present("owned-folder-new-library"), false);
+        outage = false;
+        checkingRecovery = true;
+      }
+      await refresh();
+      assert.ok(present("owned-folder-form"));
+      assert.equal(
+        host.id("owned-folder-name").value,
+        ["healthy", "same"].includes(mode) ? "Original draft" : "",
+      );
+      assert.equal(network.mock.callCount(), mode === "healthy" ? 2 : 3);
     });
   }
 });

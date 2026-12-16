@@ -153,6 +153,46 @@ function returnToParent(event: Event) {
 }
 const view = ref<FolderView | null>(null),
   name = ref("");
+let heldFolderDraft: {
+  scope: string;
+  folder: Folder;
+  stamp: string;
+  profile: FolderView["mountedMedia"];
+  text: string;
+} | null = null;
+// Do not keep this draft in a usable form while the library is unavailable.
+// The opaque listing marker binds an enrollment, not a physical disk.
+function holdFolderDraft(prior: FolderView | null, scope: string) {
+  if (prior) {
+    const stamp = prior.observation ?? "";
+    heldFolderDraft =
+      name.value && /^[a-f0-9]{64}$/.test(stamp)
+        ? {
+            scope,
+            folder: { ...prior.current },
+            stamp,
+            profile: prior.mountedMedia,
+            text: name.value,
+          }
+        : null;
+  }
+  name.value = "";
+}
+function recoverFolderDraft(next: FolderView, scope: string) {
+  const draft = heldFolderDraft;
+  heldFolderDraft = null;
+  if (
+    draft?.scope === scope &&
+    draft.stamp === next.observation &&
+    draft.profile === next.mountedMedia &&
+    draft.folder.id === next.current.id &&
+    draft.folder.parent === next.current.parent &&
+    draft.folder.name === next.current.name &&
+    draft.folder.revision === next.current.revision
+  )
+    name.value = draft.text;
+}
+
 // Presentation only: keep the original rows and order for every decision,
 // receipt check and request. A new listing always starts unfiltered.
 const query = ref("");
@@ -936,6 +976,7 @@ function reset() {
   uploadProgress.value = null;
   working.value = "";
   view.value = null;
+  heldFolderDraft = null;
   name.value = "";
   status.value = "";
   needsRead.value = false;
@@ -1099,6 +1140,7 @@ async function load(
   if (target.value !== id || saved || !pendingMedia?.uncertain)
     pendingMedia = null;
   if (target.value !== id) pendingTrashRead = null;
+  if (target.value !== id) heldFolderDraft = null;
   if (target.value !== id && !saved) name.value = "";
   target.value = id;
   const run = new AbortController();
@@ -1128,6 +1170,7 @@ async function load(
       next.current.name === expectedChild.name &&
       next.current.revision === expectedChild.revision
     );
+    recoverFolderDraft(next, scope);
     view.value = next;
     needsRead.value = false;
     status.value =
@@ -1214,6 +1257,14 @@ async function load(
     if (current(run, scope)) {
       renameObservation = null;
       const problem = code(error);
+      if (
+        error instanceof APIError &&
+        (error.code === "files_storage_read_only" ||
+          error.code === "files_storage_unavailable")
+      )
+        holdFolderDraft(previous, scope);
+      else if (problem === "unauthorized" || problem === "files_forbidden")
+        heldFolderDraft = null;
       // Only the scoped list transport can supply this typed refusal. The
       // server verified enrollment for this owner before checking the mount's
       // read-only state. It did not verify the disk or any pending write.
@@ -1697,6 +1748,7 @@ async function checkIntakeMount<T>(
       before?.mountedMedia === "mounted-media-v1" &&
       before === view.value
     ) {
+      holdFolderDraft(before, scope);
       clearPayloadUI();
       mediaObservation.value = null;
       view.value = null;
