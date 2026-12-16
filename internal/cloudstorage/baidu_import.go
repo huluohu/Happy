@@ -13,7 +13,7 @@ import (
 // current read grant and request remain active. The caller decides whether a
 // separate local transaction actually committed; Baidu receives no writes.
 func (c *BrowserConnection) WithBaiduImportSource(ctx context.Context, session string, selected Entry, use func(context.Context, Download) error) error {
-	if c.provider != "baidu" || selected.Version != "" {
+	if c.provider != "baidu" || !validBaiduCatalogVersion(selected.Version) {
 		return ErrInvalid
 	}
 	return c.withRegionalImportSource(ctx, session, selected, use)
@@ -101,7 +101,7 @@ func (c *BrowserConnection) withPinnedRegionalImportSource(ctx context.Context, 
 	if e := verifySelected(); e != nil {
 		return e
 	}
-	file, e := reader.Download(ctx, selected.ID)
+	file, e := downloadCatalogSelection(ctx, reader, selected)
 	if e != nil {
 		return retireBaiduGrant(e)
 	}
@@ -168,7 +168,7 @@ func (c *BrowserConnection) BindBaiduImport(owner string, review BaiduImportRevi
 type BaiduImportPublish func(commit func() error) error
 
 func (r *ReviewedBaiduImport) Read(ctx context.Context, selected Entry, use func(context.Context, Download, BaiduImportPublish) error) error {
-	if r == nil || r.c == nil || use == nil || selected.Version != "" {
+	if r == nil || r.c == nil || use == nil || !validBaiduCatalogVersion(selected.Version) {
 		return ErrInvalid
 	}
 	return r.c.withPinnedRegionalImportSource(ctx, r.owner, selected, r, func(call context.Context, file Download) error {

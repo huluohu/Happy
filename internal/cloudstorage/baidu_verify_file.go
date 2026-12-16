@@ -145,7 +145,7 @@ func baiduVerifyOne(ctx context.Context, reader *BaiduApprovedCatalog, hits []En
 	if len(hits) != 1 || hits[0].Name != file.Name || hits[0].Kind != KindBinary || hits[0].Bytes != int64(file.Size) {
 		return "conflict", nil
 	}
-	got, err := reader.Download(ctx, hits[0].ID)
+	got, err := downloadCatalogSelection(ctx, reader, hits[0])
 	defer clear(got.Data)
 	if errors.Is(err, ErrBaiduGrant) {
 		return "", err

@@ -119,7 +119,7 @@ func AssembleReadArchive(ctx context.Context, r BinaryReader, selected []Entry) 
 		if ctx.Err() != nil {
 			return BrowserArchive{}, ErrScope
 		}
-		file, err := r.Download(ctx, wanted.ID)
+		file, err := downloadCatalogSelection(ctx, r, wanted)
 		if err != nil {
 			return BrowserArchive{}, err
 		}

@@ -4345,7 +4345,7 @@
                     return;
                   }
                   const selected = provider === "baidu"
-                    ? {id: file.id, selected: {id: file.id, name: file.name, kind: file.kind, bytes: size}}
+                    ? {id: file.id, selected: {id: file.id, name: file.name, kind: file.kind, bytes: size,...(file.version?{version:file.version}:{})}}
                     : {id: file.id};
                   if(checkAttachment&&(!await checkAttachment()||!attachmentCurrent()))return;
                   const response = await req(provider, "download", selected);

@@ -40,6 +40,8 @@ type baiduOwnedPairProvider struct {
 	unsavedPair                                                       bool
 	changeUK                                                          atomic.Bool
 	loseCreateReply                                                   bool
+	withListedDigest                                                  bool
+	listedDigestOverride                                              string // held under mu
 	folder, inboundName, inbound                                      string
 	mu                                                                sync.Mutex
 	precreated, sent, stored                                          bool
@@ -91,7 +93,15 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 				response = `{"errno":-6}`
 				break
 			}
-			response = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, inPath, p.inboundName, len(p.inbound))
+			digestField := ""
+			if p.withListedDigest {
+				digest := fmt.Sprintf("%x", md5.Sum([]byte(p.inbound)))
+				if p.listedDigestOverride != "" {
+					digest = p.listedDigestOverride
+				}
+				digestField = fmt.Sprintf(`,"md5":%q`, digest)
+			}
+			response = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":%q,"server_filename":%q,"isdir":0,"size":%d%s}`, inPath, p.inboundName, len(p.inbound), digestField)
 			if p.stored {
 				response += fmt.Sprintf(`,{"fs_id":75,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, outPath, baiduOwnedPairOutName, len(baiduOwnedPairOut))
 			}

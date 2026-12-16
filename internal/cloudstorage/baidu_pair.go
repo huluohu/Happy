@@ -398,7 +398,7 @@ func (s *BaiduScheduledSource) pairWithHistory(ctx context.Context, nonce string
 		return "unknown", ErrBaiduScheduledWrite
 	}
 	save := func(ctx context.Context, f Entry) (string, error) {
-		data, e := cat.Download(ctx, f.ID)
+		data, e := downloadCatalogSelection(ctx, cat, f)
 		if e != nil {
 			return "not-started", e
 		}

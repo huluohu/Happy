@@ -13,6 +13,26 @@ import (
 	"strings"
 )
 
+const baiduCatalogVersionPrefix = "baidu-md5-v1."
+
+// The provider digest is a version-consistency hint. It does not replace
+// exact folder membership, byte verification or local SHA-256.
+func baiduCatalogVersion(digest string) string {
+	if len(digest) != md5.Size*2 {
+		return ""
+	}
+	b, err := hex.DecodeString(digest)
+	if err != nil || len(b) != md5.Size {
+		return ""
+	}
+	return baiduCatalogVersionPrefix + strings.ToLower(digest)
+}
+
+func validBaiduCatalogVersion(version string) bool {
+	return version == "" || strings.HasPrefix(version, baiduCatalogVersionPrefix) &&
+		baiduCatalogVersion(strings.TrimPrefix(version, baiduCatalogVersionPrefix)) == version
+}
+
 type baiduFileSnapshot struct {
 	path, name, md5, link string
 	size                  int64
@@ -102,10 +122,32 @@ func baiduDownloadURL(link, admittedOrigin, token string) (*url.URL, error) {
 	return u, nil
 }
 
+// downloadCatalogSelection applies the optional Baidu list proof before the
+// CDN request. Other catalog readers retain their original contract.
+func downloadCatalogSelection(ctx context.Context, r BinaryReader, reviewed Entry) (Download, error) {
+	if c, ok := r.(*BaiduApprovedCatalog); ok {
+		return c.download(ctx, reviewed.ID, &reviewed)
+	}
+	return r.Download(ctx, reviewed.ID)
+}
+
 func (c *BaiduApprovedCatalog) Download(ctx context.Context, id string) (Download, error) {
+	return c.download(ctx, id, nil)
+}
+
+func (c *BaiduApprovedCatalog) download(ctx context.Context, id string, reviewed *Entry) (Download, error) {
 	before, err := c.fileMetadata(ctx, id, true)
 	if err != nil {
 		return Download{}, err
+	}
+	entry := Entry{ID: id, Name: before.name, Kind: KindBinary, Bytes: before.size}
+	if reviewed != nil {
+		if reviewed.Version != "" {
+			entry.Version = baiduCatalogVersion(before.md5)
+		}
+		if entry != *reviewed {
+			return Download{}, ErrScope
+		}
 	}
 	if before.size > maxBinary {
 		return Download{}, ErrUnsupported
@@ -152,7 +194,7 @@ func (c *BaiduApprovedCatalog) Download(ctx context.Context, id string) (Downloa
 	}
 	digest := sha256.Sum256(data)
 	return Download{
-		Entry: Entry{ID: id, Name: before.name, Kind: KindBinary, Bytes: before.size},
+		Entry: entry,
 		Data:  data, SHA256: hex.EncodeToString(digest[:]),
 	}, nil
 }

@@ -3,8 +3,8 @@ package cloudstorage
 import "context"
 
 // DownloadBaiduSelection reads the same file row the owner chose in the
-// directory view. Baidu does not provide a version in that listing; matching
-// its ID, name and size is not a guarantee of historical content identity.
+// directory view. When the provider supplies no digest, only ID, name and
+// size can be matched to that original list, not historical content.
 func (c *BrowserConnection) DownloadBaiduSelection(ctx context.Context, owner string, selected Entry) (Download, error) {
 	if c.provider != "baidu" || !validBaiduDownloadRow(selected) {
 		return Download{}, ErrInvalid
@@ -13,7 +13,7 @@ func (c *BrowserConnection) DownloadBaiduSelection(ctx context.Context, owner st
 }
 
 func validBaiduDownloadRow(row Entry) bool {
-	return row.Kind == KindBinary && row.Version == "" && safeName(row.ID) &&
+	return row.Kind == KindBinary && validBaiduCatalogVersion(row.Version) && safeName(row.ID) &&
 		safeName(row.Name) && row.Bytes >= 0 && row.Bytes <= maxBinary
 }
 
@@ -53,7 +53,7 @@ func (c *BrowserConnection) downloadBaiduRow(ctx context.Context, owner, id stri
 		if selected != nil && before != *selected {
 			return ErrScope
 		}
-		out, err = reader.Download(ctx, id)
+		out, err = downloadCatalogSelection(ctx, reader, before)
 		if err != nil {
 			return err
 		}

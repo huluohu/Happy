@@ -69,6 +69,7 @@ func (c *BaiduApprovedCatalog) List(ctx context.Context) (Catalog, error) {
 				Name   string      `json:"server_filename"`
 				Folder *int        `json:"isdir"`
 				Bytes  *int64      `json:"size"`
+				MD5    string      `json:"md5"`
 			} `json:"list"`
 		}
 		if e = readJSON(resp, &rows); e != nil {
@@ -93,6 +94,12 @@ func (c *BaiduApprovedCatalog) List(ctx context.Context) (Catalog, error) {
 					return Catalog{}, ErrProvider
 				}
 				e2.Kind, e2.Bytes = KindBinary, *x.Bytes
+				if x.MD5 != "" {
+					e2.Version = baiduCatalogVersion(x.MD5)
+					if e2.Version == "" {
+						return Catalog{}, ErrIncomplete
+					}
+				}
 			}
 			out = append(out, e2)
 		}

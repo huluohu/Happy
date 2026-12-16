@@ -100,7 +100,7 @@ func (s *BaiduScheduledSource) List(ctx context.Context) ([]Entry, error) {
 	return cat.Entries, nil
 }
 func (s *BaiduScheduledSource) Read(ctx context.Context, want Entry) (Download, error) {
-	if want.Kind != KindBinary || want.Version != "" || want.Bytes < 0 || want.Bytes > maxBinary {
+	if want.Kind != KindBinary || !validBaiduCatalogVersion(want.Version) || want.Bytes < 0 || want.Bytes > maxBinary {
 		return Download{}, ErrInvalid
 	}
 	reader, e := s.reader(ctx)
@@ -109,7 +109,7 @@ func (s *BaiduScheduledSource) Read(ctx context.Context, want Entry) (Download, 
 	}
 	call, stop := browserOperation(ctx, s.lease.ctx)
 	defer stop()
-	out, e := reader.Download(call, want.ID)
+	out, e := downloadCatalogSelection(call, reader, want)
 	if e != nil {
 		return Download{}, e
 	}

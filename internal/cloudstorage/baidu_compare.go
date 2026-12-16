@@ -95,7 +95,7 @@ func compareBaiduCatalogForLease(ctx context.Context, reader BinaryReader, local
 			item := hits[0]
 			row.ExistingName, row.Result = item.Name, "conflict"
 			if item.Kind == KindBinary && item.Name == f.Name && item.Bytes == int64(len(f.Data)) {
-				found, err := reader.Download(ctx, item.ID)
+				found, err := downloadCatalogSelection(ctx, reader, item)
 				if directory && errors.Is(err, ErrBaiduGrant) {
 					clear(found.Data)
 					return nil, err

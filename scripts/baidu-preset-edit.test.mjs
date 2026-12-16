@@ -75,7 +75,7 @@ async function scenario(kind){
   let finishDisconnect, invalidGrant=false;
   const revisionA="1".repeat(64), revisionB="2".repeat(64);
   let connectionRevision=kind==="disconnect-legacy"?undefined:revisionA;
-  const handoff=kind?.importHandoff||(typeof kind==="string"&&kind.startsWith("handoff-")?kind.slice(8):"");
+  const handoff=kind?.importHandoff||kind?.attachmentHandoff||(typeof kind==="string"&&kind.startsWith("handoff-")?kind.slice(8):"");
   const savedNames=[];
   const compare=typeof kind==="string"&&kind.startsWith("compare-source-")?kind.slice("compare-source-".length):"";
   const plainBaidu=compare==="reference"||kind==="disconnect-readonly"||handoff.startsWith("plain-");
@@ -89,6 +89,7 @@ async function scenario(kind){
   const batchAck=kind?.batchAck, deliver=[], batches=[];
   const batch=!!batchAck||!!target||!!save||typeof kind==="string"&&kind.startsWith("baidu-batch-");
   const entries=[{id:"71",name:"keep.txt",bytes:4,kind:"binary"},{id:"72",name:"remove.txt",bytes:6,kind:"binary"}];
+  if(kind?.listedDigest)for(const row of entries)row.version="baidu-md5-v1."+createHash("md5").update(row.name).digest("hex");
   if(batchAck)entries.push({id:"73",name:"last.txt",bytes:2,kind:"binary"});
   let finishBatch;
   const commits=[];
@@ -5062,3 +5063,9 @@ for(const mode of ["absent","malformed","swapped","redirected","different-url","
 test("Baidu lost pair upload receipt waits for a fresh local check after busy status",()=>scenario({verify:"equal",revisit:"busy-status"}));
 
 test("Baidu lost upload receipt waits for a fresh local check after busy status",()=>scenario("direct-outbound-recovery-busy-status"));
+
+for(const action of ["download","export"])
+  test("Baidu preserves the provider-listed digest in "+action,()=>scenario({listedDigest:true,attachmentHandoff:"directory-"+action+"-ok"}));
+for(const multi of [false,true])
+  test("Baidu preserves the provider-listed digest when choosing a "+(multi?"batch":"single")+" import",
+    ()=>scenario({listedDigest:true,target:"ordinary",multi}));

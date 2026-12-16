@@ -21,7 +21,7 @@ func ValidateBaiduBatch(selected []Entry) error {
 	var n int64
 	for _, f := range selected {
 		id, e := strconv.ParseUint(f.ID, 10, 64)
-		if e != nil || id == 0 || strconv.FormatUint(id, 10) != f.ID || seen[f.ID] || f.Version != "" || f.Kind != KindBinary ||
+		if e != nil || id == 0 || strconv.FormatUint(id, 10) != f.ID || seen[f.ID] || !validBaiduCatalogVersion(f.Version) || f.Kind != KindBinary ||
 			!safeName(f.Name) || f.Bytes < 0 || f.Bytes > maxBinary {
 			return ErrInvalid
 		}
@@ -167,7 +167,7 @@ func (c *BrowserConnection) withReviewedRegionalBatch(ctx context.Context, sessi
 		if d, ok := r.(*DropboxCatalog); ok {
 			data, e = d.downloadExpected(ctx, entry.ID, &entry)
 		} else {
-			data, e = r.Download(ctx, entry.ID)
+			data, e = downloadCatalogSelection(ctx, r, entry)
 		}
 		if e != nil || data.Entry != entry || int64(len(data.Data)) != entry.Bytes {
 			clear(data.Data)

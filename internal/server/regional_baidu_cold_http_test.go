@@ -141,9 +141,14 @@ func TestBaiduOwnedReviewedImportHTTP(t *testing.T) {
 	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, reviewImport: true})
 }
 
+func TestBaiduOwnedReviewedImportListedDigestHTTP(t *testing.T) {
+	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, reviewImport: true, listedDigest: true})
+}
+
 type baiduColdLibrary struct {
 	libraryRoute    string
 	reviewImport    bool
+	listedDigest    bool
 	compareOnly     bool
 	outbound        string
 	createBarrier   *baiduCreateBarrier
@@ -178,6 +183,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		}
 		pairProvider = newBaiduOwnedPairProvider(folder, "明细.txt", payload)
 		pairProvider.loseCreateReply = library.loseCreateReply
+		pairProvider.withListedDigest = library.listedDigest
 		pairProvider.coldComparison = library.history
 		pairProvider.unsavedPair = library.unsavedPair
 		pairProvider.outbound = library.outbound
@@ -1024,12 +1030,66 @@ func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOw
 		}
 	}
 	request["review"] = fresh
+	if p.withListedDigest {
+		originalBody := p.inbound
+		for _, oldListing := range []bool{false, true} {
+			p.mu.Lock()
+			p.inbound = "!" + originalBody[1:]
+			if oldListing {
+				p.listedDigestOverride = fmt.Sprintf("%x", md5.Sum([]byte(originalBody)))
+			}
+			p.mu.Unlock()
+			w := c.call(t, base+"import-reviewed", request)
+			p.mu.Lock()
+			p.inbound, p.listedDigestOverride = originalBody, ""
+			p.mu.Unlock()
+			if w.tls == 0 || w.status != 412 || p.inboundBodies.Load() != 0 ||
+				len(listBaiduOwnedPairFolder(t, c, dst.Parent, "").Items) != 0 {
+				t.Fatalf("same-size changed file reached CDN or disk (stale listing=%v): %d", oldListing, w.status)
+			}
+		}
+		if len(selected.Version) == 0 {
+			t.Fatal("provider-listed digest was not carried to the review")
+		}
+		withoutDigest := selected
+		withoutDigest.Version = ""
+		request["selected"] = withoutDigest
+		if w := c.call(t, base+"import-reviewed", request); w.status != 412 || p.inboundBodies.Load() != 0 {
+			t.Fatal("cannot drop listed digest", w.status)
+		}
+		request["selected"] = selected
+	}
 	check()
 	dst = target("legacy")
 	legacy := map[string]any{"selected": selected, "confirm": true, "destination": dst}
 	before = p.operations.Load()
 	if w := c.call(t, base+"import", legacy); w.status != 412 || p.operations.Load() != before || len(listBaiduOwnedPairFolder(t, c, dst.Parent, "").Items) != 0 {
 		t.Fatal("legacy import was not retired", w.status)
+	}
+	if p.withListedDigest {
+		if w := c.call(t, base+"download", map[string]any{"id": selected.ID, "selected": selected}); w.status != 200 || string(w.body) != p.inbound || p.inboundBodies.Load() != 2 {
+			t.Fatal("matching digest broke reviewed download", w.status)
+		}
+		if w := c.call(t, base+"export", map[string]any{"selected": []cloudstorage.Entry{selected}}); w.status != 200 || p.inboundBodies.Load() != 3 {
+			t.Fatal("matching digest broke verified archive", w.status)
+		}
+		batchDir := cloudBatchTarget{Parent: dst.Parent, Revision: dst.ParentRevision, Version: dst.Version, Generation: dst.Generation}
+		batchReq := map[string]any{"selected": []cloudstorage.Entry{selected}, "review": fresh, "destination": batchDir,
+			"localObservation": baiduListedObservation(t, c, batchDir), "confirm": false}
+		var preview, committed cloudBatchResult
+		if w := c.call(t, base+"batch/preview", batchReq); w.status != 200 || json.Unmarshal(w.body, &preview) != nil || len(preview.Selection) != 43 || p.inboundBodies.Load() != 3 {
+			t.Fatal("digest-bearing batch preview reached content or failed", w.status)
+		}
+		batchReq["selection"], batchReq["confirm"] = preview.Selection, true
+		if w := c.call(t, base+"batch/commit", batchReq); w.status != 200 || json.Unmarshal(w.body, &committed) != nil || len(committed.Rows) != 1 ||
+			committed.Rows[0].Status != "stored" || committed.Rows[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(p.inbound))) ||
+			p.inboundBodies.Load() != 4 || len(listBaiduOwnedPairFolder(t, c, dst.Parent, "").Items) != 1 {
+			t.Fatal("matching digest broke guarded batch import", w.status)
+		}
+		before := p.operations.Load()
+		if w := c.call(t, base+"batch/commit", batchReq); w.status != 412 || p.operations.Load() != before || p.writes() != ([3]int32{}) {
+			t.Fatal("completed batch replayed or attempted a remote write", w.status)
+		}
 	}
 }
 
