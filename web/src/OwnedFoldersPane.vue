@@ -892,18 +892,17 @@ function forgetMoveReceipt() {
 }
 function showMoveReceipt(next: FolderView) {
   const result = acknowledgedMove;
-  if (result && !sameLibrary(result, next)) {
-    status.value = "moveUnknown";
-    needsRead.value = true;
-    return;
-  }
   if (
-    result &&
-    result.scope === props.scope &&
-    props.canCreate &&
-    props.trashReadback !== "held" &&
-    Date.now() < result.wall &&
-    performance.now() < result.monotonic &&
+    !result ||
+    result.scope !== props.scope ||
+    !props.canCreate ||
+    props.trashReadback === "held" ||
+    Date.now() >= result.wall ||
+    performance.now() >= result.monotonic
+  )
+    return;
+  const matches =
+    sameLibrary(result, next) &&
     next.current.id === result.folder.id &&
     next.current.name === result.folder.name &&
     next.current.parent === result.folder.parent &&
@@ -917,9 +916,11 @@ function showMoveReceipt(next: FolderView) {
         row.revision === result.item.revision &&
         row.sha256 === result.item.sha256 &&
         row.bytes === result.item.bytes,
-    )
-  )
-    status.value = "fileMoveReceipt";
+    );
+  // A validated POST is not proof of the current destination after a
+  // failed read. Do not silently show a conflicting listing as settled.
+  status.value = matches ? "fileMoveReceipt" : "moveUnknown";
+  if (!matches) needsRead.value = true;
 }
 function reset() {
   renameObservation = null;

@@ -3813,6 +3813,7 @@ for (const mode of [
   "revision",
   "namesake",
   "different hash",
+  "large different hash",
   "lost",
   "invalid",
   "denied",
@@ -3826,7 +3827,7 @@ for (const mode of [
         id: "f-" + "a".repeat(32),
         name: "record.wav",
         revision: 1,
-        bytes: mode === "large" ? 16777220 : 1,
+        bytes: mode.startsWith("large") ? 16777220 : 1,
         sha256: "a".repeat(64),
         trashed: false,
       };
@@ -3916,7 +3917,7 @@ for (const mode of [
                           ? { id: "f-" + "d".repeat(32) }
                           : {}),
                         ...(mode === "revision" ? { revision: 3 } : {}),
-                        ...(mode === "different hash"
+                        ...(mode.endsWith("different hash")
                           ? { sha256: "c".repeat(64) }
                           : {}),
                       },
@@ -3971,6 +3972,26 @@ for (const mode of [
       assert.equal(reads, before + 1);
       assert.equal(writes, 1);
       assert.equal(receipt(), mode === "exact" || mode === "large");
+      const confirmationUncertain = () =>
+        h
+          .nodes()
+          .some(
+            (n) =>
+              n.text === "无法确认移动结果。请先刷新，核对原目录和目标目录。",
+          );
+      assert.equal(
+        confirmationUncertain(),
+        [
+          "version",
+          "generation",
+          "destination",
+          "profile",
+          "revision",
+          "namesake",
+          "different hash",
+          "large different hash",
+        ].includes(mode),
+      );
       await click(h.button("刷新目录"));
       assert.equal(receipt(), false);
       assert.equal(writes, 1);
