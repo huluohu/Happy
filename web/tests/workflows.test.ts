@@ -275,18 +275,36 @@ test("short-lived trial image artifact follows successful Docker gates with exac
 });
 
 test("official grpc interoperability remains an explicit required nested-module gate", () => {
-  const source = readFileSync(new URL("ci.yml", root), "utf8");
-  const checks = source.slice(
-    source.indexOf("  checks:"),
-    source.indexOf("  docker-preview:"),
+  const { quality, checks } = jobs(workflow("ci.yml"));
+  assert.ok(quality);
+  assert.ok(checks);
+  const steps = quality.split(/^ {6}- /m);
+  const index = steps.findIndex((step) =>
+    step.includes("working-directory: tests/grpc-interop"),
   );
-  const gate = checks
-    .split(/^ {6}- /m)
-    .find((step) => step.includes("working-directory: tests/grpc-interop"));
+  const gate = steps[index];
   assert.ok(gate);
+  assert.match(
+    steps[index - 1] ?? "",
+    /sh scripts\/check\.sh --hosted-core-complete/,
+  );
+  assert.match(steps[index + 1] ?? "", /Private synthetic browser fixture/);
   assert.doesNotMatch(gate, /\bif:/);
-  assert.match(gate, /go env GOMOD/);
+  assert.match(gate, /GOENV: 'off'/);
+  assert.match(gate, /GOWORK: 'off'/);
   assert.match(gate, /GOFLAGS: .?-mod=readonly/);
+  assert.ok(gate.includes('test "$(go env GOMOD)" = "$PWD/go.mod"'));
   assert.match(gate, /go test -race -count=1 -timeout=90s \.\/\.\.\./);
-  assert.doesNotMatch(checks, /continue-on-error/);
+  assert.doesNotMatch(quality, /^ {4}(?:if|needs|permissions):/m);
+  assert.match(checks, /^ {4}needs: \[core-race, quality\]$/m);
+  assert.match(checks, /^ {4}permissions: \{\}$/m);
+  assert.ok(checks.includes("always() && !cancelled()"));
+  assert.ok(checks.includes("CORE_RACE_RESULT: ${{ needs.core-race.result }}"));
+  assert.ok(checks.includes("QUALITY_RESULT: ${{ needs.quality.result }}"));
+  assert.ok(
+    checks.includes(
+      '$CORE_RACE_RESULT" != success ] || [ "$QUALITY_RESULT" != success',
+    ),
+  );
+  assert.doesNotMatch(quality + checks, /continue-on-error/);
 });
