@@ -937,10 +937,38 @@ async function check(job?: Job, stillRequested?: () => boolean) {
           status: job.status,
         }
       : null;
-  const token = resultGate.begin(
-    props.state.version,
-    props.state.identityVersion ?? 0,
-  );
+  const readVersion = props.state.version,
+    identity = props.state.identityVersion,
+    historicalProfile =
+      issued && !submittedPlan && !stillRequested && job
+        ? props.state.services.find(
+            (s) => s.name === job.service && s.kind === "stun",
+          )
+        : undefined,
+    historical = historicalProfile && snapshot(historicalProfile);
+  // This applies only to returning evidence from a deliberate history read
+  // already sent. Never let an old control send after the revision changed.
+  const historicalScope = () =>
+    !!historical &&
+    props.active &&
+    owner.value &&
+    !props.blocked &&
+    !props.state.writeBlocked &&
+    session === props.state.sessionStamp &&
+    ownerStamp === props.state.ownerStamp &&
+    identity === props.state.identityVersion &&
+    routeMatches(historical.name, historical);
+  let historicalCurrent = historicalScope();
+  const stopHistoricalScope = historicalCurrent
+    ? watch(
+        historicalScope,
+        (valid) => {
+          if (!valid) historicalCurrent = false;
+        },
+        { flush: "sync" },
+      )
+    : undefined;
+  const token = resultGate.begin(readVersion, identity ?? 0);
   const current = () =>
     alive &&
     props.active &&
@@ -1012,7 +1040,33 @@ async function check(job?: Job, stillRequested?: () => boolean) {
         () => api<Job>("stun/probe-result", { jobId: id }),
         () => current() && (!stillRequested || stillRequested()),
       );
-      if (!current()) return;
+      if (!current()) {
+        // An unrelated configuration save does not change this historical
+        // receipt. Keep only the original displayed row's exact terminal
+        // evidence, without settling a plan or refreshing from an old scope.
+        if (
+          alive &&
+          historicalCurrent &&
+          historicalScope() &&
+          issued &&
+          props.state.version > readVersion &&
+          j &&
+          (j.status === "succeeded" || j.status === "failed") &&
+          bindingKey(j) === issued.key &&
+          j.digest === issued.digest &&
+          j.version === issued.version &&
+          props.state.jobs.filter((row) => row.id === id).length === 1 &&
+          props.state.jobs.some(
+            (row) =>
+              (row.status === "running" || row.status === "unknown") &&
+              bindingKey(row) === issued.key &&
+              row.digest === issued.digest &&
+              row.version === issued.version,
+          )
+        )
+          rememberVerifiedReceipt(j);
+        return;
+      }
       if (earlyRun.value?.id === id && !sameBinding(earlyRun.value, j))
         earlyRun.value = null;
       if (j.id !== id) throw new Error("outcome_unknown");
@@ -1062,6 +1116,7 @@ async function check(job?: Job, stillRequested?: () => boolean) {
       report(e);
     }
   } finally {
+    stopHistoricalScope?.();
     receiptRead = undefined;
     release();
     if (alive) {
