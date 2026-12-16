@@ -505,6 +505,16 @@ reserving the mount, or creating anything. If the mount changes, recheck.
 ```
 
 Continue only on `first-library-path-checked no-approval-or-reservation`.
+Before enrolling, repeat that command with `--check-maintenance-capability`
+if you need DSM's paired backup or managed upgrade. Continue for that use
+only if it also reports `external-library-unique-mount-id-available`. These
+operations require the unique mount ID Linux added upstream in 6.8; a DSM
+release number alone cannot establish that capability. An unavailable or
+unconfirmed result is not a reason to change mounts or force enrollment.
+Happy without an external library does not need this check. A positive
+result checks only this mount's current kernel capability, not whether an
+existing library, backup or upgrade is approved or will succeed.
+
 The existing owner must review the enrollment plan and type its exact ID.
 Do not use this operation on a backup or an existing library.
 

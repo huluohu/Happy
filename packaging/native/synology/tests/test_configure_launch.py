@@ -85,6 +85,88 @@ class ConfigureLaunch(unittest.TestCase):
         self.assertEqual((retained/"keep.txt").read_bytes(), b"do not touch")
         self.assertFalse(self.grant.exists())
 
+    def test_first_library_maintenance_probe_is_opt_in_and_read_only(self):
+        f = self.f
+        (f.app/"state.json.lock").touch(mode=0o600)
+        media = f.base/"fresh external mount"
+        media.mkdir(mode=0o700)
+        sentinel = media/"keep.txt"
+        sentinel.write_bytes(b"retained")
+        files = (f.app/"state.json", f.app/"state.json.lock", sentinel)
+        before = [(p.lstat(), p.read_bytes()) for p in files]
+        staged = f.base/"lifecycle.py"
+        staged.write_text(staged.read_text().replace("def check_media_mount(app, root):",
+                          "def check_media_mount(app, root):\n    return"))
+        command = self.command.read_text()
+        fixture = '''
+import errno
+import struct
+from types import SimpleNamespace
+
+class TestStatx:
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, fd, path, flags, mask, result):
+        self.calls += 1
+        assert path == b"" and flags == 0x1000 and mask == 0x4100
+        st = os.fstat(fd)
+        assert os.path.samestat(st, os.stat(os.environ["FIXTURE_MEDIA"]))
+        selected = os.environ["FIXTURE_STATX"]
+        if selected in ("blocked", "unimplemented"):
+            ctypes.set_errno(errno.EPERM if selected == "blocked" else errno.ENOSYS)
+            return -1
+        struct.pack_into("=I", result, 0, 0x1100 if selected == "legacy" else 0x4100)
+        struct.pack_into("=Q", result, 0x20, st.st_ino + (selected == "other_inode"))
+        struct.pack_into("=IIQ", result, 0x88, os.major(st.st_dev), os.minor(st.st_dev),
+                         64423 + (selected == "changed" and self.calls > 1))
+        return 0
+
+def fixture_lib(*args, **kwargs):
+    if os.environ["FIXTURE_STATX"] == "no_libc":
+        return SimpleNamespace()
+    return SimpleNamespace(statx=fixture_statx)
+
+fixture_statx = TestStatx()
+ctypes.CDLL = fixture_lib
+
+'''
+        self.assertEqual(command.count('if __name__ == "__main__":'), 1)
+        self.command.write_text(command.replace('if __name__ == "__main__":',
+                                                fixture+'if __name__ == "__main__":'))
+        opts = ("--binary-sha256", f.digest, "--check-first-library", str(media))
+        def probe(mode, *extra):
+            return self.call(*opts, *extra, FIXTURE_MEDIA=str(media), FIXTURE_STATX=mode)
+        result = probe("no_libc")
+        self.assertEqual((result.returncode, result.stdout),
+                         (0, b"first-library-path-checked no-approval-or-reservation\n"))
+        flag = "--check-maintenance-capability"
+        for mode, message in (
+            ("legacy", b"external-library-unique-mount-id-unavailable"),
+            ("unimplemented", b"external-library-unique-mount-id-unavailable"),
+            ("blocked", b"external-library-maintenance-capability-unconfirmed"),
+            ("no_libc", b"external-library-maintenance-capability-unconfirmed"),
+            ("other_inode", b"external-library-maintenance-capability-unconfirmed"),
+            ("changed", b"external-library-maintenance-capability-unconfirmed"),
+        ):
+            with self.subTest(mode=mode):
+                result = probe(mode, flag)
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                self.assertIn(message, result.stderr)
+        result = probe("valid", flag)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"first-library-path-checked no-approval-or-reservation\n"
+                         b"external-library-unique-mount-id-available no-maintenance-approval\n")
+        self.assertEqual(probe("valid", flag, flag).returncode, 2)
+        wrong = self.call("--binary-sha256", f.digest, "--confirm", "allow-manual-start", flag)
+        self.assertEqual(wrong.returncode, 2)
+        for p, (identity, data) in zip(files, before):
+            self.assertEqual((p.lstat().st_ino, p.lstat().st_ctime_ns), (identity.st_ino, identity.st_ctime_ns))
+            self.assertEqual(p.read_bytes(), data)
+        self.assertEqual(os.listdir(media), ["keep.txt"])
+        self.assertFalse(self.grant.exists())
+        self.assertFalse((f.app/"worker-started").exists())
+
     def test_existing_external_registration_still_must_match_canonical_bytes(self):
         from unittest.mock import patch
 

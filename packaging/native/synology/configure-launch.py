@@ -19,6 +19,7 @@ If interrupted, preserve both locations and inspect before any retry.
 import argparse
 from contextlib import ExitStack
 import ctypes
+import errno
 import fcntl
 import hashlib
 import os
@@ -27,6 +28,7 @@ import pwd
 import re
 import runpy
 import stat
+import struct
 import subprocess
 import tempfile
 
@@ -36,6 +38,42 @@ require = hooks["require"]
 
 class PendingGrant(ValueError):
     pass
+
+
+class MaintenanceCapabilityUnavailable(ValueError):
+    pass
+
+
+class MaintenanceCapabilityUnconfirmed(ValueError):
+    pass
+
+
+def maintenance_mount_id(fd):
+    # Linux UAPI statx struct: 256 bytes, 8-byte alignment. Probe the same
+    # STATX_MNT_ID_UNIQUE | STATX_INO bits as the installed product's upgrade
+    # reader, without accepting the legacy, reusable STATX_MNT_ID.
+    statx = getattr(ctypes.CDLL(None, use_errno=True), "statx", None)
+    if statx is None:
+        raise MaintenanceCapabilityUnconfirmed()
+    statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+    statx.restype = ctypes.c_int
+    at_empty_path, unique, ino = 0x1000, 0x4000, 0x100
+    record = (ctypes.c_uint64 * 32)()
+    if statx(fd, b"", at_empty_path, unique | ino, record):
+        if ctypes.get_errno() == errno.ENOSYS:
+            raise MaintenanceCapabilityUnavailable()
+        raise MaintenanceCapabilityUnconfirmed()
+    mask, = struct.unpack_from("=I", record, 0)
+    inode, = struct.unpack_from("=Q", record, 0x20)
+    major, minor, mount = struct.unpack_from("=IIQ", record, 0x88)
+    st = os.fstat(fd)
+    if not mask & ino or inode != st.st_ino or (major, minor) != (os.major(st.st_dev), os.minor(st.st_dev)):
+        raise MaintenanceCapabilityUnconfirmed()
+    if not mask & unique:
+        raise MaintenanceCapabilityUnavailable()
+    if not mount:
+        raise MaintenanceCapabilityUnconfirmed()
+    return mount
 
 
 def check_fresh_slot(directory, own=None):
@@ -141,7 +179,8 @@ def inspect_inventory(exe, app, registration_pin):
 
 
 def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, approved=None,
-              registration_pin=None, withdrawal_app=None, first_library=None):
+              registration_pin=None, withdrawal_app=None, first_library=None, first_maintenance=False):
+    require(not first_maintenance or first_library is not None)
     require(first_library is None or not (revoke or grant_id or resume or reply or approved
                                           or registration_pin or withdrawal_app))
     declining = withdrawal_app is not None
@@ -275,6 +314,11 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                         selected = os.open(root, flags)
                         try:
                             require(mounted(media) == mounted(selected) == expected)
+                            capability = None
+                            if first_maintenance:
+                                capability = maintenance_mount_id(media)
+                                if maintenance_mount_id(selected) != capability:
+                                    raise MaintenanceCapabilityUnconfirmed()
                             try:
                                 os.stat("private-files-v1", dir_fd=selected, follow_symlinks=False)
                             except FileNotFoundError:
@@ -283,10 +327,13 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                                 require(False)
                         finally:
                             os.close(selected)
-                        return tuple(owner_inputs)
+                        return tuple(owner_inputs), capability
 
                     first = observe_destination()
-                    require(observe_destination() == first)
+                    last = observe_destination()
+                    if first[1] != last[1]:
+                        raise MaintenanceCapabilityUnconfirmed()
+                    require(last == first)
                     return
                 if registration_pin is not None:
                     require(state is not None and registration is not None)
@@ -439,6 +486,8 @@ def main(argv=None):
                                                              "finish-manual-start", "finish-staged-manual-start",
                                                              "inspect-status-reply", "retire-status-reply",
                                                              "withdraw-staged-manual-start", "inspect-stopped-library"])
+    parser.add_argument("--check-maintenance-capability", action="count", default=0,
+                        help="with --check-first-library only: probe unique Linux mount IDs for backup/upgrade")
     parser.add_argument("--registration-sha256", action="append",
                         help="inspect-stopped-library only: independently approved current external registration; "
                              "no grant or pending permission. Verifies index and inventory, not file content, "
@@ -447,15 +496,26 @@ def main(argv=None):
     parser.add_argument("--grant-id", action="append", help="reviewed enable or sole staged .launch-* DEV:INO; finish or withdrawal")
     parser.add_argument("--app-id", action="append", help="withdrawal only: reviewed happy directory DEV:INO")
     args = parser.parse_args(argv)
+    if args.check_maintenance_capability > int(args.check_first_library is not None):
+        parser.error("supply --check-maintenance-capability at most once and only with --check-first-library")
     if args.check_first_library is not None:
         if len(args.binary_sha256) != 1 or len(args.check_first_library) != 1 or any(
                 item is not None for item in (args.registration_sha256, args.status_sha256, args.grant_id, args.app_id)):
             parser.error("supply one installed binary pin and one first library destination only")
         try:
-            configure(args.binary_sha256[0], first_library=args.check_first_library[0])
+            configure(args.binary_sha256[0], first_library=args.check_first_library[0],
+                      first_maintenance=bool(args.check_maintenance_capability))
+        except MaintenanceCapabilityUnavailable:
+            parser.exit(1, "external-library-unique-mount-id-unavailable: the selected host/mount did not provide "
+                           "the unique Linux mount ID required for paired backup and managed upgrade.\n")
+        except MaintenanceCapabilityUnconfirmed:
+            parser.exit(1, "external-library-maintenance-capability-unconfirmed: could not verify the selected "
+                           "mount's unique Linux ID. This is not a kernel compatibility result.\n")
         except (OSError, KeyError, ValueError, TypeError):
             parser.exit(1, "First library path not confirmed. Keep Happy stopped and check the selected destination.\n")
         print("first-library-path-checked no-approval-or-reservation")
+        if args.check_maintenance_capability:
+            print("external-library-unique-mount-id-available no-maintenance-approval")
         return
     if len(args.binary_sha256) != 1 or len(args.confirm) != 1:
         parser.error("supply each grant argument exactly once")
