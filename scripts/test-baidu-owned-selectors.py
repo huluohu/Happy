@@ -25,6 +25,8 @@ class Modes(unittest.TestCase):
   self.run_mode('scheduled-pair',{'HAPPY_TEST_BAIDU_TIMED_PAIR':'1','HAPPY_TEST_BAIDU_PRESET':'1'},HAPPY_TEST_BAIDU_PRESET='1',HAPPY_TEST_BAIDU_EARLY_WRITE='instant')
  def test_scheduled_upload(self):
   self.run_mode('scheduled-upload',{'HAPPY_TEST_BAIDU_LIFECYCLE':'1','HAPPY_TEST_BAIDU_TIMED_UPLOAD':'1','HAPPY_TEST_BAIDU_EARLY_WRITE':'lost'},HAPPY_TEST_BAIDU_PRESET='1')
+ def test_scheduled_upload_grant_loss(self):
+  self.run_mode('scheduled-upload-grant-loss',{'HAPPY_TEST_BAIDU_LIFECYCLE':'1','HAPPY_TEST_BAIDU_TIMED_UPLOAD':'1','HAPPY_TEST_BAIDU_TIMED_UPLOAD_GRANT_LOSS':'1'},HAPPY_TEST_BAIDU_TIMED_UPLOAD_GRANT_LOSS='0',HAPPY_TEST_BAIDU_PRESET='1',HAPPY_TEST_BAIDU_EARLY_WRITE='instant')
  def test_two_way_fill(self):
   self.run_mode('two-way-fill',{'HAPPY_TEST_BAIDU_PAIR':'1'},HAPPY_TEST_BAIDU_PRESET='1')
 if __name__=='__main__': unittest.main()

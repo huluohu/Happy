@@ -59,6 +59,8 @@
 
 开发环境可用 `scripts/interop/baidu/owned-lifecycle.sh /绝对路径/chromium` 运行一轮联合验收。连接的是仅对本机测试开放的百度协议样例，使用每轮独立生成的测试 CA 和合成授权。实际 Happy 面板在 Chromium 中完成同机回调、定时导入、批准上传、断开和重启后重授权，也检查分页鉴权失败和提交回执丢失。可在命令前分别设置 `HAPPY_TEST_BAIDU_EARLY_WRITE=lost` 或 `HAPPY_TEST_BAIDU_EARLY_WRITE=instant`，补验第一步已经创建、但响应丢失或未返回可核对 ID 的情况。这两种情况都不得发送分片或最终创建，也不得在重新授权后重投。该测试无需真实百度账号或密钥，不访问百度正式服务；它不能证明真实应用资格、官方线上接口、会员限制、跨设备回调或实际 NAS 兼容。
 
+在仓库根目录用项目指定版本的 Node.js 和 npm 运行 `make web`，生成 `web/dist` 后，另可运行 `sh scripts/interop/baidu/scheduled-upload-grant-loss.sh /绝对路径/chromium`。请使用 `chromium --version` 能正常执行的浏览器。它只使用同一个本机合成服务，模拟定时上传已在网盘完成、核对时授权已失效；验证面板保留待核对记录、要求重新授权，且不会重投原文件。
+
 另见[双向补齐](baidu-two-way-fill.md)，用于同一对目录的单次确认补齐。
 
 ## Linux 容器只读回调（实验入口）
